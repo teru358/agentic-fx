@@ -26,6 +26,8 @@ pyyaml の safe_load は重複キーを後勝ちにする。手編集で同じ�
 
 - 2026-11-22: settings の読込み (load_settings_text) で重複キーを検出し、キーと行番号つきの ConfigError にする。検出関数は config へ移し、setup.settings_edit はそこから import する。test_duplicate_settings_keys_fail_with_key_and_line_numbers・test_settings_examples_have_no_duplicate_keys で固定。本番の settings.yaml に重複キーが無いことは 2026-11-22 に確認済み。
 
+- 2026-11-22 (レビューを受けて): 自己参照の anchor で止まらないよう訪問済みの node を覚え、scalar の key は (tag, 値) で比べる (`1` と `'1'` は別)。受け入れた限界 (検査が無かった従来より弱くはない): merge key の配列 (`<<: [ {...} ]`) の中の重複は見ない、YAML が同じ key として構築する別表記 (`true`/`True`、`1`/`01`) は重複と見なさない。必要になれば SequenceNode の走査と構築後の値での比較を足す。
+
 ## 経緯
 
 - 2026-10-02: 起票。
