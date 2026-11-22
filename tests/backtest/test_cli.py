@@ -131,6 +131,26 @@ def test_cli_plugin_list_still_runs_when_the_settings_file_cannot_be_read(
     assert capsys.readouterr().out.splitlines()[0] == "source live: missing"
 
 
+def test_cli_reports_a_broken_settings_file_as_one_config_error_line(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "config" / "settings.yaml"
+    settings.parent.mkdir()
+    settings.write_text("display_timezone: [\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "ensure_initialized", lambda _root: None)
+
+    rc = main(["backtest", "run", "--symbol", "USDJPY", "--source", "dukascopy",
+               "--from", "2026-01-01", "--to", "2026-01-02", "--proposal-file", "p.jsonl"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert "code=config_error" in captured.err
+    assert "Traceback" not in captured.err
+    assert not (tmp_path / "data").exists()
+
+
 # ---- history import ---------------------------------------------------
 
 
