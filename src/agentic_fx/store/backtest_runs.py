@@ -387,8 +387,9 @@ def find_matching_approved_metrics(conn: sqlite3.Connection, *, pair: str,
             ") ORDER BY id",
             (variant, pair, source, base_interval, exclude_name)).fetchall()
     for row in rows:
+        content_hash, metrics_json = row  # SELECT: content_hash, metrics_json
         try:
-            raw_metrics = json.loads(row["metrics_json"])
+            raw_metrics = json.loads(metrics_json)
         except (TypeError, ValueError):
             # /code-review 2 周目 CR4 是正 (2026-09-12): `latest_in_sample_
             # metrics` (同ファイル、同じ decode 失敗パターン) と同じ
@@ -399,7 +400,7 @@ def find_matching_approved_metrics(conn: sqlite3.Connection, *, pair: str,
             _log.warning(
                 "find_matching_approved_metrics: metrics_json decode "
                 "failed for approved content_hash=%s pair=%s — skipping "
-                "this row (fail-open)", row["content_hash"], pair)
+                "this row (fail-open)", content_hash, pair)
             continue
         filtered = _filter_metrics(raw_metrics)
         # /code-review 2 周目 CR6 是正 (2026-09-12): 独自複製
@@ -409,7 +410,7 @@ def find_matching_approved_metrics(conn: sqlite3.Connection, *, pair: str,
         if (values_match(filtered.get("trades"), trades)
                 and values_match(filtered.get("pf"), pf)
                 and values_match(filtered.get("avg_r"), avg_r)):
-            return row["content_hash"]
+            return content_hash
     return None
 
 

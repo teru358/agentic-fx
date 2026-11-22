@@ -37,7 +37,7 @@ from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.policy_projection import _render_directive
 from agentic_fx.commands import (
     POLICY_WRITE_ERRORS, PolicyFileNotReflected, add_backlog_idea, add_policy_directive)
-from agentic_fx.config import MAX_STORED_DECISION_INTERVAL_MIN, Settings, load_settings_text
+from agentic_fx.config import MAX_STORED_DECISION_INTERVAL_MIN, Settings, find_duplicate_keys, load_settings_text
 from agentic_fx.core import improve_admission, landlock
 from agentic_fx.core.contracts import Mode
 from agentic_fx.core.display_time import PRECISION_MINUTE, convert_time
@@ -66,7 +66,7 @@ from agentic_fx.setup.pending_steps import pending_steps
 from agentic_fx.setup.pending_facts import collect_pending_facts
 from agentic_fx.setup.pending_text import CLI_DOC_SECTION, render_pending_step
 from agentic_fx.setup.preflight import _NullActivity
-from agentic_fx.setup.settings_edit import atomic_write_settings, edit_settings, find_duplicate_keys
+from agentic_fx.setup.settings_edit import atomic_write_settings, edit_settings
 from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION, migrate
 from agentic_fx.store.db import connect, connect_readonly, init_db
 from agentic_fx.store.enroll_marker import enroll_marker_present

@@ -47,14 +47,27 @@ def test_example_file_loads():
     assert s.schema_version == CURRENT_SCHEMA_VERSION
     assert s.api.enabled is True
     from agentic_fx.datafeed.user_agent import user_agent
-    # example は版を書いて固定する。名乗る Repository は既定と同じであること。
-    assert s.improve.research.user_agent.startswith("agentic-fx/")
-    assert s.improve.research.user_agent.split(" ", 1)[1] == user_agent().split(" ", 1)[1]
+    # 版の更新時に example と現行 fixture の更新漏れを検出する。
+    assert s.improve.research.user_agent == user_agent()
 
 
 def test_duplicate_settings_keys_fail_with_key_and_line_numbers():
     with pytest.raises(ConfigError, match=r"display_timezone.*行 1, 2"):
         load_settings_text("display_timezone: UTC\ndisplay_timezone: Asia/Tokyo\n")
+
+
+
+def test_recursive_settings_anchor_raises_config_error():
+    with pytest.raises(ConfigError):
+        load_settings_text("a: &x\n  b: *x\n")
+
+
+def test_duplicate_keys_distinguish_scalar_tags():
+    assert find_duplicate_keys("1: a\n'1': b\n") == {}
+
+
+def test_duplicate_string_keys_are_reported():
+    assert find_duplicate_keys("name: a\n'name': b\n") == {"name": [1, 2]}
 
 
 def test_settings_examples_have_no_duplicate_keys():

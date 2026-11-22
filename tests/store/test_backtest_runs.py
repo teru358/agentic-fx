@@ -758,6 +758,16 @@ def test_find_matching_approved_metrics_exact_match_returns_content_hash(tmp_pat
     assert got == "approved-hash"
 
 
+
+def test_find_matching_approved_metrics_without_row_factory(tmp_path):
+    conn = _conn_approved(tmp_path)
+    backtest_runs.save_harness_run(conn, **_approved_kw())
+    conn.row_factory = None
+    assert backtest_runs.find_matching_approved_metrics(
+        conn, pair="USDJPY", variant="candidate", source="test",
+        base_interval="1m", trades=194, pf=1.4981, avg_r=0.2) == "approved-hash"
+
+
 def test_find_matching_approved_metrics_no_match_returns_none(tmp_path):
     conn = _conn_approved(tmp_path)
     backtest_runs.save_harness_run(conn, **_approved_kw())

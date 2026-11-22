@@ -42,16 +42,32 @@ def find_duplicate_keys(text: str) -> dict[str, list[int]]:
     except yaml.YAMLError:
         return {}
     found: dict[tuple[str, ...], list[int]] = {}
+    visited: set[int] = set()
+
+    def signature(node: yaml.Node, active: set[int]) -> tuple:
+        if id(node) in active:
+            return (node.tag, "recursive", id(node))
+        if isinstance(node, yaml.ScalarNode):
+            return (node.tag, node.value)
+        active = active | {id(node)}
+        if isinstance(node, yaml.SequenceNode):
+            return (node.tag, tuple(signature(item, active) for item in node.value))
+        return (node.tag, tuple((signature(k, active), signature(v, active))
+                                for k, v in node.value))
 
     def visit(node: yaml.Node, path: tuple[str, ...]) -> None:
+        if id(node) in visited:
+            return
+        visited.add(id(node))
         if not isinstance(node, yaml.MappingNode):
             return
-        keys: dict[str, list[int]] = {}
+        keys: dict[tuple, tuple[str, list[int]]] = {}
         for key_node, value_node in node.value:
-            key = key_node.value if isinstance(key_node, yaml.ScalarNode) else str(key_node.value)
-            keys.setdefault(key, []).append(key_node.start_mark.line + 1)
+            key = key_node.value if isinstance(key_node, yaml.ScalarNode) else repr(signature(key_node, set()))
+            identity = signature(key_node, set())
+            keys.setdefault(identity, (key, []))[1].append(key_node.start_mark.line + 1)
             visit(value_node, path + (key,))
-        for key, lines in keys.items():
+        for key, lines in keys.values():
             if len(lines) > 1:
                 found[path + (key,)] = lines
 
