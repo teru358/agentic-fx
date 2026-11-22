@@ -39,9 +39,9 @@ _SECRET_RE = re.compile(r"((?:api[-_]?key|apikey|token|secret)=)[^&\s'\"]+",
 # `apikey=<値>` の値しか伏せないため、ホストもパスも止まらない。Phase 3 で
 # broker が MT5 bridge (httpx) になると、この経路が activity / Discord 通知に
 # 内部エンドポイントを載せる。全分岐の**出口**で URL 全体を潰す。
-# 末尾の引用符・括弧・カンマ等は URL に含めない (`for url 'https://h/p'` を
-# `for url '<url>'` に保ち、可読性と前後の文脈を落とさない)。
-_URL_RE = re.compile(r"https?://[^\s'\"<>()\[\]]+", re.IGNORECASE)
+# 引用符・丸括弧等は URL に含めず、前後の文脈を保つ。
+# IPv6 ホストやクエリを漏らさないため、角括弧は URL に含める。
+_URL_RE = re.compile(r"https?://[^\s'\"<>()]+", re.IGNORECASE)
 
 
 def safe_text(text: str) -> str:

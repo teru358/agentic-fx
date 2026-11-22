@@ -1,16 +1,16 @@
 ---
 id: safe-error-url-regex-misses-ipv6-host
 title: _safe_error の URL 伏せが IPv6 host の URL を全く伏せない
-status: 設計待ち
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-10-25
-closed: null
+closed: 2026-11-22
 related: [news-source-cli-and-429-backoff]
 ---
 # [safe-error-url-regex-misses-ipv6-host] _safe_error の URL 伏せが IPv6 host の URL を全く伏せない
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -18,9 +18,15 @@ related: [news-source-cli-and-429-backoff]
 
 ## 原因
 
+`_URL_RE` が `[` `]` を URL の文字から外していた。IPv6 の host (`[…]`) は URL として一致せず、query に `[]` があるとそこで URL が途切れ、後ろの値が残った (2026-11-22 実測: `http://[2001:db8::1]:8080/p?key=V` は何も伏せられず、`https://h/p?ids[]=1&key=V` は `<url>[]=1&key=V`)。
+
 ## 処置案・裁定
 
+- 2026-11-22 利用者承認: URL の中で `[` `]` を許す。`[https://h/p]` が `[<url>` になる表示の崩れは許容し、伏せる側に倒す。
+
 ## 修正内容
+
+- 2026-11-22: `_URL_RE` の除外文字から角括弧を外し、IPv6 host (括弧のみ・port・path と query)、query の `[]`、角括弧で囲んだ URL、引用符・丸括弧の前で終える既存の扱いを `tests/test_safe_error.py` で固定。
 
 ## 経緯
 
