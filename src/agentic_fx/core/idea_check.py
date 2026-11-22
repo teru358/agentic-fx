@@ -13,7 +13,9 @@ def normalize_idea_display(text: str) -> tuple[str, int]:
 
 
 def idea_looks_unintended(display: str) -> bool:
-    """プレースホルダ (`<…>` / `[…]`) または短すぎる (4 文字未満) 文面か。"""
+    """プレースホルダ (`<…>` / `[…]` / `＜…＞` / `［…］`) または短すぎる (4 文字未満) 文面か。"""
     is_placeholder = ((display.startswith("<") and display.endswith(">"))
-                      or (display.startswith("[") and display.endswith("]")))
+                      or (display.startswith("[") and display.endswith("]"))
+                      or (display.startswith("＜") and display.endswith("＞"))
+                      or (display.startswith("［") and display.endswith("］")))
     return is_placeholder or len(display) < 4
