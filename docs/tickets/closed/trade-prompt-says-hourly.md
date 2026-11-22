@@ -1,9 +1,9 @@
 ---
 id: trade-prompt-says-hourly
-status: 設計待ち
+status: 是正済
 priority: 低
 opened: 2026-09-28
-closed: null
+closed: 2026-11-22
 related: []
 backfilled: true
 source_section: 未完了
@@ -11,7 +11,7 @@ kind: 不具合
 ---
 # [trade-prompt-says-hourly]
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 低 / **種別**: 不具合
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
@@ -21,3 +21,7 @@ kind: 不具合
 
 - 2026-09-29: `.superpowers/sdd/plan10-plan/tickets.md` から機械移行 (backfilled)。状態は移行時の判定。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+
+## 修正内容
+
+- 2026-11-22: 解消済みを確認: trade_mission.md の冒頭は「判断足ごとに呼び出され」になっている (f8e50406、2026-11-05)。
