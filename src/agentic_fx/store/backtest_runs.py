@@ -262,7 +262,7 @@ def _reevaluated_in_sample_metrics(conn: sqlite3.Connection, name: str, content_
     if row is None:
         return _UNAVAILABLE
     try:
-        return _filter_metrics(json.loads(row["metrics_json"]))
+        return _filter_metrics(json.loads(row[0]))
     except (TypeError, ValueError):
         _log.warning("latest_in_sample_metrics: reevaluation metrics_json decode failed "
                      "content_hash=%s pair=%s", content_hash, pair)
@@ -319,7 +319,7 @@ def latest_in_sample_metrics(conn: sqlite3.Connection, content_hash: str, *,
     if row is None:
         return None
     try:
-        raw_metrics = json.loads(row["metrics_json"])
+        raw_metrics = json.loads(row[0])
     except (TypeError, ValueError):
         _log.warning(
             "latest_in_sample_metrics: metrics_json decode failed for "

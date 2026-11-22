@@ -169,6 +169,22 @@ def test_in_sample_view_expands_metrics_json(tmp_path):
     assert "metrics_json" not in rows[0]
 
 
+def test_latest_in_sample_metrics_works_without_row_factory(tmp_path):
+    conn = _conn(tmp_path)
+    kw = dict(plugin_ref="p.py", content_hash="hash", kind="strategy",
+              pair="USDJPY", timeframe="1h", source="dukascopy", base_interval="1m",
+              period=(H, H), metrics={"pf": 1.4, "trades": 12}, settings_hash="s",
+              core_commit="c", initial_balance=1e6, now=H)
+    backtest_runs.save_harness_run(conn, scope="in_sample", **kw)
+    conn.row_factory = None
+
+    result = backtest_runs.latest_in_sample_metrics(
+        conn, "hash", pair="USDJPY", variant="candidate", source="dukascopy",
+        base_interval="1m")
+
+    assert result == {"pf": 1.4, "trades": 12}
+
+
 def test_in_sample_view_whitelists_metric_keys_against_period_smuggling(tmp_path):
     """F1 (fix round 1, codex Important): metrics dict は save_harness_run
     の任意入力なので、"period_start"/"period_end" を metrics に混入すると
