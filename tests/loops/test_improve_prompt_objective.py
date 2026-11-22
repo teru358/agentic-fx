@@ -121,6 +121,13 @@ def test_ac31_user_policy_precedes_discipline_and_policy_body():
     assert template.index(priority) < template.index("{user_policy_tail}")
 
 
+def test_plugin_prompt_explains_forbidden_attribute_names():
+    template = (Path(__file__).resolve().parents[2] / "src" / "agentic_fx"
+                / "loops" / "prompts" / "improve_mission.md").read_text()
+    assert "属性参照 (`df.open` など) にも及びます" in template
+    assert '`df["open"]` のように添字で読んでください' in template
+
+
 def test_ac16_floor_sentence_has_the_value_and_no_holdout_condition(tmp_path):
     rendered = _render(tmp_path, _settings(holdout_evaluable=True))
     assert "`pf >= 1.0`" in rendered
