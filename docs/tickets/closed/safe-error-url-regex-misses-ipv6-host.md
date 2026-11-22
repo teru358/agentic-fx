@@ -26,6 +26,8 @@ related: [news-source-cli-and-429-backoff]
 
 ## 修正内容
 
+- 2026-11-22 (レビューを受けて、利用者承認): 同じ種類の穴が `(` `)` `'` にも残っていた (`?x=(1)&key=V`・`?q=it's&key=V`)。URL を空白・`"`・`<>` の手前まで長めに取り、末尾の区切り (`'` `,` `.` `;` `:` `!` `?` と対応の無い `)` `]`) だけを置換の外に戻す形にした。scheme は任意の `scheme://` に広げた (wss など)。scheme の無い `host:port` は別チケット safe-error-schemeless-host-port-not-redacted。
+
 - 2026-11-22: `_URL_RE` の除外文字から角括弧を外し、IPv6 host (括弧のみ・port・path と query)、query の `[]`、角括弧で囲んだ URL、引用符・丸括弧の前で終える既存の扱いを `tests/test_safe_error.py` で固定。
 
 ## 経緯

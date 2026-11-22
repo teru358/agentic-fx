@@ -39,9 +39,24 @@ _SECRET_RE = re.compile(r"((?:api[-_]?key|apikey|token|secret)=)[^&\s'\"]+",
 # `apikey=<値>` の値しか伏せないため、ホストもパスも止まらない。Phase 3 で
 # broker が MT5 bridge (httpx) になると、この経路が activity / Discord 通知に
 # 内部エンドポイントを載せる。全分岐の**出口**で URL 全体を潰す。
-# 引用符・丸括弧等は URL に含めず、前後の文脈を保つ。
-# IPv6 ホストやクエリを漏らさないため、角括弧は URL に含める。
-_URL_RE = re.compile(r"https?://[^\s'\"<>()]+", re.IGNORECASE)
+# 途中の括弧や引用符で途切れて値が残らないよう URL を長めに取る。
+# 末尾の区切りは文脈の形を保つため置換の外に戻す。
+_URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"<>]+", re.IGNORECASE)
+
+
+def _replace_url(match: re.Match[str]) -> str:
+    url = match.group()
+    end = len(url)
+    while end:
+        char = url[end - 1]
+        if char in "',.;:!?":
+            end -= 1
+        elif char in ")]" and url[:end].count(char) > url[:end].count(
+                "(" if char == ")" else "["):
+            end -= 1
+        else:
+            break
+    return "<url>" + url[end:]
 
 
 def safe_text(text: str) -> str:
@@ -52,7 +67,7 @@ def safe_text(text: str) -> str:
     (`reconcile_pending`)。抑止パターンを 1 箇所に保つため、例外版と
     共通の実体をここに置き、`safe_error_text` はこれを呼ぶ。
     """
-    return _SECRET_RE.sub(r"\1***", _URL_RE.sub("<url>", text))
+    return _SECRET_RE.sub(r"\1***", _URL_RE.sub(_replace_url, text))
 
 
 def safe_error_text(e: BaseException) -> str:
