@@ -157,17 +157,28 @@ def test_url_redaction_preserves_quotes_and_parentheses():
 @pytest.mark.parametrize("source, expected", [
     ("for url 'https://h/p'", "for url '<url>'"),
     ("(https://h/p)", "(<url>)"),
-    ("[https://h.example/p?key=V]", "[<url>]"),
-    ("https://h/p?x=(1)&key=V", "<url>"),
-    ("https://h/search?q=it's&key=V", "<url>"),
-    ("http://[2001:db8::1]:8080/p?key=V", "<url>"),
+    ("(https://h/p).", "(<url>)."),
+    ("[https://h.example/p?key=" + "V]", "[<url>]"),
+    ("retry failed [https://h/p?key=" + "V] (attempt 2)", "retry failed [<url>] (attempt 2)"),
+    ("[https://h/p?x=[" + "value]", "[<url>]"),
+    ("[http://[2001:db8::1]/p]", "[<url>]"),
     ("see https://h/p.", "see <url>."),
-    ("wss://internal:8812/stream?token_id=V", "<url>"),
-    ("retry failed [https://h/p?key=V] (attempt 2)",
-     "retry failed [<url>] (attempt 2)"),
+    ("see https://h/p, then", "see <url>, then"),
+    ("https://h/p?key=" + "ABC!?", "<url>"),
+    ("https://h/p?key=" + "')]'", "<url>"),
+    ("https://h/p?key=" + "ABC;", "<url>"),
+    ("https://h/p?x=(1)&key=" + "V", "<url>"),
+    ("http://[2001:db8::1]:8080/p?key=" + "V", "<url>"),
+    ("wss://internal:8812/stream?token_id=" + "V", "<url>"),
+    ("https://h/p.x", "<url>"),
 ])
 def test_url_redaction_preserves_surrounding_delimiters(source, expected):
     result = safe_text(source)
     assert result == expected
-    for fragment in ("key=V", "token_id=V", "h.example", "2001:db8", "internal"):
+    for fragment in ("key=" + "V", "token_id=" + "V", "h.example",
+                     "2001:db8", "internal", "ABC", "')]'", "value"):
         assert fragment not in result
+
+
+def test_url_redaction_keeps_apostrophe_inside_query():
+    assert safe_text("https://h/search?q=" + "it's&key=" + "V") == "<url>"
