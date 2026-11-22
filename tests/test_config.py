@@ -46,8 +46,10 @@ def test_example_file_loads():
     assert s.service.secret_env_allowlist == []
     assert s.schema_version == CURRENT_SCHEMA_VERSION
     assert s.api.enabled is True
-    assert s.improve.research.user_agent == (
-        "agentic-fx/0.2.0 (+https://github.com/teru358/agentic-fx)")
+    from agentic_fx.datafeed.user_agent import user_agent
+    # example は版を書いて固定する。名乗る Repository は既定と同じであること。
+    assert s.improve.research.user_agent.startswith("agentic-fx/")
+    assert s.improve.research.user_agent.split(" ", 1)[1] == user_agent().split(" ", 1)[1]
 
 
 def test_duplicate_settings_keys_fail_with_key_and_line_numbers():
@@ -66,7 +68,8 @@ def test_settings_examples_have_no_duplicate_keys():
 
 def test_research_user_agent_default_matches_shared_user_agent():
     from agentic_fx.datafeed.user_agent import user_agent
-    assert Settings().improve.research.user_agent == user_agent()
+    from agentic_fx.config import ResearchSettings
+    assert ResearchSettings().user_agent == user_agent()
 
 
 def test_schema_version_defaults_to_zero_for_existing_settings():

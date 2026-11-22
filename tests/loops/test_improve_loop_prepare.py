@@ -414,6 +414,8 @@ def test_render_improve_mission_prompt_states_sandbox_conversion_allowlist(tmp_p
     assert (
         "plugin のコードでは `read_` / `to_` で始まる名前と、固定の禁止名 "
         f"{denied} は使えません (変数名・引数名・関数定義名・from-import にも及びます)。"
+        "この禁止名は属性参照 (`df.open` など) にも及びます。"
+        "列は `df[\"open\"]` のように添字で読んでください。"
         f"`to_` の例外は {allowed} です。"
     ) in text
     for name in allowed_to_conversions():
