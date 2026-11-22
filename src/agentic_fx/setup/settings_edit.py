@@ -13,7 +13,7 @@ import yaml
 
 from pydantic import ValidationError
 
-from agentic_fx.config import Settings, format_settings_validation_error
+from agentic_fx.config import Settings, find_duplicate_keys, format_settings_validation_error
 
 
 _KEY_LINE = re.compile(r"^(?P<indent>[ ]*)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):(?P<value>.*)$")
@@ -52,31 +52,6 @@ def _entries(text: str) -> list[_Entry]:
                               index, indent, match.group("value")))
         stack.append((indent, key))
     return entries
-
-
-def find_duplicate_keys(text: str) -> dict[str, list[int]]:
-    """Return repeated mapping paths and their one-based source line numbers."""
-    try:
-        root = yaml.compose(text)
-    except yaml.YAMLError:
-        return {}
-    found: dict[tuple[str, ...], list[int]] = {}
-
-    def visit(node: yaml.Node, path: tuple[str, ...]) -> None:
-        if not isinstance(node, yaml.MappingNode):
-            return
-        keys: dict[str, list[int]] = {}
-        for key_node, value_node in node.value:
-            key = key_node.value if isinstance(key_node, yaml.ScalarNode) else str(key_node.value)
-            keys.setdefault(key, []).append(key_node.start_mark.line + 1)
-            visit(value_node, path + (key,))
-        for key, lines in keys.items():
-            if len(lines) > 1:
-                found[path + (key,)] = lines
-
-    if root is not None:
-        visit(root, ())
-    return {".".join(path): lines for path, lines in found.items() if len(lines) > 1}
 
 
 def _dump_scalar(value: Any) -> str:

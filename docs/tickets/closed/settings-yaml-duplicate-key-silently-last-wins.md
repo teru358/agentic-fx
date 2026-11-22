@@ -1,16 +1,16 @@
 ---
 id: settings-yaml-duplicate-key-silently-last-wins
 title: settings.yaml の重複キーは黙って後の値が効く
-status: 設計待ち
+status: 是正済
 priority: 中
 opened: 2026-10-02
-closed: null
+closed: 2026-11-22
 related: [deploy-cli-config-error-traceback]
 kind: 不具合
 ---
 # [settings-yaml-duplicate-key-silently-last-wins] settings.yaml の重複キーは黙って後の値が効く
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -23,6 +23,8 @@ pyyaml の safe_load は重複キーを後勝ちにする。手編集で同じ�
 起動時の検証で重複キーを検出して拒否し、行番号を示す。初期設定ウィザードの事前検査と同じ部品を使う。
 
 ## 修正内容
+
+- 2026-11-22: settings の読込み (load_settings_text) で重複キーを検出し、キーと行番号つきの ConfigError にする。検出関数は config へ移し、setup.settings_edit はそこから import する。test_duplicate_settings_keys_fail_with_key_and_line_numbers・test_settings_examples_have_no_duplicate_keys で固定。本番の settings.yaml に重複キーが無いことは 2026-11-22 に確認済み。
 
 ## 経緯
 

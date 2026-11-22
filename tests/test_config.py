@@ -17,7 +17,8 @@ def test_improve_tool_budget_rejects_threshold_above_run_limit(values):
 from pydantic import ValidationError
 
 from agentic_fx.config import (
-    BacktestSettings, ConfigError, DatafeedSettings, Settings, load_settings,
+    BacktestSettings, ConfigError, DatafeedSettings, Settings, find_duplicate_keys,
+    load_settings, load_settings_text,
 )
 from agentic_fx.core.accounting import drawdown_pct
 from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION
@@ -45,6 +46,27 @@ def test_example_file_loads():
     assert s.service.secret_env_allowlist == []
     assert s.schema_version == CURRENT_SCHEMA_VERSION
     assert s.api.enabled is True
+    assert s.improve.research.user_agent == (
+        "agentic-fx/0.2.0 (+https://github.com/teru358/agentic-fx)")
+
+
+def test_duplicate_settings_keys_fail_with_key_and_line_numbers():
+    with pytest.raises(ConfigError, match=r"display_timezone.*行 1, 2"):
+        load_settings_text("display_timezone: UTC\ndisplay_timezone: Asia/Tokyo\n")
+
+
+def test_settings_examples_have_no_duplicate_keys():
+    root = Path(__file__).resolve().parents[1]
+    examples = [root / "config" / "settings.yaml.example"]
+    examples.extend(sorted((root / "tests" / "fixtures" / "settings_examples").glob("v*.yaml")))
+    assert examples[1:]
+    for path in examples:
+        assert find_duplicate_keys(path.read_text(encoding="utf-8")) == {}, path
+
+
+def test_research_user_agent_default_matches_shared_user_agent():
+    from agentic_fx.datafeed.user_agent import user_agent
+    assert Settings().improve.research.user_agent == user_agent()
 
 
 def test_schema_version_defaults_to_zero_for_existing_settings():

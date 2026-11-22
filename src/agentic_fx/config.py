@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from agentic_fx.core.fx_time import FRIDAY_SWING_CUTOFF_LIMIT_NY
+from agentic_fx.datafeed.user_agent import user_agent
 
 _log = logging.getLogger("agentic_fx.config")
 
@@ -32,6 +33,31 @@ class ConfigError(Exception):
     def __init__(self, message, *, validation_errors=None):
         super().__init__(message)
         self.validation_errors = validation_errors
+
+
+def find_duplicate_keys(text: str) -> dict[str, list[int]]:
+    """Return repeated YAML mapping paths and their one-based source lines."""
+    try:
+        root = yaml.compose(text)
+    except yaml.YAMLError:
+        return {}
+    found: dict[tuple[str, ...], list[int]] = {}
+
+    def visit(node: yaml.Node, path: tuple[str, ...]) -> None:
+        if not isinstance(node, yaml.MappingNode):
+            return
+        keys: dict[str, list[int]] = {}
+        for key_node, value_node in node.value:
+            key = key_node.value if isinstance(key_node, yaml.ScalarNode) else str(key_node.value)
+            keys.setdefault(key, []).append(key_node.start_mark.line + 1)
+            visit(value_node, path + (key,))
+        for key, lines in keys.items():
+            if len(lines) > 1:
+                found[path + (key,)] = lines
+
+    if root is not None:
+        visit(root, ())
+    return {".".join(path): lines for path, lines in found.items() if len(lines) > 1}
 
 
 class _Strict(BaseModel):
@@ -373,7 +399,7 @@ class ResearchSettings(_Strict):
     min_interval_sec: float = Field(gt=0, default=2.0)
     max_per_host: int = Field(ge=1, default=5)
     fetch_max_bytes: int = Field(ge=1, default=2_097_152)
-    user_agent: str = "agentic-fx/0.1 (+https://github.com/agentic-fx/agentic-fx)"
+    user_agent: str = Field(default_factory=user_agent)
 
 
 class ImproveGateSettings(_Strict):
@@ -895,6 +921,12 @@ def format_settings_validation_error(error: ValidationError, raw: object) -> str
 
 def load_settings_text(text: str) -> Settings:
     """Validate settings already read from a stable source snapshot."""
+    duplicates = find_duplicate_keys(text)
+    if duplicates:
+        detail = "; ".join(
+            f"{key} (行 {', '.join(map(str, lines))})"
+            for key, lines in sorted(duplicates.items()))
+        raise ConfigError(f"duplicate settings keys: {detail}")
     try:
         raw = yaml.safe_load(text) or {}
         return Settings.model_validate(raw)
