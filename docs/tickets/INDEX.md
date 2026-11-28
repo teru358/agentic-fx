@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 182 件。完了分は closed/。
+未完了: 183 件。完了分は closed/。
 
 ## 実装中 (5)
 
@@ -72,9 +72,9 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (159)
+## 設計待ち (160)
 
-### 不具合 (85)
+### 不具合 (86)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -111,6 +111,7 @@
 | [cancel-stall-in-cancelling-state](open/cancel-stall-in-cancelling-state.md) | 中 | 2026-11-16 | 取消の途中で DB 遷移に失敗した注文が CANCELLING に残り予約を占有する |
 | [account-snapshot-future-ts-treated-fresh](open/account-snapshot-future-ts-treated-fresh.md) | 中 | 2026-11-19 | 時計が戻ると未来時刻の口座 snapshot が新鮮と扱われ続ける |
 | [normal-protection-evaluates-latest-bar-only](open/normal-protection-evaluates-latest-bar-only.md) | 中 | 2026-11-21 | 通常の SL/TP・指値の判定が最新の 1m 足しか見ない |
+| [status-pending-bridge-step-on-datafeed-degraded](open/status-pending-bridge-step-on-datafeed-degraded.md) | 中 | 2026-11-28 | status の未完の手順が data degraded で bridge 未接続を誤案内する |
 | [harness-failure-becomes-fact](open/harness-failure-becomes-fact.md) | 中 |  | harness 由来の失敗 (timeout 等) をモデルが「環境制約 fact」として note 化し続ける (#… |
 | [refused-errors-double-count](open/refused-errors-double-count.md) | 中 |  | 予算拒否は terminal streak と tool_error streak の両方に入り `refused=1… |
 | [tier-a-directive-ignored](open/tier-a-directive-ignored.md) | 中 |  | 自己テストの連続失敗の警告が無視され続け、止める仕組みが無い |
