@@ -1217,6 +1217,7 @@ def test_run_backtest_handler_reports_over_max_bars_limit_at_backtest_time(
     assert out["error"] == "indicator_unresolved"
     assert out["alias"] == "rsi"
     assert out["reason"] == "over_max_bars_limit"
+    assert "big_rsi" not in out["available"]
 
 
 # [indicator-consumption-wiring] 段 0 r2 (裁定 5、2026-09-19): B-1 #9。

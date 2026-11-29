@@ -12,6 +12,7 @@ def test_normalize_converts_newlines_and_drops_control_characters():
 
 @pytest.mark.parametrize("text,flag", [
     ("<idea>", True), ("[idea]", True), ("abc", True), ("abcd", False),
+    ("＜案1＞", True), ("［TODO］", True),
     ("<a> and <b>", True), ("ボラティリティの収縮後に入る戦略", False)])
 def test_unintended_detects_placeholders_and_short_text(text, flag):
     assert idea_looks_unintended(text) is flag

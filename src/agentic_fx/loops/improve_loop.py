@@ -1726,7 +1726,8 @@ class ImproveLoop:
                     "alias": exc.alias, "reason": exc.reason,
                     "available": sorted(
                         m.name for m in inv.inventory.metas
-                        if m.kind == "indicator" and m.outputs is not None),
+                        if m.kind == "indicator" and m.outputs is not None
+                        and m.max_bars <= self._settings.plugin.max_bars_limit),
                 }
             # backtest_cpu は started 後の全 outcome で outer finally から
             # ちょうど 1 行書く。成功の書き込み失敗が backtest_failed に

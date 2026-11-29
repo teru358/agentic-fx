@@ -17,7 +17,8 @@ def test_improve_tool_budget_rejects_threshold_above_run_limit(values):
 from pydantic import ValidationError
 
 from agentic_fx.config import (
-    BacktestSettings, ConfigError, DatafeedSettings, Settings, load_settings,
+    BacktestSettings, ConfigError, DatafeedSettings, Settings, find_duplicate_keys,
+    load_settings, load_settings_text,
 )
 from agentic_fx.core.accounting import drawdown_pct
 from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION
@@ -45,6 +46,43 @@ def test_example_file_loads():
     assert s.service.secret_env_allowlist == []
     assert s.schema_version == CURRENT_SCHEMA_VERSION
     assert s.api.enabled is True
+    from agentic_fx.datafeed.user_agent import user_agent
+    # 版の更新時に example と現行 fixture の更新漏れを検出する。
+    assert s.improve.research.user_agent == user_agent()
+
+
+def test_duplicate_settings_keys_fail_with_key_and_line_numbers():
+    with pytest.raises(ConfigError, match=r"display_timezone.*行 1, 2"):
+        load_settings_text("display_timezone: UTC\ndisplay_timezone: Asia/Tokyo\n")
+
+
+
+def test_recursive_settings_anchor_raises_config_error():
+    with pytest.raises(ConfigError):
+        load_settings_text("a: &x\n  b: *x\n")
+
+
+def test_duplicate_keys_distinguish_scalar_tags():
+    assert find_duplicate_keys("1: a\n'1': b\n") == {}
+
+
+def test_duplicate_string_keys_are_reported():
+    assert find_duplicate_keys("name: a\n'name': b\n") == {"name": [1, 2]}
+
+
+def test_settings_examples_have_no_duplicate_keys():
+    root = Path(__file__).resolve().parents[1]
+    examples = [root / "config" / "settings.yaml.example"]
+    examples.extend(sorted((root / "tests" / "fixtures" / "settings_examples").glob("v*.yaml")))
+    assert examples[1:]
+    for path in examples:
+        assert find_duplicate_keys(path.read_text(encoding="utf-8")) == {}, path
+
+
+def test_research_user_agent_default_matches_shared_user_agent():
+    from agentic_fx.datafeed.user_agent import user_agent
+    from agentic_fx.config import ResearchSettings
+    assert ResearchSettings().user_agent == user_agent()
 
 
 def test_schema_version_defaults_to_zero_for_existing_settings():

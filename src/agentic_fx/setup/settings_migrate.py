@@ -5,8 +5,8 @@ import re
 
 import yaml
 
-from agentic_fx.config import load_settings_text
-from agentic_fx.setup.settings_edit import EditResult, find_duplicate_keys
+from agentic_fx.config import find_duplicate_keys, load_settings_text
+from agentic_fx.setup.settings_edit import EditResult
 
 
 CURRENT_SCHEMA_VERSION = 6

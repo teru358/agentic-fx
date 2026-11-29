@@ -1081,8 +1081,6 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
     try:
         settings = load_settings(root / "config" / "settings.yaml")
     except ConfigError as e:
-        if not read_only_view:
-            raise
         return plugin_deploy_cli.report_config_error(e)
 
     # Fix Round 1 F6 (sonnet I-3): 統一エラー境界。人間向け CLI なので生の

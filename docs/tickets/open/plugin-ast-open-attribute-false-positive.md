@@ -22,6 +22,8 @@ improve mission 2656 (2026-10-31) が gate_failed: test_plugin.py: attribute ope
 
 ## 修正内容
 
+- 2026-11-22: 案 a を入れた。改善 prompt の禁止名の説明に「属性参照 (`df.open` など) にも及ぶ。列は `df["open"]` のように添字で読む」を足し、test_plugin_prompt_explains_forbidden_attribute_names で固定。案 b (sandbox 側で列の属性参照を許す) は隔離の変更なので未着手のまま残す。
+
 ## 経緯
 
 - 2026-10-31: 起票。
