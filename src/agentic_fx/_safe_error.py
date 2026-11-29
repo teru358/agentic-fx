@@ -39,9 +39,26 @@ _SECRET_RE = re.compile(r"((?:api[-_]?key|apikey|token|secret)=)[^&\s'\"]+",
 # `apikey=<値>` の値しか伏せないため、ホストもパスも止まらない。Phase 3 で
 # broker が MT5 bridge (httpx) になると、この経路が activity / Discord 通知に
 # 内部エンドポイントを載せる。全分岐の**出口**で URL 全体を潰す。
-# 末尾の引用符・括弧・カンマ等は URL に含めない (`for url 'https://h/p'` を
-# `for url '<url>'` に保ち、可読性と前後の文脈を落とさない)。
-_URL_RE = re.compile(r"https?://[^\s'\"<>()\[\]]+", re.IGNORECASE)
+# 途中の括弧や引用符で途切れて値が残らないよう URL を長めに取る。
+# 囲みの閉じと文末の 1 文字だけを戻し、他は秘密の末尾かもしれないので伏せる。
+# 戻した文字が値の一部でも漏れるのは囲みの閉じと文末の各 1 文字 (合計 2 文字まで) で、値は推せない。
+_URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"<>]+", re.IGNORECASE)
+
+
+def _replace_url(match: re.Match[str]) -> str:
+    url = match.group()
+    end = len(url)
+    suffix = ""
+    if url[-1] in ".," and (match.end() == len(match.string)
+                              or match.string[match.end()].isspace()):
+        end -= 1
+        suffix = url[end:]
+    pairs = {"'": "'", "(": ")", "[": "]"}
+    if (end and match.start() and
+            pairs.get(match.string[match.start() - 1]) == url[end - 1]):
+        end -= 1
+        suffix = url[end] + suffix
+    return "<url>" + suffix
 
 
 def safe_text(text: str) -> str:
@@ -52,7 +69,7 @@ def safe_text(text: str) -> str:
     (`reconcile_pending`)。抑止パターンを 1 箇所に保つため、例外版と
     共通の実体をここに置き、`safe_error_text` はこれを呼ぶ。
     """
-    return _SECRET_RE.sub(r"\1***", _URL_RE.sub("<url>", text))
+    return _SECRET_RE.sub(r"\1***", _URL_RE.sub(_replace_url, text))
 
 
 def safe_error_text(e: BaseException) -> str:

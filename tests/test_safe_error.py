@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
-from agentic_fx._safe_error import safe_error_text, safe_text
+from agentic_fx._safe_error import one_line_error, safe_error_text, safe_text
 
 URL = "https://api.example.com/v1/quote?symbol=USDJPY&apikey=SECRET_KEY_123"
 
@@ -124,3 +125,60 @@ def test_safe_text_redacts_urls_and_secrets_in_plain_strings():
     assert safe_text(f"upstream said: {URL}") == "upstream said: <url>"
     assert safe_text("plain message") == "plain message"
     assert "***" in safe_text("token=abcdef")
+
+
+@pytest.mark.parametrize("url", [
+    "http://[2001:db8::1]",
+    "http://[2001:db8::1]:8080",
+    "http://[2001:db8::1]:8080/path?key=V",
+])
+def test_ipv6_urls_are_redacted_in_text_and_exceptions(url):
+    class CustomError(Exception):
+        pass
+
+    assert safe_text(url) == "<url>"
+    assert safe_error_text(CustomError(url)) == "CustomError: <url>"
+    assert one_line_error(CustomError(url)) == "CustomError: <url>"
+
+
+def test_url_with_bracketed_query_parameter_is_redacted():
+    assert safe_text("https://h.example/p?ids[]=1&key=V") == "<url>"
+
+
+def test_url_surrounded_by_square_brackets_is_redacted():
+    assert safe_text("[https://h.example/p?key=V]") == "[<url>]"
+
+
+def test_url_redaction_preserves_quotes_and_parentheses():
+    assert safe_text("for url 'https://h/p'") == "for url '<url>'"
+    assert safe_text('(https://h/p)') == '(<url>)'
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("for url 'https://h/p'", "for url '<url>'"),
+    ("(https://h/p)", "(<url>)"),
+    ("(https://h/p).", "(<url>)."),
+    ("[https://h.example/p?key=" + "V]", "[<url>]"),
+    ("retry failed [https://h/p?key=" + "V] (attempt 2)", "retry failed [<url>] (attempt 2)"),
+    ("[https://h/p?x=[" + "value]", "[<url>]"),
+    ("[http://[2001:db8::1]/p]", "[<url>]"),
+    ("see https://h/p.", "see <url>."),
+    ("see https://h/p, then", "see <url>, then"),
+    ("https://h/p?key=" + "ABC!?", "<url>"),
+    ("https://h/p?key=" + "')]'", "<url>"),
+    ("https://h/p?key=" + "ABC;", "<url>"),
+    ("https://h/p?x=(1)&key=" + "V", "<url>"),
+    ("http://[2001:db8::1]:8080/p?key=" + "V", "<url>"),
+    ("wss://internal:8812/stream?token_id=" + "V", "<url>"),
+    ("https://h/p.x", "<url>"),
+])
+def test_url_redaction_preserves_surrounding_delimiters(source, expected):
+    result = safe_text(source)
+    assert result == expected
+    for fragment in ("key=" + "V", "token_id=" + "V", "h.example",
+                     "2001:db8", "internal", "ABC", "')]'", "value"):
+        assert fragment not in result
+
+
+def test_url_redaction_keeps_apostrophe_inside_query():
+    assert safe_text("https://h/search?q=" + "it's&key=" + "V") == "<url>"
