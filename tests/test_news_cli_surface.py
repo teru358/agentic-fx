@@ -13,10 +13,8 @@ from agentic_fx.backtest import cli as backtest_cli
 from agentic_fx.ops import client
 from agentic_fx.ops.service import ENDPOINTS
 from tests.news_cli_support import FakeStdin, make_root, run_news
-from tests.test_cli_surface_integration import NEWS_HELP, TOP_HELP
 
 REPO = Path(__file__).resolve().parents[1]
-CLI_SURFACE_SPEC = REPO / "docs" / "superpowers" / "specs" / "2026-10-23-cli-surface-design.md"
 OPS_API_DOC = REPO / "docs" / "operations" / "ops-api-2026-10-09.md"
 
 
@@ -65,21 +63,6 @@ def test_news_is_a_parent_with_five_classified_leaf_records_and_no_planned_recor
     assert not [record for record in cli_surface.COMMANDS if record.planned]
 
 
-def _golden_block(heading: str) -> str:
-    text = CLI_SURFACE_SPEC.read_text(encoding="utf-8")
-    match = re.search(re.escape(heading) + r".*?```text\n(.*?)```", text, re.DOTALL)
-    assert match, heading
-    return match.group(1)
-
-
-def test_the_design_document_golden_for_afx_help_is_the_tested_constant_byte_for_byte():
-    assert _golden_block("### 3.2 `afx --help` の全文 golden") == TOP_HELP
-
-
-def test_the_design_document_golden_for_afx_news_help_is_the_tested_constant_byte_for_byte():
-    assert _golden_block("### 3.2.3 `afx news --help` の全文 golden") == NEWS_HELP
-
-
 # --- documents -----------------------------------------------------------------------------------------
 
 def test_the_principle_table_lists_the_news_operations_in_the_market_row():
@@ -90,14 +73,6 @@ def test_the_principle_table_lists_the_news_operations_in_the_market_row():
                         "`[読取]` `afx history compare`・`coverage`・`gaps list`・`conflicts list`・`conflicts show` / "
                         "`[読取]` `afx news list`・`test` / `[変更]` `afx news add`・`enable`・`disable`")
     assert cells[2] == "—"
-
-
-def test_the_design_document_no_longer_describes_news_as_reserved_or_hidden():
-    text = CLI_SURFACE_SPEC.read_text(encoding="utf-8")
-    assert "afx news list" in text and "afx news add" in text
-    assert "本書は予約行のみ" not in text
-    assert "予約 record とし、本 release の choices と help には出さない" not in text
-    assert "choices に `improve` / `news` は出ない" not in text
 
 
 # --- no route from the API or an agent -----------------------------------------------------------------

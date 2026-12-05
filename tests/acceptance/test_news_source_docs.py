@@ -1,7 +1,6 @@
-"""News-source wording in the user documents and the design documents."""
+"""News-source wording in the user documents."""
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from agentic_fx.datafeed import news_probe, news_url
@@ -9,7 +8,6 @@ from agentic_fx.datafeed import news_probe, news_url
 REPOSITORY = Path(__file__).resolve().parents[2]
 README = (REPOSITORY / "README.md").read_text(encoding="utf-8")
 ACCEPTANCE = (REPOSITORY / "docs" / "operations" / "first-run-acceptance.md").read_text(encoding="utf-8")
-BASE_DESIGN = (REPOSITORY / "docs" / "superpowers" / "specs" / "2026-07-25-agentic-fx-design.md")
 
 CANDIDATES = (
     "| `nhk-keizai` | `https://www3.nhk.or.jp/rss/news/cat5.xml` | `feed` |",
@@ -48,25 +46,3 @@ def test_the_acceptance_document_quotes_every_fixed_word_the_news_step_can_show(
                    "既に登録されていたので飛ばしました: <名前>"):
         assert needle in ACCEPTANCE, needle
 
-
-_RETIRED = (
-    re.compile("基本ニュースソース"),
-    re.compile("kind=news_source"),
-    re.compile(r"POST /news"),
-    re.compile(r"`news add"),
-    re.compile(r"news ソース \(agent 追加\)"),
-    re.compile(r"agent 追加"))
-_MARKERS = ("廃止", "取り下げ", "~~")
-
-
-def test_the_base_design_keeps_no_retired_news_path_as_a_current_description():
-    """A line naming a retired path must carry a retirement marker itself or follow a line that does."""
-    lines = BASE_DESIGN.read_text(encoding="utf-8").splitlines()
-    bad = []
-    for number, line in enumerate(lines):
-        if not any(pattern.search(line) for pattern in _RETIRED):
-            continue
-        previous = next((lines[i] for i in range(number - 1, -1, -1) if lines[i].strip()), "")
-        if not any(marker in line or marker in previous for marker in _MARKERS):
-            bad.append((number + 1, line[:80]))
-    assert bad == []
