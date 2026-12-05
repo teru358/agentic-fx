@@ -287,7 +287,11 @@ class StateStore:
         """一意名の一時ファイル → fsync → os.replace → 親 dir の fsync。"""
         parent = self._path.parent
         parent.mkdir(parents=True, exist_ok=True)
-        d = asdict(state)
+        fields = asdict(state)
+        # 旧版の読込は mode / autopilot を必須とするため、固定値で書き続けて
+        # ファイル形式を変えない (旧版へ戻しても読める)。
+        d = {"initialized": fields.pop("initialized"),
+             "mode": "learning", "autopilot": False, **fields}
         payload = json.dumps(d, ensure_ascii=False, indent=1).encode("utf-8")
         self._purge_orphan_temps(parent)
         try:

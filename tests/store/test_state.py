@@ -63,16 +63,28 @@ def test_load_ignores_legacy_mode_and_autopilot_even_when_invalid(tmp_path):
     assert s == AppState(initialized=True, kill_switch_latched=True)
 
 
-def test_save_drops_legacy_mode_and_autopilot(tmp_path):
+def test_save_keeps_the_file_format_with_fixed_legacy_values(tmp_path):
     path = tmp_path / "app_state.json"
     path.write_text(json.dumps({
         "initialized": True, "mode": "trading",
         "autopilot": True, "kill_switch_latched": False,
     }))
     StateStore(path).update(initialized=True)
-    assert set(json.loads(path.read_text())) == {
-        "initialized", "kill_switch_latched", "kill_switch_generation",
-        "kill_switch_latched_at"}
+    assert list(json.loads(path.read_text())) == [
+        "initialized", "mode", "autopilot", "kill_switch_latched",
+        "kill_switch_generation", "kill_switch_latched_at"]
+    raw = json.loads(path.read_text())
+    assert (raw["mode"], raw["autopilot"]) == ("learning", False)
+
+
+def test_saved_bytes_match_the_previous_format(tmp_path):
+    path = tmp_path / "app_state.json"
+    StateStore(path).save(AppState(initialized=True, kill_switch_generation=3))
+    expected = {"initialized": True, "mode": "learning", "autopilot": False,
+                "kill_switch_latched": False, "kill_switch_generation": 3,
+                "kill_switch_latched_at": None}
+    assert path.read_bytes() == json.dumps(
+        expected, ensure_ascii=False, indent=1).encode("utf-8")
 
 
 def test_load_rejects_missing_key(tmp_path):
