@@ -239,6 +239,31 @@ def test_the_deadline_is_fixed_at_acceptance_not_in_the_job_thread(ops_env):
     assert seen["deadline_at"].startswith("2026-10-05T00:10:00")
 
 
+def test_a_delay_between_acceptance_and_enqueue_does_not_move_the_deadline(ops_env):
+    seen = {}
+
+    def repeat(**kw):
+        seen.update(kw)
+        return RepeatResult("deadline", 1, 5)
+
+    service = _service(ops_env, FakeSupervisor(repeat))
+    real_enqueue_repeat = service._enqueue_repeat
+
+    def slow(*args, **kw):
+        ops_env.mono.advance(1000)
+        ops_env.wall.advance(seconds=1000)
+        return real_enqueue_repeat(*args, **kw)
+
+    service._enqueue_repeat = slow
+    mono_at_acceptance = ops_env.mono()
+    reply = service.improve(OPERATOR, "k1", duration_sec=600)
+    wait_job(service, reply["job_id"])
+    assert seen["deadline_mono"] == pytest.approx(mono_at_acceptance + 600, abs=2.0)
+    assert seen["deadline_at"].startswith("2026-10-05T00:10:00")
+    initial = service.get_job(OPERATOR, reply["job_id"])["result"]
+    assert initial["deadline_at"].startswith("2026-10-05T00:10:00")
+
+
 def test_the_duration_floor_is_the_one_the_client_grammar_uses(ops_env, monkeypatch):
     from agentic_fx.core import improve_repeat as ir
     monkeypatch.setattr(ir, "MIN_DURATION_SEC", 120)

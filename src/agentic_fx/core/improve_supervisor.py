@@ -815,7 +815,7 @@ class ImproveSupervisor:
         `manual_active` を立てて None を返す。停止の理由があればそれを返す。
 
         停止・期限の確認 (`check`) は短い刻みで毎回行うが、gate の lock の
-        外で呼ぶ (外部の排他 lock を待つことがあるため)。週次 slot の DB 確認は、
+        外で呼ぶ。週次 slot の DB 確認は、
         gate の通知を受けたときと `WAIT_RECHECK_SEC` ごとだけにする。"""
         warned: set = set()
         busy = True

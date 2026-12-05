@@ -1009,9 +1009,7 @@ def main(*, build_runner: Callable[..., Any] | None = None) -> None:
             from agentic_fx.runners.base import Mission
 
             workdir = Path.cwd()
-            mission_data = dict(handshake["mission"])
-            mission_data.pop("turn_policy", None)
-            mission = Mission(**mission_data)
+            mission = Mission(**handshake["mission"])
             router = channel = None
             stop_box: dict[str, str] = {}
             if isolation is not None:
@@ -1184,9 +1182,7 @@ def main(*, build_runner: Callable[..., Any] | None = None) -> None:
 
         from agentic_fx.runners.base import Mission
 
-        mission_data = dict(handshake["mission"])
-        mission_data.pop("turn_policy", None)
-        mission = Mission(**mission_data)
+        mission = Mission(**handshake["mission"])
 
         on_message = _make_on_message(protocol_out, out_seq)
 

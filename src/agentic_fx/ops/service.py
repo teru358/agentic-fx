@@ -915,7 +915,12 @@ class OpsService:
     def _replay(self, replay: IdempotencyReplay) -> dict:
         error = replay.response.get("error")
         if isinstance(error, dict):
-            raise OpsError(ErrorCode(error["code"]))
+            try:
+                code = ErrorCode(error["code"])
+            except ValueError:
+                # 廃止した code を保存した旧い行は、固定の code で返す。
+                code = ErrorCode.FORBIDDEN
+            raise OpsError(code)
         if replay.in_flight and replay.job_id is not None:
             job = self.jobs.lookup(replay.job_id)
             state = job.state.value if job is not None else JobState.RUNNING.value

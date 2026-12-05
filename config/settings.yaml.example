@@ -148,7 +148,7 @@ analysis:                      # コア所有 (§6 履歴分析)
   max_gap_pct: 5.0
 
 paper:
-  starting_balance: 1000000   # [init] 学習モードの初期残高 (口座通貨建て)
+  starting_balance: 1000000   # [init] paper の初期残高 (口座通貨建て)
 
 plugin:                        # plugin サンドボックス (プラン 7 Task 2)。省略可 (既定値でロード可能)
   sandbox_timeout_sec: 10       # 1 回の call() (indicator/signal/strategy 呼び出し) の待ち上限
