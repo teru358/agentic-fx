@@ -692,3 +692,55 @@ def test_after_tool_call_hook_fires_pending_abort_for_in_process_tools():
     assert called == [1]
     assert result.status == "failed"
     assert result.reason == "tool_budget_abort:terminal_refusals"
+
+
+def _counting_runner(script):
+    executed: list[tuple[str, dict]] = []
+    reg = ToolRegistry()
+    reg.register(ToolDef(
+        "search_news", "s",
+        {"type": "object", "properties": {"query": {"type": "string"}},
+         "required": ["query"]},
+        lambda query: executed.append(("search_news", {"query": query})) or []))
+    reg.register(ToolDef(
+        "get_positions", "p", {"type": "object"},
+        lambda: executed.append(("get_positions", {})) or []))
+    bodies: list[dict] = []
+    state = {"i": 0}
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        msg = script[min(state["i"], len(script) - 1)]
+        state["i"] += 1
+        return _resp(msg)
+
+    runner = LocalRunner(base_url="http://test/v1", model="m", registry=reg,
+                         transport=httpx.MockTransport(handler))
+    return runner, executed, bodies
+
+
+def _call_msg(*calls):
+    return {"role": "assistant", "content": None, "tool_calls": [
+        {"id": f"c{i}", "type": "function",
+         "function": {"name": n, "arguments": json.dumps(a)}}
+        for i, (n, a) in enumerate(calls)]}
+
+
+def test_search_is_executed_on_every_turn_until_max_turns():
+    runner, executed, bodies = _counting_runner(
+        [_call_msg(("search_news", {"query": "usd"}))])
+    r = runner.run(_mission(tools=["search_news", "get_positions"],
+                            max_turns=16))
+    assert r.status == "max_turns"
+    assert len(bodies) == 16
+    assert executed == [("search_news", {"query": "usd"})] * 16
+
+
+def test_repeated_get_positions_is_executed_every_time():
+    runner, executed, _ = _counting_runner([
+        _call_msg(("get_positions", {})), _call_msg(("get_positions", {})),
+        _call_msg(("get_positions", {})),
+        {"role": "assistant", "content": '{"action": "hold"}'}])
+    r = runner.run(_mission(tools=["search_news", "get_positions"]))
+    assert r.status == "completed"
+    assert [n for n, _ in executed] == ["get_positions"] * 3
