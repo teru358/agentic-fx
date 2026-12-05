@@ -98,9 +98,9 @@ def test_a_daemon_reply_that_is_not_a_clean_200_is_502(reply):
 
 
 def test_control_characters_become_spaces_in_shown_values():
-    page = handle_request(Request("GET", "/", {}), Recorder(data={"mode": "a\x01b\x7f c"})).body.decode()
+    page = handle_request(Request("GET", "/", {}), Recorder(data={"balance": "a\x01b\x7f c"})).body.decode()
 
-    assert "<strong>mode</strong>a b  c</div>" in page
+    assert "<strong>balance</strong>a b  c</div>" in page
 
 
 def test_list_values_are_capped_at_50_items():

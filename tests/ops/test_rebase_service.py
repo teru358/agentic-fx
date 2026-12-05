@@ -321,16 +321,6 @@ def test_wiring_not_injected_or_not_paper(rig):
     assert _write_counts(rig.conn) == (0, 2)
 
 
-def test_autopilot_refuses_preview_and_post(rig):
-    token = _preview(rig)["preview_token"]
-    rig.state.update(autopilot=True)
-    with pytest.raises(OpsError) as raised:
-        _preview(rig)
-    assert raised.value.code is ErrorCode.AUTOPILOT_RESTRICTED
-    assert _post_error(rig, token) is ErrorCode.AUTOPILOT_RESTRICTED
-    assert _ledger(rig.conn) == []
-
-
 # ------------------------------------------------------------- 認可
 
 @pytest.mark.parametrize("caller", [ShellCaller.SHELL, Principal.OPERATOR,
@@ -574,7 +564,7 @@ def test_state_flock_held_by_a_writer_times_out_without_writes(rig):
     poster = threading.Thread(
         target=lambda: result.append(_post_error(rig, token)), daemon=True)
     poster.start()
-    # POST は受理と autopilot 確認を済ませ、core の取得待ちに入っている。
+    # POST は受理を済ませ、core の取得待ちに入っている。
     threading.Event().wait(0.5)
     threading.Thread(target=state_writer, daemon=True).start()
     assert state_held.wait(5)
@@ -606,25 +596,6 @@ def test_stop_event_cancels_waiting_for_core(rig):
     finally:
         release.set()
         thread.join(5)
-    assert _ledger(rig.conn) == []
-
-
-class _StaleAutopilotStore(StateStore):
-    """入口の確認 (load) だけ autopilot が無いと答える。保持中の直接検査が拒むかを見る。"""
-
-    def load(self, **kwargs):
-        from dataclasses import replace
-        return replace(super().load(**kwargs), autopilot=False)
-
-
-def test_autopilot_turned_on_after_the_entry_check_is_caught_under_the_guard(rig):
-    token = _preview(rig)["preview_token"]
-    rig.state.update(autopilot=True)
-    store = _StaleAutopilotStore(rig.state._path)
-    service = rig.env.service(rebase=rig.wiring, state_store=store)
-    with pytest.raises(OpsError) as raised:
-        service.rebase_kill_switch(APPROVER, 1, token)
-    assert raised.value.code is ErrorCode.AUTOPILOT_RESTRICTED
     assert _ledger(rig.conn) == []
 
 

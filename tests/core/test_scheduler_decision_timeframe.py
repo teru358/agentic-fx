@@ -69,6 +69,10 @@ def _tick(env, slot, now):
     return env.sched.tick(now)
 
 
+def _open(slot):
+    return market_hours.is_market_open(slot.now)
+
+
 def _activity(env, event):
     path = env.tmp_path / "a.log"
     if not path.exists():
@@ -185,9 +189,9 @@ def test_friday_last_bar_committed_at_sunday_open_is_skipped_not_fired(tmp_path)
     _tick(env, slot, _at(FRI, 20, 45, 30))
     assert len(slot.accepted_at) == 2
     _tick(env, slot, _at(FRI, 20, 59, 59))
-    assert env.sched._was_open is True and len(slot.accepted_at) == 2
+    assert _open(slot) is True and len(slot.accepted_at) == 2
     _tick(env, slot, _at(FRI, 21, 0, 0))
-    assert env.sched._was_open is False
+    assert _open(slot) is False
     _tick(env, slot, _at(FRI, 21, 0, 30))
     assert len(slot.accepted_at) == 2
     # 金 20:45 足 (確定 21:00:30) は閉場で取り込まれず、日曜の開場 tick で commit される
@@ -229,10 +233,10 @@ def test_holiday_not_joined_to_weekend_skips_pre_holiday_bar(tmp_path):
     assert len(slot.accepted_at) == 1
     _tick(env, slot, _dt(2025, 12, 24, 22, 0, 30))         # 取引日 12/25 (祝日) へ
     _tick(env, slot, _dt(2025, 12, 25, 12, 0))
-    assert env.sched._was_open is False
+    assert _open(slot) is False
     _seed_bar(env, _dt(2025, 12, 24, 21, 45))
     _tick(env, slot, _dt(2025, 12, 25, 22, 0, 30))
-    assert env.sched._was_open is True and len(slot.accepted_at) == 1
+    assert _open(slot) is True and len(slot.accepted_at) == 1
     assert _activity(env, "cron_previous_session_bar_skipped") == [
         "USDJPY 15m bar=2025-12-24T21:45 UTC session_start=2025-12-25T22:00 UTC"]
     _seed_bar(env, _dt(2025, 12, 25, 22, 0))
@@ -250,7 +254,7 @@ def test_new_year_joined_to_weekend_skips_until_sunday_open(tmp_path):
     for closed in (_dt(2026, 12, 31, 22, 0, 30), _dt(2027, 1, 1, 22, 0, 30),
                    _dt(2027, 1, 2, 12, 0)):
         _tick(env, slot, closed)
-        assert env.sched._was_open is False
+        assert _open(slot) is False
     assert len(slot.accepted_at) == 1
     _seed_bar(env, _dt(2026, 12, 31, 21, 45))
     _tick(env, slot, _dt(2027, 1, 3, 22, 0, 30))
@@ -271,7 +275,7 @@ def test_christmas_friday_joined_to_weekend_is_not_a_session_start(tmp_path):
     for closed in (_dt(2026, 12, 24, 22, 0, 30), _dt(2026, 12, 25, 22, 0, 30),
                    _dt(2026, 12, 26, 12, 0)):
         _tick(env, slot, closed)
-        assert env.sched._was_open is False
+        assert _open(slot) is False
     assert len(slot.accepted_at) == 1
     _seed_bar(env, _dt(2026, 12, 24, 21, 45))
     _tick(env, slot, _dt(2026, 12, 27, 22, 0, 30))
@@ -381,7 +385,7 @@ def test_cursor_write_failure_is_retried_in_closed_ticks_once_per_tick(tmp_path)
     assert len(_activity(env, "cron_cursor_write_failed")) == 1
     for count, minute in ((2, 1), (3, 2)):
         _tick(env, slot, _at(FRI, 21, minute, 30))   # 閉場 tick (早期 return)
-        assert env.sched._was_open is False
+        assert _open(slot) is False
         assert len(_activity(env, "cron_cursor_write_failed")) == count
         assert not env.conn.in_transaction
     assert cron_cursor.load_all(env.conn)[KEY] == _at(FRI, 20, 15)
@@ -466,7 +470,7 @@ def test_dirty_cursor_retry_runs_even_when_state_fn_raises_in_closed_tick(
     state["raise"] = True
     with pytest.raises(RuntimeError, match="state probe failed"):
         _tick(env, slot, _at(FRI, 21, 2, 30))   # 閉場 tick
-    assert env.sched._was_open is False
+    assert _open(slot) is False
     # 再試行は走った (書込みはまだ失敗するので dirty のまま + 失敗ログ +1)
     assert env.sched._dirty_cron_cursor == {KEY}
     assert len(_activity(env, "cron_cursor_write_failed")) == before + 1
@@ -758,7 +762,7 @@ def test_closed_baseline_persists_advanced_cursor(tmp_path):
     _seed_bar(env, _at(FRI, 20, 15))
     _tick(env, slot, _at(FRI, 20, 30, 30))
     _tick(env, slot, _at(FRI, 21, 0, 30))
-    assert env.sched._was_open is False
+    assert _open(slot) is False
     assert cron_cursor.load_all(env.conn) == {KEY: _at(FRI, 20, 15)}
     _seed_bar(env, _at(FRI, 20, 45))           # 閉場後に遅れて commit された足
     _tick(env, slot, _at(FRI, 21, 5, 30))

@@ -15,7 +15,7 @@ from tests.ops import _lock_scan as scan
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "agentic_fx"
 STATE_LOCKING_CALLS = frozenset({
-    "load", "autopilot_at_start", "file_value", "_exclusive", "_shared",
+    "load", "file_value", "_exclusive", "_shared",
     "reset_kill_switch", "confirm_latched", "shared_guard", "_current_state",
     "_guard_step", "_sweep_kill_switch", "emit_pending_guard_notices",
     "emit_pending_notices", "_ops_lane"})

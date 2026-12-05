@@ -45,11 +45,6 @@ class Origin(StrEnum):
     ASK = "ask"
 
 
-class Mode(StrEnum):
-    LEARNING = "learning"
-    TRADING = "trading"
-
-
 class OrderStatus(StrEnum):
     APPROVAL_PENDING = "approval_pending"
     SUBMITTING = "submitting"

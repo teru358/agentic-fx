@@ -68,7 +68,7 @@ _FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 OUTCOME_UNKNOWN_CODE = "outcome_unknown"
 # daemon (本体の ErrorCode) が返しうる code。値の一致は本体側の test で固定する。
 KNOWN_DAEMON_CODES = frozenset({
-    "invalid_argument", "forbidden", "not_found", "request_timeout", "autopilot_restricted",
+    "invalid_argument", "forbidden", "not_found", "request_timeout",
     "idempotency_mismatch", "outcome_unknown", "job_running", "invalid_state",
     "attempt_changed", "already_decided", "payload_changed", "payload_too_large",
     "unsupported_kind", "plugin_busy", "mission_busy", "improve_running",

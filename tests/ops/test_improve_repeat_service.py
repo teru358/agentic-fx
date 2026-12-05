@@ -15,7 +15,6 @@ import pytest
 
 from agentic_fx.core.improve_supervisor import RepeatResult
 from agentic_fx.ops import ErrorCode, OpsError
-from agentic_fx.ops.contracts import ShellCaller
 from agentic_fx.ops.jobs import JobState
 
 from ._improve_repeat_fake import FakeSupervisor
@@ -240,20 +239,22 @@ def test_the_deadline_is_fixed_at_acceptance_not_in_the_job_thread(ops_env):
     assert seen["deadline_at"].startswith("2026-10-05T00:10:00")
 
 
-def test_a_delay_after_acceptance_does_not_move_the_deadline(ops_env):
-    class SlowStore(_Store):
-        def load(self, **kw):
-            ops_env.mono.advance(1000)
-            ops_env.wall.advance(seconds=1000)
-            return self._real.load(**kw)
-
+def test_a_delay_between_acceptance_and_enqueue_does_not_move_the_deadline(ops_env):
     seen = {}
 
     def repeat(**kw):
         seen.update(kw)
         return RepeatResult("deadline", 1, 5)
 
-    service = _service(ops_env, FakeSupervisor(repeat), state_store=SlowStore(ops_env.state, []))
+    service = _service(ops_env, FakeSupervisor(repeat))
+    real_enqueue_repeat = service._enqueue_repeat
+
+    def slow(*args, **kw):
+        ops_env.mono.advance(1000)
+        ops_env.wall.advance(seconds=1000)
+        return real_enqueue_repeat(*args, **kw)
+
+    service._enqueue_repeat = slow
     mono_at_acceptance = ops_env.mono()
     reply = service.improve(OPERATOR, "k1", duration_sec=600)
     wait_job(service, reply["job_id"])
@@ -359,7 +360,7 @@ def test_the_final_result_follows_the_return_value_when_no_progress_arrived(ops_
 
 @pytest.mark.parametrize("reason", ["deadline", "max_runs", "stopped",
                                     "consecutive_failures", "resource_exhausted",
-                                    "autopilot", "shutdown"])
+                                    "shutdown"])
 def test_every_stop_reason_ends_as_done_with_the_reason(ops_env, reason):
     def repeat(*, on_progress, **kw):
         on_progress({"phase": "finished", "stop_reason": reason, "runs": 2,
@@ -397,90 +398,6 @@ def test_an_unexpected_controller_error_fails_the_job_as_internal(ops_env, caplo
     assert (job["state"], job["result_code"]) == ("failed", "internal")
     assert job["result"]["runs"] == 1 and job["result"]["mission_id"] == 4
     assert _holder(service, reply["job_id"]).get() is None
-
-
-# ---- autopilot ----
-
-class _Store:
-    """本物の StateStore を包み、開始時の autopilot 読みだけ差し替える。"""
-
-    def __init__(self, real, reads):
-        self._real = real
-        self.reads = reads
-        self.calls = []
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
-
-    def autopilot_at_start(self, *, deadline, stop_event):
-        self.calls.append((deadline, time.monotonic()))
-        value = self.reads.pop(0) if self.reads else False
-        if isinstance(value, BaseException):
-            raise value
-        return value
-
-
-def test_the_recheck_uses_a_fresh_deadline_each_time_not_the_job_deadline(ops_env):
-    store = _Store(ops_env.state, [False, False])
-    checks = []
-
-    def repeat(*, autopilot_check, **kw):
-        checks.append(autopilot_check())
-        ops_env.mono.advance(7200)
-        checks.append(autopilot_check())
-        return RepeatResult("max_runs", 1, 1)
-
-    service = _service(ops_env, FakeSupervisor(repeat), state_store=store)
-    reply = service.improve(OPERATOR, "k1", max_runs=3)
-    assert wait_job(service, reply["job_id"])["state"] == "done"
-    assert checks == [False, False]
-    assert len(store.calls) == 2  # controller の再確認 2 回だけ (service は事前に読まない)
-    for deadline, now in store.calls:
-        assert 3.0 < deadline - now < 6.0
-
-
-def test_an_autopilot_true_in_the_recheck_is_the_controllers_decision(ops_env):
-    store = _Store(ops_env.state, [True])
-
-    def repeat(*, autopilot_check, **kw):
-        assert autopilot_check() is True
-        return RepeatResult("autopilot", 0, None)
-
-    service = _service(ops_env, FakeSupervisor(repeat), state_store=store)
-    reply = service.improve(OPERATOR, "k1", max_runs=3)
-    job = wait_job(service, reply["job_id"])
-    assert (job["state"], job["result"]["stop_reason"]) == ("done", "autopilot")
-
-
-def test_the_shell_caller_is_never_restricted_by_the_recheck(ops_env):
-    store = _Store(ops_env.state, [True, True])
-    results = []
-
-    def repeat(*, autopilot_check, **kw):
-        results.append(autopilot_check())
-        return RepeatResult("max_runs", 1, 1)
-
-    service = _service(ops_env, FakeSupervisor(repeat), state_store=store)
-    reply = service.improve(ShellCaller.SHELL, "k1", max_runs=3)
-    assert wait_job(service, reply["job_id"])["state"] == "done"
-    assert results == [False]
-    assert store.calls == []
-
-
-def test_a_failing_recheck_fails_the_job_closed(ops_env):
-    store = _Store(ops_env.state, [RuntimeError("flock unreadable")])
-    started = []
-
-    def repeat(*, autopilot_check, **kw):
-        autopilot_check()
-        started.append(True)
-        return RepeatResult("max_runs", 1, 1)
-
-    service = _service(ops_env, FakeSupervisor(repeat), state_store=store)
-    reply = service.improve(OPERATOR, "k1", max_runs=3)
-    job = wait_job(service, reply["job_id"])
-    assert (job["state"], job["result_code"]) == ("failed", "internal")
-    assert started == []
 
 
 # ---- cancel ----

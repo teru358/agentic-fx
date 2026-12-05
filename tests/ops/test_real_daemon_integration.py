@@ -107,7 +107,7 @@ def test_ctl_against_a_real_daemon_whoami_status_approve_peer_and_sigterm(tmp_pa
     assert "principal: operator" in who.output
     status = run_pty(root, ["ctl", "status"], [])
     assert status.rc == 0, status.output
-    assert "mode: learning / autopilot: off / kill switch: ok" in status.output
+    assert "kill switch: ok" in status.output
 
     approve = run_pty(root, ["ctl", "--as", "approver", "approve", str(approval_id)],
                       [("もう一度入力して", str(approval_id))])

@@ -300,14 +300,9 @@ def test_a_launch_needs_a_run_count(tmp_path):
 
 
 @pytest.mark.parametrize("job,needle", [
-    ({"state": "failed", "result_code": "autopilot_restricted", "result": None},
-     "autopilot 中はこの操作を受け付けません"),
     ({"state": "failed", "result_code": "internal",
       "result": {"runs": 0, "mission_id": None, "max_runs": 2, "deadline_at": DEADLINE}},
      "daemon の内部エラーです"),
-    ({"state": "done", "result": {"runs": 0, "mission_id": None, "max_runs": 2,
-                                  "deadline_at": DEADLINE, "stop_reason": "autopilot"}},
-     "autopilot 中のため終了しました"),
     ({"state": "done", "result": {"runs": 0, "mission_id": None, "max_runs": 2,
                                   "deadline_at": DEADLINE, "stop_reason": "shutdown"}},
      "daemon の停止により終了しました"),
@@ -339,7 +334,7 @@ def test_termination_after_runs_names_the_count_and_shows_the_launch(tmp_path):
     assert "最大回数に達したため終了しました (実施 3 回)" in out
 
 
-@pytest.mark.parametrize("code", ["improve_running", "autopilot_restricted", "invalid_argument"])
+@pytest.mark.parametrize("code", ["improve_running", "invalid_argument"])
 def test_a_synchronous_refusal_is_rc1_and_creates_nothing(tmp_path, code):
     api = _StubApi(tmp_path, [_refused(code)])
     runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())

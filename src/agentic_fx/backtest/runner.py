@@ -4,9 +4,8 @@
 TradeIntent.from_llm_dict / market_hours.is_market_open) を、in-memory の
 sqlite 接続と ``ReplayClock``/``BarFeed`` (Task 6) で駆動する。
 
-mode=learning / autopilot=off での再生 (実運用 Phase 2 と同一条件での再生が
-忠実 — レビュー裁定 codex I5)。trading モードでの再生・約定監視は Phase 3
-のスコープ。
+実運用と同一条件での再生が忠実なので、閉場時に未約定の実指値を取り消す
+処理は走らない (実運用のペーパーも同じ)。
 
 先読み禁止 (§6) の配線契約 (レビュー裁定 2026-08-01, Task 6 fix round 1 の
 設計変更を反映 — brief 本文の ``bar_at(current_ts)`` 配線は使わない):

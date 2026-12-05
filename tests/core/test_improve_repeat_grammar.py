@@ -50,7 +50,7 @@ def test_constants_are_fixed():
             ir.WAIT_RECHECK_SEC) == (86400, 24, 1000, 2, 300, 30)
     assert set(ir.STOP_REASONS) == {
         "deadline", "max_runs", "stopped", "consecutive_failures",
-        "resource_exhausted", "autopilot", "shutdown"}
+        "resource_exhausted", "shutdown"}
 
 
 # ---- comment ----
@@ -121,7 +121,7 @@ def test_comment_holder_get_and_clear_are_thread_safe():
 def _decide(**over):
     base = dict(runs=1, max_runs=3, mono_now=100.0, deadline_mono=200.0,
                 consecutive_failures=0, last_resource_exhausted=False,
-                stop_requested=False, daemon_stopping=False, autopilot=False)
+                stop_requested=False, daemon_stopping=False)
     base.update(over)
     return ir.decide_next(**base)
 
@@ -149,7 +149,6 @@ def test_decide_first_run_ignores_deadline_runs_and_failures():
 @pytest.mark.parametrize("over,reason", [
     (dict(stop_requested=True), "stopped"),
     (dict(daemon_stopping=True), "shutdown"),
-    (dict(autopilot=True), "autopilot"),
 ])
 def test_decide_stop_signals_apply_to_the_first_run_too(over, reason):
     assert _decide(runs=0, **over) == reason
@@ -163,15 +162,13 @@ def test_decide_failure_stops():
 
 
 def test_decide_priority_is_pinned():
-    everything = dict(stop_requested=True, daemon_stopping=True, autopilot=True,
+    everything = dict(stop_requested=True, daemon_stopping=True,
                       last_resource_exhausted=True, consecutive_failures=2,
                       runs=3, max_runs=3, mono_now=999.0)
     assert _decide(**everything) == "shutdown"
     everything["daemon_stopping"] = False
     assert _decide(**everything) == "stopped"
     everything["stop_requested"] = False
-    assert _decide(**everything) == "autopilot"
-    everything["autopilot"] = False
     assert _decide(**everything) == "resource_exhausted"
     everything["last_resource_exhausted"] = False
     assert _decide(**everything) == "consecutive_failures"

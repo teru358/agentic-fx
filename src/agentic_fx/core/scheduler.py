@@ -21,7 +21,7 @@ from agentic_fx.core import (
     accounting, band_notice, market_hours, time_cutover, transitions)
 from agentic_fx.core import display_time
 from agentic_fx.core.display_time import bar_label
-from agentic_fx.core.contracts import Bar, ConversionRate, Mode, OrderStatus as S
+from agentic_fx.core.contracts import Bar, ConversionRate, OrderStatus as S
 from agentic_fx.core.executor import Executor, open_risk_and_notional
 from agentic_fx.core.econ_window import WindowSettings
 from agentic_fx.core.paper_fills import check_exit, check_limit_fill
@@ -179,7 +179,6 @@ class Scheduler:
         self._last_econ: datetime | None = None
         # 永続した前回の試行時刻で _last_* を初期化したか (プロセスで 1 回だけ)
         self._fetch_anchors_loaded = False
-        self._was_open: bool | None = None
         self._processed_bar_ts: dict[str, datetime] = {}
         self._closed_bar_unavailable_pairs: set[str] = set()
         self._day_close_window_logged: set[date] = set()
@@ -247,14 +246,6 @@ class Scheduler:
         try:
             open_now = market_hours.is_market_open(now)
             if not open_now:
-                # レビュー修正 4: _was_open はプロセスメモリのみに保持される。
-                # サービスがオープン中に落ち、クローズ後に再起動すると最初の
-                # tick で _was_open は None (True でも False でもない) になる。
-                # 「True か不明(None)」ならクローズ移行処理を実行する
-                # (learning モードなら _on_market_close が早期 return するので無害)。
-                if self._was_open is not False:
-                    self._on_market_close(now)
-                self._was_open = False
                 # state_fn() が "ready" のときだけ cursor を最新確定足まで
                 # 進める。degraded 中に閉場を迎えた場合、gate でまだ未
                 # submit の判断足まで cursor を進めてしまうと、resume 後
@@ -265,7 +256,6 @@ class Scheduler:
                 if self.state_fn() == "ready":
                     self._baseline_cron_watermarks(now)
                 return pending
-            self._was_open = True
             self._observe_closed_bar_availability(now)
 
             # レビュー修正 3: record_snapshot が時系列逆行 (NTP 補正等) で
@@ -1204,13 +1194,6 @@ class Scheduler:
                     f"[agentic-fx] クローズ換算レート degraded #{row['id']}")
         else:
             transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
-
-    def _on_market_close(self, now: datetime) -> None:
-        """クローズ移行時: 取引モードは実指値を監視外に残さない (設計書 §5)。"""
-        if self.state.load().mode is not Mode.TRADING:
-            return
-        for row in orders.list_by_status(self.conn, S.PENDING_FILL):
-            self.executor.cancel_order(row, reason="market_close")
 
     def _expire_limits(self, now: datetime) -> None:
         for row in orders.list_by_status(self.conn, S.PENDING_FILL):

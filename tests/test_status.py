@@ -29,19 +29,19 @@ def test_probe_instance_lock_reports_a_lock_held_by_another_fd(tmp_path):
 def test_read_state_without_lock_file_does_not_create_one(tmp_path):
     state_path = tmp_path / "data" / "state" / "app_state.json"
     state_path.parent.mkdir(parents=True)
-    state_path.write_text('{"initialized":true,"mode":"learning","autopilot":false,"kill_switch_latched":false}', encoding="utf-8")
+    state_path.write_text('{"initialized":true,"kill_switch_latched":false}', encoding="utf-8")
 
-    assert status.read_state(tmp_path) == ("learning", "clear")
+    assert status.read_state(tmp_path) == "clear"
     assert not state_path.with_name("app_state.json.lock").exists()
 
 
 def test_read_state_marker_latches_the_kill_switch(tmp_path):
     state_path = tmp_path / "data" / "state" / "app_state.json"
     state_path.parent.mkdir(parents=True)
-    state_path.write_text('{"initialized":true,"mode":"trading","autopilot":false,"kill_switch_latched":false}', encoding="utf-8")
+    state_path.write_text('{"initialized":true,"kill_switch_latched":false}', encoding="utf-8")
     state_path.with_name("app_state.json.reset-in-progress").write_text("{}", encoding="utf-8")
 
-    assert status.read_state(tmp_path) == ("trading", "latched")
+    assert status.read_state(tmp_path) == "latched"
 
 
 def test_render_locked_status_is_exact_five_lines():
@@ -112,7 +112,7 @@ def test_unknown_instance_does_not_call_the_state_reader(tmp_path, monkeypatch, 
     rc = status.main(tmp_path, run=lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout=""))
 
     assert rc == 0
-    assert "state: mode=unavailable kill_switch=unavailable" in capsys.readouterr().out
+    assert "state: kill_switch=unavailable" in capsys.readouterr().out
 
 
 def test_source_error_is_unavailable_but_other_status_lines_are_rendered(tmp_path, monkeypatch, capsys):

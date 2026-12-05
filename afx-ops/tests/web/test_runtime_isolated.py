@@ -37,7 +37,7 @@ WEB_DAEMON = HERE / "_web_daemon.py"
 EPERM, EACCES = errno.EPERM, errno.EACCES
 WEB_TOKEN = token_for("ops-web").encode()
 
-STATUS = {"mode": "paper", "autopilot": "on", "equity": 1000.5,
+STATUS = {"equity": 1000.5,
           "kill_switch": {"latched": False, "generation": 3}}
 APPROVALS = {"approvals": [{"id": 7, "kind": "plugin", "name": "ema_cross",
                             "content_hash": "ab" * 8, "created_at": "2026-10-11T00:00:00Z"}]}
@@ -182,7 +182,7 @@ def assert_finished(done) -> dict:
 
 # --- route と HEAD ---------------------------------------------------------------
 
-READS = [("/", "/v1/status", b"paper"),
+READS = [("/", "/v1/status", b"1000.5"),
          ("/approvals", "/v1/approvals?status=pending&limit=20", b"ema_cross"),
          ("/approvals/7", "/v1/approvals/7", b"cd" * 32),
          ("/logs", "/v1/log?n=100", b"order none"),
@@ -408,7 +408,7 @@ def test_stopping_while_the_daemon_hangs_returns_within_the_bound(root, daemon, 
 
 SECRET_MARK = "afx-hostile-secret-51d0"
 HOSTILE = {
-    "/v1/status": {"mode": "<script>alert(1)</script>", "equity": "\"' onmouseover=alert(2)",
+    "/v1/status": {"balance": "<script>alert(1)</script>", "equity": "\"' onmouseover=alert(2)",
                    "secret_token": SECRET_MARK,
                    "health": {"status": "<b>bold</b>", "token": SECRET_MARK},
                    "orders": ["<img src=x onerror=alert(3)>"] * 500,

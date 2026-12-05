@@ -572,7 +572,6 @@ def test_splash_contains_key_fields(tmp_path):
     _init(tmp_path)
     app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
     splash = build_splash(app)
-    assert "learning" in splash
     assert "USDJPY" in splash
     assert "qwen" in splash  # runner モデル名
 

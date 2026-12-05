@@ -11,7 +11,7 @@ from agentic_fx.ops.contracts import Principal
 from agentic_fx.store import backlog
 
 from .conftest import OPERATOR, APPROVER, wait_job
-from .test_ac13_23_backlog_and_autopilot import _closed_order
+from .test_ac13_23_backlog_and_reads import _closed_order
 
 
 class _Improve:
@@ -139,6 +139,21 @@ def test_ac35_stored_failure_is_replayed_as_the_same_error(ops_env):
         service.retry_reflection(OPERATOR, "k", order_id, expected_attempts=1,
                                  expected_last_attempt_at="2026-10-05T00:00:00+00:00")
     assert raised.value.code is ErrorCode.ATTEMPT_CHANGED
+
+
+def test_ac35_stored_failure_with_an_unknown_code_replays_as_a_fixed_code(ops_env):
+    service = ops_env.service()
+    order_id = _closed_order(ops_env)
+    _attempt(ops_env, order_id, 2, "2026-10-05T00:00:00+00:00")
+    args = dict(expected_attempts=1, expected_last_attempt_at="2026-10-05T00:00:00+00:00")
+    with pytest.raises(OpsError):
+        service.retry_reflection(OPERATOR, "k", order_id, **args)
+    ops_env.conn.execute(
+        "UPDATE ops_idempotency SET response_json=?",
+        ('{"error":{"code":"retired_code"}}',))
+    with pytest.raises(OpsError) as raised:
+        service.retry_reflection(OPERATOR, "k", order_id, **args)
+    assert raised.value.code is ErrorCode.FORBIDDEN
 
 
 def test_ac35_policy_file_is_regenerated_and_hand_written_lines_survive(ops_env):

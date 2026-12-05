@@ -168,9 +168,9 @@ def write_state(root: Path, text: str, *, lock: bool = False, reset_marker: bool
     return path
 
 
-def state_json(mode="learning", latched=False) -> str:
+def state_json(latched=False) -> str:
     flag = "true" if latched else "false"
-    return '{"initialized":true,"mode":"%s","autopilot":false,"kill_switch_latched":%s}' % (mode, flag)
+    return '{"initialized":true,"kill_switch_latched":%s}' % flag
 
 
 def write_key(root: Path, principal: Principal, *, mode: int = 0o600) -> Path:

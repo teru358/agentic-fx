@@ -338,7 +338,7 @@ def test_repeat_prepare_failure_keeps_its_context_on_the_finished_event(db_path,
     sup, loop = build(db_path, tmp_path, [{"prepare_fails": "exception"}])
     result = sup.submit_repeat(
         duration_sec=600, max_runs=1, comment_holder=None, on_progress=lambda _: None,
-        cancel_event=threading.Event(), autopilot_check=lambda: False,
+        cancel_event=threading.Event(),
         monotonic=lambda: 100.0, deadline_mono=700.0,
         deadline_at="2026-10-25T03:10:00+00:00")
     mission_id = loop.prepared[0].mission_id
@@ -363,7 +363,7 @@ def test_repeat_finish_recomputes_elapsed_and_coerces_float_duration_to_int(
     sup, loop = build(db_path, tmp_path, [{"advance": lambda: setattr(monotonic, "value", 405.0)}])
     sup.submit_repeat(
         duration_sec=600.9, max_runs=1, comment_holder=None, on_progress=lambda _: None,
-        cancel_event=threading.Event(), autopilot_check=lambda: False,
+        cancel_event=threading.Event(),
         monotonic=monotonic, deadline_mono=700.0,
         deadline_at="2026-10-25T03:10:00+00:00")
     started_event, finished_event = [fields for _, fields in events(db_path)]

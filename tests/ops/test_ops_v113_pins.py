@@ -1,4 +1,4 @@
-"""manifest v2・enroll の永続化手順・申告主体の検査層・autopilot 中の bot 決定を固定する。
+"""manifest v2・enroll の永続化手順・申告主体の検査層を固定する。
 
 - manifest の version は int の 1 / 2 だけ (bool や float は同値比較で通さない)
 - revoked entry は digest を持たない (sha256 は null)
@@ -7,7 +7,6 @@
 - 新鍵は一時 file を fsync してから rename し、その後 dir を fsync、最後に `.ready`
 - 申告主体の形式は ``discord:`` 接頭辞と ASCII 数字だけ (検査関数単体でも)
 - service 層も ops-bot の申告欠落を断る (API 層の検査に頼らない)
-- autopilot 中は ops-bot の決定も autopilot_restricted
 """
 from __future__ import annotations
 
@@ -167,17 +166,3 @@ def test_service_layer_requires_the_actor_for_ops_bot(api5):
     assert env.approval(approval)["status"] == "pending"
     # 申告できない principal は従来どおり actor 無しで通る
     assert service.whoami(OPERATOR)["asserted_actor"] is None
-
-
-# ---------------------------------------------------------------- autopilot
-
-def test_ops_bot_decision_is_autopilot_restricted(api5):
-    env = api5.env
-    approval = env.make_plugin_approval("p1", 1.0)
-    env.state.update(autopilot=True)
-    bot = api5.client(OPS_BOT)
-    reply = bot.post(f"/v1/approvals/{approval}/approve",
-                     json={"payload_sha256": digest_of(env, approval)}, headers={H: ACTOR})
-    assert reply.status_code == 403, reply.text
-    assert reply.json()["error"]["code"] == "autopilot_restricted"
-    assert env.approval(approval)["status"] == "pending"

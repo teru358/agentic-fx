@@ -23,11 +23,10 @@ STOP_MAX_RUNS = "max_runs"
 STOP_STOPPED = "stopped"
 STOP_CONSECUTIVE_FAILURES = "consecutive_failures"
 STOP_RESOURCE_EXHAUSTED = "resource_exhausted"
-STOP_AUTOPILOT = "autopilot"
 STOP_SHUTDOWN = "shutdown"
 STOP_REASONS = (
     STOP_DEADLINE, STOP_MAX_RUNS, STOP_STOPPED, STOP_CONSECUTIVE_FAILURES,
-    STOP_RESOURCE_EXHAUSTED, STOP_AUTOPILOT, STOP_SHUTDOWN)
+    STOP_RESOURCE_EXHAUSTED, STOP_SHUTDOWN)
 StopReason = str
 
 FAILURE_RESOURCE_EXHAUSTED = "resource_exhausted"
@@ -122,17 +121,15 @@ class MissionOutcome:
 def decide_next(*, runs: int, max_runs: int, mono_now: float,
                 deadline_mono: float, consecutive_failures: int,
                 last_resource_exhausted: bool, stop_requested: bool,
-                daemon_stopping: bool, autopilot: bool) -> StopReason | None:
+                daemon_stopping: bool) -> StopReason | None:
     """次の mission を始めてよいか。止める理由を返し、始めてよければ `None`。
 
-    停止系 (daemon 停止、利用者の停止、autopilot) は 1 回目も見る。期限・回数・
+    停止系 (daemon 停止、利用者の停止) は 1 回目も見る。期限・回数・
     失敗による停止は 2 回目以降だけ。期限は等号で止まる。"""
     if daemon_stopping:
         return STOP_SHUTDOWN
     if stop_requested:
         return STOP_STOPPED
-    if autopilot:
-        return STOP_AUTOPILOT
     if runs == 0:
         return None
     if last_resource_exhausted:

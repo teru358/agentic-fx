@@ -210,7 +210,7 @@ def _check_reply_shape(route: str, data: dict) -> None:
     ここを通った reply で renderer が投げた例外は、adapter 自身の欠陥として 500 になる。
     """
     if route == "status":
-        valid = type(data.get("mode", "")) is str and type(data.get("jobs", [])) is list
+        valid = type(data.get("jobs", [])) is list
     elif route == "approvals":
         valid = (_list_of(data.get("approvals"), dict)
                  and ("open_journals" not in data or _list_of(data["open_journals"], dict)))

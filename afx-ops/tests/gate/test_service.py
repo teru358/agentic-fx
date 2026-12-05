@@ -124,7 +124,7 @@ def test_perform_rereads_detail_and_refuses_digest_or_terminal_state_without_dec
     assert changed.decide_calls == []
     _assert_refreshed(service)
     restricted = FakeBotClient(Reply(409, {"status": "pending", "payload_sha256": "a" * 64},
-                                    "autopilot_restricted"))
+                                    "invalid_state"))
     service = _service(_record())
     service.client = restricted
     service.handle(_interaction(encode_custom_id("claim", 7)), now=0)
@@ -408,7 +408,7 @@ def test_the_job_id_is_persisted_before_the_first_poll_and_a_restart_resumes_pol
 
 
 def test_a_known_daemon_refusal_returns_the_record_to_fresh_with_a_fixed_text():
-    for status, code in ((403, "autopilot_restricted"), (409, "stale_payload")):
+    for status, code in ((403, "forbidden"), (409, "stale_payload")):
         client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
                                decision=Decision(Reply(status, {"error": "free text"}, code), None))
         service = _service(_record(), client=client)

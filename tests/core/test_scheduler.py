@@ -9,7 +9,7 @@ from agentic_fx.config import load_settings
 from agentic_fx.core import market_hours
 from agentic_fx.core.accounting import record_snapshot
 from agentic_fx.core.contracts import (
-    Bar, ConversionRate, FixedClock, InstrumentSpec, Mode, Origin, Quote,
+    Bar, ConversionRate, FixedClock, InstrumentSpec, Origin, Quote,
     TradeIntent,
 )
 from agentic_fx.core.executor import Executor, has_unresolved_unknown
@@ -465,18 +465,6 @@ def test_econ_cycle_exception_does_not_stop_fill_and_exit_monitoring(tmp_path):
     assert row["close_reason"] == "sl"
 
 
-def test_hook_exception_does_not_stop_market_close_cancellation(tmp_path):
-    """クローズ移行時の未約定実指値の取消 (監視外に残さない = 資金保護) も、
-    冒頭に移った news / econ の障害で止まってはならない。"""
-    env = Env(tmp_path, base=FRI, news_fn=_boom(), econ_fn=_boom())
-    oid = env.place_limit(hours=12)
-    env.state.update(mode=Mode.TRADING)
-    fri_2101 = datetime(2026, 7, 24, 21, 1, tzinfo=timezone.utc)
-    env.sched.tick(fri_2101)
-    assert env.news_calls == 1 and env.econ_calls == 1   # 両方が例外を投げた
-    assert orders.get(env.conn, oid)["status"] == "cancelled"
-
-
 def test_hook_failure_is_recorded_in_activity_and_log_without_secrets(
         tmp_path, caplog):
     """無音で握り潰さない: 技術ログ (warning) と activity の**両方**に残る。
@@ -658,21 +646,20 @@ def test_mark_to_market_snapshot(tmp_path):
     assert snap["equity"] < 1_000_000  # unrealized 込み
 
 
-def test_close_transition_cancels_trading_limits(tmp_path):
-    # レビュー修正 9: 元は WED 基準の Env に orders.update_fields で expires_at
-    # を直接書き換えて回避していたが、それは gate (limit_expiry_max_h<=24h) を
-    # 経由しないテスト専用の裏道だった。正しい直し方はフィクスチャの基準時刻
-    # 自体を金曜にすること — hours=12 (gate の 24h 制約内) で
-    # expires_at = 金 12:00+12h = 土 00:00 となり、金 21:01 のクローズ移行
-    # tick 時点でまだ pending_fill のまま検証対象に到達する。
+def test_close_transition_leaves_pending_limits_untouched(tmp_path):
+    """クローズ移行 tick でも未約定の実指値は取り消さない (期限切れだけが取り消す)。
+    金曜基準にして hours=12 (gate の 24h 制約内) で expires_at = 土 00:00 とし、
+    金 21:01 の時点でまだ期限前の pending_fill のまま検証対象に到達させる。"""
     env = Env(tmp_path, base=FRI)
     oid = env.place_limit(hours=12)
-    env.state.update(mode=Mode.TRADING)
     fri_2059 = datetime(2026, 7, 24, 20, 59, tzinfo=timezone.utc)
     fri_2101 = datetime(2026, 7, 24, 21, 1, tzinfo=timezone.utc)
     env.sched.tick(fri_2059)             # open 中
     env.sched.tick(fri_2101)             # クローズ移行 tick
-    assert orders.get(env.conn, oid)["status"] == "cancelled"
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
+    env.sched.tick(SAT)                  # クローズ中の tick でも変わらない
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
+    assert "limit_cancelled" not in (tmp_path / "a.log").read_text(encoding="utf-8")
 
 
 def test_day_forced_close_on_friday_2057(tmp_path):
@@ -765,17 +752,6 @@ def test_closing_retry_db_failure_is_not_swallowed(tmp_path):
             env.sched.tick(WED)
     finally:
         scheduler_mod.transitions.transition = orig_transition
-
-
-def test_restart_with_first_tick_closed_still_cancels_trading_limits(tmp_path):
-    """レビュー修正 4 (Medium): サービスが市場オープン中に落ち、クローズ後に
-    再起動すると、最初の tick で _was_open は None (True でも False でもない)
-    になる。この場合も取引モードの未約定実指値は監視外に残さない。"""
-    env = Env(tmp_path)
-    oid = env.place_limit()
-    env.state.update(mode=Mode.TRADING)
-    env.sched.tick(SAT)  # 再起動後いきなりクローズ中に最初の tick が来るケース
-    assert orders.get(env.conn, oid)["status"] == "cancelled"
 
 
 def test_processed_bar_marking_covers_pairs_without_tracked_orders(tmp_path):

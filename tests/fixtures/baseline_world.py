@@ -262,7 +262,7 @@ def run_repeat(world: World, files_list, *, max_runs: int | None = None):
         result = world.supervisor.submit_repeat(
             duration_sec=3600, max_runs=max_runs or len(files_list),
             comment_holder=None, on_progress=progress.append,
-            cancel_event=cancel, autopilot_check=lambda: False)
+            cancel_event=cancel)
     return result, progress
 
 

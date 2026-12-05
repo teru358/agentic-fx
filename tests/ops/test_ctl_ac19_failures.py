@@ -64,14 +64,6 @@ def test_unauthenticated_401(ops_env, held_lock):
     assert "認証に失敗しました" in err
 
 
-def test_forbidden_403_autopilot(ctl_api):
-    ctl_api.env.state.update(autopilot=True)
-    rc, _, err = run_ctl(ctl_api.env.root, ["policy", "add", "x"])
-    assert rc == 3
-    assert "autopilot 中はこの操作を受け付けません" in err
-    assert not ctl_api.env.policy_path.exists()
-
-
 def test_forbidden_403_peer_rejected(ops_env, held_lock):
     # 試験 process を service の子孫に見せる (親 pid を service とする)。
     api_env = _started(ops_env, service_pid=os.getppid())

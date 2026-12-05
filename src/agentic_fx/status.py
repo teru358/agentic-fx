@@ -68,11 +68,11 @@ def _state_path(root: Path) -> Path:
 
 
 def read_state(root: Path, *, sleep: Callable[[float], None] = time.sleep,
-               monotonic: Callable[[], float] = time.monotonic) -> tuple[str, str]:
+               monotonic: Callable[[], float] = time.monotonic) -> str:
     """Read state under its shared lock without ever creating the lock file."""
     path = _state_path(root)
     if not path.parent.exists():
-        return "learning", "clear"
+        return "clear"
     fd: int | None = None
     try:
         try:
@@ -80,7 +80,7 @@ def read_state(root: Path, *, sleep: Callable[[float], None] = time.sleep,
         except FileNotFoundError:
             fd = None
         except OSError:
-            return "unavailable", "unavailable"
+            return "unavailable"
         if fd is not None:
             deadline = monotonic() + 1.0
             while True:
@@ -89,10 +89,10 @@ def read_state(root: Path, *, sleep: Callable[[float], None] = time.sleep,
                     break
                 except BlockingIOError:
                     if monotonic() >= deadline:
-                        return "unavailable", "unavailable"
+                        return "unavailable"
                     sleep(0.05)
                 except OSError:
-                    return "unavailable", "unavailable"
+                    return "unavailable"
         marker = Path(str(path) + ".reset-in-progress")
         try:
             os.lstat(marker)
@@ -105,11 +105,11 @@ def read_state(root: Path, *, sleep: Callable[[float], None] = time.sleep,
         try:
             raw = path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return "learning", "latched" if marker_present else "clear"
+            return "latched" if marker_present else "clear"
         state = parse_state(json.loads(raw))
-        return state.mode.value, "latched" if state.kill_switch_latched or marker_present else "clear"
+        return "latched" if state.kill_switch_latched or marker_present else "clear"
     except Exception:  # noqa: BLE001 - any unreadable state is one unavailable observation
-        return "unavailable", "unavailable"
+        return "unavailable"
     finally:
         if fd is not None:
             try:
@@ -207,7 +207,7 @@ class StatusData:
     settings: str
     unit: tuple[str, str, str]
     ops: tuple[str, str, str, str]
-    state: tuple[str, str]
+    state: str
     database: str
     mission: str
     approvals: str
@@ -422,12 +422,12 @@ def collect_status(root: Path, *, run: Callable[..., Any] = subprocess.run,
     except Exception:  # noqa: BLE001 - display-only
         health = ()
     if instance == "unknown":
-        state = ("unavailable", "unavailable")
+        state = "unavailable"
     else:
         try:
             state = read_state(root)
         except Exception:  # noqa: BLE001
-            state = ("unavailable", "unavailable")
+            state = "unavailable"
     db_path, db_kind = _observer_db_path(root)
     conn: sqlite3.Connection | None = None
     if db_kind == "file":
@@ -449,7 +449,7 @@ def collect_status(root: Path, *, run: Callable[..., Any] = subprocess.run,
         if conn is not None:
             conn.close()
     activity, activity_bad = _activity(root, tz)
-    state_bad = state[0] == "unavailable" and instance != "unknown"
+    state_bad = state == "unavailable" and instance != "unknown"
     return StatusData(instance, setup_state, settings_state, unit, ops, state, *db,
                       activity, steps, any((setup_bad, unit_bad, ops_bad, state_bad, db_bad,
                                             activity_bad, pending_bad)),
@@ -464,7 +464,7 @@ def render_status(data: StatusData, *, root: Path | None = None) -> str:
              f"unit: afx.service={data.unit[0]} active={data.unit[1]} linger={data.unit[2]}"]
     lines.append("ops: bot=%s web=%s notify=%s marker=%s" % data.ops)
     lines.extend(line for line in data.bot_health if not line.startswith("warning: "))
-    lines.append("state: mode=%s kill_switch=%s" % data.state)
+    lines.append("state: kill_switch=%s" % data.state)
     lines.extend((f"database: {data.database}", f"recent mission: {data.mission}",
                   f"pending approvals: {data.approvals}", f"plugin deploy ops: {data.deploy_ops}",
                   f"recent activity: {data.activity}",

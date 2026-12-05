@@ -103,7 +103,6 @@ def test_init_creates_everything(tmp_path, mock_llama_swap_check):
     assert "orders" in tables
     state = StateStore(tmp_path / "data" / "state" / "app_state.json").load()
     assert state.initialized is True
-    assert state.mode.value == "learning"
     act = (tmp_path / "logs" / "activity.log").read_text(encoding="utf-8")
     assert "init_completed" in act
     ensure_initialized(tmp_path)  # ガード通過 (例外なし)
@@ -123,17 +122,14 @@ def test_init_is_idempotent(tmp_path):
     assert "# user edit" in marker.read_text()  # 既存 settings.yaml を上書きしない
 
 
-def test_reinit_in_trading_keeps_mode(tmp_path):
-    # init をモード遷移ガード (§3) の迂回路にしない: trading 中は mode/autopilot 不変
-    from agentic_fx.core.contracts import Mode
+def test_reinit_keeps_the_kill_switch_latched(tmp_path):
     _example(tmp_path)
     run_init(tmp_path)
     store = StateStore(tmp_path / "data" / "state" / "app_state.json")
-    store.update(mode=Mode.TRADING, autopilot=True)
+    store.update(kill_switch_latched=True)
     run_init(tmp_path)
     s = store.load()
-    assert s.mode is Mode.TRADING
-    assert s.autopilot is True
+    assert s.kill_switch_latched is True
     assert s.initialized is True
 
 

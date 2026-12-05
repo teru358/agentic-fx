@@ -96,7 +96,6 @@ MESSAGES = {
                  "実行してください",
     "peer_rejected": "daemon が接続元を拒否しました (サービス自身の子 process からは"
                      "使えません)",
-    "autopilot_restricted": "autopilot 中はこの操作を受け付けません",
     "unavailable": "daemon が要求を受け付けられません (混雑または停止中)。"
                    "少し待ってから再実行してください",
     "lost": "応答を受け取れませんでした。結果は status / jobs get で確認してください",
@@ -543,7 +542,7 @@ def _reply(response: httpx.Response) -> Reply:
     if response.status_code in (401, 403, 503):
         key = {401: "unauthenticated", 503: "unavailable"}.get(response.status_code)
         if response.status_code == 403:
-            key = code if code in ("peer_rejected", "autopilot_restricted") else "forbidden"
+            key = code if code == "peer_rejected" else "forbidden"
         raise ClientError(RC_UNREACHABLE, MESSAGES[key])
     if code == "internal":
         incident = error.get("incident")
@@ -791,8 +790,7 @@ def format_status(data: dict) -> str:
     else:
         last = "なし"
     orders = data.get("orders") if isinstance(data.get("orders"), dict) else {}
-    lines = [f"mode: {display_text(data.get('mode'))} / autopilot: "
-             f"{'on' if data.get('autopilot') is True else 'off'} / kill switch: {ks}",
+    lines = [f"kill switch: {ks}",
              f"残高: {_num(data.get('balance'))} / エクイティ: {_num(data.get('equity'))}",
              f"アクティブ orders: {_num(orders.get('active'))}",
              f"直近 mission: {last}"]
@@ -2014,7 +2012,6 @@ _STOP_REASON_TEXT = {
     "stopped": "停止の要求により終了しました",
     "consecutive_failures": "mission が連続して失敗したため終了しました",
     "resource_exhausted": "利用枠などの上限で mission を続けられないため終了しました",
-    "autopilot": "autopilot 中のため終了しました",
     "shutdown": "daemon の停止により終了しました",
 }
 
@@ -2086,7 +2083,7 @@ def _improve_end_text(job_id: str, job: dict) -> str:
     if state == "shutdown":
         return f"job {job_id}: {_STOP_REASON_TEXT['shutdown']}{done_runs}"
     code = job.get("result_code")
-    why = (MESSAGES[code] if code in ("autopilot_restricted", "unavailable")
+    why = (MESSAGES[code] if code == "unavailable"
            else error_text(code if isinstance(code, str) else None))
     return f"job {job_id}: improve を続けられませんでした: {why}{done_runs}"
 

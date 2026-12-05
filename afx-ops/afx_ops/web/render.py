@@ -120,10 +120,10 @@ def _nav(current: str | None) -> str:
         for path, label in _NAV_LABELS.items()) + "</nav>"
 
 # 真のとき強調する status の field と class
-_EMPHASIS = {"kill_switch": "danger", "autopilot": "warn"}
+_EMPHASIS = {"kill_switch": "danger"}
 
 # server DTO の新 field を表示面へ自動的に広げないための allowlist。
-STATUS_FIELDS = frozenset({"mode", "autopilot", "kill_switch", "equity", "balance", "orders",
+STATUS_FIELDS = frozenset({"kill_switch", "equity", "balance", "orders",
                            "mission", "health", "data"})
 # 承認待ちの表の列。表示してよい項目の唯一の定義 (列の並びがそのまま表の並び)
 _APPROVAL_COLUMNS = ("id", "kind", "name", "created_at", "content_hash")
@@ -227,9 +227,9 @@ def _page(title: str, body: str, tz: str | None = None, *, current: str | None =
 
 # Status の概要の群と、群の中の並び。allowlist (STATUS_FIELDS) と同じ集合を並べる
 STATUS_GROUPS = (
-    ("安全", ("kill_switch", "health", "autopilot")),
+    ("安全", ("kill_switch", "health")),
     ("資金", ("equity", "balance")),
-    ("稼働", ("mode", "mission", "data", "orders")),
+    ("稼働", ("mission", "data", "orders")),
 )
 
 
@@ -256,10 +256,7 @@ def _status_cards(data: Mapping[str, object]) -> tuple[str, set[str]]:
 
     marked("kill_switch", marks.classify_kill_switch, "kill switch", hide_when_ok=True)
     marked("health", marks.classify_health, "health", hide_when_ok=True)
-    marked("autopilot", marks.classify_autopilot, "autopilot", hide_when_ok=False)
-    if type(data.get("autopilot")) is bool:
-        covered.add("autopilot")
-    for key in ("mode", "equity", "balance"):
+    for key in ("equity", "balance"):
         label, value = _scalar_card(data, key)
         items.append((label, value))
         if value:

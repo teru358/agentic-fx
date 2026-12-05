@@ -85,8 +85,6 @@ class Endpoint:
     scope: Scope
     mutating: bool
     idempotent: bool = False
-    # autopilot 中に API から呼べない変更 (§5)。シェルには従来どおり掛けない。
-    autopilot_restricted: bool = False
 
 
 class PolicyProjectionUnknown(RuntimeError):
@@ -177,38 +175,27 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("job_get", "GET /v1/jobs/{id}", Scope.JOBS_OWN, False),
     Endpoint("events", "GET /v1/events", Scope.EVENTS_READ, False),
     Endpoint("ask", "POST /v1/asks", Scope.OPERATE, True, idempotent=True),
-    Endpoint("data_resume", "POST /v1/data/resume", Scope.LOCAL_GUARD, True,
-             autopilot_restricted=True),
-    Endpoint("approve", "POST /v1/approvals/{id}/approve", Scope.DECIDE, True,
-             autopilot_restricted=True),
+    Endpoint("data_resume", "POST /v1/data/resume", Scope.LOCAL_GUARD, True),
+    Endpoint("approve", "POST /v1/approvals/{id}/approve", Scope.DECIDE, True),
     Endpoint("reject", "POST /v1/approvals/{id}/reject", Scope.DECIDE, True),
-    Endpoint("retry", "POST /v1/approvals/{id}/retry", Scope.DECIDE, True,
-             autopilot_restricted=True),
-    Endpoint("killswitch_reset", "POST /v1/killswitch/reset", Scope.LOCAL_GUARD, True,
-             autopilot_restricted=True),
+    Endpoint("retry", "POST /v1/approvals/{id}/retry", Scope.DECIDE, True),
+    Endpoint("killswitch_reset", "POST /v1/killswitch/reset", Scope.LOCAL_GUARD, True),
     Endpoint("killswitch_reconcile", "POST /v1/killswitch/reconcile", Scope.LOCAL_GUARD, True),
     Endpoint("killswitch_rebase_preview", "GET /v1/killswitch/rebase-preview",
              Scope.LOCAL_GUARD, False),
-    Endpoint("killswitch_rebase", "POST /v1/killswitch/rebase", Scope.LOCAL_GUARD, True,
-             autopilot_restricted=True),
+    Endpoint("killswitch_rebase", "POST /v1/killswitch/rebase", Scope.LOCAL_GUARD, True),
     Endpoint("reflection_retry", "POST /v1/reflections/{order_id}/retry", Scope.OPERATE, True,
-             idempotent=True, autopilot_restricted=True),
-    Endpoint("improve", "POST /v1/improve/runs", Scope.IMPROVE_RUN, True, idempotent=True,
-             autopilot_restricted=True),
-    Endpoint("backlog_add", "POST /v1/backlog", Scope.OPERATE, True, idempotent=True,
-             autopilot_restricted=True),
+             idempotent=True),
+    Endpoint("improve", "POST /v1/improve/runs", Scope.IMPROVE_RUN, True, idempotent=True),
+    Endpoint("backlog_add", "POST /v1/backlog", Scope.OPERATE, True, idempotent=True),
     Endpoint("backlog_list", "GET /v1/backlog", Scope.GUIDANCE_READ, False),
-    Endpoint("backlog_reject", "POST /v1/backlog/{id}/reject", Scope.OPERATE, True,
-             autopilot_restricted=True),
-    Endpoint("backlog_reopen", "POST /v1/backlog/{id}/reopen", Scope.OPERATE, True,
-             autopilot_restricted=True),
-    Endpoint("backlog_note", "POST /v1/backlog/{id}/note", Scope.OPERATE, True,
-             autopilot_restricted=True),
-    Endpoint("policy", "POST /v1/policy", Scope.OPERATE, True, idempotent=True,
-             autopilot_restricted=True),
+    Endpoint("backlog_reject", "POST /v1/backlog/{id}/reject", Scope.OPERATE, True),
+    Endpoint("backlog_reopen", "POST /v1/backlog/{id}/reopen", Scope.OPERATE, True),
+    Endpoint("backlog_note", "POST /v1/backlog/{id}/note", Scope.OPERATE, True),
+    Endpoint("policy", "POST /v1/policy", Scope.OPERATE, True, idempotent=True),
     Endpoint("policy_show", "GET /v1/policy", Scope.GUIDANCE_READ, False),
     Endpoint("policy_remove", "POST /v1/policy/{id}/remove", Scope.OPERATE, True,
-             idempotent=True, autopilot_restricted=True),
+             idempotent=True),
     Endpoint("policy_reconcile", "POST /v1/policy/reconcile", Scope.OPERATE, True,
              idempotent=True),
     Endpoint("job_cancel", "POST /v1/jobs/{id}/cancel", Scope.JOBS_OWN, True),
@@ -896,17 +883,6 @@ class OpsService:
         if not self._accepting:
             raise OpsError(ErrorCode.UNAVAILABLE)
 
-    def _restricted(self, caller: Caller, endpoint: Endpoint, deadline: float) -> bool:
-        if not endpoint.autopilot_restricted or caller is ShellCaller.SHELL:
-            return False
-        return self._autopilot(deadline)
-
-    def _autopilot(self, deadline: float) -> bool:
-        if self._state_store is None:
-            return False
-        return bool(self._state_store.load(deadline=self._foreign(deadline),
-                                           stop_event=self.stop_event).autopilot)
-
     @staticmethod
     def _map_exception(exc: BaseException) -> ErrorCode | None:
         from agentic_fx.store.state import StateLockCancelled, StateLockTimeout
@@ -939,7 +915,12 @@ class OpsService:
     def _replay(self, replay: IdempotencyReplay) -> dict:
         error = replay.response.get("error")
         if isinstance(error, dict):
-            raise OpsError(ErrorCode(error["code"]))
+            try:
+                code = ErrorCode(error["code"])
+            except ValueError:
+                # 廃止した code を保存した旧い行は、固定の code で返す。
+                code = ErrorCode.FORBIDDEN
+            raise OpsError(code)
         if replay.in_flight and replay.job_id is not None:
             job = self.jobs.lookup(replay.job_id)
             state = job.state.value if job is not None else JobState.RUNNING.value
@@ -995,8 +976,6 @@ class OpsService:
             if isinstance(accepted, IdempotencyReplay):
                 return self._replay(accepted)
             try:
-                if self._restricted(caller, endpoint, deadline):
-                    raise OpsError(ErrorCode.AUTOPILOT_RESTRICTED)
                 response = action(deadline, accepted)
             except BaseException as exc:
                 if not isinstance(exc, Exception):
@@ -1045,8 +1024,7 @@ class OpsService:
                 if code is None or isinstance(exc, OpsError):
                     raise
                 raise OpsError(code) from None
-            data.update({"mode": state.mode.value, "autopilot": state.autopilot,
-                         "kill_switch": kill_switch})
+            data["kill_switch"] = kill_switch
         deploy_ops = self._deploy_ops_status(deadline)
         if deploy_ops is not None:
             data["plugin_deploy_ops"] = deploy_ops
@@ -1810,7 +1788,7 @@ class OpsService:
                 raise OpsError(ErrorCode.INVALID_STATE)
             notices = _NoticeRun()
             try:
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
                 try:
                     state = self._state_store.reset_kill_switch(
                         expected_generation, deadline=self._foreign(deadline_),
@@ -1825,7 +1803,7 @@ class OpsService:
                     # 保存に失敗してラッチは残った。解除は適用されていない。
                     raise OpsError(ErrorCode.UNAVAILABLE) from None
                 self._guard_step(notices, lambda: state)
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
             finally:
                 self._finish_notices(notices)
             return {"latched": state.kill_switch_latched,
@@ -1845,11 +1823,11 @@ class OpsService:
                 raise OpsError(ErrorCode.INVALID_STATE)
             notices = _NoticeRun()
             try:
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
                 state = self._state_store.confirm_latched(
                     deadline=self._foreign(deadline_), stop_event=self.stop_event)
                 self._guard_step(notices, lambda: state)
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
             finally:
                 self._finish_notices(notices)
             return {"latched": state.kill_switch_latched,
@@ -1884,8 +1862,6 @@ class OpsService:
         deadline = self._deadline(deadline)
         wiring = self._rebase_wiring()
         try:
-            if self._autopilot(deadline):
-                raise OpsError(ErrorCode.AUTOPILOT_RESTRICTED)
             with self._ops_lane(deadline):
                 state, marker = None, False
                 if wiring is not None:
@@ -1974,8 +1950,6 @@ class OpsService:
         state = guard.state
         if state is None or guard.marker_pending:
             raise OpsError(rebase_service.error_code_name("state_unavailable"))
-        if state.autopilot:
-            raise OpsError(ErrorCode.AUTOPILOT_RESTRICTED)
         instant: list[datetime] = []
 
         def check_budget() -> None:
@@ -2036,11 +2010,11 @@ class OpsService:
 
     # ------------------------------------------------ kill switch の通知 sweep
 
-    def _current_state(self):
-        """marker を投影した現 state (利用者へ示す安全側の値)。"""
+    def _current_state(self, deadline: float | None = None):
+        """marker を投影した現 state (利用者へ示す安全側の値)。期限は要求の期限に従う。"""
         if self._state_store is None:
             raise RuntimeError("guard_state_unavailable")
-        return self._state_store.load(deadline=self._foreign(self._deadline(None)),
+        return self._state_store.load(deadline=self._foreign(self._deadline(deadline)),
                                       stop_event=self.stop_event)
 
     def _guard_step(self, run: _NoticeRun, get_state: Callable[[], object]) -> int:
@@ -2273,8 +2247,6 @@ class OpsService:
             try:
                 if self._improve_supervisor is None:
                     raise OpsError(ErrorCode.INVALID_STATE)
-                if self._restricted(principal, endpoint, deadline):
-                    raise OpsError(ErrorCode.AUTOPILOT_RESTRICTED)
                 if repeat:
                     job = self._enqueue_repeat(principal, actor, job_id, accepted.audit_id,
                                                duration_sec, max_runs, holder,
@@ -2356,12 +2328,11 @@ class OpsService:
                        deadline_at: str) -> Callable[[Job], dict]:
         def run(job: Job) -> dict:
             try:
-                # 開始前の autopilot / daemon 停止の判定は controller が行い、通常の停止として終える。
+                # 開始前の daemon 停止の判定は controller が行い、通常の停止として終える。
                 outcome = self._improve_supervisor.submit_repeat(
                     duration_sec=duration_sec, max_runs=max_runs, comment_holder=holder,
                     on_progress=lambda patch: self.jobs.update_result(job, patch),
                     cancel_event=job.cancel_event,
-                    autopilot_check=lambda: self._autopilot_recheck(job),
                     monotonic=self._monotonic, deadline_mono=deadline_mono,
                     deadline_at=deadline_at)
                 return {"stop_reason": outcome.stop_reason, "runs": outcome.runs,
@@ -2372,10 +2343,6 @@ class OpsService:
         return run
 
     def _precheck_improve(self, job: Job) -> None:
-        # 開始直前に StateStore の flock 内で autopilot を読み直す (§5)。
-        if job.authenticated_principal is not ShellCaller.SHELL \
-                and self._autopilot_at_start(job):
-            raise OpsError(ErrorCode.AUTOPILOT_RESTRICTED)
         if self.stop_event.is_set():
             raise OpsError(ErrorCode.UNAVAILABLE)
 
@@ -2463,22 +2430,6 @@ class OpsService:
             "job_kind": job.kind, "state": job.state.value,
             "result_code": "ok" if job.state is JobState.DONE else job.error_code})
 
-    def _autopilot_at_start(self, job: Job) -> bool:
-        if self._state_store is None:
-            return False
-        return bool(self._state_store.autopilot_at_start(
-            deadline=self._foreign(job.deadline_mono), stop_event=self.stop_event))
-
-    def _autopilot_recheck(self, job: Job) -> bool:
-        """繰り返しの mission ごとの開始前確認。受理から時間が経つので、呼ぶたびに
-        新しい期限で読む。読めなければ例外のまま伝え (mission を始めない)、
-        対話シェルは制限しない。"""
-        if self._state_store is None or job.authenticated_principal is ShellCaller.SHELL:
-            return False
-        deadline = self._monotonic() + self.limits.request_deadline_seconds
-        return bool(self._state_store.autopilot_at_start(
-            deadline=self._foreign(deadline), stop_event=self.stop_event))
-
     # ------------------------------------------------------------- decisions
 
     def approve(self, principal: Caller, approval_id: int, payload_sha256: str, *,
@@ -2524,8 +2475,6 @@ class OpsService:
                                     key=None, job_id=job_id, asserted_actor=actor)
             try:
                 self._preflight_decision(self._conn, approval_id, kind, digest)
-                if self._restricted(caller, endpoint, deadline):
-                    raise OpsError(ErrorCode.AUTOPILOT_RESTRICTED)
                 action = self._decision_action(kind, approval_id, digest, reason,
                                                _decided_by(caller))
                 job = self.jobs.enqueue_decision(
@@ -2687,12 +2636,6 @@ class OpsService:
         if self._monotonic() >= job.deadline_mono:
             raise OpsError(ErrorCode.REQUEST_TIMEOUT)
         with self._decide_lane(job.deadline_mono):
-            # 開始直前に StateStore の flock 内で autopilot を読み直す。切替が先なら
-            # ここで止まり、ここが先なら切替前に始まった決定として終端まで進む。
-            if job.kind in ("approve", "retry") \
-                    and job.authenticated_principal is not ShellCaller.SHELL \
-                    and self._autopilot_at_start(job):
-                raise OpsError(ErrorCode.AUTOPILOT_RESTRICTED)
             return job.action(job)
 
     def _close_decision(self, job: Job, state: JobState, error_code: str | None) -> None:

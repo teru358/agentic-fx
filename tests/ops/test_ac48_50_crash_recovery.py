@@ -19,7 +19,7 @@ from agentic_fx.plugin import switch
 from agentic_fx.store import backlog
 
 from .conftest import APPROVER, OPERATOR, digest_of
-from .test_ac13_23_backlog_and_autopilot import _closed_order
+from .test_ac13_23_backlog_and_reads import _closed_order
 
 CHILD = Path(__file__).with_name("_crash_child.py")
 ATTEMPT_AT = "2026-10-05T00:00:00+00:00"

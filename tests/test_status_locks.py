@@ -423,10 +423,10 @@ def _state_root(tmp_path, text, **kwargs):
 
 @pytest.mark.parametrize("lock", [False, True])
 @pytest.mark.parametrize("case,text,marker,expected", [
-    ("clear", state_json("learning"), False, ("learning", "clear")),
-    ("latched", state_json("trading", latched=True), False, ("trading", "latched")),
-    ("reset marker", state_json("learning"), True, ("learning", "latched")),
-    ("corrupt", "{broken", False, ("unavailable", "unavailable")),
+    ("clear", state_json(), False, "clear"),
+    ("latched", state_json(latched=True), False, "latched"),
+    ("reset marker", state_json(), True, "latched"),
+    ("corrupt", "{broken", False, "unavailable"),
 ])
 def test_state_reader_values(tmp_path, lock, case, text, marker, expected):
     root = _state_root(tmp_path, text, lock=lock, reset_marker=marker)
@@ -437,9 +437,9 @@ def test_state_reader_values(tmp_path, lock, case, text, marker, expected):
 def test_state_reader_missing_state_reports_defaults_without_a_lock_file(tmp_path):
     root = _root(tmp_path)
     (root / "data" / "state").mkdir(parents=True)
-    assert status.read_state(root) == ("learning", "clear")
+    assert status.read_state(root) == "clear"
     assert not list((root / "data" / "state").iterdir())
-    assert status.read_state(tmp_path / "nowhere") == ("learning", "clear")
+    assert status.read_state(tmp_path / "nowhere") == "clear"
     assert not (tmp_path / "nowhere").exists()
 
 
@@ -448,14 +448,14 @@ def test_state_reader_corrupt_values_never_pass_through(tmp_path):
                                    '{"mode":"learning","kill_switch_latched":"no"}', "[]", "")):
         root = tmp_path / f"r{number}"
         write_state(root, text)
-        assert status.read_state(root) == ("unavailable", "unavailable")
+        assert status.read_state(root) == "unavailable"
 
 
 def test_state_reader_does_not_create_the_lock_file_and_leaves_the_tree_alone(tmp_path):
     root = _state_root(tmp_path, state_json())
     before = manifest(root)
 
-    assert status.read_state(root) == ("learning", "clear")
+    assert status.read_state(root) == "clear"
 
     assert manifest(root) == before
     assert not (root / "data" / "state" / "app_state.json.lock").exists()
@@ -482,14 +482,14 @@ def test_state_reader_waits_fifty_milliseconds_per_try_for_one_second_in_total(t
     with held_by_other_process(lock, fcntl.LOCK_EX):
         result = status.read_state(root, sleep=clock.sleep, monotonic=clock.monotonic)
 
-    assert result == ("unavailable", "unavailable")
+    assert result == "unavailable"
     assert clock.sleeps and set(clock.sleeps) == {0.05}
     assert 0.95 <= sum(clock.sleeps) <= 1.05
     assert 19 <= len(clock.sleeps) <= 21
 
 
 def test_state_reader_gets_the_value_when_the_writer_releases_inside_the_window(tmp_path):
-    root = _state_root(tmp_path, state_json("trading"), lock=True)
+    root = _state_root(tmp_path, state_json(), lock=True)
     lock = root / "data" / "state" / "app_state.json.lock"
     clock = _Clock()
     holder = held_by_other_process(lock, fcntl.LOCK_EX)
@@ -503,7 +503,7 @@ def test_state_reader_gets_the_value_when_the_writer_releases_inside_the_window(
             holder.__exit__(None, None, None)
 
     try:
-        assert status.read_state(root, sleep=sleep, monotonic=clock.monotonic) == ("trading", "clear")
+        assert status.read_state(root, sleep=sleep, monotonic=clock.monotonic) == "clear"
     finally:
         if not released:
             holder.__exit__(None, None, None)
@@ -524,7 +524,7 @@ def test_main_continues_with_an_unavailable_state_when_the_state_lock_is_held(tm
     out = capsys.readouterr().out
     assert rc == 1
     assert "instance: free" in out
-    assert "state: mode=unavailable kill_switch=unavailable" in out
+    assert "state: kill_switch=unavailable" in out
     assert "setup: ok" in out and "settings: ok" in out
     assert out.rstrip("\n").splitlines()[-2] == NOTE
 
@@ -542,7 +542,7 @@ def test_state_store_load_and_shared_are_never_called(tmp_path, monkeypatch, cap
 
     assert status.main(root, run=make_run()) == 0
     assert calls == []
-    assert "state: mode=learning kill_switch=clear" in capsys.readouterr().out
+    assert "state: kill_switch=clear" in capsys.readouterr().out
 
 
 def _recording_open(monkeypatch_ctx):
@@ -627,7 +627,7 @@ def test_a_second_process_can_take_the_exclusive_instance_lock_while_state_is_re
 
 def _spy_state(monkeypatch):
     calls = []
-    monkeypatch.setattr(status, "read_state", lambda *a, **k: calls.append(1) or ("learning", "clear"))
+    monkeypatch.setattr(status, "read_state", lambda *a, **k: calls.append(1) or "clear")
     return calls
 
 
@@ -641,7 +641,7 @@ def test_missing_instance_lock_is_unknown_and_the_state_reader_is_not_called(tmp
     assert calls == []
     assert rc == 0
     assert "instance: unknown" in out.splitlines()
-    assert "state: mode=unavailable kill_switch=unavailable" in out
+    assert "state: kill_switch=unavailable" in out
     assert NOTE in out.splitlines()
     assert not (root / "data" / "instance.lock").exists()
 

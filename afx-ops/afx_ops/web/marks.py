@@ -138,14 +138,6 @@ def classify_health(raw: object) -> Verdict:
     return _UNKNOWN
 
 
-def classify_autopilot(raw: object) -> Verdict:
-    if raw is True:
-        return WARN, "ON"
-    if raw is False:
-        return NEUTRAL, "OFF"
-    return _UNKNOWN
-
-
 def classify_data(raw: object) -> Verdict:
     return classify_word(DATA_STATES, raw.get("state") if type(raw) is dict else None)
 

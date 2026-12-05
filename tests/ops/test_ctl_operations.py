@@ -17,7 +17,7 @@ def test_status_is_formatted_like_the_shell(ctl_api):
     rc, out, err = run_ctl(ctl_api.env.root, ["status"])
     assert rc == 0, err
     assert out.splitlines()[:2] == ["表示 tz: UTC (+00:00)",
-                                    "mode: learning / autopilot: off / kill switch: ok"]
+                                    "kill switch: ok"]
 
 
 def test_whoami_as_approver(ctl_api):
