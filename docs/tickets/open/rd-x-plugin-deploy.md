@@ -1,0 +1,46 @@
+---
+id: rd-x-plugin-deploy
+title: plugin 配備まわり (再ロック・命名・切替の整理)
+status: 設計待ち
+priority: 中
+kind: 保守
+opened: 2026-12-05
+closed: null
+related: []
+---
+# [rd-x-plugin-deploy] plugin 配備まわり (再ロック・命名・切替の整理)
+
+**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+
+## 現象
+
+目的: plugin の更新時再ロック、命名・引退・保有上限、切替・巻戻しの収束と検査を一本で扱う。
+
+含む差分 ID と要点 (出典: 差分表):
+- 正本の差分表 (B1〜B13) には無い実務上の束。個別の内容は下の吸収元を参照
+
+前提の束: なし
+
+危険: 個別の吸収元の注記に従う
+
+正本の節: §10.3、§9.3 (docs/superpowers/specs/2026-12-05-agentic-fx-canonical-design.md)
+
+吸収したチケット (8 件、各 id と現象の要点):
+- indicator-update-dependent-relock-flow (指標更新時に依存する戦略の再ロックを手順化する): 指標が新版で承認されると、その指標を pin した戦略は pin 不一致になり、新規 signal 保存と新規エントリーが拒否される (plugin/…
+- iw-r3-unverified-residuals (iw 3 周目で未検証のまま残った 3 点): 起票 2026-09-19 (iw 3 周目で「未検証」のまま残った 3 点、`tmp/review-20260919-iw-r3/review-r3…
+- legacy-d-stage0-e (switch の resume 経路が symlink 版ディレクトリを resolve せず受理): switch.py resume 経路が .resolve() 無しで symlink 版ディレクトリを受理 (fresh 経路と非対称)。stage…
+- plugin-naming-lifecycle-policy (plugin の命名・引退・保有上限の方針 (同名更新か新名作成か)): 改善で戦略・指標を同名で更新するか新名で作るかの方針が無い。利用者から「新しく作るほうが影響が少なく版管理の必要性が薄れる」との提起 (2026-10…
+- reject-revert-without-live-classification: 起票 2026-09-20 (重要度: 低〜中、[switch-ops-hardening] 1 周目 codex terra/medium の指摘)…
+- rollback-foreign-temp-link-sweep (foreign で終端した rollback の temp symlink を sweep の対象にする): rollback が temp symlink (.<name>.link-d<op_id>) を作った後に第三者の live 変更で foreign…
+- switch-ops-code-review-r2-altitude (switch ops の重複コードや型の緩さの整理): 起票 2026-09-20 ([switch-ops-hardening] 2 周目 /code-review #3,4,6〜10、いずれも保守性で現…
+- switch-ops-r2b-low-unpinned (版ディレクトリ検証の変異 3 本が未 pin、テスト名に旧版の名残): 起票 2026-09-20 ([switch-ops-hardening] 2 周目やり直しローカル LLM、束の diff 外の既存コード、変異は未…
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-05: 起票。

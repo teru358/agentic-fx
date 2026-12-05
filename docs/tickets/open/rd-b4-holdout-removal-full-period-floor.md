@@ -1,0 +1,45 @@
+---
+id: rd-b4-holdout-removal-full-period-floor
+title: holdout 廃止と全期間の床
+status: 設計待ち
+priority: 中
+kind: 保守
+opened: 2026-12-05
+closed: null
+related: [rd-b6-v2-identity-weekly-judgment]
+---
+# [rd-b4-holdout-removal-full-period-floor] holdout 廃止と全期間の床
+
+**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+
+## 現象
+
+目的: 手動履歴整備と封印管理を減らし、評価区間を比較できるようにする。旧評価は保存する。
+
+含む差分 ID と要点 (出典: 差分表):
+- D03 (§9.1): 移動 holdout・封印・holdout gate・再走査指定を廃止。旧 holdout 記録の読取と履歴修復証跡は残す (L)
+- C15 (§9.2): 総取引数30件から pair ごと30件へ。zero-trade 除外・PF 欠値通過・平均R欠値通過を廃止し全期間の DD・頻度床を保存 (M)
+- C16 (§9.2): 候補の必要窓・参照可用性・warm-up 後の実評価区間を保存。基準線は共通区間で比較 (L)
+- C17 (§9.2): 経済指標回避帯の backtest 適用を運用者が選び評価 identity へ保存 (M、段階導入可)
+
+前提の束: B3、B6 の C18 (C17 は段階導入可)
+
+危険: 承認・評価証跡の整合に触れる。旧評価は保存する。規模 2L+2M・約15 file。
+
+正本の節: §9.1、§9.2 (docs/superpowers/specs/2026-12-05-agentic-fx-canonical-design.md)
+
+優先 (第2期): 束の定義と順序は差分整理の「一緒に入れる束」「推奨の順序」による。
+
+吸収したチケット (2 件、各 id と現象の要点):
+- gate-admission-helper (gate 検査が 3 経路で重複し drift する): (2026-09-06、設計): submit/bless/improve の 3 経路が gate チェックリストを各自再導出し drift (ma…
+- human-corridor-gate-rows-null-outcome: (中、2026-09-12 opus 調査、codex 設計 r1 I2 の副産物) 人間回廊 (`submit_candidate` / `bles…
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-05: 起票。

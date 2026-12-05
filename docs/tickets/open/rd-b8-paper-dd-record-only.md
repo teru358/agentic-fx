@@ -1,0 +1,48 @@
+---
+id: rd-b8-paper-dd-record-only
+title: paper DD の記録専用化と解除整理
+status: 設計待ち
+priority: 高
+kind: 保守
+opened: 2026-12-05
+closed: null
+related: []
+---
+# [rd-b8-paper-dd-record-only] paper DD の記録専用化と解除整理
+
+**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+
+## 現象
+
+目的: paper の reset / rebase 操作を不要にし、live 用の解除を一入口にする。paper 記録専用化と live 用解除入口整理は別の投入単位にできる。
+
+含む差分 ID と要点 (出典: 差分表):
+- A01 (§6.2): paper は DD で拒否・指値停止・取消をせず、作動記録と通知、自動仮想 HWM cut を冪等に確定 (L)
+- D01 (§6.2): paper の手動 reset/rebase・世代手入力・解除待ち案内を廃止。live 用の世代照合・HWM 会計は残す (M)
+- C04 (§6.2・9.2): replay も記録専用へ統一 (M)
+- C05 (§6.3): 将来 live 用の解除を一確認に統合し、未完印は起動時にラッチ側へ自動収束 (L)
+- C02 (§4.1・4.2): 引数なし afx ctl から状態に応じた一入口を示す (M)
+- D07 (§13.2): 非 daemon shell の候補承認・保護回復の重複経路を削除 (M)
+
+前提の束: なし (C03 の DD 分離は本束の後)
+
+危険: 会計・資金保護・回復印に触れる。単独で入れる。DD 以外の拒否と state・会計異常時の停止は残す。規模 2L+4M・約20 file。
+
+正本の節: §6.2、§6.3、§4.1、§4.2、§13.2 (docs/superpowers/specs/2026-12-05-agentic-fx-canonical-design.md)
+
+優先 (第1期): 束の定義と順序は差分整理の「一緒に入れる束」「推奨の順序」による。
+
+吸収したチケット (3 件、各 id と現象の要点):
+- ctl-guard-recovery-entry (保護の回復を afx ctl の 1 か所から番号で選べるようにする): kill switch の解除・HWM の付け直し・データ再開は、通知を読んだ運用者が `afx ctl --as approver killswit…
+- killswitch-generation-floor-on-state-recreate (state を作り直したときの kill switch 世代の再利用を防ぐ): init と wizard が既存の state を引き継ぐ契約は保ったまま、state file が無く新しく作るときだけ、既存の ops_even…
+- killswitch-latched-activity-repeats (同一 kill switch 世代で繰り返される latch activity を一件にする): open intent を同じ latched 世代で評価するたびに kill_switch_latched の activity が記録される。St…
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-05: 起票。

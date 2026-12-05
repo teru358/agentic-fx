@@ -1,0 +1,48 @@
+---
+id: rd-b10-history-auto-sync
+title: 履歴の自動同期とオンライン保守
+status: 設計待ち
+priority: 低
+kind: 保守
+opened: 2026-12-05
+closed: null
+related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-replay, live-confirmed-bars-into-history]
+---
+# [rd-b10-history-auto-sync] 履歴の自動同期とオンライン保守
+
+**状態**: 設計待ち / **優先**: 低 / **種別**: 保守
+
+## 現象
+
+目的: 履歴同期や修復のための停止・手動取得を減らす。
+
+含む差分 ID と要点 (出典: 差分表):
+- A03 (§7.4): 主 pair・参照系列を同じ有界な daemon 履歴同期へ。auto_enabled を実制御にし、保護回復取得は通常同期停止から独立 (L)
+- C09 (§7.4): holdout 外の古い穴を expired にして自動修復対象から外す扱いを変更。未完 queue 保持、部分取得を完了扱いにしない (M)
+- C10 (§7.4): 同期・import・衝突解決・時刻修復を daemon と共通の排他へ。サービス停止要件を置換 (L)
+
+前提の束: B4、B9
+
+危険: DB 排他・履歴世代・保護処理との競合に触れる。規模 2L+1M・約12 file。
+
+正本の節: §7.4 (docs/superpowers/specs/2026-12-05-agentic-fx-canonical-design.md)
+
+優先 (第3期): 束の定義と順序は差分整理の「一緒に入れる束」「推奨の順序」による。
+
+吸収したチケット (6 件、各 id と現象の要点):
+- backtest-dedup-cache: (中、[mission-abort-on-tool-budget] から分離 2026-09-08) 同一 (候補, config) の backte…
+- backtest-history-snapshot-reproducibility (履歴が変わった後も同じ入力で backtest を再現できるようにする): 評価区間の設計は run の端点と許可参照集合を固定し、1 回の gate 内の候補・guard・基準線を同じ read snapshot で読むが、…
+- history-audit-work-root-guarded-misreported (非配備版の監査で work_root を隔離の保護領域に置くと理由が worker_failed になる): audit_non_deployed_version の work_root を data/ など改善隔離の保護領域 (data/・config/・l…
+- live-storage-source-mapping-scattered: 起票 2026-09-28 (中、整理): primary → ライブ保存名 (`mt5` → `mt5-live`) の写像が 8 箇所に散在 (s…
+- mt5-import-window-before-data-start (--from がデータ開始より前だと importer が停止する): `--from` がデータ開始より前だと bridge が最古バー 1 本を要求窓外で返し importer が fail-closed で停止 (`…
+- time-repair-generalize-beyond-known-fingerprint (repair と cache 誤り行検出を他の利用者の履歴へ一般化する): v1 の repair と cache の誤り行検出はこの DB の既知 fingerprint と定数の鍵集合に限る。他の利用者の +3 固定履歴は…
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-05: 起票。

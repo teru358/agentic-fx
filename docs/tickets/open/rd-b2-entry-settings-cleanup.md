@@ -1,0 +1,51 @@
+---
+id: rd-b2-entry-settings-cleanup
+title: 純粋な入口・設定整理 (help・旧 alias・設定キー)
+status: 設計待ち
+priority: 高
+kind: 保守
+opened: 2026-12-05
+closed: null
+related: [rd-b4-holdout-removal-full-period-floor]
+---
+# [rd-b2-entry-settings-cleanup] 純粋な入口・設定整理 (help・旧 alias・設定キー)
+
+**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+
+## 現象
+
+目的: help と設定の迷いを減らす。通常は資金保護に触れない。旧設定の扱いは明示する。
+
+含む差分 ID と要点 (出典: 差分表):
+- D09 (§13.1): 旧順序 ops alias と旧サービス停止入口を機能別入口・systemd 案内へ揃える (M)
+- C23 (§13.1): 通常 help 約10項目 / 全件 help の二段へ (M、前提 D09・C02)
+- D10 (§14): 指定の廃止キーをモデル・移行・example から除去。holdout 関連2キーは B4 の動作撤去後 (M)
+- C27 (§14): example を「変えるもの」「上級・既定のまま」に分け risk・保護を上段へ (S)
+
+前提の束: D10 の holdout キーだけ B4 の後
+
+危険: 通常は資金保護に触れない。旧設定の扱いを明示する。規模 3M+1S・約7 file。
+
+正本の節: §13.1、§14 (docs/superpowers/specs/2026-12-05-agentic-fx-canonical-design.md)
+
+優先 (第1期): 束の定義と順序は差分整理の「一緒に入れる束」「推奨の順序」による。
+
+吸収したチケット (8 件、各 id と現象の要点):
+- ctl-improve-return-on-accept (afx ctl improve は受理で返り、完了を待たない): `afx ctl improve` が job 受理後に完了を 45 秒待ち、「待ち時間の上限に達しました… state=running」で終わる (…
+- help-and-settings-example-two-tier (help と設定例を「普段使う」と「全部・上級」の 2 段に分ける): CLI は 73 操作、settings example は末端 147 キーあり、運用者が把握しきれない。7 週の操作台帳で実績のある形は約 20、…
+- improve-add-quotes (improve add がクォートを剥がさず表示が崩れる): cosmetic: `improve add` がクォートを剥がさない (`commands.py:189`)。[sweep-empty-dirs] …
+- improve-add-tokenizer-collapses-whitespace: (低、2026-09-21 設計レビュー r2): シェルの tokenizer (`line.strip().split()` → `" ".joi…
+- improve-targeted-run: (中、ユーザー要望 2026-09-12「戦略作成の準備として CLI から indicator を準備させる経路」) 現状は `improve ad…
+- legacy-e2e-model (backend を切り替えるたびにモデル名の手編集が要る): `runner.<lane>.model` が backend 非分離 — backend 切替のたびにモデル名の手編集が要る (chatgpt=co…
+- settings-hot-reload-safe-keys (設定の一部を daemon 再起動なしで反映する (安全なキーに限定)): config/settings.yaml は daemon 起動時に 1 回だけ読まれ (service.py の load_settings)、im…
+- verify-backend-isolated-via-service (隔離付きの backend 疎通確認を service 経由 (ops API / afx ctl) で提供する): 運用者の shell で叩く afx improve verify-backend は service の mission cgroup host が…
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-05: 起票。

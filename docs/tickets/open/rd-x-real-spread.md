@@ -1,0 +1,40 @@
+---
+id: rd-x-real-spread
+title: 実 spread の保持と risk gate / plugin への供給
+status: 設計待ち
+priority: 中
+kind: 保守
+opened: 2026-12-05
+closed: null
+related: []
+---
+# [rd-x-real-spread] 実 spread の保持と risk gate / plugin への供給
+
+**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+
+## 現象
+
+目的: bridge が返す実 spread を保持し、spread 込み RR の計算と plugin・判断 mission の読取に使う。spread の出所 (実測値か設定値か) は正本が未定。
+
+含む差分 ID と要点 (出典: 差分表):
+- 正本の差分表 (B1〜B13) には無い実務上の束。個別の内容は下の吸収元を参照
+
+前提の束: なし
+
+危険: 個別の吸収元の注記に従う
+
+正本の節: §6.1、§7.1 (docs/superpowers/specs/2026-12-05-agentic-fx-canonical-design.md)
+
+吸収したチケット (2 件、各 id と現象の要点):
+- plugin-sees-live-spread (plugin と判断 mission が実 spread を見られるようにする): spread が広い間に入るかどうかは戦略が判定することだが、判定の材料が渡っていない。bridge の気配応答は spread_points を返す…
+- risk‑gate-rr-uses-configured-spread (risk gate の RR 計算が設定値の spread を使い、実 spread と乖離する): risk gate は RR (リスクリワード) の計算に設定上の想定 spread を使う。実 spread が想定より大きく広がっている間 (ロー…
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-05: 起票。

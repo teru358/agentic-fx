@@ -1,0 +1,43 @@
+---
+id: rd-b12-auto-recovery-of-routine-failures
+title: 通常失敗の自動回復 (cgroup・承認・通信)
+status: 設計待ち
+priority: 高
+kind: 保守
+opened: 2026-12-05
+closed: null
+related: [rd-b6-v2-identity-weekly-judgment]
+---
+# [rd-b12-auto-recovery-of-routine-failures] 通常失敗の自動回復 (cgroup・承認・通信)
+
+**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+
+## 現象
+
+目的: cgroup 復旧・承認 retry・一時通信失敗の手作業を減らす。3件は別々に投入できる。
+
+含む差分 ID と要点 (出典: 差分表):
+- C14 (§8.3): 一度閉じると再起動まで開かない cgroup gate を、残存 worker 回収・隔離再検証後に自動再検査へ (M)
+- C21 (§10.3): 一時失敗は後退付き自動 retry、土台変更は再検証・再提出して再承認へ (L、B6 後)
+- C22 (§12.2): 一時的な provider・接続失敗を期限・鮮度内で再試行 (M)
+
+前提の束: C21 は B6 後
+
+危険: 隔離再成立と承認対象固定に触れる。
+
+正本の節: §8.3、§10.3、§12.2 (docs/superpowers/specs/2026-12-05-agentic-fx-canonical-design.md)
+
+優先 (第1期): 束の定義と順序は差分整理の「一緒に入れる束」「推奨の順序」による。
+
+吸収したチケット (1 件、各 id と現象の要点):
+- approval-retry-button-always-shown (Discord の承認カードに Retry が常に出て、未承認の依頼では承認と同じになる): afx-ops の承認カード (afx-ops/afx_ops/gate/render.py:378-384 primary_view) は Appr…
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-05: 起票。
