@@ -131,7 +131,7 @@ def test_shell_env_dispatches(tmp_path):
     """opus r1 C4: `commands.Shell` は存在しない。`Commands.dispatch` が
     動くところまで進める。"""
     cmds, conn, plugins_root = env.shell_env(tmp_path / "g")
-    assert "learning" in cmds.dispatch("status")
+    assert "kill switch" in cmds.dispatch("status")
     assert cmds.plugins_root == plugins_root
     assert cmds.settings is env.SETTINGS_FIXTURE
 
