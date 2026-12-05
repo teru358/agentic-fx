@@ -181,7 +181,7 @@ uv run afx init
    settings: <ok|missing|invalid>
    unit: afx.service=<installed|missing> active=<active|activating|deactivating|inactive|failed|unknown> linger=<enabled|disabled|unknown>
    ops: bot=<stage|missing|invalid|unavailable> web=<...> notify=<...> marker=<none|feature|invalid>
-   state: mode=<learning|trading|unavailable> kill_switch=<clear|latched|unavailable>
+   state: kill_switch=<clear|latched|unavailable>
    database: <ok|missing|unavailable>
    recent mission: <#id state at|none|unavailable>
    pending approvals: <N|unavailable>

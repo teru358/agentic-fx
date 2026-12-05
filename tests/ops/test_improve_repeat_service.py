@@ -15,7 +15,6 @@ import pytest
 
 from agentic_fx.core.improve_supervisor import RepeatResult
 from agentic_fx.ops import ErrorCode, OpsError
-from agentic_fx.ops.contracts import ShellCaller
 from agentic_fx.ops.jobs import JobState
 
 from ._improve_repeat_fake import FakeSupervisor

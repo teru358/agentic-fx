@@ -1783,7 +1783,7 @@ class OpsService:
                 raise OpsError(ErrorCode.INVALID_STATE)
             notices = _NoticeRun()
             try:
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
                 try:
                     state = self._state_store.reset_kill_switch(
                         expected_generation, deadline=self._foreign(deadline_),
@@ -1798,7 +1798,7 @@ class OpsService:
                     # 保存に失敗してラッチは残った。解除は適用されていない。
                     raise OpsError(ErrorCode.UNAVAILABLE) from None
                 self._guard_step(notices, lambda: state)
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
             finally:
                 self._finish_notices(notices)
             return {"latched": state.kill_switch_latched,
@@ -1818,11 +1818,11 @@ class OpsService:
                 raise OpsError(ErrorCode.INVALID_STATE)
             notices = _NoticeRun()
             try:
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
                 state = self._state_store.confirm_latched(
                     deadline=self._foreign(deadline_), stop_event=self.stop_event)
                 self._guard_step(notices, lambda: state)
-                self._guard_step(notices, self._current_state)
+                self._guard_step(notices, lambda: self._current_state(deadline_))
             finally:
                 self._finish_notices(notices)
             return {"latched": state.kill_switch_latched,
@@ -2005,11 +2005,11 @@ class OpsService:
 
     # ------------------------------------------------ kill switch の通知 sweep
 
-    def _current_state(self):
-        """marker を投影した現 state (利用者へ示す安全側の値)。"""
+    def _current_state(self, deadline: float | None = None):
+        """marker を投影した現 state (利用者へ示す安全側の値)。期限は要求の期限に従う。"""
         if self._state_store is None:
             raise RuntimeError("guard_state_unavailable")
-        return self._state_store.load(deadline=self._foreign(self._deadline(None)),
+        return self._state_store.load(deadline=self._foreign(self._deadline(deadline)),
                                       stop_event=self.stop_event)
 
     def _guard_step(self, run: _NoticeRun, get_state: Callable[[], object]) -> int:

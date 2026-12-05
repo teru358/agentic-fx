@@ -12,7 +12,7 @@ from agentic_fx.store import backlog
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.ops import client
 
-from .conftest import APPROVER, OPERATOR, digest_of, wait_job
+from .conftest import APPROVER, OPERATOR, wait_job
 
 
 @pytest.mark.parametrize("action", ["reject", "reopen", "note"])

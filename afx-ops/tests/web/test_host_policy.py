@@ -190,7 +190,7 @@ def test_an_unexpected_renderer_exception_is_500_not_502(method, monkeypatch):
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
-@pytest.mark.parametrize("data", [{"mode": 3}, {"mode": ["x"]}, {"jobs": "x"}])
+@pytest.mark.parametrize("data", [{"jobs": 3}, {"jobs": "x"}])
 def test_a_dict_reply_of_the_wrong_shape_is_502(method, data):
     class Odd:
         def status(self):

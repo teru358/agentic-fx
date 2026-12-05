@@ -236,7 +236,7 @@ def test_data_resume_without_outage_backend(tmp_path):
 def test_status(tmp_path):
     _, _, _, cmds = _commands(tmp_path)
     out = cmds.dispatch("status")
-    assert "learning" in out and "1,000,000" in out
+    assert "1,000,000" in out
     # F3: kill switch と orders 行の表示確認
     assert "アクティブ orders: 0" in out
     assert "ok" in out  # kill_switch_latched=False

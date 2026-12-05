@@ -169,6 +169,14 @@ def test_ac10b_state_mode_is_learning(tmp_path):
         app.close()
 
 
+def test_ac10b_unreadable_state_gives_none(monkeypatch):
+    class Broken:
+        def load(self):
+            raise OSError("state unreadable")
+
+    assert service._read_state_mode(Broken()) is None
+
+
 def test_ac26_build_app_fails_when_registration_fails(tmp_path, monkeypatch):
     _init(tmp_path)
 
@@ -262,8 +270,9 @@ def test_start_trade_events_uses_the_configured_account_currency(tmp_path):
     conn = connect(tmp_path / "data" / "agentic.db")
     from agentic_fx.store.db import init_db
     init_db(conn)
+    state = SimpleNamespace(load=lambda: SimpleNamespace())
     sink, token = service._start_trade_events(
-        tmp_path, conn, SimpleNamespace(account_currency="USD"), FixedClock(NOW))
+        tmp_path, conn, SimpleNamespace(account_currency="USD"), state, FixedClock(NOW))
     try:
         emitter = transitions._REGISTRY.get(conn)
         assert isinstance(emitter, TradeEventEmitter)

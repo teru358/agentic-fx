@@ -182,7 +182,7 @@ def assert_finished(done) -> dict:
 
 # --- route と HEAD ---------------------------------------------------------------
 
-READS = [("/", "/v1/status", b"paper"),
+READS = [("/", "/v1/status", b"1000.5"),
          ("/approvals", "/v1/approvals?status=pending&limit=20", b"ema_cross"),
          ("/approvals/7", "/v1/approvals/7", b"cd" * 32),
          ("/logs", "/v1/log?n=100", b"order none"),
@@ -408,7 +408,7 @@ def test_stopping_while_the_daemon_hangs_returns_within_the_bound(root, daemon, 
 
 SECRET_MARK = "afx-hostile-secret-51d0"
 HOSTILE = {
-    "/v1/status": {"mode": "<script>alert(1)</script>", "equity": "\"' onmouseover=alert(2)",
+    "/v1/status": {"balance": "<script>alert(1)</script>", "equity": "\"' onmouseover=alert(2)",
                    "secret_token": SECRET_MARK,
                    "health": {"status": "<b>bold</b>", "token": SECRET_MARK},
                    "orders": ["<img src=x onerror=alert(3)>"] * 500,

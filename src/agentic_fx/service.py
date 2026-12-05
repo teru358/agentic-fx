@@ -1012,7 +1012,16 @@ def _check_mission_ceilings(settings, activity) -> None:
             "cron_mission_coalesced で確認できます")
 
 
-def _start_trade_events(root: Path, conn_core, settings, clock):
+def _read_state_mode(state) -> str | None:
+    """起動時に 1 回だけ state を読めるか確かめる。読めなければ event の state_mode は None。"""
+    try:
+        state.load()
+    except Exception:  # noqa: BLE001 — 読めなければ event の state_mode は None
+        return None
+    return "learning"
+
+
+def _start_trade_events(root: Path, conn_core, settings, state, clock):
     """sink を起こし、conn_core に observer を登録する (登録はここ 1 か所だけ)。
 
     scheduler / supervisor / ops listener の起動前に呼ぶ。失敗した場合は呼び出し側が
@@ -1022,7 +1031,7 @@ def _start_trade_events(root: Path, conn_core, settings, clock):
                           busy_retry_sec=BUSY_RETRY_SEC)
     sink.start()
     try:
-        emitter = TradeEventEmitter(conn_core, sink, state_mode="learning",
+        emitter = TradeEventEmitter(conn_core, sink, state_mode=_read_state_mode(state),
                                     ccy=settings.account_currency)
         token = transitions.observe(conn_core, emitter)
     except BaseException:
@@ -1364,7 +1373,7 @@ def build_app(root: Path, *, runner: AgentRunner | None = None,
         conn_econ_write.execute("PRAGMA busy_timeout=0")
         if settings.notify.trade_events is True:
             # scheduler / supervisor / ops listener の起動前。失敗したら build_app ごと失敗させる。
-            trade_sink, trade_token = _start_trade_events(root, conn_core, settings, clock)
+            trade_sink, trade_token = _start_trade_events(root, conn_core, settings, state, clock)
         # プラン 8 (codex C-5): 前回停止時に running のまま残った mission と、
         # それが claim していた signal を同一トランザクションで回収する。
         # 既存の signals.reclaim_expired (403-407 行付近、lease ベースの
