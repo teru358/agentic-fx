@@ -358,7 +358,7 @@ def test_state_read_failure_keeps_the_returned_state_sweep(rig, caplog, monkeypa
     _latch(rig)
     _seed(rig.conn, "latched", 1, T0)
 
-    def unreadable(self):
+    def unreadable(self, deadline=None):
         raise OSError("cannot read secret-detail")
 
     monkeypatch.setattr(OpsService, "_current_state", unreadable)
