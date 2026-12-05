@@ -8,7 +8,7 @@ from afx_ops.web.request import Request, handle_request
 
 class HostileClient:
     def status(self):
-        return Reply(200, {"mode": '<script>alert("x")</script>', "equity": 1,
+        return Reply(200, {"balance": '<script>alert("x")</script>', "equity": 1,
                            "token": "secret-token", "nested": {"key": "secret"}}, None)
 
 
@@ -157,13 +157,12 @@ def test_each_pending_approval_links_to_its_detail_route():
     assert "<script>" not in page
 
 
-def test_kill_switch_and_autopilot_are_marked_by_class_only_when_on():
+def test_kill_switch_is_marked_by_class_only_when_on():
     on = handle_request(Request("GET", "/", {}), ReadClient(status={
-        "kill_switch": {"latched": True, "generation": 2}, "autopilot": True})).body.decode()
+        "kill_switch": {"latched": True, "generation": 2}})).body.decode()
     assert '<dt class="danger">kill_switch</dt><dd class="danger">' in on
-    assert "autopilot</dt>" not in on and '<span class="st warn">△ ON</span>' in on
     off = handle_request(Request("GET", "/", {}), ReadClient(status={
-        "kill_switch": {"latched": False}, "autopilot": False})).body.decode()
+        "kill_switch": {"latched": False}})).body.decode()
     # 表示の dl の中には、印の class を入れない (印はカードにだけ出る)
     assert not [dl for dl in re.findall(r"<dl>.*?</dl>", off.split("</nav>")[-1]) if "class=" in dl]
 

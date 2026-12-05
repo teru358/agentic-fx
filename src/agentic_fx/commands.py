@@ -681,9 +681,7 @@ class Commands:
                            f" since={self._when(s.kill_switch_latched_at)}")
               if s.kill_switch_latched else "ok")
         result = (f"{display_header(self._tz())}\n"
-                f"mode: {s.mode.value} / autopilot: "
-                f"{'on' if s.autopilot else 'off'} / kill switch: "
-                f"{ks}\n"
+                f"kill switch: {ks}\n"
                 f"残高: {balance:,.0f} / エクイティ: {equity:,.0f}\n"
                 f"アクティブ orders: {len(active)}\n"
                 f"直近 mission: {last}")

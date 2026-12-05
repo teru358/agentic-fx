@@ -245,24 +245,22 @@ def test_the_marker_is_placed_before_anything_else_is_written_and_removed_last(t
     assert not setup_marker_present(root)
 
 
-def test_a_rerun_does_not_reset_mode_autopilot_or_the_kill_switch(tmp_path):
+def test_a_rerun_does_not_reset_the_kill_switch(tmp_path):
     root, _ = installed_root(tmp_path)
     store = service._state_store(root)
-    store.update(initialized=True, mode=service.Mode.TRADING, autopilot=True)
+    store.update(initialized=True)
     store.update(kill_switch_latched=True)
     deps, *_ = make_deps(tmp_path)
     assert run_wizard(root, ScriptedWizardIO(responder=fresh_responder()), deps) == 0
-    state = store.load()
-    assert state.mode is service.Mode.TRADING and state.autopilot is True
-    assert state.kill_switch_latched is True
+    assert store.load().kill_switch_latched is True
 
 
-def test_a_first_run_starts_in_learning_mode_with_autopilot_off(tmp_path):
+def test_a_first_run_initializes_the_state(tmp_path):
     root = make_root(tmp_path)
     deps, *_ = make_deps(tmp_path)
     assert run_wizard(root, ScriptedWizardIO(responder=fresh_responder()), deps) == 0
     state = service._state_store(root).load()
-    assert state.initialized and state.mode is service.Mode.LEARNING and state.autopilot is False
+    assert state.initialized and state.kill_switch_latched is False
 
 
 def test_the_marker_is_left_when_the_database_transaction_fails(tmp_path, monkeypatch):

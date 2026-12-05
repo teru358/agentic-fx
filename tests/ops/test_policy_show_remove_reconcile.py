@@ -319,25 +319,3 @@ def test_unmanaged_lines_exclude_valid_managed_blocks_and_blank_lines(tmp_path):
                      b"\n")
 
     assert policy_projection.unmanaged_policy_lines(path) == [(2, "- hand")]
-
-
-@pytest.mark.parametrize("endpoint,allowed", [("policy_reconcile", True), ("policy", False),
-                                              ("policy_remove", False)])
-def test_policy_autopilot_restriction_is_pinned_per_endpoint(ops_env, endpoint, allowed):
-    service = ops_env.service()
-    service.add_policy(OPERATOR, "seed", "directive")
-    ops_env.state.update(kill_switch_latched=True)
-    ops_env.state.update(autopilot=True)
-    calls = {
-        "policy_reconcile": lambda: service.reconcile_policy(OPERATOR, "k"),
-        "policy": lambda: service.add_policy(OPERATOR, "k", "second"),
-        "policy_remove": lambda: service.remove_policy(OPERATOR, "k", 1),
-    }
-
-    if allowed:
-        assert calls[endpoint]()["projection"]["status"] == "ok"
-    else:
-        with pytest.raises(OpsError) as raised:
-            calls[endpoint]()
-        assert raised.value.code is ErrorCode.AUTOPILOT_RESTRICTED
-        assert ops_env.conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0] == 1

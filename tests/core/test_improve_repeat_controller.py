@@ -95,14 +95,13 @@ def test_submit_manual_still_reraises(env):
 def test_first_run_starts_even_if_the_deadline_has_already_passed(env):
     sup, loop, mono, _ = make(env, [OK])
     rep = Repeat(sup, mono=mono, duration_sec=60)
-    calls = []
 
-    def autopilot():
-        calls.append(1)
-        mono.advance(500)
-        return False
+    class AdvancingEvent(threading.Event):
+        def is_set(self):
+            mono.advance(500)
+            return False
 
-    rep.autopilot = autopilot
+    rep.cancel = AdvancingEvent()
     res = rep.run()
     assert (res.runs, res.stop_reason) == (1, "deadline")
     assert len(loop.prepared) == 1
@@ -117,41 +116,19 @@ def test_long_first_mission_completes_and_nothing_follows(env):
 
 
 @pytest.mark.parametrize("which,reason", [
-    ("cancel", "stopped"), ("stop", "shutdown"), ("autopilot", "autopilot")])
+    ("cancel", "stopped"), ("stop", "shutdown")])
 def test_stop_signals_prevent_even_the_first_run(env, which, reason):
     stop = threading.Event()
     sup, loop, mono, _ = make(env, [OK], stop=stop)
     rep = Repeat(sup, mono=mono, max_runs=3)
     if which == "cancel":
         rep.cancel.set()
-    elif which == "stop":
-        stop.set()
     else:
-        rep.autopilot = lambda: True
+        stop.set()
     res = rep.run()
     assert (res.runs, res.stop_reason) == (0, reason)
     assert loop.prepared == []
     assert rep.patches[-1] == {"phase": "finished", "stop_reason": reason}
-
-
-def test_autopilot_is_checked_just_before_every_start_including_the_first(env):
-    sup, loop, mono, _ = make(env, [], default=OK)
-    count = []
-    rep = Repeat(sup, mono=mono, max_runs=2)
-    rep.autopilot = lambda: count.append(1) or False
-    rep.run()
-    assert len(count) >= 4  # 2 回の開始ごとに、gate の前と後で 1 回ずつ
-
-
-def test_autopilot_turning_true_while_waiting_stops_before_the_start(env):
-    sup, loop, mono, _ = make(env, [OK])
-    seq = iter([False, True])
-    rep = Repeat(sup, mono=mono, max_runs=2)
-    rep.autopilot = lambda: next(seq)
-    res = rep.run()
-    assert (res.runs, res.stop_reason) == (0, "autopilot")
-    assert loop.prepared == []
-    assert sup._manual_active is False
 
 
 # ---- AC5: 期限の判定点 ----
@@ -198,7 +175,7 @@ def test_explicit_deadline_from_acceptance_is_used_and_not_overwritten(env):
     res = sup.submit_repeat(
         duration_sec=None, max_runs=5, comment_holder=None,
         on_progress=lambda p: patches.append(dict(p)),
-        cancel_event=threading.Event(), autopilot_check=lambda: False,
+        cancel_event=threading.Event(),
         monotonic=mono, deadline_mono=mono() + 0.0,
         deadline_at="2026-10-25T03:00:00+00:00")
     assert (res.runs, res.stop_reason) == (1, "deadline")
@@ -552,7 +529,7 @@ def test_a_failing_progress_callback_does_not_stop_the_mission(env, caplog):
     with caplog.at_level(logging.DEBUG):
         res = sup.submit_repeat(
             duration_sec=None, max_runs=2, comment_holder=None, on_progress=boom,
-            cancel_event=threading.Event(), autopilot_check=lambda: False,
+            cancel_event=threading.Event(),
             monotonic=mono)
     assert res.runs == 2
     assert "SECRET-IN-PATCH" not in caplog.text
@@ -574,10 +551,11 @@ def test_the_controller_exception_is_reraised_after_cleanup(env):
     holder = ir.CommentHolder("x")
     rep = Repeat(sup, mono=mono, max_runs=5, holder=holder)
 
-    def boom():
-        raise RuntimeError("autopilot read failed")
+    class RaisingEvent(threading.Event):
+        def is_set(self):
+            raise RuntimeError("stop check failed")
 
-    rep.autopilot = boom
+    rep.cancel = RaisingEvent()
     with pytest.raises(RuntimeError):
         rep.run()
     assert holder.get() is None

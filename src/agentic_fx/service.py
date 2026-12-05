@@ -35,7 +35,7 @@ from agentic_fx.core import landlock
 from agentic_fx.core import mission_ceiling
 from agentic_fx.core import time_cutover
 from agentic_fx.core import transitions
-from agentic_fx.core.contracts import Clock, Mode, SystemClock
+from agentic_fx.core.contracts import Clock, SystemClock
 from agentic_fx.core.econ_slice_worker import CapacityMeasurer, EconSliceWorker
 from agentic_fx.core.econ_window import WindowSettings, currencies_by_pair
 from agentic_fx.analytics.econ_reaction_pass import ReactionCursor
@@ -700,23 +700,13 @@ def run_init(root: Path, *, config_file: Path | None = None) -> int:
         trade_result = _runner_check_result(settings, which="trade")
         improve_result = _runner_check_result(settings, which="improve")
 
-    # learning への切替はモード遷移ガード (§3) を通る mode コマンドのみ。
-    # init はガードの迂回路にしない: trading 中は mode/autopilot に触れない。
         write_setup_record(root, _non_interactive_record(settings, price_result,
                                                           trade_result, improve_result))
         store = _state_store(root)
-        if store.load().mode is Mode.TRADING:
-            state = store.update(initialized=True)
-            print("警告: 現在 trading モードです。init は mode/autopilot を変更しません "
-                  "(切替は mode コマンドを使用)。")
-        else:
-            state = store.update(initialized=True, mode=Mode.LEARNING,
-                                 autopilot=False)
+        store.update(initialized=True)
 
         ActivityLog(root / "logs" / "activity.log").write(
-            Category.SYSTEM, "init_completed",
-            f"pairs={settings.pairs} mode={state.mode.value} "
-            f"autopilot={'on' if state.autopilot else 'off'}")
+            Category.SYSTEM, "init_completed", f"pairs={settings.pairs}")
         remove_setup_marker(root)
         print("初期化が完了しました。`uv run afx` でサービスを起動できます。")
         return 0
@@ -1022,15 +1012,7 @@ def _check_mission_ceilings(settings, activity) -> None:
             "cron_mission_coalesced で確認できます")
 
 
-def _read_state_mode(state) -> str | None:
-    """起動時に 1 回だけ運転状態を読む。以降 observer はこの値をメモリで使う。"""
-    try:
-        return state.load().mode.value
-    except Exception:  # noqa: BLE001 — 読めなければ event の state_mode は None
-        return None
-
-
-def _start_trade_events(root: Path, conn_core, settings, state, clock):
+def _start_trade_events(root: Path, conn_core, settings, clock):
     """sink を起こし、conn_core に observer を登録する (登録はここ 1 か所だけ)。
 
     scheduler / supervisor / ops listener の起動前に呼ぶ。失敗した場合は呼び出し側が
@@ -1040,7 +1022,7 @@ def _start_trade_events(root: Path, conn_core, settings, state, clock):
                           busy_retry_sec=BUSY_RETRY_SEC)
     sink.start()
     try:
-        emitter = TradeEventEmitter(conn_core, sink, state_mode=_read_state_mode(state),
+        emitter = TradeEventEmitter(conn_core, sink, state_mode="learning",
                                     ccy=settings.account_currency)
         token = transitions.observe(conn_core, emitter)
     except BaseException:
@@ -1382,7 +1364,7 @@ def build_app(root: Path, *, runner: AgentRunner | None = None,
         conn_econ_write.execute("PRAGMA busy_timeout=0")
         if settings.notify.trade_events is True:
             # scheduler / supervisor / ops listener の起動前。失敗したら build_app ごと失敗させる。
-            trade_sink, trade_token = _start_trade_events(root, conn_core, settings, state, clock)
+            trade_sink, trade_token = _start_trade_events(root, conn_core, settings, clock)
         # プラン 8 (codex C-5): 前回停止時に running のまま残った mission と、
         # それが claim していた signal を同一トランザクションで回収する。
         # 既存の signals.reclaim_expired (403-407 行付近、lease ベースの
@@ -2450,8 +2432,7 @@ def build_splash(app: App) -> str:
     setup_section = _splash_setup_section(app)
     return (
         "=== agentic-fx ===\n"
-        f"mode: {s.mode.value} / autopilot: {'on' if s.autopilot else 'off'}"
-        f" / kill switch: {'LATCHED' if s.kill_switch_latched else 'ok'}\n"
+        f"kill switch: {'LATCHED' if s.kill_switch_latched else 'ok'}\n"
         f"{_RECONCILE_SPLASH_LINE if app.state.reconcile_marker() is not None else ''}"
         f"pairs: {', '.join(app.settings.pairs)}\n"
         f"runner: {app.settings.runner.trade.backend}"

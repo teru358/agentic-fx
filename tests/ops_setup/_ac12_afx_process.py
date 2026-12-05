@@ -37,7 +37,7 @@ class _StubOps:
     """ApiServer が呼ぶ面だけを持つ。web が読む status は固定値を返す。"""
 
     def status(self, principal, *, deadline=None):
-        return {"mode": "paper", "autopilot": "on", "equity": 1000.5,
+        return {"equity": 1000.5,
                 "kill_switch": {"latched": False, "generation": 3}}
 
     def record_rejection(self, category):

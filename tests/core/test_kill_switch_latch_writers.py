@@ -172,8 +172,6 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
         found.append((rel, scope, keys, len(node.args)))
     assert _bag(found) == _bag({
         ("src/agentic_fx/service.py", "run_init", ("initialized",), 0),
-        ("src/agentic_fx/service.py", "run_init",
-         ("autopilot", "initialized", "mode"), 0),
         ("src/agentic_fx/ops_setup/stages.py", "OpsSetup._set_stage", (), 1),
         ("src/agentic_fx/ops_setup/web_write.py", "_switch",
          ("write_principal", "write_step", "write_target"), 0),
@@ -182,8 +180,6 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
         ("src/agentic_fx/backtest/runner.py", "_auto_release_kill_switch",
          ("kill_switch_latched", "publish"), 0),
         ("src/agentic_fx/setup/wizard.py", "_commit", ("initialized",), 0),
-        ("src/agentic_fx/setup/wizard.py", "_commit",
-         ("autopilot", "initialized", "mode"), 0),
         ("src/agentic_fx/core/executor.py", "Executor._evaluate_and_execute_open",
          ("kill_switch_latched",), 0),
         # 以下は state ではない (dict / 別 store の update)

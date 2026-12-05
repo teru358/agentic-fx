@@ -641,7 +641,7 @@ def test_ac41_api_policy_through_build_app_and_listener_then_clean_stop(tmp_path
     assert _run(tmp_path, app, until=exercise) == 0
     assert results["policy"] == 200
     data = results["status"]["data"]
-    assert {"mode", "autopilot", "kill_switch", "balance", "equity", "health",
+    assert {"kill_switch", "balance", "equity", "health",
             "data"} <= set(data)
     directives = (tmp_path / "policy" / "directives.md").read_text(encoding="utf-8")
     assert directives.count("- risk small") == 1

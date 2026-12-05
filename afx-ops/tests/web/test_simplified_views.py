@@ -32,7 +32,7 @@ def _dts(page: str) -> list[str]:
     return re.findall(r"<dt[^>]*>([^<]*)</dt>", page)
 
 
-NORMAL = {"mode": "paper", "equity": 10000.5, "balance": 9990, "autopilot": False,
+NORMAL = {"equity": 10000.5, "balance": 9990,
           "kill_switch": {"generation": 3, "latched": False, "reconcile_required": False},
           "health": {"latched": False, "failures": 0}, "data": {"state": "ready"},
           "orders": {"active": 0}}
@@ -44,7 +44,7 @@ def test_normal_values_that_the_cards_show_are_not_repeated_in_the_dl():
     page = _overview(NORMAL)
     assert 'class="kpi"' in page
     keys = _dts(page)
-    for key in ("kill_switch", "health", "autopilot", "mode", "equity", "balance"):
+    for key in ("kill_switch", "health", "equity", "balance"):
         assert key not in keys, key
     assert "<h2>資金</h2>" not in page and "<h2>安全</h2>" not in page
     assert "data" in keys and "orders" in keys
@@ -61,7 +61,6 @@ def test_normal_values_that_the_cards_show_are_not_repeated_in_the_dl():
     ("health", {"latched": False}),
     ("health", {"latched": False, "failures": True}),
     ("health", {"latched": "false", "failures": 0}),
-    ("autopilot", 0), ("autopilot", "false"),
 ])
 def test_an_abnormal_unknown_or_not_card_shaped_value_keeps_its_dl_row(key, value):
     status = dict(NORMAL)

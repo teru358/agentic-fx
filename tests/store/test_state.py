@@ -2,14 +2,12 @@ import json
 
 import pytest
 
-from agentic_fx.core.contracts import Mode
 from agentic_fx.store.state import AppState, StateError, StateStore
 
 
 def test_defaults_when_missing(tmp_path):
     s = StateStore(tmp_path / "state" / "app_state.json").load()
-    assert s == AppState(initialized=False, mode=Mode.LEARNING,
-                         autopilot=False, kill_switch_latched=False)
+    assert s == AppState(initialized=False, kill_switch_latched=False)
 
 
 def test_update_roundtrip(tmp_path):
@@ -17,15 +15,14 @@ def test_update_roundtrip(tmp_path):
     store.update(initialized=True)
     s2 = StateStore(tmp_path / "app_state.json").load()
     assert s2.initialized is True
-    assert s2.mode is Mode.LEARNING
 
 
 def test_atomic_write_no_partial_file(tmp_path):
     path = tmp_path / "app_state.json"
     store = StateStore(path)
-    store.update(initialized=True, autopilot=True)
+    store.update(initialized=True)
     data = json.loads(path.read_text())
-    assert data["autopilot"] is True
+    assert data["initialized"] is True
     assert not list(tmp_path.glob("*.tmp"))
 
 
@@ -38,11 +35,10 @@ def test_unknown_field_rejected(tmp_path):
         pass
 
 
-def test_load_rejects_string_false_autopilot(tmp_path):
+def test_load_rejects_string_false_kill_switch_latched(tmp_path):
     path = tmp_path / "app_state.json"
     path.write_text(json.dumps({
-        "initialized": True, "mode": "learning",
-        "autopilot": "false", "kill_switch_latched": False,
+        "initialized": True, "kill_switch_latched": "false",
     }))
     with pytest.raises(StateError):
         StateStore(path).load()
@@ -51,28 +47,37 @@ def test_load_rejects_string_false_autopilot(tmp_path):
 def test_load_rejects_string_false_initialized(tmp_path):
     path = tmp_path / "app_state.json"
     path.write_text(json.dumps({
-        "initialized": "false", "mode": "learning",
-        "autopilot": False, "kill_switch_latched": False,
+        "initialized": "false", "kill_switch_latched": False,
     }))
     with pytest.raises(StateError):
         StateStore(path).load()
 
 
-def test_load_rejects_bogus_mode(tmp_path):
+def test_load_ignores_legacy_mode_and_autopilot_even_when_invalid(tmp_path):
     path = tmp_path / "app_state.json"
     path.write_text(json.dumps({
         "initialized": True, "mode": "bogus",
-        "autopilot": False, "kill_switch_latched": False,
+        "autopilot": "yes", "kill_switch_latched": True,
     }))
-    with pytest.raises(StateError):
-        StateStore(path).load()
+    s = StateStore(path).load()
+    assert s == AppState(initialized=True, kill_switch_latched=True)
+
+
+def test_save_drops_legacy_mode_and_autopilot(tmp_path):
+    path = tmp_path / "app_state.json"
+    path.write_text(json.dumps({
+        "initialized": True, "mode": "trading",
+        "autopilot": True, "kill_switch_latched": False,
+    }))
+    StateStore(path).update(initialized=True)
+    assert set(json.loads(path.read_text())) == {
+        "initialized", "kill_switch_latched", "kill_switch_generation",
+        "kill_switch_latched_at"}
 
 
 def test_load_rejects_missing_key(tmp_path):
     path = tmp_path / "app_state.json"
-    path.write_text(json.dumps({
-        "initialized": True, "mode": "learning", "autopilot": False,
-    }))
+    path.write_text(json.dumps({"initialized": True}))
     with pytest.raises(StateError):
         StateStore(path).load()
 
@@ -80,8 +85,7 @@ def test_load_rejects_missing_key(tmp_path):
 def test_load_rejects_int_for_bool_field(tmp_path):
     path = tmp_path / "app_state.json"
     path.write_text(json.dumps({
-        "initialized": 1, "mode": "learning",
-        "autopilot": False, "kill_switch_latched": False,
+        "initialized": 1, "kill_switch_latched": False,
     }))
     with pytest.raises(StateError):
         StateStore(path).load()
@@ -119,7 +123,7 @@ def test_concurrent_updates_in_threads_lose_nothing(tmp_path):
         try:
             for _ in range(40):
                 barrier.wait()
-                store.update(autopilot=True)
+                store.update(initialized=True)
         except Exception as e:  # pragma: no cover
             errors.append(e)
 
@@ -136,7 +140,7 @@ def test_concurrent_updates_in_threads_lose_nothing(tmp_path):
     [t.join() for t in ts]
     assert not errors
     s = store.load()
-    assert s.autopilot is True and s.kill_switch_latched is True
+    assert s.initialized is True and s.kill_switch_latched is True
 
 
 def test_update_holds_lock_across_read_modify_write(tmp_path):
@@ -155,7 +159,7 @@ def test_update_holds_lock_across_read_modify_write(tmp_path):
         return s
 
     store._load_unlocked = slow_load
-    t = threading.Thread(target=lambda: store.update(autopilot=True))
+    t = threading.Thread(target=lambda: store.update(kill_switch_latched=True))
     t.start()
     assert inside.wait(5)
     done = threading.Event()
@@ -171,7 +175,7 @@ def test_update_holds_lock_across_read_modify_write(tmp_path):
     t.join()
     w.join()
     s = other.load()
-    assert s.autopilot is True and s.initialized is True
+    assert s.kill_switch_latched is True and s.initialized is True
 
 
 _CHILD = """
@@ -191,11 +195,11 @@ def test_concurrent_update_from_another_process_loses_nothing(tmp_path):
     procs = [subprocess.Popen([sys.executable, "-c", _CHILD, str(path)])
              for _ in range(2)]
     for _ in range(60):
-        store.update(autopilot=True)
-        store.update(mode=Mode.LEARNING)
+        store.update(initialized=True)
+        store.update(initialized=True)
     assert [p.wait(60) for p in procs] == [0, 0]
     s = store.load()
-    assert s.autopilot is True and s.initialized is True
+    assert s.initialized is True
     assert s.kill_switch_latched is True
 
 
@@ -211,7 +215,7 @@ def test_temp_names_differ_per_call_and_none_left(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "replace", spy)
     store.update(initialized=True)
-    store.update(autopilot=True)
+    store.update(initialized=True)
     assert len(names) == 2 and names[0] != names[1]
     assert "app_state.tmp" not in names
     assert not list(tmp_path.glob("*.tmp"))
@@ -228,7 +232,7 @@ def test_failed_write_keeps_original_and_leaves_no_temp(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "fsync", boom)
     with pytest.raises(OSError):
-        store.update(autopilot=True)
+        store.update(initialized=True)
     monkeypatch.undo()
     assert path.read_bytes() == before
     assert not [p for p in tmp_path.iterdir()
@@ -318,8 +322,7 @@ def test_reset_when_not_latched_raises_and_writes_nothing(tmp_path):
 
 def test_legacy_state_file_without_generation_keys_loads(tmp_path):
     path = tmp_path / "app_state.json"
-    path.write_text(json.dumps({"initialized": True, "mode": "learning",
-                                "autopilot": False,
+    path.write_text(json.dumps({"initialized": True,
                                 "kill_switch_latched": True}))
     s = StateStore(path).load()
     assert s.kill_switch_generation == 0
@@ -345,7 +348,7 @@ def test_generation_keys_roundtrip_through_file(tmp_path):
 ])
 def test_wrong_type_generation_keys_fail_closed(tmp_path, key, bad):
     path = tmp_path / "app_state.json"
-    raw = {"initialized": True, "mode": "learning", "autopilot": False,
+    raw = {"initialized": True,
            "kill_switch_latched": True, key: bad}
     path.write_text(json.dumps(raw))
     with pytest.raises(StateError):
@@ -375,7 +378,7 @@ def test_reset_holds_lock_across_read_modify_write(tmp_path):
     done = threading.Event()
 
     def writer():
-        other.update(autopilot=True)
+        other.update(initialized=True)
         done.set()
 
     w = threading.Thread(target=writer)
@@ -385,7 +388,7 @@ def test_reset_holds_lock_across_read_modify_write(tmp_path):
     t.join()
     w.join()
     s = other.load()
-    assert s.autopilot is True and s.kill_switch_latched is False
+    assert s.initialized is True and s.kill_switch_latched is False
 
 
 def test_lock_is_released_after_failed_update_even_if_exception_is_kept(
@@ -400,7 +403,7 @@ def test_lock_is_released_after_failed_update_even_if_exception_is_kept(
 
     monkeypatch.setattr(os, "replace", boom)
     with pytest.raises(OSError) as ei:  # ei が traceback (= frame) を保持する
-        store.update(autopilot=True)
+        store.update(initialized=True)
     monkeypatch.undo()
     done = threading.Event()
 
@@ -425,7 +428,7 @@ def test_failed_replace_propagates_and_keeps_original(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "replace", boom)
     with pytest.raises(OSError):
-        store.update(autopilot=True)
+        store.update(initialized=True)
     monkeypatch.undo()
     assert path.read_bytes() == before
 
@@ -460,12 +463,12 @@ def test_latched_at_is_utc_even_if_clock_is_not(tmp_path):
 def test_updates_not_latching_the_switch_leave_generation_alone(tmp_path):
     store = StateStore(tmp_path / "app_state.json",
                        clock=_FixedClock(LATCH_TIME))
-    s = store.update(autopilot=True)
+    s = store.update(initialized=True)
     assert (s.kill_switch_generation, s.kill_switch_latched_at) == (0, None)
     s = store.update(kill_switch_latched=False)  # ラッチしていない所への False
     assert (s.kill_switch_generation, s.kill_switch_latched_at) == (0, None)
     store.update(kill_switch_latched=True)
-    s = store.update(autopilot=False)  # ラッチ中の無関係な更新
+    s = store.update(initialized=False)  # ラッチ中の無関係な更新
     assert (s.kill_switch_generation, s.kill_switch_latched_at) == (
         1, "2026-10-03T08:00:00+00:00")
 
@@ -786,7 +789,7 @@ def test_confirm_latched_keeps_marker_when_the_rewrite_fails(
 def test_confirm_latched_without_marker_writes_nothing(tmp_path):
     path = tmp_path / "app_state.json"
     store = StateStore(path)
-    store.update(autopilot=True)
+    store.update(initialized=True)
     before = path.stat().st_mtime_ns
     assert store.confirm_latched().kill_switch_latched is False
     assert path.stat().st_mtime_ns == before
@@ -859,7 +862,7 @@ def test_saved_file_keeps_umask_permissions_and_existing_mode(tmp_path):
         store.update(initialized=True)
         assert (path.stat().st_mode & 0o777) == 0o644
         os.chmod(path, 0o640)
-        store.update(autopilot=True)
+        store.update(initialized=True)
         assert (path.stat().st_mode & 0o777) == 0o640
     finally:
         os.umask(old)

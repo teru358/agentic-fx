@@ -400,14 +400,13 @@ def test_a_failed_improve_exchange_is_verify_failed_not_a_connection_error(tmp_p
     assert improve["result"] == "failed" and improve["reason_code"] == "verify_failed"
 
 
-def test_a_state_that_is_not_initialized_is_reset_even_when_its_mode_is_trading(tmp_path):
+def test_a_state_that_is_not_initialized_becomes_initialized(tmp_path):
     root = make_root(tmp_path)
     store = service._state_store(root)
-    store.update(initialized=False, mode=service.Mode.TRADING, autopilot=True)
+    store.update(initialized=False)
     deps, *_ = make_deps(tmp_path)
     assert run_wizard(root, ScriptedWizardIO(responder=fresh_responder()), deps) == 0
-    state = store.load()
-    assert state.initialized and state.mode is service.Mode.LEARNING and state.autopilot is False
+    assert store.load().initialized
 
 
 def test_a_relative_codex_path_is_asked_again_and_the_current_value_is_confirmed_as_unchanged(tmp_path, home):

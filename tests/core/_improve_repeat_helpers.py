@@ -209,13 +209,12 @@ class Repeat:
     """`submit_repeat` の呼び出しをまとめる。"""
 
     def __init__(self, sup, *, mono=None, duration_sec=None, max_runs=None,
-                 holder=None, autopilot=lambda: False, cancel=None):
+                 holder=None, cancel=None):
         self.sup = sup
         self.mono = mono or Mono()
         self.duration_sec = duration_sec
         self.max_runs = max_runs
         self.holder = holder
-        self.autopilot = autopilot
         self.cancel = cancel or threading.Event()
         self.patches = []
 
@@ -226,8 +225,7 @@ class Repeat:
         return self.sup.submit_repeat(
             duration_sec=self.duration_sec, max_runs=self.max_runs,
             comment_holder=self.holder, on_progress=self.on_progress,
-            cancel_event=self.cancel, autopilot_check=lambda: self.autopilot(),
-            monotonic=self.mono)
+            cancel_event=self.cancel, monotonic=self.mono)
 
 
 def fake_waits(sup, mono):

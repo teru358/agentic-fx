@@ -153,7 +153,7 @@ def test_ctl_status_starts_with_the_zone_and_offset(tokyo_api):
     assert rc == 0, err
     lines = out.splitlines()
     assert lines[0] == "表示 tz: Asia/Tokyo (+09:00)"
-    assert lines[1] == "mode: learning / autopilot: off / kill switch: ok"
+    assert lines[1] == "kill switch: ok"
 
 
 def test_ctl_status_warns_when_the_zone_is_an_abbreviation_and_keeps_its_fixed_offset(est_api):
@@ -165,7 +165,7 @@ def test_ctl_status_warns_when_the_zone_is_an_abbreviation_and_keeps_its_fixed_o
     assert lines[0] == "表示 tz: EST (-05:00)"
     assert lines[1].startswith("警告: display_timezone 'EST' は地域名ではありません。")
     assert "America/New_York" in lines[1]
-    assert lines[2] == "mode: learning / autopilot: off / kill switch: ok"
+    assert lines[2] == "kill switch: ok"
     # 2026-10-05 は夏時間の期間だが、略称の EST は固定の -05:00 で換算される
     _, listing, _ = run_ctl(env.root, ["approval", "list"])
     assert f"#{approval_id} kind=plugin name=sma created_at=2026-10-04 19:00:00 -05:00 " in listing

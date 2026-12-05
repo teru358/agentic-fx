@@ -11,7 +11,7 @@ from agentic_fx.ops.contracts import Principal
 from agentic_fx.store import backlog
 
 from .conftest import OPERATOR, APPROVER, wait_job
-from .test_ac13_23_backlog_and_autopilot import _closed_order
+from .test_ac13_23_backlog_and_reads import _closed_order
 
 
 class _Improve:

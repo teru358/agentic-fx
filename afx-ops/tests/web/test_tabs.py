@@ -10,7 +10,7 @@ from afx_ops.web import render, tabs
 from afx_ops.web.request import Request, handle_request
 
 STATUS = {
-    "mode": "paper", "kill_switch": {"latched": False}, "autopilot": False,
+    "kill_switch": {"latched": False},
     "health": "ok", "equity": 100, "balance": 90, "data": {"state": "ok"},
     "orders": 3, "mission": {"state": "idle"},
     "bot_health": {"state": "healthy", "alternate_push": "configured"},
@@ -86,7 +86,7 @@ def test_the_status_overview_orders_rows_by_group_not_alphabetically():
     page = get("/")[0].body.decode()
     keys = re.findall(r"<dt[^>]*>([a-z_]+)</dt>", page)
     top = [key for key in keys if key in render.STATUS_FIELDS]
-    # 平常のカードが写す autopilot・equity・balance・mode の行は出ない。健全と読めない値の行は残る
+    # 平常のカードが写す equity・balance の行は出ない。健全と読めない値の行は残る
     assert top == ["kill_switch", "health", "mission", "data", "orders"]
 
 
@@ -97,19 +97,16 @@ def test_the_group_table_and_the_allowlist_hold_the_same_keys():
 
 
 def test_a_group_without_values_has_no_heading_and_empty_values_make_no_row():
-    page = get("/", {}, Client({"mode": "paper", "mission": {"loop": "x"}, "pnl": None,
+    page = get("/", {}, Client({"mission": {"loop": "x"}, "pnl": None,
                                 "latency": ""}))[0].body.decode()
     assert headings(page) == ["稼働"]
     assert "pnl" not in page and "latency" not in page
 
 
 def test_the_emphasis_is_kept_in_the_overview():
-    status = {"kill_switch": {"latched": True}, "autopilot": True}
+    status = {"kill_switch": {"latched": True}}
     page = get("/", {}, Client(status))[0].body.decode()
     assert '<dt class="danger">kill_switch</dt><dd class="danger">' in page
-    # autopilot の注意は印 (カード) に置き換わり、行は出ない
-    assert '<dt class="warn">autopilot</dt>' not in page and "<dt>autopilot</dt>" not in page
-    assert '<span class="st warn">△ ON</span>' in page
 
 
 @pytest.mark.parametrize("path,query", [

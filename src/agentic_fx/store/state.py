@@ -1,4 +1,4 @@
-"""稼働モード・autopilot 等の状態。config でなくここに置く (設計書 §3 の構造的担保)。"""
+"""初期化済み・kill switch 等の状態。config でなくここに置く (設計書 §3 の構造的担保)。"""
 from __future__ import annotations
 
 import fcntl
@@ -13,7 +13,7 @@ from datetime import timezone
 from pathlib import Path
 from typing import Callable
 
-from agentic_fx.core.contracts import Clock, Mode, SystemClock
+from agentic_fx.core.contracts import Clock, SystemClock
 
 
 class StateError(Exception):
@@ -75,8 +75,6 @@ class StateLockCancelled(StateError):
 @dataclass(frozen=True, slots=True)
 class AppState:
     initialized: bool = False
-    mode: Mode = Mode.LEARNING
-    autopilot: bool = False
     kill_switch_latched: bool = False
     kill_switch_generation: int = 0
     kill_switch_latched_at: str | None = None
@@ -96,8 +94,8 @@ class GuardedState:
         return replace(self.state, kill_switch_latched=True)
 
 
-_BOOL_FIELDS = ("initialized", "autopilot", "kill_switch_latched")
-_REQUIRED_KEYS = ("initialized", "mode", "autopilot", "kill_switch_latched")
+_BOOL_FIELDS = ("initialized", "kill_switch_latched")
+_REQUIRED_KEYS = ("initialized", "kill_switch_latched")
 
 
 def parse_state(raw: object) -> AppState:
@@ -117,14 +115,6 @@ def parse_state(raw: object) -> AppState:
                 f"state field {key!r} must be a JSON boolean, "
                 f"got {v!r} ({type(v).__name__})")
 
-    mode_raw = raw["mode"]
-    try:
-        mode = Mode(mode_raw)
-    except ValueError:
-        raise StateError(
-            f"state field 'mode' has invalid value {mode_raw!r} "
-            f"(allowed: {[m.value for m in Mode]})") from None
-
     generation = raw.get("kill_switch_generation", 0)
     if type(generation) is not int:
         raise StateError(
@@ -137,8 +127,6 @@ def parse_state(raw: object) -> AppState:
             f"null, got {latched_at!r} ({type(latched_at).__name__})")
 
     return AppState(initialized=raw["initialized"],
-                    mode=mode,
-                    autopilot=raw["autopilot"],
                     kill_switch_latched=raw["kill_switch_latched"],
                     kill_switch_generation=generation,
                     kill_switch_latched_at=latched_at)
@@ -272,7 +260,7 @@ class StateStore:
         """共有 flock を with の終わりまで保持し、保持中に読んだ state と marker を返す。
 
         state が読めないとき ``state`` は None。保持中に state writer / reset /
-        reconcile / `autopilot_at_start` (排他 flock) / 公開 `load` を呼んではならない。
+        reconcile / 公開 `load` を呼んではならない。
         値は返された :class:`GuardedState` から使う。
         """
         with self._shared(deadline=deadline, stop_event=stop_event):
@@ -282,16 +270,6 @@ class StateStore:
                 state = None
             pending = self.reconcile_marker() is not None
             yield GuardedState(state=state, marker_pending=pending)
-
-    def autopilot_at_start(self, *, deadline: float | None = None,
-                           stop_event: threading.Event | None = None) -> bool:
-        """Read autopilot while holding the writer flock used by state changes.
-
-        A queued operation calls this immediately before its first side effect,
-        making its ordering against an autopilot update deterministic.
-        """
-        with self._exclusive(deadline=deadline, stop_event=stop_event):
-            return self._load_unlocked().autopilot
 
     def file_value(self, *, deadline: float | None = None,
                    stop_event: threading.Event | None = None) -> AppState:
@@ -310,7 +288,6 @@ class StateStore:
         parent = self._path.parent
         parent.mkdir(parents=True, exist_ok=True)
         d = asdict(state)
-        d["mode"] = state.mode.value
         payload = json.dumps(d, ensure_ascii=False, indent=1).encode("utf-8")
         self._purge_orphan_temps(parent)
         try:

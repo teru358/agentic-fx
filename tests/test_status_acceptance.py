@@ -67,7 +67,7 @@ def test_setup_and_settings_vocabulary_do_not_disturb_other_sources(tmp_path, ca
     assert values["setup"] == setup
     assert values["settings"] == settings
     assert values["instance"] == "free"
-    assert values["state"] == "mode=learning kill_switch=clear"
+    assert values["state"] == "kill_switch=clear"
     assert values["database"] == "ok"
     assert values["recent mission"].startswith("#1 ")
     assert values["pending approvals"] == "2"
@@ -109,7 +109,7 @@ def test_a_missing_everything_root_shows_every_fixed_line(tmp_path, capsys):
     assert values["settings"] == "missing"
     assert values["unit"] == "afx.service=missing active=inactive linger=enabled"
     assert values["ops"] == "bot=missing web=missing notify=missing marker=none"
-    assert values["state"] == "mode=learning kill_switch=clear"
+    assert values["state"] == "kill_switch=clear"
     assert values["database"] == "missing"
     assert values["recent mission"] == "none"
     assert values["pending approvals"] == "0"
@@ -177,7 +177,7 @@ def test_corrupt_database_is_unavailable_and_the_other_sections_survive(tmp_path
     assert values["plugin deploy ops"] == "unavailable"
     assert values["setup"] == "ok" and values["settings"] == "ok"
     assert values["recent activity"] == "2026-10-25 09:00:00 +09:00 mission started"
-    assert values["state"] == "mode=learning kill_switch=clear"
+    assert values["state"] == "kill_switch=clear"
     assert values["unit"].startswith("afx.service=")
     assert manifest(root) == before
 
@@ -251,7 +251,7 @@ def test_unit_line_follows_unit_file_and_is_active(tmp_path, capsys, unit_dir, i
     linger = "unknown" if case == "no systemctl" else "enabled"
     assert values["unit"] == f"afx.service={word} active={active} linger={linger}"
     assert values["setup"] == "ok" and values["database"] == "ok"
-    assert values["state"] == "mode=learning kill_switch=clear"
+    assert values["state"] == "kill_switch=clear"
 
 
 @pytest.mark.parametrize("linger,word", [("Linger=yes\n", "enabled"), ("Linger=no\n", "disabled"),
@@ -470,7 +470,7 @@ def test_all_sources_readable_returns_zero(tmp_path, capsys, unit_dir):
 FAULTS = {
     "setup": ("read_setup_record", "setup", "unavailable"),
     "unit": ("run", "unit", None),
-    "state": ("read_state", "state", "mode=unavailable kill_switch=unavailable"),
+    "state": ("read_state", "state", "kill_switch=unavailable"),
     "database": ("connect_observer_readonly", "database", "unavailable"),
     "activity": ("tail_lines", "recent activity", "unavailable"),
     "pending": ("collect_pending_facts", "pending steps", "unavailable"),
@@ -663,27 +663,23 @@ def test_home_key_directory_is_not_created_or_touched_when_no_key_exists(tmp_pat
 # state schema ---------------------------------------------------------------
 
 @pytest.mark.parametrize("text", [
-    '{"initialized":true,"mode":"paper","autopilot":false,"kill_switch_latched":false}',
-    '{"initialized":true,"mode":"live","autopilot":false,"kill_switch_latched":false}',
-    '{"mode":"learning","kill_switch_latched":false}',
-    '{"initialized":true,"mode":"learning","autopilot":false}',
-    '{"initialized":1,"mode":"learning","autopilot":false,"kill_switch_latched":false}',
-    '{"initialized":true,"mode":"learning","autopilot":false,"kill_switch_latched":false,'
-    '"kill_switch_generation":"1"}',
-    '{"initialized":true,"mode":"learning","autopilot":false,"kill_switch_latched":false,'
-    '"kill_switch_latched_at":5}',
+    '{"kill_switch_latched":false}',
+    '{"initialized":true}',
+    '{"initialized":1,"kill_switch_latched":false}',
+    '{"initialized":true,"kill_switch_latched":false,"kill_switch_generation":"1"}',
+    '{"initialized":true,"kill_switch_latched":false,"kill_switch_latched_at":5}',
 ])
 def test_state_outside_the_state_store_schema_is_unavailable(tmp_path, text):
     root = tmp_path / "root"
     write_state(root, text)
-    assert status.read_state(root) == ("unavailable", "unavailable")
+    assert status.read_state(root) == "unavailable"
 
 
 def test_state_with_the_optional_keys_is_read_like_the_state_store(tmp_path):
     root = tmp_path / "root"
     write_state(root, '{"initialized":true,"mode":"trading","autopilot":true,"kill_switch_latched":false,'
                       '"kill_switch_generation":3,"kill_switch_latched_at":"2026-10-25T00:00:00+00:00"}')
-    assert status.read_state(root) == ("trading", "clear")
+    assert status.read_state(root) == "clear"
 
 
 def test_reset_marker_without_a_state_file_is_latched(tmp_path):
@@ -691,7 +687,7 @@ def test_reset_marker_without_a_state_file_is_latched(tmp_path):
     state_dir = root / "data" / "state"
     state_dir.mkdir(parents=True)
     (state_dir / "app_state.json.reset-in-progress").write_text("{}", encoding="utf-8")
-    assert status.read_state(root) == ("learning", "latched")
+    assert status.read_state(root) == "latched"
 
 
 # plugin inventory -------------------------------------------------------------
@@ -971,9 +967,9 @@ def test_the_state_reader_and_the_state_store_validate_alike(tmp_path):
     from agentic_fx.store.state import StateError, StateStore, parse_state
 
     assert status.parse_state is parse_state
-    good = '{"initialized":true,"mode":"trading","autopilot":false,"kill_switch_latched":true}'
-    bad = ['[]', '{}', '{"initialized":true,"mode":"x","autopilot":false,"kill_switch_latched":false}',
-           '{"initialized":1,"mode":"learning","autopilot":false,"kill_switch_latched":false}']
+    good = '{"initialized":true,"kill_switch_latched":true}'
+    bad = ['[]', '{}', '{"initialized":true,"kill_switch_latched":"x"}',
+           '{"initialized":1,"kill_switch_latched":false}']
     for number, text in enumerate([good, *bad]):
         root = tmp_path / f"r{number}"
         write_state(root, text)
@@ -983,7 +979,7 @@ def test_the_state_reader_and_the_state_store_validate_alike(tmp_path):
             store_ok = True
         except StateError:
             store_ok = False
-        assert (status.read_state(root)[0] != "unavailable") is store_ok
+        assert (status.read_state(root) != "unavailable") is store_ok
 
 
 # 表示 tz ---------------------------------------------------------------------

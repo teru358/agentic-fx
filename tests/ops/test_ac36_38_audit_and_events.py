@@ -19,7 +19,7 @@ from agentic_fx.policy_projection import insert_policy
 from agentic_fx.store import backlog
 
 from .conftest import APPROVER, OPERATOR, digest_of, wait_job
-from .test_ac13_23_backlog_and_autopilot import _closed_order
+from .test_ac13_23_backlog_and_reads import _closed_order
 
 REASON = "却下理由の秘密テキスト"
 IDEA = "バックログの秘密アイデア"

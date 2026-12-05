@@ -15,7 +15,7 @@ import pytest
 from agentic_fx.activity import ActivityLog
 from agentic_fx.core import accounting, market_hours, time_cutover
 from agentic_fx.core.accounting import record_snapshot
-from agentic_fx.core.contracts import Bar, Mode
+from agentic_fx.core.contracts import Bar
 from agentic_fx.setup.preflight import PreflightFailure
 from agentic_fx.store import missions, orders
 from agentic_fx.store.db import connect, init_db
@@ -607,11 +607,10 @@ def test_limit_expiry_is_the_same_across_the_cutover(tmp_path):
 
 # ---- Friday close --------------------------------------------------------
 
-def test_friday_limit_is_cancelled_once_at_the_new_york_close(tmp_path):
+def test_friday_limit_is_not_cancelled_by_the_new_york_close(tmp_path):
     fri = _dt(2026, 11, 6, 20, 30)
     env = Env(tmp_path, base=fri)
     oid = env.place_limit(hours=12)
-    env.state.update(mode=Mode.TRADING)
     time_cutover.ensure_cutover(env.conn, now=fri, activity=ActivityLog(tmp_path / "cut.log"))
 
     env.sched.tick(_dt(2026, 11, 6, 21, 0))
@@ -619,20 +618,17 @@ def test_friday_limit_is_cancelled_once_at_the_new_york_close(tmp_path):
     for minute in (0, 30, 55):
         assert market_hours.is_market_open(_dt(2026, 11, 6, 21, minute))
     env.sched.tick(_dt(2026, 11, 6, 22, 0))
-    assert orders.get(env.conn, oid)["status"] == "cancelled"
-    log = tmp_path / "a.log"
-    assert log.read_text(encoding="utf-8").count("limit_cancelled") == 1
-
-    env.sched._was_open = None  # a restart at 22:30Z
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
     env.sched.tick(_dt(2026, 11, 6, 22, 30))
-    assert log.read_text(encoding="utf-8").count("limit_cancelled") == 1
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
+    log = tmp_path / "a.log"
+    assert not log.exists() or "limit_cancelled" not in log.read_text(encoding="utf-8")
 
 
 def test_friday_cutover_after_the_old_close_cancel_adds_no_second_cancel(tmp_path):
     fri = _dt(2026, 11, 6, 20, 30)
     env = Env(tmp_path, base=fri)
     oid = env.place_limit(hours=12)
-    env.state.update(mode=Mode.TRADING)
     env.executor.cancel_order(orders.get(env.conn, oid), reason="market_close")
     assert orders.get(env.conn, oid)["status"] == "cancelled"
     time_cutover.ensure_cutover(env.conn, now=_dt(2026, 11, 6, 21, 10),

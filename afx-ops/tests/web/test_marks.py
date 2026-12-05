@@ -87,14 +87,6 @@ def test_health_levels(raw, expected):
     assert marks.classify_health(raw) == expected
 
 
-@pytest.mark.parametrize(("raw", "expected"), [
-    (True, ("warn", "ON")), (False, ("neutral", "OFF")),
-    (None, ("unknown", "不明")), (1, ("unknown", "不明")), (0, ("unknown", "不明")),
-    ("false", ("unknown", "不明")), ("true", ("unknown", "不明")), ([], ("unknown", "不明"))])
-def test_autopilot_levels(raw, expected):
-    assert marks.classify_autopilot(raw) == expected
-
-
 @pytest.mark.parametrize(("table", "levels"), [
     (marks.DATA_STATES, {"ready": "ok", "degraded": "warn", "restricted": "warn"}),
     (marks.BOT_HEALTH, {"healthy": "ok", "stale": "warn", "unknown": "warn", "unhealthy": "danger",
@@ -147,7 +139,7 @@ def test_a_card_heading_is_escaped():
 
 # --- 画面 ------------------------------------------------------------------------------
 
-FULL = {"mode": "paper", "equity": 10000.5, "balance": 9990, "autopilot": False,
+FULL = {"mode": "paper", "equity": 10000.5, "balance": 9990,
         "kill_switch": {"generation": 3, "latched": False, "reconcile_required": False},
         "health": {"latched": False, "failures": 0}, "data": {"state": "ready"}}
 
@@ -158,13 +150,13 @@ def test_the_status_overview_leads_with_the_cards_after_the_tz_line():
     after_tz = body.split("</p>", 1)[1]
     assert after_tz.startswith('<div class="kpi">')
     row = after_tz.split("</div></div>", 0)[0]
-    for text in ("○ 解除", "○ 正常", "– OFF", "○ ready", "paper", "10000.5", "9990"):
+    for text in ("○ 解除", "○ 正常", "○ ready", "10000.5", "9990"):
         assert text in row
     assert after_tz.index('class="kpi"') < after_tz.index("<section>")
 
 
 def test_the_status_overview_card_row_fits_its_byte_budget():
-    worst = dict(FULL, health={"latched": True, "failures": 12}, autopilot=True,
+    worst = dict(FULL, health={"latched": True, "failures": 12},
                  kill_switch={"latched": False, "reconcile_required": True},
                  data={"state": "restricted"})
     for status in (FULL, worst):
@@ -176,7 +168,6 @@ def test_the_status_overview_card_row_fits_its_byte_budget():
     (dict(FULL, kill_switch={"latched": True}), "✕ 作動中"),
     (dict(FULL, kill_switch={"latched": False, "reconcile_required": True}), "△ 照合待ち"),
     (dict(FULL, health={"latched": False, "failures": 2}), "△ 異常の記録 2 件"),
-    (dict(FULL, autopilot=True), "△ ON"),
     (dict(FULL, data={"state": "degraded"}), "△ degraded")])
 def test_an_abnormal_status_is_marked_with_a_symbol_and_a_word(status, word):
     assert word in _body(_page(status))
@@ -184,13 +175,10 @@ def test_an_abnormal_status_is_marked_with_a_symbol_and_a_word(status, word):
 
 @pytest.mark.parametrize("bad", JUNK)
 def test_a_bad_status_value_is_unknown_and_never_normal(bad):
-    for key in ("kill_switch", "health", "autopilot", "data"):
+    for key in ("kill_switch", "health", "data"):
         body = _body(_page({"mode": "paper", key: bad}))
         card = re.search(rf"<strong>{key.replace('_', ' ')}</strong>(.*?)</div>", body)
         if card is None:  # 値を出さない型 (None・空) はカードも出ない
-            continue
-        if key == "autopilot" and bad is True:  # 真偽値そのものは分類できる (注意)
-            assert "△ ON" in card.group(1)
             continue
         assert UNKNOWN_MARK in card.group(1), (key, bad)
         assert "○" not in card.group(1)
@@ -202,8 +190,8 @@ def test_a_status_without_a_field_has_no_card_for_it():
 
 
 def test_a_value_card_for_a_non_scalar_is_not_shown():
-    body = _body(_page({"mode": ["x"], "equity": {"a": 1}}))
-    assert "<strong>mode</strong>" not in body and "<strong>equity</strong>" not in body
+    body = _body(_page({"balance": ["x"], "equity": {"a": 1}}))
+    assert "<strong>balance</strong>" not in body and "<strong>equity</strong>" not in body
 
 
 def test_the_dl_values_carry_no_mark_markup():
@@ -212,7 +200,7 @@ def test_the_dl_values_carry_no_mark_markup():
 
 
 def test_card_values_are_escaped():
-    body = _body(_page({"mode": "<script>x</script>"}))
+    body = _body(_page({"balance": "<script>x</script>"}))
     assert "<script>" not in body and "&lt;script&gt;" in body
 
 

@@ -383,7 +383,7 @@ def test_killswitch_reset(tmp_path):
     """F2: killswitch reset で activity 記録を確認。"""
     conn, state, activity, cmds = _commands(tmp_path)
     # Set non-default state
-    state.update(kill_switch_latched=True, autopilot=True)
+    state.update(kill_switch_latched=True, initialized=True)
     snapshots.add(conn, ts=NOW, balance=1_000_000, equity=980_000,
                   hwm=1_000_000, cashflow=0, source="paper")
     before = [dict(row) for row in conn.execute(
@@ -398,7 +398,7 @@ def test_killswitch_reset(tmp_path):
     # kill_switch_latched=False に変更されること
     assert state.load().kill_switch_latched is False
     # 他の状態は保持されること
-    assert state.load().autopilot is True
+    assert state.load().initialized is True
     assert after == before
     assert "解除" in out
     # F2: activity に SYSTEM レコードが記録されること

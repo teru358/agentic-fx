@@ -526,56 +526,25 @@ def test_a_waiting_weekly_start_blocks_admission_even_without_an_open_slot(tmp_p
     assert admitted == [None] and sup._manual_active is True
 
 
-# ---- 待ちの間の autopilot / DB 確認の頻度 / now の採り直し / tick の再送出 ----
+# ---- 待ちの間の停止 / DB 確認の頻度 / now の採り直し / tick の再送出 ----
 
-def test_autopilot_turning_true_while_waiting_for_the_gate_stops_the_repeat(tmp_path):
+def test_a_stop_request_while_waiting_for_the_gate_stops_the_repeat(tmp_path):
     db, sup, loop = fresh(tmp_path, default={})
     own(sup)
     busy = busy_spy(sup)
-    flag = {"on": False}
-    rep = Repeat(sup, max_runs=3, autopilot=lambda: flag["on"])
+    rep = Repeat(sup, max_runs=3)
     out = []
     rt = threading.Thread(target=lambda: out.append(rep.run()), daemon=True)
     rt.start()
     assert busy.wait(T)
     assert rt.is_alive() and loop.prepared == []
-    flag["on"] = True
+    rep.cancel.set()
     rt.join(T)
     assert not rt.is_alive()
-    assert out[0].stop_reason == "autopilot" and out[0].runs == 0
+    assert out[0].stop_reason == "stopped" and out[0].runs == 0
     assert loop.prepared == []
     assert slot_status(db) == "reserved"       # 週次 slot はまだ終わっていない
     assert sup._manual_active is False
-
-
-def test_the_gate_lock_is_free_while_the_autopilot_check_is_blocked(tmp_path):
-    db, sup, loop = fresh(tmp_path, default={})
-    own(sup)
-    busy = busy_spy(sup)
-    block, inside, release = threading.Event(), threading.Event(), threading.Event()
-
-    def autopilot():
-        if block.is_set():
-            inside.set()
-            release.wait(T)
-        return False
-
-    rep = Repeat(sup, max_runs=3, autopilot=autopilot)
-    rt = threading.Thread(target=rep.run, daemon=True)
-    rt.start()
-    try:
-        assert busy.wait(T)
-        block.set()
-        assert inside.wait(T)
-        took = sup._gate.acquire(timeout=1.0)
-        if took:
-            sup._gate.release()
-        assert took, "the autopilot check held the gate lock"
-    finally:
-        release.set()
-        rep.cancel.set()
-        rt.join(T)
-    assert not rt.is_alive()
 
 
 def counting_busy(sup):

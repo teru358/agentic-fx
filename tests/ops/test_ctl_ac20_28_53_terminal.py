@@ -160,12 +160,11 @@ def marked(ctl_api):
     env = ctl_api.env
     generation = env.state.update(kill_switch_latched=True).kill_switch_generation
     _crash_reset(env, generation)
-    env.state.update(autopilot=True)
     assert env.state.reconcile_marker() is not None
     return env, generation
 
 
-def test_ac53_reconcile_under_autopilot_shows_marker_then_confirms(marked):
+def test_ac53_reconcile_shows_marker_then_confirms(marked):
     env, generation = marked
     result = run_pty(env.root, APPROVER + ["killswitch", "reconcile"], [("[y/N]", "y")])
     assert result.rc == 0, result.output

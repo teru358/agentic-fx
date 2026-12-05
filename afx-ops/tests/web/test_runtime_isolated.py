@@ -37,7 +37,7 @@ WEB_DAEMON = HERE / "_web_daemon.py"
 EPERM, EACCES = errno.EPERM, errno.EACCES
 WEB_TOKEN = token_for("ops-web").encode()
 
-STATUS = {"mode": "paper", "autopilot": "on", "equity": 1000.5,
+STATUS = {"equity": 1000.5,
           "kill_switch": {"latched": False, "generation": 3}}
 APPROVALS = {"approvals": [{"id": 7, "kind": "plugin", "name": "ema_cross",
                             "content_hash": "ab" * 8, "created_at": "2026-10-11T00:00:00Z"}]}

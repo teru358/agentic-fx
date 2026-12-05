@@ -39,10 +39,6 @@ def test_ac51_marker_left_by_crash_is_reported_confirmed_then_reset(api, point,
     assert kill["latched"] is True  # 取引は止まったまま
     same = client.post("/v1/killswitch/reset", json={"expected_generation": generation})
     assert same.status_code == 409 and same.json()["error"]["code"] == "invalid_state"
-    # autopilot 中も reconcile は通り、reset は 403
-    env.state.update(autopilot=True)
-    assert client.post("/v1/killswitch/reset",
-                       json={"expected_generation": generation}).status_code == 403
     assert api.client(Principal.OPERATOR).post("/v1/killswitch/reconcile",
                                                json={}).status_code == 403
     confirmed = client.post("/v1/killswitch/reconcile", json={})
@@ -51,7 +47,6 @@ def test_ac51_marker_left_by_crash_is_reported_confirmed_then_reset(api, point,
     assert env.state.load().kill_switch_latched is True
     after = client.get("/v1/status").json()["data"]["kill_switch"]
     assert after["reconcile_required"] is False and after["latched"] is True
-    env.state.update(autopilot=False)
     released = client.post("/v1/killswitch/reset",
                            json={"expected_generation": after["generation"]})
     assert released.status_code == 200 and released.json()["data"]["latched"] is False

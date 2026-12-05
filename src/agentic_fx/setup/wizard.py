@@ -39,7 +39,6 @@ from agentic_fx.commands import (
     POLICY_WRITE_ERRORS, PolicyFileNotReflected, add_backlog_idea, add_policy_directive)
 from agentic_fx.config import MAX_STORED_DECISION_INTERVAL_MIN, Settings, find_duplicate_keys, load_settings_text
 from agentic_fx.core import improve_admission, landlock
-from agentic_fx.core.contracts import Mode
 from agentic_fx.core.display_time import PRECISION_MINUTE, convert_time
 from agentic_fx.core.idea_check import idea_looks_unintended, normalize_idea_display
 from agentic_fx.core.mission_ceiling import worker_ceiling
@@ -2097,10 +2096,7 @@ def _commit(sess: _Session, st: _Start, a: Answers, plan: _Plan) -> None:
         sess.written.append("確認記録")
         sess.hook("after_setup_record_write")
         store = service._state_store(root)
-        if store.load().initialized:
-            store.update(initialized=True)
-        else:
-            store.update(initialized=True, mode=Mode.LEARNING, autopilot=False)
+        store.update(initialized=True)
         sess.written.append("状態")
         sess.hook("after_app_state_write")
         try:

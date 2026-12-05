@@ -312,15 +312,6 @@ def test_the_same_idempotency_key_returns_the_same_job(improve_api):
     assert improve_api.sup.calls == 1
 
 
-def test_improve_is_refused_under_autopilot_for_ops_web_write(improve_api, ops_env):
-    ops_env.state.update(kill_switch_latched=True)
-    ops_env.state.update(autopilot=True)
-    response = _post_improve(improve_api.client(OPS_WEB_WRITE))
-    assert response.status_code == 403
-    assert response.json()["error"]["code"] == "autopilot_restricted"
-    assert improve_api.sup.calls == 0
-
-
 def test_a_repeat_improve_job_carries_the_actor_too(ops_env):
     from agentic_fx.core.improve_supervisor import RepeatResult
     from agentic_fx.ops import keys

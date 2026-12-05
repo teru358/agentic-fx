@@ -11,7 +11,6 @@ class ErrorCode(StrEnum):
     FORBIDDEN = "forbidden"
     NOT_FOUND = "not_found"
     REQUEST_TIMEOUT = "request_timeout"
-    AUTOPILOT_RESTRICTED = "autopilot_restricted"
     IDEMPOTENCY_MISMATCH = "idempotency_mismatch"
     OUTCOME_UNKNOWN = "outcome_unknown"
     JOB_RUNNING = "job_running"

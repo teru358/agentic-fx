@@ -814,7 +814,7 @@ class ImproveSupervisor:
         """繰り返しの mission を始めてよくなるまで待つ。始めてよければ
         `manual_active` を立てて None を返す。停止の理由があればそれを返す。
 
-        停止・期限・autopilot の確認 (`check`) は短い刻みで毎回行うが、gate の lock の
+        停止・期限の確認 (`check`) は短い刻みで毎回行うが、gate の lock の
         外で呼ぶ (外部の排他 lock を待つことがあるため)。週次 slot の DB 確認は、
         gate の通知を受けたときと `WAIT_RECHECK_SEC` ごとだけにする。"""
         warned: set = set()
@@ -851,7 +851,6 @@ class ImproveSupervisor:
                       comment_holder: "ir.CommentHolder | None",
                       on_progress: "Callable[[dict], None]",
                       cancel_event: threading.Event,
-                      autopilot_check: "Callable[[], bool]",
                       monotonic: "Callable[[], float]" = time.monotonic,
                       deadline_mono: "float | None" = None,
                       deadline_at: "str | None" = None) -> RepeatResult:
@@ -882,14 +881,13 @@ class ImproveSupervisor:
             except Exception:  # noqa: BLE001
                 _log.warning("improve_repeat_progress_failed")
 
-        def stop_check(runs: int, consecutive: int,
-                       autopilot: bool) -> "str | None":
+        def stop_check(runs: int, consecutive: int) -> "str | None":
             return ir.decide_next(
                 runs=runs, max_runs=limit, mono_now=monotonic(),
                 deadline_mono=deadline_mono, consecutive_failures=consecutive,
                 last_resource_exhausted=False,
                 stop_requested=cancel_event.is_set(),
-                daemon_stopping=self._stop_event.is_set(), autopilot=autopilot)
+                daemon_stopping=self._stop_event.is_set())
 
         runs = 0
         consecutive = 0
@@ -898,18 +896,17 @@ class ImproveSupervisor:
         progress(phase="waiting_slot", runs=0, deadline_at=deadline_at)
         try:
             while True:
-                reason = stop_check(runs, consecutive, bool(autopilot_check()))
+                reason = stop_check(runs, consecutive)
                 if reason is not None:
                     break
                 if runs > 0:
                     progress(phase="waiting_slot")
                 reason = self._admit_manual(
-                    lambda: stop_check(runs, consecutive,
-                                       bool(autopilot_check())))
+                    lambda: stop_check(runs, consecutive))
                 if reason is not None:
                     break
                 try:
-                    reason = stop_check(runs, consecutive, bool(autopilot_check()))
+                    reason = stop_check(runs, consecutive)
                     if reason is not None:
                         break
                     started = False
@@ -956,13 +953,13 @@ class ImproveSupervisor:
                     reason = ir.STOP_RESOURCE_EXHAUSTED
                     break
                 consecutive += 1
-                reason = stop_check(runs, consecutive, False)
+                reason = stop_check(runs, consecutive)
                 if reason is not None:
                     break
                 progress(phase="backoff")
                 reason = self._backoff(
                     ir.BACKOFF_SEC, cancel_event, monotonic,
-                    lambda: stop_check(runs, consecutive, False))
+                    lambda: stop_check(runs, consecutive))
                 if reason is not None:
                     break
         finally:

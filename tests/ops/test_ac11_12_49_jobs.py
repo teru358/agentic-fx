@@ -1,4 +1,4 @@
-"""AC-11: ask job。AC-12: 手動 improve job と停止。AC-49: 開始時の autopilot 再確認。"""
+"""AC-11: ask job。AC-12: 手動 improve job と停止。"""
 from __future__ import annotations
 
 import concurrent.futures
@@ -134,87 +134,6 @@ def test_ac12_shutdown_stops_intake_ends_queued_and_joins_converged_running(ops_
     assert ops_env.approval(other)["status"] == "pending"
 
 
-# ------------------------------------------------------------------ AC-49
-
-
-class _BarrierState:
-    """autopilot_at_start の flock 取得直前で止められる StateStore 包み。"""
-
-    def __init__(self, inner):
-        self._inner = inner
-        self.before_check = threading.Event()
-        self.proceed = threading.Event()
-        self.proceed.set()
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-    def autopilot_at_start(self, **kwargs):
-        self.before_check.set()
-        assert self.proceed.wait(10)
-        return self._inner.autopilot_at_start(**kwargs)
-
-
-@pytest.mark.parametrize("kind", ["approve", "retry", "improve"])
-def test_ac49_switch_before_start_check_ends_job_without_changes(ops_env, kind):
-    state = _BarrierState(ops_env.state)
-    improve = _Improve()
-    service = ops_env.service(state_store=state, improve_supervisor=improve)
-    approval_id = ops_env.make_plugin_approval()
-    state.proceed.clear()
-    if kind == "improve":
-        reply = service.improve(OPERATOR, "k")
-    else:
-        call = service.approve if kind == "approve" else service.retry
-        reply = call(APPROVER, approval_id, digest_of(ops_env, approval_id))
-    assert state.before_check.wait(5)
-    ops_env.state.update(autopilot=True)
-    state.proceed.set()
-    job = wait_job(service, reply["job_id"])
-    assert (job["state"], job["result_code"]) == ("failed", "autopilot_restricted")
-    assert ops_env.approval(approval_id)["status"] == "pending"
-    assert ops_env.conn.execute("SELECT COUNT(*) AS n FROM plugin_switch_journal").fetchone()["n"] == 0
-    assert not (ops_env.plugins_root / "sma").exists()
-    assert improve.calls == 0
-
-
-def test_ac49_start_check_before_switch_converges_and_starts_nothing_new(ops_env):
-    """開始判定が先に通った決定は、切替後も定義済みの終端まで進む。"""
-    service = ops_env.service()
-    approval_id = ops_env.make_plugin_approval()
-    second = ops_env.make_plugin_approval(name="ema", mission_id=2)
-    release = hold_plugin_lock(ops_env.plugins_root, "sma")
-    try:
-        first = service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
-        queued = service.approve(APPROVER, second, digest_of(ops_env, second))
-        time.sleep(0.3)  # 1 件目は開始判定を通って plugin flock 待ち
-        ops_env.state.update(autopilot=True)
-    finally:
-        release()
-    assert wait_job(service, first["job_id"])["state"] == "done"
-    assert ops_env.approval(approval_id)["status"] == "approved"
-    job = wait_job(service, queued["job_id"])
-    assert (job["state"], job["result_code"]) == ("failed", "autopilot_restricted")
-    assert ops_env.approval(second)["status"] == "pending"
-
-
-def test_ac49_reject_is_not_rechecked(ops_env):
-    service = ops_env.service()
-    approval_id = ops_env.make_plugin_approval()
-    release = hold_plugin_lock(ops_env.plugins_root, "zzz")
-    blocker = ops_env.raw_approval(payload={"name": "zzz"})
-    ops_env.conn.execute("UPDATE approval_requests SET kind='plugin' WHERE id=?", (blocker,))
-    ops_env.conn.commit()
-    try:
-        service.reject(APPROVER, blocker, "x")
-        reply = service.reject(APPROVER, approval_id, "x")
-        ops_env.state.update(autopilot=True)
-    finally:
-        release()
-    assert wait_job(service, reply["job_id"])["state"] == "done"
-    assert ops_env.approval(approval_id)["status"] == "rejected"
-
-
 def test_ac12_manual_improve_is_one_across_principals(ops_env):
     improve = _Improve()
     service = ops_env.service(improve_supervisor=improve)
@@ -273,24 +192,24 @@ def test_queued_decision_can_be_cancelled_and_never_runs(ops_env):
     assert ends == ["cancelled"]
 
 
-class _GatedState:
-    """autopilot の読み取りで止まり、テストが合図するまで進まない StateStore。"""
+class _Gate:
+    """差し替えた関数に入ったところで止まり、テストが合図するまで進まない。"""
 
-    def __init__(self, inner):
-        self.inner, self.entered, self.go = inner, threading.Event(), threading.Event()
+    def __init__(self):
+        self.entered, self.go = threading.Event(), threading.Event()
 
-    def __getattr__(self, name):
-        return getattr(self.inner, name)
-
-    def load(self, **kwargs):
-        self.entered.set()
-        assert self.go.wait(10)
-        return self.inner.load(**kwargs)
+    def wrap(self, original):
+        def gated(*args, **kwargs):
+            self.entered.set()
+            assert self.go.wait(10)
+            return original(*args, **kwargs)
+        return gated
 
 
 def test_ac12_decision_accepted_while_shutting_down_is_not_left_queued(ops_env):
-    gated = _GatedState(ops_env.state)
-    service = ops_env.service(state_store=gated)
+    gated = _Gate()
+    service = ops_env.service()
+    service._preflight_decision = gated.wrap(service._preflight_decision)
     approval_id = ops_env.make_plugin_approval()
     outcome = {}
 
@@ -322,18 +241,8 @@ def test_ac12_single_job_accepted_while_shutting_down_is_refused(ops_env, kind):
         def submit_manual(self, *, on_prepared=None):
             return 1
 
-    gated = _GatedState(ops_env.state)
-    service = ops_env.service(state_store=gated, ask_submitter=_Slot(),
-                              improve_supervisor=_Improve())
-    entered = threading.Event()
-    go = threading.Event()
-    original = service.jobs.has_active
-
-    def has_active(job_kind):
-        entered.set()
-        assert go.wait(10)
-        return original(job_kind)
-
+    gate = _Gate()
+    service = ops_env.service(ask_submitter=_Slot(), improve_supervisor=_Improve())
     outcome = {}
 
     def submit():
@@ -346,15 +255,14 @@ def test_ac12_single_job_accepted_while_shutting_down_is_refused(ops_env, kind):
             outcome["code"] = exc.code
 
     if kind == "ask":
-        service.jobs.has_active = has_active
-        wait_entered, release = entered, go
+        service.jobs.has_active = gate.wrap(service.jobs.has_active)
     else:
-        wait_entered, release = gated.entered, gated.go
+        service.jobs.enqueue_single = gate.wrap(service.jobs.enqueue_single)
     thread = threading.Thread(target=submit)
     thread.start()
-    assert wait_entered.wait(5)
+    assert gate.entered.wait(5)
     service.shutdown(join_timeout=1.0)
-    release.set()
+    gate.go.set()
     thread.join(5)
     assert not thread.is_alive()
     assert outcome == {"code": ErrorCode.UNAVAILABLE}
@@ -387,40 +295,12 @@ def test_ac12_request_waiting_for_the_ops_lane_is_refused_after_shutdown(ops_env
     assert ops_env.ops_rows() == []
 
 
-# 対話シェルは信頼境界内の人間の操作であり、autopilot の制限は API の principal にだけ掛かる。
-
-
-@pytest.mark.parametrize("kind", ["approve", "retry", "improve"])
-def test_shell_job_is_not_stopped_by_autopilot_switched_on_before_its_start(ops_env, kind):
-    state = _BarrierState(ops_env.state)
-    improve = _Improve()
-    improve.release.set()
-    service = ops_env.service(state_store=state, improve_supervisor=improve)
-    approval_id = ops_env.make_plugin_approval()
-    state.proceed.clear()
-    if kind == "improve":
-        reply = service.improve(ShellCaller.SHELL, "k")
-    else:
-        call = service.approve if kind == "approve" else service.retry
-        reply = call(ShellCaller.SHELL, approval_id, digest_of(ops_env, approval_id))
-    ops_env.state.update(autopilot=True)
-    state.proceed.set()
-    job = wait_job(service, reply["job_id"])
-    assert job["result_code"] != "autopilot_restricted", job
-    assert not state.before_check.is_set()
-    if kind == "improve":
-        assert job["state"] == "done" and improve.calls == 1
-    if kind == "approve":
-        assert job["state"] == "done"
-        assert ops_env.approval(approval_id)["status"] == "approved"
-
-
-def test_shell_requests_are_accepted_while_autopilot_is_on(ops_env):
+def test_shell_requests_are_accepted_while_the_kill_switch_is_latched(ops_env):
     improve = _Improve()
     improve.release.set()
     service = ops_env.service(improve_supervisor=improve, data_resume=lambda ack: {"ok": 1})
     approval_id = ops_env.make_plugin_approval()
-    ops_env.state.update(autopilot=True, kill_switch_latched=True)
+    ops_env.state.update(kill_switch_latched=True)
     generation = ops_env.state.load().kill_switch_generation
     shell = ShellCaller.SHELL
     service.add_backlog(shell, "k-bl", "idea")

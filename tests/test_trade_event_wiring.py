@@ -11,7 +11,7 @@ import yaml
 
 from agentic_fx import service
 from agentic_fx.core import transitions
-from agentic_fx.core.contracts import FixedClock, Mode
+from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.contracts import OrderStatus as S
 from agentic_fx.ops import client
 from agentic_fx.ops.trade_event_sink import COUNTERS, TradeEventEmitter, TradeEventSink
@@ -151,36 +151,22 @@ def test_ac26_notify_section_omitted_defaults_to_enabled(tmp_path):
         app.close()
 
 
-@pytest.mark.parametrize("mode", [Mode.LEARNING, Mode.TRADING])
-def test_ac10b_state_mode_is_read_once_at_startup(tmp_path, mode):
+def test_ac10b_state_mode_is_learning(tmp_path):
     _init(tmp_path)
-    from agentic_fx.store.state import StateStore
-    StateStore(tmp_path / "data" / "state" / "app_state.json").update(mode=mode)
     app = _app(tmp_path)
     try:
         oid = orders.insert(app.conn_core, pair="USDJPY", direction="long", entry_type="limit",
                             horizon="day", status=S.SUBMITTING, now=NOW, quantity=0.1,
                             requested_price=148.2, stop_loss=147.8)
-        # 起動後に state を書き換えても observer は起動時の値のまま
-        other = Mode.TRADING if mode is Mode.LEARNING else Mode.LEARNING
-        app.state.update(mode=other)
         transitions.transition(app.conn_core, oid, S.SUBMITTED, NOW)
         transitions.transition(app.conn_core, oid, S.PENDING_FILL, NOW)
         app.trade_event_sink.stop()
         row = connect(tmp_path / "data" / "agentic.db").execute(
             "SELECT fields_json FROM ops_events WHERE code='order_state_changed'").fetchone()
         import json
-        assert json.loads(row[0])["state_mode"] == mode.value
+        assert json.loads(row[0])["state_mode"] == "learning"
     finally:
         app.close()
-
-
-def test_ac10b_unreadable_state_gives_none(monkeypatch):
-    class Broken:
-        def load(self):
-            raise OSError("state unreadable")
-
-    assert service._read_state_mode(Broken()) is None
 
 
 def test_ac26_build_app_fails_when_registration_fails(tmp_path, monkeypatch):
@@ -276,9 +262,8 @@ def test_start_trade_events_uses_the_configured_account_currency(tmp_path):
     conn = connect(tmp_path / "data" / "agentic.db")
     from agentic_fx.store.db import init_db
     init_db(conn)
-    state = SimpleNamespace(load=lambda: SimpleNamespace(mode=Mode.LEARNING))
     sink, token = service._start_trade_events(
-        tmp_path, conn, SimpleNamespace(account_currency="USD"), state, FixedClock(NOW))
+        tmp_path, conn, SimpleNamespace(account_currency="USD"), FixedClock(NOW))
     try:
         emitter = transitions._REGISTRY.get(conn)
         assert isinstance(emitter, TradeEventEmitter)
