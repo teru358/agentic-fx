@@ -72,7 +72,7 @@ class ToolRegistry:
         invalid = self._validate_arguments(name, tool, arguments)
         if invalid is not None:
             return invalid
-        return self._invoke(name, tool, arguments)[0]
+        return self._invoke(name, tool, arguments)
 
     def _validate_arguments(self, name: str, tool: ToolDef,
                             arguments: dict) -> str | None:
@@ -88,8 +88,8 @@ class ToolRegistry:
             return json.dumps({"error": f"invalid arguments: {msg}"}, ensure_ascii=False)
         return None
 
-    def _invoke(self, name: str, tool: ToolDef, arguments: dict) -> tuple[str, bool]:
-        """検証済みの呼出しを実行する。(LLM に返す文字列, 成功か)。"""
+    def _invoke(self, name: str, tool: ToolDef, arguments: dict) -> str:
+        """検証済みの呼出しを実行する。LLM に返す文字列を返す。"""
         try:
             result = tool.func(**arguments)
         except Exception as e:  # noqa: BLE001 — LLM に返して継続
@@ -100,7 +100,7 @@ class ToolRegistry:
                 error_msg = type(e).__name__
             _log.warning("tool %s failed: %s", name, error_msg)
             self._notify_result(name, False, "exception")
-            return json.dumps({"error": error_msg}, ensure_ascii=False), False
+            return json.dumps({"error": error_msg}, ensure_ascii=False)
         try:
             payload = json.dumps(result, ensure_ascii=False, default=str)
         except (TypeError, ValueError) as e:
@@ -109,12 +109,12 @@ class ToolRegistry:
             self._notify_result(name, False, "exception")
             return json.dumps(
                 {"error": f"unserializable tool result: {type(e).__name__}"},
-                ensure_ascii=False), False
+                ensure_ascii=False)
         if isinstance(result, dict) and "error" in result:
             self._notify_result(name, False, str(result["error"]))
-            return payload, False
+            return payload
         self._notify_result(name, True, None)
-        return payload, True
+        return payload
 
     def _notify_result(self, name: str, ok: bool, error: str | None) -> None:
         if self._on_result is None:

@@ -285,3 +285,17 @@ def test_unserializable_result_is_reported_as_failure_not_success():
     out = reg.execute("cyc", {}, ["cyc"])
     assert "unserializable" in out or "error" in out
     assert seen == [(False, "exception")]
+
+
+def test_identical_calls_are_executed_every_time():
+    calls = []
+    reg = ToolRegistry()
+    reg.register(ToolDef(
+        "search_news", "s",
+        {"type": "object", "properties": {"query": {"type": "string"}},
+         "required": ["query"]},
+        lambda query: calls.append(query) or [{"title": query}]))
+    outs = [reg.execute("search_news", {"query": "a"}, ["search_news"])
+            for _ in range(3)]
+    assert len(set(outs)) == 1 and '"title": "a"' in outs[0]
+    assert calls == ["a", "a", "a"]
