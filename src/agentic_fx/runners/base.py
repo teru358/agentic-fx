@@ -91,7 +91,7 @@ class MissionResult:
 class AgentRunner(ABC):
     """Mission 実行を抽象化する runner インターフェース。
 
-    **reason の規範** (設計書 docs/superpowers/specs/2026-08-10-context-
+    **reason の規範** (設計書 docs/superpowers/specs/archive/2026-08-10-context-
     overflow-diagnosis-design.md §4.3): runner は `failed`/`timeout`/
     `max_turns` を返すとき、可能な限り安全化済みの `reason` を設定する。
     外部応答の本文を生で入れない — activity ログ・Discord 通知・worker

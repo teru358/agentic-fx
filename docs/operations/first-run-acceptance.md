@@ -5,7 +5,7 @@
 - 前半 (「前提」から「詰まったときに貼る情報」まで) は利用者向けです。
 - 後半の「試験環境の都合」と「リセットと自動化の範囲」は、実機受入を行う試験者向けです。利用者向けの本文と README には入れません。
 
-設計の正は [初回起動ウィザード設計](../superpowers/specs/2026-10-12-first-run-wizard-design.md) です。ウィザードの文面はこの文書に引用していますが、食い違ったら実際の画面 (`src/agentic_fx/setup/wizard.py`) が正です。
+設計の正は [初回起動ウィザード設計](../superpowers/specs/archive/2026-10-12-first-run-wizard-design.md) です。ウィザードの文面はこの文書に引用していますが、食い違ったら実際の画面 (`src/agentic_fx/setup/wizard.py`) が正です。
 
 ## afx コマンドの導入 (PATH・root・補完)
 

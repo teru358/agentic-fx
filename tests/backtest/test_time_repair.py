@@ -51,7 +51,7 @@ def test_weekly_anchors_detect_cash_open_and_continuity(tmp_path):
 
 def test_cache_fingerprint_literals_match_design_table():
     from pathlib import Path
-    design = Path(__file__).parents[2] / "docs/superpowers/specs/2026-11-02-utc-time-rules-dst-design.md"
+    design = Path(__file__).parents[2] / "docs/superpowers/specs/archive/2026-11-02-utc-time-rules-dst-design.md"
     text = design.read_text(encoding="utf-8")
     expected = []
     for line in text.splitlines():

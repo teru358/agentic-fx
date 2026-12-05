@@ -1,6 +1,6 @@
 # [decision-timeframe-config] B-2 実装プラン 段 a + 段 b (v1.1) — 共通規約と段 a
 
-設計書: `docs/superpowers/specs/2026-09-26-decision-timeframe-b2-design.md` v1.0 (2026-09-26 ユーザー承認)。
+設計書: `docs/superpowers/specs/archive/2026-09-26-decision-timeframe-b2-design.md` v1.0 (2026-09-26 ユーザー承認)。
 対象コードは main `43c6042` の現物。本プランは 2 ファイルに分ける:
 
 - **本ファイル**: 共通の Global Constraints / プラン規約 / File Structure / AC 対応 / 依存図 / 呼び出し元の全数表 + **段 a (Ta1〜Ta3)** + 段 a 末の全体 green

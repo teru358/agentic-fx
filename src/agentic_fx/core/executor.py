@@ -736,7 +736,7 @@ class Executor:
     def _make_deadline_checker(self, budget: float) -> Callable[[str], None]:
         """1 回の gather (`gather_open_snapshot`/`gather_close_snapshot`)
         専用の deadline checker を作る (Task 6, プラン9 束B — 設計:
-        `docs/superpowers/specs/2026-08-11-gather-deadline-design.md`
+        `docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md`
         確定仕様 #2/#3)。
 
         - 予算は呼び出し元が渡す (`settings.worker.snapshot_max_age_sec`

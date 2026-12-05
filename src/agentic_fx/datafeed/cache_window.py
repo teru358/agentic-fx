@@ -2,7 +2,7 @@
 
 DB 非依存の純関数モジュール — `sqlite3.Connection` も `PriceProvider`
 インスタンスも受け取らない。spec:
-docs/superpowers/specs/2026-08-10-ohlcv-cache-fallback-design.md §3.1/3.2
+docs/superpowers/specs/archive/2026-08-10-ohlcv-cache-fallback-design.md §3.1/3.2
 (改訂 5 が本文に優先するが、本ファイルが実装する窓計算・floor の規則
 自体は改訂 5 でも不変)。
 

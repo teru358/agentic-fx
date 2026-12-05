@@ -26,5 +26,5 @@ related: [bot-event-notices-are-raw-log-lines, approval-notice-lacks-change-cont
 ## 経緯
 
 - 2026-10-20: 起票。
-- 2026-10-20: 状態: 実装待ち — 設計 docs/superpowers/specs/2026-10-20-trade-notices-design.md v1.0 をユーザー承認 (2026-10-20)。T0 → T1 (afx-ops) → T2 (daemon)
+- 2026-10-20: 状態: 実装待ち — 設計 docs/superpowers/specs/archive/2026-10-20-trade-notices-design.md v1.0 をユーザー承認 (2026-10-20)。T0 → T1 (afx-ops) → T2 (daemon)
 - 2026-10-21: 是正内容 — T0 (event cursor の初期化)、T1 (afx-ops 側の allowlist・文面・設定)、T2 (daemon 側の emitter と sink、busy 再試行) を実装し、全判定緑で merge。本番配備の順序は spec §10.3 (afx-ops を先に更新、bot / notify を再起動、最後に daemon の emitter を有効化)

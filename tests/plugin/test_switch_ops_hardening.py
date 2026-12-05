@@ -1,4 +1,4 @@
-"""[switch-ops-hardening] 受入テスト (設計書 `docs/superpowers/specs/2026-09-19-switch-ops-hardening-design.md`)。
+"""[switch-ops-hardening] 受入テスト (設計書 `docs/superpowers/specs/archive/2026-09-19-switch-ops-hardening-design.md`)。
 
 **実 DB (`data/agentic.db`) と実 `plugins/` には一切触れない** — 全て `tmp_path` 配下
 ([[tests-touching-real-repo-resources]])。故障注入はモジュール属性の monkeypatch

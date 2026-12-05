@@ -214,7 +214,7 @@ status の marker 投影と StateStore の全分岐一致は未確認。
 
 ## K — 守る契約
 
-契約の正本は [通知設計 C4](../../superpowers/specs/2026-11-14-ops-alert-delivery-design.md) §2、§4、§6、§10 と [HWM rebase 設計](../../superpowers/specs/2026-11-14-killswitch-hwm-rebase-design.md) §1–2、§4–5。以下の F は現状の根拠であり、test 名は検証候補であって今回の実行結果ではない。
+契約の正本は [通知設計 C4](../../superpowers/specs/archive/2026-11-14-ops-alert-delivery-design.md) §2、§4、§6、§10 と [HWM rebase 設計](../../superpowers/specs/archive/2026-11-14-killswitch-hwm-rebase-design.md) §1–2、§4–5。以下の F は現状の根拠であり、test 名は検証候補であって今回の実行結果ではない。
 
 - **K-LATCH**: live / replay の open gate で DD を判定し、理由文字列 producer と部分一致 consumer の互換を守る。通知失敗で成立済み state を戻さない（F01–F02、`tests/core/test_executor.py`）。
 - **K-REPEAT**: 同世代の単独 true は世代を増やさない。拒否と activity の反復は別であり C4 は一件化しない（F02、F04）。
@@ -225,7 +225,7 @@ status の marker 投影と StateStore の全分岐一致は未確認。
 - **K-LANE**: lane の同一 thread 再入は待たず拒否し、所有なしの sweep も拒否する（F10、F12）。
 - **K-VIEW**: pending と対象世代は短命 read-only 接続の観測で、取引判断に使わない。web は status/activity を表示し、event 配送成功と混同しない（F20、F32–F34、F36）。
 - **K-CONSUME**: bot と notify は各 cursor を持ち送信後に保存する。送信後保存前の crash による重複は許容する。C4 の無進捗・恒久 4xx の終了と回復例外は同設計 §5.2 に従う。恒久は再起動せず、一時は backoff で再起動する（F28–F31、F165–F171）。
-- **K-REPLAY**: replay の理由、artifact、比較 metric と解除時補償を保つ。backtest から手動 rebase module・ledger・source を参照しない。ラッチ中・DD 閾値以上の約定停止とラッチ中の取消も live と同じ Scheduler で働く。この規約の前後をまたぐ比較は、latch ≥ 1 か DD 閾値以上の区間がある run、または保存物で非該当を示せない run について両側を同じ revision で再実行する（F25–F27、F176、F182、HWM §2.4–2.5、[指値の設計](../../superpowers/specs/2026-11-16-killswitch-latch-pending-limits-design.md) §5）。
+- **K-REPLAY**: replay の理由、artifact、比較 metric と解除時補償を保つ。backtest から手動 rebase module・ledger・source を参照しない。ラッチ中・DD 閾値以上の約定停止とラッチ中の取消も live と同じ Scheduler で働く。この規約の前後をまたぐ比較は、latch ≥ 1 か DD 閾値以上の区間がある run、または保存物で非該当を示せない run について両側を同じ revision で再実行する（F25–F27、F176、F182、HWM §2.4–2.5、[指値の設計](../../superpowers/specs/archive/2026-11-16-killswitch-latch-pending-limits-design.md) §5）。
 - **K-RESET-UI**: shell と ctl は reset 成功時に固定警告を表示する。ctl は成功後に HWM の付け直しの案内を毎回出し (DD の状態は推測しない)、shell は固定警告だけで付け直しの案内も入口も持たない（F13、F130、K-REBASE）。
 - **K-REBASE**: 実装済み。独立した approver の明示操作 (`ctl killswitch rebase <世代>` と端末での `rebase <世代>` の完全一致) だけで入り、service の先頭で approver を直接検査する (F140–F141、F155)。PaperBroker、注文状態 (全 order が終端)、新鮮な snapshot、DD、世代、autopilot、閉場を検査する (F131、F143)。HWM のみ変更し、latch・世代・発動時刻を保持して state を書かない (F134、F143、F161)。値 CAS は preview の digest を commit 時に再構成して比較し、ledger と snapshot を一つの transaction で書く (F131、F134)。通常 reset、shell、bot、web、notify に入口を加えない (F13、F153–F154)。実口座 broker 向けの硬い累積上限は無い (D10)。詳細と認可境界は HWM 設計 §1–2、§4–5 を正本とする（F23–F24 は既存入力の根拠、`tests/ops/test_rebase_service.py`、`tests/ops/test_rebase_accounting.py`）。
 - **K-LATCH-WRITERS**: clear→latched の writer は core_lock 下の open 評価 (TradeLoop の通常・signal 経路から Executor._evaluate_and_execute_open) と replay の単一 thread (handle_intent・再ラッチ補償) に限る。confirm は marker 中の latched 投影を確定するだけ、reset は解除方向。scheduler は state を書かない。writer と呼出し元の全数を AST で pin し、書込みメソッド (`update`・`confirm_latched`・`reset_kill_switch`) を呼ばずに名前へ代入・引数・return で持ち回す別名も検出する。`getattr` 等の動的取得、属性やコンテナを経由する別名、動的に組んだ keyword の展開は静的検査の保証外で、人が source を確認する（F02、F06、F174、F176、F179、`tests/core/test_kill_switch_latch_writers.py`）。

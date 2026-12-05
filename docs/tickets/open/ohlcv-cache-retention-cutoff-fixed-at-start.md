@@ -14,7 +14,7 @@ related: []
 
 ## 現象
 
-cache の保持期間の cutoff が daemon の起動時刻 − 保持日数で固定され、再起動まで進まない (src/agentic_fx/service.py:1650-1655、src/agentic_fx/store/ohlcv.py:62-75,204-218)。docstring「毎 tick 呼ぶことで日次増分に追いつく」と食い違う。誤り行が 1 か月残った原因。設計 docs/superpowers/specs/2026-11-02-utc-time-rules-dst-design.md の §0 参照
+cache の保持期間の cutoff が daemon の起動時刻 − 保持日数で固定され、再起動まで進まない (src/agentic_fx/service.py:1650-1655、src/agentic_fx/store/ohlcv.py:62-75,204-218)。docstring「毎 tick 呼ぶことで日次増分に追いつく」と食い違う。誤り行が 1 か月残った原因。設計 docs/superpowers/specs/archive/2026-11-02-utc-time-rules-dst-design.md の §0 参照
 
 ## 原因
 

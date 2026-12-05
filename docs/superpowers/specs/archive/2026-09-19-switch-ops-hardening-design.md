@@ -4,7 +4,7 @@
 起票済み 3 件 — `[retry-switched-approves-without-deploy]` / `[cli-bless-unresolved-journal]`
 (+ 対話シェルに pending 一覧が無い) を対象とする。新しい配備経路も新しい自動化も作らない。
 
-前提束: プラン 10 (`docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` §5.1 / §5.1-1 / §5.3)
+前提束: プラン 10 (`docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` §5.1 / §5.1-1 / §5.3)
 が switch journal の状態機械と収束規則を定義済み。**本束はその規則に実装を合わせる**のが主眼であり、
 規則そのものを新しくはしない。調査記録は `tmp/design-switch-ops/survey.md`、設計案 v0.1 は
 `tmp/design-switch-ops/design.md` (2026-09-19 ユーザー承認済)。
@@ -1275,7 +1275,7 @@ phase は従来どおり `preparing → versioned → recorded → switched → 
 | `tests/backtest/test_cli.py` または新規 | AC-10 / AC-11 / **AC-18** (v1.7) |
 | `tests/test_commands.py` | AC-12a〜AC-12c / AC-13 / AC-14a〜AC-14d / **AC-17a〜AC-17d** を**追記**。**`:541` の spy だけ書き換える** (§7.1) |
 | `docs/operations/indicator-initial-set-deploy-2026-09-19.md` | 改訂 (下記) |
-| `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` | §5.1-1 に「retry の `not_switched` 処置」を 1 段落追記 (既存規則の具体化。規則自体は変えない) |
+| `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` | §5.1-1 に「retry の `not_switched` 処置」を 1 段落追記 (既存規則の具体化。規則自体は変えない) |
 
 ### 7.1 既存テストへの影響 (全数、v1.1 で作り直し)
 

@@ -1,6 +1,6 @@
 # 評価用履歴の import (`afx history import`) の運用
 
-評価用履歴 (`ohlcv_history`) を MT5 または Dukascopy から取り込む手順です。契約の正本は `docs/superpowers/specs/2026-11-14-history-status-and-import-conflicts-design.md` (C2.2) と、同期 (停止中の手動 `afx history sync`・gap queue・稼働中拒否) の `docs/superpowers/specs/2026-11-14-backtest-history-sync-design.md` (C5) です。履歴の穴埋めのあとに承認を再評価する手順は `docs/operations/reevaluate-deployed-after-history-repair.md` §7 にあります。
+評価用履歴 (`ohlcv_history`) を MT5 または Dukascopy から取り込む手順です。契約の正本は `docs/superpowers/specs/archive/2026-11-14-history-status-and-import-conflicts-design.md` (C2.2) と、同期 (停止中の手動 `afx history sync`・gap queue・稼働中拒否) の `docs/superpowers/specs/archive/2026-11-14-backtest-history-sync-design.md` (C5) です。履歴の穴埋めのあとに承認を再評価する手順は `docs/operations/reevaluate-deployed-after-history-repair.md` §7 にあります。
 
 ## 1. 配備の順序: schema 導入で再起動 → daemon 停止 → import → 再起動
 

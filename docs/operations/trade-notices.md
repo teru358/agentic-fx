@@ -159,4 +159,4 @@ journalctl --user -u afx -b -n 100
 
 ## 6. 設計の正
 
-[発注・決済の通知 設計書](../superpowers/specs/2026-10-20-trade-notices-design.md) を正とします。
+[発注・決済の通知 設計書](../superpowers/specs/archive/2026-10-20-trade-notices-design.md) を正とします。

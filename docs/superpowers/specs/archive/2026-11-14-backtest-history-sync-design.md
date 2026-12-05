@@ -1,7 +1,7 @@
 # 評価用履歴の同期 — 段2・段3 設計 C5
 
-日付: 2026-11-14。C5。2026-11-14 利用者承認 (段 3 の経路 = A)。実装は評価用履歴の表示と import 衝突継続 (`docs/superpowers/specs/2026-11-14-history-status-and-import-conflicts-design.md`) の core の後、T2 から。
-根拠: 設計レビュー opus 3 周と terra の閉鎖確認 (非公開の記録)。書込みと衝突の契約の正本は `docs/superpowers/specs/2026-11-14-history-status-and-import-conflicts-design.md` (C2.2)。評価区間の設計 (レビュー中) と settings v6 を共有する。
+日付: 2026-11-14。C5。2026-11-14 利用者承認 (段 3 の経路 = A)。実装は評価用履歴の表示と import 衝突継続 (`docs/superpowers/specs/archive/2026-11-14-history-status-and-import-conflicts-design.md`) の core の後、T2 から。
+根拠: 設計レビュー opus 3 周と terra の閉鎖確認 (非公開の記録)。書込みと衝突の契約の正本は `docs/superpowers/specs/archive/2026-11-14-history-status-and-import-conflicts-design.md` (C2.2)。評価区間の設計 (レビュー中) と settings v6 を共有する。
 
 ## 1. 動作目線
 

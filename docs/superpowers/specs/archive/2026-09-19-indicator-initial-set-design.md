@@ -2,7 +2,7 @@
 
 束: 改善ループが戦略を作るときに `config.yaml` の `indicators:` で宣言できる **標準指標の初期セット (9 本)** を人間が用意する。成果物は `docs/examples/plugins/<名前>/` に置く plugin 3 点セットと、人間が配備するための runbook のみ。**新しいコマンド・新しい機構・新しい自動配備経路は一切作らない。**
 
-前提束: [indicator-consumption-wiring] (`docs/superpowers/specs/2026-09-14-indicator-consumption-wiring-design.md` v1.6、main `3bb224c` で完了) — strategy が `indicators:` で宣言した配備済 indicator を worker 内で計算して `evaluate` に渡す配線と、`outputs` 宣言・pin ロック・resolver は既にある。**本束はその上に載せる「中身」だけを作る。**
+前提束: [indicator-consumption-wiring] (`docs/superpowers/specs/archive/2026-09-14-indicator-consumption-wiring-design.md` v1.6、main `3bb224c` で完了) — strategy が `indicators:` で宣言した配備済 indicator を worker 内で計算して `evaluate` に渡す配線と、`outputs` 宣言・pin ロック・resolver は既にある。**本束はその上に載せる「中身」だけを作る。**
 
 ## 0. 位置づけとユーザー裁定 (2026-09-19、設計 v0.1 承認済)
 

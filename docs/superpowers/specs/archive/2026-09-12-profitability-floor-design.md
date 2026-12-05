@@ -4,8 +4,8 @@
 
 正の参照元:
 - 本体設計書 §6 (改善 loop・品質ゲート・遮断 8 項目・plugin 機構)
-- `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` — §4.2 手順4 (戦略採用ゲート)、§4.3 (バックログ状態機械)、§7.1-1 ⑧ (遮断 8 項目の統合回帰)
-- `docs/superpowers/specs/2026-09-12-approval-quality-design.md` §A — 再ルート (observation 降格) の雛形
+- `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` — §4.2 手順4 (戦略採用ゲート)、§4.3 (バックログ状態機械)、§7.1-1 ⑧ (遮断 8 項目の統合回帰)
+- `docs/superpowers/specs/archive/2026-09-12-approval-quality-design.md` §A — 再ルート (observation 降格) の雛形
 
 実装プラン: `docs/superpowers/plans/2026-09-12-profitability-floor.md`
 

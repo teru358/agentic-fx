@@ -1,7 +1,7 @@
 # tests/loops/test_unprofitable_note_hygiene.py
 """[unprofitable-note-hygiene] 設計書 v2.0 §4 (N1〜N12) の pin。
 
-`docs/superpowers/specs/2026-09-13-unprofitable-note-hygiene-design.md`。
+`docs/superpowers/specs/archive/2026-09-13-unprofitable-note-hygiene-design.md`。
 A4 run19 観測 D: mission が収益性フロアで `unprofitable` に落ちたとき、
 同じ mission が起票した note/task backlog 行 (agent 自筆・in_sample 語彙)
 に系譜 (`origin_mission_id`) と終端結果 (`origin_outcome`) を専用列で

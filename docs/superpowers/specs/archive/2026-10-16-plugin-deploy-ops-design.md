@@ -637,8 +637,8 @@ AC-23 の観測には §5.5 の `signal_max_id` も含める。submit 時点の�
 
 | ファイル | 変更 |
 |---|---|
-| `docs/superpowers/specs/2026-10-16-plugin-deploy-ops-design.md` (新規) | 本稿の清書。正本 |
-| `docs/superpowers/specs/2026-09-19-switch-ops-hardening-design.md` | v1.10: 本設計 v1.1 への参照更新。詳細状態機械は複製しない |
+| `docs/superpowers/specs/archive/2026-10-16-plugin-deploy-ops-design.md` (新規) | 本稿の清書。正本 |
+| `docs/superpowers/specs/archive/2026-09-19-switch-ops-hardening-design.md` | v1.10: 本設計 v1.1 への参照更新。詳細状態機械は複製しない |
 | `store/db.py` | `plugin_deploy_ops` / `plugin_deploy_op_signals` の DDL (`_SCHEMA`)、`plugin_deploy_op_signals_signal_id` index、`TABLE_NAMES` に追加 |
 | `store/plugin_deploy_ops.py` (新規) | 行 CRUD、blocking/open の共通述語 (`OPEN_PHASE_SQL` / `is_open`)、read model (`plugin_live_history`)、`live_identity` |
 | `store/signals.py` | `abandon_pending_for_identities`、deploy-linked 除外 anti-join 断片、`claim_oldest` / `pending_exists` と claimed signal への再適用で共有する signal 鮮度述語、`claim_oldest` / `pending_exists` の「claim 可能」断片 (status・鮮度・anti-join、`pending_exists` に `now` / `freshness_bars` を追加)、`recent(exclude_deploy_linked=)` (anti-join のみ) |
@@ -653,7 +653,7 @@ AC-23 の観測には §5.5 の `signal_max_id` も含める。submit 時点の�
 | `backtest/cli.py` | `disable` / `rollback` / `revoke` / `versions` の parser と dispatch、`retire` の更新 |
 | `config.py` / `setup/settings_migrate.py` / `config/settings.yaml.example` | settings schema v3 と、`worker.plugin_lock_timeout_sec=2`、`worker.reconcile_lock_timeout_sec=30` の v2→v3 移行 |
 | `docs/operations/ops-api-2026-10-09.md` | §7 の置き換え (§10) |
-| `docs/superpowers/specs/2026-10-04-ops-api-design.md` | §1.4 の「範囲外」注記に本設計への参照を 1 行 |
+| `docs/superpowers/specs/archive/2026-10-04-ops-api-design.md` | §1.4 の「範囲外」注記に本設計への参照を 1 行 |
 
 既存の `store/plugin_switch_journal.py` (`set_phase`) は変更しない (§2.4)。
 

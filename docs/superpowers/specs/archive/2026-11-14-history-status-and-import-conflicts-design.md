@@ -2,7 +2,7 @@
 
 日付: 2026-11-14。対象: `status-history-hidden-while-daemon-runs` / `history-import-stops-at-first-conflict`。
 状態: C2.2。2026-11-14 利用者承認 (C2.1)、遮断器の既知除外を技術判断で追加。実装中。関連原本仕様・コードの変更は task とする。
-基準: 設計レビュー opus 1 周目と terra の閉鎖確認 2 回 (非公開の記録)。参照: 段1a `docs/superpowers/specs/2026-11-11-backtest-history-freshness-guard-design.md`、同期の設計 C5 `docs/superpowers/specs/2026-11-14-backtest-history-sync-design.md` (段 2 は実装済み、段 3 は未着手)、評価区間の設計 (レビュー中)。
+基準: 設計レビュー opus 1 周目と terra の閉鎖確認 2 回 (非公開の記録)。参照: 段1a `docs/superpowers/specs/archive/2026-11-11-backtest-history-freshness-guard-design.md`、同期の設計 C5 `docs/superpowers/specs/archive/2026-11-14-backtest-history-sync-design.md` (段 2 は実装済み、段 3 は未着手)、評価区間の設計 (レビュー中)。
 
 ## 1. 動作目線
 
@@ -22,7 +22,7 @@ A・B・C は技術判断として確定し、利用者への問いにしない�
 
 ### 1.2 `afx status` の表示と lock 保持者
 
-既存 cli-surface spec `docs/superpowers/specs/2026-10-23-cli-surface-design.md` §6.1 / AC-18 の「locked 中は DB を読まず6行」を、次の表で明示的に置換する。locked は daemon 稼働の証明ではない。
+既存 cli-surface spec `docs/superpowers/specs/archive/2026-10-23-cli-surface-design.md` §6.1 / AC-18 の「locked 中は DB を読まず6行」を、次の表で明示的に置換する。locked は daemon 稼働の証明ではない。
 
 | 観測した保持者 | 履歴読取 | 表示 |
 |---|---|---|
@@ -117,7 +117,7 @@ N=0や新規異値1件だけでは系列ずれを検出できない。bridge の
 
 **MT5/Dukascopy共に、一操作の一系列内の全要求窓を取得・検証してから判定・書込みする。** 複数系列は設定の安定順で系列ごとにstage→判定→確定する。全系列一括stage/一括rollbackはしない。取得失敗0件は当該操作・系列の範囲だけであり、先行系列の確定を戻さない。失敗後も独立した他系列を続け、全体rcは§3へ集約する。Dukascopyの逐次HTTP取得・rate limitは維持するが、C0のhour単位network partial案は撤回する。一操作・系列の全範囲の0件遮断は、すでにhourを確定する方式では実現できないためである。検証済み行をメモリまたは権限0600の一時spoolへ保持し、上限MAX_IMPORT_ROWS (現行100万) を厳守する。spoolに認証情報やraw応答を保存せず、操作完了・失敗・中断で削除する。通常cycle間は§2.5の寿命内で保持する。容量・取得・decode・検証失敗は当該操作・系列の履歴/衝突0件。sourceごとの別衝突実装を作らない。
 
-事前読取とbatchの間に別の履歴writerが追加してN/Cが変わる競合を防ぐため、全取得後に **共通のhistory mutation用advisory lease** を取り、preflightから全batch終了まで保持する。SQLite write transactionを長時間保持する方式ではない。instance lockによる取得経路制限とは別の排他である。共通coreの全取込・time repair・将来置換/live writerがこのleaseを通る。履歴writer同士のみ直列化し、schedulerの通常取引DB書込みとstatus readerは対象外。repairはinstance/deploy lockの後、mutation leaseの後にDB transaction。histbugs単独のimportはinstance/deploy lockを取らず、mutation leaseの後にbatch DB lockを取る。**同期段2からは同期 C5 (`docs/superpowers/specs/2026-11-14-backtest-history-sync-design.md`) §1.2/T2でimportの取得前instance lockを追加し稼働中取得を拒否する**。その段ではinstance lock→取得 (mutation leaseなし)→mutation lease→batch DB lockの順とし、deploy lockは追加しない。待たせず取得不能なら `database_busy` で書込み0件とする。段3もmutation lease→WriterAdmission→BEGINの順で逆順取得を禁止する。これにより同じseriesの判定後に新しい衝突が突然増え、途中から遮断になって「0件」を破ることを防ぐ。直接SQL等の契約外writerまで保証しない。
+事前読取とbatchの間に別の履歴writerが追加してN/Cが変わる競合を防ぐため、全取得後に **共通のhistory mutation用advisory lease** を取り、preflightから全batch終了まで保持する。SQLite write transactionを長時間保持する方式ではない。instance lockによる取得経路制限とは別の排他である。共通coreの全取込・time repair・将来置換/live writerがこのleaseを通る。履歴writer同士のみ直列化し、schedulerの通常取引DB書込みとstatus readerは対象外。repairはinstance/deploy lockの後、mutation leaseの後にDB transaction。histbugs単独のimportはinstance/deploy lockを取らず、mutation leaseの後にbatch DB lockを取る。**同期段2からは同期 C5 (`docs/superpowers/specs/archive/2026-11-14-backtest-history-sync-design.md`) §1.2/T2でimportの取得前instance lockを追加し稼働中取得を拒否する**。その段ではinstance lock→取得 (mutation leaseなし)→mutation lease→batch DB lockの順とし、deploy lockは追加しない。待たせず取得不能なら `database_busy` で書込み0件とする。段3もmutation lease→WriterAdmission→BEGINの順で逆順取得を禁止する。これにより同じseriesの判定後に新しい衝突が突然増え、途中から遮断になって「0件」を破ることを防ぐ。直接SQL等の契約外writerまで保証しない。
 
 ### 2.4 最終形の衝突表と同一性
 

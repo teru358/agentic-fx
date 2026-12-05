@@ -57,7 +57,7 @@ clone した人が README を読まなくても、`afx init` の対話だけで�
 ### 範囲外
 
 - Wine と MT5 本体の導入 (利用者ごとに環境が違う。裁定 2026-10-02)。
-- bot / web / notify そのものの質問・疎通確認・有効化の状態機械 (`afx ops enable` が持つ。afx-ops spec `docs/superpowers/specs/2026-10-09-afx-ops-design.md` §6.1・§7)。ウィザードは呼ぶだけで、設定項目や疎通確認を再実装しない。
+- bot / web / notify そのものの質問・疎通確認・有効化の状態機械 (`afx ops enable` が持つ。afx-ops spec `docs/superpowers/specs/archive/2026-10-09-afx-ops-design.md` §6.1・§7)。ウィザードは呼ぶだけで、設定項目や疎通確認を再実装しない。
 - ウィザード本体での秘密の入力・保存 (B-13)。MT5 bridge / Twelve Data の API キーは利用者が `.env` に書く。Discord token・通知 webhook URL の入力は `afx ops enable` が行う (非エコー入力、secret file は 0600)。
 - 履歴の取り込みそのもの (`afx history import`) の実行。ウィザードは手順を示すだけ (理由は §3 段 6)。
 - 設定とデータの整合を検出する一般的な仕組み (inventory C-6)。本設計は「注意が要る項目を再実行で変えるときの確認文」だけを持つ。
@@ -169,7 +169,7 @@ clone した人が README を読まなくても、`afx init` の対話だけで�
   - 平文 http (非 loopback) では鍵を送らない (v1.5)。`/health` が 200 で鍵の要る endpoint が 401 のときは失敗にせず `price: unverified`、reason `key_withheld_plain_http`、「bridge は応答しています。平文 http には鍵を送らないため接続の検査はここでは行いません。daemon は `.env` の鍵で接続します。」として次へ (再試行の問いは出さない。2026-10-15 裁定 (b)、v1.8)。daemon 側の未完手順 `bridge_not_connected` は記録が `planned` でも daemon の data_state が ready なら出さない。
   - 503: 「bridge は動いていますが、MT5 のサーバ時刻がまだ確定していません (bridge は確定するまで 503 を返します — `mt5_bridge/README.md` サーバ時刻オフセット節)。MT5 端末がログイン済みで、市場が開いているときに再試行してください。」
   - `mt5_connected: false`: 「bridge は動いていますが MT5 端末とつながっていません。端末のログイン・自動売買の許可を確認してください。」
-- 書く予定の値: `datafeed.mt5.enabled: true`、`bridge_url`、**他の源 (`yfinance`、`twelvedata`) は全部 `enabled: false`**。`datafeed.primary` は書かない (enabled が 1 個なら導出される — 付録 A で実測)。理由: outage 設計書 (`docs/superpowers/specs/2026-09-24-outage-stop-and-backfill-design.md` 要点 1(a)) が指摘した「yfinance を true のまま MT5 を有効にする設定ミス」をウィザード経由では起こさない。
+- 書く予定の値: `datafeed.mt5.enabled: true`、`bridge_url`、**他の源 (`yfinance`、`twelvedata`) は全部 `enabled: false`**。`datafeed.primary` は書かない (enabled が 1 個なら導出される — 付録 A で実測)。理由: outage 設計書 (`docs/superpowers/specs/archive/2026-09-24-outage-stop-and-backfill-design.md` 要点 1(a)) が指摘した「yfinance を true のまま MT5 を有効にする設定ミス」をウィザード経由では起こさない。
 - 記録: `price: ok` + 時刻。
 
 **分岐 2 (使う予定・未準備)**
@@ -558,7 +558,7 @@ WantedBy=default.target
 
 固定の行の意味:
 - `Type=exec` と `ExecStart={python} main.py --daemon`: 対話シェルを持たない daemon として直接 exec する。`ExecStop` は書かない。停止は SIGTERM で graceful に入る (`service.py` の `stop_event`)。`SendSIGKILL` / `FinalKillSignal` / `TimeoutStopFailureMode=terminate` / `TimeoutStopSec=630` / `KillMode=control-group` は、実行中 mission の待ちを含む停止の上限と、残った子 process の確実な回収のため。
-- `Delegate=pids memory`: 改善 CLI 隔離の admission が mission ごとの cgroup を作る条件 (`docs/superpowers/specs/2026-10-07-improve-cli-seccomp-design.md` §6.1)。欠けると admission が `cgroup_topology_unsupported` などで通らず、CLI backend の改善は止まる。
+- `Delegate=pids memory`: 改善 CLI 隔離の admission が mission ごとの cgroup を作る条件 (`docs/superpowers/specs/archive/2026-10-07-improve-cli-seccomp-design.md` §6.1)。欠けると admission が `cgroup_topology_unsupported` などで通らず、CLI backend の改善は止まる。
 - `RestartPreventExitStatus=75 76`: 75 は `afx ops enable` の enroll 中に afx が専用終了コード 75 で即終了する契約 (afx-ops spec §6.1.2)、76 は `afx init` の確定途中・引き渡しの間にサービスが `setup_in_progress` で即終了する契約 (§4.3) のため。欠けると再起動を繰り返す。`afx ops status` は 75 の欠落を `warn=afx_restart_prevent_missing` で示す (75 を含むかだけを見るので、76 を足しても判定は変わらない。`stages.py:388`)。76 を含まない既存の unit は、`afx init` の再実行で作り直す (U-9)。
 - `Restart=on-failure` / `RestartSec=30`: 起動前検査の失敗で再起動ループにならないよう §6.2 の検査を先に通す。
 
@@ -673,7 +673,7 @@ setup: {
 - **載せないもの**: URL、例外文、パス、モデルの自由名、秘密値、reason の自由文。理由は固定の `reason_code` で表す (`safe_error_text` の対象になる文字列は応答に入れない)。status.read は operator / approver / ops-bot / ops-web の全 principal が持つので、秘密や内部の詳細が漏れない形に限る。
 - **前方互換**: client は未知の `code` を、「未知の手順 (code=…)。afx を更新してください」の 1 行で表示し、`params` は表示せず、エラーにしない。未知の `severity` は `info` として扱う。未知のキーは無視する。
 - `record_state=missing` のときは `setup_record_missing` 1 件だけを出す (他の項目はその場の事実から算出できるものだけ)。`corrupt` は「確認記録が読めません」の 1 件に加え、その場の事実から算出できる項目を続ける。
-- 応答の schema・受入条件・権限表を改訂する対象は、操作 API の仕様 (`docs/superpowers/specs/2026-10-04-ops-api-design.md` §4.2 行 1 の status、§10 不変条件、§11 受入条件) で、権限の種類は増やさない (status.read のまま)。この改訂は実装 task T12 の一部で、この束の別 task として列挙する。splash に出す文面は T3 の renderer が同じ code から生成する。
+- 応答の schema・受入条件・権限表を改訂する対象は、操作 API の仕様 (`docs/superpowers/specs/archive/2026-10-04-ops-api-design.md` §4.2 行 1 の status、§10 不変条件、§11 受入条件) で、権限の種類は増やさない (status.read のまま)。この改訂は実装 task T12 の一部で、この束の別 task として列挙する。splash に出す文面は T3 の renderer が同じ code から生成する。
 
 
 ---
@@ -830,10 +830,10 @@ setup: {
 | T6 標準指標の段 | 一覧・除外・確認・bless の逐次実行・失敗文面 | `setup/indicators.py`、`plugin/switch.py` は呼ぶだけ、tests | T5a の差し口 (台本 IO) | T5a と並行で書けるが統合は T5a の後 | AC-13 |
 | T7a unit の生成と設置、`afx check` | direct exec の unit 生成 (固定行の写しと値の検出)・差分・退避・systemctl/loginctl 注入、linger の確認つき有効化と所有記録 (§3 段 13 手順 6 (a))、`afx check` (設定と実行環境だけの起動前検査、§6.2。結果を fatal と warning に分ける分類関数を service の起動前検査と共有し、warning (LLM 未検証) だけなら service も起動拒否にせず degraded で起動する。例: CLI の `bin_not_found` / `credentials_missing`) | 新規 `setup/unit.py`、`entry.py` (`check`)、`service.py` (検査の切り出し)、tests + conftest ガード | T2 (検査部品)、T3 (確認記録) | T5b・T11 と並行 | AC-15、AC-16、AC-16a、AC-18、AC-22、AC-43 (共有)。`afx check` の fatal / warning 分類 (service の起動前検査と共有) |
 | T7b ops の呼び出しと起動後観測 | afx-ops 解決の事前検査と `afx ops enable <feature>` の呼び出し (同一 process で T11 の後の `interactive_enable(root, feature, lease=…)` を呼び、戻り値 `EnableResult(rc, stage, reason_code)` を読む。ウィザードは io を渡さない。子 process にしない)、起動後確認の 3 段階 (§6.4)、journal の admission 行の読み取り (**§6.4 の観測契約を着手前に固定してある前提**: InvocationID と `_SYSTEMD_INVOCATION_ID` / `USER_INVOCATION_ID`、cursor の fallback。AC-26・AC-42) | `setup/unit.py` の隣に新規 `setup/post_start.py`、tests (journalctl / systemctl を注入) | T7a、T11 | T5a と並行 | AC-17、AC-23、AC-24、AC-26、AC-31、AC-42 |
-| T8 文書 | README の入口、設計書 §8「初期起動フロー」と systemd の記述の改訂 (変更履歴表)、`docs/operations/afx-service-2026-09-26.md` (screen 前提) の置き換え、example のコメント (ウィザードが書き換える項目の印、`trade.backend` の文言、`api.enabled` の文言。`api.enabled` の example 既定を `true` に変え、「seccomp が入るまで」のコメントを消す。`config.py` の `ApiSettings` の既定と注釈も揃える)。**完了条件**: example の schema を変えた箇所は、同じ変更で `schema_version`・migration・旧 example fixture・test が揃っていること (§4.4) | `README.md`、`docs/superpowers/specs/2026-07-25-agentic-fx-design.md`、`docs/operations/`、`config/settings.yaml.example` | T5a・T7a | 最後 | 受入条件の所有なし (完了条件は §4.4 の 5 点) |
+| T8 文書 | README の入口、設計書 §8「初期起動フロー」と systemd の記述の改訂 (変更履歴表)、`docs/operations/afx-service-2026-09-26.md` (screen 前提) の置き換え、example のコメント (ウィザードが書き換える項目の印、`trade.backend` の文言、`api.enabled` の文言。`api.enabled` の example 既定を `true` に変え、「seccomp が入るまで」のコメントを消す。`config.py` の `ApiSettings` の既定と注釈も揃える)。**完了条件**: example の schema を変えた箇所は、同じ変更で `schema_version`・migration・旧 example fixture・test が揃っていること (§4.4) | `README.md`、`docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md`、`docs/operations/`、`config/settings.yaml.example` | T5a・T7a | 最後 | 受入条件の所有なし (完了条件は §4.4 の 5 点) |
 | T10 commit protocol と排他 | marker (`data/state/setup_in_progress`) の設置・除去・照合、サービス側の起動ガード (`run_service` の root 解決の直後、`ensure_initialized`・`.env`・settings 読み込みより前の 1 箇所で、75 → 76 の順に存在だけで判定。`ENOENT` 以外は fail closed。`build_app` 側の lock 取得の前・直後の再確認は残す。§4.3)、本番で稼働中の unit (75 のみ) の作り直しを受入条件に含める (U-9: 稼働中 unit の作り直し)、setup.lock → instance.lock の取得と引き渡しの部品、crash の注入点 | 新規 `store/setup_marker.py`、`service.py`、`entry.py`、tests (AC-27〜29) | なし | 可 (T5a・T5b が使う) | AC-27〜29。起動ガードと lock 部品 |
 | T11 afx-ops T9 の改修 | `interactive_enable` の `lease` 引数、`EnableResult(rc, stage, reason_code)`、`acquire_setup_lease(root)` の切り出し、ops の IO の型を wizard の IO から分離 | `ops_setup/interactive.py`、`ops_setup/stages.py` (変更は最小)、tests (AC-34) | なし (T9 は main 投入済み) | 可 | AC-34 |
-| T12 操作 API の status 項目と仕様の改訂 | status 応答の `setup` 節 (固定 schema、権限は status.read)、client の前方互換表示。`docs/superpowers/specs/2026-10-04-ops-api-design.md` の §4.2 行 1・§10・§11 の改訂 (別 task として列挙) | `ops/service.py` の status provider、client (`afx ctl`)、ops-api spec、tests (AC-33) | T3 (記録の形) | T5a と並行 | AC-33 (status の wire contract) |
+| T12 操作 API の status 項目と仕様の改訂 | status 応答の `setup` 節 (固定 schema、権限は status.read)、client の前方互換表示。`docs/superpowers/specs/archive/2026-10-04-ops-api-design.md` の §4.2 行 1・§10・§11 の改訂 (別 task として列挙) | `ops/service.py` の status provider、client (`afx ctl`)、ops-api spec、tests (AC-33) | T3 (記録の形) | T5a と並行 | AC-33 (status の wire contract) |
 | T13 履歴源 `none` | `backtest.eval_source` に `none`、`HistoryDataset` の検査、strategy gate の `history_source_unconfigured`、`afx history import` の推測禁止、example の既定 | `config.py`、`backtest/dataset.py`、`plugin/strategy_gate.py`、`plugin/switch.py`、`backtest/cli.py`、`config/settings.yaml.example`、tests (AC-1c、AC-30) | なし | 可 | AC-1c、AC-30 |
 | T14 実機受入の手順書 | `docs/operations/first-run-acceptance.md` (§8.4 の前提 (CLI の導入節を含む)・手順・主シナリオと追加シナリオ・各段の文面と期待・「試験環境の都合」節 (SSH トンネル)・詰まったときに貼る情報)。別マシンでの受入結果で改訂する。journal の観測契約 (§6.4) の実機確認を観測表に含める。2 回目以降の自動化の対話 driver と診断収集を repo の成果物として作る (作るかどうかは未決にしない。配置名のみここで決める) | `docs/operations/first-run-acceptance.md`、`tests/acceptance/first_run_driver.py`、`scripts/collect-first-run-diagnostics.sh` (例。配置名は T14 内で確定) | T5a・T7a・T7b・T15b の文面が固まった後 | 最後 (T8 と並行) | AC-35 + driver と診断収集の実ファイル |
 | T15a リセットの計画・所有判定・dry-run | `scripts/first-run-reset.sh` の骨格: root の決定、所有規則 (unit の `WorkingDirectory=`、`instance_id` の算出、`ops.toml` の `instance_root` の行読み、repo の固定表)、全数と除外 (別 instance の資材) の表示、対象表示の永久削除の文、`--dry-run`、確認 (`reset`) と非端末の `--yes` の扱い。`Settings`・venv・`agentic_fx` を前提にしない。何も消さない段階までを完成させる | 新規 `scripts/first-run-reset.sh`、tests (AC-37 の表示と別 instance の不変、AC-38) | なし | T5a と並行 | AC-37 (対象の表示と別 instance の不変)、AC-38 |

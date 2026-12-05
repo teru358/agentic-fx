@@ -113,7 +113,7 @@
 
 | file | 変更 (裁定 1 採用時) |
 |---|---|
-| `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` または `2026-09-10-ledger-preserve-design.md` の該当節 (`missions.finished_at` の説明箇所) | 「`finished_at` は論理終端時刻 (worker 結果到着時点の `now`) であり、親ゲート (in-sample/holdout backtest) 実行分は含まない。壁時計の終端が要る場合は `activity` の該当行のタイムスタンプを使う」旨を追記 |
+| `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` または `2026-09-10-ledger-preserve-design.md` の該当節 (`missions.finished_at` の説明箇所) | 「`finished_at` は論理終端時刻 (worker 結果到着時点の `now`) であり、親ゲート (in-sample/holdout backtest) 実行分は含まない。壁時計の終端が要る場合は `activity` の該当行のタイムスタンプを使う」旨を追記 |
 
 ### 検証
 

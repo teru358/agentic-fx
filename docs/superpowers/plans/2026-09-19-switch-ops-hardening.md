@@ -1,4 +1,4 @@
-# [switch-ops-hardening] 実装プラン v1.4c (設計書 = `docs/superpowers/specs/2026-09-19-switch-ops-hardening-design.md` v1.8c 準拠)
+# [switch-ops-hardening] 実装プラン v1.4c (設計書 = `docs/superpowers/specs/archive/2026-09-19-switch-ops-hardening-design.md` v1.8c 準拠)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development
 > (推奨) または superpowers:executing-plans で task ごとに実行すること。Step は
@@ -33,7 +33,7 @@ journal-first の順序は不変**。判定 (live がどこを指しているか
 
 **Tech Stack:** Python 3.13 / uv / pytest / sqlite3 / fcntl.flock。
 
-**Spec:** `docs/superpowers/specs/2026-09-19-switch-ops-hardening-design.md` v1.6。
+**Spec:** `docs/superpowers/specs/archive/2026-09-19-switch-ops-hardening-design.md` v1.6。
 ユーザー裁定 R1〜R8 (2026-09-19) と **R9 / R10 (2026-09-20、段 0 が報告した設計判断 2 点)**、
 設計レビュー r1 (C1/I4)・r2 (C0/I4/M1)・r3 (C0/I1)・r4 (C0/I3/M1)
 は設計書 §0 / §8.1〜§8.4 に確定記録済みで、**裁定待ちは無い**。設計書に無い判断が
@@ -105,7 +105,7 @@ v1.2 で追加する T9 / T10 はその上に積む。**
 | `tests/plugin/test_reconcile.py` | **1 本を書き換え** (lock 取得列に巻き戻しの 1 本が増える) | T4 |
 | `tests/plugin/test_switch_paths.py` | **既存 2 本に pin を 1 行ずつ「追加」+ 1 本を新規追加** (T2-01 / T2-02)。**既存の assert は 1 つも消さない・変えない**ので §7.1 の「書き換え 4 本」には数えない (設計書 AC-15 の注) | **T14** |
 | `docs/operations/indicator-initial-set-deploy-2026-09-19.md` | runbook 改訂 (設計書 §7.2) | T8 |
-| `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` | §5.1-1 に 1 段落追記 | T8 |
+| `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` | §5.1-1 に 1 段落追記 | T8 |
 
 **書き換える既存テストは 4 本** (設計書 §7.1 は 3 本と書いているが、**隔離環境で実際に
 走らせたところ `tests/plugin/test_reconcile.py::test_reconcile_resolution_holds_the_
@@ -1332,7 +1332,7 @@ T13 の変異表には専用の killer を持たない。T13-M7 (`_close_own_unf
 - [ ] `docs/operations/indicator-initial-set-deploy-2026-09-19.md` を設計書 §7.2 の表のとおり改訂する
       (L56-57 / L108-127 の traceback 記述、L146-153 の phase 別表、L155-164 の既知不具合、
       **L167-169 の「いずれの phase でも再 bless 必須」**、approval id の入手節)
-- [ ] `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` §5.1-1 に
+- [ ] `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` §5.1-1 に
       「retry の `not_switched` 処置」を 1 段落追記する (既存規則の具体化。規則自体は変えない)
 - [ ] **v1.2**: 設計書 §3.6 / §3.3.2 手順 4 / IV-6 / AC-9d / AC-17a〜d が v1.6 に入っていることと、
       runbook の「approval id の入手」節が `approve` の新文言と矛盾しないことを確認する
@@ -1973,7 +1973,7 @@ T7 の `approval list` dispatch が、`@@ -342,6` の中に `_retry_outcome_text
 ## 付録 C: 新規テストファイル (完成形)
 
 ```python path=tests/plugin/test_switch_ops_hardening.py
-"""[switch-ops-hardening] 受入テスト (設計書 `docs/superpowers/specs/2026-09-19-switch-ops-hardening-design.md`)。
+"""[switch-ops-hardening] 受入テスト (設計書 `docs/superpowers/specs/archive/2026-09-19-switch-ops-hardening-design.md`)。
 
 **実 DB (`data/agentic.db`) と実 `plugins/` には一切触れない** — 全て `tmp_path` 配下
 ([[tests-touching-real-repo-resources]])。故障注入はモジュール属性の monkeypatch

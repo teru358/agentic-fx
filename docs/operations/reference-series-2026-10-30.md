@@ -1,6 +1,6 @@
 # 参照系列 (株価指数・原油などの参照銘柄) の使い方 (2026-10-30)
 
-MT5 bridge が配信する CFD を、**発注しない分析用の参照銘柄**として取り込み、相関分析・読み取り tool・strategy の indicator 入力に使うための運用手順。設計の正は [参照系列の設計](../superpowers/specs/2026-10-25-reference-series-design.md)。新しい CLI は無い。既存の `afx history` / `afx analyze` / `afx check` / `afx init` をそのまま使う。
+MT5 bridge が配信する CFD を、**発注しない分析用の参照銘柄**として取り込み、相関分析・読み取り tool・strategy の indicator 入力に使うための運用手順。設計の正は [参照系列の設計](../superpowers/specs/archive/2026-10-25-reference-series-design.md)。新しい CLI は無い。既存の `afx history` / `afx analyze` / `afx check` / `afx init` をそのまま使う。
 
 ## 1. 参照銘柄を決める
 

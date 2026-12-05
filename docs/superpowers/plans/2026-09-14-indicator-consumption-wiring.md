@@ -1,4 +1,4 @@
-# [indicator-consumption-wiring] 実装プラン v1.10 (設計書 = `docs/superpowers/specs/2026-09-14-indicator-consumption-wiring-design.md` v1.6 準拠)
+# [indicator-consumption-wiring] 実装プラン v1.10 (設計書 = `docs/superpowers/specs/archive/2026-09-14-indicator-consumption-wiring-design.md` v1.6 準拠)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development
 > (推奨) または superpowers:executing-plans で task ごとに実行すること。Step は
@@ -20,7 +20,7 @@ indicator の実行は strategy と**同一 worker プロセス内**で行う (I
 **DB スキーマ変更なし** (`backtest_runs.indicator_deps` 列は設計書 §2.7 で撤回済み。
 additive 列も追加しない)。
 
-**Spec:** `docs/superpowers/specs/2026-09-14-indicator-consumption-wiring-design.md` (v1.4)。
+**Spec:** `docs/superpowers/specs/archive/2026-09-14-indicator-consumption-wiring-design.md` (v1.4)。
 survey: `tmp/design-indicator-wiring/survey.md`。**設計を変えない** — ユーザー裁定 U1〜U6 と
 codex 設計レビュー 9 周 + opus 1 周の全件採用は設計書 §0/§8〜§14 に確定記録済みなので
 「裁定待ち」は無い。設計書に無い判断が必要になったら実装を止めて指揮者へ申告すること。
@@ -161,7 +161,7 @@ codex 設計レビュー 9 周 + opus 1 周の全件採用は設計書 §0/§8�
 | `src/agentic_fx/loops/prompts/improve_mission.md` | 規律文 + 使用可能 tool 列挙 |
 | `src/agentic_fx/commands.py` | `_approval_detail` の依存 strategy 2 欄 |
 | `docs/examples/plugins/rsi_indicator/` | 系列返却 + `outputs: [rsi]` (Wilder 平滑) |
-| `docs/superpowers/specs/2026-07-25-agentic-fx-design.md` | plugin 契約文 (indicator は系列も返せる / strategy は宣言依存を受ける) |
+| `docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md` | plugin 契約文 (indicator は系列も返せる / strategy は宣言依存を受ける) |
 | `docs/superpowers/plans/2026-08-02-phase2-7-plugins.md:246` | 「indicators/signals 供給は将来拡張 — None 固定」の訂正 |
 | tests (既存) | `test_strategy_adapter.py:167-170` 反転、`test_sandbox.py` の payload 縮小、`test_plugin_loader.py` / `test_service_app.py:305-334` / `test_e2e_plugin_signal.py:202-206` の `InventoryBuildResult` 移行、`test_improve_loop_plugin_gate.py` の `find_noop_copy` 新引数 |
 
@@ -3608,7 +3608,7 @@ git commit -m "feat(market_tools): project standalone indicator series to last v
   (**`tests/fixtures/wiring_envs.py` は T6a の Files ではない** — 所有者は T6b
   1 箇所だけ。T6a と T6b は worktree で並列着手しうるので、同一ファイルを
   2 task の Files に挙げると衝突を誘発する — codex plan r1 M1)
-- Modify: `docs/superpowers/specs/2026-07-25-agentic-fx-design.md:391`
+- Modify: `docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md:391`
 - Modify: `docs/superpowers/plans/2026-08-02-phase2-7-plugins.md:246`
 - Modify: `src/agentic_fx/plugin/sandbox.py:3-10` (脅威モデル注記)
 - Test: `tests/fixtures/test_indicator_wiring_fixture.py` (新規、fixture の自己整合)
@@ -4512,7 +4512,7 @@ Expected: FAIL — `phase2-7-plugins.md:246` の旧文言が残っている
 
 - [ ] **Step 6-4c: Write minimal implementation**
 
-`docs/superpowers/specs/2026-07-25-agentic-fx-design.md:391` の該当箇条を差し替え:
+`docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md:391` の該当箇条を差し替え:
 
 ```markdown
 - インターフェースは意図的に極小、かつ**純関数に限定** (I/O・外部アクセス禁止)。`indicator` は `compute(df, params) -> dict` (値は最終バーのスカラー `float`、**または df と同じ index の系列 `pd.Series`** — 系列を返す plugin は `config.yaml` の `outputs` で出力キーを宣言する。新規承認では `outputs` は必須)、`signal` は `detect(df, params) -> list[Signal]`、`strategy` は `evaluate(df, indicators, signals, params) -> StrategyDecision`。**`indicators` には strategy が `config.yaml` の `indicators:` で宣言した依存 indicator の出力だけが `{alias: {output_key: value}}` の形で入る** (依存の版は `pin` として `config.yaml` に書かれ `content_hash` の署名対象になる — [indicator-consumption-wiring] 2026-09-14)。`signals` は現行ハーネスでは常に `None`。`params` は plugin_loader が `config.yaml` を読み込んで渡す。qwen3.6 クラスの実装力でも品質が安定し、テストが決定論的になる粒度にする

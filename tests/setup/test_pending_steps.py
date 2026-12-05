@@ -178,7 +178,7 @@ def test_reason_codes_cover_the_vocabulary_named_in_the_design():
     import re
     from pathlib import Path
     from agentic_fx.store.setup_record import REASON_CODES
-    text = Path("docs/superpowers/specs/2026-10-12-first-run-wizard-design.md").read_text(encoding="utf-8")
+    text = Path("docs/superpowers/specs/archive/2026-10-12-first-run-wizard-design.md").read_text(encoding="utf-8")
     start = text.index("### 段 3: 価格源")
     end = text.index("### 段 5: 判断足")
     stages = text[start:end]

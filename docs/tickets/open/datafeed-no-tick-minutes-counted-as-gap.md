@@ -26,4 +26,4 @@ related: []
 
 - 2026-11-02: 起票。
 - 2026-11-03: 原因の注記。2026-11-02 の hold 多発の主因は tick 無しではなく、冬の日曜 21:00〜22:00 UTC を開場と誤判定していたこと (market-hours-fixed-21utc-ignores-dst)。残る論点は read tool の欠損注記の設計 (2026-11-02-read-tool-gap-annotate-design、未 commit) で、DST 是正の後に v0.2。
-- 2026-11-03: 状態: 設計待ち、優先: 低 — 2026-11-03: ユーザー裁定で保留。DST 是正後の実測で 15m / 1h の gap は 0、残るのは 1m / 5m の 27 日で 7 区間 (日曜開場 5、rollover 1、平日 1)。設計 v0.2 は docs/superpowers/specs/2026-11-02-read-tool-gap-annotate-design.md (r1 指摘反映済み、実装は econ 束と T4 の後に再判断)
+- 2026-11-03: 状態: 設計待ち、優先: 低 — 2026-11-03: ユーザー裁定で保留。DST 是正後の実測で 15m / 1h の gap は 0、残るのは 1m / 5m の 27 日で 7 区間 (日曜開場 5、rollover 1、平日 1)。設計 v0.2 は docs/superpowers/specs/archive/2026-11-02-read-tool-gap-annotate-design.md (r1 指摘反映済み、実装は econ 束と T4 の後に再判断)

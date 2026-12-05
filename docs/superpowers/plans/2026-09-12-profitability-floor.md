@@ -21,7 +21,7 @@
   `loops/improve_loop.py` / `backtest/cli.py` (T1)
 - `src/agentic_fx/loops/improve_loop.py` (`_build_rpc_handlers`) / `loops/prompts/improve_mission.md` (T2)
 - `tests/loops/test_floor_leak_guard.py` (**新規**、Landlock skip の無い漏洩 pin モジュール)
-- `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` §7.1-1 ⑧ (T0、ただし書き追記)
+- `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` §7.1-1 ⑧ (T0、ただし書き追記)
 
 決定論的コアの判定ロジックのうち **Risk Gate・発注・SL 変更・クローズ・資金保護は全 task で
 不変**。本束が触るのは「採用判断 (approval を作るか)」だけ。
@@ -91,7 +91,7 @@ write-only 情報になる (現行 `_approval_detail` は `reason` を表示し�
 ### Step 0-3: 設計書へのただし書き追記
 
 **変更**:
-- `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` §7.1-1 の ⑧ の
+- `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` §7.1-1 の ⑧ の
   直後に、設計書 (本束) §4 の「ただし書き」ブロックを逐語で追記する。
   **内容を要約・言い換えしないこと** — 遮断 8 の解釈を変える追記なので逐語が正
 

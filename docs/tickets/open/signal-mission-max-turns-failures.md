@@ -29,7 +29,7 @@ max_turns の 44 本は全件、16 ターンとも `search_news` を呼び続け
 ## 処置案・裁定
 
 - 2026-11-21 利用者裁定: 当面 `signal_daily_max` を 36 に上げる (個人設定、次の再起動で反映)。失敗の原因は本チケットで調べる。成績の悪い戦略 (close_pressure_followthrough・volume_close_pressure) は止めず、判断に回る件数が増えて採点が進んでから改善の対象にする。
-- 2026-11-21 利用者承認の方針 (設計 docs/superpowers/specs/2026-11-21-trade-mission-turn-budget-design.md の元): (a) 最後の 1〜2 ターンはツールを渡さず JSON だけを出させる (b) 同じツール・同じ引数の呼出しは実行せず既出と返す (c) signal の判断の `search_news` に回数の予算を置き、予算切れは固定の返答にする (d) `search_news` の結果に記事の取込み時刻を含める。prompt に検索回数の目安・「前提を壊す事実を確かめられなければ accept」・「介入の噂や警戒だけでは news_shock にしない」を書く。
+- 2026-11-21 利用者承認の方針 (設計 docs/superpowers/specs/archive/2026-11-21-trade-mission-turn-budget-design.md の元): (a) 最後の 1〜2 ターンはツールを渡さず JSON だけを出させる (b) 同じツール・同じ引数の呼出しは実行せず既出と返す (c) signal の判断の `search_news` に回数の予算を置き、予算切れは固定の返答にする (d) `search_news` の結果に記事の取込み時刻を含める。prompt に検索回数の目安・「前提を壊す事実を確かめられなければ accept」・「介入の噂や警戒だけでは news_shock にしない」を書く。
 
 ## 修正内容
 
@@ -37,4 +37,4 @@ max_turns の 44 本は全件、16 ターンとも `search_news` を呼び続け
 
 - 2026-11-21: 起票。
 - 2026-11-21: transcript 102 本を集計し原因を記録。
-- 2026-11-21: 設計 docs/superpowers/specs/2026-11-21-trade-mission-turn-budget-design.md C1 を利用者が承認 (問い 1 は推奨どおり)。日次上限の使い切りと鮮度切れの関係を DB で確認 (signal% mission は 10 日中 8 日で 12 本ちょうど、鮮度切れ 98 件は全部が上限到達後、consumed 58 件は全部が到達前)。
+- 2026-11-21: 設計 docs/superpowers/specs/archive/2026-11-21-trade-mission-turn-budget-design.md C1 を利用者が承認 (問い 1 は推奨どおり)。日次上限の使い切りと鮮度切れの関係を DB で確認 (signal% mission は 10 日中 8 日で 12 本ちょうど、鮮度切れ 98 件は全部が上限到達後、consumed 58 件は全部が到達前)。

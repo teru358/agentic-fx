@@ -21,7 +21,7 @@ worker の終了状態を複数箇所で wait しており、close 応答の自�
 
 ## 処置案・裁定
 
-spec docs/superpowers/specs/2026-09-21-backtest-failure-readable-design.md v1.3 の §2.1 / §2.2 (束 A の最初の task)。
+spec docs/superpowers/specs/archive/2026-09-21-backtest-failure-readable-design.md v1.3 の §2.1 / §2.2 (束 A の最初の task)。
 
 ## 修正内容
 

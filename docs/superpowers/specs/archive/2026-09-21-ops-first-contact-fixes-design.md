@@ -219,7 +219,7 @@ monkeypatch 可能) を、渡された kwargs を記録してから本物へ委�
 `local` 以外なら実行される (`build_app` は両方を呼ぶ) — **trade 側でも走る**。エラーメッセージは
 `which`/`backend` を無視して常に `"improve+claude"` 固定 (`service.py:288-289`)。
 
-設計書該当箇所 (`docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` R10、§1.4-⑤、
+設計書該当箇所 (`docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` R10、§1.4-⑤、
 §2.2、§2.4) の脅威モデル: claude/codex/opencode worker は Landlock 下で `/proc` read-only を許可され、
 同一 UID の他プロセスの `/proc/<pid>/environ` (exec 時点の初期 env のみ、`load_dotenv()` 経由の
 `os.environ` セットは対象外) を読める。検査はこのプロセス自身の初期 env に秘密**名**が無いことだけを

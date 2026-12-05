@@ -5,7 +5,7 @@
 - 状態: **C2.1。2026-11-14 利用者承認、実装待ち (opsalert の T1b の後)**
 - 改訂日: 2026-11-14 JST
 - 入力: 設計 C1 と opus 2 周目の記録 (非公開、Critical 1 / Important 4 / Minor 12、食い違い 12)、terra の C2 閉鎖確認
-- 関連設計の正本: `docs/superpowers/specs/2026-11-14-ops-alert-delivery-design.md`（opsalert C4、2026-11-14 利用者承認、実装中。branch opsalert にあり、merge で main に入る）。旧 C2/C3 を規範参照にしない
+- 関連設計の正本: `docs/superpowers/specs/archive/2026-11-14-ops-alert-delivery-design.md`（opsalert C4、2026-11-14 利用者承認、実装中。branch opsalert にあり、merge で main に入る）。旧 C2/C3 を規範参照にしない
 - 作業範囲: この C2 の作成のみ。コード、既存 docs、チケット、C1、レビュー原本は変更しない。金額・秘密情報を調査・転記しない
 
 ## 1. 動作目線: 誰が何をどう扱うか
@@ -270,7 +270,7 @@ state file 再作成での世代再利用や履歴削除を修復する保証は
 
 ### 5.1 commit される文書へ残す義務（実装 T3）
 
-本 spec は docs/ に収載済み (6915548b) だが、義務は全体設計書からも辿れるようにする。実装 commit で全体設計書 `docs/superpowers/specs/2026-07-25-agentic-fx-design.md` の broker 節へ次を追記する案とする。本 spec を `docs/superpowers/specs/` に正式収載する場合も同文を本文に含め、broker 節から参照する。新たな承認を要する案の放置ではなく、実装時の完了条件である。
+本 spec は docs/ に収載済み (6915548b) だが、義務は全体設計書からも辿れるようにする。実装 commit で全体設計書 `docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md` の broker 節へ次を追記する案とする。本 spec を `docs/superpowers/specs/` に正式収載する場合も同文を本文に含め、broker 節から参照する。新たな承認を要する案の放置ではなく、実装時の完了条件である。
 
 > 実口座 broker の導入前提として、HWM rebase の硬い累積損失上限と上限到達時の正規の復旧出口、入出金の正本、broker 側 exposure、通貨精度の設計・検証を必須とする。完了するまで実口座の rebase は有効化しない。PaperBroker 限定の上限なし・累積警告は代用にならない。現行 paper.starting_balance の変更は cashflow 履歴に残らず、ledger は入出金調整済み総損失を証明しない。
 

@@ -1,6 +1,6 @@
 # [ops-first-contact-fixes] 実装プラン v1.4
 
-設計書: `docs/superpowers/specs/2026-09-21-ops-first-contact-fixes-design.md` v1.3。
+設計書: `docs/superpowers/specs/archive/2026-09-21-ops-first-contact-fixes-design.md` v1.3。
 v1.1 (main `34d3dc9` コミット済) からの変更点は末尾「変更履歴」。v1.0→v1.1 裁定の詳細は
 `tmp/design-ops-first-contact/codex-r1/verdicts.md`、v1.1→v1.2 裁定 (W1〜W4/M1/M2、全件採用) の根拠は
 `tmp/design-ops-first-contact/codex-r2/codex-out.md`。

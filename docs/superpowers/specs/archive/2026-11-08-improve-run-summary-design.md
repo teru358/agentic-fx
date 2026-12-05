@@ -23,7 +23,7 @@
   - 床未達の落ちた段の失敗 pair (公開済みの md レポートの逆パース `_floor_of`、`floor` の意味は「落ちた段の失敗 pair だけ」)
   - 観察文
   - 配備中の版との比較
-- **10-25 の通知の裁定** (`docs/superpowers/specs/2026-10-25-improve-discord-notice-design.md:202`)。Discord に出す agent 由来の文字列は観察文 1 項目だけで、`not_submitted` では出さない。
+- **10-25 の通知の裁定** (`docs/superpowers/specs/archive/2026-10-25-improve-discord-notice-design.md:202`)。Discord に出す agent 由来の文字列は観察文 1 項目だけで、`not_submitted` では出さない。
 
 ## 1. 何を作るか (動作)
 

@@ -40,4 +40,4 @@ related: [improve-daily-params-weekly-algorithm, baseline-replay-unimplemented, 
 - 2026-10-25: 起票。
 - 2026-10-25: 指揮者の意見 (定期評価として設計、主源はペーパー実績、ローリング判断、agent にはラベルだけ) をユーザーが了承、処置案に反映。
 - 2026-10-29: 関連: [improve-daily-params-weekly-algorithm, baseline-replay-unimplemented, improve-feedback-structure, same-name-candidate-must-beat-deployed-baseline] — 2026-10-29 棚卸し: 関連を束ねる先に張る
-- 2026-11-20: 状態: 実装中 — 設計 docs/superpowers/specs/2026-11-19-weekly-deployed-strategy-review-design.md C1 を利用者承認 (§6 は 6 件とも推奨どおり)。3 チケットを 1 設計の 3 段 (指標の棚卸しの読取面 / 戦略別の前方成績 = 機械採点 / 週次の確定・判定・停止の提案の通知) で実装する
+- 2026-11-20: 状態: 実装中 — 設計 docs/superpowers/specs/archive/2026-11-19-weekly-deployed-strategy-review-design.md C1 を利用者承認 (§6 は 6 件とも推奨どおり)。3 チケットを 1 設計の 3 段 (指標の棚卸しの読取面 / 戦略別の前方成績 = 機械採点 / 週次の確定・判定・停止の提案の通知) で実装する

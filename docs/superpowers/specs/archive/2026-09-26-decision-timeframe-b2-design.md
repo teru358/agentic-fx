@@ -1,6 +1,6 @@
 # [decision-timeframe-config] B-2 設計書 v1.6
 
-対象 commit: `ada582b`。作成日: 2026-09-26。先行 spec: A2-1 [closed-bars-and-required-window] v1.1、B-1 [decision-timeframe-config] v1.0、A2-3 [outage-stop-and-backfill] v1.1 (いずれも main に merge 済み)。範囲の正は `docs/superpowers/specs/2026-09-22-decision-timeframe-config-design.md` §2 の B-2 行 5 つと §4 である。範囲外: `[multi-decision-timeframes]`、`[intent-evidence-timeframe-gate]`、`[first-run-setup]`。
+対象 commit: `ada582b`。作成日: 2026-09-26。先行 spec: A2-1 [closed-bars-and-required-window] v1.1、B-1 [decision-timeframe-config] v1.0、A2-3 [outage-stop-and-backfill] v1.1 (いずれも main に merge 済み)。範囲の正は `docs/superpowers/specs/archive/2026-09-22-decision-timeframe-config-design.md` §2 の B-2 行 5 つと §4 である。範囲外: `[multi-decision-timeframes]`、`[intent-evidence-timeframe-gate]`、`[first-run-setup]`。
 
 ## 要点
 

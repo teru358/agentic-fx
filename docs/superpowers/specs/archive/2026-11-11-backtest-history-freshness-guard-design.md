@@ -2,14 +2,14 @@
 
 対象: `agentic-fx` main `70ac595f`  
 日付: 2026-11-11  
-文書の予定配置先: `docs/superpowers/specs/2026-11-11-backtest-history-freshness-guard-design.md`  
+文書の予定配置先: `docs/superpowers/specs/archive/2026-11-11-backtest-history-freshness-guard-design.md`  
 状態: 設計改訂。コード・ファイルの変更、import、再評価、承認は実行していない。
 
 主pairの評価用履歴が古い、または充足条件を満たさない場合、新しいholdout評価と採用を止める。改善runはin-sampleで続けられる。承認では、提出時に適正な履歴で評価した証跡を照合する。既存配備と資金保護処理は、このguardによって自動停止しない。
 
 C0に対するopus 1周目のCritical 1件・Important 10件・Minor 10件の対応を維持する。C2では、opus閉鎖確認2周目の新Important 5件・Minor 6件と指揮者の裁定を反映する。非配備7版への証跡なしrollbackは段1aで拒否する。
 
-**import の衝突の扱いは前倒しで置き換わった。** 本書の「停止・部分 commit の維持」と「衝突の永続記録は段 2」は、`docs/superpowers/specs/2026-11-14-history-status-and-import-conflicts-design.md` (C2.2) が置き換える (衝突は `history_conflicts` へ記録して非衝突行の確定を続け、事前遮断器と rc を持つ)。以下の該当記述は旧契約の記録であり、実装・受入の正本は C2.2 である。同期 (段 2・3) は `docs/superpowers/specs/2026-11-14-backtest-history-sync-design.md` (C5) が定める。
+**import の衝突の扱いは前倒しで置き換わった。** 本書の「停止・部分 commit の維持」と「衝突の永続記録は段 2」は、`docs/superpowers/specs/archive/2026-11-14-history-status-and-import-conflicts-design.md` (C2.2) が置き換える (衝突は `history_conflicts` へ記録して非衝突行の確定を続け、事前遮断器と rc を持つ)。以下の該当記述は旧契約の記録であり、実装・受入の正本は C2.2 である。同期 (段 2・3) は `docs/superpowers/specs/archive/2026-11-14-backtest-history-sync-design.md` (C5) が定める。
 
 task 1・2の実装が進行中のため、C1からの§2・§3の変更は、§3.3の日別欠損閾値を「60分ぶん超」にする変更だけに限定する。無足一覧の照合範囲と管理方法の補足は§5・§7に定める。
 
@@ -455,7 +455,7 @@ DB・設定・暦の読取失敗では、このブロックを固定理由 (`set
 
 配備中4版の再評価承認 #89・#91・#92・#94 は、いずれも `eval_now=2026-11-07T07:05Z`。レビューの停止再現では、この時点の履歴は充足率約0.31である。
 
-**追記 (2026-11-14、段1b設計C2の裁定)**: 非配備7版のうち4版 (#21・#23・#24・#25) は、この時点で既に最新の決定が却下 (取消し・再評価却下) で失効済みであり、通常rollbackは既存の承認検査で拒否され、履歴の強行でも迂回できない。それでも既存裁定「15件すべて再評価」を維持し、7版すべてを評価する (J0)。評価は**当時の承認の再現ではなく、現在のcore・履歴・設定による再評価**であり、依存は現在の承認済みinventoryを使い、保存pinと完全に一致しなければ評価不能とする。詳細は `docs/superpowers/specs/2026-11-14-stage1b-non-deployed-audit-design.md`。
+**追記 (2026-11-14、段1b設計C2の裁定)**: 非配備7版のうち4版 (#21・#23・#24・#25) は、この時点で既に最新の決定が却下 (取消し・再評価却下) で失効済みであり、通常rollbackは既存の承認検査で拒否され、履歴の強行でも迂回できない。それでも既存裁定「15件すべて再評価」を維持し、7版すべてを評価する (J0)。評価は**当時の承認の再現ではなく、現在のcore・履歴・設定による再評価**であり、依存は現在の承認済みinventoryを使い、保存pinと完全に一致しなければ評価不能とする。詳細は `docs/superpowers/specs/archive/2026-11-14-stage1b-non-deployed-audit-design.md`。
 
 ### 8.2 段1aの運用手順
 

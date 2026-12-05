@@ -568,7 +568,7 @@ r3 を判定基準とし、r2 の採否表は C2 に履歴として残す。r3 �
 | 4 | 全 signal を再起動とした | §5.6 で clean / 異常 signal を分割 |
 | 5 | send 以外の決定的 4xx が transient | §5.2、§5.6 の共通 REST 分類と §9.2 の fetch / history fixture へ統一 |
 | 6 | production に shell 未注入期間がある | §4.4 を起動前注入の事実に訂正。test の None は従来経路を維持 |
-| 7 | 既存 trade-notices spec は guard_state_changed が reset だけと説明 | T4 で `docs/superpowers/specs/2026-10-20-trade-notices-design.md` の該当説明を更新する。現行 reconcile と data_feed、導入後の kill-switch sweep を区別する |
+| 7 | 既存 trade-notices spec は guard_state_changed が reset だけと説明 | T4 で `docs/superpowers/specs/archive/2026-10-20-trade-notices-design.md` の該当説明を更新する。現行 reconcile と data_feed、導入後の kill-switch sweep を区別する |
 | 8 | チケットの producer best-effort / discord WARNING 案と設計が異なる | T4 で対象二チケットの処置案を単一 sweep / gateway 固定遷移 code + 生 logger 遮断へ更新する |
 | 9 | runtime docstring と send 無言 retry が異なる | T2a で runtime docstring と実装を進捗監視・恒久拒否・一時再試行の契約へ合わせる |
 | 10 | 孤児 temp 回収を毎書込みと説明 | §5.3 を新 process の (dir, name) ごとの最初の書込みと訂正 |

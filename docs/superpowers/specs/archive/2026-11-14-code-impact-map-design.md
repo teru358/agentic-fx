@@ -31,8 +31,8 @@
 
 契約の正本は次の公開配置とする。
 
-- `docs/superpowers/specs/2026-11-14-ops-alert-delivery-design.md`（opsalert C4、承認済み、実装中）。§10 R1〜R5、§2、§4、§9 を参照する。
-- `docs/superpowers/specs/2026-11-14-killswitch-hwm-rebase-design.md`（HWM C2.1、承認済み、opsalert T1b 後に実装待ち）。§1〜2、§4〜5 を参照する。
+- `docs/superpowers/specs/archive/2026-11-14-ops-alert-delivery-design.md`（opsalert C4、承認済み、実装中）。§10 R1〜R5、§2、§4、§9 を参照する。
+- `docs/superpowers/specs/archive/2026-11-14-killswitch-hwm-rebase-design.md`（HWM C2.1、承認済み、opsalert T1b 後に実装待ち）。§1〜2、§4〜5 を参照する。
 
 C4 spec は `0dbcb27f` で主 checkout と公開履歴に収載済み。正式頁を公開する際も C4 spec が公開履歴から読めることを指揮者が確認する。正式頁の必須 link を私的な作業 checkout やレビュー記録へ向けない。利用者裁定を memory から推定しない。
 

@@ -1,6 +1,6 @@
 # [decision-timeframe-config] 束 B 設計書 v1.0
 
-作成日: 2026-09-22 JST。対象は A2-1 の後に導入する判断足（トレード足）の設定化である。これは実装計画ではなく、B-1 の受入可能な最小変更と、その後の B-2 を分ける設計である。根拠の裁定は `tmp/design-a2/RESUME.md` の「ユーザー裁定 18:45 / 19:05」、確定足・primary の前提は `docs/superpowers/specs/2026-09-21-closed-bars-and-required-window-design.md` §3.3–3.5 である。
+作成日: 2026-09-22 JST。対象は A2-1 の後に導入する判断足（トレード足）の設定化である。これは実装計画ではなく、B-1 の受入可能な最小変更と、その後の B-2 を分ける設計である。根拠の裁定は `tmp/design-a2/RESUME.md` の「ユーザー裁定 18:45 / 19:05」、確定足・primary の前提は `docs/superpowers/specs/archive/2026-09-21-closed-bars-and-required-window-design.md` §3.3–3.5 である。
 
 ## 要点
 

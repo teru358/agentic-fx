@@ -1,6 +1,6 @@
 """LocalRunner の ctx 超過検知・HTTP error envelope 解析 (プラン9 Task2)。
 
-設計: docs/superpowers/specs/2026-08-10-context-overflow-diagnosis-design.md
+設計: docs/superpowers/specs/archive/2026-08-10-context-overflow-diagnosis-design.md
 検査点 1〜9 (§7 の表) + §4.1 の型検証要件 (表に無い追加検査)。
 """
 import json

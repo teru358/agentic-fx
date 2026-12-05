@@ -1,6 +1,6 @@
 # bot の回復と kill switch 通知の運用
 
-設計の正: `docs/superpowers/specs/2026-11-14-ops-alert-delivery-design.md`。
+設計の正: `docs/superpowers/specs/archive/2026-11-14-ops-alert-delivery-design.md`。
 
 ## 1. bot の終了と systemd の挙動
 

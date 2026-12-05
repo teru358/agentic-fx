@@ -102,8 +102,8 @@ sweep 回収」(候補2、推奨) を両論併記している。**着手前に�
 変更が要る) を両論併記している。**着手前にどちらを採用するか裁定を得ること**
 
 **変更 (候補1 採用時、ドキュメントのみ)**:
-- `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md`
-  または `docs/superpowers/specs/2026-09-10-ledger-preserve-design.md` の
+- `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md`
+  または `docs/superpowers/specs/archive/2026-09-10-ledger-preserve-design.md` の
   `missions.finished_at` 説明箇所に、論理終端時刻である旨と実測時は
   `activity` テーブルを使う旨を追記
 

@@ -1,7 +1,7 @@
 # llama-swap `timeout_sec` cold / warm 実測 (プラン 9 Task 18)
 
 実施日時: 2026-08-15 20:40〜21:04 JST (2026-08-15T11:40〜12:04Z)
-対象: `settings.llama_swap.timeout_sec` の採用値決定 (設計書 `docs/superpowers/specs/2026-08-11-phase2-9-foundation-design.md` D8)
+対象: `settings.llama_swap.timeout_sec` の採用値決定 (設計書 `docs/superpowers/specs/archive/2026-08-11-phase2-9-foundation-design.md` D8)
 
 ## 環境
 

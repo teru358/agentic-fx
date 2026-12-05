@@ -1,7 +1,7 @@
 # 設計 C2 — 段 1b: 非配備 7 版を現在の条件で再評価する (方式 D)
 
 - 改訂: 2026-11-14。C2。2026-11-14 利用者承認 (J0 = 7 版すべて、J1 = 方式 D)。task 1.1〜1.3 を実装中、task 1.4 (7 版の実行) は実行前に利用者が改めて確認する。
-- 調査基点: `a58dc4bbe5110453e806e875c351f0f4cecc0f36`。コードは変更していない。参照する段 1a 設計は `docs/superpowers/specs/2026-11-11-backtest-history-freshness-guard-design.md`。
+- 調査基点: `a58dc4bbe5110453e806e875c351f0f4cecc0f36`。コードは変更していない。参照する段 1a 設計は `docs/superpowers/specs/archive/2026-11-11-backtest-history-freshness-guard-design.md`。
 - 以下の report 形式、manifest v2、gate の記録先切替は後続実装の仕様であり、現行機能ではない。設計対象は評価・記録だけ。秘密情報、口座値、個人設定値を本文にも出力仕様にも含めない。
 
 ## 1. 動作目線

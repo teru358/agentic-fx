@@ -26,5 +26,5 @@ mission 1061 (2026-10-10 08:00 JST) が bb_ema_breakout を候補化した後、
 ## 経緯
 
 - 2026-10-10: 起票。
-- 2026-10-19: 状態: 実装中 — 設計 docs/superpowers/specs/2026-10-19-improve-loop-quality-design.md v1.0 をユーザー承認 (2026-10-19)。IQ-T0 (台帳 schema) から着手
+- 2026-10-19: 状態: 実装中 — 設計 docs/superpowers/specs/archive/2026-10-19-improve-loop-quality-design.md v1.0 をユーザー承認 (2026-10-19)。IQ-T0 (台帳 schema) から着手
 - 2026-10-22: 是正内容 — spec 2026-10-19-improve-loop-quality-design §2.1 (A) を IQ-T1 (main 6eeeb67 系、merge 2026-10-21) で実装。discoveries は note のみで open 行を作れず、task kind は廃止、agent が task を足せる経路は選択済みの selected.idea だけ (AC-1〜4)。backlog の open writer は allowlist を AST 走査で pin (AC-3)。context の backlog / note の last_result は固定語彙に投影し holdout 等の数値が漏れない。本番反映 2026-10-22 の daemon 再起動。運用での再発 0 の確認 (spec §3.2 不変条件 2) は 10/24 以降の改善周で見る

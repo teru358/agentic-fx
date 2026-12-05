@@ -28,5 +28,5 @@ config.load_settings が load_dotenv() を引数なしで呼ぶ (config.py:742-7
 ## 経緯
 
 - 2026-10-02: 起票。
-- 2026-10-04: 状態: 実装待ち — 2026-10-04: 操作 API spec v1.3 (docs/superpowers/specs/2026-10-04-ops-api-design.md) の T1 の範囲に含めてユーザー承認。実装は plugin worker 隔離の main 投入と脱出の実測の後。
+- 2026-10-04: 状態: 実装待ち — 2026-10-04: 操作 API spec v1.3 (docs/superpowers/specs/archive/2026-10-04-ops-api-design.md) の T1 の範囲に含めてユーザー承認。実装は plugin worker 隔離の main 投入と脱出の実測の後。
 - 2026-10-05: 是正内容 — load_settings から dotenv 読み込みを除去し、config.load_env_file(path) を service の run_service と設定を要する CLI (backtest dispatch) の入口だけから明示的に呼ぶ。tests/test_dotenv_explicit.py で pin

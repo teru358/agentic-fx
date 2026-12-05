@@ -30,4 +30,4 @@ uv run afx init
 
 これは例であって推奨でも保証でもなく、各源の利用規約の確認は運用者の責任です。ニュース源を追加するかは運用者の判断です。User-Agent の URL は連絡先であり、責任の引き受けを意味しません。鍵を含む URL は `afx news add <name> -` で標準入力から渡せますが、DB には原文が平文で残り、引数なら shell 履歴に残ります。path に鍵を置く URL は `web` 方式で RAG に出るため、扱いは利用者の責任です。
 
-設計は [全体設計](docs/superpowers/specs/2026-07-25-agentic-fx-design.md) と [初期設定ウィザード設計](docs/superpowers/specs/2026-10-12-first-run-wizard-design.md) にあります。秘密は `.env` のみに置きます。Anthropic API の従量課金は使いません。
+設計は [全体設計](docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md) と [初期設定ウィザード設計](docs/superpowers/specs/archive/2026-10-12-first-run-wizard-design.md) にあります。秘密は `.env` のみに置きます。Anthropic API の従量課金は使いません。

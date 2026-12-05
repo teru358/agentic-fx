@@ -1,4 +1,4 @@
-# [indicator-initial-set] 実装プラン v1.5 (設計書 = `docs/superpowers/specs/2026-09-19-indicator-initial-set-design.md` v1.3f 準拠)
+# [indicator-initial-set] 実装プラン v1.5 (設計書 = `docs/superpowers/specs/archive/2026-09-19-indicator-initial-set-design.md` v1.3f 準拠)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development
 > (推奨) または superpowers:executing-plans で task ごとに実行すること。Step は
@@ -21,7 +21,7 @@
 **Tech Stack:** Python 3.13 / uv / pytest / pandas / numpy / PyYAML。
 **`src/` の変更はゼロ。DB スキーマ変更なし。`config/settings.yaml*` の変更なし。**
 
-**Spec:** `docs/superpowers/specs/2026-09-19-indicator-initial-set-design.md` (v1.3a)。
+**Spec:** `docs/superpowers/specs/archive/2026-09-19-indicator-initial-set-design.md` (v1.3a)。
 **設計を変えない** — ユーザー裁定 R1〜R8 / R5a、指揮者裁定 D1〜D4、codex 設計レビュー
 r1 (C0/I4/M2 全件採用) / r2 (C0/I3/M0 全件採用) / r3 (**指摘 0、収束**) は設計書
 §0 / §8.1 / §8.2 / §8.3 に確定記録済みなので「裁定待ち」は無い。設計書に無い判断が

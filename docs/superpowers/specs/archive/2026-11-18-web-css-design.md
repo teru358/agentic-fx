@@ -10,7 +10,7 @@
 - **CSS は 1 本、白地だけ**: `A/web/render.py:33-60` の `STYLE` (27 行、1,472 byte)。色は 10 個の直書き (`#fff`・`#1f2328` など) で、暗い配色は無い。
 - **状態は読んで判断する**: Status の概要は dl の入れ子 (`latched False`、`failures 0`) で、正常か否かを色でも語でも示さない。強調は `kill_switch` が作動中 (`.danger`)、`autopilot` が真 (`.warn`) の 2 つだけ (`render.py:76`、`:130-132`)。
 - **表は大きく、縞が無い**: `th, td` の余白は 0.25rem × 0.5rem、行の区別は罫線だけ (`render.py:54-55`)。数字は等幅でない。
-- **前段が残したもの** (`docs/superpowers/specs/2026-11-15-web-layout-tabs-design.md` §5): 色・余白・ダークモード・スマホ幅、ほかの表のスクロール、内容の削除と簡略化、予算の拡大。
+- **前段が残したもの** (`docs/superpowers/specs/archive/2026-11-15-web-layout-tabs-design.md` §5): 色・余白・ダークモード・スマホ幅、ほかの表のスクロール、内容の削除と簡略化、予算の拡大。
 
 守る制約 (コードで確かめた):
 

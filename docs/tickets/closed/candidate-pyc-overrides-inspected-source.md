@@ -23,10 +23,10 @@ worker が plugin.py を自分で読み、hash を照合してから compile() �
 
 ## 修正内容
 
-- 2026-10-05: plugin worker 隔離 (Landlock + seccomp allow/6 + source-only loader + 二段 protocol + 共通 admission)。spec docs/superpowers/specs/2026-10-04-plugin-worker-sandbox-design.md v1.3
+- 2026-10-05: plugin worker 隔離 (Landlock + seccomp allow/6 + source-only loader + 二段 protocol + 共通 admission)。spec docs/superpowers/specs/archive/2026-10-04-plugin-worker-sandbox-design.md v1.3
 
 ## 経緯
 
 - 2026-10-03: 起票。
-- 2026-10-04: 状態: 実装待ち — 2026-10-04: 設計 spec v1.0 (docs/superpowers/specs/2026-10-04-plugin-worker-sandbox-design.md、設計レビュー 8 周 + 受入周) をユーザー承認。実装は T1 ∥ T2 → T3 → T4 → T5。
-- 2026-10-05: 是正内容 — plugin worker 隔離 (Landlock + seccomp allow/6 + source-only loader + 二段 protocol + 共通 admission)。spec docs/superpowers/specs/2026-10-04-plugin-worker-sandbox-design.md v1.3
+- 2026-10-04: 状態: 実装待ち — 2026-10-04: 設計 spec v1.0 (docs/superpowers/specs/archive/2026-10-04-plugin-worker-sandbox-design.md、設計レビュー 8 周 + 受入周) をユーザー承認。実装は T1 ∥ T2 → T3 → T4 → T5。
+- 2026-10-05: 是正内容 — plugin worker 隔離 (Landlock + seccomp allow/6 + source-only loader + 二段 protocol + 共通 admission)。spec docs/superpowers/specs/archive/2026-10-04-plugin-worker-sandbox-design.md v1.3

@@ -23,5 +23,5 @@ source_section: 未完了
 ## 経緯
 
 - 2026-09-29: `.superpowers/sdd/plan10-plan/tickets.md` から機械移行 (backfilled)。状態は移行時の判定。
-- 2026-10-04: 状態: 実装待ち — 2026-10-04: 操作 API spec v1.3 (docs/superpowers/specs/2026-10-04-ops-api-design.md) の T1 の範囲に含めてユーザー承認。実装は plugin worker 隔離の main 投入と脱出の実測の後。
+- 2026-10-04: 状態: 実装待ち — 2026-10-04: 操作 API spec v1.3 (docs/superpowers/specs/archive/2026-10-04-ops-api-design.md) の T1 の範囲に含めてユーザー承認。実装は plugin worker 隔離の main 投入と脱出の実測の後。
 - 2026-10-05: 是正内容 — afx plugin submit の旧経路を全 kind で plugin 探索・gate の前に拒否 (--from _human だけが switch.submit_candidate の共有 gate を通る)。tests/plugin/test_legacy_submit_rejected.py で pending 行が増えないことを実 SQLite で pin

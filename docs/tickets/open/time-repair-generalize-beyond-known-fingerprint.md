@@ -14,7 +14,7 @@ related: [market-hours-fixed-21utc-ignores-dst, mt5-bridge-applies-current-offse
 
 ## 現象
 
-v1 の repair と cache の誤り行検出はこの DB の既知 fingerprint と定数の鍵集合に限る。他の利用者の +3 固定履歴は exit 3 で直らない。取り込み時期の記録か bridge との全量照合で一般化する案。設計 docs/superpowers/specs/2026-11-02-utc-time-rules-dst-design.md §3.4・§6
+v1 の repair と cache の誤り行検出はこの DB の既知 fingerprint と定数の鍵集合に限る。他の利用者の +3 固定履歴は exit 3 で直らない。取り込み時期の記録か bridge との全量照合で一般化する案。設計 docs/superpowers/specs/archive/2026-11-02-utc-time-rules-dst-design.md §3.4・§6
 
 ## 原因
 

@@ -53,8 +53,8 @@
 
 | 文書 | 何の正か |
 |---|---|
-| `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` (改訂 14 周・収束) | **本プランの設計書**。§0〜§10 の裁定 (R1〜R12)、§8 の task 表と実行グラフ、§8.1 の実装計画へ送る 49 項目、§7 の受入条件、§A の起票済み設計 (R12 で外した rollback/bless-version/adopt/risk_gate 親評価/in-place bless — 実装しない) |
-| `docs/superpowers/specs/2026-07-25-agentic-fx-design.md` (改訂 17 版) | 本体設計書。§4 (AgentRunner — 本プラン設計書 §1.7 の改訂点を先に適用する)・§6 (改善 loop・品質ゲート・遮断 8 項目・plugin 機構・従来裁定)・§12 (スキーマ)・§7 (承認) |
+| `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` (改訂 14 周・収束) | **本プランの設計書**。§0〜§10 の裁定 (R1〜R12)、§8 の task 表と実行グラフ、§8.1 の実装計画へ送る 49 項目、§7 の受入条件、§A の起票済み設計 (R12 で外した rollback/bless-version/adopt/risk_gate 親評価/in-place bless — 実装しない) |
+| `docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md` (改訂 17 版) | 本体設計書。§4 (AgentRunner — 本プラン設計書 §1.7 の改訂点を先に適用する)・§6 (改善 loop・品質ゲート・遮断 8 項目・plugin 機構・従来裁定)・§12 (スキーマ)・§7 (承認) |
 | `docs/superpowers/plans/2026-08-11-phase2-9-foundation-design.md` §1 D6 (`plugins/` 入れ子 git の初期検討)・§5 (codex 経路・claude 実測・実装順序の入力。probe で覆った点は本プラン設計書 §0.3 参照) | プラン 9 設計書からの差分は本プラン設計書 §0.3 の対照表が正 (プラン 9 側の該当記述は歴史的経緯として読む) |
 | `.superpowers/sdd/plan10-design/probe-runner-feasibility-report.md` (2026-08-16、opus probe) | **実測事実の正**。CLI 完走の argv 形・allowlist 最小集合・env 最小集合・rlimit 相性・停止動作。設計書の argv/allowlist はこの報告の観測に基づく |
 | `.superpowers/sdd/plan10-design/code-state-map.md` (2026-08-16 時点、HEAD `410501f`) | **着手時点のコード地図**。本プランの「着手前の既知事実」節はこれを裏取りしたもの。プラン 9 完了後 (現 HEAD) との差分は本プランの既知事実表で明記する |
@@ -1157,7 +1157,7 @@ R-i10: 束別 task 執筆 (`tasks-{A,B,C,D,E,F}.md`) で新規に命名された
 # プラン 10 実装計画 — 束 A (Task 1〜4: runner 層)
 
 > 骨格: `docs/superpowers/plans/2026-08-20-phase2-10-improve-loop.md`。設計書:
-> `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md`。実測:
+> `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md`。実測:
 > `.superpowers/sdd/plan10-design/probe-runner-feasibility-report.md`。
 > 本ファイルは束 A (runner 層) の Task 1〜4 のみを扱う。束 B〜F は別ファイル。
 
@@ -5968,7 +5968,7 @@ def test_worker_runner_reaps_real_cli_pgid_via_mission_worker_wiring(
 # プラン 10 実装計画 — 束 B (Task 5〜6: 権限境界)
 
 > 骨格: `docs/superpowers/plans/2026-08-20-phase2-10-improve-loop.md`。設計書 (正):
-> `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` §2 (不変条件・Landlock 配線・
+> `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` §2 (不変条件・Landlock 配線・
 > staging 意味論・残余リスク) / §4.2-3 (ゲート pytest) / §8.1 の B 群 (項目 9〜12) + 項目 1。
 > 実測の正: `.superpowers/sdd/plan10-design/probe-runner-feasibility-report.md`。
 > **本書は Task 5 / 6 のみを書く。設計の意味論は変えない — 曖昧箇所・現物との食い違いは
@@ -8868,7 +8868,7 @@ PytestRunnerFn = Callable[[Path], GateResult]
 # プラン 10 実装計画 束 C: Task 7〜8 (improve registry + store 拡張)
 
 > 骨格: `docs/superpowers/plans/2026-08-20-phase2-10-improve-loop.md`
-> 設計書: `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md`
+> 設計書: `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md`
 > 本節は束 C (Task 7, Task 8) の詳細 task 節のみを書く。他束は別ファイル。
 
 ---
@@ -13736,7 +13736,7 @@ EOF
 # 束 D (Task 9〜10): ImproveSupervisor + ImproveLoop — 実装計画詳細
 
 > 親文書: `docs/superpowers/plans/2026-08-20-phase2-10-improve-loop.md` (骨格)。
-> 設計の正: `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` (§3, §4)。
+> 設計の正: `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` (§3, §4)。
 > 本節は Task 9 / Task 10 のみを扱う。束 A/B/C/E/F は別文書。
 > Task 9 は Task 8 (束 C) の産出物 (store 層 API・DDL) に依存する。Task 10 は
 > Task 6 (gate_pytest)・Task 7 (improve registry・RPC 台帳・non-committing
@@ -20978,7 +20978,7 @@ EOF
 # 束 E: Task 11 — 承認ライフサイクル (版・git・切替・ジャーナル)
 
 > REQUIRED SUB-SKILL: superpowers:subagent-driven-development または superpowers:executing-plans。checkbox (`- [ ]`) で進捗管理する。
-> 設計の正: `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` §2.3・§5 (全節)。骨格の正: `docs/superpowers/plans/2026-08-20-phase2-10-improve-loop.md`。
+> 設計の正: `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` §2.3・§5 (全節)。骨格の正: `docs/superpowers/plans/2026-08-20-phase2-10-improve-loop.md`。
 
 **依存**: Task 6 (`plugin/gate_pytest.py` — `run_gate_pytest`/`GateResult`)・Task 7 (research/staging ツール、本 task は直接使わない)・Task 8 (`store/db.py` の `plugin_switch_journal` DDL、`store/approvals.py::apply_decision`/`apply_approval_outcome`、`store/plugin_switch_journal.py` の CRUD)。**A と並列可**。**B-5 (`plugin/loader.py` の symlink 追従・`PluginMeta.artifact_hash`) の後**、**B-6 (`plugin/approval.py` の `pytest_runner` → `run_gate_pytest` 置換) の後** — 本 task の実装者は着手前に Task 5/6/8 の実コード (計画どおりに実装された `plugin/loader.py` / `plugin/approval.py` / `store/db.py` / `store/plugin_switch_journal.py`) を読み、file:line を確認すること (本節の file:line 記載は 2026-08-20 HEAD `536de27` 時点の現物 — Task 5/6/8 の変更で移動する)。
 
@@ -24613,7 +24613,7 @@ EOF
 > Task 12・13 節を詳細化したものである。骨格の Global Constraints・プラン規約・
 > 「着手前の既知事実」・「束をまたぐ Interfaces」はここでは再掲せず、実装者はまず
 > 骨格を通読してから本ファイルへ進むこと。設計の正は
-> `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` (§7 受入条件・
+> `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` (§7 受入条件・
 > §8.1 49 項目)。
 
 ---

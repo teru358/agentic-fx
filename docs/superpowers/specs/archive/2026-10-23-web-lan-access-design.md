@@ -50,7 +50,7 @@ T1 / T2 の完了境界は次のとおりである。T1 の完了に T2 のウ�
 - cookie session、login route、logout route。
 
 本 spec は command を新形 `afx ops <feature> <verb>` だけで書く。
-旧形 `afx ops enable web`、`afx ops disable web`、`afx ops status web` を 1 版だけ案内つきの別名として残し、次版で削除する扱いは、CLI 整理 spec `docs/superpowers/specs/2026-10-23-cli-surface-design.md` の項目 (7) (廃止名の shim) に委ねる。
+旧形 `afx ops enable web`、`afx ops disable web`、`afx ops status web` を 1 版だけ案内つきの別名として残し、次版で削除する扱いは、CLI 整理 spec `docs/superpowers/specs/archive/2026-10-23-cli-surface-design.md` の項目 (7) (廃止名の shim) に委ねる。
 bot と notify の command も同じ形とし、その移行も同 spec に委ねる。
 
 ## 1. 用語

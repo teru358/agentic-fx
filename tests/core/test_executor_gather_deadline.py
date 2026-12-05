@@ -1,5 +1,5 @@
 """プラン9 束B Task 6/7: gather deadline (executor.py)。
-設計の正: docs/superpowers/specs/2026-08-11-gather-deadline-design.md の
+設計の正: docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md の
 「確定仕様」節。検査点ごとのテーブル駆動 + 全 stub の呼び出し列を assert
 する (境界は直前・等号・直後の 3 点)。"""
 from __future__ import annotations

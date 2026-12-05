@@ -34,7 +34,7 @@
 - 発注系 API は追加しない。
 - `afx-ops <bot|web|notify>` は unit の入口であり、利用者向け操作面ではない。
 - daemon や売買ロジックの動作は変えない。
-- `afx ops <feature> reconfigure` の動作本体 (afx に触れない再設定) は `docs/superpowers/specs/2026-10-23-web-lan-access-design.md` が持つ。本書は階層、別名、help、文書の置換だけを定める。同 spec が本体を作るのは web だけであり、bot / notify の `reconfigure` は本 release に無い。
+- `afx ops <feature> reconfigure` の動作本体 (afx に触れない再設定) は `docs/superpowers/specs/archive/2026-10-23-web-lan-access-design.md` が持つ。本書は階層、別名、help、文書の置換だけを定める。同 spec が本体を作るのは web だけであり、bot / notify の `reconfigure` は本 release に無い。
 
 ## 1. 用語
 
@@ -850,9 +850,9 @@ README はその節へリンクし、最初の使い分けだけを書く。`CLA
 | `docs/operations/first-run-acceptance.md` | `check backend`、`backlog add`、offline status (`instance:` の 3 語)、policy show/remove/reconcile、`afx ops <feature> <verb>` の手順と期待出力 |
 | `docs/operations/afx-service-2026-09-26.md`、`docs/operations/afx-service-direct-exec.md` | `afx ops` の旧形 (各 1 か所) を新形へ置換 |
 | `docs/operations/improve-floor-revert.md` | status の選択と plugin 誘導 |
-| `docs/superpowers/specs/2026-10-04-ops-api-design.md` | endpoint 25 → 29、route / scope 表 |
-| `docs/superpowers/specs/2026-10-16-plugin-deploy-ops-design.md` | `plugin list` と status 誘導 |
-| `docs/superpowers/specs/2026-08-16-phase2-10-improve-loop-design.md` | 現行運用名を `check backend` へ注記。履歴本文は改変せず追補 |
+| `docs/superpowers/specs/archive/2026-10-04-ops-api-design.md` | endpoint 25 → 29、route / scope 表 |
+| `docs/superpowers/specs/archive/2026-10-16-plugin-deploy-ops-design.md` | `plugin list` と status 誘導 |
+| `docs/superpowers/specs/archive/2026-08-16-phase2-10-improve-loop-design.md` | 現行運用名を `check backend` へ注記。履歴本文は改変せず追補 |
 | `docs/superpowers/specs/*first-run-wizard*` | wizard が起動する argv と案内文、段 12 の方針文が managed になること、`afx ops <feature> enable` の新形 |
 | `CLAUDE.md` (非追跡) | release 手動手順で「CLI の置き場の原則」を ops-api の正本節への 1 行 link に同期。`git check-ignore -q CLAUDE.md` と `test -f CLAUDE.md` を確認し、`rg -n 'CLI の置き場の原則|ops-api-2026-10-09' CLAUDE.md` で link を確認する。commit / AC の対象外 |
 

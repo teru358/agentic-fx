@@ -2,7 +2,7 @@
 
 共通の Global Constraints / プラン規約 / 呼び出し元の全数表は `docs/superpowers/plans/2026-09-26-decision-timeframe-b2-ab.md` (以下「段 a ファイル」) を正とし、ここでは繰り返さない。**段 a が main に入ってから着手する。** 行番号は `43c6042` 基準に段 a の変更を当てた後の現物で `grep -n` し直して当てる (内容の一致で当てる)。
 
-設計書: `docs/superpowers/specs/2026-09-26-decision-timeframe-b2-design.md` §3.2 (閉場境界・cursor 遷移表)、§3.5 (provenance・snapshot・単一 transaction)、§4 IV-2/3/10/11、§5 AC-B2-05〜12・21 (a)(b)・22〜25、§9-5、§10。
+設計書: `docs/superpowers/specs/archive/2026-09-26-decision-timeframe-b2-design.md` §3.2 (閉場境界・cursor 遷移表)、§3.5 (provenance・snapshot・単一 transaction)、§4 IV-2/3/10/11、§5 AC-B2-05〜12・21 (a)(b)・22〜25、§9-5、§10。
 
 ## 段 b の追加規律 (段 a ファイルの Global Constraints に加えて)
 

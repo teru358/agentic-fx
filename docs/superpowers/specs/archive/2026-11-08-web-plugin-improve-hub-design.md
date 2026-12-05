@@ -20,7 +20,7 @@ JS と Node.js の使用は許可された (2026-11-08)。11-01 の方針とし�
 今の作り (file:line は `tmp/review-webhub/explore.md`、レビューの原文は `c0-sol-out.md`・`c1-r2-out.md`。A = afx-ops/afx_ops、S = src/agentic_fx):
 
 - **web の権限と隔離**
-  - principal は `ops-web` で、読取の scope だけを持つ。元の afx-ops 設計は「web が侵害されても決定権に届かない」ことを境界にしている (`docs/superpowers/specs/2026-10-09-afx-ops-design.md:100`)。
+  - principal は `ops-web` で、読取の scope だけを持つ。元の afx-ops 設計は「web が侵害されても決定権に届かない」ことを境界にしている (`docs/superpowers/specs/archive/2026-10-09-afx-ops-design.md:100`)。
   - 隔離の土台は「1 機能 1 principal」で固定されている (`A/isolation/startup.py:187-195`、`:863-877`、`:313-317`、`S/ops_setup/stages.py:30-34`)。
   - web の secret dir に置けるのは `web.password` だけで、ほかの file があると起動が止まる (`startup.py:177-181`、`:797-798`)。
   - 隔離後の web には `/etc/ssl` の規則が無い (`startup.py:469-470`)。

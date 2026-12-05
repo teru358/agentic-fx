@@ -4,7 +4,7 @@
 
 > **本書の位置づけ**: Phase 2 (設計書 §15) をプラン系列に分割し、各プランの task 一覧・依存・受入条件を定める。**詳細プラン (逐語コード型) は各プランの実行直前に作成する** — プラン 5 の実測教訓 (先行作成した詳細プランは実行時に 16 項目の吸収追記が必要になった) による just-in-time 規約。本書作成時点の詳細プランはプラン 6 のみ (`2026-08-01-phase2-6-backtest.md`)。
 
-**入力**: 設計書 **改訂第 17 版** (`docs/superpowers/specs/2026-07-25-agentic-fx-design.md`。本書の初版作成時は改訂第 14 版) + プラン 5 レジャーの Phase 2 park 一覧 (`.superpowers/sdd/2026-07-26-phase1-5-loop-service/progress.md` 末尾)。
+**入力**: 設計書 **改訂第 17 版** (`docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md`。本書の初版作成時は改訂第 14 版) + プラン 5 レジャーの Phase 2 park 一覧 (`.superpowers/sdd/2026-07-26-phase1-5-loop-service/progress.md` 末尾)。
 
 **運用**: プラン 1〜5 と同じ SDD パターン (実装 subagent + sonnet/codex 並行レビュー + コントローラ変異照合 + 節目停止 → ユーザー許可)。**絶対制約 (CLAUDE.md) は全プランに適用**: Anthropic API 従量課金 不使用 / 発注・SL 変更・クローズ・資金保護は決定論的コードのみ / drawdown kill switch は config で無効化不可 / 秘密は .env のみ。
 
@@ -123,15 +123,15 @@
 
 **目的**: プラン 8 完了時に積み上がった**確定済み設計 spec 3 本**と、spec 小改訂束 (設計書改訂 17) から落ちた実装項目・独立起票・可観測性の欠落を返済し、**改善ループ (プラン 10) が乗る基盤を固める**。新機能は増やさない。**18 task** (旧 Task 14 = `plugins/` 入れ子 git はプラン 10 へ移送 — ユーザー裁定 2026-08-11)。
 
-**詳細設計**: `docs/superpowers/specs/2026-08-11-phase2-9-foundation-design.md` (本プランの設計書)。**入力 spec は再記述せずポインタで参照する**。
+**詳細設計**: `docs/superpowers/specs/archive/2026-08-11-phase2-9-foundation-design.md` (本プランの設計書)。**入力 spec は再記述せずポインタで参照する**。
 
 **入力 spec (すべてレビュー済み・未裁定ゼロ)**:
 
 | spec | 場所 |
 |---|---|
-| ① gather deadline | `docs/superpowers/specs/2026-08-11-gather-deadline-design.md` (codex 1 周・改稿方針が正) |
-| ② ctx 超過の診断 | `docs/superpowers/specs/2026-08-10-context-overflow-diagnosis-design.md` (改訂 3、codex 1 周) |
-| ③ ohlcv キャッシュ窓 + 配線 pin | `docs/superpowers/specs/2026-08-10-ohlcv-cache-fallback-design.md` (改訂 4、codex 3 周) |
+| ① gather deadline | `docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md` (codex 1 周・改稿方針が正) |
+| ② ctx 超過の診断 | `docs/superpowers/specs/archive/2026-08-10-context-overflow-diagnosis-design.md` (改訂 3、codex 1 周) |
+| ③ ohlcv キャッシュ窓 + 配線 pin | `docs/superpowers/specs/archive/2026-08-10-ohlcv-cache-fallback-design.md` (改訂 4、codex 3 周) |
 
 **task 一覧 (概略。詳細は本プランの設計書)**:
 

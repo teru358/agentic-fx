@@ -14,7 +14,7 @@ related: [datafeed-outage-discord-notice]
 
 ## 現象
 
-epoch 52〜66 の 15 件中 14 件が 22:0x〜22:5x UTC の USDJPY 1m の 1 分停滞 (activity.log)。flat なら restricted → 自動復帰するが、建玉を持ち越すと即 degraded・人の resume 待ちになり、11-19 22:40Z からは約 23 時間取引判断が止まった。価格源の取引時間と取得記録から通常の無 tick 帯を確かめ、その帯だけ期待足の例外にする案 (設計 docs/superpowers/specs/2026-11-21-datafeed-outage-notice-design.md の付録の I1(a))。時間帯だけで実障害を見逃す危険があるので、例外の範囲と建玉保有時の扱いは利用者が裁定する。裁定までは今の停止条件を維持する
+epoch 52〜66 の 15 件中 14 件が 22:0x〜22:5x UTC の USDJPY 1m の 1 分停滞 (activity.log)。flat なら restricted → 自動復帰するが、建玉を持ち越すと即 degraded・人の resume 待ちになり、11-19 22:40Z からは約 23 時間取引判断が止まった。価格源の取引時間と取得記録から通常の無 tick 帯を確かめ、その帯だけ期待足の例外にする案 (設計 docs/superpowers/specs/archive/2026-11-21-datafeed-outage-notice-design.md の付録の I1(a))。時間帯だけで実障害を見逃す危険があるので、例外の範囲と建玉保有時の扱いは利用者が裁定する。裁定までは今の停止条件を維持する
 
 ## 原因
 
@@ -34,5 +34,5 @@ epoch 52〜66 の 15 件中 14 件が 22:0x〜22:5x UTC の USDJPY 1m の 1 分�
 
 - 2026-11-21: 起票。
 - 2026-11-21: 利用者が時間帯の例外案を退け、時間帯に依存しない方針の再提出を求めた。
-- 2026-11-21: 設計 docs/superpowers/specs/2026-11-21-datafeed-short-gap-and-flat-release-design.md C1 を利用者が承認。実装は datafeed-outage-discord-notice の merge の後。
+- 2026-11-21: 設計 docs/superpowers/specs/archive/2026-11-21-datafeed-short-gap-and-flat-release-design.md C1 を利用者が承認。実装は datafeed-outage-discord-notice の merge の後。
 - 2026-11-28: 是正内容 — 1 分足の穴は後続の足が届く限り受け入れ、停止の判定を出力の停滞 10 分 (建玉ありも同じ) に寄せた。停止中に届いた後着足は保護価格への接触を検査し、接触があれば人の確認へ回す。設計 C1 (2026-11-21-datafeed-short-gap-and-flat-release-design.md)

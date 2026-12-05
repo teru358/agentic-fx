@@ -50,11 +50,11 @@
 
 | 文書 | 何の正か |
 |---|---|
-| `docs/superpowers/specs/2026-08-11-phase2-9-foundation-design.md` | **本プランの設計書**。D1〜D8 の裁定と変異リスト |
-| `docs/superpowers/specs/2026-08-11-gather-deadline-design.md` | 束 B の正。**「確定仕様」節のみ**が正 (初稿本文は誤りを含む履歴) |
-| `docs/superpowers/specs/2026-08-10-context-overflow-diagnosis-design.md` (改訂 3) | 束 A の正。検査点 21・受入条件 9 項目 |
-| `docs/superpowers/specs/2026-08-10-ohlcv-cache-fallback-design.md` (**改訂 5**) | 束 C の正。**改訂 5 の節が本文に優先する** (ohlcv 分割に伴う差分・検査点 17) |
-| `docs/superpowers/specs/2026-07-25-agentic-fx-design.md` (改訂 17) | 本体設計書。§12 スキーマ・§7 承認・§5 Risk Gate |
+| `docs/superpowers/specs/archive/2026-08-11-phase2-9-foundation-design.md` | **本プランの設計書**。D1〜D8 の裁定と変異リスト |
+| `docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md` | 束 B の正。**「確定仕様」節のみ**が正 (初稿本文は誤りを含む履歴) |
+| `docs/superpowers/specs/archive/2026-08-10-context-overflow-diagnosis-design.md` (改訂 3) | 束 A の正。検査点 21・受入条件 9 項目 |
+| `docs/superpowers/specs/archive/2026-08-10-ohlcv-cache-fallback-design.md` (**改訂 5**) | 束 C の正。**改訂 5 の節が本文に優先する** (ohlcv 分割に伴う差分・検査点 17) |
+| `docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md` (改訂 17) | 本体設計書。§12 スキーマ・§7 承認・§5 Risk Gate |
 
 ## 着手前の既知事実 (指揮者が実コードで確認済み — 2026-08-11)
 
@@ -194,7 +194,7 @@ GATE_REJECT_STREAK_KEY = "gate_reject.last_notified_streak_id"
 ## プラン 9 束 A 詳細 step: ctx 超過の診断 (Task 1〜5)
 
 **親文書**: `docs/superpowers/plans/2026-08-11-phase2-9-foundation.md` (骨格 — Global Constraints / プラン規約 / Interfaces / 既知事実は本書では再記述しない)
-**設計の正**: `docs/superpowers/specs/2026-08-10-context-overflow-diagnosis-design.md` (改訂 3) — 検査点 21 個・受入条件 9 項目
+**設計の正**: `docs/superpowers/specs/archive/2026-08-10-context-overflow-diagnosis-design.md` (改訂 3) — 検査点 21 個・受入条件 9 項目
 
 本書は束 A (Task 1〜5) の実装 step のみを扱う。束 B〜E は別書。
 
@@ -324,7 +324,7 @@ class MissionResult:
 class AgentRunner(ABC):
     """Mission 実行を抽象化する runner インターフェース。
 
-    **reason の規範** (設計書 docs/superpowers/specs/2026-08-10-context-
+    **reason の規範** (設計書 docs/superpowers/specs/archive/2026-08-10-context-
     overflow-diagnosis-design.md §4.3): runner は `failed`/`timeout`/
     `max_turns` を返すとき、可能な限り安全化済みの `reason` を設定する。
     外部応答の本文を生で入れない — activity ログ・Discord 通知・worker
@@ -424,7 +424,7 @@ EOF
 ```python
 """LocalRunner の ctx 超過検知・HTTP error envelope 解析 (プラン9 Task2)。
 
-設計: docs/superpowers/specs/2026-08-10-context-overflow-diagnosis-design.md
+設計: docs/superpowers/specs/archive/2026-08-10-context-overflow-diagnosis-design.md
 検査点 1〜9 (§7 の表) + §4.1 の型検証要件 (表に無い追加検査)。
 """
 import json
@@ -1875,7 +1875,7 @@ EOF
 ## プラン 9 束 B 詳細 step: snapshot gather の deadline (Task 6〜7)
 
 **親文書**: `docs/superpowers/plans/2026-08-11-phase2-9-foundation.md` (骨格 — Global Constraints / プラン規約 / Interfaces / 既知事実は本書では再記述しない)
-**設計の正**: `docs/superpowers/specs/2026-08-11-gather-deadline-design.md` の**冒頭「確定仕様」節のみ**。同文書の「以下は履歴 (初稿本文)」以降は誤り (中核の論証が崩れている) を含む経緯であり、実装の根拠にしない。
+**設計の正**: `docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md` の**冒頭「確定仕様」節のみ**。同文書の「以下は履歴 (初稿本文)」以降は誤り (中核の論証が崩れている) を含む経緯であり、実装の根拠にしない。
 
 本書は束 B (Task 6〜7) の実装 step のみを扱う。束 A/C/D/E は別書。
 
@@ -2008,7 +2008,7 @@ EOF
 
 ```python
 """プラン9 束B Task 6/7: gather deadline (executor.py)。
-設計の正: docs/superpowers/specs/2026-08-11-gather-deadline-design.md の
+設計の正: docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md の
 「確定仕様」節。検査点ごとのテーブル駆動 + 全 stub の呼び出し列を assert
 する (境界は直前・等号・直後の 3 点)。"""
 from __future__ import annotations
@@ -2226,7 +2226,7 @@ from typing import Callable
     def _make_deadline_checker(self, budget: float) -> Callable[[str], None]:
         """1 回の gather (`gather_open_snapshot`/`gather_close_snapshot`)
         専用の deadline checker を作る (Task 6, プラン9 束B — 設計:
-        `docs/superpowers/specs/2026-08-11-gather-deadline-design.md`
+        `docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md`
         確定仕様 #2/#3)。
 
         - 予算は呼び出し元が渡す (`settings.worker.snapshot_max_age_sec`
@@ -2690,7 +2690,7 @@ time.monotonic ベースの deadline 検査を挟み、予算超過なら次の�
 既存位置のまま変えない (deadline は monotonic 専用、Clock とは独立)。
 CLOSE 側も同じ予算で対称に打ち切る — close_from_snapshot は同じ予算で
 stale を拒否するため、待っても close はできない (設計:
-docs/superpowers/specs/2026-08-11-gather-deadline-design.md 確定仕様)。
+docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md 確定仕様)。
 
 Risk Gate / commit-core の判定ロジックは 1 文字も変えていない。
 EOF
@@ -3291,7 +3291,7 @@ feat: gather deadline を to_account_rate の USD クロス脚まで伝播 (プ�
 cycle_rate(ccy) 1 回の内部で最大2本のネットワーク脚が走るため、
 Task 6 の gather 直下の検査だけでは EUR→JPY 等の1通貨のクロスで
 予算×2 を払ってしまう (実測根拠は設計書
-docs/superpowers/specs/2026-08-11-gather-deadline-design.md 改稿 C2)。
+docs/superpowers/specs/archive/2026-08-11-gather-deadline-design.md 改稿 C2)。
 Executor.cycle_rate_fn/resolve_close_rate に deadline_check を追加し、
 PriceProvider.to_account_rate の for spec in legs の各脚の前まで
 伝播させる。deadline_check=None (既定) は完全な no-op — 3引数のみを
@@ -3379,9 +3379,9 @@ EOF
 | 文書 | 何の正か |
 |---|---|
 | `docs/superpowers/plans/2026-08-11-phase2-9-foundation.md` | 親プラン。Global Constraints・プラン規約・Interfaces 節 (本束の新 API シグネチャ) |
-| `docs/superpowers/specs/2026-08-10-ohlcv-cache-fallback-design.md` (**改訂 5 が本文に優先**) | 束 C の設計の正。検査点 16 個 (本文表) + 改訂 5 の 17 番 |
-| `docs/superpowers/specs/2026-08-11-phase2-9-foundation-design.md` D2 | ohlcv 分割・保持ポリシー・保持期間検証の設計・変異リスト |
-| `docs/superpowers/specs/2026-07-25-agentic-fx-design.md` §12 | `ohlcv_cache`/`ohlcv_history` のスキーマ定義 |
+| `docs/superpowers/specs/archive/2026-08-10-ohlcv-cache-fallback-design.md` (**改訂 5 が本文に優先**) | 束 C の設計の正。検査点 16 個 (本文表) + 改訂 5 の 17 番 |
+| `docs/superpowers/specs/archive/2026-08-11-phase2-9-foundation-design.md` D2 | ohlcv 分割・保持ポリシー・保持期間検証の設計・変異リスト |
+| `docs/superpowers/specs/archive/2026-07-25-agentic-fx-design.md` §12 | `ohlcv_cache`/`ohlcv_history` のスキーマ定義 |
 
 ### 本束の中で確認した既知事実 (実装前に再調査しない)
 
@@ -3542,7 +3542,7 @@ Expected: 全件 FAIL/ERROR (`ModuleNotFoundError: No module named 'agentic_fx.d
 
 DB 非依存の純関数モジュール — `sqlite3.Connection` も `PriceProvider`
 インスタンスも受け取らない。spec:
-docs/superpowers/specs/2026-08-10-ohlcv-cache-fallback-design.md §3.1/3.2
+docs/superpowers/specs/archive/2026-08-10-ohlcv-cache-fallback-design.md §3.1/3.2
 (改訂 5 が本文に優先するが、本ファイルが実装する窓計算・floor の規則
 自体は改訂 5 でも不変)。
 
@@ -6904,7 +6904,7 @@ Task 16 Step 13 の見出しに禁止された曖昧語が既存 2836 行内に�
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> 本書は親プラン `docs/superpowers/plans/2026-08-11-phase2-9-foundation.md` の束 D の詳細 step である。**Global Constraints / プラン規約 / Interfaces / 着手前の既知事実は親プランのものをそのまま適用する** (ここでは転記しない — 転記すると必ず食い違う。プロジェクトの既定方針)。設計の正は `docs/superpowers/specs/2026-08-11-phase2-9-foundation-design.md` の **D4 (Task 12) / D5 (Task 13) / D7 (Task 19)**。
+> 本書は親プラン `docs/superpowers/plans/2026-08-11-phase2-9-foundation.md` の束 D の詳細 step である。**Global Constraints / プラン規約 / Interfaces / 着手前の既知事実は親プランのものをそのまま適用する** (ここでは転記しない — 転記すると必ず食い違う。プロジェクトの既定方針)。設計の正は `docs/superpowers/specs/archive/2026-08-11-phase2-9-foundation-design.md` の **D4 (Task 12) / D5 (Task 13) / D7 (Task 19)**。
 
 **Goal:** approval の最新決定優先 (Task 12)・signals の FK 整合性 (Task 13)・improvement_runs の死んだ列除去 (Task 19) の 3 件を、TDD・冪等 migration・変異耐性を満たして実装する。
 
@@ -9118,7 +9118,7 @@ EOF
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> 本書は親プラン `docs/superpowers/plans/2026-08-11-phase2-9-foundation.md` の束 E の詳細 step である。Global Constraints / プラン規約 / Interfaces / 着手前の既知事実は親プランをそのまま適用し、ここでは再記述しない。設計の正は `docs/superpowers/specs/2026-08-11-phase2-9-foundation-design.md` の D1 / D3 / D3' / D8。
+> 本書は親プラン `docs/superpowers/plans/2026-08-11-phase2-9-foundation.md` の束 E の詳細 step である。Global Constraints / プラン規約 / Interfaces / 着手前の既知事実は親プランをそのまま適用し、ここでは再記述しない。設計の正は `docs/superpowers/specs/archive/2026-08-11-phase2-9-foundation-design.md` の D1 / D3 / D3' / D8。
 
 **Goal:** reflection の無制限再試行を有限化し、取引 Mission の commit-post で連続 gate rejection を一度だけ通知し、`llama_swap.timeout_sec` を cold/warm 実測で決める。
 
