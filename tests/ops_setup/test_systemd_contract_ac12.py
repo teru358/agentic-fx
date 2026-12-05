@@ -402,7 +402,7 @@ def test_real_web_becomes_ready_only_after_real_server_authentication(ac, real_w
     assert web.exit_status() is None
     # READY の後、実 web が実 ApiServer から status を取って 200 を返す (web の鍵も認証を通っている)
     status, body = _get(web.port)
-    assert status == 200 and "paper" in body
+    assert status == 200 and "kill_switch" in body
     assert web.token not in body and web.token not in web.stderr()
     assert web.stderr() == ""
 
