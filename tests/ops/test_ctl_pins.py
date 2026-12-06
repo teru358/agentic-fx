@@ -444,7 +444,7 @@ def _accepted_then_running():
     return replies + [_ok({"id": JOB, "kind": "ask", "state": "running"})] * 5000
 
 
-@pytest.mark.parametrize("op,limit", [(["ask", "q"], 905.0), (["improve"], 45.0)])
+@pytest.mark.parametrize("op,limit", [(["ask", "q"], 905.0)])
 def test_poll_waits_at_the_interval_until_the_limit(tmp_path, op, limit):
     clock = _Clock()
     api = _StubApi(tmp_path, _accepted_then_running())
@@ -474,7 +474,7 @@ def test_failed_job_is_rc1(tmp_path):
                               _ok({"id": JOB, "state": "failed", "result_code": "mission_busy"})])
     runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
     with pytest.raises(client.ClientError) as caught:
-        runner.run(client.parse(["improve"]))
+        runner.run(client.parse(["ask", "q"]))
     assert caught.value.rc == 1
     assert "mission が実行中" in caught.value.message
 

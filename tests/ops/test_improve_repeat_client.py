@@ -202,169 +202,116 @@ def test_violations_stop_before_the_key_is_read_or_a_socket_is_opened(tmp_path, 
                            stderr=io.StringIO()) == 2
 
 
-# ---- 単発 (従来) ----
+# ---- 受理で返る (単発・繰り返しとも) ----
 
-def test_bare_improve_sends_the_old_request_and_prints_the_old_line(tmp_path):
-    rc, out, api, _ = _run(tmp_path, ["improve"], [
-        _ok({"job_id": JOB, "state": "running"}),
-        _ok({"id": JOB, "state": "done", "result": {"mission_id": 41}})])
+ACCEPTED = f"job {JOB} を受理しました。状態は `afx ctl jobs get {JOB}`"
+
+
+class _NoWait:
+    """受理後に待たない: sleep も monotonic も呼ばれない。"""
+
+    def sleep(self, seconds):
+        raise AssertionError("improve must not wait after acceptance")
+
+    def monotonic(self):
+        raise AssertionError("improve must not wait after acceptance")
+
+
+def _run_without_waiting(tmp_path, argv, replies):
+    guard = _NoWait()
+    api = _StubApi(tmp_path, replies)
+    out = io.StringIO()
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=out, sleep=guard.sleep,
+                           monotonic=guard.monotonic)
+    rc = runner.run(client.parse(argv))
+    return rc, out.getvalue(), api
+
+
+def test_bare_improve_returns_on_acceptance_and_never_reads_the_job(tmp_path):
+    rc, out, api = _run_without_waiting(tmp_path, ["improve"], [
+        _ok({"job_id": JOB, "state": "running"})])
     assert rc == 0
-    assert api.sent[0] == ("POST", "/v1/improve/runs", {}, True)
-    assert out.splitlines() == [f"job {JOB} を受理しました", "improve mission #41 を起動しました"]
+    assert api.sent == [("POST", "/v1/improve/runs", {}, True)]
+    assert out.splitlines() == [ACCEPTED]
 
 
-def test_comment_only_waits_to_the_end_like_before(tmp_path):
-    rc, out, api, _ = _run(tmp_path, ["improve", "-c", "  慎重に  "], [
-        _ok({"job_id": JOB, "state": "running"}),
-        _ok({"id": JOB, "state": "running", "result": {"mission_id": 41}}),
-        _ok({"id": JOB, "state": "done", "result": {"mission_id": 41}})])
+def test_comment_only_returns_on_acceptance_without_echoing_the_comment(tmp_path):
+    rc, out, api = _run_without_waiting(tmp_path, ["improve", "-c", "  慎重に  "], [
+        _ok({"job_id": JOB, "state": "running"})])
     assert rc == 0
-    assert api.sent[0][2] == {"comment": "慎重に"}
-    assert out.splitlines()[-1] == "improve mission #41 を起動しました"
+    assert api.sent == [("POST", "/v1/improve/runs", {"comment": "慎重に"}, True)]
+    assert out.splitlines() == [ACCEPTED]
     assert "慎重に" not in out
 
 
-def test_comment_only_over_the_poll_limit_is_still_rc1(tmp_path):
-    clock = _Clock()
-    api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "running"}),
-                              _ok({"id": JOB, "state": "running", "result": None})])
-    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO(),
-                           sleep=clock.sleep, monotonic=clock.monotonic)
-    assert runner.run(client.parse(["improve", "-c", "x"])) == 1
+@pytest.mark.parametrize("argv", [["improve"], ["improve", "-c", "x"], ["improve", "-n", "2"],
+                                  ["improve", "-t", "1h"]])
+def test_an_unreadable_job_id_is_a_failure_and_nothing_is_read(tmp_path, argv):
+    api = _StubApi(tmp_path, [_ok({"job_id": "not-a-job-id", "state": "running"})])
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    with pytest.raises(client.ClientError) as caught:
+        runner.run(client.parse(argv))
+    assert caught.value.rc == 1 and "job id" in caught.value.message
+    assert [m for m, *_ in api.sent] == ["POST"]
 
 
-# ---- 繰り返し: 受理で rc=0 ----
-
-def test_repeat_accepted_prints_the_first_launch_and_returns_zero(tmp_path):
-    rc, out, api, clock = _run(tmp_path, ["improve", "-t", "1h30m", "-n", "3", "-c", "秘密"], [
-        _ok({"job_id": JOB, "state": "running"}),
-        _progress(0),
-        _progress(0),
-        _progress(1, 41)])
+def test_repeat_returns_on_acceptance_with_the_heading_from_the_arguments(tmp_path):
+    rc, out, api = _run_without_waiting(
+        tmp_path, ["improve", "-t", "1h30m", "-n", "3", "-c", "秘密"],
+        [_ok({"job_id": JOB, "state": "running"})])
     assert rc == 0
-    assert api.sent[0] == ("POST", "/v1/improve/runs",
-                           {"duration_sec": 5400, "max_runs": 3, "comment": "秘密"}, True)
-    assert [m for m, *_ in api.sent].count("POST") == 1
+    assert api.sent == [("POST", "/v1/improve/runs",
+                         {"duration_sec": 5400, "max_runs": 3, "comment": "秘密"}, True)]
     assert out.splitlines() == [
-        f"job {JOB} を受理しました",
-        "improve を繰り返します: 期限 2026-10-26 14:30 +00:00 (1h30m)、最大 3 回、一時指示あり",
-        "1 回目 mission #41 を起動しました",
+        ACCEPTED,
+        "improve を繰り返します: 期限 1h30m 後、最大 3 回、一時指示あり",
         f"各 mission の開始・終了は通知に出ます。止める: afx ctl jobs cancel {JOB} "
         "(実行中の mission は完走し、次を始めません)",
         "daemon を再起動すると繰り返しは中断します。"]
     assert "秘密" not in out
-    assert clock.sleeps == [0.25, 0.25]
 
 
 def test_max_runs_only_shows_the_24h_default_span_and_no_comment_note(tmp_path):
-    rc, out, api, _ = _run(tmp_path, ["improve", "-n", "3"], [
-        _ok({"job_id": JOB, "state": "running"}), _progress(1, 7)])
+    rc, out, api = _run_without_waiting(tmp_path, ["improve", "-n", "3"], [
+        _ok({"job_id": JOB, "state": "running"})])
     assert rc == 0
     assert api.sent[0][2] == {"max_runs": 3}
-    assert "(24h)、最大 3 回" in out and "一時指示" not in out
+    assert "期限 24h 後、最大 3 回" in out and "一時指示" not in out
 
 
-def test_duration_only_sends_no_max_runs(tmp_path):
-    rc, out, api, _ = _run(tmp_path, ["improve", "-t", "2h"], [
-        _ok({"job_id": JOB, "state": "running"}), _progress(1, 7)])
+def test_duration_only_sends_no_max_runs_and_shows_the_default_count(tmp_path):
+    from agentic_fx.core import improve_repeat as ir
+
+    rc, out, api = _run_without_waiting(tmp_path, ["improve", "-t", "2h"], [
+        _ok({"job_id": JOB, "state": "running"})])
+    assert rc == 0
     assert api.sent[0][2] == {"duration_sec": 7200}
-    assert "(2h)、最大 3 回" in out
+    assert f"期限 2h 後、最大 {ir.MAX_RUNS} 回" in out
 
 
-def test_a_slot_wait_over_45_seconds_is_still_rc0_with_one_post(tmp_path):
-    rc, out, api, clock = _run(tmp_path, ["improve", "-n", "2"], [
-        _ok({"job_id": JOB, "state": "running"}), _progress(0)])
-    assert rc == 0
-    assert 45.0 <= clock.now < 45.5
-    assert [m for m, *_ in api.sent].count("POST") == 1
-    assert "週次の slot が空くのを待っています。1 回目は空き次第始まります" in out
-    assert "起動しました" not in out
-    assert f"afx ctl jobs cancel {JOB}" in out
-
-
-def test_state_running_with_a_run_but_no_mission_id_is_a_launch(tmp_path):
-    rc, out, api, clock = _run(tmp_path, ["improve", "-n", "2"], [
-        _ok({"job_id": JOB, "state": "running"}),
-        _progress(1, None)])
-    assert rc == 0
-    assert "1 回目を起動しました" in out and "mission #" not in out
-    assert "slot が空くのを待って" not in out
-    assert clock.now < 1.0
-    assert f"afx ctl jobs cancel {JOB}" in out
-
-
-def test_a_launch_needs_a_run_count(tmp_path):
-    _, out, _, _ = _run(tmp_path, ["improve", "-n", "2"], [
-        _ok({"job_id": JOB, "state": "running"}), _progress(0, 41)])
-    assert "起動しました" not in out
-
-
-@pytest.mark.parametrize("job,needle", [
-    ({"state": "failed", "result_code": "internal",
-      "result": {"runs": 0, "mission_id": None, "max_runs": 2, "deadline_at": DEADLINE}},
-     "daemon の内部エラーです"),
-    ({"state": "done", "result": {"runs": 0, "mission_id": None, "max_runs": 2,
-                                  "deadline_at": DEADLINE, "stop_reason": "shutdown"}},
-     "daemon の停止により終了しました"),
-    ({"state": "done", "result": {"runs": 0, "mission_id": None, "max_runs": 2,
-                                  "deadline_at": DEADLINE, "stop_reason": "stopped"}},
-     "停止の要求により終了しました"),
-    ({"state": "shutdown", "result_code": "shutdown", "result": None},
-     "daemon の停止により終了しました"),
-])
-def test_termination_after_acceptance_is_rc0_with_the_reason_and_job_id(
-        tmp_path, job, needle):
-    reply = _ok({"id": JOB, "kind": "improve", **job})
-    rc, out, api, _ = _run(tmp_path, ["improve", "-n", "2"], [
-        _ok({"job_id": JOB, "state": "running"}), reply])
-    assert rc == 0
-    assert needle in out
-    assert f"job {JOB}:" in out
-    assert [m for m, *_ in api.sent].count("POST") == 1
-
-
-def test_termination_after_runs_names_the_count_and_shows_the_launch(tmp_path):
-    reply = _ok({"id": JOB, "kind": "improve", "state": "done", "result": {
-        "runs": 3, "mission_id": 9, "max_runs": 3, "deadline_at": DEADLINE,
-        "stop_reason": "max_runs", "phase": "finished"}})
-    rc, out, _, _ = _run(tmp_path, ["improve", "-n", "3"], [
-        _ok({"job_id": JOB, "state": "running"}), reply])
-    assert rc == 0
-    assert "1 回目 mission #9 を起動しました" in out
-    assert "最大回数に達したため終了しました (実施 3 回)" in out
-
-
+@pytest.mark.parametrize("argv", [["improve"], ["improve", "-n", "2"]])
 @pytest.mark.parametrize("code", ["improve_running", "invalid_argument"])
-def test_a_synchronous_refusal_is_rc1_and_creates_nothing(tmp_path, code):
+def test_a_synchronous_refusal_is_rc1_and_creates_nothing(tmp_path, argv, code):
     api = _StubApi(tmp_path, [_refused(code)])
     runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
     with pytest.raises(client.ClientError) as caught:
-        runner.run(client.parse(["improve", "-n", "2"]))
+        runner.run(client.parse(argv))
     assert caught.value.rc == 1
     assert len(api.sent) == 1
 
 
-def test_ctrl_c_while_waiting_leaves_the_job_and_reports_it(tmp_path):
-    def interrupt(_seconds):
-        raise KeyboardInterrupt
-
-    api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "running"}), _progress(0)])
-    out = io.StringIO()
-    runner = client.Runner(api, stdin=io.StringIO(""), stdout=out, sleep=interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        runner.run(client.parse(["improve", "-n", "2"]))
-    assert "受理済みで、この client を離れても続きます" in out.getvalue()
-    assert [p for _, p, _, _ in api.sent if "cancel" in p] == []
-
-
-def test_a_lost_poll_after_acceptance_names_the_job(tmp_path):
-    api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "running"}),
-                              _refused("internal")])
-    out = io.StringIO()
-    runner = client.Runner(api, stdin=io.StringIO(""), stdout=out)
-    with pytest.raises(client.ClientError):
-        runner.run(client.parse(["improve", "-n", "2"]))
-    assert JOB in out.getvalue()
+def test_approve_reject_and_retry_still_wait_for_the_job(tmp_path):
+    """improve 専用の受理処理は共通の待ちを変えない。"""
+    for kind in ("approve", "reject", "retry"):
+        clock = _Clock()
+        api = _StubApi(tmp_path, [
+            _ok({"id": JOB, "state": "running"}),
+            _ok({"id": JOB, "state": "done", "result": {"outcome": "x"}})])
+        runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO(),
+                               sleep=clock.sleep, monotonic=clock.monotonic)
+        job = runner._accepted(_ok({"job_id": JOB, "state": "running"}), kind)
+        assert job is not None and job["state"] == "done"
+        assert [m for m, *_ in api.sent] == ["GET", "GET"]
 
 
 # ---- jobs cancel / get の表示 ----
@@ -485,7 +432,7 @@ def test_the_shell_refuses_add_with_a_repeat_option_and_continues(monkeypatch):
 
 # ---- 実 server を通す ----
 
-def test_a_repeat_over_the_real_server_returns_zero_with_the_job_running(ops_env):
+def test_a_repeat_over_the_real_server_returns_on_acceptance_with_the_job_running(ops_env):
     from ._api import make_api
     from agentic_fx.store.instance_lock import acquire_instance_lock
     import threading
@@ -503,8 +450,9 @@ def test_a_repeat_over_the_real_server_returns_zero_with_the_job_running(ops_env
     try:
         rc, out, err = run_ctl(ops_env.root, ["improve", "-n", "2", "-c", "メモ"])
         assert rc == 0, err
-        assert "1 回目 mission #41 を起動しました" in out
-        job_id = re.search(r"job ([0-9a-f]{32}) を受理しました", out).group(1)
+        assert "improve を繰り返します: 期限 24h 後、最大 2 回、一時指示あり" in out
+        job_id = re.search(r"job ([0-9a-f]{32}) を受理しました。状態は `afx ctl jobs get \1`",
+                           out).group(1)
         assert api_env.service.get_job(Principal.OPERATOR, job_id)["state"] == "running"
         assert sup.repeat_calls[0]["max_runs"] == 2
         assert sup.repeat_calls[0]["comment_holder"] is not None

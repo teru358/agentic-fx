@@ -289,25 +289,6 @@ def test_sanitising_comes_before_converting_and_the_limit_comes_last():
     assert client._when("2026-11-06T10:04:05", TOKYO) == "2026-11-06T10:04:05"
 
 
-# ---- 期限 ----------------------------------------------------------------------
-
-@pytest.mark.parametrize(("value", "tz", "expected"), [
-    ("2026-11-06T10:04:05+00:00", "UTC", "2026-11-06 10:04 +00:00"),
-    ("2026-11-06T10:04:59+00:00", TOKYO, "2026-11-06 19:04 +09:00"),
-    ("2026-11-06T10:04:05", TOKYO, "2026-11-06 19:04 +09:00"),
-    ("2026-11-06T10:04:05Z", "America/New_York", "2026-11-06 05:04 -05:00"),
-    ("9999-12-31T23:59:59+00:00", TOKYO, "9999-12-31 23:59 +00:00"),
-    ("garbage", TOKYO, "garbage"),
-])
-def test_format_deadline(value, tz, expected):
-    assert client._format_deadline(value, tz) == expected
-
-
-def test_format_deadline_keeps_the_utc_default_and_non_strings():
-    assert client._format_deadline("2026-11-06T10:04:05+00:00") == "2026-11-06 10:04 +00:00"
-    assert client._format_deadline(None) == "-"
-
-
 # ---- 時刻表示の網羅 -------------------------------------------------------------
 
 def _stamp(minute: int) -> str:
