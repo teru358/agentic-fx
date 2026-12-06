@@ -11,8 +11,8 @@ from pathlib import Path
 from agentic_fx import service
 from agentic_fx.backtest import cli as backtest_cli
 from agentic_fx.cli_surface import (COMMANDS, HelpFormatter, leaf_help, parser_description,
-                                    parser_help, render_epilog, render_top_epilog,
-                                    top_description)
+                                    parser_help, render_daily_help, render_epilog,
+                                    render_top_epilog, top_description)
 from agentic_fx.ops.contracts import Principal
 
 _BACKTEST_COMMANDS = ("history", "backtest", "analyze", "plugin", "news")
@@ -30,6 +30,19 @@ class _OpsOptionParser(argparse.ArgumentParser):
 
     def error(self, message: str):  # type: ignore[override]
         raise _OpsOptionError(self.format_usage() + f"{self.prog}: error: {message}\n")
+
+
+class _DailyHelpAction(argparse.Action):
+    """`-h` / `--help` は通常 help だけを出して終わる (全件は `afx help all`)。"""
+
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS,
+                 help=None) -> None:  # noqa: A002
+        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0,
+                         help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        print(render_daily_help())
+        parser.exit()
 
 
 def _web_parser_kw(feature: str) -> dict:
@@ -189,7 +202,9 @@ def _main(args_list: list[str]) -> int:
             return completion.main(shell)
     # 略記 (--dae など) を許すと、上の完全一致の前置きをすり抜けて ctl が argparse に届く。
     parser = _OpsOptionParser(prog="afx", description=top_description(), epilog=render_top_epilog(),
-                              formatter_class=HelpFormatter, allow_abbrev=False)
+                              formatter_class=HelpFormatter, allow_abbrev=False, add_help=False)
+    parser.add_argument("-h", "--help", action=_DailyHelpAction,
+                        help="show this help message and exit")
     parser.add_argument("--daemon", action="store_true",
                         help="systemd 用 (コマンド受付なし)")
     parser.add_argument("--root", metavar="DIR",
@@ -273,6 +288,11 @@ def _main(args_list: list[str]) -> int:
                    formatter_class=HelpFormatter)
     sub.add_parser("status", help=parser_help("status"), description=parser_description("status"),
                    epilog=render_epilog("status"), formatter_class=HelpFormatter)
+    help_parser = sub.add_parser("help", help=parser_help("help"),
+                                 description=parser_description("help"),
+                                 epilog=render_epilog("help"), formatter_class=HelpFormatter)
+    help_parser.add_argument("topic", nargs="?", choices=("all",),
+                             help="all で全件の help を出す")
     backtest_cli.register_subparsers(sub)
     try:
         args = parser.parse_args(args_list)
@@ -290,6 +310,13 @@ def _main(args_list: list[str]) -> int:
     if args.command == "completion":
         from agentic_fx import completion
         return completion.main(args.completion_action)
+    if args.command == "help":
+        # root を解決する前に答える (repo の外でも引ける)。
+        if args.topic == "all":
+            sys.stdout.write(parser.format_help())
+        else:
+            print(render_daily_help())
+        return 0
     try:
         root = resolve_root(args_list, os.environ, Path.cwd())
     except RootError as error:

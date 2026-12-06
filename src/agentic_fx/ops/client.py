@@ -47,7 +47,7 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.ops import reevaluation_view
 from agentic_fx.plugin import base_identity, history_reasons
 from agentic_fx.loops.approval_facts import display_text
-from agentic_fx.cli_surface import render_ctl_help
+from agentic_fx.cli_surface import render_ctl_help, render_ctl_usage_error, render_daily_help
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
@@ -76,7 +76,7 @@ _JOB_ID = re.compile(r"[0-9a-f]{32}")
 _INCIDENT = re.compile(r"[0-9a-f]{1,32}")
 
 def _usage() -> str:
-    return render_ctl_help()
+    return render_ctl_usage_error()
 
 STOP_GUIDANCE = ("afx ctl は stop を送りません。サービスを止めるには "
                  "`systemctl --user stop <unit>` (SIGTERM) を使ってください")
@@ -1114,8 +1114,10 @@ def parse(tokens: list[str]) -> Op:
         raise ClientError(RC_USAGE, _usage())
     cmd, args = tokens[0], tokens[1:]
     n = len(args)
-    if cmd == "help" and n == 0:
+    if cmd in ("help", "-h", "--help") and n == 0:
         return Op("help", [])
+    if cmd == "help" and args == ["all"]:
+        return Op("help_all", [])
     if cmd == "stop":
         return Op("stop", [])
     if cmd in ("status", "whoami") and n == 0:
@@ -1317,7 +1319,10 @@ class Runner:
                 canonical = alias.canonical_usage.split(" <", 1)[0]
                 self.warn(f"`{old}` は旧名です。`{canonical}` を使ってください。")
         if op.name == "help":
-            self.say(_usage())
+            self.say(render_daily_help())
+            return RC_OK
+        if op.name == "help_all":
+            self.say(render_ctl_help())
             return RC_OK
         if op.name == "stop":
             raise ClientError(RC_USAGE, STOP_GUIDANCE)
@@ -2150,7 +2155,7 @@ def main(argv: list[str], *, root: Path, stdin: TextIO | None = None,
             return _interactive(root, principal, uid=uid, stdin=stdin, stdout=stdout,
                                 stderr=stderr, sleep=sleep)
         op = parse(tokens)
-        api = ApiClient(root, principal, uid=uid) if op.name not in ("help", "stop") else None
+        api = ApiClient(root, principal, uid=uid) if op.name not in ("help", "help_all", "stop") else None
         return Runner(api, stdin=stdin, stdout=stdout, stderr=stderr, sleep=sleep).run(op)
     except ClientError as err:
         print(f"afx ctl: {err.message}", file=stderr, flush=True)

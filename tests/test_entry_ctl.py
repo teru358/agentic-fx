@@ -54,13 +54,25 @@ def test_ctl_does_not_load_dotenv(tmp_path, monkeypatch, capsys):
     assert dict(os.environ) == before
 
 
-def test_ctl_help_lists_operations(tmp_path, monkeypatch, capsys):
+def test_ctl_help_all_lists_operations(tmp_path, monkeypatch, capsys):
     root = _home(tmp_path, monkeypatch)
     monkeypatch.chdir(root)
-    assert entry_main(["ctl", "help"]) == 0
+    assert entry_main(["ctl", "help", "all"]) == 0
     out = capsys.readouterr().out
-    for word in ("approve <id>", "killswitch reconcile", "jobs cancel", "events"):
+    for word in ("approve <id>", "killswitch reconcile", "jobs cancel", "events", "互換名:"):
         assert word in out
+
+
+@pytest.mark.parametrize("argv", [["ctl", "help"], ["ctl", "-h"], ["ctl", "--help"],
+                                  ["ctl", "--as", "approver", "help"]])
+def test_ctl_daily_help_is_short_and_has_no_compatibility_line(tmp_path, monkeypatch, capsys, argv):
+    root = _home(tmp_path, monkeypatch)
+    monkeypatch.chdir(root)
+    assert entry_main(argv) == 0
+    out = capsys.readouterr().out
+    assert "afx help all" in out and "systemctl --user" in out
+    assert "互換名:" not in out and "killswitch reconcile" not in out
+    assert not (root / "data").exists()
 
 
 def test_ctl_unknown_operation_is_usage_rc2(tmp_path, monkeypatch, capsys):

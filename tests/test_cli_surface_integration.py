@@ -16,20 +16,21 @@ from agentic_fx import entry
 from agentic_fx.entry import main as entry_main
 
 
-TOP_HELP = """usage: afx [-h] [--daemon] [--root DIR]
-           {init,check,keys,ops,completion,ctl,status,history,news,backtest,analyze,plugin} ...
+TOP_FULL_HELP = """usage: afx [-h] [--daemon] [--root DIR]
+           {init,check,keys,ops,completion,ctl,status,help,history,news,backtest,analyze,plugin} ...
 
 agentic-fx
 
 positional arguments:
-  {init,check,keys,ops,completion,ctl,status,history,news,backtest,analyze,plugin}
+  {init,check,keys,ops,completion,ctl,status,help,history,news,backtest,analyze,plugin}
     init                [変更] 初期設定 (対話。`--non-interactive` で従来の非対話)
     check               [下位操作ごと] 設定と実行環境の検査 (`backend` は非隔離・課金ありの接続確認)
     keys                [変更] 操作 API の鍵管理 (停止中のみ)
     ops                 [下位操作ごと] bot / web / notify の有効化・無効化・再設定・状態表示
     completion          [読取] シェル補完スクリプトの出力
-    ctl                 稼働中の daemon を操作 API で操作する (afx ctl help)
+    ctl                 稼働中の daemon を操作 API で操作する (afx ctl help all)
     status              [読取] オフライン状態を書き込まずに表示する
+    help                [読取] 通常の help を表示する (`all` で全件)
     history             [下位操作ごと] 履歴データ操作
     news                [下位操作ごと] 市場ニュース源を扱う
     backtest            [変更] バックテスト
@@ -55,7 +56,26 @@ Plugin を採否・配備する  plugin                     ctl approval / appro
 保護状態を回復する       —                          ctl killswitch / data resume
 
 ラベル: [読取] 状態を変えない  [変更] 状態を変える  [確認] 端末確認  [approver] approver 権限
-詳しい操作: afx <sub> --help / afx ctl help
+詳しい操作: afx <sub> --help / afx ctl help all
+"""
+
+DAILY_HELP = """agentic-fx: 日常と通知の後に使う入口
+
+  状態を見る  afx status / afx ctl status
+  候補を読む  afx ctl approval list / approval show <id>
+  承認・却下  afx ctl --as approver approve <id> / afx ctl --as approver reject <id>
+  改善を頼む  afx ctl improve
+  方針を足す  afx ctl policy add
+  問い合わせ  afx ctl ask
+  job         afx ctl jobs get <id> / jobs cancel <id>
+  保護の回復  afx ctl killswitch reset (世代と解除コマンドを表示) /
+              afx ctl --as approver data resume
+  導入・検査  afx init / afx check
+  全部: afx help all / サービスの停止・起動: systemctl --user (停止中は paper の保護も止まる)
+"""
+
+CTL_USAGE_LINES = """usage: afx ctl [--as operator|approver] <操作>
+       afx ctl [--as operator|approver]        (端末なら対話モード afx ctl>)
 """
 
 OPS_HELP = """usage: afx ops [-h] {bot,web,notify} ...
@@ -116,11 +136,12 @@ options:
   afx completion bash  [読取] bash の補完スクリプトを出力する
 """
 
-CTL_HELP = """usage: afx ctl [--as operator|approver] <操作>
+CTL_FULL_HELP = """usage: afx ctl [--as operator|approver] <操作>
        afx ctl [--as operator|approver]        (端末なら対話モード afx ctl>)
 
 導入・接続管理:
   [読取] whoami
+  [読取] help [all]
 
 稼働観測・実行追跡:
   [読取] status
@@ -169,12 +190,20 @@ def _captured_help(argv: list[str], capsys) -> str:
 
 
 def test_public_help_matches_the_surface_golden(capsys):
-    assert _captured_help(["--help"], capsys) == TOP_HELP
+    assert _captured_help(["--help"], capsys) == DAILY_HELP
+    assert _captured_help(["-h"], capsys) == DAILY_HELP
+    assert entry_main(["help"]) == 0
+    assert capsys.readouterr().out == DAILY_HELP
+    assert entry_main(["help", "all"]) == 0
+    assert capsys.readouterr().out == TOP_FULL_HELP
     assert _captured_help(["ops", "--help"], capsys) == OPS_HELP
     assert _captured_help(["completion", "--help"], capsys) == COMPLETION_HELP
     assert _captured_help(["news", "--help"], capsys) == NEWS_HELP
-    assert entry_main(["ctl", "help"]) == 0
-    assert capsys.readouterr().out == CTL_HELP
+    for argv in (["ctl", "help"], ["ctl", "-h"], ["ctl", "--help"]):
+        assert entry_main(argv) == 0
+        assert capsys.readouterr().out == DAILY_HELP
+    assert entry_main(["ctl", "help", "all"]) == 0
+    assert capsys.readouterr().out == CTL_FULL_HELP
 
 
 @pytest.mark.parametrize(("feature", "expected"), [
@@ -244,7 +273,8 @@ def test_metadata_summary_mutation_changes_the_rendered_help():
 def test_help_golden_is_uncolored_narrow_and_hides_compatibility_choices(capsys, monkeypatch):
     for variable in ("FORCE_COLOR", "NO_COLOR", "PYTHON_COLORS", "TERM", "CLICOLOR", "CLICOLOR_FORCE"):
         monkeypatch.delenv(variable, raising=False)
-    output = (_captured_help(["--help"], capsys) + _captured_help(["ops", "--help"], capsys)
+    assert entry_main(["help", "all"]) == 0
+    output = (capsys.readouterr().out + _captured_help(["ops", "--help"], capsys)
               + _captured_help(["news", "--help"], capsys))
     for line in output.splitlines():
         width = sum(2 if unicodedata.east_asian_width(char) in {"F", "W", "A"} else 1
@@ -268,7 +298,8 @@ def test_product_copy_has_no_legacy_ops_word_order():
 
 _ACCESSORS = frozenset({
     "parser_help", "parser_description", "leaf_help", "render_epilog", "top_description",
-    "render_top_epilog", "render_ctl_help", "render_shell_help"})
+    "render_top_epilog", "render_ctl_help", "render_shell_help", "render_daily_help",
+    "render_ctl_usage_error"})
 _PARSER_CALLS = frozenset({"ArgumentParser", "add_parser", "_OpsOptionParser"})
 _COPY_KEYWORDS = frozenset({"help", "description", "epilog"})
 
@@ -332,7 +363,10 @@ def test_parser_copy_comes_only_from_surface_accessors():
         record.summary for record in cli_surface.COMMANDS
     } | {record.condition for record in cli_surface.COMMANDS if record.condition} | {
         group.value for group in cli_surface.Group
-    } | {record.usage for record in cli_surface.COMMANDS if " " in record.usage}
+    } | {record.usage for record in cli_surface.COMMANDS if " " in record.usage} | {
+        record.daily_help.text for record in cli_surface.COMMANDS if record.daily_help
+    } | {*cli_surface.DAILY_HELP_PURPOSES, cli_surface.DAILY_HELP_TITLE,
+         cli_surface.DAILY_HELP_LAST, cli_surface.CTL_FULL_HELP_HINT}
     for path in source_files:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         assert _copy_outside_accessors(tree) == [], path
@@ -387,7 +421,7 @@ def test_exposure_is_explicit_and_never_inferred():
 _FIXED_WIDTH_HELPS = (
     ["--help"], ["ops", "--help"], ["ops", "bot", "--help"], ["ops", "web", "--help"],
     ["ops", "notify", "--help"], ["completion", "--help"], ["history", "--help"], ["plugin", "--help"],
-    ["backtest", "--help"], ["analyze", "--help"], ["news", "--help"],
+    ["backtest", "--help"], ["analyze", "--help"], ["news", "--help"], ["-h"], ["help", "--help"],
     ["news", "list", "--help"], ["news", "add", "--help"], ["news", "enable", "--help"],
     ["news", "disable", "--help"], ["news", "test", "--help"],
 )
@@ -498,8 +532,10 @@ def test_ctl_usage_error_prints_the_help_without_a_traceback(capsys, tmp_path, m
     assert entry_main(["ctl", "no-such-operation"]) == 2
     captured = capsys.readouterr()
     assert "Traceback" not in captured.err + captured.out
-    assert (captured.out + captured.err).rstrip().endswith(
-        "API に発注・SL 変更・クローズ・サービス停止は無い。")
+    assert captured.out == ""
+    assert captured.err.startswith("afx ctl: " + CTL_USAGE_LINES)
+    assert DAILY_HELP in captured.err
+    assert captured.err.rstrip().endswith("全部は `afx ctl help all`")
 
 
 # --- ops <feature> reconfigure: the parser and the old spelling share one table ---
@@ -532,6 +568,7 @@ def test_reconfigure_registration_and_its_alias_follow_the_same_records(monkeypa
 
 _CTL_GRAMMAR = {
     "afx ctl whoami": (["whoami"], "whoami"),
+    "afx ctl help [all]": (["help"], "help"),
     "afx ctl status": (["status"], "status"),
     "afx ctl log [n]": (["log", "5"], "log"),
     "afx ctl activity [n] [category]": (["activity", "5", "system"], "activity"),
@@ -696,3 +733,141 @@ def test_the_plugin_group_usage_lists_every_subcommand_within_the_help_width(cap
     expected = ",".join(["submit", "bless", "materialize", "lock", "retire", "disable",
                          "rollback", "revoke", "reevaluate", "versions", "list"])
     assert flat.endswith("[-h]{" + expected + "}...")
+
+
+# --- the daily help follows the records ---
+
+def _daily_records():
+    return [r for r in cli_surface.COMMANDS if r.daily_help is not None]
+
+
+def test_every_daily_help_record_is_implemented_exposed_and_named_by_its_own_text():
+    assert _daily_records()
+    for record in _daily_records():
+        assert record.implemented and record.exposed and not record.planned, record.usage
+        assert 1 <= record.daily_help.line <= len(cli_surface.DAILY_HELP_PURPOSES)
+        assert record.command.removeprefix("ctl ") in record.daily_help.text, record.usage
+        if record.approver:
+            assert "--as approver" in record.daily_help.text, record.usage
+    lines = {r.daily_help.line for r in _daily_records()}
+    assert lines == set(range(1, len(cli_surface.DAILY_HELP_PURPOSES) + 1))
+
+
+def test_the_daily_help_rows_come_from_the_records():
+    text = cli_surface.render_daily_help()
+    for record in _daily_records():
+        assert record.daily_help.text in text
+    changed = tuple(
+        dataclasses.replace(r, daily_help=dataclasses.replace(r.daily_help, text="afx status --差し替え"))
+        if r.command == "status" else r for r in cli_surface.COMMANDS)
+    assert "afx status --差し替え / afx ctl status" in cli_surface.SurfaceRenderer(
+        changed).render_daily_help()
+    dropped = tuple(dataclasses.replace(r, daily_help=None) if r.command == "ctl ask" else r
+                    for r in cli_surface.COMMANDS)
+    shown = cli_surface.SurfaceRenderer(dropped).render_daily_help()
+    assert "問い合わせ" not in shown and "afx ctl ask" not in shown
+
+
+def test_a_record_that_is_not_published_never_reaches_the_daily_help():
+    hidden = tuple(dataclasses.replace(r, exposed=False, implemented=False, daily_help=None)
+                   if r.command == "ctl policy add" else r for r in cli_surface.COMMANDS)
+    assert "方針を足す" not in cli_surface.SurfaceRenderer(hidden).render_daily_help()
+    planned = tuple(dataclasses.replace(r, exposed=False, planned=True, implemented=False)
+                    if r.command == "ctl policy add" else r for r in cli_surface.COMMANDS)
+    with pytest.raises(ValueError, match="daily help"):
+        cli_surface.SurfaceRenderer(planned)
+
+
+@pytest.mark.parametrize("line", [0, 99])
+def test_a_daily_help_line_outside_the_purposes_is_rejected(line):
+    broken = tuple(
+        dataclasses.replace(r, daily_help=cli_surface.DailyHelp(line, "x"))
+        if r.command == "status" else r for r in cli_surface.COMMANDS)
+    with pytest.raises(ValueError, match="daily help line"):
+        cli_surface.SurfaceRenderer(broken)
+
+
+def test_the_daily_help_survives_an_empty_record_set():
+    text = cli_surface.SurfaceRenderer(()).render_daily_help()
+    assert text.splitlines()[0] == cli_surface.DAILY_HELP_TITLE
+    assert text.splitlines()[-1].strip() == cli_surface.DAILY_HELP_LAST
+
+
+def test_the_daily_help_is_the_same_from_every_entry(capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    outputs = []
+    for argv in (["help"], ["ctl", "help"], ["ctl", "-h"], ["ctl", "--help"]):
+        assert entry_main(argv) == 0
+        outputs.append(capsys.readouterr().out)
+    outputs.append(_captured_help(["--help"], capsys))
+    outputs.append(_captured_help(["-h"], capsys))
+    assert set(outputs) == {DAILY_HELP}
+    assert len(DAILY_HELP.splitlines()) <= 14
+
+
+def test_the_help_commands_answer_before_the_root_is_resolved(capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AFX_ROOT", str(tmp_path / "no-such-directory"))
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("help must not start the service")
+
+    monkeypatch.setattr("agentic_fx.service.run_service", refuse)
+    for argv in (["help"], ["help", "all"], ["--daemon", "help"], ["--root", "/nonexistent", "help"]):
+        assert entry_main(argv) == 0, argv
+        captured = capsys.readouterr()
+        assert captured.err == "" and captured.out
+    assert not (tmp_path / "data").exists()
+
+
+def test_help_with_an_unknown_topic_is_a_plain_usage_error(capsys):
+    with pytest.raises(SystemExit) as exited:
+        entry_main(["help", "everything"])
+    assert exited.value.code == 2
+    assert "invalid choice: 'everything'" in capsys.readouterr().err
+
+
+def test_the_full_help_lists_every_published_record_without_fixing_a_count(capsys):
+    assert entry_main(["help", "all"]) == 0
+    top = capsys.readouterr().out
+    published = [r for r in cli_surface.COMMANDS if r.exposed and not r.planned]
+    for record in published:
+        if record.lane is cli_surface.Lane.LOCAL:
+            assert record.command.split()[0] in top, record.usage
+    assert entry_main(["ctl", "help", "all"]) == 0
+    ctl = capsys.readouterr().out
+    for group in cli_surface.Group:
+        assert f"{group.value}:" in ctl
+    assert "互換名:" in ctl
+    for record in published:
+        if record.lane is cli_surface.Lane.CTL and record.group is not None:
+            first = (record.ctl_text or record.usage.removeprefix("afx ctl ")).split()[0]
+            assert first in ctl, record.usage
+
+
+def test_the_ctl_fold_survives_the_daily_help_columns():
+    """通常 help の行は全件 help の join・cover の絞込みに触れない。"""
+    full = cli_surface.render_ctl_help()
+    assert "[変更] backlog reject|reopen|note <id>" in full
+    assert "backlog reopen" not in full.replace("reject|reopen|note", "")
+    assert "[読取] approval list [n] / approval show <id>" in full
+    assert "reject <id> [理由] / approval retry <id>" in full
+    assert "killswitch reset <世代> / killswitch reconcile [confirm] / killswitch rebase <世代>" in full
+    trimmed = tuple(dataclasses.replace(r, daily_help=None) for r in cli_surface.COMMANDS)
+    assert cli_surface.SurfaceRenderer(trimmed).render_ctl_help() == full
+
+
+@pytest.mark.parametrize("argv", [["help", "all"], ["help"], ["ctl", "help"], ["ctl", "bogus"]])
+def test_daily_and_full_help_do_not_follow_the_terminal_width(argv, capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    outputs = {}
+    for columns in ("20", "200"):
+        monkeypatch.setenv("COLUMNS", columns)
+        entry_main(argv)
+        captured = capsys.readouterr()
+        outputs[columns] = captured.out + captured.err
+    assert outputs["20"] == outputs["200"]
+    for line in outputs["20"].splitlines():
+        assert _display_width(line) <= 100, line

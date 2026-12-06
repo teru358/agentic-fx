@@ -73,7 +73,9 @@ EXPECTED = (
     ('ops notify reconfigure', G.SETUP, "LOCAL", 'afx ops notify reconfigure', None, "CHANGE", False, False, None, None, False, None),
     ('ops status', G.SETUP, "LOCAL", 'afx ops <bot|web|notify> status', None, "READ", False, False, None, None, False, None),
     ('completion bash', G.SETUP, "LOCAL", 'afx completion bash', None, "READ", False, False, None, None, False, None),
+    ('help', G.SETUP, "LOCAL", 'afx help [all]', None, "READ", False, False, None, None, False, None),
     ('ctl whoami', G.SETUP, "CTL", 'afx ctl whoami', None, "READ", False, False, 'status.read', 'whoami', True, None),
+    ('ctl help', G.SETUP, "CTL", 'afx ctl help [all]', None, "READ", False, False, None, None, False, None),
     ('status', G.OBSERVE, "LOCAL", 'afx status', None, "READ", False, False, None, None, False, None),
     ('ctl status', G.OBSERVE, "CTL", 'afx ctl status', 'status', "READ", False, False, 'status.read', 'status', True, None),
     ('ctl log', G.OBSERVE, "CTL", 'afx ctl log [n]', 'log [n]', "READ", False, False, 'logs.read', 'log', True, None),
@@ -367,7 +369,7 @@ def test_parent_help_comes_from_the_parent_and_label_is_derived():
     assert r.parser_help("plugin") == "[下位操作ごと] plugin の採否・配備・表示"
     assert r.parser_help("keys") == "[変更] 操作 API の鍵管理 (停止中のみ)"
     assert r.parser_help("backtest") == "[変更] バックテスト"
-    assert r.parser_help("ctl") == "稼働中の daemon を操作 API で操作する (afx ctl help)"
+    assert r.parser_help("ctl") == "稼働中の daemon を操作 API で操作する (afx ctl help all)"
     assert r.parser_help("ops web") == "web 表示 (ops-web)"
     assert r.parser_help("init") == "[変更] 初期設定 (対話。`--non-interactive` で従来の非対話)"
     assert r.parser_help("status") == "[読取] オフライン状態を書き込まずに表示する"

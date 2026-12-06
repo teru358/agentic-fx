@@ -30,6 +30,15 @@ class Label(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class DailyHelp:
+    """通常 help (`afx help`) に載る行。`line` は DAILY_HELP_PURPOSES の添字 (1 始まり)、
+    `text` はその行に並べる構文。同じ行に載る記録は記録の並び順に ` / ` でつなぐ。"""
+
+    line: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class CommandRecord:
     group: Group | None
     group_order: int | None
@@ -59,6 +68,9 @@ class CommandRecord:
     ctl_fold: str = ""
     overview_term: str | None = None
     overview: bool = True
+    daily_help: DailyHelp | None = None
+    """通常 help の行。top の群 × レーン表 (`overview`・`overview_term`) とは別で、
+    利用者が日常と通知の後に使う入口を目的ごとに並べる。None なら通常 help には載らない。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +105,8 @@ def _record(group: Group | None, lane: Lane, command: str, usage: str, label: La
             classified: bool = True, implemented: bool = True, exposed: bool = False,
             planned: bool = False, deprecated_since: str | None = None,
             remove_in: str | None = None, ctl_text: str | None = None, ctl_fold: str = "",
-            overview_term: str | None = None, overview: bool = True) -> CommandRecord:
+            overview_term: str | None = None, overview: bool = True,
+            daily_help: DailyHelp | None = None) -> CommandRecord:
     return CommandRecord(
         group=group,
         group_order=(tuple(Group).index(group) + 1) if group is not None else None,
@@ -123,6 +136,7 @@ def _record(group: Group | None, lane: Lane, command: str, usage: str, label: La
         ctl_fold=ctl_fold,
         overview_term=overview_term,
         overview=overview,
+        daily_help=daily_help,
     )
 
 
@@ -139,9 +153,11 @@ SHELL_LIFECYCLE = ShellLifecycle(deprecated_since="0.2.0", remove_in="1.0.0")
 
 _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.SETUP, Lane.LOCAL, "init", "afx init [--non-interactive] [--config FILE]",
-            Label.CHANGE, "初期設定 (対話。`--non-interactive` で従来の非対話)", "entry.py", shell_usage=None, exposed=True),
+            Label.CHANGE, "初期設定 (対話。`--non-interactive` で従来の非対話)", "entry.py", shell_usage=None, exposed=True,
+            daily_help=DailyHelp(9, "afx init")),
     _record(Group.SETUP, Lane.LOCAL, "check", "afx check [--json] [--unit-env]", Label.READ,
-            "設定と実行環境の検査 (`backend` は非隔離・課金ありの接続確認)", "entry.py", exposed=True),
+            "設定と実行環境の検査 (`backend` は非隔離・課金ありの接続確認)", "entry.py", exposed=True,
+            daily_help=DailyHelp(9, "afx check")),
     _record(Group.SETUP, Lane.LOCAL, "check backend",
             "afx check backend --backend <local|claude|codex|opencode> [--provider chatgpt]",
             Label.CHANGE, "backend への接続を検査する", "backtest/cli.py", exposed=True),
@@ -167,15 +183,22 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             "durable stage を表示する", "entry.py", exposed=True),
     _record(Group.SETUP, Lane.LOCAL, "completion bash", "afx completion bash", Label.READ,
             "bash の補完スクリプトを出力する", "completion.py", exposed=True, overview=False),
+    _record(Group.SETUP, Lane.LOCAL, "help", "afx help [all]", Label.READ,
+            "通常の help を表示する (`all` で全件)", "entry.py", exposed=True, overview=False),
     _record(Group.SETUP, Lane.CTL, "ctl whoami", "afx ctl whoami", Label.READ,
             "認証した principal を表示する", "ops/client.py", shell_usage=None,
             scope="status.read", endpoint_code="whoami", daemon_required=True, exposed=True),
+    _record(Group.SETUP, Lane.CTL, "ctl help", "afx ctl help [all]", Label.READ,
+            "通常の help を表示する (`all` で全件)", "ops/client.py", ctl_text="help [all]",
+            exposed=True, overview=False),
 
     _record(Group.OBSERVE, Lane.LOCAL, "status", "afx status", Label.READ,
-            "オフライン状態を書き込まずに表示する", "status.py", implemented=True, exposed=True),
+            "オフライン状態を書き込まずに表示する", "status.py", implemented=True, exposed=True,
+            daily_help=DailyHelp(1, "afx status")),
     _record(Group.OBSERVE, Lane.CTL, "ctl status", "afx ctl status", Label.READ,
             "daemon の状態を表示する", "ops/client.py", shell_usage="status", shell=True,
-            scope="status.read", endpoint_code="status", daemon_required=True, exposed=True),
+            scope="status.read", endpoint_code="status", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(1, "afx ctl status")),
     _record(Group.OBSERVE, Lane.CTL, "ctl log", "afx ctl log [n]", Label.READ,
             "技術ログを表示する", "ops/client.py", shell_usage="log [n]", shell=True,
             scope="logs.read", endpoint_code="log", daemon_required=True, exposed=True),
@@ -189,10 +212,11 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             daemon_required=True, exposed=True),
     _record(Group.OBSERVE, Lane.CTL, "ctl jobs get", "afx ctl jobs get <id>", Label.READ,
             "job の状態を表示する", "ops/client.py", scope="jobs.own", endpoint_code="job_get",
-            daemon_required=True, exposed=True),
+            daemon_required=True, exposed=True, daily_help=DailyHelp(7, "afx ctl jobs get <id>")),
     _record(Group.OBSERVE, Lane.CTL, "ctl jobs cancel", "afx ctl jobs cancel <id>", Label.CHANGE,
             "待機中の job を取り消す", "ops/client.py", confirm=True, scope="jobs.own",
-            endpoint_code="job_cancel", daemon_required=True, exposed=True),
+            endpoint_code="job_cancel", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(7, "jobs cancel <id>")),
 
     _record(Group.MARKET, Lane.LOCAL, "news list", "afx news list", Label.READ,
             "源を一覧する", "news_cli.py", exposed=True),
@@ -238,14 +262,16 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.GUIDANCE, Lane.CTL, "ctl ask", "afx ctl ask <question>", Label.CHANGE,
             "質問への Mission を実行する", "ops/client.py", shell_usage="ask <質問>", shell=True,
             ctl_text="ask <質問>",
-            scope="operate", endpoint_code="ask", daemon_required=True, exposed=True),
+            scope="operate", endpoint_code="ask", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(6, "afx ctl ask")),
     _record(Group.GUIDANCE, Lane.CTL, "ctl improve",
             "afx ctl improve [-t|--duration <h/m>] [-c|--comment '<文>'] [-n|--max-runs <N>]",
             Label.CHANGE,
             "improve を実行する (-t / -n で繰り返し、-c で今回だけの指示)", "ops/client.py",
             shell_usage="improve", shell=True,
             ctl_fold="join",
-            scope="improve.run", endpoint_code="improve", daemon_required=True, exposed=True),
+            scope="improve.run", endpoint_code="improve", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(4, "afx ctl improve")),
     _record(Group.GUIDANCE, Lane.CTL, "ctl improve runs", "afx ctl improve runs [--limit <n>]",
             Label.READ, "終了した improve の一覧を表示する", "ops/client.py",
             scope="approvals.list", endpoint_code="improve_runs", daemon_required=True,
@@ -272,7 +298,8 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             scope="operate", endpoint_code="backlog_note", daemon_required=True, exposed=True),
     _record(Group.GUIDANCE, Lane.CTL, "ctl policy add", "afx ctl policy add <text>", Label.CHANGE,
             "方針文を追加する", "ops/client.py", shell_usage="policy add <text>", shell=True,
-            scope="operate", endpoint_code="policy", daemon_required=True, exposed=True),
+            scope="operate", endpoint_code="policy", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(5, "afx ctl policy add")),
     _record(Group.GUIDANCE, Lane.CTL, "ctl policy show", "afx ctl policy show", Label.READ,
             "管理対象の方針文を表示する", "ops/client.py", scope="guidance.read",
             endpoint_code="policy_show", daemon_required=True, implemented=True, exposed=True),
@@ -313,18 +340,22 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             "plugin を一覧表示する", "backtest/cli.py", exposed=True),
     _record(Group.PLUGIN, Lane.CTL, "ctl approval list", "afx ctl approval list [n]", Label.READ,
             "承認待ちを表示する", "ops/client.py", shell_usage="approval list [n]", shell=True,
-            scope="approvals.list", endpoint_code="approval_list", daemon_required=True, exposed=True),
+            scope="approvals.list", endpoint_code="approval_list", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(2, "afx ctl approval list")),
     _record(Group.PLUGIN, Lane.CTL, "ctl approval show", "afx ctl approval show <id>", Label.READ,
             "承認申請の詳細を表示する", "ops/client.py", shell_usage="approval show <id>", shell=True,
             ctl_fold="join",
-            scope="approvals.detail", endpoint_code="approval_detail", daemon_required=True, exposed=True),
+            scope="approvals.detail", endpoint_code="approval_detail", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(2, "approval show <id>")),
     _record(Group.PLUGIN, Lane.CTL, "ctl approve", "afx ctl approve <id>", Label.CHANGE,
             "承認申請を承認する", "ops/client.py", shell_usage="approve <id>", shell=True,
-            confirm=True, approver=True, scope="decide", endpoint_code="approve", daemon_required=True, exposed=True),
+            confirm=True, approver=True, scope="decide", endpoint_code="approve", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(3, "afx ctl --as approver approve <id>")),
     _record(Group.PLUGIN, Lane.CTL, "ctl reject", "afx ctl reject <id> [reason]", Label.CHANGE,
             "承認申請を却下する", "ops/client.py", shell_usage="reject <id> [理由]", shell=True,
             ctl_text="reject <id> [理由]", ctl_fold="join",
-            confirm=True, approver=True, scope="decide", endpoint_code="reject", daemon_required=True, exposed=True),
+            confirm=True, approver=True, scope="decide", endpoint_code="reject", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(3, "afx ctl --as approver reject <id>")),
     _record(Group.PLUGIN, Lane.CTL, "ctl approval retry", "afx ctl approval retry <id>", Label.CHANGE,
             "承認手順を再試行する", "ops/client.py", shell_usage="approval retry <id>", shell=True,
             ctl_fold="join",
@@ -332,7 +363,8 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
 
     _record(Group.RECOVERY, Lane.CTL, "ctl killswitch reset", "afx ctl killswitch reset", Label.READ,
             "kill switch の世代を表示する", "ops/client.py", shell_usage="killswitch reset", shell=True,
-            scope="status.read", endpoint_code="status", daemon_required=True, exposed=True),
+            scope="status.read", endpoint_code="status", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(8, "afx ctl killswitch reset (世代と解除コマンドを表示)")),
     _record(Group.RECOVERY, Lane.CTL, "ctl killswitch reset",
             "afx ctl killswitch reset <generation>", Label.CHANGE, "kill switch を解除する",
             "ops/client.py", shell_usage="killswitch reset <世代>", shell=True,
@@ -351,7 +383,8 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.RECOVERY, Lane.CTL, "ctl data resume", "afx ctl data resume [--acknowledge]",
             Label.CHANGE, "価格源の手動復帰を要求する", "ops/client.py",
             shell_usage="data resume [--acknowledge]", shell=True, overview_term="data resume", confirm=True, approver=True,
-            scope="local_guard", endpoint_code="data_resume", daemon_required=True, exposed=True),
+            scope="local_guard", endpoint_code="data_resume", daemon_required=True, exposed=True,
+            daily_help=DailyHelp(8, "afx ctl --as approver data resume")),
 
     _record(None, Lane.CTL, "stop", "afx stop", Label.CHANGE, "daemon を graceful shutdown する",
             "commands.py", shell_usage="stop", shell=True, classified=False,
@@ -382,6 +415,16 @@ def _with_aliases(records: tuple[CommandRecord, ...],
 
 COMMANDS: tuple[CommandRecord, ...] = _with_aliases(_BASE_COMMANDS, ALIASES)
 
+DAILY_HELP_TITLE = "agentic-fx: 日常と通知の後に使う入口"
+# 通常 help の行の見出し。各記録の `daily_help.line` がこの並びの添字 (1 始まり) を指す。
+# 保護の回復は、操作が不要になるまで通常 help に残す。
+DAILY_HELP_PURPOSES: tuple[str, ...] = (
+    "状態を見る", "候補を読む", "承認・却下", "改善を頼む", "方針を足す", "問い合わせ",
+    "job", "保護の回復", "導入・検査")
+DAILY_HELP_LAST = ("全部: afx help all / サービスの停止・起動: systemctl --user "
+                   "(停止中は paper の保護も止まる)")
+CTL_FULL_HELP_HINT = "全部は `afx ctl help all`"
+
 
 def validate_compatibility_versions(
         package_version: str,
@@ -411,6 +454,11 @@ def _validate_records(records: tuple[CommandRecord, ...]) -> None:
             raise ValueError(f"classification does not match group: {record.usage}")
         if record.group is not None and record.group_order != tuple(Group).index(record.group) + 1:
             raise ValueError(f"wrong group order: {record.usage}")
+        if record.daily_help is not None:
+            if not 1 <= record.daily_help.line <= len(DAILY_HELP_PURPOSES):
+                raise ValueError(f"daily help line out of range: {record.usage}")
+            if record.planned or not record.implemented:
+                raise ValueError(f"daily help on a record that is not implemented: {record.usage}")
         if (record.deprecated_since is None) != (record.remove_in is None):
             raise ValueError(f"incomplete lifecycle fields: {record.usage}")
         if (record.remove_in is not None
@@ -468,7 +516,7 @@ PARENTS: tuple[ParentRecord, ...] = (
     ParentRecord("ops bot", "操作 bot (ops-bot)", labeled=False),
     ParentRecord("ops web", "web 表示 (ops-web)", labeled=False),
     ParentRecord("ops notify", "通知 (ops-notify)", labeled=False),
-    ParentRecord("ctl", "稼働中の daemon を操作 API で操作する (afx ctl help)", labeled=False),
+    ParentRecord("ctl", "稼働中の daemon を操作 API で操作する (afx ctl help all)", labeled=False),
     ParentRecord("ctl jobs", "ジョブの参照と取消"),
     ParentRecord("ctl backlog", "改善バックログの操作"),
     ParentRecord("ctl policy", "ユーザー方針 (directives) の操作"),
@@ -519,11 +567,14 @@ def _pad(text: str, width: int) -> str:
     return text + " " * max(width - _display_width(text), 1)
 
 
+_HELP_WIDTH = 100
+
+
 class HelpFormatter(argparse.RawDescriptionHelpFormatter):
     """Fixed-width help: the layout never follows the terminal width."""
 
     def __init__(self, prog: str, **kwargs) -> None:
-        kwargs["width"] = 100
+        kwargs["width"] = _HELP_WIDTH
         super().__init__(prog, **kwargs)
 
 
@@ -593,7 +644,7 @@ class SurfaceRenderer:
             "  afx ctl <op>   稼働 daemon の認証・監査つき操作 API\n\n"
             + "\n".join(table) + "\n\n"
             "ラベル: [読取] 状態を変えない  [変更] 状態を変える  [確認] 端末確認  [approver] approver 権限\n"
-            "詳しい操作: afx <sub> --help / afx ctl help")
+            "詳しい操作: afx <sub> --help / afx ctl help all")
 
     def _lane_terms(self, group: Group, lane: Lane) -> list[str]:
         """Command words a group lists for one lane, in record order without repeats."""
@@ -676,9 +727,42 @@ class SurfaceRenderer:
             lines.append(f"  {record.usage}  {_labels(record)} {record.summary}{suffix}")
         return "\n".join(lines)
 
+    def render_daily_help(self) -> str:
+        """通常 help: 日常と通知の後に使う入口を目的ごとに 1 行で並べる。
+
+        実装済み・公開対象の記録だけが載る。記録の無い目的の行は出さない。
+        """
+        rows: list[tuple[str, list[str]]] = []
+        for number, purpose in enumerate(DAILY_HELP_PURPOSES, start=1):
+            texts = [record.daily_help.text for record in self._visible
+                     if record.daily_help is not None and record.daily_help.line == number]
+            if texts:
+                rows.append((purpose, texts))
+        width = max((_display_width(label) for label, _ in rows), default=0) + 2
+        lines = [DAILY_HELP_TITLE, ""]
+        for label, texts in rows:
+            current = f"  {_pad(label, width)}{texts[0]}"
+            for text in texts[1:]:
+                if _display_width(current) + 3 + _display_width(text) > _HELP_WIDTH - 2:
+                    lines.append(current + " /")
+                    current = " " * (2 + width) + text
+                else:
+                    current += f" / {text}"
+            lines.append(current)
+        lines.append(f"  {DAILY_HELP_LAST}")
+        return "\n".join(lines)
+
+    def render_ctl_usage(self) -> str:
+        return ("usage: afx ctl [--as operator|approver] <操作>\n"
+                "       afx ctl [--as operator|approver]        (端末なら対話モード afx ctl>)")
+
+    def render_ctl_usage_error(self) -> str:
+        """`afx ctl` の使い方の誤り: usage 行、通常 help、全件 help への案内。"""
+        return "\n".join([self.render_ctl_usage(), "", self.render_daily_help(), "",
+                          CTL_FULL_HELP_HINT])
+
     def render_ctl_help(self) -> str:
-        lines = ["usage: afx ctl [--as operator|approver] <操作>",
-                 "       afx ctl [--as operator|approver]        (端末なら対話モード afx ctl>)"]
+        lines = self.render_ctl_usage().split("\n")
         for group in Group:
             lines.extend(["", f"{group.value}:"])
             entries: list[str] = []
@@ -759,6 +843,14 @@ def render_epilog(command: str) -> str:
 
 def render_ctl_help() -> str:
     return RENDERER.render_ctl_help()
+
+
+def render_daily_help() -> str:
+    return RENDERER.render_daily_help()
+
+
+def render_ctl_usage_error() -> str:
+    return RENDERER.render_ctl_usage_error()
 
 
 def render_shell_help() -> str:
