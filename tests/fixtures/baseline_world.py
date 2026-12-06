@@ -225,7 +225,7 @@ def staged(files_list, *, name: str = NAME, before_run=None,
 def run_manual(world: World, files, *, before_run=None,
                after_stage=None) -> int:
     def select_mode(ctx):
-        ctx.baseline_gate_mode = world.baseline_mode
+        object.__setattr__(ctx, "baseline_gate_mode", world.baseline_mode)
         if after_stage is not None:
             after_stage(ctx)
 
