@@ -64,7 +64,7 @@ def test_render_locked_status_with_a_root_is_six_lines_with_the_root_second(tmp_
 
 @pytest.mark.parametrize(("settings", "next_step"), [
     ("settings_schema_old", "afx init"),
-    ("settings_schema_new", "afx update"),
+    ("settings_schema_new", "afx を更新する"),
 ])
 def test_render_status_guides_schema_mismatch_to_the_right_entry(settings, next_step):
     data = status.StatusData(
@@ -165,3 +165,14 @@ def test_main_probes_the_instance_lock_only_once(tmp_path, monkeypatch, capsys):
 
     assert calls == [1]
     assert "instance: free" in capsys.readouterr().out
+
+
+def test_status_reports_non_utf8_settings_as_invalid(tmp_path, monkeypatch, capsys):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_bytes(b"display_timezone: \xff\xfe\n")
+    monkeypatch.setattr(status, "default_unit_dir", lambda: tmp_path / "unit")
+
+    status.main(tmp_path, run=lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout=""))
+
+    out = capsys.readouterr().out
+    assert "settings: invalid" in out

@@ -892,7 +892,11 @@ def load_env_file(path: Path) -> None:
 def load_settings(path: Path) -> Settings:
     if not path.exists():
         raise ConfigError(f"settings file not found: {path}")
-    return load_settings_text(path.read_text(encoding="utf-8"))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeError as error:
+        raise ConfigError(f"settings file is not valid UTF-8: {path}") from error
+    return load_settings_text(text)
 
 
 def format_settings_validation_error(error: ValidationError, raw: object) -> str:

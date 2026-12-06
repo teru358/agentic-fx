@@ -64,6 +64,23 @@ def test_local_cli_schema_mismatch_guidance_precedes_command_work(
     assert hint in captured.err
 
 
+@pytest.mark.parametrize("command", ["backtest", "history", "news", "plugin"])
+def test_local_cli_non_utf8_settings_is_reported_without_a_traceback(tmp_path, monkeypatch, command):
+    import argparse
+
+    monkeypatch.setattr(cli, "ensure_initialized", lambda _root: None)
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_bytes(b"display_timezone: \xff\xfe\n")
+    args = argparse.Namespace(command=command, plugin_command="versions", kind=None, unused=False)
+
+    try:
+        rc = cli.dispatch(args, tmp_path)
+    except UnicodeError:  # pragma: no cover - the failure being pinned
+        pytest.fail("UnicodeError escaped the local CLI")
+    assert rc != 0
+
+
 _OPEN_MARKET_LINE = (
     '{{"ts": "{ts}", "action": "open", "pair": "USDJPY", "direction": "long", '
     '"entry_type": "market", "horizon": "day", "stop_loss": 148.30, '

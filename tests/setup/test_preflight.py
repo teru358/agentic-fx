@@ -693,3 +693,10 @@ def test_secret_url_preserves_multiple_config_findings_without_input(tmp_path):
     report = run_check(root)
     assert set(report.fatal) == {"pairs_empty", "settings_invalid"}
     assert canary not in str(report)
+
+
+def test_non_utf8_settings_is_a_settings_invalid_finding(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_bytes(b"display_timezone: \xff\xfe\n")
+
+    assert run_check(tmp_path).fatal == ["settings_invalid"]

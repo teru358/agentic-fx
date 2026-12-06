@@ -489,7 +489,7 @@ def render_status(data: StatusData, *, root: Path | None = None) -> str:
     elif data.settings == "settings_schema_old":
         next_step = "afx init"
     elif data.settings == "settings_schema_new":
-        next_step = "afx update"
+        next_step = "afx を更新する"
     elif data.settings in {"missing", "invalid"}:
         next_step = "afx check"
     elif (data.instance == "free" and data.unit[0] == "installed"
