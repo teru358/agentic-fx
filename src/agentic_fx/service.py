@@ -3153,9 +3153,9 @@ def run_service(root: Path, *, daemon: bool = False,
         isolation_thread.join(timeout=_SANDBOX_DIAG_JOIN_TIMEOUT_SEC)
         th.join(timeout=30)
         scheduler_still_busy = scheduler_busy.is_set() and th.is_alive()
-        # `_default_dispatch_ceiling_sec` (trade 1 回 + reflection 最大
-        # 3 件の連鎖を含む) から導出し、watchdog の dispatch ceiling と
-        # **同じローカル変数を共有する**。join budget がそれより小さいと
+        # 停止時の supervisor の join の上限は、`_default_dispatch_ceiling_sec`
+        # (trade 1 回 + reflection 最大 3 件の連鎖を含む) から導出し、
+        # watchdog の dispatch ceiling と **同じローカル変数を共有する**。join budget がそれより小さいと
         # main が先に join を諦め、watchdog の `busy_since` 軸が構造的に
         # 到達不能になり `fatal_reason` がその経路で永久にラッチしない。
         supervisor_join_timeout_sec = dispatch_ceiling_sec
