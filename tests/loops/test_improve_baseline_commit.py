@@ -99,7 +99,7 @@ class FakeGate:
         comparison, rows = None, ()
         if mode != "off" and self.kind != "new_name":
             base["base_content_hash"] = BASE_HASH
-            if self.kind in ("improved", "not_improved"):
+            if self.kind in ("improved", "not_improved", "insufficient_compared"):
                 holdout = (m["dep_ho_better"] if self.kind == "not_improved"
                            else m["dep_ho_worse"])
                 comparison = _decide_comparison(
@@ -125,7 +125,10 @@ class FakeGate:
                                       DEPLOYED_NOT_EVALUABLE,
                                       DEPLOYED_NOT_EVALUABLE)
         return StrategyGateVerdict(
-            evaluable=True, baseline_variant="baseline", baseline_row=base,
+            evaluable=self.kind != "insufficient_compared",
+            observation_reason=("insufficient_trades"
+                                if self.kind == "insufficient_compared" else ""),
+            baseline_variant="baseline", baseline_row=base,
             candidate_metrics={PAIR: m["cand_in"]},
             holdout_metrics={PAIR: m["cand_ho"]},
             comparison=comparison,
@@ -190,24 +193,28 @@ def _last_result(conn):
 
 # --- 却下 / 継続の分岐 -------------------------------------------------------
 
-def test_enforce_not_improved_rejects(improve_env):
+def test_enforce_not_improved_goes_to_approval_with_the_comparison_recorded(
+        improve_env):
     app, root = improve_env
     conn = app.conn_core
     gate, loop, ctx = _drive(app, root, "not_improved", "enforce")
     mid = ctx.mission_id
-    assert _approvals(conn) == []
+    (payload,) = _approvals(conn)
+    comparison = payload["baseline"]["comparison"]
+    assert comparison["verdict"] == "not_improved"
+    assert comparison["mode"] == "enforce"
     assert conn.execute("SELECT status FROM missions WHERE id=?",
                         (mid,)).fetchone()[0] == "completed"
-    assert _last_result(conn) == "observation:not_submitted"
-    assert _notice(conn, mid) == ("gate_failed", "not_improved")
+    assert _last_result(conn).startswith("approval_pending:")
+    assert _notice(conn, mid) == ("submitted", None)
     rows = _variants(conn, mid)
-    assert ("baseline", "in_sample", "not_improved") in rows
-    assert ("baseline", "holdout_gate", "not_improved") in rows
-    assert ("candidate", "in_sample", "not_improved") in rows
-    assert {r[2] for r in rows} == {"not_improved"}
-    assert gate.ledger_outcomes == ["not_improved"]
+    assert ("baseline", "in_sample", "approval") in rows
+    assert ("baseline", "holdout_gate", "approval") in rows
+    assert ("candidate", "in_sample", "approval") in rows
+    assert {r[2] for r in rows} == {"approval"}
+    assert gate.ledger_outcomes == ["approval"]
     text = _activity(root)
-    assert f"gate_failed\tmission={mid} reason=not_improved" in text
+    assert "reason=not_improved" not in text
     line = next(ln for ln in text.splitlines() if "baseline_compare" in ln)
     cand12 = gate.calls[0]["content_hash"][:12]
     assert (f"baseline_compare\tmission={mid} plugin=cand mode=enforce "
@@ -215,25 +222,16 @@ def test_enforce_not_improved_rejects(improve_env):
             f"candidate={cand12} base={BASE_HASH[:12]}") in line
     assert not any(ch in line.split("baseline_compare", 1)[1]
                    for ch in ("pf=", "1.5", "1.4"))
-    report = next((root / "data" / "improve_reports").glob("improve-*.md"))
-    body = report.read_text()
-    assert "## Baseline comparison detail" in body
-    assert cand12 in body and BASE_HASH[:12] in body
-    assert "## Profitability floor detail" not in body
 
 
-def test_enforce_rejection_marks_origin_rows_and_archive(improve_env):
+def test_enforce_not_improved_leaves_a_pending_archive_row(improve_env):
     app, root = improve_env
     conn = app.conn_core
     gate, loop, ctx = _drive(app, root, "not_improved", "enforce")
     outcomes = {r[0] for r in conn.execute(
         "SELECT outcome_class FROM candidate_archives WHERE mission_id=?",
         (ctx.mission_id,))}
-    assert outcomes == {"gate_failed"}
-    origin = {r[0] for r in conn.execute(
-        "SELECT origin_outcome FROM improvement_backlog "
-        "WHERE origin_mission_id=?", (ctx.mission_id,))}
-    assert origin <= {"not_submitted"} and origin
+    assert outcomes == {"pending"}
 
 
 def test_shadow_not_improved_goes_to_approval(improve_env):
@@ -342,7 +340,7 @@ def test_floor_failure_has_no_baseline_rows_and_unprofitable(improve_env):
     assert "reason=unprofitable" in text
 
 
-def test_quality_demotion_keeps_baseline_rows_with_observation_outcome(
+def test_a_metrics_match_keeps_baseline_rows_with_approval_outcome(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
@@ -350,9 +348,9 @@ def test_quality_demotion_keeps_baseline_rows_with_observation_outcome(
            files=_files("conv_a", PY_X))
     gate, loop, ctx = _drive(app, root, "improved", "shadow", name="conv_b",
                              files=_files("conv_b", PY_Y))
-    assert _notice(conn, ctx.mission_id) == ("observation", "duplicate_metrics")
+    assert _notice(conn, ctx.mission_id) == ("submitted", None)
     rows = _variants(conn, ctx.mission_id)
-    assert {r[2] for r in rows} == {"observation"}
+    assert {r[2] for r in rows} == {"approval"}
     assert sum(1 for r in rows if r[0] == "baseline") == 2
     assert sum(1 for r in rows if r[0] == "candidate") == 2
 
@@ -374,7 +372,7 @@ def _compare_lines(root):
     ("unavailable_not_evaluable", "shadow", "unavailable",
      "baseline_not_evaluable", "approval"),
     ("not_improved", "enforce", "not_improved", "holdout_not_exceeds",
-     "not_improved")])
+     "approval")])
 def test_baseline_compare_line_is_emitted_on_every_terminal_path(
         improve_env, kind, mode, result, detail, outcome):
     app, root = improve_env
@@ -390,14 +388,14 @@ def test_baseline_compare_line_is_emitted_on_every_terminal_path(
         == {outcome}
 
 
-def test_baseline_compare_line_is_emitted_on_quality_demotion(improve_env):
+def test_baseline_compare_line_is_emitted_when_a_metrics_match_is_warned(improve_env):
     app, root = improve_env
     _drive(app, root, "improved", "shadow", name="conv_a",
            files=_files("conv_a", PY_X))
     gate, loop, ctx = _drive(app, root, "improved", "shadow", name="conv_b",
                              files=_files("conv_b", PY_Y))
     mid = ctx.mission_id
-    assert {r[2] for r in _variants(app.conn_core, mid)} == {"observation"}
+    assert {r[2] for r in _variants(app.conn_core, mid)} == {"approval"}
     mine = [ln for ln in _compare_lines(root) if f"mission={mid} " in ln]
     assert len(mine) == 1
     assert "mode=shadow " in mine[0] and "result=improved " in mine[0]
@@ -410,7 +408,7 @@ def test_baseline_compare_line_survives_a_post_commit_publish_failure(
     with patch.object(ImproveLoop, "_publish_report",
                       side_effect=OSError("injected")):
         with pytest.raises(OSError):
-            _drive(app, root, "not_improved", "enforce")
+            _drive(app, root, "insufficient_compared", "enforce")
     mid = conn.execute("SELECT id FROM missions ORDER BY id DESC LIMIT 1"
                        ).fetchone()[0]
     assert conn.execute("SELECT status FROM missions WHERE id=?",
@@ -717,8 +715,8 @@ def test_repeat_second_round_commit_uses_its_own_mode(improve_env):
          extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate)],
          seed=False)
     assert [c["compare_mode"] for c in gate.calls] == ["shadow", "enforce"]
-    assert len(_approvals(app.conn_core)) == 1
-    assert _last_result(app.conn_core) == "observation:not_submitted"
+    assert len(_approvals(app.conn_core)) == 2
+    assert _last_result(app.conn_core).startswith("approval_pending:")
 
 
 # --- off / 新名 / indicator の出力が mode に依らない (生の bytes で) --------------
@@ -957,20 +955,15 @@ def test_holdout_metrics_do_not_reach_agent_or_notice_surfaces(
         conn, ctx.mission_id))
     assert str(CANARY_METRICS["cand_in"]["pf"]) in stored
     assert str(CANARY_METRICS["dep_in"]["pf"]) in stored
-    if (kind, mode) == ("not_improved", "enforce"):
-        assert _COMPARISON_SECTION in report
-        assert str(CANARY_METRICS["cand_ho"]["pf"]) in report
-        assert str(CANARY_METRICS["dep_ho_better"]["pf"]) in report
-    else:
-        assert _COMPARISON_SECTION not in report
-        (payload,) = _approvals(conn)
-        stages = payload["baseline"]["comparison"]["stages"]
-        text = json.dumps(stages)
-        assert str(CANARY_METRICS["cand_ho"]["pf"]) in text
-        holdout_deployed = ("dep_ho_better" if kind == "not_improved"
-                            else "dep_ho_worse")
-        assert str(CANARY_METRICS[holdout_deployed]["pf"]) in text
-        assert str(CANARY_METRICS["dep_in"]["pf"]) in text
+    assert _COMPARISON_SECTION not in report
+    (payload,) = _approvals(conn)
+    stages = payload["baseline"]["comparison"]["stages"]
+    text = json.dumps(stages)
+    assert str(CANARY_METRICS["cand_ho"]["pf"]) in text
+    holdout_deployed = ("dep_ho_better" if kind == "not_improved"
+                        else "dep_ho_worse")
+    assert str(CANARY_METRICS[holdout_deployed]["pf"]) in text
+    assert str(CANARY_METRICS["dep_in"]["pf"]) in text
 
 
 def test_the_parent_report_ends_with_the_monitoring_section_and_nothing_else_carries_it(
@@ -978,7 +971,7 @@ def test_the_parent_report_ends_with_the_monitoring_section_and_nothing_else_car
     """The aggregate lives only in the parent-only report; activity, notices and the
     agent-facing surfaces never carry its labels."""
     app, root = improve_env
-    gate, loop, ctx = _drive(app, root, "not_improved", "enforce", metrics=CANARY_METRICS)
+    gate, loop, ctx = _drive(app, root, "violation", "enforce", metrics=CANARY_METRICS)
     report = _report_text(root)
     assert _COMPARISON_SECTION in report
     assert report.index(_COMPARISON_SECTION) < report.index("## Baseline monitoring")

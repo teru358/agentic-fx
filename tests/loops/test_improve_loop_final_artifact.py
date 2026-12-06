@@ -13,8 +13,9 @@ from tests.loops.test_improve_candidate_ledger import (
     _run, improve_env)
 
 
-def test_candidate_without_computable_identity_is_gate_failed(improve_env):
-    """ロジック hash を計算できない候補は承認に進めず、gate_failed で終端する。"""
+def test_candidate_without_computable_identity_is_submitted_with_a_warning(
+        improve_env):
+    """ロジック hash を計算できない候補は承認へ進み、比較できなかった警告を持つ。"""
     app, root = improve_env
     deep = "_deep = " + " + ".join(["1"] * 3000) + "\n"
     loop, ctx, seeded = _run(
@@ -26,13 +27,14 @@ def test_candidate_without_computable_identity_is_gate_failed(improve_env):
     ).fetchone()[0]
     assert status == "completed"
     assert app.conn_core.execute(
-        "SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 0
-    extra = _expect_rows(app.conn_core, ctx, seeded, "gate_failed")
+        "SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 1
+    extra = _expect_rows(app.conn_core, ctx, seeded, "pending")
     assert extra["logic_hash"] is None
     last = app.conn_core.execute(
         "SELECT last_result FROM improvement_backlog ORDER BY id DESC LIMIT 1"
     ).fetchone()[0]
-    assert last == "gate_failed:unverified"
+    assert last.endswith(";warn=comparison_unavailable")
+    assert last.startswith("approval_pending:")
 
 
 def test_submission_reads_the_candidate_identity_once_outside_the_tx(
@@ -238,7 +240,8 @@ def _finals(root, mission_id):
     return [p for p in archive_root.iterdir() if not p.name.startswith(".")]
 
 
-def test_duplicate_metrics_demotion_leaves_no_orphan_archive_dir(improve_env):
+def test_duplicate_metrics_warning_keeps_each_submission_archive_dir(
+        improve_env):
     app, root = improve_env
     metrics = {"trades": 194, "pf": 1.4981, "win_rate": 0.487, "avg_r": 0.188,
                "max_drawdown": 0.0373, "total_pnl": 100.0}
@@ -259,9 +262,9 @@ def test_duplicate_metrics_demotion_leaves_no_orphan_archive_dir(improve_env):
             in_sample=_fake_in_sample_full_metrics(metrics),
             holdout_fn=_fake_holdout_full_metrics(hold)))
     (_, ctx_a, _), (_, ctx_b, seeded_b) = runs
-    _expect_rows(app.conn_core, ctx_b, seeded_b, "duplicate_metrics")
+    _expect_rows(app.conn_core, ctx_b, seeded_b, "pending")
     assert len(_finals(root, ctx_a.mission_id)) == 1
-    assert _finals(root, ctx_b.mission_id) == []
+    assert len(_finals(root, ctx_b.mission_id)) == 1
 
 
 def test_rollback_keeps_an_archive_dir_that_already_existed(improve_env):

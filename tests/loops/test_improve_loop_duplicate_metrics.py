@@ -126,11 +126,11 @@ def _run_strategy_mission(app, root, *, name, plugin_py, in_sample_metrics,
     return ctx
 
 
-def test_second_candidate_with_matching_metrics_becomes_observation(
+def test_second_candidate_with_matching_metrics_is_submitted_with_a_warning(
         improve_env):
     """T-A の主 pin: 1 本目 (variant A) が approval に到達したあと、
     別コード (variant B, content_hash 別) だが同じ (trades, pf, avg_r) の
-    2 本目は approval を出さず observation へ倒れる。"""
+    2 本目も approval に到達し、成績一致の警告と照合先が payload に載る。"""
     app, root = improve_env
     conn = app.conn_core
 
@@ -151,41 +151,38 @@ def test_second_candidate_with_matching_metrics_becomes_observation(
         app, root, name="converge_b", plugin_py=_STRATEGY_PY_VARIANT_B,
         in_sample_metrics=_CONVERGED_METRICS, holdout_metrics=_HOLDOUT_METRICS)
 
-    # /code-review 2 周目 CR3 是正 (2026-09-12): 観測降格でも gate が実際に
-    # 計測した in_sample/holdout の成績行は失わない — mission_outcome=
-    # 'observation' で残す (どの pair が質検査を引いたかを後から追跡できる
-    # ようにするため)。従来 (CR3 是正前) は variant B の in_sample 行自体が
-    # 永続化されなかったが、`_finalize_report_or_observation` が
-    # `gate_rows` を受け取り `_persist_gate_rows` を呼ぶようになったため、
-    # ここでは行が「有る」ことと `mission_outcome` を検証する。
     row_b = conn.execute(
         "SELECT content_hash, mission_outcome FROM backtest_runs "
         "WHERE mission_id=? AND scope='in_sample'",
         (ctx_b.mission_id,)).fetchone()
     assert row_b is not None
-    assert row_b["mission_outcome"] == "observation"
-    content_hash_b = row_b["content_hash"]
+    assert row_b["mission_outcome"] == "approval"
 
     assert content_hash_a is not None
 
-    approval_count = conn.execute(
-        "SELECT COUNT(*) FROM approval_requests WHERE kind='plugin'"
-    ).fetchone()[0]
-    assert approval_count == 1  # variant B は approval を増やさない
+    approvals = conn.execute(
+        "SELECT id, payload_json FROM approval_requests WHERE kind='plugin' "
+        "ORDER BY id").fetchall()
+    assert len(approvals) == 2
+    first, second = (json.loads(r["payload_json"]) for r in approvals)
+    assert "gate_warnings" not in first
+    assert second["gate_warnings"] == ["duplicate_metrics"]
+    (match,) = second["quality_matches"]
+    assert match["kind"] == "metrics" and match["content_hash"] == content_hash_a
 
     backlog_row = conn.execute(
         "SELECT status, last_result FROM improvement_backlog "
         "ORDER BY id DESC LIMIT 1").fetchone()
-    assert backlog_row[0] == "observation"
-    # agent 面 (last_result) は固定語彙だけで、一致した版の hash も pair も
-    # 出ない。詳細は activity にだけ残る。
-    from agentic_fx.loops.improve_context import DUPLICATE_LAST_RESULT
-    assert backlog_row[1] == DUPLICATE_LAST_RESULT
+    assert backlog_row[0] == "selected"
+    # agent 面 (last_result) は固定の語だけで、一致した版の hash も pair も
+    # 出ない。詳細は payload と activity にだけ残る。
+    assert backlog_row[1] == (
+        f"approval_pending:{approvals[1]['id']};warn=duplicate_metrics")
     assert content_hash_a not in backlog_row[1]
     assert "pair=" not in backlog_row[1]
     activity_text = (root / "logs" / "activity.log").read_text(
         encoding="utf-8")
-    assert f"duplicate_metrics_of:{content_hash_a}" in activity_text
+    assert f"content_hash={content_hash_a}" in activity_text
 
 
 def test_candidate_with_different_metrics_still_reaches_approval(
@@ -223,16 +220,15 @@ def test_first_candidate_alone_is_not_treated_as_duplicate(improve_env):
     assert approval_count == 1
 
 
-def test_concurrent_duplicate_candidates_only_one_reaches_approval(
+def test_concurrent_duplicate_candidates_only_the_later_one_carries_the_warning(
         improve_env):
     """/code-review 2 周目 CR1 是正の pin: `settings.improve.parallel>1`
     (別 slot=別スレッド=別 sqlite 接続) で 2 本の候補が**同時に**同じ
     (trades, pf, avg_r) を持つとき、質検査の check-then-insert レースを
-    防いだ実装は approval を 1 件だけ出し、もう 1 本は observation に
-    倒れる。旧実装 (質検査が `_finalize_success` の `BEGIN IMMEDIATE` より
-    前・bare SELECT で行われる) はこの pin で RED になる — 両スレッドが
-    互いの未コミット行を見られないまま「一致なし」と判定し、2 件の
-    approval が生まれる。
+    防いだ実装は 2 件の approval のうち後の 1 本にだけ成績一致の警告を付ける。
+    質検査が `_finalize_success` の `BEGIN IMMEDIATE` より前・bare SELECT で
+    行われる実装はこの pin で RED になる — 両スレッドが互いの未コミット行を
+    見られないまま「一致なし」と判定し、どちらにも警告が付かない。
 
     `test_concurrent_duplicate_selection_loser_becomes_observation`
     (test_improve_e2e.py) と同じ骨格: 2 スレッド + 別 db 接続
@@ -317,15 +313,16 @@ def test_concurrent_duplicate_candidates_only_one_reaches_approval(
             t.join(timeout=30)
     assert errors == [], f"thread(s) raised: {errors!r}"
 
-    approval_count = conn.execute(
-        "SELECT COUNT(*) FROM approval_requests WHERE kind='plugin'"
-    ).fetchone()[0]
-    assert approval_count == 1
+    payloads = [json.loads(r[0]) for r in conn.execute(
+        "SELECT payload_json FROM approval_requests WHERE kind='plugin'")]
+    assert len(payloads) == 2
+    assert sorted(p.get("gate_warnings", []) for p in payloads) == [
+        [], ["duplicate_metrics"]]
 
     observation_rows = conn.execute(
         "SELECT status FROM improvement_backlog WHERE status='observation'"
     ).fetchall()
-    assert len(observation_rows) == 1
+    assert observation_rows == []
 
 
 

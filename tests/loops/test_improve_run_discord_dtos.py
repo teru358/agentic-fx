@@ -74,18 +74,8 @@ def _submitted_improved(app, root):
     return loop, ctx, None
 
 
-def _not_improved(app, root):
-    _gate, loop, ctx = _drive(app, root, "not_improved", "enforce")
-    return loop, ctx, None
-
-
 def _canary_improved(app, root):
     _gate, loop, ctx = _drive(app, root, "improved", "enforce", metrics=CANARY_METRICS)
-    return loop, ctx, None
-
-
-def _canary_not_improved(app, root):
-    _gate, loop, ctx = _drive(app, root, "not_improved", "enforce", metrics=CANARY_METRICS)
     return loop, ctx, None
 
 
@@ -125,20 +115,12 @@ def _insufficient_trades(app, root):
                          HOLDOUT_OK)
 
 
-def _quality_demotion(app, root):
-    _decided_row(app.conn_core, name="past", logic_hash=_hash_of(PY_X),
-                 outcome="rejected_by_human")
-    return _run_strategy(app, root, "cand", metrics=METRICS_2)
-
-
 SCENARIOS = {
     "observation": _observation,
     "not_submitted": _not_submitted,
     "submitted": _submitted,
     "submitted_improved": _submitted_improved,
-    "not_improved": _not_improved,
     "canary_improved": _canary_improved,
-    "canary_not_improved": _canary_not_improved,
     "unprofitable_in_sample": _unprofitable_in_sample,
     "unprofitable_holdout": _unprofitable_holdout,
     "unprofitable_holdout_report_failed": _unprofitable_holdout_report_failed,
@@ -146,8 +128,20 @@ SCENARIOS = {
     "unprofitable_holdout_thin": _unprofitable_holdout_thin,
     "unprofitable_drawdown": _unprofitable_drawdown,
     "insufficient_trades": _insufficient_trades,
-    "quality_demotion": _quality_demotion,
 }
+
+
+# いまの経路では作れなくなった終わり方。記録済みの DTO は旧い行の描画に使われ
+# 続けるので、記録が schema に合うことだけを確かめる。
+RETIRED_ENDINGS = ("not_improved", "canary_not_improved", "quality_demotion")
+
+
+@pytest.mark.parametrize("name", RETIRED_ENDINGS)
+def test_a_recorded_ending_no_path_produces_any_more_still_fits_the_schema(name):
+    recorded = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    summary = recorded[name]["summary"]
+    assert summary["state"] == "ok"
+    jsonschema.validate(summary["items"], run_summary.ITEMS_SCHEMA)
 
 
 def _dto(tmp_path_factory_env, name):

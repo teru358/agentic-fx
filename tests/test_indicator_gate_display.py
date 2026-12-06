@@ -296,3 +296,108 @@ def test_the_shell_has_no_approval_rendering_of_its_own():
     source = (Path(__file__).resolve().parents[1] / "src" / "agentic_fx"
               / "shell.py").read_text(encoding="utf-8")
     assert "approval" not in source and "警告" not in source
+
+
+# --- 比較の照合先 (quality_matches) -----------------------------------------------
+
+LOGIC_MATCH = {"kind": "logic", "source": "deployed", "name": "alpha"}
+FAMILY_MATCH = {"kind": "family", "source": "deployed", "name": "alpha"}
+METRICS_MATCH = {"kind": "metrics", "source": "archive",
+                 "content_hash": "ab" * 32, "pair": "USDJPY"}
+
+
+def test_every_quality_warning_word_and_match_kind_has_a_fixed_phrase():
+    for word in (*codes.QUALITY_WARNING_CODES, "indicator_duplicate"):
+        assert word in codes.INDICATOR_PAYLOAD_WARNING_CODES
+        assert word in codes.INDICATOR_WARNING_TEXT
+    assert set(codes.QUALITY_MATCH_TEXT) == {"logic", "family", "metrics"}
+    assert set(codes.QUALITY_MATCH_SOURCE_TEXT) == {"deployed", "example", "archive"}
+    assert set(codes.AGENT_WARNING_CODES) <= set(codes.INDICATOR_PAYLOAD_WARNING_CODES)
+
+
+def test_match_lines_follow_the_warning_and_similar_lines():
+    payload = _payload(
+        gate_warnings=["duplicate_logic", "duplicate_metrics"],
+        similar_to=[_row("ema", "value", "duplicate")],
+        quality_matches=[LOGIC_MATCH, METRICS_MATCH])
+    assert approval_facts.gate_lines(payload) == [
+        codes.INDICATOR_WARNING_TEXT["duplicate_logic"],
+        codes.INDICATOR_WARNING_TEXT["duplicate_metrics"],
+        "警告: 配備済み `ema` と同等 (列: value)",
+        "照合: 配備済み `alpha` と論理が一致",
+        f"照合: 過去の候補 #{'ab' * 6} と評価成績が一致 (pair: USDJPY)"]
+
+
+def test_a_family_match_line_names_the_deployed_plugin():
+    assert approval_facts.gate_lines(
+        _payload(quality_matches=[FAMILY_MATCH])) == [
+        "照合: 配備済み `alpha` と同じ仮説族"]
+
+
+def test_match_lines_are_capped_with_the_stored_omitted_count():
+    rows = [dict(LOGIC_MATCH, name=f"n{i}") for i in range(16)]
+    lines = approval_facts.gate_lines(
+        _payload(quality_matches=rows, quality_matches_omitted=4))
+    assert lines[:16] == [f"照合: 配備済み `n{i}` と論理が一致" for i in range(16)]
+    assert lines[16:] == ["照合: ほか 4 件"]
+    over = approval_facts.gate_lines(_payload(
+        quality_matches=rows + [dict(LOGIC_MATCH, name="extra")]))
+    assert len(over) == 16 + 1 and over[-1] == "判読できない照合 1 件"
+
+
+@pytest.mark.parametrize("bad", [
+    {"kind": "logic", "source": "deployed", "name": "alpha", "extra": 1},
+    {"kind": "logic", "name": "alpha"},
+    {"kind": "unknown", "source": "deployed"},
+    {"kind": "logic", "source": "elsewhere"},
+    {"kind": "logic", "source": "deployed", "name": "Bad Name"},
+    {"kind": "metrics", "source": "archive", "content_hash": "zz"},
+    {"kind": "metrics", "source": "archive", "pair": "x y"},
+    {"kind": "logic", "source": "deployed", "name": 3},
+    "alpha", 3, None, ["x"]])
+def test_a_match_row_outside_the_strict_shape_is_counted_not_shown(bad):
+    lines = approval_facts.gate_lines(
+        _payload(quality_matches=[LOGIC_MATCH, bad]))
+    assert lines == ["照合: 配備済み `alpha` と論理が一致", "判読できない照合 1 件"]
+
+
+@pytest.mark.parametrize("bad", ["x", 3, {"a": 1}])
+def test_a_broken_quality_matches_value_is_counted_and_never_raises(bad):
+    assert approval_facts.gate_lines(_payload(quality_matches=bad)) == [
+        "判読できない照合 1 件"]
+    assert approval_facts.gate_fields(
+        _payload(quality_matches=bad))["gate_unreadable"] is True
+
+
+def test_gate_fields_carries_the_readable_matches_and_the_omitted_count():
+    fields = approval_facts.gate_fields(_payload(
+        gate_warnings=["duplicate_logic"], quality_matches=[LOGIC_MATCH, 5],
+        quality_matches_omitted=2))
+    assert fields["quality_matches"] == [LOGIC_MATCH]
+    assert fields["quality_matches_omitted"] == 2
+    assert fields["gate_unreadable"] is True
+    assert "quality_matches" not in approval_facts.gate_fields(_payload())
+
+
+def test_a_bad_omitted_count_is_unreadable():
+    assert approval_facts.gate_lines(_payload(
+        quality_matches=[LOGIC_MATCH], quality_matches_omitted=-1)) == [
+        "照合: 配備済み `alpha` と論理が一致", "判読できない照合 1 件"]
+    assert approval_facts.gate_lines(_payload(
+        quality_matches=[LOGIC_MATCH], quality_matches_omitted="2")) == [
+        "照合: 配備済み `alpha` と論理が一致", "判読できない照合 1 件"]
+
+
+def test_the_cli_shows_the_match_lines_for_a_strategy_payload_too(tmp_path):
+    out = _show(tmp_path, _payload(
+        kind="strategy", gate_warnings=["family_match"],
+        quality_matches=[FAMILY_MATCH]))
+    lines = out.split("\n")
+    first = lines.index(codes.INDICATOR_WARNING_TEXT["family_match"])
+    assert lines[first + 1] == "照合: 配備済み `alpha` と同じ仮説族"
+
+
+def test_a_stored_warning_with_every_vocabulary_word_is_shown_in_full():
+    words = sorted(codes.INDICATOR_PAYLOAD_WARNING_CODES)
+    lines = approval_facts.gate_lines(_payload(gate_warnings=words))
+    assert lines == [codes.INDICATOR_WARNING_TEXT[w] for w in words]

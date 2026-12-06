@@ -561,7 +561,7 @@ def test_the_agents_claimed_kind_is_not_used_as_the_parents_kind(improve_env):
     assert items["tried"]["kind"] is None
 
 
-def test_quality_demotion_names_the_reason_without_comparison_or_handoff(
+def test_a_duplicate_logic_warning_submits_without_a_parent_reason(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
@@ -570,9 +570,7 @@ def test_quality_demotion_names_the_reason_without_comparison_or_handoff(
     loop, ctx, _ = _run_strategy(app, root, "cand", metrics=METRICS_2)
     state, items = _summary(conn, ctx.mission_id)
     assert state == "ok"
-    assert items["parent_reason"] == "duplicate_logic"
-    assert _keys(items) == {"hypothesis", "explanation", "tried", "floor",
-                            "parent_reason"}
+    assert "parent_reason" not in items
 
 
 # --- 失敗の扱い ---------------------------------------------------------------

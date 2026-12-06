@@ -141,6 +141,9 @@ _ALL_NOTICES = (
     NOTICE_LAUNCH_CRASHED, NOTICE_PREPARE_FAILED, NOTICE_INTERRUPTED,
 )
 
+# 新規には出さず、旧記録の表示のためだけに定義を残す語。
+RETIRED_NOTICES = (NOTICE_NOT_IMPROVED,)
+
 ALLOWED_PAIRS = frozenset((n.result_code, n.reason_code) for n in _ALL_NOTICES)
 
 # 専用の見出しを持つ対 (通知本文の見出しの表に専用の行があるもの)。

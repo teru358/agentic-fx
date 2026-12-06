@@ -1377,3 +1377,101 @@ def test_the_deploy_guard_is_released_before_the_post_commit_work(
     with patch.object(ImproveLoop, "_settle_ledger_after_commit", probe):
         loop, ctx, seeded = _run_strategy(app, root, "cand")
     assert seen == {"acquired": True}
+
+
+# --- 比較は累積し、不能な比較だけを省く -----------------------------------------
+
+def test_an_unreadable_archive_still_compares_the_deployed_logic(improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+
+    def broken(conn_, *, mission_id):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    deployed = _deployed("alpha", logic_hash=_hash_of(PY_X))
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand",
+        extra=[patch.object(quality, "load_archive", broken),
+               _population_patch(deployed=[deployed])])
+    _expect_warned(
+        conn, ctx, seeded, "comparison_unavailable", "duplicate_logic",
+        matches=[{"kind": "logic", "source": "deployed", "name": "alpha"}])
+
+
+def test_an_unreadable_archive_still_runs_the_metrics_comparison(improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+    _run_strategy(app, root, "conv_a", py=PY_X)
+
+    def broken(conn_, *, mission_id):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with patch.object(quality, "load_archive", broken):
+        loop, ctx, seeded = _run_strategy(app, root, "conv_b", py=PY_Y)
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable",
+                   "duplicate_metrics")
+
+
+def test_a_candidate_without_identity_still_runs_the_metrics_comparison(
+        improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+    _run_strategy(app, root, "conv_a", py=PY_X)
+    loop, ctx, seeded = _run_strategy(
+        app, root, "conv_b", py=PY_Y,
+        extra=[_identity_patch(logic_hash=None)])
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable",
+                   "duplicate_metrics")
+
+
+def test_a_deploy_in_flight_still_compares_the_examples_and_the_archive(
+        improve_env):
+    from agentic_fx.store import plugin_deploy_ops as deploy_ops
+    app, root = improve_env
+    conn = app.conn_core
+    _decided_row(conn, name="past", logic_hash=_hash_of(PY_X),
+                 outcome="rejected_by_human")
+
+    def open_op(loop, ctx):
+        deploy_ops.insert_intent(
+            conn, op_kind="disable_symlink", name="alpha", from_kind="symlink",
+            to_kind="absent", from_target=f".versions/alpha/{'a' * 64}",
+            to_target=None, retired_path=None, subject_content_hash="c" * 64,
+            subject_artifact_hash="a" * 64, target_content_hash=None,
+            target_artifact_hash=None, approval_id=None, revoke=False,
+            revoke_row_id=None, force=False, actor="t", now=NOW)
+
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand", before_commit=open_op)
+    _expect_warned(
+        conn, ctx, seeded, "comparison_unavailable", "duplicate_logic",
+        matches=[{"kind": "logic", "source": "archive", "name": "past"}])
+
+
+def test_a_family_match_needs_the_deployed_population(improve_env):
+    """配備済みを読めないときは仮説族の比較だけが省かれ、警告は比較不能になる。"""
+    app, root = improve_env
+    conn = app.conn_core
+
+    def unavailable(self, ctx):
+        return quality.FilePopulation(
+            deployed=quality.Population(), examples=quality.Population(),
+            unavailable="deployed_unreadable:alpha")
+
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand",
+        extra=[patch.object(ImproveLoop, "_load_quality_population",
+                            unavailable), _family_patch(FAMILY)])
+    _, payload = _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+    assert "quality_matches" not in payload
+
+
+def test_the_quality_verdict_refuses_warnings_on_a_rejection():
+    from agentic_fx.loops.improve_loop import _QualityVerdict
+    with pytest.raises(ValueError):
+        _QualityVerdict(outcome="gate_failed", reason="not_submitted",
+                        code="comparison_base_unavailable",
+                        warnings=("duplicate_logic",))
+    with pytest.raises(ValueError):
+        _QualityVerdict(code="comparison_base_unavailable")
+    assert _QualityVerdict(warnings=("duplicate_logic",)).outcome is None
