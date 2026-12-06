@@ -1125,3 +1125,22 @@ def test_lock_holder_on_a_device_number_that_differs_from_stat_is_found_by_its_f
     finally:
         _stop(holder)
         _stop(bystander)
+
+
+# ---------------------------------------------------------------- 次の入口の案内
+
+def test_status_points_a_latched_kill_switch_to_the_reset_command_only_while_latched():
+    latched = client.format_status({"kill_switch": {
+        "latched": True, "generation": 3, "latched_at": "2026-11-18T01:00:00+00:00"}})
+    line = next(row for row in latched.splitlines() if row.startswith("kill switch: LATCHED"))
+    assert line.endswith("(`afx ctl killswitch reset` で解除手順を表示)")
+    assert "gen=3" in line
+    free = client.format_status({"kill_switch": {"latched": False}})
+    assert "kill switch: ok" in free.splitlines()[0]
+    assert "解除手順" not in free
+
+
+def test_status_reconcile_guidance_names_the_approver_entry():
+    text = client.format_status({"kill_switch": {"latched": True, "generation": 1,
+                                                "reconcile_required": True}})
+    assert "`afx ctl --as approver killswitch reconcile` で確認" in text

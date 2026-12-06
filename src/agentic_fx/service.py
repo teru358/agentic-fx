@@ -1357,7 +1357,7 @@ def build_app(root: Path, *, runner: AgentRunner | None = None,
             activity.write(
                 Category.SYSTEM, "kill_switch_reconcile_required",
                 "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-                "新規 OPEN は止まる。`killswitch reconcile` で確認")
+                "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
         conn_core = connect(root / "data" / "agentic.db")
         init_db(conn_core, root=root)
         # instance lock を持ったまま、最初の tick より前に時刻規則の切替を判定する。
@@ -2409,7 +2409,7 @@ def stop_ops_api(app: App) -> None:
 
 _RECONCILE_SPLASH_LINE = (
     "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-    "`killswitch reconcile` で確認\n")
+    "`afx ctl --as approver killswitch reconcile` で確認\n")
 
 
 def _splash_setup_section(app: App) -> str:

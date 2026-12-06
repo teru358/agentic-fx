@@ -780,7 +780,8 @@ def format_status(data: dict) -> str:
     kill = data.get("kill_switch") if isinstance(data.get("kill_switch"), dict) else {}
     if kill.get("latched") is True:
         ks = (f"LATCHED gen={_ident(kill.get('generation'))} "
-              f"since={_when(kill.get('latched_at'), tz)}")
+              f"since={_when(kill.get('latched_at'), tz)} "
+              "(`afx ctl killswitch reset` で解除手順を表示)")
     else:
         ks = "ok"
     mission = data.get("mission")
@@ -796,7 +797,7 @@ def format_status(data: dict) -> str:
              f"直近 mission: {last}"]
     if kill.get("reconcile_required") is True:
         lines.append("kill switch: 解除の途中で止まった印あり "
-                     "(`afx ctl killswitch reconcile` で確認)")
+                     "(`afx ctl --as approver killswitch reconcile` で確認)")
     health = data.get("health") if isinstance(data.get("health"), dict) else {}
     if health.get("latched") is True:
         lines.append(f"health: LATCHED (failures {_num(health.get('failures'))})")
