@@ -2917,7 +2917,7 @@ def run_service(root: Path, *, daemon: bool = False,
     settings_path = root / "config" / "settings.yaml"
     try:
         settings_text = settings_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         print(f"afx: settings_invalid: {exc}", file=sys.stderr)
         return 78
     from agentic_fx.setup.settings_migrate import classify_schema_version

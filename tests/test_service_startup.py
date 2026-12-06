@@ -356,3 +356,15 @@ def test_marker_in_any_form_refuses_start(tmp_path, monkeypatch, kind):
         path.mkdir()
 
     assert enroll_marker_present(root)
+
+
+def test_run_service_rejects_invalid_utf8_settings(tmp_path, monkeypatch, capsys):
+    from agentic_fx import service
+    root = tmp_path / "instance"
+    (root / "config").mkdir(parents=True)
+    (root / "config/settings.yaml").write_bytes(b"\xff")
+    monkeypatch.setattr(service, "ensure_initialized", lambda _root: None)
+    monkeypatch.setattr(service, "load_env_file", lambda _path: None)
+    monkeypatch.setattr(service, "build_app", lambda *a, **k: pytest.fail("build_app called"))
+    assert service.run_service(root) == 78
+    assert "afx: settings_invalid:" in capsys.readouterr().err
