@@ -367,3 +367,78 @@ def test_a_cache_retention_problem_stops_before_anything_is_written(tmp_path, mo
 def test_the_scheduled_time_is_shown_with_an_offset_not_an_abbreviation(when, zone, expected):
     from agentic_fx.setup.wizard import _format_occurrence
     assert _format_occurrence(when, zone) == expected
+
+
+def _migration_only_run(tmp_path, fixture="v3.yaml", *, patch=None):
+    root = make_root(tmp_path)
+    original = (FIXTURES / fixture).read_text()
+    (root / "config" / "settings.yaml").write_text(original)
+    deps, *_ = make_deps(tmp_path)
+    io = ScriptedWizardIO(responder=lambda prompt: "")
+    if patch:
+        patch()
+    return root, io, deps, original
+
+
+def test_migration_only_records_the_real_starting_version_in_the_activity_log(tmp_path):
+    from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION
+    root, io, deps, _ = _migration_only_run(tmp_path, "v3.yaml")
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    log = (root / "logs" / "activity.log").read_text()
+    assert f"schema_version 3 to {CURRENT_SCHEMA_VERSION}" in log
+    assert "schema_version 6 to 7" not in log
+
+
+def test_an_interrupt_after_the_settings_replacement_reports_the_migrated_state(tmp_path, monkeypatch):
+    class Boom:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def write(self, *args, **kwargs):
+            raise KeyboardInterrupt
+
+    root, io, deps, original = _migration_only_run(
+        tmp_path, "v3.yaml", patch=lambda: monkeypatch.setattr(wizard, "ActivityLog", Boom))
+
+    rc = run_wizard(root, io, deps)
+
+    assert rc != 0
+    assert "確定していないので何も変えていません" not in io.text
+    assert "設定は移行済みです" in io.text and "backup:" in io.text
+    assert (root / "config" / "settings.yaml").read_text() != original
+    assert len(list((root / "config").glob("settings.yaml.bak-*"))) == 1
+
+
+def test_an_interrupt_while_replacing_the_settings_reports_the_write_in_progress(tmp_path, monkeypatch):
+    real = wizard.atomic_write_settings
+    calls = []
+
+    def second_write_interrupts(path, text):
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real(path, text)
+
+    root, io, deps, original = _migration_only_run(
+        tmp_path, "v3.yaml",
+        patch=lambda: monkeypatch.setattr(wizard, "atomic_write_settings", second_write_interrupts))
+
+    rc = run_wizard(root, io, deps)
+
+    assert rc != 0
+    assert "何も変えていません" not in io.text
+    assert "設定の移行の書込み中に止まりました" in io.text and "backup:" in io.text
+    assert (root / "config" / "settings.yaml").read_text() == original
+
+
+def test_an_interrupt_before_the_replacement_keeps_the_nothing_changed_message(tmp_path):
+    root, io, deps, original = _migration_only_run(tmp_path, "v3.yaml")
+    io.responder = lambda prompt: (_ for _ in ()).throw(KeyboardInterrupt) if "この移行を書き込みますか" in prompt else ""
+
+    rc = run_wizard(root, io, deps)
+
+    assert rc != 0
+    assert "何も変えていません" in io.text
+    assert (root / "config" / "settings.yaml").read_text() == original

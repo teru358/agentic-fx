@@ -66,7 +66,7 @@ from agentic_fx.setup.pending_facts import collect_pending_facts
 from agentic_fx.setup.pending_text import CLI_DOC_SECTION, render_pending_step
 from agentic_fx.setup.preflight import _NullActivity
 from agentic_fx.setup.settings_edit import atomic_write_settings, edit_settings
-from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION, migrate
+from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION, _schema_version, migrate
 from agentic_fx.store.db import connect, connect_readonly, init_db
 from agentic_fx.store.enroll_marker import enroll_marker_present
 from agentic_fx.store.improve_waves import consume_scheduled_period
@@ -301,7 +301,8 @@ class _Session:
     io: WizardIO
     deps: WizardDeps
     lease: SetupLease | None = None
-    phase: str = "collect"  # collect | commit | committed
+    phase: str = "collect"  # collect | migrating | migrated | commit | committed
+    migration_backup: Path | None = None
     written: list[str] = field(default_factory=list)
     landlock_ok: bool = True
 
@@ -728,6 +729,7 @@ def _stage0(sess: _Session) -> _Start:
         sess.say("初めての設定です。")
     else:
         mode = "rerun"
+        from_version = _schema_version(original)[0]
         sess.say("再実行です。現在の値を既定として表示します。")
         for key, lines in find_duplicate_keys(original).items():
             sess.say(f"settings.yaml の {key} が 2 回書かれています (行 {' と '.join(map(str, lines))})。"
@@ -756,10 +758,15 @@ def _stage0(sess: _Session) -> _Start:
                             sess.say("設定が別の process に変更されました。何も書いていません。")
                             raise _Exit(RC_STOPPED)
                         now = sess.now()
-                        atomic_write_settings(_backup_path(settings_path, now), original)
+                        backup = _backup_path(settings_path, now)
+                        atomic_write_settings(backup, original)
+                        sess.migration_backup = backup
+                        sess.phase = "migrating"
                         atomic_write_settings(settings_path, base_text)
+                        sess.phase = "migrated"
                         ActivityLog(root / "logs" / "activity.log").write(
-                            Category.SYSTEM, "settings_migrated", "schema_version 6 to 7")
+                            Category.SYSTEM, "settings_migrated",
+                            f"schema_version {from_version} to {CURRENT_SCHEMA_VERSION}")
                     except _Exit:
                         raise
                     except Exception as error:  # noqa: BLE001 — migration-only has its own failure report
@@ -2576,6 +2583,11 @@ def _stage14(sess: _Session, settings: Settings) -> None:
 def _interrupt_message(sess: _Session) -> str:
     if sess.phase == "collect":
         return _NOTHING_CHANGED
+    if sess.phase == "migrating":
+        return (f"設定の移行の書込み中に止まりました。settings.yaml が移行済みかは `afx status` で確認してください "
+                f"(backup: {sess.migration_backup})。必要なら `afx init` を再実行してください。")
+    if sess.phase == "migrated":
+        return f"設定は移行済みです (backup: {sess.migration_backup})。記録の書込みの途中で止まりました。"
     if sess.phase == "commit":
         return ("確定の途中で止まりました。書かれた所までが残っています。`afx init` を再実行してください "
                 "(印が残っている間、サービスは起動しません)。")
