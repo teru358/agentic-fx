@@ -1,6 +1,6 @@
 # afx を systemd user unit で常駐させる (仮運用、2026-09-26)
 
-これは screen 前提の仮運用です。`afx init` 導入後は [direct exec の user unit 運用](afx-service-direct-exec.md) を見てください。
+これは screen 前提の仮運用です。`afx init` 導入後は [direct exec の user unit 運用](../afx-service-direct-exec.md) を見てください。
 
 端末を開いたままにしなくても afx が動き続けるようにする。対話シェル (`afx>`) は screen セッションの中で
 生きているので、必要なときに attach してコマンドを打てる。恒久形は `[first-run-setup]` の対話ウィザードが
@@ -17,7 +17,7 @@ unit を設置する想定で、本手順はそれまでの仮運用。
 
 前提: `loginctl show-user $USER -p Linger` が `Linger=yes` (確認済み)。`.venv` が `uv sync` 済み。
 
-操作 API (`afx ctl` / `afx keys`) を使う場合は [操作 API と `afx ctl` の運用](ops-api-2026-10-09.md) を参照。
+操作 API (`afx ctl` / `afx keys`) を使う場合は [操作 API と `afx ctl` の運用](../ops-api-2026-10-09.md) を参照。
 
 ## 設置 (初回、ユーザー操作)
 

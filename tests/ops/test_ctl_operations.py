@@ -88,7 +88,9 @@ def test_interrupt_notice_offers_cancel_only_while_queued(state, hint):
 def test_improve_runs_and_reports_the_mission(ctl_api):
     rc, out, err = run_ctl(ctl_api.env.root, ["improve"])
     assert rc == 0, err
-    assert out.splitlines()[-1] == "improve mission #41 を起動しました"
+    job_id = re.fullmatch(r"job (\S+) を受理しました。状態は `afx ctl jobs get (\S+)`",
+                          out.splitlines()[-1])
+    assert job_id is not None and job_id.group(1) == job_id.group(2), out
 
 
 def test_backlog_add_and_transition(ctl_api):

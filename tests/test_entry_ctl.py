@@ -54,13 +54,25 @@ def test_ctl_does_not_load_dotenv(tmp_path, monkeypatch, capsys):
     assert dict(os.environ) == before
 
 
-def test_ctl_help_lists_operations(tmp_path, monkeypatch, capsys):
+def test_ctl_help_all_lists_operations(tmp_path, monkeypatch, capsys):
     root = _home(tmp_path, monkeypatch)
     monkeypatch.chdir(root)
-    assert entry_main(["ctl", "help"]) == 0
+    assert entry_main(["ctl", "help", "all"]) == 0
     out = capsys.readouterr().out
-    for word in ("approve <id>", "killswitch reconcile", "jobs cancel", "events"):
+    for word in ("approve <id>", "killswitch reconcile", "jobs cancel", "events", "互換名:"):
         assert word in out
+
+
+@pytest.mark.parametrize("argv", [["ctl", "help"], ["ctl", "-h"], ["ctl", "--help"],
+                                  ["ctl", "--as", "approver", "help"]])
+def test_ctl_daily_help_is_short_and_has_no_compatibility_line(tmp_path, monkeypatch, capsys, argv):
+    root = _home(tmp_path, monkeypatch)
+    monkeypatch.chdir(root)
+    assert entry_main(argv) == 0
+    out = capsys.readouterr().out
+    assert "afx help all" in out and "systemctl --user" in out
+    assert "互換名:" not in out and "killswitch reconcile" not in out
+    assert not (root / "data").exists()
 
 
 def test_ctl_unknown_operation_is_usage_rc2(tmp_path, monkeypatch, capsys):
@@ -135,3 +147,53 @@ def test_abbreviated_global_flag_before_ctl_is_usage_rc2(tmp_path, monkeypatch, 
         entry_main(["--dae", "ctl", "status"])
     assert caught.value.code == 2
     assert "usage: afx" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tokens, expected", [
+    (["help"], True), (["help", "all"], True), (["--as", "approver", "help"], True),
+    (["status"], False), ([], False), (["--as"], False), (["--as", "daemon", "help"], False),
+])
+def test_is_help_request_is_public_and_splits_the_principal(tokens, expected):
+    from agentic_fx.ops.client import is_help_request
+    assert is_help_request(tokens) is expected
+
+
+def test_is_help_request_returns_false_for_any_exception(monkeypatch):
+    from agentic_fx.ops import client
+
+    def boom(_tokens):
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(client, "parse", boom)
+    assert client.is_help_request(["help"]) is False
+
+
+def test_entry_falls_through_when_the_help_check_raises(tmp_path, monkeypatch):
+    root = _home(tmp_path, monkeypatch)
+    monkeypatch.chdir(root)
+    from agentic_fx.ops import client
+
+    def boom(_tokens):
+        raise ValueError("unexpected")
+
+    seen = []
+    monkeypatch.setattr(client, "parse", boom)
+    monkeypatch.setattr(client, "main", lambda args, *, root: seen.append(list(args)) or 0)
+    assert entry_main(["ctl", "help"]) == 0
+    assert seen == [["help"]]
+
+
+def test_interactive_banner_points_at_help_and_help_all(tmp_path):
+    import io
+    from agentic_fx import cli_surface
+    from agentic_fx.ops import client
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    out = Tty()
+    client._interactive(tmp_path, client.Principal.OPERATOR, uid=None, stdin=Tty(""),
+                        stdout=out, stderr=io.StringIO(), sleep=lambda _s: None)
+    assert cli_surface.CTL_BANNER_HINT in out.getvalue().splitlines()[0]
+    assert "help all" in cli_surface.CTL_BANNER_HINT

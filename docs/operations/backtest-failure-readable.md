@@ -116,9 +116,9 @@ live の signal 計算は maintenance tick ごとに新しい worker で行う�
 
 ## 7. 困ったときの確認手順
 
-1. 状態の概観: afx の対話シェル (`screen -r afx`、抜けるのは `Ctrl-a d`) で `status`。kill switch・health・直近 mission を見る。plugin 評価の失敗は `status` には出ない。
-2. 改善 backtest の結果: `activity 50 IMPROVE` で `backtest_cpu` 行を探し、`result` / `cpu_sec` / `signal` を読む。シェル外からは `grep backtest_cpu logs/activity.log | tail`。
-3. live の失敗: `activity 50 TECH` で `plugin_eval_failed` を探す。`result` と `bucket` を読み、同じ plugin が繰り返し出ていないか見る。
+1. 状態の概観: `afx status` (daemon が動いていれば `afx ctl status`)。kill switch・health・直近 mission を見る。plugin 評価の失敗は `status` には出ない。
+2. 改善 backtest の結果: `afx ctl activity 50 IMPROVE` で `backtest_cpu` 行を探し、`result` / `cpu_sec` / `signal` を読む。daemon が止まっているときは `grep backtest_cpu logs/activity.log | tail`。
+3. live の失敗: `afx ctl activity 50 TECH` で `plugin_eval_failed` を探す。`result` と `bucket` を読み、同じ plugin が繰り返し出ていないか見る。
 4. 死因の事実: `grep plugin_worker_diagnostic logs/agentic.log | grep 'plugin=<名前>' | tail` で `code` / `cpu_sec` / `returncode` / `signal` を読む。`result` が `plugin_error` / `crashed` なら `stderr_tail` が理由になる。
 5. 時刻で突き合わせる: activity の時刻 (UTC、秒まで) と技術ログの時刻 (UTC) は同じ worker の後始末が数秒内に並ぶ。`grep -n 'plugin=<名前>' logs/agentic.log` の前後の traceback も見る。
 6. §6 の選択肢に進む前に、`cpu_source` の有無を確認する (§4)。旧い行で判断しない。

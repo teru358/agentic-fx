@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.metadata
 import os
 import stat
 import sys
@@ -11,9 +10,9 @@ from pathlib import Path
 
 from agentic_fx import service
 from agentic_fx.backtest import cli as backtest_cli
-from agentic_fx.cli_surface import (COMMANDS, COMPATIBILITY_RECORDS, HelpFormatter, leaf_help,
-                                    parser_description, parser_help, render_epilog,
-                                    render_top_epilog, top_description, version_tuple)
+from agentic_fx.cli_surface import (COMMANDS, HelpFormatter, leaf_help, parser_description,
+                                    parser_help, render_daily_help, render_epilog,
+                                    render_top_epilog, top_description)
 from agentic_fx.ops.contracts import Principal
 
 _BACKTEST_COMMANDS = ("history", "backtest", "analyze", "plugin", "news")
@@ -31,6 +30,19 @@ class _OpsOptionParser(argparse.ArgumentParser):
 
     def error(self, message: str):  # type: ignore[override]
         raise _OpsOptionError(self.format_usage() + f"{self.prog}: error: {message}\n")
+
+
+class _DailyHelpAction(argparse.Action):
+    """`-h` / `--help` は通常 help だけを出して終わる (全件は `afx help all`)。"""
+
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS,
+                 help=None) -> None:  # noqa: A002
+        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0,
+                         help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        print(render_daily_help())
+        parser.exit()
 
 
 def _web_parser_kw(feature: str) -> dict:
@@ -75,45 +87,6 @@ def _reconfigurable_features() -> frozenset[str]:
         record.command.split()[1] for record in COMMANDS
         if record.command.startswith("ops ") and record.command.endswith(" reconfigure")
         and record.implemented)
-
-
-def _compatibility_active(record) -> bool:
-    """期限前なら真。version を引けない環境 (未 install) は期限判定不能として有効のまま。"""
-    try:
-        current = importlib.metadata.version("agentic-fx")
-    except importlib.metadata.PackageNotFoundError:
-        return True
-    return version_tuple(current) < version_tuple(record.remove_in)
-
-
-def _shim_argv(args_list: list[str], head: int) -> tuple[list[str], int | None]:
-    """Normalize local compatibility spellings before argparse sees them."""
-    if args_list[head:head + 1] == ["ctl"]:
-        return args_list, None
-    improve, ops = COMPATIBILITY_RECORDS
-    if args_list[head:head + 1] == ["improve"] and _compatibility_active(improve):
-        print(improve.message, file=sys.stderr)
-        return args_list, 2
-    if args_list[head:head + 1] != ["ops"]:
-        return args_list, None
-    verb = args_list[head + 1] if len(args_list) > head + 1 else None
-    if verb in {"enable", "disable", "status"} and _compatibility_active(ops):
-        feature = args_list[head + 2] if len(args_list) > head + 2 else None
-        display_feature = feature if feature in {"bot", "web", "notify"} else "<bot|web|notify>"
-        message = ops.message.replace("<verb>", verb).replace("<feature>", display_feature)
-        if feature not in {"bot", "web", "notify"}:
-            print(message, file=sys.stderr)
-            return args_list, 2
-        normalized = args_list[:head + 1] + [feature, verb] + args_list[head + 3:]
-        print(message, file=sys.stderr)
-        return normalized, None
-    reconfigurable = _reconfigurable_features()
-    feature = args_list[head + 1] if len(args_list) > head + 1 else None
-    if feature in reconfigurable and args_list[head + 2:head + 3] == ["reconf"]:
-        normalized = list(args_list)
-        normalized[head + 2] = "reconfigure"
-        return normalized, None
-    return args_list, None
 
 
 class RootError(Exception):
@@ -213,12 +186,13 @@ def _main(args_list: list[str]) -> int:
     # 全体 flag の後ろの ctl も argparse に通さない (REMAINDER は `--as` 始まりを
     # 受け取れない)。全体 flag は client には関係ないので読み捨て、daemon も起動しない。
     head, _ = _split_prefix(args_list)
-    args_list, shim_rc = _shim_argv(args_list, head)
-    if shim_rc is not None:
-        return shim_rc
     if args_list[head:head + 1] == ["ctl"]:
         # client は .env も設定の dotenv も読まない。--as を含む残りの引数は client が読む。
+        from agentic_fx.ops.client import is_help_request
         from agentic_fx.ops.client import main as ctl_main
+        if is_help_request(args_list[head + 1:]):
+            # help は daemon にも settings にも触れない。root が不正でも引ける。
+            return ctl_main(args_list[head + 1:], root=Path.cwd())
         try:
             ctl_root = resolve_root(args_list, os.environ, Path.cwd())
         except RootError as error:
@@ -232,7 +206,9 @@ def _main(args_list: list[str]) -> int:
             return completion.main(shell)
     # 略記 (--dae など) を許すと、上の完全一致の前置きをすり抜けて ctl が argparse に届く。
     parser = _OpsOptionParser(prog="afx", description=top_description(), epilog=render_top_epilog(),
-                              formatter_class=HelpFormatter, allow_abbrev=False)
+                              formatter_class=HelpFormatter, allow_abbrev=False, add_help=False)
+    parser.add_argument("-h", "--help", action=_DailyHelpAction,
+                        help="show this help message and exit")
     parser.add_argument("--daemon", action="store_true",
                         help="systemd 用 (コマンド受付なし)")
     parser.add_argument("--root", metavar="DIR",
@@ -282,17 +258,19 @@ def _main(args_list: list[str]) -> int:
         feature_parser = ops_sub.add_parser(feature, help=parser_help(feature_command),
                                              description=parser_description(feature_command),
                                              epilog=render_epilog(feature_command), formatter_class=HelpFormatter)
-        feature_sub = feature_parser.add_subparsers(
-            dest="ops_action", required=True,
-            **({"parser_class": _OpsOptionParser} if feature == "web" else {}))
         actions = (("enable", "disable", "reconfigure", "status")
                    if feature in reconfigurable else ("enable", "disable", "status"))
+        # 別名は選択肢の列に出さない (補完・usage は正式名だけを見せる)。
+        feature_sub = feature_parser.add_subparsers(
+            dest="ops_action", required=True, metavar="{" + ",".join(actions) + "}",
+            **({"parser_class": _OpsOptionParser} if feature == "web" else {}))
         for action in actions:
             command = f"ops {feature} {action}"
             if action == "reconfigure":
                 action_parser = feature_sub.add_parser(
-                    action, help=leaf_help(command), description=parser_description(command),
-                    epilog=render_epilog(command), formatter_class=HelpFormatter, allow_abbrev=False)
+                    action, aliases=["reconf"], help=leaf_help(command),
+                    description=parser_description(command), epilog=render_epilog(command),
+                    formatter_class=HelpFormatter, allow_abbrev=False)
                 if feature == "web":
                     _add_web_setup_options(action_parser)
                 continue
@@ -314,6 +292,11 @@ def _main(args_list: list[str]) -> int:
                    formatter_class=HelpFormatter)
     sub.add_parser("status", help=parser_help("status"), description=parser_description("status"),
                    epilog=render_epilog("status"), formatter_class=HelpFormatter)
+    help_parser = sub.add_parser("help", help=parser_help("help"),
+                                 description=parser_description("help"),
+                                 epilog=render_epilog("help"), formatter_class=HelpFormatter)
+    help_parser.add_argument("topic", nargs="?", choices=("all",),
+                             help="all で全件の help を出す")
     backtest_cli.register_subparsers(sub)
     try:
         args = parser.parse_args(args_list)
@@ -322,7 +305,7 @@ def _main(args_list: list[str]) -> int:
             print(NEWS_USAGE_ERROR, file=sys.stderr)
             raise SystemExit(2) from None
         if args_list[head:head + 2] == ["ops", "web"] and args_list[head + 2:head + 3] in (
-                ["enable"], ["reconfigure"]):
+                ["enable"], ["reconfigure"], ["reconf"]):
             print("afx ops: setup_input_required", file=sys.stderr)
             return 2
         sys.stderr.write(str(error))
@@ -331,6 +314,13 @@ def _main(args_list: list[str]) -> int:
     if args.command == "completion":
         from agentic_fx import completion
         return completion.main(args.completion_action)
+    if args.command == "help":
+        # root を解決する前に答える (repo の外でも引ける)。
+        if args.topic == "all":
+            sys.stdout.write(parser.format_help())
+        else:
+            print(render_daily_help())
+        return 0
     try:
         root = resolve_root(args_list, os.environ, Path.cwd())
     except RootError as error:
@@ -362,6 +352,8 @@ def _main(args_list: list[str]) -> int:
         from agentic_fx.ops.keys import run_keys_command
         return run_keys_command(root, args.keys_action, getattr(args, "principal", None))
     if args.command == "ops":
+        if args.ops_action == "reconf":
+            args.ops_action = "reconfigure"
         if args.ops_action == "reconfigure":
             from agentic_fx.ops_setup.reconfigure import run_ops_reconfigure
             return run_ops_reconfigure(root, args.feature, options=_web_options(args))
