@@ -65,11 +65,11 @@ def write_plugin(directory: Path, body: str, *, outputs=("value",), at_import: s
     return meta
 
 
-def stage(tmp_path, meta, *, deployed=(), pending=(), mode="warn", lane="loop",
+def stage(tmp_path, meta, *, deployed=(), pending=(), mode="warn",
           settings=SETTINGS):
     return pipeline.run_fixture_stage(
         meta, settings=settings, data_dir=tmp_path / "data",
-        deployed_metas=list(deployed), pending=list(pending), mode=mode, lane=lane)
+        deployed_metas=list(deployed), pending=list(pending), mode=mode)
 
 
 @pytest.fixture
@@ -302,23 +302,12 @@ def test_an_environment_failure_on_a_deployed_indicator_is_a_warning_in_the_loop
 
 
 @needs_sandbox
-def test_the_bless_lane_goes_on_with_a_warning_when_only_a_deployed_run_cannot_start(
-        tmp_path, env_failure_for):
-    partner = write_plugin(tmp_path / "plugins" / "partner", WOBBLE)
-    cand = write_plugin(tmp_path / "plugins" / "cand_a", RATIO)
-    env_failure_for.add("partner")
-    report = stage(tmp_path, cand, deployed=[partner], lane="bless")
-    assert report.ok and "duplicate_unavailable" in report.warnings
-
-
-@needs_sandbox
-def test_a_candidate_that_cannot_start_is_unavailable_in_every_lane(
+def test_a_candidate_that_cannot_start_is_unavailable(
         tmp_path, env_failure_for):
     cand = write_plugin(tmp_path / "plugins" / "cand_a", RATIO)
     env_failure_for.add("cand_a")
-    for lane in ("loop", "submit", "bless"):
-        with pytest.raises(pipeline.IndicatorGateUnavailable):
-            stage(tmp_path, cand, lane=lane)
+    with pytest.raises(pipeline.IndicatorGateUnavailable):
+        stage(tmp_path, cand)
 
 
 # --- submit -> a twin is deployed -> approve re-judges, on real runs -----------------

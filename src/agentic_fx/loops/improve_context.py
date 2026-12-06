@@ -89,9 +89,10 @@ def _project_approval_pending(value: str, deployed_names) -> str | None:
         if code not in AGENT_WARNING_CODES or code in kept:
             continue
         if code == _FAMILY_MATCH and sep:
-            if (re.fullmatch(_PLUGIN_NAME_PATTERN, name)
-                    and name in deployed_names):
-                kept[code] = element
+            # 名前が形式に合わない・配備名に無いときは、名前だけ落として語を残す
+            valid = (re.fullmatch(_PLUGIN_NAME_PATTERN, name)
+                     and name in deployed_names)
+            kept[code] = element if valid else code
         elif not sep:
             kept[code] = element
     ordered = [kept[code] for code in AGENT_WARNING_CODES if code in kept]

@@ -66,11 +66,6 @@ class FilePopulation:
     examples_unavailable: str | None = None
     live_state: dict | None = None
 
-    @property
-    def unavailable(self) -> str | None:
-        """どちらかの側が使えないときの最初の理由。"""
-        return self.deployed_unavailable or self.examples_unavailable
-
 
 class LiveStateUnreadable(Exception):
     """live の plugin entry を安全に読めない (正規形でない symlink など)。"""

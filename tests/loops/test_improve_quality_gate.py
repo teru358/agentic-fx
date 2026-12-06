@@ -444,7 +444,8 @@ def test_ac10_relock_resubmission_passes_l_and_f_by_the_ordinary_rule_and_m_keep
                "base_interval": "5m",
                "in_sample": {"USDJPY": {"trades": 40, "pf": 1.5, "avg_r": 0.2}}}
     file_population = quality.load_file_population(plugins_root, None)
-    assert file_population.unavailable is None
+    assert (file_population.deployed_unavailable,
+            file_population.examples_unavailable) == (None, None)
     callers = []
     import agentic_fx.loops.improve_loop as improve_loop_module
     real = improve_loop_module.is_relock_transition

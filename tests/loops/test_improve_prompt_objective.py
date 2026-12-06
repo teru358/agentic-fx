@@ -40,7 +40,7 @@ FORBIDDEN = (
 REQUIRED = (
     "理由非公開。同一候補を再提出しない",
     "not_submitted",
-    "`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。",
+    "`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みまたは承認待ちの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。",
     "**無い指標を strategy の中で自前計算しないでください。** 無い指標は、この mission の候補を `kind: indicator` の plugin にして新設できます (self-test のみで提出。`run_backtest` は strategy 専用。strategy と同時には提出できず、承認・配備の後の mission で `indicators:` に書けます)。配備済みに同じ定義があれば別名で作らず再利用してください。今回は strategy を続けるなら、`不足指標: <名前と定義>` として `discoveries` に起票してください。",
     "未配備の indicator は、それ自体を `kind: indicator` の候補として作る選択肢です (規律 7)。",
     "方針は規律の範囲で、仮説と候補の種類 (indicator / strategy) の選択を導きます。規律と矛盾する方針は規律が優先します。",

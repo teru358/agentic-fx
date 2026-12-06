@@ -1541,7 +1541,7 @@ def _run_full_gate(conn: sqlite3.Connection, candidate_dir: Path, *, name: str,
     if meta.kind == "indicator":
         try:
             outcome = _run_indicator_fixture_stage(
-                conn, meta, name=name, lane=lane, settings=settings,
+                conn, meta, name=name, settings=settings,
                 plugins_root=plugins_root, inventory=inventory,
                 static_report=static_report, outcome=outcome, activity=activity)
         except BaseException as exc:
@@ -1560,7 +1560,7 @@ def _gate_outcome_may_continue(outcome, *, floor_mode: str) -> bool:
     return outcome.verdict_kind == "floor" and floor_mode == "warn"
 
 
-def _run_indicator_fixture_stage(conn, meta, *, name, lane, settings, plugins_root,
+def _run_indicator_fixture_stage(conn, meta, *, name, settings, plugins_root,
                                  inventory, static_report, outcome, activity=None):
     """kind=indicator の fixture 検査。改善ループと同じ関数を通り、reject は固定語の
     ValueError、結果の warning と類似の相手は `GateOutcome` に載せる。"""
@@ -1570,7 +1570,7 @@ def _run_indicator_fixture_stage(conn, meta, *, name, lane, settings, plugins_ro
             deployed_metas=[m for m in inventory.inventory.metas
                             if m.kind == "indicator"],
             pending=indicator_pipeline.pending_indicator_refs(conn),
-            mode=settings.improve.indicator_duplicate_mode, lane=lane,
+            mode=settings.improve.indicator_duplicate_mode,
             static_warnings=(static_report.warnings
                              if static_report is not None else ()))
     except indicator_pipeline.IndicatorGateUnavailable as exc:
@@ -1692,13 +1692,10 @@ def _rejudge_indicator_at_approval(conn: sqlite3.Connection, approval_id: int,
     mode = settings.improve.indicator_duplicate_mode
     inventory = tools_plugin_loader.approved_plugins(
         conn, plugins_root, settings=settings)
-    try:
-        result = indicator_pipeline.rejudge_at_approval(
-            payload, settings=settings, data_dir=plugins_root.parent / "data",
-            deployed_metas=[m for m in inventory.inventory.metas
-                            if m.kind == "indicator"], mode=mode)
-    except indicator_pipeline.IndicatorGateUnavailable as exc:
-        raise ValueError("indicator_gate_unavailable") from exc
+    result = indicator_pipeline.rejudge_at_approval(
+        payload, settings=settings, data_dir=plugins_root.parent / "data",
+        deployed_metas=[m for m in inventory.inventory.metas
+                        if m.kind == "indicator"], mode=mode)
     if result is None:
         return payload
     if not result.changed:

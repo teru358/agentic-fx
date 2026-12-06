@@ -71,8 +71,11 @@ def test_a_family_name_that_is_not_a_plain_name_is_not_stored():
     ("approval_pending:7;warn=made_up", "approval_pending"),
     ("approval_pending:7;warn=family_match:alpha",
      "approval_pending (警告: family_match:alpha)"),
-    ("approval_pending:7;warn=family_match:other", "approval_pending"),
+    ("approval_pending:7;warn=family_match:other",
+     "approval_pending (警告: family_match)"),
     ("approval_pending:7;warn=family_match:Bad-Name", "approval_pending"),
+    ("approval_pending:7;warn=family_match:bad_name_9",
+     "approval_pending (警告: family_match)"),
     ("approval_pending:7;warn=duplicate_logic:alpha",
      "approval_pending"),
     ("approval_pending:7;warn=indicator_duplicate,comparison_unavailable",
@@ -94,4 +97,5 @@ def test_the_projection_keeps_only_allowed_elements(stored, expected):
 def test_the_projection_never_returns_a_name_that_is_not_deployed():
     out = project_last_result(
         "approval_pending:7;warn=family_match:secret_name", deployed_names=set())
-    assert out == "approval_pending" and "secret_name" not in out
+    assert out == "approval_pending (警告: family_match)"
+    assert "secret_name" not in out

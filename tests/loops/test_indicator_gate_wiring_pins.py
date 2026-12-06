@@ -214,7 +214,7 @@ def test_the_loop_lane_passes_mode_deployed_indicators_pending_and_static_warnin
         deployed=[strategy, deployed])
     assert verdict.passed
     (kw,) = seen
-    assert kw["lane"] == "loop" and kw["mode"] == "enforce"
+    assert "lane" not in kw and kw["mode"] == "enforce"
     assert [m.name for m in kw["deployed_metas"]] == ["usdjpy_cand"]
     assert kw["pending"] == [(f"pending-{approval_id}", "p" * 64, "queued")]
     assert kw["static_warnings"] == ("legacy_symbol_name",)

@@ -112,7 +112,7 @@ COMPARISON_REASON = {
     "candidate_not_evaluable": "候補を評価できない", "no_pairs": "比較できる pair が無い",
     "gate_timeout": "比較が時間切れ", "baseline_unhealthy": "配備中の版が不健全",
 }
-COMPARISON_MODE = {"shadow": "shadow (参考)", "enforce": "enforce (採否に反映)"}
+COMPARISON_MODE = {"shadow": "shadow (参考)", "enforce": "enforce (廃止、記録のみ)"}
 METRIC = {"pf": "PF", "avg_r": "平均 R"}
 NO_SUMMARY_TEXT = "要約はありません (要約の導入前の run、または回収中の run です)"
 NO_TERMINAL_TEXT = "終端の記録がありません (実行中、または記録前の mission です)"

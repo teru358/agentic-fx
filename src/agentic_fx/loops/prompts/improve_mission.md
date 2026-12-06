@@ -24,7 +24,7 @@
 してください。**1 回の失敗・却下・非提出で課題を悪いと決めつけないこと。**
 `not_submitted` は、その mission の候補が提出されなかったことだけを示します。
 理由非公開。同一候補を再提出しないでください。
-`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。
+`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みまたは承認待ちの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。
 
 {improvement_history_table}
 

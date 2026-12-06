@@ -2340,7 +2340,7 @@ class ImproveLoop:
                 deployed_metas=deployed_indicators, pending=pending,
                 mode=(indicator_duplicate_mode
                       or self._settings.improve.indicator_duplicate_mode),
-                lane="loop", static_warnings=static.warnings)
+                static_warnings=static.warnings)
             if not report.ok:
                 found = {"report_detail": report.detail,
                          "indicator_report": report}

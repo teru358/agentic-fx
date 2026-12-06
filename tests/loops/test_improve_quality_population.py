@@ -346,7 +346,8 @@ def _closed_deploy_op(conn, *, op_kind, name, to_target=None, retired=None):
 
 def _population_of(conn, root):
     file_population = quality.load_file_population(root, None)
-    assert file_population.unavailable is None
+    assert (file_population.deployed_unavailable,
+            file_population.examples_unavailable) == (None, None)
     return quality.deployed_from_live(conn, file_population)
 
 
@@ -370,8 +371,9 @@ def test_a_symlink_outside_the_canonical_form_makes_the_live_state_unreadable(
     with pytest.raises(quality.LiveStateUnreadable):
         quality.load_live_deployed(root)
     result = quality.load_file_population(root, None)
-    assert result.unavailable == (
+    assert result.deployed_unavailable == (
         "file_population_read_failed:LiveStateUnreadable")
+    assert result.examples_unavailable is None
 
 
 def test_a_directly_placed_plugin_after_a_disable_stays_in_the_population(
@@ -447,5 +449,6 @@ def test_load_file_population_turns_a_read_failure_into_unavailable(tmp_path):
     from unittest.mock import patch
     with patch.object(Path, "iterdir", side_effect=PermissionError(13, "x")):
         result = quality.load_file_population(tmp_path / 'plugins', examples)
-    assert result.unavailable == "file_population_read_failed:PermissionError"
+    assert result.examples_unavailable == "file_population_read_failed:PermissionError"
+    assert result.deployed_unavailable is None
     assert result.deployed.entries == [] and result.examples.entries == []

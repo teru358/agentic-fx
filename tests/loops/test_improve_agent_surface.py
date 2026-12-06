@@ -538,7 +538,7 @@ def test_backlog_last_result_canaries_are_absent_from_context_and_prompt(
 _DYNAMIC_SUFFIX_VALUES = (
     ("approval_pending:4719", "approval_pending", "4719"),
     ("approval_pending:4719;warn=duplicate_logic,family_match:suffixcanary",
-     "approval_pending (警告: duplicate_logic)", "suffixcanary"),
+     "approval_pending (警告: duplicate_logic, family_match)", "suffixcanary"),
     ("approval_pending:4719;warn=duplicate_metrics,forged_canary_word",
      "approval_pending (警告: duplicate_metrics)", "forged_canary_word"),
     ("observation:family_redirect:Bad-Name",

@@ -1,4 +1,4 @@
-"""承認詳細の web 面: indicator gate の警告の節。daemon が描画した行 (`gate_lines`) を
+"""承認詳細の web 面: 候補の警告の節。daemon が描画した行 (`gate_lines`) を
 表示するだけで、語・文の表は持たない。"""
 from __future__ import annotations
 
@@ -74,9 +74,15 @@ def test_line_text_is_escaped_and_only_strings_are_shown():
     assert "&lt;b&gt;x&lt;/b&gt;" in page and "<b>" not in page and "<li>ok</li>" in page
 
 
-def test_the_number_of_lines_is_bounded():
+def test_the_number_of_lines_is_bounded_and_the_rest_is_counted():
     page = _page(_data(gate_lines=[f"line{i}" for i in range(100)]))
-    assert "line15" in page and "line16" not in page
+    assert "line14" in page and "line15" not in page
+    assert page.count("<li>") == 16 and "<li>ほか 85 行</li>" in page
+
+
+def test_sixteen_lines_are_all_shown_without_a_remainder_line():
+    page = _page(_data(gate_lines=[f"line{i}" for i in range(16)]))
+    assert "line15" in page and "ほか" not in page
 
 
 @pytest.mark.parametrize("value", [None, "x", 3, [], [1]])

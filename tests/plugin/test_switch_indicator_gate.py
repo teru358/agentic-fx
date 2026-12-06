@@ -499,7 +499,7 @@ def test_a_similar_pending_is_named_by_approval_id_in_the_payload(env):
         {"name": f"pending-{first}", "column": "value", "kind": "monotone"}]
 
 
-def test_the_fixture_stage_gets_lane_mode_deployed_indicators_and_pending(env, monkeypatch):
+def test_the_fixture_stage_gets_mode_deployed_indicators_and_pending(env, monkeypatch):
     env.deploy("rsi", "a")
     env.metas = env.deployed
     env.deployed.append(fakes.meta_for(
@@ -516,8 +516,8 @@ def test_the_fixture_stage_gets_lane_mode_deployed_indicators_and_pending(env, m
     env.gate("cand", floor_mode="enforce", settings=_with_mode(env.settings, "enforce"))
     env.gate("cand2", floor_mode="warn")
     submit, bless = seen
-    assert (submit["lane"], submit["mode"]) == ("submit", "enforce")
-    assert (bless["lane"], bless["mode"]) == ("bless", "warn")
+    assert "lane" not in submit and "lane" not in bless
+    assert (submit["mode"], bless["mode"]) == ("enforce", "warn")
     assert [m.name for m in submit["deployed_metas"]] == ["rsi"]
     assert submit["pending"] == []
     assert submit["static_warnings"] == ()

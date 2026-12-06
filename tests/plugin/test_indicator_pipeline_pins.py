@@ -37,13 +37,13 @@ def _with_improve(settings, **update):
 
 
 def stage(tmp_path, monkeypatch, outputs, *, name="cand", deployed=(),
-          pending=(), mode="warn", lane="loop", settings=None, probe_kw=None,
+          pending=(), mode="warn", settings=None, probe_kw=None,
           tag="c"):
     fakes.FakeProbe(outputs, **(probe_kw or {})).install(monkeypatch)
     return pipeline.run_fixture_stage(
         _meta(tmp_path, name, tag), settings=settings or SETTINGS,
         data_dir=tmp_path / "data", deployed_metas=list(deployed),
-        pending=list(pending), mode=mode, lane=lane)
+        pending=list(pending), mode=mode)
 
 
 # --- warning / similar_to の整形 -------------------------------------------------
@@ -263,7 +263,7 @@ def _fail_get_or_build(monkeypatch, exc, *, only_hash=None):
 @pytest.mark.parametrize("exc", [
     cache.IndicatorCacheLockTimeout("t"), cache.IndicatorCacheError("e"),
     OSError("o"), ValueError("v")])
-def test_a_deployed_cache_failure_is_a_warning_in_every_lane(
+def test_a_deployed_cache_failure_is_a_warning(
         tmp_path, monkeypatch, exc):
     deployed = [_meta(tmp_path, "rsi", "a")]
     outputs = {"cand": fakes.ratio, "rsi": fakes.price_diff}
@@ -271,10 +271,8 @@ def test_a_deployed_cache_failure_is_a_warning_in_every_lane(
     _fail_get_or_build(monkeypatch, exc, only_hash="a" * 64)
     kwargs = dict(settings=SETTINGS, data_dir=tmp_path / "data",
                   deployed_metas=deployed, pending=[], mode="warn")
-    for lane in ("loop", "submit", "bless"):
-        report = pipeline.run_fixture_stage(
-            _meta(tmp_path, "cand", "c"), lane=lane, **kwargs)
-        assert report.ok and "duplicate_unavailable" in report.warnings
+    report = pipeline.run_fixture_stage(_meta(tmp_path, "cand", "c"), **kwargs)
+    assert report.ok and "duplicate_unavailable" in report.warnings
 
 
 def test_a_foreign_exception_while_building_a_deployed_cache_propagates(
@@ -285,7 +283,7 @@ def test_a_foreign_exception_while_building_a_deployed_cache_propagates(
         pipeline.run_fixture_stage(
             _meta(tmp_path, "cand", "c"), settings=SETTINGS,
             data_dir=tmp_path / "data", deployed_metas=[_meta(tmp_path, "rsi", "a")],
-            pending=[], mode="warn", lane="loop")
+            pending=[], mode="warn")
 
 
 @pytest.mark.parametrize("exc", [cache.IndicatorCacheError("e"),
@@ -298,7 +296,7 @@ def test_the_candidates_own_cache_failure_is_a_retryable_environment_failure(
         pipeline.run_fixture_stage(
             _meta(tmp_path, "cand", "c"), settings=SETTINGS,
             data_dir=tmp_path / "data", deployed_metas=[], pending=[],
-            mode="warn", lane="bless")
+            mode="warn")
     assert str(raised.value) == "fixture_cache_unavailable"
 
 
@@ -320,7 +318,7 @@ def test_an_unreadable_pending_cache_is_skipped_not_fatal(tmp_path, monkeypatch,
     report = pipeline.run_fixture_stage(
         _meta(tmp_path, "cand", "c"), settings=SETTINGS, data_dir=tmp_path / "data",
         deployed_metas=[], pending=[("pending-1", "p" * 64, "queued")],
-        mode="warn", lane="loop")
+        mode="warn")
     assert report.ok and report.similar_to == ()
 
 
@@ -482,7 +480,7 @@ def test_a_same_name_update_whose_old_cache_cannot_be_built_is_not_flagged(
     old = _meta(tmp_path, "cand", "a")
     report = stage(tmp_path, monkeypatch,
                    {("cand", "a" * 64): fakes.ratio, "cand": fakes.noise},
-                   deployed=[old], lane="bless",
+                   deployed=[old],
                    probe_kw=dict(fail_names=frozenset({"a" * 64})))
     assert report.ok and "indicator_redefined" not in report.warnings
 
@@ -552,6 +550,35 @@ def test_rejudge_warn_marks_a_monotone_twin_with_both_words(tmp_path, monkeypatc
     result = _rejudge(tmp_path, payload, deployed, mode="warn")
     assert result.warnings == ("duplicate_at_approve", "indicator_monotone_duplicate")
     assert result.similar_to == (_row("twin", "monotone"),)
+
+
+def test_rejudge_does_not_flag_a_partner_the_submission_already_matched(
+        tmp_path, monkeypatch):
+    payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.ratio)
+    payload = {**payload, "similar_to": [_row("twin", "duplicate")]}
+    result = _rejudge(tmp_path, payload, deployed, mode="warn")
+    assert result.warnings == ()
+
+
+def test_rejudge_flags_only_the_new_partner_when_another_was_already_matched(
+        tmp_path, monkeypatch):
+    payload = _payload_after_submit(tmp_path, monkeypatch, {"cand": fakes.ratio})
+    fakes.FakeProbe({"cand": fakes.ratio, "twin": fakes.ratio,
+                     "later": fakes.ratio}).install(monkeypatch)
+    deployed = [_meta(tmp_path, "twin", "b"), _meta(tmp_path, "later", "c")]
+    payload = {**payload, "similar_to": [_row("twin", "duplicate")]}
+    result = _rejudge(tmp_path, payload, deployed, mode="warn")
+    assert result.warnings == ("duplicate_at_approve",)
+
+
+def test_rejudge_logs_a_partner_it_had_to_leave_out(tmp_path, monkeypatch, caplog):
+    payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.ratio)
+    fakes.FakeProbe({"cand": fakes.ratio, "twin": fakes.ratio},
+                    fail_names=frozenset({"twin"})).install(monkeypatch)
+    with caplog.at_level("WARNING"):
+        result = _rejudge(tmp_path, payload, deployed, mode="warn")
+    assert "duplicate_unavailable" in result.warnings
+    assert any("twin" in r.getMessage() for r in caplog.records)
 
 
 def test_rejudge_warn_keeps_only_the_two_rejudged_findings(tmp_path, monkeypatch):
@@ -757,7 +784,7 @@ def test_a_failure_building_the_canonical_fixture_is_retryable(
         pipeline.run_fixture_stage(
             _meta(tmp_path, "cand", "c"), settings=SETTINGS,
             data_dir=tmp_path / "data", deployed_metas=[], pending=[],
-            mode="warn", lane="loop")
+            mode="warn")
 
 
 @pytest.mark.parametrize("exc", [ValueError("v"), KeyError("k")])
@@ -769,17 +796,16 @@ def test_a_foreign_error_in_the_candidates_own_cache_is_retryable(
         pipeline.run_fixture_stage(
             _meta(tmp_path, "cand", "c"), settings=SETTINGS,
             data_dir=tmp_path / "data", deployed_metas=[], pending=[],
-            mode="warn", lane="loop")
+            mode="warn")
 
 
-@pytest.mark.parametrize("lane", ["loop", "submit", "bless"])
 def test_a_deployed_indicator_that_itself_fails_is_dropped_with_a_warning(
-        tmp_path, monkeypatch, lane):
+        tmp_path, monkeypatch):
     report = stage(
         tmp_path, monkeypatch, {"cand": fakes.ratio, "rsi": fakes.ratio,
                                 "ok": fakes.noise},
         deployed=[_meta(tmp_path, "rsi", "a"), _meta(tmp_path, "ok", "b")],
-        lane=lane, probe_kw=dict(fail_names=frozenset({"rsi"})))
+        probe_kw=dict(fail_names=frozenset({"rsi"})))
     assert report.ok and "duplicate_unavailable" in report.warnings
     assert report.unavailable == (("rsi", "probe_exception"),)
     assert report.similar_to == ()
@@ -789,7 +815,7 @@ def test_a_dropped_partner_is_not_compared_so_the_candidate_passes_its_twin(
         tmp_path, monkeypatch):
     report = stage(
         tmp_path, monkeypatch, {"cand": fakes.ratio, "rsi": fakes.ratio},
-        deployed=[_meta(tmp_path, "rsi", "a")], lane="loop", mode="enforce",
+        deployed=[_meta(tmp_path, "rsi", "a")], mode="enforce",
         probe_kw=dict(fail_names=frozenset({"rsi"})))
     assert report.ok and report.code == ""
 
@@ -809,7 +835,7 @@ def test_an_environment_failure_of_a_deployed_indicator_is_a_warning_in_the_loop
     report = pipeline.run_fixture_stage(
         _meta(tmp_path, "cand", "c"), settings=SETTINGS,
         data_dir=tmp_path / "data", deployed_metas=deployed, pending=[],
-        mode="warn", lane="loop")
+        mode="warn")
     assert report.ok and report.warnings == ("duplicate_unavailable",)
 
 

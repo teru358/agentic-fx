@@ -12,6 +12,7 @@ Fixture values never leave this module except as the closed vocabulary in
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from functools import lru_cache
@@ -37,6 +38,8 @@ MAX_WARNINGS = notices.INDICATOR_MAX_WARNINGS
 MAX_SIMILAR = notices.INDICATOR_MAX_SIMILAR
 MAX_SCALE_COLUMNS = notices.INDICATOR_MAX_SCALE_COLUMNS
 DUPLICATE_UNAVAILABLE = "duplicate_unavailable"
+_log = logging.getLogger(__name__)
+
 DUPLICATE_AT_APPROVE = "duplicate_at_approve"
 SCALE_DEPENDENT = "scale_dependent"
 SPARSE_OUTPUT = "sparse_output"
@@ -289,7 +292,7 @@ def _redefined(meta: "PluginMeta", old: "PluginMeta", entry: cache.CacheEntry,
 def run_fixture_stage(
         meta: "PluginMeta", *, settings: "Settings", data_dir: Path,
         deployed_metas: Sequence["PluginMeta"],
-        pending: Sequence[tuple[str, str, str]], mode: str, lane: Lane,
+        pending: Sequence[tuple[str, str, str]], mode: str,
         static_warnings: Sequence[str] = ()) -> IndicatorReport:
     """Contract run, analysis probe, scale class, duplicate and similarity checks.
 
@@ -396,10 +399,6 @@ def run_fixture_stage(
                   similar_to=tuple(result.similar_to[:MAX_SIMILAR]),
                   scale_columns=scale_columns,
                   unavailable=tuple(unavailable), **base)
-    if not result.ok:
-        return IndicatorReport(
-            False, result.code, warnings=_clean_warnings(warnings),
-            detail=_relation_detail(result), **common)
     return IndicatorReport(warnings=_clean_warnings(warnings),
                            detail=_relation_detail(result), **common)
 
@@ -457,20 +456,28 @@ def rejudge_at_approval(
                 data_dir, cache.CacheKey(other.content_hash, data_hash, timeframe),
                 lambda other=other: _probe_entry(other, settings, bars, wall_clock),
                 counter).outputs
-        except _BuildFailed:
+        except _BuildFailed as exc:
             dropped = True    # the partner could not be run or cached: leave it out
+            _log.warning("indicator approval re-judgement left out %s: %s",
+                         other.name, exc)
     result = gate.compare_outputs(
         entry.outputs, others, mode=mode,
         similar_corr=settings.improve.indicator_similar_corr,
         classifications=entry.classifications)
     # only the two findings that approval re-judges
     keep = [row for row in result.similar_to if row["kind"] in ("duplicate", "monotone")]
+    known = {(row.get("name"), row.get("kind"))
+             for row in (payload.get("similar_to")
+                         if isinstance(payload.get("similar_to"), list) else [])
+             if isinstance(row, dict)}
+    # a partner the submission already matched is not a new finding at approval
+    fresh = [row for row in keep if (row["name"], row["kind"]) not in known]
     warnings: list[str] = []
     if dropped:
         warnings.append(DUPLICATE_UNAVAILABLE)
-    if keep:
+    if fresh:
         warnings.append(DUPLICATE_AT_APPROVE)
-    if any(row["kind"] == "monotone" for row in keep):
+    if any(row["kind"] == "monotone" for row in fresh):
         warnings.append(gate.MONOTONE_DUPLICATE)
     return Rejudgement(warnings=_clean_warnings(warnings),
                        similar_to=tuple(keep[:MAX_SIMILAR]),

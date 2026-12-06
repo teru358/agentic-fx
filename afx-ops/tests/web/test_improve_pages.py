@@ -184,7 +184,7 @@ def test_a_submitted_run_shows_every_summary_item():
         "agent": ("仮説", "idea for cand", "agent の説明", "test rationale", "cand candidate",
                   "試したもの", '<a href="/plugins/cand">cand</a>'),
         "result": ("床との差", "床 (閾値)", "配備中の版との比較", "上回った",
-                   "holdout で配備中の版を上回る", "USDJPY", "enforce (採否に反映)"),
+                   "holdout で配備中の版を上回る", "USDJPY", "enforce (廃止、記録のみ)"),
     }
     for tab, fragments in by_tab.items():
         text = detail_page("canary_improved", tab=tab)
