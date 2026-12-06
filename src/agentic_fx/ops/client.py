@@ -47,7 +47,7 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.ops import reevaluation_view
 from agentic_fx.plugin import base_identity, history_reasons
 from agentic_fx.loops.approval_facts import display_text
-from agentic_fx.cli_surface import render_ctl_help, render_ctl_usage_error, render_daily_help
+from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_usage_error, render_daily_help
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
@@ -2059,6 +2059,15 @@ def _split_principal(argv: list[str]) -> tuple[Principal, list[str]]:
     return principal, rest
 
 
+def is_help_request(tokens: list[str]) -> bool:
+    """help / help all を引く引数か。daemon にも settings にも触れず、失敗は False。"""
+    try:
+        _, rest = _split_principal(tokens)
+        return bool(rest) and parse(rest).name in ("help", "help_all")
+    except Exception:
+        return False
+
+
 def _is_terminal(stream: TextIO) -> bool:
     try:
         return stream.isatty()
@@ -2094,7 +2103,7 @@ def _interactive(root: Path, principal: Principal, *, uid, stdin, stdout, stderr
     """``afx ctl>``。approver 操作は 1 回ごとに端末で確認する (まとめて許可しない)。"""
     api = ApiClient(root, principal, uid=uid)
     runner = Runner(api, stdin=stdin, stdout=stdout, stderr=stderr, sleep=sleep)
-    print(f"afx ctl ({principal.value})。help で一覧、exit で終了", file=stdout, flush=True)
+    print(f"afx ctl ({principal.value})。{CTL_BANNER_HINT}", file=stdout, flush=True)
     while True:
         print("afx ctl> ", end="", file=stdout, flush=True)
         try:

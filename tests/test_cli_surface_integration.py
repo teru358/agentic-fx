@@ -367,7 +367,8 @@ def test_parser_copy_comes_only_from_surface_accessors():
     } | {record.usage for record in cli_surface.COMMANDS if " " in record.usage} | {
         record.daily_help.text for record in cli_surface.COMMANDS if record.daily_help
     } | {*cli_surface.DAILY_HELP_PURPOSES, cli_surface.DAILY_HELP_TITLE,
-         cli_surface.DAILY_HELP_LAST, cli_surface.CTL_FULL_HELP_HINT}
+         cli_surface.DAILY_HELP_LAST, cli_surface.CTL_FULL_HELP_HINT,
+         cli_surface.CTL_BANNER_HINT}
     for path in source_files:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         assert _copy_outside_accessors(tree) == [], path
