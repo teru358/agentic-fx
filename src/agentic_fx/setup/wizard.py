@@ -2030,7 +2030,7 @@ def _stage9(sess: _Session, st: _Start, a: Answers) -> _Plan:
         else:
             sess.say("settings.yaml の変更点はありません。")
         if st.migrated and st.original_text is not None:
-            sess.say("版の移行で追加・変更・削除する行:")
+            sess.say("設定の移行で追加・変更・削除する行:")
             for line in difflib.unified_diff(st.original_text.splitlines(), st.base_text.splitlines(),
                                              lineterm="", n=0):
                 if line[:1] in "+-" and not line.startswith(("+++", "---")):

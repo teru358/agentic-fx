@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -18,6 +19,8 @@ from agentic_fx.store.db import connect
 from tests.setup.wizard_support import (
     NOW, ScriptedWizardIO, fresh_responder, make_deps, make_root, snapshot, LOCK_FILES,
 )
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "settings_examples"
 
 CONSISTENT = {
     "datafeed.yfinance.enabled": False, "datafeed.mt5.enabled": True, "backtest.eval_source": "mt5",
@@ -104,18 +107,20 @@ def test_without_the_typed_yes_nothing_is_written(tmp_path):
 
 def test_a_duplicate_key_stops_the_rerun_and_names_the_lines(tmp_path):
     root, before = installed_root(tmp_path, mutate=lambda text: text + "display_timezone: UTC\n")
-    duplicate_line = len(before.splitlines())
+    lines = before.splitlines()
+    first_line = next(i for i, line in enumerate(lines, 1) if line.startswith("display_timezone:"))
+    duplicate_line = len(lines)
     snap = snapshot(root)
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder(("afx を常駐サービス", ""),
                                                     ("この内容で書き込みます", ("d", "y"))))
     assert run_wizard(root, io, deps) == 1
-    assert "display_timezone が 2 回書かれています" in io.text and f"行 3 と {duplicate_line}" in io.text
+    assert "display_timezone が 2 回書かれています" in io.text and f"行 {first_line} と {duplicate_line}" in io.text
     assert {k: v for k, v in snapshot(root).items() if k in snap} == snap
 
 
 def test_a_settings_file_newer_than_this_afx_is_never_modified(tmp_path):
-    root, before = installed_root(tmp_path, mutate=lambda t: t.replace("schema_version: 6", "schema_version: 99"))
+    root, before = installed_root(tmp_path, mutate=lambda t: t.replace("schema_version: 7", "schema_version: 99"))
     snap = snapshot(root)
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder(("この内容で書き込みます", ("d", "y"))))
@@ -141,20 +146,27 @@ def test_a_shape_the_migration_cannot_place_is_reported_without_writing(tmp_path
 
 
 def test_an_old_version_is_migrated_in_the_same_write_and_shown_in_the_summary(tmp_path):
-    def versionless(text):
-        return "\n".join(line for line in text.splitlines() if not line.startswith("schema_version")) + "\n"
-
-    root, before = installed_root(tmp_path, mutate=versionless)
+    root = make_root(tmp_path)
+    before = (FIXTURES / "v0.yaml").read_text()
+    for old, new in (("yfinance:   {enabled: true}", "yfinance:   {enabled: false}"),
+                     ("mt5:        {enabled: false,", "mt5:        {enabled: true,"),
+                     ('eval_source: "none"', 'eval_source: "mt5"'),
+                     ('base_interval: "1m"', 'base_interval: "5m"'),
+                     ("  enabled: false              # 改善 worker", "  enabled: true               # 改善 worker")):
+        assert old in before, old
+        before = before.replace(old, new, 1)
+    assert "schema_version" not in before
+    (root / "config" / "settings.yaml").write_text(before)
     deps, *_ = make_deps(tmp_path)
-    io = ScriptedWizardIO(responder=fresh_responder(("afx を常駐サービス", ""),
+    io = ScriptedWizardIO(responder=fresh_responder(("設定の移行だけ", "n"),
+                                                    ("afx を常駐サービス", ""),
                                                     ("この内容で書き込みます", ("d", "y"))))
     assert run_wizard(root, io, deps) == 0, io.text
     after = (root / "config" / "settings.yaml").read_text()
-    assert after.startswith("schema_version: 6") or "\nschema_version: 6" in after
-    assert "移行する行" in io.text and "+schema_version: 6" in io.text
-    kept = [line for line in after.splitlines() if not line.startswith("schema_version")]
-    assert kept == before.splitlines()
-    assert len(list((root / "config").glob("settings.yaml.bak-*"))) == 1
+    assert "\nschema_version: 7" in after or after.startswith("schema_version: 7")
+    assert "設定の移行で追加・変更・削除する行:" in io.text and "+schema_version: 7" in io.text
+    backups = list((root / "config").glob("settings.yaml.bak-*"))
+    assert len(backups) == 1 and backups[0].read_text() == before
 
 
 def test_a_multiline_value_that_cannot_be_edited_stops_without_writing(tmp_path):
