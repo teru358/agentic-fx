@@ -4,6 +4,7 @@ from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -147,6 +148,8 @@ def test_build_app_with_marker_refuses_before_touching_lock_or_keys(tmp_path, mo
 
 def test_build_app_with_setup_marker_refuses_before_touching_lock_or_keys(tmp_path, monkeypatch):
     root = tmp_path / "instance"
+    (root / "config").mkdir(parents=True)
+    shutil.copy(_REPO / "config" / "settings.yaml.example", root / "config" / "settings.yaml")
     _place_setup_marker(root)
     with patch("agentic_fx.service.acquire_instance_lock") as lock:
         from agentic_fx.store.setup_marker import SetupInProgress
