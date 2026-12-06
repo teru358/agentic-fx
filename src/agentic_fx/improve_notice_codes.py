@@ -21,7 +21,7 @@ INDICATOR_GATE_REJECT_CODES = frozenset({
     "symbol_in_name", "param_price_unit", "fixture_run_failed",
     "output_not_finite", "output_constant", "indicator_duplicate",
 })
-# reject in enforce mode, warning in warn mode.
+# 旧記録に残る語。単調変換は今は常に警告として扱う。
 INDICATOR_GATE_MODE_CODES = frozenset({"indicator_monotone_duplicate"})
 INDICATOR_GATE_WARNING_CODES = frozenset({
     "scale_dependent", "indicator_similar",
@@ -141,6 +141,9 @@ _ALL_NOTICES = (
     NOTICE_LAUNCH_CRASHED, NOTICE_PREPARE_FAILED, NOTICE_INTERRUPTED,
 )
 
+# 新規には出さず、旧記録の表示のためだけに定義を残す語。
+RETIRED_NOTICES = (NOTICE_NOT_IMPROVED,)
+
 ALLOWED_PAIRS = frozenset((n.result_code, n.reason_code) for n in _ALL_NOTICES)
 
 # 専用の見出しを持つ対 (通知本文の見出しの表に専用の行があるもの)。
@@ -183,16 +186,24 @@ PLUGIN_GATE_CODES = frozenset(_PLUGIN_GATE_NOTICES)
 # agent 面の last_result (`observation:gate_failed:<固定語>`) に通す語。
 INDICATOR_LAST_RESULT_CODES = (
     INDICATOR_GATE_REJECT_CODES | INDICATOR_GATE_MODE_CODES)
-# bless (人間回廊) は政策検査を reject でなく warning にするので、承認 payload の
-# gate_warnings が取る語はこの全体になる (`duplicate_at_approve` は approve 時の
-# 再判定が mode warn で足す語。enforce では approve の失敗語)。
+# 出力の完全一致と、比較・類似の検査で見つかった事実は拒否でなく警告にする。
+# bless (人間回廊) は政策検査も警告にするので、承認 payload の gate_warnings が取る
+# 語はこの全体になる (`duplicate_at_approve` は承認時の再判定が足す語)。
+# 比較の検査 (`duplicate_logic` / `duplicate_metrics` / `family_match` /
+# `comparison_unavailable`) は strategy・indicator の両方の payload が使う。
+QUALITY_WARNING_CODES = (
+    "duplicate_logic", "duplicate_metrics", "family_match",
+    "comparison_unavailable")
 INDICATOR_PAYLOAD_WARNING_CODES = (
     INDICATOR_GATE_WARNING_CODES | INDICATOR_GATE_MODE_CODES
-    | frozenset({"symbol_in_name", "param_price_unit", "duplicate_at_approve"}))
+    | frozenset({"symbol_in_name", "param_price_unit", "duplicate_at_approve",
+                 "indicator_duplicate", *QUALITY_WARNING_CODES}))
+# 次の mission で agent に返す警告の語 (固定順)。それ以外の語は返さない。
+AGENT_WARNING_CODES = ("indicator_duplicate", *QUALITY_WARNING_CODES)
 
 # 承認詳細に出す警告文。語 -> 1 行の固定文で、表示の 4 面 (CLI / 対話シェル / ops
-# client / web) が同じ表を読む。web は別 package なので同じ表を写して持ち、test が
-# 突き合わせる。数値 (相関値・出力値) は文に入れない。
+# client / web) が同じ表を読む。web は daemon が組んだ `gate_lines` を表示するだけで、
+# 表の写しは持たない。数値 (相関値・出力値) は文に入れない。
 INDICATOR_WARNING_TEXT = {
     "scale_dependent":
         "警告: 価格または出来高のスケールに依存する出力 (別銘柄で挙動が変わる可能性)",
@@ -209,6 +220,11 @@ INDICATOR_WARNING_TEXT = {
     "duplicate_unavailable":
         "警告: 配備済みの一部と比較できませんでした (その指標は比較から外れています)",
     "duplicate_at_approve": "警告: 提出後に配備された指標と同じ式になっています",
+    "indicator_duplicate": "警告: 配備済みまたは承認待ちの指標と出力が完全に一致します",
+    "duplicate_logic": "警告: 既存の plugin と論理が一致します (数値の違いだけの可能性)",
+    "duplicate_metrics": "警告: 過去の候補と評価成績が一致します",
+    "family_match": "警告: 配備済みの別名の plugin と同じ仮説族です",
+    "comparison_unavailable": "警告: 既存との比較の一部ができませんでした",
     "symbol_in_name": "警告: 名前または設定に銘柄名を含みます (人の提出なので警告で通りました)",
     "param_price_unit": "警告: params に価格の単位を持つ項目があります (人の提出なので警告で通りました)",
 }
@@ -223,10 +239,25 @@ INDICATOR_RELATION_TEXT = {
 INDICATOR_DEPLOYED_PARTNER_TEXT = "警告: 配備済み `{name}` {relation}"
 INDICATOR_PENDING_PARTNER_TEXT = "警告: 承認待ち #{id} {relation}"
 INDICATOR_COLUMN_TEXT = " (列: {columns})"
-# 承認依頼 payload の gate_warnings / similar_to / scale_columns の上限。
-INDICATOR_MAX_WARNINGS = 8
+# 承認依頼 payload の gate_warnings / similar_to / scale_columns / quality_matches
+# の上限。警告の語は固定語彙なので、重複を除いた語彙の全件が入る数にする。
+INDICATOR_MAX_WARNINGS = len(INDICATOR_PAYLOAD_WARNING_CODES)
 INDICATOR_MAX_SIMILAR = 3
 INDICATOR_MAX_SCALE_COLUMNS = 8
+QUALITY_MAX_MATCHES = 16
+# 照合行 (quality_matches) の kind -> 相手との関係の言い方。
+QUALITY_MATCH_TEXT = {
+    "logic": "と論理が一致",
+    "family": "と同じ仮説族",
+    "metrics": "と評価成績が一致",
+}
+QUALITY_MATCH_SOURCE_TEXT = {
+    "deployed": "配備済み",
+    "example": "同梱 example",
+    "archive": "過去の候補",
+}
+QUALITY_MATCH_LINE_TEXT = "照合: {source} {target} {relation}"
+QUALITY_MATCH_MORE_TEXT = "照合: ほか {count} 件"
 
 _QUALITY_NOTICES = {
     "duplicate_logic": NOTICE_DUPLICATE_LOGIC,

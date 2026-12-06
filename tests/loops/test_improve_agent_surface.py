@@ -331,7 +331,7 @@ _ALLOWED_LAST_RESULTS = {
     DUPLICATE_LAST_RESULT, NOT_SUBMITTED_LAST_RESULT}
 
 
-def test_ac13d_duplicate_metrics_demotion_writes_fixed_last_result(
+def test_ac13d_duplicate_metrics_warning_writes_fixed_last_result(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
@@ -356,16 +356,20 @@ def test_ac13d_duplicate_metrics_demotion_writes_fixed_last_result(
         "AND last_result IS NOT NULL", (backlog_id,)).fetchall()
     assert len(rows) == 1  # 通知が 1 件生成された
     last_result = rows[0][0]
-    assert last_result in _ALLOWED_LAST_RESULTS
-    assert last_result == DUPLICATE_LAST_RESULT
-    for leak in (content_hash_a, "USDJPY", "1.4981", "194", "pair=",
-                 "duplicate_metrics_of"):
-        assert leak not in last_result
+    approval_id = conn.execute(
+        "SELECT MAX(id) FROM approval_requests").fetchone()[0]
+    assert last_result == f"approval_pending:{approval_id};warn=duplicate_metrics"
+    projected = project_last_result(last_result)
+    assert projected == "approval_pending (警告: duplicate_metrics)"
+    for surface in (last_result, projected):
+        for leak in (content_hash_a, "USDJPY", "1.4981", "194", "pair=",
+                     "duplicate_metrics_of"):
+            assert leak not in surface
 
     activity = "\n".join(app.activity.tail(10_000))
-    demoted = [l for l in activity.splitlines() if "quality_demoted" in l]
-    assert len(demoted) == 1
-    assert content_hash_a in demoted[0] and "pair=USDJPY" in demoted[0]
+    matched = [l for l in activity.splitlines() if "quality_matched" in l]
+    assert len(matched) == 1
+    assert content_hash_a in matched[0] and "pair=USDJPY" in matched[0]
 
 
 def test_ac13d_fixed_vocabulary_covers_every_agent_facing_demotion():
@@ -533,6 +537,10 @@ def test_backlog_last_result_canaries_are_absent_from_context_and_prompt(
 
 _DYNAMIC_SUFFIX_VALUES = (
     ("approval_pending:4719", "approval_pending", "4719"),
+    ("approval_pending:4719;warn=duplicate_logic,family_match:suffixcanary",
+     "approval_pending (警告: duplicate_logic, family_match)", "suffixcanary"),
+    ("approval_pending:4719;warn=duplicate_metrics,forged_canary_word",
+     "approval_pending (警告: duplicate_metrics)", "forged_canary_word"),
     ("observation:family_redirect:Bad-Name",
      "observation:family_redirect", "Bad-Name"),
     ("gate_failed:noop_copy_of:" + "ab12" * 10, "gate_failed:noop_copy",

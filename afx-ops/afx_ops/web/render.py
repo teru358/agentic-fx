@@ -643,7 +643,7 @@ def _baseline_section(data: Mapping[str, object]) -> str:
     if type(stages) is not dict:
         return ""
     verdict = comparison.get("verdict")
-    if verdict == "not_improved" and comparison.get("mode") == "shadow":
+    if verdict == "not_improved":
         label = "未改善 (観測のみ)"
     elif verdict == "unavailable":
         label = "比較不能 (" + _text(comparison.get("reason")) + ")"
@@ -684,8 +684,9 @@ def _baseline_section(data: Mapping[str, object]) -> str:
     return "<section><h2>配備中の版 (同条件で再評価)</h2>" + "".join(rows) + "</section>"
 
 
-# indicator gate の警告は daemon が描画した行 (``gate_lines``) をそのまま表示する。
-# 語・文の表はここに持たない。
+# 候補の警告 (indicator gate の警告と、質検査の照合行) は daemon が描画した行
+# (``gate_lines``) をそのまま表示する。語・文の表はここに持たない。上限を超える
+# ときは先頭を残し、残りの件数を 1 行で示す。
 MAX_GATE_LINES = 16
 
 
@@ -693,10 +694,13 @@ def _gate_section(data: Mapping[str, object]) -> str:
     lines = data.get("gate_lines")
     if type(lines) is not list:
         return ""
-    items = [text for text in (_text(line) for line in lines[:MAX_GATE_LINES] if type(line) is str) if text]
+    items = [text for text in (_text(line) for line in lines if type(line) is str) if text]
     if not items:
         return ""
-    return ("<section><h2>indicator gate の警告</h2><ul>"
+    if len(items) > MAX_GATE_LINES:
+        omitted = len(items) - (MAX_GATE_LINES - 1)
+        items = items[:MAX_GATE_LINES - 1] + [f"ほか {omitted} 行"]
+    return ("<section><h2>候補の警告</h2><ul>"
             + "".join("<li>" + text + "</li>" for text in items)
             + "</ul></section>")
 

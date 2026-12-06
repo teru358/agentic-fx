@@ -12,6 +12,7 @@ Fixture values never leave this module except as the closed vocabulary in
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from functools import lru_cache
@@ -37,6 +38,8 @@ MAX_WARNINGS = notices.INDICATOR_MAX_WARNINGS
 MAX_SIMILAR = notices.INDICATOR_MAX_SIMILAR
 MAX_SCALE_COLUMNS = notices.INDICATOR_MAX_SCALE_COLUMNS
 DUPLICATE_UNAVAILABLE = "duplicate_unavailable"
+_log = logging.getLogger(__name__)
+
 DUPLICATE_AT_APPROVE = "duplicate_at_approve"
 SCALE_DEPENDENT = "scale_dependent"
 SPARSE_OUTPUT = "sparse_output"
@@ -97,8 +100,8 @@ _KIND_RANK = {"duplicate": 4, "monotone": 3, "overlap": 2, "similar": 1}
 
 
 def merge_warnings(old: Any, new: Sequence[str]) -> list[str]:
-    """New warnings first, then the existing ones, so that when the cap is hit the
-    oldest are the ones dropped; closed vocabulary only."""
+    """New warnings first, then the existing ones, deduplicated; closed vocabulary
+    only. The cap holds every word of the vocabulary, so no stored word is dropped."""
     base = [w for w in old if isinstance(w, str)] if isinstance(old, list) else []
     return list(_clean_warnings([*new, *base]))
 
@@ -113,11 +116,6 @@ def merge_similar(old: Any, new: Sequence[dict[str, str]]) -> list[dict[str, str
             rows.append(dict(row))
     rows.sort(key=lambda r: -_KIND_RANK[r["kind"]])
     return rows[:MAX_SIMILAR]
-
-
-def effective_mode(lane: Lane, mode: str) -> str:
-    """bless never turns the monotone check into a rejection."""
-    return "warn" if lane == "bless" else mode
 
 
 # --- static checks -----------------------------------------------------------
@@ -294,7 +292,7 @@ def _redefined(meta: "PluginMeta", old: "PluginMeta", entry: cache.CacheEntry,
 def run_fixture_stage(
         meta: "PluginMeta", *, settings: "Settings", data_dir: Path,
         deployed_metas: Sequence["PluginMeta"],
-        pending: Sequence[tuple[str, str, str]], mode: str, lane: Lane,
+        pending: Sequence[tuple[str, str, str]], mode: str,
         static_warnings: Sequence[str] = ()) -> IndicatorReport:
     """Contract run, analysis probe, scale class, duplicate and similarity checks.
 
@@ -305,7 +303,6 @@ def run_fixture_stage(
     except (ValueError, KeyError, OSError) as exc:
         raise IndicatorGateUnavailable("fixture_data_unavailable") from exc
     wall_clock = settings.improve.indicator_fixture_wall_clock_max_sec
-    mode = effective_mode(lane, mode)
     base = dict(fixture_data_hash=data_hash, fixture_timeframe=timeframe)
     counter = [0]
 
@@ -365,8 +362,6 @@ def run_fixture_stage(
         try:
             others[other.name] = build_for(other).outputs
         except _BuildFailed as exc:
-            if exc.environment and lane != "bless":
-                raise IndicatorGateUnavailable("fixture_cache_unavailable") from None
             warnings.append(DUPLICATE_UNAVAILABLE)
             unavailable.append((other.name, exc.detail))
     for label, content_hash, pending_name in pending:
@@ -404,10 +399,6 @@ def run_fixture_stage(
                   similar_to=tuple(result.similar_to[:MAX_SIMILAR]),
                   scale_columns=scale_columns,
                   unavailable=tuple(unavailable), **base)
-    if not result.ok:
-        return IndicatorReport(
-            False, result.code, warnings=_clean_warnings(warnings),
-            detail=_relation_detail(result), **common)
     return IndicatorReport(warnings=_clean_warnings(warnings),
                            detail=_relation_detail(result), **common)
 
@@ -427,7 +418,6 @@ def _relation_detail(result: gate.CompareResult) -> str:
 class Rejudgement:
     warnings: tuple[str, ...] = ()
     similar_to: tuple[dict[str, str], ...] = ()
-    rejected_code: str = ""
     changed: bool = False
 
 
@@ -467,25 +457,28 @@ def rejudge_at_approval(
                 lambda other=other: _probe_entry(other, settings, bars, wall_clock),
                 counter).outputs
         except _BuildFailed as exc:
-            if exc.environment:
-                raise IndicatorGateUnavailable("fixture_cache_unavailable") from None
-            dropped = True    # the partner's own run failed: leave it out
+            dropped = True    # the partner could not be run or cached: leave it out
+            _log.warning("indicator approval re-judgement left out %s: %s",
+                         other.name, exc)
     result = gate.compare_outputs(
         entry.outputs, others, mode=mode,
         similar_corr=settings.improve.indicator_similar_corr,
         classifications=entry.classifications)
     # only the two findings that approval re-judges
     keep = [row for row in result.similar_to if row["kind"] in ("duplicate", "monotone")]
+    known = {(row.get("name"), row.get("kind"))
+             for row in (payload.get("similar_to")
+                         if isinstance(payload.get("similar_to"), list) else [])
+             if isinstance(row, dict)}
+    # a partner the submission already matched is not a new finding at approval
+    fresh = [row for row in keep if (row["name"], row["kind"]) not in known]
     warnings: list[str] = []
     if dropped:
         warnings.append(DUPLICATE_UNAVAILABLE)
-    if keep:
+    if fresh:
         warnings.append(DUPLICATE_AT_APPROVE)
-    if any(row["kind"] == "monotone" for row in keep):
+    if any(row["kind"] == "monotone" for row in fresh):
         warnings.append(gate.MONOTONE_DUPLICATE)
-    rejected = ""
-    if mode == "enforce" and (not result.ok or keep):
-        rejected = DUPLICATE_AT_APPROVE
     return Rejudgement(warnings=_clean_warnings(warnings),
                        similar_to=tuple(keep[:MAX_SIMILAR]),
-                       rejected_code=rejected, changed=bool(keep) or dropped)
+                       changed=bool(keep) or dropped)

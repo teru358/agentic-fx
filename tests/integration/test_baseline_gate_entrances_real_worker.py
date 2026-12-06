@@ -138,58 +138,52 @@ def test_candidate_and_baseline_rows_are_paired_by_pair_and_stage(
         assert row["base_outcome"] == row["cand_outcome"]
 
 
-# --- 同じ指標で却下 (enforce) ---------------------------------------------------
+# --- 同じ指標でも却下せず、比較は未改善として記録される (enforce の語は shadow と同じ扱い) -------
 
 def _activity_lines(runs):
     return runs.world.app.activity.tail(10_000)
 
 
+def _approval_of(conn, mission):
+    rows = [json.loads(r["payload_json"]) for r in _rows(
+        conn, "SELECT payload_json FROM approval_requests")]
+    (payload,) = [p for p in rows if p.get("mission_id") == mission]
+    return payload
+
+
 @pytest.mark.parametrize("entrance", ENTRANCES)
-def test_an_equal_candidate_is_rejected_with_five_observation_points(
+def test_an_equal_candidate_is_submitted_with_the_not_improved_comparison_recorded(
         runs, entrance):
     world = runs.world
     conn = world.conn
     mission = _entrance_missions(runs)[entrance]
-    # mission は completed で終わり、承認依頼は増えない
     (status,) = conn.execute("SELECT status FROM missions WHERE id=?",
                              (mission,)).fetchone()
     assert status == "completed"
-    assert not [a for a in _rows(conn, "SELECT payload_json FROM approval_requests")
-                if json.loads(a["payload_json"]).get("mission_id") == mission]
+    # 承認依頼は 1 件出て、比較は未改善として保存される
+    comparison = _approval_of(conn, mission)["baseline"]["comparison"]
+    assert (comparison["mode"], comparison["verdict"], comparison["reason"]) == (
+        "enforce", "not_improved", "holdout_not_exceeds")
     assert conn.execute(
         "SELECT count(*) FROM approval_requests WHERE status='pending'"
-    ).fetchone()[0] == 1          # 上回った 1 本だけ
-    # activity
-    gate_failed = [l for l in _activity_lines(runs)
-                   if f"gate_failed\tmission={mission} " in l]
-    assert [l.split("\t")[3] for l in gate_failed] == [
-        f"mission={mission} reason=not_improved"]
-    # backlog の last_result / origin_outcome
-    ((last_result, origin_outcome),) = conn.execute(
-        "SELECT last_result, origin_outcome FROM improvement_backlog "
+    ).fetchone()[0] == 5          # 同じ挙動の 4 本と上回った 1 本
+    # 拒否の観測点は残らない
+    assert not [l for l in _activity_lines(runs)
+                if f"gate_failed\tmission={mission} " in l]
+    ((last_result,),) = conn.execute(
+        "SELECT last_result FROM improvement_backlog "
         "WHERE origin_mission_id=?", (mission,)).fetchall()
-    assert (last_result, origin_outcome) == (
-        "observation:not_submitted", "not_submitted")
-    # 通知の固定語
+    assert last_result.startswith("approval_pending")
     ((result_code, reason_code),) = conn.execute(
         "SELECT result_code, reason_code FROM improve_run_notices "
         "WHERE mission_id=?", (mission,)).fetchall()
-    assert (result_code, reason_code) == ("gate_failed", "not_improved")
-    # 親専有レポートに節がある
-    (report,) = list((world.root / "data" / "improve_reports").glob(
+    assert (result_code, reason_code) == ("submitted", None)
+    assert not list((world.root / "data" / "improve_reports").glob(
         f"improve-*-{mission}.md"))
-    text = report.read_text(encoding="utf-8")
-    assert "reason: `not_improved`" in text
-    assert "## Baseline comparison detail" in text
-    # archive の outcome と baseline 行の mission_outcome が同時に観測される
-    outcomes = {r["outcome_class"] for r in _rows(
-        conn, "SELECT outcome_class FROM candidate_archives WHERE mission_id=?",
-        mission)}
-    assert outcomes == {"gate_failed"}
     base = {r["mission_outcome"] for r in _rows(
         conn, "SELECT mission_outcome FROM backtest_runs WHERE mission_id=? "
         "AND variant='baseline'", mission)}
-    assert base == {"not_improved"}
+    assert base == {"approval"}
     # 比較の activity (数値なし・hash 12 桁と固定語)
     (compare,) = [l for l in _activity_lines(runs)
                   if f"baseline_compare\tmission={mission} " in l]
@@ -220,11 +214,7 @@ def test_repeat_does_not_count_not_improved_as_a_failure_and_never_backs_off(
 
 def test_a_better_candidate_gets_an_approval_with_the_stored_comparison(runs):
     world = runs.world
-    (row,) = _rows(world.conn,
-                   "SELECT payload_json FROM approval_requests "
-                   "WHERE status='pending'")
-    payload = json.loads(row["payload_json"])
-    assert payload["mission_id"] == runs.improved
+    payload = _approval_of(world.conn, runs.improved)
     baseline = payload["baseline"]
     assert baseline["base_content_hash"] == runs.deployed
     comparison = baseline["comparison"]
@@ -336,13 +326,14 @@ def test_the_words_and_numbers_do_exist_in_the_parent_only_places(runs):
     conn = runs.world.conn
     reports = "\n".join(p.read_text(encoding="utf-8") for p in sorted(
         (runs.world.root / "data" / "improve_reports").glob("improve-*.md")))
-    assert "not_improved" in reports and "Baseline comparison detail" in reports
     assert "same_name_contract_changed" in reports
+    stored = "\n".join(r["payload_json"] for r in _rows(
+        conn, "SELECT payload_json FROM approval_requests"))
+    assert "not_improved" in stored
     text_canaries, _ = _number_canaries(conn)
-    assert any(c in reports for c in text_canaries)
+    assert any(c in stored for c in text_canaries)
     notices = {tuple(r) for r in conn.execute(
         "SELECT result_code, reason_code FROM improve_run_notices")}
-    assert ("gate_failed", "not_improved") in notices
     assert ("gate_failed", "same_name_contract_changed") in notices
 
 
@@ -367,7 +358,7 @@ def _discord_body(runs, mission_id):
     return out["text"], dto
 
 
-def test_discord_body_and_activity_have_no_number_when_not_improved(runs):
+def test_discord_body_and_activity_have_no_number_for_an_equal_candidate(runs):
     conn = runs.world.conn
     text_canaries, trades = _number_canaries(conn)
     # `backtest_cpu` の行は worker の CPU 秒を載せる別の記録で、成績ではない
@@ -382,8 +373,7 @@ def test_discord_body_and_activity_have_no_number_when_not_improved(runs):
         mission = _entrance_missions(runs)[key]
         body, dto = _discord_body(runs, mission)
         assert "comparison" not in dto or dto["comparison"] is None
-        assert body.splitlines()[1:2] == [
-            "配備中の版を上回らなかったため見送ります"], body
+        assert "配備中の版を上回らなかったため見送ります" not in body
         for canary in text_canaries:
             assert canary not in body
         assert _contains_trades(body, trades) == []
@@ -438,7 +428,7 @@ def test_the_monitor_section_counts_terminated_missions_and_says_so(runs):
     assert compare_missions == sorted(compare_missions) == [1, 2, 3, 4, 5]
     with_section = {m: t for m, t in reports.items()
                     if "## Baseline monitoring" in t}
-    assert sorted(with_section) == [1, 2, 3, 4, 6]       # 提出した 5 は親レポート無し
+    assert sorted(with_section) == [6]       # 提出した mission は親レポート無し
     for mission, text in with_section.items():
         section = text.split("## Baseline monitoring", 1)[1]
         assert "Counts cover missions committed before this one." in section
@@ -497,8 +487,10 @@ def _web_metric_cells(surface, stage, version):
 def test_cli_shell_and_web_show_the_same_stored_values(runs):
     world = runs.world
     conn = world.conn
-    (approval_id,) = [r[0] for r in conn.execute(
-        "SELECT id FROM approval_requests WHERE status='pending'")]
+    approval_id = next(
+        r[0] for r in conn.execute(
+            "SELECT id, payload_json FROM approval_requests WHERE status='pending'")
+        if json.loads(r[1]).get("mission_id") == runs.improved)
     data = world.app.ops.approval_detail(Principal.OPERATOR, approval_id)
     comparison = data["baseline"]["comparison"]
     cli = ops_client.format_approval_detail(data)

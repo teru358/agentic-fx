@@ -74,7 +74,7 @@ def test_every_section_goes_to_exactly_one_tab_in_the_order_of_the_table():
     found = _sections_by_tab(client)
     reevaluation = next(h for h in found["overview"] if h.startswith("再評価"))
     assert found == {
-        "overview": ["概要", "indicator gate の警告", reevaluation, "土台", "履歴証跡"],
+        "overview": ["概要", "候補の警告", reevaluation, "土台", "履歴証跡"],
         "result": ["成績", "配備中の版 (同条件で再評価)"],
         "change": ["params の差分", "変更 diff"],
         "claims": ["申告 (agent の申告・未検証)"],
@@ -87,7 +87,7 @@ def test_an_approval_without_a_change_puts_its_sections_in_the_same_tabs_and_say
     client = Client(detail=full_detail(change=None))
     found = _sections_by_tab(client)
     assert found["overview"][:2] == ["概要", "変更内容"]
-    assert "indicator gate の警告" in found["overview"] and "土台" in found["overview"]
+    assert "候補の警告" in found["overview"] and "土台" in found["overview"]
     assert found["result"] == ["配備中の版 (同条件で再評価)"]
     assert found["change"] == [] and found["claims"] == []
     for tab in ("change", "claims"):

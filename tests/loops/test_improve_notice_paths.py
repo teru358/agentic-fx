@@ -53,7 +53,6 @@ from tests.loops.test_improve_quality_gate import (
     _deployed,
     _family_patch,
     _hash_of,
-    _identity_patch,
     _population_patch,
     _run_strategy,
 )
@@ -280,7 +279,13 @@ def test_gate_report_write_failure_keeps_the_gate_word(improve_env):
     assert _pair(conn, ctx.mission_id) == ("gate_failed", "insufficient_trades")
 
 
-# --- 質検査の降格・拒否 (4 種すべて実経路) ------------------------------------
+# --- 質検査の警告と拒否 (実経路) ----------------------------------------------
+
+def _last_result_of(conn):
+    return conn.execute(
+        "SELECT last_result FROM improvement_backlog ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+
 
 def test_quality_duplicate_logic(improve_env):
     app, root = improve_env
@@ -290,7 +295,8 @@ def test_quality_duplicate_logic(improve_env):
     loop, ctx, _ = _run_strategy(app, root, "cand", metrics=METRICS_2)
     row = _snap(conn, ctx.mission_id)
     assert (row["result_code"], row["reason_code"], row["observation_text"]) \
-        == ("observation", "duplicate_logic", None)
+        == ("submitted", None, None)
+    assert "duplicate_logic" in _last_result_of(conn)
 
 
 def test_quality_duplicate_metrics(improve_env):
@@ -299,10 +305,11 @@ def test_quality_duplicate_metrics(improve_env):
     first, ctx_a, _ = _run_strategy(app, root, "conv_a", py=PY_X)
     assert _pair(conn, ctx_a.mission_id) == ("submitted", None)
     loop, ctx_b, _ = _run_strategy(app, root, "conv_b", py=PY_Y)
-    assert _pair(conn, ctx_b.mission_id) == ("observation", "duplicate_metrics")
+    assert _pair(conn, ctx_b.mission_id) == ("submitted", None)
+    assert "duplicate_metrics" in _last_result_of(conn)
 
 
-def test_quality_family_redirect(improve_env):
+def test_quality_family_match(improve_env):
     app, root = improve_env
     conn = app.conn_core
     deployed = _deployed("alpha", family=FAMILY)
@@ -311,7 +318,8 @@ def test_quality_family_redirect(improve_env):
         extra=[_population_patch(deployed=[deployed]), _family_patch(FAMILY)])
     row = _snap(conn, ctx.mission_id)
     assert (row["result_code"], row["reason_code"], row["observation_text"]) \
-        == ("observation", "family_redirect", None)
+        == ("submitted", None, None)
+    assert "family_match:alpha" in _last_result_of(conn)
     assert "alpha" not in _all_text(row)
 
 
@@ -319,21 +327,21 @@ def _raise_value_error(*a, **k):
     raise ValueError("archive unreadable")
 
 
-def test_quality_comparison_base_unavailable(improve_env):
+def test_quality_unreadable_archive_is_a_warning(improve_env):
     app, root = improve_env
     conn = app.conn_core
     loop, ctx, _ = _run_strategy(
         app, root, "cand",
         extra=[patch("agentic_fx.loops.improve_quality.load_archive",
                      _raise_value_error)])
-    assert _pair(conn, ctx.mission_id) == ("gate_failed",
-                                           "comparison_base_unavailable")
+    assert _pair(conn, ctx.mission_id) == ("submitted", None)
+    assert "comparison_unavailable" in _last_result_of(conn)
 
 
-def test_quality_candidate_without_identity_inside_the_tx_is_unverified(
+def test_quality_candidate_without_identity_inside_the_tx_is_a_warning(
         improve_env):
-    """commit の事前検査を通った候補が tx の内側で identity を失っていても、
-    終端 snapshot は unverified (comparison_base_unavailable ではない)。"""
+    """commit の事前検査を通った候補が tx の内側で identity を失っても、
+    承認へ進み、比較できなかった警告を持つ。"""
     original = ImproveLoop._finalize_success
 
     def stripped(self, *a, **kw):
@@ -348,7 +356,8 @@ def test_quality_candidate_without_identity_inside_the_tx_is_unverified(
     loop, ctx, _ = _run_strategy(
         app, root, "cand",
         extra=[patch.object(ImproveLoop, "_finalize_success", stripped)])
-    assert _pair(conn, ctx.mission_id) == ("gate_failed", "unverified")
+    assert _pair(conn, ctx.mission_id) == ("submitted", None)
+    assert "comparison_unavailable" in _last_result_of(conn)
 
 
 def test_quality_deploy_guard_unavailable_is_the_same_word(improve_env):
@@ -540,8 +549,15 @@ def test_plugin_gate_sandbox_unavailable_is_gate_failed_and_the_mission_complete
 
 
 def test_gate_unverified(improve_env):
-    assert _gate_case(improve_env, kind="strategy",
-                      extra=[_identity_patch(logic_hash=None)]) \
+    from agentic_fx.plugin import base_identity
+
+    def unresolvable(*a, **k):
+        raise base_identity.BaseUnresolvable("base")
+
+    assert _gate_case(
+        improve_env, kind="strategy",
+        extra=[patch("agentic_fx.loops.improve_loop.base_identity."
+                     "base_of_snapshot", unresolvable)]) \
         == ("gate_failed", "unverified")
 
 

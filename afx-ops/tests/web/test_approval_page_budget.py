@@ -261,7 +261,7 @@ def test_tabs_in_a_claim_and_in_a_diff_line_become_four_spaces():
     assert not any("\t" in tab_text(built, tab) for tab in tabs.tab_names(tabs.APPROVAL_DETAIL))
 
 
-# ---------------------------------------------------------------- indicator gate の警告節の予約
+# ---------------------------------------------------------------- 候補の警告節の予約
 
 def _largest_gate_lines():
     return ["警告: " + "あ" * 80] * render.MAX_GATE_LINES
@@ -314,7 +314,7 @@ def test_other_sections_shrink_before_the_extra_sections_are_clipped():
 
 def test_an_oversized_baseline_section_is_clipped_whole_with_an_omission_line():
     data = _full_budget_change_data()
-    gate_section = "<section><h2>indicator gate の警告</h2><ul><li>GATE-LINE</li></ul></section>"
+    gate_section = "<section><h2>候補の警告</h2><ul><li>GATE-LINE</li></ul></section>"
     built = render.compose_approval_page(
         dict(DETAIL), data["change"], data,
         extra_sections=[("result", _baseline_big_section()), ("overview", gate_section)])
@@ -327,7 +327,7 @@ def test_an_oversized_baseline_section_is_clipped_whole_with_an_omission_line():
 
 def test_the_omission_line_is_in_every_tab_that_lost_a_section_before_what_is_left():
     data = _full_budget_change_data()
-    gate_section = "<section><h2>indicator gate の警告</h2><ul><li>GATE-LINE</li></ul></section>"
+    gate_section = "<section><h2>候補の警告</h2><ul><li>GATE-LINE</li></ul></section>"
     big = _baseline_big_section()
     built = render.compose_approval_page(
         dict(DETAIL), data["change"], data,

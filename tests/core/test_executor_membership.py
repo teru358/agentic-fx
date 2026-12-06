@@ -242,3 +242,41 @@ def test_daemon_startup_emits_the_surplus_pair_rule_warning():
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
              and getattr(n.func, "id", None) == "warn_surplus_pair_rules"]
     assert len(calls) == 1
+
+
+def test_retired_enforce_values_warn_per_key_and_the_example_stays_quiet(caplog):
+    import logging
+
+    import yaml
+
+    from agentic_fx.config import load_settings_text, warn_retired_enforce_modes
+
+    settings = load_settings_text(_example_text())
+    with caplog.at_level(logging.WARNING, logger="agentic_fx.config"):
+        assert warn_retired_enforce_modes(settings) == []
+    assert caplog.records == []
+
+    data = yaml.safe_load(_example_text())
+    data["improve"]["baseline_gate"] = "enforce"
+    data["improve"]["indicator_duplicate_mode"] = "enforce"
+    enforced = load_settings_text(yaml.safe_dump(data))
+    assert enforced.improve.baseline_gate == "enforce"
+    with caplog.at_level(logging.WARNING, logger="agentic_fx.config"):
+        retired = warn_retired_enforce_modes(enforced)
+    assert retired == ["improve.baseline_gate", "improve.indicator_duplicate_mode"]
+    lines = [r.getMessage() for r in caplog.records
+             if r.levelno == logging.WARNING]
+    assert len(lines) == 2
+    assert "improve.baseline_gate" in lines[0] and "retired" in lines[0]
+    assert "improve.indicator_duplicate_mode" in lines[1]
+
+
+def test_daemon_startup_emits_the_retired_enforce_warning():
+    import ast
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "src" / "agentic_fx" / "service.py")
+    tree = ast.parse(src.read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "warn_retired_enforce_modes"]
+    assert len(calls) == 1

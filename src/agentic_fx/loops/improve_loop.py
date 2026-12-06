@@ -43,8 +43,8 @@ from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
 from agentic_fx.loops.improve_context import (
     mission_template,
     NOT_SUBMITTED_LAST_RESULT, NOT_SUBMITTED_ORIGINS, build_improve_context,
-    deployed_families, family_redirect_last_result, family_redirect_reason,
-    family_tally, render_family_attempts)
+    approval_pending_last_result, deployed_families, family_tally,
+    render_family_attempts)
 from agentic_fx.core.improve_repeat import render_oneoff_section
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.loops.improve_run_context import ImproveRunContext
@@ -56,7 +56,7 @@ from agentic_fx.improve_notice_codes import (
     NOTICE_COMMIT_CRASHED, NOTICE_DEMOTED_RECOVERED, NOTICE_DUPLICATE_SKIPPED,
     NOTICE_INDICATOR_UNRESOLVED,
     NOTICE_LAUNCH_CRASHED, NOTICE_LOADER_REJECTED,
-    NOTICE_MAX_TURNS, NOTICE_NOT_IMPROVED, NOTICE_OBSERVATION,
+    NOTICE_MAX_TURNS, NOTICE_OBSERVATION,
     NOTICE_OBSERVATION_NOT_SUBMITTED, NOTICE_SAME_NAME_CONTRACT_CHANGED,
     NOTICE_OUTPUT_INVALID, NOTICE_PREPARE_FAILED,
     NOTICE_REPORT_PUBLISHED, NOTICE_REPORT_WRITE_FAILED,
@@ -389,29 +389,28 @@ class _FinalCandidate:
 
 @dataclass(frozen=True)
 class _DuplicateDemotion:
-    """/code-review 2 周目 CR1 是正 (2026-09-12): `_finalize_success` の
-    質検査 (§A) が既承認候補との metrics 一致を見つけたときに返す降格通知。
-    `_finalize_success` は自分では observation 経路を呼ばない (内側 tx を
-    rollback した直後は呼び出し元の `commit()` が持つ `report_path`/
-    `artifact` 変数を書き換える立場にないため) — `commit()` が戻り値で
-    受け取り、`_finalize_report_or_observation` へルーティングする。"""
+    """質検査 (段 M) が承認依頼のある過去の候補と成績の一致を見つけたときの
+    照合先。候補は拒否せず、承認依頼の警告 `duplicate_metrics` と人間専用の
+    照合行 (content_hash・pair) に使う。"""
     content_hash: str
     pair: str
 
 
 @dataclass(frozen=True)
 class _QualityVerdict:
-    """質検査 (段 L・F・M) の結果。`outcome` が None なら通過。
-    降格・拒否の `reason` は固定語彙で、配備済み名への誘導だけが名前を
-    持つ。`detail` は運用者向けの activity にだけ書く。`code` は通知の分類に
-    使う固定語 (`duplicate_logic` / `duplicate_metrics` / `family_redirect` /
-    `comparison_base_unavailable`)。"""
+    """質検査 (段 L・F・M) の結果。`outcome` が None なら通過で、見つかった
+    類似・比較不能は `warnings` (固定語) と `matches` (人間専用の照合先) に載せ、
+    承認依頼の payload へ書く。`outcome` を持つのは候補を進められないときだけ。
+    その `reason` は固定語彙、`detail` は運用者向けの activity にだけ書く。
+    `code` は通知の分類に使う固定語 (`comparison_base_unavailable` ほか)。"""
     outcome: str | None = None
     flags: tuple[str, ...] = ()
     reason: str = ""
     last_result: str | None = None
     detail: str = ""
     code: str | None = None
+    warnings: tuple[str, ...] = ()
+    matches: tuple[dict[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         # `code` は降格・拒否の意味を表す固定語 (通知の分類に使う)。
@@ -419,6 +418,8 @@ class _QualityVerdict:
         if self.outcome is None:
             if self.code is not None:
                 raise ValueError("a passing quality verdict carries no code")
+        elif self.warnings or self.matches:
+            raise ValueError("a quality rejection carries no warnings")
         elif self.code not in QUALITY_CODES:
             raise ValueError("a quality rejection needs a fixed code")
 
@@ -668,8 +669,6 @@ def _base_hash_of(verdict) -> str:
     return row.get("base_content_hash") or ""
 
 
-_SAME_NAME_UPDATE_RULE = (
-    " 同名で更新する候補は、配備中の版を上回ることが採用の条件である。")
 _FLOOR_PAIR_RE = re.compile(r"[A-Z0-9_]{3,16}")
 _FLOOR_INT_RE = re.compile(r"[0-9]{1,18}")
 _FLOOR_FLOAT_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
@@ -1414,8 +1413,7 @@ class ImproveLoop:
             # [profitability-floor] T2 Step 2-2 (2026-09-13、codex I8):
             # 文言は settings からレンダする (ハードコードすると設定変更後
             # にゲートと説明が食い違う)。
-            "profitability_floor_rule": self._floor_rule_text(
-                baseline_gate_mode=ctx.baseline_gate_mode),
+            "profitability_floor_rule": self._floor_rule_text(),
         }
         # 一時指示の節は template の 1 か所だけ。その前後を描画して間に節を挟む
         # (全体を 2 回描画しない)。観測面 (`_last_rendered_prompt`) は節なしの形で、
@@ -1431,7 +1429,7 @@ class ImproveLoop:
         self._last_rendered_prompt = head_text + tail_text
         return rendered
 
-    def _floor_rule_text(self, *, baseline_gate_mode: str = "off") -> str:
+    def _floor_rule_text(self) -> str:
         """[profitability-floor] T2 Step 2-2 (2026-09-13、設計書 §6 T2、
         codex I8): 収益性フロアの規律文言を `improve.gate` の実値から
         組み立てる。`.format()` は条件分岐できないため、文そのものを
@@ -1453,8 +1451,6 @@ class ImproveLoop:
             + (f" かつ `avg_r > 0`" if g.require_positive_avg_r else "")
             + " を満たさない候補は提出しないでください。予算内で満たせなければ"
             "**提出せず** `observation` として、試した仮説を理由に書いてください。")
-        if baseline_gate_mode == "enforce":
-            text += _SAME_NAME_UPDATE_RULE
         return text
 
     def _compute_partition_hint(self, conn, slot_key) -> frozenset[int] | None:
@@ -2341,7 +2337,7 @@ class ImproveLoop:
                 deployed_metas=deployed_indicators, pending=pending,
                 mode=(indicator_duplicate_mode
                       or self._settings.improve.indicator_duplicate_mode),
-                lane="loop", static_warnings=static.warnings)
+                static_warnings=static.warnings)
             if not report.ok:
                 found = {"report_detail": report.detail,
                          "indicator_report": report}
@@ -2481,7 +2477,7 @@ class ImproveLoop:
         (gate 通過後・approval 提出前) に挟む質検査。候補の
         `(trades, pf, avg_r)` が既存の承認済み candidate 行と一致すれば、
         一致した行の `content_hash` を返す (呼び出し元はこれを
-        `duplicate_metrics_of:<hash>` として観測降格の note に使う)。
+        成績一致の警告と照合行に使う)。
         一致が無ければ `None`。
 
         `content_hash` (候補自身の hash) はこの検査の比較には使わない —
@@ -3272,8 +3268,8 @@ class ImproveLoop:
         将来ズレて質検査の絞り込みキーが提出される行と食い違うことを
         構造的に防ぐ)。indicator (`kind != 'strategy'`) は成績
         (trades/pf/avg_r) を持たないため対象外。複数 pair の候補は pair
-        ごとに検査し、いずれか 1 pair でも既承認候補と一致すれば候補全体を
-        observation へ倒す (実装時点の未決事項 — 設計書は単一 pair を
+        ごとに検査し、いずれか 1 pair でも既承認候補と一致すれば候補全体に
+        成績一致の警告を付ける (実装時点の未決事項 — 設計書は単一 pair を
         前提にした記述のみで多 pair の合成方針を明示していない)。
 
         [indicator-consumption-wiring] §2.7(b) (opus I5 / /code-review
@@ -3341,124 +3337,134 @@ class ImproveLoop:
             ) -> _QualityVerdict:
         """`_finalize_success` の `BEGIN IMMEDIATE` の内側で、段 L
         (`logic_hash` 一致) → 段 F (仮説族一致) → 段 M (成績完全一致) の順に
-        質検査を行う。並行 slot の check-then-insert の競合は、この tx の
+        比較する。並行 slot の check-then-insert の競合は、この tx の
         書き込みロックで直列化して閉じる。
 
-        - 段 L: 別名の配備済み・example・却下済み・降格済みなどと一致したら
-          `duplicate_logic`。配備済みの同名旧版との一致は更新として通す。
-        - 段 F: 配備済みの別名と仮説族が一致したら `family_redirect` で
-          既存名の更新へ誘導する。同名は更新として通す。
-        - 失敗の 3 分類: 候補自身の identity が計算できない → `gate_failed`、
-          比較対象 1 行の破損 → warning を残してその行だけ外す、比較基盤が
-          全部使えない → `gate_failed`。
+        見つかった一致は拒否せず、固定語の警告 (`duplicate_logic` /
+        `family_match` / `duplicate_metrics`) と人間専用の照合先として返し、
+        承認依頼に載せる。比較は累積し、読めなかった母集団・候補の identity の
+        欠落は警告 `comparison_unavailable` にして、独立にできる比較を続ける。
+
+        - 段 L: 別名の配備済み・example・却下済み・降格済みなどと一致したとき。
+          配備済みの同名旧版との一致は更新として数えない。
+        - 段 F: 配備済みの別名と仮説族が一致したとき。同名は更新。
+        - 段 M: 承認依頼のある過去の候補と成績が一致したとき。
 
         比較対象のファイル群が無い呼び出し (単体の直接呼び出し) では段 L・F を
         行わず、段 M だけを行う。比較対象があるのに候補の staging が無いときは
         質検査の不能として `gate_failed` にする。"""
+        warnings: list[str] = []
+        matches: list[dict[str, str]] = []
+
+        def warn(code: str) -> None:
+            if code not in warnings:
+                warnings.append(code)
+
+        def unavailable(reason: str) -> None:
+            warn("comparison_unavailable")
+            self._note_quality_unavailable(mission_id, reason)
+
         if file_population is not None:
             if candidate.candidate_dir is None:
                 return self._quality_unavailable(
                     mission_id, "candidate_dir_missing",
                     code="comparison_base_unavailable")
             if candidate.logic_hash is None:
-                return self._quality_rejection(
-                    "gate_failed",
-                    detail=f"candidate_identity_unavailable "
-                           f"name={candidate.name}",
-                    code="candidate_identity_unavailable")
+                unavailable("candidate_identity_unavailable")
+            archive = None
             try:
                 archive = improve_quality.load_archive(
                     conn, mission_id=mission_id)
             except (sqlite3.Error, ValueError, OSError) as exc:
-                return self._quality_unavailable(
-                    mission_id, f"archive_read_failed:{type(exc).__name__}",
-                    code="comparison_base_unavailable")
-            if file_population.unavailable is not None:
-                return self._quality_unavailable(
-                    mission_id, file_population.unavailable,
-                    code="comparison_base_unavailable")
-            try:
-                deployed, drift, unavailable = (
-                    improve_quality.deployed_from_live(conn, file_population))
-            except (sqlite3.Error, ValueError, OSError) as exc:
-                deployed, drift, unavailable = None, [], (
-                    f"deploy_state_read_failed:{type(exc).__name__}")
-            if unavailable is not None:
-                return self._quality_unavailable(
-                    mission_id, unavailable, code="comparison_base_unavailable")
-            if drift is None:
-                self._write_quality_activity(
-                    "quality_population_drift_unreadable",
-                    f"mission={mission_id}", mission_id)
-            for drifted in drift or ():
-                self._write_quality_activity(
-                    "quality_population_drift",
-                    f"mission={mission_id} name={drifted}", mission_id)
-            populations = (deployed, file_population.examples, archive)
+                unavailable(f"archive_read_failed:{type(exc).__name__}")
+            deployed = examples = None
+            if file_population.examples_unavailable is not None:
+                unavailable(file_population.examples_unavailable)
+            else:
+                examples = file_population.examples
+            if file_population.deployed_unavailable is not None:
+                unavailable(file_population.deployed_unavailable)
+            else:
+                try:
+                    deployed, drift, deployed_reason = (
+                        improve_quality.deployed_from_live(
+                            conn, file_population))
+                except (sqlite3.Error, ValueError, OSError) as exc:
+                    deployed, drift, deployed_reason = None, [], (
+                        f"deploy_state_read_failed:{type(exc).__name__}")
+                if deployed_reason is not None:
+                    deployed = None
+                    unavailable(deployed_reason)
+                else:
+                    if drift is None:
+                        self._write_quality_activity(
+                            "quality_population_drift_unreadable",
+                            f"mission={mission_id}", mission_id)
+                    for drifted in drift or ():
+                        self._write_quality_activity(
+                            "quality_population_drift",
+                            f"mission={mission_id} name={drifted}", mission_id)
+            populations = tuple(
+                population for population in (deployed, examples, archive)
+                if population is not None)
             for population in populations:
                 for skipped in population.skipped:
                     self._write_quality_activity(
                         "quality_row_skipped",
                         f"mission={mission_id} row={skipped}", mission_id)
-            if improve_quality.base_unavailable(*populations):
-                return self._quality_unavailable(
-                    mission_id, "no_usable_comparison_row",
-                    code="comparison_base_unavailable")
-            duplicate = improve_quality.find_duplicate_logic(
-                name=candidate.name, kind=approval_payload.get("kind"),
-                logic_hash=candidate.logic_hash,
-                populations=populations)
-            if duplicate is not None:
-                return self._quality_rejection(
-                    "duplicate_logic",
-                    detail=f"matched={duplicate.source}:{duplicate.name}",
-                    code="duplicate_logic")
-            same_family = improve_quality.find_same_family(
-                name=candidate.name, kind=approval_payload.get("kind"),
-                family_key=candidate.family_key,
-                deployed=deployed)
-            if same_family is not None:
-                return self._quality_rejection(
-                    "family_redirect",
-                    detail=(f"matched={same_family.source}:{same_family.name} "
-                            f"family_key={candidate.family_key}"),
-                    reason=family_redirect_reason(same_family.name),
-                    last_result=family_redirect_last_result(same_family.name),
-                    code="family_redirect")
+            if populations and improve_quality.base_unavailable(*populations):
+                unavailable("no_usable_comparison_row")
+                populations = ()
+                deployed = None
+            if populations and candidate.logic_hash is not None:
+                duplicate = improve_quality.find_duplicate_logic(
+                    name=candidate.name, kind=approval_payload.get("kind"),
+                    logic_hash=candidate.logic_hash,
+                    populations=populations,
+                    deployed_known=deployed is not None)
+                if duplicate is not None:
+                    warn("duplicate_logic")
+                    matches.append({"kind": "logic", "source": duplicate.source,
+                                    "name": duplicate.name})
+            if deployed is not None:
+                same_family = improve_quality.find_same_family(
+                    name=candidate.name, kind=approval_payload.get("kind"),
+                    family_key=candidate.family_key,
+                    deployed=deployed)
+                if same_family is not None:
+                    warn("family_match")
+                    matches.append({"kind": "family", "source": "deployed",
+                                    "name": same_family.name})
         metrics_dup = self._check_duplicate_metrics_for_approval(
             conn, approval_payload, inventory=inventory,
             staging_dir=staging_dir)
         if metrics_dup is not None:
-            detail = (f"duplicate_metrics_of:{metrics_dup.content_hash} "
-                      f"pair={metrics_dup.pair}")
-            return self._quality_rejection(
-                "duplicate_metrics", detail=detail, code="duplicate_metrics")
-        return _QualityVerdict()
+            warn("duplicate_metrics")
+            matches.append({"kind": "metrics", "source": "archive",
+                            "content_hash": metrics_dup.content_hash,
+                            "pair": metrics_dup.pair})
+        return _QualityVerdict(
+            warnings=tuple(warnings), matches=tuple(matches))
 
     @staticmethod
     def _quality_rejection(outcome: str, *, detail: str, code: str,
-                           reason: str | None = None,
-                           last_result: str | None = None) -> _QualityVerdict:
-        """agent 面の reason は固定語彙だけで、配備済み名への誘導だけが
-        名前を持つ。"""
-        if reason is None:
-            if outcome in ("duplicate_logic", "duplicate_metrics"):
-                reason = "duplicate"
-            else:
-                reason = "not_submitted"
+                           ) -> _QualityVerdict:
+        """agent 面の reason は固定語彙だけ。"""
         return _QualityVerdict(
-            outcome=outcome, reason=reason, last_result=last_result,
-            detail=detail, code=code)
+            outcome=outcome, reason="not_submitted", detail=detail, code=code)
 
     def _quality_unavailable(self, mission_id: int, reason: str, *,
                              code: str) -> _QualityVerdict:
         """比較の根拠が作れなかった: 原因は activity にだけ残し、agent 面には
         固定語彙の `gate_failed` を返す。"""
+        self._note_quality_unavailable(mission_id, reason)
+        return self._quality_rejection(
+            "gate_failed", detail="comparison_base_unavailable", code=code)
+
+    def _note_quality_unavailable(self, mission_id: int, reason: str) -> None:
         self._write_quality_activity(
             "quality_check_unavailable",
             f"mission={mission_id} reason={reason}", mission_id)
-        return self._quality_rejection(
-            "gate_failed", detail="comparison_base_unavailable", code=code)
 
     def _write_quality_activity(self, event: str, summary: str,
                                 mission_id: int) -> None:
@@ -3490,10 +3496,11 @@ class ImproveLoop:
                           ) -> _QualityVerdict | None:
         """10.10 Step 3: Tx-2 本体 (台帳→gate→approval→finish)。
 
-        戻り値: 質検査 (段 L・F・M) が候補を降格・拒否したときは
-        `_QualityVerdict` を返す (この場合、内側 tx は既に rollback 済み
-        — 呼び出し元 `commit()` が observation 経路へ再ルートする)。通常の
-        approval 終端では `None` を返す。
+        戻り値: 質検査 (段 L・F・M) が比較の根拠を作れず候補を拒否したとき
+        (`gate_failed`) は `_QualityVerdict` を返す (この場合、内側 tx は既に
+        rollback 済み — 呼び出し元 `commit()` が observation 経路へ再ルート
+        する)。類似・比較不能の警告は承認依頼に載せて進み、approval 終端では
+        `None` を返す。
 
         `file_quality=False` は配備済み・example のファイルを比較対象にしない
         単体テスト用の明示指定 (段 M だけを行う)。実 run は常に True。"""
@@ -3606,6 +3613,10 @@ class ImproveLoop:
                     mission_outcome="approval")
                 approval_payload = dict(approval_payload)
                 approval_payload["analysis_run_ids"] = analysis_run_ids
+                # 比較で見つかった類似・比較不能は、承認依頼を作る前に完成した
+                # payload へ書く (作成後は書き換えない)。
+                approval_payload.update(improve_quality.quality_payload_fields(
+                    approval_payload, verdict.warnings, verdict.matches))
                 # 提出する候補の行を承認依頼の直前に必ず作り、不変の id を
                 # payload に入れる (作成後は変えない)。
                 from agentic_fx.store import candidate_archives as archives_store
@@ -3652,7 +3663,11 @@ class ImproveLoop:
                     run_result="approval", now=now, approval_id=approval_id,
                     backlog_transition={
                         "backlog_id": backlog_id, "status": "selected",
-                        "last_result": f"approval_pending:{approval_id}"},
+                        "last_result": approval_pending_last_result(
+                            approval_id,
+                            approval_payload.get("gate_warnings") or (),
+                            next((m.get("name") for m in verdict.matches
+                                  if m["kind"] == "family"), None))},
                     notice=NOTICE_SUBMITTED, tool_calls=tool_calls,
                     observation_text=None, output=prepared.output,
                     summary=self._close_summary(
@@ -3681,6 +3696,17 @@ class ImproveLoop:
                     f"plugin={approval_payload['name']} "
                     f"approval={approval_id}{_tool_calls_suffix(tool_calls)}",
                     str(mission_id))
+                if verdict.warnings:
+                    self._write_quality_activity(
+                        "quality_warned",
+                        f"mission={mission_id} approval={approval_id} "
+                        f"warnings={','.join(verdict.warnings)}", mission_id)
+                for match in verdict.matches:
+                    self._write_quality_activity(
+                        "quality_matched",
+                        f"mission={mission_id} approval={approval_id} "
+                        + " ".join(f"{k}={v}" for k, v in match.items()),
+                        mission_id)
             # /code-review 2 周目 CR8 是正 (2026-09-12): `mark_persisted` +
             # `_write_archive_index_safe` の対を素の呼び出しで並べていたが、
             # `_settle_ledger_after_commit` はこの対を 1 本化するために
@@ -3930,13 +3956,11 @@ class ImproveLoop:
                         self._root / "plugins")
                 except base_identity.BaseUnresolvable:
                     base = None
-                if base is None or (final_candidate is not None
-                                    and final_candidate.logic_hash is None):
+                if base is None:
                     self._finalize_gate_failed(
                         conn, ctx=ctx, backlog_id=selection.backlog_id,
                         reason="gate_failed:unverified", now=now,
-                        activity_extra=(" cause=base_unresolvable" if base is None
-                                        else " cause=candidate_identity_unavailable"),
+                        activity_extra=" cause=base_unresolvable",
                         tool_calls=tool_calls,
                         candidate=final_candidate,
                         candidate_outcome="gate_failed",
@@ -4108,22 +4132,6 @@ class ImproveLoop:
                             not_submitted=True,
                             notice=NOTICE_UNPROFITABLE)
                         return
-                    if (ctx.baseline_gate_mode == "enforce"
-                            and strategy_verdict.not_improved):
-                        self._finalize_gate_failed(
-                            conn, ctx=ctx, backlog_id=selection.backlog_id,
-                            reason="not_improved", now=now,
-                            gate_rows=tuple(gate_rows), tool_calls=tool_calls,
-                            mission_outcome="not_improved",
-                            report_detail=self._render_comparison_report_detail(
-                                comparison, candidate_hash=gate_verdict.content_hash,
-                                base_hash=_base_hash_of(strategy_verdict)),
-                            report_section=_BASELINE_REPORT_SECTION,
-                            candidate=final_candidate,
-                            candidate_outcome="gate_failed",
-                            not_submitted=True,
-                            notice=NOTICE_NOT_IMPROVED)
-                        return
                     baseline_for_payload = strategy_verdict.baseline_row
                     if comparison is not None and baseline_for_payload is not None:
                         baseline_for_payload = {
@@ -4199,7 +4207,7 @@ class ImproveLoop:
                     gate_rows=tuple(gate_rows), ctx=ctx,
                     tool_calls=tool_calls, final_candidate=final_candidate)
                 if demotion is not None:
-                    # `_finalize_success` が質検査で降格・拒否を決め、内側 tx を
+                    # `_finalize_success` が質検査で拒否を決め、内側 tx を
                     # rollback 済み (何も永続化していない) — observation 経路へ
                     # 再ルートする。全 pair 分の gate 行 (in_sample/holdout とも)
                     # を mission_outcome='observation' で残す。降格の細部は
@@ -4343,7 +4351,7 @@ class ImproveLoop:
         """承認申請を出さない経路の Tx-2 + finish。
 
         /code-review 2 周目 CR3 是正 (2026-09-12): `gate_rows` (既定 ()) —
-        質検査 (CR1) で observation へ降格した strategy 候補は、gate が
+        質検査で拒否 (`gate_failed`) した strategy 候補は、gate が
         実際に計測した in_sample/holdout の成績行 (全 pair 分、一致しな
         かった pair も含む) を失わずに残す。`_finalize_gate_failed` と
         同じく `_persist_gate_rows(..., mission_outcome='observation')` を
@@ -4769,39 +4777,6 @@ class ImproveLoop:
             pass
         return mode
 
-    @staticmethod
-    def _render_comparison_report_detail(comparison: dict, *,
-                                         candidate_hash: str | None,
-                                         base_hash: str) -> str:
-        """配備中の版との比較節。段 (holdout → in_sample)・pair ごとに候補と
-        配備中の版の指標を並べる。親専有で、activity と agent 面には流さない。"""
-        lines = [
-            f"mode: {comparison['mode']}",
-            f"verdict: {comparison['verdict']}",
-            f"reason: {comparison['reason']}",
-            f"candidate: {(candidate_hash or '')[:12]}",
-            f"deployed: {base_hash[:12]}",
-            "",
-        ]
-        tables: list[str] = []
-        for scope in ("holdout", "in_sample"):
-            per_pair = comparison["stages"].get(scope) or {}
-            if not per_pair:
-                continue
-            keys: tuple[str, ...] = ()
-            for entry in per_pair.values():
-                keys = tuple(entry["candidate"])
-                break
-            rows = ["| pair | version | " + " | ".join(keys) + " | verdict |",
-                    "|---" * (len(keys) + 3) + "|"]
-            for pair, entry in per_pair.items():
-                for label in ("candidate", "deployed"):
-                    values = [str(entry[label].get(k, "")) for k in keys]
-                    rows.append(f"| {pair} | {label} | " + " | ".join(values)
-                                + f" | {entry['verdict'] if label == 'candidate' else ''} |")
-            tables.append(f"### {scope}\n\n" + "\n".join(rows))
-        return "\n".join(lines) + "\n\n".join(tables)
-
     _FLOOR_REPORT_METRIC_KEYS = (
         "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
         "kill_switch_latches", "evaluable")
@@ -4817,7 +4792,7 @@ class ImproveLoop:
         profitability_floor` と同じ判定条件) を再利用し、判定条件を
         二重実装しない。
 
-        `holdout_metrics` が空 (enforce モードで in_sample 段が落ち、
+        `holdout_metrics` が空 (in_sample 段が落ち、
         holdout を回さなかった場合) は holdout 表を出さない — plan pin
         「in_sample で落ちた場合は holdout 表無し / holdout で落ちた場合
         は両方」。戻り値は `_finalize_gate_failed` の `body_md` に

@@ -103,6 +103,9 @@ def test_new_ledger_columns_do_not_reach_the_agent_surface(improve_env,
     surfaces = _surfaces(app, root)
     text = surfaces[surface]
     assert text, f"{surface} is empty; the surface was not exercised"
+    # 警告語彙の説明は、語をバッククォートで囲んで固定文に書く。表の値や
+    # 自由な位置に出る生値だけを漏れとして見る。
+    text = text.replace(f"`{OUTCOME_CANARY}`", "")
     for column, canary in CANARIES.items():
         assert canary not in text, f"{column} leaked to {surface}"
 

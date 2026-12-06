@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 93 件。完了分は closed/。
+未完了: 92 件。完了分は closed/。
 
 ## 実装中 (5)
 
@@ -57,7 +57,7 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (80)
+## 設計待ち (79)
 
 ### 不具合 (36)
 
@@ -122,14 +122,13 @@
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 
-### 保守 (27)
+### 保守 (26)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b2-entry-settings-cleanup](open/rd-b2-entry-settings-cleanup.md) | 高 | 2026-12-05 | 純粋な入口・設定整理 (help・旧 alias・設定キー) |
-| [rd-b3-similarity-to-warning](open/rd-b3-similarity-to-warning.md) | 高 | 2026-12-05 | 類似性判定を強制拒否から警告へ |
 | [rd-b8-paper-dd-record-only](open/rd-b8-paper-dd-record-only.md) | 高 | 2026-12-05 | paper DD の記録専用化と解除整理 |
 | [rd-b9-data-outage-protection-replay](open/rd-b9-data-outage-protection-replay.md) | 高 | 2026-12-05 | データ停止・保護再生の統合 |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |

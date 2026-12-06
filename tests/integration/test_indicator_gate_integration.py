@@ -65,11 +65,11 @@ def write_plugin(directory: Path, body: str, *, outputs=("value",), at_import: s
     return meta
 
 
-def stage(tmp_path, meta, *, deployed=(), pending=(), mode="warn", lane="loop",
+def stage(tmp_path, meta, *, deployed=(), pending=(), mode="warn",
           settings=SETTINGS):
     return pipeline.run_fixture_stage(
         meta, settings=settings, data_dir=tmp_path / "data",
-        deployed_metas=list(deployed), pending=list(pending), mode=mode, lane=lane)
+        deployed_metas=list(deployed), pending=list(pending), mode=mode)
 
 
 @pytest.fixture
@@ -176,24 +176,21 @@ def test_the_second_mission_starts_a_sandbox_only_for_its_candidate(
 # --- findings the real worker's outputs produce -------------------------------------
 
 @needs_sandbox
-def test_an_exact_twin_of_a_deployed_indicator_is_rejected(tmp_path):
+def test_an_exact_twin_of_a_deployed_indicator_is_a_warning(tmp_path):
     deployed = write_plugin(tmp_path / "plugins" / "rsi_like", RATIO)
     twin = write_plugin(tmp_path / "plugins" / "renamed", RATIO)
     report = stage(tmp_path, twin, deployed=[deployed])
-    assert (report.ok, report.code) == (False, "indicator_duplicate")
+    assert report.ok and "indicator_duplicate" in report.warnings
     assert report.similar_to[0] == {"name": "rsi_like", "column": "value", "kind": "duplicate"}
 
 
 @needs_sandbox
-@pytest.mark.parametrize("mode,verdict", [("warn", "warning"), ("enforce", "reject")])
-def test_a_monotone_twin_warns_or_rejects_by_mode(tmp_path, mode, verdict):
+@pytest.mark.parametrize("mode", ["warn", "enforce"])
+def test_a_monotone_twin_is_a_warning_in_every_mode(tmp_path, mode):
     deployed = write_plugin(tmp_path / "plugins" / "base_ratio", RATIO)
     twin = write_plugin(tmp_path / "plugins" / "stretched", AFFINE)
     report = stage(tmp_path, twin, deployed=[deployed], mode=mode)
-    if verdict == "warning":
-        assert report.ok and "indicator_monotone_duplicate" in report.warnings
-    else:
-        assert (report.ok, report.code) == (False, "indicator_monotone_duplicate")
+    assert report.ok and "indicator_monotone_duplicate" in report.warnings
     assert report.similar_to[0]["kind"] == "monotone"
 
 
@@ -295,34 +292,22 @@ def test_a_deployed_indicator_that_fails_its_own_run_is_dropped_with_a_warning(t
 
 
 @needs_sandbox
-def test_an_environment_failure_on_a_deployed_indicator_stops_the_loop_lane(
+def test_an_environment_failure_on_a_deployed_indicator_is_a_warning_in_the_loop_lane(
         tmp_path, env_failure_for):
     partner = write_plugin(tmp_path / "plugins" / "partner", WOBBLE)
     cand = write_plugin(tmp_path / "plugins" / "cand_a", RATIO)
     env_failure_for.add("partner")
-    with pytest.raises(pipeline.IndicatorGateUnavailable) as err:
-        stage(tmp_path, cand, deployed=[partner])
-    assert str(err.value) == "fixture_cache_unavailable"
-
-
-@needs_sandbox
-def test_the_bless_lane_goes_on_with_a_warning_when_only_a_deployed_run_cannot_start(
-        tmp_path, env_failure_for):
-    partner = write_plugin(tmp_path / "plugins" / "partner", WOBBLE)
-    cand = write_plugin(tmp_path / "plugins" / "cand_a", RATIO)
-    env_failure_for.add("partner")
-    report = stage(tmp_path, cand, deployed=[partner], lane="bless")
+    report = stage(tmp_path, cand, deployed=[partner])
     assert report.ok and "duplicate_unavailable" in report.warnings
 
 
 @needs_sandbox
-def test_a_candidate_that_cannot_start_is_unavailable_in_every_lane(
+def test_a_candidate_that_cannot_start_is_unavailable(
         tmp_path, env_failure_for):
     cand = write_plugin(tmp_path / "plugins" / "cand_a", RATIO)
     env_failure_for.add("cand_a")
-    for lane in ("loop", "submit", "bless"):
-        with pytest.raises(pipeline.IndicatorGateUnavailable):
-            stage(tmp_path, cand, lane=lane)
+    with pytest.raises(pipeline.IndicatorGateUnavailable):
+        stage(tmp_path, cand)
 
 
 # --- submit -> a twin is deployed -> approve re-judges, on real runs -----------------
@@ -393,27 +378,28 @@ def test_approve_in_warn_mode_adds_the_duplicate_warning_after_a_twin_was_deploy
 
 
 @needs_sandbox
-def test_approve_in_enforce_mode_refuses_a_twin_deployed_after_submission(human):
+def test_approve_in_enforce_mode_only_warns_about_a_twin_deployed_after_submission(human):
     approval_id = human.submit("cand", RATIO, settings=_with_mode("enforce"))
     human.deploy("twin", RATIO)
-    with pytest.raises(ValueError, match="duplicate_at_approve"):
-        switch.approve_candidate(
-            human.conn, approval_id, decided_by="alice", now=NOW,
-            plugins_root=human.plugins, settings=_with_mode("enforce"))
+    payload = _payload(human.conn, approval_id)
+    updated = switch._rejudge_indicator_at_approval(
+        human.conn, approval_id, payload, settings=_with_mode("enforce"),
+        plugins_root=human.plugins)
+    assert "duplicate_at_approve" in updated["gate_warnings"]
     row = human.conn.execute("SELECT status FROM approval_requests WHERE id=?",
                              (approval_id,)).fetchone()
     assert row["status"] == "pending"
-    assert not (human.plugins / ".versions").exists()
 
 
 @needs_sandbox
-def test_approve_in_enforce_mode_also_refuses_a_monotone_twin(human):
+def test_approve_in_enforce_mode_also_only_warns_about_a_monotone_twin(human):
     approval_id = human.submit("cand", RATIO, settings=_with_mode("enforce"))
     human.deploy("stretched", AFFINE)
-    with pytest.raises(ValueError, match="duplicate_at_approve"):
-        switch.approve_candidate(
-            human.conn, approval_id, decided_by="alice", now=NOW,
-            plugins_root=human.plugins, settings=_with_mode("enforce"))
+    payload = _payload(human.conn, approval_id)
+    updated = switch._rejudge_indicator_at_approval(
+        human.conn, approval_id, payload, settings=_with_mode("enforce"),
+        plugins_root=human.plugins)
+    assert "duplicate_at_approve" in updated["gate_warnings"]
 
 
 @needs_sandbox
@@ -436,11 +422,11 @@ def test_approve_without_a_new_twin_leaves_the_payload_and_builds_nothing_twice(
 
 
 @needs_sandbox
-def test_a_submission_of_a_twin_is_refused_with_no_request_and_the_cache_holds_both(human):
+def test_a_submission_of_a_twin_makes_a_request_with_the_warning_and_the_cache_holds_both(human):
     human.deploy("rsi_like", RATIO)
-    with pytest.raises(ValueError, match="indicator_duplicate"):
-        human.submit("renamed", RATIO)
-    assert approvals_store.pending(human.conn, kind="plugin") == []
+    approval_id = human.submit("renamed", RATIO)
+    assert "indicator_duplicate" in _payload(human.conn, approval_id)["gate_warnings"]
+    assert len(approvals_store.pending(human.conn, kind="plugin")) == 1
     assert len(cache_files(human.root)) == 2
 
 

@@ -75,6 +75,7 @@ def test_the_section_is_below_the_in_sample_and_holdout_tables():
 
 @pytest.mark.parametrize("verdict,mode,reason,label", [
     ("not_improved", "shadow", "holdout_not_exceeds", "未改善 (観測のみ)"),
+    ("not_improved", "enforce", "holdout_not_exceeds", "未改善 (観測のみ)"),
     ("unavailable", "enforce", "baseline_unhealthy", "比較不能 (baseline_unhealthy)"),
 ])
 def test_the_verdict_label_follows_the_stored_verdict(verdict, mode, reason, label):

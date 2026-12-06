@@ -100,7 +100,6 @@ EXPECTED_GATE_FAILED_CALLS = sorted([
     "notice_for_unevaluable_kind(strategy_verdict.unevaluable_kind)",
     "NOTICE_UNPROFITABLE",
     "NOTICE_SAME_NAME_CONTRACT_CHANGED",
-    "NOTICE_NOT_IMPROVED",
 ])
 EXPECTED_REPORT_OR_OBSERVATION_CHOICES = sorted([
     "dataclass_replace(_select_observation(recovered_artifact), "
@@ -287,7 +286,8 @@ def test_every_notice_constant_is_placed_by_a_site_or_a_closed_dictionary():
         if isinstance(n, ast.Attribute) and n.attr in _notice_names()}
     dictionary_values = (set(codes._PLUGIN_GATE_NOTICES.values())
                          | set(codes._QUALITY_NOTICES.values())
-                         | set(codes._UNEVALUABLE_NOTICES.values()))
+                         | set(codes._UNEVALUABLE_NOTICES.values())
+                | set(codes.RETIRED_NOTICES))
     unplaced = {name for name in _notice_names() - referenced
                 if getattr(codes, name) not in dictionary_values}
     assert unplaced == set()
@@ -371,12 +371,17 @@ def test_quality_rejections_pass_a_fixed_code_and_wrappers_require_it():
             assert isinstance(value, ast.Constant), ast.unparse(call)
             assert value.value in codes.QUALITY_CODES
             used[value.value] += 1
-    assert set(used) == codes.QUALITY_CODES
+    # 候補を進められない拒否だけが固定語を持つ。論理・仮説族・成績の一致と
+    # 候補 identity の欠落は拒否でなく警告なので、旧記録の語として定義だけが残る。
+    assert set(used) == {"comparison_base_unavailable"}
+    assert set(used) <= codes.QUALITY_CODES
     verdicts = [c for c in _calls("_QualityVerdict")]
     for call in verdicts:
-        if call.keywords or call.args:
+        keys = {k.arg for k in call.keywords}
+        if "outcome" in keys or call.args:
             assert _kw(call, "outcome") is not None and _kw(call, "code") is not None
         else:
+            assert keys <= {"warnings", "matches"}
             assert _func_of(call) == "_check_candidate_quality"
 
 

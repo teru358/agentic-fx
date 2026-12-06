@@ -126,11 +126,11 @@ def test_structural_failures_carry_their_fixed_word(gate_env, probe, code):
     assert verdict.indicator_report is not None or code == "fixture_run_failed"
 
 
-def test_exact_duplicate_of_a_deployed_indicator_rejects(tmp_path, gate_env):
+def test_exact_duplicate_of_a_deployed_indicator_passes_with_a_warning(tmp_path, gate_env):
     verdict = gate_env.run(
         "cand", probe=_probe(rsi=fakes.ratio),
         deployed=[_deployed(tmp_path, "rsi", "a")])
-    assert (verdict.passed, verdict.code) == (False, "indicator_duplicate")
+    assert verdict.passed and verdict.warnings == ("indicator_duplicate",)
     assert verdict.report_detail == "- duplicate: rsi.value (exact column=value)"
 
 
@@ -144,11 +144,11 @@ def test_monotone_duplicate_is_a_warning_in_warn_mode(tmp_path, gate_env):
         "name": "rsi", "column": "value", "kind": "monotone"}
 
 
-def test_monotone_duplicate_rejects_in_enforce_mode(tmp_path, gate_env):
+def test_monotone_duplicate_is_a_warning_in_enforce_mode_too(tmp_path, gate_env):
     verdict = gate_env.run(
         "cand", probe=_probe(rsi=fakes.affine_of_ratio),
         deployed=[_deployed(tmp_path, "rsi", "a")], mode="enforce")
-    assert (verdict.passed, verdict.code) == (False, "indicator_monotone_duplicate")
+    assert verdict.passed and "indicator_monotone_duplicate" in verdict.warnings
 
 
 def test_the_mode_argument_beats_the_live_setting(tmp_path, gate_env, monkeypatch):
@@ -198,7 +198,7 @@ def test_pending_candidate_is_a_comparison_partner(tmp_path, gate_env, conn):
                 indicator_pipeline.probe_mod.fixture_cache_entry(
                     _fake_result(fakes.ratio, bars)))
     verdict = gate_env.run("cand", probe=_probe(), conn=conn)
-    assert (verdict.passed, verdict.code) == (False, "indicator_duplicate")
+    assert verdict.passed and verdict.warnings == ("indicator_duplicate",)
     # 承認待ちの相手は候補名でなく承認番号で表す
     assert "pending-1" in verdict.report_detail
     assert "queued" not in verdict.report_detail
@@ -235,7 +235,7 @@ def test_a_pending_of_the_same_name_and_other_content_is_a_partner(
     approval_id = _plant_pending(conn, tmp_path, name="cand",
                                  content_hash="q" * 64)
     verdict = gate_env.run("cand", probe=_probe(), conn=conn)
-    assert (verdict.passed, verdict.code) == (False, "indicator_duplicate")
+    assert verdict.passed and verdict.warnings == ("indicator_duplicate",)
     assert f"pending-{approval_id}" in verdict.report_detail
     assert verdict.indicator_report.similar_to[0]["name"] == f"pending-{approval_id}"
 
@@ -310,7 +310,7 @@ def test_environment_failure_is_retryable_not_a_candidate_failure(gate_env):
             {"cand": fakes.ratio}, env_error=True))
 
 
-def test_deployed_cache_build_failure_is_retryable_for_the_loop(
+def test_deployed_cache_build_failure_is_a_warning_for_the_loop(
         tmp_path, gate_env, monkeypatch):
     real = indicator_pipeline.cache.get_or_build
 
@@ -320,10 +320,10 @@ def test_deployed_cache_build_failure_is_retryable_for_the_loop(
         return real(data_dir, key, builder, **kw)
 
     monkeypatch.setattr(indicator_pipeline.cache, "get_or_build", wrapper)
-    with pytest.raises(indicator_pipeline.IndicatorGateUnavailable):
-        gate_env.run(
-            "cand", probe=fakes.FakeProbe({"cand": fakes.ratio, "rsi": fakes.ratio}),
-            deployed=[_deployed(tmp_path, "rsi", "a")])
+    verdict = gate_env.run(
+        "cand", probe=fakes.FakeProbe({"cand": fakes.ratio, "rsi": fakes.ratio}),
+        deployed=[_deployed(tmp_path, "rsi", "a")])
+    assert verdict.passed and "duplicate_unavailable" in verdict.warnings
 
 
 def test_a_deployed_indicator_that_itself_fails_is_dropped_and_the_candidate_passes(

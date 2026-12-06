@@ -546,7 +546,7 @@ def test_ac23_e13_sandbox_unavailable(improve_env):
     ).fetchone()[0] == "open"
 
 
-def test_ac23_e14_e15_duplicate_metrics_demotion_and_submission(improve_env):
+def test_ac23_e14_e15_duplicate_metrics_warning_and_submission(improve_env):
     app, root = improve_env
     conn = app.conn_core
     metrics = {"trades": 194, "pf": 1.4981, "win_rate": 0.487, "avg_r": 0.188,
@@ -570,11 +570,11 @@ def test_ac23_e14_e15_duplicate_metrics_demotion_and_submission(improve_env):
                _PASSING_STRATEGY_CONFIG, _PASSING_STRATEGY_TEST),
         in_sample=_fake_in_sample_full_metrics(metrics),
         holdout_fn=_fake_holdout_full_metrics(hold))
-    extra = _expect_rows(conn, ctx_b, seeded_b, "duplicate_metrics")  # E14
-    assert extra["archive_path"] is None
+    extra = _expect_rows(conn, ctx_b, seeded_b, "pending")
+    assert _payload(conn)["candidate_archive_id"] == extra["id"]
+    assert "duplicate_metrics" in _payload(conn)["gate_warnings"]
     assert conn.execute(
-        "SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 1
-    _assert_terminal(conn, ctx_b)
+        "SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 2
 
 
 def test_ac23_e16_finalize_success_exception(improve_env):

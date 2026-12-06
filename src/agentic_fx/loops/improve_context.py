@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, get_args
 
 from agentic_fx.backtest.timeframes import PLUGIN_TIMEFRAMES
-from agentic_fx.improve_notice_codes import INDICATOR_LAST_RESULT_CODES
+from agentic_fx.improve_notice_codes import (
+    AGENT_WARNING_CODES, INDICATOR_LAST_RESULT_CODES)
 from agentic_fx.plugin.logic_identity import (
     DEFAULT_FAMILY_TIMEFRAME, FamilyKeyTooLong, ParsedFamilyKey, checked_family_key,
     dependency_of, is_plain_name, is_plain_pair, parse_family_key,
@@ -49,6 +50,55 @@ _LEGACY_NOT_SUBMITTED_PREFIX = (
     "insufficient_trades:", "observation:insufficient_trades:",
     "gate_failed:backtest_data_unavailable")
 _LEGACY_DUPLICATE = ("duplicate_metrics_of:", "observation:duplicate_metrics_of:")
+
+
+_APPROVAL_PENDING_PATTERN = re.compile(
+    r"approval_pending:[0-9]{1,12};warn=([a-z_:0-9,]{1,1024})")
+_FAMILY_MATCH = "family_match"
+
+
+def approval_pending_last_result(approval_id: int,
+                                 warnings: "tuple[str, ...] | list[str]" = (),
+                                 family_name: str | None = None) -> str:
+    """承認待ちの `last_result`。agent に返す警告の語 (固定語彙) だけを
+    `;warn=<要素>,<要素>` で後ろに足す。要素は固定語か `family_match:<配備名>`
+    で、順序は固定。"""
+    elements: list[str] = []
+    for code in AGENT_WARNING_CODES:
+        if code not in warnings:
+            continue
+        if (code == _FAMILY_MATCH and family_name is not None
+                and re.fullmatch(_PLUGIN_NAME_PATTERN, family_name)):
+            elements.append(f"{code}:{family_name}")
+        else:
+            elements.append(code)
+    base = f"approval_pending:{approval_id}"
+    return f"{base};warn={','.join(elements)}" if elements else base
+
+
+def _project_approval_pending(value: str, deployed_names) -> str | None:
+    """`approval_pending:<id>;warn=…` の厳密な文法だけを読み、許可集合にある
+    要素を重複なし・固定順で返す。文法に合わない値は `None` (呼び出し元が
+    従来どおり畳む)。"""
+    match = _APPROVAL_PENDING_PATTERN.fullmatch(value)
+    if match is None:
+        return None
+    kept: dict[str, str] = {}
+    for element in match.group(1).split(","):
+        code, sep, name = element.partition(":")
+        if code not in AGENT_WARNING_CODES or code in kept:
+            continue
+        if code == _FAMILY_MATCH and sep:
+            # 名前が形式に合わない・配備名に無いときは、名前だけ落として語を残す
+            valid = (re.fullmatch(_PLUGIN_NAME_PATTERN, name)
+                     and name in deployed_names)
+            kept[code] = element if valid else code
+        elif not sep:
+            kept[code] = element
+    ordered = [kept[code] for code in AGENT_WARNING_CODES if code in kept]
+    if not ordered:
+        return "approval_pending"
+    return f"approval_pending (警告: {', '.join(ordered)})"
 
 
 def family_redirect_last_result(deployed_name: str) -> str:
@@ -114,6 +164,9 @@ def project_last_result(value: str | None, *,
         if code in INDICATOR_LAST_RESULT_CODES:
             return value
         return "observation:gate_failed"
+    projected = _project_approval_pending(value, deployed_names)
+    if projected is not None:
+        return projected
     diag = _MISSION_DIAGNOSTIC.match(value)
     if diag is not None:
         return (f"mission_diagnostic run_backtest={diag.group(1)} "
