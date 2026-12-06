@@ -3271,8 +3271,8 @@ class ImproveLoop:
         将来ズレて質検査の絞り込みキーが提出される行と食い違うことを
         構造的に防ぐ)。indicator (`kind != 'strategy'`) は成績
         (trades/pf/avg_r) を持たないため対象外。複数 pair の候補は pair
-        ごとに検査し、いずれか 1 pair でも既承認候補と一致すれば候補全体を
-        observation へ倒す (実装時点の未決事項 — 設計書は単一 pair を
+        ごとに検査し、いずれか 1 pair でも既承認候補と一致すれば候補全体に
+        成績一致の警告を付ける (実装時点の未決事項 — 設計書は単一 pair を
         前提にした記述のみで多 pair の合成方針を明示していない)。
 
         [indicator-consumption-wiring] §2.7(b) (opus I5 / /code-review
@@ -3381,10 +3381,13 @@ class ImproveLoop:
             except (sqlite3.Error, ValueError, OSError) as exc:
                 unavailable(f"archive_read_failed:{type(exc).__name__}")
             deployed = examples = None
-            if file_population.unavailable is not None:
-                unavailable(file_population.unavailable)
+            if file_population.examples_unavailable is not None:
+                unavailable(file_population.examples_unavailable)
             else:
                 examples = file_population.examples
+            if file_population.deployed_unavailable is not None:
+                unavailable(file_population.deployed_unavailable)
+            else:
                 try:
                     deployed, drift, deployed_reason = (
                         improve_quality.deployed_from_live(
@@ -3420,7 +3423,8 @@ class ImproveLoop:
                 duplicate = improve_quality.find_duplicate_logic(
                     name=candidate.name, kind=approval_payload.get("kind"),
                     logic_hash=candidate.logic_hash,
-                    populations=populations)
+                    populations=populations,
+                    deployed_known=deployed is not None)
                 if duplicate is not None:
                     warn("duplicate_logic")
                     matches.append({"kind": "logic", "source": duplicate.source,
@@ -4790,7 +4794,7 @@ class ImproveLoop:
         profitability_floor` と同じ判定条件) を再利用し、判定条件を
         二重実装しない。
 
-        `holdout_metrics` が空 (enforce モードで in_sample 段が落ち、
+        `holdout_metrics` が空 (in_sample 段が落ち、
         holdout を回さなかった場合) は holdout 表を出さない — plan pin
         「in_sample で落ちた場合は holdout 表無し / holdout で落ちた場合
         は両方」。戻り値は `_finalize_gate_failed` の `body_md` に

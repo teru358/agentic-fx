@@ -97,8 +97,8 @@ _KIND_RANK = {"duplicate": 4, "monotone": 3, "overlap": 2, "similar": 1}
 
 
 def merge_warnings(old: Any, new: Sequence[str]) -> list[str]:
-    """New warnings first, then the existing ones, so that when the cap is hit the
-    oldest are the ones dropped; closed vocabulary only."""
+    """New warnings first, then the existing ones, deduplicated; closed vocabulary
+    only. The cap holds every word of the vocabulary, so no stored word is dropped."""
     base = [w for w in old if isinstance(w, str)] if isinstance(old, list) else []
     return list(_clean_warnings([*new, *base]))
 

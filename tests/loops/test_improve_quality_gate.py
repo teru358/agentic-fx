@@ -1456,7 +1456,7 @@ def test_a_family_match_needs_the_deployed_population(improve_env):
     def unavailable(self, ctx):
         return quality.FilePopulation(
             deployed=quality.Population(), examples=quality.Population(),
-            unavailable="deployed_unreadable:alpha")
+            deployed_unavailable="deployed_unreadable:alpha")
 
     loop, ctx, seeded = _run_strategy(
         app, root, "cand",
@@ -1475,3 +1475,105 @@ def test_the_quality_verdict_refuses_warnings_on_a_rejection():
     with pytest.raises(ValueError):
         _QualityVerdict(code="comparison_base_unavailable")
     assert _QualityVerdict(warnings=("duplicate_logic",)).outcome is None
+
+
+# --- 配備の母集団が読めないときの比較 -------------------------------------------
+
+def _open_deploy_op(conn):
+    from agentic_fx.store import plugin_deploy_ops as deploy_ops
+
+    def open_op(loop, ctx):
+        deploy_ops.insert_intent(
+            conn, op_kind="disable_symlink", name="alpha", from_kind="symlink",
+            to_kind="absent", from_target=f".versions/alpha/{'a' * 64}",
+            to_target=None, retired_path=None, subject_content_hash="c" * 64,
+            subject_artifact_hash="a" * 64, target_content_hash=None,
+            target_artifact_hash=None, approval_id=None, revoke=False,
+            revoke_row_id=None, force=False, actor="t", now=NOW)
+    return open_op
+
+
+def test_an_unreadable_deployed_state_does_not_count_a_same_name_archive_row(
+        improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+    _decided_row(conn, name="cand", logic_hash=_hash_of(PY_X),
+                 outcome="approved")
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand", before_commit=_open_deploy_op(conn))
+    _, payload = _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+    assert "quality_matches" not in payload
+
+
+def test_an_unreadable_deployed_state_does_not_count_a_family_redirect_row(
+        improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+    _decided_row(conn, name="past", logic_hash=_hash_of(PY_X),
+                 outcome="family_redirect", family_key=FAMILY)
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand", before_commit=_open_deploy_op(conn))
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+
+
+def test_an_unreadable_deployed_state_still_compares_another_names_archive_row(
+        improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+    _decided_row(conn, name="cand", logic_hash=_hash_of(PY_X),
+                 outcome="approved")
+    _decided_row(conn, name="past", logic_hash=_hash_of(PY_X),
+                 outcome="approved")
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand", before_commit=_open_deploy_op(conn))
+    _expect_warned(
+        conn, ctx, seeded, "comparison_unavailable", "duplicate_logic",
+        matches=[{"kind": "logic", "source": "archive", "name": "past"}])
+
+
+def _example_population(name, logic_hash):
+    return quality.Population(
+        entries=[quality.IdentityEntry(
+            "example", name, "strategy", logic_hash, None)], attempted=1)
+
+
+def test_a_live_read_failure_still_compares_the_examples_logic(improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+
+    def broken(plugins_root):
+        raise quality.LiveStateUnreadable("live_symlink_not_canonical:alpha")
+
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand",
+        extra=[patch.object(quality, "load_live_deployed", broken),
+               patch.object(quality, "load_examples",
+                            lambda d: _example_population(
+                                "ex", _hash_of(PY_X)))])
+    _expect_warned(
+        conn, ctx, seeded, "comparison_unavailable", "duplicate_logic",
+        matches=[{"kind": "logic", "source": "example", "name": "ex"}])
+
+
+def test_an_examples_read_failure_still_compares_the_deployed_logic_and_family(
+        improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+    deployed = quality.Population(
+        entries=[_deployed("alpha", logic_hash=_hash_of(PY_X), family=FAMILY)],
+        attempted=1)
+
+    def broken(examples_dir):
+        raise PermissionError(13, "denied")
+
+    loop, ctx, seeded = _run_strategy(
+        app, root, "cand",
+        extra=[patch.object(quality, "load_live_deployed",
+                            lambda root_: (deployed, {})),
+               patch.object(quality, "load_examples", broken),
+               _family_patch(FAMILY)])
+    _expect_warned(
+        conn, ctx, seeded, "comparison_unavailable", "duplicate_logic",
+        "family_match",
+        matches=[{"kind": "logic", "source": "deployed", "name": "alpha"},
+                 {"kind": "family", "source": "deployed", "name": "alpha"}])

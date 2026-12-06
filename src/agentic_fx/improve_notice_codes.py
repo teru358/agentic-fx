@@ -202,8 +202,8 @@ INDICATOR_PAYLOAD_WARNING_CODES = (
 AGENT_WARNING_CODES = ("indicator_duplicate", *QUALITY_WARNING_CODES)
 
 # 承認詳細に出す警告文。語 -> 1 行の固定文で、表示の 4 面 (CLI / 対話シェル / ops
-# client / web) が同じ表を読む。web は別 package なので同じ表を写して持ち、test が
-# 突き合わせる。数値 (相関値・出力値) は文に入れない。
+# client / web) が同じ表を読む。web は daemon が組んだ `gate_lines` を表示するだけで、
+# 表の写しは持たない。数値 (相関値・出力値) は文に入れない。
 INDICATOR_WARNING_TEXT = {
     "scale_dependent":
         "警告: 価格または出来高のスケールに依存する出力 (別銘柄で挙動が変わる可能性)",

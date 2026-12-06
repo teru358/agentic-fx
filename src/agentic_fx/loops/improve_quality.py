@@ -58,11 +58,18 @@ class FilePopulation:
     """配備済みと example (ファイルから作る側)。配備ガードを排他で持った状態で
     組み立てる。配備済みは `plugins/` の live の状態そのもの。
     `live_state` は名前ごとの live の姿 (symlink の指す先の文字列 / "plain")。
-    `unavailable` は組み立て自体が失敗したときの理由 (空でなければ比較不能)。"""
+    `deployed_unavailable`・`examples_unavailable` は、その側の組み立てが失敗した
+    ときの理由 (空でなければその側は比較不能)。片側の失敗でもう一方は使える。"""
     deployed: Population
     examples: Population
-    unavailable: str | None = None
+    deployed_unavailable: str | None = None
+    examples_unavailable: str | None = None
     live_state: dict | None = None
+
+    @property
+    def unavailable(self) -> str | None:
+        """どちらかの側が使えないときの最初の理由。"""
+        return self.deployed_unavailable or self.examples_unavailable
 
 
 class LiveStateUnreadable(Exception):
@@ -122,17 +129,22 @@ def load_live_deployed(plugins_root: Path) -> tuple[Population, dict]:
 
 def load_file_population(plugins_root: Path, examples_dir: Path | None
                          ) -> FilePopulation:
-    """ファイルの読込が失敗しても例外にせず、`unavailable` に理由を残す
-    (比較できないものを「母集団が空」と取り違えない)。"""
+    """ファイルの読込が失敗しても例外にせず、側ごとに理由を残す (比較できない
+    ものを「母集団が空」と取り違えない)。deployed と example は独立に読む。"""
+    deployed, state, deployed_reason = Population(), None, None
     try:
         deployed, state = load_live_deployed(plugins_root)
-        return FilePopulation(
-            deployed=deployed, examples=load_examples(examples_dir),
-            live_state=state)
     except Exception as exc:
-        return FilePopulation(
-            deployed=Population(), examples=Population(),
-            unavailable=f"file_population_read_failed:{type(exc).__name__}")
+        deployed_reason = f"file_population_read_failed:{type(exc).__name__}"
+    examples, examples_reason = Population(), None
+    try:
+        examples = load_examples(examples_dir)
+    except Exception as exc:
+        examples_reason = f"file_population_read_failed:{type(exc).__name__}"
+    return FilePopulation(
+        deployed=deployed, examples=examples,
+        deployed_unavailable=deployed_reason,
+        examples_unavailable=examples_reason, live_state=state)
 
 
 def load_examples(examples_dir: Path | None) -> Population:
@@ -251,11 +263,14 @@ def base_unavailable(*populations: Population) -> bool:
 
 
 def find_duplicate_logic(*, name: str, kind: str | None = None, logic_hash: str,
-                         populations: Iterable[Population]
+                         populations: Iterable[Population],
+                         deployed_known: bool = True
                          ) -> IdentityEntry | None:
     """別名の配備済み・example・却下済み・降格済みなどとロジックが一致する
     最初の行。配備済みの同名旧版 (と、その版として承認された台帳の行) との
-    一致は更新なので数えない。"""
+    一致は更新なので数えない。`deployed_known` が偽 (配備の母集団を読めない)
+    のときは、更新かどうかの判別が配備情報に依存する台帳の行 (候補と同名の行、
+    仮説族の誘導で降格した行) を比べない。"""
     populations = list(populations)
     deployed_entries = [
         entry for population in populations for entry in population.entries
@@ -264,6 +279,9 @@ def find_duplicate_logic(*, name: str, kind: str | None = None, logic_hash: str,
     for population in populations:
         for entry in population.entries:
             if entry.logic_hash != logic_hash:
+                continue
+            if not deployed_known and entry.source == "archive" and (
+                    entry.name == name or entry.outcome == "family_redirect"):
                 continue
             if (entry.source == "archive" and entry.outcome == "family_redirect"
                     and entry.family_key is not None and any(
