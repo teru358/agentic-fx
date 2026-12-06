@@ -188,7 +188,16 @@ def _main(args_list: list[str]) -> int:
     head, _ = _split_prefix(args_list)
     if args_list[head:head + 1] == ["ctl"]:
         # client は .env も設定の dotenv も読まない。--as を含む残りの引数は client が読む。
+        from agentic_fx.ops.client import ClientError, parse as ctl_parse, _split_principal
         from agentic_fx.ops.client import main as ctl_main
+        try:
+            _, ctl_tokens = _split_principal(args_list[head + 1:])
+            answers_help = bool(ctl_tokens) and ctl_parse(ctl_tokens).name in ("help", "help_all")
+        except ClientError:
+            answers_help = False
+        if answers_help:
+            # help は daemon にも settings にも触れない。root が不正でも引ける。
+            return ctl_main(args_list[head + 1:], root=Path.cwd())
         try:
             ctl_root = resolve_root(args_list, os.environ, Path.cwd())
         except RootError as error:

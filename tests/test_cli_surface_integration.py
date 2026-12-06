@@ -822,6 +822,33 @@ def test_the_help_commands_answer_before_the_root_is_resolved(capsys, tmp_path, 
     assert not (tmp_path / "data").exists()
 
 
+@pytest.mark.parametrize("ctl_argv", [
+    ["help"], ["-h"], ["--help"], ["help", "all"],
+    ["--as", "operator", "help"], ["--as", "approver", "help", "all"], ["--as=approver", "--help"],
+])
+@pytest.mark.parametrize("root_source", ["env", "option"])
+def test_the_ctl_help_answers_with_an_unusable_root(ctl_argv, root_source, capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    missing = str(tmp_path / "no-such-directory")
+    prefix = []
+    if root_source == "env":
+        monkeypatch.setenv("AFX_ROOT", missing)
+    else:
+        monkeypatch.delenv("AFX_ROOT", raising=False)
+        prefix = ["--root", missing]
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("help must not touch the daemon or the settings")
+
+    monkeypatch.setattr("agentic_fx.ops.client.ApiClient", refuse)
+    monkeypatch.setattr("agentic_fx.config.load_settings", refuse)
+    assert entry_main([*prefix, "ctl", *ctl_argv]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == "" and captured.out
+    assert not (tmp_path / "data").exists()
+
+
 def test_help_with_an_unknown_topic_is_a_plain_usage_error(capsys):
     with pytest.raises(SystemExit) as exited:
         entry_main(["help", "everything"])
