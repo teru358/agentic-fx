@@ -68,16 +68,6 @@ class AliasRecord:
     parser_alias: str
 
 
-@dataclass(frozen=True, slots=True)
-class CompatibilityRecord:
-    usage: str
-    canonical_usage: str | None
-    deprecated_since: str
-    remove_in: str
-    message: str
-    rejects: bool = False
-
-
 _VERSION = re.compile(
     r"(?P<release>\d+(?:\.\d+)*)(?:\.?(?:a|b|c|rc|alpha|beta|pre|preview|dev|post)\d*)*",
     re.ASCII)
@@ -393,42 +383,16 @@ def _with_aliases(records: tuple[CommandRecord, ...],
 COMMANDS: tuple[CommandRecord, ...] = _with_aliases(_BASE_COMMANDS, ALIASES)
 
 
-COMPATIBILITY_RECORDS: tuple[CompatibilityRecord, ...] = (
-    CompatibilityRecord(
-        "afx improve …",
-        "afx check backend --backend <name> [--provider chatgpt]",
-        "0.2.0",
-        "0.3.0",
-        "afx improve verify-backend は廃止されました。afx check backend --backend <name> "
-        "[--provider chatgpt] を使ってください。",
-        rejects=True,
-    ),
-    CompatibilityRecord(
-        "afx ops <enable|disable|status> <bot|web|notify> …",
-        "afx ops <bot|web|notify> <enable|disable|status> …",
-        "0.2.0",
-        "0.3.0",
-        "afx ops <verb> <feature> は旧形です。afx ops <feature> <verb> を使ってください。"
-        "この形は 0.3.0 で削除します。",
-    ),
-)
-
-
 def validate_compatibility_versions(
         package_version: str,
-        compatibility: tuple[CompatibilityRecord, ...] | None = None,
         commands: tuple[CommandRecord, ...] | None = None,
         shell_lifecycle: ShellLifecycle | None = None) -> None:
     """Reject metadata that survives past its promised removal release."""
     current = version_tuple(package_version)
-    compatibility = COMPATIBILITY_RECORDS if compatibility is None else compatibility
     commands = COMMANDS if commands is None else commands
     shell_lifecycle = SHELL_LIFECYCLE if shell_lifecycle is None else shell_lifecycle
     if current >= version_tuple(shell_lifecycle.remove_in):
         raise ValueError("expired compatibility record: shell")
-    for record in compatibility:
-        if current >= version_tuple(record.remove_in):
-            raise ValueError(f"expired compatibility record: {record.usage}")
     for command in commands:
         if command.remove_in is not None and current >= version_tuple(command.remove_in):
             raise ValueError(f"expired compatibility record: {command.usage}")
@@ -575,12 +539,10 @@ class SurfaceRenderer:
 
     def __init__(self, records: tuple[CommandRecord, ...] = COMMANDS,
                  parents: tuple[ParentRecord, ...] = PARENTS,
-                 compatibility: tuple[CompatibilityRecord, ...] = COMPATIBILITY_RECORDS,
                  shell_lifecycle: ShellLifecycle = SHELL_LIFECYCLE) -> None:
         _validate_records(records)
         self._records = records
         self._parents = {parent.command: parent for parent in parents}
-        self._compatibility = compatibility
         self._shell_lifecycle = shell_lifecycle
         self._visible = tuple(record for record in records
                               if record.exposed and not record.planned)
@@ -704,11 +666,7 @@ class SurfaceRenderer:
                     f" {_labels(record)} {record.summary}{suffix}")
             if web is not None:
                 lines.append(f"  afx ops web reconfigure         {_labels(web)} {web.summary} (別名 reconf)")
-            legacy = next((item for item in self._compatibility if not item.rejects), None)
-            if legacy is None:
-                return "\n".join(lines)
-            return "\n".join(lines + ["", "旧形 `afx ops enable|disable|status <feature>` は "
-                                      f"{legacy.deprecated_since} だけ受け付け、{legacy.remove_in} で削除する。"])
+            return "\n".join(lines)
         records = self._children(command)
         if not records:
             return ""
@@ -716,12 +674,6 @@ class SurfaceRenderer:
         for record in records:
             suffix = f" ({record.condition})" if record.condition else ""
             lines.append(f"  {record.usage}  {_labels(record)} {record.summary}{suffix}")
-        legacy = [item for item in self._compatibility
-                  if not item.rejects and item.usage.startswith(f"afx {command} ")]
-        if legacy:
-            lines.append("")
-            lines.extend(f"旧形 `{item.usage}` は {item.deprecated_since} だけ受け付け、"
-                         f"{item.remove_in} で削除する。" for item in legacy)
         return "\n".join(lines)
 
     def render_ctl_help(self) -> str:

@@ -125,7 +125,8 @@ def test_ops_marker_rejection_prints_owner_and_recovery(tmp_path, monkeypatch, c
     assert capsys.readouterr().err == "afx ops: marker_foreign (path=/x feature=web)\n"
 
 
-def test_ops_legacy_shape_normalizes_after_multiple_daemon_prefixes(tmp_path, monkeypatch, capsys):
+def test_ops_old_word_order_is_an_argparse_error_after_multiple_daemon_prefixes(
+        tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     seen: list[tuple[str, str]] = []
 
@@ -134,9 +135,12 @@ def test_ops_legacy_shape_normalizes_after_multiple_daemon_prefixes(tmp_path, mo
         return 0
 
     monkeypatch.setattr("agentic_fx.ops_setup.stages.run_ops_command", run)
-    assert main(["--daemon", "--daemon", "ops", "status", "web"]) == 0
-    assert seen == [("status", "web")]
-    assert "afx ops status web は旧形です。afx ops web status を使ってください。" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        main(["--daemon", "--daemon", "ops", "status", "web"])
+    assert exc.value.code == 2
+    assert seen == []
+    err = capsys.readouterr().err
+    assert "invalid choice: 'status'" in err and "旧形" not in err
 
 
 def test_ops_reconf_dispatches_the_web_reconfigure_handler(tmp_path, monkeypatch):
@@ -152,16 +156,17 @@ def test_ops_reconf_dispatches_the_web_reconfigure_handler(tmp_path, monkeypatch
     assert seen == [(tmp_path, "web")]
 
 
-def test_expired_compatibility_does_not_intercept_improve(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("argv", [["improve"], ["improve", "verify-backend", "--backend", "local"]])
+def test_improve_is_a_plain_argparse_error(tmp_path, monkeypatch, capsys, argv):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", lambda _name: "0.3.0")
     with pytest.raises(SystemExit) as exc:
-        main(["improve"])
+        main(argv)
     assert exc.value.code == 2
-    assert "廃止されました" not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "invalid choice: 'improve'" in err and "廃止されました" not in err
 
 
-# --- 新旧 `afx ops` 語順の同一性 (shim) -----------------------------------
+# --- `afx ops` の語順と別名 -----------------------------------
 
 _FEATURES = ("bot", "web", "notify")
 _VERBS = ("enable", "disable", "status")
@@ -202,55 +207,29 @@ def _ops_spies(monkeypatch):
     return calls, namespaces
 
 
-def _legacy_message(verb: str, feature: str) -> str:
-    return (f"afx ops {verb} {feature} は旧形です。afx ops {feature} {verb} を使ってください。"
-            "この形は 0.3.0 で削除します。")
-
-
 @pytest.mark.parametrize("daemon", [0, 1, 2])
 @pytest.mark.parametrize("verb", _VERBS)
 @pytest.mark.parametrize("feature", _FEATURES)
-def test_legacy_ops_shape_runs_the_same_handler_as_the_new_shape(
+def test_the_new_word_order_dispatches_and_the_old_one_is_rejected_without_a_notice(
         tmp_path, monkeypatch, capsys, feature, verb, daemon):
     monkeypatch.chdir(tmp_path)
     prefix = ["--daemon"] * daemon
     calls, namespaces = _ops_spies(monkeypatch)
 
-    new_rc = main(prefix + ["ops", feature, verb])
-    new = (list(calls), namespaces[-1].daemon, capsys.readouterr())
-    calls.clear()
-    old_rc = main(prefix + ["ops", verb, feature])
-    old = (list(calls), namespaces[-1].daemon, capsys.readouterr())
-
-    assert new[0] == [(verb, tmp_path, feature)]
-    assert old[0] == new[0]
-    assert new_rc == old_rc == _RC[verb]
-    assert old[1] == new[1] == bool(daemon)
-    assert new[2].err == "" and new[2].out == ""
-    assert old[2].err == _legacy_message(verb, feature) + "\n"
-    assert old[2].out == ""
-
-
-@pytest.mark.parametrize("daemon", [0, 1, 2])
-@pytest.mark.parametrize("argv, verb", [
-    (["ops", "enable"], "enable"),
-    (["ops", "disable"], "disable"),
-    (["ops", "status"], "status"),
-    (["ops", "enable", "invalid"], "enable"),
-    (["ops", "status", "reconf"], "status"),
-    (["ops", "disable", "Web"], "disable"),
-])
-def test_legacy_ops_shape_without_a_valid_feature_is_rc2_with_no_dispatch(
-        tmp_path, monkeypatch, capsys, argv, verb, daemon):
-    monkeypatch.chdir(tmp_path)
-    calls, namespaces = _ops_spies(monkeypatch)
-
-    assert main(["--daemon"] * daemon + argv) == 2
-
+    assert main(prefix + ["ops", feature, verb]) == _RC[verb]
+    assert calls == [(verb, tmp_path, feature)]
+    assert namespaces[-1].daemon is bool(daemon)
     captured = capsys.readouterr()
-    assert calls == [] and namespaces == []
-    assert captured.out == ""
-    assert captured.err == _legacy_message(verb, "<bot|web|notify>") + "\n"
+    assert captured.err == "" and captured.out == ""
+
+    calls.clear()
+    with pytest.raises(SystemExit) as exc:
+        main(prefix + ["ops", verb, feature])
+    assert exc.value.code == 2
+    assert calls == []
+    captured = capsys.readouterr()
+    assert f"invalid choice: '{verb}'" in captured.err
+    assert "旧形" not in captured.err and captured.out == ""
 
 
 @pytest.mark.parametrize("argv", [["ops"], ["ops", "bogus"], ["ops", "bot"], ["ops", "bot", "bogus"]])
@@ -299,6 +278,17 @@ def test_bot_and_notify_reject_both_reconfigure_spellings_as_typed(
     assert "旧形です" not in err
 
 
+@pytest.mark.parametrize("spelling", ["reconfigure", "reconf"])
+def test_web_reconfigure_option_errors_get_the_same_short_message_for_both_spellings(
+        tmp_path, monkeypatch, capsys, spelling):
+    monkeypatch.chdir(tmp_path)
+    calls, _namespaces = _ops_spies(monkeypatch)
+    assert main(["ops", "web", spelling, "--no-such-option"]) == 2
+    captured = capsys.readouterr()
+    assert captured.err == "afx ops: setup_input_required\n"
+    assert calls == []
+
+
 def test_web_reconfigure_on_a_web_that_is_not_enabled_is_refused_without_a_write(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert main(["ops", "web", "reconfigure", "--non-interactive", "--config-file", "x",
@@ -315,48 +305,6 @@ def test_the_help_describes_the_web_reconfigure_command(capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "reconfigure" in out and "未実装" not in out
-
-
-def test_expired_ops_legacy_shape_is_left_to_argparse(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", lambda _name: "0.3.0")
-    calls, _namespaces = _ops_spies(monkeypatch)
-    with pytest.raises(SystemExit) as exc:
-        main(["ops", "enable", "web"])
-    assert exc.value.code == 2
-    assert calls == []
-    assert "旧形です" not in capsys.readouterr().err
-
-
-def test_a_missing_installed_version_keeps_the_ops_legacy_shape_working(tmp_path, monkeypatch, capsys):
-    import importlib.metadata
-    monkeypatch.chdir(tmp_path)
-
-    def missing(_name):
-        raise importlib.metadata.PackageNotFoundError("agentic-fx")
-
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", missing)
-    calls, _namespaces = _ops_spies(monkeypatch)
-    assert main(["ops", "status", "web"]) == _RC["status"]
-    assert calls == [("status", tmp_path, "web")]
-    assert capsys.readouterr().err == _legacy_message("status", "web") + "\n"
-
-
-def test_the_version_is_not_looked_up_for_commands_the_shim_does_not_touch(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-
-    def forbidden(_name):
-        raise AssertionError("version consulted")
-
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", forbidden)
-    calls, _namespaces = _ops_spies(monkeypatch)
-    assert main(["ops", "bot", "status"]) == _RC["status"]
-    assert main(["ops", "web", "reconf"]) == _RC["reconfigure"]
-    with pytest.raises(SystemExit) as exc:
-        main(["check", "backend"])
-    assert exc.value.code == 2
-    assert [call[0] for call in calls] == ["status", "reconfigure"]
-    assert "version consulted" not in capsys.readouterr().err
 
 
 # --- 稼働中 daemon への enable (CLI 経由) ------------------------------------

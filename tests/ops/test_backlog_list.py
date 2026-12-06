@@ -345,4 +345,4 @@ def test_unknown_via_alias_warns_without_traceback(tmp_path):
     err, out = io.StringIO(), io.StringIO()
     assert client.Runner(_StubApi(tmp_path, []), stdin=io.StringIO(), stdout=out,
                          stderr=err).run(op) == client.RC_OK
-    assert "`afx ctl no such alias` は旧名です。`afx ctl help` で正式名を確かめてください。" in err.getvalue()
+    assert "`afx ctl no such alias` は旧名です。`afx ctl help all` で正式名を確かめてください。" in err.getvalue()

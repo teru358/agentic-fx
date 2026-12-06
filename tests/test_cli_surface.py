@@ -30,10 +30,10 @@ def test_compatibility_expiry_uses_integer_version_tuples():
     from agentic_fx import cli_surface
 
     assert cli_surface.version_tuple("0.10.0") > cli_surface.version_tuple("0.3.0")
-    assert {record.remove_in for record in cli_surface.COMPATIBILITY_RECORDS} == {"0.3.0"}
+    assert not hasattr(cli_surface, "COMPATIBILITY_RECORDS")
     cli_surface.validate_compatibility_versions("0.2.999")
     with pytest.raises(ValueError, match="expired compatibility record"):
-        cli_surface.validate_compatibility_versions("0.3.0")
+        cli_surface.validate_compatibility_versions("1.0.0")
 
 
 def test_shell_stop_is_an_unclassified_change_record():
@@ -237,7 +237,7 @@ def test_every_node_with_children_has_parser_help():
             assert r.render_epilog(node), node
 
 
-def test_alias_and_compatibility_text_is_pinned():
+def test_alias_table_is_pinned():
     assert [(a.usage, a.canonical_usage, a.parser_alias) for a in cli_surface.ALIASES] == [
         ("afx ctl improve add <idea>", "afx ctl backlog add <idea>", "improve add"),
         ("afx ops web reconf", "afx ops web reconfigure", "reconf"),
@@ -248,19 +248,6 @@ def test_alias_and_compatibility_text_is_pinned():
         ("afx ctl approval <id>", "afx ctl approval show <id>", "approval <id>"),
         ("afx ctl retry <id>", "afx ctl approval retry <id>", "retry <id>"),
     ]
-    improve, ops = cli_surface.COMPATIBILITY_RECORDS
-    assert (improve.usage, improve.canonical_usage, improve.deprecated_since, improve.remove_in,
-            improve.rejects, improve.message) == (
-        "afx improve …", "afx check backend --backend <name> [--provider chatgpt]", "0.2.0",
-        "0.3.0", True,
-        "afx improve verify-backend は廃止されました。afx check backend --backend <name> "
-        "[--provider chatgpt] を使ってください。")
-    assert (ops.usage, ops.canonical_usage, ops.deprecated_since, ops.remove_in, ops.rejects,
-            ops.message) == (
-        "afx ops <enable|disable|status> <bot|web|notify> …",
-        "afx ops <bot|web|notify> <enable|disable|status> …", "0.2.0", "0.3.0", False,
-        "afx ops <verb> <feature> は旧形です。afx ops <feature> <verb> を使ってください。"
-        "この形は 0.3.0 で削除します。")
 
 
 def test_record_aliases_are_derived_from_the_alias_table_uniquely():
@@ -302,25 +289,23 @@ def test_lifecycle_and_classification_mutations_are_rejected():
 def test_package_version_is_below_every_removal_and_checked_by_the_validator():
     current = importlib.metadata.version("agentic-fx")
     cli_surface.validate_compatibility_versions(current)
-    removals = {r.remove_in for r in cli_surface.COMPATIBILITY_RECORDS} | {
-        r.remove_in for r in cli_surface.COMMANDS if r.remove_in}
-    assert removals == {"0.3.0", "1.0.0"}
+    removals = {r.remove_in for r in cli_surface.COMMANDS if r.remove_in}
+    assert removals == {"1.0.0"}
     for removal in removals:
         assert cli_surface.version_tuple(current) < cli_surface.version_tuple(removal)
     with pytest.raises(ValueError, match="expired compatibility record: shell"):
-        cli_surface.validate_compatibility_versions("1.0.0", compatibility=())
+        cli_surface.validate_compatibility_versions("1.0.0")
 
 
 def test_package_version_reaches_every_deprecated_since():
     current = cli_surface.version_tuple(importlib.metadata.version("agentic-fx"))
-    since = {r.deprecated_since for r in cli_surface.COMPATIBILITY_RECORDS} | {
-        r.deprecated_since for r in cli_surface.COMMANDS if r.deprecated_since}
+    since = {r.deprecated_since for r in cli_surface.COMMANDS if r.deprecated_since}
     assert since == {"0.2.0"}
     assert all(current >= cli_surface.version_tuple(value) for value in since)
 
 
-def test_version_expiry_pin_rejects_the_next_compatibility_release(monkeypatch):
-    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "0.3.0")
+def test_version_expiry_pin_rejects_the_shell_removal_release(monkeypatch):
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "1.0.0")
     with pytest.raises(ValueError, match="expired compatibility record"):
         cli_surface.validate_compatibility_versions(importlib.metadata.version("agentic-fx"))
 
@@ -342,9 +327,9 @@ def test_shell_lifecycle_has_one_owner():
         text.splitlines()[-1])
     with pytest.raises(ValueError, match="expired compatibility record: shell"):
         cli_surface.validate_compatibility_versions(
-            "2.0.0", compatibility=(), commands=(), shell_lifecycle=cli_surface.SHELL_LIFECYCLE)
+            "2.0.0", commands=(), shell_lifecycle=cli_surface.SHELL_LIFECYCLE)
     cli_surface.validate_compatibility_versions(
-        "1.5.0", compatibility=(), commands=(), shell_lifecycle=moved)
+        "1.5.0", commands=(), shell_lifecycle=moved)
 
 
 def test_shell_advertises_the_canonical_backlog_add_form():
@@ -411,8 +396,7 @@ def test_every_visible_leaf_resolves_exactly_once_in_epilogs():
     lines = epilog.splitlines()
     assert lines[0] == "操作:"
     assert [line.split()[3] for line in lines[1:5]] == ["enable", "disable", "status", "reconfigure"]
-    assert lines[-1] == ("旧形 `afx ops enable|disable|status <feature>` は 0.2.0 だけ"
-                         "受け付け、0.3.0 で削除する。")
+    assert len(lines) == 5
     assert "afx improve" not in epilog
     for record in _all_exposed():
         if record.planned:
@@ -464,7 +448,7 @@ def test_version_tuple_rejects_malformed_values(value):
 
 def test_release_candidate_of_a_removal_release_is_expired():
     with pytest.raises(ValueError, match="expired compatibility record"):
-        cli_surface.validate_compatibility_versions("0.3.0rc1")
+        cli_surface.validate_compatibility_versions("1.0.0rc1")
 
 
 def test_ctl_help_keeps_the_placeholder_for_groups_without_ctl_records():

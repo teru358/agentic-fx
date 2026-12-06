@@ -76,8 +76,6 @@ options:
   afx ops <feature> disable       [変更] daemon を止めずに無効化する
   afx ops <feature> status        [読取] durable stage を表示する
   afx ops web reconfigure         [変更] afx に触れずに設定を変える (別名 reconf)
-
-旧形 `afx ops enable|disable|status <feature>` は 0.2.0 だけ受け付け、0.3.0 で削除する。
 """
 
 NEWS_HELP = """usage: afx news [-h] {list,add,enable,disable,test} ...
@@ -186,7 +184,8 @@ positional arguments:
   {enable,disable,reconfigure,status}
     enable              [変更] 有効化する (必要時だけ daemon を一時停止して再開)
     disable             [変更] daemon を止めずに無効化する
-    reconfigure         [変更] afx に触れずに設定を変える (別名 reconf)
+    reconfigure (reconf)
+                        [変更] afx に触れずに設定を変える (別名 reconf)
     status              [読取] durable stage を表示する
 
 options:
@@ -456,9 +455,8 @@ def test_top_overview_survives_an_empty_record_set():
         assert row.split() == [*group.value.split(), "—", "—"]
 
 
-def test_ops_epilog_omits_the_legacy_paragraph_without_a_legacy_record():
-    renderer = cli_surface.SurfaceRenderer(compatibility=())
-    epilog = renderer.render_epilog("ops")
+def test_ops_epilog_has_no_legacy_paragraph():
+    epilog = cli_surface.render_epilog("ops")
     assert epilog.startswith("操作:")
     assert "旧形" not in epilog
 
@@ -506,10 +504,13 @@ def test_ctl_usage_error_prints_the_help_without_a_traceback(capsys, tmp_path, m
 
 # --- ops <feature> reconfigure: the parser and the old spelling share one table ---
 
-def test_reconfigure_registration_and_old_spelling_follow_the_same_records(monkeypatch, capsys):
+def test_reconfigure_registration_and_its_alias_follow_the_same_records(monkeypatch, capsys):
     choices = "{enable,disable,reconfigure,status}"
     assert choices not in _captured_help(["ops", "bot", "--help"], capsys)
-    assert entry._shim_argv(["ops", "bot", "reconf"], 0) == (["ops", "bot", "reconf"], None)
+    with pytest.raises(SystemExit) as exc:
+        entry_main(["ops", "bot", "reconf"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'reconf'" in capsys.readouterr().err
 
     bot = next(r for r in entry.COMMANDS if r.command == "ops bot reconfigure")
     enabled = dataclasses.replace(bot, implemented=True, exposed=True)
@@ -517,7 +518,13 @@ def test_reconfigure_registration_and_old_spelling_follow_the_same_records(monke
         enabled if r is bot else r for r in entry.COMMANDS))
 
     assert choices in _captured_help(["ops", "bot", "--help"], capsys)
-    assert entry._shim_argv(["ops", "bot", "reconf"], 0) == (["ops", "bot", "reconfigure"], None)
+    assert "reconf," not in _captured_help(["ops", "bot", "--help"], capsys).split("\n\n")[0]
+    seen = []
+    monkeypatch.setattr(entry, "_web_options", lambda _args: None)
+    monkeypatch.setattr("agentic_fx.ops_setup.reconfigure.run_ops_reconfigure",
+                        lambda root, feature, **_kw: seen.append(feature) or 0)
+    assert entry_main(["ops", "bot", "reconf"]) == 0
+    assert seen == ["bot"]
     assert "{enable,disable,status}" in _captured_help(["ops", "notify", "--help"], capsys)
 
 

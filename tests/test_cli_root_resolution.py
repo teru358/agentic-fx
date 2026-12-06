@@ -213,14 +213,20 @@ def test_the_ctl_route_gets_the_same_head_and_root_for_every_prefix_order(tmp_pa
 
 
 @pytest.mark.parametrize("prefix", [["--daemon", "--root", "R"], ["--root", "R", "--daemon"]])
-def test_the_compatibility_shim_counts_the_root_option_as_a_prefix(prefix, capsys):
+def test_the_root_option_counts_as_a_prefix_and_the_old_ops_order_is_rejected(
+        prefix, tmp_path, capsys):
     head, _ = entry._split_prefix([*prefix, "ops", "enable", "web"])
     assert head == 3
-    normalized, rc = entry._shim_argv([*prefix, "ops", "enable", "web"], head)
-    assert rc is None
-    assert normalized == [*prefix, "ops", "web", "enable"]
-    capsys.readouterr()
-    assert entry._shim_argv([*prefix, "improve"], head)[1] == 2
+    (tmp_path / "R").mkdir()
+    argv = [token.replace("R", str(tmp_path / "R")) for token in prefix]
+    with pytest.raises(SystemExit) as exc:
+        entry.main([*argv, "ops", "enable", "web"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'enable'" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        entry.main([*argv, "improve"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'improve'" in capsys.readouterr().err
 
 
 def test_the_interactive_ops_probe_uses_the_given_root(tmp_path, monkeypatch):

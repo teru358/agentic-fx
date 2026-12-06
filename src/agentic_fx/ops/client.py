@@ -1312,7 +1312,7 @@ class Runner:
             alias = by_alias.get(op.via_alias)
             old = f"afx ctl {op.via_alias}"
             if alias is None:
-                self.warn(f"`{old}` は旧名です。`afx ctl help` で正式名を確かめてください。")
+                self.warn(f"`{old}` は旧名です。`afx ctl help all` で正式名を確かめてください。")
             else:
                 canonical = alias.canonical_usage.split(" <", 1)[0]
                 self.warn(f"`{old}` は旧名です。`{canonical}` を使ってください。")
