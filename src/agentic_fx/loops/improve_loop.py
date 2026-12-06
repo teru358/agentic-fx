@@ -2334,7 +2334,7 @@ class ImproveLoop:
             report = indicator_pipeline.run_fixture_stage(
                 meta, settings=self._settings, data_dir=self._root / "data",
                 deployed_metas=deployed_indicators, pending=pending,
-                mode="warn",
+                mode=indicator_duplicate_mode or "warn",
                 static_warnings=static.warnings)
             if not report.ok:
                 found = {"report_detail": report.detail,
