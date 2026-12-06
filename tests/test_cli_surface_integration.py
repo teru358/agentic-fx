@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 import dataclasses
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -856,6 +857,40 @@ def test_help_with_an_unknown_topic_is_a_plain_usage_error(capsys):
     assert "invalid choice: 'everything'" in capsys.readouterr().err
 
 
+_ALTERNATION = re.compile(r"^[^\s|<\[]+(\|[^\s|<\[]+)+$")
+
+
+def _expand_alternatives(text: str) -> list[str]:
+    """`reject|reopen|note <id>` を `reject <id>` / `reopen <id>` / `note <id>` へ展開する。"""
+    expanded = [[]]
+    for token in text.split():
+        options = token.split("|") if _ALTERNATION.match(token) else [token]
+        expanded = [done + [option] for done in expanded for option in options]
+    return [" ".join(tokens) for tokens in expanded]
+
+
+def _local_help_probe(record, capsys) -> list[tuple[list[str], str]]:
+    """記録の command 部分 (`<a|b>` は展開) を辿った下位 help の出力を返す。"""
+    words: list[str] = []
+    for token in record.usage.removeprefix("afx ").split():
+        if token.startswith(("[", "-")) or token == "\u2026":
+            break
+        if token.startswith("<"):
+            if "|" not in token:
+                break
+            words.append(token)
+            continue
+        words.append(token)
+    paths = [[]]
+    for word in words:
+        options = word.strip("<>").split("|") if word.startswith("<") else [word]
+        paths = [path + [option] for path in paths for option in options]
+    outputs = []
+    for path in paths:
+        outputs.append((path, _captured_help([*path, "--help"], capsys)))
+    return outputs
+
+
 def test_the_full_help_lists_every_published_record_without_fixing_a_count(capsys):
     assert entry_main(["help", "all"]) == 0
     top = capsys.readouterr().out
@@ -863,15 +898,38 @@ def test_the_full_help_lists_every_published_record_without_fixing_a_count(capsy
     for record in published:
         if record.lane is cli_surface.Lane.LOCAL:
             assert record.command.split()[0] in top, record.usage
+
+
+def test_every_local_record_is_found_in_the_help_of_its_own_command(capsys):
+    published = [r for r in cli_surface.COMMANDS
+                 if r.exposed and not r.planned and r.lane is cli_surface.Lane.LOCAL]
+    assert published
+    for record in published:
+        for path, output in _local_help_probe(record, capsys):
+            assert output.startswith(f"usage: afx {' '.join(path)}"), (record.usage, path)
+            for flag in re.findall(r"--[a-z][a-z0-9-]*", record.usage):
+                assert flag in output, (record.usage, flag)
+
+
+def test_every_ctl_record_syntax_is_found_in_the_full_ctl_help(capsys):
     assert entry_main(["ctl", "help", "all"]) == 0
     ctl = capsys.readouterr().out
     for group in cli_surface.Group:
         assert f"{group.value}:" in ctl
     assert "互換名:" in ctl
+    segments = [part.strip() for line in ctl.splitlines() for part in line.split(" / ")]
+    reachable = {syntax for segment in segments for syntax in _expand_alternatives(segment)}
+    published = [r for r in cli_surface.COMMANDS
+                 if r.exposed and not r.planned and r.lane is cli_surface.Lane.CTL and r.group is not None]
+    assert published
     for record in published:
-        if record.lane is cli_surface.Lane.CTL and record.group is not None:
-            first = (record.ctl_text or record.usage.removeprefix("afx ctl ")).split()[0]
-            assert first in ctl, record.usage
+        text = record.ctl_text or record.usage.removeprefix("afx ctl ")
+        if record.ctl_fold == "cover":
+            assert any(text in syntax for syntax in reachable), record.usage
+        else:
+            assert text in ctl, record.usage
+        if record.ctl_fold == "join":
+            assert any(syntax.endswith(text) for syntax in reachable), record.usage
 
 
 def test_the_ctl_fold_survives_the_daily_help_columns():
