@@ -1,7 +1,7 @@
 # agentic-fx 設計の正本
 
-版: C4  
-日付: 2026-12-05  
+版: C5  
+日付: 2026-12-06  
 状態: 改訂案・実装済みを意味しない  
 対象: Python による paper 運用と、その取引判断・改善・操作・保存
 
@@ -853,6 +853,7 @@ help・example の整理を無関係な schema 全面変更に広げない。
 | `datafeed.yfinance.bridge_url`、`datafeed.twelvedata.bridge_url` | 対応取得経路で使わない（§7.1） |
 | `news.cleanup_hours`、`analysis.max_gap_pct` | 読み手がない |
 | `improve.max_new_backlog_per_mission`、`worker.shutdown_join_timeout_sec` | 実動作へ反映されない |
+| `improve.indicator_duplicate_mode`、`improve.baseline_gate` | 類似性・基準線比較の enforce 廃止（§9.2） |
 
 `discord.webhook_url` の維持は §13.4、`history_sync.auto_enabled` の実制御への統合と保護用回復取得の独立は §7.4 に従う。
 
@@ -1001,3 +1002,4 @@ backend・model の変更は job として受け付け、役割の許可範囲�
 | 2026-12-05 | C2 | R3：対応表を archive 索引へ移設、§16・履歴を圧縮 | 規則を保持して正本を800行以内にする | §0、§16、付録 A〜B | — |
 | 2026-12-05 | C3 | X1：期限以前の定義と期限時点の価格 (open)、11-13 維持の記録、索引語、1 文 1 行 | 境界の読み方で決済価格が変わる問題と読みやすさ | §7.3、§16、付録 A | — |
 | 2026-12-05 | C4 | 12件の書き漏れを製品規則・開発規約へ仕分け、製品規則を補足。C3 の圧縮で落ちた 11-08 の「loopback か HTTPS」を §13.3 に戻す | 費用・換算・改善・再読込・導入・保持の抜けを埋め、重複処理と人の定型操作を減らす | §4.2〜4.3、§6.1、§7.1、§8.1〜8.4、§9.2、§13.3、§14、§15.1〜15.2 | — |
+| 2026-12-06 | C5 | B3：indicator の出力完全一致も警告 (§9.2 の適用、2026-10-31 indicator 重複 gate の裁定 J4〜J6 を上書き)。enforce を失う設定 2 キーを廃止キー表へ (除去は B2) | 完全コピー以外の一致で拒否しない規則を indicator にも揃える | §9.2、§14 | — |

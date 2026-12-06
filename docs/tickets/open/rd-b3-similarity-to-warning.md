@@ -34,6 +34,15 @@ related: []
 
 ## 処置案・裁定
 
+2026-12-06 利用者承認 (設計 C1、sol レビュー 2 周)。正本 C5 (§9.2・§14)。
+
+- 拒否を残すのは完全コピー (noop_copy: docstring を除いた AST + pin を除く config の一致)、床、同名更新の tf・pairs 変更、土台の解決不能、staging の欠落、承認時の配備照合だけ。
+- 警告へ: 論理一致・同族・成績一致 (observation への降格をやめ承認依頼へ)、indicator の出力完全一致 (2026-10-31 の裁定 J4〜J6 を上書き)・単調変換・承認時の再判定、同名の配備版に劣る (baseline enforce)、比較用の読取失敗 (`comparison_unavailable`)、indicator 比較相手の fixture 構築失敗 (`duplicate_unavailable`、全 lane)。
+- 比較は早期 return せず累積し、警告コードは固定語彙を重複除去で全部保存。照合先は `quality_matches` (最大 16 行 + 省略件数) として `gate_lines` 経由で人間の承認画面にだけ出す。
+- agent には `approval_pending:<id>;warn=<要素>,…` の厳密な文法で警告コードを返し、投影は許可集合と配備名照合で絞る。論理一致・成績一致の照合先を agent に渡さない遮断は不変。
+- 旧 outcome・旧 last_result の行は読めるまま、DB schema は変えない。
+- 設定 `improve.indicator_duplicate_mode`・`improve.baseline_gate` は B2 の移行で除去。B3 では `enforce` を読んだら起動時に設定警告を出す。
+
 ## 修正内容
 
 ## 経緯
