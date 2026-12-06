@@ -34,24 +34,21 @@ def _shape(snap):
             for r in snap.rows]
 
 
-# --- shadow は enforce と同形で、却下しない ----------------------------------------
+# --- enforce は shadow と同じに読まれ、どちらも却下しない -------------------------------
 
-def test_shadow_records_the_same_rows_as_enforce_but_does_not_reject(tmp_path):
+def test_enforce_is_read_like_shadow_and_neither_rejects(tmp_path):
     enforce, deployed, _ = bw.run_scenario(
         tmp_path / "enforce", _same("a"), mode="enforce")
     shadow, deployed2, _ = bw.run_scenario(
         tmp_path / "shadow", _same("a"), mode="shadow")
     assert deployed == deployed2
-    # enforce は却下、shadow は同じ値で承認へ進む
-    assert enforce.notice == ("gate_failed", "not_improved")
-    assert enforce.approvals == []
-    assert shadow.notice == ("submitted", None)
-    assert len(shadow.approvals) == 1
-    # 行・比較値・activity は同形 (mode と outcome の語だけが違う)
+    for snap in (enforce, shadow):
+        assert snap.notice == ("submitted", None)
+        assert len(snap.approvals) == 1
+    # 行・比較値・activity は同形 (mode の語だけが違う)
     assert _shape(shadow) == _shape(enforce)
-    assert {r["mission_outcome"] for r in _baseline_rows(shadow)} == {"approval"}
-    assert {r["mission_outcome"] for r in _baseline_rows(enforce)} \
-        == {"not_improved"}
+    for snap in (enforce, shadow):
+        assert {r["mission_outcome"] for r in _baseline_rows(snap)} == {"approval"}
     comparison = shadow.approvals[0]["baseline"]["comparison"]
     assert comparison["mode"] == "shadow"
     assert (comparison["verdict"], comparison["reason"]) == (
@@ -76,17 +73,17 @@ def test_the_mode_is_fixed_when_the_mission_starts(tmp_path):
                 world.settings.improve.baseline_gate = mode
             return hook
 
-        # shadow で始めた mission は、途中で enforce に変わっても却下されない
         first = bw.run_manual(world, _same("a"), after_stage=flip_to("enforce"))
         a = bw.snapshot(world, first)
         assert world.settings.improve.baseline_gate == "enforce"
         assert a.notice == ("submitted", None), a.notice
         assert "mode=shadow result=not_improved" in _compare_line(a)
-        # 次の mission は enforce で始まり、途中で shadow に戻っても却下される
+        # 次の mission は enforce で始まり、途中で shadow に戻っても記録の mode は
+        # 始めた時の値で、却下はされない
         second = bw.run_manual(world, _same("b"), after_stage=flip_to("shadow"))
         b = bw.snapshot(world, second)
         assert world.settings.improve.baseline_gate == "shadow"
-        assert b.notice == ("gate_failed", "not_improved"), b.notice
+        assert b.notice == ("submitted", None), b.notice
         assert [l for l in b.activity if "\tbaseline_compare\t" in l
                 and f"mission={second} " in l and "mode=enforce" in l]
 
@@ -152,7 +149,7 @@ def test_a_replay_inside_the_limit_is_not_cut_and_measures_the_real_cost(
     assert [c["scope"] for c in replay] == ["in_sample", "holdout"]
     assert all(c["raised"] is None for c in replay)
     assert sum(c["seconds"] for c in replay) < 300 / 2     # 既定の上限の半分以内
-    assert snap.approvals == [] and snap.notice == ("gate_failed", "not_improved")
+    assert len(snap.approvals) == 1 and snap.notice == ("submitted", None)
 
 
 # --- 予算 ----------------------------------------------------------------------------
