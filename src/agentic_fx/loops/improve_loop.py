@@ -389,12 +389,9 @@ class _FinalCandidate:
 
 @dataclass(frozen=True)
 class _DuplicateDemotion:
-    """/code-review 2 周目 CR1 是正 (2026-09-12): `_finalize_success` の
-    質検査 (§A) が既承認候補との metrics 一致を見つけたときに返す降格通知。
-    `_finalize_success` は自分では observation 経路を呼ばない (内側 tx を
-    rollback した直後は呼び出し元の `commit()` が持つ `report_path`/
-    `artifact` 変数を書き換える立場にないため) — `commit()` が戻り値で
-    受け取り、`_finalize_report_or_observation` へルーティングする。"""
+    """質検査 (段 M) が承認依頼のある過去の候補と成績の一致を見つけたときの
+    照合先。候補は拒否せず、承認依頼の警告 `duplicate_metrics` と人間専用の
+    照合行 (content_hash・pair) に使う。"""
     content_hash: str
     pair: str
 
@@ -2480,7 +2477,7 @@ class ImproveLoop:
         (gate 通過後・approval 提出前) に挟む質検査。候補の
         `(trades, pf, avg_r)` が既存の承認済み candidate 行と一致すれば、
         一致した行の `content_hash` を返す (呼び出し元はこれを
-        `duplicate_metrics_of:<hash>` として観測降格の note に使う)。
+        成績一致の警告と照合行に使う)。
         一致が無ければ `None`。
 
         `content_hash` (候補自身の hash) はこの検査の比較には使わない —
@@ -3499,10 +3496,11 @@ class ImproveLoop:
                           ) -> _QualityVerdict | None:
         """10.10 Step 3: Tx-2 本体 (台帳→gate→approval→finish)。
 
-        戻り値: 質検査 (段 L・F・M) が候補を降格・拒否したときは
-        `_QualityVerdict` を返す (この場合、内側 tx は既に rollback 済み
-        — 呼び出し元 `commit()` が observation 経路へ再ルートする)。通常の
-        approval 終端では `None` を返す。
+        戻り値: 質検査 (段 L・F・M) が比較の根拠を作れず候補を拒否したとき
+        (`gate_failed`) は `_QualityVerdict` を返す (この場合、内側 tx は既に
+        rollback 済み — 呼び出し元 `commit()` が observation 経路へ再ルート
+        する)。類似・比較不能の警告は承認依頼に載せて進み、approval 終端では
+        `None` を返す。
 
         `file_quality=False` は配備済み・example のファイルを比較対象にしない
         単体テスト用の明示指定 (段 M だけを行う)。実 run は常に True。"""
@@ -4209,7 +4207,7 @@ class ImproveLoop:
                     gate_rows=tuple(gate_rows), ctx=ctx,
                     tool_calls=tool_calls, final_candidate=final_candidate)
                 if demotion is not None:
-                    # `_finalize_success` が質検査で降格・拒否を決め、内側 tx を
+                    # `_finalize_success` が質検査で拒否を決め、内側 tx を
                     # rollback 済み (何も永続化していない) — observation 経路へ
                     # 再ルートする。全 pair 分の gate 行 (in_sample/holdout とも)
                     # を mission_outcome='observation' で残す。降格の細部は
@@ -4353,7 +4351,7 @@ class ImproveLoop:
         """承認申請を出さない経路の Tx-2 + finish。
 
         /code-review 2 周目 CR3 是正 (2026-09-12): `gate_rows` (既定 ()) —
-        質検査 (CR1) で observation へ降格した strategy 候補は、gate が
+        質検査で拒否 (`gate_failed`) した strategy 候補は、gate が
         実際に計測した in_sample/holdout の成績行 (全 pair 分、一致しな
         かった pair も含む) を失わずに残す。`_finalize_gate_failed` と
         同じく `_persist_gate_rows(..., mission_outcome='observation')` を
