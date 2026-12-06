@@ -54,6 +54,8 @@ def test_the_non_interactive_branch_still_reaches_the_plain_init(tmp_path, monke
 
 
 def test_the_help_describes_the_interactive_default(capsys):
+    assert entry.main(["help", "all"]) == 0
+    assert "初期設定 (対話。`--non-interactive` で従来の非対話)" in capsys.readouterr().out
     with pytest.raises(SystemExit):
-        entry.main(["--help"])
+        entry.main(["init", "--help"])
     assert "初期設定 (対話。`--non-interactive` で従来の非対話)" in capsys.readouterr().out
