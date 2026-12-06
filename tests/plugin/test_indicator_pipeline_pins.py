@@ -48,13 +48,13 @@ def stage(tmp_path, monkeypatch, outputs, *, name="cand", deployed=(),
 
 # --- warning / similar_to の整形 -------------------------------------------------
 
-def test_clean_warnings_caps_at_eight_dedupes_and_drops_foreign_words():
-    assert len(VOCAB) >= 9
-    out = pipeline._clean_warnings(["bogus", VOCAB[0], VOCAB[0], *VOCAB[1:9], "x"])
-    assert out == tuple(VOCAB[:8])
+def test_clean_warnings_keeps_the_whole_vocabulary_dedupes_and_drops_foreign_words():
+    out = pipeline._clean_warnings(["bogus", VOCAB[0], VOCAB[0], *VOCAB[1:], "x"])
+    assert out == tuple(VOCAB)
     assert pipeline._clean_warnings(VOCAB[:7]) == tuple(VOCAB[:7])
-    assert pipeline._clean_warnings(VOCAB[:8]) == tuple(VOCAB[:8])
-    assert pipeline.MAX_WARNINGS == 8 and pipeline.MAX_SIMILAR == 3
+    assert pipeline.MAX_WARNINGS == len(codes.INDICATOR_PAYLOAD_WARNING_CODES)
+    assert pipeline.MAX_SIMILAR == 3
+    assert {"indicator_duplicate", *codes.QUALITY_WARNING_CODES} <= set(VOCAB)
 
 
 def test_payload_fields_have_exactly_the_documented_keys_and_copy_rows():
@@ -88,15 +88,16 @@ def test_merge_warnings_ignores_an_old_value_that_is_not_a_list(old):
     assert pipeline.merge_warnings(old, ["sparse_output"]) == ["sparse_output"]
 
 
-def test_merge_warnings_caps_at_eight_dropping_the_oldest_first():
+def test_merge_warnings_keeps_every_old_word_up_to_the_whole_vocabulary():
     out = pipeline.merge_warnings(VOCAB[:6], VOCAB[6:10])
-    assert out == VOCAB[6:10] + VOCAB[:4]
+    assert out == VOCAB[6:10] + VOCAB[:6]
+    assert pipeline.merge_warnings(VOCAB[1:], VOCAB[:1]) == VOCAB
 
 
-def test_merge_warnings_keeps_a_new_word_when_eight_old_ones_are_stored():
-    old = [w for w in VOCAB if w != "duplicate_at_approve"][:8]
+def test_merge_warnings_keeps_a_new_word_when_every_other_old_word_is_stored():
+    old = [w for w in VOCAB if w != "duplicate_at_approve"]
     out = pipeline.merge_warnings(old, ["duplicate_at_approve"])
-    assert out == ["duplicate_at_approve"] + old[:7]
+    assert out == ["duplicate_at_approve"] + old
 
 
 def test_merge_similar_orders_by_kind_strength_and_keeps_three():
@@ -132,13 +133,6 @@ def test_merge_similar_drops_duplicates_and_malformed_rows():
 @pytest.mark.parametrize("old", [None, "x", {"a": 1}, 5])
 def test_merge_similar_ignores_an_old_value_that_is_not_a_list(old):
     assert pipeline.merge_similar(old, [_row("a", "similar")]) == [_row("a", "similar")]
-
-
-def test_effective_mode_only_softens_bless():
-    assert pipeline.effective_mode("bless", "enforce") == "warn"
-    assert pipeline.effective_mode("submit", "enforce") == "enforce"
-    assert pipeline.effective_mode("loop", "enforce") == "enforce"
-    assert pipeline.effective_mode("loop", "warn") == "warn"
 
 
 # --- 静的検査 -------------------------------------------------------------------
@@ -269,7 +263,7 @@ def _fail_get_or_build(monkeypatch, exc, *, only_hash=None):
 @pytest.mark.parametrize("exc", [
     cache.IndicatorCacheLockTimeout("t"), cache.IndicatorCacheError("e"),
     OSError("o"), ValueError("v")])
-def test_a_deployed_cache_failure_is_retryable_in_the_loop_and_a_warning_in_bless(
+def test_a_deployed_cache_failure_is_a_warning_in_every_lane(
         tmp_path, monkeypatch, exc):
     deployed = [_meta(tmp_path, "rsi", "a")]
     outputs = {"cand": fakes.ratio, "rsi": fakes.price_diff}
@@ -277,12 +271,10 @@ def test_a_deployed_cache_failure_is_retryable_in_the_loop_and_a_warning_in_bles
     _fail_get_or_build(monkeypatch, exc, only_hash="a" * 64)
     kwargs = dict(settings=SETTINGS, data_dir=tmp_path / "data",
                   deployed_metas=deployed, pending=[], mode="warn")
-    with pytest.raises(pipeline.IndicatorGateUnavailable) as raised:
-        pipeline.run_fixture_stage(_meta(tmp_path, "cand", "c"), lane="loop", **kwargs)
-    assert str(raised.value) == "fixture_cache_unavailable"
-    report = pipeline.run_fixture_stage(
-        _meta(tmp_path, "cand", "c"), lane="bless", **kwargs)
-    assert report.ok and "duplicate_unavailable" in report.warnings
+    for lane in ("loop", "submit", "bless"):
+        report = pipeline.run_fixture_stage(
+            _meta(tmp_path, "cand", "c"), lane=lane, **kwargs)
+        assert report.ok and "duplicate_unavailable" in report.warnings
 
 
 def test_a_foreign_exception_while_building_a_deployed_cache_propagates(
@@ -517,18 +509,19 @@ def _twin_setup(tmp_path, monkeypatch, twin_fn, candidate_fn=fakes.ratio):
     return payload, [_meta(tmp_path, "twin", "b")]
 
 
-def test_rejudge_enforce_refuses_an_exact_twin(tmp_path, monkeypatch):
+def test_rejudge_enforce_warns_about_an_exact_twin_without_refusing(tmp_path, monkeypatch):
     payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.ratio)
     result = _rejudge(tmp_path, payload, deployed, mode="enforce")
-    assert result.rejected_code == "duplicate_at_approve" and result.changed
+    assert result.changed
     assert result.similar_to == (_row("twin", "duplicate"),)
     assert result.warnings == ("duplicate_at_approve",)
 
 
-def test_rejudge_enforce_refuses_a_monotone_twin_on_its_own(tmp_path, monkeypatch):
+def test_rejudge_enforce_warns_about_a_monotone_twin_without_refusing(tmp_path, monkeypatch):
     payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.affine_of_ratio)
     result = _rejudge(tmp_path, payload, deployed, mode="enforce")
-    assert result.rejected_code == "duplicate_at_approve"
+    assert result.changed
+    assert result.warnings == ("duplicate_at_approve", "indicator_monotone_duplicate")
     assert result.similar_to == (_row("twin", "monotone"),)
 
 
@@ -549,7 +542,7 @@ def test_rejudge_enforce_lets_a_merely_similar_twin_through(tmp_path, monkeypatc
 def test_rejudge_warn_updates_instead_of_refusing(tmp_path, monkeypatch):
     payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.ratio)
     result = _rejudge(tmp_path, payload, deployed, mode="warn")
-    assert result.rejected_code == "" and result.changed is True
+    assert result.changed is True
     assert result.warnings == ("duplicate_at_approve",)
     assert result.similar_to == (_row("twin", "duplicate"),)
 
@@ -557,7 +550,6 @@ def test_rejudge_warn_updates_instead_of_refusing(tmp_path, monkeypatch):
 def test_rejudge_warn_marks_a_monotone_twin_with_both_words(tmp_path, monkeypatch):
     payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.affine_of_ratio)
     result = _rejudge(tmp_path, payload, deployed, mode="warn")
-    assert result.rejected_code == ""
     assert result.warnings == ("duplicate_at_approve", "indicator_monotone_duplicate")
     assert result.similar_to == (_row("twin", "monotone"),)
 
@@ -612,7 +604,7 @@ def test_rejudge_ignores_a_payload_whose_fixture_cannot_be_rebuilt(
 
 
 @pytest.mark.parametrize("mode", ["warn", "enforce"])
-def test_rejudge_fails_retryably_when_the_sandbox_cannot_run_a_deployed_one(
+def test_rejudge_warns_when_the_sandbox_cannot_run_a_deployed_one(
         tmp_path, monkeypatch, mode):
     payload = _payload_after_submit(tmp_path, monkeypatch, {"cand": fakes.ratio})
     fakes.FakeProbe({"cand": fakes.ratio, "twin": fakes.ratio}).install(monkeypatch)
@@ -624,9 +616,8 @@ def test_rejudge_fails_retryably_when_the_sandbox_cannot_run_a_deployed_one(
         return real(meta, plugin_settings)
 
     monkeypatch.setattr(pipeline.probe_mod, "open_session", flaky)
-    with pytest.raises(pipeline.IndicatorGateUnavailable) as raised:
-        _rejudge(tmp_path, payload, [_meta(tmp_path, "twin", "b")], mode=mode)
-    assert str(raised.value) == "fixture_cache_unavailable"
+    result = _rejudge(tmp_path, payload, [_meta(tmp_path, "twin", "b")], mode=mode)
+    assert result.warnings == ("duplicate_unavailable",) and result.changed
 
 
 @pytest.mark.parametrize("mode", ["warn", "enforce"])
@@ -637,14 +628,14 @@ def test_rejudge_drops_a_deployed_one_whose_own_run_failed_and_warns(
                     fail_names=frozenset({"twin"})).install(monkeypatch)
     result = _rejudge(tmp_path, payload, [_meta(tmp_path, "twin", "b")], mode=mode)
     assert result.warnings == ("duplicate_unavailable",)
-    assert result.rejected_code == "" and result.changed
+    assert result.changed
     assert result.similar_to == ()
 
 
 @pytest.mark.parametrize("exc", [cache.IndicatorCacheLockTimeout("t"),
                                  cache.IndicatorCacheError("e"), OSError("o"),
                                  ValueError("v")])
-def test_rejudge_fails_retryably_on_any_cache_error_while_building(
+def test_rejudge_warns_on_any_cache_error_while_building_a_deployed_one(
         tmp_path, monkeypatch, exc):
     payload = _payload_after_submit(tmp_path, monkeypatch, {"cand": fakes.ratio})
     fakes.FakeProbe({"cand": fakes.ratio, "twin": fakes.ratio}).install(monkeypatch)
@@ -656,8 +647,8 @@ def test_rejudge_fails_retryably_on_any_cache_error_while_building(
         return real(data_dir, key, builder, **kw)
 
     monkeypatch.setattr(pipeline.cache, "get_or_build", wrapper)
-    with pytest.raises(pipeline.IndicatorGateUnavailable):
-        _rejudge(tmp_path, payload, [_meta(tmp_path, "twin", "b")], mode="warn")
+    result = _rejudge(tmp_path, payload, [_meta(tmp_path, "twin", "b")], mode="warn")
+    assert result.warnings == ("duplicate_unavailable",) and result.changed
 
 
 def test_rejudge_passes_the_threshold_mode_and_classes_to_the_comparison(
@@ -701,7 +692,9 @@ def test_only_the_very_same_submission_is_skipped_among_pending(tmp_path, monkey
     renamed_copy = ("pending-2", "c" * 64, "other")
     report = stage(tmp_path / "r", monkeypatch, {"cand": fakes.ratio},
                    pending=[renamed_copy])
-    assert (report.ok, report.code) == (False, "indicator_duplicate")
+    assert (report.ok, report.code) == (True, "")
+    assert report.warnings == ("indicator_duplicate",)
+    assert report.similar_to == ({"name": "pending-2", "column": "value", "kind": "duplicate"},)
 
 
 # --- 親専有の数値 ------------------------------------------------------------------
@@ -801,7 +794,7 @@ def test_a_dropped_partner_is_not_compared_so_the_candidate_passes_its_twin(
     assert report.ok and report.code == ""
 
 
-def test_an_environment_failure_of_a_deployed_indicator_stays_retryable_in_the_loop(
+def test_an_environment_failure_of_a_deployed_indicator_is_a_warning_in_the_loop(
         tmp_path, monkeypatch):
     deployed = [_meta(tmp_path, "rsi", "a")]
     fakes.FakeProbe({"cand": fakes.ratio, "rsi": fakes.ratio}).install(monkeypatch)
@@ -813,11 +806,11 @@ def test_an_environment_failure_of_a_deployed_indicator_stays_retryable_in_the_l
         return real(meta, plugin_settings)
 
     monkeypatch.setattr(pipeline.probe_mod, "open_session", flaky)
-    with pytest.raises(pipeline.IndicatorGateUnavailable):
-        pipeline.run_fixture_stage(
-            _meta(tmp_path, "cand", "c"), settings=SETTINGS,
-            data_dir=tmp_path / "data", deployed_metas=deployed, pending=[],
-            mode="warn", lane="loop")
+    report = pipeline.run_fixture_stage(
+        _meta(tmp_path, "cand", "c"), settings=SETTINGS,
+        data_dir=tmp_path / "data", deployed_metas=deployed, pending=[],
+        mode="warn", lane="loop")
+    assert report.ok and report.warnings == ("duplicate_unavailable",)
 
 
 def test_rejudge_skips_a_payload_of_another_fixture_generation(tmp_path, monkeypatch):

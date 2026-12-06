@@ -115,11 +115,6 @@ def merge_similar(old: Any, new: Sequence[dict[str, str]]) -> list[dict[str, str
     return rows[:MAX_SIMILAR]
 
 
-def effective_mode(lane: Lane, mode: str) -> str:
-    """bless never turns the monotone check into a rejection."""
-    return "warn" if lane == "bless" else mode
-
-
 # --- static checks -----------------------------------------------------------
 
 def _read_identity_texts(directory: Path) -> tuple[str, str] | None:
@@ -305,7 +300,6 @@ def run_fixture_stage(
     except (ValueError, KeyError, OSError) as exc:
         raise IndicatorGateUnavailable("fixture_data_unavailable") from exc
     wall_clock = settings.improve.indicator_fixture_wall_clock_max_sec
-    mode = effective_mode(lane, mode)
     base = dict(fixture_data_hash=data_hash, fixture_timeframe=timeframe)
     counter = [0]
 
@@ -365,8 +359,6 @@ def run_fixture_stage(
         try:
             others[other.name] = build_for(other).outputs
         except _BuildFailed as exc:
-            if exc.environment and lane != "bless":
-                raise IndicatorGateUnavailable("fixture_cache_unavailable") from None
             warnings.append(DUPLICATE_UNAVAILABLE)
             unavailable.append((other.name, exc.detail))
     for label, content_hash, pending_name in pending:
@@ -427,7 +419,6 @@ def _relation_detail(result: gate.CompareResult) -> str:
 class Rejudgement:
     warnings: tuple[str, ...] = ()
     similar_to: tuple[dict[str, str], ...] = ()
-    rejected_code: str = ""
     changed: bool = False
 
 
@@ -466,10 +457,8 @@ def rejudge_at_approval(
                 data_dir, cache.CacheKey(other.content_hash, data_hash, timeframe),
                 lambda other=other: _probe_entry(other, settings, bars, wall_clock),
                 counter).outputs
-        except _BuildFailed as exc:
-            if exc.environment:
-                raise IndicatorGateUnavailable("fixture_cache_unavailable") from None
-            dropped = True    # the partner's own run failed: leave it out
+        except _BuildFailed:
+            dropped = True    # the partner could not be run or cached: leave it out
     result = gate.compare_outputs(
         entry.outputs, others, mode=mode,
         similar_corr=settings.improve.indicator_similar_corr,
@@ -483,9 +472,6 @@ def rejudge_at_approval(
         warnings.append(DUPLICATE_AT_APPROVE)
     if any(row["kind"] == "monotone" for row in keep):
         warnings.append(gate.MONOTONE_DUPLICATE)
-    rejected = ""
-    if mode == "enforce" and (not result.ok or keep):
-        rejected = DUPLICATE_AT_APPROVE
     return Rejudgement(warnings=_clean_warnings(warnings),
                        similar_to=tuple(keep[:MAX_SIMILAR]),
-                       rejected_code=rejected, changed=bool(keep) or dropped)
+                       changed=bool(keep) or dropped)

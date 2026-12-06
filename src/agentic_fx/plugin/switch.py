@@ -1687,12 +1687,9 @@ def _rejudge_indicator_at_approval(conn: sqlite3.Connection, approval_id: int,
                                    payload: dict, *, settings,
                                    plugins_root: Path) -> dict:
     """配備の直前に、候補の probe 出力を今の配備済みに対して exact と単調変換だけ
-    再判定する。warn では承認画面の warning を更新し、enforce で新たに成立して
-    いれば `duplicate_at_approve` で拒否する。probe 出力の参照が無い旧 payload は
-    判定しない。"""
-    mode = indicator_pipeline.effective_mode(
-        "bless" if payload.get("gate_lane") == "bless" else "submit",
-        settings.improve.indicator_duplicate_mode)
+    再判定する。承認画面の warning を更新するだけで、拒否はしない。probe 出力の
+    参照が無い旧 payload は判定しない。"""
+    mode = settings.improve.indicator_duplicate_mode
     inventory = tools_plugin_loader.approved_plugins(
         conn, plugins_root, settings=settings)
     try:
@@ -1704,8 +1701,6 @@ def _rejudge_indicator_at_approval(conn: sqlite3.Connection, approval_id: int,
         raise ValueError("indicator_gate_unavailable") from exc
     if result is None:
         return payload
-    if result.rejected_code:
-        raise ValueError(result.rejected_code)
     if not result.changed:
         return payload
     updated = dict(payload)

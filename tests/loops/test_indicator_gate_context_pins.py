@@ -93,7 +93,9 @@ def test_the_payload_warning_vocabulary_is_the_documented_one():
         "scale_dependent", "indicator_monotone_duplicate", "indicator_similar",
         "indicator_output_overlap", "sparse_output", "output_constant_suspect",
         "legacy_symbol_name", "indicator_redefined", "duplicate_unavailable",
-        "symbol_in_name", "param_price_unit", "duplicate_at_approve"}
+        "symbol_in_name", "param_price_unit", "duplicate_at_approve",
+        "indicator_duplicate", "duplicate_logic", "duplicate_metrics",
+        "family_match", "comparison_unavailable"}
     assert "duplicate_at_approve" not in codes.INDICATOR_GATE_WARNING_CODES
     assert "duplicate_at_approve" not in codes.INDICATOR_LAST_RESULT_CODES
     assert codes.INDICATOR_GATE_WARNING_CODES <= codes.INDICATOR_PAYLOAD_WARNING_CODES
@@ -136,8 +138,8 @@ def test_the_example_settings_state_the_three_indicator_keys_explicitly():
 
 def test_the_prompt_keeps_the_deployed_family_instruction():
     text = improve_context.mission_template()
-    assert ("`deployed=yes` の族は別名の新規候補にせず、表示された配備名の更新として"
-            "扱ってください。") in text
+    assert ("`deployed=yes` の族は、別名の新規候補にするほか、表示された配備名の更新として"
+            "出すことも選べます。") in text
 
 
 def test_the_family_table_header_gains_a_relation_column_only_with_relations():

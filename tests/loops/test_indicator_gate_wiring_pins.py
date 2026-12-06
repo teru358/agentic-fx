@@ -386,17 +386,24 @@ def _candidate_row(conn, mission_id, name="cand"):
                 if r["name"] == name)
 
 
-def test_a_rejected_duplicate_leaves_the_deployed_partner_in_the_ledger_row(
+def test_a_duplicate_is_submitted_with_the_partner_in_the_ledger_row_and_a_warning(
         improve_env, monkeypatch):
+    from tests.loops.test_improve_candidate_ledger import _payload
     app, root = improve_env
     fakes.FakeProbe({"cand": fakes.ratio, "rsi": fakes.ratio}).install(monkeypatch)
     loop, ctx, _ = _run(
         app, root, _plugin_artifact("cand"), files=_indicator(),
         before_commit=lambda loop, ctx: _with_deployed(ctx, root, "rsi"))
-    assert _pair(app.conn_core, ctx.mission_id) == ("gate_failed", "indicator_duplicate")
+    assert _pair(app.conn_core, ctx.mission_id) == ("submitted", None)
     row = _candidate_row(app.conn_core, ctx.mission_id)
     assert row["relation"] == [{"kind": "duplicate", "name": "rsi"}]
-    assert row["outcome_class"] == "gate_failed"
+    assert row["outcome_class"] == "pending"
+    payload = _payload(app.conn_core)
+    assert payload["gate_warnings"] == ["indicator_duplicate"]
+    assert payload["similar_to"] == [
+        {"name": "rsi", "column": "value", "kind": "duplicate"}]
+    last = _backlog_last_result(app.conn_core, ctx.mission_id)["last_result"]
+    assert last.endswith(";warn=indicator_duplicate")
 
 
 def test_a_passing_candidate_with_a_monotone_twin_records_it_and_the_warning(
@@ -418,12 +425,12 @@ def test_a_passing_candidate_with_a_monotone_twin_records_it_and_the_warning(
 
 # --- 数値は親専有レポートにだけ ------------------------------------------------------------
 
-def test_the_numbers_reach_the_parent_only_report_and_no_agent_surface(
+def test_no_number_of_a_monotone_twin_reaches_an_agent_surface(
         improve_env, monkeypatch):
     import json
-    import re
     from datetime import datetime, timezone
     from agentic_fx.loops import improve_context
+    from tests.loops.test_improve_candidate_ledger import _payload
     app, root = improve_env
     fakes.FakeProbe({"cand": fakes.ratio, "rsi": fakes.affine_of_ratio}
                     ).install(monkeypatch)
@@ -435,14 +442,8 @@ def test_the_numbers_reach_the_parent_only_report_and_no_agent_surface(
     loop, ctx, _ = _run(app, root, _plugin_artifact("cand"),
                         files=_indicator(), before_commit=setup)
     conn = app.conn_core
-    assert _pair(conn, ctx.mission_id) == (
-        "gate_failed", "indicator_monotone_duplicate")
-    (report,) = (root / "data" / "improve_reports").glob("improve-*.md")
-    found = re.search(
-        r"- monotone: rsi\.value \(column=value level_spearman=(\d\.\d{4}) "
-        r"diff_spearman=(\d\.\d{4})\)", report.read_text())
-    assert found, report.read_text()
-    numbers = set(found.groups())
+    assert _pair(conn, ctx.mission_id) == ("submitted", None)
+    assert _payload(conn)["gate_warnings"] == ["indicator_monotone_duplicate"]
     last = _backlog_last_result(conn, ctx.mission_id)["last_result"]
     data = improve_context.build_improve_context(
         conn, settings=app.settings,
@@ -453,10 +454,9 @@ def test_the_numbers_reach_the_parent_only_report_and_no_agent_surface(
                 improve_context.render_family_attempts(section),
                 json.dumps(_candidate_row(conn, ctx.mission_id)["relation"])]
     for text in surfaces:
-        for number in numbers:
-            assert number not in text
-    assert last == "observation:gate_failed:indicator_monotone_duplicate" or \
-        last == "indicator_monotone_duplicate"
+        assert "level_spearman" not in text and "diff_spearman" not in text
+        assert "1.0000" not in text
+    assert last.startswith("approval_pending:") and ";warn=" not in last
 
 
 def test_the_contract_classifier_rejects_a_strategy_declaring_an_untradable_pair(loop_min):

@@ -1,11 +1,13 @@
 """質検査 (段 L・F・M) を `commit()` の終端まで通した振る舞い。
 
-優先順位 (noop_copy > 床 > duplicate_logic > 仮説族 > duplicate_metrics)、
-一般更新と pin 再ロックの区別、仮説族の検出属性、失敗の 3 分類を見る。
+noop_copy と床は拒否のまま、ロジック一致・仮説族一致・成績一致は承認依頼の
+警告と照合先になる。一般更新と pin 再ロックの区別、比較不能の扱い、agent 面に
+照合先を出さないことを見る。
 E2E の足場は `test_improve_candidate_ledger` を再利用する。"""
 from __future__ import annotations
 
 import dataclasses
+import json
 import shutil
 import sqlite3
 from pathlib import Path
@@ -162,6 +164,21 @@ def _activity(root):
     return (root / "logs" / "activity.log").read_text(encoding="utf-8")
 
 
+def _expect_warned(conn, ctx, seeded, *words, matches=None):
+    """承認依頼まで進み、payload の警告が `words` (この順) になっている。"""
+    row = _expect_rows(conn, ctx, seeded, "pending")
+    payload = _payload(conn)
+    assert payload["gate_warnings"] == list(words)
+    if matches is not None:
+        assert payload["quality_matches"] == matches
+    return row, payload
+
+
+def _approval_id(conn):
+    return conn.execute(
+        "SELECT MAX(id) FROM approval_requests").fetchone()[0]
+
+
 def _final(conn, ctx, seeded):
     rows = [r for r in _rows(conn, ctx.mission_id) if r["id"] not in seeded]
     assert len(rows) == 1
@@ -207,20 +224,23 @@ def test_ac8_i_noop_copy_wins_over_logic_and_family_matches(improve_env):
 @pytest.mark.parametrize("outcome", [
     "rejected_by_human", "duplicate_metrics", "duplicate_logic",
     "family_redirect"])
-def test_ac8_iii_ac12_logic_match_with_a_past_candidate_is_rejected_whatever_the_metrics(
+def test_ac8_iii_ac12_logic_match_with_a_past_candidate_is_a_warning_whatever_the_metrics(
         improve_env, outcome):
     app, root = improve_env
     conn = app.conn_core
     _decided_row(conn, name="past", logic_hash=_hash_of(PY_X), outcome=outcome)
     loop, ctx, seeded = _run_strategy(
         app, root, "cand", metrics=METRICS_2, extra=[])
-    row = _expect_rows(conn, ctx, seeded, "duplicate_logic")
-    assert row["archive_path"] is None and row["quality_flags"] == []
-    assert _approval_count(conn) == 0
-    assert _last_result(conn) == DUPLICATE_LAST_RESULT
+    row, payload = _expect_warned(
+        conn, ctx, seeded, "duplicate_logic",
+        matches=[{"kind": "logic", "source": "archive", "name": "past"}])
+    assert row["quality_flags"] == []
+    assert _approval_count(conn) == 1
+    assert _last_result(conn) == (
+        f"approval_pending:{_approval_id(conn)};warn=duplicate_logic")
 
 
-def test_ac8_iii_logic_match_with_an_example_is_rejected(improve_env):
+def test_ac8_iii_logic_match_with_an_example_is_a_warning(improve_env):
     app, root = improve_env
     conn = app.conn_core
     example = root / "docs" / "examples" / "plugins" / "hold_example"
@@ -230,29 +250,39 @@ def test_ac8_iii_logic_match_with_an_example_is_rejected(improve_env):
         PY_X.replace("e2e fixture always holds", "another explanation"))
     (example / "config.yaml").write_text(_PASSING_STRATEGY_CONFIG)
     loop, ctx, seeded = _run_strategy(app, root, "cand")
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
-    assert _last_result(conn) == DUPLICATE_LAST_RESULT
+    _expect_warned(
+        conn, ctx, seeded, "duplicate_logic",
+        matches=[{"kind": "logic", "source": "example",
+                  "name": "hold_example"}])
 
 
-def test_ac8_iii_logic_match_with_a_deployed_other_name_is_rejected(improve_env):
+def test_ac8_iii_logic_match_with_a_deployed_other_name_is_a_warning(improve_env):
     app, root = improve_env
     conn = app.conn_core
     deployed = _deployed("alpha", logic_hash=_hash_of(PY_X))
     loop, ctx, seeded = _run_strategy(
         app, root, "cand", extra=[_population_patch(deployed=[deployed])])
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
-    assert "matched=deployed:alpha" in _activity(root)
+    _expect_warned(
+        conn, ctx, seeded, "duplicate_logic",
+        matches=[{"kind": "logic", "source": "deployed", "name": "alpha"}])
+    assert "quality_matched" in _activity(root)
 
 
-def test_ac8_iv_duplicate_logic_wins_over_family(improve_env):
+def test_ac8_iv_logic_and_family_matches_are_both_recorded(improve_env):
     app, root = improve_env
     conn = app.conn_core
     deployed = _deployed("alpha", logic_hash=_hash_of(PY_X), family=FAMILY)
     loop, ctx, seeded = _run_strategy(
         app, root, "cand",
         extra=[_population_patch(deployed=[deployed]), _family_patch(FAMILY)])
-    row = _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    row, _ = _expect_warned(
+        conn, ctx, seeded, "duplicate_logic", "family_match",
+        matches=[{"kind": "logic", "source": "deployed", "name": "alpha"},
+                 {"kind": "family", "source": "deployed", "name": "alpha"}])
     assert row["quality_flags"] == []
+    assert _last_result(conn) == (
+        f"approval_pending:{_approval_id(conn)};"
+        "warn=duplicate_logic,family_match:alpha")
 
 
 def test_ac8_v_unprofitable_wins_over_duplicate_logic(improve_env):
@@ -265,23 +295,26 @@ def test_ac8_v_unprofitable_wins_over_duplicate_logic(improve_env):
     _expect_rows(conn, ctx, seeded, "unprofitable")
 
 
-def test_ac8_vi_same_metrics_with_a_different_structure_is_duplicate_metrics(
+def test_ac8_vi_same_metrics_with_a_different_structure_is_a_metrics_warning(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
     _run_strategy(app, root, "conv_a", py=PY_X)
     loop, ctx, seeded = _run_strategy(app, root, "conv_b", py=PY_Y)
-    _expect_rows(conn, ctx, seeded, "duplicate_metrics")
-    assert _approval_count(conn) == 1
+    _, payload = _expect_warned(conn, ctx, seeded, "duplicate_metrics")
+    (match,) = payload["quality_matches"]
+    assert match["kind"] == "metrics" and match["source"] == "archive"
+    assert match["pair"] == "USDJPY" and len(match["content_hash"]) == 64
+    assert _approval_count(conn) == 2
 
 
 def test_ac8_a_metrics_match_does_not_hide_a_logic_match(improve_env):
-    """同じ成績かつ同じロジックなら、先に当たる段 L が決める。"""
+    """同じ成績かつ同じロジックなら、どちらの警告も残る。"""
     app, root = improve_env
     conn = app.conn_core
     _run_strategy(app, root, "conv_a", py=PY_X)
     loop, ctx, seeded = _run_strategy(app, root, "conv_b", py=PY_X)
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(conn, ctx, seeded, "duplicate_logic", "duplicate_metrics")
 
 
 # --- AC-12 / AC-20 母集団 -----------------------------------------------------
@@ -338,7 +371,7 @@ def test_ac9_same_name_update_with_the_same_logic_is_not_a_duplicate_logic(
     assert row["quality_flags"] == []
 
 
-def test_ac9_same_name_update_with_the_same_metrics_is_duplicate_metrics(
+def test_ac9_same_name_update_with_the_same_metrics_is_a_metrics_warning(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
@@ -352,7 +385,7 @@ def test_ac9_same_name_update_with_the_same_metrics_is_duplicate_metrics(
     loop, ctx, seeded = _run_strategy(
         app, root, "cand", idea="second idea for cand",
         extra=[_population_patch(deployed=[deployed])])
-    _expect_rows(conn, ctx, seeded, "duplicate_metrics")
+    _expect_warned(conn, ctx, seeded, "duplicate_metrics")
 
 
 def test_ac9_same_name_update_with_different_metrics_reaches_approval(
@@ -378,7 +411,7 @@ def test_ac9_the_same_name_exception_needs_the_name_to_be_deployed(improve_env):
     _decided_row(conn, name="cand", logic_hash=_hash_of(PY_X),
                  outcome="approved")
     loop, ctx, seeded = _run_strategy(app, root, "cand", metrics=METRICS_2)
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(conn, ctx, seeded, "duplicate_logic")
 
 
 # --- AC-10 pin 再ロックは一般更新と別のケース --------------------------------
@@ -388,7 +421,7 @@ def test_ac10_relock_resubmission_passes_l_and_f_by_the_ordinary_rule_and_m_keep
     """段 L・F は `is_relock_transition` を呼ばない (呼ぶのは段 M の既存の
     再ロック例外だけ)。同名の再ロックはロジックが変わらないので、一般更新の
     規則で L・F を通り、M では自分の旧版との成績一致が再ロックとして許される。
-    別名で同じ中身を出すと、再ロックの例外を流用せず duplicate_logic。"""
+    別名で同じ中身を出すと、再ロックの例外を流用せず duplicate_logic の警告。"""
     import sys
 
     from tests.fixtures import indicator_wiring as fx
@@ -431,19 +464,22 @@ def test_ac10_relock_resubmission_passes_l_and_f_by_the_ordinary_rule_and_m_keep
             file_population=file_population, inventory=inventory,
             staging_dir=staging)
         assert general.outcome is None and general.flags == ()
+        assert general.warnings == () and general.matches == ()
         renamed = loop._check_candidate_quality(
             conn, dict(payload, name="rsi_pullback_copy"),
             candidate=candidate("rsi_pullback_copy"), mission_id=1,
             file_population=file_population, inventory=inventory,
             staging_dir=staging)
-    assert renamed.outcome == "duplicate_logic"
+    assert renamed.outcome is None
+    assert renamed.warnings == (
+        "duplicate_logic", "family_match", "duplicate_metrics")
     assert set(callers) == {"_check_duplicate_metrics_for_approval"}
     assert candidate_dir.is_dir()
 
 
 # --- AC-11 仮説族 ------------------------------------------------------------
 
-def test_family_of_a_deployed_other_name_is_redirected_without_submission(
+def test_family_of_a_deployed_other_name_is_submitted_with_a_family_warning(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
@@ -451,18 +487,19 @@ def test_family_of_a_deployed_other_name_is_redirected_without_submission(
     loop, ctx, seeded = _run_strategy(
         app, root, "cand",
         extra=[_population_patch(deployed=[deployed]), _family_patch(FAMILY)])
-    row = _expect_rows(conn, ctx, seeded, "family_redirect")
+    row, _ = _expect_warned(
+        conn, ctx, seeded, "family_match",
+        matches=[{"kind": "family", "source": "deployed", "name": "alpha"}])
     assert row["quality_flags"] == []
-    assert _approval_count(conn) == 0
+    assert _approval_count(conn) == 1
     results = conn.execute(
         "SELECT last_result FROM improvement_backlog "
         "WHERE last_result IS NOT NULL").fetchall()
     assert [result[0] for result in results] == [
-        family_redirect_last_result("alpha")]
+        f"approval_pending:{_approval_id(conn)};warn=family_match:alpha"]
     activity = _activity(root)
-    assert "quality_demoted" in activity
-    assert "matched=deployed:alpha" in activity
-    assert f"family_key={FAMILY}" in activity
+    assert "quality_warned" in activity and "warnings=family_match" in activity
+    assert "quality_matched" in activity and "name=alpha" in activity
 
 
 def test_same_name_family_is_submitted_as_an_update(improve_env):
@@ -477,27 +514,33 @@ def test_same_name_family_is_submitted_as_an_update(improve_env):
     assert _approval_count(conn) == 1
 
 
-def test_family_redirect_allows_the_deployed_name_but_not_another_alias(
+def test_family_match_ignores_the_deployed_name_but_not_another_alias(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
     deployed = _deployed("alpha", logic_hash=_hash_of(PY_Y), family=FAMILY)
-    _run_strategy(
+    first_loop, first_ctx, first_seeded = _run_strategy(
         app, root, "cand", py=PY_X,
         extra=[_population_patch(deployed=[deployed]), _family_patch(FAMILY)])
+    _expect_warned(conn, first_ctx, first_seeded, "family_match")
 
-    _run_strategy(
+    update_loop, update_ctx, update_seeded = _run_strategy(
         app, root, "alpha", py=PY_X,
         extra=[_population_patch(deployed=[deployed]), _family_patch(FAMILY)])
-    assert _approval_count(conn) == 1
+    _, update_payload = _expect_warned(
+        conn, update_ctx, update_seeded, "duplicate_logic", "duplicate_metrics")
+    assert update_payload["quality_matches"][0] == {
+        "kind": "logic", "source": "archive", "name": "cand"}
+    assert _approval_count(conn) == 2
 
     loop, ctx, seeded = _run_strategy(
         app, root, "cand2", py=PY_X,
         extra=[_population_patch(deployed=[deployed]), _family_patch(FAMILY)])
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(conn, ctx, seeded, "duplicate_logic", "family_match",
+                   "duplicate_metrics")
 
 
-def test_family_redirect_archive_for_another_deployed_family_is_a_duplicate(
+def test_a_submitted_candidate_of_another_family_counts_as_a_logic_match(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
@@ -514,10 +557,11 @@ def test_family_redirect_archive_for_another_deployed_family_is_a_duplicate(
         app, root, "beta", py=PY_X,
         extra=[_population_patch(deployed=deployed),
                _family_patch("strategy:ema@1h@USDJPY")])
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(conn, ctx, seeded, "duplicate_logic", "duplicate_metrics")
 
 
-def test_family_redirect_archive_without_a_family_is_a_duplicate(improve_env):
+def test_an_old_family_redirect_row_without_a_family_is_a_logic_match(
+        improve_env):
     app, root = improve_env
     conn = app.conn_core
     _decided_row(conn, name="cand", logic_hash=_hash_of(PY_X),
@@ -527,7 +571,7 @@ def test_family_redirect_archive_without_a_family_is_a_duplicate(improve_env):
     loop, ctx, seeded = _run_strategy(
         app, root, "beta", py=PY_X,
         extra=[_population_patch(deployed=[deployed]), _family_patch(FAMILY)])
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(conn, ctx, seeded, "duplicate_logic")
 
 
 def test_ac11_a_rejected_family_is_not_detected(improve_env):
@@ -555,25 +599,26 @@ def test_ac11_a_family_on_a_different_key_is_not_detected(improve_env):
 
 # --- AC-18 失敗の 3 分類 -----------------------------------------------------
 
-def test_ac18_the_candidates_own_identity_failure_is_rejected_before_the_tx(
+def test_ac18_the_candidates_own_identity_failure_is_a_comparison_warning(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
     loop, ctx, seeded = _run_strategy(
         app, root, "cand", extra=[_identity_patch(logic_hash=None)])
-    row = _expect_rows(conn, ctx, seeded, "gate_failed")
+    row, _ = _expect_warned(conn, ctx, seeded, "comparison_unavailable")
     assert row["quality_flags"] == []
-    assert _approval_count(conn) == 0
-    # agent 面は原因を示さない固定の理由語だけ。原因は activity にだけ残る。
+    assert _approval_count(conn) == 1
+    # agent 面は原因を示さない固定の語だけ。原因は activity にだけ残る。
     result = _last_result(conn)
-    assert result == "gate_failed:unverified"
+    assert result == (
+        f"approval_pending:{_approval_id(conn)};warn=comparison_unavailable")
     assert "identity" not in result
     assert "candidate_identity_unavailable" in _activity(root)
 
 
-def test_ac18_the_in_tx_check_also_rejects_a_candidate_without_identity(
+def test_ac18_the_in_tx_check_warns_about_a_candidate_without_identity(
         improve_env):
-    """到達しないはずの経路でも fail closed: 段 L・F を skip して通さない。"""
+    """候補の identity が取れなくても拒否せず、段 L・F を省いて警告にする。"""
     app, root = improve_env
     conn = app.conn_core
     from agentic_fx.loops.improve_loop import _FinalCandidate
@@ -587,15 +632,13 @@ def test_ac18_the_in_tx_check_also_rejects_a_candidate_without_identity(
         pair="USDJPY", logic_hash=None, family_key=None,
         candidate_dir=root)
     verdict = loop._check_candidate_quality(
-        conn, {"kind": "strategy", "name": "cand"}, candidate=candidate,
+        conn, {"kind": "indicator", "name": "cand"}, candidate=candidate,
         mission_id=1, inventory=None, staging_dir=None,
         file_population=quality.FilePopulation(
             deployed=quality.Population(), examples=quality.Population()))
-    assert verdict.outcome == "gate_failed"
-    assert verdict.reason == "not_submitted"
-    assert verdict.code == "candidate_identity_unavailable"
-    from agentic_fx import improve_notice_codes as _codes
-    assert _codes.notice_for_quality(verdict.code) == _codes.NOTICE_UNVERIFIED
+    assert verdict.outcome is None and verdict.code is None
+    assert verdict.warnings == ("comparison_unavailable",)
+    assert verdict.matches == ()
 
 
 def test_ac18_one_corrupted_row_is_skipped_with_a_warning_and_others_compared(
@@ -607,7 +650,7 @@ def test_ac18_one_corrupted_row_is_skipped_with_a_warning_and_others_compared(
     _decided_row(conn, name="good", logic_hash=_hash_of(PY_X),
                  outcome="rejected_by_human")
     loop, ctx, seeded = _run_strategy(app, root, "cand")
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(conn, ctx, seeded, "duplicate_logic")
     assert f"quality_row_skipped\tmission={ctx.mission_id} row=archive:{bad}" \
         in _activity(root).replace(" ", "\t", 0) or \
         f"row=archive:{bad}" in _activity(root)
@@ -626,20 +669,19 @@ def test_ac18_a_corrupted_row_alone_with_a_usable_base_does_not_block(
     assert "quality_row_skipped" in _activity(root)
 
 
-def test_ac18_when_no_comparison_row_is_usable_the_candidate_is_gate_failed_and_reported(
+def test_ac18_when_no_comparison_row_is_usable_the_candidate_is_submitted_with_a_warning(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
     _decided_row(conn, name="broken", logic_hash="garbage",
                  outcome="rejected_by_human")
     loop, ctx, seeded = _run_strategy(app, root, "cand")
-    _expect_rows(conn, ctx, seeded, "gate_failed")
-    assert _approval_count(conn) == 0
-    assert _last_result(conn) == NOT_SUBMITTED_LAST_RESULT
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+    assert _approval_count(conn) == 1
     assert "quality_check_unavailable" in _activity(root)
 
 
-def test_ac18_a_database_read_failure_is_gate_failed_and_reported(improve_env):
+def test_ac18_a_database_read_failure_is_a_warning_and_reported(improve_env):
     app, root = improve_env
     conn = app.conn_core
 
@@ -649,8 +691,8 @@ def test_ac18_a_database_read_failure_is_gate_failed_and_reported(improve_env):
     loop, ctx, seeded = _run_strategy(
         app, root, "cand",
         extra=[patch.object(quality, "load_archive", broken)])
-    _expect_rows(conn, ctx, seeded, "gate_failed")
-    assert _approval_count(conn) == 0
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+    assert _approval_count(conn) == 1
     assert "archive_read_failed" in _activity(root)
 
 
@@ -663,8 +705,9 @@ def test_ac18_an_empty_population_is_not_a_failure(improve_env):
 
 
 def test_demotion_details_never_reach_the_agent_surface(improve_env):
-    """降格の通知 (backlog の last_result) は固定文言だけ。他候補の名前・hash
-    は activity にだけ残る。"""
+    """論理一致の通知 (backlog の last_result と agent への投影) は固定の語だけ。
+    他候補の名前・hash は承認依頼の payload と activity にだけ残る。"""
+    from agentic_fx.loops.improve_context import project_last_result
     app, root = improve_env
     conn = app.conn_core
     past_hash = _hash_of(PY_X)
@@ -672,15 +715,21 @@ def test_demotion_details_never_reach_the_agent_surface(improve_env):
                  outcome="rejected_by_human")
     loop, ctx, seeded = _run_strategy(app, root, "cand")
     result = _last_result(conn)
-    assert result == DUPLICATE_LAST_RESULT
-    assert "secret_past_name" not in result and past_hash not in result
+    assert result == (
+        f"approval_pending:{_approval_id(conn)};warn=duplicate_logic")
+    projected = project_last_result(result)
+    assert projected == "approval_pending (警告: duplicate_logic)"
+    for surface in (result, projected):
+        assert "secret_past_name" not in surface and past_hash not in surface
+    assert _payload(conn)["quality_matches"][0]["name"] == "secret_past_name"
     log = _activity(root)
-    assert "quality_demoted" in log and "secret_past_name" in log
+    assert "quality_matched" in log and "secret_past_name" in log
 
 
 def test_duplicate_metrics_details_never_reach_the_agent_surface(improve_env):
-    """成績一致の降格も固定文言だけ。一致した版の hash と pair は activity
-    にだけ残る。"""
+    """成績一致の通知も固定の語だけ。一致した版の hash と pair は承認依頼の
+    payload と activity にだけ残る。"""
+    from agentic_fx.loops.improve_context import project_last_result
     app, root = improve_env
     conn = app.conn_core
     _run_strategy(app, root, "conv_a", py=PY_X)
@@ -689,14 +738,18 @@ def test_duplicate_metrics_details_never_reach_the_agent_surface(improve_env):
         "WHERE scope='in_sample' AND variant='candidate' "
         "ORDER BY id LIMIT 1").fetchone()[0]
     loop, ctx, seeded = _run_strategy(app, root, "conv_b", py=PY_Y)
-    _expect_rows(conn, ctx, seeded, "duplicate_metrics")
+    _expect_warned(conn, ctx, seeded, "duplicate_metrics")
     result = _last_result(conn)
-    assert result == DUPLICATE_LAST_RESULT
-    assert approved_hash not in result
-    assert "pair=" not in result and "duplicate_metrics_of" not in result
+    assert result == (
+        f"approval_pending:{_approval_id(conn)};warn=duplicate_metrics")
+    projected = project_last_result(result)
+    assert projected == "approval_pending (警告: duplicate_metrics)"
+    for surface in (result, projected):
+        assert approved_hash not in surface
+        assert "pair" not in surface and "USDJPY" not in surface
+    assert _payload(conn)["quality_matches"][0]["content_hash"] == approved_hash
     log = _activity(root)
-    assert "quality_demoted" in log
-    assert f"duplicate_metrics_of:{approved_hash}" in log
+    assert "quality_matched" in log and f"content_hash={approved_hash}" in log
 
 
 # --- 配備切替との順序 (配備済みの母集団は lock 下の live のファイルが正) -------
@@ -756,7 +809,7 @@ def test_a_disable_between_prepare_and_the_tx_removes_the_same_name_exception(
         improve_env):
     """mission 開始時は配備されていた同名が、書き込みロックを取る前に無効化
     された。配備済みの同名ではないので、承認済みの同名行は更新として扱われず
-    duplicate_logic で拒否される。"""
+    duplicate_logic の警告になる。"""
     app, root = improve_env
     conn = app.conn_core
     _decided_row(conn, name="cand", logic_hash=_hash_of(PY_X),
@@ -769,8 +822,8 @@ def test_a_disable_between_prepare_and_the_tx_removes_the_same_name_exception(
 
     loop, ctx, seeded = _run_strategy(
         app, root, "cand", before_commit=disable)
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
-    assert _approval_count(conn) == 0
+    _expect_warned(conn, ctx, seeded, "duplicate_logic")
+    assert _approval_count(conn) == 1
 
 
 def test_the_same_name_exception_holds_while_the_name_stays_deployed(
@@ -784,22 +837,23 @@ def test_the_same_name_exception_holds_while_the_name_stays_deployed(
     _expect_rows(conn, ctx, seeded, "pending")
 
 
-def test_a_deploy_between_prepare_and_the_tx_rejects_a_same_logic_candidate(
+def test_a_deploy_between_prepare_and_the_tx_warns_about_a_same_logic_candidate(
         improve_env):
-    """mission 開始後に別名で配備された同ロジックを、lock 下の live で見て拒否する。"""
+    """mission 開始後に別名で配備された同ロジックを、lock 下の live で見て警告にする。"""
     app, root = improve_env
     conn = app.conn_core
     loop, ctx, seeded = _run_strategy(
         app, root, "cand", before_commit=lambda loop, ctx: _record_deploy(
             conn, root, "other", py=PY_X))
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
-    assert "matched=deployed:other" in _activity(root)
+    _expect_warned(
+        conn, ctx, seeded, "duplicate_logic",
+        matches=[{"kind": "logic", "source": "deployed", "name": "other"}])
 
 
 def test_a_plugin_placed_by_hand_after_a_disable_still_counts_in_the_population(
         improve_env):
     """disable の記録 (absent) の後に人が同名を直接置いた。実在するので別名の
-    同ロジック候補は duplicate_logic になり、食い違いは activity に残る。"""
+    同ロジック候補は duplicate_logic の警告になり、食い違いは activity に残る。"""
     app, root = improve_env
     conn = app.conn_core
     _record_deploy(conn, root, "other", py=PY_X)
@@ -807,9 +861,10 @@ def test_a_plugin_placed_by_hand_after_a_disable_still_counts_in_the_population(
     _record_disable(conn, "other")
     _place_plain(root, "other", py=PY_X)
     loop, ctx, seeded = _run_strategy(app, root, "cand")
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(
+        conn, ctx, seeded, "duplicate_logic",
+        matches=[{"kind": "logic", "source": "deployed", "name": "other"}])
     log = _activity(root)
-    assert "matched=deployed:other" in log
     assert "quality_population_drift" in log and "name=other" in log
 
 
@@ -821,7 +876,7 @@ def test_a_recorded_plugin_replaced_by_hand_is_compared_by_its_new_version(
     _remove_live(root, "other")
     _place_plain(root, "other", py=PY_X)
     loop, ctx, seeded = _run_strategy(app, root, "cand")
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
+    _expect_warned(conn, ctx, seeded, "duplicate_logic")
     assert "quality_population_drift" in _activity(root)
 
 
@@ -835,10 +890,10 @@ def test_a_recorded_plugin_without_drift_leaves_no_drift_activity(
     assert "quality_population_drift" not in _activity(root)
 
 
-def test_an_unreadable_live_deployed_entry_fails_the_whole_check_closed(
+def test_an_unreadable_live_deployed_entry_is_a_warning_and_the_rest_is_compared(
         improve_env):
-    """版 dir が欠けた配備済みの名前と同ロジックの別名候補を、読めなかった
-    ことで素通しにしない。ほかに読める行 (example) があっても検査は不能。"""
+    """版 dir が欠けた配備済みは比較できないので警告にし、読めるほかの行
+    (example) との比較は続ける。"""
     import shutil
     app, root = improve_env
     conn = app.conn_core
@@ -849,15 +904,14 @@ def test_an_unreadable_live_deployed_entry_fails_the_whole_check_closed(
     _record_deploy(conn, root, "old_name", py=PY_X)
     shutil.rmtree((root / "plugins" / "old_name").resolve())
     loop, ctx, seeded = _run_strategy(app, root, "new_name")
-    _expect_rows(conn, ctx, seeded, "gate_failed")
-    assert _approval_count(conn) == 0
-    assert _last_result(conn) == NOT_SUBMITTED_LAST_RESULT
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+    assert _approval_count(conn) == 1
     assert ("quality_check_unavailable\tmission="
             in _activity(root))
     assert "reason=deployed_unreadable:old_name" in _activity(root)
 
 
-def test_a_deploy_operation_still_in_flight_makes_the_check_unavailable(
+def test_a_deploy_operation_still_in_flight_is_a_comparison_warning(
         improve_env):
     app, root = improve_env
     conn = app.conn_core
@@ -874,9 +928,8 @@ def test_a_deploy_operation_still_in_flight_makes_the_check_unavailable(
 
     loop, ctx, seeded = _run_strategy(
         app, root, "cand", before_commit=open_op)
-    _expect_rows(conn, ctx, seeded, "gate_failed")
-    assert _approval_count(conn) == 0
-    assert _last_result(conn) == NOT_SUBMITTED_LAST_RESULT
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+    assert _approval_count(conn) == 1
     assert "quality_check_unavailable" in _activity(root)
 
 
@@ -903,7 +956,7 @@ def _hold_deploy_lock(root, *, held, release, then=None):
 def test_the_quality_check_waits_for_a_running_deploy_and_sees_its_result(
         improve_env):
     """配備操作が lock を保持している間、質検査はガードの取得で待つ。配備が
-    済んだ後の live (別名の同ロジック) を見て duplicate_logic になる。"""
+    済んだ後の live (別名の同ロジック) を見て duplicate_logic の警告になる。"""
     import threading
     import time as _time
     from agentic_fx.plugin import switch
@@ -937,8 +990,9 @@ def test_the_quality_check_waits_for_a_running_deploy_and_sees_its_result(
             app, root, "cand", before_commit=start)
     threads[0].join(10)
     assert waited["entered"] - waited["start"] >= 0.4
-    _expect_rows(conn, ctx, seeded, "duplicate_logic")
-    assert "matched=deployed:other" in _activity(root)
+    _expect_warned(
+        conn, ctx, seeded, "duplicate_logic",
+        matches=[{"kind": "logic", "source": "deployed", "name": "other"}])
 
 
 def test_a_deploy_lock_held_past_the_timeout_makes_the_check_unavailable(
@@ -1054,10 +1108,10 @@ def test_the_deploy_guard_is_taken_before_begin_and_released_after_the_tx(
 
 # --- 母集団の読込失敗 ---------------------------------------------------------
 
-def test_a_file_population_read_failure_is_gate_failed_and_reported(
+def test_a_file_population_read_failure_is_a_warning_and_reported(
         improve_env):
-    """example の列挙が OSError で失敗しても、最終 tx で gate_failed を確定
-    し、固定文言と activity を残す。"""
+    """example の列挙が OSError で失敗しても、承認依頼に比較不能の警告を載せ、
+    activity を残す。"""
     app, root = improve_env
     conn = app.conn_core
     real_load_examples = quality.load_examples
@@ -1070,20 +1124,19 @@ def test_a_file_population_read_failure_is_gate_failed_and_reported(
 
     with patch.object(quality, "load_examples", unreadable):
         loop, ctx, seeded = _run_strategy(app, root, "cand")
-    _expect_rows(conn, ctx, seeded, "gate_failed")
-    assert _approval_count(conn) == 0
-    assert _last_result(conn) == NOT_SUBMITTED_LAST_RESULT
+    _expect_warned(conn, ctx, seeded, "comparison_unavailable")
+    assert _approval_count(conn) == 1
     log = _activity(root)
     assert "quality_check_unavailable" in log and "PermissionError" in log
 
 
 # --- 実配線 (母集団・identity・検出属性を差し替えずに通す) --------------------
 
-def test_family_redirect_runs_through_the_real_population_and_settle(
+def test_family_match_runs_through_the_real_population_and_settle(
         improve_env):
     """配備済み plugin を実ファイルで置き、`phase1_metas` → 母集団 →
     `identity_of_dir` → `settle(add_flags)` を差し替えずに通す。構造の違う
-    候補が同じ仮説族として降格される。"""
+    候補が同じ仮説族として警告つきで承認へ進む。"""
     from tests.fixtures import indicator_wiring as fx
     from agentic_fx.plugin.logic_identity import family_key_of
     app, root = improve_env
@@ -1107,20 +1160,23 @@ def test_family_redirect_runs_through_the_real_population_and_settle(
                                   _PASSING_STRATEGY_TEST),
         in_sample=_fake_in_sample_full_metrics(METRICS_1),
         holdout_fn=_fake_holdout_full_metrics(HOLDOUT), seed=False)
-    row = _expect_rows(conn, ctx, seeded, "family_redirect")
+    row, _ = _expect_warned(
+        conn, ctx, seeded, "family_match",
+        matches=[{"kind": "family", "source": "deployed", "name": "alpha"}])
     assert row["quality_flags"] == []
     assert row["family_key"] == family_key_of(config, name="cand")
     assert row["family_key"] == "strategy:rsi@1h@USDJPY"
-    assert _approval_count(conn) == approval_count_before
-    assert _last_result(conn) == family_redirect_last_result("alpha")
+    assert _approval_count(conn) == approval_count_before + 1
+    assert _last_result(conn) == (
+        f"approval_pending:{_approval_id(conn)};warn=family_match:alpha")
 
 
-def test_concurrent_same_logic_candidates_only_one_reaches_approval(
+def test_concurrent_same_logic_candidates_both_reach_approval_and_the_later_one_warns(
         improve_env):
     """別 slot (別スレッド・別接続) で、成績が違うので段 M には掛からないが
     ロジックは同じ 2 本が同時に最終化されても、先に書き込みロックを取った
-    側の pending 行を後の側が読み、後の側は duplicate_logic になる。段 L が
-    書き込みロックの外で行われると 2 本とも通る。"""
+    側の pending 行を後の側が読み、後の側にだけ duplicate_logic の警告が付く。
+    段 L が書き込みロックの外で行われると、2 本とも警告なしで通る。"""
     import threading
     from agentic_fx.runners.base import MissionResult
     from tests.loops.test_improve_e2e import (
@@ -1180,12 +1236,17 @@ def test_concurrent_same_logic_candidates_only_one_reaches_approval(
         for t in threads:
             t.join(timeout=30)
     assert errors == [], f"thread(s) raised: {errors!r}"
-    assert _approval_count(conn) == 1
+    assert _approval_count(conn) == 2
     outcomes = sorted(r[0] for r in conn.execute(
         "SELECT outcome_class FROM candidate_archives "
         "WHERE name IN ('race_a', 'race_b') AND outcome_class != "
         "'not_submitted'"))
-    assert outcomes == ["duplicate_logic", "pending"]
+    assert outcomes == ["pending", "pending"]
+    warnings = sorted(
+        tuple(json.loads(r[0]).get("gate_warnings", ()))
+        for r in conn.execute(
+            "SELECT payload_json FROM approval_requests WHERE kind='plugin'"))
+    assert warnings == [(), ("duplicate_logic",)]
 
 
 # --- 質検査の失敗の扱いと排他ガードの範囲 -------------------------------------

@@ -484,8 +484,8 @@ class ImproveSettings(_Strict):
     accept_drain_sec: float = Field(ge=0, default=30.0)
     archive_max_bytes: int = Field(ge=0, default=200 * 1024 * 1024)
     archive_max_missions: int = Field(ge=1, default=50)
-    # 同名で更新する候補を配備中の版と比べる gate。shadow は記録のみ、
-    # enforce は上回らない候補を却下する。反映は daemon の再起動後。
+    # 同名で更新する候補を配備中の版と比べる。比較は記録と表示だけで、
+    # enforce は廃止 (shadow と同じ扱い)。反映は daemon の再起動後。
     baseline_gate: Literal["shadow", "enforce"] = "shadow"
     baseline_replay_wall_clock_max_sec: float = Field(
         gt=0, allow_inf_nan=False, strict=True, default=300)
@@ -895,6 +895,22 @@ class Settings(_Strict):
                 "latch in practice",
                 self.risk.drawdown_kill_pct, _DRAWDOWN_KILL_PCT_WARN_THRESHOLD)
         return self
+
+
+def warn_retired_enforce_modes(settings: "Settings") -> list[str]:
+    """廃止した `enforce` の値が設定に残っているキーを技術ログに警告する。
+
+    `enforce` は比較・類似の検査を拒否でなく警告・記録として扱う。拒否はしない。
+    daemon の起動経路だけが呼ぶ。"""
+    retired = [key for key, value in (
+        ("improve.baseline_gate", settings.improve.baseline_gate),
+        ("improve.indicator_duplicate_mode",
+         settings.improve.indicator_duplicate_mode)) if value == "enforce"]
+    for key in retired:
+        _log.warning(
+            "%s=enforce is retired: the comparison is shown and recorded as a "
+            "warning, never a rejection", key)
+    return retired
 
 
 def warn_surplus_pair_rules(settings: "Settings") -> list[str]:

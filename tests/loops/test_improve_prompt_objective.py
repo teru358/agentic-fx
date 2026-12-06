@@ -40,7 +40,7 @@ FORBIDDEN = (
 REQUIRED = (
     "理由非公開。同一候補を再提出しない",
     "not_submitted",
-    "`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。新しい名前ではなく `<name>` の更新として出し直してください。",
+    "`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。",
     "**無い指標を strategy の中で自前計算しないでください。** 無い指標は、この mission の候補を `kind: indicator` の plugin にして新設できます (self-test のみで提出。`run_backtest` は strategy 専用。strategy と同時には提出できず、承認・配備の後の mission で `indicators:` に書けます)。配備済みに同じ定義があれば別名で作らず再利用してください。今回は strategy を続けるなら、`不足指標: <名前と定義>` として `discoveries` に起票してください。",
     "未配備の indicator は、それ自体を `kind: indicator` の候補として作る選択肢です (規律 7)。",
     "方針は規律の範囲で、仮説と候補の種類 (indicator / strategy) の選択を導きます。規律と矛盾する方針は規律が優先します。",
@@ -219,14 +219,9 @@ def test_ac17_approval_payload_floor_snapshot_carries_the_new_values(
 _SAME_NAME_SENTENCE = "同名で更新する候補は、配備中の版を上回ることが採用の条件である。"
 
 
-@pytest.mark.parametrize("mode", ["off", "shadow"])
-def test_prompt_sentence_absent_unless_enforce(tmp_path, mode):
+@pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
+def test_prompt_never_carries_the_same_name_sentence(tmp_path, mode):
     assert _SAME_NAME_SENTENCE not in _render(tmp_path, _settings(), mode=mode)
-
-
-def test_prompt_sentence_appears_once_when_enforce(tmp_path):
-    rendered = _render(tmp_path, _settings(), mode="enforce")
-    assert rendered.count(_SAME_NAME_SENTENCE) == 1
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
@@ -237,8 +232,9 @@ def test_prompt_has_no_forbidden_comparison_words(tmp_path, mode):
         assert word not in rendered.lower(), word
 
 
-def test_shadow_prompt_is_byte_identical_to_off(tmp_path):
-    assert _render(tmp_path, _settings(), mode="shadow") \
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+def test_comparison_mode_prompt_is_byte_identical_to_off(tmp_path, mode):
+    assert _render(tmp_path, _settings(), mode=mode) \
         == _render(tmp_path, _settings(), mode="off")
 
 

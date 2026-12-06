@@ -124,19 +124,22 @@ def test_submit_rejects_a_price_unit_param(env):
         env.submit("cand", params={"pip_size": 0.01})
 
 
-def test_submit_rejects_an_exact_duplicate_and_creates_no_request(env):
+def test_submit_carries_an_exact_duplicate_as_a_warning_and_creates_the_request(env):
     env.deploy("rsi", "a")
     env.install({"cand": fakes.ratio, "rsi": fakes.ratio})
-    with pytest.raises(ValueError, match="indicator_duplicate"):
-        env.submit("cand")
-    assert approvals_store.pending(env.conn, kind="plugin") == []
+    payload = _payload(env.conn, env.submit("cand"))
+    assert payload["gate_warnings"] == ["indicator_duplicate"]
+    assert payload["similar_to"] == [
+        {"name": "rsi", "column": "value", "kind": "duplicate"}]
+    assert len(approvals_store.pending(env.conn, kind="plugin")) == 1
 
 
-def test_submit_enforce_mode_rejects_a_monotone_duplicate(env):
+def test_submit_enforce_mode_carries_a_monotone_duplicate_as_a_warning(env):
     env.deploy("rsi", "a")
     env.install({"cand": fakes.ratio, "rsi": fakes.affine_of_ratio})
-    with pytest.raises(ValueError, match="indicator_monotone_duplicate"):
-        env.submit("cand", settings=_with_mode(env.settings, "enforce"))
+    payload = _payload(env.conn, env.submit(
+        "cand", settings=_with_mode(env.settings, "enforce")))
+    assert payload["gate_warnings"] == ["indicator_monotone_duplicate"]
 
 
 def test_submit_warn_mode_carries_the_monotone_duplicate_as_a_warning(env):
@@ -198,11 +201,11 @@ def test_bless_lane_rejects_unusable_outputs(env, fn, word):
         env.gate("cand", floor_mode="warn")
 
 
-def test_bless_lane_rejects_an_exact_duplicate(env):
+def test_bless_lane_carries_an_exact_duplicate_as_a_warning(env):
     env.deploy("rsi", "a")
     env.install({"cand": fakes.ratio, "rsi": fakes.ratio})
-    with pytest.raises(ValueError, match="indicator_duplicate"):
-        env.gate("cand", floor_mode="warn")
+    *_, outcome = env.gate("cand", floor_mode="warn")
+    assert outcome.gate_warnings == ("indicator_duplicate",)
 
 
 def test_bless_lane_proceeds_with_duplicate_unavailable_when_only_a_deployed_cache_fails(
@@ -224,13 +227,13 @@ def _fail_cache_of(monkeypatch, content_hash):
     monkeypatch.setattr(indicator_pipeline.cache, "get_or_build", wrapper)
 
 
-def test_submit_lane_fails_retryably_when_a_deployed_cache_cannot_be_built(
+def test_submit_lane_warns_when_a_deployed_cache_cannot_be_built(
         env, monkeypatch):
     env.deploy("rsi", "a")
     env.install({"cand": fakes.ratio, "rsi": fakes.ratio})
     _fail_cache_of(monkeypatch, "a" * 64)
-    with pytest.raises(ValueError, match="indicator_gate_unavailable"):
-        env.gate("cand", floor_mode="enforce")
+    *_, outcome = env.gate("cand", floor_mode="enforce")
+    assert "duplicate_unavailable" in outcome.gate_warnings
 
 
 def test_submit_lane_passes_with_a_warning_when_a_deployed_indicator_itself_fails(env):
@@ -292,7 +295,7 @@ def test_the_payload_fields_have_one_shape_for_every_entry_point(env):
     assert switch._indicator_payload_fields(outcome)["scale_columns"] == ["value"]
 
 
-def test_payload_warnings_are_closed_vocabulary_deduplicated_and_capped():
+def test_payload_warnings_are_closed_vocabulary_deduplicated_and_complete():
     report = indicator_pipeline.IndicatorReport(
         warnings=("scale_dependent",) * 3 + ("made_up", "indicator_similar")
         + tuple(f"w{i}" for i in range(20)))
@@ -300,10 +303,10 @@ def test_payload_warnings_are_closed_vocabulary_deduplicated_and_capped():
     assert fields["gate_warnings"] == ["scale_dependent", "indicator_similar"]
     from agentic_fx import improve_notice_codes as codes
     every = tuple(sorted(codes.INDICATOR_PAYLOAD_WARNING_CODES))
-    assert len(every) > indicator_pipeline.MAX_WARNINGS
-    capped = indicator_pipeline.payload_fields(
+    assert len(every) == indicator_pipeline.MAX_WARNINGS
+    kept = indicator_pipeline.payload_fields(
         indicator_pipeline.IndicatorReport(warnings=every))["gate_warnings"]
-    assert capped == list(every[:indicator_pipeline.MAX_WARNINGS])
+    assert kept == list(every)
     wide = indicator_pipeline.IndicatorReport(similar_to=tuple(
         {"name": f"n{i}", "column": "v", "kind": "similar"} for i in range(5)))
     assert len(indicator_pipeline.payload_fields(wide)["similar_to"]) == 3
@@ -321,16 +324,13 @@ def _submit_then_deploy_a_twin(env, mode):
     return approval_id, settings
 
 
-def test_approve_enforce_refuses_a_twin_deployed_after_submission(env):
+def test_approve_enforce_does_not_refuse_a_twin_deployed_after_submission(env):
     approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
-    with pytest.raises(ValueError, match="duplicate_at_approve"):
-        switch.approve_candidate(
-            env.conn, approval_id, decided_by="alice", now=NOW,
-            plugins_root=env.plugins, settings=settings)
-    row = env.conn.execute(
-        "SELECT status FROM approval_requests WHERE id=?", (approval_id,)).fetchone()
-    assert row["status"] == "pending"
-    assert not (env.plugins / ".versions").exists()
+    switch.approve_candidate(
+        env.conn, approval_id, decided_by="alice", now=NOW,
+        plugins_root=env.plugins, settings=settings)
+    assert _row_status(env, approval_id) == "approved"
+    assert "duplicate_at_approve" in _payload(env.conn, approval_id)["gate_warnings"]
 
 
 def test_approve_warn_updates_the_warning_instead_of_refusing(env):
@@ -474,9 +474,13 @@ def _submit_in(env, name, mission, *, params=None):
 def test_a_pending_of_the_same_name_and_other_content_is_a_comparison_partner(env):
     env.install({"cand": fakes.ratio})
     first = _submit_in(env, "cand", 1)
-    with pytest.raises(ValueError, match="indicator_duplicate"):
-        _submit_in(env, "cand", 2, params={"window": 5})
-    assert [r["id"] for r in approvals_store.pending(env.conn, kind="plugin")] == [first]
+    second = _submit_in(env, "cand", 2, params={"window": 5})
+    payload = _payload(env.conn, second)
+    assert payload["gate_warnings"] == ["indicator_duplicate"]
+    assert payload["similar_to"] == [
+        {"name": f"pending-{first}", "column": "value", "kind": "duplicate"}]
+    assert [r["id"] for r in approvals_store.pending(env.conn, kind="plugin")] == [
+        first, second]
 
 
 def test_resubmitting_the_identical_candidate_is_not_compared_with_itself(env):
@@ -629,7 +633,7 @@ def _row_status(env, approval_id):
 
 
 @pytest.mark.parametrize("mode", ["warn", "enforce"])
-def test_approve_stays_pending_when_a_deployed_cache_cannot_be_built(
+def test_approve_warns_when_a_deployed_cache_cannot_be_built(
         env, mode, monkeypatch):
     env.install({"cand": fakes.ratio, "twin": fakes.ratio})
     settings = _with_mode(env.settings, mode)
@@ -637,16 +641,14 @@ def test_approve_stays_pending_when_a_deployed_cache_cannot_be_built(
     env.deploy("twin", "b")
     env.install({"cand": fakes.ratio, "twin": fakes.ratio})
     _fail_cache_of(monkeypatch, "b" * 64)
-    with pytest.raises(ValueError, match="^indicator_gate_unavailable$") as raised:
-        switch.approve_candidate(
-            env.conn, approval_id, decided_by="alice", now=NOW,
-            plugins_root=env.plugins, settings=settings)
-    assert isinstance(raised.value.__cause__, indicator_pipeline.IndicatorGateUnavailable)
+    updated = switch._rejudge_indicator_at_approval(
+        env.conn, approval_id, _payload(env.conn, approval_id),
+        settings=settings, plugins_root=env.plugins)
+    assert "duplicate_unavailable" in updated["gate_warnings"]
     assert _row_status(env, approval_id) == "pending"
-    assert not (env.plugins / ".versions").exists()
 
 
-def test_approve_stays_pending_on_a_cache_lock_timeout_in_warn_mode(env, monkeypatch):
+def test_approve_warns_on_a_cache_lock_timeout_in_warn_mode(env, monkeypatch):
     approval_id, settings = _submit_then_deploy_a_twin(env, "warn")
     real = cache.get_or_build
 
@@ -656,10 +658,10 @@ def test_approve_stays_pending_on_a_cache_lock_timeout_in_warn_mode(env, monkeyp
         return real(data_dir, key, builder, **kw)
 
     monkeypatch.setattr(indicator_pipeline.cache, "get_or_build", wrapper)
-    with pytest.raises(ValueError, match="indicator_gate_unavailable"):
-        switch.approve_candidate(
-            env.conn, approval_id, decided_by="alice", now=NOW,
-            plugins_root=env.plugins, settings=settings)
+    updated = switch._rejudge_indicator_at_approval(
+        env.conn, approval_id, _payload(env.conn, approval_id),
+        settings=settings, plugins_root=env.plugins)
+    assert "duplicate_unavailable" in updated["gate_warnings"]
     assert _row_status(env, approval_id) == "pending"
 
 
@@ -684,14 +686,14 @@ def test_approve_warn_merges_the_new_findings_into_the_existing_payload(env):
     assert _payload(env.conn, approval_id) == updated
 
 
-def test_approve_keeps_duplicate_at_approve_when_eight_warnings_are_already_stored(env):
+def test_approve_keeps_every_stored_warning_and_adds_duplicate_at_approve(env):
     env.install({"cand": fakes.absolute_threshold, "twin": fakes.absolute_threshold})
     settings = _with_mode(env.settings, "warn")
     approval_id = env.submit("cand", settings=settings)
     payload = _payload(env.conn, approval_id)
     others = sorted(set(codes.INDICATOR_PAYLOAD_WARNING_CODES)
                     - {"duplicate_at_approve", "scale_dependent"})
-    payload["gate_warnings"] = others[:7] + ["scale_dependent"]
+    payload["gate_warnings"] = others + ["scale_dependent"]
     payload["scale_columns"] = ["value"]
     env.conn.execute("UPDATE approval_requests SET payload_json=? WHERE id=?",
                      (json.dumps(payload), approval_id))
@@ -701,9 +703,8 @@ def test_approve_keeps_duplicate_at_approve_when_eight_warnings_are_already_stor
     updated = switch._rejudge_indicator_at_approval(
         env.conn, approval_id, payload, settings=settings, plugins_root=env.plugins)
     assert updated["gate_warnings"][0] == "duplicate_at_approve"
-    assert len(updated["gate_warnings"]) == 8
-    assert "scale_dependent" not in updated["gate_warnings"]
-    assert updated["scale_columns"] == []
+    assert set(updated["gate_warnings"]) == set(codes.INDICATOR_PAYLOAD_WARNING_CODES)
+    assert len(updated["gate_warnings"]) == codes.INDICATOR_MAX_WARNINGS
     assert _payload(env.conn, approval_id) == updated
 
 
@@ -729,17 +730,16 @@ def test_the_rewritten_payload_only_lands_on_a_pending_row(env):
     assert _payload(env.conn, approval_id) == payload
 
 
-def test_approve_enforce_refuses_a_monotone_twin_too(env):
+def test_approve_enforce_does_not_refuse_a_monotone_twin_either(env):
     env.install({"cand": fakes.ratio, "twin": fakes.affine_of_ratio})
     settings = _with_mode(env.settings, "enforce")
     approval_id = env.submit("cand", settings=settings)
     env.deploy("twin", "b")
     env.install({"cand": fakes.ratio, "twin": fakes.affine_of_ratio})
-    with pytest.raises(ValueError, match="^duplicate_at_approve$"):
-        switch.approve_candidate(
-            env.conn, approval_id, decided_by="alice", now=NOW,
-            plugins_root=env.plugins, settings=settings)
-    assert _row_status(env, approval_id) == "pending"
+    switch.approve_candidate(
+        env.conn, approval_id, decided_by="alice", now=NOW,
+        plugins_root=env.plugins, settings=settings)
+    assert _row_status(env, approval_id) == "approved"
 
 
 # --- approve 再判定: 世代違い・由来・書込みの確認 ---------------------------------------
@@ -783,13 +783,14 @@ def test_approve_of_a_blessed_candidate_warns_and_never_refuses(env):
     assert updated["similar_to"][0]["name"] == "twin"
 
 
-def test_approve_of_a_submitted_candidate_still_refuses_under_enforce(env):
+def test_rejudge_of_a_submitted_candidate_only_warns_under_enforce(env):
     approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
     payload = _payload(env.conn, approval_id)
-    with pytest.raises(ValueError, match="duplicate_at_approve"):
-        switch._rejudge_indicator_at_approval(
-            env.conn, approval_id, payload, settings=settings,
-            plugins_root=env.plugins)
+    updated = switch._rejudge_indicator_at_approval(
+        env.conn, approval_id, payload, settings=settings,
+        plugins_root=env.plugins)
+    assert "duplicate_at_approve" in updated["gate_warnings"]
+    assert _row_status(env, approval_id) == "pending"
 
 
 def test_bless_stamps_its_lane_into_the_indicator_payload(env):

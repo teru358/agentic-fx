@@ -142,10 +142,11 @@ def test_known_words_are_shown_and_only_the_unknown_ones_are_counted():
         UNREADABLE_WARNINGS.format(3)]
 
 
-def test_words_over_the_cap_are_counted_not_dropped_silently():
-    words = list(codes.INDICATOR_WARNING_TEXT)[:9]
-    lines = approval_facts.gate_lines(_payload(gate_warnings=words))
-    assert lines == [codes.INDICATOR_WARNING_TEXT[w] for w in words[:8]] + [
+def test_the_whole_vocabulary_is_shown_and_a_repeated_word_is_counted():
+    words = list(codes.INDICATOR_WARNING_TEXT)
+    assert len(words) == codes.INDICATOR_MAX_WARNINGS
+    lines = approval_facts.gate_lines(_payload(gate_warnings=[*words, words[0]]))
+    assert lines == [codes.INDICATOR_WARNING_TEXT[w] for w in words] + [
         UNREADABLE_WARNINGS.format(1)]
 
 

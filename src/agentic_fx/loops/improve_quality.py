@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from agentic_fx import improve_notice_codes as _notices
 from agentic_fx.plugin import loader
 from agentic_fx.plugin.logic_identity import LOGIC_HASH_PREFIX, read_identity
 from agentic_fx.store import plugin_deploy_ops as deploy_store
@@ -290,3 +291,28 @@ def find_same_family(*, name: str, kind: str | None, family_key: str | None,
                 and entry.name != name and entry.family_key == family_key):
             return entry
     return None
+
+
+def quality_payload_fields(payload: dict, warnings: Iterable[str],
+                           matches: Iterable[dict[str, str]]) -> dict:
+    """比較で見つかった警告と照合先を承認依頼 payload の欄にする。警告は固定語彙の
+    全件を既存の `gate_warnings` へ足し (古い語は落とさない)、照合先は上限まで
+    保存して超えた件数を残す。何も無ければ空 (payload を変えない)。"""
+    out: dict = {}
+    new = list(warnings)
+    if new:
+        existing = payload.get("gate_warnings")
+        merged: list[str] = []
+        for word in [*(existing if isinstance(existing, list) else []), *new]:
+            if (isinstance(word, str)
+                    and word in _notices.INDICATOR_PAYLOAD_WARNING_CODES
+                    and word not in merged):
+                merged.append(word)
+        out["gate_warnings"] = merged
+    rows = [dict(row) for row in matches]
+    if rows:
+        limit = _notices.QUALITY_MAX_MATCHES
+        out["quality_matches"] = rows[:limit]
+        if len(rows) > limit:
+            out["quality_matches_omitted"] = len(rows) - limit
+    return out

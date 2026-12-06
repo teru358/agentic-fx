@@ -50,6 +50,7 @@ REJECT_CODES = notices.INDICATOR_GATE_REJECT_CODES
 WARNING_CODES = notices.INDICATOR_GATE_WARNING_CODES
 MODE_CODES = notices.INDICATOR_GATE_MODE_CODES
 LEGACY_SYMBOL_NAME = "legacy_symbol_name"
+INDICATOR_DUPLICATE = "indicator_duplicate"
 MONOTONE_DUPLICATE = "indicator_monotone_duplicate"
 OUTPUT_OVERLAP = "indicator_output_overlap"
 INDICATOR_SIMILAR = "indicator_similar"
@@ -377,7 +378,11 @@ def _best_one_to_one(edges: dict[str, list[str]], required: list[str]) -> dict[s
 def compare_outputs(candidate: dict[str, Any], deployed: dict[str, dict[str, Any]], *, mode: str,
                     similar_corr: float = DEFAULT_SIMILAR_CORR,
                     classifications: dict[str, tuple[str, str]] | None = None) -> CompareResult:
-    """Compare candidate outputs to deployed plugins without executing plugin code."""
+    """Compare candidate outputs to deployed plugins without executing plugin code.
+
+    Every relation, an exact duplicate included, is reported as a warning; nothing is
+    rejected here.  ``mode`` is the settings value and is validated, but ``enforce``
+    no longer changes the result."""
     if mode not in {"warn", "enforce"}:
         raise ValueError("mode must be warn or enforce")
     classifications = classifications or {}
@@ -428,11 +433,9 @@ def compare_outputs(candidate: dict[str, Any], deployed: dict[str, dict[str, Any
     similar_to = tuple({"name": name, "column": col, "kind": kind} for name, col, kind, _, _ in relations[:3])
     measures = tuple(text for *_, text in relations[:3])
     kinds = {kind for _, _, kind, _, _ in relations}
-    if "duplicate" in kinds:
-        return CompareResult(False, "indicator_duplicate", similar_to=similar_to, measures=measures)
-    warnings = tuple(code for code, kind in ((MONOTONE_DUPLICATE, "monotone"), (OUTPUT_OVERLAP, "overlap"),
+    warnings = tuple(code for code, kind in ((INDICATOR_DUPLICATE, "duplicate"),
+                                             (MONOTONE_DUPLICATE, "monotone"),
+                                             (OUTPUT_OVERLAP, "overlap"),
                                              (INDICATOR_SIMILAR, "similar"))
-                     if kind in kinds and not (kind == "monotone" and mode == "enforce"))
-    if "monotone" in kinds and mode == "enforce":
-        return CompareResult(False, MONOTONE_DUPLICATE, warnings, similar_to=similar_to, measures=measures)
+                     if kind in kinds)
     return CompareResult(warnings=warnings, similar_to=similar_to, measures=measures)

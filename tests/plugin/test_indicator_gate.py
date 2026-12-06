@@ -471,20 +471,20 @@ def test_exact_scalar_rules():
 def test_compare_exact_mask_duplicate_and_overlap():
     a = _series(np.arange(40, dtype=float))
     exact = _compare({"x": a}, {"one": {"y": a}})
-    assert exact.code == "indicator_duplicate" and exact.similar_to == (
+    assert "indicator_duplicate" in exact.warnings and exact.similar_to == (
         {"name": "one", "column": "y", "kind": "duplicate"},)
-    assert not exact.ok and exact.warnings == ()
+    assert exact.ok and exact.code == "" and exact.warnings == ("indicator_duplicate",)
     masked = a.copy(); masked.iloc[0] = np.nan
-    assert _compare({"x": masked}, {"one": {"y": a}}).code != "indicator_duplicate"
+    assert "indicator_duplicate" not in _compare({"x": masked}, {"one": {"y": a}}).warnings
     overlap = _compare({"x": a, "other": a + 3}, {"one": {"y": a}})
     assert overlap.ok and overlap.warnings == ("indicator_output_overlap",)
 
 
-def test_duplicate_does_not_depend_on_mode_and_is_not_followed_by_other_relations():
+def test_duplicate_is_a_warning_in_every_mode_and_is_not_followed_by_other_relations():
     a, b = _walk(1), _walk(2)
     for mode in ("warn", "enforce"):
         res = _compare({"x": a}, {"one": {"y": a}}, mode=mode)
-        assert not res.ok and res.code == "indicator_duplicate"
+        assert res.ok and res.warnings == ("indicator_duplicate",)
         assert res.similar_to == ({"name": "one", "column": "y", "kind": "duplicate"},)
     res = _compare({"x": a, "z": b}, {"one": {"q": b, "p": a}})
     assert res.similar_to == (
@@ -500,7 +500,7 @@ def test_duplicate_needs_every_candidate_column_and_every_deployed_column():
     assert extra.ok and extra.code == "" and extra.warnings == ("indicator_output_overlap",)
     assert extra.similar_to == ({"name": "one", "column": "p", "kind": "overlap"},)
     same = _compare({"x": a, "y": c}, {"one": {"p": a, "q": c}}, classifications=off)
-    assert same.code == "indicator_duplicate"
+    assert "indicator_duplicate" in same.warnings
     unclassified = _compare({"x": a}, {"one": {"p": a, "q": c}})
     assert unclassified.code == "" and unclassified.warnings == ("indicator_output_overlap",)
 
@@ -511,24 +511,24 @@ def test_duplicate_matching_is_one_to_one():
     assert twin.ok and twin.warnings == ("indicator_output_overlap",)
     fewer = _compare({"x": a, "y": a.copy()}, {"one": {"p": a}})
     assert fewer.ok and fewer.code == ""
-    assert _compare({"x": a, "y": c}, {"one": {"p": c, "q": a}}).code == "indicator_duplicate"
+    assert "indicator_duplicate" in _compare({"x": a, "y": c}, {"one": {"p": c, "q": a}}).warnings
 
 
 def test_compare_exact_uses_the_specification_tolerance():
     a = _series(np.arange(40, dtype=float) + 1)
-    assert _compare({"x": a}, {"one": {"y": a + 1e-4}}).code != "indicator_duplicate"
-    assert _compare({"x": a}, {"one": {"y": a + 1e-8}}).code == "indicator_duplicate"
+    assert "indicator_duplicate" not in _compare({"x": a}, {"one": {"y": a + 1e-4}}).warnings
+    assert "indicator_duplicate" in _compare({"x": a}, {"one": {"y": a + 1e-8}}).warnings
     big = _series(np.full(40, 1000.0))
-    assert _compare({"x": big}, {"one": {"y": big + 0.0005}}).code == "indicator_duplicate"
-    assert _compare({"x": big + 0.0005}, {"one": {"y": big}}).code == "indicator_duplicate"
-    assert _compare({"x": big}, {"one": {"y": big + 0.0011}}).code != "indicator_duplicate"
-    assert _compare({"x": big + 0.0011}, {"one": {"y": big}}).code != "indicator_duplicate"
+    assert "indicator_duplicate" in _compare({"x": big}, {"one": {"y": big + 0.0005}}).warnings
+    assert "indicator_duplicate" in _compare({"x": big + 0.0005}, {"one": {"y": big}}).warnings
+    assert "indicator_duplicate" not in _compare({"x": big}, {"one": {"y": big + 0.0011}}).warnings
+    assert "indicator_duplicate" not in _compare({"x": big + 0.0011}, {"one": {"y": big}}).warnings
 
 
 def test_scalars_are_compared_exactly_and_mixed_with_series():
     s = _walk(1)
-    assert _compare({"x": 1.0}, {"one": {"y": 1.0}}).code == "indicator_duplicate"
-    assert _compare({"x": 1.0}, {"one": {"y": 1.0 + 5e-7}}).code == "indicator_duplicate"
+    assert "indicator_duplicate" in _compare({"x": 1.0}, {"one": {"y": 1.0}}).warnings
+    assert "indicator_duplicate" in _compare({"x": 1.0}, {"one": {"y": 1.0 + 5e-7}}).warnings
     assert _compare({"x": 1.0}, {"one": {"y": 1.001}}).code == ""
     assert _compare({"x": NAN}, {"one": {"y": NAN}}).code == ""
     assert _compare({"x": 1.0}, {"one": {"y": s}}).code == ""
@@ -537,15 +537,15 @@ def test_scalars_are_compared_exactly_and_mixed_with_series():
                     classifications={"x": ("neither", "neither")})
     assert part.ok and part.warnings == ("indicator_output_overlap",)
     both = _compare({"x": s, "k": 2.0}, {"one": {"z": 2.0, "y": s}})
-    assert both.code == "indicator_duplicate"
+    assert "indicator_duplicate" in both.warnings
 
 
 def test_sparse_and_neither_columns_still_take_part_in_exact_comparison():
     sparse = _series([NAN] * 48 + [1., 2.])
-    assert _compare({"x": sparse}, {"one": {"y": sparse}}).code == "indicator_duplicate"
+    assert "indicator_duplicate" in _compare({"x": sparse}, {"one": {"y": sparse}}).warnings
     x = _walk(1)
     res = _compare({"x": x}, {"one": {"y": x}}, classifications={"x": ("neither", "neither")})
-    assert res.code == "indicator_duplicate"
+    assert "indicator_duplicate" in res.warnings
 
 
 def test_deployed_empty_and_mode_validation():
@@ -569,7 +569,7 @@ def test_compare_monotone_requires_level_and_difference_ranks():
     assert monotone.ok and monotone.code == "" and monotone.warnings == ("indicator_monotone_duplicate",)
     assert monotone.similar_to == ({"name": "one", "column": "y", "kind": "monotone"},)
     enforced = _compare({"x": x}, {"one": {"y": x ** 3}}, mode="enforce")
-    assert not enforced.ok and enforced.code == "indicator_monotone_duplicate" and enforced.warnings == ()
+    assert enforced.ok and enforced.code == "" and enforced.warnings == ("indicator_monotone_duplicate",)
     noisy = _series(np.linspace(1, 10, 50) ** 2 + np.where(np.arange(50) % 2, 5, -5))
     assert _compare({"x": x}, {"one": {"y": noisy}}).code != "indicator_monotone_duplicate"
     assert "indicator_monotone_duplicate" not in _compare({"x": x}, {"one": {"y": noisy}}).warnings
@@ -879,8 +879,7 @@ def test_warnings_are_all_collected_without_early_return():
     mixed = _compare({"x": mono}, {"m": {"q": mono ** 3}, "o": {"a": mono, "b": b}}, mode="warn")
     assert mixed.ok and mixed.warnings == ("indicator_monotone_duplicate", "indicator_output_overlap")
     enforced = _compare({"x": mono}, {"m": {"q": mono ** 3}, "o": {"a": mono, "b": b}}, mode="enforce")
-    assert not enforced.ok and enforced.code == "indicator_monotone_duplicate"
-    assert enforced.warnings == ("indicator_output_overlap",)
+    assert enforced.ok and enforced.warnings == mixed.warnings
     assert a is not None
 
 

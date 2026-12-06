@@ -844,9 +844,8 @@ class Commands:
         if not isinstance(comparison, dict) or not isinstance(comparison.get("stages"), dict):
             return []
         verdict = comparison.get("verdict")
-        mode = comparison.get("mode")
         labels = {"improved": "改善", "unavailable": "比較不能"}
-        if verdict == "not_improved" and mode == "shadow":
+        if verdict == "not_improved":
             label = "未改善 (観測のみ)"
         elif verdict == "unavailable":
             label = f"比較不能 ({display_text(comparison.get('reason'))})"

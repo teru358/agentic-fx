@@ -404,6 +404,12 @@ _GATE_ROW_KEYS = frozenset({"name", "column", "kind"})
 
 GATE_UNREADABLE_WARNINGS_TEXT = "判読できない警告 {count} 件"
 GATE_UNREADABLE_SIMILAR_TEXT = "判読できない関連 {count} 件"
+GATE_UNREADABLE_MATCHES_TEXT = "判読できない照合 {count} 件"
+GATE_HASH_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
+GATE_PAIR_PATTERN = re.compile(r"[A-Za-z0-9_/.-]{1,16}\Z")
+_QUALITY_OMITTED_MAX = 1_000_000
+_QUALITY_MATCH_REQUIRED = frozenset({"kind", "source"})
+_QUALITY_MATCH_KEYS = _QUALITY_MATCH_REQUIRED | {"name", "content_hash", "pair"}
 
 
 def _gate_warning_parts(value: Any) -> tuple[list[str], int]:
@@ -458,8 +464,64 @@ def _gate_columns_of(value: Any) -> list[str] | None:
     return list(value)
 
 
+def _quality_match_ok(row: Any) -> bool:
+    """照合行は `{kind, source}` と任意の `name`・`content_hash`・`pair` だけ。"""
+    if type(row) is not dict:
+        return False
+    keys = set(row)
+    if not (_QUALITY_MATCH_REQUIRED <= keys <= _QUALITY_MATCH_KEYS):
+        return False
+    if (type(row["kind"]) is not str
+            or row["kind"] not in _notices.QUALITY_MATCH_TEXT
+            or type(row["source"]) is not str
+            or row["source"] not in _notices.QUALITY_MATCH_SOURCE_TEXT):
+        return False
+    checks = (("name", GATE_NAME_PATTERN), ("content_hash", GATE_HASH_PATTERN),
+              ("pair", GATE_PAIR_PATTERN))
+    for key, pattern in checks:
+        if key in row and (type(row[key]) is not str
+                           or pattern.match(row[key]) is None):
+            return False
+    return True
+
+
+def _quality_match_parts(source: dict) -> tuple[list[dict[str, str]], int, int]:
+    """読める照合行 (上限まで)、読めなかった件数、保存時に省いた件数。"""
+    value = source.get("quality_matches")
+    omitted = source.get("quality_matches_omitted", 0)
+    unreadable = 0
+    if not (type(omitted) is int and 0 <= omitted <= _QUALITY_OMITTED_MAX):
+        omitted = 0
+        unreadable += 1
+    if value is None:
+        return [], unreadable, omitted
+    if type(value) is not list:
+        return [], unreadable + 1, omitted
+    rows: list[dict[str, str]] = []
+    for row in value:
+        if _quality_match_ok(row) and len(rows) < _notices.QUALITY_MAX_MATCHES:
+            rows.append(dict(row))
+        else:
+            unreadable += 1
+    return rows, unreadable, omitted
+
+
+def _quality_match_line(row: dict[str, str]) -> str:
+    target = (f"`{row['name']}`" if "name" in row
+              else f"#{row['content_hash'][:12]}" if "content_hash" in row
+              else "")
+    text = _notices.QUALITY_MATCH_LINE_TEXT.format(
+        source=_notices.QUALITY_MATCH_SOURCE_TEXT[row["source"]],
+        target=target, relation=_notices.QUALITY_MATCH_TEXT[row["kind"]])
+    text = " ".join(text.split())
+    if "pair" in row:
+        text += f" (pair: {row['pair']})"
+    return text
+
+
 def gate_fields(source: Any) -> dict[str, Any]:
-    """承認依頼 payload の `gate_warnings` / `similar_to` / `scale_columns` のうち、
+    """承認依頼 payload の `gate_warnings` / `similar_to` / `scale_columns` /
+    `quality_matches` のうち、
     payload にキーがあるものだけ、読める分に絞って返す (キーが無ければ載せない)。
     読めない値があれば `gate_unreadable: True` を併載して、不在と区別する。
     例外にしない。"""
@@ -478,6 +540,11 @@ def gate_fields(source: Any) -> dict[str, Any]:
         columns = [] if raw is None else _gate_columns_of(raw)
         out["scale_columns"] = columns if columns is not None else []
         unreadable |= columns is None
+    if "quality_matches" in source or "quality_matches_omitted" in source:
+        matches, dropped, omitted = _quality_match_parts(source)
+        out["quality_matches"] = matches
+        out["quality_matches_omitted"] = omitted
+        unreadable |= dropped > 0
     if unreadable:
         out["gate_unreadable"] = True
     return out
@@ -512,4 +579,10 @@ def gate_lines(source: Any) -> list[str]:
         lines.append(text + _notices.INDICATOR_COLUMN_TEXT.format(columns=row["column"]))
     if bad_rows:
         lines.append(GATE_UNREADABLE_SIMILAR_TEXT.format(count=bad_rows))
+    matches, bad_matches, omitted = _quality_match_parts(source)
+    lines += [_quality_match_line(row) for row in matches]
+    if omitted:
+        lines.append(_notices.QUALITY_MATCH_MORE_TEXT.format(count=omitted))
+    if bad_matches:
+        lines.append(GATE_UNREADABLE_MATCHES_TEXT.format(count=bad_matches))
     return lines
