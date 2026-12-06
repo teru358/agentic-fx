@@ -202,6 +202,22 @@ def test_migration_rejects_unknown_top_level_shape_without_editing():
     assert "手で編集してください" in result.reason
 
 
+ADDED_BY_OLDER_STEPS = ("schema_version:", "plugin_lock_timeout_sec:", "reconcile_lock_timeout_sec:")
+
+
+def assert_only_allowed_changes(original: str, result: str) -> None:
+    """Result == original minus retired keys, marker set to 7, plus lines older steps add."""
+    import difflib
+    import re
+    expected = re.sub(r"(?m)^(schema_version:[ \t]*)\d+", r"\g<1>7", without_retired_lines(original))
+    old, new = expected.splitlines(keepends=True), result.splitlines(keepends=True)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        assert tag == "insert", (tag, old[i1:i2], new[j1:j2])
+        assert all(line.strip().startswith(ADDED_BY_OLDER_STEPS) for line in new[j1:j2]), new[j1:j2]
+
+
 def test_every_schema_fixture_exists_and_migrates_without_changing_existing_lines():
     expected = {f"v{version}.yaml" for version in range(CURRENT_SCHEMA_VERSION + 1)}
     assert {path.name for path in FIXTURES.glob("v*.yaml")} == expected
@@ -209,16 +225,111 @@ def test_every_schema_fixture_exists_and_migrates_without_changing_existing_line
     for fixture in sorted(FIXTURES.glob("v*.yaml")):
         original = fixture.read_text(encoding="utf-8")
         result = migrate(original)
-        assert result.ok, result.reason
+        assert result.ok, (fixture.name, result.reason)
         assert result.text is not None
         assert yaml.safe_load(result.text)["schema_version"] == 7
         assert "schedule.trade_interval_min" not in result.text
         assert "cleanup_hours:" not in result.text
         if fixture.name == "v7.yaml":
             assert result.text == original
-        elif fixture.name == "v6.yaml":
-            assert without_retired_lines(original).replace(
-                "schema_version: 6", "schema_version: 7", 1) == result.text
+        else:
+            assert_only_allowed_changes(original, result.text)
+
+
+def test_every_older_fixture_keeps_the_remaining_bytes_under_crlf():
+    for fixture in sorted(FIXTURES.glob("v[0-6].yaml")):
+        original = fixture.read_text(encoding="utf-8").replace("\n", "\r\n")
+        result = migrate(original)
+        assert result.ok, (fixture.name, result.reason)
+        retained = [line for line in result.text.splitlines(keepends=True)
+                    if not line.strip().startswith(ADDED_BY_OLDER_STEPS)]
+        assert all(line.endswith("\r\n") for line in retained), fixture.name
+        assert_only_allowed_changes(original, result.text)
+
+
+def _replace_section(text: str, name: str, block: str) -> str:
+    lines = text.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith(name + ":"))
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip() and not lines[i].startswith((" ", "#"))), len(lines))
+    return "".join(lines[:start]) + block + "".join(lines[end:])
+
+
+def _v6_with(api_block: str, extra_top: str = "") -> str:
+    text = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+    return _replace_section(text, "api", extra_top + api_block)
+
+
+def test_multiline_retired_value_is_removed_with_its_continuation_lines():
+    old = _v6_with("api:\n  socket_path: data/run/api.sock\n  host: >\n    localhost\n  port: 8812\n")
+
+    result = migrate(old)
+
+    assert result.ok, result.reason
+    loaded = yaml.safe_load(result.text)
+    assert loaded["api"] == {"socket_path": "data/run/api.sock"}
+    assert "    localhost\n" not in result.text
+
+
+def test_multiline_plain_and_quoted_retired_values_leave_other_values_unchanged():
+    for value in ("host: a\n    b\n", 'host: "a\n    b"\n', "host: |\n    a\n    b\n"):
+        old = _v6_with("api:\n  socket_path: data/run/api.sock\n  " + value + "  max_connections: 4\n")
+        result = migrate(old)
+        assert result.ok, (value, result.reason)
+        api = yaml.safe_load(result.text)["api"]
+        assert api == {"socket_path": "data/run/api.sock", "max_connections": 4}
+
+
+def test_flow_news_with_only_cleanup_hours_is_removed_whole():
+    for news in ("news: {cleanup_hours: 48}\n", "news:\n  cleanup_hours: 48\n"):
+        old = _replace_section((FIXTURES / "v6.yaml").read_text(encoding="utf-8"), "news", news)
+        result = migrate(old)
+        assert result.ok, (news, result.reason)
+        assert "news" not in yaml.safe_load(result.text)
+
+
+def test_flow_news_with_another_key_is_refused_without_editing():
+    old = _replace_section((FIXTURES / "v6.yaml").read_text(encoding="utf-8"), "news",
+                           "news: {cleanup_hours: 48, other: 1}\n")
+
+    result = migrate(old)
+
+    assert not result.ok and result.text is None
+
+
+def test_sections_left_without_entries_stay_empty_mappings_not_null():
+    old = _v6_with("api:\n  host: localhost  # old\n  port: 8812\n")
+    result = migrate(old)
+    assert result.ok, result.reason
+    loaded = yaml.safe_load(result.text)
+    assert loaded["api"] == {}
+    assert "api: {}" in result.text
+    assert yaml.safe_load(result.text)["schema_version"] == 7
+
+
+def test_worker_with_only_a_retired_key_becomes_an_empty_mapping():
+    old = _replace_section((FIXTURES / "v6.yaml").read_text(encoding="utf-8"), "worker",
+                           "worker:\n  shutdown_join_timeout_sec: 30\n")
+
+    result = migrate(old)
+
+    assert result.ok, result.reason
+    assert yaml.safe_load(result.text)["worker"] == {}
+
+
+def test_removal_that_would_change_another_value_is_refused_by_the_meaning_check(monkeypatch):
+    from agentic_fx.setup import settings_migrate
+    original = settings_migrate._entry_edit
+
+    def too_wide(text, parent, key, value):
+        span = original(text, parent, key, value)
+        return None if span is None else (span[0], span[1] + 12)
+
+    monkeypatch.setattr(settings_migrate, "_entry_edit", too_wide)
+
+    result = migrate((FIXTURES / "v6.yaml").read_text(encoding="utf-8"))
+
+    assert not result.ok and result.text is None
 
 
 def test_fixtures_are_tied_to_current_example_bytes_and_schema_version():

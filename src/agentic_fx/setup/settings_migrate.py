@@ -1,6 +1,7 @@
 """Explicit, line-preserving migrations for settings schema versions."""
 from __future__ import annotations
 
+import copy
 import re
 
 import yaml
@@ -53,19 +54,114 @@ _RETIRED_PATHS = (
 )
 
 
+def _map_entry(node: yaml.Node | None, name: str):
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    for key, value in node.value:
+        if isinstance(key, yaml.ScalarNode) and key.value == name:
+            return key, value
+    return None
+
+
+def _walk_nodes(node: yaml.Node, seen: set[int]) -> bool:
+    """Return False when the tree reuses a node (alias) or has a merge key."""
+    if id(node) in seen:
+        return False
+    seen.add(id(node))
+    if isinstance(node, yaml.MappingNode):
+        if node.flow_style and node.start_mark.line != node.end_mark.line:
+            return False
+        for key, value in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                return False
+            if not _walk_nodes(key, seen) or not _walk_nodes(value, seen):
+                return False
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            if not _walk_nodes(item, seen):
+                return False
+    return True
+
+
+def _line_start(text: str, index: int) -> int:
+    return max(text.rfind("\n", 0, index), text.rfind("\r", 0, index)) + 1
+
+
+def _line_end(text: str, index: int) -> int:
+    """Index just after the line break that ends the line containing ``index``."""
+    ends = [i for i in (text.find("\n", index), text.find("\r", index)) if i >= 0]
+    if not ends:
+        return len(text)
+    end = min(ends)
+    if text.startswith("\r\n", end):
+        return end + 2
+    return end + 1
+
+
+def _content_end(node: yaml.Node) -> int:
+    """End index of the node's last token (a block collection's own mark runs to the next token)."""
+    if isinstance(node, (yaml.MappingNode, yaml.SequenceNode)) and not node.flow_style and node.value:
+        last = node.value[-1]
+        return _content_end(last[1] if isinstance(node, yaml.MappingNode) else last)
+    return node.end_mark.index
+
+
+def _entry_edit(text: str, parent: yaml.MappingNode, key: yaml.Node, value: yaml.Node):
+    """Return (start, end) of the text span that deletes one mapping entry, or None."""
+    k0, v1 = key.start_mark.index, _content_end(value)
+    if parent.flow_style:
+        if parent.start_mark.line != parent.end_mark.line:
+            return None
+        start, end = k0, v1
+        tail = re.match(r"[ \t]*,[ \t]*", text[end:])
+        if tail:
+            return start, end + tail.end()
+        head = re.search(r",[ \t]*$", text[:start])
+        if head:
+            return head.start(), end
+        return start, end
+    head_start = _line_start(text, k0)
+    if text[head_start:k0].strip(" \t"):
+        return None
+    if not text[_line_start(text, v1):v1].strip(" \t"):
+        end = _line_start(text, v1)
+    else:
+        line_end = _line_end(text, v1)
+        rest = text[v1:line_end].strip("\r\n \t")
+        if rest and not rest.startswith("#"):
+            return None
+        end = line_end
+    return head_start, end
+
+
+def _expected_projection(raw: dict) -> dict:
+    """Apply the retired-path removal to parsed data; the meaning the text edit must keep."""
+    out = copy.deepcopy(raw)
+    for path in _RETIRED_PATHS:
+        node = out
+        for part in path[:-1]:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(path[-1], None)
+    if out.get("news") == {} and isinstance(raw.get("news"), dict) and raw["news"]:
+        del out["news"]
+    return out
+
+
 def _remove_retired_paths(text: str) -> EditResult:
     """Return a line-preserving projection with the v7 retired keys removed."""
     try:
         raw = yaml.safe_load(text) or {}
+        root = yaml.compose(text)
     except yaml.YAMLError as error:
         return _failure(f"settings を読めません: {error}。手で編集してください。")
     if not isinstance(raw, dict):
         return _failure("settings のトップレベルが mapping ではありません。手で編集してください。")
-    active = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-    if re.search(r"(?:^|[\s,{])(?:&[A-Za-z0-9_-]+|\*[A-Za-z0-9_-]+|<<\s*:)", active):
+    if root is None or not _walk_nodes(root, set()):
         return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
-    if any(line.count("{") != line.count("}") for line in active.splitlines()):
-        return _failure("複数行 flow mapping を含む設定は安全に編集できません。手で編集してください。")
+    active = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    if re.search(r"(?:^|[\s,{\[])&[A-Za-z0-9_-]+", active):
+        return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
     # Validate semantics before deleting trade_interval_min, matching the old validator.
     schedule = raw.get("schedule")
     has_legacy = isinstance(schedule, dict) and "trade_interval_min" in schedule
@@ -80,64 +176,66 @@ def _remove_retired_paths(text: str) -> EditResult:
     news = raw.get("news")
     if isinstance(news, dict) and "cleanup_hours" in news and len(news) > 1:
         return _failure("news.cleanup_hours を削除できません。他の news 設定があるため手で編集してください。")
-    lines = text.splitlines(keepends=True)
-    remove = set()
-    rewritten = {}
+    # (parent mapping, key, value, children deleted) per entry to delete.
+    targets: list[tuple[yaml.MappingNode, yaml.Node, yaml.Node]] = []
     for path in _RETIRED_PATHS:
-        node = raw
-        exists = True
-        for part in path:
-            if not isinstance(node, dict) or part not in node:
-                exists = False
-                break
-            node = node[part]
-        if not exists:
+        parent = root
+        for part in path[:-1]:
+            entry = _map_entry(parent, part)
+            parent = entry[1] if entry else None
+        entry = _map_entry(parent, path[-1])
+        if entry is None:
             continue
-        # Find the exact block by indentation and remove a block key line. Flow
-        # mappings are edited only when they occupy a single line.
-        parents = path[:-1]
-        prefix = ""
-        for parent in parents:
-            prefix += parent + "."
-        target_line = None
-        stack = []
-        for i, line in enumerate(lines):
-            body = line.split("#", 1)[0].rstrip("\r\n")
-            indent = len(body) - len(body.lstrip(" "))
-            stripped = body.strip()
-            while stack and indent <= stack[-1][0]:
-                stack.pop()
-            if stripped.endswith(":") and "{" not in stripped:
-                stack.append((indent, stripped[:-1]))
-            if stripped.startswith(path[-1] + ":") and tuple(name for _, name in stack) == parents:
-                target_line = i
-                break
-            if stripped.startswith(parents[-1] + ":") and "{" in stripped and parents:
-                # Same-line flow mapping such as `yfinance: {enabled: true, bridge_url: ...}`.
-                if tuple(name for _, name in stack) == parents[:-1]:
-                    target_line = i
-                    break
-        if target_line is None:
-            return _failure(f"{'.'.join(path)} の位置を安全に特定できません。手で編集してください。")
-        line = rewritten.get(target_line, lines[target_line])
-        if "{" in line and "}" in line:
-            # Remove just the matching flow entry and keep the mapping line intact.
-            key = path[-1]
-            updated, n = re.subn(r"(?:,\s*)?" + re.escape(key) + r"\s*:\s*[^,}]+", "", line, count=1)
-            if n != 1:
-                return _failure(f"{'.'.join(path)} の flow mapping を安全に編集できません。手で編集してください。")
-            updated = re.sub(r"\{\s*,", "{", updated)
-            rewritten[target_line] = updated
+        if path == ("news", "cleanup_hours"):
+            top = _map_entry(root, "news")
+            targets.append((root, top[0], top[1]))
         else:
-            remove.add(target_line)
-            # Removing the only news key removes its now-empty section too.
-            if path == ("news", "cleanup_hours"):
-                for i in range(target_line - 1, -1, -1):
-                    if lines[i].startswith("news:"):
-                        remove.add(i)
-                        break
-    updated = "".join(rewritten.get(i, line) for i, line in enumerate(lines) if i not in remove)
+            targets.append((parent, entry[0], entry[1]))
+    edits: list[tuple[int, int, str]] = []
+    removed: dict[int, int] = {}
+    for parent, key, value in targets:
+        span = _entry_edit(text, parent, key, value)
+        if span is None:
+            return _failure(f"{key.value} の削除範囲を安全に特定できません。手で編集してください。")
+        edits.append((span[0], span[1], ""))
+        removed[id(parent)] = removed.get(id(parent), 0) + 1
+    # A block section left with no entry stays as an empty mapping, not null.
+    owners = {id(value): (k, value) for _, k, value in _all_entries(root)}
+    for parent, count in removed.items():
+        owner = owners.get(parent)
+        node = owner[1] if owner else None
+        if node is None or node.flow_style or count != len(node.value):
+            continue
+        if id(node) in {id(v) for _, _, v in targets}:
+            continue
+        colon = text.find(":", owner[0].end_mark.index)
+        edits.append((colon + 1, colon + 1, " {}"))
+    merged: list[tuple[int, int, str]] = []
+    for start, end, replacement in sorted(edits, key=lambda e: (e[0], e[1])):
+        if merged and replacement == "" == merged[-1][2] and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]), "")
+        else:
+            merged.append((start, end, replacement))
+    updated = text
+    for start, end, replacement in reversed(merged):
+        updated = updated[:start] + replacement + updated[end:]
+    try:
+        projected = yaml.safe_load(updated) or {}
+    except yaml.YAMLError as error:
+        return _failure(f"廃止キーを消した結果を読めません: {error}。手で編集してください。")
+    if projected != _expected_projection(raw):
+        return _failure("廃止キーの削除で他の値が変わるため中止しました。手で編集してください。")
     return EditResult(ok=True, text=updated)
+
+
+def _all_entries(node: yaml.Node):
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            yield node, key, value
+            yield from _all_entries(value)
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            yield from _all_entries(item)
 
 
 def _validate_projected(text: str) -> None:
@@ -342,6 +440,10 @@ def _migrate_six_to_seven(text: str) -> EditResult:
     if count != 1:
         return _failure("schema_version: 6 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
+    expected = _expected_projection(yaml.safe_load(text) or {})
+    expected["schema_version"] = 7
+    if yaml.safe_load(updated) != expected:
+        return _failure("移行で廃止キー以外の値が変わるため中止しました。手で編集してください。")
     try:
         load_settings_text(updated)
     except Exception as error:
