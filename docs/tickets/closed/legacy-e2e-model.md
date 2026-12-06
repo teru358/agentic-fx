@@ -23,3 +23,4 @@ source_section: 未完了
 - 2026-10-02: 状態: 設計待ち、優先: 低、題名: backend を切り替えるたびにモデル名の手編集が要る — 仕分け (2026-10-02、現物で成立を確認): backend 毎の model 設定か chatgpt で -m 省略かを設計判断する。 根拠: settings.yaml.example:26-27 は lane ごとに model を 1 つ持つだけで、backend ごとの model 切替は無い。
 - 2026-10-29: 関連: [wizard-stage4-menu-per-role] — 2026-10-29 棚卸し: 関連を束ねる先に張る
 - 2026-12-05: 見送り理由 — 束 rd-b2-entry-settings-cleanup に統合して閉じる
+- 2026-12-06: B2 から外した。backend 別の model は schema 設計で、wizard-stage4-menu-per-role で扱う

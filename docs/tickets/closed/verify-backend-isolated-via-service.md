@@ -25,3 +25,4 @@ related: [real-cli-selftest-should-exercise-tools-call]
 
 - 2026-10-11: 起票。
 - 2026-12-05: 見送り理由 — 束 rd-b2-entry-settings-cleanup に統合して閉じる
+- 2026-12-06: B2 から外した。機能追加で整理束に入らない。正本 §13.1 の check と backend 試験の分離は現行で一致。見送りのまま

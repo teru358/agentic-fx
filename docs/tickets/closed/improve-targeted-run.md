@@ -21,3 +21,4 @@ source_section: 未完了
 - 2026-09-29: `.superpowers/sdd/plan10-plan/tickets.md` から機械移行 (backfilled)。状態は移行時の判定。
 - 2026-10-29: 優先: 低、関連: [id, indicator-consumption-wiring, improve-mission-indicator-creation-path] — 2026-10-29 棚卸し: ctl improve の -c 一時指示 (10/27 merge) が部分吸収の疑い。backlog 指名実行・kind 付与は残る。indicator 新設は improve-mission-indicator-creation-path が担当
 - 2026-12-05: 見送り理由 — 束 rd-b2-entry-settings-cleanup に統合して閉じる
+- 2026-12-06: B2 から外した。機能。rd-b5-improve-material-opening (改善の材料) で検討する

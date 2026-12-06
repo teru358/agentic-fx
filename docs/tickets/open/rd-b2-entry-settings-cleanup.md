@@ -1,7 +1,7 @@
 ---
 id: rd-b2-entry-settings-cleanup
 title: 純粋な入口・設定整理 (help・旧 alias・設定キー)
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 保守
 opened: 2026-12-05
@@ -10,7 +10,7 @@ related: [rd-b4-holdout-removal-full-period-floor]
 ---
 # [rd-b2-entry-settings-cleanup] 純粋な入口・設定整理 (help・旧 alias・設定キー)
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+**状態**: 実装中 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -44,8 +44,17 @@ related: [rd-b4-holdout-removal-full-period-floor]
 
 ## 処置案・裁定
 
+設計 C3 (2026-12-06 利用者承認) の要点:
+- 通常 help は `afx --help`・`afx help`・`afx ctl help` で同じ約 10 行 (目的ごと)。全件は `afx help all` / `afx ctl help all`。保護の回復行は B8・B9 まで通常 help に残す。
+- 旧順序 ops と `afx improve` の互換通知を削除。`reconf` と ctl の別名 5 件は残す。対話 shell の stop は D07 へ。
+- 廃止キー 11 個 (holdout 2 個は B4) を除去し版 7。版の合わない設定では daemon は終了コード 78 で止まり、`afx init` (移行だけ) か afx の更新を案内する。
+- 設定例は「変えるもの」を上、「上級・既定のまま」を下へ。個人設定は並べ替えない。
+- `afx ctl improve` は受理で返る。
+- 配備は B2b に限り 停止 → merge → 移行 → 起動 を同時に行い、Dunia で先に通す。
+
 ## 修正内容
 
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-06: 状態: 実装中 — 設計 C3 (sol r1・opus r2・sol r3) を利用者承認。B2a (D09・C23・improve の受理で返る) と B2b (D10・C27・版 7 の移行・起動時の版検査・移行だけの init) に分けて実装。吸収した 8 件のうち help-and-settings-example-two-tier と ctl-improve-return-on-accept を含め、残り 6 件は外す (各チケットに理由と移管先)。kill switch 作動通知は変えない (2026-11-13 裁定 R2)

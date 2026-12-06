@@ -770,6 +770,7 @@ context 通信の日次予算は既存の既定1000を維持し、UTC 暦日・�
 生きた daemon の状態が必要な操作は `ctl`、不要な導入・調査・保守は最上位に置く。
 旧順序の ops alias は機能別入口へ揃える。
 通常 help は日常・通知後の約10項目、全件 help は保守・診断を含む二段とし、入口一覧は §4 だけに置く。
+通常 help は `afx --help`・`afx help`・`afx ctl help` で同じ内容とし、全件は `afx help all` で出す。
 引数なしの check は読取専用、backend 往復試験は別操作とし、root・instance を明示する。
 
 ### 13.2 ops API と認証
@@ -836,10 +837,14 @@ risk・保護は通常変更しなくても上段に置く。
 | 変えるもの | risk、pairs、account_currency、datafeed、runner、llama_swap、schedule、backtest、econ、display_timezone |
 | 操作面 | bot・web・notify の接続・公開・通知範囲 |
 | 障害通知 | discord の障害専用 webhook |
-| 上級・既定のまま | schema_version、improve、plugin、worker、api、service、paper、analysis、reflection、logging、alert、notify |
+| 上級・既定のまま | schema_version、improve、plugin、worker、api、service、paper、analysis、reflection、logging、alert |
 
+notify の節は操作面として上段に一度だけ置く。
+`schema_version` はファイル先頭に置く。
 秘密は許可された保存先を参照する。
 重複キー、不正型、意味の矛盾は起動前に拒否する。
+daemon は版の合わない設定で起動せず、古い版には `afx init` での移行、新しい版には afx の更新を示して再起動を繰り返さずに止まる。
+移行は差分を見せて確認後に書き、導入の他の段を伴わない。
 help・example の整理を無関係な schema 全面変更に広げない。
 
 以下のキーは目標の設定契約から外す。
@@ -1003,3 +1008,4 @@ backend・model の変更は job として受け付け、役割の許可範囲�
 | 2026-12-05 | C3 | X1：期限以前の定義と期限時点の価格 (open)、11-13 維持の記録、索引語、1 文 1 行 | 境界の読み方で決済価格が変わる問題と読みやすさ | §7.3、§16、付録 A | — |
 | 2026-12-05 | C4 | 12件の書き漏れを製品規則・開発規約へ仕分け、製品規則を補足。C3 の圧縮で落ちた 11-08 の「loopback か HTTPS」を §13.3 に戻す | 費用・換算・改善・再読込・導入・保持の抜けを埋め、重複処理と人の定型操作を減らす | §4.2〜4.3、§6.1、§7.1、§8.1〜8.4、§9.2、§13.3、§14、§15.1〜15.2 | — |
 | 2026-12-06 | C5 | B3：indicator の出力完全一致も警告 (§9.2 の適用、2026-10-31 indicator 重複 gate の裁定 J4〜J6 を上書き)。enforce を失う設定 2 キーを廃止キー表へ (除去は B2) | 完全コピー以外の一致で拒否しない規則を indicator にも揃える | §9.2、§14 | — |
+| 2026-12-06 | C6 | B2：通常 help は 3 入口で同じ約10行 (B8・B9 までは保護の回復行を含む)、notify を操作面だけに、版の合わない設定での起動拒否と移行だけの init | 区分の重複と、移行前後の無人再起動で止まる窓をなくす | §13.1、§14 | — |

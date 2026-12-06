@@ -24,3 +24,4 @@ kind: 不具合
 - 2026-10-02: 状態: 実装待ち、優先: 低、題名: improve add がクォートを剥がさず表示が崩れる — 仕分け (2026-10-02、現物で成立を確認): cosmetic、sweep 後の空 _staging も残る可能性。 根拠: commands.py:36-46 _normalize_idea_display は制御文字除去と strip のみでクォートを剥がさない。
 - 2026-10-25: 種別: 不具合 — 種別を付与
 - 2026-12-05: 見送り理由 — 束 rd-b2-entry-settings-cleanup に統合して閉じる
+- 2026-12-06: B2 から外した。対話 shell の cosmetic。shell は D07 で縮むので見送りのまま

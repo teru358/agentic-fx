@@ -26,3 +26,4 @@ config/settings.yaml は daemon 起動時に 1 回だけ読まれ (service.py �
 
 - 2026-10-28: 起票。
 - 2026-12-05: 見送り理由 — 束 rd-b2-entry-settings-cleanup に統合して閉じる
+- 2026-12-06: B2 から外した。正本 §4.2・§14 の config reload として rd-x-config-reload へ移管 (許可キーは runner の backend・model に限る。通知 on/off は継承しない)

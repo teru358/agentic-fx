@@ -1,9 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 92 件。完了分は closed/。
+未完了: 93 件。完了分は closed/。
 
-## 実装中 (5)
+## 実装中 (6)
 
 ### 不具合 (2)
 
@@ -19,6 +19,12 @@
 | [strategy-attribution-and-shadow-evaluation](open/strategy-attribution-and-shadow-evaluation.md) | 中 | 2026-10-16 | 戦略ごとの帰属と影の評価 (共有建玉のまま戦略別の成績を出す) |
 | [weekly-improve-rebacktests-deployed-strategies](open/weekly-improve-rebacktests-deployed-strategies.md) | 中 | 2026-10-25 | 週次改善の冒頭で稼働中の戦略を再 backtest し、成績を改善の方向性の材料にする |
 | [weekly-plugin-inventory-notice](open/weekly-plugin-inventory-notice.md) | 中 | 2026-10-29 | 週次の棚卸し: 未使用の指標と成績の悪い戦略を停止の提案として通知する |
+
+### 保守 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [rd-b2-entry-settings-cleanup](open/rd-b2-entry-settings-cleanup.md) | 高 | 2026-12-05 | 純粋な入口・設定整理 (help・旧 alias・設定キー) |
 
 ## 実装待ち (3)
 
@@ -100,12 +106,13 @@
 | [legacy-t9b-go-not-sent-parent-runaway](open/legacy-t9b-go-not-sent-parent-runaway.md) | 低 |  | go が送られない変異で親がスレッド暴走する |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | `missions.finished_at` は終端メソッドに渡す `now` で、親ゲート 3 本 (≒70 秒) … |
 
-### 機能 (17)
+### 機能 (18)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [improve-runner-choice](open/improve-runner-choice.md) | 中 | 2026-11-08 | 改善の実行ごとに backend / model の候補を選べるようにする |
 | [web-https-for-writes](open/web-https-for-writes.md) | 中 | 2026-11-08 | 同梱 web を HTTPS で動かし LAN から書込めるようにする |
+| [rd-x-config-reload](open/rd-x-config-reload.md) | 中 | 2026-12-06 | 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) |
 | [pine-script-to-plugin](open/pine-script-to-plugin.md) | 低 | 2026-09-12 | Pine script を plugin に変換する手段が無い |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | indicator の正しさを確かめる門が無い |
 | [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 判断足と無関係な足を根拠にした OPEN を gate が弾かない |
@@ -122,13 +129,12 @@
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 
-### 保守 (26)
+### 保守 (25)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
-| [rd-b2-entry-settings-cleanup](open/rd-b2-entry-settings-cleanup.md) | 高 | 2026-12-05 | 純粋な入口・設定整理 (help・旧 alias・設定キー) |
 | [rd-b8-paper-dd-record-only](open/rd-b8-paper-dd-record-only.md) | 高 | 2026-12-05 | paper DD の記録専用化と解除整理 |
 | [rd-b9-data-outage-protection-replay](open/rd-b9-data-outage-protection-replay.md) | 高 | 2026-12-05 | データ停止・保護再生の統合 |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
