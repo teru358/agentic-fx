@@ -1,4 +1,4 @@
-"""shadow / enforce の同形、mission 開始時の mode 固定、壁時計の上限、予算を、
+"""内部比較 mode の同形、mission 開始時の mode 固定、壁時計の上限、予算を、
 実 worker・実 DB で確かめる。"""
 from __future__ import annotations
 
@@ -68,21 +68,21 @@ def test_the_mode_is_fixed_when_the_mission_starts(tmp_path):
     with bw.open_world(tmp_path / "w", mode="shadow") as world:
         bw.deploy(world)
 
-        def flip_to(mode):
+        def select_next_mission_mode(mode):
             def hook(ctx):
-                world.settings.improve.baseline_gate = mode
+                world.baseline_mode = mode
             return hook
 
-        first = bw.run_manual(world, _same("a"), after_stage=flip_to("enforce"))
+        first = bw.run_manual(world, _same("a"), after_stage=select_next_mission_mode("enforce"))
         a = bw.snapshot(world, first)
-        assert world.settings.improve.baseline_gate == "enforce"
+        assert "baseline_gate" not in type(world.settings.improve).model_fields
         assert a.notice == ("submitted", None), a.notice
         assert "mode=shadow result=not_improved" in _compare_line(a)
         # 次の mission は enforce で始まり、途中で shadow に戻っても記録の mode は
         # 始めた時の値で、却下はされない
-        second = bw.run_manual(world, _same("b"), after_stage=flip_to("shadow"))
+        second = bw.run_manual(world, _same("b"), after_stage=select_next_mission_mode("shadow"))
         b = bw.snapshot(world, second)
-        assert world.settings.improve.baseline_gate == "shadow"
+        assert "baseline_gate" not in type(world.settings.improve).model_fields
         assert b.notice == ("submitted", None), b.notice
         assert [l for l in b.activity if "\tbaseline_compare\t" in l
                 and f"mission={second} " in l and "mode=enforce" in l]

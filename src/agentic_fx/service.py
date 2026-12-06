@@ -29,8 +29,7 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.commands import Commands
 from agentic_fx.config import (
-    load_env_file, load_settings, load_settings_text, warn_retired_enforce_modes,
-    warn_surplus_pair_rules,
+    load_env_file, load_settings, load_settings_text, warn_surplus_pair_rules,
 )
 from agentic_fx.core import landlock
 from agentic_fx.core import mission_ceiling
@@ -1284,7 +1283,7 @@ def _assumed_spread_pips(settings, pair: str) -> float:
     return rule.assumed_spread_pips if rule else 0.0
 
 
-def build_app(root: Path, *, runner: AgentRunner | None = None,
+def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
               clock: Clock | None = None, quote_fn=None, spec_fn=None,
               bars_fn=None, embedding_fn=None,
               provider: PriceProvider | None = None,
@@ -1324,8 +1323,6 @@ def build_app(root: Path, *, runner: AgentRunner | None = None,
     supplied_provider = provider is not None
     clock = clock or SystemClock()
     stop_event = stop_event if stop_event is not None else threading.Event()
-    settings = load_settings(root / "config" / "settings.yaml")
-
     state = _state_store(root)
     health_latch = HealthLatch()
     activity = ActivityLog(
@@ -2917,14 +2914,34 @@ def run_service(root: Path, *, daemon: bool = False,
     # 設定の検証は環境を変えないので、.env はここ (daemon 起動の top-level) で
     # 明示的に読む。build_app 以降の env 参照より前に置く。
     load_env_file(root / ".env")
-    settings = load_settings(root / "config" / "settings.yaml")
+    settings_path = root / "config" / "settings.yaml"
+    try:
+        settings_text = settings_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"afx: settings_invalid: {exc}", file=sys.stderr)
+        return 78
+    from agentic_fx.setup.settings_migrate import classify_schema_version
+    version_state, version_error = classify_schema_version(settings_text)
+    if version_state == "old":
+        print("afx: settings_schema_old: settings を afx init で移行してください", file=sys.stderr)
+        return 78
+    if version_state == "new":
+        print("afx: settings_schema_new: afx を更新してください", file=sys.stderr)
+        return 78
+    if version_state == "unreadable":
+        print(f"afx: settings_invalid: {version_error}", file=sys.stderr)
+        return 78
+    try:
+        settings = load_settings_text(settings_text)
+    except Exception as exc:
+        print(f"afx: settings_invalid: {exc}", file=sys.stderr)
+        return 78
     setup_technical_logging(root / "logs", settings.logging.level,
                             daemon=daemon)
     warn_surplus_pair_rules(settings)
-    warn_retired_enforce_modes(settings)
     stop_event = _stop_event if _stop_event is not None else threading.Event()
     try:
-        app = build_app(root, stop_event=stop_event)
+        app = build_app(root, settings=settings, stop_event=stop_event)
     except EnrollInProgress:
         # systemd が RestartPreventExitStatus で再起動しないよう、専用の終了コードで返す。
         print(f"afx: {ENROLL_IN_PROGRESS}", file=sys.stderr)
@@ -3136,14 +3153,6 @@ def run_service(root: Path, *, daemon: bool = False,
         isolation_thread.join(timeout=_SANDBOX_DIAG_JOIN_TIMEOUT_SEC)
         th.join(timeout=30)
         scheduler_still_busy = scheduler_busy.is_set() and th.is_alive()
-        # **(レビュー 3 周目 codex E2)** `shutdown_join_timeout_sec`
-        # (settings.yaml.example 既定 30 秒) は trade Mission の
-        # `llama_swap.timeout_sec` (既定 300 秒) と釣り合っておらず、
-        # run 相にいる最中に停止すると必ずタイムアウトしていた。
-        # `ask_wait_timeout_sec` (569 行付近) と同じ導出で、Mission が
-        # WorkerRunner の preemption エスカレーション (worker_grace_sec →
-        # worker_terminate_grace_sec) で確実に終端されるまでの上限を budget
-        # にする。**Task 19 で完全な導出に置き換えた**: budget は
         # `_default_dispatch_ceiling_sec` (trade 1 回 + reflection 最大
         # 3 件の連鎖を含む) から導出し、watchdog の dispatch ceiling と
         # **同じローカル変数を共有する**。join budget がそれより小さいと
@@ -3184,8 +3193,8 @@ def run_service(root: Path, *, daemon: bool = False,
             if measure_thread.is_alive():
                 _log.warning("econ capacity measurer did not stop within %.0fs",
                              _ECON_WORKER_JOIN_TIMEOUT_SEC)
-        # **(レビュー 3 周目 codex E2)** タイムアウトでも runner.close()
-        # は呼ぶ — 子プロセス/接続の leak は停止の目的に反する
+        # タイムアウトでも runner.close() は呼ぶ — 子プロセス/接続の leak は
+        # 停止の目的に反する
         # (以前は join 成功時のみ close していた「上書き 7」の判断を、
         # leak 防止を優先する形に変更する)。close 自体の失敗で shutdown
         # シーケンスを止めない。

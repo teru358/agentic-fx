@@ -784,8 +784,6 @@ def test_human_corridor_never_compares(env, monkeypatch):
 
     monkeypatch.setattr(
         "agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate", spy)
-    settings.improve.baseline_gate = "enforce"
-
     approval.run_kind_gate(conn, meta, settings=settings, now=NOW,
                            inventory=_empty_inventory(plugins_dir))
 

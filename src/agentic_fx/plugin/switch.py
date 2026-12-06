@@ -1570,7 +1570,7 @@ def _run_indicator_fixture_stage(conn, meta, *, name, settings, plugins_root,
             deployed_metas=[m for m in inventory.inventory.metas
                             if m.kind == "indicator"],
             pending=indicator_pipeline.pending_indicator_refs(conn),
-            mode=settings.improve.indicator_duplicate_mode,
+            mode="warn",
             static_warnings=(static_report.warnings
                              if static_report is not None else ()))
     except indicator_pipeline.IndicatorGateUnavailable as exc:
@@ -1689,7 +1689,7 @@ def _rejudge_indicator_at_approval(conn: sqlite3.Connection, approval_id: int,
     """配備の直前に、候補の probe 出力を今の配備済みに対して exact と単調変換だけ
     再判定する。承認画面の warning を更新するだけで、拒否はしない。probe 出力の
     参照が無い旧 payload は判定しない。"""
-    mode = settings.improve.indicator_duplicate_mode
+    mode = "warn"
     inventory = tools_plugin_loader.approved_plugins(
         conn, plugins_root, settings=settings)
     result = indicator_pipeline.rejudge_at_approval(

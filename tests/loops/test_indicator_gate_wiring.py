@@ -153,9 +153,7 @@ def test_monotone_duplicate_is_a_warning_in_enforce_mode_too(tmp_path, gate_env)
 
 def test_the_mode_argument_beats_the_live_setting(tmp_path, gate_env, monkeypatch):
     settings = gate_env.loop._settings
-    enforce = settings.model_copy(update={"improve": settings.improve.model_copy(
-        update={"indicator_duplicate_mode": "enforce"})})
-    monkeypatch.setattr(gate_env.loop, "_settings", enforce)
+    monkeypatch.setattr(gate_env.loop, "_settings", settings)
     verdict = gate_env.run(
         "cand", probe=_probe(rsi=fakes.affine_of_ratio),
         deployed=[_deployed(tmp_path, "rsi", "a")], mode="warn")
@@ -438,7 +436,7 @@ def test_run_context_snapshots_the_duplicate_mode_at_prepare():
         "indicator_duplicate_mode"].default == "warn"
     source = inspect.getsource(improve_loop.ImproveLoop)
     assert "indicator_duplicate_mode=ctx.indicator_duplicate_mode" in source
-    assert "indicator_duplicate_mode=(\n                    self._settings.improve.indicator_duplicate_mode)" in source
+    assert 'indicator_duplicate_mode="warn"' in source
 
 
 # --- last_result ---------------------------------------------------------------
@@ -551,8 +549,8 @@ def test_prompt_carries_the_indicator_sentence_verbatim():
 
 def test_settings_defaults_for_the_indicator_gate():
     s = ImproveSettings()
-    assert (s.indicator_duplicate_mode, s.indicator_similar_corr,
-            s.indicator_fixture_wall_clock_max_sec) == ("warn", 0.98, 60)
+    assert (s.indicator_similar_corr, s.indicator_fixture_wall_clock_max_sec) == (0.98, 60)
+    assert "indicator_duplicate_mode" not in ImproveSettings.model_fields
     with pytest.raises(Exception):
         ImproveSettings(indicator_duplicate_mode="off")
 
@@ -674,14 +672,7 @@ def test_commit_uses_the_mode_taken_at_the_start_of_the_mission(
         seen.append(k.get("indicator_duplicate_mode"))
         return real(self, *a, **k)
 
-    def flip(loop, ctx):
-        settings = loop._settings
-        loop._settings = settings.model_copy(update={
-            "improve": settings.improve.model_copy(
-                update={"indicator_duplicate_mode": "enforce"})})
-
     _run(app, root, _plugin_artifact("cand"), files=_indicator(),
-         before_commit=flip,
          extra=[patch.object(improve_loop.ImproveLoop, "_run_plugin_gate", spy)])
     assert seen == ["warn"]
 

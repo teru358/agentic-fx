@@ -5,6 +5,8 @@ import fcntl
 import os
 from types import SimpleNamespace
 
+import pytest
+
 from agentic_fx import status
 
 
@@ -58,6 +60,32 @@ def test_render_locked_status_with_a_root_is_six_lines_with_the_root_second(tmp_
     lines = status.render_locked("setup", root=tmp_path).splitlines()
     assert len(lines) == 6
     assert lines[:3] == ["agentic-fx offline status", f"root: {tmp_path}", "instance: locked"]
+
+
+@pytest.mark.parametrize(("settings", "next_step"), [
+    ("settings_schema_old", "afx init"),
+    ("settings_schema_new", "afx update"),
+])
+def test_render_status_guides_schema_mismatch_to_the_right_entry(settings, next_step):
+    data = status.StatusData(
+        instance="free", setup="ok", settings=settings,
+        unit=("missing", "inactive", "unknown"),
+        ops=("missing", "missing", "missing", "missing"),
+        state="clear", database="missing", mission="none", approvals="none",
+        deploy_ops="none", activity="none", steps=(), unavailable=False)
+
+    rendered = status.render_status(data)
+
+    assert f"settings: {settings}" in rendered
+    assert f"next: {next_step}" in rendered
+
+
+@pytest.mark.parametrize(("version", "expected"), [
+    (6, "settings_schema_old"),
+    (8, "settings_schema_new"),
+])
+def test_settings_status_classifies_schema_before_model_validation(version, expected):
+    assert status._parse_settings("ok", f"schema_version: {version}\n")[0] == expected
 
 
 def test_free_status_prints_the_root_after_the_title(tmp_path, monkeypatch, capsys):

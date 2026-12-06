@@ -1,5 +1,6 @@
 """起動時の enroll marker 契約: marker があれば manifest を読む前に固定 reason と専用終了コードで止まる。"""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 import os
@@ -73,6 +74,59 @@ def test_exit_code_is_distinct_from_existing_service_codes():
     assert EXIT_SETUP_IN_PROGRESS == 76
 
 
+@pytest.mark.parametrize(("version", "code", "guidance"), [
+    (6, "settings_schema_old", "afx init"),
+    (8, "settings_schema_new", "afx を更新"),
+])
+def test_run_service_stops_on_schema_mismatch_before_building(
+        tmp_path, monkeypatch, capsys, version, code, guidance):
+    from agentic_fx import service
+    root = tmp_path / "instance"
+    (root / "config").mkdir(parents=True)
+    example = (_REPO / "config/settings.yaml.example").read_text(encoding="utf-8")
+    (root / "config/settings.yaml").write_text(
+        example.replace("schema_version: 7", f"schema_version: {version}", 1), encoding="utf-8")
+    monkeypatch.setattr(service, "ensure_initialized", lambda _root: None)
+    monkeypatch.setattr(service, "load_env_file", lambda _path: None)
+    monkeypatch.setattr(service, "build_app", lambda *a, **k: pytest.fail("build_app called"))
+    assert service.run_service(root) == 78
+    captured = capsys.readouterr()
+    assert captured.err.startswith(f"afx: {code}:")
+    assert guidance in captured.err
+
+
+def test_run_service_passes_the_validated_settings_snapshot_to_build_app(
+        tmp_path, monkeypatch):
+    from agentic_fx import service
+    from agentic_fx.config import Settings
+    root = tmp_path / "instance"
+    (root / "config").mkdir(parents=True)
+    example = (_REPO / "config/settings.yaml.example").read_text(encoding="utf-8")
+    (root / "config/settings.yaml").write_text(example, encoding="utf-8")
+    monkeypatch.setattr(service, "ensure_initialized", lambda _root: None)
+    monkeypatch.setattr(service, "load_env_file", lambda _path: None)
+    monkeypatch.setattr(service, "setup_technical_logging", lambda *a, **k: None)
+    monkeypatch.setattr(service, "warn_surplus_pair_rules", lambda _settings: None)
+    observed = {}
+
+    class StopBuild(Exception):
+        pass
+
+    def capture(_root, *, settings, **_kwargs):
+        observed["settings"] = settings
+        raise StopBuild
+
+    monkeypatch.setattr(service, "build_app", capture)
+    with pytest.raises(StopBuild):
+        service.run_service(root)
+    assert isinstance(observed["settings"], Settings)
+
+
+def test_build_app_requires_a_validated_settings_snapshot(tmp_path):
+    with pytest.raises(TypeError, match="settings"):
+        build_app(tmp_path)
+
+
 def test_marker_path_sits_next_to_ops_stage_files(tmp_path):
     assert enroll_marker_path(tmp_path) == tmp_path / "data" / "ops" / "enroll_in_progress"
 
@@ -85,7 +139,7 @@ def test_build_app_with_marker_refuses_before_touching_lock_or_keys(tmp_path, mo
     try:
         with patch("agentic_fx.service.acquire_instance_lock") as lock:
             with pytest.raises(EnrollInProgress):
-                build_app(root)
+                build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"))
         lock.assert_not_called()
     finally:
         directory.chmod(0o700)
@@ -97,7 +151,7 @@ def test_build_app_with_setup_marker_refuses_before_touching_lock_or_keys(tmp_pa
     with patch("agentic_fx.service.acquire_instance_lock") as lock:
         from agentic_fx.store.setup_marker import SetupInProgress
         with pytest.raises(SetupInProgress):
-            build_app(root)
+            build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"))
     lock.assert_not_called()
 
 
@@ -109,7 +163,7 @@ def test_build_app_with_marker_and_held_flock_refuses_as_enroll_in_progress(tmp_
     held = acquire_instance_lock(root / "data")
     try:
         with pytest.raises(EnrollInProgress):
-            build_app(root)
+            build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"))
     finally:
         held.close()
 
@@ -130,7 +184,7 @@ def test_marker_placed_while_flock_is_held_turns_lock_failure_into_enroll_in_pro
     try:
         with patch("agentic_fx.service.acquire_instance_lock", side_effect=place_then_try):
             with pytest.raises(EnrollInProgress):
-                build_app(root)
+                build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"))
     finally:
         held.close()
 
@@ -149,7 +203,7 @@ def test_marker_placed_right_after_lock_is_acquired_releases_lock_and_refuses(tm
 
     with patch("agentic_fx.service.acquire_instance_lock", side_effect=lock_then_place):
         with pytest.raises(EnrollInProgress):
-            build_app(root)
+            build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"))
     # 拒否した側は flock を手放している (enable 側が取得できる)。
     acquire_instance_lock(root / "data").close()
 
@@ -179,7 +233,7 @@ def test_without_marker_held_flock_keeps_the_existing_failure(tmp_path, monkeypa
     held = acquire_instance_lock(root / "data")
     try:
         with pytest.raises(InstanceAlreadyRunning):
-            build_app(root)
+            build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"))
     finally:
         held.close()
 
@@ -276,7 +330,7 @@ def test_refusal_after_lock_releases_lock_while_the_error_is_still_held(tmp_path
 
     with patch("agentic_fx.service.acquire_instance_lock", side_effect=lock_then_place):
         with pytest.raises(EnrollInProgress) as caught:
-            build_app(root)
+            build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"))
     # 例外 (traceback が frame を掴む) が生きている間も flock は閉じられている。
     assert caught.value is not None
     acquire_instance_lock(root / "data").close()

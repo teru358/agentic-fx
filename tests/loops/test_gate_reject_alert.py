@@ -1,3 +1,4 @@
+from agentic_fx.config import load_settings as _build_app_settings
 import sqlite3
 import threading
 from pathlib import Path
@@ -117,7 +118,7 @@ def _app_with_threshold(tmp_path, threshold):
          patch("agentic_fx.service._check_llama_swap"):
         provider.return_value.healthcheck.return_value = "test"
         run_init(root)
-        app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     # 分離方式 (着手前検証、1815 errors の根本原因): このファイルは
     # gate-reject-alert / 取引レーンのテストであり improve レーンは関心外

@@ -4,6 +4,8 @@ gate 本体 (`evaluate_strategy_adoption_gate`) は差し替え、commit が ver
 どう扱うか (mode の snapshot、却下 / 継続の分岐、行・payload・activity・
 レポート・通知の出し方) を実 DB・実 prepare / commit で確かめる。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 import sqlite3
@@ -139,7 +141,6 @@ class FakeGate:
 
 def _drive(app, root, kind, mode, *, name="cand", files=None, artifact=None,
            **gate_kw):
-    app.settings.improve.baseline_gate = mode
     gate = FakeGate(app.settings, kind, **gate_kw)
     outcomes: list[str] = []
     real = ImproveLoop._persist_ledger_in_tx
@@ -148,11 +149,14 @@ def _drive(app, root, kind, mode, *, name="cand", files=None, artifact=None,
         outcomes.append(kw["mission_outcome"])
         return real(self, conn, **kw)
 
+    def select_internal_mode(loop, ctx):
+        object.__setattr__(ctx, "baseline_gate_mode", mode)
+
     loop, ctx, _ = _run(
         app, root, artifact or _artifact(name), files=files or _files(name),
         extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate),
                patch.object(ImproveLoop, "_persist_ledger_in_tx", spy)],
-        seed=False)
+        before_commit=select_internal_mode, seed=False)
     gate.ledger_outcomes = outcomes
     return gate, loop, ctx
 
@@ -475,7 +479,6 @@ def test_unknown_sandbox_code_propagates(improve_env):
     def mystery(self, conn, **kw):
         raise SandboxError("x", code="mystery_code")
 
-    app.settings.improve.baseline_gate = "shadow"
     with pytest.raises(SandboxError):
         _run(app, root, _artifact("cand"), files=_files("cand"),
              extra=[patch.object(ImproveLoop, "_run_strategy_gate", mystery)],
@@ -497,10 +500,10 @@ def test_sandbox_unavailable_from_replay_is_retryable_failed(
         raise SandboxError("x", code="sandbox_unavailable",
                            sandbox_reason="host_preflight")
 
-    app.settings.improve.baseline_gate = mode
     loop, ctx, _ = _run(
         app, root, _artifact("cand"), files=_files("cand"),
         extra=[patch.object(ImproveLoop, "_run_strategy_gate", unavailable)],
+        before_commit=lambda _loop, ctx: object.__setattr__(ctx, "baseline_gate_mode", mode),
         seed=False)
     assert _notice(conn, ctx.mission_id) == ("failed", "sandbox_unavailable")
     assert conn.execute("SELECT status FROM missions WHERE id=?",
@@ -516,11 +519,11 @@ def test_backtest_call_count_unchanged_by_comparison(improve_env, kind):
     for mode in ("off", "shadow"):
         # 台帳を使う run_backtest RPC は呼ばない = 候補側の消費は 0 のまま。
         # payload の数が比較の有無で動かないことを同じ入力で確かめる。
-        app.settings.improve.baseline_gate = mode
         gate = FakeGate(app.settings, kind)
         _run(app, root, _artifact("cand_" + mode), files=_files("cand_" + mode,
                                                                  PY_X if mode == "off" else PY_Y),
              extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate)],
+             before_commit=lambda _loop, ctx: object.__setattr__(ctx, "baseline_gate_mode", mode),
              seed=False)
         payload = _approvals(conn)[-1]
         counts[mode] = (payload["backtest_call_count"], payload["trial_count"],
@@ -528,35 +531,22 @@ def test_backtest_call_count_unchanged_by_comparison(improve_env, kind):
     assert counts["off"] == counts["shadow"]
 
 
-# --- mode の snapshot と再ロック ----------------------------------------------
-
-def test_mode_is_snapshotted_at_prepare(improve_env):
+def test_normal_prepare_explicitly_snapshots_shadow_baseline_mode(improve_env):
     app, root = improve_env
-    app.settings.improve.baseline_gate = "shadow"
     gate = FakeGate(app.settings, "improved")
 
-    def flip(loop, ctx):
-        loop._settings.improve.baseline_gate = "enforce"
+    _loop, ctx, _ = _run(
+        app, root, _artifact("cand"), files=_files("cand"),
+        extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate)], seed=False)
 
-    _run(app, root, _artifact("cand"), files=_files("cand"),
-         extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate)],
-         before_commit=flip, seed=False)
-    assert [c["compare_mode"] for c in gate.calls] == ["shadow"]
-    app.settings.improve.baseline_gate = "enforce"
-    gate2 = FakeGate(app.settings, "improved")
+    assert ctx.baseline_gate_mode == "shadow"
+    assert gate.calls and {call["compare_mode"] for call in gate.calls} == {"shadow"}
 
-    def flip_back(loop, ctx):
-        loop._settings.improve.baseline_gate = "shadow"
 
-    _run(app, root, _artifact("cand2"), files=_files("cand2", PY_Y),
-         extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate2)],
-         before_commit=flip_back, seed=False)
-    assert [c["compare_mode"] for c in gate2.calls] == ["enforce"]
-
+# --- mode の snapshot と再ロック ----------------------------------------------
 
 def test_replay_wall_clock_is_snapshotted_and_forwarded(improve_env):
     app, root = improve_env
-    app.settings.improve.baseline_gate = "shadow"
     app.settings.improve.baseline_replay_wall_clock_max_sec = 123.0
     gate = FakeGate(app.settings, "improved")
 
@@ -611,7 +601,6 @@ def test_run_strategy_gate_defaults_to_off(improve_env):
 
 def test_relock_runs_gate_with_off(improve_env):
     app, root = improve_env
-    app.settings.improve.baseline_gate = "enforce"
     gate = FakeGate(app.settings, "new_name")
     with patch.object(ImproveLoop, "_deployed_dir_for",
                       lambda self, name, *, inventory: root), \
@@ -628,7 +617,6 @@ def test_relock_runs_gate_with_off(improve_env):
                                  SyntaxError("x")])
 def test_relock_check_failure_still_compares(improve_env, exc):
     app, root = improve_env
-    app.settings.improve.baseline_gate = "enforce"
     gate = FakeGate(app.settings, "improved")
 
     def boom(*a, **k):
@@ -640,12 +628,11 @@ def test_relock_check_failure_still_compares(improve_env, exc):
         _run(app, root, _artifact("cand"), files=_files("cand"),
              extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate)],
              seed=False)
-    assert [c["compare_mode"] for c in gate.calls] == ["enforce"]
+    assert [c["compare_mode"] for c in gate.calls] == ["shadow"]
 
 
 def test_no_relock_probe_when_mode_is_off(improve_env):
     app, root = improve_env
-    app.settings.improve.baseline_gate = "shadow"
     gate = FakeGate(app.settings, "new_name")
     probed = []
     with patch("agentic_fx.loops.improve_loop.is_relock_transition",
@@ -663,7 +650,6 @@ def test_every_entrance_snapshots_the_mode_in_prepare(
         loop_full, conn, clock):
     from tests.loops.conftest import _prepare_wave_slot
     from agentic_fx.store import backlog as backlog_store
-    loop_full._settings.improve.baseline_gate = "enforce"
     loop_full._settings.improve.baseline_replay_wall_clock_max_sec = 42.0
     now = clock.now()
     _prepare_wave_slot(conn, period_key="2026-W34", k=0, now=now)
@@ -674,7 +660,7 @@ def test_every_entrance_snapshots_the_mode_in_prepare(
                                      oneoff_comment="x")[1]
     weekly = loop_full.prepare(slot_key=("2026-W34", 0), now=now)[1]
     for ctx in (manual, with_comment, weekly):
-        assert ctx.baseline_gate_mode == "enforce"
+        assert ctx.baseline_gate_mode == "shadow"
         assert ctx.baseline_replay_wall_clock_max_sec == 42.0
 
 
@@ -683,38 +669,31 @@ def test_repeat_rounds_each_take_their_own_snapshot(loop_full, clock):
     settings を書き換えても 1 周目は変わらず、2 周目は書き換え後の値になる。"""
     settings = loop_full._settings.improve
     now = clock.now()
-    settings.baseline_gate = "shadow"
     settings.baseline_replay_wall_clock_max_sec = 11.0
     first = loop_full.prepare(slot_key=None, now=now)[1]
-    settings.baseline_gate = "enforce"
     settings.baseline_replay_wall_clock_max_sec = 22.0
     assert first.baseline_gate_mode == "shadow"
     assert first.baseline_replay_wall_clock_max_sec == 11.0
     second = loop_full.prepare(slot_key=None, now=now)[1]
-    settings.baseline_gate = "off"
-    assert second.baseline_gate_mode == "enforce"
+    assert second.baseline_gate_mode == "shadow"
     assert second.baseline_replay_wall_clock_max_sec == 22.0
     assert first.baseline_gate_mode == "shadow"
     assert first is not second
 
 
 def test_repeat_second_round_commit_uses_its_own_mode(improve_env):
-    """commit まで通した 2 周を、1 周目 shadow・2 周目 enforce で回す。"""
+    """commit まで通した 2 周は、通常入口の shadow 比較をどちらも使う。"""
     app, root = improve_env
-    app.settings.improve.baseline_gate = "shadow"
     gate = FakeGate(app.settings, "not_improved")
-
-    def flip_after_first(loop, ctx):
-        loop._settings.improve.baseline_gate = "enforce"
 
     _run(app, root, _artifact("cand"), files=_files("cand"),
          extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate)],
-         before_commit=flip_after_first, seed=False)
+         seed=False)
     assert len(_approvals(app.conn_core)) == 1
     _run(app, root, _artifact("cand2"), files=_files("cand2", PY_Y),
          extra=[patch.object(ImproveLoop, "_run_strategy_gate", gate)],
          seed=False)
-    assert [c["compare_mode"] for c in gate.calls] == ["shadow", "enforce"]
+    assert [c["compare_mode"] for c in gate.calls] == ["shadow", "shadow"]
     assert len(_approvals(app.conn_core)) == 2
     assert _last_result(app.conn_core).startswith("approval_pending:")
 
@@ -756,23 +735,20 @@ def _fingerprint(app, root, ctx):
 
 
 _NEW_NAME = {}
-_INDICATOR = {"artifact": _plugin_artifact("cand", kind="indicator"),
-              "files": _indicator()}
 
 
-@pytest.mark.parametrize("kind,drive_kw", [
-    ("new_name", _NEW_NAME), ("new_name", _INDICATOR)],
-    ids=["new_name_strategy", "indicator"])
+@pytest.mark.parametrize("kind,drive_kw", [("new_name", _NEW_NAME)],
+                         ids=["new_name_strategy"])
 def test_outputs_are_byte_identical_across_modes(
         tmp_path_factory, kind, drive_kw):
     from tests.loops.test_improve_e2e import FakeEmbedding, FakeRunner, FixedClock
     from agentic_fx.service import build_app
     prints = {}
-    for index, mode in enumerate(("off", "shadow", "enforce")):
+    for index, mode in enumerate(("shadow", "enforce")):
         root = tmp_path_factory.mktemp(f"env{index}")
         _install(root)
         with _no_real_network():
-            app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+            app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                             embedding_fn=FakeEmbedding())
             try:
                 gate, loop, ctx = _drive(app, root, kind, mode, **drive_kw)
@@ -780,14 +756,13 @@ def test_outputs_are_byte_identical_across_modes(
             finally:
                 app.close()
         prints[mode] = print_
-    off = prints["off"]
-    assert off["payload"], "the candidate must reach approval"
-    assert off["reports"] or off["payload"]
-    assert off["activity"]
-    assert not any("baseline_compare" in ln for ln in off["activity"])
-    for mode in ("shadow", "enforce"):
-        for key in off:
-            assert off[key] == prints[mode][key], (mode, key)
+    shadow = prints["shadow"]
+    assert shadow["payload"], "the candidate must reach approval"
+    assert shadow["reports"] or shadow["payload"]
+    assert shadow["activity"]
+    assert not any("baseline_compare" in ln for ln in shadow["activity"])
+    for key in shadow:
+        assert shadow[key] == prints["enforce"][key], ("enforce", key)
 
 
 # --- 遮断 8: holdout を含む 8 指標は agent の見る面に出ない ---------------------
@@ -1014,7 +989,6 @@ def test_strategy_submission_stores_the_snapshot_version_as_base(
     (cand / "test_plugin.py").write_text(test_py)
     fx.deploy_approved(app.conn_core, plugins_root, ["cand"], now=NOW)
     started_with = (plugins_root / "cand").readlink().name
-    app.settings.improve.baseline_gate = "enforce"
     gate = FakeGate(app.settings, "new_name")
 
     def switch_live(loop, ctx):

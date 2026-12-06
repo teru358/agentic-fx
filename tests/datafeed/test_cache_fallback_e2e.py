@@ -1,4 +1,6 @@
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -42,7 +44,7 @@ def _init_root(root) -> None:
 def _build_real_app(root):
     _init_root(root)
     return build_app(
-        root,
+        root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"),
         runner=FakeRunner([]),
         clock=FixedClock(OPEN_NOW),
         embedding_fn=FakeEmbedding(),

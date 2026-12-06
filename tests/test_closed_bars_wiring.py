@@ -1,4 +1,5 @@
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,7 +54,7 @@ def _bar(ts: datetime, *, low: float = 156.60, close: float = 156.70) -> Bar:
 
 def _app(root: Path, now: datetime, bars: dict[str, Bar | None]):
     app = build_app(
-        root, clock=FixedClock(now), embedding_fn=FakeEmbedding(),
+        root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(now), embedding_fn=FakeEmbedding(),
         quote_fn=lambda pair: Quote(pair, 156.69, 156.71, now, "test"),
         bars_fn=lambda pair: bars.get(pair))
     app.scheduler.on_improve_tick = None
@@ -85,7 +86,7 @@ def test_forming_bar_never_reaches_readers_after_fetch_failure(tmp_path):
         assert [b.ts for b in ohlcv.load_cache_bars(
             conn, "USDJPY", "1m", source="yfinance")] == [b.ts for b in closed_bars]
 
-        app = build_app(tmp_path, provider=provider, clock=clock,
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=provider, clock=clock,
                         embedding_fn=FakeEmbedding())
         app.scheduler.on_improve_tick = None
         app.scheduler.on_news_cycle = lambda: None
@@ -155,7 +156,7 @@ def test_forming_bar_does_not_advance_exit_cursor_or_duplicate_stop_fill(tmp_pat
         provider_conn, load_settings(tmp_path / "config" / "settings.yaml"), clock)
     forming = _bar(now.replace(second=0), low=156.60)
     closed = _bar(now.replace(second=0), low=156.40)
-    app = build_app(tmp_path, provider=provider, clock=clock,
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=provider, clock=clock,
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
     app.scheduler.on_news_cycle = lambda: None

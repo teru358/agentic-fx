@@ -1,5 +1,7 @@
 """build_app が改善通知の発行を配線していること(スイッチの受け渡しと起動時の順序)。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 from datetime import datetime, timedelta, timezone
@@ -30,7 +32,7 @@ def _set_improve_events(root, value) -> None:
 
 
 def _app(root):
-    return build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+    return build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
 
 

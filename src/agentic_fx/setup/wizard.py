@@ -741,6 +741,39 @@ def _stage0(sess: _Session) -> _Start:
         migrated = base_text != original
         if migrated:
             sess.say("settings.yaml の版が古いため、段 9 の要約に移行する行を出します。")
+            if not setup_marker_present(root):
+                if sess.yesno("設定の移行だけ行う (推奨) [Y/n]。導入を続ける場合は n", True):
+                    sess.say("設定の移行で追加・変更・削除する行:")
+                    for line in difflib.unified_diff(
+                            original.splitlines(), base_text.splitlines(), lineterm="", n=0):
+                        if line[:1] in "+-" and not line.startswith(("+++", "---")):
+                            sess.say(f"  {line}")
+                    if not sess.yesno("この移行を書き込みますか", True):
+                        sess.say("何も書かずに終了します。")
+                        raise _Exit(RC_STOPPED)
+                    try:
+                        if _read_text(settings_path) != original:
+                            sess.say("設定が別の process に変更されました。何も書いていません。")
+                            raise _Exit(RC_STOPPED)
+                        now = sess.now()
+                        atomic_write_settings(_backup_path(settings_path, now), original)
+                        atomic_write_settings(settings_path, base_text)
+                        ActivityLog(root / "logs" / "activity.log").write(
+                            Category.SYSTEM, "settings_migrated", "schema_version 6 to 7")
+                    except _Exit:
+                        raise
+                    except Exception as error:  # noqa: BLE001 — migration-only has its own failure report
+                        sess.say(f"設定の移行中に失敗しました: {_one_line(error, 400)}。必要なら afx init を再実行してください。")
+                        raise _Exit(RC_STOPPED) from None
+                    try:
+                        initialized = service._state_store(root).load().initialized
+                    except Exception:  # noqa: BLE001 — absence means not initialized
+                        initialized = False
+                    if not initialized:
+                        sess.say("設定の移行は完了しました。導入は未完了です (`afx status` で確認してください)。")
+                    else:
+                        sess.say("設定の移行は完了しました。")
+                    raise _Exit(RC_OK)
     try:
         base_settings = _load_settings(base_text)
     except Exception as error:  # noqa: BLE001 — 設定の検証失敗は理由を見せて止める
@@ -1997,7 +2030,7 @@ def _stage9(sess: _Session, st: _Start, a: Answers) -> _Plan:
         else:
             sess.say("settings.yaml の変更点はありません。")
         if st.migrated and st.original_text is not None:
-            sess.say("版の移行で挿入・変更する行:")
+            sess.say("版の移行で追加・変更・削除する行:")
             for line in difflib.unified_diff(st.original_text.splitlines(), st.base_text.splitlines(),
                                              lineterm="", n=0):
                 if line[:1] in "+-" and not line.startswith(("+++", "---")):

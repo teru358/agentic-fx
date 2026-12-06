@@ -1,5 +1,6 @@
 """signal 専用 mission の起動条件・静的保証・容量比較・calendar 鮮度・status の配線。"""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import sys
 import threading
@@ -404,7 +405,7 @@ def test_a_deploy_op_while_running_lifts_s_to_the_producer_through_the_real_path
                                 "  signal_capacity_daily_max: 30  #", 1),
                    encoding="utf-8")
     (tmp_path / "plugins").mkdir()
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
     deployed_now = [_strategy("1h", name="a")]            # 24 件 / 日
@@ -525,7 +526,7 @@ def test_the_real_freshness_drives_stale_and_recovery(conn, tmp_path):
 
 def _app(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
     return app
@@ -903,7 +904,7 @@ def test_startup_syncs_the_event_sets_for_saved_events(tmp_path):
     econ_events.upsert(seed, ts=NOW + timedelta(days=1), country="USD", name="NFP",
                        importance=3)
     seed.close()
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         rows = app.conn_core.execute(
@@ -922,7 +923,7 @@ def test_a_failing_startup_sync_does_not_stop_the_start(tmp_path, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(EconCalendar, "sync_sets", boom)
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     try:
         text = (tmp_path / "logs" / "activity.log").read_text(encoding="utf-8")
@@ -1004,7 +1005,7 @@ def test_a_failing_evaluation_does_not_stop_the_producer(conn):
 
 def test_trade_loop_reports_signal_terminals_to_the_wait_budget(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         hook = app.trade_loop.signal_terminal

@@ -1,5 +1,6 @@
 """status / afx status / afx ops bot status / afx ctl status の bot_health と alternate_push。"""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 import os
@@ -233,7 +234,7 @@ def test_the_daemons_status_provider_carries_bot_health_and_never_fails_on_it(tm
 
     _init(tmp_path)
     root = tmp_path
-    app = build_app(root, runner=FakeRunner([]),
+    app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]),
                     clock=FixedClock(datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)),
                     embedding_fn=FakeEmbedding())
     try:

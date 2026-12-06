@@ -1,5 +1,7 @@
 """signal maintenance 専用 SQLite 接続の配線・回復テスト。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -22,7 +24,7 @@ NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 
 def _app(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     # 起動直後は最初の開場中の観測が終わるまで data state が待つ。その観測を済ませてから試す
     app.outage.observe(NOW, EMPTY_REPORT)
@@ -275,7 +277,7 @@ def test_build_app_failure_closes_signal_connection(tmp_path, monkeypatch):
                         MagicMock(side_effect=RuntimeError("boom")))
     import pytest
     with pytest.raises(RuntimeError, match="boom"):
-        build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                   embedding_fn=FakeEmbedding())
     assert len(created) >= 2
     signal_conn = created[1]

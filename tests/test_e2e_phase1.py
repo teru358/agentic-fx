@@ -1,3 +1,5 @@
+from agentic_fx.config import load_settings as _build_app_settings
+from pathlib import Path
 """Phase 1 完成条件: 学習モードで scheduler tick → Mission → intent →
 ペーパー発注 → 約定 → reflection まで LLM なし (FakeRunner) で自走する。"""
 import time
@@ -68,7 +70,7 @@ def test_phase1_full_cycle(tmp_path):
     spec_fn = lambda p: InstrumentSpec(p, 0.01, 0.01, 50.0, 0.01,  # noqa: E731
                                        100_000, "USD", "JPY")
     # build_app の注入点を使う (build 後の patch は bound クロージャに届かない)
-    app = build_app(tmp_path, runner=fake, clock=FixedClock(WED),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(WED),
                     quote_fn=quote_fn, spec_fn=spec_fn,
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None

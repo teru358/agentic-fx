@@ -279,6 +279,7 @@ def test_init_rejects_a_running_instance_without_committing_any_setup_files(tmp_
 def test_entry_default_requires_init(tmp_path, monkeypatch):
     _example(tmp_path)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AFX_ROOT", str(tmp_path))
     with pytest.raises(SystemExit) as e:
         entry_main([])
     assert e.value.code == 2

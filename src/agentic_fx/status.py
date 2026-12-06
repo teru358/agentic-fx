@@ -240,6 +240,12 @@ def _settings_text(root: Path) -> tuple[str, str | None]:
 def _parse_settings(state: str, raw: str | None) -> tuple[str, Any | None]:
     if raw is None:
         return state, None
+    from agentic_fx.setup.settings_migrate import classify_schema_version
+    version_state, _ = classify_schema_version(raw)
+    if version_state == "old":
+        return "settings_schema_old", None
+    if version_state == "new":
+        return "settings_schema_new", None
     try:
         return "ok", load_settings_text(raw)
     except Exception:  # noqa: BLE001 - validation is display-only
@@ -460,7 +466,10 @@ def render_status(data: StatusData, *, root: Path | None = None) -> str:
     lines = ["agentic-fx offline status", *_root_line(root), display_header(data.display_timezone),
              f"instance: {data.instance}",
              f"setup: {data.setup}",
-             f"settings: {data.settings}",
+             ("settings: settings_schema_old (afx init で移行)"
+              if data.settings == "settings_schema_old" else
+              "settings: settings_schema_new (afx を更新)"
+              if data.settings == "settings_schema_new" else f"settings: {data.settings}"),
              f"unit: afx.service={data.unit[0]} active={data.unit[1]} linger={data.unit[2]}"]
     lines.append("ops: bot=%s web=%s notify=%s marker=%s" % data.ops)
     lines.extend(line for line in data.bot_health if not line.startswith("warning: "))
@@ -477,6 +486,10 @@ def render_status(data: StatusData, *, root: Path | None = None) -> str:
     lines.append(_NOTE)
     if data.setup in {"missing", "corrupt"}:
         next_step = "afx init"
+    elif data.settings == "settings_schema_old":
+        next_step = "afx init"
+    elif data.settings == "settings_schema_new":
+        next_step = "afx update"
     elif data.settings in {"missing", "invalid"}:
         next_step = "afx check"
     elif (data.instance == "free" and data.unit[0] == "installed"

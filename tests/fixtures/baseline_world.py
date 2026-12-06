@@ -9,6 +9,7 @@ backtest は plugin sandbox の本物の worker プロセスで動く。
 全て `tmp_path` 配下に作る。実 DB・実 `plugins/`・`data/` には触れない。
 """
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import itertools
 import json
@@ -95,6 +96,7 @@ class World:
     root: Path
     loop: ImproveLoop
     supervisor: ImproveSupervisor
+    baseline_mode: str = "shadow"
     runs: list = field(default_factory=list)
     backoff_seconds: list = field(default_factory=list)
 
@@ -118,14 +120,13 @@ def open_world(root: Path, *, mode: str = "enforce",
     root.mkdir(parents=True, exist_ok=True)
     _install(root)
     with _no_real_network():
-        app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
         try:
             s = app.settings
             s.backtest.holdout_months = fx.HOLDOUT_MONTHS
             s.backtest.eval_source = fx.SOURCE
             s.backtest.base_interval = fx.BASE_INTERVAL
-            s.improve.baseline_gate = mode
             if pairs is not None:
                 s.pairs = list(pairs)
             if wall_clock_max_sec is not None:
@@ -148,7 +149,8 @@ def open_world(root: Path, *, mode: str = "enforce",
                 db_path=db_path, stop_event=threading.Event(),
                 activity=app.activity, emit_events=False)
             sup._improve_loop = loop
-            yield World(app=app, root=root, loop=loop, supervisor=sup)
+            yield World(app=app, root=root, loop=loop, supervisor=sup,
+                        baseline_mode=mode)
         finally:
             app.close()
 
@@ -222,8 +224,13 @@ def staged(files_list, *, name: str = NAME, before_run=None,
 
 def run_manual(world: World, files, *, before_run=None,
                after_stage=None) -> int:
+    def select_mode(ctx):
+        ctx.baseline_gate_mode = world.baseline_mode
+        if after_stage is not None:
+            after_stage(ctx)
+
     with staged([files], name=files[0], before_run=before_run,
-                after_stage=after_stage):
+                after_stage=select_mode):
         return world.supervisor.submit_manual()
 
 

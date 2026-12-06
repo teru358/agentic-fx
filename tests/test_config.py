@@ -659,24 +659,17 @@ def test_derived_only_decision_timeframe_is_rejected(decision):
     assert "[1h]" in str(exc.value)
 
 
-@pytest.mark.parametrize(
-    ("decision", "trade_interval_min", "primary_intervals", "error"),
-    [
-        (["1h"], 60, ["1h"], None),
-        (["60m"], 60, ["60m"], None),
-        (["15m"], 15, ["15m"], None),
-        (["15m"], 60, ["15m"], "trade_interval_min"),
-        (["15m"], 15, ["1h"], "primary_intervals"),
-    ],
-)
-def test_legacy_timeframe_values_must_agree_and_primary_is_derived(
-        caplog, decision, trade_interval_min, primary_intervals, error):
+@pytest.mark.parametrize(("decision", "primary_intervals", "error"), [
+    (["1h"], ["1h"], None), (["60m"], ["60m"], None),
+    (["15m"], ["15m"], None), (["15m"], ["1h"], "primary_intervals"),
+])
+def test_primary_timeframe_is_derived_and_legacy_trade_interval_is_rejected(
+        caplog, decision, primary_intervals, error):
     import yaml
 
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw["datafeed"]["decision_timeframes"] = decision
     raw["datafeed"]["primary_intervals"] = primary_intervals
-    raw["schedule"]["trade_interval_min"] = trade_interval_min
     if error:
         with pytest.raises(ValidationError, match=error):
             Settings.model_validate(raw)
@@ -686,8 +679,13 @@ def test_legacy_timeframe_values_must_agree_and_primary_is_derived(
             normalized = Settings.model_validate(raw)
         assert normalized.datafeed.primary_intervals == [
             "1h" if interval == "60m" else interval for interval in decision]
-        assert caplog.text.count("trade_interval_min is deprecated") == 1
         assert caplog.text.count("primary_intervals is deprecated") == 1
+
+    raw["datafeed"]["primary_intervals"] = [
+        "1h" if interval == "60m" else interval for interval in decision]
+    raw["schedule"]["trade_interval_min"] = 60
+    with pytest.raises(ValidationError, match="trade_interval_min"):
+        Settings.model_validate(raw)
 
 
 # --- conversion_skew_max_min (レビュー指摘 F1: 換算 skew は freshness の
@@ -777,7 +775,7 @@ def test_backtest_and_analysis_defaults():
     assert s.backtest.eval_source == "none"
     assert s.datafeed.watch_symbols == []
     assert s.analysis.max_watch_symbols == 10
-    assert s.analysis.max_gap_pct == 5.0
+    assert "max_gap_pct" not in s.analysis.model_fields_set
 
 
 @pytest.mark.parametrize("source", ["mt5", "none"])
@@ -914,7 +912,7 @@ def test_settings_yaml_example_has_improve_settings():
     assert s.improve.mission_max_turns >= 1
     assert s.improve.mission_timeout_sec >= 60
     assert s.improve.llama_swap_verified is False
-    assert s.improve.max_new_backlog_per_mission >= 1
+    assert "max_new_backlog_per_mission" not in s.improve.model_fields_set
     assert s.improve.backtest_rpc_timeout_sec > 0
     assert s.improve.accept_drain_sec == 30.0
     assert s.improve.archive_max_bytes == 200 * 1024 * 1024
@@ -1154,7 +1152,7 @@ def test_settings_round_trip_through_model_dump_keeps_decision_timeframe(tmp_pat
     raw.get("schedule", {}).pop("trade_interval_min", None)
     first = Settings.model_validate(raw)
     assert first.datafeed.decision_timeframe == "15m"
-    assert first.schedule.trade_interval_min == 15
+    assert "trade_interval_min" not in first.schedule.model_fields_set
     second = Settings.model_validate(first.model_dump())
     assert second.datafeed.decision_timeframe == "15m"
     assert second.datafeed.primary_intervals == ["15m"]
@@ -1223,32 +1221,42 @@ def test_notify_improve_events_false_is_accepted():
     assert Settings.model_validate(raw).notify.improve_events is False
 
 
-def test_baseline_gate_settings_defaults_and_example():
+def test_baseline_gate_is_not_a_settings_key():
+    import yaml
     from agentic_fx.config import ImproveSettings
 
     s = ImproveSettings()
-    assert s.baseline_gate == "shadow"
+    assert "baseline_gate" not in ImproveSettings.model_fields
     assert s.baseline_replay_wall_clock_max_sec == 300
     ex = load_settings(EXAMPLE).improve
-    assert ex.baseline_gate == "shadow"
+    assert "baseline_gate" not in ImproveSettings.model_fields
     assert ex.baseline_replay_wall_clock_max_sec == 300
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    raw["improve"]["baseline_gate"] = "enforce"
+    with pytest.raises(ValidationError, match="baseline_gate"):
+        Settings.model_validate(raw)
 
 
-def test_indicator_gate_settings_defaults_and_example():
+def test_indicator_duplicate_mode_is_not_a_settings_key():
+    import yaml
     from agentic_fx.config import ImproveSettings
-    assert ImproveSettings().indicator_duplicate_mode == "warn"
+    assert "indicator_duplicate_mode" not in ImproveSettings.model_fields
     assert ImproveSettings().indicator_similar_corr == 0.98
     assert ImproveSettings().indicator_fixture_wall_clock_max_sec == 60
     ex = load_settings(EXAMPLE).improve
-    assert ex.indicator_duplicate_mode == "warn"
+    assert "indicator_duplicate_mode" not in ImproveSettings.model_fields
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    raw["improve"]["indicator_duplicate_mode"] = "enforce"
+    with pytest.raises(ValidationError, match="indicator_duplicate_mode"):
+        Settings.model_validate(raw)
 
 
 @pytest.mark.parametrize("value", ["off", "Shadow", "ENFORCE", True, 0, None])
 def test_baseline_gate_rejects_other_modes(value):
-    from agentic_fx.config import ImproveSettings
-
     with pytest.raises(ValidationError):
-        ImproveSettings(baseline_gate=value)
+        Settings.model_validate({**load_settings(EXAMPLE).model_dump(),
+                                 "improve": {**load_settings(EXAMPLE).improve.model_dump(),
+                                             "baseline_gate": value}})
 
 
 @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), "300"])
@@ -1278,10 +1286,10 @@ def test_econ_section_is_optional_and_defaults_to_the_window_rule():
     assert s.econ.signal_capacity_daily_max == 5
 
 
-def test_example_states_the_econ_window_defaults_and_the_schema_is_v6():
+def test_example_states_the_econ_window_defaults_and_the_schema_is_v7():
     import yaml
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 6
+    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 7
     assert raw["econ"] == {"window": {"importance_min": 3, "before_min": 30,
                                       "after_min": 15}}
     s = load_settings(EXAMPLE)

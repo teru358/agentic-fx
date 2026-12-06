@@ -1,5 +1,6 @@
 """Startup wiring of the time-rule cutover."""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import sqlite3
 import threading
@@ -33,7 +34,7 @@ def _init(root: Path) -> None:
 
 def _build(root: Path, now: datetime = NOW):
     return build_app(
-        root, clock=FixedClock(now), embedding_fn=FakeEmbedding(),
+        root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(now), embedding_fn=FakeEmbedding(),
         quote_fn=lambda pair: Quote(pair, 156.69, 156.71, now, "test"),
         bars_fn=lambda pair: None)
 

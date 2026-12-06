@@ -9,8 +9,8 @@ from agentic_fx.config import find_duplicate_keys, load_settings_text
 from agentic_fx.setup.settings_edit import EditResult
 
 
-CURRENT_SCHEMA_VERSION = 6
-_SCHEMA_LINE = "schema_version: 6  # [init] settings の版。`afx init` が移行する\n"
+CURRENT_SCHEMA_VERSION = 7
+_SCHEMA_LINE = "schema_version: 7  # [init] settings の版。`afx init` が移行する\n"
 _V1_SCHEMA_LINE = "schema_version: 1  # settings の版。`afx init` が移行する\n"
 
 
@@ -31,6 +31,122 @@ def _schema_version(text: str) -> tuple[int, str | None]:
     return value, None
 
 
+def classify_schema_version(text: str) -> tuple[str, str | None]:
+    """Classify a settings snapshot without adding version rules to Settings."""
+    version, error = _schema_version(text)
+    if error:
+        return "unreadable", error
+    if version < CURRENT_SCHEMA_VERSION:
+        return "old", None
+    if version > CURRENT_SCHEMA_VERSION:
+        return "new", None
+    return "match", None
+
+
+_RETIRED_PATHS = (
+    ("schedule", "trade_interval_min"), ("api", "host"), ("api", "port"),
+    ("datafeed", "yfinance", "bridge_url"),
+    ("datafeed", "twelvedata", "bridge_url"), ("news", "cleanup_hours"),
+    ("analysis", "max_gap_pct"), ("improve", "max_new_backlog_per_mission"),
+    ("worker", "shutdown_join_timeout_sec"),
+    ("improve", "indicator_duplicate_mode"), ("improve", "baseline_gate"),
+)
+
+
+def _remove_retired_paths(text: str) -> EditResult:
+    """Return a line-preserving projection with the v7 retired keys removed."""
+    try:
+        raw = yaml.safe_load(text) or {}
+    except yaml.YAMLError as error:
+        return _failure(f"settings を読めません: {error}。手で編集してください。")
+    if not isinstance(raw, dict):
+        return _failure("settings のトップレベルが mapping ではありません。手で編集してください。")
+    active = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    if re.search(r"(?:^|[\s,{])(?:&[A-Za-z0-9_-]+|\*[A-Za-z0-9_-]+|<<\s*:)", active):
+        return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
+    if any(line.count("{") != line.count("}") for line in active.splitlines()):
+        return _failure("複数行 flow mapping を含む設定は安全に編集できません。手で編集してください。")
+    # Validate semantics before deleting trade_interval_min, matching the old validator.
+    schedule = raw.get("schedule")
+    has_legacy = isinstance(schedule, dict) and "trade_interval_min" in schedule
+    legacy = schedule.get("trade_interval_min") if isinstance(schedule, dict) else None
+    datafeed = raw.get("datafeed")
+    decision = datafeed.get("decision_timeframes", ["1h"]) if isinstance(datafeed, dict) else ["1h"]
+    if has_legacy and isinstance(decision, list) and len(decision) == 1:
+        from agentic_fx.datafeed.sources import INTERVAL_MIN
+        interval = "1h" if decision[0] == "60m" else decision[0]
+        if legacy != INTERVAL_MIN.get(interval):
+            return _failure("schedule.trade_interval_min must match datafeed.decision_timeframes")
+    news = raw.get("news")
+    if isinstance(news, dict) and "cleanup_hours" in news and len(news) > 1:
+        return _failure("news.cleanup_hours を削除できません。他の news 設定があるため手で編集してください。")
+    lines = text.splitlines(keepends=True)
+    remove = set()
+    rewritten = {}
+    for path in _RETIRED_PATHS:
+        node = raw
+        exists = True
+        for part in path:
+            if not isinstance(node, dict) or part not in node:
+                exists = False
+                break
+            node = node[part]
+        if not exists:
+            continue
+        # Find the exact block by indentation and remove a block key line. Flow
+        # mappings are edited only when they occupy a single line.
+        parents = path[:-1]
+        prefix = ""
+        for parent in parents:
+            prefix += parent + "."
+        target_line = None
+        stack = []
+        for i, line in enumerate(lines):
+            body = line.split("#", 1)[0].rstrip("\r\n")
+            indent = len(body) - len(body.lstrip(" "))
+            stripped = body.strip()
+            while stack and indent <= stack[-1][0]:
+                stack.pop()
+            if stripped.endswith(":") and "{" not in stripped:
+                stack.append((indent, stripped[:-1]))
+            if stripped.startswith(path[-1] + ":") and tuple(name for _, name in stack) == parents:
+                target_line = i
+                break
+            if stripped.startswith(parents[-1] + ":") and "{" in stripped and parents:
+                # Same-line flow mapping such as `yfinance: {enabled: true, bridge_url: ...}`.
+                if tuple(name for _, name in stack) == parents[:-1]:
+                    target_line = i
+                    break
+        if target_line is None:
+            return _failure(f"{'.'.join(path)} の位置を安全に特定できません。手で編集してください。")
+        line = rewritten.get(target_line, lines[target_line])
+        if "{" in line and "}" in line:
+            # Remove just the matching flow entry and keep the mapping line intact.
+            key = path[-1]
+            updated, n = re.subn(r"(?:,\s*)?" + re.escape(key) + r"\s*:\s*[^,}]+", "", line, count=1)
+            if n != 1:
+                return _failure(f"{'.'.join(path)} の flow mapping を安全に編集できません。手で編集してください。")
+            updated = re.sub(r"\{\s*,", "{", updated)
+            rewritten[target_line] = updated
+        else:
+            remove.add(target_line)
+            # Removing the only news key removes its now-empty section too.
+            if path == ("news", "cleanup_hours"):
+                for i in range(target_line - 1, -1, -1):
+                    if lines[i].startswith("news:"):
+                        remove.add(i)
+                        break
+    updated = "".join(rewritten.get(i, line) for i, line in enumerate(lines) if i not in remove)
+    return EditResult(ok=True, text=updated)
+
+
+def _validate_projected(text: str) -> None:
+    projection = _remove_retired_paths(text)
+    if not projection.ok or projection.text is None:
+        raise ValueError(projection.reason)
+    load_settings_text(projection.text)
+
+
 def _migrate_zero_to_one(text: str) -> EditResult:
     """Introduce v1's explicit marker while accepting unmarked v0 settings.
 
@@ -48,7 +164,7 @@ def _migrate_zero_to_one(text: str) -> EditResult:
             "先頭の display_timezone の前に `schema_version: 1` を足して手で編集してください。")
     updated = "".join(lines[:insertion] + [_V1_SCHEMA_LINE] + lines[insertion:])
     try:
-        load_settings_text(updated)
+        _validate_projected(updated)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -124,7 +240,7 @@ def _migrate_two_to_three(text: str) -> EditResult:
             lines[last + 1:last + 1] = additions
     updated = "".join(lines)
     try:
-        load_settings_text(updated)
+        _validate_projected(updated)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -149,7 +265,7 @@ def _migrate_three_to_four(text: str) -> EditResult:
         return _failure("schema_version: 3 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        load_settings_text(updated)
+        _validate_projected(updated)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -182,13 +298,14 @@ def _migrate_four_to_five(text: str) -> EditResult:
         return _failure("schema_version: 4 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        load_settings_text(updated)
+        _validate_projected(updated)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
 _VERSION_FIVE_LINE = re.compile(r"(schema_version:[ \t]*)5(([ \t]+#.*)?\r?\n?)")
+_VERSION_SIX_LINE = re.compile(r"(schema_version:[ \t]*)6(([ \t]+#.*)?\r?\n?)")
 
 
 def _migrate_five_to_six(text: str) -> EditResult:
@@ -205,6 +322,25 @@ def _migrate_five_to_six(text: str) -> EditResult:
     lines[marker], replaced = _VERSION_FIVE_LINE.subn(r"\g<1>6\g<2>", lines[marker], count=1)
     if replaced != 1:
         return _failure("schema_version: 5 の行を書き換えられませんでした。手で編集してください。")
+    updated = "".join(lines)
+    try:
+        _validate_projected(updated)
+    except Exception as error:
+        return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
+    return EditResult(ok=True, text=updated)
+
+
+def _migrate_six_to_seven(text: str) -> EditResult:
+    projected = _remove_retired_paths(text)
+    if not projected.ok or projected.text is None:
+        return projected
+    lines = projected.text.splitlines(keepends=True)
+    marker = next((i for i, line in enumerate(lines) if _VERSION_SIX_LINE.fullmatch(line)), None)
+    if marker is None:
+        return _failure("schema_version: 6 の行を見つけられません。手で編集してください。")
+    lines[marker], count = _VERSION_SIX_LINE.subn(r"\g<1>7\g<2>", lines[marker], count=1)
+    if count != 1:
+        return _failure("schema_version: 6 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
         load_settings_text(updated)
@@ -238,6 +374,8 @@ def migrate(text: str) -> EditResult:
             result = _migrate_four_to_five(text)
         elif version == 5:
             result = _migrate_five_to_six(text)
+        elif version == 6:
+            result = _migrate_six_to_seven(text)
         else:
             return _failure("この settings の移行経路がありません。手で編集してください。")
         if not result.ok or result.text is None:
@@ -245,5 +383,9 @@ def migrate(text: str) -> EditResult:
         text = result.text
         version += 1
     if version == CURRENT_SCHEMA_VERSION:
+        try:
+            load_settings_text(text)
+        except Exception as error:
+            return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
         return EditResult(ok=True, text=text)
     return _failure("この settings の移行経路がありません。手で編集してください。")

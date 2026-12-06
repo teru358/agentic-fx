@@ -1,5 +1,7 @@
 """Rag のスレッド安全化 (プラン8, 設計書 §4.4 codex I-8)。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import hashlib
 import re
@@ -233,7 +235,7 @@ def test_build_app_wires_lock_timeout_from_worker_settings(tmp_path):
     text = re.sub(r"rpc_timeout_sec:\s*[0-9.]+", "rpc_timeout_sec: 0.37", text)
     settings_path.write_text(text)
 
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         assert app.settings.worker.rpc_timeout_sec == 0.37   # 設定が効いている

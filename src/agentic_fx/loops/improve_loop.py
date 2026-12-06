@@ -983,11 +983,10 @@ class ImproveLoop:
                 inventory=inventory_result,
                 inventory_view=build_inventory_view(
                     inventory_result, settings=self._settings, conn=conn),
-                baseline_gate_mode=self._settings.improve.baseline_gate,
+                baseline_gate_mode="shadow",
                 baseline_replay_wall_clock_max_sec=(
                     self._settings.improve.baseline_replay_wall_clock_max_sec),
-                indicator_duplicate_mode=(
-                    self._settings.improve.indicator_duplicate_mode))
+                indicator_duplicate_mode="warn")
 
             # precheck 2026-08-22: T8-B8 追随 -- root= が欠落し戻り値キー
             # `prompt_text` も非実在だった (build_improve_context は
@@ -2335,8 +2334,7 @@ class ImproveLoop:
             report = indicator_pipeline.run_fixture_stage(
                 meta, settings=self._settings, data_dir=self._root / "data",
                 deployed_metas=deployed_indicators, pending=pending,
-                mode=(indicator_duplicate_mode
-                      or self._settings.improve.indicator_duplicate_mode),
+                mode="warn",
                 static_warnings=static.warnings)
             if not report.ok:
                 found = {"report_detail": report.detail,

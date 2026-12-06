@@ -41,6 +41,29 @@ def _install_settings(root: Path) -> None:
                root / "config" / "settings.yaml")
 
 
+@pytest.mark.parametrize(("command", "version", "code", "hint"), [
+    ("backtest", 6, "settings_schema_old", "afx init"),
+    ("history", 6, "settings_schema_old", "afx init"),
+    ("news", 6, "settings_schema_old", "afx init"),
+    ("backtest", 8, "settings_schema_new", "afx を更新"),
+    ("history", 8, "settings_schema_new", "afx を更新"),
+    ("news", 8, "settings_schema_new", "afx を更新"),
+])
+def test_local_cli_schema_mismatch_guidance_precedes_command_work(
+        tmp_path, capsys, command, version, code, hint):
+    import argparse
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_text(
+        f"schema_version: {version}\n", encoding="utf-8")
+    args = argparse.Namespace(command=command)
+
+    assert cli.dispatch(args, tmp_path) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith(f"afx: {code}:")
+    assert hint in captured.err
+
+
 _OPEN_MARKET_LINE = (
     '{{"ts": "{ts}", "action": "open", "pair": "USDJPY", "direction": "long", '
     '"entry_type": "market", "horizon": "day", "stop_loss": 148.30, '
