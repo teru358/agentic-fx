@@ -9,7 +9,6 @@ backtest は plugin sandbox の本物の worker プロセスで動く。
 全て `tmp_path` 配下に作る。実 DB・実 `plugins/`・`data/` には触れない。
 """
 from __future__ import annotations
-from agentic_fx.config import load_settings as _build_app_settings
 
 import itertools
 import json
@@ -24,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.improve_supervisor import ImproveSupervisor
 from agentic_fx.loops.improve_loop import ImproveLoop
@@ -110,7 +110,7 @@ class World:
 
 
 @contextmanager
-def open_world(root: Path, *, mode: str = "enforce",
+def open_world(root: Path, *, mode: str = "shadow",
                wall_clock_max_sec: float | None = None,
                plugin_updates: dict | None = None,
                gate_updates: dict | None = None,
@@ -120,8 +120,9 @@ def open_world(root: Path, *, mode: str = "enforce",
     root.mkdir(parents=True, exist_ok=True)
     _install(root)
     with _no_real_network():
-        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
-                        embedding_fn=FakeEmbedding())
+        settings = load_settings(Path(root) / "config" / "settings.yaml")
+        app = build_app(root, settings=settings, runner=FakeRunner([]),
+                        clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
         try:
             s = app.settings
             s.backtest.holdout_months = fx.HOLDOUT_MONTHS
@@ -168,10 +169,15 @@ def deploy(world: World, name: str = NAME, py: str | None = None,
 
 
 class _StagingRunner(FakeImproveWorkerRunner):
-    """worker が staging に書くはずの候補を、run の中で代わりに置く。"""
+    """worker が staging に書くはずの候補を、run の中で代わりに置く。
 
-    def __init__(self, *, files, before_run=None, after_stage=None, **kwargs):
+    `mode` (比較 mode を返す関数) があれば、どの入口の run も同じここで、
+    mission の context へ mode を差し込む。"""
+
+    def __init__(self, *, files, before_run=None, after_stage=None,
+                 mode=None, **kwargs):
         super().__init__(**kwargs)
+        self._mode = mode
         self._files = files
         self._before_run = before_run
         self._after_stage = after_stage
@@ -182,6 +188,8 @@ class _StagingRunner(FakeImproveWorkerRunner):
             self._before_run(ctx)
         if self._files is not None:
             _write_staging_plugin(ctx.staging_dir, *self._files)
+        if self._mode is not None:
+            object.__setattr__(ctx, "baseline_gate_mode", self._mode())
         if self._after_stage is not None:
             self._after_stage(ctx)
         return super().run(mission)
@@ -206,8 +214,9 @@ def _output_for(name: str) -> dict:
 
 @contextmanager
 def staged(files_list, *, name: str = NAME, before_run=None,
-           after_stage=None):
-    """`WorkerRunner` を、`files_list` の先頭から順に候補を置くものに差し替える。"""
+           after_stage=None, mode=None):
+    """`WorkerRunner` を、`files_list` の先頭から順に候補を置くものに差し替える。
+    `mode` は mission の開始時に context へ差し込む比較 mode を返す関数。"""
     queue = list(files_list)
 
     def factory(**kw):
@@ -216,7 +225,7 @@ def staged(files_list, *, name: str = NAME, before_run=None,
                                transcript=[])
         return _StagingRunner(files=files, result=result,
                               before_run=before_run,
-                              after_stage=after_stage, **kw)
+                              after_stage=after_stage, mode=mode, **kw)
 
     with patch("agentic_fx.runners.worker_runner.WorkerRunner", factory):
         yield
@@ -224,13 +233,8 @@ def staged(files_list, *, name: str = NAME, before_run=None,
 
 def run_manual(world: World, files, *, before_run=None,
                after_stage=None) -> int:
-    def select_mode(ctx):
-        object.__setattr__(ctx, "baseline_gate_mode", world.baseline_mode)
-        if after_stage is not None:
-            after_stage(ctx)
-
     with staged([files], name=files[0], before_run=before_run,
-                after_stage=select_mode):
+                after_stage=after_stage, mode=lambda: world.baseline_mode):
         return world.supervisor.submit_manual()
 
 
@@ -241,7 +245,8 @@ def run_weekly(world: World, files, *, period: str = "2026-W09",
     improve_waves.create_wave_and_slots(
         world.conn, period_key=period, now=NOW, expected=1, commit=True)
     before = {r[0] for r in world.conn.execute("SELECT id FROM missions")}
-    with staged([files], name=files[0], before_run=before_run):
+    with staged([files], name=files[0], before_run=before_run,
+                mode=lambda: world.baseline_mode):
         world.supervisor._launch_slot(period, 0)
     (mid,) = {r[0] for r in world.conn.execute("SELECT id FROM missions")} - before
     return mid
@@ -262,7 +267,8 @@ def run_repeat(world: World, files_list, *, max_runs: int | None = None):
         finally:
             world.backoff_seconds.append(time.monotonic() - start)
 
-    with staged(files_list, name=files_list[0][0]), \
+    with staged(files_list, name=files_list[0][0],
+                mode=lambda: world.baseline_mode), \
             patch("agentic_fx.core.improve_repeat.BACKOFF_SEC",
                   PATCHED_BACKOFF_SEC), \
             patch.object(ImproveSupervisor, "_backoff", recorded_backoff):
@@ -337,7 +343,7 @@ def variants(snap) -> list[str]:
 
 
 def run_scenario(root: Path, files, *, deployed_py: str | None = None,
-                 deployed_config: str = CONFIG, mode: str = "enforce",
+                 deployed_config: str = CONFIG, mode: str = "shadow",
                  wall_clock_max_sec: float | None = None,
                  plugin_updates: dict | None = None,
                  gate_updates: dict | None = None, wrap=None,

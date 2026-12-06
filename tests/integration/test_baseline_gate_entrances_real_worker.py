@@ -32,9 +32,9 @@ BETTER_VERSION = dict(take_profit=0.8, stop_loss=0.3)
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
-    """enforce で、同じ挙動の候補を 3 入口から、上回る候補を手動で 1 本通す。"""
+    """本番と同じ shadow で、同じ挙動の候補を 3 入口から、上回る候補を手動で 1 本通す。"""
     root = tmp_path_factory.mktemp("entrances")
-    with bw.open_world(root, mode="enforce") as world:
+    with bw.open_world(root) as world:
         deployed = bw.deploy(world, py=bw.strategy_py(**BASE_VERSION))
         timings: dict[str, float] = {}
 
@@ -138,7 +138,7 @@ def test_candidate_and_baseline_rows_are_paired_by_pair_and_stage(
         assert row["base_outcome"] == row["cand_outcome"]
 
 
-# --- 同じ指標でも却下せず、比較は未改善として記録される (enforce の語は shadow と同じ扱い) -------
+# --- 同じ指標でも却下せず、比較は未改善として記録される -------
 
 def _activity_lines(runs):
     return runs.world.app.activity.tail(10_000)
@@ -163,7 +163,7 @@ def test_an_equal_candidate_is_submitted_with_the_not_improved_comparison_record
     # 承認依頼は 1 件出て、比較は未改善として保存される
     comparison = _approval_of(conn, mission)["baseline"]["comparison"]
     assert (comparison["mode"], comparison["verdict"], comparison["reason"]) == (
-        "enforce", "not_improved", "holdout_not_exceeds")
+        "shadow", "not_improved", "holdout_not_exceeds")
     assert conn.execute(
         "SELECT count(*) FROM approval_requests WHERE status='pending'"
     ).fetchone()[0] == 5          # 同じ挙動の 4 本と上回った 1 本
@@ -189,7 +189,7 @@ def test_an_equal_candidate_is_submitted_with_the_not_improved_comparison_record
                   if f"baseline_compare\tmission={mission} " in l]
     assert re.fullmatch(
         rf"IMPROVE\tbaseline_compare\tmission={mission} plugin=momo "
-        r"mode=enforce result=not_improved detail=holdout_not_exceeds "
+        r"mode=shadow result=not_improved detail=holdout_not_exceeds "
         rf"candidate=[0-9a-f]{{12}} base={runs.deployed[:12]}\t-",
         "\t".join(compare.split("\t")[1:]))
 
@@ -219,8 +219,8 @@ def test_a_better_candidate_gets_an_approval_with_the_stored_comparison(runs):
     assert baseline["base_content_hash"] == runs.deployed
     comparison = baseline["comparison"]
     assert (comparison["mode"], comparison["verdict"],
-            comparison["reason"]) == ("enforce", "improved",
-                                      "holdout_exceeds")
+            comparison["reason"]) == ("shadow", "improved",
+                                    "holdout_exceeds")
     assert list(comparison["stages"]) == ["holdout", "in_sample"]
     stages = comparison["stages"]["holdout"]["USDJPY"]
     stored = {
