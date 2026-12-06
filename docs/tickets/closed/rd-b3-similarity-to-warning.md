@@ -1,16 +1,16 @@
 ---
 id: rd-b3-similarity-to-warning
 title: 類似性判定を強制拒否から警告へ
-status: 実装中
+status: 是正済
 priority: 高
 kind: 保守
 opened: 2026-12-05
-closed: null
+closed: 2026-12-06
 related: []
 ---
 # [rd-b3-similarity-to-warning] 類似性判定を強制拒否から警告へ
 
-**状態**: 実装中 / **優先**: 高 / **種別**: 保守
+**状態**: 是正済 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -45,7 +45,10 @@ related: []
 
 ## 修正内容
 
+- 2026-12-06: 類似性・比較の強制拒否を警告へ (正本 §9.2)。完全コピー (A)・同名更新の契約 (J)・土台解決不能・staging 欠落・配備ガード timeout・承認時の配備操作中・DB 書込み失敗・候補自身の probe 失敗は拒否を維持。indicator の出力完全一致・単調変換・承認時再判定・論理一致・同族・成績一致・比較用の読取失敗・比較相手の fixture 構築失敗・同名版に劣る候補は承認依頼に警告として載る (gate_warnings と人間専用の quality_matches、CLI・ops・web 共通の gate_lines)。agent には approval_pending;warn= の固定語彙だけを返し、E/G の照合先は渡さない。enforce 値は起動時に廃止の警告。レビュー codex 1 周・/code-review high・codex 閉鎖。判定 tests 全体・afx-ops 緑 (既存の環境依存 3 件を除く)。
+
 ## 経緯
 
 - 2026-12-05: 起票。
 - 2026-12-06: 状態: 実装中 — B3 実装に着手
+- 2026-12-06: 是正内容 — 類似性・比較の強制拒否を警告へ (正本 §9.2)。完全コピー (A)・同名更新の契約 (J)・土台解決不能・staging 欠落・配備ガード timeout・承認時の配備操作中・DB 書込み失敗・候補自身の probe 失敗は拒否を維持。indicator の出力完全一致・単調変換・承認時再判定・論理一致・同族・成績一致・比較用の読取失敗・比較相手の fixture 構築失敗・同名版に劣る候補は承認依頼に警告として載る (gate_warnings と人間専用の quality_matches、CLI・ops・web 共通の gate_lines)。agent には approval_pending;warn= の固定語彙だけを返し、E/G の照合先は渡さない。enforce 値は起動時に廃止の警告。レビュー codex 1 周・/code-review high・codex 閉鎖。判定 tests 全体・afx-ops 緑 (既存の環境依存 3 件を除く)。
