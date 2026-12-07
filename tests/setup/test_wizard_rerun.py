@@ -476,6 +476,21 @@ def test_migration_only_backup_keeps_the_original_mode(tmp_path):
     assert backups[0].stat().st_mode & 0o777 == 0o600
 
 
+def test_migration_only_refuses_a_symlinked_settings_without_leaving_a_backup(tmp_path):
+    root, io, deps, original = _migration_only_run(tmp_path, "v3.yaml")
+    settings = root / "config" / "settings.yaml"
+    real = tmp_path / "real-settings.yaml"
+    real.write_text(original)
+    real.chmod(0o600)
+    settings.unlink()
+    settings.symlink_to(real)
+
+    run_wizard(root, io, deps)
+
+    assert list((root / "config").glob("settings.yaml.bak-*")) == []
+    assert settings.is_symlink() and real.read_text() == original
+
+
 def test_migration_only_prompt_shows_the_default_marker_once(tmp_path):
     root, io, deps, _ = _migration_only_run(tmp_path, "v3.yaml")
 

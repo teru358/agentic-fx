@@ -2093,9 +2093,15 @@ def _backup_path(settings_path: Path, now: datetime) -> Path:
 def _write_backup(settings_path: Path, now: datetime, text: str) -> Path:
     """settings.yaml の控えを元の file と同じ mode (無ければ 0600) で作る。"""
     try:
-        mode = stat.S_IMODE(os.lstat(settings_path).st_mode)
+        existing = os.lstat(settings_path)
     except FileNotFoundError:
         mode = 0o600
+    else:
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError(
+                f"{settings_path}: 通常の file ではない (symlink など) ので控えも置換も行いません。"
+                "手で確かめてください。")
+        mode = stat.S_IMODE(existing.st_mode)
     backup = _backup_path(settings_path, now)
     os.close(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
     os.chmod(backup, mode)
