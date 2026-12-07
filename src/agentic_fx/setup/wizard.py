@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -744,7 +745,7 @@ def _stage0(sess: _Session) -> _Start:
         if migrated:
             sess.say("settings.yaml の版が古いため、段 9 の要約に移行する行を出します。")
             if not setup_marker_present(root):
-                if sess.yesno("設定の移行だけ行う (推奨) [Y/n]。導入を続ける場合は n", True):
+                if sess.yesno("設定の移行だけ行う (推奨)。導入を続ける場合は n", True):
                     sess.say("設定の移行で追加・変更・削除する行:")
                     for line in difflib.unified_diff(
                             original.splitlines(), base_text.splitlines(), lineterm="", n=0):
@@ -758,20 +759,22 @@ def _stage0(sess: _Session) -> _Start:
                             sess.say("設定が別の process に変更されました。何も書いていません。")
                             raise _Exit(RC_STOPPED)
                         now = sess.now()
-                        backup = _backup_path(settings_path, now)
-                        atomic_write_settings(backup, original)
+                        backup = _write_backup(settings_path, now, original)
                         sess.migration_backup = backup
                         sess.phase = "migrating"
                         atomic_write_settings(settings_path, base_text)
                         sess.phase = "migrated"
-                        ActivityLog(root / "logs" / "activity.log").write(
-                            Category.SYSTEM, "settings_migrated",
-                            f"schema_version {from_version} to {CURRENT_SCHEMA_VERSION}")
                     except _Exit:
                         raise
                     except Exception as error:  # noqa: BLE001 — migration-only has its own failure report
                         sess.say(f"設定の移行中に失敗しました: {_one_line(error, 400)}。必要なら afx init を再実行してください。")
                         raise _Exit(RC_STOPPED) from None
+                    try:
+                        ActivityLog(root / "logs" / "activity.log").write(
+                            Category.SYSTEM, "settings_migrated",
+                            f"schema_version {from_version} to {CURRENT_SCHEMA_VERSION}")
+                    except Exception as error:  # noqa: BLE001 — 移行は済んでおり、記録の失敗は警告に留める
+                        sess.say(f"警告: 設定の移行は完了しましたが、活動ログの記録に失敗しました ({_one_line(error)})。")
                     try:
                         initialized = service._state_store(root).load().initialized
                     except Exception:  # noqa: BLE001 — absence means not initialized
@@ -2087,6 +2090,24 @@ def _backup_path(settings_path: Path, now: datetime) -> Path:
     return candidate
 
 
+def _write_backup(settings_path: Path, now: datetime, text: str) -> Path:
+    """settings.yaml の控えを元の file と同じ mode (無ければ 0600) で作る。"""
+    try:
+        mode = stat.S_IMODE(os.lstat(settings_path).st_mode)
+    except FileNotFoundError:
+        mode = 0o600
+    backup = _backup_path(settings_path, now)
+    os.close(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+    os.chmod(backup, mode)
+    try:
+        atomic_write_settings(backup, text)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            backup.unlink()
+        raise
+    return backup
+
+
 def _settings_unchanged_since_start(sess: _Session, st: _Start) -> None:
     """確定の直前に settings.yaml が段 0 で読んだときのままかを確かめ、違えば何も書かずに止める。"""
     try:
@@ -2119,7 +2140,7 @@ def _commit(sess: _Session, st: _Start, a: Answers, plan: _Plan) -> None:
                           and prior.settings_sha256 is not None
                           and current is not None and prior.settings_sha256 == _sha256(current))
             if current is not None and not continuing:
-                atomic_write_settings(_backup_path(settings_path, now), current)
+                _write_backup(settings_path, now, current)
             atomic_write_settings(settings_path, plan.new_text)
         sess.written.append("settings.yaml")
         sess.hook("after_settings_replace")

@@ -463,3 +463,55 @@ def test_migration_only_does_not_need_the_twelvedata_key_in_the_shell(tmp_path, 
 
     assert "primary_source_unusable" not in io.text
     assert "\nschema_version: 7" in (root / "config" / "settings.yaml").read_text()
+
+
+def test_migration_only_backup_keeps_the_original_mode(tmp_path):
+    root, io, deps, original = _migration_only_run(tmp_path, "v3.yaml")
+    (root / "config" / "settings.yaml").chmod(0o600)
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    backups = list((root / "config").glob("settings.yaml.bak-*"))
+    assert len(backups) == 1
+    assert backups[0].stat().st_mode & 0o777 == 0o600
+
+
+def test_migration_only_prompt_shows_the_default_marker_once(tmp_path):
+    root, io, deps, _ = _migration_only_run(tmp_path, "v3.yaml")
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    prompts = io.asked_with("設定の移行だけ行う")
+    assert len(prompts) == 1 and prompts[0].count("[Y/n]") == 1
+
+
+def test_an_activity_log_failure_after_the_replacement_is_reported_as_a_record_failure(tmp_path, monkeypatch):
+    class Broken:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def write(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    root, io, deps, original = _migration_only_run(
+        tmp_path, "v3.yaml", patch=lambda: monkeypatch.setattr(wizard, "ActivityLog", Broken))
+
+    rc = run_wizard(root, io, deps)
+
+    assert "設定の移行中に失敗しました" not in io.text
+    assert "移行は完了しました" in io.text and "記録に失敗" in io.text
+    assert (root / "config" / "settings.yaml").read_text() != original
+    assert rc == 0
+
+
+def test_a_rerun_backup_keeps_the_original_mode(tmp_path):
+    root, before = installed_root(tmp_path)
+    (root / "config" / "settings.yaml").chmod(0o600)
+    deps, *_ = make_deps(tmp_path)
+    io = ScriptedWizardIO(responder=fresh_responder(("表示タイムゾーン (例", "UTC")))
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    backups = list((root / "config").glob("settings.yaml.bak-*"))
+    assert len(backups) == 1 and backups[0].stat().st_mode & 0o777 == 0o600
+    assert (root / "config" / "settings.yaml").stat().st_mode & 0o777 == 0o600
