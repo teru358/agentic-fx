@@ -22,9 +22,11 @@ def _failure(reason: str) -> EditResult:
 
 def _schema_version(text: str) -> tuple[int, str | None]:
     try:
-        raw = yaml.safe_load(text) or {}
+        raw = yaml.safe_load(text)
     except yaml.YAMLError as error:
         return -1, f"settings を読めません: {error}。手で編集してください。"
+    if raw is None:
+        return -1, "settings が空 (またはコメントだけ) です。config/settings.yaml.example から作り直してください。"
     if not isinstance(raw, dict):
         return -1, "settings のトップレベルが mapping ではありません。手で編集してください。"
     value = raw.get("schema_version", 0)

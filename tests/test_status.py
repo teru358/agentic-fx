@@ -88,6 +88,11 @@ def test_settings_status_classifies_schema_before_model_validation(version, expe
     assert status._parse_settings("ok", f"schema_version: {version}\n")[0] == expected
 
 
+@pytest.mark.parametrize("raw", ["", "# only a comment\n"])
+def test_settings_status_does_not_recommend_migration_for_an_empty_file(raw):
+    assert status._parse_settings("ok", raw)[0] == "invalid"
+
+
 def test_free_status_prints_the_root_after_the_title(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(status, "default_unit_dir", lambda: tmp_path / "unit")
     status.main(tmp_path, run=lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout=""))

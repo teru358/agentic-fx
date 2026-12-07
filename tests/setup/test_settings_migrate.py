@@ -686,3 +686,11 @@ def test_migrate_uses_the_given_validator_and_not_the_environment(monkeypatch):
     calls = []
     result = migrate(text, validate=calls.append)
     assert result.ok and result.text == text and calls == [text]
+
+
+@pytest.mark.parametrize("text", ["", "\n", "# comment only\n", "---\n"])
+def test_empty_or_comment_only_settings_is_unreadable_not_old(text):
+    state, reason = classify_schema_version(text)
+
+    assert state == "unreadable" and reason
+    assert not migrate(text).ok
