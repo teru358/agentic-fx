@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Callable
 
 import yaml
 
@@ -238,14 +239,14 @@ def _all_entries(node: yaml.Node):
             yield from _all_entries(item)
 
 
-def _validate_projected(text: str) -> None:
+def _validate_projected(text: str, validate: Callable[[str], object] = load_settings_text) -> None:
     projection = _remove_retired_paths(text)
     if not projection.ok or projection.text is None:
         raise ValueError(projection.reason)
-    load_settings_text(projection.text)
+    validate(projection.text)
 
 
-def _migrate_zero_to_one(text: str) -> EditResult:
+def _migrate_zero_to_one(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Introduce v1's explicit marker while accepting unmarked v0 settings.
 
     Version 0 predates schema tracking, so the marker establishes a stable
@@ -262,7 +263,7 @@ def _migrate_zero_to_one(text: str) -> EditResult:
             "先頭の display_timezone の前に `schema_version: 1` を足して手で編集してください。")
     updated = "".join(lines[:insertion] + [_V1_SCHEMA_LINE] + lines[insertion:])
     try:
-        _validate_projected(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -291,7 +292,7 @@ _RECONCILE_LOCK_LINE = ("reconcile_lock_timeout_sec: 30  "
 _VERSION_TWO_LINE = re.compile(r"(schema_version:[ \t]*)2(([ \t]+#.*)?\r?\n?)")
 
 
-def _migrate_two_to_three(text: str) -> EditResult:
+def _migrate_two_to_three(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Bump the marker to v3 and add the worker lock timeouts that are absent.
 
     ``worker.plugin_lock_timeout_sec`` and ``worker.reconcile_lock_timeout_sec`` are
@@ -338,7 +339,7 @@ def _migrate_two_to_three(text: str) -> EditResult:
             lines[last + 1:last + 1] = additions
     updated = "".join(lines)
     try:
-        _validate_projected(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -348,7 +349,7 @@ _VERSION_THREE_LINE = re.compile(r"(schema_version:[ \t]*)3(([ \t]+#.*)?\r?\n?)"
 _VERSION_FOUR_LINE = re.compile(r"(schema_version:[ \t]*)4(([ \t]+#.*)?\r?\n?)")
 
 
-def _migrate_three_to_four(text: str) -> EditResult:
+def _migrate_three_to_four(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Bump the marker to v4 only.
 
     ``notify.trade_events`` is optional and defaults to true, so an older file keeps its
@@ -363,13 +364,13 @@ def _migrate_three_to_four(text: str) -> EditResult:
         return _failure("schema_version: 3 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        _validate_projected(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
-def _migrate_four_to_five(text: str) -> EditResult:
+def _migrate_four_to_five(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Refuse ambiguous reference symbols before marking the v5 contract."""
     try:
         raw = yaml.safe_load(text) or {}
@@ -396,7 +397,7 @@ def _migrate_four_to_five(text: str) -> EditResult:
         return _failure("schema_version: 4 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        _validate_projected(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -406,7 +407,7 @@ _VERSION_FIVE_LINE = re.compile(r"(schema_version:[ \t]*)5(([ \t]+#.*)?\r?\n?)")
 _VERSION_SIX_LINE = re.compile(r"(schema_version:[ \t]*)6(([ \t]+#.*)?\r?\n?)")
 
 
-def _migrate_five_to_six(text: str) -> EditResult:
+def _migrate_five_to_six(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Bump the marker to v6 only.
 
     ``backtest.history_sync`` is optional and its model defaults apply when it is
@@ -422,13 +423,13 @@ def _migrate_five_to_six(text: str) -> EditResult:
         return _failure("schema_version: 5 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        _validate_projected(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
-def _migrate_six_to_seven(text: str) -> EditResult:
+def _migrate_six_to_seven(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     projected = _remove_retired_paths(text)
     if not projected.ok or projected.text is None:
         return projected
@@ -445,14 +446,17 @@ def _migrate_six_to_seven(text: str) -> EditResult:
     if yaml.safe_load(updated) != expected:
         return _failure("移行で廃止キー以外の値が変わるため中止しました。手で編集してください。")
     try:
-        load_settings_text(updated)
+        validate(updated)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
-def migrate(text: str) -> EditResult:
-    """Migrate a settings document only through the explicitly listed versions."""
+def migrate(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
+    """Migrate a settings document only through the explicitly listed versions.
+
+    ``validate`` is the final type check; callers that cannot see the environment
+    (secrets live in .env) pass a validator that does not depend on it."""
     duplicates = find_duplicate_keys(text)
     if duplicates:
         details = "; ".join(f"{key} (行 " + " と ".join(map(str, lines)) + ")"
@@ -465,19 +469,19 @@ def migrate(text: str) -> EditResult:
         return _failure("settings がこの afx より新しい版です。afx を更新してから再実行してください。")
     while version < CURRENT_SCHEMA_VERSION:
         if version == 0:
-            result = _migrate_zero_to_one(text)
+            result = _migrate_zero_to_one(text, validate)
         elif version == 1:
             result = _migrate_one_to_two(text)
         elif version == 2:
-            result = _migrate_two_to_three(text)
+            result = _migrate_two_to_three(text, validate)
         elif version == 3:
-            result = _migrate_three_to_four(text)
+            result = _migrate_three_to_four(text, validate)
         elif version == 4:
-            result = _migrate_four_to_five(text)
+            result = _migrate_four_to_five(text, validate)
         elif version == 5:
-            result = _migrate_five_to_six(text)
+            result = _migrate_five_to_six(text, validate)
         elif version == 6:
-            result = _migrate_six_to_seven(text)
+            result = _migrate_six_to_seven(text, validate)
         else:
             return _failure("この settings の移行経路がありません。手で編集してください。")
         if not result.ok or result.text is None:
@@ -486,7 +490,7 @@ def migrate(text: str) -> EditResult:
         version += 1
     if version == CURRENT_SCHEMA_VERSION:
         try:
-            load_settings_text(text)
+            validate(text)
         except Exception as error:
             return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
         return EditResult(ok=True, text=text)

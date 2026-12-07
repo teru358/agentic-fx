@@ -735,7 +735,7 @@ def _stage0(sess: _Session) -> _Start:
             sess.say(f"settings.yaml の {key} が 2 回書かれています (行 {' と '.join(map(str, lines))})。"
                      "現在は後の行の値が効いています。どちらかを消してから再実行してください。")
             raise _Exit(RC_STOPPED)
-        result = migrate(original)
+        result = migrate(original, _load_settings)
         if not result.ok:
             sess.say(result.reason)
             raise _Exit(RC_STOPPED)

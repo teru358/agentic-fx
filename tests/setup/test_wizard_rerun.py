@@ -442,3 +442,24 @@ def test_an_interrupt_before_the_replacement_keeps_the_nothing_changed_message(t
     assert rc != 0
     assert "何も変えていません" in io.text
     assert (root / "config" / "settings.yaml").read_text() == original
+
+
+def _twelvedata_primary(text):
+    return text.replace("twelvedata: {enabled: false}", "twelvedata: {enabled: true}", 1).replace(
+        "  # primary: yfinance", "  primary: twelvedata", 1).replace(
+        "yfinance:   {enabled: true}", "yfinance:   {enabled: false}", 1)
+
+
+def test_migration_only_does_not_need_the_twelvedata_key_in_the_shell(tmp_path, monkeypatch):
+    monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
+    root = make_root(tmp_path)
+    original = _twelvedata_primary((FIXTURES / "v6.yaml").read_text())
+    assert "primary: twelvedata" in original and "twelvedata: {enabled: true}" in original
+    (root / "config" / "settings.yaml").write_text(original)
+    deps, *_ = make_deps(tmp_path)
+    io = ScriptedWizardIO(responder=lambda prompt: "")
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    assert "primary_source_unusable" not in io.text
+    assert "\nschema_version: 7" in (root / "config" / "settings.yaml").read_text()

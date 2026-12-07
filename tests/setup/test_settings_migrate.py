@@ -674,3 +674,15 @@ def test_migration_validation_never_exposes_secret_input(version):
     assert 'primary_source_required' in result.reason
     assert canary not in result.reason
     assert canary[:8] not in result.reason
+
+
+def test_migrate_uses_the_given_validator_and_not_the_environment(monkeypatch):
+    monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
+    text = (FIXTURES / "v7.yaml").read_text(encoding="utf-8").replace(
+        "twelvedata: {enabled: false}", "twelvedata: {enabled: true}", 1).replace(
+        "  # primary: yfinance", "  primary: twelvedata", 1).replace(
+        "yfinance:   {enabled: true}", "yfinance:   {enabled: false}", 1)
+    assert not migrate(text).ok
+    calls = []
+    result = migrate(text, validate=calls.append)
+    assert result.ok and result.text == text and calls == [text]
