@@ -38,6 +38,42 @@ _MAX_ERROR_BODY_BYTES = 65536
 # activity 一行・Discord 通知・worker result frame を肥大化させない上限
 # (設計書 §4.1 「文字数の上限を定める」)。
 _MAX_REASON_CHARS = 500
+_TRANSIENT_RETRY_DELAYS = (2, 5)
+
+
+def _transient_kind_of_response(response: httpx.Response) -> str | None:
+    """応答の一時失敗判定。context 超過が先、次に 502/503/504、最後に
+    error.message の `model unloaded`。本文の解析は 1 回だけ。解析に失敗
+    (不正・深い入れ子) した本文は一時的でないとして扱う。200 では
+    `choices` を持つ本文は通常の応答とみなし、error envelope があっても
+    一時的としない。"""
+    body = response.content
+    obj = None
+    if len(body) <= _MAX_ERROR_BODY_BYTES:
+        try:
+            obj = json.loads(body)
+        except (ValueError, RecursionError):
+            obj = None
+    err = obj.get("error") if isinstance(obj, dict) else None
+    if isinstance(err, dict) and err.get("type") == _CTX_EXCEEDED_TYPE:
+        return None
+    if response.status_code in (502, 503, 504):
+        return f"http_{response.status_code}"
+    if response.status_code == 200 and isinstance(obj, dict) and "choices" in obj:
+        return None
+    msg = err.get("message") if isinstance(err, dict) else None
+    if isinstance(msg, str) and "model unloaded" in msg.lower():
+        return "model_unloaded"
+    return None
+
+
+def _transient_kind(exc_or_resp: object) -> str | None:
+    if isinstance(exc_or_resp, httpx.HTTPStatusError):
+        return _transient_kind_of_response(exc_or_resp.response)
+    if isinstance(exc_or_resp, (httpx.ConnectError, httpx.ReadError,
+                                httpx.WriteError, httpx.RemoteProtocolError)):
+        return type(exc_or_resp).__name__.lower()
+    return None
 
 
 def _is_positive_int(v: object) -> bool:
@@ -74,7 +110,7 @@ def _reason_from_http_error(e: httpx.HTTPError, model: str) -> str:
         return _normalize_reason(safe_error_text(e))
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return _normalize_reason(safe_error_text(e))
     if not isinstance(payload, dict):
         return _normalize_reason(safe_error_text(e))
@@ -101,7 +137,10 @@ class LocalRunner(AgentRunner):
                  on_message: Callable[[dict], None] | None = None,
                  abort_event: threading.Event | None = None,
                  abort_reason_fn: Callable[[], str] | None = None,
-                 after_tool_call: Callable[[], None] | None = None) -> None:
+                 after_tool_call: Callable[[], None] | None = None,
+                 sleep_fn: Callable[[float], None] = time.sleep) -> None:
+        """sleep_fn は再試行の待ちで abort_event が無いときだけ使う。
+        abort_event があるときは abort_event.wait で待つ (abort で中断できる)。"""
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._registry = registry
@@ -119,6 +158,7 @@ class LocalRunner(AgentRunner):
         # 呼ばなかった → local backend では abort が永久に発火しなかった。
         # CLI 経路の after_send と同じ役割のフック。
         self._after_tool_call = after_tool_call
+        self._sleep = sleep_fn
 
     def close(self) -> None:
         """Close the HTTP client connection."""
@@ -185,18 +225,69 @@ class LocalRunner(AgentRunner):
                 return _finish("timeout")
             body = {"model": self._model, "messages": messages}
             body.update({"tools": tools, "tool_choice": "auto"})
-            try:
-                resp = self._client.post(
-                    f"{self._base_url}/chat/completions",
-                    json=body, timeout=remaining)
-                resp.raise_for_status()
-            except httpx.TimeoutException:
-                return MissionResult("timeout", None, messages)
-            except httpx.HTTPError as e:
-                reason = _reason_from_http_error(e, self._model)
-                _log.warning("llama-swap request failed: %s",
-                             safe_error_text(e))
-                return _finish("failed", reason=reason)
+            retries = 0
+            while True:
+                if timed_out():
+                    return _finish("timeout")
+                if aborted():
+                    return abort_result()
+                remaining = deadline - self._time()
+                if remaining <= 0:
+                    return _finish("timeout")
+                failure = None
+                try:
+                    resp = self._client.post(
+                        f"{self._base_url}/chat/completions",
+                        json=body, timeout=remaining)
+                    if timed_out():
+                        return _finish("timeout")
+                    if aborted():
+                        return abort_result()
+                    resp.raise_for_status()
+                    if _transient_kind_of_response(resp) is not None:
+                        failure = httpx.HTTPStatusError(
+                            f"HTTP {resp.status_code} error envelope",
+                            request=resp.request, response=resp)
+                except httpx.TimeoutException:
+                    if timed_out():
+                        return _finish("timeout")
+                    if aborted():
+                        return abort_result()
+                    return MissionResult("timeout", None, messages)
+                except httpx.HTTPError as e:
+                    if timed_out():
+                        return _finish("timeout")
+                    if aborted():
+                        return abort_result()
+                    failure = e
+                if failure is None:
+                    break
+                kind = _transient_kind(failure)
+                if kind is None or retries >= len(_TRANSIENT_RETRY_DELAYS):
+                    reason = _reason_from_http_error(failure, self._model)
+                    _log.warning("llama-swap request failed: %s",
+                                 safe_error_text(failure))
+                    return _finish("failed", reason=reason)
+                delay = _TRANSIENT_RETRY_DELAYS[retries]
+                retries += 1
+                _log.warning("llama-swap transient failure; retry %d/%d kind=%s",
+                             retries, len(_TRANSIENT_RETRY_DELAYS), kind)
+                if timed_out():
+                    return _finish("timeout")
+                if aborted():
+                    return abort_result()
+                remaining = deadline - self._time()
+                if remaining <= 0:
+                    return _finish("timeout")
+                wait_for = min(delay, remaining)
+                if self._abort_event is not None:
+                    self._abort_event.wait(wait_for)
+                else:
+                    self._sleep(wait_for)
+                if timed_out():
+                    return _finish("timeout")
+                if aborted():
+                    return abort_result()
             if timed_out():
                 return _finish("timeout")
 

@@ -1,7 +1,7 @@
 ---
 id: rd-b12-auto-recovery-of-routine-failures
 title: 通常失敗の自動回復 (cgroup・承認・通信)
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 保守
 opened: 2026-12-05
@@ -10,7 +10,7 @@ related: [rd-b6-v2-identity-weekly-judgment]
 ---
 # [rd-b12-auto-recovery-of-routine-failures] 通常失敗の自動回復 (cgroup・承認・通信)
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+**状態**: 実装中 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -41,3 +41,4 @@ related: [rd-b6-v2-identity-weekly-judgment]
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-07: 状態: 実装中 — C22: local runner の一時的な通信失敗 (接続の失敗 4 種・HTTP 502/503/504・model unloaded の応答) を、mission の期限内で 2 秒・5 秒の待ちを挟んで 2 回までやり直す (正本 C7 §12.2)。CLI backend は対象外。C14 は設計を作り直す (起動中の mission と回収の排他が要る)。C21 は B6 の後。

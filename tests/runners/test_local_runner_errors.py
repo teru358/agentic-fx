@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 from agentic_fx.runners.base import Mission
 from agentic_fx.runners.local_runner import LocalRunner
@@ -213,3 +214,42 @@ def test_close_method_exists():
     runner.close()
 
 
+
+
+def test_transient_connection_retries_without_extra_turn():
+    calls = {"n": 0, "waits": []}
+    good = {"role": "assistant", "content": '{"action": "hold"}'}
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("offline", request=request)
+        return httpx.Response(200, json={"choices": [{"message": good}]})
+    runner = LocalRunner(base_url="http://test/v1", model="m",
+                         registry=ToolRegistry(), transport=httpx.MockTransport(handler),
+                         sleep_fn=calls["waits"].append)
+    result = runner.run(_mission(max_turns=1))
+    assert result.status == "completed"
+    assert calls["n"] == 2
+    assert calls["waits"] == [2]
+
+
+def test_invalid_url_keeps_existing_exception_behavior():
+    def handler(request):  # noqa: ANN001
+        raise AssertionError("transport must not be reached")
+
+    sleeps = []
+    runner = LocalRunner(base_url="http://x:bad", model="m",
+                         registry=ToolRegistry(),
+                         transport=httpx.MockTransport(handler),
+                         sleep_fn=sleeps.append)
+    with pytest.raises(httpx.InvalidURL):
+        runner.run(_mission())
+    assert sleeps == []
+
+
+def test_reason_from_http_error_deeply_nested_body_falls_back():
+    from agentic_fx.runners.local_runner import _reason_from_http_error
+    req = httpx.Request("POST", "http://test/v1/chat/completions")
+    resp = httpx.Response(500, content=b"[" * 60000, request=req)
+    err = httpx.HTTPStatusError("boom", request=req, response=resp)
+    assert "500" in _reason_from_http_error(err, "m")
