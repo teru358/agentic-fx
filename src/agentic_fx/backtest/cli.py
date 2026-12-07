@@ -1059,7 +1059,8 @@ def verify_backend_command(root: Path, args: argparse.Namespace) -> int:
 
 
 def dispatch(args: argparse.Namespace, root: Path) -> int:
-    if args.command in {"backtest", "history", "news"}:
+    plugin_view = args.command == "plugin" and getattr(args, "plugin_command", None) in {"versions", "list"}
+    if args.command in {"backtest", "history", "news", "plugin", "analyze"} and not plugin_view:
         try:
             snapshot = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
             from agentic_fx.setup.settings_migrate import classify_schema_version

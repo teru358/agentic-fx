@@ -45,6 +45,10 @@ def _install_settings(root: Path) -> None:
     ("backtest", 6, "settings_schema_old", "afx init"),
     ("history", 6, "settings_schema_old", "afx init"),
     ("news", 6, "settings_schema_old", "afx init"),
+    ("plugin", 6, "settings_schema_old", "afx init"),
+    ("analyze", 6, "settings_schema_old", "afx init"),
+    ("plugin", 8, "settings_schema_new", "afx を更新"),
+    ("analyze", 8, "settings_schema_new", "afx を更新"),
     ("backtest", 8, "settings_schema_new", "afx を更新"),
     ("history", 8, "settings_schema_new", "afx を更新"),
     ("news", 8, "settings_schema_new", "afx を更新"),
@@ -56,12 +60,27 @@ def test_local_cli_schema_mismatch_guidance_precedes_command_work(
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "settings.yaml").write_text(
         f"schema_version: {version}\n", encoding="utf-8")
-    args = argparse.Namespace(command=command)
+    args = argparse.Namespace(command=command, plugin_command="deploy")
 
     assert cli.dispatch(args, tmp_path) == 1
     captured = capsys.readouterr()
     assert captured.err.startswith(f"afx: {code}:")
     assert hint in captured.err
+
+
+@pytest.mark.parametrize("plugin_command", ["list", "versions"])
+def test_plugin_read_only_views_skip_the_settings_version_gate(tmp_path, monkeypatch, plugin_command):
+    import argparse
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_text("schema_version: 6\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "ensure_initialized", lambda _root: None)
+    monkeypatch.setattr(cli.plugin_deploy_cli, "plugin_list", lambda *a, **k: 0)
+    monkeypatch.setattr(cli.plugin_deploy_cli, "plugin_versions", lambda *a, **k: 0)
+    monkeypatch.setattr(cli, "load_settings", lambda _p: None)
+    args = argparse.Namespace(command="plugin", plugin_command=plugin_command, kind=None, unused=False)
+
+    assert cli.dispatch(args, tmp_path) == 0
 
 
 @pytest.mark.parametrize("command", ["backtest", "history", "news", "plugin"])
