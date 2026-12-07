@@ -520,8 +520,28 @@ def test_http_200_model_unloaded_three_times_fails_with_last_reason():
     assert r.reason == "model unloaded: last one"
 
 
-def test_http_200_with_choices_is_not_treated_as_transient():
+def test_http_200_ok_is_single_call_without_wait():
     runner, calls, clock = _build([_ok(), _unloaded(200)])
     assert runner.run(_mission()).status == "completed"
+    assert calls["n"] == 1
+    assert clock.sleeps == []
+
+
+def test_http_200_with_choices_and_error_envelope_is_not_transient():
+    both = httpx.Response(200, json={
+        "choices": [{"message": GOOD}],
+        "error": {"message": "model unloaded: qwen"}})
+    runner, calls, clock = _build([both, _unloaded(200)])
+    assert runner.run(_mission()).status == "completed"
+    assert calls["n"] == 1
+    assert clock.sleeps == []
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_deeply_nested_body_does_not_raise(status):
+    body = b"[" * 60000
+    runner, calls, clock = _build([httpx.Response(status, content=body)])
+    r = runner.run(_mission())
+    assert r.status == "failed"
     assert calls["n"] == 1
     assert clock.sleeps == []

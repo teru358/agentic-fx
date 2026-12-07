@@ -245,3 +245,11 @@ def test_invalid_url_keeps_existing_exception_behavior():
     with pytest.raises(httpx.InvalidURL):
         runner.run(_mission())
     assert sleeps == []
+
+
+def test_reason_from_http_error_deeply_nested_body_falls_back():
+    from agentic_fx.runners.local_runner import _reason_from_http_error
+    req = httpx.Request("POST", "http://test/v1/chat/completions")
+    resp = httpx.Response(500, content=b"[" * 60000, request=req)
+    err = httpx.HTTPStatusError("boom", request=req, response=resp)
+    assert "500" in _reason_from_http_error(err, "m")

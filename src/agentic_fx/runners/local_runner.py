@@ -42,28 +42,28 @@ _TRANSIENT_RETRY_DELAYS = (2, 5)
 
 
 def _transient_kind_of_response(response: httpx.Response) -> str | None:
-    """応答 (status 不問) の一時失敗判定。context 超過が先、次に 502/503/504、
-    最後に error.message の `model unloaded`。"""
+    """応答の一時失敗判定。context 超過が先、次に 502/503/504、最後に
+    error.message の `model unloaded`。本文の解析は 1 回だけ。解析に失敗
+    (不正・深い入れ子) した本文は一時的でないとして扱う。200 では
+    `choices` を持つ本文は通常の応答とみなし、error envelope があっても
+    一時的としない。"""
     body = response.content
+    obj = None
     if len(body) <= _MAX_ERROR_BODY_BYTES:
         try:
             obj = json.loads(body)
-            err = obj.get("error") if isinstance(obj, dict) else None
-            if isinstance(err, dict) and err.get("type") == _CTX_EXCEEDED_TYPE:
-                return None
-        except ValueError:
-            pass
+        except (ValueError, RecursionError):
+            obj = None
+    err = obj.get("error") if isinstance(obj, dict) else None
+    if isinstance(err, dict) and err.get("type") == _CTX_EXCEEDED_TYPE:
+        return None
     if response.status_code in (502, 503, 504):
         return f"http_{response.status_code}"
-    if len(body) <= _MAX_ERROR_BODY_BYTES:
-        try:
-            obj = json.loads(body)
-            err = obj.get("error") if isinstance(obj, dict) else None
-            msg = err.get("message") if isinstance(err, dict) else None
-            if isinstance(msg, str) and "model unloaded" in msg.lower():
-                return "model_unloaded"
-        except ValueError:
-            pass
+    if response.status_code == 200 and isinstance(obj, dict) and "choices" in obj:
+        return None
+    msg = err.get("message") if isinstance(err, dict) else None
+    if isinstance(msg, str) and "model unloaded" in msg.lower():
+        return "model_unloaded"
     return None
 
 
@@ -110,7 +110,7 @@ def _reason_from_http_error(e: httpx.HTTPError, model: str) -> str:
         return _normalize_reason(safe_error_text(e))
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return _normalize_reason(safe_error_text(e))
     if not isinstance(payload, dict):
         return _normalize_reason(safe_error_text(e))
@@ -139,6 +139,8 @@ class LocalRunner(AgentRunner):
                  abort_reason_fn: Callable[[], str] | None = None,
                  after_tool_call: Callable[[], None] | None = None,
                  sleep_fn: Callable[[float], None] = time.sleep) -> None:
+        """sleep_fn は再試行の待ちで abort_event が無いときだけ使う。
+        abort_event があるときは abort_event.wait で待つ (abort で中断できる)。"""
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._registry = registry
@@ -268,8 +270,8 @@ class LocalRunner(AgentRunner):
                     return _finish("failed", reason=reason)
                 delay = _TRANSIENT_RETRY_DELAYS[retries]
                 retries += 1
-                _log.warning("llama-swap transient failure; retry %d/2 kind=%s",
-                             retries, kind)
+                _log.warning("llama-swap transient failure; retry %d/%d kind=%s",
+                             retries, len(_TRANSIENT_RETRY_DELAYS), kind)
                 if timed_out():
                     return _finish("timeout")
                 if aborted():
