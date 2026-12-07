@@ -72,8 +72,6 @@ def _walk_nodes(node: yaml.Node, seen: set[int]) -> bool:
         return False
     seen.add(id(node))
     if isinstance(node, yaml.MappingNode):
-        if node.flow_style and node.start_mark.line != node.end_mark.line:
-            return False
         for key, value in node.value:
             if key.tag == "tag:yaml.org,2002:merge":
                 return False
@@ -162,8 +160,8 @@ def _remove_retired_paths(text: str) -> EditResult:
         return _failure("settings のトップレベルが mapping ではありません。手で編集してください。")
     if root is None or not _walk_nodes(root, set()):
         return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
-    active = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-    if re.search(r"(?:^|[\s,{\[])&[A-Za-z0-9_-]+", active):
+    if any(isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None
+           for event in yaml.parse(text)):
         return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
     # Validate semantics before deleting trade_interval_min, matching the old validator.
     schedule = raw.get("schedule")
@@ -197,6 +195,9 @@ def _remove_retired_paths(text: str) -> EditResult:
     edits: list[tuple[int, int, str]] = []
     removed: dict[int, int] = {}
     for parent, key, value in targets:
+        if parent.flow_style and parent.start_mark.line != parent.end_mark.line:
+            return _failure(f"{key.value} が複数行の flow 形 ({{ ... }}) の中にあるため削除できません。"
+                            "手で編集してください。")
         span = _entry_edit(text, parent, key, value)
         if span is None:
             return _failure(f"{key.value} の削除範囲を安全に特定できません。手で編集してください。")

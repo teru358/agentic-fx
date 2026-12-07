@@ -181,11 +181,12 @@ def test_v6_removal_preserves_crlf_and_missing_final_newline(ending):
     assert result.text.endswith(ending)
 
 
-def test_v6_removal_refuses_anchors_aliases_and_multiline_flow_without_editing():
+def test_v6_removal_refuses_anchors_aliases_and_multiline_flow_parents_without_editing():
     from agentic_fx.setup.settings_migrate import _remove_retired_paths
     base = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
     for edited in (base.replace("pairs: [USDJPY]", "pairs: &pairs [USDJPY]", 1),
-                   base.replace("  yfinance:   {enabled: true}", "  yfinance: {\n    enabled: true\n  }", 1)):
+                   base.replace("  yfinance:   {enabled: true}",
+                                "  yfinance: {\n    enabled: true,\n    bridge_url: x\n  }", 1)):
         result = _remove_retired_paths(edited)
         assert not result.ok and result.text is None
 
@@ -694,3 +695,47 @@ def test_empty_or_comment_only_settings_is_unreadable_not_old(text):
 
     assert state == "unreadable" and reason
     assert not migrate(text).ok
+
+
+def _v6_plus(extra: str) -> str:
+    return (FIXTURES / "v6.yaml").read_text(encoding="utf-8") + extra
+
+
+def test_v6_migration_accepts_an_ampersand_inside_a_quoted_value():
+    text = _v6_plus('m: "x &y"\nn: \'a, &b\'\n')
+    assert "baseline_gate: shadow" in text
+
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    result = _remove_retired_paths(text)
+
+    assert result.ok, result.reason
+    assert 'm: "x &y"' in result.text and "baseline_gate" not in result.text
+
+
+def test_v6_migration_accepts_a_multiline_flow_outside_the_retired_keys():
+    text = _v6_plus("w:\n  - {a: 1,\n     b: 2}\n")
+
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    result = _remove_retired_paths(text)
+
+    assert result.ok, result.reason
+    assert "- {a: 1,\n     b: 2}" in result.text and "baseline_gate" not in result.text
+
+
+def test_v6_migration_refuses_a_real_anchor_with_the_anchor_message():
+    result = migrate(_v6_plus("base: &b {a: 1}\n"))
+
+    assert not result.ok and "anchor/alias/merge" in result.reason
+
+
+def test_v6_migration_refuses_a_multiline_flow_parent_of_a_retired_key_with_its_own_message():
+    lines = _v6_plus("").splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith("api:"))
+    end = next(i for i in range(start + 1, len(lines))
+               if lines[i].strip() and not lines[i].startswith((" ", "\t", "#")))
+    lines[start:end] = ["api: {socket_path: data/run/api.sock,\n  host: localhost}\n"]
+
+    result = migrate("".join(lines))
+
+    assert not result.ok
+    assert "複数行の flow 形" in result.reason and "anchor" not in result.reason
