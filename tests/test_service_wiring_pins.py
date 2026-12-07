@@ -1,6 +1,8 @@
 """build_app 経由で有効であるべき既存配線 (policy path、秘密 env の allowlist、
 取引判断 loop のツール境界) の回帰ピン。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import sys
 from datetime import datetime, timezone
@@ -50,7 +52,7 @@ def test_build_app_accepts_exact_allowlisted_secret_like_env_name(
     _inject_initial_env(monkeypatch, {_ALLOWED_NAME, "HOME"})
 
     with _capture_service_warnings() as records:
-        app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     app.close()
 
     assert any(_ALLOWED_NAME in r for r in records)
@@ -64,12 +66,12 @@ def test_build_app_rejects_secret_like_name_that_is_not_an_exact_allowlist_match
     _inject_initial_env(monkeypatch, {leaked, "HOME"})
 
     with pytest.raises(RuntimeError, match="secret"):
-        build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+        build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
 
 
 def test_build_app_policy_add_reaches_the_shared_directives_file(tmp_path):
     root = _root_with_settings(tmp_path)
-    app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert app.commands._policy_path == directives_path(root)
         assert app.commands.dispatch("policy add 結合ピン") == "policy に追記しました"
@@ -150,7 +152,7 @@ def test_build_app_gives_the_calendar_its_pairs_and_window(tmp_path):
         return Real(*a, **kw)
 
     with patch.object(service_mod, "EconCalendar", side_effect=spy):
-        app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         settings = app.settings if hasattr(app, "settings") else None
         assert seen["pair_currencies"]

@@ -1,7 +1,9 @@
 """Explicit, line-preserving migrations for settings schema versions."""
 from __future__ import annotations
 
+import copy
 import re
+from collections.abc import Callable
 
 import yaml
 
@@ -9,8 +11,8 @@ from agentic_fx.config import find_duplicate_keys, load_settings_text
 from agentic_fx.setup.settings_edit import EditResult
 
 
-CURRENT_SCHEMA_VERSION = 6
-_SCHEMA_LINE = "schema_version: 6  # [init] settings の版。`afx init` が移行する\n"
+CURRENT_SCHEMA_VERSION = 7
+_SCHEMA_LINE = "schema_version: 7  # [init] settings の版。`afx init` が移行する\n"
 _V1_SCHEMA_LINE = "schema_version: 1  # settings の版。`afx init` が移行する\n"
 
 
@@ -20,9 +22,11 @@ def _failure(reason: str) -> EditResult:
 
 def _schema_version(text: str) -> tuple[int, str | None]:
     try:
-        raw = yaml.safe_load(text) or {}
+        raw = yaml.safe_load(text)
     except yaml.YAMLError as error:
         return -1, f"settings を読めません: {error}。手で編集してください。"
+    if raw is None:
+        return -1, "settings が空 (またはコメントだけ) です。config/settings.yaml.example から作り直してください。"
     if not isinstance(raw, dict):
         return -1, "settings のトップレベルが mapping ではありません。手で編集してください。"
     value = raw.get("schema_version", 0)
@@ -31,7 +35,221 @@ def _schema_version(text: str) -> tuple[int, str | None]:
     return value, None
 
 
-def _migrate_zero_to_one(text: str) -> EditResult:
+def classify_schema_version(text: str) -> tuple[str, str | None]:
+    """Classify a settings snapshot without adding version rules to Settings."""
+    version, error = _schema_version(text)
+    if error:
+        return "unreadable", error
+    if version < CURRENT_SCHEMA_VERSION:
+        return "old", None
+    if version > CURRENT_SCHEMA_VERSION:
+        return "new", None
+    return "match", None
+
+
+_RETIRED_PATHS = (
+    ("schedule", "trade_interval_min"), ("api", "host"), ("api", "port"),
+    ("datafeed", "yfinance", "bridge_url"),
+    ("datafeed", "twelvedata", "bridge_url"), ("news", "cleanup_hours"),
+    ("analysis", "max_gap_pct"), ("improve", "max_new_backlog_per_mission"),
+    ("worker", "shutdown_join_timeout_sec"),
+    ("improve", "indicator_duplicate_mode"), ("improve", "baseline_gate"),
+)
+
+
+def _map_entry(node: yaml.Node | None, name: str):
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    for key, value in node.value:
+        if isinstance(key, yaml.ScalarNode) and key.value == name:
+            return key, value
+    return None
+
+
+def _walk_nodes(node: yaml.Node, seen: set[int]) -> bool:
+    """Return False when the tree reuses a node (alias) or has a merge key."""
+    if id(node) in seen:
+        return False
+    seen.add(id(node))
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                return False
+            if not _walk_nodes(key, seen) or not _walk_nodes(value, seen):
+                return False
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            if not _walk_nodes(item, seen):
+                return False
+    return True
+
+
+def _line_start(text: str, index: int) -> int:
+    return max(text.rfind("\n", 0, index), text.rfind("\r", 0, index)) + 1
+
+
+def _line_end(text: str, index: int) -> int:
+    """Index just after the line break that ends the line containing ``index``."""
+    ends = [i for i in (text.find("\n", index), text.find("\r", index)) if i >= 0]
+    if not ends:
+        return len(text)
+    end = min(ends)
+    if text.startswith("\r\n", end):
+        return end + 2
+    return end + 1
+
+
+def _content_end(node: yaml.Node) -> int:
+    """End index of the node's last token (a block collection's own mark runs to the next token)."""
+    if isinstance(node, (yaml.MappingNode, yaml.SequenceNode)) and not node.flow_style and node.value:
+        last = node.value[-1]
+        return _content_end(last[1] if isinstance(node, yaml.MappingNode) else last)
+    return node.end_mark.index
+
+
+def _entry_edit(text: str, parent: yaml.MappingNode, key: yaml.Node, value: yaml.Node):
+    """Return (start, end) of the text span that deletes one mapping entry, or None."""
+    k0, v1 = key.start_mark.index, _content_end(value)
+    if parent.flow_style:
+        if parent.start_mark.line != parent.end_mark.line:
+            return None
+        start, end = k0, v1
+        tail = re.match(r"[ \t]*,[ \t]*", text[end:])
+        if tail:
+            return start, end + tail.end()
+        head = re.search(r",[ \t]*$", text[:start])
+        if head:
+            return head.start(), end
+        return start, end
+    head_start = _line_start(text, k0)
+    if text[head_start:k0].strip(" \t"):
+        return None
+    if not text[_line_start(text, v1):v1].strip(" \t"):
+        end = _line_start(text, v1)
+    else:
+        line_end = _line_end(text, v1)
+        rest = text[v1:line_end].strip("\r\n \t")
+        if rest and not rest.startswith("#"):
+            return None
+        end = line_end
+    return head_start, end
+
+
+def _expected_projection(raw: dict) -> dict:
+    """Apply the retired-path removal to parsed data; the meaning the text edit must keep."""
+    out = copy.deepcopy(raw)
+    for path in _RETIRED_PATHS:
+        node = out
+        for part in path[:-1]:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(path[-1], None)
+    if out.get("news") == {} and isinstance(raw.get("news"), dict) and raw["news"]:
+        del out["news"]
+    return out
+
+
+def _remove_retired_paths(text: str) -> EditResult:
+    """Return a line-preserving projection with the v7 retired keys removed."""
+    try:
+        raw = yaml.safe_load(text) or {}
+        root = yaml.compose(text)
+    except yaml.YAMLError as error:
+        return _failure(f"settings を読めません: {error}。手で編集してください。")
+    if not isinstance(raw, dict):
+        return _failure("settings のトップレベルが mapping ではありません。手で編集してください。")
+    if root is None or not _walk_nodes(root, set()):
+        return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
+    if any(isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None
+           for event in yaml.parse(text)):
+        return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
+    # Validate semantics before deleting trade_interval_min, matching the old validator.
+    schedule = raw.get("schedule")
+    has_legacy = isinstance(schedule, dict) and "trade_interval_min" in schedule
+    legacy = schedule.get("trade_interval_min") if isinstance(schedule, dict) else None
+    datafeed = raw.get("datafeed")
+    decision = datafeed.get("decision_timeframes", ["1h"]) if isinstance(datafeed, dict) else ["1h"]
+    if has_legacy and isinstance(decision, list) and len(decision) == 1:
+        from agentic_fx.datafeed.sources import INTERVAL_MIN
+        interval = "1h" if decision[0] == "60m" else decision[0]
+        if legacy != INTERVAL_MIN.get(interval):
+            return _failure("schedule.trade_interval_min must match datafeed.decision_timeframes")
+    news = raw.get("news")
+    if isinstance(news, dict) and "cleanup_hours" in news and len(news) > 1:
+        return _failure("news.cleanup_hours を削除できません。他の news 設定があるため手で編集してください。")
+    # (parent mapping, key, value, children deleted) per entry to delete.
+    targets: list[tuple[yaml.MappingNode, yaml.Node, yaml.Node]] = []
+    for path in _RETIRED_PATHS:
+        parent = root
+        for part in path[:-1]:
+            entry = _map_entry(parent, part)
+            parent = entry[1] if entry else None
+        entry = _map_entry(parent, path[-1])
+        if entry is None:
+            continue
+        if path == ("news", "cleanup_hours"):
+            top = _map_entry(root, "news")
+            targets.append((root, top[0], top[1]))
+        else:
+            targets.append((parent, entry[0], entry[1]))
+    edits: list[tuple[int, int, str]] = []
+    removed: dict[int, int] = {}
+    for parent, key, value in targets:
+        if parent.flow_style and parent.start_mark.line != parent.end_mark.line:
+            return _failure(f"{key.value} が複数行の flow 形 ({{ ... }}) の中にあるため削除できません。"
+                            "手で編集してください。")
+        span = _entry_edit(text, parent, key, value)
+        if span is None:
+            return _failure(f"{key.value} の削除範囲を安全に特定できません。手で編集してください。")
+        edits.append((span[0], span[1], ""))
+        removed[id(parent)] = removed.get(id(parent), 0) + 1
+    # A block section left with no entry stays as an empty mapping, not null.
+    owners = {id(value): (k, value) for _, k, value in _all_entries(root)}
+    for parent, count in removed.items():
+        owner = owners.get(parent)
+        node = owner[1] if owner else None
+        if node is None or node.flow_style or count != len(node.value):
+            continue
+        if id(node) in {id(v) for _, _, v in targets}:
+            continue
+        colon = text.find(":", owner[0].end_mark.index)
+        edits.append((colon + 1, colon + 1, " {}"))
+    merged: list[tuple[int, int, str]] = []
+    for start, end, replacement in sorted(edits, key=lambda e: (e[0], e[1])):
+        if merged and replacement == "" == merged[-1][2] and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]), "")
+        else:
+            merged.append((start, end, replacement))
+    updated = text
+    for start, end, replacement in reversed(merged):
+        updated = updated[:start] + replacement + updated[end:]
+    try:
+        projected = yaml.safe_load(updated) or {}
+    except yaml.YAMLError as error:
+        return _failure(f"廃止キーを消した結果を読めません: {error}。手で編集してください。")
+    if projected != _expected_projection(raw):
+        return _failure("廃止キーの削除で他の値が変わるため中止しました。手で編集してください。")
+    return EditResult(ok=True, text=updated)
+
+
+def _all_entries(node: yaml.Node):
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            yield node, key, value
+            yield from _all_entries(value)
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            yield from _all_entries(item)
+
+
+def _validate_projected(text: str, validate: Callable[[str], object] = load_settings_text) -> None:
+    projection = _remove_retired_paths(text)
+    if not projection.ok or projection.text is None:
+        raise ValueError(projection.reason)
+    validate(projection.text)
+
+
+def _migrate_zero_to_one(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Introduce v1's explicit marker while accepting unmarked v0 settings.
 
     Version 0 predates schema tracking, so the marker establishes a stable
@@ -48,7 +266,7 @@ def _migrate_zero_to_one(text: str) -> EditResult:
             "先頭の display_timezone の前に `schema_version: 1` を足して手で編集してください。")
     updated = "".join(lines[:insertion] + [_V1_SCHEMA_LINE] + lines[insertion:])
     try:
-        load_settings_text(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -77,7 +295,7 @@ _RECONCILE_LOCK_LINE = ("reconcile_lock_timeout_sec: 30  "
 _VERSION_TWO_LINE = re.compile(r"(schema_version:[ \t]*)2(([ \t]+#.*)?\r?\n?)")
 
 
-def _migrate_two_to_three(text: str) -> EditResult:
+def _migrate_two_to_three(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Bump the marker to v3 and add the worker lock timeouts that are absent.
 
     ``worker.plugin_lock_timeout_sec`` and ``worker.reconcile_lock_timeout_sec`` are
@@ -124,7 +342,7 @@ def _migrate_two_to_three(text: str) -> EditResult:
             lines[last + 1:last + 1] = additions
     updated = "".join(lines)
     try:
-        load_settings_text(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
@@ -134,7 +352,7 @@ _VERSION_THREE_LINE = re.compile(r"(schema_version:[ \t]*)3(([ \t]+#.*)?\r?\n?)"
 _VERSION_FOUR_LINE = re.compile(r"(schema_version:[ \t]*)4(([ \t]+#.*)?\r?\n?)")
 
 
-def _migrate_three_to_four(text: str) -> EditResult:
+def _migrate_three_to_four(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Bump the marker to v4 only.
 
     ``notify.trade_events`` is optional and defaults to true, so an older file keeps its
@@ -149,13 +367,13 @@ def _migrate_three_to_four(text: str) -> EditResult:
         return _failure("schema_version: 3 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        load_settings_text(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
-def _migrate_four_to_five(text: str) -> EditResult:
+def _migrate_four_to_five(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Refuse ambiguous reference symbols before marking the v5 contract."""
     try:
         raw = yaml.safe_load(text) or {}
@@ -182,16 +400,17 @@ def _migrate_four_to_five(text: str) -> EditResult:
         return _failure("schema_version: 4 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        load_settings_text(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
 _VERSION_FIVE_LINE = re.compile(r"(schema_version:[ \t]*)5(([ \t]+#.*)?\r?\n?)")
+_VERSION_SIX_LINE = re.compile(r"(schema_version:[ \t]*)6(([ \t]+#.*)?\r?\n?)")
 
 
-def _migrate_five_to_six(text: str) -> EditResult:
+def _migrate_five_to_six(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Bump the marker to v6 only.
 
     ``backtest.history_sync`` is optional and its model defaults apply when it is
@@ -207,14 +426,40 @@ def _migrate_five_to_six(text: str) -> EditResult:
         return _failure("schema_version: 5 の行を書き換えられませんでした。手で編集してください。")
     updated = "".join(lines)
     try:
-        load_settings_text(updated)
+        _validate_projected(updated, validate)
     except Exception as error:
         return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
-def migrate(text: str) -> EditResult:
-    """Migrate a settings document only through the explicitly listed versions."""
+def _migrate_six_to_seven(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
+    projected = _remove_retired_paths(text)
+    if not projected.ok or projected.text is None:
+        return projected
+    lines = projected.text.splitlines(keepends=True)
+    marker = next((i for i, line in enumerate(lines) if _VERSION_SIX_LINE.fullmatch(line)), None)
+    if marker is None:
+        return _failure("schema_version: 6 の行を見つけられません。手で編集してください。")
+    lines[marker], count = _VERSION_SIX_LINE.subn(r"\g<1>7\g<2>", lines[marker], count=1)
+    if count != 1:
+        return _failure("schema_version: 6 の行を書き換えられませんでした。手で編集してください。")
+    updated = "".join(lines)
+    expected = _expected_projection(yaml.safe_load(text) or {})
+    expected["schema_version"] = 7
+    if yaml.safe_load(updated) != expected:
+        return _failure("移行で廃止キー以外の値が変わるため中止しました。手で編集してください。")
+    try:
+        validate(updated)
+    except Exception as error:
+        return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
+    return EditResult(ok=True, text=updated)
+
+
+def migrate(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
+    """Migrate a settings document only through the explicitly listed versions.
+
+    ``validate`` is the final type check; callers that cannot see the environment
+    (secrets live in .env) pass a validator that does not depend on it."""
     duplicates = find_duplicate_keys(text)
     if duplicates:
         details = "; ".join(f"{key} (行 " + " と ".join(map(str, lines)) + ")"
@@ -227,17 +472,19 @@ def migrate(text: str) -> EditResult:
         return _failure("settings がこの afx より新しい版です。afx を更新してから再実行してください。")
     while version < CURRENT_SCHEMA_VERSION:
         if version == 0:
-            result = _migrate_zero_to_one(text)
+            result = _migrate_zero_to_one(text, validate)
         elif version == 1:
             result = _migrate_one_to_two(text)
         elif version == 2:
-            result = _migrate_two_to_three(text)
+            result = _migrate_two_to_three(text, validate)
         elif version == 3:
-            result = _migrate_three_to_four(text)
+            result = _migrate_three_to_four(text, validate)
         elif version == 4:
-            result = _migrate_four_to_five(text)
+            result = _migrate_four_to_five(text, validate)
         elif version == 5:
-            result = _migrate_five_to_six(text)
+            result = _migrate_five_to_six(text, validate)
+        elif version == 6:
+            result = _migrate_six_to_seven(text, validate)
         else:
             return _failure("この settings の移行経路がありません。手で編集してください。")
         if not result.ok or result.text is None:
@@ -245,5 +492,9 @@ def migrate(text: str) -> EditResult:
         text = result.text
         version += 1
     if version == CURRENT_SCHEMA_VERSION:
+        try:
+            validate(text)
+        except Exception as error:
+            return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
         return EditResult(ok=True, text=text)
     return _failure("この settings の移行経路がありません。手で編集してください。")

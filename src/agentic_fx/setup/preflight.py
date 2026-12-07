@@ -18,13 +18,15 @@ from typing import Iterable
 
 from pydantic import ValidationError
 
-from agentic_fx.config import ConfigError, load_settings
+from agentic_fx.config import ConfigError, load_settings_text
 from agentic_fx.setup import checks
 from agentic_fx.setup.checks import CheckReason
 from agentic_fx.store.setup_record import read_setup_record
 
 FATAL_CODES: dict[str, str] = {
     "settings_invalid": "settings.yaml を読み込めません (構文・型・必須キーを確認してください)",
+    "settings_schema_old": "設定の版が古いです。afx init で移行してください",
+    "settings_schema_new": "設定の版が新しすぎます。afx を更新してください",
     "pairs_empty": "settings.pairs が空です",
     "datafeed_primary_unknown": "datafeed.primary が未知の価格源です",
     "db_unreadable": "data/agentic.db を読めないため、起動前検査を完了できません (壊れているか権限がありません)",
@@ -215,9 +217,23 @@ def run_check(root: Path, *, unit_env: bool = False) -> CheckReport:
 
     root = Path(root)
     try:
-        settings = load_settings(root / "config" / "settings.yaml")
+        text = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
+        from agentic_fx.setup.settings_migrate import classify_schema_version
+        version_state, version_error = classify_schema_version(text)
+        if version_state == "old":
+            return _report([Finding("settings_schema_old")])
+        if version_state == "new":
+            return _report([Finding("settings_schema_new")])
+        if version_state == "unreadable":
+            return _report([Finding("settings_invalid", version_error or "")])
+        settings = load_settings_text(text)
     except ConfigError as exc:
         return _report(_config_findings(exc))
+    except FileNotFoundError:
+        return _report([Finding("settings_invalid", f"settings file not found: {root / 'config' / 'settings.yaml'}")])
+    except UnicodeError:
+        return _report([Finding("settings_invalid",
+                                f"settings file is not valid UTF-8: {root / 'config' / 'settings.yaml'}")])
     except Exception as exc:  # noqa: BLE001 - 読めない設定は fatal として一覧に出す
         return _report([Finding("settings_invalid", type(exc).__name__)])
     findings: list[Finding] = []

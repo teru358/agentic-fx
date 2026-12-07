@@ -1,5 +1,6 @@
 """Signal maintenance next to the trading core: lock scope and SQLite busy policy."""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import threading
 import time
@@ -30,7 +31,7 @@ TICK = H + timedelta(hours=1, seconds=31)
 
 def _app(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding(), core_lock_factory=TrackedRLock)
     # 起動直後は最初の開場中の観測が終わるまで data state が待つ。その観測を済ませてから試す
     app.outage.observe(NOW, EMPTY_REPORT)

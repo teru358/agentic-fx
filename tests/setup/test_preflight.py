@@ -1,5 +1,6 @@
 """`afx check` と起動前検査の分類 (fatal / warning)。"""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import os
 import shutil
@@ -81,6 +82,22 @@ def test_fatal_broken_settings_syntax(tmp_path):
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "settings.yaml").write_text("pairs: [\n", encoding="utf-8")
     assert run_check(tmp_path).fatal == ["settings_invalid"]
+
+
+@pytest.mark.parametrize(("version", "code", "hint"), [
+    (6, "settings_schema_old", "afx init"),
+    (8, "settings_schema_new", "afx を更新"),
+])
+def test_schema_mismatch_has_a_specific_preflight_finding(tmp_path, version, code, hint):
+    root = make_root(tmp_path)
+    path = root / "config" / "settings.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "schema_version: 7", f"schema_version: {version}", 1), encoding="utf-8")
+
+    report = run_check(root)
+
+    assert report.fatal == [code]
+    assert hint in report.messages[code]
 
 
 def test_fatal_mission_ceiling_violation(tmp_path):
@@ -299,7 +316,7 @@ def test_service_start_checks_do_not_refuse_on_warning_and_status_shows_unverifi
     from tests.test_service_app import NOW, _root_with_settings
 
     root = _root_with_settings(tmp_path, **claude_runner(str(tmp_path / "no-claude"), str(tmp_path / "c")))
-    app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         # bin は解決できないまま (mission は実行時に fail closed で止まる)
         assert app.settings.runner.claude.bin == str(tmp_path / "no-claude")
@@ -322,7 +339,7 @@ def test_service_start_still_refuses_on_fatal(tmp_path):
     root = _root_with_settings(tmp_path, runner={"improve": {"backend": "codex", "model": "m"},
                                                   "codex": {"bin": str(wrapper)}})
     with pytest.raises(RuntimeError, match="ELF"):
-        build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+        build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
 
 
 def test_check_cli_backend_returns_settings_and_logs_on_warning(tmp_path, caplog):
@@ -363,7 +380,8 @@ def test_service_and_check_run_the_same_startup_checks(tmp_path, monkeypatch):
     calls = _recording_checks(monkeypatch)
     (tmp_path / "svc").mkdir()
     (tmp_path / "chk").mkdir()
-    app = service_mod.build_app(_root_with_settings(tmp_path / "svc"), runner=FakeRunner([]),
+    svc_root = _root_with_settings(tmp_path / "svc")
+    app = service_mod.build_app(svc_root, settings=_build_app_settings(Path(svc_root) / "config" / "settings.yaml"), runner=FakeRunner([]),
                                 clock=FixedClock(NOW))
     app.close()
     service_calls, calls[:] = list(calls), []
@@ -657,7 +675,7 @@ def test_startup_warnings_are_recorded_in_the_activity_log_by_code_only(tmp_path
     from tests.test_service_app import NOW, _root_with_settings
 
     root = _root_with_settings(tmp_path, **claude_runner(str(tmp_path / "no-claude"), str(tmp_path / "c")))
-    app = service_mod.build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = service_mod.build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         text = app.activity._path.read_text(encoding="utf-8")
     finally:
@@ -675,3 +693,26 @@ def test_secret_url_preserves_multiple_config_findings_without_input(tmp_path):
     report = run_check(root)
     assert set(report.fatal) == {"pairs_empty", "settings_invalid"}
     assert canary not in str(report)
+
+
+def test_non_utf8_settings_is_a_settings_invalid_finding(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_bytes(b"display_timezone: \xff\xfe\n")
+
+    assert run_check(tmp_path).fatal == ["settings_invalid"]
+
+
+def test_a_missing_settings_file_is_reported_with_its_path(tmp_path):
+    report = run_check(tmp_path)
+
+    assert report.fatal == ["settings_invalid"]
+    assert str(tmp_path / "config" / "settings.yaml") in report.messages["settings_invalid"]
+
+
+def test_non_utf8_settings_finding_names_the_path(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_bytes(b"display_timezone: \xff\xfe\n")
+
+    report = run_check(tmp_path)
+
+    assert str(tmp_path / "config" / "settings.yaml") in report.messages["settings_invalid"]

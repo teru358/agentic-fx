@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -66,7 +67,7 @@ from agentic_fx.setup.pending_facts import collect_pending_facts
 from agentic_fx.setup.pending_text import CLI_DOC_SECTION, render_pending_step
 from agentic_fx.setup.preflight import _NullActivity
 from agentic_fx.setup.settings_edit import atomic_write_settings, edit_settings
-from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION, migrate
+from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION, _schema_version, migrate
 from agentic_fx.store.db import connect, connect_readonly, init_db
 from agentic_fx.store.enroll_marker import enroll_marker_present
 from agentic_fx.store.improve_waves import consume_scheduled_period
@@ -301,7 +302,8 @@ class _Session:
     io: WizardIO
     deps: WizardDeps
     lease: SetupLease | None = None
-    phase: str = "collect"  # collect | commit | committed
+    phase: str = "collect"  # collect | migrating | migrated | commit | committed
+    migration_backup: Path | None = None
     written: list[str] = field(default_factory=list)
     landlock_ok: bool = True
 
@@ -728,12 +730,13 @@ def _stage0(sess: _Session) -> _Start:
         sess.say("初めての設定です。")
     else:
         mode = "rerun"
+        from_version = _schema_version(original)[0]
         sess.say("再実行です。現在の値を既定として表示します。")
         for key, lines in find_duplicate_keys(original).items():
             sess.say(f"settings.yaml の {key} が 2 回書かれています (行 {' と '.join(map(str, lines))})。"
                      "現在は後の行の値が効いています。どちらかを消してから再実行してください。")
             raise _Exit(RC_STOPPED)
-        result = migrate(original)
+        result = migrate(original, _load_settings)
         if not result.ok:
             sess.say(result.reason)
             raise _Exit(RC_STOPPED)
@@ -741,6 +744,46 @@ def _stage0(sess: _Session) -> _Start:
         migrated = base_text != original
         if migrated:
             sess.say("settings.yaml の版が古いため、段 9 の要約に移行する行を出します。")
+            if not setup_marker_present(root):
+                if sess.yesno("設定の移行だけ行う (推奨)。導入を続ける場合は n", True):
+                    sess.say("設定の移行で追加・変更・削除する行:")
+                    for line in difflib.unified_diff(
+                            original.splitlines(), base_text.splitlines(), lineterm="", n=0):
+                        if line[:1] in "+-" and not line.startswith(("+++", "---")):
+                            sess.say(f"  {line}")
+                    if not sess.yesno("この移行を書き込みますか", True):
+                        sess.say("何も書かずに終了します。")
+                        raise _Exit(RC_STOPPED)
+                    try:
+                        if _read_text(settings_path) != original:
+                            sess.say("設定が別の process に変更されました。何も書いていません。")
+                            raise _Exit(RC_STOPPED)
+                        now = sess.now()
+                        backup = _write_backup(settings_path, now, original)
+                        sess.migration_backup = backup
+                        sess.phase = "migrating"
+                        atomic_write_settings(settings_path, base_text)
+                        sess.phase = "migrated"
+                    except _Exit:
+                        raise
+                    except Exception as error:  # noqa: BLE001 — migration-only has its own failure report
+                        sess.say(f"設定の移行中に失敗しました: {_one_line(error, 400)}。必要なら afx init を再実行してください。")
+                        raise _Exit(RC_STOPPED) from None
+                    try:
+                        ActivityLog(root / "logs" / "activity.log").write(
+                            Category.SYSTEM, "settings_migrated",
+                            f"schema_version {from_version} to {CURRENT_SCHEMA_VERSION}")
+                    except Exception as error:  # noqa: BLE001 — 移行は済んでおり、記録の失敗は警告に留める
+                        sess.say(f"警告: 設定の移行は完了しましたが、活動ログの記録に失敗しました ({_one_line(error)})。")
+                    try:
+                        initialized = service._state_store(root).load().initialized
+                    except Exception:  # noqa: BLE001 — absence means not initialized
+                        initialized = False
+                    if not initialized:
+                        sess.say("設定の移行は完了しました。導入は未完了です (`afx status` で確認してください)。")
+                    else:
+                        sess.say("設定の移行は完了しました。")
+                    raise _Exit(RC_OK)
     try:
         base_settings = _load_settings(base_text)
     except Exception as error:  # noqa: BLE001 — 設定の検証失敗は理由を見せて止める
@@ -1997,7 +2040,7 @@ def _stage9(sess: _Session, st: _Start, a: Answers) -> _Plan:
         else:
             sess.say("settings.yaml の変更点はありません。")
         if st.migrated and st.original_text is not None:
-            sess.say("版の移行で挿入・変更する行:")
+            sess.say("設定の移行で追加・変更・削除する行:")
             for line in difflib.unified_diff(st.original_text.splitlines(), st.base_text.splitlines(),
                                              lineterm="", n=0):
                 if line[:1] in "+-" and not line.startswith(("+++", "---")):
@@ -2047,6 +2090,30 @@ def _backup_path(settings_path: Path, now: datetime) -> Path:
     return candidate
 
 
+def _write_backup(settings_path: Path, now: datetime, text: str) -> Path:
+    """settings.yaml の控えを元の file と同じ mode (無ければ 0600) で作る。"""
+    try:
+        existing = os.lstat(settings_path)
+    except FileNotFoundError:
+        mode = 0o600
+    else:
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError(
+                f"{settings_path}: 通常の file ではない (symlink など) ので控えも置換も行いません。"
+                "手で確かめてください。")
+        mode = stat.S_IMODE(existing.st_mode)
+    backup = _backup_path(settings_path, now)
+    os.close(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+    os.chmod(backup, mode)
+    try:
+        atomic_write_settings(backup, text)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            backup.unlink()
+        raise
+    return backup
+
+
 def _settings_unchanged_since_start(sess: _Session, st: _Start) -> None:
     """確定の直前に settings.yaml が段 0 で読んだときのままかを確かめ、違えば何も書かずに止める。"""
     try:
@@ -2079,7 +2146,7 @@ def _commit(sess: _Session, st: _Start, a: Answers, plan: _Plan) -> None:
                           and prior.settings_sha256 is not None
                           and current is not None and prior.settings_sha256 == _sha256(current))
             if current is not None and not continuing:
-                atomic_write_settings(_backup_path(settings_path, now), current)
+                _write_backup(settings_path, now, current)
             atomic_write_settings(settings_path, plan.new_text)
         sess.written.append("settings.yaml")
         sess.hook("after_settings_replace")
@@ -2543,6 +2610,11 @@ def _stage14(sess: _Session, settings: Settings) -> None:
 def _interrupt_message(sess: _Session) -> str:
     if sess.phase == "collect":
         return _NOTHING_CHANGED
+    if sess.phase == "migrating":
+        return (f"設定の移行の書込み中に止まりました。settings.yaml が移行済みかは `afx status` で確認してください "
+                f"(backup: {sess.migration_backup})。必要なら `afx init` を再実行してください。")
+    if sess.phase == "migrated":
+        return f"設定は移行済みです (backup: {sess.migration_backup})。記録の書込みの途中で止まりました。"
     if sess.phase == "commit":
         return ("確定の途中で止まりました。書かれた所までが残っています。`afx init` を再実行してください "
                 "(印が残っている間、サービスは起動しません)。")

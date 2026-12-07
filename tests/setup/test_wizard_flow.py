@@ -56,6 +56,42 @@ def test_questions_are_asked_in_the_designed_order(tmp_path):
         assert topic in prompt, (topic, prompt)
 
 
+def test_entry_init_migrates_v6_settings_only_without_running_setup(tmp_path, monkeypatch):
+    import sys
+    import yaml
+    from agentic_fx import entry
+    from agentic_fx.config import Settings
+    from tests.setup.wizard_support import REPO
+
+    root = make_root(tmp_path)
+    old = (REPO / "tests/fixtures/settings_examples/v6.yaml").read_bytes()
+    settings_path = root / "config/settings.yaml"
+    settings_path.write_bytes(old)
+    monkeypatch.chdir(root)
+    io = ScriptedWizardIO(responder=fresh_responder())
+    deps, *_ = make_deps(tmp_path)
+    monkeypatch.setattr("agentic_fx.setup.wizard.ConsoleWizardIO", lambda: io)
+    monkeypatch.setattr("agentic_fx.setup.wizard.WizardDeps", lambda: deps)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    seen_versions = []
+    original_validate = Settings.model_validate.__func__
+
+    def capture(cls, raw, *args, **kwargs):
+        if isinstance(raw, dict):
+            seen_versions.append(raw.get("schema_version"))
+        return original_validate(cls, raw, *args, **kwargs)
+
+    monkeypatch.setattr(Settings, "model_validate", classmethod(capture))
+    assert entry.main(["init"]) == 0, io.text
+    io.assert_consumed()
+    assert seen_versions and set(seen_versions) == {7}
+    assert yaml.safe_load(settings_path.read_text())["schema_version"] == 7
+    assert list((root / "config").glob("settings.yaml.bak-*"))
+    assert not (root / "data/agentic.db").exists()
+    assert not setup_marker_present(root)
+    assert "移行は完了しました" in io.text and "導入は未完了" in io.text
+
+
 def test_the_price_source_has_no_default_and_is_not_skipped_by_enter(tmp_path):
     root = make_root(tmp_path)
     deps, *_ = make_deps(tmp_path)

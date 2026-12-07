@@ -1,6 +1,8 @@
 """build_app が HWM 付け直しの依存 (core lock と PaperBroker) を OpsService へ渡すこと。
 依存が無くても daemon (OpsService) は起動し、付け直しだけが使えない。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 from datetime import datetime, timezone
 
@@ -17,7 +19,7 @@ NOW = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
 
 
 def _app(root):
-    return build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+    return build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
 
 

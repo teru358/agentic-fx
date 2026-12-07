@@ -64,19 +64,18 @@ def test_fourteen_answers_change_exactly_twelve_lines_without_reformatting():
                if old != new]
     assert len(changed) == 12
     assert len(before) == len(after)
-    assert {number: after[number - 1] for number in changed} == {
-        3: "display_timezone: UTC          # [init] 画面に出す時刻と週次改善の時刻 (improve_at) に効く。変えると次回の改善が数時間前後する。Asia/Tokyo のような地域名で書く (JST・EST・Etc/GMT-9 は不可)。保存は常に UTC、市場境界は NY 固定で変更不可",
-        4: "account_currency: USD          # [init] 利用者の基準通貨。損益・リスクの表現と換算に使う。取引可能ペアを制限するものではない (設計書 §5)。実取引では MT5 口座通貨が真で、起動時に照合する",
-        23: "    USDJPY: {sl_distance_min_pips: 6, sl_distance_max_pips: 200, assumed_spread_pips: 1.2}",
-        27: "  trade: {backend: claude, model: claude-sonnet}          # [init] 取引判断は local または claude",
-        28: "  improve: {backend: local, model: different-model}                 # [init] 改善は local / opencode / claude / codex。ローカル LLM は opencode を使う (2026-08-30 裁定)、codex は chatgpt 専用",
-        43: "  initial_balance: 2000000",
-        50: "  timeout_sec: 120",
-        60: "  freshness_max_min: 10        # これより古い quote/bar は不健全扱い",
-        79: "  improve: daily               # [init] weekly | daily",
-        80: "  improve_at: 03:00            # [init] weekly は \"<weekday> HH:MM\"、daily は \"HH:MM\" (表示 TZ)",
-            124: "  level: DEBUG",
-            133: "  max_connections: 5           # 同時接続。超えた接続は 503",
+    assert set(after[number - 1] for number in changed) == {
+        "display_timezone: UTC          # [init] 画面に出す時刻と週次改善の時刻 (improve_at) に効く。変えると次回の改善が数時間前後する。Asia/Tokyo のような地域名で書く (JST・EST・Etc/GMT-9 は不可)。保存は常に UTC、市場境界は NY 固定で変更不可",
+        "account_currency: USD          # [init] 利用者の基準通貨。損益・リスクの表現と換算に使う。取引可能ペアを制限するものではない (設計書 §5)。実取引では MT5 口座通貨が真で、起動時に照合する",
+        "    USDJPY: {sl_distance_min_pips: 6, sl_distance_max_pips: 200, assumed_spread_pips: 1.2}",
+        "  trade: {backend: claude, model: claude-sonnet}          # [init] 取引判断は local または claude",
+        "  improve: {backend: local, model: different-model}                 # [init] 改善は local / opencode / claude / codex。ローカル LLM は opencode を使う (2026-08-30 裁定)、codex は chatgpt 専用",
+        "  initial_balance: 2000000", "  timeout_sec: 120",
+        "  freshness_max_min: 10        # これより古い quote/bar は不健全扱い",
+        "  improve: daily               # [init] weekly | daily",
+        "  improve_at: 03:00            # [init] weekly は \"<weekday> HH:MM\"、daily は \"HH:MM\" (表示 TZ)",
+        "  max_connections: 5           # 同時接続。超えた接続は 503",
+        "  level: DEBUG",
     }
     assert b"".join(
         line.encode() for number, line in enumerate(after, 1) if number not in changed
@@ -139,7 +138,9 @@ def test_duplicate_key_returns_key_and_all_line_numbers_without_editing():
     assert not result.ok
     assert result.text is None
     assert "display_timezone" in result.reason
-    assert "3" in result.reason
+    expected_line = next(i for i, line in enumerate(EXAMPLE.read_text().splitlines(), 1)
+                         if line.startswith("display_timezone:"))
+    assert str(expected_line) in result.reason
     assert str(len(text.splitlines())) in result.reason
 
 
@@ -149,12 +150,14 @@ def test_duplicate_keys_in_flow_and_nested_block_are_detected():
         "trade:   {backend: local, backend: claude, model: qwen3.6-35b-a3b_Q4}",
     )
     nested = "runner:\n  claude:\n    bin: first\n    bin: second\n"
-    assert find_duplicate_keys(flow)["runner.trade.backend"] == [27, 27]
+    runner_line = next(i for i, line in enumerate(flow.splitlines(), 1)
+                       if line.startswith("  trade:   {backend:"))
+    assert find_duplicate_keys(flow)["runner.trade.backend"] == [runner_line, runner_line]
     assert find_duplicate_keys(nested) == {"runner.claude.bin": [3, 4]}
     result = edit_settings(flow, {"runner.trade.model": "claude-sonnet"})
     assert not result.ok
     assert result.text is None
-    assert "27 と 27" in result.reason
+    assert f"{runner_line} と {runner_line}" in result.reason
 
 
 def test_same_key_in_different_blocks_is_not_duplicate():
@@ -181,7 +184,10 @@ def test_missing_block_tab_and_semantic_failure_do_not_edit(monkeypatch):
     monkeypatch.setattr("agentic_fx.setup.settings_edit._get_path", lambda *_: object())
     semantic = edit_settings(EXAMPLE.read_text(encoding="utf-8"), {"display_timezone": "UTC"})
     assert not absent.ok and absent.text is None and "runner.claude.bin" in absent.reason
-    assert not tabbed.ok and tabbed.text is None and "行 29" in tabbed.reason
+    tabbed_line = next(i for i, line in enumerate(
+        EXAMPLE.read_text(encoding="utf-8").replace("  claude:\n", "\tclaude:\n").splitlines(), 1)
+                       if line.startswith("\tclaude:"))
+    assert not tabbed.ok and tabbed.text is None and f"行 {tabbed_line}" in tabbed.reason
     assert not semantic.ok and semantic.text is None and "意味的照合" in semantic.reason
 
 

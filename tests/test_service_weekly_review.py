@@ -1,5 +1,7 @@
 """週次の確定の配線: build_app が scheduler へ登録し、実際の DB・plugins・report 保存先で 1 週を確定する。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import stat
 from datetime import datetime, timezone
@@ -21,7 +23,7 @@ LAST_WEEK = "2026-07-17"                                      # 直前の週の�
 
 def _app(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
     return app

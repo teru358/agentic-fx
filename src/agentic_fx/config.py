@@ -195,7 +195,6 @@ class LlamaSwapSettings(_Strict):
 
 class SourceToggle(_Strict):
     enabled: bool = False
-    bridge_url: str | None = None
 
 
 class Mt5Settings(SourceToggle):
@@ -204,6 +203,8 @@ class Mt5Settings(SourceToggle):
     URL は秘密として扱い、表示・ログ・repr・dump (worker への handshake を含む) に出さない。`bridge_url` への
     fallback はしない: 未設定なら履歴取得の実行先は無い。"""
     model_config = ConfigDict(hide_input_in_errors=True)
+
+    bridge_url: str | None = None
 
     history_executor_url: SecretStr | None = Field(default=None, exclude=True)
 
@@ -391,10 +392,6 @@ class NotifySettings(_Strict):
     improve_events: StrictBool = True
 
 
-class NewsSettings(_Strict):
-    cleanup_hours: int = Field(gt=0)
-
-
 class EconWindowSettings(_Strict):
     """経済指標の回避帯。event `ts` の帯は inclusive な
     `[ts - before_min, ts + after_min]`。"""
@@ -479,17 +476,14 @@ class ImproveSettings(_Strict):
     mission_max_turns: int = Field(ge=1, default=200)
     mission_timeout_sec: float = Field(ge=60, default=3600)
     llama_swap_verified: bool = False
-    max_new_backlog_per_mission: int = Field(ge=1, default=20)
     backtest_rpc_timeout_sec: float = Field(gt=0, default=600)
     accept_drain_sec: float = Field(ge=0, default=30.0)
     archive_max_bytes: int = Field(ge=0, default=200 * 1024 * 1024)
     archive_max_missions: int = Field(ge=1, default=50)
     # 同名で更新する候補を配備中の版と比べる。比較は記録と表示だけで、
     # enforce は廃止 (shadow と同じ扱い)。反映は daemon の再起動後。
-    baseline_gate: Literal["shadow", "enforce"] = "shadow"
     baseline_replay_wall_clock_max_sec: float = Field(
         gt=0, allow_inf_nan=False, strict=True, default=300)
-    indicator_duplicate_mode: Literal["warn", "enforce"] = "warn"
     indicator_similar_corr: float = Field(
         ge=0, le=1, allow_inf_nan=False, strict=True, default=0.98)
     indicator_fixture_wall_clock_max_sec: float = Field(
@@ -500,7 +494,6 @@ class ImproveSettings(_Strict):
 
 
 class ScheduleSettings(_Strict):
-    trade_interval_min: int = Field(default=60, ge=1)
     improve: str = Field(pattern="^(weekly|daily)$")
     improve_at: str = "Sat 03:00"
 
@@ -538,12 +531,9 @@ class ApiSettings(_Strict):
     """操作 API (UDS)。TCP listener は作らない。
 
     常駐運用の前提。無効でも起動は拒否せず警告だけ。
-    ``host`` / ``port`` は旧版の設定ファイルを読めるように受け付けるだけで使わない。
     """
     enabled: bool = True
     socket_path: str = "data/run/api.sock"
-    host: str | None = None
-    port: int | None = None
     max_connections: int = Field(default=4, ge=1, le=64)
     max_body_bytes: int = Field(default=65536, ge=1024, le=1048576)
     request_deadline_sec: float = Field(default=5.0, gt=0, le=60)
@@ -587,7 +577,6 @@ class BacktestSettings(_Strict):
 
 class AnalysisSettings(_Strict):
     max_watch_symbols: int = Field(ge=1)
-    max_gap_pct: float = Field(gt=0)
 
 
 class DiscordSettings(_Strict):
@@ -673,7 +662,6 @@ class WorkerSettings(_Strict):
     # RAG RPC の親側応答待ち上限 (設計書 §4.3/§4.4)。
     rpc_timeout_sec: float = Field(gt=0, default=15.0)
     # 停止シーケンスの join 上限 (設計書 §5)。
-    shutdown_join_timeout_sec: float = Field(gt=0, default=30.0)
     # commit-pre で取得したスナップショットの許容鮮度 (秒)。commit-core
     # 開始時にこれを超えていれば発注拒否する (lock 内での再取得はしない
     # — 設計書 §3.1)。
@@ -700,7 +688,6 @@ class Settings(_Strict):
     llama_swap: LlamaSwapSettings
     backtest: BacktestSettings
     datafeed: DatafeedSettings
-    news: NewsSettings
     schedule: ScheduleSettings
     improve: ImproveSettings = Field(default_factory=ImproveSettings)
     logging: LoggingSettings
@@ -777,17 +764,6 @@ class Settings(_Strict):
         raw_decision = resolved_datafeed.get("decision_timeframes", ["1h"])
         if isinstance(raw_decision, list) and len(raw_decision) == 1:
             decision = [canonical_interval(raw_decision[0])]
-            schedule = values.get("schedule")
-            if isinstance(schedule, dict) and "trade_interval_min" in schedule:
-                from agentic_fx.datafeed.sources import INTERVAL_MIN
-                minutes = INTERVAL_MIN.get(decision[0])
-                if schedule["trade_interval_min"] != minutes:
-                    raise ValueError(
-                        "schedule.trade_interval_min must match "
-                        "datafeed.decision_timeframes")
-                _log.warning(
-                    "schedule.trade_interval_min is deprecated; use "
-                    "datafeed.decision_timeframes")
             if "primary_intervals" in datafeed:
                 raw_primary = datafeed["primary_intervals"]
                 if not isinstance(raw_primary, list):
@@ -821,14 +797,6 @@ class Settings(_Strict):
                     "from datafeed.decision_timeframes")
             resolved_datafeed["decision_timeframes"] = decision
             resolved_datafeed["primary_intervals"] = decision
-            # 派生値を schedule にも書き戻す。worker は親の `model_dump()` を
-            # `model_validate` し直すので、legacy キーが既定値 (60) のまま残ると
-            # 判断足 15m と食い違って起動拒否になる (2026-09-24 実機)
-            from agentic_fx.datafeed.sources import INTERVAL_MIN as _im
-            schedule = values.get("schedule")
-            resolved_schedule = dict(schedule) if isinstance(schedule, dict) else {}
-            resolved_schedule["trade_interval_min"] = _im[decision[0]]
-            values = {**values, "schedule": resolved_schedule}
         resolved_plugin = dict(plugin)
         resolved_plugin.pop("producer_source", None)
         resolved_values = dict(values)
@@ -897,22 +865,6 @@ class Settings(_Strict):
         return self
 
 
-def warn_retired_enforce_modes(settings: "Settings") -> list[str]:
-    """廃止した `enforce` の値が設定に残っているキーを技術ログに警告する。
-
-    `enforce` は比較・類似の検査を拒否でなく警告・記録として扱う。拒否はしない。
-    daemon の起動経路だけが呼ぶ。"""
-    retired = [key for key, value in (
-        ("improve.baseline_gate", settings.improve.baseline_gate),
-        ("improve.indicator_duplicate_mode",
-         settings.improve.indicator_duplicate_mode)) if value == "enforce"]
-    for key in retired:
-        _log.warning(
-            "%s=enforce is retired: the comparison is shown and recorded as a "
-            "warning, never a rejection", key)
-    return retired
-
-
 def warn_surplus_pair_rules(settings: "Settings") -> list[str]:
     """`pairs` に無い pair の `risk.pair_rules` を技術ログに 1 行で警告する。
 
@@ -939,7 +891,11 @@ def load_env_file(path: Path) -> None:
 def load_settings(path: Path) -> Settings:
     if not path.exists():
         raise ConfigError(f"settings file not found: {path}")
-    return load_settings_text(path.read_text(encoding="utf-8"))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeError as error:
+        raise ConfigError(f"settings file is not valid UTF-8: {path}") from error
+    return load_settings_text(text)
 
 
 def format_settings_validation_error(error: ValidationError, raw: object) -> str:

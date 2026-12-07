@@ -57,9 +57,9 @@ def main() -> int:
     root = Path(sys.argv[1])
     original_build = service_mod.build_app
 
-    def build_app(root_, *, stop_event=None, **_kwargs):
-        app = original_build(root_, runner=FakeRunner([]), embedding_fn=FakeEmbedding(),
-                             stop_event=stop_event)
+    def build_app(root_, *, settings, stop_event=None, **_kwargs):
+        app = original_build(root_, settings=settings, runner=FakeRunner([]),
+                             embedding_fn=FakeEmbedding(), stop_event=stop_event)
         app.scheduler.on_improve_tick = None
         return app
 

@@ -1,4 +1,5 @@
 """起動時検査: Cw >= 判断足幅は拒否、Cd >= 判断足幅は WARNING 1 回。"""
+from agentic_fx.config import load_settings as _build_app_settings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -113,7 +114,7 @@ def test_build_app_runs_mission_ceiling_check(tmp_path):
         return real(settings, activity)
 
     with patch("agentic_fx.service._check_mission_ceilings", spy):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert seen == ["1h"]
     finally:

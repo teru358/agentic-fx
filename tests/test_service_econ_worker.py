@@ -1,5 +1,7 @@
 """slice worker の接続・構築・起動と停止。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import sqlite3
 import threading
@@ -29,7 +31,7 @@ def _busy_timeout(conn) -> int:
 
 def _build(tmp_path):
     _init(tmp_path)
-    return build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    return build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
 
 
@@ -64,7 +66,7 @@ def test_the_worker_runs_the_reaction_pass_with_settings_pairs_and_pip_sizes(tmp
     seen = []
     with patch("agentic_fx.service.run_econ_reaction_pass",
                lambda **kwargs: seen.append(kwargs)):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
         try:
             assert app.econ_worker._after_cycle is not None

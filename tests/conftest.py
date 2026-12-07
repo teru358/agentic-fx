@@ -333,6 +333,30 @@ def _isolated_home_dir(tmp_path_factory):
             pytrace=False)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _model_copy_rejects_unknown_fields():
+    """`model_copy(update=...)` は検証せず未知の名前を黙って受ける。廃止した設定キーを
+    書いても何も起きないので、未知の field を渡した時点で落とす。"""
+    from pydantic import BaseModel
+
+    original = BaseModel.model_copy
+
+    def strict_model_copy(self, *, update=None, deep=False):
+        if update and self.model_config.get("extra") != "allow":
+            unknown = set(update) - set(type(self).model_fields)
+            if unknown:
+                raise AssertionError(
+                    f"{type(self).__name__}.model_copy got unknown fields "
+                    f"{sorted(unknown)}")
+        return original(self, update=update, deep=deep)
+
+    BaseModel.model_copy = strict_model_copy
+    try:
+        yield
+    finally:
+        BaseModel.model_copy = original
+
+
 @pytest.fixture(autouse=True)
 def _isolate_home(request, _isolated_home_dir, monkeypatch):
     """各テストの HOME / XDG_CONFIG_HOME を一時 home に向ける (子 process にも継承される)。

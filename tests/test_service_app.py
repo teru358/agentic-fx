@@ -1,3 +1,4 @@
+from agentic_fx.config import load_settings as _build_app_settings
 import re
 import json
 import os
@@ -169,7 +170,7 @@ def test_build_app_wires_outage_auto_resume_settings(tmp_path):
         settings = re.sub(pattern, rf"\g<1>{new}", settings, count=1)
     settings_path.write_text(settings, encoding="utf-8")
 
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         assert app.outage.ready_confirm_ticks == 5
@@ -220,7 +221,7 @@ def _seam_app(tmp_path, runner):
     有効化する。
     """
     _init(tmp_path)
-    app = build_app(tmp_path, runner=runner, clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=runner, clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
     return app
@@ -256,7 +257,7 @@ def test_build_app_wires_everything(tmp_path):
     fake = FakeRunner([MissionResult("completed",
                                      {"action": "hold", "reasoning": "w"},
                                      [])])
-    app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW))
     assert app.trade_loop is not None
     assert app.scheduler is not None
     assert isinstance(app.core_lock, type(threading.RLock()))
@@ -275,7 +276,7 @@ def test_build_app_wires_everything(tmp_path):
 def test_build_app_wires_policy_path(tmp_path):
     """build_app が Commands へ policy_path を渡す。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert app.commands._policy_path == tmp_path / "policy" / "directives.md"
     finally:
@@ -285,7 +286,7 @@ def test_build_app_wires_policy_path(tmp_path):
 def test_build_app_wired_policy_path_can_append_via_dispatch(tmp_path):
     """build_app 経由の policy add が directives.md へ追記する。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         result = app.commands.dispatch("policy add こんにちは")
         assert result == "policy に追記しました"
@@ -324,7 +325,7 @@ def test_commands_optional_params_all_wired_by_build_app(tmp_path, monkeypatch):
     monkeypatch.setattr(service_mod, "Commands", _spy)
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         missing = EXPECTED_OPTIONAL_PARAMS - captured_kwargs.keys()
         assert not missing, (
@@ -371,7 +372,7 @@ def test_build_app_registers_no_news_sources_and_leaves_existing_ones_alone(tmp_
         Path("config/settings.yaml.example").read_text(encoding="utf-8"),
         encoding="utf-8")
 
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         assert news_sources.list_all(app.conn_core) == []
@@ -385,7 +386,7 @@ def test_build_app_registers_no_news_sources_and_leaves_existing_ones_alone(tmp_
     finally:
         app.close()
 
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         assert news_sources.list_all(app.conn_core) == before
@@ -398,7 +399,7 @@ def test_build_app_registers_no_news_sources_and_leaves_existing_ones_alone(tmp_
 def test_build_app_wires_one_stop_event_to_scheduler_and_worker(tmp_path):
     _init(tmp_path)
     stop_event = threading.Event()
-    app = build_app(tmp_path, clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding(), stop_event=stop_event)
     try:
         assert app.stop_event is stop_event
@@ -423,7 +424,7 @@ def test_build_app_activity_write_failure_actually_latches_health(tmp_path):
     from agentic_fx.activity import Category
 
     _init(tmp_path)
-    app = build_app(tmp_path, clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         assert app.health_latch.is_latched() is False
@@ -454,7 +455,7 @@ def test_build_app_rpc_leak_callback_latches_health_and_sets_stop(tmp_path):
     """
     _init(tmp_path)
     stop_event = threading.Event()
-    app = build_app(tmp_path, clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding(), stop_event=stop_event)
     try:
         assert app.health_latch.is_latched() is False
@@ -473,7 +474,7 @@ def test_build_app_registers_get_signals(tmp_path):
     """⑦プラン 7 Task 9: signal_tools.build が service に配線され、起動時
     _assert_tools_registered を通ること (build_app 相当の起動テスト)。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     assert "get_signals" in app.registry.names()
 
 
@@ -488,7 +489,7 @@ def test_get_signals_via_registry_execute_returns_decoded_payload(tmp_path):
     from agentic_fx.store import signals as signals_store
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     signals_store.add(
         app.conn_core, plugin="sig1", content_hash="h1", pair="USDJPY",
         timeframe="1h", bar_ts=(NOW - timedelta(hours=1)).isoformat(),
@@ -511,7 +512,7 @@ def test_get_signals_via_registry_execute_since_hours_over_max_is_schema_error(t
     import json as _json
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     raw = app.registry.execute(
         "get_signals", {"pair": "USDJPY", "since_hours": 100},
         ["get_signals"])
@@ -524,7 +525,7 @@ def test_bless_is_not_registered_as_a_tool(tmp_path):
     ToolDef として registry に登録されない (プラン 9 の allowed リスト
     実装前でも、この経路自体が存在しないことを固定する)。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     assert "bless" not in app.registry.names()
 
 
@@ -556,7 +557,7 @@ def test_build_app_wires_approved_plugins_into_market_tools(tmp_path):
             inventory=ApprovedInventory(root=tmp_path / "plugins",
                                         metas=(sentinel_meta,)),
             phase1_metas=(sentinel_meta,), resolved={}, rejected_strategies=())
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
 
     assert approved.call_count == 1
     conn_arg, plugins_dir_arg = approved.call_args[0]
@@ -570,7 +571,7 @@ def test_build_app_wires_approved_plugins_into_market_tools(tmp_path):
 
 def test_splash_contains_key_fields(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     splash = build_splash(app)
     assert "USDJPY" in splash
     assert "qwen" in splash  # runner モデル名
@@ -579,7 +580,7 @@ def test_splash_contains_key_fields(tmp_path):
 def test_splash_shows_only_missing_setup_record_for_existing_installation(tmp_path):
     _init(tmp_path)
     (tmp_path / "data" / "state" / "setup.json").unlink()
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         splash = build_splash(app)
         assert "未完の手順 (1 件)" in splash
@@ -590,7 +591,7 @@ def test_splash_shows_only_missing_setup_record_for_existing_installation(tmp_pa
 
 def test_splash_hides_collection_exception_details(tmp_path, monkeypatch, caplog):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     secret = "https://secret.example/TOKEN=super-secret /tmp/private"
     try:
         monkeypatch.setattr("agentic_fx.service.collect_pending_facts",
@@ -634,7 +635,7 @@ def _satisfied_app(tmp_path, monkeypatch, *, record=None, env=True, history=True
         monkeypatch.setenv("TWELVEDATA_API_KEY", "value")
     else:
         monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         app.settings.datafeed.primary = "twelvedata"
         app.settings.backtest.eval_source = "mt5"
@@ -730,7 +731,7 @@ def test_unfinished_reset_marker_is_shown_at_startup_and_in_splash(tmp_path):
     _init(tmp_path)
     marker = tmp_path / "data" / "state" / "app_state.json.reset-in-progress"
     marker.write_text("{}")
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert app.state.load().kill_switch_latched is True  # 起動は拒否しない
         assert "killswitch reconcile" in build_splash(app)
@@ -744,7 +745,7 @@ def test_unfinished_reset_marker_is_shown_at_startup_and_in_splash(tmp_path):
 
 def test_splash_has_no_reconcile_line_without_marker(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert "reconcile" not in build_splash(app)
     finally:
@@ -764,7 +765,7 @@ def test_service_tick_records_deferred_with_supervisor_phase(tmp_path):
     from agentic_fx.core.accounting import record_snapshot
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     _settle_startup(app)
     hung = False
     try:
@@ -815,7 +816,7 @@ def test_cron_tick_records_decision_bar_provenance_end_to_end(tmp_path):
     _init(tmp_path)
     fake = FakeRunner([MissionResult("completed",
                                      {"action": "hold", "reasoning": "w"}, [])])
-    app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW))
     _settle_startup(app)
     record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
                     equity=1_000_000)
@@ -928,7 +929,7 @@ def test_cron_leaves_signal_for_the_dedicated_mission(tmp_path):
         datafeed={"intervals": ["1m", "15m", "1h"],
                   "decision_timeframes": ["15m"],
                   "primary_intervals": ["15m"]},
-        schedule={"trade_interval_min": 15})
+        schedule={})
 
     # meta.max_bars=1: producer の鮮度窓 (既定 2 本) は bucket 13:00 の
     # ひとつ手前 (12:00) を「窓外」として評価せず自然放棄する
@@ -982,7 +983,7 @@ def test_cron_leaves_signal_for_the_dedicated_mission(tmp_path):
               return_value=None), \
          patch("agentic_fx.loops.trade_loop.signal_source_active",
               return_value=True):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=clock,
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                         embedding_fn=FakeEmbedding(),
                         core_lock_factory=TrackedRLock)
         fake = FakeRunner([
@@ -1112,7 +1113,7 @@ def test_signal_mission_claims_signal_after_real_ingest(tmp_path):
         datafeed={"intervals": ["1m", "15m", "1h"],
                   "decision_timeframes": ["15m"],
                   "primary_intervals": ["15m"]},
-        schedule={"trade_interval_min": 15})
+        schedule={})
 
     meta = PluginMeta(name="sma_cross_10_30", kind="strategy",
                       path=_Path("/nonexistent"), params={}, timeframe="1h",
@@ -1176,7 +1177,7 @@ def test_signal_mission_claims_signal_after_real_ingest(tmp_path):
               return_value=None), \
          patch("agentic_fx.loops.trade_loop.signal_source_active",
               return_value=True):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=clock,
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                         embedding_fn=FakeEmbedding())
         fake = FakeRunner([
             MissionResult("completed", {"action": "hold", "reasoning": "w"}, []),
@@ -1256,7 +1257,7 @@ def test_signal_not_taken_by_any_mission_is_abandoned_only_after_fresh_until(tmp
 
     clock = _MutableClock(datetime(2026, 9, 24, 14, 0, 30, tzinfo=timezone.utc))
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=clock,
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                     embedding_fn=FakeEmbedding())
     _settle_startup(app)
     app.scheduler.on_improve_tick = None
@@ -1305,7 +1306,7 @@ def test_default_1h_cron_keeps_its_prompt_and_rhythm_with_pending_signal(tmp_pat
     fake = FakeRunner([MissionResult("completed",
                                      {"action": "hold", "reasoning": "w"}, [])])
     clock = _MutableClock(NOW)
-    app = build_app(tmp_path, runner=fake, clock=clock,
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=clock,
                     embedding_fn=FakeEmbedding())
     _settle_startup(app)
     app.scheduler.on_improve_tick = None
@@ -1375,7 +1376,7 @@ def test_on_trade_mission_runs_loop_and_reflection(tmp_path):
     fake = FakeRunner([MissionResult("completed",
                                      {"action": "hold", "reasoning": "w"},
                                      [])])
-    app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW))
     _settle_startup(app)
     from agentic_fx.core.accounting import record_snapshot
     record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
@@ -1425,7 +1426,7 @@ def test_on_trade_mission_wrapper_also_runs_reflection(tmp_path):
         MissionResult("completed", {"action": "hold", "reasoning": "w"}, []),
         MissionResult("completed", {"content": "振り返り"}, []),
     ])
-    app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW))
     _settle_startup(app)
     from agentic_fx.core.accounting import record_snapshot
     from agentic_fx.store import orders as orders_store
@@ -1510,7 +1511,7 @@ def test_reflection_fn_wiring_does_not_hold_core_lock_during_run(tmp_path):
     from agentic_fx.store import orders as orders_store
 
     runner = _TradeThenBlockingReflectionRunner()
-    app = build_app(tmp_path, runner=runner, clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=runner, clock=FixedClock(NOW))
     record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
                     equity=1_000_000)
     orders_store.insert(
@@ -1557,7 +1558,7 @@ def test_tick_propagates_trigger_to_missions_row(tmp_path):
     fake = FakeRunner([MissionResult("completed",
                                      {"action": "hold", "reasoning": "w"},
                                      [])])
-    app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW))
     _settle_startup(app)
     from agentic_fx.core.accounting import record_snapshot
     record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
@@ -1688,7 +1689,7 @@ def test_f1a_signal_maintenance_wiring_inserts_rows_via_real_tick(tmp_path):
               return_value=None), \
          patch("agentic_fx.plugin.signal_producer.live_mismatch",
               return_value=None):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
         _settle_startup(app)
         record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
@@ -1735,7 +1736,7 @@ def test_live_plugin_failure_reaches_the_production_activity_log(tmp_path):
               return_value=None), \
          patch("agentic_fx.plugin.signal_producer.live_mismatch",
               return_value=None):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
         _settle_startup(app)
         record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
@@ -1764,7 +1765,7 @@ def test_f1b_signal_mission_does_not_fire_without_d2_position(tmp_path):
     from agentic_fx.store import signals as signals_store
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     from agentic_fx.core.accounting import record_snapshot
     record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
@@ -1790,7 +1791,7 @@ def test_f1c_startup_reclaim_recovers_claimed_signal(tmp_path):
     from agentic_fx.store import signals as signals_store
 
     _init(tmp_path)
-    app1 = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app1 = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
     sid = signals_store.add(
         app1.conn_core, plugin="sig1", content_hash="h1", pair="USDJPY",
@@ -1821,7 +1822,7 @@ def test_f1c_startup_reclaim_recovers_claimed_signal(tmp_path):
     app1.instance_lock.close()
 
     # 「再起動」を模して同じ DB に対しもう一度 build_app する
-    app2 = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app2 = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
 
     row = app2.conn_core.execute(
@@ -1835,7 +1836,7 @@ def test_reference_signal_is_never_claimed_and_is_cleaned_up_at_startup(tmp_path
     from agentic_fx.store import signals as signals_store
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     sid = signals_store.add(
         app.conn_core, plugin="sig1", content_hash="h1", pair="USDJPY",
@@ -1868,7 +1869,7 @@ def test_startup_recover_interrupted_requeues_signal_claimed_by_running_cron_mis
     from agentic_fx.store import signals as signals_store
 
     _init(tmp_path)
-    app1 = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app1 = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
     sid = signals_store.add(
         app1.conn_core, plugin="sma_cross_10_30", content_hash="h1",
@@ -1884,7 +1885,7 @@ def test_startup_recover_interrupted_requeues_signal_claimed_by_running_cron_mis
 
     app1.instance_lock.close()
 
-    app2 = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app2 = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
 
     row = dict(app2.conn_core.execute(
@@ -1901,7 +1902,7 @@ def test_startup_recover_interrupted_requeues_signal_claimed_by_running_cron_mis
 
 def test_mission_watch_is_shared_single_instance(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     assert app.trade_loop.watch is app.mission_watch
     assert app.reflection.watch is app.mission_watch
 
@@ -1943,7 +1944,7 @@ def test_assert_tools_registered_passes_when_complete():
 
 def test_registry_pair_enum_matches_settings_pairs(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     tools = app.registry.openai_tools(["get_ohlcv"])
     params = tools[0]["function"]["parameters"]
     assert params["properties"]["pair"]["enum"] == list(app.settings.pairs)
@@ -1953,13 +1954,13 @@ def test_registry_pair_enum_matches_settings_pairs(tmp_path):
 
 def test_owns_runner_false_when_injected(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     assert app.owns_runner is False
 
 
 def test_owns_runner_true_when_built_locally(tmp_path):
     _init(tmp_path)
-    app = build_app(tmp_path, clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(NOW))
     assert app.owns_runner is True
     assert isinstance(app.runner, WorkerRunner)
     app.runner.close()
@@ -2481,18 +2482,14 @@ def test_run_service_closes_owned_runner_on_graceful_shutdown(tmp_path):
 
 def test_run_service_derives_supervisor_join_timeout_from_dispatch_ceiling(
         tmp_path):
-    """レビュー 3 周目 codex E2: `supervisor.join` の budget は
-    `shutdown_join_timeout_sec` (Mission の timeout と無関係な固定 30 秒)
-    ではなく、`llama_swap.timeout_sec + worker_grace_sec +
+    """`supervisor.join` の budget は `llama_swap.timeout_sec + worker_grace_sec +
     worker_terminate_grace_sec + 10.0` (`ask_wait_timeout_sec` と同じ
     導出) から計算されることを直接確認する。"""
     app = _seam_app(tmp_path, FakeRunner([]))
     app.settings.llama_swap.timeout_sec = 42.0
     app.settings.worker.worker_grace_sec = 3.0
     app.settings.worker.worker_terminate_grace_sec = 2.0
-    # 使われないはずの旧 knob — 意図的にかけ離れた値にしておき、これが
-    # 使われていたら即座に露見するようにする。
-    app.settings.worker.shutdown_join_timeout_sec = 999.0
+    assert "shutdown_join_timeout_sec" not in type(app.settings.worker).model_fields
 
     recorded: dict = {}
     original_join = app.supervisor.join
@@ -3044,7 +3041,7 @@ def test_build_app_accepts_embedding_fn(tmp_path):
             calls.append(list(input))
             return super().__call__(input)
 
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=TrackingEmbedding())
     assert app.rag is not None
     # Rag 初期化時に probe が実行されるか、あるいは最初の操作で呼ばれるか
@@ -3287,7 +3284,7 @@ def test_signal_maintenance_callback_integration(tmp_path, monkeypatch):
     import agentic_fx.service as service_mod
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
 
     # scheduler の on_signal_maintenance callback が _run_signal_maintenance
@@ -3350,7 +3347,7 @@ def test_app_has_clock_field(tmp_path):
 
     fixed = FixedClock(datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc))
     _init(tmp_path)
-    app = build_app(tmp_path, clock=fixed)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=fixed)
     assert app.clock is fixed
 
 
@@ -3367,7 +3364,7 @@ def test_build_app_provider_seam_bypasses_quote_fn_patch(tmp_path):
     bound-method 差し替えは行われない (provider が全挙動を持つ)。"""
     _init(tmp_path)
     fake_provider = _FakeProvider()
-    app = build_app(tmp_path, provider=fake_provider)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=fake_provider)
     assert app.provider is fake_provider
 
 
@@ -3411,7 +3408,7 @@ def test_build_app_provider_seam_rejects_concurrent_quote_fn(tmp_path):
     _init(tmp_path)
     fake_provider = _FakeProvider()
     with pytest.raises(ValueError, match="provider と quote_fn/spec_fn/bars_fn は併用不可"):
-        build_app(tmp_path, provider=fake_provider,
+        build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=fake_provider,
                   quote_fn=lambda pair: None)
 
 
@@ -3421,7 +3418,7 @@ def test_build_app_provider_seam_rejects_concurrent_spec_fn(tmp_path):
     _init(tmp_path)
     fake_provider = _FakeProvider()
     with pytest.raises(ValueError, match="provider と quote_fn/spec_fn/bars_fn は併用不可"):
-        build_app(tmp_path, provider=fake_provider,
+        build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=fake_provider,
                   spec_fn=lambda pair: None)
 
 
@@ -3431,7 +3428,7 @@ def test_build_app_provider_seam_rejects_concurrent_bars_fn(tmp_path):
     _init(tmp_path)
     fake_provider = _FakeProvider()
     with pytest.raises(ValueError, match="provider と quote_fn/spec_fn/bars_fn は併用不可"):
-        build_app(tmp_path, provider=fake_provider,
+        build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=fake_provider,
                   bars_fn=lambda pair: None)
 
 
@@ -3442,7 +3439,7 @@ def test_build_app_provider_seam_falls_back_to_provider_bound_methods(tmp_path):
     削除されると Mission 実行時に TypeError で遅延失敗する)。"""
     _init(tmp_path)
     fake_provider = _FakeProvider()
-    app = build_app(tmp_path, provider=fake_provider)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=fake_provider)
     # provider のみを渡し、quote_fn/spec_fn/bars_fn は未指定の場合、
     # Executor/Scheduler が保持する関数が provider の束縛メソッドになるはず
     assert app.executor.quote_fn is fake_provider.get_quote
@@ -3453,7 +3450,7 @@ def test_build_app_provider_seam_falls_back_to_provider_bound_methods(tmp_path):
 def test_build_app_live_scheduler_uses_five_minute_bar_freshness(tmp_path):
     """C5-7: live build_app 経路の Scheduler freshness 契約を固定する。"""
     _init(tmp_path)
-    app = build_app(tmp_path, provider=_FakeProvider())
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=_FakeProvider())
     assert app.scheduler.bar_freshness == timedelta(minutes=5)
 
 
@@ -3465,7 +3462,7 @@ def test_scheduler_tick_once_uses_app_clock(tmp_path):
 
     fixed = FixedClock(datetime(2026, 8, 4, 9, 0, tzinfo=timezone.utc))
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=fixed)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=fixed)
     seen: list = []
 
     def _fake_tick(now):
@@ -3497,7 +3494,7 @@ def test_scheduler_tick_once_passes_the_same_now_to_prepare_observe_and_tick(tmp
 
     clock = CountingClock(datetime(2026, 8, 4, 9, 0, tzinfo=timezone.utc))
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=clock)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock)
     clock.calls = 0  # build_app 自身が起動時処理で複数回読む分は対象外にする
 
     prepare_now_seen: list = []
@@ -3841,7 +3838,7 @@ def test_build_app_calls_assert_tools_registered(tmp_path):
 
     with patch("agentic_fx.service._assert_tools_registered",
                side_effect=spy_assert):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
 
     # _assert_tools_registered が呼ばれたこと
     assert len(call_args) >= 1, \
@@ -3882,7 +3879,7 @@ def test_build_app_provider_seam_passed_to_mission_registry(tmp_path):
 
     with patch("agentic_fx.service.build_mission_registry",
                side_effect=spy_build_registry):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
 
     # build_mission_registry が provider kwarg を受け取ったことを確認
     assert len(calls) >= 1, "build_mission_registry not called"
@@ -3922,7 +3919,7 @@ def test_c1_startup_order_acquire_lock_before_recover(tmp_path):
 
     with patch("agentic_fx.service.acquire_instance_lock", side_effect=spy_acquire), \
          patch("agentic_fx.service.missions.recover_interrupted", side_effect=spy_recover):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                        embedding_fn=FakeEmbedding())
         app.instance_lock.close()
 
@@ -3940,7 +3937,7 @@ def test_c1_double_startup_preserves_first_mission(tmp_path):
     _init(tmp_path)
 
     # 1 回目の起動
-    app1 = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app1 = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
 
     # 1 回目で mission を 1 件作成
@@ -3950,7 +3947,7 @@ def test_c1_double_startup_preserves_first_mission(tmp_path):
 
     # ロックを解放せずに 2 回目の build_app を試みる
     with pytest.raises(InstanceAlreadyRunning):
-        build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                  embedding_fn=FakeEmbedding())
 
     # 1 回目の mission がまだ running のままであること
@@ -3974,7 +3971,7 @@ def test_i3_instance_lock_released_on_build_app_exception(tmp_path):
     # build_app を ValueErrorで失敗させる。例外を変数に束縛して保持
     held_exc = None
     try:
-        build_app(tmp_path, provider=_FakeProvider(),
+        build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=_FakeProvider(),
                  quote_fn=lambda pair: None)  # ValueError で失敗
     except ValueError as e:
         held_exc = e  # 例外を保持してトレースバックがメモリに残る
@@ -4027,7 +4024,7 @@ def test_i3b_lock_close_failure_does_not_mask_the_original_exception(
         # close が失敗しても、呼び出し元に届くのは **ValueError** でなければ
         # ならない (OSError にすり替わったら red)。
         with pytest.raises(ValueError):
-            build_app(tmp_path, provider=_FakeProvider(),
+            build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=_FakeProvider(),
                       quote_fn=lambda pair: None)
     finally:
         for fh in holders:
@@ -4038,7 +4035,7 @@ def test_conn_supervisor_is_readonly(tmp_path):
     """Global Constraints: conn_supervisor は読取専用接続でなければ
     ならない (IM-1/P8-02) — 書込は OperationalError になる。"""
     _init(tmp_path)
-    app = build_app(tmp_path)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         app.conn_supervisor.execute(
             "INSERT INTO missions(loop, runner, model, status, "
@@ -4050,7 +4047,7 @@ def test_trade_loop_healthcheck_provider_is_readonly(tmp_path):
     conn_supervisor (RO) で構築されている — conn_core への書込可能な
     provider を healthcheck に使っていないことの配線確認。"""
     _init(tmp_path)
-    app = build_app(tmp_path)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
     assert app.trade_loop.provider.conn is app.conn_supervisor
     assert app.trade_loop.provider.readonly is True
 
@@ -4075,7 +4072,7 @@ def test_trade_loop_healthcheck_provider_uses_injected_dataflow_seam(tmp_path):
         calls.append(pair)
         return None
 
-    app = build_app(tmp_path, quote_fn=quote_fn)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), quote_fn=quote_fn)
     # healthcheck_provider は app.provider と別インスタンスの RO 版
     assert app.trade_loop.provider is not app.provider
     assert app.trade_loop.provider.conn is app.conn_supervisor
@@ -4097,7 +4094,7 @@ def test_trade_loop_healthcheck_provider_reuses_injected_provider_seam(tmp_path)
     stub_provider.get_quote = MagicMock()
     stub_provider.spec = MagicMock()
     stub_provider.latest_1m_bar = MagicMock()
-    app = build_app(tmp_path, provider=stub_provider)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=stub_provider)
     assert app.trade_loop.provider is not stub_provider
     assert app.trade_loop.provider.conn is app.conn_supervisor
     assert app.trade_loop.provider.readonly is True
@@ -4154,7 +4151,7 @@ def test_build_app_rejects_cache_retention_below_interval_requirement(
     with pytest.raises(RuntimeError, match="cache_retention_days"):
         with patch("agentic_fx.service.PriceProvider"), \
              patch("agentic_fx.service._check_llama_swap"):
-            build_app(tmp_path)
+            build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
 
 
 def test_build_app_error_message_names_interval_and_required_days(tmp_path):
@@ -4167,7 +4164,7 @@ def test_build_app_error_message_names_interval_and_required_days(tmp_path):
     with pytest.raises(RuntimeError, match="1d") as exc:
         with patch("agentic_fx.service.PriceProvider"), \
              patch("agentic_fx.service._check_llama_swap"):
-            build_app(tmp_path)
+            build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
     assert "120" in str(exc.value)
 
 
@@ -4180,7 +4177,7 @@ def test_build_app_accepts_default_example_intervals_and_retention(tmp_path):
     with patch("agentic_fx.service.PriceProvider") as pp, \
          patch("agentic_fx.service._check_llama_swap"):
         pp.return_value.healthcheck.return_value = "yfinance"
-        app = build_app(tmp_path)
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
     app.close()
 
 
@@ -4193,7 +4190,7 @@ def test_build_app_wires_cache_maintenance_hook(tmp_path):
     with patch("agentic_fx.service.PriceProvider") as pp, \
          patch("agentic_fx.service._check_llama_swap"):
         pp.return_value.healthcheck.return_value = "yfinance"
-        app = build_app(tmp_path)
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
     try:
         assert app.scheduler.on_cache_maintenance is not None
     finally:
@@ -4212,7 +4209,7 @@ def test_cache_maintenance_prunes_old_cache_rows(tmp_path):
     with patch("agentic_fx.service.PriceProvider") as pp, \
          patch("agentic_fx.service._check_llama_swap"):
         pp.return_value.healthcheck.return_value = "yfinance"
-        app = build_app(tmp_path, clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(NOW))
     try:
         # ⚠️ **境界の両側**を置く。旧版は 40 日前の 1 本だけを入れて「消えたこと」
         # しか見ておらず、**`cutoff` を retention 非依存の固定値にする変異が生存**
@@ -4257,7 +4254,7 @@ def test_cache_maintenance_cutoff_follows_configured_retention_days(tmp_path):
     with patch("agentic_fx.service.PriceProvider") as pp, \
          patch("agentic_fx.service._check_llama_swap"):
         pp.return_value.healthcheck.return_value = "yfinance"
-        app = build_app(tmp_path, clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(NOW))
     try:
         assert app.settings.datafeed.cache_retention_days == 45  # 前提
         drop_bar = Bar("USDJPY", "1m", NOW - timedelta(days=50),   # 45 日外 → 消える
@@ -4293,7 +4290,7 @@ def test_build_app_rate_fn_forwards_deadline_check_to_price_provider(tmp_path):
     with patch("agentic_fx.service.PriceProvider") as pp, \
          patch("agentic_fx.service._check_llama_swap"):
         pp.return_value.healthcheck.return_value = "yfinance"
-        app = build_app(tmp_path)
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
     try:
         def probe(leg: str) -> None:
             return None
@@ -4331,7 +4328,7 @@ def _gather_app(tmp_path):
             lambda ccy, account_ccy, **kw: ConversionRate(
                 1.0 if ccy == account_ccy else 148.51, ccy, account_ccy,
                 (kw["reference_ts"],)))
-        return build_app(tmp_path)
+        return build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"))
 
 
 def test_build_app_open_gather_drives_production_rate_fn(tmp_path):
@@ -4427,8 +4424,8 @@ def test_15m_ingest_commit_healthcheck_and_scheduler_contract(tmp_path):
         datafeed={"intervals": ["1m", "15m", "1h"],
                   "decision_timeframes": ["15m"],
                   "primary_intervals": ["15m"]},
-        schedule={"trade_interval_min": 15})
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=clock,
+        schedule={})
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                     embedding_fn=FakeEmbedding())
     _settle_startup(app)
     try:
@@ -4511,7 +4508,7 @@ def test_build_app_starts_when_improve_claude_bin_not_resolvable(tmp_path, monke
         "improve": {"backend": "claude", "model": "m"},
         "claude": {"bin": "afx-nonexistent-claude-binary"}})
     monkeypatch.setenv("PATH", "/nonexistent")
-    app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+    app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     try:
         assert app.settings.runner.claude.bin == "afx-nonexistent-claude-binary"
     finally:
@@ -4539,7 +4536,7 @@ def test_build_app_checks_trade_claude_bin_too(tmp_path, monkeypatch):
     logger = logging.getLogger("agentic_fx.service")
     logger.addHandler(handler)
     try:
-        app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     finally:
         logger.removeHandler(handler)
     try:
@@ -4558,7 +4555,7 @@ def test_build_app_rejects_codex_node_wrapper(tmp_path):
         "improve": {"backend": "codex", "model": "m"},
         "codex": {"bin": str(wrapper)}})
     with pytest.raises(RuntimeError, match="ELF|vendor native"):
-        build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
 
 
 def test_build_app_starts_when_version_check_fails(tmp_path, monkeypatch):
@@ -4584,7 +4581,7 @@ def test_build_app_starts_when_version_check_fails(tmp_path, monkeypatch):
     logger = logging.getLogger("agentic_fx.service")
     logger.addHandler(handler)
     try:
-        app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     finally:
         logger.removeHandler(handler)
     try:
@@ -4605,7 +4602,7 @@ def test_build_app_starts_when_credentials_file_missing(tmp_path, monkeypatch):
         "improve": {"backend": "codex", "model": "m"},
         "codex": {"bin": vendor_codex, "provider": "chatgpt",
                   "auth_file": str(tmp_path / "no-such-file.json")}})
-    app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+    app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     app.close()
 
 
@@ -4618,7 +4615,7 @@ def test_build_app_starts_when_claude_credentials_file_missing(tmp_path, monkeyp
         "improve": {"backend": "claude", "model": "m"},
         "claude": {"bin": sys.executable,
                   "credentials_file": str(tmp_path / "no-such-creds.json")}})
-    app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+    app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     app.close()
 
 
@@ -4648,7 +4645,7 @@ def test_build_app_opencode_does_not_require_credentials(
         "improve": {"backend": "opencode", "model": "m"},
         "opencode": {"bin": vendor_codex, "context_limit": 65536}},
         improve={"llama_swap_verified": True})
-    build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())  # 例外を出さない
+    build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())  # 例外を出さない
 
 
 def test_build_app_rejects_when_service_initial_env_has_secret_pattern(tmp_path, monkeypatch):
@@ -4675,7 +4672,7 @@ def test_build_app_rejects_when_service_initial_env_has_secret_pattern(tmp_path,
         "improve": {"backend": "claude", "model": "m"},
         "claude": {"bin": sys.executable, "credentials_file": str(creds_file)}})
     with pytest.raises(RuntimeError, match="API_KEY"):
-        build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     assert captured == {"which": "improve", "backend": "claude"}
 
 
@@ -4690,7 +4687,7 @@ def test_build_app_does_not_check_secret_env_when_improve_backend_is_local(
 
     monkeypatch.setattr(service_mod, "_check_service_initial_env_has_no_secrets", _raise)
     _init(tmp_path)  # improve.backend == "local" (example 既定)
-    build_app(tmp_path, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())  # 例外を出さない
+    build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())  # 例外を出さない
 
 
 def _settings_stub(allowlist=()):
@@ -4877,7 +4874,7 @@ def test_check_cli_backend_forwards_which_trade_to_secret_check(tmp_path, monkey
         "trade": {"backend": "claude", "model": "m"},
         "claude": {"bin": sys.executable, "credentials_file": str(creds_file)}})
     with pytest.raises(RuntimeError, match="API_KEY"):
-        build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     assert captured == {"which": "trade", "backend": "claude"}
 
 
@@ -5002,7 +4999,7 @@ def test_build_app_rejects_opencode_when_not_verified(tmp_path):
         "improve": {"backend": "opencode", "model": "m"},
         "opencode": {"bin": vendor_codex, "context_limit": 65536}})
     with pytest.raises(RuntimeError, match="llama_swap_verified"):
-        build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
 
 
 # ============================================================================
@@ -5077,7 +5074,7 @@ def test_build_app_rewrites_relative_claude_bin_to_absolute_path(
             other_runner: {"backend": "local"},
             "claude": {"bin": "afx-fake-claude",
                        "credentials_file": _fake_claude_credentials(tmp_path)}})
-        app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
         try:
             resolved = app.settings.runner.claude.bin
             assert Path(resolved).is_absolute(), (
@@ -5135,7 +5132,7 @@ def test_improve_loop_receives_settings_with_resolved_cli_bin(tmp_path, monkeypa
             "improve": {"backend": "claude", "model": "m"},
             "claude": {"bin": "afx-fake-claude",
                        "credentials_file": _fake_claude_credentials(tmp_path)}})
-        app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
         try:
             improve_loop = app.improve_supervisor._improve_loop
             resolved_on_app = app.settings.runner.claude.bin
@@ -5182,7 +5179,7 @@ def test_build_app_rewrites_relative_codex_bin_to_absolute_path(tmp_path, monkey
             "improve": {"backend": "opencode", "model": "m"},
             "opencode": {"bin": "afx-fake-codex", "context_limit": 65536}},
             improve={"llama_swap_verified": True})
-        app = build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
         try:
             resolved = app.settings.runner.codex.bin
             assert Path(resolved).is_absolute(), (
@@ -5217,7 +5214,7 @@ def test_check_service_initial_env_has_no_secrets_is_called_for_opencode_backend
         "opencode": {"bin": vendor_codex, "context_limit": 65536}},
         improve={"llama_swap_verified": True})
     with pytest.raises(RuntimeError, match="API_KEY"):
-        build_app(root, clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+        build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     assert captured == {"which": "improve", "backend": "opencode"}
 
 
@@ -5261,7 +5258,7 @@ def test_service_startup_calls_reconcile_sweep_expire_then_approved_plugins_in_o
         manager.attach_mock(m_sweep, "sweep")
         manager.attach_mock(m_expire, "expire")
         manager.attach_mock(m_approved, "approved")
-        build_app(tmp_path, runner=fake, clock=FixedClock(NOW),
+        build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW),
                   embedding_fn=FakeEmbedding())
         call_names = [c[0] for c in manager.mock_calls]
         assert call_names == ["reconcile", "sweep", "expire", "approved"]
@@ -5278,7 +5275,7 @@ def test_service_startup_reconciles_deploy_ops_before_switch_journals(tmp_path):
          mock.patch.object(switch, "reconcile_switch_journals") as journal:
         calls.attach_mock(deploy, "deploy")
         calls.attach_mock(journal, "journal")
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     try:
         assert [call[0] for call in calls.mock_calls[:2]] == ["deploy", "journal"]
@@ -5298,7 +5295,7 @@ def test_service_startup_passes_reconcile_lock_timeout_setting(tmp_path):
         "  reconcile_lock_timeout_sec: 30", "  reconcile_lock_timeout_sec: 17"),
         encoding="utf-8")
     with mock.patch.object(deploy_reconcile, "reconcile_deploy_ops") as reconcile:
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     try:
         assert reconcile.call_args.kwargs["lock_timeout_sec"] == 17
@@ -5314,7 +5311,7 @@ def test_service_startup_deploy_reconcile_failure_is_recorded_and_nonfatal(tmp_p
     _init(tmp_path)
     with mock.patch.object(deploy_reconcile, "reconcile_deploy_ops",
                            side_effect=RuntimeError("deploy boom")):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     try:
         assert any("plugin_deploy_reconcile_failed" in line
@@ -5358,7 +5355,7 @@ def test_service_startup_excludes_pin_broken_strategy_from_producer(tmp_path):
                              now=fx.NOW)
     conn.close()
 
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         names = [m.name for m in app.approved_plugins]
@@ -5383,7 +5380,7 @@ def test_service_startup_reconcile_failure_does_not_block_startup(tmp_path, monk
                                      [])])
     with mock.patch.object(switch, "reconcile_switch_journals",
                            side_effect=RuntimeError("git not found")):
-        app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     assert app is not None
 
@@ -5404,7 +5401,7 @@ def test_service_startup_reconcile_failure_still_runs_sweep_and_expire(tmp_path,
                            side_effect=RuntimeError("git not found")) as m_reconcile, \
          mock.patch.object(switch, "sweep_orphans") as m_sweep, \
          mock.patch.object(switch, "process_expired_approvals") as m_expire:
-        app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     assert app is not None
     assert m_reconcile.called
@@ -5431,7 +5428,7 @@ def test_service_startup_sweep_failure_still_runs_expire(tmp_path, monkeypatch):
          mock.patch.object(switch, "sweep_orphans",
                            side_effect=RuntimeError("boom")) as m_sweep, \
          mock.patch.object(switch, "process_expired_approvals") as m_expire:
-        app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     assert app is not None
     assert m_sweep.called
@@ -5455,7 +5452,7 @@ def test_service_startup_expire_failure_still_completes_startup(tmp_path, monkey
          mock.patch.object(switch, "sweep_orphans") as m_sweep, \
          mock.patch.object(switch, "process_expired_approvals",
                            side_effect=RuntimeError("boom")) as m_expire:
-        app = build_app(tmp_path, runner=fake, clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
     assert app is not None
     assert m_sweep.called
@@ -5474,7 +5471,7 @@ def test_improve_tick_and_supervisor_wired_after_task12(tmp_path):
 
     _init(tmp_path)
     with _no_real_network():
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
         try:
             # M1 の真の killer: on_improve_tick が正しいオブジェクトへ束縛
@@ -5524,7 +5521,7 @@ def test_db_healthcheck_accepts_latest_closed_hourly_bar_until_end_plus_grace(tm
         def __init__(self, t): self.t = t
         def now(self): return self.t
     clock = _Clock(datetime(2026, 9, 22, 10, 59, tzinfo=timezone.utc))
-    app = build_app(tmp_path, clock=clock)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=clock)
     _settle_startup(app)
     bars = [Bar("USDJPY", "1h", datetime(2026, 9, 22, h, 0, tzinfo=timezone.utc),
                 150.0, 150.1, 149.9, 150.0, 10.0) for h in range(5, 10)]
@@ -5547,7 +5544,7 @@ def test_db_healthcheck_raises_while_the_data_state_is_restricted(tmp_path):
         def __init__(self, t): self.t = t
         def now(self): return self.t
     clock = _Clock(datetime(2026, 9, 22, 10, 59, tzinfo=timezone.utc))
-    app = build_app(tmp_path, clock=clock)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=clock)
     _settle_startup(app)
     try:
         bars = [Bar("USDJPY", "1h", datetime(2026, 9, 22, h, 0, tzinfo=timezone.utc),
@@ -5650,7 +5647,7 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
     _init(tmp_path)
     t0 = datetime(2026, 7, 22, 10, 0, tzinfo=timezone.utc)  # 水曜 (開場中)
     clock = _OutageClock(t0)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=clock,
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                     embedding_fn=FakeEmbedding())
     try:
         # 手動復帰の経路を固定する (建玉なしの自動復帰は別テスト)
@@ -5768,7 +5765,7 @@ def test_outage_state_and_gate_survive_process_restart(tmp_path):
     _init(tmp_path)
     t0 = datetime(2026, 7, 22, 10, 1, tzinfo=timezone.utc)
     clock = _OutageClock(t0)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=clock,
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                     embedding_fn=FakeEmbedding())
     try:
         _outage_seed_bar(app.conn_core, "USDJPY", "1m", t0 - timedelta(minutes=2))
@@ -5786,7 +5783,7 @@ def test_outage_state_and_gate_survive_process_restart(tmp_path):
         app.close()
 
     clock2 = _OutageClock(t0 + timedelta(minutes=1))
-    app2 = build_app(tmp_path, runner=FakeRunner([]), clock=clock2,
+    app2 = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock2,
                      embedding_fn=FakeEmbedding())
     try:
         # 新しい OutageStateMachine インスタンス・新しい Ingest/Scheduler
@@ -5811,7 +5808,7 @@ def test_db_healthcheck_fails_closed_when_outage_degraded(tmp_path):
     _init(tmp_path)
     t0 = datetime(2026, 7, 22, 10, 0, tzinfo=timezone.utc)
     clock = _OutageClock(t0)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=clock,
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                     embedding_fn=FakeEmbedding())
     _settle_startup(app)
     try:
@@ -5881,7 +5878,7 @@ def test_policy_add_target_is_mission_injection_source(tmp_path):
     from agentic_fx.policy import directives_path
 
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert app.commands._policy_path == directives_path(tmp_path)
         app.commands.dispatch("policy add 注入元の確認")
@@ -6191,7 +6188,7 @@ def test_splash_reads_record_through_a_symlinked_data_directory(tmp_path):
     real_data.parent.mkdir(parents=True)
     (root / "data").rename(real_data)
     (root / "data").symlink_to(real_data, target_is_directory=True)
-    app = build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         write_setup_record(root, SetupRecord(_ok_setup_data()))
         splash = build_splash(app)

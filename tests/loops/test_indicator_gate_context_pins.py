@@ -131,7 +131,7 @@ def test_a_rebuild_keeps_the_relation_of_existing_rows(tmp_path):
 def test_the_example_settings_state_the_three_indicator_keys_explicitly():
     improve = yaml.safe_load((_ROOT / "config" / "settings.yaml.example"
                               ).read_text())["improve"]
-    assert improve["indicator_duplicate_mode"] == "warn"
+    assert "indicator_duplicate_mode" not in improve
     assert improve["indicator_similar_corr"] == 0.98
     assert improve["indicator_fixture_wall_clock_max_sec"] == 60
 

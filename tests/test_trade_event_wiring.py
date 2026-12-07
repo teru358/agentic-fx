@@ -1,5 +1,6 @@
 """取引 event の配線 (AC-10、AC-10b、AC-15b、AC-26)。"""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import ast
 import threading
@@ -34,7 +35,7 @@ def _set_notify(root: Path, value) -> None:
 
 
 def _app(root: Path):
-    return build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+    return build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
 
 

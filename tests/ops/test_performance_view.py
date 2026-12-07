@@ -1,5 +1,7 @@
 """資金推移の読取 API (`GET /v1/performance`) の集計。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 import math
@@ -1209,7 +1211,7 @@ def test_the_daemon_wiring_serves_the_view(tmp_path):
     from tests.store.test_rag import FakeEmbedding
     from tests.test_service_app import _init
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
     try:
         data = app.ops.performance(Principal.OPS_WEB, "30d")

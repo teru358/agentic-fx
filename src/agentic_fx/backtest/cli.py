@@ -1059,6 +1059,20 @@ def verify_backend_command(root: Path, args: argparse.Namespace) -> int:
 
 
 def dispatch(args: argparse.Namespace, root: Path) -> int:
+    plugin_view = args.command == "plugin" and getattr(args, "plugin_command", None) in {"versions", "list"}
+    if args.command in {"backtest", "history", "news", "plugin", "analyze"} and not plugin_view:
+        try:
+            snapshot = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
+            from agentic_fx.setup.settings_migrate import classify_schema_version
+            version_state, _ = classify_schema_version(snapshot)
+        except (OSError, UnicodeError):
+            version_state = "unreadable"
+        if version_state == "old":
+            print("afx: settings_schema_old: settings を afx init で移行してください", file=sys.stderr)
+            return 1
+        if version_state == "new":
+            print("afx: settings_schema_new: afx を更新してください", file=sys.stderr)
+            return 1
     if args.command == "news":
         from agentic_fx.news_cli import dispatch_news
         return dispatch_news(args, root)

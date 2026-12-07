@@ -9,6 +9,8 @@ run_service の shutdown/join シーケンスの検証 (プラン10 Task9-6/9-8)
 Commands.improve_supervisor への実値配線は無いこと (Task 12 の担当) を
 検証する。"""
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import threading
 from datetime import datetime, timezone
@@ -38,7 +40,7 @@ def test_build_app_wires_improve_supervisor(tmp_path):
     """build_app が App.improve_supervisor を ImproveSupervisor インスタンスで
     初期化すること (9.6 Step 3)。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert isinstance(app.improve_supervisor, ImproveSupervisor)
         assert app.improve_supervisor._capacity == \
@@ -51,7 +53,7 @@ def test_build_app_improve_supervisor_shares_stop_event(tmp_path):
     """build_app が improve_supervisor に stop_event を渡すこと (9.6 Step 3)。"""
     _init(tmp_path)
     stop_event = threading.Event()
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     stop_event=stop_event)
     try:
         assert app.improve_supervisor._stop_event is stop_event
@@ -63,7 +65,7 @@ def test_scheduler_on_improve_tick_is_wired_after_task12(tmp_path):
     """Task 12 の活性化配線後、Scheduler.on_improve_tick は
     improve_supervisor.tick に束縛される (統合裁定 R-i9)。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert app.scheduler.on_improve_tick.__self__ is app.improve_supervisor
     finally:
@@ -74,7 +76,7 @@ def test_commands_improve_supervisor_is_wired_after_task12(tmp_path):
     """Task 12 の活性化配線後、Commands.improve_supervisor は
     app.improve_supervisor と同一インスタンスになる (統合裁定 R-i9)。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         assert app.commands.improve_supervisor is app.improve_supervisor
     finally:
@@ -137,7 +139,7 @@ def test_run_service_calls_improve_supervisor_shutdown_and_join(tmp_path):
 def test_scheduler_tick_returns_signal_hook_but_not_improve_hook_when_improve_is_none(tmp_path):
     """improve hook がなくても、別責務の signal maintenance は遅延実行される。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         signal_ticks = []
         app.scheduler.on_signal_maintenance = signal_ticks.append
@@ -161,7 +163,7 @@ def test_on_improve_tick_fires_outside_core_lock(tmp_path):
     `app.core_lock.acquire(blocking=False)` が True (= lock が空いている
     = lock 外での発火) を確認する。"""
     _init(tmp_path)
-    app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
         fired = []
 
@@ -198,7 +200,7 @@ def test_build_app_reconciles_report_outbox_at_startup(tmp_path):
 
     _init(tmp_path)
     with patch.object(ImproveLoop, "reconcile_report_outbox") as m_reconcile:
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
         try:
             m_reconcile.assert_called_once()
             args, kwargs = m_reconcile.call_args
@@ -230,7 +232,7 @@ def test_build_app_startup_survives_report_outbox_reconcile_failure(tmp_path):
     _init(tmp_path)
     with patch.object(ImproveLoop, "reconcile_report_outbox",
                       side_effect=RuntimeError("db locked")):
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW))
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     assert app is not None
     tail = app.activity.tail(50)
     assert any("improve_report_reconcile_failed" in line for line in tail), (

@@ -7,6 +7,8 @@ WorkerRunner (実サブプロセス) は monkeypatch で FakeImproveWorkerRunner
 """
 # precheck 2026-08-22 wave2: T12-B1 T12-B2 T12-M4
 from __future__ import annotations
+from pathlib import Path
+from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 import os
@@ -151,7 +153,7 @@ def improve_env(tmp_path):
     (chromadb のモデル DL を避ける — Task 0)。"""
     _install(tmp_path)
     with _no_real_network():
-        app = build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
         yield app, tmp_path
         app.close()

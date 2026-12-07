@@ -1,16 +1,16 @@
 ---
 id: rd-b2-entry-settings-cleanup
 title: 純粋な入口・設定整理 (help・旧 alias・設定キー)
-status: 実装中
+status: 是正済
 priority: 高
 kind: 保守
 opened: 2026-12-05
-closed: null
+closed: 2026-12-07
 related: [rd-b4-holdout-removal-full-period-floor]
 ---
 # [rd-b2-entry-settings-cleanup] 純粋な入口・設定整理 (help・旧 alias・設定キー)
 
-**状態**: 実装中 / **優先**: 高 / **種別**: 保守
+**状態**: 是正済 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -55,9 +55,11 @@ related: [rd-b4-holdout-removal-full-period-floor]
 ## 修正内容
 
 - B2a: 旧入口 `afx improve` と旧語順 `afx ops <verb> <feature>` を削除し、`reconf` は parser の別名に。通常 help を記録から生成し `afx --help`・`afx help`・`afx ctl help` を同じ通常 help、`help all` を全件に。ctl の help は root 解決の前に答える。kill switch 解除後の案内に次の入口。`afx ctl improve` は受理で返り `afx ctl jobs get <id>` を案内。運用文書を通常 help と help all に合わせ、screen 前提の仮運用文書を archive へ。
+- 2026-12-07: B2b: 廃止キー 11 個を設定から外して版 7 に。migration 6→7 は YAML node の範囲で廃止キーだけを消し (flow 形・news 節・空になる節・CRLF・再実行に対応、anchor/alias/merge と削除対象の親の複数行 flow は無変更で拒否)、移行の前後で廃止キー以外の値を照合する。daemon は起動時に版を判定し、古い・新しすぎる・読めない設定を終了コード 78 で止め、検証済みの設定を build_app に渡す。afx status・afx check・ローカル CLI (backtest・history・news・plugin・analyze、plugin list/versions を除く) は版の不一致を見分けて afx init か afx の更新を案内する。対話の afx init は版が古ければ「設定の移行だけ」を既定にし、差分の確認 → 元の mode の backup → 置換だけを行う (通常 file でなければ止める)。比較の mode は baseline=shadow、indicator=warn に固定。設定例を「変えるもの」と「上級・既定のまま」に並べ替え。test は廃止キーを model_copy で書くと落ちる guard を持つ。
 
 ## 経緯
 
 - 2026-12-05: 起票。
 - 2026-12-06: 状態: 実装中 — 設計 C3 (sol r1・opus r2・sol r3) を利用者承認。B2a (D09・C23・improve の受理で返る) と B2b (D10・C27・版 7 の移行・起動時の版検査・移行だけの init) に分けて実装。吸収した 8 件のうち help-and-settings-example-two-tier と ctl-improve-return-on-accept を含め、残り 6 件は外す (各チケットに理由と移管先)。kill switch 作動通知は変えない (2026-11-13 裁定 R2)
 - 2026-12-06: B2a 完了 (codex r1 → /code-review high r2 → codex 閉鎖、判定緑)。B2b は実装・レビュー中。
+- 2026-12-07: 是正内容 — B2b: 廃止キー 11 個を設定から外して版 7 に。migration 6→7 は YAML node の範囲で廃止キーだけを消し (flow 形・news 節・空になる節・CRLF・再実行に対応、anchor/alias/merge と削除対象の親の複数行 flow は無変更で拒否)、移行の前後で廃止キー以外の値を照合する。daemon は起動時に版を判定し、古い・新しすぎる・読めない設定を終了コード 78 で止め、検証済みの設定を build_app に渡す。afx status・afx check・ローカル CLI (backtest・history・news・plugin・analyze、plugin list/versions を除く) は版の不一致を見分けて afx init か afx の更新を案内する。対話の afx init は版が古ければ「設定の移行だけ」を既定にし、差分の確認 → 元の mode の backup → 置換だけを行う (通常 file でなければ止める)。比較の mode は baseline=shadow、indicator=warn に固定。設定例を「変えるもの」と「上級・既定のまま」に並べ替え。test は廃止キーを model_copy で書くと落ちる guard を持つ。

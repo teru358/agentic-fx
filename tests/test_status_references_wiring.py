@@ -1,5 +1,6 @@
 """status の `references` が実 build_app の status_provider から出る。"""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import threading
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 
 
 def _app(root: Path):
-    return build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+    return build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                      embedding_fn=FakeEmbedding())
 
 

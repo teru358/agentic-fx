@@ -42,11 +42,6 @@ def _write(dirpath: Path, *, params=None) -> None:
     (dirpath / "test_plugin.py").write_text("def test_x():\n    pass\n")
 
 
-def _with_mode(settings, mode):
-    return settings.model_copy(update={"improve": settings.improve.model_copy(
-        update={"indicator_duplicate_mode": mode})})
-
-
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     plugins_dir = tmp_path / "plugins"
@@ -134,15 +129,7 @@ def test_submit_carries_an_exact_duplicate_as_a_warning_and_creates_the_request(
     assert len(approvals_store.pending(env.conn, kind="plugin")) == 1
 
 
-def test_submit_enforce_mode_carries_a_monotone_duplicate_as_a_warning(env):
-    env.deploy("rsi", "a")
-    env.install({"cand": fakes.ratio, "rsi": fakes.affine_of_ratio})
-    payload = _payload(env.conn, env.submit(
-        "cand", settings=_with_mode(env.settings, "enforce")))
-    assert payload["gate_warnings"] == ["indicator_monotone_duplicate"]
-
-
-def test_submit_warn_mode_carries_the_monotone_duplicate_as_a_warning(env):
+def test_submit_carries_the_monotone_duplicate_as_a_warning(env):
     env.deploy("rsi", "a")
     env.install({"cand": fakes.ratio, "rsi": fakes.affine_of_ratio})
     payload = _payload(env.conn, env.submit("cand"))
@@ -176,11 +163,10 @@ def test_bless_lane_turns_name_and_param_findings_into_warnings(env):
     assert outcome.gate_warnings == ("symbol_in_name", "param_price_unit")
 
 
-def test_bless_lane_never_rejects_a_monotone_duplicate_even_if_enforce(env):
+def test_bless_lane_never_rejects_a_monotone_duplicate(env):
     env.deploy("rsi", "a")
     env.install({"cand": fakes.ratio, "rsi": fakes.affine_of_ratio})
-    *_, outcome = env.gate("cand", floor_mode="warn",
-                           settings=_with_mode(env.settings, "enforce"))
+    *_, outcome = env.gate("cand", floor_mode="warn")
     assert "indicator_monotone_duplicate" in outcome.gate_warnings
 
 
@@ -314,9 +300,9 @@ def test_payload_warnings_are_closed_vocabulary_deduplicated_and_complete():
 
 # --- approve: 配備の直前の再判定 (J6) -------------------------------------------------
 
-def _submit_then_deploy_a_twin(env, mode):
+def _submit_then_deploy_a_twin(env):
     env.install({"cand": fakes.ratio, "twin": fakes.ratio})
-    settings = _with_mode(env.settings, mode)
+    settings = env.settings
     approval_id = env.submit("cand", settings=settings)
     # 提出後に、同じ式の別名が配備された
     env.deploy("twin", "b")
@@ -324,8 +310,8 @@ def _submit_then_deploy_a_twin(env, mode):
     return approval_id, settings
 
 
-def test_approve_enforce_does_not_refuse_a_twin_deployed_after_submission(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
+def test_approve_does_not_refuse_a_twin_deployed_after_submission(env):
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     switch.approve_candidate(
         env.conn, approval_id, decided_by="alice", now=NOW,
         plugins_root=env.plugins, settings=settings)
@@ -334,7 +320,7 @@ def test_approve_enforce_does_not_refuse_a_twin_deployed_after_submission(env):
 
 
 def test_approve_warn_updates_the_warning_instead_of_refusing(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "warn")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     updated = switch._rejudge_indicator_at_approval(
         env.conn, approval_id, payload, settings=settings, plugins_root=env.plugins)
@@ -346,7 +332,7 @@ def test_approve_warn_updates_the_warning_instead_of_refusing(env):
 
 
 def test_approve_does_not_rejudge_a_payload_without_probe_output(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     for key in ("fixture_data_hash", "fixture_timeframe"):
         payload.pop(key)
@@ -356,7 +342,7 @@ def test_approve_does_not_rejudge_a_payload_without_probe_output(env):
 
 
 def test_approve_does_not_rejudge_when_the_probe_output_is_gone(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     payload["content_hash"] = "0" * 64
     assert switch._rejudge_indicator_at_approval(
@@ -366,13 +352,13 @@ def test_approve_does_not_rejudge_when_the_probe_output_is_gone(env):
 
 def test_approve_rejudge_ignores_the_candidates_own_deployed_version(env):
     env.install({"cand": fakes.ratio})
-    approval_id = env.submit("cand", settings=_with_mode(env.settings, "enforce"))
+    approval_id = env.submit("cand", settings=env.settings)
     env.deploy("cand", "c")
     env.install({"cand": fakes.ratio})
     payload = _payload(env.conn, approval_id)
     assert switch._rejudge_indicator_at_approval(
         env.conn, approval_id, payload,
-        settings=_with_mode(env.settings, "enforce"),
+        settings=env.settings,
         plugins_root=env.plugins) == payload
 
 
@@ -513,11 +499,11 @@ def test_the_fixture_stage_gets_mode_deployed_indicators_and_pending(env, monkey
         return real(meta, **kw)
 
     monkeypatch.setattr(indicator_pipeline, "run_fixture_stage", spy)
-    env.gate("cand", floor_mode="enforce", settings=_with_mode(env.settings, "enforce"))
+    env.gate("cand", floor_mode="enforce")
     env.gate("cand2", floor_mode="warn")
     submit, bless = seen
     assert "lane" not in submit and "lane" not in bless
-    assert (submit["mode"], bless["mode"]) == ("enforce", "warn")
+    assert (submit["mode"], bless["mode"]) == ("warn", "warn")
     assert [m.name for m in submit["deployed_metas"]] == ["rsi"]
     assert submit["pending"] == []
     assert submit["static_warnings"] == ()
@@ -632,11 +618,10 @@ def _row_status(env, approval_id):
                             (approval_id,)).fetchone()["status"]
 
 
-@pytest.mark.parametrize("mode", ["warn", "enforce"])
 def test_approve_warns_when_a_deployed_cache_cannot_be_built(
-        env, mode, monkeypatch):
+        env, monkeypatch):
     env.install({"cand": fakes.ratio, "twin": fakes.ratio})
-    settings = _with_mode(env.settings, mode)
+    settings = env.settings
     approval_id = env.submit("cand", settings=settings)
     env.deploy("twin", "b")
     env.install({"cand": fakes.ratio, "twin": fakes.ratio})
@@ -649,7 +634,7 @@ def test_approve_warns_when_a_deployed_cache_cannot_be_built(
 
 
 def test_approve_warns_on_a_cache_lock_timeout_in_warn_mode(env, monkeypatch):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "warn")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     real = cache.get_or_build
 
     def wrapper(data_dir, key, builder, **kw):
@@ -667,7 +652,7 @@ def test_approve_warns_on_a_cache_lock_timeout_in_warn_mode(env, monkeypatch):
 
 def test_approve_warn_merges_the_new_findings_into_the_existing_payload(env):
     env.install({"cand": fakes.absolute_threshold, "twin": fakes.absolute_threshold})
-    settings = _with_mode(env.settings, "warn")
+    settings = env.settings
     approval_id = env.submit("cand", settings=settings)
     payload = _payload(env.conn, approval_id)
     assert payload["gate_warnings"] == ["scale_dependent"]
@@ -688,7 +673,7 @@ def test_approve_warn_merges_the_new_findings_into_the_existing_payload(env):
 
 def test_approve_keeps_every_stored_warning_and_adds_duplicate_at_approve(env):
     env.install({"cand": fakes.absolute_threshold, "twin": fakes.absolute_threshold})
-    settings = _with_mode(env.settings, "warn")
+    settings = env.settings
     approval_id = env.submit("cand", settings=settings)
     payload = _payload(env.conn, approval_id)
     others = sorted(set(codes.INDICATOR_PAYLOAD_WARNING_CODES)
@@ -714,13 +699,13 @@ def test_approve_warn_does_not_write_when_nothing_changed(env):
     payload = _payload(env.conn, approval_id)
     before = env.conn.total_changes
     out = switch._rejudge_indicator_at_approval(
-        env.conn, approval_id, payload, settings=_with_mode(env.settings, "warn"),
+        env.conn, approval_id, payload, settings=env.settings,
         plugins_root=env.plugins)
     assert out is payload and env.conn.total_changes == before
 
 
 def test_the_rewritten_payload_only_lands_on_a_pending_row(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "warn")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     env.conn.execute("UPDATE approval_requests SET status='rejected' WHERE id=?",
                      (approval_id,))
@@ -730,9 +715,9 @@ def test_the_rewritten_payload_only_lands_on_a_pending_row(env):
     assert _payload(env.conn, approval_id) == payload
 
 
-def test_approve_enforce_does_not_refuse_a_monotone_twin_either(env):
+def test_approve_does_not_refuse_a_monotone_twin_either(env):
     env.install({"cand": fakes.ratio, "twin": fakes.affine_of_ratio})
-    settings = _with_mode(env.settings, "enforce")
+    settings = env.settings
     approval_id = env.submit("cand", settings=settings)
     env.deploy("twin", "b")
     env.install({"cand": fakes.ratio, "twin": fakes.affine_of_ratio})
@@ -746,7 +731,7 @@ def test_approve_enforce_does_not_refuse_a_monotone_twin_either(env):
 
 def test_approve_does_not_rejudge_a_payload_of_another_fixture_generation(
         env, monkeypatch):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     old_key = indicator_pipeline.cache.CacheKey(
         payload["content_hash"], payload["fixture_data_hash"],
@@ -774,7 +759,7 @@ def test_approve_does_not_rejudge_a_payload_of_another_fixture_generation(
 
 
 def test_approve_of_a_blessed_candidate_warns_and_never_refuses(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     payload["gate_lane"] = "bless"
     updated = switch._rejudge_indicator_at_approval(
@@ -783,8 +768,8 @@ def test_approve_of_a_blessed_candidate_warns_and_never_refuses(env):
     assert updated["similar_to"][0]["name"] == "twin"
 
 
-def test_rejudge_of_a_submitted_candidate_only_warns_under_enforce(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "enforce")
+def test_rejudge_of_a_submitted_candidate_only_warns(env):
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     updated = switch._rejudge_indicator_at_approval(
         env.conn, approval_id, payload, settings=settings,
@@ -811,7 +796,7 @@ def test_a_submitted_payload_has_no_bless_lane(env):
 
 
 def test_a_rewrite_that_matches_no_pending_row_returns_the_stored_payload(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env, "warn")
+    approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     env.conn.execute("UPDATE approval_requests SET status='rejected' WHERE id=?",
                      (approval_id,))
@@ -821,10 +806,9 @@ def test_a_rewrite_that_matches_no_pending_row_returns_the_stored_payload(env):
         plugins_root=env.plugins) == payload
 
 
-@pytest.mark.parametrize("mode", ["warn", "enforce"])
-def test_approve_goes_on_when_a_deployed_indicator_itself_fails(env, mode):
+def test_approve_goes_on_when_a_deployed_indicator_itself_fails(env):
     env.install({"cand": fakes.ratio, "twin": fakes.ratio})
-    settings = _with_mode(env.settings, mode)
+    settings = env.settings
     approval_id = env.submit("cand", settings=settings)
     env.deploy("twin", "b")
     env.install({"cand": fakes.ratio, "twin": fakes.ratio},

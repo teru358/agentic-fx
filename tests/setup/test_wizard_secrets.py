@@ -93,11 +93,11 @@ def test_risk_settings_and_the_kill_switch_are_never_asked_or_changed(tmp_path):
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder())
     assert run_wizard(root, io, deps) == 0
-    example = (root / "config" / "settings.yaml.example").read_text().splitlines()
-    actual = (root / "config" / "settings.yaml").read_text().splitlines()
-    risk_start = next(i for i, line in enumerate(example) if line.startswith("risk:"))
-    risk_end = next(i for i, line in enumerate(example) if line.startswith("runner:"))
-    assert example[risk_start:risk_end] == actual[risk_start:risk_end]
+    import yaml
+
+    example = yaml.safe_load((root / "config" / "settings.yaml.example").read_text())
+    actual = yaml.safe_load((root / "config" / "settings.yaml").read_text())
+    assert actual["risk"] == example["risk"]
     assert not any("risk" in prompt or "kill" in prompt for prompt in io.asked)
 
 

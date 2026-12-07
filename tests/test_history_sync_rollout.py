@@ -41,6 +41,10 @@ def _example_text() -> str:
     return (REPO / "config" / "settings.yaml.example").read_text(encoding="utf-8")
 
 
+def _v6_text() -> str:
+    return (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+
+
 def _rollback_text(text: str) -> str:
     """runbook の手順を文字列で再現する: 新キーを取り除き、marker を v5 へ戻す。"""
     kept = [line for line in text.splitlines(keepends=True)
@@ -54,7 +58,7 @@ def _rollback_text(text: str) -> str:
 
 def test_v6_adds_only_the_sync_keys_to_the_v5_key_set():
     v5 = yaml.safe_load((FIXTURES / "v5.yaml").read_text(encoding="utf-8"))
-    v6 = yaml.safe_load(_example_text())
+    v6 = yaml.safe_load(_v6_text())
     assert _keys(v6) - _keys(v5) == NEW_KEYS
     assert _keys(v5) - _keys(v6) == set()
     assert v6["schema_version"] == 6 and v5["schema_version"] == 5
@@ -102,15 +106,15 @@ def _without_outage_comments(text: str) -> str:
 def test_rolling_the_example_back_restores_the_v5_bytes_exactly():
     # 研究用取得の User-Agent の値は同期の導入と無関係に v6 の example で直した。
     # この 1 行の値だけを v5 側で今の example の値に置き換えて比べ、他は byte で一致させる。
-    example_ua = re.search(r"^\s*user_agent: .*$", _example_text(), re.M).group()
+    example_ua = re.search(r"^\s*user_agent: .*$", _v6_text(), re.M).group()
     v5, count = re.subn(r"^\s*user_agent: .*$", lambda _m: example_ua,
                         (FIXTURES / "v5.yaml").read_text(encoding="utf-8"), flags=re.M)
     assert count == 1
-    assert _without_outage_comments(_rollback_text(_example_text())) == _without_outage_comments(v5)
+    assert _without_outage_comments(_rollback_text(_v6_text())) == _without_outage_comments(v5)
 
 
 def test_a_config_with_the_new_keys_set_has_exactly_the_v5_key_set_after_the_rollback_steps():
-    raw = yaml.safe_load(_example_text())
+    raw = yaml.safe_load(_v6_text())
     raw["backtest"]["history_sync"] = {"auto_enabled": False, "lookback_days": 14}
     raw["datafeed"]["mt5"]["history_executor_url"] = "https://history.example.invalid:1"
     assert _keys(raw) - _keys(yaml.safe_load((FIXTURES / "v5.yaml").read_text(encoding="utf-8"))) \

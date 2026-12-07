@@ -1,9 +1,6 @@
 # agentic-fx 設定 (このファイルを settings.yaml にコピーして編集。新キー追加時は両方を同期)
-schema_version: 6  # [init] settings の版。`afx init` が移行する
-display_timezone: Asia/Tokyo  # [init] 画面に出す時刻と週次改善の時刻 (improve_at) に効く。変えると次回の改善が数時間前後する。Asia/Tokyo のような地域名で書く (JST・EST・Etc/GMT-9 は不可)。保存は常に UTC、市場境界は NY 固定で変更不可
-account_currency: JPY         # [init] 利用者の基準通貨。損益・リスクの表現と換算に使う。取引可能ペアを制限するものではない (設計書 §5)。実取引では MT5 口座通貨が真で、起動時に照合する
-
-pairs: [USDJPY]  # EURUSD 等クォート通貨が口座通貨と異なるペアは、口座通貨換算の実装 (為替レート取得) 後に有効化する
+schema_version: 7  # [init] settings の版。`afx init` が移行する
+# 変えるもの
 
 risk:
   rr_min: 1.5                 # 最小リスク報酬比 (spread 込み)
@@ -23,32 +20,9 @@ risk:
     USDJPY: {sl_distance_min_pips: 5, sl_distance_max_pips: 200, assumed_spread_pips: 1.0}
     EURUSD: {sl_distance_min_pips: 5, sl_distance_max_pips: 200, assumed_spread_pips: 1.0}
 
-runner:
-  trade:   {backend: local, model: qwen3.6-35b-a3b_Q4}   # [init] 取引判断は local または claude
-  improve: {backend: local, model: qwen3-coder-30b-a3b-instruct}   # [init] 改善は local / opencode / claude / codex。ローカル LLM は opencode を使う (2026-08-30 裁定)、codex は chatgpt 専用
-  claude:
-    bin: claude  # [init]
-    credentials_file: ~/.claude/.credentials.json  # [init]
-  codex:
-    bin: /path/to/vendor/x86_64-unknown-linux-musl/bin/codex   # [init] プレースホルダのまま (未設定) — codex backend を使うには実バイナリの絶対パスへ書き換えが必須。個人 settings.yaml でこの値を実パスに置き換えないと codex backend は起動できない
-    provider: chatgpt   # [init] chatgpt のみ
-    auth_file: ~/.codex/auth.json  # [init]
-  opencode:
-    bin: ~/.opencode/bin/opencode  # [init]
-    context_limit: 0   # [init] opencode backend を使うときは必ず llama-swap の --ctx-size (= ~/.config/opencode/opencode.jsonc の limit.context) と同じ値に書き換える。0 のままだと起動拒否。モデルを切り替えたら同時に更新
-  cli_terminate_grace_sec: 10.0
+pairs: [USDJPY]  # EURUSD 等クォート通貨が口座通貨と異なるペアは、口座通貨換算の実装 (為替レート取得) 後に有効化する
 
-backtest:                      # コア所有 (§6) — holdout_months の変更は人間レビュー必須
-  holdout_months: 3
-  initial_balance: 1000000
-  eval_source: "none"          # [init] 評価用 history source。MT5 bridge をつなげたら "mt5"
-  base_interval: "1m"          # [init] バックテスト基底足。1m/5m/15m。ライブの datafeed.intervals とは別軸
-  history_sync: {auto_enabled: true, lookback_days: 7}  # 評価用履歴の同期 (eval_source: mt5 のときだけ働く。省略時はこの既定値)。auto_enabled=false で daemon の自動取得だけを止める (手動の afx history sync は常に使える。自動取得は取得前提の受入・自己計測を満たした環境だけで動く)。lookback_days は手動同期の後ろ窓の日数 (始端は E - lookback_days 日、2〜31)
-
-llama_swap:
-  base_url: "http://localhost:8080/v1"  # [init]
-  timeout_sec: 300
-  max_turns: 16
+account_currency: JPY         # [init] 利用者の基準通貨。損益・リスクの表現と換算に使う。取引可能ペアを制限するものではない (設計書 §5)。実取引では MT5 口座通貨が真で、起動時に照合する
 
 datafeed:
   # primary: yfinance   # 省略時は enabled が 1 個ならそれ。複数 source を enabled にするなら必須
@@ -72,26 +46,66 @@ datafeed:
   cache_retention_days: 30    # ohlcv_cache の保持期間 (日)。intervals の構成が要求する最小日数を下回ると起動拒否 (プラン9 Task16)
   # retention: {yfinance: {1m: "2d", 1h: "30d"}}  # source ごとの保持。cache_retention_days とは併用不可
 
-news:
-  cleanup_hours: 48
+runner:
+  trade:   {backend: local, model: qwen3.6-35b-a3b_Q4}   # [init] 取引判断は local または claude
+  improve: {backend: local, model: qwen3-coder-30b-a3b-instruct}   # [init] 改善は local / opencode / claude / codex。ローカル LLM は opencode を使う (2026-08-30 裁定)、codex は chatgpt 専用
+  claude:
+    bin: claude  # [init]
+    credentials_file: ~/.claude/.credentials.json  # [init]
+  codex:
+    bin: /path/to/vendor/x86_64-unknown-linux-musl/bin/codex   # [init] プレースホルダのまま (未設定) — codex backend を使うには実バイナリの絶対パスへ書き換えが必須。個人 settings.yaml でこの値を実パスに置き換えないと codex backend は起動できない
+    provider: chatgpt   # [init] chatgpt のみ
+    auth_file: ~/.codex/auth.json  # [init]
+  opencode:
+    bin: ~/.opencode/bin/opencode  # [init]
+    context_limit: 0   # [init] opencode backend を使うときは必ず llama-swap の --ctx-size (= ~/.config/opencode/opencode.jsonc の limit.context) と同じ値に書き換える。0 のままだと起動拒否。モデルを切り替えたら同時に更新
+  cli_terminate_grace_sec: 10.0
+
+llama_swap:
+  base_url: "http://localhost:8080/v1"  # [init]
+  timeout_sec: 300
+  max_turns: 16
 
 schedule:
   improve: weekly             # [init] weekly | daily
   improve_at: "Sat 03:00"     # [init] weekly は "<weekday> HH:MM"、daily は "HH:MM" (表示 TZ)
+
+backtest:                      # コア所有 (§6) — holdout_months の変更は人間レビュー必須
+  holdout_months: 3
+  initial_balance: 1000000
+  eval_source: "none"          # [init] 評価用 history source。MT5 bridge をつなげたら "mt5"
+  base_interval: "1m"          # [init] バックテスト基底足。1m/5m/15m。ライブの datafeed.intervals とは別軸
+  history_sync: {auto_enabled: true, lookback_days: 7}  # 評価用履歴の同期 (eval_source: mt5 のときだけ働く。省略時はこの既定値)。auto_enabled=false で daemon の自動取得だけを止める (手動の afx history sync は常に使える。自動取得は取得前提の受入・自己計測を満たした環境だけで動く)。lookback_days は手動同期の後ろ窓の日数 (始端は E - lookback_days 日、2〜31)
+
+econ:                          # 経済指標の回避帯。省略可 (省略時は下の既定値)
+  window:
+    importance_min: 3           # この重要度 (1〜3) 以上の event だけを回避帯の対象にする
+    before_min: 30              # 発表前の回避分数 (帯は発表時刻の前後を含む)
+    after_min: 15               # 発表後の回避分数
+  # signal_capacity_daily_max:  # 未設定 = 承認済み strategy から導く signal 保存容量の日次上限を使う。明示するなら 1 以上の整数
+
+display_timezone: Asia/Tokyo  # [init] 画面に出す時刻と週次改善の時刻 (improve_at) に効く。変えると次回の改善が数時間前後する。Asia/Tokyo のような地域名で書く (JST・EST・Etc/GMT-9 は不可)。保存は常に UTC、市場境界は NY 固定で変更不可
+
+notify:                        # 取引 event の発行。省略可 (省略時は発行する)
+  trade_events: true            # false にすると daemon は order_state_changed / position_closed を一切出さない (rollback 用。bot / notify 側の表示設定ではない)
+  improve_events: true          # false にすると daemon は改善 mission の開始・終了通知 (improve_run_changed) を生成しない (rollback 用。変更後は daemon の再起動が必要)
+
+discord:
+  enabled: false              # webhook 通知 (URL は .env の DISCORD_WEBHOOK_URL)
+
+
+# 上級・既定のまま
 
 improve:
   parallel: 1
   mission_max_turns: 200
   mission_timeout_sec: 3600
   llama_swap_verified: false
-  max_new_backlog_per_mission: 20
   backtest_rpc_timeout_sec: 600
   accept_drain_sec: 30
   archive_max_bytes: 209715200   # plugins/_archive の保持上限 (bytes、既定 200MB)
   archive_max_missions: 50       # plugins/_archive の保持上限 (mission 数)
-  baseline_gate: shadow          # 同名更新を配備中の版と比べる。比較は記録と表示のみ (enforce は廃止、警告・記録として扱う)。反映は daemon 再起動後
   baseline_replay_wall_clock_max_sec: 300  # 配備中の版の再生に使う壁時計の上限 (秒)。超えたら比較せず床だけで進む
-  indicator_duplicate_mode: warn  # indicator の類似は警告のみ (enforce は廃止、警告・記録として扱う)
   indicator_similar_corr: 0.98  # indicator の差分 Pearson 類似判定の閾値
   indicator_fixture_wall_clock_max_sec: 60  # indicator fixture probe 全体の壁時計上限 (秒)
   tool_budget:                  # 改善 mission 1 回あたりの tool 予算
@@ -120,36 +134,6 @@ improve:
     max_drawdown: 0.20              # in_sample の pair 別 max_drawdown 上限。null で無効
     max_trades_per_eval_bar: 0.25   # in_sample の trades / eval_bars 上限。null で無効
 
-logging:
-  level: INFO
-
-service:
-  secret_env_allowlist: []   # ⑤検査 (起動時、CLI backend のみ) が誤検知した exported env 変数の名前をここに書くと除外される。
-                              # 名前の完全一致のみ (パターン不可)。値は見ない — 本当に秘密でないと自分で確認してから追加すること
-
-api:                          # 操作 API (同じマシンの UDS だけ。TCP listener は作らない)
-  enabled: true               # [init] 操作 API (UDS)。`afx ctl` と bot / web / notify の前提。false にすると daemon は起動するが外から操作できない
-  socket_path: data/run/api.sock   # root からの相対 path (dir 0700 / socket 0600)
-  max_connections: 4          # 同時接続。超えた接続は 503
-  max_body_bytes: 65536       # 本文上限。超えたら 413
-  request_deadline_sec: 5.0   # 受付から応答までの期限 (slowloris は 408)
-  ops_lock_wait_sec: 10.0     # ops lock 待ちの上限 (実効値は要求の残り時間以下)
-  decision_deadline_sec: 35.0 # 決定 job の期限 (35 以上)
-  plugin_lock_wait_sec: 30.0  # plugin flock 待ちの上限 (超えたら plugin_busy)
-  ask_deadline_sec: 900.0     # ask job の期限
-  improve_start_deadline_sec: 35.0  # 手動 improve の開始までの期限
-  shutdown_join_sec: 5.0      # 停止時に API / 決定 worker を待つ上限
-
-discord:
-  enabled: false              # webhook 通知 (URL は .env の DISCORD_WEBHOOK_URL)
-
-analysis:                      # コア所有 (§6 履歴分析)
-  max_watch_symbols: 10
-  max_gap_pct: 5.0
-
-paper:
-  starting_balance: 1000000   # [init] 学習モードの初期残高 (口座通貨建て)
-
 plugin:                        # plugin サンドボックス (プラン 7 Task 2)。省略可 (既定値でロード可能)
   sandbox_timeout_sec: 10       # 1 回の call() (indicator/signal/strategy 呼び出し) の待ち上限
   sandbox_session_cpu_sec: 60   # RLIMIT_CPU: worker プロセス (1 セッション) 寿命の累積 CPU 秒数上限
@@ -176,25 +160,39 @@ worker:                        # mission worker (プラン8) の resource limit�
   transcript_max_bytes: 1048576   # Mission 累積 transcript 上限 (超過は truncate marker)
   data_hook_timeout_sec: 30       # tick 内データ hooks の全ネットワーククライアント timeout 上限
   rpc_timeout_sec: 15             # RAG RPC の親側応答待ち上限
-  shutdown_join_timeout_sec: 30   # 停止シーケンスの join 上限
   snapshot_max_age_sec: 10        # commit-pre スナップショットの許容鮮度 (秒)。超過は発注拒否 (lock内再取得しない)
   plugin_lock_timeout_sec: 2      # signal producer / OPEN の plugin name lock 待機上限 (秒)
   reconcile_lock_timeout_sec: 30  # 起動時 deploy reconcile 全体の plugin name lock 待機上限 (秒)
   # dispatch_ceiling_sec:         # 未設定 = 自動導出 (worker 1 回の上限 Cw×4+10 に 60 を足す。既定 local 1690 / claude 1730)。明示するなら Cd 未満は起動拒否
 
+api:                          # 操作 API (同じマシンの UDS だけ。TCP listener は作らない)
+  enabled: true               # [init] 操作 API (UDS)。`afx ctl` と bot / web / notify の前提。false にすると daemon は起動するが外から操作できない
+  socket_path: data/run/api.sock   # root からの相対 path (dir 0700 / socket 0600)
+  max_connections: 4          # 同時接続。超えた接続は 503
+  max_body_bytes: 65536       # 本文上限。超えたら 413
+  request_deadline_sec: 5.0   # 受付から応答までの期限 (slowloris は 408)
+  ops_lock_wait_sec: 10.0     # ops lock 待ちの上限 (実効値は要求の残り時間以下)
+  decision_deadline_sec: 35.0 # 決定 job の期限 (35 以上)
+  plugin_lock_wait_sec: 30.0  # plugin flock 待ちの上限 (超えたら plugin_busy)
+  ask_deadline_sec: 900.0     # ask job の期限
+  improve_start_deadline_sec: 35.0  # 手動 improve の開始までの期限
+  shutdown_join_sec: 5.0      # 停止時に API / 決定 worker を待つ上限
+
+service:
+  secret_env_allowlist: []   # ⑤検査 (起動時、CLI backend のみ) が誤検知した exported env 変数の名前をここに書くと除外される。
+                              # 名前の完全一致のみ (パターン不可)。値は見ない — 本当に秘密でないと自分で確認してから追加すること
+
+paper:
+  starting_balance: 1000000   # [init] 学習モードの初期残高 (口座通貨建て)
+
+analysis:                      # コア所有 (§6 履歴分析)
+  max_watch_symbols: 10
+
 reflection:                    # reflection cycle の再試行ポリシー (プラン9 Task15)。省略可
   max_attempts: 2               # 同一 order の reflection 再試行上限。到達で abandon (reflect retry <id> で復帰)
 
+logging:
+  level: INFO
+
 alert:                         # 運用アラート (プラン9 Task17)。省略可
   consecutive_gate_reject: 10   # risk gate の連続 rejection がこの本数に達したら一度だけ通知
-
-notify:                        # 取引 event の発行。省略可 (省略時は発行する)
-  trade_events: true            # false にすると daemon は order_state_changed / position_closed を一切出さない (rollback 用。bot / notify 側の表示設定ではない)
-  improve_events: true          # false にすると daemon は改善 mission の開始・終了通知 (improve_run_changed) を生成しない (rollback 用。変更後は daemon の再起動が必要)
-
-econ:                          # 経済指標の回避帯。省略可 (省略時は下の既定値)
-  window:
-    importance_min: 3           # この重要度 (1〜3) 以上の event だけを回避帯の対象にする
-    before_min: 30              # 発表前の回避分数 (帯は発表時刻の前後を含む)
-    after_min: 15               # 発表後の回避分数
-  # signal_capacity_daily_max:  # 未設定 = 承認済み strategy から導く signal 保存容量の日次上限を使う。明示するなら 1 以上の整数

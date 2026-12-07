@@ -4,6 +4,7 @@ AC-5 / 15 / 27 (service 側) / 41 / 50 (起動順序)。実 build_app と run_se
 テスト用シーム (`_stop_event`) を使う。HOME は conftest が tmp_path に向けている。
 """
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import json
 import os
@@ -46,7 +47,7 @@ def _settings(root: Path, **api) -> None:
 
 def _app(root: Path):
     from agentic_fx.core.contracts import FixedClock
-    app = service_mod.build_app(root, runner=FakeRunner([]), clock=FixedClock(NOW),
+    app = service_mod.build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                                 embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
     app.notifier = _Notifier()
@@ -418,7 +419,7 @@ def test_build_app_failure_after_the_ops_service_closes_its_connections(tmp_path
     monkeypatch.setattr(OpsService, "__init__", capture)
     monkeypatch.setattr(Commands, "use_ops_service", broken)
     with pytest.raises(RuntimeError, match="wiring failed"):
-        service_mod.build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        service_mod.build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                               embedding_fn=FakeEmbedding())
     assert len(created) == 1
     ops = created[0]
@@ -443,7 +444,7 @@ def test_build_app_failure_before_the_ops_service_closes_conn_ops(tmp_path, monk
     monkeypatch.setattr(service_mod, "connect", spy)
     monkeypatch.setattr(service_mod, "_build_ops_service", broken)
     with pytest.raises(RuntimeError, match="ops build failed"):
-        service_mod.build_app(tmp_path, runner=FakeRunner([]), clock=FixedClock(NOW),
+        service_mod.build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                               embedding_fn=FakeEmbedding())
     assert _is_closed(opened[-1])
 

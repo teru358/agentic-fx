@@ -1,5 +1,6 @@
 """プラン8 E2E — 設計書 §9 受入条件 1・2 (実 subprocess・実統合)。"""
 from __future__ import annotations
+from agentic_fx.config import load_settings as _build_app_settings
 
 import os
 import signal
@@ -120,7 +121,7 @@ def test_funds_protection_continues_during_blocked_mission(tmp_path):
     spec = InstrumentSpec("USDJPY", 0.01, 0.01, 50.0, 0.01,
                           100_000, "USD", "JPY")
     app = build_app(
-        tmp_path, clock=FixedClock(now), quote_fn=lambda _pair: quote,
+        tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), clock=FixedClock(now), quote_fn=lambda _pair: quote,
         spec_fn=lambda _pair: spec,
         bars_fn=lambda _pair: current_bar["value"],
         embedding_fn=FakeEmbedding())

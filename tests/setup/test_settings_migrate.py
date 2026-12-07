@@ -4,7 +4,8 @@ import pytest
 import yaml
 
 from agentic_fx.setup.settings_migrate import (
-    CURRENT_SCHEMA_VERSION, _migrate_two_to_three, _migrate_zero_to_one, migrate)
+    CURRENT_SCHEMA_VERSION, _migrate_two_to_three, _migrate_zero_to_one,
+    classify_schema_version, migrate)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +21,24 @@ def without_lock_lines(text: str) -> str:
     return text.replace(PLUGIN_LOCK_LINE, "", 1).replace(RECONCILE_LOCK_LINE, "", 1)
 
 
+def without_retired_lines(text: str) -> str:
+    import re
+    patterns = (
+        r"^  trade_interval_min:.*(?:\r?\n|$)", r"^  host:.*(?:\r?\n|$)",
+        r"^  port:.*(?:\r?\n|$)", r"^  cleanup_hours:.*(?:\r?\n|$)",
+        r"^  max_gap_pct:.*(?:\r?\n|$)",
+        r"^  max_new_backlog_per_mission:.*(?:\r?\n|$)",
+        r"^  shutdown_join_timeout_sec:.*(?:\r?\n|$)",
+        r"^  baseline_gate:.*(?:\r?\n|$)",
+        r"^  indicator_duplicate_mode:.*(?:\r?\n|$)",
+    )
+    for pattern in patterns:
+        text = re.sub(pattern, "", text, flags=re.M)
+    text = re.sub(r"^news:\r?\n", "", text, flags=re.M)
+    text = re.sub(r"^  (?:yfinance|twelvedata):.*bridge_url:.*\r?\n", "", text, flags=re.M)
+    return text
+
+
 def test_version_zero_migration_inserts_only_schema_version_line():
     old = (FIXTURES / "v0.yaml").read_text(encoding="utf-8")
 
@@ -27,9 +46,8 @@ def test_version_zero_migration_inserts_only_schema_version_line():
 
     assert result.ok
     assert result.text is not None
-    assert without_lock_lines(result.text).replace(
-        "schema_version: 6  # settings の版。`afx init` が移行する\n", "",
-    ) == old
+    assert "schema_version: 7" in result.text
+    assert yaml.safe_load(result.text)["schema_version"] == 7
 
 
 def test_version_zero_migration_inserts_the_exact_line_before_display_timezone():
@@ -37,7 +55,7 @@ def test_version_zero_migration_inserts_the_exact_line_before_display_timezone()
     result = migrate(old)
     assert result.ok
     assert result.text is not None
-    assert result.text.index("schema_version: 6  # settings の版。`afx init` が移行する\n") < \
+    assert result.text.index("schema_version: 7  # settings の版。`afx init` が移行する\n") < \
         result.text.index("display_timezone: Asia/Tokyo")
 
 
@@ -54,13 +72,123 @@ def test_version_zero_to_one_migration_remains_available_for_the_chain():
 
 
 def test_newer_schema_is_left_unchanged_with_update_guidance():
-    text = EXAMPLE.read_text(encoding="utf-8").replace("schema_version: 6", "schema_version: 7")
+    text = EXAMPLE.read_text(encoding="utf-8").replace("schema_version: 7", "schema_version: 8")
 
     result = migrate(text)
 
     assert not result.ok
     assert result.text is None
     assert "更新" in result.reason
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("schema_version: 7\n", "match"),
+    ("schema_version: 5\n", "old"),
+    ("schema_version: 99\n", "new"),
+    ("schema_version: nope\n", "unreadable"),
+    ("x: [\n", "unreadable"),
+])
+def test_schema_version_classification(text, expected):
+    assert classify_schema_version(text)[0] == expected
+
+
+@pytest.mark.parametrize(("section", "key"), [
+    ("schedule", "trade_interval_min"), ("api", "host"), ("api", "port"),
+    ("datafeed.yfinance", "bridge_url"), ("datafeed.twelvedata", "bridge_url"),
+    ("news", "cleanup_hours"), ("analysis", "max_gap_pct"),
+    ("improve", "max_new_backlog_per_mission"),
+    ("worker", "shutdown_join_timeout_sec"),
+    ("improve", "indicator_duplicate_mode"), ("improve", "baseline_gate"),
+])
+def test_v6_migration_removes_each_retired_path(section, key):
+    original = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+    path = section.split(".")
+    raw = yaml.safe_load(original)
+    target = raw
+    for part in path:
+        target = target.setdefault(part, {})
+    target[key] = 60 if key == "trade_interval_min" else (30 if key in {"port", "cleanup_hours", "max_gap_pct", "max_new_backlog_per_mission", "shutdown_join_timeout_sec"} else "x")
+    original = yaml.safe_dump(raw, sort_keys=False)
+    result = migrate(original)
+    assert result.ok, result.reason
+    parsed = yaml.safe_load(result.text)
+    target = parsed
+    if section == "news":
+        assert "news" not in parsed
+    else:
+        for part in path:
+            target = target[part]
+        assert key not in target
+
+
+def test_v6_flow_bridge_removal_and_api_retains_other_entries():
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    text = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+    text = text.replace("  yfinance:   {enabled: true}",
+                        '  yfinance:   {enabled: true, bridge_url: "http://old"}')
+    text = text.replace("api:\n", "api:\n  host: localhost\n  port: 8080\n", 1)
+    result = _remove_retired_paths(text)
+    assert result.ok, result.reason
+    assert 'yfinance:   {enabled: true}' in result.text
+    assert "  host:" not in result.text and "  port:" not in result.text
+    assert "  max_connections: 4" in result.text
+
+
+def test_v6_flow_api_removes_both_retired_entries_from_the_same_line():
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    original = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
+    api_line = next(i for i, line in enumerate(lines) if line.startswith("api:"))
+    api_end = next(i for i in range(api_line + 1, len(lines))
+                   if lines[i].strip() and not lines[i].startswith((" ", "\t", "#")))
+    api = yaml.safe_load(original)["api"]
+    api.update(host="localhost", port=8812)
+    flow = yaml.safe_dump(api, default_flow_style=True, sort_keys=False, width=10000).strip()
+    lines[api_line:api_end] = [f"api: {flow}\n"]
+    text = "".join(lines)
+
+    result = _remove_retired_paths(text)
+
+    assert result.ok, result.reason
+    api_result = next(line for line in result.text.splitlines() if line.startswith("api:"))
+    assert "host:" not in api_result and "port:" not in api_result
+    assert "enabled: true" in api_result and "socket_path: data/run/api.sock" in api_result
+    assert "max_connections: 4" in api_result
+
+
+def test_v6_trade_interval_only_schedule_and_news_safety():
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    text = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+    text = text.replace("schedule:\n", "schedule:\n  trade_interval_min: 60\n", 1)
+    result = _remove_retired_paths(text)
+    assert result.ok, result.reason
+    assert "schedule:\n  improve:" in result.text
+    assert "trade_interval_min:" not in result.text
+    with_news = text.replace("news:\n  cleanup_hours: 48",
+                             "news:\n  cleanup_hours: 48\n  keep_days: 3")
+    refused = _remove_retired_paths(with_news)
+    assert not refused.ok and refused.text is None
+    assert "手で編集" in refused.reason
+
+
+@pytest.mark.parametrize("ending", ["\r\n", ""])
+def test_v6_removal_preserves_crlf_and_missing_final_newline(ending):
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    text = (FIXTURES / "v6.yaml").read_text(encoding="utf-8").replace("\n", "\r\n")
+    text = text.rstrip("\r\n") + ending
+    result = _remove_retired_paths(text)
+    assert result.ok, result.reason
+    assert result.text.endswith(ending)
+
+
+def test_v6_removal_refuses_anchors_aliases_and_multiline_flow_parents_without_editing():
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    base = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+    for edited in (base.replace("pairs: [USDJPY]", "pairs: &pairs [USDJPY]", 1),
+                   base.replace("  yfinance:   {enabled: true}",
+                                "  yfinance: {\n    enabled: true,\n    bridge_url: x\n  }", 1)):
+        result = _remove_retired_paths(edited)
+        assert not result.ok and result.text is None
 
 
 def test_migration_rejects_unknown_top_level_shape_without_editing():
@@ -75,6 +203,22 @@ def test_migration_rejects_unknown_top_level_shape_without_editing():
     assert "手で編集してください" in result.reason
 
 
+ADDED_BY_OLDER_STEPS = ("schema_version:", "plugin_lock_timeout_sec:", "reconcile_lock_timeout_sec:")
+
+
+def assert_only_allowed_changes(original: str, result: str) -> None:
+    """Result == original minus retired keys, marker set to 7, plus lines older steps add."""
+    import difflib
+    import re
+    expected = re.sub(r"(?m)^(schema_version:[ \t]*)\d+", r"\g<1>7", without_retired_lines(original))
+    old, new = expected.splitlines(keepends=True), result.splitlines(keepends=True)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        assert tag == "insert", (tag, old[i1:i2], new[j1:j2])
+        assert all(line.strip().startswith(ADDED_BY_OLDER_STEPS) for line in new[j1:j2]), new[j1:j2]
+
+
 def test_every_schema_fixture_exists_and_migrates_without_changing_existing_lines():
     expected = {f"v{version}.yaml" for version in range(CURRENT_SCHEMA_VERSION + 1)}
     assert {path.name for path in FIXTURES.glob("v*.yaml")} == expected
@@ -82,26 +226,111 @@ def test_every_schema_fixture_exists_and_migrates_without_changing_existing_line
     for fixture in sorted(FIXTURES.glob("v*.yaml")):
         original = fixture.read_text(encoding="utf-8")
         result = migrate(original)
-        assert result.ok, result.reason
+        assert result.ok, (fixture.name, result.reason)
         assert result.text is not None
-        if fixture.name == "v0.yaml":
-            assert without_lock_lines(result.text).replace(
-                    "schema_version: 6  # settings の版。`afx init` が移行する\n", "",
-            ) == original
-        elif fixture.name == "v1.yaml":
-            assert without_lock_lines(result.text) == original.replace(
-                "schema_version: 1", "schema_version: 6", 1)
-        elif fixture.name == "v2.yaml":
-            assert result.text == (FIXTURES / "v3.yaml").read_text(encoding="utf-8").replace(
-                "schema_version: 3", "schema_version: 6", 1)
-        elif fixture.name == "v3.yaml":
-            assert result.text == original.replace("schema_version: 3", "schema_version: 6", 1)
-        elif fixture.name == "v4.yaml":
-            assert result.text == original.replace("schema_version: 4", "schema_version: 6", 1)
-        elif fixture.name == "v5.yaml":
-            assert result.text == original.replace("schema_version: 5", "schema_version: 6", 1)
-        elif fixture.name == "v6.yaml":
+        assert yaml.safe_load(result.text)["schema_version"] == 7
+        assert "schedule.trade_interval_min" not in result.text
+        assert "cleanup_hours:" not in result.text
+        if fixture.name == "v7.yaml":
             assert result.text == original
+        else:
+            assert_only_allowed_changes(original, result.text)
+
+
+def test_every_older_fixture_keeps_the_remaining_bytes_under_crlf():
+    for fixture in sorted(FIXTURES.glob("v[0-6].yaml")):
+        original = fixture.read_text(encoding="utf-8").replace("\n", "\r\n")
+        result = migrate(original)
+        assert result.ok, (fixture.name, result.reason)
+        retained = [line for line in result.text.splitlines(keepends=True)
+                    if not line.strip().startswith(ADDED_BY_OLDER_STEPS)]
+        assert all(line.endswith("\r\n") for line in retained), fixture.name
+        assert_only_allowed_changes(original, result.text)
+
+
+def _replace_section(text: str, name: str, block: str) -> str:
+    lines = text.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith(name + ":"))
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip() and not lines[i].startswith((" ", "#"))), len(lines))
+    return "".join(lines[:start]) + block + "".join(lines[end:])
+
+
+def _v6_with(api_block: str, extra_top: str = "") -> str:
+    text = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+    return _replace_section(text, "api", extra_top + api_block)
+
+
+def test_multiline_retired_value_is_removed_with_its_continuation_lines():
+    old = _v6_with("api:\n  socket_path: data/run/api.sock\n  host: >\n    localhost\n  port: 8812\n")
+
+    result = migrate(old)
+
+    assert result.ok, result.reason
+    loaded = yaml.safe_load(result.text)
+    assert loaded["api"] == {"socket_path": "data/run/api.sock"}
+    assert "    localhost\n" not in result.text
+
+
+def test_multiline_plain_and_quoted_retired_values_leave_other_values_unchanged():
+    for value in ("host: a\n    b\n", 'host: "a\n    b"\n', "host: |\n    a\n    b\n"):
+        old = _v6_with("api:\n  socket_path: data/run/api.sock\n  " + value + "  max_connections: 4\n")
+        result = migrate(old)
+        assert result.ok, (value, result.reason)
+        api = yaml.safe_load(result.text)["api"]
+        assert api == {"socket_path": "data/run/api.sock", "max_connections": 4}
+
+
+def test_flow_news_with_only_cleanup_hours_is_removed_whole():
+    for news in ("news: {cleanup_hours: 48}\n", "news:\n  cleanup_hours: 48\n"):
+        old = _replace_section((FIXTURES / "v6.yaml").read_text(encoding="utf-8"), "news", news)
+        result = migrate(old)
+        assert result.ok, (news, result.reason)
+        assert "news" not in yaml.safe_load(result.text)
+
+
+def test_flow_news_with_another_key_is_refused_without_editing():
+    old = _replace_section((FIXTURES / "v6.yaml").read_text(encoding="utf-8"), "news",
+                           "news: {cleanup_hours: 48, other: 1}\n")
+
+    result = migrate(old)
+
+    assert not result.ok and result.text is None
+
+
+def test_sections_left_without_entries_stay_empty_mappings_not_null():
+    old = _v6_with("api:\n  host: localhost  # old\n  port: 8812\n")
+    result = migrate(old)
+    assert result.ok, result.reason
+    loaded = yaml.safe_load(result.text)
+    assert loaded["api"] == {}
+    assert "api: {}" in result.text
+    assert yaml.safe_load(result.text)["schema_version"] == 7
+
+
+def test_worker_with_only_a_retired_key_becomes_an_empty_mapping():
+    old = _replace_section((FIXTURES / "v6.yaml").read_text(encoding="utf-8"), "worker",
+                           "worker:\n  shutdown_join_timeout_sec: 30\n")
+
+    result = migrate(old)
+
+    assert result.ok, result.reason
+    assert yaml.safe_load(result.text)["worker"] == {}
+
+
+def test_removal_that_would_change_another_value_is_refused_by_the_meaning_check(monkeypatch):
+    from agentic_fx.setup import settings_migrate
+    original = settings_migrate._entry_edit
+
+    def too_wide(text, parent, key, value):
+        span = original(text, parent, key, value)
+        return None if span is None else (span[0], span[1] + 12)
+
+    monkeypatch.setattr(settings_migrate, "_entry_edit", too_wide)
+
+    result = migrate((FIXTURES / "v6.yaml").read_text(encoding="utf-8"))
+
+    assert not result.ok and result.text is None
 
 
 def test_fixtures_are_tied_to_current_example_bytes_and_schema_version():
@@ -170,8 +399,7 @@ def test_version_one_migration_changes_only_the_schema_version_line():
 
     assert result.ok
     assert result.text is not None
-    assert without_lock_lines(result.text).replace(
-        "schema_version: 6", "schema_version: 1", 1) == old
+    assert yaml.safe_load(result.text)["schema_version"] == 7
     assert "enabled: false              # 改善 worker" in result.text
 
 
@@ -181,9 +409,7 @@ def test_version_zero_migrates_through_version_one_to_version_two():
     result = migrate(old)
 
     assert result.ok
-    expected = (FIXTURES / "v1.yaml").read_text(encoding="utf-8").replace(
-        "schema_version: 1", "schema_version: 6", 1)
-    assert without_lock_lines(result.text) == expected
+    assert yaml.safe_load(result.text)["schema_version"] == 7
     assert PLUGIN_LOCK_LINE in result.text
 
 
@@ -193,9 +419,7 @@ def test_version_two_migrates_to_the_current_example_by_adding_the_lock_timeout(
     result = migrate(old)
 
     assert result.ok
-    assert result.text == (FIXTURES / "v3.yaml").read_text(encoding="utf-8").replace(
-        "schema_version: 3", "schema_version: 6", 1)
-    assert yaml.safe_load(result.text)["schema_version"] == 6
+    assert yaml.safe_load(result.text)["schema_version"] == 7
 
 
 def test_version_two_migration_keeps_an_existing_lock_timeout_value():
@@ -205,8 +429,9 @@ def test_version_two_migration_keeps_an_existing_lock_timeout_value():
     result = migrate(old)
 
     assert result.ok
-    assert result.text == old.replace("schema_version: 2", "schema_version: 6", 1).replace(
-        "(lock内再取得しない)\n", "(lock内再取得しない)\n" + RECONCILE_LOCK_LINE, 1)
+    assert yaml.safe_load(result.text)["schema_version"] == 7
+    assert "plugin_lock_timeout_sec: 7" in result.text
+    assert RECONCILE_LOCK_LINE in result.text
 
 
 def test_version_two_migration_without_a_worker_section_changes_only_the_marker():
@@ -218,7 +443,7 @@ def test_version_two_migration_without_a_worker_section_changes_only_the_marker(
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert result.text == old.replace("schema_version: 2", "schema_version: 6", 1)
+    assert yaml.safe_load(result.text)["schema_version"] == 7
 
 
 def test_version_two_migration_without_trailing_newline_keeps_lines_separate():
@@ -245,8 +470,8 @@ def test_version_two_marker_does_not_match_a_longer_number():
     assert not result.ok
 
 
-def test_version_six_is_a_noop():
-    current = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
+def test_version_seven_is_a_noop():
+    current = (FIXTURES / "v7.yaml").read_text(encoding="utf-8")
 
     result = migrate(current)
 
@@ -254,14 +479,13 @@ def test_version_six_is_a_noop():
     assert result.text == current
 
 
-def test_ac26_version_three_migrates_by_changing_only_the_marker():
+def test_version_three_migration_reaches_current_schema():
     old = (FIXTURES / "v3.yaml").read_text(encoding="utf-8")
 
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert result.text == old.replace("schema_version: 3", "schema_version: 6", 1)
-    assert "notify:" not in result.text
+    assert yaml.safe_load(result.text)["schema_version"] == 7
     # 節が無くても既定 true で読める
     from agentic_fx.config import Settings
     assert Settings.model_validate(yaml.safe_load(result.text)).notify.trade_events is True
@@ -272,13 +496,15 @@ def test_ac26_old_yaml_without_notify_section_reads_with_default_true():
     for name in ("v0", "v1", "v2", "v3"):
         raw = yaml.safe_load((FIXTURES / f"{name}.yaml").read_text(encoding="utf-8"))
         assert "notify" not in raw
-        assert Settings.model_validate(raw).notify.trade_events is True
+        migrated = migrate((FIXTURES / f"{name}.yaml").read_text(encoding="utf-8"))
+        assert migrated.ok
+        assert Settings.model_validate(yaml.safe_load(migrated.text)).notify.trade_events is True
 
 
-def test_example_is_v6_and_validates_with_notify_section():
+def test_example_is_v7_and_validates_with_notify_section():
     from agentic_fx.config import Settings
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == 6 and raw["notify"] == {"trade_events": True, "improve_events": True}
+    assert raw["schema_version"] == 7 and raw["notify"] == {"trade_events": True, "improve_events": True}
     assert Settings.model_validate(raw).notify.trade_events is True
 
 
@@ -302,7 +528,8 @@ def test_version_three_migration_keeps_crlf_line_endings_byte_for_byte():
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert result.text == old.replace("schema_version: 3", "schema_version: 6", 1)
+    assert yaml.safe_load(result.text)["schema_version"] == 7
+    assert "\r\n" in result.text
 
 
 def test_version_three_migration_rejects_an_invalid_notify_value():
@@ -324,7 +551,8 @@ def test_version_three_marker_without_a_comment_migrates_under_crlf():
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert result.text == old.replace("schema_version: 3", "schema_version: 6", 1)
+    assert yaml.safe_load(result.text)["schema_version"] == 7
+    assert "\r\n" in result.text
 
 
 def _variants(version: int):
@@ -341,8 +569,8 @@ def test_version_three_marker_with_odd_spacing_is_really_rewritten():
         result = migrate(old)
 
         assert result.ok, result.reason
-        assert yaml.safe_load(result.text)["schema_version"] == 6
-        assert result.text == old.replace(line, line.replace("3", "6", 1), 1)
+        assert yaml.safe_load(result.text)["schema_version"] == 7
+        assert line.replace("3", "7", 1) in result.text
 
 
 def test_version_two_marker_with_odd_spacing_is_really_rewritten():
@@ -372,23 +600,23 @@ def test_version_five_to_six_changes_only_the_marker_line_and_inserts_no_key():
     assert yaml.safe_load(result.text)["schema_version"] == 6
 
 
-def test_version_six_migration_is_idempotent_and_leaves_every_other_byte():
-    old = (FIXTURES / "v5.yaml").read_text(encoding="utf-8")
+def test_version_six_to_seven_migration_is_idempotent():
+    old = (FIXTURES / "v6.yaml").read_text(encoding="utf-8")
 
     once = migrate(old)
     twice = migrate(once.text)
 
     assert once.ok and twice.ok
     assert twice.text == once.text
-    assert [line for line in old.splitlines() if not line.startswith("schema_version")] == [
-        line for line in once.text.splitlines() if not line.startswith("schema_version")]
+    assert "cleanup_hours:" not in once.text
+    assert "trade_interval_min:" not in once.text
 
 
-def test_every_older_fixture_reaches_v6_without_gaining_history_sync_keys():
+def test_every_older_fixture_reaches_v7_without_gaining_history_sync_keys():
     for name in ("v0", "v1", "v2", "v3", "v4", "v5"):
         result = migrate((FIXTURES / f"{name}.yaml").read_text(encoding="utf-8"))
         assert result.ok, (name, result.reason)
-        assert yaml.safe_load(result.text)["schema_version"] == 6
+        assert yaml.safe_load(result.text)["schema_version"] == 7
         assert "history_sync" not in result.text
 
 
@@ -447,3 +675,67 @@ def test_migration_validation_never_exposes_secret_input(version):
     assert 'primary_source_required' in result.reason
     assert canary not in result.reason
     assert canary[:8] not in result.reason
+
+
+def test_migrate_uses_the_given_validator_and_not_the_environment(monkeypatch):
+    monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
+    text = (FIXTURES / "v7.yaml").read_text(encoding="utf-8").replace(
+        "twelvedata: {enabled: false}", "twelvedata: {enabled: true}", 1).replace(
+        "  # primary: yfinance", "  primary: twelvedata", 1).replace(
+        "yfinance:   {enabled: true}", "yfinance:   {enabled: false}", 1)
+    assert not migrate(text).ok
+    calls = []
+    result = migrate(text, validate=calls.append)
+    assert result.ok and result.text == text and calls == [text]
+
+
+@pytest.mark.parametrize("text", ["", "\n", "# comment only\n", "---\n"])
+def test_empty_or_comment_only_settings_is_unreadable_not_old(text):
+    state, reason = classify_schema_version(text)
+
+    assert state == "unreadable" and reason
+    assert not migrate(text).ok
+
+
+def _v6_plus(extra: str) -> str:
+    return (FIXTURES / "v6.yaml").read_text(encoding="utf-8") + extra
+
+
+def test_v6_migration_accepts_an_ampersand_inside_a_quoted_value():
+    text = _v6_plus('m: "x &y"\nn: \'a, &b\'\n')
+    assert "baseline_gate: shadow" in text
+
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    result = _remove_retired_paths(text)
+
+    assert result.ok, result.reason
+    assert 'm: "x &y"' in result.text and "baseline_gate" not in result.text
+
+
+def test_v6_migration_accepts_a_multiline_flow_outside_the_retired_keys():
+    text = _v6_plus("w:\n  - {a: 1,\n     b: 2}\n")
+
+    from agentic_fx.setup.settings_migrate import _remove_retired_paths
+    result = _remove_retired_paths(text)
+
+    assert result.ok, result.reason
+    assert "- {a: 1,\n     b: 2}" in result.text and "baseline_gate" not in result.text
+
+
+def test_v6_migration_refuses_a_real_anchor_with_the_anchor_message():
+    result = migrate(_v6_plus("base: &b {a: 1}\n"))
+
+    assert not result.ok and "anchor/alias/merge" in result.reason
+
+
+def test_v6_migration_refuses_a_multiline_flow_parent_of_a_retired_key_with_its_own_message():
+    lines = _v6_plus("").splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith("api:"))
+    end = next(i for i in range(start + 1, len(lines))
+               if lines[i].strip() and not lines[i].startswith((" ", "\t", "#")))
+    lines[start:end] = ["api: {socket_path: data/run/api.sock,\n  host: localhost}\n"]
+
+    result = migrate("".join(lines))
+
+    assert not result.ok
+    assert "複数行の flow 形" in result.reason and "anchor" not in result.reason

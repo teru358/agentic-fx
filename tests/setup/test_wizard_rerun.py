@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -18,6 +19,8 @@ from agentic_fx.store.db import connect
 from tests.setup.wizard_support import (
     NOW, ScriptedWizardIO, fresh_responder, make_deps, make_root, snapshot, LOCK_FILES,
 )
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "settings_examples"
 
 CONSISTENT = {
     "datafeed.yfinance.enabled": False, "datafeed.mt5.enabled": True, "backtest.eval_source": "mt5",
@@ -104,18 +107,20 @@ def test_without_the_typed_yes_nothing_is_written(tmp_path):
 
 def test_a_duplicate_key_stops_the_rerun_and_names_the_lines(tmp_path):
     root, before = installed_root(tmp_path, mutate=lambda text: text + "display_timezone: UTC\n")
-    duplicate_line = len(before.splitlines())
+    lines = before.splitlines()
+    first_line = next(i for i, line in enumerate(lines, 1) if line.startswith("display_timezone:"))
+    duplicate_line = len(lines)
     snap = snapshot(root)
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder(("afx を常駐サービス", ""),
                                                     ("この内容で書き込みます", ("d", "y"))))
     assert run_wizard(root, io, deps) == 1
-    assert "display_timezone が 2 回書かれています" in io.text and f"行 3 と {duplicate_line}" in io.text
+    assert "display_timezone が 2 回書かれています" in io.text and f"行 {first_line} と {duplicate_line}" in io.text
     assert {k: v for k, v in snapshot(root).items() if k in snap} == snap
 
 
 def test_a_settings_file_newer_than_this_afx_is_never_modified(tmp_path):
-    root, before = installed_root(tmp_path, mutate=lambda t: t.replace("schema_version: 6", "schema_version: 99"))
+    root, before = installed_root(tmp_path, mutate=lambda t: t.replace("schema_version: 7", "schema_version: 99"))
     snap = snapshot(root)
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder(("この内容で書き込みます", ("d", "y"))))
@@ -141,20 +146,27 @@ def test_a_shape_the_migration_cannot_place_is_reported_without_writing(tmp_path
 
 
 def test_an_old_version_is_migrated_in_the_same_write_and_shown_in_the_summary(tmp_path):
-    def versionless(text):
-        return "\n".join(line for line in text.splitlines() if not line.startswith("schema_version")) + "\n"
-
-    root, before = installed_root(tmp_path, mutate=versionless)
+    root = make_root(tmp_path)
+    before = (FIXTURES / "v0.yaml").read_text()
+    for old, new in (("yfinance:   {enabled: true}", "yfinance:   {enabled: false}"),
+                     ("mt5:        {enabled: false,", "mt5:        {enabled: true,"),
+                     ('eval_source: "none"', 'eval_source: "mt5"'),
+                     ('base_interval: "1m"', 'base_interval: "5m"'),
+                     ("  enabled: false              # 改善 worker", "  enabled: true               # 改善 worker")):
+        assert old in before, old
+        before = before.replace(old, new, 1)
+    assert "schema_version" not in before
+    (root / "config" / "settings.yaml").write_text(before)
     deps, *_ = make_deps(tmp_path)
-    io = ScriptedWizardIO(responder=fresh_responder(("afx を常駐サービス", ""),
+    io = ScriptedWizardIO(responder=fresh_responder(("設定の移行だけ", "n"),
+                                                    ("afx を常駐サービス", ""),
                                                     ("この内容で書き込みます", ("d", "y"))))
     assert run_wizard(root, io, deps) == 0, io.text
     after = (root / "config" / "settings.yaml").read_text()
-    assert after.startswith("schema_version: 6") or "\nschema_version: 6" in after
-    assert "移行する行" in io.text and "+schema_version: 6" in io.text
-    kept = [line for line in after.splitlines() if not line.startswith("schema_version")]
-    assert kept == before.splitlines()
-    assert len(list((root / "config").glob("settings.yaml.bak-*"))) == 1
+    assert "\nschema_version: 7" in after or after.startswith("schema_version: 7")
+    assert "設定の移行で追加・変更・削除する行:" in io.text and "+schema_version: 7" in io.text
+    backups = list((root / "config").glob("settings.yaml.bak-*"))
+    assert len(backups) == 1 and backups[0].read_text() == before
 
 
 def test_a_multiline_value_that_cannot_be_edited_stops_without_writing(tmp_path):
@@ -355,3 +367,166 @@ def test_a_cache_retention_problem_stops_before_anything_is_written(tmp_path, mo
 def test_the_scheduled_time_is_shown_with_an_offset_not_an_abbreviation(when, zone, expected):
     from agentic_fx.setup.wizard import _format_occurrence
     assert _format_occurrence(when, zone) == expected
+
+
+def _migration_only_run(tmp_path, fixture="v3.yaml", *, patch=None):
+    root = make_root(tmp_path)
+    original = (FIXTURES / fixture).read_text()
+    (root / "config" / "settings.yaml").write_text(original)
+    deps, *_ = make_deps(tmp_path)
+    io = ScriptedWizardIO(responder=lambda prompt: "")
+    if patch:
+        patch()
+    return root, io, deps, original
+
+
+def test_migration_only_records_the_real_starting_version_in_the_activity_log(tmp_path):
+    from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION
+    root, io, deps, _ = _migration_only_run(tmp_path, "v3.yaml")
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    log = (root / "logs" / "activity.log").read_text()
+    assert f"schema_version 3 to {CURRENT_SCHEMA_VERSION}" in log
+    assert "schema_version 6 to 7" not in log
+
+
+def test_an_interrupt_after_the_settings_replacement_reports_the_migrated_state(tmp_path, monkeypatch):
+    class Boom:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def write(self, *args, **kwargs):
+            raise KeyboardInterrupt
+
+    root, io, deps, original = _migration_only_run(
+        tmp_path, "v3.yaml", patch=lambda: monkeypatch.setattr(wizard, "ActivityLog", Boom))
+
+    rc = run_wizard(root, io, deps)
+
+    assert rc != 0
+    assert "確定していないので何も変えていません" not in io.text
+    assert "設定は移行済みです" in io.text and "backup:" in io.text
+    assert (root / "config" / "settings.yaml").read_text() != original
+    assert len(list((root / "config").glob("settings.yaml.bak-*"))) == 1
+
+
+def test_an_interrupt_while_replacing_the_settings_reports_the_write_in_progress(tmp_path, monkeypatch):
+    real = wizard.atomic_write_settings
+    calls = []
+
+    def second_write_interrupts(path, text):
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real(path, text)
+
+    root, io, deps, original = _migration_only_run(
+        tmp_path, "v3.yaml",
+        patch=lambda: monkeypatch.setattr(wizard, "atomic_write_settings", second_write_interrupts))
+
+    rc = run_wizard(root, io, deps)
+
+    assert rc != 0
+    assert "何も変えていません" not in io.text
+    assert "設定の移行の書込み中に止まりました" in io.text and "backup:" in io.text
+    assert (root / "config" / "settings.yaml").read_text() == original
+
+
+def test_an_interrupt_before_the_replacement_keeps_the_nothing_changed_message(tmp_path):
+    root, io, deps, original = _migration_only_run(tmp_path, "v3.yaml")
+    io.responder = lambda prompt: (_ for _ in ()).throw(KeyboardInterrupt) if "この移行を書き込みますか" in prompt else ""
+
+    rc = run_wizard(root, io, deps)
+
+    assert rc != 0
+    assert "何も変えていません" in io.text
+    assert (root / "config" / "settings.yaml").read_text() == original
+
+
+def _twelvedata_primary(text):
+    return text.replace("twelvedata: {enabled: false}", "twelvedata: {enabled: true}", 1).replace(
+        "  # primary: yfinance", "  primary: twelvedata", 1).replace(
+        "yfinance:   {enabled: true}", "yfinance:   {enabled: false}", 1)
+
+
+def test_migration_only_does_not_need_the_twelvedata_key_in_the_shell(tmp_path, monkeypatch):
+    monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
+    root = make_root(tmp_path)
+    original = _twelvedata_primary((FIXTURES / "v6.yaml").read_text())
+    assert "primary: twelvedata" in original and "twelvedata: {enabled: true}" in original
+    (root / "config" / "settings.yaml").write_text(original)
+    deps, *_ = make_deps(tmp_path)
+    io = ScriptedWizardIO(responder=lambda prompt: "")
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    assert "primary_source_unusable" not in io.text
+    assert "\nschema_version: 7" in (root / "config" / "settings.yaml").read_text()
+
+
+def test_migration_only_backup_keeps_the_original_mode(tmp_path):
+    root, io, deps, original = _migration_only_run(tmp_path, "v3.yaml")
+    (root / "config" / "settings.yaml").chmod(0o600)
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    backups = list((root / "config").glob("settings.yaml.bak-*"))
+    assert len(backups) == 1
+    assert backups[0].stat().st_mode & 0o777 == 0o600
+
+
+def test_migration_only_refuses_a_symlinked_settings_without_leaving_a_backup(tmp_path):
+    root, io, deps, original = _migration_only_run(tmp_path, "v3.yaml")
+    settings = root / "config" / "settings.yaml"
+    real = tmp_path / "real-settings.yaml"
+    real.write_text(original)
+    real.chmod(0o600)
+    settings.unlink()
+    settings.symlink_to(real)
+
+    run_wizard(root, io, deps)
+
+    assert list((root / "config").glob("settings.yaml.bak-*")) == []
+    assert settings.is_symlink() and real.read_text() == original
+
+
+def test_migration_only_prompt_shows_the_default_marker_once(tmp_path):
+    root, io, deps, _ = _migration_only_run(tmp_path, "v3.yaml")
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    prompts = io.asked_with("設定の移行だけ行う")
+    assert len(prompts) == 1 and prompts[0].count("[Y/n]") == 1
+
+
+def test_an_activity_log_failure_after_the_replacement_is_reported_as_a_record_failure(tmp_path, monkeypatch):
+    class Broken:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def write(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    root, io, deps, original = _migration_only_run(
+        tmp_path, "v3.yaml", patch=lambda: monkeypatch.setattr(wizard, "ActivityLog", Broken))
+
+    rc = run_wizard(root, io, deps)
+
+    assert "設定の移行中に失敗しました" not in io.text
+    assert "移行は完了しました" in io.text and "記録に失敗" in io.text
+    assert (root / "config" / "settings.yaml").read_text() != original
+    assert rc == 0
+
+
+def test_a_rerun_backup_keeps_the_original_mode(tmp_path):
+    root, before = installed_root(tmp_path)
+    (root / "config" / "settings.yaml").chmod(0o600)
+    deps, *_ = make_deps(tmp_path)
+    io = ScriptedWizardIO(responder=fresh_responder(("表示タイムゾーン (例", "UTC")))
+
+    assert run_wizard(root, io, deps) == 0, io.text
+
+    backups = list((root / "config").glob("settings.yaml.bak-*"))
+    assert len(backups) == 1 and backups[0].stat().st_mode & 0o777 == 0o600
+    assert (root / "config" / "settings.yaml").stat().st_mode & 0o777 == 0o600
