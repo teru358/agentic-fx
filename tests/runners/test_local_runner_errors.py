@@ -213,3 +213,29 @@ def test_close_method_exists():
     runner.close()
 
 
+
+
+def test_transient_connection_retries_without_extra_turn():
+    calls = {"n": 0, "waits": []}
+    good = {"role": "assistant", "content": '{"action": "hold"}'}
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("offline", request=request)
+        return httpx.Response(200, json={"choices": [{"message": good}]})
+    runner = LocalRunner(base_url="http://test/v1", model="m",
+                         registry=ToolRegistry(), transport=httpx.MockTransport(handler),
+                         sleep_fn=calls["waits"].append)
+    result = runner.run(_mission(max_turns=1))
+    assert result.status == "completed"
+    assert calls["n"] == 2
+    assert calls["waits"] == [2]
+
+
+def test_invalid_url_keeps_existing_exception_behavior():
+    runner = LocalRunner(base_url="http://[", model="m", registry=ToolRegistry())
+    try:
+        result = runner.run(_mission())
+    except httpx.InvalidURL:
+        return
+    assert result.status == "failed"
