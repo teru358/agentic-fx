@@ -229,6 +229,11 @@ def run_check(root: Path, *, unit_env: bool = False) -> CheckReport:
         settings = load_settings_text(text)
     except ConfigError as exc:
         return _report(_config_findings(exc))
+    except FileNotFoundError:
+        return _report([Finding("settings_invalid", f"settings file not found: {root / 'config' / 'settings.yaml'}")])
+    except UnicodeError:
+        return _report([Finding("settings_invalid",
+                                f"settings file is not valid UTF-8: {root / 'config' / 'settings.yaml'}")])
     except Exception as exc:  # noqa: BLE001 - 読めない設定は fatal として一覧に出す
         return _report([Finding("settings_invalid", type(exc).__name__)])
     findings: list[Finding] = []

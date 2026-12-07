@@ -700,3 +700,19 @@ def test_non_utf8_settings_is_a_settings_invalid_finding(tmp_path):
     (tmp_path / "config" / "settings.yaml").write_bytes(b"display_timezone: \xff\xfe\n")
 
     assert run_check(tmp_path).fatal == ["settings_invalid"]
+
+
+def test_a_missing_settings_file_is_reported_with_its_path(tmp_path):
+    report = run_check(tmp_path)
+
+    assert report.fatal == ["settings_invalid"]
+    assert str(tmp_path / "config" / "settings.yaml") in report.messages["settings_invalid"]
+
+
+def test_non_utf8_settings_finding_names_the_path(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_bytes(b"display_timezone: \xff\xfe\n")
+
+    report = run_check(tmp_path)
+
+    assert str(tmp_path / "config" / "settings.yaml") in report.messages["settings_invalid"]
