@@ -17,7 +17,7 @@ from tests.test_cli_surface_integration import _CTL_GRAMMAR
 BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not installed")
 
-FORBIDDEN_WORDS = {"approvals", "reconf", "verify-backend", "stop", "help"}
+FORBIDDEN_WORDS = {"approvals", "reconf", "verify-backend", "stop"}
 
 
 def _script() -> str:
@@ -25,9 +25,13 @@ def _script() -> str:
 
 
 def _help_choices(argv: list[str], capsys) -> set[str]:
-    with pytest.raises(SystemExit) as exited:
-        entry.main([*argv, "--help"])
-    assert exited.value.code == 0
+    if not argv:
+        # 通常 help は subcommand 一覧を隠す。一覧は全件 help に出る。
+        assert entry.main(["help", "all"]) == 0
+    else:
+        with pytest.raises(SystemExit) as exited:
+            entry.main([*argv, "--help"])
+        assert exited.value.code == 0
     usage = capsys.readouterr().out.split("\n\n", 1)[0]
     found = re.search(r"\{([^}]*)\}", usage)
     assert found, usage
@@ -153,6 +157,8 @@ def test_no_planned_private_alias_or_retired_word_is_a_candidate():
     for key, words in table.items():
         assert not FORBIDDEN_WORDS & set(words), (key, words)
     assert "improve" not in table[()]
+    assert "help" in table[()] and "help" in table[("ctl",)]
+    assert "help" in _script()
     assert "retry" not in table[("ctl",)]
     assert "retry" in table[("ctl", "approval")]
     assert "reconfigure" not in table[("ops", "bot")]

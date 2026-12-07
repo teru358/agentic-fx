@@ -444,7 +444,7 @@ def _accepted_then_running():
     return replies + [_ok({"id": JOB, "kind": "ask", "state": "running"})] * 5000
 
 
-@pytest.mark.parametrize("op,limit", [(["ask", "q"], 905.0), (["improve"], 45.0)])
+@pytest.mark.parametrize("op,limit", [(["ask", "q"], 905.0)])
 def test_poll_waits_at_the_interval_until_the_limit(tmp_path, op, limit):
     clock = _Clock()
     api = _StubApi(tmp_path, _accepted_then_running())
@@ -474,7 +474,7 @@ def test_failed_job_is_rc1(tmp_path):
                               _ok({"id": JOB, "state": "failed", "result_code": "mission_busy"})])
     runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
     with pytest.raises(client.ClientError) as caught:
-        runner.run(client.parse(["improve"]))
+        runner.run(client.parse(["ask", "q"]))
     assert caught.value.rc == 1
     assert "mission が実行中" in caught.value.message
 
@@ -1125,3 +1125,22 @@ def test_lock_holder_on_a_device_number_that_differs_from_stat_is_found_by_its_f
     finally:
         _stop(holder)
         _stop(bystander)
+
+
+# ---------------------------------------------------------------- 次の入口の案内
+
+def test_status_points_a_latched_kill_switch_to_the_reset_command_only_while_latched():
+    latched = client.format_status({"kill_switch": {
+        "latched": True, "generation": 3, "latched_at": "2026-11-18T01:00:00+00:00"}})
+    line = next(row for row in latched.splitlines() if row.startswith("kill switch: LATCHED"))
+    assert line.endswith("(`afx ctl killswitch reset` で解除手順を表示)")
+    assert "gen=3" in line
+    free = client.format_status({"kill_switch": {"latched": False}})
+    assert "kill switch: ok" in free.splitlines()[0]
+    assert "解除手順" not in free
+
+
+def test_status_reconcile_guidance_names_the_approver_entry():
+    text = client.format_status({"kill_switch": {"latched": True, "generation": 1,
+                                                "reconcile_required": True}})
+    assert "`afx ctl --as approver killswitch reconcile` で確認" in text

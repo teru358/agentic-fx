@@ -1,15 +1,10 @@
-"""`afx improve …` は 1 リリースだけ残る廃止名: 案内を 1 回出して rc 2、何にも触れない。"""
+"""廃止した `afx improve …` は特別な案内を持たず、普通の argparse の使い方エラーになる。"""
 from __future__ import annotations
-
-import importlib.metadata
 
 import pytest
 
 from agentic_fx.entry import main
 from tests.fixtures.fs_tree import tree_snapshot
-
-MESSAGE = ("afx improve verify-backend は廃止されました。afx check backend --backend <name> "
-           "[--provider chatgpt] を使ってください。")
 
 IMPROVE_SHAPES = [
     ["improve"],
@@ -49,55 +44,25 @@ def _forbid_everything(monkeypatch):
 
 @pytest.mark.parametrize("daemon", [0, 1, 2])
 @pytest.mark.parametrize("argv", IMPROVE_SHAPES, ids=lambda argv: " ".join(argv))
-def test_every_improve_shape_prints_the_notice_once_and_touches_nothing(
+def test_every_improve_shape_is_an_argparse_error_and_touches_nothing(
         root, monkeypatch, capsys, argv, daemon):
     touched = _forbid_everything(monkeypatch)
     before = tree_snapshot(root)
 
-    assert main(["--daemon"] * daemon + argv) == 2
+    with pytest.raises(SystemExit) as exc:
+        main(["--daemon"] * daemon + argv)
 
+    assert exc.value.code == 2
     captured = capsys.readouterr()
-    assert captured.err == MESSAGE + "\n"
+    assert "invalid choice: 'improve'" in captured.err
+    assert "廃止されました" not in captured.err
     assert captured.out == ""
     assert touched == []
     assert tree_snapshot(root) == before
     assert not (root / "data").exists()
 
 
-def test_the_improve_notice_ends_with_the_removal_release(monkeypatch, root, capsys):
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", lambda _name: "0.2.9")
-    assert main(["improve"]) == 2
-    assert capsys.readouterr().err == MESSAGE + "\n"
-
-
-@pytest.mark.parametrize("argv", [["improve"], ["improve", "verify-backend", "--backend", "local"]])
-def test_after_the_removal_release_improve_is_a_plain_argparse_error(root, monkeypatch, capsys, argv):
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", lambda _name: "0.3.0")
-    touched = _forbid_everything(monkeypatch)
-    with pytest.raises(SystemExit) as exc:
-        main(argv)
-    assert exc.value.code == 2
-    assert touched == []
-    err = capsys.readouterr().err
-    assert "廃止されました" not in err and "invalid choice: 'improve'" in err
-
-
-def test_an_uninstalled_package_cannot_prove_expiry_so_the_notice_stays(root, monkeypatch, capsys):
-    def missing(_name):
-        raise importlib.metadata.PackageNotFoundError("agentic-fx")
-
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", missing)
-    touched = _forbid_everything(monkeypatch)
-    assert main(["improve", "verify-backend", "--backend", "local"]) == 2
-    assert capsys.readouterr().err == MESSAGE + "\n"
-    assert touched == []
-
-
-def test_an_uninstalled_package_does_not_break_commands_unrelated_to_improve(root, monkeypatch, capsys):
-    def missing(_name):
-        raise importlib.metadata.PackageNotFoundError("agentic-fx")
-
-    monkeypatch.setattr("agentic_fx.entry.importlib.metadata.version", missing)
+def test_check_backend_replaces_the_removed_entry(root, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["check", "backend"])
     assert exc.value.code == 2

@@ -54,7 +54,10 @@ related: [rd-b4-holdout-removal-full-period-floor]
 
 ## 修正内容
 
+- B2a: 旧入口 `afx improve` と旧語順 `afx ops <verb> <feature>` を削除し、`reconf` は parser の別名に。通常 help を記録から生成し `afx --help`・`afx help`・`afx ctl help` を同じ通常 help、`help all` を全件に。ctl の help は root 解決の前に答える。kill switch 解除後の案内に次の入口。`afx ctl improve` は受理で返り `afx ctl jobs get <id>` を案内。運用文書を通常 help と help all に合わせ、screen 前提の仮運用文書を archive へ。
+
 ## 経緯
 
 - 2026-12-05: 起票。
 - 2026-12-06: 状態: 実装中 — 設計 C3 (sol r1・opus r2・sol r3) を利用者承認。B2a (D09・C23・improve の受理で返る) と B2b (D10・C27・版 7 の移行・起動時の版検査・移行だけの init) に分けて実装。吸収した 8 件のうち help-and-settings-example-two-tier と ctl-improve-return-on-accept を含め、残り 6 件は外す (各チケットに理由と移管先)。kill switch 作動通知は変えない (2026-11-13 裁定 R2)
+- 2026-12-06: B2a 完了 (codex r1 → /code-review high r2 → codex 閉鎖、判定緑)。B2b は実装・レビュー中。

@@ -735,8 +735,10 @@ def test_unfinished_reset_marker_is_shown_at_startup_and_in_splash(tmp_path):
     try:
         assert app.state.load().kill_switch_latched is True  # 起動は拒否しない
         assert "killswitch reconcile" in build_splash(app)
+        assert "`afx ctl --as approver killswitch reconcile`" in build_splash(app)
         log = (tmp_path / "logs" / "activity.log").read_text()
         assert "kill_switch_reconcile_required" in log
+        assert "`afx ctl --as approver killswitch reconcile`" in log
     finally:
         app.conn_core.close()
 

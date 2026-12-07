@@ -37,7 +37,7 @@ from agentic_fx.datafeed import guidance_text
 from agentic_fx.datafeed.resume_reply import OUTCOMES, resume_reply
 from agentic_fx.core.kill_switch_words import KILL_SWITCH_RESET_WARNING
 from agentic_fx.core.display_time import (
-    PRECISION_MINUTE, PRECISION_SECOND, TIME_FIELDS, convert_activity_line,
+    PRECISION_SECOND, TIME_FIELDS, convert_activity_line,
     convert_log_line, convert_or_raw, display_header, effective_tz_name)
 from agentic_fx.display_tz import region_name_warning
 from agentic_fx.core.econ_window import FRESHNESS_UNKNOWN, FRESHNESS_VALUES
@@ -47,7 +47,7 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.ops import reevaluation_view
 from agentic_fx.plugin import base_identity, history_reasons
 from agentic_fx.loops.approval_facts import display_text
-from agentic_fx.cli_surface import render_ctl_help
+from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_usage_error, render_daily_help
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
@@ -69,14 +69,13 @@ _UCRED = struct.Struct("3i")
 _HTTP_TIMEOUT = 15.0
 _POLL_INTERVAL = 0.25
 # job の poll 上限。server 側の job deadline に少し足した値 (待ちを無期限にしない)。
-_POLL_LIMITS = {"approve": 45.0, "reject": 45.0, "retry": 45.0, "improve": 45.0,
-                "ask": 905.0}
+_POLL_LIMITS = {"approve": 45.0, "reject": 45.0, "retry": 45.0, "ask": 905.0}
 _TEXT_LIMIT = 2000
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 _INCIDENT = re.compile(r"[0-9a-f]{1,32}")
 
 def _usage() -> str:
-    return render_ctl_help()
+    return render_ctl_usage_error()
 
 STOP_GUIDANCE = ("afx ctl は stop を送りません。サービスを止めるには "
                  "`systemctl --user stop <unit>` (SIGTERM) を使ってください")
@@ -780,7 +779,8 @@ def format_status(data: dict) -> str:
     kill = data.get("kill_switch") if isinstance(data.get("kill_switch"), dict) else {}
     if kill.get("latched") is True:
         ks = (f"LATCHED gen={_ident(kill.get('generation'))} "
-              f"since={_when(kill.get('latched_at'), tz)}")
+              f"since={_when(kill.get('latched_at'), tz)} "
+              "(`afx ctl killswitch reset` で解除手順を表示)")
     else:
         ks = "ok"
     mission = data.get("mission")
@@ -796,7 +796,7 @@ def format_status(data: dict) -> str:
              f"直近 mission: {last}"]
     if kill.get("reconcile_required") is True:
         lines.append("kill switch: 解除の途中で止まった印あり "
-                     "(`afx ctl killswitch reconcile` で確認)")
+                     "(`afx ctl --as approver killswitch reconcile` で確認)")
     health = data.get("health") if isinstance(data.get("health"), dict) else {}
     if health.get("latched") is True:
         lines.append(f"health: LATCHED (failures {_num(health.get('failures'))})")
@@ -1114,8 +1114,10 @@ def parse(tokens: list[str]) -> Op:
         raise ClientError(RC_USAGE, _usage())
     cmd, args = tokens[0], tokens[1:]
     n = len(args)
-    if cmd == "help" and n == 0:
+    if cmd in ("help", "-h", "--help") and n == 0:
         return Op("help", [])
+    if cmd == "help" and args == ["all"]:
+        return Op("help_all", [])
     if cmd == "stop":
         return Op("stop", [])
     if cmd in ("status", "whoami") and n == 0:
@@ -1312,12 +1314,15 @@ class Runner:
             alias = by_alias.get(op.via_alias)
             old = f"afx ctl {op.via_alias}"
             if alias is None:
-                self.warn(f"`{old}` は旧名です。`afx ctl help` で正式名を確かめてください。")
+                self.warn(f"`{old}` は旧名です。`afx ctl help all` で正式名を確かめてください。")
             else:
                 canonical = alias.canonical_usage.split(" <", 1)[0]
                 self.warn(f"`{old}` は旧名です。`{canonical}` を使ってください。")
         if op.name == "help":
-            self.say(_usage())
+            self.say(render_daily_help())
+            return RC_OK
+        if op.name == "help_all":
+            self.say(render_ctl_help())
             return RC_OK
         if op.name == "stop":
             raise ClientError(RC_USAGE, STOP_GUIDANCE)
@@ -1442,21 +1447,8 @@ class Runner:
 
     def _op_improve(self, duration_sec: int | None = None, max_runs: int | None = None,
                     comment: str | None = None, *, terminal) -> int:
-        if duration_sec is not None or max_runs is not None:
-            return self._improve_repeat(duration_sec, max_runs, comment)
-        reply = self._post("/v1/improve/runs",
-                           {"comment": comment} if comment is not None else None,
-                           idempotent=True)
-        job = self._accepted(reply, "improve")
-        if job is None:
-            return RC_FAILED
-        result = job.get("result") if isinstance(job.get("result"), dict) else {}
-        self.say(f"improve mission #{_ident(result.get('mission_id'))} を起動しました")
-        return RC_OK
-
-    def _improve_repeat(self, duration_sec: int | None, max_runs: int | None,
-                        comment: str | None) -> int:
-        """繰り返し job は受理で返る。受理後の待ちは表示のためだけで、rc には効かない。"""
+        """受理の応答と job id を確かめた時点で返る。経過は `afx ctl jobs get` で見る。"""
+        repeat = duration_sec is not None or max_runs is not None
         body: dict = {}
         if duration_sec is not None:
             body["duration_sec"] = duration_sec
@@ -1464,55 +1456,26 @@ class Runner:
             body["max_runs"] = max_runs
         if comment is not None:
             body["comment"] = comment
-        reply = self._post("/v1/improve/runs", body, idempotent=True)
+        reply = self._post("/v1/improve/runs", body or None, idempotent=True)
+        job_id = self._accepted_without_waiting(reply)
+        if not repeat:
+            return RC_OK
+        span = _span_text(duration_sec if duration_sec is not None else ir.MAX_DURATION_SEC)
+        self.say("improve を繰り返します: "
+                 f"期限 {span} 後、最大 {max_runs or ir.MAX_RUNS} 回"
+                 + ("、一時指示あり" if comment is not None else ""))
+        self._improve_footer(job_id)
+        return RC_OK
+
+    def _accepted_without_waiting(self, reply: Reply) -> str:
+        """improve の受理: 応答と job id を確かめたら待たずに返す。"""
         if reply.data is None:
             raise _fail(reply)
         job_id = reply.data.get("job_id")
         if not isinstance(job_id, str) or _JOB_ID.fullmatch(job_id) is None:
             raise ClientError(RC_FAILED, "daemon の応答を解釈できません (job id)")
-        state = reply.data.get("state")
-        self.say(f"job {job_id} を受理しました")
-        span = _span_text(duration_sec if duration_sec is not None else ir.MAX_DURATION_SEC)
-        give_up = self.monotonic() + _POLL_LIMITS["improve"]
-        header = launched = False
-        try:
-            while True:
-                job = self._get(f"/v1/jobs/{job_id}")
-                state = job.get("state")
-                result = job.get("result") if isinstance(job.get("result"), dict) else {}
-                if not header:
-                    header = True
-                    shown_runs = result.get("max_runs")
-                    self.say(
-                        "improve を繰り返します: "
-                        f"期限 {_format_deadline(result.get('deadline_at'), _tz_of(job))} ({span})、"
-                        f"最大 {shown_runs if type(shown_runs) is int else (max_runs or ir.MAX_RUNS)} 回"
-                        + ("、一時指示あり" if comment is not None else ""))
-                runs, mission_id = result.get("runs"), result.get("mission_id")
-                # 1 回目が始まったかは回数で決める。mission_id は表示にだけ使う
-                # (mission が作られる前に失敗した回も 1 回と数える)。
-                started = type(runs) is int and runs >= 1
-                if started and not launched:
-                    launched = True
-                    self.say(f"1 回目 mission #{mission_id} を起動しました"
-                             if type(mission_id) is int else "1 回目を起動しました")
-                if state in _TERMINAL_JOB_STATES:
-                    self.say(_improve_end_text(job_id, job))
-                    return RC_OK
-                if started:
-                    self._improve_footer(job_id)
-                    return RC_OK
-                if self.monotonic() >= give_up:
-                    self.say("週次の slot が空くのを待っています。1 回目は空き次第始まります")
-                    self._improve_footer(job_id)
-                    return RC_OK
-                self.sleep(_POLL_INTERVAL)
-        except KeyboardInterrupt:
-            self.say(interrupt_notice(job_id, state))
-            raise
-        except ClientError:
-            self.say(interrupt_notice(job_id, state, lost=True))
-            raise
+        self.say(f"job {job_id} を受理しました。状態は `afx ctl jobs get {job_id}`")
+        return job_id
 
     def _improve_footer(self, job_id: str) -> None:
         self.say("各 mission の開始・終了は通知に出ます。止める: "
@@ -2055,39 +2018,6 @@ def _repeat_span(minutes: int) -> str:
     return f"{hours}h{minutes:02d}m" if hours > 0 else f"{minutes}m"
 
 
-def _format_deadline(value, tz: str = "UTC") -> str:
-    """wire の ISO-8601 を表示 tz の分精度にする。naive は UTC とみなす。
-    読めなければ無害化して返す。"""
-    if isinstance(value, str):
-        try:
-            moment = datetime.fromisoformat(value)
-        except ValueError:
-            return display_text(value)
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        return convert_or_raw(moment, tz, PRECISION_MINUTE, raw=display_text(value),
-                              utc_fallback=True)
-    return display_text(value)
-
-
-def _improve_end_text(job_id: str, job: dict) -> str:
-    """受理後に終端した繰り返し job の理由。rc は 0 のまま (job を作った後なので)。"""
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
-    state = job.get("state")
-    runs = result.get("runs")
-    done_runs = f" (実施 {runs} 回)" if type(runs) is int else ""
-    if state == "done":
-        reason = result.get("stop_reason")
-        text = _STOP_REASON_TEXT.get(reason, f"終了しました ({display_text(reason)})")
-        return f"job {job_id}: {text}{done_runs}"
-    if state == "shutdown":
-        return f"job {job_id}: {_STOP_REASON_TEXT['shutdown']}{done_runs}"
-    code = job.get("result_code")
-    why = (MESSAGES[code] if code == "unavailable"
-           else error_text(code if isinstance(code, str) else None))
-    return f"job {job_id}: improve を続けられませんでした: {why}{done_runs}"
-
-
 def _kill_switch(status: dict) -> dict:
     # 形の崩れた応答は「ラッチ無し」として読む (表示側で traceback にしない)。
     kill = status.get("kill_switch")
@@ -2129,6 +2059,15 @@ def _split_principal(argv: list[str]) -> tuple[Principal, list[str]]:
     return principal, rest
 
 
+def is_help_request(tokens: list[str]) -> bool:
+    """help / help all を引く引数か。daemon にも settings にも触れず、失敗は False。"""
+    try:
+        _, rest = _split_principal(tokens)
+        return bool(rest) and parse(rest).name in ("help", "help_all")
+    except Exception:
+        return False
+
+
 def _is_terminal(stream: TextIO) -> bool:
     try:
         return stream.isatty()
@@ -2150,7 +2089,7 @@ def main(argv: list[str], *, root: Path, stdin: TextIO | None = None,
             return _interactive(root, principal, uid=uid, stdin=stdin, stdout=stdout,
                                 stderr=stderr, sleep=sleep)
         op = parse(tokens)
-        api = ApiClient(root, principal, uid=uid) if op.name not in ("help", "stop") else None
+        api = ApiClient(root, principal, uid=uid) if op.name not in ("help", "help_all", "stop") else None
         return Runner(api, stdin=stdin, stdout=stdout, stderr=stderr, sleep=sleep).run(op)
     except ClientError as err:
         print(f"afx ctl: {err.message}", file=stderr, flush=True)
@@ -2164,7 +2103,7 @@ def _interactive(root: Path, principal: Principal, *, uid, stdin, stdout, stderr
     """``afx ctl>``。approver 操作は 1 回ごとに端末で確認する (まとめて許可しない)。"""
     api = ApiClient(root, principal, uid=uid)
     runner = Runner(api, stdin=stdin, stdout=stdout, stderr=stderr, sleep=sleep)
-    print(f"afx ctl ({principal.value})。help で一覧、exit で終了", file=stdout, flush=True)
+    print(f"afx ctl ({principal.value})。{CTL_BANNER_HINT}", file=stdout, flush=True)
     while True:
         print("afx ctl> ", end="", file=stdout, flush=True)
         try:
