@@ -764,7 +764,6 @@ class Settings(_Strict):
         raw_decision = resolved_datafeed.get("decision_timeframes", ["1h"])
         if isinstance(raw_decision, list) and len(raw_decision) == 1:
             decision = [canonical_interval(raw_decision[0])]
-            schedule = values.get("schedule")
             if "primary_intervals" in datafeed:
                 raw_primary = datafeed["primary_intervals"]
                 if not isinstance(raw_primary, list):
