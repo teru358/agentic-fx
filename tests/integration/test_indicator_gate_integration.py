@@ -356,19 +356,14 @@ def _payload(conn, approval_id):
     return json.loads(row["payload_json"])
 
 
-def _with_mode(mode):
-    return SETTINGS.model_copy(update={"improve": SETTINGS.improve.model_copy(
-        update={"indicator_duplicate_mode": mode})})
-
-
 @needs_sandbox
-def test_approve_in_warn_mode_adds_the_duplicate_warning_after_a_twin_was_deployed(human):
+def test_approve_adds_the_duplicate_warning_after_a_twin_was_deployed(human):
     approval_id = human.submit("cand", RATIO)
     payload = _payload(human.conn, approval_id)
     assert payload["gate_warnings"] == [] and payload["fixture_timeframe"] == "1h"
     human.deploy("twin", RATIO)
     updated = switch._rejudge_indicator_at_approval(
-        human.conn, approval_id, payload, settings=_with_mode("warn"),
+        human.conn, approval_id, payload, settings=SETTINGS,
         plugins_root=human.plugins)
     assert "duplicate_at_approve" in updated["gate_warnings"]
     assert updated["similar_to"][0] == {"name": "twin", "column": "value", "kind": "duplicate"}
@@ -378,12 +373,12 @@ def test_approve_in_warn_mode_adds_the_duplicate_warning_after_a_twin_was_deploy
 
 
 @needs_sandbox
-def test_approve_in_enforce_mode_only_warns_about_a_twin_deployed_after_submission(human):
-    approval_id = human.submit("cand", RATIO, settings=_with_mode("enforce"))
+def test_approve_only_warns_about_a_twin_deployed_after_submission(human):
+    approval_id = human.submit("cand", RATIO, settings=SETTINGS)
     human.deploy("twin", RATIO)
     payload = _payload(human.conn, approval_id)
     updated = switch._rejudge_indicator_at_approval(
-        human.conn, approval_id, payload, settings=_with_mode("enforce"),
+        human.conn, approval_id, payload, settings=SETTINGS,
         plugins_root=human.plugins)
     assert "duplicate_at_approve" in updated["gate_warnings"]
     row = human.conn.execute("SELECT status FROM approval_requests WHERE id=?",
@@ -392,12 +387,12 @@ def test_approve_in_enforce_mode_only_warns_about_a_twin_deployed_after_submissi
 
 
 @needs_sandbox
-def test_approve_in_enforce_mode_also_only_warns_about_a_monotone_twin(human):
-    approval_id = human.submit("cand", RATIO, settings=_with_mode("enforce"))
+def test_approve_also_only_warns_about_a_monotone_twin(human):
+    approval_id = human.submit("cand", RATIO, settings=SETTINGS)
     human.deploy("stretched", AFFINE)
     payload = _payload(human.conn, approval_id)
     updated = switch._rejudge_indicator_at_approval(
-        human.conn, approval_id, payload, settings=_with_mode("enforce"),
+        human.conn, approval_id, payload, settings=SETTINGS,
         plugins_root=human.plugins)
     assert "duplicate_at_approve" in updated["gate_warnings"]
 
@@ -410,13 +405,13 @@ def test_approve_without_a_new_twin_leaves_the_payload_and_builds_nothing_twice(
     payload = _payload(human.conn, approval_id)
     opened.clear()
     again = switch._rejudge_indicator_at_approval(
-        human.conn, approval_id, payload, settings=_with_mode("warn"),
+        human.conn, approval_id, payload, settings=SETTINGS,
         plugins_root=human.plugins)
     assert again == payload
     assert opened == ["unrelated"]
     opened.clear()
     switch._rejudge_indicator_at_approval(
-        human.conn, approval_id, payload, settings=_with_mode("warn"),
+        human.conn, approval_id, payload, settings=SETTINGS,
         plugins_root=human.plugins)
     assert opened == []
 
