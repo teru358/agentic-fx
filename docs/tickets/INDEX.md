@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 97 件。完了分は closed/。
 
-## 実装中 (5)
+## 実装中 (6)
 
 ### 不具合 (2)
 
@@ -19,6 +19,12 @@
 | [strategy-attribution-and-shadow-evaluation](open/strategy-attribution-and-shadow-evaluation.md) | 中 | 2026-10-16 | 戦略ごとの帰属と影の評価 (共有建玉のまま戦略別の成績を出す) |
 | [weekly-improve-rebacktests-deployed-strategies](open/weekly-improve-rebacktests-deployed-strategies.md) | 中 | 2026-10-25 | 週次改善の冒頭で稼働中の戦略を再 backtest し、成績を改善の方向性の材料にする |
 | [weekly-plugin-inventory-notice](open/weekly-plugin-inventory-notice.md) | 中 | 2026-10-29 | 週次の棚卸し: 未使用の指標と成績の悪い戦略を停止の提案として通知する |
+
+### 保守 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 
 ## 実装待ち (3)
 
@@ -57,7 +63,7 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (84)
+## 設計待ち (83)
 
 ### 不具合 (40)
 
@@ -127,12 +133,11 @@
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 
-### 保守 (26)
+### 保守 (25)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
-| [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b8-paper-dd-record-only](open/rd-b8-paper-dd-record-only.md) | 高 | 2026-12-05 | paper DD の記録専用化と解除整理 |
 | [rd-b9-data-outage-protection-replay](open/rd-b9-data-outage-protection-replay.md) | 高 | 2026-12-05 | データ停止・保護再生の統合 |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
