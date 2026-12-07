@@ -41,30 +41,35 @@ _MAX_REASON_CHARS = 500
 _TRANSIENT_RETRY_DELAYS = (2, 5)
 
 
+def _transient_kind_of_response(response: httpx.Response) -> str | None:
+    """応答 (status 不問) の一時失敗判定。context 超過が先、次に 502/503/504、
+    最後に error.message の `model unloaded`。"""
+    body = response.content
+    if len(body) <= _MAX_ERROR_BODY_BYTES:
+        try:
+            obj = json.loads(body)
+            err = obj.get("error") if isinstance(obj, dict) else None
+            if isinstance(err, dict) and err.get("type") == _CTX_EXCEEDED_TYPE:
+                return None
+        except ValueError:
+            pass
+    if response.status_code in (502, 503, 504):
+        return f"http_{response.status_code}"
+    if len(body) <= _MAX_ERROR_BODY_BYTES:
+        try:
+            obj = json.loads(body)
+            err = obj.get("error") if isinstance(obj, dict) else None
+            msg = err.get("message") if isinstance(err, dict) else None
+            if isinstance(msg, str) and "model unloaded" in msg.lower():
+                return "model_unloaded"
+        except ValueError:
+            pass
+    return None
+
+
 def _transient_kind(exc_or_resp: object) -> str | None:
     if isinstance(exc_or_resp, httpx.HTTPStatusError):
-        response = exc_or_resp.response
-        body = response.content
-        if len(body) <= _MAX_ERROR_BODY_BYTES:
-            try:
-                obj = json.loads(body)
-                err = obj.get("error") if isinstance(obj, dict) else None
-                if isinstance(err, dict) and err.get("type") == _CTX_EXCEEDED_TYPE:
-                    return None
-            except ValueError:
-                pass
-        if response.status_code in (502, 503, 504):
-            return f"http_{response.status_code}"
-        if len(body) <= _MAX_ERROR_BODY_BYTES:
-            try:
-                obj = json.loads(body)
-                err = obj.get("error") if isinstance(obj, dict) else None
-                msg = err.get("message") if isinstance(err, dict) else None
-                if isinstance(msg, str) and "model unloaded" in msg.lower():
-                    return "model_unloaded"
-            except ValueError:
-                pass
-        return None
+        return _transient_kind_of_response(exc_or_resp.response)
     if isinstance(exc_or_resp, (httpx.ConnectError, httpx.ReadError,
                                 httpx.WriteError, httpx.RemoteProtocolError)):
         return type(exc_or_resp).__name__.lower()
@@ -237,6 +242,10 @@ class LocalRunner(AgentRunner):
                     if aborted():
                         return abort_result()
                     resp.raise_for_status()
+                    if _transient_kind_of_response(resp) is not None:
+                        failure = httpx.HTTPStatusError(
+                            f"HTTP {resp.status_code} error envelope",
+                            request=resp.request, response=resp)
                 except httpx.TimeoutException:
                     if timed_out():
                         return _finish("timeout")

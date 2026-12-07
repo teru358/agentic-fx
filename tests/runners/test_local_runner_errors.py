@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 from agentic_fx.runners.base import Mission
 from agentic_fx.runners.local_runner import LocalRunner
@@ -233,9 +234,14 @@ def test_transient_connection_retries_without_extra_turn():
 
 
 def test_invalid_url_keeps_existing_exception_behavior():
-    runner = LocalRunner(base_url="http://[", model="m", registry=ToolRegistry())
-    try:
-        result = runner.run(_mission())
-    except httpx.InvalidURL:
-        return
-    assert result.status == "failed"
+    def handler(request):  # noqa: ANN001
+        raise AssertionError("transport must not be reached")
+
+    sleeps = []
+    runner = LocalRunner(base_url="http://x:bad", model="m",
+                         registry=ToolRegistry(),
+                         transport=httpx.MockTransport(handler),
+                         sleep_fn=sleeps.append)
+    with pytest.raises(httpx.InvalidURL):
+        runner.run(_mission())
+    assert sleeps == []

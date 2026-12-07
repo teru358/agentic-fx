@@ -309,7 +309,7 @@ def test_context_exceeded_wins_over_model_unloaded_message():
 
 @pytest.mark.parametrize("message", ["model unloaded", "x model unloaded y"])
 def test_model_unloaded_envelope_matches_any_status(message):
-    for status in (400, 500, 599):
+    for status in (200, 400, 500, 599):
         runner, calls, _ = _build([_unloaded(status, message), _ok()])
         assert runner.run(_mission()).status == "completed", status
         assert calls["n"] == 2
@@ -499,3 +499,29 @@ def test_abort_during_non_transient_failure_reports_abort_reason():
     assert r.status == "failed"
     assert r.reason == "aborted for test"
     assert calls["n"] == 1
+
+
+def test_http_200_model_unloaded_envelope_is_retried():
+    runner, calls, clock = _build([_unloaded(200), _ok()])
+    assert runner.run(_mission()).status == "completed"
+    assert calls["n"] == 2
+    assert clock.sleeps == [2]
+
+
+def test_http_200_model_unloaded_three_times_fails_with_last_reason():
+    runner, calls, clock = _build([
+        _unloaded(200, "model unloaded: first"),
+        _unloaded(200, "model unloaded: second"),
+        _unloaded(200, "model unloaded: last one")])
+    r = runner.run(_mission())
+    assert r.status == "failed"
+    assert calls["n"] == 3
+    assert clock.sleeps == [2, 5]
+    assert r.reason == "model unloaded: last one"
+
+
+def test_http_200_with_choices_is_not_treated_as_transient():
+    runner, calls, clock = _build([_ok(), _unloaded(200)])
+    assert runner.run(_mission()).status == "completed"
+    assert calls["n"] == 1
+    assert clock.sleeps == []
