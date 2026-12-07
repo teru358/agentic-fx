@@ -466,11 +466,33 @@ _ARCHIVE_BYTES_LINE = re.compile(
     + r"(\r?\n?)$")
 
 
+def _archive_bytes_line_index(text: str) -> int | None:
+    """0-based line of the real ``improve.archive_max_bytes`` key, found by YAML node position
+    so a same-shaped line inside a string value is never matched."""
+    try:
+        root = yaml.compose(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    for key, value in root.value:
+        if getattr(key, "value", None) == "improve" and isinstance(value, yaml.MappingNode):
+            for inner_key, _ in value.value:
+                if getattr(inner_key, "value", None) == "archive_max_bytes":
+                    return inner_key.start_mark.line
+    return None
+
+
 def _refresh_archive_bytes_comment(lines: list[str]) -> list[str]:
     """Replace the comment on ``archive_max_bytes`` only when it is exactly the old default
     one; a comment the user wrote stays. Values never change."""
-    return [_ARCHIVE_BYTES_LINE.sub(lambda m: m.group(1) + _NEW_ARCHIVE_BYTES_COMMENT + m.group(2), line)
-            for line in lines]
+    index = _archive_bytes_line_index("".join(lines))
+    if index is None or index >= len(lines):
+        return lines
+    out = list(lines)
+    out[index] = _ARCHIVE_BYTES_LINE.sub(
+        lambda m: m.group(1) + _NEW_ARCHIVE_BYTES_COMMENT + m.group(2), out[index])
+    return out
 
 
 def _migrate_seven_to_eight(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:

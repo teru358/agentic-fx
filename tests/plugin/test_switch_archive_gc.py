@@ -485,10 +485,11 @@ def test_usage_counts_orphan_finals_and_leftover_tmp_and_stale_but_not_index_or_
 
     monkeypatch.setattr(switch, "_chmod_tree_writable", failing_chmod_tree)
 
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
     usage = switch.report_archive_usage(
         plugins_dir, now=NOW, archive_max_bytes=10**9)
 
-    assert (kept_tmp / "f").exists()
+    assert (kept_tmp / "f").exists()  # 回収に失敗して残った
     assert usage.total_bytes == 22
     assert usage.finals == 1 and usage.missions == 2  # mission 3 は空でも数字名 dir
     assert usage.measure_failures == 0

@@ -13,6 +13,7 @@
 - 対処は次のどちらか。
   - 目安を上げる (`config/settings.yaml` を変えて daemon を再起動)。
   - 台帳に行の無い残骸 (孤立 final・`.tmp-*`・`.stale-*`) だけを整理する。
+    - 先に daemon (`systemctl --user stop afx`) を止め、台帳 (candidate_archives) を照合し直して、行の無いものだけを整理する。稼働中は、公開途中の final や作成途中の `.tmp-*` が台帳に行の無い状態に見える。
 - 「計測失敗」の表示は、数える途中で列挙や stat に失敗したことを示す。表示の総量は不完全。原因は `logs/activity.log` の `archive_measure_failed` を見る。掃除の失敗 (`plugin_sweep_failed`) とは別に数えるので、掃除が落ちても容量は表示される。
 
 ## 設定の版 8 への移行

@@ -47,16 +47,19 @@ def _install_settings(root: Path) -> None:
     ("news", 6, "settings_schema_old", "afx init"),
     ("plugin", 6, "settings_schema_old", "afx init"),
     ("analyze", 6, "settings_schema_old", "afx init"),
-    ("plugin", 8, "settings_schema_new", "afx を更新"),
-    ("analyze", 8, "settings_schema_new", "afx を更新"),
-    ("backtest", 8, "settings_schema_new", "afx を更新"),
-    ("history", 8, "settings_schema_new", "afx を更新"),
-    ("news", 8, "settings_schema_new", "afx を更新"),
+    ("plugin", "newer", "settings_schema_new", "afx を更新"),
+    ("analyze", "newer", "settings_schema_new", "afx を更新"),
+    ("backtest", "newer", "settings_schema_new", "afx を更新"),
+    ("history", "newer", "settings_schema_new", "afx を更新"),
+    ("news", "newer", "settings_schema_new", "afx を更新"),
 ])
 def test_local_cli_schema_mismatch_guidance_precedes_command_work(
         tmp_path, capsys, command, version, code, hint):
     import argparse
+    from agentic_fx.setup.settings_migrate import CURRENT_SCHEMA_VERSION
 
+    if version == "newer":
+        version = CURRENT_SCHEMA_VERSION + 1
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "settings.yaml").write_text(
         f"schema_version: {version}\n", encoding="utf-8")

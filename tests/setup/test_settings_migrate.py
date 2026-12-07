@@ -806,6 +806,22 @@ def test_version_seven_to_eight_replaces_only_the_exact_default_byte_comment():
     assert again.ok and again.text == replaced.text
 
 
+def test_version_seven_to_eight_leaves_a_same_shaped_line_inside_a_string_value_alone():
+    default = "  archive_max_bytes: 209715200   # plugins/_archive の保持上限 (bytes、既定 200MB)"
+    lookalike = "      archive_max_bytes: 123   # plugins/_archive の保持上限 (bytes、既定 200MB)"
+    old = _v7_text().replace(
+        '    user_agent: "agentic-fx/0.2.0 (+https://github.com/teru358/agentic-fx)"\n',
+        "    user_agent: |\n" + lookalike + "\n", 1)
+
+    result = migrate(old)
+
+    assert result.ok and result.text is not None
+    assert lookalike + "\n" in result.text
+    assert default not in result.text
+    assert (yaml.safe_load(result.text)["improve"]["research"]["user_agent"]
+            == yaml.safe_load(old)["improve"]["research"]["user_agent"])
+
+
 def test_version_seven_without_the_key_changes_only_the_marker():
     old = _v7_text().replace(
         "  archive_max_missions: 50       # plugins/_archive の保持上限 (mission 数)\n", "", 1
