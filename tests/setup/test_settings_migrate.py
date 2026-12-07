@@ -213,6 +213,9 @@ def assert_only_allowed_changes(original: str, result: str) -> None:
     import difflib
     import re
     expected = re.sub(r"(?m)^(schema_version:[ \t]*)\d+", r"\g<1>8", without_retired_lines(original))
+    expected = expected.replace(
+        "# plugins/_archive の保持上限 (bytes、既定 200MB)",
+        "# plugins/_archive の総量の警告の目安 (bytes、既定 200MB)。起動時に数え、超えたら警告するだけで写しは消さない")
     old, new = expected.splitlines(keepends=True), result.splitlines(keepends=True)
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if tag == "equal":
@@ -756,7 +759,9 @@ def test_version_seven_to_eight_removes_only_the_count_cap_line_and_bumps_the_ma
     assert result.ok and result.text is not None
     expected = old.replace(
         "  archive_max_missions: 50       # plugins/_archive の保持上限 (mission 数)\n", "", 1
-    ).replace("schema_version: 7", "schema_version: 8", 1)
+    ).replace("schema_version: 7", "schema_version: 8", 1).replace(
+        "# plugins/_archive の保持上限 (bytes、既定 200MB)",
+        "# plugins/_archive の総量の警告の目安 (bytes、既定 200MB)。起動時に数え、超えたら警告するだけで写しは消さない", 1)
     assert result.text == expected
     raw = yaml.safe_load(result.text)
     assert raw["improve"]["archive_max_bytes"] == 209715200
@@ -778,9 +783,34 @@ def test_version_seven_to_eight_keeps_a_customised_byte_limit_and_other_comments
     assert "  baseline_replay_wall_clock_max_sec: 300  # 配備中の版の再生" in result.text
 
 
+def test_version_seven_to_eight_replaces_only_the_exact_default_byte_comment():
+    default = ("archive_max_bytes: 209715200   # plugins/_archive の保持上限 (bytes、既定 200MB)")
+    new_comment = "# plugins/_archive の総量の警告の目安 (bytes、既定 200MB)。起動時に数え、超えたら警告するだけで写しは消さない"
+    replaced = migrate(_v7_text())
+    assert replaced.ok and f"archive_max_bytes: 209715200   {new_comment}\n" in replaced.text
+    assert "保持上限 (bytes" not in replaced.text
+
+    for custom in ("# plugins/_archive の保持上限 (bytes、既定 200MB) 自分で追記",
+                   "# 自分の目安", "# plugins/_archive の保持上限 (bytes)"):
+        kept = migrate(_v7_text().replace(default, f"archive_max_bytes: 209715200   {custom}", 1))
+        assert kept.ok, kept.reason
+        assert f"archive_max_bytes: 209715200   {custom}\n" in kept.text
+
+    value_changed = migrate(_v7_text().replace(
+        default, "archive_max_bytes: 5000   # plugins/_archive の保持上限 (bytes、既定 200MB)", 1))
+    assert value_changed.ok
+    assert f"archive_max_bytes: 5000   {new_comment}\n" in value_changed.text
+    assert yaml.safe_load(value_changed.text)["improve"]["archive_max_bytes"] == 5000
+
+    again = migrate(replaced.text)
+    assert again.ok and again.text == replaced.text
+
+
 def test_version_seven_without_the_key_changes_only_the_marker():
     old = _v7_text().replace(
-        "  archive_max_missions: 50       # plugins/_archive の保持上限 (mission 数)\n", "", 1)
+        "  archive_max_missions: 50       # plugins/_archive の保持上限 (mission 数)\n", "", 1
+    ).replace("archive_max_bytes: 209715200   # plugins/_archive の保持上限 (bytes、既定 200MB)",
+              "archive_max_bytes: 209715200   # 自分の目安", 1)
 
     result = migrate(old)
 

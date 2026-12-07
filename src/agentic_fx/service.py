@@ -1511,19 +1511,25 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             activity.write(Category.APPROVAL, "plugin_reconcile_failed",
                            safe_error_text(exc))
             # サービス起動は止めない (§5.3 — plugin 承認だけが成立せず取引は動く)
+        try:
+            switch.sweep_orphans(
+                conn_core, plugins_root=plugins_dir, now=clock.now(),
+                activity=activity)
+        except Exception as exc:
+            activity.write(Category.APPROVAL, "plugin_sweep_failed",
+                           safe_error_text(exc))
         # 起動時に数えた archive の総量。稼働中は数え直さず、status に出す。
+        # 掃除の成否に左右されないよう別の try で数える。
         archive_usage: list[switch.ArchiveUsage] = []
         try:
-            usage = switch.sweep_orphans(
-                conn_core, plugins_root=plugins_dir, now=clock.now(),
-                activity=activity,
+            usage = switch.report_archive_usage(
+                plugins_dir, now=clock.now(), activity=activity,
                 archive_max_bytes=settings.improve.archive_max_bytes)
             if usage is not None:
                 archive_usage.append(usage)
         except Exception as exc:
-            activity.write(Category.APPROVAL, "plugin_sweep_failed",
+            activity.write(Category.APPROVAL, "archive_measure_failed",
                            safe_error_text(exc))
-            # 掃除が途中で落ちると数えられない。数えられなかったことは status に出す。
             archive_usage.append(switch.ArchiveUsage(
                 total_bytes=0, finals=0, missions=0, measure_failures=1,
                 measured_at=clock.now(),

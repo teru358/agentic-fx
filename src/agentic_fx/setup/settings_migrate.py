@@ -457,14 +457,28 @@ def _migrate_six_to_seven(text: str, validate: Callable[[str], object] = load_se
 
 
 _VERSION_SEVEN_LINE = re.compile(r"(schema_version:[ \t]*)7(([ \t]+#.*)?\r?\n?)")
+_OLD_ARCHIVE_BYTES_COMMENT = "# plugins/_archive の保持上限 (bytes、既定 200MB)"
+_NEW_ARCHIVE_BYTES_COMMENT = (
+    "# plugins/_archive の総量の警告の目安 (bytes、既定 200MB)。"
+    "起動時に数え、超えたら警告するだけで写しは消さない")
+_ARCHIVE_BYTES_LINE = re.compile(
+    r"^([ \t]+archive_max_bytes:[ \t]*[^#\r\n]*?[ \t]+)" + re.escape(_OLD_ARCHIVE_BYTES_COMMENT)
+    + r"(\r?\n?)$")
+
+
+def _refresh_archive_bytes_comment(lines: list[str]) -> list[str]:
+    """Replace the comment on ``archive_max_bytes`` only when it is exactly the old default
+    one; a comment the user wrote stays. Values never change."""
+    return [_ARCHIVE_BYTES_LINE.sub(lambda m: m.group(1) + _NEW_ARCHIVE_BYTES_COMMENT + m.group(2), line)
+            for line in lines]
 
 
 def _migrate_seven_to_eight(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Remove ``improve.archive_max_missions`` and bump the marker to v8.
 
     Archives with a ledger row are no longer deleted by count, so the key has no meaning;
-    ``improve.archive_max_bytes`` stays and now means a warning guide. Only the retired line
-    and the marker change."""
+    ``improve.archive_max_bytes`` stays and now means a warning guide. Only the retired line,
+    the marker and the old default comment on that key change."""
     projected = _remove_retired_paths(text, _RETIRED_V8_PATHS)
     if not projected.ok or projected.text is None:
         return projected
@@ -475,7 +489,7 @@ def _migrate_seven_to_eight(text: str, validate: Callable[[str], object] = load_
     lines[marker], count = _VERSION_SEVEN_LINE.subn(r"\g<1>8\g<2>", lines[marker], count=1)
     if count != 1:
         return _failure("schema_version: 7 の行を書き換えられませんでした。手で編集してください。")
-    updated = "".join(lines)
+    updated = "".join(_refresh_archive_bytes_comment(lines))
     expected = _expected_projection(yaml.safe_load(text) or {}, _RETIRED_V8_PATHS)
     expected["schema_version"] = 8
     if yaml.safe_load(updated) != expected:

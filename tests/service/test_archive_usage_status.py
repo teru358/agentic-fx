@@ -113,12 +113,15 @@ def test_a_measurement_failure_reaches_the_status_line(tmp_path, monkeypatch):
         assert status["archive"]["over"] is False
         text = client.format_status(status)
         assert INCOMPLETE in text and "集計は不完全" in text and WARNING not in text
+        assert "起動時 2026-12-07 12:00:00 +00:00 の値" in text
     finally:
         app.close()
 
 
-def test_a_sweep_that_failed_is_shown_as_a_measurement_failure(tmp_path, monkeypatch):
+def test_a_sweep_that_fails_still_leaves_the_real_measurement_in_status(tmp_path, monkeypatch):
     _init(tmp_path)
+    _set_threshold(tmp_path, 100)
+    _final(tmp_path, 1, "a" * 64, 500)
 
     def boom(*args, **kwargs):
         raise RuntimeError("sweep broke")
@@ -127,8 +130,80 @@ def test_a_sweep_that_failed_is_shown_as_a_measurement_failure(tmp_path, monkeyp
     app = _app(tmp_path)
     try:
         status = app.ops._status_provider()
+        assert status["archive"]["total_bytes"] == 500
+        assert status["archive"]["over"] is True
+        assert status["archive"]["measure_failures"] == 0
+        text = client.format_status(status)
+        assert WARNING in text and INCOMPLETE not in text
+        activity = (tmp_path / "logs" / "activity.log").read_text(encoding="utf-8")
+        assert "plugin_sweep_failed" in activity and "archive_over_threshold" in activity
+    finally:
+        app.close()
+
+
+def test_a_late_stage_failure_inside_the_sweep_does_not_discard_the_measurement(tmp_path, monkeypatch):
+    _init(tmp_path)
+    _set_threshold(tmp_path, 100)
+    _final(tmp_path, 1, "a" * 64, 500)
+    real_locked = switch._sweep_orphans_locked
+
+    def late_failure(*args, **kwargs):
+        real_locked(*args, **kwargs)
+        raise PermissionError("lock sweep broke")
+
+    monkeypatch.setattr(switch, "_sweep_orphans_locked", late_failure)
+    app = _app(tmp_path)
+    try:
+        status = app.ops._status_provider()
+        assert status["archive"]["total_bytes"] == 500 and status["archive"]["over"] is True
+        assert status["archive"]["measure_failures"] == 0
+    finally:
+        app.close()
+
+
+def test_a_measurement_that_itself_raises_is_shown_as_a_failure(tmp_path, monkeypatch):
+    _init(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("measure broke")
+
+    (tmp_path / "plugins").mkdir(exist_ok=True)
+    monkeypatch.setattr(switch, "measure_archive", boom)
+    app = _app(tmp_path)
+    try:
+        status = app.ops._status_provider()
         assert status["archive"]["measure_failures"] == 1
         assert INCOMPLETE in client.format_status(status)
+        activity = (tmp_path / "logs" / "activity.log").read_text(encoding="utf-8")
+        assert "archive_measure_failed" in activity
+    finally:
+        app.close()
+
+
+def test_a_zero_threshold_with_an_empty_archive_does_not_warn(tmp_path):
+    _init(tmp_path)
+    _set_threshold(tmp_path, 0)
+    (tmp_path / "plugins" / "_archive").mkdir(parents=True)
+    app = _app(tmp_path)
+    try:
+        status = app.ops._status_provider()
+        assert status["archive"]["over"] is False
+        assert WARNING not in client.format_status(status)
+        activity = tmp_path / "logs" / "activity.log"
+        assert not activity.exists() or "archive_over_threshold" not in activity.read_text(encoding="utf-8")
+    finally:
+        app.close()
+
+
+def test_the_warning_says_the_numbers_are_the_values_at_startup(tmp_path):
+    _init(tmp_path)
+    _set_threshold(tmp_path, 100)
+    _final(tmp_path, 1, "a" * 64, 500)
+    app = _app(tmp_path)
+    try:
+        text = client.format_status(app.ops._status_provider())
+        warning = next(line for line in text.splitlines() if WARNING in line)
+        assert "起動時 2026-12-07 12:00:00 +00:00 の値" in warning, warning
     finally:
         app.close()
 

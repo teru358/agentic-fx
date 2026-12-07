@@ -459,7 +459,7 @@ class ArchiveUsage:
     @property
     def over(self) -> bool:
         return (self.threshold_bytes is not None
-                and self.total_bytes >= self.threshold_bytes)
+                and self.total_bytes > self.threshold_bytes)
 
 
 def measure_archive(archive_root: Path, *, now: datetime,
@@ -499,43 +499,62 @@ def measure_archive(archive_root: Path, *, now: datetime,
                 continue
             for child in children:
                 try:
-                    mode = os.lstat(child.path).st_mode
+                    info = os.lstat(child.path)
                 except OSError:
                     failures += 1
                     continue
+                mode = info.st_mode
                 if stat.S_ISDIR(mode):
                     if is_mission and not child.name.startswith("."):
                         finals += 1
                     stack.append((child.path, False))
                 elif stat.S_ISREG(mode):
-                    try:
-                        total += os.lstat(child.path).st_size
-                    except OSError:
-                        failures += 1
+                    total += info.st_size
     return ArchiveUsage(total_bytes=total, finals=finals, missions=missions,
                         measure_failures=failures, measured_at=now,
                         threshold_bytes=threshold_bytes)
 
 
 def sweep_orphans(conn: sqlite3.Connection, *, plugins_root: Path, now: datetime,
-                  activity: "ActivityLog | None" = None,
-                  archive_max_bytes: int | None = None) -> "ArchiveUsage | None":
+                  activity: "ActivityLog | None" = None) -> None:
     """版 dir などを消す掃除も配備操作の一つなので、配備ガードを共有で取った
     内側で行う (質検査が母集団を確定している間は待つ)。plugins/ が無ければ
     掃除する物も無いので何も作らない。"""
     if not plugins_root.is_dir():
+        return
+    with deploy_guard(plugins_root, exclusive=False):
+        _sweep_orphans_locked(conn, plugins_root=plugins_root, now=now, activity=activity)
+
+
+def report_archive_usage(plugins_root: Path, *, now: datetime,
+                         activity: "ActivityLog | None" = None,
+                         archive_max_bytes: int | None = None) -> "ArchiveUsage | None":
+    """archive の総量を数え、目安を超えたら・数えそこねたら activity に出す。
+    掃除とは別の呼び出しにして、掃除の途中で落ちても集計が失われないようにする。
+    配備ガードは掃除と同じく共有で取る。plugins/ が無ければ数えず None。"""
+    if not plugins_root.is_dir():
         return None
     with deploy_guard(plugins_root, exclusive=False):
-        return _sweep_orphans_locked(
-            conn, plugins_root=plugins_root, now=now, activity=activity,
-            archive_max_bytes=archive_max_bytes)
+        usage = measure_archive(plugins_root / "_archive", now=now,
+                                threshold_bytes=archive_max_bytes)
+    if activity is not None:
+        if usage.over:
+            activity.write(
+                Category.APPROVAL, "archive_over_threshold",
+                f"total_bytes={usage.total_bytes} finals={usage.finals} "
+                f"missions={usage.missions} threshold_bytes={usage.threshold_bytes}")
+        if usage.measure_failures:
+            activity.write(
+                Category.APPROVAL, "archive_measure_failed",
+                f"failures={usage.measure_failures} total_bytes={usage.total_bytes} "
+                f"finals={usage.finals} missions={usage.missions}")
+    return usage
 
 
 # precheck 2026-08-22 wave2: T11-B2
 def _sweep_orphans_locked(
         conn: sqlite3.Connection, *, plugins_root: Path, now: datetime,
-        activity: "ActivityLog | None" = None,
-        archive_max_bytes: int | None = None) -> "ArchiveUsage":
+        activity: "ActivityLog | None" = None) -> None:
     """§5.3 起動時 reconcile ①〜⑦ (journal-first の後に呼ぶこと)。B-2 是正:
     activity 記録は journal_store 層 (非実在の `record_activity_error`) では
     なく、呼び出し元であるこの関数が直接 `activity.write` する (層違反の
@@ -543,8 +562,8 @@ def _sweep_orphans_locked(
     バグがあったため `".tmp-" in name` の部分一致に変える。
 
     T4 §1 L4 (このドキュメントの ①〜⑦ とは別建ての番号): `plugins/_archive/`
-    に対して archive GC ⑥ (startup 限定 tmp 回収)・容量の集計 (消さず、目安以上
-    なら警告)・⑦′ (path 不存在の再収束) を行う。集計は返り値で渡す。**⑥ は runner 起動前の startup
+    に対して archive GC ⑥ (startup 限定 tmp 回収)・⑦′ (path 不存在の再収束) を行う。
+    容量の集計は `report_archive_usage` が別に行う。**⑥ は runner 起動前の startup
     sweep だけが呼ぶ前提** — この関数の呼び出し元は `service.py` の起動時
     reconcile 一箇所のみで、前プロセスの handler は存在しない。runtime GC
     (mission 実行中) に転用するなら age cutoff が要る (在走中 handler の
@@ -718,23 +737,6 @@ def _sweep_orphans_locked(
                         Category.APPROVAL, "archive_orphan_final",
                         f"path={entry}")
 
-    # archive の集計: 写しは消さず、総量を数えて目安以上なら警告だけ出す。
-    # 台帳に行のある写しは承認の有無を問わず後から読まれる (変更表示・
-    # 床の再計測・承認詳細) ので、容量を理由に消さない。
-    usage = measure_archive(archive_root, now=now,
-                            threshold_bytes=archive_max_bytes)
-    if activity is not None:
-        if usage.over:
-            activity.write(
-                Category.APPROVAL, "archive_over_threshold",
-                f"total_bytes={usage.total_bytes} finals={usage.finals} "
-                f"missions={usage.missions} threshold_bytes={usage.threshold_bytes}")
-        if usage.measure_failures:
-            activity.write(
-                Category.APPROVAL, "archive_measure_failed",
-                f"failures={usage.measure_failures} total_bytes={usage.total_bytes} "
-                f"finals={usage.finals} missions={usage.missions}")
-
     # archive GC ⑦′ (T4 §1 L4): `archive_path` が非 NULL なのに dir が無い行を
     # `clear_path` する (別プロセス/前回起動のクラッシュ跡や手で消された写しの再収束)。
     root_dir = plugins_root.parent
@@ -871,7 +873,6 @@ def _sweep_orphans_locked(
                     fcntl.flock(fh, fcntl.LOCK_UN)
             finally:
                 fh.close()
-    return usage
 
 # ============================================================
 # candidate_origin/candidate_path payload validator (§8.1-29、プラン10 Task 11d 逐語)

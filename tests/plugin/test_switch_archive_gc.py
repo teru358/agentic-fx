@@ -155,8 +155,7 @@ def test_sweep_orphans_archive_gc_does_not_follow_symlink_mission_dir(env):
     link = archive_root / "1"
     link.symlink_to(outside, target_is_directory=True)
 
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0)
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
 
     assert link.is_symlink()
     assert outside.exists()
@@ -179,8 +178,7 @@ def test_sweep_orphans_archive_gc_symlink_mission_dir_target_perms_untouched(env
     outside.chmod(0o500)
     (archive_root / "1").symlink_to(outside, target_is_directory=True)
     try:
-        switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                             archive_max_bytes=0)
+        switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
         assert stat.S_IMODE(ro_file.stat().st_mode) == 0o400
         assert stat.S_IMODE(outside.stat().st_mode) == 0o500
     finally:
@@ -198,8 +196,7 @@ def test_sweep_orphans_archive_gc_ignores_non_numeric_dirs_and_index(env):
     stray.mkdir()
     (stray / "f.txt").write_text("x")
 
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0)
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
 
     assert index_path.exists()
     assert stray.exists()
@@ -367,8 +364,7 @@ def test_sweep_never_deletes_registered_finals_even_far_over_the_threshold(env):
     tmp_path, plugins_dir, conn = env
     f1, f2 = _two_registered_finals(plugins_dir, conn)
 
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0)
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
 
     assert f1.exists() and f2.exists()
     rows = conn.execute("SELECT archive_path FROM candidate_archives").fetchall()
@@ -384,31 +380,70 @@ def test_sweep_does_not_delete_by_mission_count(env):
         _insert_row(conn, mission_id=mission_id, artifact_hash=h,
                     archive_path=f"plugins/_archive/{mission_id}/{h}")
 
-    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                                 archive_max_bytes=10_000)
+    usage = switch.report_archive_usage(
+        plugins_dir, now=NOW, archive_max_bytes=10_000)
 
     assert all(p.exists() for p in finals)
     assert usage.missions == 60 and usage.finals == 60
 
 
-def test_threshold_boundary_is_at_or_above_and_does_not_delete(env):
+def test_threshold_boundary_is_strictly_above_and_does_not_delete(env):
     tmp_path, plugins_dir, conn = env
     f1, f2 = _two_registered_finals(plugins_dir, conn)
     activity = ActivityLog(tmp_path / "activity.log")
 
-    under = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                                 activity=activity, archive_max_bytes=151)
-    assert under.total_bytes == 150 and not under.over
+    for limit in (151, 150):
+        usage = switch.report_archive_usage(
+            plugins_dir, now=NOW, activity=activity, archive_max_bytes=limit)
+        assert usage.total_bytes == 150 and not usage.over
     assert "archive_over_threshold" not in _log(tmp_path)
 
-    at = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                              activity=activity, archive_max_bytes=150)
-    assert at.over
+    above = switch.report_archive_usage(
+        plugins_dir, now=NOW, activity=activity, archive_max_bytes=149)
+    assert above.over
     lines = [l for l in _log(tmp_path).splitlines() if "archive_over_threshold" in l]
     assert len(lines) == 1
-    for field in ("total_bytes=150", "finals=2", "missions=2", "threshold_bytes=150"):
+    for field in ("total_bytes=150", "finals=2", "missions=2", "threshold_bytes=149"):
         assert field in lines[0]
     assert f1.exists() and f2.exists()
+
+
+def test_a_zero_threshold_warns_only_when_the_archive_is_not_empty(env):
+    tmp_path, plugins_dir, conn = env
+    activity = ActivityLog(tmp_path / "activity.log")
+    (plugins_dir / "_archive").mkdir(exist_ok=True)
+
+    empty = switch.report_archive_usage(
+        plugins_dir, now=NOW, activity=activity, archive_max_bytes=0)
+    assert empty.total_bytes == 0 and not empty.over
+    assert "archive_over_threshold" not in _log(tmp_path)
+
+    _make_final(plugins_dir, 1, "a" * 64, size=1, readonly=False)
+    one = switch.report_archive_usage(
+        plugins_dir, now=NOW, activity=activity, archive_max_bytes=0)
+    assert one.over and "archive_over_threshold" in _log(tmp_path)
+
+
+def test_report_archive_usage_returns_none_without_a_plugins_dir(tmp_path):
+    assert switch.report_archive_usage(tmp_path / "plugins", now=NOW) is None
+
+
+def test_measure_archive_stats_each_regular_file_once(env, monkeypatch):
+    tmp_path, plugins_dir, conn = env
+    _make_final(plugins_dir, 1, "a" * 64, size=10, readonly=False)
+    real_lstat = switch.os.lstat
+    seen: list[str] = []
+
+    def counting(path, *a, **k):
+        seen.append(str(path))
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(switch.os, "lstat", counting)
+
+    usage = switch.measure_archive(plugins_dir / "_archive", now=NOW)
+
+    assert usage.total_bytes == 10
+    assert len([p for p in seen if p.endswith("/plugin.py")]) == 1
 
 
 def test_no_threshold_means_no_warning_and_no_deletion(env):
@@ -419,8 +454,8 @@ def test_no_threshold_means_no_warning_and_no_deletion(env):
                 archive_path=f"plugins/_archive/1/{h}")
     activity = ActivityLog(tmp_path / "activity.log")
 
-    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                                 activity=activity, archive_max_bytes=None)
+    usage = switch.report_archive_usage(
+        plugins_dir, now=NOW, activity=activity, archive_max_bytes=None)
 
     assert final.exists() and not usage.over
     assert "archive_over_threshold" not in _log(tmp_path)
@@ -450,8 +485,8 @@ def test_usage_counts_orphan_finals_and_leftover_tmp_and_stale_but_not_index_or_
 
     monkeypatch.setattr(switch, "_chmod_tree_writable", failing_chmod_tree)
 
-    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                                 archive_max_bytes=10**9)
+    usage = switch.report_archive_usage(
+        plugins_dir, now=NOW, archive_max_bytes=10**9)
 
     assert (kept_tmp / "f").exists()
     assert usage.total_bytes == 22
@@ -473,8 +508,8 @@ def test_listing_or_stat_failure_is_counted_not_swallowed(env, monkeypatch):
 
     monkeypatch.setattr(switch.os, "lstat", failing_lstat)
 
-    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                                 activity=activity, archive_max_bytes=10**9)
+    usage = switch.report_archive_usage(
+        plugins_dir, now=NOW, activity=activity, archive_max_bytes=10**9)
 
     assert usage.measure_failures >= 1
     assert usage.total_bytes == 10  # 数えられた分だけ。不完全は failures で分かる
@@ -501,7 +536,7 @@ def test_root_listing_failure_is_counted(env, monkeypatch):
 def test_no_archive_dir_gives_a_zero_usage(env):
     tmp_path, plugins_dir, conn = env
 
-    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
+    usage = switch.report_archive_usage(plugins_dir, now=NOW)
 
     assert (usage.total_bytes, usage.finals, usage.missions,
             usage.measure_failures) == (0, 0, 0, 0)
@@ -523,8 +558,7 @@ def test_floor_failed_candidate_without_approval_stays_readable_for_floor_remeas
     _insert_row(conn, mission_id=9, artifact_hash=h,
                 archive_path=f"plugins/_archive/9/{h}")  # 承認依頼は作っていない
 
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0)
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
 
     assert final.exists()
     by_hash = mod.locate_artifact(plugins_dir, mod.Target(
@@ -549,8 +583,7 @@ def test_floor_remeasure_finds_an_unapproved_candidate_by_content_hash_after_swe
     _insert_row(conn, mission_id=8, artifact_hash=h,
                 archive_path=f"plugins/_archive/8/{h}")
 
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0)
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
 
     found = mod.locate_artifact(plugins_dir, mod.Target(
         label="t", name="cand", content_hash="cc", mission_id=8))
@@ -577,8 +610,7 @@ def test_version_and_archive_both_survive_a_revoke_and_the_next_sweep(env):
     assert outcome.outcome == "revoked"
     assert not live.is_symlink()
 
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0)
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
 
     assert version.is_dir()
     assert archive.is_dir()

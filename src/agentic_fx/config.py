@@ -478,7 +478,7 @@ class ImproveSettings(_Strict):
     llama_swap_verified: bool = False
     backtest_rpc_timeout_sec: float = Field(gt=0, default=600)
     accept_drain_sec: float = Field(ge=0, default=30.0)
-    # plugins/_archive の総量の警告の目安 (bytes)。起動時に数えて以上なら警告する。
+    # plugins/_archive の総量の警告の目安 (bytes)。起動時に数えて超えたら警告する。
     # 候補台帳に行のある写しは容量を理由に消さない。
     archive_max_bytes: int = Field(ge=0, default=200 * 1024 * 1024)
     # 同名で更新する候補を配備中の版と比べる。比較は記録と表示だけで、

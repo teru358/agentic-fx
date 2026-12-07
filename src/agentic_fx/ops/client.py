@@ -713,15 +713,15 @@ def _archive_lines(section, tz: str) -> list[str]:
             f"archive の容量が目安を超えています: {_bytes_text(section.get('total_bytes'))} / "
             f"目安 {_bytes_text(section.get('threshold_bytes'))} "
             f"(final {_num(section.get('finals'))} 件・mission {_num(section.get('missions'))} 件、"
-            f"計測 {_when(section.get('measured_at'), tz)})。"
+            f"起動時 {_when(section.get('measured_at'), tz)} の値)。"
             "improve.archive_max_bytes を上げるか、台帳に行の無い残骸だけを整理してください。"
             "台帳に行のある写しは手で消さないでください")
     failures = section.get("measure_failures")
     if type(failures) is int and failures > 0:
         lines.append(
             f"archive の容量を数えきれませんでした (計測失敗 {_num(failures)} 件、集計は不完全、"
-            f"計測 {_when(section.get('measured_at'), tz)})。"
-            "logs/activity.log の archive_measure_failed または plugin_sweep_failed を確認してください")
+            f"起動時 {_when(section.get('measured_at'), tz)} の値)。"
+            "logs/activity.log の archive_measure_failed を確認してください")
     return lines
 
 

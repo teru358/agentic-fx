@@ -8,12 +8,12 @@
 - 件数による削除は無い (設定 `improve.archive_max_missions` は廃止)。
 
 ## 容量の警告
-- 容量は起動時に 1 回数える (稼働中は数え直さない)。対象は数字名の mission dir 配下の全ファイル (INDEX.md を除く)。
-- 目安 `improve.archive_max_bytes` を超えると、activity `archive_over_threshold` が 1 行出て、`afx ctl status` に警告が出る。改善は止まらず、何も消えない。
+- 容量は起動時に 1 回数える (稼働中は数え直さない)。`afx ctl status` の archive の警告は「起動時 (時刻) の値」で、daemon を長く動かすと実際の容量は表示より増えている。再起動すると数え直す。対象は数字名の mission dir 配下の全ファイル (INDEX.md を除く)。
+- 総量が目安 `improve.archive_max_bytes` を超える (等しいだけでは警告しない) と、activity `archive_over_threshold` が 1 行出て、`afx ctl status` に警告が出る。改善は止まらず、何も消えない。
 - 対処は次のどちらか。
   - 目安を上げる (`config/settings.yaml` を変えて daemon を再起動)。
   - 台帳に行の無い残骸 (孤立 final・`.tmp-*`・`.stale-*`) だけを整理する。
-- 「計測失敗」の表示は、数える途中で列挙や stat に失敗したことを示す。表示の総量は不完全。原因は `logs/activity.log` の `archive_measure_failed` / `plugin_sweep_failed` を見る。
+- 「計測失敗」の表示は、数える途中で列挙や stat に失敗したことを示す。表示の総量は不完全。原因は `logs/activity.log` の `archive_measure_failed` を見る。掃除の失敗 (`plugin_sweep_failed`) とは別に数えるので、掃除が落ちても容量は表示される。
 
 ## 設定の版 8 への移行
 - 版 7 の設定では daemon が止まる。`afx init` の移行だけの経路で差分を確認して書き換える (廃止キーが外れる)。書き換え前の控えは `config/settings.yaml.bak-*` に残る。
