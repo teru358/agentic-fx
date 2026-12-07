@@ -380,11 +380,15 @@ def test_sweep_does_not_delete_by_mission_count(env):
         _insert_row(conn, mission_id=mission_id, artifact_hash=h,
                     archive_path=f"plugins/_archive/{mission_id}/{h}")
 
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
     usage = switch.report_archive_usage(
         plugins_dir, now=NOW, archive_max_bytes=10_000)
 
     assert all(p.exists() for p in finals)
     assert usage.missions == 60 and usage.finals == 60
+    rows = conn.execute("SELECT archive_path FROM candidate_archives").fetchall()
+    assert len(rows) == 60
+    assert all(r["archive_path"] is not None for r in rows)
 
 
 def test_threshold_boundary_is_strictly_above_and_does_not_delete(env):
