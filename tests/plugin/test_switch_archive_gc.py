@@ -141,75 +141,8 @@ def test_sweep_orphans_does_not_report_known_final_as_orphan(env):
 
 
 # ---------------------------------------------------------------------------
-# archive GC ⑦: 上限 GC
+# archive の集計 (容量は目安で、写しは消さない)
 # ---------------------------------------------------------------------------
-
-
-def test_sweep_orphans_archive_gc_by_bytes_boundary(env):
-    tmp_path, plugins_dir, conn = env
-    h1, h2 = "1" * 64, "2" * 64
-    f1 = _make_final(plugins_dir, 1, h1, size=100, readonly=False)
-    f2 = _make_final(plugins_dir, 2, h2, size=50, readonly=False)
-    _insert_row(conn, mission_id=1, artifact_hash=h1,
-               archive_path=f"plugins/_archive/1/{h1}")
-    _insert_row(conn, mission_id=2, artifact_hash=h2,
-               archive_path=f"plugins/_archive/2/{h2}")
-
-    # 境界: 総バイト == 上限 (150) は削除しない
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=150)
-    assert f1.exists() and f2.exists()
-
-    # 境界 -1: 総バイト (150) > 上限 (149) で最も古い mission を削除
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=149)
-    assert not f1.exists()
-    assert f2.exists()
-    row1 = conn.execute(
-        "SELECT archive_path FROM candidate_archives WHERE mission_id=1"
-    ).fetchone()
-    assert row1["archive_path"] is None
-    row2 = conn.execute(
-        "SELECT archive_path FROM candidate_archives WHERE mission_id=2"
-    ).fetchone()
-    assert row2["archive_path"] is not None
-
-
-def test_sweep_orphans_archive_gc_by_missions_count_boundary(env):
-    tmp_path, plugins_dir, conn = env
-    hashes = {}
-    finals = {}
-    for mission_id in (1, 2, 3):
-        h = str(mission_id) * 64
-        hashes[mission_id] = h
-        finals[mission_id] = _make_final(
-            plugins_dir, mission_id, h, size=10, readonly=False)
-        _insert_row(conn, mission_id=mission_id, artifact_hash=h,
-                   archive_path=f"plugins/_archive/{mission_id}/{h}")
-
-    # 境界: mission 数 (3) == 上限 (3) は削除しない
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_missions=3)
-    assert all(p.exists() for p in finals.values())
-
-    # 境界 -1: mission 数 (3) > 上限 (2) で最も古い mission を削除
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_missions=2)
-    assert not finals[1].exists()
-    assert finals[2].exists() and finals[3].exists()
-
-
-def test_sweep_orphans_archive_gc_none_limits_are_unlimited(env):
-    tmp_path, plugins_dir, conn = env
-    h = "3" * 64
-    final = _make_final(plugins_dir, 1, h, size=10_000_000, readonly=False)
-    _insert_row(conn, mission_id=1, artifact_hash=h,
-               archive_path=f"plugins/_archive/1/{h}")
-
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=None, archive_max_missions=None)
-
-    assert final.exists()
 
 
 def test_sweep_orphans_archive_gc_does_not_follow_symlink_mission_dir(env):
@@ -223,7 +156,7 @@ def test_sweep_orphans_archive_gc_does_not_follow_symlink_mission_dir(env):
     link.symlink_to(outside, target_is_directory=True)
 
     switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0, archive_max_missions=0)
+                         archive_max_bytes=0)
 
     assert link.is_symlink()
     assert outside.exists()
@@ -247,7 +180,7 @@ def test_sweep_orphans_archive_gc_symlink_mission_dir_target_perms_untouched(env
     (archive_root / "1").symlink_to(outside, target_is_directory=True)
     try:
         switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                             archive_max_bytes=0, archive_max_missions=0)
+                             archive_max_bytes=0)
         assert stat.S_IMODE(ro_file.stat().st_mode) == 0o400
         assert stat.S_IMODE(outside.stat().st_mode) == 0o500
     finally:
@@ -266,106 +199,10 @@ def test_sweep_orphans_archive_gc_ignores_non_numeric_dirs_and_index(env):
     (stray / "f.txt").write_text("x")
 
     switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_bytes=0, archive_max_missions=0)
+                         archive_max_bytes=0)
 
     assert index_path.exists()
     assert stray.exists()
-
-
-def test_sweep_orphans_archive_gc_deletes_readonly_tree(env):
-    tmp_path, plugins_dir, conn = env
-    h = "4" * 64
-    final = _make_final(plugins_dir, 1, h, size=10, readonly=True)
-    _insert_row(conn, mission_id=1, artifact_hash=h,
-               archive_path=f"plugins/_archive/1/{h}")
-
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         archive_max_missions=0)
-
-    assert not final.exists()
-    assert not final.parent.exists()
-
-
-def test_sweep_orphans_archive_gc_rmtree_failure_keeps_row(env, monkeypatch):
-    tmp_path, plugins_dir, conn = env
-    h = "5" * 64
-    final = _make_final(plugins_dir, 1, h, size=10, readonly=False)
-    _insert_row(conn, mission_id=1, artifact_hash=h,
-               archive_path=f"plugins/_archive/1/{h}")
-    activity = ActivityLog(tmp_path / "activity.log")
-
-    def failing_chmod_tree(path):
-        raise OSError("simulated chmod failure")
-
-    monkeypatch.setattr(switch, "_chmod_tree_writable", failing_chmod_tree)
-
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         activity=activity, archive_max_missions=0)
-
-    assert final.exists()
-    row = conn.execute(
-        "SELECT archive_path FROM candidate_archives WHERE mission_id=1"
-    ).fetchone()
-    assert row["archive_path"] is not None
-    assert "sweep_archive_failed" in (tmp_path / "activity.log").read_text()
-
-
-def test_sweep_orphans_archive_gc_silent_rmtree_failure_keeps_row(env, monkeypatch):
-    """段 0 T4-7 pin (2026-09-10): `rmtree(ignore_errors=True)` は例外を出さず
-    黙って残す。削除できたこと (`not exists()`) を確認してからでないと
-    `clear_path` してはならない (行の path が NULL なのに dir が残る = 孤立 final)。"""
-    tmp_path, plugins_dir, conn = env
-    h = "6" * 64
-    final = _make_final(plugins_dir, 1, h, size=10, readonly=False)
-    _insert_row(conn, mission_id=1, artifact_hash=h,
-               archive_path=f"plugins/_archive/1/{h}")
-    activity = ActivityLog(tmp_path / "activity.log")
-    monkeypatch.setattr(switch.shutil, "rmtree",
-                        lambda path, ignore_errors=False: None)
-
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         activity=activity, archive_max_missions=0)
-
-    assert final.exists()
-    row = conn.execute(
-        "SELECT archive_path FROM candidate_archives WHERE mission_id=1"
-    ).fetchone()
-    assert row["archive_path"] is not None
-    assert "rmtree_incomplete" in (tmp_path / "activity.log").read_text()
-
-
-def test_sweep_orphans_archive_gc_db_failure_rolls_back_and_leaves_no_open_tx(
-        env, monkeypatch):
-    """codex 1 周目 (T3+T4) Important 2 (2026-09-11): 2 件目の `clear_path`
-    が失敗したら rollback して呼び出し元 connection に未完了 transaction を
-    残さない (次の起動時 reconcile が `BEGIN` できる)。1 件目の更新も
-    確定しない (次回 sweep の ⑦′ で再収束)。"""
-    import sqlite3
-    tmp_path, plugins_dir, conn = env
-    h1, h2 = "7" * 64, "8" * 64
-    _make_final(plugins_dir, 1, h1, size=10, readonly=False)
-    _make_final(plugins_dir, 1, h2, size=10, readonly=False)
-    _insert_row(conn, mission_id=1, artifact_hash=h1,
-               archive_path=f"plugins/_archive/1/{h1}")
-    _insert_row(conn, mission_id=1, artifact_hash=h2,
-               archive_path=f"plugins/_archive/1/{h2}", name="cand2")
-    activity = ActivityLog(tmp_path / "activity.log")
-    real_clear = candidate_archives.clear_path
-    calls = {"n": 0}
-
-    def flaky_clear(conn_, archive_id, *, commit=False):
-        calls["n"] += 1
-        if calls["n"] >= 2:  # 2 件目以降は全部失敗 (⑦′ の再収束も含む)
-            raise sqlite3.OperationalError("injected")
-        return real_clear(conn_, archive_id, commit=commit)
-
-    monkeypatch.setattr(switch.candidate_archives_store, "clear_path", flaky_clear)
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         activity=activity, archive_max_missions=0)
-    assert not conn.in_transaction
-    conn.execute("BEGIN IMMEDIATE")  # 未完了 tx が残っていれば ここで失敗
-    conn.rollback()
-    assert "sweep_archive_db_failed" in (tmp_path / "activity.log").read_text()
 
 
 def test_chmod_tree_writable_ignores_symlink_top_level(env):
@@ -466,44 +303,6 @@ def test_sweep_orphans_does_not_touch_row_whose_path_exists(env):
 # ---------------------------------------------------------------------------
 
 
-def test_sweep_orphans_archive_gc_db_failure_rolls_back_when_reconcile_is_noop(
-        env, monkeypatch):
-    """ローカル 2 周目 #S3 (2026-09-11): ⑦ の DB 失敗は**その場で** rollback
-    しなければならない。既存の
-    `test_sweep_orphans_archive_gc_db_failure_rolls_back_and_leaves_no_open_tx`
-    は直後の ⑦′ が必ず例外か commit に到達するため、⑦ 側の `conn.rollback()`
-    を削る変異を緑で通していた (実測 SURVIVED)。ここでは ⑦′ が何もしない形
-    (失敗 mission の行が最初から `archive_path IS NULL`) を作り、⑦ が巻き
-    戻さないと呼び出し元 connection に未完了 tx が残ることを観測する。"""
-    import sqlite3
-    tmp_path, plugins_dir, conn = env
-    h1, h2 = "1" * 64, "2" * 64
-    _make_final(plugins_dir, 1, h1, size=10, readonly=False)
-    _make_final(plugins_dir, 2, h2, size=10, readonly=False)
-    _insert_row(conn, mission_id=1, artifact_hash=h1,
-                archive_path=f"plugins/_archive/1/{h1}")
-    # mission 2 の行は最初から NULL — ⑦′ の対象にならない
-    _insert_row(conn, mission_id=2, artifact_hash=h2, archive_path=None,
-                name="cand2")
-    activity = ActivityLog(tmp_path / "activity.log")
-    real_list = candidate_archives.list_by_mission
-
-    def flaky_list(conn_, mission_id):
-        if mission_id == 2:
-            raise sqlite3.OperationalError("injected")
-        return real_list(conn_, mission_id)
-
-    monkeypatch.setattr(switch.candidate_archives_store, "list_by_mission",
-                        flaky_list)
-    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
-                         activity=activity, archive_max_missions=0)
-
-    assert not conn.in_transaction
-    conn.execute("BEGIN IMMEDIATE")  # 未完了 tx が残っていれば失敗
-    conn.rollback()
-    assert "sweep_archive_db_failed" in (tmp_path / "activity.log").read_text()
-
-
 def test_sweep_orphans_reconcile_db_failure_rolls_back_open_tx(env, monkeypatch):
     """ローカル 2 周目 #S4 (2026-09-11): ⑦′ の DB 失敗も rollback する
     (`clear_path(commit=False)` が 1 件成功した後に失敗すると、巻き戻さない
@@ -541,3 +340,241 @@ def test_sweep_orphans_reconcile_db_failure_rolls_back_open_tx(env, monkeypatch)
     conn.rollback()
     log = (tmp_path / "activity.log").read_text()
     assert "sweep_archive_db_failed" in log and "phase=reconcile" in log
+
+
+# ---------------------------------------------------------------------------
+# 台帳に行のある写しは消さない・容量は起動時に数えて目安を超えたら警告する
+# ---------------------------------------------------------------------------
+
+
+def _log(tmp_path) -> str:
+    path = tmp_path / "activity.log"
+    return path.read_text() if path.exists() else ""
+
+
+def _two_registered_finals(plugins_dir, conn):
+    h1, h2 = "1" * 64, "2" * 64
+    f1 = _make_final(plugins_dir, 1, h1, size=100, readonly=False)
+    f2 = _make_final(plugins_dir, 2, h2, size=50, readonly=False)
+    _insert_row(conn, mission_id=1, artifact_hash=h1,
+                archive_path=f"plugins/_archive/1/{h1}")
+    _insert_row(conn, mission_id=2, artifact_hash=h2,
+                archive_path=f"plugins/_archive/2/{h2}")
+    return f1, f2
+
+
+def test_sweep_never_deletes_registered_finals_even_far_over_the_threshold(env):
+    tmp_path, plugins_dir, conn = env
+    f1, f2 = _two_registered_finals(plugins_dir, conn)
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                         archive_max_bytes=0)
+
+    assert f1.exists() and f2.exists()
+    rows = conn.execute("SELECT archive_path FROM candidate_archives").fetchall()
+    assert all(r["archive_path"] is not None for r in rows)
+
+
+def test_sweep_does_not_delete_by_mission_count(env):
+    tmp_path, plugins_dir, conn = env
+    finals = []
+    for mission_id in range(1, 61):
+        h = f"{mission_id:064x}"
+        finals.append(_make_final(plugins_dir, mission_id, h, size=1, readonly=False))
+        _insert_row(conn, mission_id=mission_id, artifact_hash=h,
+                    archive_path=f"plugins/_archive/{mission_id}/{h}")
+
+    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                                 archive_max_bytes=10_000)
+
+    assert all(p.exists() for p in finals)
+    assert usage.missions == 60 and usage.finals == 60
+
+
+def test_threshold_boundary_is_at_or_above_and_does_not_delete(env):
+    tmp_path, plugins_dir, conn = env
+    f1, f2 = _two_registered_finals(plugins_dir, conn)
+    activity = ActivityLog(tmp_path / "activity.log")
+
+    under = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                                 activity=activity, archive_max_bytes=151)
+    assert under.total_bytes == 150 and not under.over
+    assert "archive_over_threshold" not in _log(tmp_path)
+
+    at = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                              activity=activity, archive_max_bytes=150)
+    assert at.over
+    lines = [l for l in _log(tmp_path).splitlines() if "archive_over_threshold" in l]
+    assert len(lines) == 1
+    for field in ("total_bytes=150", "finals=2", "missions=2", "threshold_bytes=150"):
+        assert field in lines[0]
+    assert f1.exists() and f2.exists()
+
+
+def test_no_threshold_means_no_warning_and_no_deletion(env):
+    tmp_path, plugins_dir, conn = env
+    h = "3" * 64
+    final = _make_final(plugins_dir, 1, h, size=10_000_000, readonly=False)
+    _insert_row(conn, mission_id=1, artifact_hash=h,
+                archive_path=f"plugins/_archive/1/{h}")
+    activity = ActivityLog(tmp_path / "activity.log")
+
+    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                                 activity=activity, archive_max_bytes=None)
+
+    assert final.exists() and not usage.over
+    assert "archive_over_threshold" not in _log(tmp_path)
+
+
+def test_usage_counts_orphan_finals_and_leftover_tmp_and_stale_but_not_index_or_symlinks(env):
+    tmp_path, plugins_dir, conn = env
+    root = plugins_dir / "_archive"
+    _make_final(plugins_dir, 1, "a" * 64, size=10, readonly=False)  # 孤立 final
+    leftover = root / "1" / ".stale-x"
+    leftover.mkdir()
+    (leftover / "f").write_bytes(b"s" * 7)
+    (root / "INDEX.md").write_text("i" * 1000)
+    (root / "notnum").mkdir()
+    (root / "notnum" / "f").write_bytes(b"n" * 1000)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big").write_bytes(b"o" * 5000)
+    (root / "2").symlink_to(outside, target_is_directory=True)
+    (root / "1" / ("a" * 64) / "link").symlink_to(outside / "big")
+    kept_tmp = root / "3" / ".tmp-keep"  # 回収できない tmp は symlink でなく dir
+    kept_tmp.mkdir(parents=True)
+
+    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                                 archive_max_bytes=10**9)
+
+    assert usage.total_bytes == 17
+    assert usage.finals == 1 and usage.missions == 2  # mission 3 は空でも数字名 dir
+    assert usage.measure_failures == 0
+
+
+def test_listing_or_stat_failure_is_counted_not_swallowed(env, monkeypatch):
+    tmp_path, plugins_dir, conn = env
+    _make_final(plugins_dir, 1, "a" * 64, size=10, readonly=False)
+    _make_final(plugins_dir, 2, "b" * 64, size=10, readonly=False)
+    activity = ActivityLog(tmp_path / "activity.log")
+    real_lstat = switch.os.lstat
+
+    def failing_lstat(path, *a, **k):
+        if str(path).endswith("plugin.py") and "/1/" in str(path):
+            raise PermissionError("injected")
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(switch.os, "lstat", failing_lstat)
+
+    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                                 activity=activity, archive_max_bytes=10**9)
+
+    assert usage.measure_failures >= 1
+    assert usage.total_bytes == 10  # 数えられた分だけ。不完全は failures で分かる
+    assert "archive_measure_failed" in _log(tmp_path)
+
+
+def test_root_listing_failure_is_counted(env, monkeypatch):
+    tmp_path, plugins_dir, conn = env
+    _make_final(plugins_dir, 1, "a" * 64, size=10, readonly=False)
+    real_scandir = switch.os.scandir
+
+    def failing_scandir(path="."):
+        if Path(path).name == "_archive":
+            raise PermissionError("injected")
+        return real_scandir(path)
+
+    monkeypatch.setattr(switch.os, "scandir", failing_scandir)
+
+    usage = switch.measure_archive(plugins_dir / "_archive", now=NOW)
+
+    assert usage.measure_failures >= 1
+
+
+def test_no_archive_dir_gives_a_zero_usage(env):
+    tmp_path, plugins_dir, conn = env
+
+    usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
+
+    assert (usage.total_bytes, usage.finals, usage.missions,
+            usage.measure_failures) == (0, 0, 0, 0)
+    assert not usage.over
+
+
+def test_floor_failed_candidate_without_approval_stays_readable_for_floor_remeasure(env):
+    import importlib.util
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "floor_remeasure_under_test", root / "scripts" / "floor_remeasure.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    tmp_path, plugins_dir, conn = env
+    h = "f" * 64
+    final = _make_final(plugins_dir, 9, h, size=20, readonly=False)
+    _insert_row(conn, mission_id=9, artifact_hash=h,
+                archive_path=f"plugins/_archive/9/{h}")  # 承認依頼は作っていない
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                         archive_max_bytes=0)
+
+    assert final.exists()
+    by_hash = mod.locate_artifact(plugins_dir, mod.Target(
+        label="t", name="cand", content_hash="c", mission_id=9, artifact_hash=h))
+    assert by_hash == (final, "archive")
+
+
+def test_floor_remeasure_finds_an_unapproved_candidate_by_content_hash_after_sweep(env):
+    import importlib.util
+    import json
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "floor_remeasure_under_test2", root / "scripts" / "floor_remeasure.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    tmp_path, plugins_dir, conn = env
+    h = "e" * 64
+    final = _make_final(plugins_dir, 8, h, size=20, readonly=False)
+    (final / "meta.json").write_text(json.dumps({"content_hash": "cc"}))
+    _insert_row(conn, mission_id=8, artifact_hash=h,
+                archive_path=f"plugins/_archive/8/{h}")
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                         archive_max_bytes=0)
+
+    found = mod.locate_artifact(plugins_dir, mod.Target(
+        label="t", name="cand", content_hash="cc", mission_id=8))
+    assert found == (final, "archive")
+
+
+def test_version_and_archive_both_survive_a_revoke_and_the_next_sweep(env):
+    from agentic_fx.plugin import deploy_disable
+    from tests.plugin.conftest import SETTINGS
+    from tests.plugin.test_deploy_disable import (
+        _approve, _link_live, _version_with_kind)
+    tmp_path, plugins_dir, conn = env
+    version = _version_with_kind(plugins_dir, "sma", "a" * 64, kind="indicator")
+    content, artifact, _ = _approve(conn, "sma", version, now=NOW)
+    live = _link_live(plugins_dir, "sma", version)
+    archive = _make_final(plugins_dir, 4, artifact, size=30, readonly=False)
+    _insert_row(conn, mission_id=4, artifact_hash=artifact,
+                archive_path=f"plugins/_archive/4/{artifact}", name="sma")
+    deploy_disable.disable_plugin(
+        conn, plugins_dir, "sma", revoke=False, force=False, now=NOW,
+        settings=SETTINGS)
+    outcome = deploy_disable.revoke_version(
+        conn, plugins_dir, "sma", content_hash=content, now=NOW)
+    assert outcome.outcome == "revoked"
+    assert not live.is_symlink()
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                         archive_max_bytes=0)
+
+    assert version.is_dir()
+    assert archive.is_dir()
+    row = conn.execute(
+        "SELECT archive_path FROM candidate_archives WHERE mission_id=4").fetchone()
+    assert row["archive_path"] == f"plugins/_archive/4/{artifact}"

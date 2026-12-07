@@ -77,7 +77,7 @@ def test_exit_code_is_distinct_from_existing_service_codes():
 
 @pytest.mark.parametrize(("version", "code", "guidance"), [
     (6, "settings_schema_old", "afx init"),
-    (8, "settings_schema_new", "afx を更新"),
+    (9, "settings_schema_new", "afx を更新"),
 ])
 def test_run_service_stops_on_schema_mismatch_before_building(
         tmp_path, monkeypatch, capsys, version, code, guidance):
@@ -86,7 +86,7 @@ def test_run_service_stops_on_schema_mismatch_before_building(
     (root / "config").mkdir(parents=True)
     example = (_REPO / "config/settings.yaml.example").read_text(encoding="utf-8")
     (root / "config/settings.yaml").write_text(
-        example.replace("schema_version: 7", f"schema_version: {version}", 1), encoding="utf-8")
+        example.replace("schema_version: 8", f"schema_version: {version}", 1), encoding="utf-8")
     monkeypatch.setattr(service, "ensure_initialized", lambda _root: None)
     monkeypatch.setattr(service, "load_env_file", lambda _path: None)
     monkeypatch.setattr(service, "build_app", lambda *a, **k: pytest.fail("build_app called"))

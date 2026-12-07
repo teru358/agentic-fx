@@ -445,42 +445,97 @@ def _chmod_tree_writable(path: Path) -> None:
     version_store.chmod_tree_writable(path)
 
 
-def _archive_dir_size(path: Path) -> int:
-    total = 0
-    for dirpath, _dirnames, filenames in os.walk(path):
-        for filename in filenames:
-            fp = Path(dirpath) / filename
-            if fp.is_symlink():
+@dataclass(frozen=True)
+class ArchiveUsage:
+    """`plugins/_archive` の起動時の集計。写しは消さず、容量は警告の目安と比べるだけ。
+    `measure_failures` が 0 でなければ列挙・stat に失敗した分が欠けた不完全な集計。"""
+    total_bytes: int
+    finals: int
+    missions: int
+    measure_failures: int
+    measured_at: datetime
+    threshold_bytes: int | None = None
+
+    @property
+    def over(self) -> bool:
+        return (self.threshold_bytes is not None
+                and self.total_bytes >= self.threshold_bytes)
+
+
+def measure_archive(archive_root: Path, *, now: datetime,
+                    threshold_bytes: int | None = None) -> ArchiveUsage:
+    """数字名の mission dir 配下の全 file の総量・final 数・mission 数を数える。
+    final・孤立 final・残った `.tmp-*`/`.stale-*` を含み、INDEX.md と数字でない名前は
+    含めない。symlink は追わず数えない。読めなかった分は黙って捨てず
+    `measure_failures` に数える。"""
+    failures = 0
+    total = finals = missions = 0
+    try:
+        with os.scandir(archive_root) as it:
+            top = list(it)
+    except FileNotFoundError:
+        top = []
+    except OSError:
+        top = []
+        failures += 1
+    for entry in top:
+        if not entry.name.isdigit():
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
                 continue
+        except OSError:
+            failures += 1
+            continue
+        missions += 1
+        stack = [(entry.path, True)]
+        while stack:
+            directory, is_mission = stack.pop()
             try:
-                total += fp.stat().st_size
+                with os.scandir(directory) as it:
+                    children = list(it)
             except OSError:
-                pass
-    return total
+                failures += 1
+                continue
+            for child in children:
+                try:
+                    mode = os.lstat(child.path).st_mode
+                except OSError:
+                    failures += 1
+                    continue
+                if stat.S_ISDIR(mode):
+                    if is_mission and not child.name.startswith("."):
+                        finals += 1
+                    stack.append((child.path, False))
+                elif stat.S_ISREG(mode):
+                    try:
+                        total += os.lstat(child.path).st_size
+                    except OSError:
+                        failures += 1
+    return ArchiveUsage(total_bytes=total, finals=finals, missions=missions,
+                        measure_failures=failures, measured_at=now,
+                        threshold_bytes=threshold_bytes)
 
 
 def sweep_orphans(conn: sqlite3.Connection, *, plugins_root: Path, now: datetime,
                   activity: "ActivityLog | None" = None,
-                  archive_max_bytes: int | None = None,
-                  archive_max_missions: int | None = None) -> None:
+                  archive_max_bytes: int | None = None) -> "ArchiveUsage | None":
     """版 dir などを消す掃除も配備操作の一つなので、配備ガードを共有で取った
     内側で行う (質検査が母集団を確定している間は待つ)。plugins/ が無ければ
     掃除する物も無いので何も作らない。"""
     if not plugins_root.is_dir():
-        return
+        return None
     with deploy_guard(plugins_root, exclusive=False):
-        _sweep_orphans_locked(
+        return _sweep_orphans_locked(
             conn, plugins_root=plugins_root, now=now, activity=activity,
-            archive_max_bytes=archive_max_bytes,
-            archive_max_missions=archive_max_missions)
+            archive_max_bytes=archive_max_bytes)
 
 
 # precheck 2026-08-22 wave2: T11-B2
 def _sweep_orphans_locked(
         conn: sqlite3.Connection, *, plugins_root: Path, now: datetime,
         activity: "ActivityLog | None" = None,
-        archive_max_bytes: int | None = None,
-        archive_max_missions: int | None = None) -> None:
+        archive_max_bytes: int | None = None) -> "ArchiveUsage":
     """§5.3 起動時 reconcile ①〜⑦ (journal-first の後に呼ぶこと)。B-2 是正:
     activity 記録は journal_store 層 (非実在の `record_activity_error`) では
     なく、呼び出し元であるこの関数が直接 `activity.write` する (層違反の
@@ -488,8 +543,8 @@ def _sweep_orphans_locked(
     バグがあったため `".tmp-" in name` の部分一致に変える。
 
     T4 §1 L4 (このドキュメントの ①〜⑦ とは別建ての番号): `plugins/_archive/`
-    に対して archive GC ⑥ (startup 限定 tmp 回収)・⑦ (バイト/mission 数上限
-    GC)・⑦′ (path 不存在の再収束) を行う。**⑥ は runner 起動前の startup
+    に対して archive GC ⑥ (startup 限定 tmp 回収)・容量の集計 (消さず、目安以上
+    なら警告)・⑦′ (path 不存在の再収束) を行う。集計は返り値で渡す。**⑥ は runner 起動前の startup
     sweep だけが呼ぶ前提** — この関数の呼び出し元は `service.py` の起動時
     reconcile 一箇所のみで、前プロセスの handler は存在しない。runtime GC
     (mission 実行中) に転用するなら age cutoff が要る (在走中 handler の
@@ -632,9 +687,7 @@ def _sweep_orphans_locked(
                             Category.APPROVAL, "sweep_archive_tmp_failed",
                             f"path={tmp_dir} error={safe_error_text(exc)}")
                     continue
-                # /code-review 2 周目 CR6 (2026-09-11): 黙って残った tmp は
-                # 報告する (⑦ の rmtree_incomplete と同型。残骸のバイトが
-                # ⑦ の上限計算に混ざり無音で余計な mission を消す)。
+                # 黙って残った tmp は報告する (残骸のバイトは容量の集計に入る)。
                 if tmp_dir.exists() and activity is not None:
                     activity.write(
                         Category.APPROVAL, "sweep_archive_tmp_failed",
@@ -665,77 +718,25 @@ def _sweep_orphans_locked(
                         Category.APPROVAL, "archive_orphan_final",
                         f"path={entry}")
 
-    # archive GC ⑦ (T4 §1 L4): バイト/mission 数上限。数字名の mission dir
-    # だけを対象に mission_id 昇順 (古い順) に削除する。symlink は追わず
-    # link 自体も触らない。INDEX.md・数字でない名前は無視 (上の iterdir
-    # フィルタで既に除外済み)。削除できたことを確認してから
-    # `candidate_archives.clear_path` する — branch 全体を 1 tx で commit。
-    if archive_root.is_dir() and (archive_max_bytes is not None or
-                                  archive_max_missions is not None):
-        mission_dirs = sorted(
-            (entry for entry in archive_root.iterdir()
-             if not entry.is_symlink() and entry.is_dir()
-             and entry.name.isdigit()),
-            key=lambda p: int(p.name))
-        sizes = {p: _archive_dir_size(p) for p in mission_dirs}
-        total_bytes = sum(sizes.values())
-        n_missions = len(mission_dirs)
-        committed_any = False
-        while mission_dirs and (
-                (archive_max_bytes is not None and
-                 total_bytes > archive_max_bytes) or
-                (archive_max_missions is not None and
-                 n_missions > archive_max_missions)):
-            victim = mission_dirs.pop(0)
-            victim_size = sizes.pop(victim)
-            try:
-                _chmod_tree_writable(victim)
-                shutil.rmtree(victim, ignore_errors=True)
-            except OSError as exc:
-                if activity is not None:
-                    activity.write(
-                        Category.APPROVAL, "sweep_archive_failed",
-                        f"path={victim} error={safe_error_text(exc)}")
-                continue
-            if victim.exists():
-                if activity is not None:
-                    activity.write(
-                        Category.APPROVAL, "sweep_archive_failed",
-                        f"path={victim} error=rmtree_incomplete")
-                continue
-            total_bytes -= victim_size
-            n_missions -= 1
-            mission_id = int(victim.name)
-            # codex 1 周目 (T3+T4) Important 2 (2026-09-11): DB 更新の失敗は
-            # 呼び出し元の connection に未完了 transaction を残さない —
-            # rollback して activity、行は次回 sweep の ⑦′ で再収束する。
-            try:
-                for row in candidate_archives_store.list_by_mission(
-                        conn, mission_id):
-                    if row["archive_path"] is not None:
-                        candidate_archives_store.clear_path(
-                            conn, row["id"], commit=False)
-                        committed_any = True
-            except sqlite3.Error as exc:
-                conn.rollback()
-                committed_any = False
-                if activity is not None:
-                    activity.write(
-                        Category.APPROVAL, "sweep_archive_db_failed",
-                        f"mission={mission_id} error={safe_error_text(exc)}")
-        if committed_any:
-            try:
-                conn.commit()
-            except sqlite3.Error as exc:
-                conn.rollback()
-                if activity is not None:
-                    activity.write(
-                        Category.APPROVAL, "sweep_archive_db_failed",
-                        f"phase=commit error={safe_error_text(exc)}")
+    # archive の集計: 写しは消さず、総量を数えて目安以上なら警告だけ出す。
+    # 台帳に行のある写しは承認の有無を問わず後から読まれる (変更表示・
+    # 床の再計測・承認詳細) ので、容量を理由に消さない。
+    usage = measure_archive(archive_root, now=now,
+                            threshold_bytes=archive_max_bytes)
+    if activity is not None:
+        if usage.over:
+            activity.write(
+                Category.APPROVAL, "archive_over_threshold",
+                f"total_bytes={usage.total_bytes} finals={usage.finals} "
+                f"missions={usage.missions} threshold_bytes={usage.threshold_bytes}")
+        if usage.measure_failures:
+            activity.write(
+                Category.APPROVAL, "archive_measure_failed",
+                f"failures={usage.measure_failures} total_bytes={usage.total_bytes} "
+                f"finals={usage.finals} missions={usage.missions}")
 
-    # archive GC ⑦′ (T4 §1 L4): 前回 DB 更新失敗の再収束。`archive_path` が
-    # 非 NULL なのに dir が無い行を `clear_path` する (上の ⑦ が消した分は
-    # 既に NULL なので対象外、対象は別プロセス/前回起動でのクラッシュ跡)。
+    # archive GC ⑦′ (T4 §1 L4): `archive_path` が非 NULL なのに dir が無い行を
+    # `clear_path` する (別プロセス/前回起動のクラッシュ跡や手で消された写しの再収束)。
     root_dir = plugins_root.parent
     stale_missions = {
         r["mission_id"] for r in conn.execute(
@@ -750,7 +751,7 @@ def _sweep_orphans_locked(
                     continue
                 target = root_dir / path
                 # /code-review 2 周目 CR8 (2026-09-11): exists() は symlink を
-                # 辿る。⑥⑦ と同じく symlink / 非 dir は「無い」扱い。
+                # 辿る。⑥ と同じく symlink / 非 dir は「無い」扱い。
                 if target.is_symlink() or not target.is_dir():
                     candidate_archives_store.clear_path(
                         conn, row["id"], commit=False)
@@ -870,6 +871,7 @@ def _sweep_orphans_locked(
                     fcntl.flock(fh, fcntl.LOCK_UN)
             finally:
                 fh.close()
+    return usage
 
 # ============================================================
 # candidate_origin/candidate_path payload validator (§8.1-29、プラン10 Task 11d 逐語)

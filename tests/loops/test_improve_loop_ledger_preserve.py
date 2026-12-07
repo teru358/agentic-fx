@@ -789,3 +789,33 @@ def test_finalize_success_fails_tx2_when_ledger_persistence_fails(
         "SELECT status FROM missions WHERE id=?",
         (mission_id,)).fetchone()["status"] == "failed"
     assert ctx.ledger.state() == "PERSIST_FAILED"
+
+
+def test_backtest_archive_creation_failure_records_it_and_writes_no_ledger_row(
+        loop_min, conn, mission_and_run_fixture, tmp_path, monkeypatch):
+    """容量不足などで公開できなかった backtest 候補は archive_failed に残り、
+    台帳に行を作らない (行があれば写しを読む側が前提にするため)。"""
+    import errno
+    mission_id, run_id, _ = mission_and_run_fixture
+    tmp = tmp_path / "archive"
+    artifact_hash = _snapshot(tmp)
+    ctx = _ctx(tmp_path, mission_id, run_id, [_backtest_entry(tmp, artifact_hash)])
+
+    def no_space(self, source, destination):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(type(loop_min), "_publish_dir_noreplace", no_space)
+
+    conn.execute("BEGIN IMMEDIATE")
+    ids = loop_min._persist_ledger_in_tx(
+        conn, ctx=ctx, now=NOW, mission_outcome="failed")
+    conn.commit()
+
+    assert ids == []
+    assert conn.execute(
+        "SELECT count(*) FROM candidate_archives WHERE mission_id=?",
+        (mission_id,)).fetchone()[0] == 0
+    log = loop_min._activity._path.read_text()
+    assert "archive_failed" in log
+    final = loop_min._root / "plugins" / "_archive" / str(mission_id) / artifact_hash
+    assert not final.exists()

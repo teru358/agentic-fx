@@ -1511,15 +1511,23 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             activity.write(Category.APPROVAL, "plugin_reconcile_failed",
                            safe_error_text(exc))
             # サービス起動は止めない (§5.3 — plugin 承認だけが成立せず取引は動く)
+        # 起動時に数えた archive の総量。稼働中は数え直さず、status に出す。
+        archive_usage: list[switch.ArchiveUsage] = []
         try:
-            switch.sweep_orphans(
+            usage = switch.sweep_orphans(
                 conn_core, plugins_root=plugins_dir, now=clock.now(),
                 activity=activity,
-                archive_max_bytes=settings.improve.archive_max_bytes,
-                archive_max_missions=settings.improve.archive_max_missions)
+                archive_max_bytes=settings.improve.archive_max_bytes)
+            if usage is not None:
+                archive_usage.append(usage)
         except Exception as exc:
             activity.write(Category.APPROVAL, "plugin_sweep_failed",
                            safe_error_text(exc))
+            # 掃除が途中で落ちると数えられない。数えられなかったことは status に出す。
+            archive_usage.append(switch.ArchiveUsage(
+                total_bytes=0, finals=0, missions=0, measure_failures=1,
+                measured_at=clock.now(),
+                threshold_bytes=settings.improve.archive_max_bytes))
         try:
             switch.process_expired_approvals(  # B-7: 唯一の呼び出し元だった裁定1が本番で1度も動かない欠落を解消
                 conn_core, plugins_root=plugins_dir, now=clock.now(),
@@ -1930,7 +1938,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             improve_supervisor=improve_supervisor, plugins_dir=plugins_dir, outage=outage,
             trade_event_sink=trade_sink, ingest=ingest, admission=admission,
             econ_health=econ_health, capacity_reader=capacity_reader,
-            econ_status_cache=econ_status_cache, core_lock=core_lock, broker=broker)
+            econ_status_cache=econ_status_cache, core_lock=core_lock, broker=broker,
+            archive_usage=archive_usage)
         # 親専有の日次 report。市場の当日 close 後に 1 回、起動時は当日分が無ければ 1 回
         # (scheduler が呼ぶ。生成側が取引日で一意にする)。
         scheduler.register_daily_report(econ_signal_report.make_daily_report_callback(
@@ -2181,7 +2190,8 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        outage, trade_event_sink=None, ingest=None,
                        admission=None, econ_health=None,
                        capacity_reader=None, econ_status_cache=None,
-                       core_lock=None, broker=None) -> OpsService:
+                       core_lock=None, broker=None,
+                       archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
     landlock_cache: list[bool] = []
@@ -2250,6 +2260,14 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                   "data": {**data_guidance, "state": card_state}, "setup": setup}
         if references:
             status["references"] = references
+        if archive_usage:  # 起動時の集計 (稼働中は数え直さない)
+            measured = archive_usage[0]
+            status["archive"] = {
+                "total_bytes": measured.total_bytes, "finals": measured.finals,
+                "missions": measured.missions,
+                "threshold_bytes": measured.threshold_bytes, "over": measured.over,
+                "measured_at": measured.measured_at.isoformat(),
+                "measure_failures": measured.measure_failures}
         if guard_notice is not None:
             status["guard_notice_pending"], status["guard_notice_generation"] = guard_notice
         if admission_status is not None:

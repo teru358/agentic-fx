@@ -11,8 +11,8 @@ from agentic_fx.config import find_duplicate_keys, load_settings_text
 from agentic_fx.setup.settings_edit import EditResult
 
 
-CURRENT_SCHEMA_VERSION = 7
-_SCHEMA_LINE = "schema_version: 7  # [init] settings の版。`afx init` が移行する\n"
+CURRENT_SCHEMA_VERSION = 8
+_SCHEMA_LINE = "schema_version: 8  # [init] settings の版。`afx init` が移行する\n"
 _V1_SCHEMA_LINE = "schema_version: 1  # settings の版。`afx init` が移行する\n"
 
 
@@ -47,7 +47,7 @@ def classify_schema_version(text: str) -> tuple[str, str | None]:
     return "match", None
 
 
-_RETIRED_PATHS = (
+_RETIRED_V7_PATHS = (
     ("schedule", "trade_interval_min"), ("api", "host"), ("api", "port"),
     ("datafeed", "yfinance", "bridge_url"),
     ("datafeed", "twelvedata", "bridge_url"), ("news", "cleanup_hours"),
@@ -55,6 +55,8 @@ _RETIRED_PATHS = (
     ("worker", "shutdown_join_timeout_sec"),
     ("improve", "indicator_duplicate_mode"), ("improve", "baseline_gate"),
 )
+_RETIRED_V8_PATHS = (("improve", "archive_max_missions"),)
+_ALL_RETIRED_PATHS = _RETIRED_V7_PATHS + _RETIRED_V8_PATHS
 
 
 def _map_entry(node: yaml.Node | None, name: str):
@@ -135,10 +137,10 @@ def _entry_edit(text: str, parent: yaml.MappingNode, key: yaml.Node, value: yaml
     return head_start, end
 
 
-def _expected_projection(raw: dict) -> dict:
+def _expected_projection(raw: dict, paths: tuple = _RETIRED_V7_PATHS) -> dict:
     """Apply the retired-path removal to parsed data; the meaning the text edit must keep."""
     out = copy.deepcopy(raw)
-    for path in _RETIRED_PATHS:
+    for path in paths:
         node = out
         for part in path[:-1]:
             node = node.get(part) if isinstance(node, dict) else None
@@ -149,8 +151,8 @@ def _expected_projection(raw: dict) -> dict:
     return out
 
 
-def _remove_retired_paths(text: str) -> EditResult:
-    """Return a line-preserving projection with the v7 retired keys removed."""
+def _remove_retired_paths(text: str, paths: tuple = _RETIRED_V7_PATHS) -> EditResult:
+    """Return a line-preserving projection with the given retired keys removed."""
     try:
         raw = yaml.safe_load(text) or {}
         root = yaml.compose(text)
@@ -164,7 +166,7 @@ def _remove_retired_paths(text: str) -> EditResult:
            for event in yaml.parse(text)):
         return _failure("anchor/alias/merge を含む設定は安全に編集できません。手で編集してください。")
     # Validate semantics before deleting trade_interval_min, matching the old validator.
-    schedule = raw.get("schedule")
+    schedule = raw.get("schedule") if ("schedule", "trade_interval_min") in paths else None
     has_legacy = isinstance(schedule, dict) and "trade_interval_min" in schedule
     legacy = schedule.get("trade_interval_min") if isinstance(schedule, dict) else None
     datafeed = raw.get("datafeed")
@@ -174,12 +176,12 @@ def _remove_retired_paths(text: str) -> EditResult:
         interval = "1h" if decision[0] == "60m" else decision[0]
         if legacy != INTERVAL_MIN.get(interval):
             return _failure("schedule.trade_interval_min must match datafeed.decision_timeframes")
-    news = raw.get("news")
+    news = raw.get("news") if ("news", "cleanup_hours") in paths else None
     if isinstance(news, dict) and "cleanup_hours" in news and len(news) > 1:
         return _failure("news.cleanup_hours を削除できません。他の news 設定があるため手で編集してください。")
     # (parent mapping, key, value, children deleted) per entry to delete.
     targets: list[tuple[yaml.MappingNode, yaml.Node, yaml.Node]] = []
-    for path in _RETIRED_PATHS:
+    for path in paths:
         parent = root
         for part in path[:-1]:
             entry = _map_entry(parent, part)
@@ -227,7 +229,7 @@ def _remove_retired_paths(text: str) -> EditResult:
         projected = yaml.safe_load(updated) or {}
     except yaml.YAMLError as error:
         return _failure(f"廃止キーを消した結果を読めません: {error}。手で編集してください。")
-    if projected != _expected_projection(raw):
+    if projected != _expected_projection(raw, paths):
         return _failure("廃止キーの削除で他の値が変わるため中止しました。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
@@ -243,7 +245,8 @@ def _all_entries(node: yaml.Node):
 
 
 def _validate_projected(text: str, validate: Callable[[str], object] = load_settings_text) -> None:
-    projection = _remove_retired_paths(text)
+    """Validate with every retired key removed: the model rejects keys retired in any version."""
+    projection = _remove_retired_paths(text, _ALL_RETIRED_PATHS)
     if not projection.ok or projection.text is None:
         raise ValueError(projection.reason)
     validate(projection.text)
@@ -448,6 +451,35 @@ def _migrate_six_to_seven(text: str, validate: Callable[[str], object] = load_se
     expected["schema_version"] = 7
     if yaml.safe_load(updated) != expected:
         return _failure("移行で廃止キー以外の値が変わるため中止しました。手で編集してください。")
+    # 型検証は最後の版の文書に対して migrate() が 1 回だけ行う。この段の結果は
+    # 版 7 の文書で、次の段が廃止キーを外す前の現行 model では検証できない。
+    return EditResult(ok=True, text=updated)
+
+
+_VERSION_SEVEN_LINE = re.compile(r"(schema_version:[ \t]*)7(([ \t]+#.*)?\r?\n?)")
+
+
+def _migrate_seven_to_eight(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
+    """Remove ``improve.archive_max_missions`` and bump the marker to v8.
+
+    Archives with a ledger row are no longer deleted by count, so the key has no meaning;
+    ``improve.archive_max_bytes`` stays and now means a warning guide. Only the retired line
+    and the marker change."""
+    projected = _remove_retired_paths(text, _RETIRED_V8_PATHS)
+    if not projected.ok or projected.text is None:
+        return projected
+    lines = projected.text.splitlines(keepends=True)
+    marker = next((i for i, line in enumerate(lines) if _VERSION_SEVEN_LINE.fullmatch(line)), None)
+    if marker is None:
+        return _failure("schema_version: 7 の行を見つけられません。手で編集してください。")
+    lines[marker], count = _VERSION_SEVEN_LINE.subn(r"\g<1>8\g<2>", lines[marker], count=1)
+    if count != 1:
+        return _failure("schema_version: 7 の行を書き換えられませんでした。手で編集してください。")
+    updated = "".join(lines)
+    expected = _expected_projection(yaml.safe_load(text) or {}, _RETIRED_V8_PATHS)
+    expected["schema_version"] = 8
+    if yaml.safe_load(updated) != expected:
+        return _failure("移行で廃止キー以外の値が変わるため中止しました。手で編集してください。")
     try:
         validate(updated)
     except Exception as error:
@@ -485,6 +517,8 @@ def migrate(text: str, validate: Callable[[str], object] = load_settings_text) -
             result = _migrate_five_to_six(text, validate)
         elif version == 6:
             result = _migrate_six_to_seven(text, validate)
+        elif version == 7:
+            result = _migrate_seven_to_eight(text, validate)
         else:
             return _failure("この settings の移行経路がありません。手で編集してください。")
         if not result.ok or result.text is None:
