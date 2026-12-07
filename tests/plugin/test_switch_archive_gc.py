@@ -426,7 +426,7 @@ def test_no_threshold_means_no_warning_and_no_deletion(env):
     assert "archive_over_threshold" not in _log(tmp_path)
 
 
-def test_usage_counts_orphan_finals_and_leftover_tmp_and_stale_but_not_index_or_symlinks(env):
+def test_usage_counts_orphan_finals_and_leftover_tmp_and_stale_but_not_index_or_symlinks(env, monkeypatch):
     tmp_path, plugins_dir, conn = env
     root = plugins_dir / "_archive"
     _make_final(plugins_dir, 1, "a" * 64, size=10, readonly=False)  # 孤立 final
@@ -441,13 +441,20 @@ def test_usage_counts_orphan_finals_and_leftover_tmp_and_stale_but_not_index_or_
     (outside / "big").write_bytes(b"o" * 5000)
     (root / "2").symlink_to(outside, target_is_directory=True)
     (root / "1" / ("a" * 64) / "link").symlink_to(outside / "big")
-    kept_tmp = root / "3" / ".tmp-keep"  # 回収できない tmp は symlink でなく dir
+    kept_tmp = root / "3" / ".tmp-keep"  # 回収に失敗させて残す tmp
     kept_tmp.mkdir(parents=True)
+    (kept_tmp / "f").write_bytes(b"t" * 5)
+
+    def failing_chmod_tree(path):
+        raise OSError("simulated chmod failure")
+
+    monkeypatch.setattr(switch, "_chmod_tree_writable", failing_chmod_tree)
 
     usage = switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
                                  archive_max_bytes=10**9)
 
-    assert usage.total_bytes == 17
+    assert (kept_tmp / "f").exists()
+    assert usage.total_bytes == 22
     assert usage.finals == 1 and usage.missions == 2  # mission 3 は空でも数字名 dir
     assert usage.measure_failures == 0
 

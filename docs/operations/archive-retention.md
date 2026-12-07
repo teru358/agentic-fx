@@ -1,0 +1,21 @@
+# archive の保持と容量の警告
+
+改善の試行で作る候補の写し (`plugins/_archive/<mission>/<hash>/`) の扱い。
+
+## 保持
+- 候補台帳 (`candidate_archives`) に行のある写しは消さない。承認の有無・不合格・非提出を問わない。手でも消さない (web の変更表示、床の再計測、承認詳細が読む)。
+- 起動時に消すのは作成途中の `.tmp-*` だけ。台帳に行の無い final (孤立 final) は報告だけで消さない。
+- 件数による削除は無い (設定 `improve.archive_max_missions` は廃止)。
+
+## 容量の警告
+- 容量は起動時に 1 回数える (稼働中は数え直さない)。対象は数字名の mission dir 配下の全ファイル (INDEX.md を除く)。
+- 目安 `improve.archive_max_bytes` を超えると、activity `archive_over_threshold` が 1 行出て、`afx ctl status` に警告が出る。改善は止まらず、何も消えない。
+- 対処は次のどちらか。
+  - 目安を上げる (`config/settings.yaml` を変えて daemon を再起動)。
+  - 台帳に行の無い残骸 (孤立 final・`.tmp-*`・`.stale-*`) だけを整理する。
+- 「計測失敗」の表示は、数える途中で列挙や stat に失敗したことを示す。表示の総量は不完全。原因は `logs/activity.log` の `archive_measure_failed` / `plugin_sweep_failed` を見る。
+
+## 設定の版 8 への移行
+- 版 7 の設定では daemon が止まる。`afx init` の移行だけの経路で差分を確認して書き換える (廃止キーが外れる)。書き換え前の控えは `config/settings.yaml.bak-*` に残る。
+- 旧版のコードへ戻すときは、その控えを `config/settings.yaml` に戻す (版 8 のままだと旧 daemon は起動を拒否する)。
+- 旧版に戻すと、起動時の件数・容量による削除が再開し、台帳に行のある写しも消える。
