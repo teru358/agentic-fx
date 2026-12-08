@@ -99,12 +99,14 @@ def test_forming_bar_never_reaches_readers_after_fetch_failure(tmp_path):
             quantity=0.01, remaining_quantity=0.0, avg_fill_price=156.70,
             filled_quantity=0.01, stop_loss=100.0, take_profit=300.0,
             filled_at=(first_now - timedelta(minutes=5)).isoformat())
-        app.scheduler.tick(first_now)
+        with app.core_lock:
+            app.scheduler.tick(first_now)
         initial = snapshots.latest(app.conn_core)
         assert initial is not None
 
         clock.value = datetime(2026, 7, 22, 9, 1, 45, tzinfo=UTC)
-        app.scheduler.tick(clock.now())
+        with app.core_lock:
+            app.scheduler.tick(clock.now())
         after_failure = snapshots.latest(app.conn_core)
         assert after_failure is not None
         assert (after_failure["equity"], after_failure["hwm"]) == (
@@ -175,18 +177,21 @@ def test_forming_bar_does_not_advance_exit_cursor_or_duplicate_stop_fill(tmp_pat
              patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                    side_effect=lambda pair: Quote(pair, 156.69, 156.71,
                                                    clock.now(), "test")):
-            app.scheduler.tick(now)
+            with app.core_lock:
+                app.scheduler.tick(now)
             assert orders.get(app.conn_core, order_id)["status"] == "open"
             assert "USDJPY" not in app.scheduler._processed_bar_ts
 
             clock.value = now + timedelta(seconds=61)
-            app.scheduler.tick(clock.now())
+            with app.core_lock:
+                app.scheduler.tick(clock.now())
             assert orders.get(app.conn_core, order_id)["status"] == "closed"
             closed_count = app.conn_core.execute(
                 "SELECT COUNT(*) FROM orders WHERE id=? AND status='closed'", (order_id,)
             ).fetchone()[0]
             clock.value += timedelta(seconds=1)
-            app.scheduler.tick(clock.now())
+            with app.core_lock:
+                app.scheduler.tick(clock.now())
             assert app.conn_core.execute(
                 "SELECT COUNT(*) FROM orders WHERE id=? AND status='closed'", (order_id,)
             ).fetchone()[0] == closed_count == 1
@@ -217,13 +222,16 @@ def test_unavailable_closed_bar_is_reported_per_pair_and_after_restart(tmp_path)
             horizon="day", status="pending_fill", now=now - timedelta(minutes=5),
             quantity=0.01, remaining_quantity=0.01, avg_fill_price=None,
             filled_quantity=0.0, stop_loss=156.00, take_profit=157.20)
-        app.scheduler.tick(now)
-        app.scheduler.tick(now + timedelta(seconds=1))
+        with app.core_lock:
+            app.scheduler.tick(now)
+        with app.core_lock:
+            app.scheduler.tick(now + timedelta(seconds=1))
         unavailable = [e for e in activity.events if e[0] == "closed_bar_unavailable"]
         assert unavailable == [("closed_bar_unavailable", "USDJPY")]
 
         bars["GBPJPY"] = None
-        app.scheduler.tick(now + timedelta(seconds=2))
+        with app.core_lock:
+            app.scheduler.tick(now + timedelta(seconds=2))
         unavailable = [e for e in activity.events if e[0] == "closed_bar_unavailable"]
         assert unavailable == [
             ("closed_bar_unavailable", "USDJPY"),
@@ -231,7 +239,8 @@ def test_unavailable_closed_bar_is_reported_per_pair_and_after_restart(tmp_path)
         ]
 
         bars["USDJPY"] = _bar(now)
-        app.scheduler.tick(now + timedelta(seconds=3))
+        with app.core_lock:
+            app.scheduler.tick(now + timedelta(seconds=3))
         unavailable = [e for e in activity.events if e[0] == "closed_bar_unavailable"]
         assert unavailable == [
             ("closed_bar_unavailable", "USDJPY"),
@@ -239,10 +248,14 @@ def test_unavailable_closed_bar_is_reported_per_pair_and_after_restart(tmp_path)
         ]
         app.scheduler = type(app.scheduler)(
             conn=app.conn_core, executor=app.executor, settings=app.settings,
-            state_store=app.state, activity=activity, bars_fn=app.scheduler.bars_fn,
+            state_store=app.state, activity=activity,
+            dd_policy=app.executor.dd_policy,
+            paper_dd_health=app.executor.paper_dd_health,
+            bars_fn=app.scheduler.bars_fn,
             on_trade_mission=app.scheduler.on_trade_mission,
             on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
-        app.scheduler.tick(now + timedelta(seconds=4))
+        with app.core_lock:
+            app.scheduler.tick(now + timedelta(seconds=4))
         assert [e for e in activity.events if e[0] == "closed_bar_unavailable"] == [
             ("closed_bar_unavailable", "USDJPY"),
             ("closed_bar_unavailable", "GBPJPY"),

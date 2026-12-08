@@ -375,3 +375,101 @@ def test_replay_runner_injects_latch_explicitly():
                 and v.value.id == "DDPolicy", node.func.id
             seen[node.func.id] = True
     assert seen == {"Executor": True, "Scheduler": True}
+
+
+def test_busy_begin_is_wrapped_and_leaves_nothing(tmp_path):
+    conn = _conn(tmp_path)
+    accounting.record_snapshot(conn, now=WED, balance=1e6, equity=1e6)
+    other = connect(tmp_path / "r.db")
+    other.execute("PRAGMA busy_timeout=0")
+    other.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("PRAGMA busy_timeout=0")
+        with pytest.raises(PaperDDRecordError):
+            accounting.record_snapshot(
+                conn, now=WED + timedelta(minutes=1), balance=9e5,
+                equity=9e5, paper_dd_threshold_pct=2.0)
+    finally:
+        other.rollback()
+    assert _count(conn, "account_snapshots") == 1
+
+
+def test_next_mtm_inherits_cut_hwm_and_daily_base_is_unchanged(tmp_path):
+    conn = _conn(tmp_path)
+    t0 = WED
+    accounting.record_snapshot(conn, now=t0, balance=1e6, equity=1e6)
+    base_before = accounting.daily_start_equity(conn, t0 + timedelta(minutes=1))
+    r = accounting.record_snapshot(
+        conn, now=t0 + timedelta(minutes=1), balance=9e5, equity=9e5,
+        paper_dd_threshold_pct=2.0)
+    assert r["trip"] is not None
+    assert accounting.daily_start_equity(
+        conn, t0 + timedelta(minutes=1)) == base_before
+    nxt = accounting.record_snapshot(
+        conn, now=t0 + timedelta(minutes=2), balance=8.9e5, equity=8.9e5,
+        paper_dd_threshold_pct=2.0)
+    assert nxt["hwm"] == 9e5
+    assert nxt["trip"] is None
+
+
+def test_trip_leaves_orders_untouched(tmp_path):
+    env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
+    oid = env.place_limit(price=148.00)  # 到達しない指値
+    before = dict(orders.get(env.conn, oid))
+    _set_equity(env, _dd_equity(THRESHOLD + 1))
+    _tick(env)
+    assert len(_trips(env)) == 1
+    assert dict(orders.get(env.conn, oid)) == before
+
+
+def test_threshold_must_be_valid(tmp_path):
+    conn = _conn(tmp_path)
+    accounting.record_snapshot(conn, now=WED, balance=1e6, equity=1e6)
+    for bad in (0.0, -1.0, 101.0, float("nan")):
+        with pytest.raises(PaperDDRecordError):
+            accounting.record_snapshot(
+                conn, now=WED + timedelta(minutes=1), balance=9e5,
+                equity=9e5, paper_dd_threshold_pct=bad)
+    assert _count(conn, "account_snapshots") == 1
+
+
+@pytest.mark.parametrize("exc", [ValueError("x"), sqlite3.OperationalError("x"),
+                                 sqlite3.IntegrityError("x")])
+def test_hook_exceptions_never_stop_exits_or_force_close(tmp_path, monkeypatch, exc):
+    from agentic_fx.core import paper_dd
+    env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
+    ran = []
+    monkeypatch.setattr(paper_dd, "trip_in_txn",
+                        lambda *a, **k: (_ for _ in ()).throw(exc))
+    monkeypatch.setattr(env.sched, "_process_exits",
+                        lambda now, ids: ran.append("exits"))
+    monkeypatch.setattr(env.sched, "_force_close_day",
+                        lambda now: ran.append("force_close"))
+    _set_equity(env, _dd_equity(THRESHOLD + 1))
+    _tick(env)
+    assert ran == ["force_close", "exits"]
+    assert _count(env.conn, "account_snapshots") == 1
+    assert not env.conn.in_transaction
+
+
+def test_hook_failure_after_inserting_rows_leaves_nothing(tmp_path, monkeypatch):
+    from agentic_fx.core import paper_dd
+    real = paper_dd.trip_in_txn
+    calls = []
+
+    def partial(conn, source, threshold):
+        conn.execute("INSERT INTO account_snapshots (ts,balance,equity,hwm,"
+                     "cashflow,source) VALUES (?,?,?,?,?,?)",
+                     (source["ts"], 1.0, 1.0, 1.0, 0.0, "auto_dd_cut"))
+        calls.append(1)
+        raise RuntimeError("mid-hook")
+    conn = _conn(tmp_path)
+    accounting.record_snapshot(conn, now=WED, balance=1e6, equity=1e6)
+    monkeypatch.setattr(paper_dd, "trip_in_txn", partial)
+    with pytest.raises(PaperDDRecordError):
+        accounting.record_snapshot(
+            conn, now=WED + timedelta(minutes=1), balance=9e5, equity=9e5,
+            paper_dd_threshold_pct=2.0)
+    assert calls == [1]
+    assert _count(conn, "account_snapshots") == 1
+    assert real is not partial

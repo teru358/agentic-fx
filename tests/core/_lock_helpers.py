@@ -29,3 +29,6 @@ class TrackedRLock:
 
     def owned_by_current_thread(self):
         return self._owner == threading.get_ident()
+
+    def _is_owned(self):
+        return self.owned_by_current_thread()

@@ -1247,7 +1247,7 @@ def test_snapshot_out_of_order_still_skips_whole_tick(tmp_path):
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
     assert "snapshot_out_of_order" in log
     assert "mark_to_market_error" not in log    # 広い except の側ではない
-    assert "ValueError" in log                  # safe_error_text 経由 (型名付き)
+    assert "SnapshotOutOfOrder" in log          # safe_error_text 経由 (型名付き)
 
 
 def test_exit_monitoring_continues_when_one_orders_bar_lookup_raises(tmp_path):

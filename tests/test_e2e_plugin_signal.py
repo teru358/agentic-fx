@@ -256,7 +256,8 @@ def test_approved_strategy_signal_starts_dedicated_mission(tmp_path):
             app.scheduler._baseline_cron_watermarks(NOW_TICK)
             cron_watermarks_before = dict(app.scheduler._cron_watermarks)
 
-            app.scheduler.tick(NOW_TICK)
+            with app.core_lock:
+                app.scheduler.tick(NOW_TICK)
             time.sleep(0.5)
     finally:
         app.supervisor.shutdown(drain_exc=RuntimeError("test shutdown"))
@@ -336,7 +337,8 @@ def test_producer_step_is_load_bearing_for_signal(tmp_path):
     with _no_real_network(), \
          patch.object(app.provider, "healthcheck", return_value="yfinance"):
         app.scheduler._baseline_cron_watermarks(NOW_PRODUCER)
-        app.scheduler.tick(NOW_TICK)
+        with app.core_lock:
+            app.scheduler.tick(NOW_TICK)
 
     assert app.conn_core.execute(
         "SELECT COUNT(*) c FROM signals").fetchone()["c"] == 0
