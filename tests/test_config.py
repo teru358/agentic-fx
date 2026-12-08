@@ -916,17 +916,17 @@ def test_settings_yaml_example_has_improve_settings():
     assert s.improve.backtest_rpc_timeout_sec > 0
     assert s.improve.accept_drain_sec == 30.0
     assert s.improve.archive_max_bytes == 200 * 1024 * 1024
-    assert s.improve.archive_max_missions == 50
+    assert not hasattr(s.improve, "archive_max_missions")
     assert s.improve.research.max_searches >= 1
 
 
-def test_improve_settings_archive_gc_defaults_without_yaml():
-    """T4 §1 L4: `ImproveSettings` の既定値そのもの (yaml に無くても効く)。"""
+def test_improve_settings_archive_threshold_default_without_yaml():
+    """`ImproveSettings` の既定値そのもの (yaml に無くても効く)。"""
     from agentic_fx.config import ImproveSettings
 
     s = ImproveSettings()
     assert s.archive_max_bytes == 200 * 1024 * 1024
-    assert s.archive_max_missions == 50
+    assert "archive_max_missions" not in ImproveSettings.model_fields
 
 
 def test_settings_yaml_example_has_schedule_improve_at():
@@ -1286,10 +1286,10 @@ def test_econ_section_is_optional_and_defaults_to_the_window_rule():
     assert s.econ.signal_capacity_daily_max == 5
 
 
-def test_example_states_the_econ_window_defaults_and_the_schema_is_v7():
+def test_example_states_the_econ_window_defaults_and_the_schema_is_v8():
     import yaml
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 7
+    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 8
     assert raw["econ"] == {"window": {"importance_min": 3, "before_min": 30,
                                       "after_min": 15}}
     s = load_settings(EXAMPLE)

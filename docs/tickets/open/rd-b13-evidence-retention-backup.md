@@ -1,7 +1,7 @@
 ---
 id: rd-b13-evidence-retention-backup
 title: 証跡保持と backup
-status: 設計待ち
+status: 実装中
 priority: 低
 kind: 保守
 opened: 2026-12-05
@@ -10,7 +10,7 @@ related: [rd-b6-v2-identity-weekly-judgment]
 ---
 # [rd-b13-evidence-retention-backup] 証跡保持と backup
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 保守
+**状態**: 実装中 / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -40,3 +40,4 @@ related: [rd-b6-v2-identity-weekly-judgment]
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-08: 状態: 実装中 — C28 を実装 (案 A): 候補台帳に行のある archive は件数・容量で消さない。件数上限キー improve.archive_max_missions を廃止し設定を版 8 へ。容量上限は削除ではなく警告の目安とし、起動時に総量・final 数・mission 数を数えて activity と status に出す (改善は止めない)。運用文書 docs/operations/archive-retention.md。A06 (日次 backup) は残るので open のまま

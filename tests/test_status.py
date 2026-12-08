@@ -82,7 +82,7 @@ def test_render_status_guides_schema_mismatch_to_the_right_entry(settings, next_
 
 @pytest.mark.parametrize(("version", "expected"), [
     (6, "settings_schema_old"),
-    (8, "settings_schema_new"),
+    (9, "settings_schema_new"),
 ])
 def test_settings_status_classifies_schema_before_model_validation(version, expected):
     assert status._parse_settings("ok", f"schema_version: {version}\n")[0] == expected

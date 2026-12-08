@@ -511,3 +511,25 @@ def test_final_archive_paths_never_call_a_replacing_rename():
         ImproveLoop._publish_archives)
     assert "os.rename(" not in inspect.getsource(
         ImproveLoop._set_aside_stale)
+
+
+def test_final_archive_creation_failure_still_submits_with_a_null_archive_path(
+        improve_env):
+    """最終提出の写しを作れなくても (容量不足など) 承認依頼は作られ、台帳の行は
+    archive_path が NULL で残る。失敗は archive_failed に記録する。"""
+    import errno
+    app, root = improve_env
+
+    def no_space(self, *args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    loop, ctx, seeded = _run(
+        app, root, _plugin_artifact("cand"), files=_indicator(),
+        extra=[patch.object(ImproveLoop, "_write_archive_tmp", no_space)])
+
+    assert app.conn_core.execute(
+        "SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 1
+    extra = _expect_rows(app.conn_core, ctx, seeded, "pending")
+    assert extra["archive_path"] is None
+    assert "archive_failed" in (root / "logs" / "activity.log").read_text()
+    assert _finals(root, ctx.mission_id) == []

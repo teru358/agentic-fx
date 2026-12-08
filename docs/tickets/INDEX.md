@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 97 件。完了分は closed/。
 
-## 実装中 (6)
+## 実装中 (7)
 
 ### 不具合 (2)
 
@@ -20,11 +20,12 @@
 | [weekly-improve-rebacktests-deployed-strategies](open/weekly-improve-rebacktests-deployed-strategies.md) | 中 | 2026-10-25 | 週次改善の冒頭で稼働中の戦略を再 backtest し、成績を改善の方向性の材料にする |
 | [weekly-plugin-inventory-notice](open/weekly-plugin-inventory-notice.md) | 中 | 2026-10-29 | 週次の棚卸し: 未使用の指標と成績の悪い戦略を停止の提案として通知する |
 
-### 保守 (1)
+### 保守 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
+| [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
 ## 実装待ち (3)
 
@@ -63,7 +64,7 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (83)
+## 設計待ち (82)
 
 ### 不具合 (40)
 
@@ -133,7 +134,7 @@
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 
-### 保守 (25)
+### 保守 (24)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -156,7 +157,6 @@
 | [code-reuse-and-symbol-search](open/code-reuse-and-symbol-search.md) | 低 | 2026-11-17 | コードの重複防止と source 検索の軽量化の方式を決める |
 | [rd-b10-history-auto-sync](open/rd-b10-history-auto-sync.md) | 低 | 2026-12-05 | 履歴の自動同期とオンライン保守 |
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 通知と現在状態の表示 |
-| [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 | [rd-b7-auto-disable](open/rd-b7-auto-disable.md) | 低 | 2026-12-05 | 不合格版の自動 disable |
 | [afx-start-banner-shell-era-wording](open/afx-start-banner-shell-era-wording.md) | 低 | 2026-12-07 | afx の起動表示に shell 時代の「stop で終了」が残る |
 | [legacy-oc-resume-discard](open/legacy-oc-resume-discard.md) | 低 |  | resume 時の report 降格経路が未発火で未検証 |

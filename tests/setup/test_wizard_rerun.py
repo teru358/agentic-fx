@@ -120,7 +120,7 @@ def test_a_duplicate_key_stops_the_rerun_and_names_the_lines(tmp_path):
 
 
 def test_a_settings_file_newer_than_this_afx_is_never_modified(tmp_path):
-    root, before = installed_root(tmp_path, mutate=lambda t: t.replace("schema_version: 7", "schema_version: 99"))
+    root, before = installed_root(tmp_path, mutate=lambda t: t.replace("schema_version: 8", "schema_version: 99"))
     snap = snapshot(root)
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder(("この内容で書き込みます", ("d", "y"))))
@@ -163,8 +163,8 @@ def test_an_old_version_is_migrated_in_the_same_write_and_shown_in_the_summary(t
                                                     ("この内容で書き込みます", ("d", "y"))))
     assert run_wizard(root, io, deps) == 0, io.text
     after = (root / "config" / "settings.yaml").read_text()
-    assert "\nschema_version: 7" in after or after.startswith("schema_version: 7")
-    assert "設定の移行で追加・変更・削除する行:" in io.text and "+schema_version: 7" in io.text
+    assert "\nschema_version: 8" in after or after.startswith("schema_version: 8")
+    assert "設定の移行で追加・変更・削除する行:" in io.text and "+schema_version: 8" in io.text
     backups = list((root / "config").glob("settings.yaml.bak-*"))
     assert len(backups) == 1 and backups[0].read_text() == before
 
@@ -388,7 +388,7 @@ def test_migration_only_records_the_real_starting_version_in_the_activity_log(tm
 
     log = (root / "logs" / "activity.log").read_text()
     assert f"schema_version 3 to {CURRENT_SCHEMA_VERSION}" in log
-    assert "schema_version 6 to 7" not in log
+    assert "schema_version 7 to 8" not in log
 
 
 def test_an_interrupt_after_the_settings_replacement_reports_the_migrated_state(tmp_path, monkeypatch):
@@ -462,7 +462,7 @@ def test_migration_only_does_not_need_the_twelvedata_key_in_the_shell(tmp_path, 
     assert run_wizard(root, io, deps) == 0, io.text
 
     assert "primary_source_unusable" not in io.text
-    assert "\nschema_version: 7" in (root / "config" / "settings.yaml").read_text()
+    assert "\nschema_version: 8" in (root / "config" / "settings.yaml").read_text()
 
 
 def test_migration_only_backup_keeps_the_original_mode(tmp_path):

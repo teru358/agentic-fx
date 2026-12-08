@@ -1,5 +1,5 @@
 # agentic-fx 設定 (このファイルを settings.yaml にコピーして編集。新キー追加時は両方を同期)
-schema_version: 7  # [init] settings の版。`afx init` が移行する
+schema_version: 8  # [init] settings の版。`afx init` が移行する
 # 変えるもの
 
 risk:
@@ -103,8 +103,7 @@ improve:
   llama_swap_verified: false
   backtest_rpc_timeout_sec: 600
   accept_drain_sec: 30
-  archive_max_bytes: 209715200   # plugins/_archive の保持上限 (bytes、既定 200MB)
-  archive_max_missions: 50       # plugins/_archive の保持上限 (mission 数)
+  archive_max_bytes: 209715200   # plugins/_archive の総量の警告の目安 (bytes、既定 200MB)。起動時に数え、超えたら警告するだけで写しは消さない
   baseline_replay_wall_clock_max_sec: 300  # 配備中の版の再生に使う壁時計の上限 (秒)。超えたら比較せず床だけで進む
   indicator_similar_corr: 0.98  # indicator の差分 Pearson 類似判定の閾値
   indicator_fixture_wall_clock_max_sec: 60  # indicator fixture probe 全体の壁時計上限 (秒)
