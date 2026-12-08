@@ -508,6 +508,7 @@ cgroup 回復だけを目的とした再起動を要求しない。
 失敗・中断・非提出も台帳に残し、候補と評価時点の snapshot を archive で結ぶ。
 
 CPU・memory・期限・回収上限、探索・検索・self-test・tool 呼出し予算は現行値を維持する。
+archive の容量上限は値を維持し、削除の上限ではなく警告の目安とする (§15.2)。
 同時提出、依存数、outputs 数、サイズも現行コードの上限を維持する。
 B1〜B10 の実績を集計した後、必要な調整を通常の設定変更として扱う。
 予算切れは収益性不合格と分け、既知の CPU 上限失敗を無制限に繰り返さない。
@@ -861,6 +862,7 @@ help・example の整理を無関係な schema 全面変更に広げない。
 | `news.cleanup_hours`、`analysis.max_gap_pct` | 読み手がない |
 | `improve.max_new_backlog_per_mission`、`worker.shutdown_join_timeout_sec` | 実動作へ反映されない |
 | `improve.indicator_duplicate_mode`、`improve.baseline_gate` | 類似性・基準線比較の enforce 廃止（§9.2） |
+| `improve.archive_max_missions` | 台帳に行のある archive を件数で消さない（§15.2） |
 
 `discord.webhook_url` の維持は §13.4、`history_sync.auto_enabled` の実制御への統合と保護用回復取得の独立は §7.4 に従う。
 
@@ -923,6 +925,8 @@ backend・model の変更は job として受け付け、役割の許可範囲�
 正本 DB、状態、配備版、再生成可能な検索データを区別する。
 検索結果を承認・配備・会計の唯一の証拠にしない。
 保持上限で監査・評価記録の参照先を失わないようにする。
+候補台帳に行のある archive は、承認の有無・不合格・非提出を問わず件数・容量で消さない。
+archive の総量・final 数・mission 数は起動時に数え、目安を超えたら activity と status で警告し、改善は止めない。
 
 技術ログと人向け activity の投影は各10 MiBで rotation し、現行ファイルと退避5世代を保持する。
 技術ログ・activity の書込みと rotation は複数 process で共通排他とし、rotation 後の読取も有界にし、手動のログ切詰めを不要にする。
@@ -1012,3 +1016,4 @@ backend・model の変更は job として受け付け、役割の許可範囲�
 | 2026-12-06 | C5 | B3：indicator の出力完全一致も警告 (§9.2 の適用、2026-10-31 indicator 重複 gate の裁定 J4〜J6 を上書き)。enforce を失う設定 2 キーを廃止キー表へ (除去は B2) | 完全コピー以外の一致で拒否しない規則を indicator にも揃える | §9.2、§14 | — |
 | 2026-12-06 | C6 | B2：通常 help は 3 入口で同じ約10行 (B8・B9 までは保護の回復行を含む)、notify を操作面だけに、版の合わない設定での起動拒否と移行だけの init | 区分の重複と、移行前後の無人再起動で止まる窓をなくす | §13.1、§14 | — |
 | 2026-12-07 | C7 | C22：local runner の一時通信失敗を要求単位で再試行 | model unloaded・502 で判断が失敗していた | §12.2 | — |
+| 2026-12-07 | C7 | C28：台帳に行のある archive を消さず、容量上限は警告の目安へ。件数上限キーを廃止 (設定 版 8) | 再起動のたびに評価記録の参照先が消えていた (818 行中 712) | §8.4、§14、§15.2 | — |
