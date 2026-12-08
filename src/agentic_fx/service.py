@@ -44,6 +44,7 @@ from agentic_fx.core.executor import Executor
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
+from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, dd_policy_for
 from agentic_fx.core.scheduler import TICK_INTERVAL_SEC, Scheduler
 from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
 from agentic_fx.core.supervisor import MissionSupervisor, SubmitResult
@@ -1350,13 +1351,29 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     trade_token = None
 
     try:
-        if state.reconcile_marker() is not None:
+        conn_core = connect(root / "data" / "agentic.db")
+        init_db(conn_core, root=root)
+        # broker の種類から DD の方針を 1 回だけ決める (以後の配線はこの値を渡す)。
+        broker = PaperBroker(conn_core, settings, clock)
+        dd_policy = dd_policy_for(broker)
+        core_lock = core_lock_factory()
+        paper_dd_health = (PaperDDHealth(core_lock)
+                           if dd_policy is DDPolicy.RECORD_ONLY else None)
+        if dd_policy is DDPolicy.RECORD_ONLY:
+            # paper は DD でラッチしない。旧版が残したラッチ・marker を片付ける
+            # (読取・保存・marker 削除の失敗は起動エラー)。
+            was_latched, had_marker = state.clear_for_record_only()
+            if was_latched or had_marker:
+                activity.write(
+                    Category.SYSTEM, "paper_dd_legacy_latch_cleared",
+                    "paper の DD は記録のみ — 旧版のラッチを解除しました "
+                    f"(ラッチ: {'有' if was_latched else '無'}、"
+                    f"解除途中の印: {'有' if had_marker else '無'})")
+        elif state.reconcile_marker() is not None:
             activity.write(
                 Category.SYSTEM, "kill_switch_reconcile_required",
                 "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
                 "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
-        conn_core = connect(root / "data" / "agentic.db")
-        init_db(conn_core, root=root)
         # instance lock を持ったまま、最初の tick より前に時刻規則の切替を判定する。
         time_cutover.ensure_cutover(conn_core, now=clock.now(), activity=activity)
         conn_signal = connect(root / "data" / "agentic.db")
@@ -1464,7 +1481,6 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                  lock_timeout_sec=settings.worker.rpc_timeout_sec)
         collector = NewsCollector(conn_core, rag, activity, clock,
                                   timeout_sec=settings.worker.data_hook_timeout_sec)
-        broker = PaperBroker(conn_core, settings, clock)
         notifier = Notifier(enabled=settings.discord.enabled,
                             webhook_url=os.environ.get("DISCORD_WEBHOOK_URL"))
         # `outage` (OutageStateMachine) はこの後で構築される (hard_keys が
@@ -1474,6 +1490,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         executor = Executor(conn=conn_core, broker=broker, settings=settings,
                             state_store=state, activity=activity,
                             notifier=notifier, clock=clock,
+                            dd_policy=dd_policy,
+                            paper_dd_health=paper_dd_health,
                             quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn,
                             state_fn=lambda: outage.state)
 
@@ -1589,7 +1607,6 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # 上書き 3: MissionWatch は 1 インスタンスを trade_loop / reflection に共有注入
         mission_watch = MissionWatch()
 
-        core_lock = core_lock_factory()
 
         # プラン 8 (Task 15, レビュー反映1回目 裁定書 F-6/CR-5): TradeLoop の
         # provider は healthcheck 専用 (lock 外で呼ばれる) — 書込可能な
@@ -1883,7 +1900,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
 
         scheduler = Scheduler(conn=conn_core, executor=executor,
                               settings=settings, state_store=state,
-                              activity=activity,
+                              activity=activity, dd_policy=dd_policy,
+                              paper_dd_health=paper_dd_health,
                               bars_fn=bars_fn if supplied_provider else db_latest_1m_bar,
                               on_trade_mission=on_trade_mission,
                               on_news_cycle=collector.collect,

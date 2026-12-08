@@ -735,6 +735,28 @@ CREATE TRIGGER IF NOT EXISTS kill_switch_hwm_rebases_no_delete
 BEFORE DELETE ON kill_switch_hwm_rebases BEGIN
   SELECT RAISE(ABORT, 'kill_switch_hwm_rebases is append-only');
 END;
+CREATE TABLE IF NOT EXISTS paper_dd_trips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tripped_at TEXT NOT NULL,
+  source_snapshot_id INTEGER NOT NULL UNIQUE REFERENCES account_snapshots(id),
+  cut_snapshot_id INTEGER NOT NULL UNIQUE REFERENCES account_snapshots(id),
+  hwm_before REAL NOT NULL,
+  hwm_after REAL NOT NULL,
+  equity REAL NOT NULL,
+  balance REAL NOT NULL,
+  drawdown_pct REAL NOT NULL,
+  threshold_pct REAL NOT NULL,
+  cut REAL NOT NULL,
+  cut_pct REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS paper_dd_trips_no_update
+BEFORE UPDATE ON paper_dd_trips BEGIN
+  SELECT RAISE(ABORT, 'paper_dd_trips is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS paper_dd_trips_no_delete
+BEFORE DELETE ON paper_dd_trips BEGIN
+  SELECT RAISE(ABORT, 'paper_dd_trips is append-only');
+END;
 -- Task 12 Fix Round 1 (ユーザー裁定): snapshots.latest() の
 -- `ORDER BY ts DESC, id DESC LIMIT 1` が無索引で全表スキャンになり、tick
 -- 毎に呼ばれる実運用・バックテスト双方で行数に対し劣化する (O(n^2) 実測 —
@@ -1074,13 +1096,14 @@ TABLE_NAMES = frozenset({
     "improve_run_notices",
     "improve_run_summaries", "signal_decisions", "signal_shadow", "ohlcv_slice_sets", "ohlcv_slices",
     "ohlcv_slice_generations", "econ_reaction_keys", "econ_reaction_values",
-    "kill_switch_hwm_rebases",
+    "kill_switch_hwm_rebases", "paper_dd_trips",
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
 })
 
 
 HWM_REBASE_SOURCE = "manual_ks_rebase"
-SNAPSHOT_SOURCES = ("paper", HWM_REBASE_SOURCE)
+AUTO_DD_CUT_SOURCE = "auto_dd_cut"
+SNAPSHOT_SOURCES = ("paper", HWM_REBASE_SOURCE, AUTO_DD_CUT_SOURCE)
 
 
 def read_hwm_rebase_ledger(conn: sqlite3.Connection) -> list[sqlite3.Row]:

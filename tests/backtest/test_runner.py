@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import agentic_fx.backtest.runner as runner_module
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.core.accounting import record_snapshot
 from agentic_fx.core.contracts import (
@@ -694,7 +695,7 @@ def test_expire_limits_reached_despite_stale_mark_to_market(tmp_path):
         return ConversionRate(quote.ask, ccy, account_ccy, (now,))
 
     activity = ActivityLog(tmp_path / "a.log")
-    executor = Executor(
+    executor = Executor(dd_policy=DDPolicy.LATCH,
         conn=conn, broker=PaperBroker(conn, SETTINGS, clock),
         settings=SETTINGS, state_store=state, activity=activity,
         notifier=Notifier(False, None), clock=clock,
@@ -716,7 +717,7 @@ def test_expire_limits_reached_despite_stale_mark_to_market(tmp_path):
     orders.update_fields(conn, pend_oid, now=WED,
                          expires_at=(WED - timedelta(minutes=1)).isoformat())
 
-    sched = Scheduler(
+    sched = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=conn, executor=executor, settings=SETTINGS, state_store=state,
         activity=activity, bars_fn=lambda p: None,   # 常に None — stale 経路
         on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0), on_news_cycle=lambda: None,

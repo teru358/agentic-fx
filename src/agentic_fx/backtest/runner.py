@@ -49,6 +49,7 @@ from agentic_fx.core.contracts import Bar, ConversionRate, Origin, TradeIntent
 from agentic_fx.core.executor import Executor
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.datafeed.price_provider import _SPECS
@@ -413,10 +414,10 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     executor = Executor(
         conn=conn, broker=broker, settings=bt_settings, state_store=state,
         activity=activity, notifier=Notifier(False, None), clock=clock,
-        quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn)
+        dd_policy=DDPolicy.LATCH, quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn)
     scheduler = Scheduler(
         conn=conn, executor=executor, settings=bt_settings, state_store=state,
-        activity=activity, bars_fn=bars_fn,
+        activity=activity, dd_policy=DDPolicy.LATCH, bars_fn=bars_fn,
         # バックテストは判断 mission を起こさない (in-memory DB の ohlcv_cache
         # は空で cron は due にならない)。呼ばれても受理しない。
         on_trade_mission=lambda reason, **_: SubmitResult.rejected(

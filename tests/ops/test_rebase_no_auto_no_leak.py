@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.ops.contracts import Principal
 
 from .test_rebase_service import (LOSS, START, _gen, _ledger, _post, _preview,  # noqa: F401
@@ -253,6 +254,7 @@ def test_only_known_functions_write_latch_in_src():
         "core/executor.py:Executor._open",
         "core/executor.py:Executor.open_from_snapshot",
         "store/state.py:GuardedState.projected",
+        "store/state.py:StateStore.clear_for_record_only",
         "store/state.py:StateStore.confirm_latched",
         "store/state.py:StateStore.load",
         "store/state.py:StateStore.reset_kill_switch",
@@ -314,7 +316,7 @@ def test_executor_auto_relatch_after_reset_changes_neither_hwm_nor_ledger(rig):
     record_snapshot(rig.conn, now=NOW, balance=START - LOSS - 120_000,
                     equity=START - LOSS - 120_000)
     before = _dump(rig.conn)
-    executor = Executor(
+    executor = Executor(dd_policy=DDPolicy.LATCH,
         conn=rig.conn, broker=rig.wiring.broker, settings=rig.env.settings,
         state_store=rig.state, activity=ActivityLog(rig.env.activity_path),
         notifier=Notifier(enabled=False, webhook_url=None), clock=FixedClock(NOW),

@@ -515,3 +515,17 @@ def test_lock_error_requeues_and_fails_closed(tmp_path, monkeypatch, error):
     assert _row(conn, signal_id)["requeue_count"] == 1
     assert conn.execute("SELECT COUNT(*) FROM signal_decisions").fetchone()[0] == 0
     assert "signal_source_lock_requeue" in (tmp_path / "a.log").read_text()
+
+
+def test_unhealthy_paper_dd_record_requeues_the_signal_without_consuming(tmp_path):
+    conn, loop, signal_id = _prepare(tmp_path)
+    loop.executor.paper_dd_health = SimpleNamespace(
+        check=lambda: "口座記録の故障 (DD 記録を含む)")
+    opened = []
+    loop.executor.open_from_snapshot = lambda *a, **k: opened.append(1)
+    loop.run_once("signal")
+    row = _row(conn, signal_id)
+    assert row["status"] != "consumed"
+    assert opened == []
+    assert conn.execute("SELECT COUNT(*) FROM signal_decisions").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM signal_shadow").fetchone()[0] == 0

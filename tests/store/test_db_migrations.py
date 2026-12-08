@@ -105,7 +105,7 @@ def test_table_names_include_candidate_archives():
             "improve_run_notices",
             "improve_run_summaries", "signal_decisions", "signal_shadow", "ohlcv_slice_sets", "ohlcv_slices",
             "ohlcv_slice_generations", "econ_reaction_keys", "econ_reaction_values",
-            "kill_switch_hwm_rebases",
+            "kill_switch_hwm_rebases", "paper_dd_trips",
             "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
             "datafeed_outage_key_facts", "datafeed_late_bars", "datafeed_outage_contacts",
         })
@@ -718,3 +718,22 @@ def test_datafeed_outage_state_result_columns_and_notice_table_are_added_to_an_o
     assert row["epoch"] == 66 and row["resume_acknowledge"] == 1
     assert (row["resume_last_result"], row["resume_last_result_at"],
             row["resume_last_request_at"]) == (None, None, None)
+
+
+def test_old_db_without_paper_dd_trips_gains_the_table(tmp_path):
+    from agentic_fx.store.db import connect, init_db
+
+    conn = connect(tmp_path / "old.db")
+    init_db(conn)
+    conn.executescript("DROP TRIGGER paper_dd_trips_no_update;"
+                       "DROP TRIGGER paper_dd_trips_no_delete;"
+                       "DROP TABLE paper_dd_trips;")
+    conn.close()
+    conn = connect(tmp_path / "old.db")
+    init_db(conn)
+    names = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "paper_dd_trips" in names
+    trig = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger'")}
+    assert {"paper_dd_trips_no_update", "paper_dd_trips_no_delete"} <= trig

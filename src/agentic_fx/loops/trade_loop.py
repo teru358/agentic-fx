@@ -599,6 +599,9 @@ class TradeLoop:
                         return None
                     if self.executor.state_fn() != "ready":
                         return None
+                    health = self.executor.paper_dd_health
+                    if health is not None and health.check() is not None:
+                        return None  # 口座記録の故障・未検証の間は signal を消費しない
                     if (self._plugins_root is not None
                             and not signal_source_active(
                                 self.conn, self._plugins_root, claimed["plugin"],

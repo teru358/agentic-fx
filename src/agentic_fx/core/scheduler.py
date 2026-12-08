@@ -25,6 +25,7 @@ from agentic_fx.core.contracts import Bar, ConversionRate, OrderStatus as S
 from agentic_fx.core.executor import Executor, open_risk_and_notional
 from agentic_fx.core.econ_window import WindowSettings
 from agentic_fx.core.paper_fills import check_exit, check_limit_fill
+from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, PaperDDRecordError
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
 from agentic_fx.store import alert_state, cron_cursor, econ_events, fetch_attempts, ohlcv, orders
@@ -81,7 +82,7 @@ class Scheduler:
 
     def __init__(self, *, conn: sqlite3.Connection, executor: Executor,
                  settings: Settings, state_store: StateStore,
-                 activity: ActivityLog,
+                 activity: ActivityLog, dd_policy: DDPolicy,
                  bars_fn: Callable[[str], Bar | None],
                  on_trade_mission: Callable[..., SubmitResult],
                  on_news_cycle: Callable[[], None],
@@ -96,8 +97,22 @@ class Scheduler:
                  state_fn: Callable[[], str] = _always_ready,
                  econ_window: WindowSettings | None = None,
                  pair_currencies: Mapping[str, tuple[str, str]] | None = None,
-                 writer_admission: WriterAdmission | None = None) -> None:
+                 writer_admission: WriterAdmission | None = None,
+                 paper_dd_health: PaperDDHealth | None = None) -> None:
         self.conn = conn
+        if not isinstance(dd_policy, DDPolicy):
+            raise TypeError(f"dd_policy must be DDPolicy, got {dd_policy!r}")
+        if dd_policy is not executor.dd_policy:
+            raise ValueError(
+                "Scheduler と Executor の dd_policy が一致しない: "
+                f"{dd_policy!r} != {executor.dd_policy!r}")
+        self.dd_policy = dd_policy
+        if paper_dd_health is not executor.paper_dd_health:
+            raise ValueError(
+                "Scheduler と Executor の paper_dd_health は同一インスタンス")
+        self.paper_dd_health = paper_dd_health
+        self._dirty_txn = False
+        self._trip_skipped = False
         self._fill_guard_unavailable = False
         self._drawdown_fill_hold = False
         self.executor = executor
@@ -268,6 +283,9 @@ class Scheduler:
             # kill switch ラッチ・state 読取障害は約定だけを止める。以降の
             # 判定は AND で重ね、ここで落とした False を True に戻さない。
             fills_allowed = self._fills_allowed_by_state(now)
+            if self.paper_dd_health is not None \
+                    and self.paper_dd_health.check() is not None:
+                fills_allowed = False
             # codex 1: account snapshot が陳腐化/欠損 (current_account が None) の
             # 場合、総リスク・レバレッジを再検証できない。_maintain_reservations
             # が何もせず戻るだけでは、同じ tick で _process_fills が新たな建玉を
@@ -283,7 +301,8 @@ class Scheduler:
             account = accounting.current_account(self.conn, now)
             fills_allowed = (fills_allowed and account is not None
                              and account[0] > 0)
-            if account is not None and account[0] > 0:
+            if (self.dd_policy is DDPolicy.LATCH and account is not None
+                    and account[0] > 0):
                 reached = accounting.drawdown_kill_reached(
                     account[0], account[1], self.settings.risk.drawdown_kill_pct)
                 if reached:
@@ -995,6 +1014,10 @@ class Scheduler:
         (snapshot が止まれば current_account がやがて陳腐化し、新規約定側は
         自動的に fail closed になる — 止まってはいけないのは保護の側だけ)。
         """
+        health = self.paper_dd_health
+        if self._dirty_txn:
+            if not self._clear_dirty_txn(now):
+                return False
         try:
             balance, unrealized, stale = self._evaluate_positions(now)
         except Exception as e:  # noqa: BLE001 — 資金保護を止めない
@@ -1002,27 +1025,120 @@ class Scheduler:
             self.activity.write(Category.SYSTEM, "mark_to_market_error",
                                 f"{text} — snapshot 見送り (tick は継続)")
             _log.warning("mark-to-market failed: %s", text)
+            if health is not None:
+                health.note_skipped("mark_to_market_error")
             return True
         if stale:
+            if health is not None:
+                health.note_skipped("stale")
             return True  # snapshot は記録しないが tick は継続する
         # レビュー修正 3 の裁定 (時系列逆行 = 時計異常 → tick 全体スキップ)
         # は **上の広い except の外** に置く。中に入れると、将来 except の
         # 側を触ったときに「時計異常でも tick 継続」へ無音で変質しうる。
+        record_only = self.dd_policy is DDPolicy.RECORD_ONLY
         try:
-            accounting.record_snapshot(self.conn, now=now, balance=balance,
-                                       equity=balance + unrealized)
-        except ValueError as e:
+            snap = accounting.record_snapshot(
+                self.conn, now=now, balance=balance,
+                equity=balance + unrealized,
+                paper_dd_threshold_pct=(
+                    self.settings.risk.drawdown_kill_pct
+                    if record_only else None))
+        except accounting.SnapshotOutOfOrder as e:
             text = safe_error_text(e)
             self.activity.write(Category.SYSTEM, "snapshot_out_of_order", text)
             _log.warning("mark-to-market skipped (clock regression?): %s", text)
+            if health is not None:
+                health.note_skipped("snapshot_out_of_order")
             return False
         except Exception as e:  # noqa: BLE001 — DB 障害でも資金保護は止めない
             text = safe_error_text(e)
+            # 故障状態は activity・event より先に立てる (同じ tick の新規・約定を止める)
+            transition = None
+            if health is not None and isinstance(e, PaperDDRecordError):
+                transition = health.record_failure(now, "record_failed")
             self.activity.write(Category.SYSTEM, "mark_to_market_error",
                                 f"{text} — snapshot 見送り (tick は継続)")
             _log.warning("record_snapshot failed: %s", text)
-            return True
+            if transition == "failed":
+                self._note_health(
+                    "paper_dd_record_failed",
+                    "口座記録の故障 (DD 記録を含む) — 新規 open・指値約定を止める")
+            return self._survive_dirty_txn(now)
+        if health is not None:
+            if health.record_valid(now) == "restored":
+                self._note_health(
+                    "paper_dd_record_restored",
+                    "口座記録が回復 — 新規 open・指値約定を再開")
+        trip = snap.get("trip") if record_only else None
+        if trip is not None:
+            self._note_paper_dd_trip(trip)
+        elif record_only:
+            self._note_trip_skipped(snap)
         return True
+
+    def _note_health(self, event: str, text: str) -> None:
+        try:
+            self.activity.write(Category.SYSTEM, event, text)
+        except Exception as e:  # noqa: BLE001 — 観測は best effort
+            _log.warning("%s activity failed: %s", event, safe_error_text(e))
+
+    def _note_trip_skipped(self, snap: dict) -> None:
+        """有限な equity<=0 は trip の対象外。状態が変わったときだけ残す。"""
+        skipped = snap["equity"] <= 0 or snap["hwm"] <= 0
+        if skipped == self._trip_skipped:
+            return
+        self._trip_skipped = skipped
+        if skipped:
+            self._note_health(
+                "paper_dd_trip_skipped",
+                "equity か HWM が 0 以下 — DD 作動の判定対象外 "
+                "(既存の保護が効く)")
+
+    def _survive_dirty_txn(self, now: datetime) -> bool:
+        """record_snapshot の失敗の後に transaction が残っていれば片付ける。
+
+        rollback で解消しなければ「残存」の印を立て、この tick の残りは
+        走らせない (残った cut を後続の commit が確定させないため)。
+        """
+        if not self.conn.in_transaction:
+            return True
+        try:
+            self.conn.rollback()
+        except Exception as e:  # noqa: BLE001
+            _log.warning("residual transaction rollback failed: %s",
+                         safe_error_text(e))
+        if not self.conn.in_transaction:
+            return True
+        self._dirty_txn = True
+        if self.paper_dd_health is not None:
+            self.paper_dd_health.record_failure(now, "transaction_residual")
+        return False
+
+    def _clear_dirty_txn(self, now: datetime) -> bool:
+        try:
+            if self.conn.in_transaction:
+                self.conn.rollback()
+        except Exception as e:  # noqa: BLE001
+            _log.warning("residual transaction rollback failed: %s",
+                         safe_error_text(e))
+        if self.conn.in_transaction:
+            if self.paper_dd_health is not None:
+                self.paper_dd_health.record_failure(now, "transaction_residual")
+            return False
+        self._dirty_txn = False
+        return True
+
+    def _note_paper_dd_trip(self, trip: dict) -> None:
+        """commit 済みの作動を activity に残す (失敗は握る)。"""
+        try:
+            self.activity.write(
+                Category.SYSTEM, "paper_dd_trip",
+                f"paper の DD 作動 #{trip['id']} — 記録のみ (取引は続行)。"
+                f"HWM {trip['hwm_before']:.2f} -> {trip['hwm_after']:.2f}",
+                ref_id=str(trip["id"]))
+        except Exception as e:  # noqa: BLE001 — 観測は best effort
+            _log.warning("paper dd trip activity failed: %s",
+                         safe_error_text(e))
 
     def _evaluate_positions(self, now: datetime) -> tuple[float, float, bool]:
         """(balance, unrealized, stale) を返す。例外は呼び出し側が握る。
@@ -1319,7 +1435,8 @@ class Scheduler:
             except Exception as e:  # noqa: BLE001 — 観測は best effort
                 _log.warning("fill guard restored activity failed: %s",
                              safe_error_text(e))
-        if not projected.kill_switch_latched:
+        if self.dd_policy is DDPolicy.RECORD_ONLY \
+                or not projected.kill_switch_latched:
             return True
         try:
             self._cancel_all_pending(

@@ -14,6 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.backtest.replay import BarFeed
@@ -840,11 +841,11 @@ def test_bar_freshness_boundary_exact_fresh_and_one_second_stale():
     import tempfile
     state = StateStore(Path(tempfile.mkdtemp()) / "state.json")
     broker = PaperBroker(conn, SETTINGS, _Clock())
-    executor = Executor(conn=conn, broker=broker, settings=SETTINGS,
+    executor = Executor(dd_policy=DDPolicy.LATCH, conn=conn, broker=broker, settings=SETTINGS,
                         state_store=state, activity=_NullActivity(), notifier=Notifier(False, None),
                         clock=_Clock(), quote_fn=lambda p: None,
                         spec_fn=lambda p: None, rate_fn=lambda *a, **k: None)
-    scheduler = Scheduler(conn=conn, executor=executor, settings=SETTINGS,
+    scheduler = Scheduler(dd_policy=DDPolicy.LATCH, conn=conn, executor=executor, settings=SETTINGS,
                           state_store=state, activity=_NullActivity(),
                           bars_fn=lambda pair: bar,
                           on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
@@ -852,7 +853,7 @@ def test_bar_freshness_boundary_exact_fresh_and_one_second_stale():
                           bar_freshness=timedelta(minutes=6))
     assert scheduler._fresh_bar("USDJPY", now) is not None
 
-    scheduler2 = Scheduler(conn=conn, executor=executor, settings=SETTINGS,
+    scheduler2 = Scheduler(dd_policy=DDPolicy.LATCH, conn=conn, executor=executor, settings=SETTINGS,
                            state_store=state, activity=_NullActivity(),
                            bars_fn=lambda pair: bar,
                            on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
@@ -901,13 +902,13 @@ def test_evaluate_positions_uses_self_bar_freshness_not_module_constant():
 
     state = StateStore(Path(tempfile.mkdtemp()) / "state.json")
     broker = PaperBroker(conn, SETTINGS, _Clock())
-    executor = Executor(conn=conn, broker=broker, settings=SETTINGS,
+    executor = Executor(dd_policy=DDPolicy.LATCH, conn=conn, broker=broker, settings=SETTINGS,
                         state_store=state, activity=_NullActivity(),
                         notifier=Notifier(False, None), clock=_Clock(),
                         quote_fn=lambda p: None,
                         spec_fn=lambda p: _SPECS[p],
                         rate_fn=_rate_fn)
-    scheduler = Scheduler(conn=conn, executor=executor, settings=SETTINGS,
+    scheduler = Scheduler(dd_policy=DDPolicy.LATCH, conn=conn, executor=executor, settings=SETTINGS,
                           state_store=state, activity=_NullActivity(),
                           bars_fn=lambda pair: bar,
                           on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),

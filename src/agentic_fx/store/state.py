@@ -430,6 +430,28 @@ class StateStore:
                     "kill switch reset did not finish; marker kept") from e
             return state
 
+    def clear_for_record_only(self, *, deadline: float | None = None,
+                              stop_event: threading.Event | None = None
+                              ) -> tuple[bool, bool]:
+        """paper の記録専用規則への収束: ラッチと reset marker を片付ける。
+
+        latched_at と世代は残す (正規の reset と同じ)。戻り値は
+        (ラッチを解いたか, marker を消したか)。何度呼んでも同じ結果で、
+        失敗 (読取不能・保存失敗・marker 削除失敗) は例外のまま伝える。
+        """
+        with self._exclusive(deadline=deadline, stop_event=stop_event):
+            current = self._load_unlocked()
+            had_marker = self.reconcile_marker() is not None
+            was_latched = current.kill_switch_latched
+            if was_latched:
+                self.save(replace(current, kill_switch_latched=False))
+            if had_marker:
+                try:
+                    self._remove_marker()
+                except FileNotFoundError:
+                    pass
+            return was_latched, had_marker
+
     def confirm_latched(self, *, deadline: float | None = None,
                         stop_event: threading.Event | None = None) -> AppState:
         """marker を「ラッチ中として確定」して消す (解除側には倒さない)。

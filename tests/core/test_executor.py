@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.activity import ActivityLog
 from agentic_fx.config import load_settings
 from agentic_fx.core.accounting import record_snapshot
@@ -42,7 +43,7 @@ def _setup(tmp_path, broker=None, rate_fn=None):
     record_snapshot(conn, now=NOW, balance=1_000_000, equity=1_000_000)
     state = StateStore(tmp_path / "state.json")
     from agentic_fx.core.notifier import Notifier
-    ex = Executor(conn=conn,
+    ex = Executor(dd_policy=DDPolicy.LATCH, conn=conn,
                   broker=broker or PaperBroker(conn, SETTINGS, FixedClock(NOW)),
                   settings=SETTINGS, state_store=state,
                   activity=ActivityLog(tmp_path / "activity.log"),
