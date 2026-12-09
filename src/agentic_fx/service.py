@@ -1284,6 +1284,28 @@ def _assumed_spread_pips(settings, pair: str) -> float:
     return rule.assumed_spread_pips if rule else 0.0
 
 
+def _settle_legacy_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
+    """起動時の kill switch の状態を方針に合わせて整える。
+
+    RECORD_ONLY (paper) は DD でラッチしないので、旧版が残したラッチと
+    解除途中の印を片付ける (読取・保存・marker 削除の失敗は起動エラー)。
+    それ以外 (LATCH) は何も収束させず、印が残っていれば reconcile を案内する。
+    """
+    if dd_policy is DDPolicy.RECORD_ONLY:
+        was_latched, had_marker = state.clear_for_record_only()
+        if was_latched or had_marker:
+            activity.write(
+                Category.SYSTEM, "paper_dd_legacy_latch_cleared",
+                "paper の DD は記録のみ — 旧版のラッチを解除しました "
+                f"(ラッチ: {'有' if was_latched else '無'}、"
+                f"解除途中の印: {'有' if had_marker else '無'})")
+    elif state.reconcile_marker() is not None:
+        activity.write(
+            Category.SYSTEM, "kill_switch_reconcile_required",
+            "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
+            "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
+
+
 def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
               clock: Clock | None = None, quote_fn=None, spec_fn=None,
               bars_fn=None, embedding_fn=None,
@@ -1359,21 +1381,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         core_lock = core_lock_factory()
         paper_dd_health = (PaperDDHealth(core_lock)
                            if dd_policy is DDPolicy.RECORD_ONLY else None)
-        if dd_policy is DDPolicy.RECORD_ONLY:
-            # paper は DD でラッチしない。旧版が残したラッチ・marker を片付ける
-            # (読取・保存・marker 削除の失敗は起動エラー)。
-            was_latched, had_marker = state.clear_for_record_only()
-            if was_latched or had_marker:
-                activity.write(
-                    Category.SYSTEM, "paper_dd_legacy_latch_cleared",
-                    "paper の DD は記録のみ — 旧版のラッチを解除しました "
-                    f"(ラッチ: {'有' if was_latched else '無'}、"
-                    f"解除途中の印: {'有' if had_marker else '無'})")
-        elif state.reconcile_marker() is not None:
-            activity.write(
-                Category.SYSTEM, "kill_switch_reconcile_required",
-                "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-                "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
+        _settle_legacy_kill_switch(state, activity, dd_policy)
         # instance lock を持ったまま、最初の tick より前に時刻規則の切替を判定する。
         time_cutover.ensure_cutover(conn_core, now=clock.now(), activity=activity)
         conn_signal = connect(root / "data" / "agentic.db")
