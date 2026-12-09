@@ -529,3 +529,42 @@ def test_unhealthy_paper_dd_record_requeues_the_signal_without_consuming(tmp_pat
     assert opened == []
     assert conn.execute("SELECT COUNT(*) FROM signal_decisions").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM signal_shadow").fetchone()[0] == 0
+
+
+def test_failed_paper_dd_health_requeues_then_reopens_after_restore(
+        tmp_path, monkeypatch):
+    """実 PaperDDHealth (loop と同じ core lock の所有を assert する) で、故障中は
+    signal を消費せず pending に積み直し、回復後の次の実行で採否が確定する。"""
+    from agentic_fx.core.paper_dd import PaperDDHealth
+
+    monkeypatch.setattr(trade_loop, "signal_source_active",
+                        lambda *_args: True)
+    conn, loop, _, _ = _loop(tmp_path, [MissionResult("completed", ACCEPT, []),
+                                        MissionResult("completed", ACCEPT, [])])
+    signal_id = _add_signal(conn)
+    loop._plugins_root = tmp_path / "plugins"
+    loop.econ.window_view.return_value.in_window = False
+    loop.executor.gather_open_snapshot = lambda *args, **kwargs: SimpleNamespace(
+        captured_at=NOW)
+    opened = []
+    loop.executor.open_from_snapshot = lambda *args, **kwargs: (
+        opened.append(1) or {"result": "submitted", "order_id": None,
+                             "reasons": []})
+    health = PaperDDHealth(loop._core_lock)
+    loop.executor.paper_dd_health = health
+    with loop._core_lock:
+        health.record_valid(NOW)
+        health.record_failure(NOW, "record_failed")
+
+    loop.run_once("signal")
+    row = _row(conn, signal_id)
+    assert (row["status"], row["requeue_count"]) == ("pending", 1)
+    assert opened == []
+    assert conn.execute("SELECT COUNT(*) FROM signal_decisions").fetchone()[0] == 0
+
+    with loop._core_lock:
+        health.record_valid(NOW)
+    loop.run_once("signal")
+    assert _row(conn, signal_id)["status"] == "consumed"
+    assert opened == [1]
+    assert conn.execute("SELECT COUNT(*) FROM signal_decisions").fetchone()[0] == 1
