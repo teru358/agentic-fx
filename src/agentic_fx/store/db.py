@@ -1118,18 +1118,44 @@ class GuardedConnection(sqlite3.Connection):
     """commit を一時的に拒否できる接続。
 
     未確定の書込みが残った接続 (rollback に失敗した transaction) を、後続の
-    どの処理も確定させないために使う。拒否中は ``commit()``・``with conn:`` の
-    正常終了・``COMMIT`` / ``END`` 文・``executescript`` が
-    ``sqlite3.OperationalError`` になる。rollback は常に許す。
+    どの処理も確定させないために使う。拒否中は SQLite の authorizer で
+    ``COMMIT`` / ``END`` と ``RELEASE`` を prepare の層で拒否する (cursor 経由・
+    コメント付き・``isolation_level`` / ``autocommit`` の変更に伴う暗黙の確定も
+    止まる)。``commit()``・``with conn:``・``execute``・``executescript`` は
+    加えて ``sqlite3.OperationalError`` で拒否する。rollback と ROLLBACK TO は
+    常に許す。``set_authorizer`` で利用者が入れた authorizer は拒否中も
+    合成して働き、拒否が立っていないときの挙動は素の接続と同じ。
     """
 
     _commit_block_reason: str | None = None
+    _user_authorizer = None
+
+    def _commit_guard_authorizer(self, action, arg1, arg2, database, trigger):
+        if ((action == sqlite3.SQLITE_TRANSACTION and arg1 == "COMMIT")
+                or (action == sqlite3.SQLITE_SAVEPOINT and arg1 == "RELEASE")):
+            return sqlite3.SQLITE_DENY
+        user = self._user_authorizer
+        if user is None:
+            return sqlite3.SQLITE_OK
+        return user(action, arg1, arg2, database, trigger)
+
+    def _install_authorizer(self) -> None:
+        if self._commit_block_reason is not None:
+            super().set_authorizer(self._commit_guard_authorizer)
+        else:
+            super().set_authorizer(self._user_authorizer)
+
+    def set_authorizer(self, authorizer_callback) -> None:
+        self._user_authorizer = authorizer_callback
+        self._install_authorizer()
 
     def block_commit(self, reason: str) -> None:
         self._commit_block_reason = reason
+        self._install_authorizer()
 
     def unblock_commit(self) -> None:
         self._commit_block_reason = None
+        self._install_authorizer()
 
     @property
     def commit_blocked(self) -> bool:
@@ -1139,6 +1165,26 @@ class GuardedConnection(sqlite3.Connection):
         if self._commit_block_reason is not None:
             raise sqlite3.OperationalError(
                 f"commit refused: {self._commit_block_reason}")
+
+    # 属性の変更は暗黙の確定を試みたうえで値だけ変わるため、拒否中は変えさせない。
+    @property
+    def isolation_level(self):
+        return sqlite3.Connection.isolation_level.__get__(self)
+
+    @isolation_level.setter
+    def isolation_level(self, value) -> None:
+        self._refuse_if_blocked()
+        sqlite3.Connection.isolation_level.__set__(self, value)
+
+    if hasattr(sqlite3.Connection, "autocommit"):
+        @property
+        def autocommit(self):
+            return sqlite3.Connection.autocommit.__get__(self)
+
+        @autocommit.setter
+        def autocommit(self, value) -> None:
+            self._refuse_if_blocked()
+            sqlite3.Connection.autocommit.__set__(self, value)
 
     def commit(self) -> None:
         self._refuse_if_blocked()

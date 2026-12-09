@@ -97,6 +97,18 @@ def test_residual_stops_hooks_cursor_and_report_in_the_same_tick(tmp_path):
     assert env.conn.commit_blocked
 
 
+@pytest.mark.parametrize("sql", ["/* c */ COMMIT", ";COMMIT", "END"])
+def test_residual_cut_is_not_committed_by_a_disguised_commit(tmp_path, sql):
+    env = _make_env(tmp_path)
+    _leave_residual(env)
+    with pytest.raises(sqlite3.Error):
+        env.conn.cursor().execute(sql)
+    with pytest.raises(sqlite3.Error):
+        env.conn.execute(sql)
+    _assert_nothing_committed(env)
+    assert _committed_count(env, "paper_dd_trips") == 0
+
+
 def test_residual_next_tick_entry_and_closed_market_stay_blocked_then_recover(
         tmp_path, monkeypatch):
     env = _make_env(tmp_path)
