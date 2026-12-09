@@ -94,4 +94,3 @@ def test_production_rebase_first_then_mtm_continues_from_the_new_hwm(rig):
     assert _trips(rig.conn) == []
     assert _sources(rig.conn) == ["paper", "paper", "manual_ks_rebase", "paper"]
     conn_core.close()
-
