@@ -253,6 +253,11 @@ class Scheduler:
 
     def _tick_body(self, now: datetime) -> list[Callable[[], None]]:
         pending: list[Callable[[], None]] = []
+        # 未確定の transaction が残る接続は、何を使うより先に片付ける。片付かない
+        # 間はこの tick で接続を使う処理 (hooks・cursor・約定・exits・mission) を
+        # 一切走らせない。
+        if not self.settle_residual(now):
+            return pending
         self._cron_cursor_failure_logged_this_tick.clear()
         # 書込み要求フラグは DB に書く範囲だけ立てる。決定論ブロックの間は立て、
         # ネットワーク hook (news / econ の取得) と cache prune の間は下ろす。
@@ -360,32 +365,35 @@ class Scheduler:
             self._refresh_suppressed_count()
         finally:
             hold.down()
-            # dirty cursor の再試行は `_run_hooks` の成否に
-            # 関係なく必ず走る独立した try/finally にする。`_run_hooks` が
-            # (signal maintenance ゲートの `state_fn()` 等で) 例外を
-            # 送出すると、以前は同じ finally 節内の後続文である
-            # `_retry_dirty_cron_cursor` がスキップされていた。
-            try:
-                pending.extend(self._run_hooks(now))
-                with self._writer_scope():
-                    pending.extend(self._daily_report_pending(now))
-                self._weekly_review_poll(now)
-            finally:
-                with self._writer_scope():
-                    self._retry_dirty_cron_cursor(now)
-            # 検収 B2 (2026-08-22): improve tick の発火判定。
-            # `on_improve_tick` が None (未配線、Task 9 単独では常にこれ) な
-            # ら何も積まない。停止中 (`_stopping()`) も判定のみで発火しない
-            # — 判定自体は `_run_hooks` と同じ規約で全 return パスで必ず
-            # 行う (finally)。ただし未捕捉例外で tick が抜ける経路では、
-            # この `pending` リストが呼び出し元へ渡らない (例外がそのまま
-            # 伝播する) ため on_improve_tick は発火しない — `_run_hooks`
-            # (副作用がその場で完結) とはこの点で非対称。period key は
-            # CAS 前なので未消費のまま残り、次 tick で回復する (fail-safe)。
-            # 実際の呼び出しは core_lock の外 (呼び出し元) で行われる。
-            if self.on_improve_tick is not None and not self._stopping():
-                hook = self.on_improve_tick
-                pending.append(lambda hook=hook, now=now: hook(now))
+            # この tick の記録で残った transaction を、hooks・cursor・日次 report の
+            # 書込みや改善の発火判定が確定させないよう、残存中は何も走らせない。
+            if not self._residual():
+                # dirty cursor の再試行は `_run_hooks` の成否に
+                # 関係なく必ず走る独立した try/finally にする。`_run_hooks` が
+                # (signal maintenance ゲートの `state_fn()` 等で) 例外を
+                # 送出すると、以前は同じ finally 節内の後続文である
+                # `_retry_dirty_cron_cursor` がスキップされていた。
+                try:
+                    pending.extend(self._run_hooks(now))
+                    with self._writer_scope():
+                        pending.extend(self._daily_report_pending(now))
+                    self._weekly_review_poll(now)
+                finally:
+                    with self._writer_scope():
+                        self._retry_dirty_cron_cursor(now)
+                # 検収 B2 (2026-08-22): improve tick の発火判定。
+                # `on_improve_tick` が None (未配線、Task 9 単独では常にこれ) な
+                # ら何も積まない。停止中 (`_stopping()`) も判定のみで発火しない
+                # — 判定自体は `_run_hooks` と同じ規約で全 return パスで必ず
+                # 行う (finally)。ただし未捕捉例外で tick が抜ける経路では、
+                # この `pending` リストが呼び出し元へ渡らない (例外がそのまま
+                # 伝播する) ため on_improve_tick は発火しない — `_run_hooks`
+                # (副作用がその場で完結) とはこの点で非対称。period key は
+                # CAS 前なので未消費のまま残り、次 tick で回復する (fail-safe)。
+                # 実際の呼び出しは core_lock の外 (呼び出し元) で行われる。
+                if self.on_improve_tick is not None and not self._stopping():
+                    hook = self.on_improve_tick
+                    pending.append(lambda hook=hook, now=now: hook(now))
 
         reason = None if self._stopping() else self._trade_mission_due(now)
         if reason is not None:
@@ -1015,9 +1023,6 @@ class Scheduler:
         自動的に fail closed になる — 止まってはいけないのは保護の側だけ)。
         """
         health = self.paper_dd_health
-        if self._dirty_txn:
-            if not self._clear_dirty_txn(now):
-                return False
         try:
             balance, unrealized, stale = self._evaluate_positions(now)
         except Exception as e:  # noqa: BLE001 — 資金保護を止めない
@@ -1044,26 +1049,38 @@ class Scheduler:
                     self.settings.risk.drawdown_kill_pct
                     if record_only else None))
         except accounting.SnapshotOutOfOrder as e:
+            # 接続に残った transaction の始末を何より先に (commit を拒否させる)
+            residual = not self._attempt_clear_residual()
             text = safe_error_text(e)
             self.activity.write(Category.SYSTEM, "snapshot_out_of_order", text)
             _log.warning("mark-to-market skipped (clock regression?): %s", text)
             if health is not None:
-                health.note_skipped("snapshot_out_of_order")
+                if residual:
+                    if health.note_residual(now) == "failed":
+                        self._note_residual_failed()
+                else:
+                    health.note_skipped("snapshot_out_of_order")
             return False
         except Exception as e:  # noqa: BLE001 — DB 障害でも資金保護は止めない
+            residual = not self._attempt_clear_residual()
             text = safe_error_text(e)
             # 故障状態は activity・event より先に立てる (同じ tick の新規・約定を止める)
             transition = None
             if health is not None and isinstance(e, PaperDDRecordError):
                 transition = health.record_failure(now, "record_failed")
+            if health is not None and residual:
+                transition = health.note_residual(now) or transition
             self.activity.write(Category.SYSTEM, "mark_to_market_error",
                                 f"{text} — snapshot 見送り (tick は継続)")
             _log.warning("record_snapshot failed: %s", text)
             if transition == "failed":
-                self._note_health(
-                    "paper_dd_record_failed",
-                    "口座記録の故障 (DD 記録を含む) — 新規 open・指値約定を止める")
-            return self._survive_dirty_txn(now)
+                if residual:
+                    self._note_residual_failed()
+                else:
+                    self._note_health(
+                        "paper_dd_record_failed",
+                        "口座記録の故障 (DD 記録を含む) — 新規 open・指値約定を止める")
+            return not residual
         if health is not None:
             if health.record_valid(now) == "restored":
                 self._note_health(
@@ -1094,39 +1111,53 @@ class Scheduler:
                 "equity か HWM が 0 以下 — DD 作動の判定対象外 "
                 "(既存の保護が効く)")
 
-    def _survive_dirty_txn(self, now: datetime) -> bool:
-        """record_snapshot の失敗の後に transaction が残っていれば片付ける。
+    def _residual(self) -> bool:
+        """未確定の transaction が残っている (または commit を拒否している) か。"""
+        return self._dirty_txn or bool(getattr(self.conn, "commit_blocked", False))
 
-        rollback で解消しなければ「残存」の印を立て、この tick の残りは
-        走らせない (残った cut を後続の commit が確定させないため)。
+    def _attempt_clear_residual(self) -> bool:
+        """残った transaction を rollback で片付ける。片付いた (残りが無い) なら True。
+
+        残る間は接続に commit を拒否させ、同じ接続を使う後続の処理が
+        未確定の書込みを確定させないようにする。
         """
-        if not self.conn.in_transaction:
-            return True
-        try:
-            self.conn.rollback()
-        except Exception as e:  # noqa: BLE001
-            _log.warning("residual transaction rollback failed: %s",
-                         safe_error_text(e))
-        if not self.conn.in_transaction:
-            return True
-        self._dirty_txn = True
-        if self.paper_dd_health is not None:
-            self.paper_dd_health.record_failure(now, "transaction_residual")
-        return False
-
-    def _clear_dirty_txn(self, now: datetime) -> bool:
-        try:
-            if self.conn.in_transaction:
-                self.conn.rollback()
-        except Exception as e:  # noqa: BLE001
-            _log.warning("residual transaction rollback failed: %s",
-                         safe_error_text(e))
         if self.conn.in_transaction:
-            if self.paper_dd_health is not None:
-                self.paper_dd_health.record_failure(now, "transaction_residual")
+            try:
+                self.conn.rollback()
+            except Exception as e:  # noqa: BLE001
+                _log.warning("residual transaction rollback failed: %s",
+                             safe_error_text(e))
+        block = getattr(self.conn, "block_commit", None)
+        if self.conn.in_transaction:
+            self._dirty_txn = True
+            if block is not None:
+                block("transaction_residual")
             return False
         self._dirty_txn = False
+        unblock = getattr(self.conn, "unblock_commit", None)
+        if unblock is not None:
+            unblock()
         return True
+
+    def settle_residual(self, now: datetime) -> bool:
+        """接続を使う何よりも先に呼ぶ。transaction が残っていれば rollback を試し、
+        片付かなければ False (呼出し元はこの接続への書込みを一切しない)。"""
+        if not self._residual():
+            return True
+        if self._attempt_clear_residual():
+            return True
+        _log.warning("transaction_residual: 接続に未確定の書込みが残っている "
+                     "— この接続を使う処理を止めている")
+        health = self.paper_dd_health
+        if health is not None and health.note_residual(now) == "failed":
+            self._note_residual_failed()
+        return False
+
+    def _note_residual_failed(self) -> None:
+        self._note_health(
+            "paper_dd_record_failed",
+            "口座記録の故障 (DD 記録を含む) — 未確定の書込みが接続に残っている。"
+            "新規 open・指値約定を止め、この接続を使う処理も止める")
 
     def _note_paper_dd_trip(self, trip: dict) -> None:
         """commit 済みの作動を activity に残す (失敗は握る)。"""

@@ -66,9 +66,11 @@ class Env:
     def __init__(self, tmp_path, quote_fn=None, base=WED, news_fn=None,
                  econ_fn=None, rate_fn=None, seed_cron_bar=True,
                  state_fn=None, signal_due_fn=None, on_signal_maintenance=None,
-                 dd_policy=DDPolicy.LATCH, health_verified=True):
+                 dd_policy=DDPolicy.LATCH, health_verified=True,
+                 conn_factory=None):
         from agentic_fx.core.notifier import Notifier
-        self.conn = connect(tmp_path / "t.db")
+        self.conn = (connect(tmp_path / "t.db") if conn_factory is None
+                     else connect(tmp_path / "t.db", factory=conn_factory))
         init_db(self.conn)
         record_snapshot(self.conn, now=base, balance=1_000_000, equity=1_000_000)
         self.state = StateStore(tmp_path / "state.json")

@@ -2583,7 +2583,12 @@ def _scheduler_tick_body(app: App) -> None:
             # 必ずこの tick の commit 直後の watermark を使って判定される。
             # ingest 側の例外はここでも握って activity に書き、
             # scheduler.tick() は資金保護のため必ず走らせる。
-            if app.ingest is not None and ingest_result is not None:
+            # 接続に未確定の書込みが残っていれば、ingest の commit・outage の観測の
+            # 前に片付ける。片付かない間はそれらをこの接続で走らせない。
+            settle = getattr(app.scheduler, "settle_residual", None)
+            connection_clean = settle is None or settle(now)
+            if (connection_clean and app.ingest is not None
+                    and ingest_result is not None):
                 # prepare() が例外を投げた tick は、全 hard key が失敗した
                 # report に置き換えて observe まで進める (取得できなかった
                 # tick を「観測なし」で流すと、停止の判定が 1 tick 遅れる)。

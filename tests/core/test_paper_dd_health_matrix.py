@@ -90,19 +90,22 @@ def _hit_market_closed(env, mp):
         env.sched.tick(SAT)
 
 
-# 入力 -> (操作, 次の状態: None は変えない, 作動の件数)
+_KEEP = object()
+# 入力 -> (操作, 次の状態: None は変えない, 作動の件数, 失敗回数の増分, 理由)
 _INPUTS = {
-    "valid_mtm": (_hit_valid, HEALTH_OK, 0),
-    "trip": (_hit_trip, HEALTH_OK, 1),
-    "equity_nonpositive": (_hit_equity_nonpositive, HEALTH_OK, 0),
-    "hwm_nonpositive": (_hit_hwm_nonpositive, HEALTH_OK, 0),
-    "record_failure": (_hit_record_failure, HEALTH_FAILED, 0),
-    "nan": (_hit_nan, HEALTH_FAILED, 0),
-    "inf": (_hit_inf, HEALTH_FAILED, 0),
-    "stale": (_hit_stale, None, 0),
-    "evaluation_error": (_hit_evaluation_error, None, 0),
-    "time_regression": (_hit_time_regression, None, 0),
-    "market_closed": (_hit_market_closed, None, 0),
+    "valid_mtm": (_hit_valid, HEALTH_OK, 0, 0, None),
+    "trip": (_hit_trip, HEALTH_OK, 1, 0, None),
+    "equity_nonpositive": (_hit_equity_nonpositive, HEALTH_OK, 0, 0, None),
+    "hwm_nonpositive": (_hit_hwm_nonpositive, HEALTH_OK, 0, 0, None),
+    "record_failure": (_hit_record_failure, HEALTH_FAILED, 0, 1, "record_failed"),
+    "nan": (_hit_nan, HEALTH_FAILED, 0, 1, "record_failed"),
+    "inf": (_hit_inf, HEALTH_FAILED, 0, 1, "record_failed"),
+    "stale": (_hit_stale, None, 0, 0, "stale"),
+    "evaluation_error": (_hit_evaluation_error, None, 0, 0,
+                         "mark_to_market_error"),
+    "time_regression": (_hit_time_regression, None, 0, 0,
+                        "snapshot_out_of_order"),
+    "market_closed": (_hit_market_closed, None, 0, 0, _KEEP),
 }
 # 状態・入力の組のうち、別の test が同じ結果を直接確かめているもの
 _COVERED = {
@@ -116,11 +119,24 @@ _CELLS = [(s, i) for s in STATES for i in _INPUTS if (s, i) not in _COVERED]
                          ids=[f"{s}-{i}" for s, i in _CELLS])
 def test_transition_table_cell(tmp_path, monkeypatch, state, name):
     env = _make(tmp_path, state)
-    action, expected, trips = _INPUTS[name]
+    action, expected, trips, delta, reason = _INPUTS[name]
     snapshots_before = _count(env.conn, "account_snapshots")
+    before = env.health.snapshot()
     action(env, monkeypatch)
     after = env.health.snapshot()
     assert after["state"] == (state if expected is None else expected)
+    assert after["failures"] == before["failures"] + delta
+    if expected == HEALTH_FAILED:
+        # 落ちた tick の時刻。すでに failed なら最初の時刻のまま
+        assert after["since"] == (
+            before["since"] if state == HEALTH_FAILED
+            else (WED + timedelta(minutes=2)).isoformat())
+    elif expected == HEALTH_OK:
+        assert after["since"] is None
+    else:
+        assert after["since"] == before["since"]
+    assert after["last_reason"] == (
+        before["last_reason"] if reason is _KEEP else reason)
     failed_events = _events(env).count("paper_dd_record_failed")
     restored_events = _events(env).count("paper_dd_record_restored")
     # 通知の元になる activity は上げ下げのときだけ 1 回ずつ

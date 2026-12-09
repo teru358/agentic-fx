@@ -13,6 +13,13 @@ class SnapshotOutOfOrder(ValueError):
     """record_snapshot が時系列逆行の挿入を拒否した (時計異常)。"""
 
 
+def _refuse_commits_while_residual(conn: sqlite3.Connection) -> None:
+    """rollback できず未確定の書込みが残ったら、接続に commit を拒否させる。"""
+    block = getattr(conn, "block_commit", None)
+    if block is not None and conn.in_transaction:
+        block("transaction_residual")
+
+
 def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
                     equity: float, cashflow: float = 0.0,
                     source: str = "paper",
@@ -27,8 +34,8 @@ def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
     from agentic_fx.core import paper_dd
 
     record_only = paper_dd_threshold_pct is not None
-    now = as_utc(now)
     try:
+        now = as_utc(now)
         # read-modify-write を単一トランザクションで (HWM の巻き戻り防止)
         conn.execute("BEGIN IMMEDIATE")
         prev = snapshots.latest(conn)
@@ -43,6 +50,10 @@ def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
                     f"the latest snapshot ts ({prev['ts']}) — 時系列順の挿入"
                     "が必要です (HWM 連鎖の巻き戻りを防止)")
         prev_hwm = (prev["hwm"] + cashflow) if prev else equity
+        if record_only:
+            # max() が非有限の直前 HWM を有限値で上書きしてしまう前に検査する
+            paper_dd.require_finite(prev_hwm=prev_hwm, balance=balance,
+                                    equity=equity, cashflow=cashflow)
         hwm = max(prev_hwm, equity)
         if record_only:
             paper_dd.require_finite(balance=balance, equity=equity, hwm=hwm,
@@ -63,8 +74,12 @@ def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
     except BaseException as e:
         try:
             conn.rollback()
-        except BaseException:  # noqa: BLE001 — 元の例外を優先する
-            if not record_only or not isinstance(e, Exception):
+        except BaseException as rollback_error:  # noqa: BLE001
+            _refuse_commits_while_residual(conn)
+            # KeyboardInterrupt・SystemExit は握らず伝播させる。通常の失敗は
+            # 記録専用なら元の例外を優先する
+            if (not isinstance(rollback_error, Exception) or not record_only
+                    or not isinstance(e, Exception)):
                 raise
         if record_only and isinstance(e, Exception) \
                 and not isinstance(e, (SnapshotOutOfOrder,

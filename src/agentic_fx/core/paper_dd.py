@@ -119,6 +119,7 @@ HEALTH_OK = "ok"
 HEALTH_FAILED = "failed"
 REASON_RECORD_FAILED = "口座記録の故障 (DD 記録を含む)"
 REASON_UNVERIFIED = "起動後の口座確認待ち"
+REASON_TRANSACTION_RESIDUAL = "transaction_residual"
 
 
 class PaperDDHealth:
@@ -172,16 +173,27 @@ class PaperDDHealth:
         self._snap = self._build_snapshot()
         return "restored" if was_failed else None
 
-    def record_failure(self, now, reason: str) -> str | None:
-        """記録の失敗。ok / unverified から failed へ落ちたとき "failed"。"""
-        self._assert_owned()
-        self._failures += 1
+    def _fail(self, now, reason: str, *, count: bool) -> str | None:
+        if count:
+            self._failures += 1
         self._last_reason = reason
         changed = self._move(HEALTH_FAILED, now)
         if changed:
             self._since = None if now is None else now.isoformat()
         self._snap = self._build_snapshot()
         return "failed" if changed else None
+
+    def record_failure(self, now, reason: str) -> str | None:
+        """記録の失敗 (回数に数える)。ok / unverified から failed へ落ちたとき "failed"。"""
+        self._assert_owned()
+        return self._fail(now, reason, count=True)
+
+    def note_residual(self, now) -> str | None:
+        """未確定の transaction が接続に残っている。failed にして理由を
+        ``transaction_residual`` にするが、失敗回数は増やさない (同じ記録失敗の続き、
+        または rollback の再試行にすぎない)。"""
+        self._assert_owned()
+        return self._fail(now, REASON_TRANSACTION_RESIDUAL, count=False)
 
     def note_skipped(self, reason: str) -> None:
         """見送り (stale・評価の例外・時刻逆行)。状態は変えず理由だけ残す。"""
