@@ -1123,8 +1123,9 @@ class GuardedConnection(sqlite3.Connection):
     コメント付き・``isolation_level`` / ``autocommit`` の変更に伴う暗黙の確定も
     止まる)。``commit()``・``with conn:``・``execute``・``executescript`` は
     加えて ``sqlite3.OperationalError`` で拒否する。rollback と ROLLBACK TO は
-    常に許す。``set_authorizer`` で利用者が入れた authorizer は拒否中も
-    合成して働き、拒否が立っていないときの挙動は素の接続と同じ。
+    guard 自体は拒否しない。``set_authorizer`` で利用者が入れた authorizer は
+    拒否中も合成して働き、その制約は rollback の SQL にも適用される。拒否が
+    立っていないときの挙動は素の接続と同じ。
     """
 
     _commit_block_reason: str | None = None
@@ -1196,6 +1197,8 @@ class GuardedConnection(sqlite3.Connection):
         return super().__exit__(exc_type, exc, tb)
 
     def execute(self, sql, *args, **kwargs):
+        if self._commit_block_reason is None:
+            return super().execute(sql, *args, **kwargs)
         if isinstance(sql, str) and sql.lstrip().upper().startswith(
                 ("COMMIT", "END")):
             self._refuse_if_blocked()

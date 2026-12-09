@@ -1041,6 +1041,10 @@ class Scheduler:
         # は **上の広い except の外** に置く。中に入れると、将来 except の
         # 側を触ったときに「時計異常でも tick 継続」へ無音で変質しうる。
         record_only = self.dd_policy is DDPolicy.RECORD_ONLY
+        # LATCH は従来どおり ValueError (SnapshotOutOfOrder を含む) で tick 全体を
+        # 見送る。RECORD_ONLY は時系列逆行だけを tick の見送りにする。
+        skip_tick_errors = (accounting.SnapshotOutOfOrder if record_only
+                            else ValueError)
         try:
             snap = accounting.record_snapshot(
                 self.conn, now=now, balance=balance,
@@ -1048,7 +1052,7 @@ class Scheduler:
                 paper_dd_threshold_pct=(
                     self.settings.risk.drawdown_kill_pct
                     if record_only else None))
-        except accounting.SnapshotOutOfOrder as e:
+        except skip_tick_errors as e:
             # 接続に残った transaction の始末を何より先に (commit を拒否させる)
             residual = not self._attempt_clear_residual()
             text = safe_error_text(e)
@@ -1141,7 +1145,11 @@ class Scheduler:
 
     def settle_residual(self, now: datetime) -> bool:
         """接続を使う何よりも先に呼ぶ。transaction が残っていれば rollback を試し、
-        片付かなければ False (呼出し元はこの接続への書込みを一切しない)。"""
+        片付かなければ False (呼出し元はこの接続への書込みを一切しない)。
+
+        残存 transaction が片付かない間は、exits・強制決済も止まる (汚れた接続で
+        書いて未確定の書込みを確定させないため)。その事実は health の failed で
+        知らせる。"""
         if not self._residual():
             return True
         if self._attempt_clear_residual():

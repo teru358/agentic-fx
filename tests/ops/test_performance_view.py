@@ -327,6 +327,46 @@ def test_a_rebase_row_without_a_ledger_is_an_unknown_drop(ops_env):
     assert [m["kind"] for m in data["marks"]] == ["unknown_hwm_drop"]
 
 
+def _trip(conn, source_id, cut_id):
+    conn.execute(
+        "INSERT INTO paper_dd_trips (tripped_at, source_snapshot_id, cut_snapshot_id, "
+        "hwm_before, hwm_after, equity, balance, drawdown_pct, threshold_pct, cut, cut_pct) "
+        "VALUES (?,?,?,1000,700,700,700,30,20,300,30)",
+        (NOW.isoformat(), source_id, cut_id))
+    conn.commit()
+
+
+def test_an_auto_dd_cut_with_a_trip_record_is_not_an_unknown_drop(ops_env):
+    conn = ops_env.conn
+    source = snap(conn, at(-10), 700.0, 1000.0)
+    cut = snap(conn, at(-10), 700.0, 700.0, source="auto_dd_cut")
+    _trip(conn, source, cut)
+    snap(conn, at(-9), 701.0, 701.0)
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 0
+    assert "unknown_hwm_drop" not in [m["kind"] for m in data["marks"]]
+
+
+def test_an_auto_dd_cut_without_a_trip_record_is_an_unknown_drop(ops_env):
+    conn = ops_env.conn
+    snap(conn, at(-10), 1000.0, 1000.0)
+    snap(conn, at(-9), 700.0, 700.0, source="auto_dd_cut")
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 1
+    assert [m["kind"] for m in data["marks"]] == ["unknown_hwm_drop"]
+
+
+def test_a_trip_record_does_not_explain_a_drop_on_another_row(ops_env):
+    conn = ops_env.conn
+    source = snap(conn, at(-10), 700.0, 1000.0)
+    cut = snap(conn, at(-10), 700.0, 700.0, source="auto_dd_cut")
+    _trip(conn, source, cut)
+    snap(conn, at(-9), 701.0, 701.0)
+    snap(conn, at(-8), 650.0, 600.0)
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 1
+
+
 def test_a_rebase_is_adopted_by_the_source_time_not_the_applied_time(ops_env):
     conn = ops_env.conn
     old = NOW - timedelta(days=40)

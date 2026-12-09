@@ -261,6 +261,21 @@ def test_naive_now_is_a_record_error_and_marks_health_failed(tmp_path,
     assert snap["failures"] == 1
 
 
+def test_record_only_skips_the_tick_only_for_a_time_regression(tmp_path,
+                                                               monkeypatch):
+    env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
+    env.conn.execute(
+        "INSERT INTO account_snapshots (ts, balance, equity, hwm, cashflow, source) "
+        "VALUES ('zzzz', 1, 1, 1, 0, 'paper')")
+    env.conn.commit()
+    monkeypatch.setattr(env.sched, "_evaluate_positions",
+                        lambda now: (1_000_000.0, 0.0, False))
+    with env.lock:
+        assert env.sched._mark_to_market(WED + timedelta(minutes=1)) is True
+    assert "mark_to_market_error" in _events(env)
+    assert "snapshot_out_of_order" not in _events(env)
+
+
 @pytest.mark.parametrize("bad", [float("-inf"), float("inf")])
 def test_non_finite_previous_hwm_is_refused_not_rebased(tmp_path, bad):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)

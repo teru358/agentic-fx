@@ -207,3 +207,20 @@ def test_refused_mode_change_leaves_the_attributes_unchanged(tmp_path, conn):
     with pytest.raises(sqlite3.Error):
         conn.autocommit = True
     assert (conn.isolation_level, conn.autocommit) == (level, auto)
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_user_read_only_authorizer_denies_rollback_too(tmp_path, conn, blocked):
+    conn.execute("INSERT INTO t VALUES (1)")
+    if blocked:
+        conn.block_commit("residual")
+    conn.set_authorizer(_read_only)
+    with pytest.raises(sqlite3.Error):
+        conn.execute("ROLLBACK")
+    with pytest.raises(sqlite3.Error):
+        conn.rollback()
+    assert conn.in_transaction            # guard ではなく利用者の制約で残る
+    conn.set_authorizer(None)
+    conn.rollback()
+    assert not conn.in_transaction
+    assert _count(tmp_path / "g.db") == 0

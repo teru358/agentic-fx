@@ -16,7 +16,7 @@ from pathlib import Path
 from agentic_fx.core import accounting
 from agentic_fx.datafeed.price_provider import _SPECS
 from agentic_fx.store import signal_forward, snapshots
-from agentic_fx.store.db import (HWM_REBASE_SOURCE, SNAPSHOT_SOURCES, connect_readonly,
+from agentic_fx.store.db import (AUTO_DD_CUT_SOURCE, HWM_REBASE_SOURCE, SNAPSHOT_SOURCES, connect_readonly,
                                  read_hwm_rebase_ledger)
 
 from . import events
@@ -50,6 +50,7 @@ PROGRESS_OPS = 20000      # 打ち切りの確認の間隔 (SQLite の VM 命令
 
 _SOURCES = SNAPSHOT_SOURCES
 _REBASE_SOURCE = HWM_REBASE_SOURCE
+_AUTO_CUT_SOURCE = AUTO_DD_CUT_SOURCE
 _MAX_PLAIN = 1e300
 
 _KIND_RANK = {"latched": 0, "released": 1, "rebase": 2, "cashflow": 3, "unknown_hwm_drop": 4}
@@ -435,6 +436,8 @@ def _cuts(conn, lo: str, hi: str, ledger_ids: frozenset[int], quality: _Quality
         "WHERE ts>=? AND ts<=? ORDER BY ts,id LIMIT 1", (lo, hi)).fetchone()
     if first is not None and not clipped:
         rows = [first, *rows]
+    cut_ids = frozenset(r[0] for r in conn.execute(
+        "SELECT cut_snapshot_id FROM paper_dd_trips").fetchall())
     cuts: dict[tuple[str, int], _Cut] = {}
     marks: list[_Mark] = []
     bad_rows: list[tuple[str, int]] = []
@@ -464,7 +467,8 @@ def _cuts(conn, lo: str, hi: str, ledger_ids: frozenset[int], quality: _Quality
             marks.append(_Mark("cashflow", here, occurred_at=here, order=row["id"]))
         prev_hwm = _number(row["prev_hwm"])
         dropped = prev_hwm is not None and row["hwm"] < prev_hwm
-        if (dropped and row["cashflow"] == 0 and not known) or (
+        recorded_cut = row["source"] == _AUTO_CUT_SOURCE and row["id"] in cut_ids
+        if (dropped and row["cashflow"] == 0 and not known and not recorded_cut) or (
                 row["source"] == _REBASE_SOURCE and not known):
             quality.unknown_hwm_drops += 1
             cut(pos).split = True
