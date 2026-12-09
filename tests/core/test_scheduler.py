@@ -1252,30 +1252,6 @@ def test_snapshot_out_of_order_still_skips_whole_tick(tmp_path):
     assert "SnapshotOutOfOrder" in log          # safe_error_text 経由 (型名付き)
 
 
-def test_latch_skips_the_whole_tick_on_a_broken_previous_snapshot_ts(tmp_path):
-    """LATCH は SnapshotOutOfOrder 以外の ValueError でも tick 全体を見送る。"""
-    env = Env(tmp_path)
-    env.conn.execute(
-        "INSERT INTO account_snapshots (ts, balance, equity, hwm, cashflow, source) "
-        "VALUES ('zzzz', 1, 1, 1, 0, 'paper')")
-    env.conn.commit()
-    env.sched.tick(WED + timedelta(minutes=1))
-    assert env.trade_calls == 0
-    log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "snapshot_out_of_order" in log
-    assert "mark_to_market_error" not in log
-
-
-def test_latch_skips_the_whole_tick_on_a_naive_now(tmp_path, monkeypatch):
-    env = Env(tmp_path)
-    monkeypatch.setattr(env.sched, "_evaluate_positions",
-                        lambda now: (1_000_000.0, 0.0, False))
-    with env.lock:
-        assert env.sched._mark_to_market(datetime(2026, 12, 9, 10, 0, 0)) is False
-    log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "snapshot_out_of_order" in log
-
-
 def test_exit_monitoring_continues_when_one_orders_bar_lookup_raises(tmp_path):
     """`_process_exits` は注文単位で例外を隔離する。
 

@@ -323,7 +323,7 @@ def test_scheduler_continues_tick_when_record_fails(tmp_path, monkeypatch):
     assert _count(env.conn, "paper_dd_trips") == 0
 
 
-def test_latch_tick_is_skipped_on_any_value_error(tmp_path, monkeypatch):
+def test_latch_tick_continues_on_non_ordering_value_error(tmp_path, monkeypatch):
     env = Env(tmp_path, dd_policy=DDPolicy.LATCH)
     ran = []
 
@@ -333,7 +333,7 @@ def test_latch_tick_is_skipped_on_any_value_error(tmp_path, monkeypatch):
     monkeypatch.setattr(env.sched, "_process_exits",
                         lambda now, ids: ran.append("exits"))
     _tick(env)
-    assert ran == []
+    assert ran == ["exits"]
 
 
 # ---- state の収束 ----

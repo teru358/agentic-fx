@@ -1041,10 +1041,6 @@ class Scheduler:
         # は **上の広い except の外** に置く。中に入れると、将来 except の
         # 側を触ったときに「時計異常でも tick 継続」へ無音で変質しうる。
         record_only = self.dd_policy is DDPolicy.RECORD_ONLY
-        # LATCH は従来どおり ValueError (SnapshotOutOfOrder を含む) で tick 全体を
-        # 見送る。RECORD_ONLY は時系列逆行だけを tick の見送りにする。
-        skip_tick_errors = (accounting.SnapshotOutOfOrder if record_only
-                            else ValueError)
         try:
             snap = accounting.record_snapshot(
                 self.conn, now=now, balance=balance,
@@ -1052,7 +1048,7 @@ class Scheduler:
                 paper_dd_threshold_pct=(
                     self.settings.risk.drawdown_kill_pct
                     if record_only else None))
-        except skip_tick_errors as e:
+        except accounting.SnapshotOutOfOrder as e:
             # 接続に残った transaction の始末を何より先に (commit を拒否させる)
             residual = not self._attempt_clear_residual()
             text = safe_error_text(e)
