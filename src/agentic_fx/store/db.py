@@ -1114,7 +1114,55 @@ def read_hwm_rebase_ledger(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "LEFT JOIN account_snapshots s ON s.id=l.source_snapshot_id ORDER BY l.id").fetchall()
 
 
-def connect(db_path: Path, *, check_same_thread: bool = False) -> sqlite3.Connection:
+class GuardedConnection(sqlite3.Connection):
+    """commit を一時的に拒否できる接続。
+
+    未確定の書込みが残った接続 (rollback に失敗した transaction) を、後続の
+    どの処理も確定させないために使う。拒否中は ``commit()``・``with conn:`` の
+    正常終了・``COMMIT`` / ``END`` 文・``executescript`` が
+    ``sqlite3.OperationalError`` になる。rollback は常に許す。
+    """
+
+    _commit_block_reason: str | None = None
+
+    def block_commit(self, reason: str) -> None:
+        self._commit_block_reason = reason
+
+    def unblock_commit(self) -> None:
+        self._commit_block_reason = None
+
+    @property
+    def commit_blocked(self) -> bool:
+        return self._commit_block_reason is not None
+
+    def _refuse_if_blocked(self) -> None:
+        if self._commit_block_reason is not None:
+            raise sqlite3.OperationalError(
+                f"commit refused: {self._commit_block_reason}")
+
+    def commit(self) -> None:
+        self._refuse_if_blocked()
+        super().commit()
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self._refuse_if_blocked()
+        return super().__exit__(exc_type, exc, tb)
+
+    def execute(self, sql, *args, **kwargs):
+        if isinstance(sql, str) and sql.lstrip().upper().startswith(
+                ("COMMIT", "END")):
+            self._refuse_if_blocked()
+        return super().execute(sql, *args, **kwargs)
+
+    def executescript(self, sql_script):
+        self._refuse_if_blocked()
+        return super().executescript(sql_script)
+
+
+def connect(db_path: Path, *, check_same_thread: bool = False,
+            factory: type[sqlite3.Connection] = GuardedConnection
+            ) -> sqlite3.Connection:
     # プラン 8 B 束: signals.py の claim_oldest/requeue/reclaim_expired は
     # RETURNING 句に依存する (SQLite 3.35.0 = 2021-03-12 以降)。古い
     # SQLite では RETURNING が構文エラーになり、失敗の意味が分かりにくい
@@ -1125,7 +1173,8 @@ def connect(db_path: Path, *, check_same_thread: bool = False) -> sqlite3.Connec
             f"SQLite {sqlite3.sqlite_version} is too old (>= 3.35 required "
             "for signals.py RETURNING clauses)")
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
+    conn = sqlite3.connect(db_path, check_same_thread=check_same_thread,
+                           factory=factory)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
