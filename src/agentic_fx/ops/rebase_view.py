@@ -75,7 +75,10 @@ def count(value: object) -> str:
 
 def confirm_sentence(data: dict, generation: int) -> str:
     """確認の直前に出す 1 文。今回と累積の幅・率、今回後の回数を DTO から埋める。"""
-    return (f"今回 幅 {amount(data.get('cut'))} (率 {pct(data.get('cut_pct'))}) の損失を受け入れ、"
+    warning = ("警告: 累積率が現在の DD 閾値の 3 倍を超えます。" if data.get("cumulative_warning") is True
+               else "")
+    return (warning
+            + f"今回 幅 {amount(data.get('cut'))} (率 {pct(data.get('cut_pct'))}) の損失を受け入れ、"
             f"累積は 幅 {amount(data.get('cumulative_cut_after'))} "
             f"(率の合計 {pct(data.get('cumulative_cut_pct_after'))})、"
             f"{count(data.get('count_after'))} 回目の付け直しになります。"
@@ -99,6 +102,9 @@ def preview_lines(data: dict, generation: int, when: Callable[[object], str]) ->
         f"今回の切下げ: 幅 {amount(data.get('cut'))} 率 {pct(data.get('cut_pct'))}",
         f"過去の累積: 幅 {amount(data.get('past_cut'))} 率の合計 {pct(data.get('past_cut_pct'))} "
         f"回数 {count(data.get('past_count'))}",
+        *([f"paper の自動の作動 (cut): 回数 {count(data.get('auto_cut_count'))} "
+            f"率の合計 {pct(data.get('auto_cut_pct'))} (累積に含めます)"]
+           if type(data.get("auto_cut_count")) is int and data["auto_cut_count"] > 0 else []),
         f"今回適用後: 累積幅 {amount(data.get('cumulative_cut_after'))} "
         f"累積率の合計 {pct(data.get('cumulative_cut_pct_after'))} "
         f"回数 {count(data.get('count_after'))}",

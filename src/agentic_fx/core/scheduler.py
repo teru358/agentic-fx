@@ -29,6 +29,7 @@ from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, PaperDDRecordError
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
 from agentic_fx.store import alert_state, cron_cursor, econ_events, fetch_attempts, ohlcv, orders
+from agentic_fx.store.db import cumulative_cut_warning, read_cut_totals
 from agentic_fx.store.state import StateStore
 
 _log = logging.getLogger("agentic_fx.scheduler")
@@ -1174,6 +1175,25 @@ class Scheduler:
         except Exception as e:  # noqa: BLE001 — 観測は best effort
             _log.warning("paper dd trip activity failed: %s",
                          safe_error_text(e))
+        self._warn_cumulative_cut(trip)
+
+    def _warn_cumulative_cut(self, trip: dict) -> None:
+        """累積 cut 率 (自動の作動と手動の付け直しの各回率の合計) が今の閾値の 3 倍を
+        厳密に超えていれば、作動ごとに activity で警告する (止めない)。"""
+        try:
+            totals = read_cut_totals(self.conn)
+            threshold = float(self.settings.risk.drawdown_kill_pct)
+            cumulative = totals["auto"]["cut_pct"] + totals["manual"]["cut_pct"]
+            if not cumulative_cut_warning(cumulative, threshold):
+                return
+            self.activity.write(
+                Category.SYSTEM, "paper_dd_cumulative_cut_warning",
+                f"警告: 累積 cut 率 {cumulative:.2f}% が DD 閾値 {threshold:g}% の 3 倍を超えた "
+                f"(自動 {totals['auto']['count']} 回・手動 {totals['manual']['count']} 回の各回率の合計)。"
+                "止めてはいない",
+                ref_id=str(trip["id"]))
+        except Exception as e:  # noqa: BLE001 — 観測は best effort
+            _log.warning("paper dd cumulative warning failed: %s", safe_error_text(e))
 
     def _evaluate_positions(self, now: datetime) -> tuple[float, float, bool]:
         """(balance, unrealized, stale) を返す。例外は呼び出し側が握る。

@@ -52,7 +52,7 @@ from .contracts import (ACTOR_PRINCIPALS, IMPROVE_RUNS_DEFAULT_LIMIT,
                         validate_asserted_actor)
 from . import events as events_mod
 from .events import EventSchemaError, EventStore
-from . import performance_view, rebase_service
+from . import paper_dd_view, performance_view, rebase_service
 from .rebase_accounting import RebaseOutcomeUnknown, apply_rebase
 from .rebase_service import RebaseWiring
 from .jobs import Job, JobRegistry, JobState, new_job_id
@@ -1028,6 +1028,9 @@ class OpsService:
                     raise
                 raise OpsError(code) from None
             data["kill_switch"] = kill_switch
+        paper_dd = self.paper_dd_status()
+        if paper_dd is not None:
+            data["paper_dd"] = paper_dd
         deploy_ops = self._deploy_ops_status(deadline)
         if deploy_ops is not None:
             data["plugin_deploy_ops"] = deploy_ops
@@ -1035,6 +1038,29 @@ class OpsService:
         if repeat is not None:
             data["improve_repeat"] = self._job_view(repeat)
         return data
+
+    def paper_dd_status(self) -> dict | None:
+        """paper の DD 記録専用 (RECORD_ONLY) の表示用の写し。live (LATCH) では None。
+
+        口座記録の故障 (DD 記録を含む) の状態と、累積 cut (自動の作動・手動の付け直しを別枠で)。
+        読取専用の短命の接続で読み、台帳が読めなくても状態は返す。"""
+        health = self._paper_dd_health
+        if health is None or self._settings is None:
+            return None
+        conn = None
+        try:
+            if self._db_path is not None:
+                from agentic_fx.store.db import connect_readonly
+                conn = connect_readonly(self._db_path)
+            return paper_dd_view.status_block(
+                conn, float(self._settings.risk.drawdown_kill_pct), health.snapshot())
+        except Exception:  # noqa: BLE001 -- 補助表示は status を止めない
+            return paper_dd_view.status_block(
+                None, float(self._settings.risk.drawdown_kill_pct), health.snapshot())
+        finally:
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
 
     def _read_kill_switch(self, deadline: float) -> tuple[object, dict]:
         """state file と解除途中の marker から、今の kill switch の状態を読む。
@@ -1053,6 +1079,8 @@ class OpsService:
             kill_switch.update({"requested_generation": marker.get("requested_generation"),
                                 "started_at": marker.get("started_at"),
                                 "file_latched": raw.kill_switch_latched})
+        if self._paper_dd_health is not None:
+            kill_switch["record_only"] = True
         return state, kill_switch
 
     def performance(self, principal: Caller, range_: str = performance_view.DEFAULT_RANGE, *,
@@ -1091,7 +1119,9 @@ class OpsService:
                 kill_pct=float(settings.risk.drawdown_kill_pct),
                 account_currency=settings.account_currency, kill_switch=kill_switch,
                 state_fetched_at=state_fetched_at, interrupt=interrupt,
-                plugins_root=self._plugins_root)
+                plugins_root=self._plugins_root,
+                account_record=(None if self._paper_dd_health is None
+                                else self._paper_dd_health.snapshot()))
         except sqlite3.OperationalError as exc:
             if _is_busy(exc):
                 raise OpsError(ErrorCode.DATABASE_BUSY) from None

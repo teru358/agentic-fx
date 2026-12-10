@@ -19,7 +19,7 @@ from agentic_fx.store import signal_forward, snapshots
 from agentic_fx.store.db import (AUTO_DD_CUT_SOURCE, HWM_REBASE_SOURCE, SNAPSHOT_SOURCES, connect_readonly,
                                  read_hwm_rebase_ledger)
 
-from . import events
+from . import events, paper_dd_view
 from .contracts import ErrorCode, OpsError
 from . import trade_events
 
@@ -30,6 +30,7 @@ MAX_POINTS = 280
 MAX_STEPS = 320
 MAX_SEGS = 32
 MAX_MARKS = 20
+MAX_PAPER_DD_MARKS = 20   # 作動 (paper_dd) の印は他の印とは別枠
 MAX_STRATEGY_ROWS = 32
 MAX_FORWARD_ROWS = 32
 SERIES_EVENTS = 120
@@ -53,7 +54,8 @@ _REBASE_SOURCE = HWM_REBASE_SOURCE
 _AUTO_CUT_SOURCE = AUTO_DD_CUT_SOURCE
 _MAX_PLAIN = 1e300
 
-_KIND_RANK = {"latched": 0, "released": 1, "rebase": 2, "cashflow": 3, "unknown_hwm_drop": 4}
+_KIND_RANK = {"latched": 0, "released": 1, "rebase": 2, "cashflow": 3, "unknown_hwm_drop": 4,
+              "paper_dd": 5}
 
 
 def _iso(value: datetime) -> str:
@@ -541,6 +543,7 @@ def _equity_section(conn, lo: str, hi: str, *, width: int, span: int,
     if older_pos is not None:
         older = _older_stats(conn, lo, older_pos)
     result.stats = _stats(conn, parts, older, lo, hi)
+    result.stats["equity_dd_max"], result.stats["equity_dd_max_at"] = _equity_peak_dd(conn, lo, hi)
     fitted, final_width, omitted_points, omitted_steps = _fit(
         parts, width, span)
     result.parts, result.width = fitted, final_width
@@ -566,7 +569,26 @@ def _older_stats(conn, lo: str, end: tuple[str, int]) -> dict | None:
 def _empty_stats() -> dict:
     return {key: None for key in (
         "first_at", "last_at", "equity_first", "equity_last", "balance_first", "balance_last",
-        "equity_min", "equity_max", "balance_min", "balance_max", "dd_max", "dd_max_at")}
+        "equity_min", "equity_max", "balance_min", "balance_max", "dd_max", "dd_max_at",
+        "equity_dd_max", "equity_dd_max_at")}
+
+
+def _equity_peak_dd(conn, lo: str, hi: str) -> tuple[float | None, str | None]:
+    """窓の中の最大 DD (%)。cashflow を除いた equity の実高値 (running max) から測る。
+
+    ``dd_max`` は行の HWM を基準にするので、HWM を付け直す (cut) と実際の下落より小さく見える。
+    こちらは入出金を引いた equity の系列だけを見るので、cut の回数に依らない。"""
+    row = conn.execute(
+        "WITH a AS (SELECT ts, id, equity - SUM(cashflow) OVER (ORDER BY ts, id) AS adj "
+        f"FROM account_snapshots WHERE ts>=? AND ts<=? AND {_VALID_SQL}), "
+        "b AS (SELECT ts, id, adj, MAX(adj) OVER (ORDER BY ts, id) AS peak FROM a), "
+        "c AS (SELECT ts, id, CASE WHEN peak<=0 THEN 0.0 "
+        "ELSE MAX(0.0,(peak-adj)/peak*100.0) END AS dd FROM b) "
+        "SELECT dd, ts FROM c ORDER BY dd DESC, ts, id LIMIT 1", (lo, hi)).fetchone()
+    if row is None:
+        return None, None
+    at = _parse(row[1])
+    return row[0], None if at is None else _iso(at)
 
 
 def _stats(conn, parts: list[_Part], older: dict | None, lo: str, hi: str) -> dict:
@@ -696,33 +718,62 @@ def _rebase_marks(ledger: list[dict], quality: _Quality) -> list[_Mark]:
     return marks
 
 
+def _paper_dd_marks(conn, quality: _Quality) -> list[_Mark]:
+    """paper の作動 (trip) の地点の印。作動の台帳から作り、kill switch の印とは混ぜない。"""
+    marks = []
+    for trip_id, tripped_at in conn.execute(
+            "SELECT id, tripped_at FROM paper_dd_trips ORDER BY id").fetchall():
+        at = _parse(tripped_at)
+        if at is None:
+            quality.invalid_marks += 1
+            continue
+        marks.append(_Mark("paper_dd", at, occurred_at=at, time_source="trip_ledger",
+                           order=trip_id))
+    return marks
+
+
 def _select_marks(marks: list[_Mark], start: datetime, end: datetime
                   ) -> tuple[list[_Mark], int]:
+    """窓の中の印を新しい順に上限まで。作動 (paper_dd) の印は別枠の上限で数える。"""
     inside = [m for m in marks if start <= m.plot_at <= end]
     inside.sort(key=lambda m: (m.plot_at, _KIND_RANK[m.kind], m.order), reverse=True)
-    return inside[:MAX_MARKS], max(0, len(inside) - MAX_MARKS)
+    others = [m for m in inside if m.kind != "paper_dd"]
+    trips = [m for m in inside if m.kind == "paper_dd"]
+    shown = others[:MAX_MARKS] + trips[:MAX_PAPER_DD_MARKS]
+    shown.sort(key=lambda m: (m.plot_at, _KIND_RANK[m.kind], m.order), reverse=True)
+    omitted = max(0, len(others) - MAX_MARKS) + max(0, len(trips) - MAX_PAPER_DD_MARKS)
+    return shown, omitted
 
 
 # --- 今の状態 -------------------------------------------------------------------------
 
-def _state_hold(kill_switch: object) -> str | None:
+def _state_hold(kill_switch: object, *, record_only: bool = False) -> str | None:
     """state が約定を止める理由。ラッチ中 (marker の投影を含む) は ``kill_switch``、
-    読めない・形が違うは ``unknown``、止めないなら None。"""
+    読めない・形が違うは ``unknown``、止めないなら None。記録のみ (paper) ではラッチを
+    判定に使わないので、読めないときだけ ``unknown``。"""
     if not isinstance(kill_switch, dict):
         return "unknown"
     latched, pending = kill_switch.get("latched"), kill_switch.get("reconcile_required")
     if type(latched) is not bool or type(pending) is not bool:
         return "unknown"
+    if record_only:
+        return None
     return "kill_switch" if latched or pending else None
 
 
 def current_block(conn: sqlite3.Connection, now: datetime, *, kill_pct: float,
-                  kill_switch: dict | None, state_fetched_at: datetime) -> dict:
+                  kill_switch: dict | None, state_fetched_at: datetime,
+                  account_record: dict | None = None) -> dict:
     """今の資金保護の状態。daemon と同じ最新行・同じ DD の関数で出し、読めなければ不明に倒す。
 
     ``fill_hold`` は daemon が約定を止める理由の総合 (ラッチ > state 不明 > 口座)。
     ``none`` は、state が読めてラッチも途中の marker も無く、口座が新鮮で equity が正で
-    DD が閾値未満のときだけ。"""
+    DD が閾値未満のときだけ。
+
+    ``account_record`` (口座記録の故障の状態の写し) を渡すと paper の記録のみ (RECORD_ONLY)。
+    DD とラッチでは止めないので ``drawdown``・``kill_switch`` は出さず、``kill_level``・
+    ``headroom`` は「次の作動まで」の値になる。口座記録が ok でなければ ``account_record``。"""
+    record_only = account_record is not None
     row = snapshots.latest(conn)
     stamp = _parse(row["ts"]) if row is not None else None
     equity = _number(row["equity"]) if row is not None else None
@@ -734,6 +785,9 @@ def current_block(conn: sqlite3.Connection, now: datetime, *, kill_pct: float,
            "snapshot_freshness": "unknown", "dd_pct": None, "kill_level": None,
            "headroom": None, "kill_pct": kill_pct, "fill_hold": "unknown",
            "snapshot_max_age_min": accounting.SNAPSHOT_MAX_AGE_MIN}
+    if record_only:
+        out["record_only"] = True
+        out["account_record"] = dict(account_record)
     account_hold = "unknown"
     if usable:
         out["snapshot_age_sec"] = max(0.0, (now - stamp).total_seconds())
@@ -744,11 +798,14 @@ def current_block(conn: sqlite3.Connection, now: datetime, *, kill_pct: float,
             out["snapshot_freshness"], account_hold = "stale", "stale"
         elif equity <= 0:
             out["snapshot_freshness"] = "fresh"
-        elif accounting.drawdown_kill_reached(equity, hwm, kill_pct):
+        elif accounting.drawdown_kill_reached(equity, hwm, kill_pct) and not record_only:
             out["snapshot_freshness"], account_hold = "fresh", "drawdown"
         else:
             out["snapshot_freshness"], account_hold = "fresh", "none"
-    out["fill_hold"] = _state_hold(kill_switch) or account_hold
+    record_hold = ("account_record" if record_only and account_record.get("state") != "ok"
+                   else None)
+    out["fill_hold"] = (_state_hold(kill_switch, record_only=record_only) or record_hold
+                        or account_hold)
     return out
 
 
@@ -1019,7 +1076,8 @@ def read_performance(db_path: Path, *, range_key: str, now: datetime, kill_pct: 
                      account_currency: str, kill_switch: dict | None,
                      state_fetched_at: datetime,
                      interrupt: Callable[[], OpsError | None] | None = None,
-                     plugins_root: Path | None = None) -> dict:
+                     plugins_root: Path | None = None,
+                     account_record: dict | None = None) -> dict:
     """短命の読取専用の接続で 1 本の transaction を張り、集計して閉じる。
 
     ``interrupt`` は問合せの途中で定期的に呼ばれ、エラーを返すと読取を打ち切ってそれを送出する
@@ -1058,7 +1116,7 @@ def read_performance(db_path: Path, *, range_key: str, now: datetime, kill_pct: 
             return build(conn, range_key=range_key, now=now, kill_pct=kill_pct,
                          account_currency=account_currency, kill_switch=kill_switch,
                          state_fetched_at=state_fetched_at, check=check,
-                         plugins_root=plugins_root)
+                         plugins_root=plugins_root, account_record=account_record)
         except sqlite3.OperationalError:
             if stopped:
                 raise stopped[0] from None
@@ -1073,7 +1131,8 @@ def build(conn: sqlite3.Connection, *, range_key: str, now: datetime, kill_pct: 
           account_currency: str, kill_switch: dict | None,
           state_fetched_at: datetime,
           check: Callable[[], None] | None = None,
-          plugins_root: Path | None = None) -> dict:
+          plugins_root: Path | None = None,
+          account_record: dict | None = None) -> dict:
     """``check`` は SQL の外の長い処理の途中と、応答を返す直前に呼ばれる。送出すれば読取は打ち切り。"""
     if range_key not in RANGES:
         raise ValueError("range")
@@ -1098,7 +1157,7 @@ def build(conn: sqlite3.Connection, *, range_key: str, now: datetime, kill_pct: 
         else:
             since = _iso(since_at)
     marks = (_kill_switch_marks(history, ledger, kill_switch, quality)
-             + _rebase_marks(ledger, quality))
+             + _rebase_marks(ledger, quality) + _paper_dd_marks(conn, quality))
     days = RANGES[range_key]
     if days is not None:
         start = to - timedelta(days=days)
@@ -1136,7 +1195,9 @@ def build(conn: sqlite3.Connection, *, range_key: str, now: datetime, kill_pct: 
         "range": range_key, "from": _iso(start), "to": hi, "bucket_sec": equity.width,
         "account_currency": account_currency,
         "current": current_block(conn, to, kill_pct=kill_pct, kill_switch=kill_switch,
-                                 state_fetched_at=state_fetched_at),
+                                 state_fetched_at=state_fetched_at,
+                                 account_record=account_record),
+        "cuts": paper_dd_view.cuts_block(conn, kill_pct),
         "points": [_point_dto(part) for part in equity.parts],
         "hwm_steps": [{"t": _iso(_parse(t)), "hwm": hwm, "seg": seg} for t, hwm, seg in steps],
         "stats": equity.stats,

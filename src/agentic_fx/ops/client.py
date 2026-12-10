@@ -51,7 +51,7 @@ from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
-from . import base_view, bot_health, change_limits, keys, rebase_view, redactor
+from . import base_view, bot_health, change_limits, keys, paper_dd_view, rebase_view, redactor
 from .contracts import IMPROVE_RUNS_DEFAULT_LIMIT, IMPROVE_RUNS_MAX_LIMIT, Principal
 from .events import EventCursor, EventPage
 from .tail import ACTIVITY_CATEGORIES
@@ -814,6 +814,8 @@ def format_status(data: dict) -> str:
         ks = (f"LATCHED gen={_ident(kill.get('generation'))} "
               f"since={_when(kill.get('latched_at'), tz)} "
               "(`afx ctl killswitch reset` で解除手順を表示)")
+    elif kill.get("record_only") is True:
+        ks = paper_dd_view.KILL_SWITCH_WORD
     else:
         ks = "ok"
     mission = data.get("mission")
@@ -830,6 +832,9 @@ def format_status(data: dict) -> str:
     if kill.get("reconcile_required") is True:
         lines.append("kill switch: 解除の途中で止まった印あり "
                      "(`afx ctl --as approver killswitch reconcile` で確認)")
+    if kill.get("record_only") is True:
+        lines.extend(paper_dd_view.status_lines(
+            data.get("paper_dd"), lambda value: _when(value, tz)))
     health = data.get("health") if isinstance(data.get("health"), dict) else {}
     if health.get("latched") is True:
         lines.append(f"health: LATCHED (failures {_num(health.get('failures'))})")

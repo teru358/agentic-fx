@@ -25,6 +25,7 @@ from agentic_fx.ops.contracts import ErrorCode
 from agentic_fx.ops.rebase_accounting import (paper_equity, read_rebase_totals,
                                               rebase_figures)
 from agentic_fx.store import snapshots
+from agentic_fx.store.db import CUMULATIVE_CUT_WARNING_MULTIPLE, read_cut_totals
 from agentic_fx.store.state import AppState
 
 DIGEST_VERSION = 1
@@ -32,7 +33,7 @@ SNAPSHOT_MAX_AGE = timedelta(minutes=10)
 PAPER_SOURCE = "paper"
 REBASE_SOURCE = "manual_ks_rebase"
 #: 累積率 (各回の切下げ率の合計) の警告倍率。拒否や上限には使わない。
-WARNING_MULTIPLE = 3
+WARNING_MULTIPLE = CUMULATIVE_CUT_WARNING_MULTIPLE
 
 REASONS = frozenset({
     "rebase_unavailable", "broker_not_supported", "state_unavailable",
@@ -65,7 +66,8 @@ _DTO_KEYS = (
     "source_snapshot_source", "hwm", "balance", "equity", "new_hwm", "drawdown_pct",
     "threshold_pct", "cut", "cut_pct", "past_cut", "past_cut_pct", "past_count",
     "cumulative_cut_after", "cumulative_cut_pct_after", "count_after",
-    "additional_headroom", "flat", "cumulative_warning", "warning_threshold_pct")
+    "additional_headroom", "flat", "cumulative_warning", "warning_threshold_pct",
+    "auto_cut_count", "auto_cut_pct")
 
 
 def empty_fields() -> dict[str, Any]:
@@ -188,8 +190,9 @@ def evaluate_rebase(conn: sqlite3.Connection, *, wiring: RebaseWiring | None,
         return _reject("accounting_inconsistent", fields, latched)
 
     totals = read_rebase_totals(conn)
-    cumulative_cut = totals["cut"] + figures.cut
-    cumulative_pct = totals["cut_pct"] + figures.cut_pct
+    auto = read_cut_totals(conn)["auto"]
+    cumulative_cut = totals["cut"] + auto["cut"] + figures.cut
+    cumulative_pct = totals["cut_pct"] + auto["cut_pct"] + figures.cut_pct
     warn_limit = WARNING_MULTIPLE * threshold
     fields.update(
         new_hwm=equity, cut=figures.cut, cut_pct=figures.cut_pct,
@@ -197,6 +200,7 @@ def evaluate_rebase(conn: sqlite3.Connection, *, wiring: RebaseWiring | None,
         past_count=totals["count"], cumulative_cut_after=cumulative_cut,
         cumulative_cut_pct_after=cumulative_pct, count_after=totals["count"] + 1,
         additional_headroom=figures.additional_headroom,
+        auto_cut_count=auto["count"], auto_cut_pct=auto["cut_pct"],
         cumulative_warning=cumulative_pct > warn_limit,
         warning_threshold_pct=warn_limit)
     try:

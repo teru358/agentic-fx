@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import logging
 import os
 import re
@@ -1112,6 +1113,41 @@ def read_hwm_rebase_ledger(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "SELECT l.id,l.applied_at,l.generation,l.latched_at,l.rebase_snapshot_id,"
         "l.source_snapshot_id,s.ts AS source_ts FROM kill_switch_hwm_rebases l "
         "LEFT JOIN account_snapshots s ON s.id=l.source_snapshot_id ORDER BY l.id").fetchall()
+
+
+#: 累積 cut 率 (自動の作動と手動の付け直しの各回率の合計) の警告倍率 (今の閾値に対する)。
+#: 警告のみで、止めない・拒否しない。
+CUMULATIVE_CUT_WARNING_MULTIPLE = 3
+
+
+def read_cut_totals(conn: sqlite3.Connection) -> dict:
+    """HWM の cut の累積を 2 つの台帳から別々に読む (自動 = 作動の台帳、手動 = 付け直しの台帳)。
+
+    ``auto`` / ``manual`` は回数・幅の合計・各回率の合計。``last_trip`` は直近の作動 (無ければ None)。"""
+    def totals(table: str) -> dict:
+        row = conn.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(cut),0), COALESCE(SUM(cut_pct),0) FROM {table}"
+        ).fetchone()
+        return {"count": row[0], "cut": row[1], "cut_pct": row[2]}
+    last = conn.execute(
+        "SELECT id, tripped_at, cut, cut_pct FROM paper_dd_trips "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    return {"auto": totals("paper_dd_trips"), "manual": totals("kill_switch_hwm_rebases"),
+            "last_trip": None if last is None else {
+                "id": last[0], "tripped_at": last[1], "cut": last[2], "cut_pct": last[3]}}
+
+
+def cumulative_cut_warning(cut_pct_sum: float, threshold_pct: float) -> bool:
+    """累積率が今の閾値の 3 倍を厳密に超えたか (ちょうど 3 倍は警告なし)。
+    非有限は、判断できないので警告の側に倒す。"""
+    try:
+        limit = CUMULATIVE_CUT_WARNING_MULTIPLE * float(threshold_pct)
+        total = float(cut_pct_sum)
+    except (TypeError, ValueError):
+        return True
+    if not (math.isfinite(limit) and math.isfinite(total)):
+        return True
+    return total > limit
 
 
 class GuardedConnection(sqlite3.Connection):
