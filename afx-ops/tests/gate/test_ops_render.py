@@ -234,10 +234,24 @@ def test_paper_dd_trip_text_names_the_ledger_id_and_carries_no_percentage():
     assert "%" not in rendered and "kill switch" not in rendered
 
 
-def test_paper_dd_trip_text_without_a_usable_id_omits_the_number():
+@pytest.mark.parametrize("generation", [10**18, 2**63 - 1])
+def test_paper_dd_trip_text_shows_the_ledger_id_up_to_the_sqlite_maximum(generation):
     rendered = render_event(_event("guard_state_changed", {
-        "guard_kind": "paper_dd", "state": "tripped", "generation": int("9" * 19)})).content
+        "guard_kind": "paper_dd", "state": "tripped", "generation": generation})).content
+    assert rendered.startswith(f"paper の DD 作動を記録しました (作動 #{generation})。")
+
+
+@pytest.mark.parametrize("generation", [2**63, int("9" * 19), 0])
+def test_paper_dd_trip_text_without_a_usable_id_omits_the_number(generation):
+    rendered = render_event(_event("guard_state_changed", {
+        "guard_kind": "paper_dd", "state": "tripped", "generation": generation})).content
     assert rendered.startswith("paper の DD 作動を記録しました (作動)。")
+
+
+def test_paper_dd_trip_with_a_negative_id_is_rejected_before_rendering():
+    with pytest.raises(Exception):
+        render_event(_event("guard_state_changed", {
+            "guard_kind": "paper_dd", "state": "tripped", "generation": -1}))
 
 
 @pytest.mark.parametrize("health", ["failed", "restored"])

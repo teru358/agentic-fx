@@ -495,7 +495,8 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
             text, generation = ("kill switch が作動しました" if state == "latched" else "kill switch が解除されました"), _event_integer(payload.get("generation"), limit=integer_limit)
             return text + (f" (世代 {generation})" if generation is not None else "") + "。"
         if guard == "paper_dd" and state == "tripped":
-            trip = _event_integer(payload.get("generation"), limit=integer_limit)
+            trip = _event_integer(payload.get("generation"), limit=_SQLITE_ID_DIGITS)
+            if trip is not None and not 0 < int(trip) <= _SQLITE_ID_MAX: trip = None
             return PAPER_DD_TRIPPED_TEXT.format(
                 label=f"作動 #{trip}" if trip is not None else "作動")
         if guard == "data_feed":
@@ -563,6 +564,10 @@ def _event_text(payload: dict[str, object], plugin_name: str | None,
                 approval_id: int | None, *, integer_limit: int = 18) -> str:
     _default, template = OPS_EVENT_SPECS[payload["code"]]
     return template(payload, plugin_name, approval_id, integer_limit=integer_limit)
+
+
+_SQLITE_ID_MAX = 2**63 - 1
+_SQLITE_ID_DIGITS = len(str(_SQLITE_ID_MAX))
 
 
 def _event_integer(value: object, *, limit: int) -> str | None:

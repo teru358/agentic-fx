@@ -91,17 +91,17 @@ def _under_lock(rig, fn, *args):
 # ----------------------------------------------------------------- 作動の通知
 
 def test_unnotified_trips_each_get_one_event_oldest_first_with_not_before(rig):
-    a = _add_trip(rig.conn, T0 - timedelta(hours=5))
-    b = _add_trip(rig.conn, T0 - timedelta(hours=2))
+    at = [T0 - timedelta(hours=5), T0 - timedelta(hours=2), T0 + timedelta(hours=3)]
+    ids = [_add_trip(rig.conn, t) for t in at]
+    rig.service.events._wall_clock = rig.clock.now
     _sweep(rig)
     assert _trip_events(rig.conn) == [
-        {"guard_kind": "paper_dd", "state": "tripped", "generation": a},
-        {"guard_kind": "paper_dd", "state": "tripped", "generation": b}]
+        {"guard_kind": "paper_dd", "state": "tripped", "generation": g} for g in ids]
     rows = _rows(rig.conn, "guard_state_changed")
-    assert [r[1] for r in rows] == ["instance", "instance"]
-    # 時刻は作動時刻 (wall clock より前でも下限に引き上げられる側、後退はしない)
-    assert all(datetime.fromisoformat(r[0]) >= T0 - timedelta(hours=5) for r in rows)
-    assert datetime.fromisoformat(rows[0][0]) <= datetime.fromisoformat(rows[1][0])
+    assert [r[1] for r in rows] == ["instance"] * 3
+    # 各 event の時刻は対応する trip ごとに max(wall clock, tripped_at)
+    wall = rig.clock.now()
+    assert [datetime.fromisoformat(r[0]) for r in rows] == [max(wall, t) for t in at]
 
 
 def test_repeated_sweeps_do_not_duplicate_and_the_ledger_is_untouched(rig):
@@ -336,3 +336,132 @@ def test_startup_sweep_after_convergence_never_invents_a_latched_event(rig):
         ro.close()
     _sweep(rig)
     assert _kill_events(rig.conn) == []
+
+
+# ------------------------------------------------ 公開順序と queue の境界
+
+class _SpyLock:
+    """queue を触る瞬間に health の状態を覗く (sweep 相当の割込みの代役)。"""
+
+    def __init__(self, health, seen):
+        self._real, self._health, self._seen = threading.Lock(), health, seen
+
+    def __enter__(self):
+        self._seen.append((self._health._state, self._health._since,
+                           dict(self._health.snapshot())))
+        return self._real.__enter__()
+
+    def __exit__(self, *exc):
+        return self._real.__exit__(*exc)
+
+
+@pytest.mark.parametrize("direction", ["failed", "restored"])
+def test_a_transition_visible_in_the_queue_is_already_reflected_in_state_and_snapshot(rig, direction):
+    if direction == "restored":
+        _fail(rig, T0)
+        rig.health.ack_event(rig.health.pending_events()[-1]["seq"])
+    seen = []
+    rig.health._pending_lock = _SpyLock(rig.health, seen)
+    at = T0 + timedelta(minutes=5)
+    _fail(rig, at) if direction == "failed" else _ok(rig, at)
+    assert [e["code"] for e in rig.health.pending_events()] == [direction]
+    want = "failed" if direction == "failed" else "ok"
+    # 公開 (queue の lock) に入った時点で、状態・since・status 用 snapshot は更新済み
+    assert seen[0][0] == want
+    assert seen[0][2]["state"] == want
+    assert seen[0][1] == (at.isoformat() if direction == "failed" else None)
+
+
+@pytest.mark.parametrize("direction", ["failed", "restored"])
+def test_a_sweep_running_between_state_update_and_publish_sees_consistent_health(rig, direction):
+    if direction == "restored":
+        _fail(rig, T0)
+        _sweep(rig)
+    publishing, resume = threading.Event(), threading.Event()
+    real_publish = rig.health._publish
+
+    def gated(move):
+        publishing.set()
+        assert resume.wait(10)
+        real_publish(move)
+
+    rig.health._publish = gated
+    at = T0 + timedelta(minutes=5)
+    worker = threading.Thread(target=_fail if direction == "failed" else _ok, args=(rig, at))
+    worker.start()
+    try:
+        assert publishing.wait(10)
+        # 公開の直前: まだ queue には出ていないが、状態は更新済み
+        want = "failed" if direction == "failed" else "ok"
+        assert rig.health.snapshot()["state"] == want
+        assert all(e["code"] != direction for e in rig.health.pending_events())
+        _sweep(rig)
+        assert _health_events(rig.conn) == (["failed"] if direction == "restored" else [])
+    finally:
+        resume.set()
+        worker.join(10)
+    _sweep(rig)
+    assert _health_events(rig.conn) == (["failed", "restored"] if direction == "restored"
+                                        else ["failed"])
+
+
+def _flap(rig, n):
+    """failed/restored を n 件分積む (最初は failed)。"""
+    for i in range(n):
+        at = T0 + timedelta(minutes=i + 1)
+        _fail(rig, at) if i % 2 == 0 else _ok(rig, at)
+
+
+def test_the_pending_queue_keeps_only_the_newest_64_transitions(rig):
+    _flap(rig, 70)
+    pending = rig.health.pending_events()
+    assert len(pending) == 64
+    assert [e["seq"] for e in pending] == list(range(7, 71))
+    assert [e["code"] for e in pending][0] == "failed"  # seq 7 は奇数番 = failed
+
+
+def test_a_stale_ack_does_not_remove_newer_transitions(rig):
+    _flap(rig, 4)
+    first = rig.health.pending_events()[1]["seq"]
+    rig.health.ack_event(first)
+    assert [e["seq"] for e in rig.health.pending_events()] == [3, 4]
+    rig.health.ack_event(first)           # 古い seq の再 ack
+    rig.health.ack_event(1)
+    assert [e["seq"] for e in rig.health.pending_events()] == [3, 4]
+
+
+def test_a_transition_added_after_a_read_survives_the_ack_of_that_read(rig):
+    _flap(rig, 2)
+    got = rig.health.pending_events()
+    _flap_more = _fail(rig, T0 + timedelta(minutes=9))  # ok -> failed、取得後の追加
+    assert _flap_more == "failed"
+    rig.health.ack_event(got[-1]["seq"])
+    assert [(e["seq"], e["code"]) for e in rig.health.pending_events()] == [(3, "failed")]
+
+
+# ------------------------------------------- 移行直後: released と最初の trip
+
+def test_legacy_latched_drawdown_account_converges_then_first_mtm_yields_released_and_tripped(rig):
+    from agentic_fx.core import accounting
+
+    # 旧ラッチ (latched event あり)・旧 HWM・DD 超過の口座
+    start = T0 - timedelta(hours=3)
+    accounting.record_snapshot(rig.conn, now=start, balance=1_000_000.0, equity=1_000_000.0)
+    accounting.record_snapshot(rig.conn, now=start + timedelta(minutes=1),
+                               balance=1_000_000.0, equity=1_000_000.0)
+    _legacy_latch(rig)
+    _seed_guard(rig.conn, "latched", 1, T0)
+    rig.state.clear_for_record_only()
+    assert rig.conn.execute("SELECT COUNT(*) FROM paper_dd_trips").fetchone()[0] == 0
+    # 実 MTM: 旧 HWM のまま閾値を超えて下がる → trip と cut
+    info = accounting.record_snapshot(rig.conn, now=T0, balance=800_000.0, equity=800_000.0,
+                                      paper_dd_threshold_pct=10.0)
+    trips = rig.conn.execute("SELECT id FROM paper_dd_trips").fetchall()
+    assert len(trips) == 1 and info is not None
+    _sweep(rig)
+    assert _kill_events(rig.conn) == [("latched", 1), ("released", 1)]
+    assert [e["generation"] for e in _trip_events(rig.conn)] == [trips[0]["id"]]
+    _sweep(rig)
+    _sweep(rig)
+    assert _kill_events(rig.conn) == [("latched", 1), ("released", 1)]
+    assert [e["generation"] for e in _trip_events(rig.conn)] == [trips[0]["id"]]

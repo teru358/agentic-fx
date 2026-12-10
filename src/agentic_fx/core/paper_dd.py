@@ -158,21 +158,27 @@ class PaperDDHealth:
         return {"state": self._state, "since": self._since,
                 "failures": self._failures, "last_reason": self._last_reason}
 
-    def _move(self, to: str, now) -> bool:
+    def _move(self, to: str, now) -> dict | None:
+        """状態を移す。変わらなければ None、変わったら通知用の遷移 (対象外でも dict)。
+        通知の queue への公開は呼出し側が状態・since・snapshot を更新し終えてから
+        ``_publish`` で行う。"""
         if to == self._state:
-            return False
+            return None
         self._history.append({"at": None if now is None else now.isoformat(),
                               "from": self._state, "to": to})
-        code = _NOTIFIED.get((self._state, to))
-        if code is not None:
-            with self._pending_lock:
-                self._event_seq += 1
-                self._pending_events.append(
-                    {"seq": self._event_seq, "code": code,
-                     "at": None if now is None else now.isoformat()})
-                del self._pending_events[:-_PENDING_EVENTS_MAX]
+        move = {"code": _NOTIFIED.get((self._state, to)),
+                "at": None if now is None else now.isoformat()}
         self._state = to
-        return True
+        return move
+
+    def _publish(self, move: dict | None) -> None:
+        if move is None or move["code"] is None:
+            return
+        with self._pending_lock:
+            self._event_seq += 1
+            self._pending_events.append(
+                {"seq": self._event_seq, "code": move["code"], "at": move["at"]})
+            del self._pending_events[:-_PENDING_EVENTS_MAX]
 
     def check(self) -> str | None:
         """新規 open・指値約定を止める理由。ok なら None。"""
@@ -186,22 +192,24 @@ class PaperDDHealth:
         """有効な MTM と作動判定が commit できた。failed から戻ったとき "restored"。"""
         self._assert_owned()
         was_failed = self._state == HEALTH_FAILED
-        self._move(HEALTH_OK, now)
+        move = self._move(HEALTH_OK, now)
         if was_failed:
             self._since = None
         self._last_reason = None
         self._snap = self._build_snapshot()
+        self._publish(move)
         return "restored" if was_failed else None
 
     def _fail(self, now, reason: str, *, count: bool) -> str | None:
         if count:
             self._failures += 1
         self._last_reason = reason
-        changed = self._move(HEALTH_FAILED, now)
-        if changed:
+        move = self._move(HEALTH_FAILED, now)
+        if move is not None:
             self._since = None if now is None else now.isoformat()
         self._snap = self._build_snapshot()
-        return "failed" if changed else None
+        self._publish(move)
+        return "failed" if move is not None else None
 
     def record_failure(self, now, reason: str) -> str | None:
         """記録の失敗 (回数に数える)。ok / unverified から failed へ落ちたとき "failed"。"""
