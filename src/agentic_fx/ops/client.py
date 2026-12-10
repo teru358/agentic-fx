@@ -810,12 +810,13 @@ def _admission_line(data: dict) -> str | None:
 def format_status(data: dict) -> str:
     tz = _tz_of(data)
     kill = data.get("kill_switch") if isinstance(data.get("kill_switch"), dict) else {}
-    if kill.get("latched") is True:
+    record_only = kill.get("record_only") is True
+    if record_only:
+        ks = paper_dd_view.KILL_SWITCH_WORD
+    elif kill.get("latched") is True:
         ks = (f"LATCHED gen={_ident(kill.get('generation'))} "
               f"since={_when(kill.get('latched_at'), tz)} "
               "(`afx ctl killswitch reset` で解除手順を表示)")
-    elif kill.get("record_only") is True:
-        ks = paper_dd_view.KILL_SWITCH_WORD
     else:
         ks = "ok"
     mission = data.get("mission")
@@ -829,10 +830,13 @@ def format_status(data: dict) -> str:
              f"残高: {_num(data.get('balance'))} / エクイティ: {_num(data.get('equity'))}",
              f"アクティブ orders: {_num(orders.get('active'))}",
              f"直近 mission: {last}"]
-    if kill.get("reconcile_required") is True:
+    if record_only:
+        lines.extend(paper_dd_view.leftover_lines(
+            kill.get("latched") is True, kill.get("reconcile_required") is True))
+    elif kill.get("reconcile_required") is True:
         lines.append("kill switch: 解除の途中で止まった印あり "
                      "(`afx ctl --as approver killswitch reconcile` で確認)")
-    if kill.get("record_only") is True:
+    if record_only:
         lines.extend(paper_dd_view.status_lines(
             data.get("paper_dd"), lambda value: _when(value, tz)))
     health = data.get("health") if isinstance(data.get("health"), dict) else {}

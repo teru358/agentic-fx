@@ -1184,11 +1184,16 @@ class Scheduler:
             totals = read_cut_totals(self.conn)
             threshold = float(self.settings.risk.drawdown_kill_pct)
             cumulative = totals["auto"]["cut_pct"] + totals["manual"]["cut_pct"]
-            if not cumulative_cut_warning(cumulative, threshold):
+            invalid = totals["auto"]["invalid"] + totals["manual"]["invalid"]
+            if invalid == 0 and not cumulative_cut_warning(cumulative, threshold):
                 return
+            reason = (f"警告: 台帳に有限でない行が {invalid} 件あり、累積 cut 率を信用できない "
+                      f"(有限な行の合計 {cumulative:.2f}%、DD 閾値 {threshold:g}%)"
+                      if invalid else
+                      f"警告: 累積 cut 率 {cumulative:.2f}% が DD 閾値 {threshold:g}% の 3 倍を超えた")
             self.activity.write(
                 Category.SYSTEM, "paper_dd_cumulative_cut_warning",
-                f"警告: 累積 cut 率 {cumulative:.2f}% が DD 閾値 {threshold:g}% の 3 倍を超えた "
+                f"{reason} "
                 f"(自動 {totals['auto']['count']} 回・手動 {totals['manual']['count']} 回の各回率の合計)。"
                 "止めてはいない",
                 ref_id=str(trip["id"]))

@@ -34,9 +34,12 @@ def text(html: str) -> str:
 def test_record_only_is_a_normal_kill_switch_state_and_live_keeps_the_old_word():
     assert marks.classify_kill_switch(KS_RECORD) == ("ok", "記録のみ")
     assert marks.classify_kill_switch(KS_LIVE) == ("ok", "解除")
-    assert marks.classify_kill_switch({**KS_RECORD, "latched": True}) == ("danger", "作動中")
+    # 記録のみでは、残ったラッチ・解除途中の印を停止として出さない (診断は別に出す)
+    assert marks.classify_kill_switch({**KS_RECORD, "latched": True}) == ("ok", "記録のみ")
     assert marks.classify_kill_switch({**KS_RECORD, "reconcile_required": True}) == (
-        "warn", "照合待ち")
+        "ok", "記録のみ")
+    assert marks.classify_kill_switch({**KS_RECORD, "latched": None})[0] == "unknown"
+    assert marks.classify_kill_switch({**KS_LIVE, "latched": True}) == ("danger", "作動中")
     assert marks.classify_kill_switch({**KS_RECORD, "record_only": "yes"}) == ("ok", "解除")
 
 
@@ -177,3 +180,32 @@ def test_the_paper_dd_mark_is_drawn_in_the_figure_with_its_own_class_and_legend(
     found = svg._marks(markers, "UTC")
     assert [m.kind for m in found] == ["paper_dd"]
     assert "◆ 作動 (記録のみ)" in svg._legend([], ["paper_dd"])
+
+
+# --- 残ったラッチ・直近作動の率・確認待ちの語 ---------------------------------------------
+
+def test_a_leftover_latch_under_record_only_is_a_diagnostic_card_not_a_stop():
+    ks = {**KS_RECORD, "latched": True, "generation": 3, "reconcile_required": True}
+    html = status_html(kill_switch=ks)
+    body = text(html)
+    assert "kill switch の診断" in body and "旧ラッチの残り" in body and "取引には効いていません" in body
+    assert "作動中" not in body and "照合待ち" not in body
+    assert "kill switch の診断" not in status_html()
+
+
+def test_the_latest_trip_rate_reaches_the_status_page():
+    block = copy.deepcopy(BLOCK)
+    block["trips"]["last_rate"] = 12.5
+    html = status_html(paper_dd=block)
+    assert "<dt>last_trip_rate" in html and "12.5" in text(html)
+
+
+def test_a_startup_wait_is_not_shown_as_a_fault():
+    unverified = record_current(account_record={"state": "unverified"},
+                                fill_hold="account_unverified")
+    body = text(page(payload(current=unverified)))
+    assert "起動後の口座確認待ちで停止" in body
+    assert "口座記録の故障 (DD 記録を含む)" not in body
+    failed = record_current(account_record={"state": "failed"}, fill_hold="account_record")
+    assert "口座記録の故障 (DD 記録を含む) で停止" in text(page(payload(current=failed)))
+    assert marks.classify_word(marks.FILL_HOLD, "account_unverified")[0] == "warn"

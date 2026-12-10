@@ -79,7 +79,7 @@ APPROVAL_STATUS = {"approved": OK, "pending": WARN, "rejected": NEUTRAL, "expire
 
 # performance (今の資金保護の状態)。語は daemon の performance 応答の写し
 FILL_HOLD = {"kill_switch": DANGER, "unknown": UNKNOWN, "stale": WARN, "drawdown": DANGER,
-             "account_record": DANGER, "none": OK}
+             "account_record": DANGER, "account_unverified": WARN, "none": OK}
 FRESHNESS = {"fresh": OK, "stale": WARN, "unknown": UNKNOWN}
 
 # --- 表示の語。daemon の生の語を使う人の言葉に替える (分類はこの語に依らない)。Status と
@@ -90,7 +90,8 @@ WORD_TEXT = {"fresh": "新しい", "stale": "古い", "unknown": UNKNOWN_WORD}
 # 新規の約定を止めている理由。停止の語は弱めない
 FILL_HOLD_TEXT = {"none": "止めていない", "kill_switch": "kill switch で停止",
                   "stale": "記録が古く停止", "drawdown": "DD 到達で停止",
-                  "account_record": "口座記録の故障 (DD 記録を含む) で停止", "unknown": UNKNOWN_WORD}
+                  "account_record": "口座記録の故障 (DD 記録を含む) で停止",
+                  "account_unverified": "起動後の口座確認待ちで停止", "unknown": UNKNOWN_WORD}
 
 
 def level_of(table: Mapping[str, str], raw: object) -> str:
@@ -113,6 +114,11 @@ def classify_kill_switch(raw: object) -> Verdict:
     if type(raw) is not dict:
         return _UNKNOWN
     latched, reconcile = raw.get("latched"), raw.get("reconcile_required")
+    if raw.get("record_only") is True:
+        # paper の記録のみ。止めないので、残ったラッチ・印は主表示に使わない (別の診断で出す)
+        if type(latched) is bool and type(reconcile) is bool:
+            return OK, "記録のみ"
+        return _UNKNOWN
     if latched is True:
         return DANGER, "作動中"
     if latched is not False:
@@ -120,9 +126,17 @@ def classify_kill_switch(raw: object) -> Verdict:
     if reconcile is True:
         return WARN, "照合待ち"
     if reconcile is False:
-        # paper の記録のみ。旧 daemon は record_only を持たず、従来どおり「解除」
-        return (OK, "記録のみ") if raw.get("record_only") is True else (OK, "解除")
+        return OK, "解除"
     return _UNKNOWN
+
+
+def kill_switch_leftover(raw: object) -> Verdict | None:
+    """記録のみの間に state へ残ったラッチ・解除途中の印の診断 (取引には効いていない)。"""
+    if type(raw) is not dict or raw.get("record_only") is not True:
+        return None
+    if raw.get("latched") is True or raw.get("reconcile_required") is True:
+        return WARN, "旧ラッチの残り (取引には効いていません)"
+    return None
 
 
 ACCOUNT_RECORD = {"ok": (OK, "正常"), "unverified": (WARN, "確認待ち"),

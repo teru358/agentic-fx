@@ -201,7 +201,7 @@ def evaluate_rebase(conn: sqlite3.Connection, *, wiring: RebaseWiring | None,
         cumulative_cut_pct_after=cumulative_pct, count_after=totals["count"] + 1,
         additional_headroom=figures.additional_headroom,
         auto_cut_count=auto["count"], auto_cut_pct=auto["cut_pct"],
-        cumulative_warning=cumulative_pct > warn_limit,
+        cumulative_warning=auto["invalid"] > 0 or cumulative_pct > warn_limit,
         warning_threshold_pct=warn_limit)
     try:
         token = _token({

@@ -1123,18 +1123,25 @@ CUMULATIVE_CUT_WARNING_MULTIPLE = 3
 def read_cut_totals(conn: sqlite3.Connection) -> dict:
     """HWM の cut の累積を 2 つの台帳から別々に読む (自動 = 作動の台帳、手動 = 付け直しの台帳)。
 
-    ``auto`` / ``manual`` は回数・幅の合計・各回率の合計。``last_trip`` は直近の作動 (無ければ None)。"""
+    ``auto`` / ``manual`` は回数・幅の合計・各回率の合計 (有限な行だけ)。``invalid`` は幅か率が
+    有限な数でない行の数で、1 件でもあれば集計は信用できない (SQL の SUM は +inf と -inf を
+    NULL にして 0 に化けさせるので、行ごとに読む)。``last_trip`` は直近の作動 (無ければ None)。"""
+    def finite(value: object) -> bool:
+        return type(value) in (int, float) and math.isfinite(value)
+
     def totals(table: str) -> dict:
-        row = conn.execute(
-            f"SELECT COUNT(*), COALESCE(SUM(cut),0), COALESCE(SUM(cut_pct),0) FROM {table}"
-        ).fetchone()
-        return {"count": row[0], "cut": row[1], "cut_pct": row[2]}
+        rows = conn.execute(f"SELECT cut, cut_pct FROM {table}").fetchall()
+        good = [r for r in rows if finite(r[0]) and finite(r[1])]
+        return {"count": len(rows), "cut": sum(r[0] for r in good),
+                "cut_pct": sum(r[1] for r in good), "invalid": len(rows) - len(good)}
     last = conn.execute(
         "SELECT id, tripped_at, cut, cut_pct FROM paper_dd_trips "
         "ORDER BY id DESC LIMIT 1").fetchone()
     return {"auto": totals("paper_dd_trips"), "manual": totals("kill_switch_hwm_rebases"),
             "last_trip": None if last is None else {
-                "id": last[0], "tripped_at": last[1], "cut": last[2], "cut_pct": last[3]}}
+                "id": last[0], "tripped_at": last[1],
+                "cut": last[2] if finite(last[2]) else None,
+                "cut_pct": last[3] if finite(last[3]) else None}}
 
 
 def cumulative_cut_warning(cut_pct_sum: float, threshold_pct: float) -> bool:

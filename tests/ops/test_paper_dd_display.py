@@ -101,7 +101,8 @@ def test_the_warning_adds_the_automatic_and_the_manual_ledger(ops_env):
     add_trip(conn, -20)
     add_manual(conn, 10.0)
     block = paper_dd_view.cuts_block(conn, 10.0)
-    assert block["cumulative"] == {"rate_sum": 30.0, "limit_pct": 30.0, "warning": False}
+    assert block["cumulative"] == {"rate_sum": 30.0, "limit_pct": 30.0, "warning": False,
+                                   "invalid_rows": 0}
     assert block["trips"]["count"] == 2 and block["manual_rebases"]["count"] == 1
     add_trip(conn, -10, cut_pct=0.5)
     assert paper_dd_view.cuts_block(conn, 10.0)["cumulative"]["warning"] is True
@@ -199,10 +200,21 @@ def test_the_live_status_text_is_unchanged():
     assert first.startswith("kill switch: LATCHED gen=2") and "killswitch reset" in first
 
 
-def test_a_latched_record_only_state_is_still_shown_as_latched():
+def test_a_leftover_latch_under_record_only_is_a_diagnostic_not_a_stop():
     data = {"kill_switch": {"latched": True, "generation": 1, "latched_at": None,
-                            "reconcile_required": False, "record_only": True}}
-    assert ops_client.format_status(data).splitlines()[0].startswith("kill switch: LATCHED")
+                            "reconcile_required": True, "record_only": True}}
+    out = ops_client.format_status(data)
+    assert out.splitlines()[0] == "kill switch: 記録のみ (paper)"
+    assert "旧ラッチの残り" in out and "取引には効いていません" in out
+    assert "旧い解除途中の印の残り" in out
+    assert "LATCHED" not in out and "killswitch reset" not in out
+    assert "killswitch reconcile" not in out
+
+
+def test_a_live_latch_and_marker_keep_their_guidance():
+    data = {"kill_switch": {"latched": False, "generation": 1, "latched_at": None,
+                            "reconcile_required": True}}
+    assert "killswitch reconcile" in ops_client.format_status(data)
 
 
 # --- performance: 今の状態 ------------------------------------------------------------------
@@ -235,7 +247,7 @@ def test_record_only_still_reports_unreadable_state_stale_and_a_failed_account_r
     failed = {**OK_RECORD, "state": "failed"}
     assert read(ops_env, account_record=failed)["current"]["fill_hold"] == "account_record"
     unverified = {**OK_RECORD, "state": "unverified"}
-    assert read(ops_env, account_record=unverified)["current"]["fill_hold"] == "account_record"
+    assert read(ops_env, account_record=unverified)["current"]["fill_hold"] == "account_unverified"
     ops_env.conn.execute("DELETE FROM account_snapshots")
     ops_env.conn.commit()
     snap(ops_env.conn, at(-60), 700.0, 1000.0)  # 古い記録は従来どおり stale
@@ -311,3 +323,57 @@ def test_a_cut_without_a_ledger_row_is_still_an_unknown_drop_under_record_only(o
     snap(ops_env.conn, at(-9), 700.0, 700.0, source="auto_dd_cut")
     data = read(ops_env, account_record=OK_RECORD)
     assert data["quality"]["unknown_hwm_drops"] == 1
+
+
+# --- 台帳に非有限の行があるとき -------------------------------------------------------------
+
+def _insert_raw_trip(conn, cut_pct):
+    """SQLite は NaN を NOT NULL の列に入れられない。±inf は入る。"""
+    a = snap(conn, at(-100 - abs(len(str(cut_pct)))), 900.0, 1000.0)
+    b = snap(conn, at(-100 - abs(len(str(cut_pct)))), 900.0, 900.0, source="auto_dd_cut")
+    trip(conn, a, b, cut_pct=cut_pct, cut=cut_pct)
+
+
+def test_an_empty_ledger_has_no_warning_and_no_invalid_rows(ops_env):
+    block = paper_dd_view.cuts_block(ops_env.conn, 10.0)
+    assert block["cumulative"]["warning"] is False and block["cumulative"]["invalid_rows"] == 0
+
+
+def test_opposite_infinities_in_the_real_ledger_do_not_cancel_into_a_zero_total(ops_env):
+    conn = ops_env.conn
+    _insert_raw_trip(conn, float("inf"))
+    _insert_raw_trip(conn, float("-inf"))
+    # 集約の SUM は両方が入ると NULL になり、0 に化ける形
+    assert conn.execute("SELECT SUM(cut_pct) FROM paper_dd_trips").fetchone()[0] is None
+    totals = db.read_cut_totals(conn)
+    assert totals["auto"]["count"] == 2 and totals["auto"]["invalid"] == 2
+    block = paper_dd_view.cuts_block(conn, 10.0)
+    assert block["cumulative"]["warning"] is True and block["cumulative"]["invalid_rows"] == 2
+    assert "信用できません" in paper_dd_view.warning_line(block)
+    json_text = __import__("json").dumps(block, allow_nan=False)  # 応答に載せられる
+    assert "Infinity" not in json_text
+
+
+def test_a_single_non_finite_row_among_finite_ones_warns(ops_env):
+    add_trip(ops_env.conn, -30)
+    _insert_raw_trip(ops_env.conn, float("inf"))
+    cumulative = paper_dd_view.cuts_block(ops_env.conn, 10.0)["cumulative"]
+    assert cumulative["warning"] is True and cumulative["rate_sum"] == 10.0
+
+
+def test_the_scheduler_warns_in_activity_for_a_non_finite_ledger_row(ops_env):
+    from agentic_fx.core.scheduler import Scheduler
+    written = []
+    fake = SimpleNamespace(
+        conn=ops_env.conn, settings=SimpleNamespace(risk=SimpleNamespace(drawdown_kill_pct=10.0)),
+        activity=SimpleNamespace(write=lambda *a, **k: written.append(a)))
+    _insert_raw_trip(ops_env.conn, float("inf"))
+    Scheduler._warn_cumulative_cut(fake, {"id": 1})
+    assert [w[1] for w in written] == ["paper_dd_cumulative_cut_warning"]
+    assert "信用できない" in written[0][2]
+
+
+def test_a_shell_status_for_record_only_hides_a_leftover_latch_behind_a_diagnostic():
+    lines = paper_dd_view.leftover_lines(True, False)
+    assert lines == ["診断: 旧ラッチの残りあり (取引には効いていません)"]
+    assert paper_dd_view.leftover_lines(False, False) == []

@@ -772,7 +772,7 @@ def current_block(conn: sqlite3.Connection, now: datetime, *, kill_pct: float,
 
     ``account_record`` (口座記録の故障の状態の写し) を渡すと paper の記録のみ (RECORD_ONLY)。
     DD とラッチでは止めないので ``drawdown``・``kill_switch`` は出さず、``kill_level``・
-    ``headroom`` は「次の作動まで」の値になる。口座記録が ok でなければ ``account_record``。"""
+    ``headroom`` は「次の作動まで」の値になる。口座記録が確認待ちなら ``account_unverified``、故障・不明なら ``account_record``。"""
     record_only = account_record is not None
     row = snapshots.latest(conn)
     stamp = _parse(row["ts"]) if row is not None else None
@@ -802,8 +802,10 @@ def current_block(conn: sqlite3.Connection, now: datetime, *, kill_pct: float,
             out["snapshot_freshness"], account_hold = "fresh", "drawdown"
         else:
             out["snapshot_freshness"], account_hold = "fresh", "none"
-    record_hold = ("account_record" if record_only and account_record.get("state") != "ok"
-                   else None)
+    record_hold = None
+    if record_only and account_record.get("state") != "ok":
+        record_hold = ("account_unverified" if account_record.get("state") == "unverified"
+                       else "account_record")
     out["fill_hold"] = (_state_hold(kill_switch, record_only=record_only) or record_hold
                         or account_hold)
     return out

@@ -16,6 +16,7 @@ def cuts_block(conn: sqlite3.Connection, threshold_pct: float) -> dict:
     auto, manual = totals["auto"], totals["manual"]
     last = totals["last_trip"]
     cumulative = auto["cut_pct"] + manual["cut_pct"]
+    invalid = auto["invalid"] + manual["invalid"]
     return {
         "trips": {"count": auto["count"], "rate_sum": auto["cut_pct"],
                   "last_id": None if last is None else last["id"],
@@ -24,7 +25,8 @@ def cuts_block(conn: sqlite3.Connection, threshold_pct: float) -> dict:
         "manual_rebases": {"count": manual["count"], "rate_sum": manual["cut_pct"]},
         "cumulative": {"rate_sum": cumulative,
                        "limit_pct": CUMULATIVE_CUT_WARNING_MULTIPLE * threshold_pct,
-                       "warning": cumulative_cut_warning(cumulative, threshold_pct)},
+                       "warning": invalid > 0 or cumulative_cut_warning(cumulative, threshold_pct),
+                       "invalid_rows": invalid},
     }
 
 
@@ -47,6 +49,9 @@ def warning_line(block: dict) -> str | None:
     cumulative = block.get("cumulative")
     if not isinstance(cumulative, dict) or cumulative.get("warning") is not True:
         return None
+    if cumulative.get("invalid_rows"):
+        return ("警告: cut の台帳に有限でない値の行があり、累積 cut 率を信用できません。"
+                "止めてはいません。台帳を確認してください")
     return ("警告: 累積 cut 率 (自動の作動と手動の付け直しの各回率の合計) が現在の DD 閾値の "
             f"{CUMULATIVE_CUT_WARNING_MULTIPLE} 倍を超えています。止めてはいません。"
             "損失が大きくなっていないか確認してください")
@@ -56,6 +61,17 @@ def warning_line(block: dict) -> str | None:
 KILL_SWITCH_WORD = "記録のみ (paper)"
 _ACCOUNT_RECORD_WORDS = {"ok": "正常", "unverified": "確認待ち (起動後の口座確認待ち)",
                          "failed": "故障 (口座記録の故障。DD 記録を含む)"}
+
+
+def leftover_lines(latched: bool, marker: bool) -> list[str]:
+    """記録のみの間に state へ残ったラッチ・解除途中の印の診断。取引には効いていない。
+    解除の案内は出さない (起動時の整理で消える)。"""
+    lines = []
+    if latched:
+        lines.append("診断: 旧ラッチの残りあり (取引には効いていません)")
+    if marker:
+        lines.append("診断: 旧い解除途中の印の残りあり (取引には効いていません)")
+    return lines
 
 
 def _pct(value: object) -> str:

@@ -799,3 +799,41 @@ def test_apply_value_error_is_internal_without_accounting_writes(rig, monkeypatc
     assert not isinstance(raised.value, OpsError) or raised.value.code == ErrorCode.INTERNAL
     assert _write_counts(rig.conn) == before
     assert _rebase_requests(rig.conn)[-1]["result_code"] == "internal"
+
+
+def _auto_trip(conn, index, *, cut_pct, cut=100.0):
+    ts = NOW - timedelta(hours=5, minutes=index)
+    source = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=1000.0)
+    cut_row = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=900.0,
+                        source="auto_dd_cut")
+    conn.execute(
+        "INSERT INTO paper_dd_trips (tripped_at, source_snapshot_id, cut_snapshot_id, "
+        "hwm_before, hwm_after, equity, balance, drawdown_pct, threshold_pct, cut, cut_pct) "
+        "VALUES (?,?,?,1000,900,900,900,10,10,?,?)",
+        (ts.isoformat(), source, cut_row, cut, cut_pct))
+    conn.commit()
+
+
+def test_the_real_evaluation_adds_the_automatic_cuts_to_the_confirmation_text(rig):
+    from agentic_fx.ops import rebase_view
+    quiet = _preview(rig)
+    assert quiet["cumulative_warning"] is False
+    assert "警告" not in rebase_view.confirm_sentence(quiet, 1)
+    for index in range(3):  # 閾値 2% の 3 倍 = 6% を、自動の作動だけで超える
+        _auto_trip(rig.conn, index, cut_pct=2.5)
+    view = _preview(rig)
+    assert view["eligible"] is True
+    assert view["auto_cut_count"] == 3 and view["auto_cut_pct"] == pytest.approx(7.5)
+    assert view["cumulative_cut_pct_after"] == pytest.approx(7.5 + view["cut_pct"])
+    assert view["cumulative_warning"] is True
+    assert "警告" in rebase_view.confirm_sentence(view, 1)
+    assert "paper の自動の作動" in "\n".join(rebase_view.preview_lines(view, 1, str))
+    # 確認文は、評価の結果の合計の率を表示する
+    assert f"{view['cumulative_cut_pct_after']:.2f}%" in rebase_view.confirm_sentence(view, 1)
+
+
+def test_a_non_finite_automatic_ledger_row_warns_in_the_real_evaluation(rig):
+    _auto_trip(rig.conn, 0, cut_pct=float("inf"))
+    _auto_trip(rig.conn, 1, cut_pct=float("-inf"))
+    view = _preview(rig)
+    assert view["eligible"] is True and view["cumulative_warning"] is True

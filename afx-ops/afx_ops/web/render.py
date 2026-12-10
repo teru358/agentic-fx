@@ -143,7 +143,7 @@ NESTED_FIELDS = frozenset({"latched", "generation", "latched_at", "reconcile_req
                            "trials_omitted", "run_id", "result", "approval_id",
                            # paper の DD 記録専用 (`_flat_paper_dd` が 2 階層に平らにした key)
                            "record_only", "since", "last_reason", "trip_count",
-                           "trip_rate_sum", "last_trip_id", "tripped_at",
+                           "trip_rate_sum", "last_trip_id", "tripped_at", "last_trip_rate",
                            "manual_rebase_count", "manual_rate_sum", "rate_sum",
                            "limit_pct", "warning", "cuts_unavailable"})
 
@@ -260,6 +260,9 @@ def _status_cards(data: Mapping[str, object]) -> tuple[str, set[str]]:
             covered.add(key)
 
     marked("kill_switch", marks.classify_kill_switch, "kill switch", hide_when_ok=True)
+    leftover = marks.kill_switch_leftover(data.get("kill_switch"))
+    if leftover is not None:
+        items.append(("kill switch の診断", marks.render_verdict(leftover)))
     marked("health", marks.classify_health, "health", hide_when_ok=True)
     marked("paper_dd", marks.classify_account_record, "口座記録 (DD 記録を含む)",
            hide_when_ok=False)
@@ -312,7 +315,8 @@ def _flat_paper_dd(block: object) -> object:
             "since": record.get("since"), "failures": record.get("failures"),
             "last_reason": record.get("last_reason"), "trip_count": trips.get("count"),
             "trip_rate_sum": trips.get("rate_sum"), "last_trip_id": trips.get("last_id"),
-            "tripped_at": trips.get("tripped_at"), "manual_rebase_count": manual.get("count"),
+            "tripped_at": trips.get("tripped_at"),
+            "last_trip_rate": trips.get("last_rate"), "manual_rebase_count": manual.get("count"),
             "manual_rate_sum": manual.get("rate_sum"),
             "rate_sum": cumulative.get("rate_sum"), "limit_pct": cumulative.get("limit_pct"),
             "warning": cumulative.get("warning"), "cuts_unavailable": block.get("cuts_unavailable")}

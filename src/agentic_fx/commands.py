@@ -680,11 +680,11 @@ class Commands:
                 f"({self._when(recent[0]['started_at'])})") if recent else "なし"
         paper_dd = (self.ops_service.paper_dd_status()
                     if self.ops_service is not None else None)
-        if s.kill_switch_latched:
+        if paper_dd is not None:
+            ks = paper_dd_view.KILL_SWITCH_WORD
+        elif s.kill_switch_latched:
             ks = ("LATCHED" + f" gen={s.kill_switch_generation}"
                   f" since={self._when(s.kill_switch_latched_at)}")
-        elif paper_dd is not None:
-            ks = paper_dd_view.KILL_SWITCH_WORD
         else:
             ks = "ok"
         result = (f"{display_header(self._tz())}\n"
@@ -692,10 +692,13 @@ class Commands:
                 f"残高: {balance:,.0f} / エクイティ: {equity:,.0f}\n"
                 f"アクティブ orders: {len(active)}\n"
                 f"直近 mission: {last}")
+        marker = self.state.reconcile_marker() is not None
         if paper_dd is not None:
+            for line in paper_dd_view.leftover_lines(bool(s.kill_switch_latched), marker):
+                result += "\n" + line
             for line in paper_dd_view.status_lines(paper_dd, self._when):
                 result += "\n" + line
-        if self.state.reconcile_marker() is not None:
+        elif marker:
             result += ("\nkill switch: 解除の途中で止まった印あり "
                        "(`killswitch reconcile` で確認)")
         if self.health_latch.is_latched():

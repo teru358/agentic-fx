@@ -29,3 +29,12 @@ def test_shell_status_for_live_is_unchanged(tmp_path):
     out = cmds.dispatch("status")
     assert "kill switch: ok" in out and "口座記録" not in out
 
+
+
+def test_shell_status_for_record_only_shows_a_leftover_latch_only_as_a_diagnostic(tmp_path):
+    _, state, _, cmds = _commands(tmp_path)
+    state.update(kill_switch_latched=True)
+    cmds.ops_service = SimpleNamespace(paper_dd_status=lambda: BLOCK)
+    out = cmds.dispatch("status")
+    assert out.splitlines()[1] == "kill switch: 記録のみ (paper)"
+    assert "旧ラッチの残り" in out and "LATCHED" not in out

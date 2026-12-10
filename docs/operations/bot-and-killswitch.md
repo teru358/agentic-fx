@@ -76,7 +76,7 @@ paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`
 
 ### 動作
 
-- 新しい MTM を保存した tick で DD が閾値以上なら、作動 (trip) 1 件・HWM の付け直し (cut) 1 回・通知 1 件を、MTM と同じ transaction で確定します。人の操作は要りません。cut の後は DD を 0 から測り直し、再び届けば次の作動になります。
+- 新しい MTM を保存した tick で DD が閾値以上なら、作動 (trip) 1 件・HWM の付け直し (cut) 1 回を、MTM と同じ transaction で確定します (MTM・cut・作動の台帳は一緒に確定するか、一緒に残りません)。通知は確定の後の sweep が作るので、台帳はあるが通知がまだ無い短い間があり、通知の作成に失敗しても後で再試行されます。人の操作は要りません。cut の後は DD を 0 から測り直し、再び届けば次の作動になります。
 - 新規の open・指値の約定は止めません。日次損失・総リスク・equity が 0 以下・口座不明・予約の維持失敗・指標前の回避帯・exits は従来どおり働きます。
 - 通知は「paper の DD 作動を記録しました (作動 #id)」で、DD の数値は載せません。`#id` は作動の台帳の id で、回数ではありません。live で新規の約定を止めていた地点で HWM を付け直した、という意味で、live のラッチの時点 (open の判定) とは同じでありません。
 - 記録は 2 つの追記専用の表です。作動の台帳 (`paper_dd_trips`) と、cut の行 (account の記録の source が `auto_dd_cut`)。手動の付け直しの台帳とは別で、互いに書き換えません。
@@ -96,7 +96,7 @@ paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`
 MTM と作動の記録が確定できないときの状態です。DD に関係なく、口座記録の失敗 (DB の busy・書込み失敗・事後条件・非有限の会計値・未確定の transaction の残存) が対象で、次のように振る舞います。
 
 - 起動直後は「確認待ち」で、新規の open と指値の約定を保留します。有効な MTM と作動判定が正常に commit できたら自動で解除します。閉場中の起動は、開場後の最初の MTM まで保留が続きます。
-- 故障の間も、新規の open と指値の約定を止めます。close・cancel・exits は続けます。有効な MTM と作動判定が commit できたら (閾値未満で作動が無くても) 戻ります。
+- 故障の間も、新規の open と指値の約定を止めます。通常の記録故障 (rollback できた失敗) では close・cancel・exits は続けます。ただし未確定の transaction が接続に残って rollback できない場合は、この接続を使う処理 (exits・強制決済・期限切れの取消を含む) もその間は止まります (汚れた接続で書いて未確定の書込みを確定させないため)。次の tick の入口で rollback を試し、片付けば戻ります。有効な MTM と作動判定が commit できたら (閾値未満で作動が無くても) 戻ります。
 - 状態・開始時刻・回数 (プロセス単位) は status と web に出ます。故障・回復の遷移は activity (`paper_dd_record_failed` / `paper_dd_record_restored`) と通知 (`service_health_changed`) に出ます。
 - 故障が 10 分続くと、既存の陳腐化の規則で全 pending が取り消されます (DD ではなく系の故障による取消)。
 - 故障の間に価格が戻った作動は記録されません (限界)。
@@ -110,7 +110,7 @@ MTM と作動の記録が確定できないときの状態です。DD に関係�
 
 直前の行の HWM が NaN・±inf だと、以後の有限な MTM も「非有限の会計値」として拒否され続け、口座記録の故障が続きます。次の有限な MTM で自然に回復する状況ではありません。通常の手動 rebase でも直せません (非有限の HWM は `account_snapshot_unavailable` で拒否されます)。次の順で扱います。
 
-1. 検出: status の口座記録が「故障」で回数が増え続け、activity に `paper_dd_record_failed` が繰り返されます。最新の行を読み取り専用で確かめます (例: `sqlite3 -readonly data/agentic.db "SELECT id, ts, equity, hwm, source FROM account_snapshots ORDER BY ts DESC, id DESC LIMIT 5"`)。HWM が数でない (`NaN`・`Inf`) ことを確認します。
+1. 検出: status の口座記録が「故障」で回数が増え続け、activity の `paper_dd_record_failed` は故障へ遷移した最初の 1 回だけ出ます (連続の失敗では再発行されません)。継続は status の失敗回数の増加と、activity の `mark_to_market_error` で確かめます。最新の行を読み取り専用で確かめます (例: `sqlite3 -readonly data/agentic.db "SELECT id, ts, equity, hwm, source FROM account_snapshots ORDER BY ts DESC, id DESC LIMIT 5"`)。HWM が数でない (`NaN`・`Inf`) ことを確認します。
 2. 退避: daemon を止め、DB の `.backup`・`app_state.json`・設定を、配備前の状態として別の場所にコピーします。行の削除・UPDATE で直さないでください (HWM の連鎖と監査を壊します)。
 3. 承認された会計修復: 原因 (どの行・どの経路で非有限になったか) と影響を記録した上で、利用者が承認した個別の会計作業として行います。修復の中身は、有限な HWM を持つ訂正の snapshot を追記する形を基本とし、既存の行は残します。承認の無い書込みはしません。
 4. 再検証: 起動後、最新の行が有限であること、次の有効な MTM が commit され、status の口座記録が「正常」に戻ること、新規の open と指値の約定が再開することを確かめます。
