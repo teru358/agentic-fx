@@ -156,6 +156,9 @@ def classify_cut_warning(raw: object) -> Verdict:
         return _UNKNOWN
     cumulative = raw.get("cumulative")
     warning = cumulative.get("warning") if type(cumulative) is dict else None
+    invalid = cumulative.get("invalid_rows") if type(cumulative) is dict else None
+    if warning is True and type(invalid) is int and invalid > 0:
+        return WARN, "警告 (台帳に不正な値があり、集計を信用できない)"
     if warning is True:
         return WARN, "警告 (閾値の3倍を超過)"
     if warning is False:

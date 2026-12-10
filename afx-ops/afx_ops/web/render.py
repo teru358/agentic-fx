@@ -145,7 +145,7 @@ NESTED_FIELDS = frozenset({"latched", "generation", "latched_at", "reconcile_req
                            "record_only", "since", "last_reason", "trip_count",
                            "trip_rate_sum", "last_trip_id", "tripped_at", "last_trip_rate",
                            "manual_rebase_count", "manual_rate_sum", "rate_sum",
-                           "limit_pct", "warning", "cuts_unavailable"})
+                           "limit_pct", "warning", "invalid_rows", "cuts_unavailable"})
 
 
 def _text(value: object) -> str:
@@ -319,7 +319,8 @@ def _flat_paper_dd(block: object) -> object:
             "last_trip_rate": trips.get("last_rate"), "manual_rebase_count": manual.get("count"),
             "manual_rate_sum": manual.get("rate_sum"),
             "rate_sum": cumulative.get("rate_sum"), "limit_pct": cumulative.get("limit_pct"),
-            "warning": cumulative.get("warning"), "cuts_unavailable": block.get("cuts_unavailable")}
+            "warning": cumulative.get("warning"),
+            "invalid_rows": cumulative.get("invalid_rows"), "cuts_unavailable": block.get("cuts_unavailable")}
     return {key: value for key, value in flat.items() if value is not None}
 
 

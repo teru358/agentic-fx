@@ -209,3 +209,16 @@ def test_a_startup_wait_is_not_shown_as_a_fault():
     failed = record_current(account_record={"state": "failed"}, fill_hold="account_record")
     assert "口座記録の故障 (DD 記録を含む) で停止" in text(page(payload(current=failed)))
     assert marks.classify_word(marks.FILL_HOLD, "account_unverified")[0] == "warn"
+
+
+def test_the_cut_warning_words_differ_for_an_untrusted_ledger_and_a_threshold_excess():
+    over = {"cumulative": {"warning": True, "invalid_rows": 0}}
+    bad = {"cumulative": {"warning": True, "invalid_rows": 2}}
+    assert marks.classify_cut_warning(over) == ("warn", "警告 (閾値の3倍を超過)")
+    verdict = marks.classify_cut_warning(bad)
+    assert verdict[0] == "warn" and "信用できない" in verdict[1] and "3倍" not in verdict[1]
+    block = copy.deepcopy(BLOCK)
+    block["cumulative"].update(warning=True, invalid_rows=2)
+    html = status_html(paper_dd=block)
+    assert "集計を信用できない" in html and "閾値の3倍を超過" not in html
+    assert "<dt>invalid_rows" in html

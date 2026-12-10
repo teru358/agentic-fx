@@ -73,10 +73,19 @@ def count(value: object) -> str:
     return str(value) if type(value) is int else "-"
 
 
+def _untrusted(data: dict) -> bool:
+    rows = data.get("invalid_ledger_rows")
+    return type(rows) is int and rows > 0
+
+
 def confirm_sentence(data: dict, generation: int) -> str:
     """確認の直前に出す 1 文。今回と累積の幅・率、今回後の回数を DTO から埋める。"""
-    warning = ("警告: 累積率が現在の DD 閾値の 3 倍を超えます。" if data.get("cumulative_warning") is True
-               else "")
+    if data.get("cumulative_warning") is not True:
+        warning = ""
+    elif _untrusted(data):
+        warning = "警告: cut の台帳に有限でない値の行があり、累積を信用できません。"
+    else:
+        warning = "警告: 累積率が現在の DD 閾値の 3 倍を超えます。"
     return (warning
             + f"今回 幅 {amount(data.get('cut'))} (率 {pct(data.get('cut_pct'))}) の損失を受け入れ、"
             f"累積は 幅 {amount(data.get('cumulative_cut_after'))} "
@@ -116,7 +125,11 @@ def preview_lines(data: dict, generation: int, when: Callable[[object], str]) ->
         "日次損失・総リスク等の gate は変わりません。",
         "閉場中は付け直せません。",
     ]
-    if data.get("cumulative_warning") is True:
+    if data.get("cumulative_warning") is True and _untrusted(data):
+        lines.append(f"警告: cut の台帳に有限でない値の行が {data['invalid_ledger_rows']} 件あり、"
+                     "累積を信用できません (上の累積は有限な行だけの合計です)。"
+                     "止めてはいません。台帳を確認してください。")
+    elif data.get("cumulative_warning") is True:
         lines.append(CUMULATIVE_WARNING)
         lines.append(f"比較対象: 累積率の合計 {pct(data.get('cumulative_cut_pct_after'))} > "
                      f"{pct(data.get('warning_threshold_pct'))} (現在の DD 閾値の3倍)。"

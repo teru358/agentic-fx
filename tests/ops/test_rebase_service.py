@@ -837,3 +837,47 @@ def test_a_non_finite_automatic_ledger_row_warns_in_the_real_evaluation(rig):
     _auto_trip(rig.conn, 1, cut_pct=float("-inf"))
     view = _preview(rig)
     assert view["eligible"] is True and view["cumulative_warning"] is True
+
+
+def _manual_row(conn, index, cut_pct):
+    ts = NOW - timedelta(hours=8, minutes=index)
+    a = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=1000.0)
+    b = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=900.0,
+                  source="manual_ks_rebase")
+    audit = conn.execute(
+        "INSERT INTO ops_requests(request_id,endpoint,authenticated_principal,body_sha256,"
+        "phase,created_at) VALUES (?,?,?,?,?,?)",
+        (f"m{a}-{b}", "killswitch_rebase", "approver", "h", "accepted",
+         ts.isoformat())).lastrowid
+    conn.execute(
+        "INSERT INTO kill_switch_hwm_rebases (applied_at,generation,latched_at,"
+        "source_snapshot_id,rebase_snapshot_id,accepted_audit_id,digest_version,preview_token,"
+        "hwm_before,hwm_after,equity,balance,drawdown_pct,threshold_pct,cut,cut_pct,"
+        "additional_headroom) VALUES (?,1,NULL,?,?,?,1,'t',1,1,1,1,1,1,?,?,1)",
+        (ts.isoformat(), a, b, audit, cut_pct, cut_pct))
+    conn.commit()
+
+
+def test_a_non_finite_manual_ledger_warns_through_the_evaluation_and_the_text(rig):
+    from agentic_fx.ops import rebase_view
+    _manual_row(rig.conn, 0, float("inf"))
+    _manual_row(rig.conn, 1, float("-inf"))
+    view = _preview(rig)
+    assert view["eligible"] is True
+    assert view["invalid_ledger_rows"] == 2 and view["cumulative_warning"] is True
+    sentence = rebase_view.confirm_sentence(view, 1)
+    assert "信用できません" in sentence and "3 倍を超えます" not in sentence
+    lines = "\n".join(rebase_view.preview_lines(view, 1, str))
+    assert "有限でない値の行が 2 件" in lines and "(現在の DD 閾値の3倍)" not in lines
+
+
+def test_the_warning_words_differ_by_reason(rig):
+    from agentic_fx.ops import rebase_view
+    for index in range(3):
+        _auto_trip(rig.conn, index, cut_pct=2.5)  # 有限の超過
+    view = _preview(rig)
+    assert view["invalid_ledger_rows"] == 0 and view["cumulative_warning"] is True
+    sentence = rebase_view.confirm_sentence(view, 1)
+    assert "3 倍を超えます" in sentence and "信用できません" not in sentence
+    lines = "\n".join(rebase_view.preview_lines(view, 1, str))
+    assert "(現在の DD 閾値の3倍)" in lines and "有限でない" not in lines

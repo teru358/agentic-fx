@@ -202,6 +202,7 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
         ("src/agentic_fx/ops/rebase_service.py", "evaluate_rebase",
          ("additional_headroom", "auto_cut_count", "auto_cut_pct", "count_after", "cumulative_cut_after",
           "cumulative_cut_pct_after", "cumulative_warning", "cut", "cut_pct",
+          "invalid_ledger_rows",
           "new_hwm", "past_count", "past_cut", "past_cut_pct",
           "warning_threshold_pct"), 0),
         ("src/agentic_fx/plugin/deploy_ops.py", "write_intent_rows",

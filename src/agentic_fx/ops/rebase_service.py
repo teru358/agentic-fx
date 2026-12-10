@@ -67,7 +67,7 @@ _DTO_KEYS = (
     "threshold_pct", "cut", "cut_pct", "past_cut", "past_cut_pct", "past_count",
     "cumulative_cut_after", "cumulative_cut_pct_after", "count_after",
     "additional_headroom", "flat", "cumulative_warning", "warning_threshold_pct",
-    "auto_cut_count", "auto_cut_pct")
+    "auto_cut_count", "auto_cut_pct", "invalid_ledger_rows")
 
 
 def empty_fields() -> dict[str, Any]:
@@ -190,18 +190,23 @@ def evaluate_rebase(conn: sqlite3.Connection, *, wiring: RebaseWiring | None,
         return _reject("accounting_inconsistent", fields, latched)
 
     totals = read_rebase_totals(conn)
-    auto = read_cut_totals(conn)["auto"]
-    cumulative_cut = totals["cut"] + auto["cut"] + figures.cut
-    cumulative_pct = totals["cut_pct"] + auto["cut_pct"] + figures.cut_pct
+    ledgers = read_cut_totals(conn)
+    auto, manual = ledgers["auto"], ledgers["manual"]
+    invalid = auto["invalid"] + manual["invalid"]
+    # 台帳に有限でない行があるときの合計は有限な行だけ (集計を信用できない警告を別に立てる)
+    past_cut = totals["cut"] if manual["invalid"] == 0 else manual["cut"]
+    past_pct = totals["cut_pct"] if manual["invalid"] == 0 else manual["cut_pct"]
+    cumulative_cut = past_cut + auto["cut"] + figures.cut
+    cumulative_pct = past_pct + auto["cut_pct"] + figures.cut_pct
     warn_limit = WARNING_MULTIPLE * threshold
     fields.update(
         new_hwm=equity, cut=figures.cut, cut_pct=figures.cut_pct,
-        past_cut=totals["cut"], past_cut_pct=totals["cut_pct"],
+        past_cut=past_cut, past_cut_pct=past_pct, invalid_ledger_rows=invalid,
         past_count=totals["count"], cumulative_cut_after=cumulative_cut,
         cumulative_cut_pct_after=cumulative_pct, count_after=totals["count"] + 1,
         additional_headroom=figures.additional_headroom,
         auto_cut_count=auto["count"], auto_cut_pct=auto["cut_pct"],
-        cumulative_warning=auto["invalid"] > 0 or cumulative_pct > warn_limit,
+        cumulative_warning=invalid > 0 or cumulative_pct > warn_limit,
         warning_threshold_pct=warn_limit)
     try:
         token = _token({
