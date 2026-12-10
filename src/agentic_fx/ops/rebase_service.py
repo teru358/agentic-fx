@@ -216,7 +216,8 @@ def evaluate_rebase(conn: sqlite3.Connection, *, wiring: RebaseWiring | None,
             "threshold_pct": threshold, "broker": "paper",
             "starting_balance": settings.paper.starting_balance,
             "ledger_last_id": totals["last_id"], "ledger_count": totals["count"],
-            "ledger_cut": totals["cut"], "ledger_cut_pct": totals["cut_pct"]})
+            "ledger_cut": past_cut, "ledger_cut_pct": past_pct,
+            **({"ledger_invalid": manual["invalid"]} if manual["invalid"] else {})})
         for key in ("cut", "cut_pct", "cumulative_cut_after",
                     "cumulative_cut_pct_after", "additional_headroom"):
             _canonical(fields[key])

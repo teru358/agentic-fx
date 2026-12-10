@@ -881,3 +881,17 @@ def test_the_warning_words_differ_by_reason(rig):
     assert "3 倍を超えます" in sentence and "信用できません" not in sentence
     lines = "\n".join(rebase_view.preview_lines(view, 1, str))
     assert "(現在の DD 閾値の3倍)" in lines and "有限でない" not in lines
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf")])
+def test_a_single_non_finite_manual_row_reaches_the_warning_and_keeps_a_deterministic_token(rig, bad):
+    _manual_row(rig.conn, 0, bad)
+    first = _preview(rig)
+    assert first["eligible"] is True
+    assert first["invalid_ledger_rows"] == 1 and first["cumulative_warning"] is True
+    again = _preview(rig)
+    assert again["preview_token"] == first["preview_token"]
+    assert len(first["preview_token"]) == 64
+    _manual_row(rig.conn, 1, 1.0)
+    changed = _preview(rig)
+    assert changed["eligible"] is True and changed["preview_token"] != first["preview_token"]
