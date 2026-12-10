@@ -20,6 +20,7 @@ DEFAULT_RANGE = "30d"
 RANGE_LABELS = {"7d": "7 日", "30d": "30 日", "90d": "90 日", "all": "全期間"}
 
 MAX_MARKS = 20
+MAX_PAPER_DD_MARKS = 20   # 作動 (paper_dd) の印は他の印とは別枠 (daemon と同じ)
 # 資金推移の画面の合計と、印の表の部品の予算 (UTF-8 byte)
 PAGE_BUDGET_BYTES = 60 * 1024
 MARKS_BUDGET_BYTES = 7 * 1024
@@ -349,10 +350,18 @@ def _mark_items(data: Mapping[str, object]) -> list[dict]:
     return [item for item in raw if type(item) is dict] if type(raw) is list else []
 
 
-def _marks_section(data: Mapping[str, object], tz: str, *, table: bool = True) -> str:
+def _shown_marks(data: Mapping[str, object]) -> tuple[list[dict], int]:
+    """表と図に出す印と、この関数で省いた数。作動 (paper_dd) とそれ以外を別々の上限で切る。"""
     items = _mark_items(data)
-    shown = items[:MAX_MARKS]
-    omitted = len(items) - len(shown)
+    others = [m for m in items if m.get("kind") != "paper_dd"][:MAX_MARKS]
+    trips = [m for m in items if m.get("kind") == "paper_dd"][:MAX_PAPER_DD_MARKS]
+    keep = {id(m) for m in others} | {id(m) for m in trips}
+    shown = [m for m in items if id(m) in keep]
+    return shown, len(items) - len(shown)
+
+
+def _marks_section(data: Mapping[str, object], tz: str, *, table: bool = True) -> str:
+    shown, omitted = _shown_marks(data)
     daemon_omitted = data.get("marks_omitted")
     if type(daemon_omitted) is int and daemon_omitted > 0:
         omitted += daemon_omitted
@@ -379,7 +388,7 @@ def _figure(data: Mapping[str, object], tz: str, *, draw: bool = True) -> str:
     empty = "first_at" in stats and "last_at" in stats and stats["first_at"] is None \
         and stats["last_at"] is None
     if draw:
-        chart = svg.draw_equity(data, tz, _mark_items(data)[:MAX_MARKS])
+        chart = svg.draw_equity(data, tz, _shown_marks(data)[0])
     else:
         chart = svg.Chart("", None, (svg.NOTE_LINES_OVER,))
     if chart.svg:

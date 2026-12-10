@@ -894,3 +894,20 @@ def test_the_embedded_css_keeps_the_frame_the_current_mark_and_drops_the_unused_
     assert "nav a[aria-current" not in style
     assert "text.cr{" not in style and ".ax{" not in style
     assert len(style.encode("utf-8")) == 3967
+
+
+def test_trip_marks_and_other_marks_are_cut_by_separate_limits_in_the_table_and_the_figure():
+    trips = [mark("paper_dd", plot_at=f"2026-11-18T{h:02d}:00:00+00:00") for h in range(25)]
+    old = [mark("rebase", generation=None, time_source="ledger"),
+           mark("cashflow", generation=None, time_source="snapshot")]
+    html = page(payload(marks=trips + old, marks_omitted=1))
+    section = html.split("<h2>印</h2>", 1)[1].split("</section>", 1)[0]
+    rows = re.findall(r"<tr><td>.*?</tr>", section, re.S)
+    assert len(rows) == 22
+    assert sum("◆ 作動" in r for r in rows) == 20
+    assert any("▽ HWM の付け直し" in r for r in rows) and any("◇ 入出金" in r for r in rows)
+    assert "ほか 6 件" in section
+    from afx_ops.web import perf_pages
+    shown, omitted = perf_pages._shown_marks(payload(marks=trips + old))
+    assert [m["kind"] for m in shown].count("paper_dd") == 20
+    assert {"rebase", "cashflow"} <= {m["kind"] for m in shown} and omitted == 5
