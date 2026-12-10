@@ -574,21 +574,24 @@ def _empty_stats() -> dict:
 
 
 def _equity_peak_dd(conn, lo: str, hi: str) -> tuple[float | None, str | None]:
-    """窓の中の最大 DD (%)。cashflow を除いた equity の実高値 (running max) から測る。
+    """窓の中の最大 DD (%)。equity の実高値から測る。
 
     ``dd_max`` は行の HWM を基準にするので、HWM を付け直す (cut) と実際の下落より小さく見える。
-    こちらは入出金を引いた equity の系列だけを見るので、cut の回数に依らない。"""
-    row = conn.execute(
-        "WITH a AS (SELECT ts, id, equity - SUM(cashflow) OVER (ORDER BY ts, id) AS adj "
-        f"FROM account_snapshots WHERE ts>=? AND ts<=? AND {_VALID_SQL}), "
-        "b AS (SELECT ts, id, adj, MAX(adj) OVER (ORDER BY ts, id) AS peak FROM a), "
-        "c AS (SELECT ts, id, CASE WHEN peak<=0 THEN 0.0 "
-        "ELSE MAX(0.0,(peak-adj)/peak*100.0) END AS dd FROM b) "
-        "SELECT dd, ts FROM c ORDER BY dd DESC, ts, id LIMIT 1", (lo, hi)).fetchone()
-    if row is None:
+    こちらは cut の回数に依らず、高値を ``record_snapshot`` の HWM と同じ繰越し
+    (入出金を足してから equity と比べる) で持つ。"""
+    best, best_ts, peak = None, None, None
+    rows = conn.execute(
+        "SELECT ts, equity, cashflow FROM account_snapshots "
+        f"WHERE ts>=? AND ts<=? AND {_VALID_SQL} ORDER BY ts, id", (lo, hi))
+    for ts, equity, cashflow in rows:
+        peak = equity if peak is None else max(peak + cashflow, equity)
+        dd = 0.0 if peak <= 0 else max(0.0, (peak - equity) / peak * 100.0)
+        if best is None or dd > best:
+            best, best_ts = dd, ts
+    if best is None:
         return None, None
-    at = _parse(row[1])
-    return row[0], None if at is None else _iso(at)
+    at = _parse(best_ts)
+    return best, None if at is None else _iso(at)
 
 
 def _stats(conn, parts: list[_Part], older: dict | None, lo: str, hi: str) -> dict:

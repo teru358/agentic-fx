@@ -377,3 +377,22 @@ def test_a_shell_status_for_record_only_hides_a_leftover_latch_behind_a_diagnost
     lines = paper_dd_view.leftover_lines(True, False)
     assert lines == ["診断: 旧ラッチの残りあり (取引には効いていません)"]
     assert paper_dd_view.leftover_lines(False, False) == []
+
+
+def test_the_peak_drawdown_after_a_large_deposit_is_measured_from_the_carried_peak(ops_env):
+    conn = ops_env.conn
+    snap(conn, at(-50), 100_000.0, 100_000.0)
+    snap(conn, at(-40), 1_000_000.0, 1_000_000.0, cashflow=900_000.0)
+    snap(conn, at(-30), 900_000.0, 1_000_000.0)
+    stats = read(ops_env)["stats"]
+    assert stats["equity_dd_max"] == pytest.approx(10.0)
+    assert stats["equity_dd_max_at"] == at(-30).astimezone(timezone.utc).isoformat()
+
+
+def test_the_peak_drawdown_after_a_withdrawal_carries_the_peak_down_by_the_withdrawal(ops_env):
+    conn = ops_env.conn
+    snap(conn, at(-50), 1000.0, 1000.0)
+    snap(conn, at(-40), 500.0, 1000.0, cashflow=-500.0)
+    assert read(ops_env)["stats"]["equity_dd_max"] == pytest.approx(0.0)
+    snap(conn, at(-30), 450.0, 500.0)
+    assert read(ops_env)["stats"]["equity_dd_max"] == pytest.approx(10.0)
