@@ -263,8 +263,9 @@ def test_rollback_failure_wins_when_the_original_is_an_interrupt(
     def interrupted(*a, **k):
         raise KeyboardInterrupt()
     monkeypatch.setattr(paper_dd, "trip_in_txn", interrupted)
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(BaseException) as caught:  # noqa: PT011
         _record(conn, paper_dd_threshold_pct=THRESHOLD)
+    assert isinstance(caught.value, sqlite3.OperationalError)
     assert conn.commit_blocked
 
 
