@@ -310,6 +310,17 @@ def paper_dd_trip_event_exists(conn: sqlite3.Connection, trip_id: int) -> bool:
         (PAPER_DD_GUARD_KIND, trip_id)).fetchone() is not None
 
 
+def last_paper_account_record_health(conn: sqlite3.Connection) -> str | None:
+    """口座記録の ``service_health_changed`` のうち最新の health_code。無ければ None。読むだけ。"""
+    row = conn.execute(
+        "SELECT json_extract(fields_json,'$.health_code') FROM ops_events "
+        "WHERE code='service_health_changed' AND ref='instance' "
+        "AND json_extract(fields_json,'$.component_code')=? "
+        "ORDER BY id DESC LIMIT 1",
+        (PAPER_ACCOUNT_RECORD_COMPONENT,)).fetchone()
+    return None if row is None else row[0]
+
+
 def data_feed_guard_event_id(conn: sqlite3.Connection, *, generation: int, state: str) -> int | None:
     """data_feed の ``guard_state_changed`` のうち、指定した世代と state の最小の event id。
 

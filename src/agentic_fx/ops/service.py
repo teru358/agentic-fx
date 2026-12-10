@@ -806,15 +806,10 @@ class OpsService:
         if health is None:
             return
         try:
-            row = conn.execute(
-                "SELECT json_extract(fields_json,'$.health_code') FROM ops_events "
-                "WHERE code='service_health_changed' AND ref='instance' "
-                "AND json_extract(fields_json,'$.component_code')=? "
-                "ORDER BY id DESC LIMIT 1",
-                (events_mod.PAPER_ACCOUNT_RECORD_COMPONENT,)).fetchone()
+            last = events_mod.last_paper_account_record_health(conn)
         except Exception:  # noqa: BLE001 -- 読めなければ従来どおり (回復の通知を出さない)
             return
-        if row is not None and row[0] in ("failed", "residual"):
+        if last in ("failed", "residual"):
             with health._lock:
                 health.arm_restore_notice()
 
