@@ -121,6 +121,12 @@ HEALTH_FAILED = "failed"
 REASON_RECORD_FAILED = "口座記録の故障 (DD 記録を含む)"
 REASON_UNVERIFIED = "起動後の口座確認待ち"
 REASON_TRANSACTION_RESIDUAL = "transaction_residual"
+# 故障の原因。residual は未確定の transaction が接続に残る故障で、exits・強制決済も止まる。
+CAUSE_RECORD = "record"
+CAUSE_RESIDUAL = "residual"
+EVENT_FAILED = "failed"
+EVENT_RESIDUAL = "residual"
+EVENT_RESTORED = "restored"
 
 # 通知 (service_health_changed) の対象になる遷移。unverified→ok と failed→failed は出さない。
 _NOTIFIED = {(HEALTH_UNVERIFIED, HEALTH_FAILED): "failed",
@@ -143,6 +149,9 @@ class PaperDDHealth:
         self._since: str | None = None
         self._failures = 0
         self._last_reason: str | None = None
+        self._cause: str | None = None
+        # 起動前に最後の通知が故障のままだったとき、最初の ok で restored を出す
+        self._restore_armed = False
         self._history: list[dict] = []
         # 未配送の通知対象の遷移 (古い順)。配送側 (core_lock の外) が読むので専用の
         # lock で守る。保存に失敗した分は残して再試行し、溢れたら古い方から捨てる。
@@ -156,7 +165,8 @@ class PaperDDHealth:
 
     def _build_snapshot(self) -> dict:
         return {"state": self._state, "since": self._since,
-                "failures": self._failures, "last_reason": self._last_reason}
+                "failures": self._failures, "last_reason": self._last_reason,
+                "cause": self._cause}
 
     def _move(self, to: str, now) -> dict | None:
         """状態を移す。変わらなければ None、変わったら通知用の遷移 (対象外でも dict)。
@@ -188,24 +198,47 @@ class PaperDDHealth:
         return (REASON_RECORD_FAILED if self._state == HEALTH_FAILED
                 else REASON_UNVERIFIED)
 
+    def arm_restore_notice(self) -> None:
+        """起動前の最後の通知が故障だった。最初の ok (unverified から) で restored を通知する。"""
+        self._assert_owned()
+        self._restore_armed = True
+
     def record_valid(self, now) -> str | None:
         """有効な MTM と作動判定が commit できた。failed から戻ったとき "restored"。"""
         self._assert_owned()
         was_failed = self._state == HEALTH_FAILED
+        was_unverified = self._state == HEALTH_UNVERIFIED
         move = self._move(HEALTH_OK, now)
+        if was_unverified and self._restore_armed and move is not None:
+            move["code"] = EVENT_RESTORED
+        self._restore_armed = False
         if was_failed:
             self._since = None
         self._last_reason = None
+        self._cause = None
         self._snap = self._build_snapshot()
         self._publish(move)
         return "restored" if was_failed else None
 
-    def _fail(self, now, reason: str, *, count: bool) -> str | None:
+    def _fail(self, now, reason: str, *, count: bool, cause: str) -> str | None:
         if count:
             self._failures += 1
         self._last_reason = reason
+        self._restore_armed = False
+        was_residual = self._cause == CAUSE_RESIDUAL
+        if cause == CAUSE_RESIDUAL:
+            self._cause = CAUSE_RESIDUAL
+        elif self._cause is None:
+            self._cause = cause
         move = self._move(HEALTH_FAILED, now)
-        if move is not None:
+        entered = move is not None
+        if cause == CAUSE_RESIDUAL:
+            if move is None and not was_residual:
+                # すでに failed (通常の記録故障) の後に残存へ移った: 1 回だけ通知する
+                move = {"code": EVENT_RESIDUAL, "at": None if now is None else now.isoformat()}
+            elif move is not None and move["code"] == EVENT_FAILED:
+                move["code"] = EVENT_RESIDUAL
+        if entered:
             self._since = None if now is None else now.isoformat()
         self._snap = self._build_snapshot()
         self._publish(move)
@@ -214,14 +247,15 @@ class PaperDDHealth:
     def record_failure(self, now, reason: str) -> str | None:
         """記録の失敗 (回数に数える)。ok / unverified から failed へ落ちたとき "failed"。"""
         self._assert_owned()
-        return self._fail(now, reason, count=True)
+        return self._fail(now, reason, count=True, cause=CAUSE_RECORD)
 
     def note_residual(self, now) -> str | None:
         """未確定の transaction が接続に残っている。failed にして理由を
         ``transaction_residual`` にするが、失敗回数は増やさない (同じ記録失敗の続き、
         または rollback の再試行にすぎない)。"""
         self._assert_owned()
-        return self._fail(now, REASON_TRANSACTION_RESIDUAL, count=False)
+        return self._fail(now, REASON_TRANSACTION_RESIDUAL, count=False,
+                          cause=CAUSE_RESIDUAL)
 
     def note_skipped(self, reason: str) -> None:
         """見送り (stale・評価の例外・時刻逆行)。状態は変えず理由だけ残す。"""

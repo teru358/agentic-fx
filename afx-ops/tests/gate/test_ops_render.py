@@ -254,12 +254,21 @@ def test_paper_dd_trip_with_a_negative_id_is_rejected_before_rendering():
             "guard_kind": "paper_dd", "state": "tripped", "generation": -1}))
 
 
-@pytest.mark.parametrize("health", ["failed", "restored"])
+@pytest.mark.parametrize("health", ["failed", "residual", "restored"])
 def test_paper_account_record_health_text_uses_the_fault_word(health):
     rendered = render_event(_event("service_health_changed", {
         "component_code": "paper_account_record", "health_code": health})).content
     assert "口座記録の故障 (DD 記録を含む)" in rendered
     assert "paper_account_record" not in rendered
+
+
+def test_the_residual_text_says_exits_may_be_stopped_and_the_ordinary_one_keeps_exits():
+    def text(code):
+        return render_event(_event("service_health_changed", {
+            "component_code": "paper_account_record", "health_code": code})).content
+    assert "exits・強制決済も止まっている" in text("residual")
+    assert "続けています" not in text("residual")
+    assert "決済・取消・exits は続けています" in text("failed")
 
 
 def test_other_service_health_events_keep_the_generic_sentence():

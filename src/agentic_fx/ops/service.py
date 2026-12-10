@@ -785,6 +785,7 @@ class OpsService:
         self._settings = settings
         self._rebase = rebase
         self._paper_dd_health = paper_dd_health
+        self._arm_paper_dd_restore(conn)
         self._activity_log = activity_log
         self.jobs = JobRegistry(monotonic=monotonic)
         self._ops_lock = threading.RLock()
@@ -798,6 +799,24 @@ class OpsService:
         self._accepting = True
         self._rejections = SuppressedActivity(wall_clock=wall_clock,
                                               write=self._write_suppressed)
+
+    def _arm_paper_dd_restore(self, conn) -> None:
+        """起動前の最後の口座記録の通知が故障のままなら、最初の ok で回復を通知させる。"""
+        health = self._paper_dd_health
+        if health is None:
+            return
+        try:
+            row = conn.execute(
+                "SELECT json_extract(fields_json,'$.health_code') FROM ops_events "
+                "WHERE code='service_health_changed' AND ref='instance' "
+                "AND json_extract(fields_json,'$.component_code')=? "
+                "ORDER BY id DESC LIMIT 1",
+                (events_mod.PAPER_ACCOUNT_RECORD_COMPONENT,)).fetchone()
+        except Exception:  # noqa: BLE001 -- 読めなければ従来どおり (回復の通知を出さない)
+            return
+        if row is not None and row[0] in ("failed", "residual"):
+            with health._lock:
+                health.arm_restore_notice()
 
     @property
     def lane_connection(self):

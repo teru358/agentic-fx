@@ -38,3 +38,14 @@ def test_shell_status_for_record_only_shows_a_leftover_latch_only_as_a_diagnosti
     out = cmds.dispatch("status")
     assert out.splitlines()[1] == "kill switch: 記録のみ (paper)"
     assert "旧ラッチの残り" in out and "LATCHED" not in out
+
+
+def test_shell_status_names_the_residual_cause(tmp_path):
+    _, _, _, cmds = _commands(tmp_path)
+    block = {**BLOCK, "account_record": {**BLOCK["account_record"], "cause": "residual"}}
+    cmds.ops_service = SimpleNamespace(paper_dd_status=lambda: block)
+    out = cmds.dispatch("status")
+    assert "未確定の書込みが接続に残っている" in out and "exits・強制決済も止まっている" in out
+    plain = SimpleNamespace(paper_dd_status=lambda: BLOCK)
+    cmds.ops_service = plain
+    assert "未確定" not in cmds.dispatch("status")

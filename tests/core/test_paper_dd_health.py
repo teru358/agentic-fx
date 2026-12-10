@@ -197,3 +197,79 @@ def test_residual_transaction_stops_rest_of_tick_until_cleared(
     assert env.sched._dirty_txn is False
     assert ran == [1]
     assert _health(env)["state"] == HEALTH_OK
+
+
+# ---- 故障の原因 (残存 transaction) と通知の遷移 ----
+
+def _codes(h):
+    return [e["code"] for e in h.pending_events()]
+
+
+def _locked(h, fn, *a):
+    with h._lock:
+        return fn(*a)
+
+
+@pytest.mark.parametrize("start", ["unverified", "ok"])
+def test_a_residual_failure_is_notified_as_residual_and_carries_its_cause(start):
+    h = PaperDDHealth(threading.RLock())
+    if start == "ok":
+        _locked(h, h.record_valid, WED)
+    assert _locked(h, h.note_residual, WED) == "failed"
+    assert _codes(h) == ["residual"]
+    snap = h.snapshot()
+    assert snap["state"] == HEALTH_FAILED and snap["cause"] == "residual"
+    assert snap["failures"] == 0
+
+
+def test_a_residual_after_an_ordinary_failure_is_notified_once_and_keeps_since():
+    h = PaperDDHealth(threading.RLock())
+    _locked(h, h.record_valid, WED)
+    _locked(h, h.record_failure, WED, "x")
+    assert _codes(h) == ["failed"] and h.snapshot()["cause"] == "record"
+    since = h.snapshot()["since"]
+    assert _locked(h, h.note_residual, WED + timedelta(minutes=1)) == "failed"
+    assert _codes(h) == ["failed", "residual"]
+    assert h.snapshot()["since"] == since and h.snapshot()["cause"] == "residual"
+    _locked(h, h.note_residual, WED + timedelta(minutes=2))
+    _locked(h, h.record_failure, WED + timedelta(minutes=3), "x")
+    assert _codes(h) == ["failed", "residual"]
+    _locked(h, h.record_valid, WED + timedelta(minutes=4))
+    assert _codes(h) == ["failed", "residual", "restored"]
+    assert h.snapshot()["cause"] is None
+
+
+def test_an_ordinary_failure_after_a_residual_does_not_downgrade_the_cause():
+    h = PaperDDHealth(threading.RLock())
+    _locked(h, h.record_valid, WED)
+    _locked(h, h.note_residual, WED)
+    _locked(h, h.record_failure, WED, "x")
+    assert h.snapshot()["cause"] == "residual" and _codes(h) == ["residual"]
+
+
+def test_an_ordinary_failure_has_the_record_cause():
+    h = PaperDDHealth(threading.RLock())
+    _locked(h, h.record_valid, WED)
+    _locked(h, h.record_failure, WED, "x")
+    assert h.snapshot()["cause"] == "record"
+
+
+def test_an_armed_restore_notice_fires_on_the_first_ok_only():
+    h = PaperDDHealth(threading.RLock())
+    _locked(h, h.arm_restore_notice)
+    _locked(h, h.record_valid, WED)
+    assert _codes(h) == ["restored"]
+    _locked(h, h.record_failure, WED, "x")
+    _locked(h, h.record_valid, WED)
+    assert _codes(h) == ["restored", "failed", "restored"]
+
+
+def test_an_unarmed_first_ok_is_not_notified_and_a_failure_disarms():
+    h = PaperDDHealth(threading.RLock())
+    _locked(h, h.record_valid, WED)
+    assert _codes(h) == []
+    h2 = PaperDDHealth(threading.RLock())
+    _locked(h2, h2.arm_restore_notice)
+    _locked(h2, h2.record_failure, WED, "x")
+    _locked(h2, h2.record_valid, WED)
+    assert _codes(h2) == ["failed", "restored"]

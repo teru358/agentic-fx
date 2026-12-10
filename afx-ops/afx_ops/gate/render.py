@@ -454,6 +454,9 @@ PAPER_ACCOUNT_RECORD_COMPONENT = "paper_account_record"
 PAPER_ACCOUNT_RECORD_TEXTS = {
     "failed": ("口座記録の故障 (DD 記録を含む) を検出しました。新規の注文と指値約定を止めています "
                "(決済・取消・exits は続けています)。回復すれば自動で再開します。"),
+    "residual": ("口座記録の故障 (DD 記録を含む) を検出しました。未確定の書込みが接続に残っています。新規の注文と指値約定に加え、"
+                 "exits・強制決済も止まっている可能性があります。SSH の端末から `afx ctl status` で保有 position を"
+                 "確認してください。"),
     "restored": "口座記録の故障 (DD 記録を含む) から回復しました。新規の注文と指値約定を再開しました。",
 }
 

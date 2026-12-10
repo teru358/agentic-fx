@@ -465,3 +465,43 @@ def test_legacy_latched_drawdown_account_converges_then_first_mtm_yields_release
     _sweep(rig)
     assert _kill_events(rig.conn) == [("latched", 1), ("released", 1)]
     assert [e["generation"] for e in _trip_events(rig.conn)] == [trips[0]["id"]]
+
+
+# ------------------------------------------------ 起動をまたぐ回復の通知
+
+def _restart_rig(ops_env, rig):
+    health = PaperDDHealth(threading.RLock())
+    service = ops_env.service(state_store=rig.state, paper_dd_health=health)
+    return SimpleNamespace(env=ops_env, clock=rig.clock, state=rig.state, lock=health._lock,
+                           health=health, service=service, conn=ops_env.conn)
+
+
+@pytest.mark.parametrize("last", ["failed", "residual"])
+def test_a_restart_after_an_unrestored_failure_notifies_restored_at_the_first_ok(ops_env, rig, last):
+    with rig.lock:
+        (rig.health.record_failure if last == "failed" else rig.health.note_residual)(
+            *((T0, "x") if last == "failed" else (T0,)))
+    _sweep(rig)
+    assert _health_events(rig.conn) == [last]
+    fresh = _restart_rig(ops_env, rig)
+    _ok(fresh, T0 + timedelta(minutes=1))
+    _sweep(fresh)
+    assert _health_events(fresh.conn) == [last, "restored"]
+    _ok(fresh, T0 + timedelta(minutes=2))
+    _sweep(fresh)
+    assert _health_events(fresh.conn) == [last, "restored"]
+
+
+def test_a_restart_after_a_restored_or_without_any_event_stays_silent(ops_env, rig):
+    fresh = _restart_rig(ops_env, rig)
+    _ok(fresh, T0)
+    _sweep(fresh)
+    assert _health_events(fresh.conn) == []
+    _fail(fresh, T0 + timedelta(minutes=1))
+    _ok(fresh, T0 + timedelta(minutes=2))
+    _sweep(fresh)
+    assert _health_events(fresh.conn) == ["failed", "restored"]
+    again = _restart_rig(ops_env, fresh)
+    _ok(again, T0 + timedelta(minutes=3))
+    _sweep(again)
+    assert _health_events(again.conn) == ["failed", "restored"]

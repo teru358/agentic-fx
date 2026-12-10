@@ -222,3 +222,12 @@ def test_the_cut_warning_words_differ_for_an_untrusted_ledger_and_a_threshold_ex
     html = status_html(paper_dd=block)
     assert "集計を信用できない" in html and "閾値の3倍を超過" not in html
     assert "<dt>invalid_rows" in html
+
+
+def test_status_shows_the_failure_cause_of_the_account_record():
+    block = copy.deepcopy(BLOCK)
+    block["account_record"] = {"state": "failed", "since": "2026-11-18T01:00:00+00:00",
+                               "failures": 0, "last_reason": "transaction_residual",
+                               "cause": "residual"}
+    html = status_html(paper_dd=block)
+    assert "<dt>cause</dt>" in html and "residual" in html
