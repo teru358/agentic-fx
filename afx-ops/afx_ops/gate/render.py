@@ -447,6 +447,17 @@ DATA_FEED_REQUEST_TEXT = "再開要求を記録しました。次の開場中の
 DATA_FEED_LEGACY_REQUEST_TEXT = "データ取得の再開を要求しました。"
 
 
+PAPER_DD_TRIPPED_TEXT = (
+    "paper の DD 作動を記録しました ({label})。記録のみで、取引は続けています。"
+    "操作は不要です。live なら新規の約定を止めていた地点で、HWM を付け直しました。")
+PAPER_ACCOUNT_RECORD_COMPONENT = "paper_account_record"
+PAPER_ACCOUNT_RECORD_TEXTS = {
+    "failed": ("口座記録の故障 (DD 記録を含む) を検出しました。新規の注文と指値約定を止めています "
+               "(決済・取消・exits は続けています)。回復すれば自動で再開します。"),
+    "restored": "口座記録の故障 (DD 記録を含む) から回復しました。新規の注文と指値約定を再開しました。",
+}
+
+
 def _data_feed_event_text(state: str, generation: object) -> str | None:
     """data_feed の guard 通知の固定本文。受付は generation が無ければ結果を約束しない互換本文。"""
     if state == "resume_requested":
@@ -483,12 +494,18 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
         if guard == "kill_switch" and state in {"latched", "released"}:
             text, generation = ("kill switch が作動しました" if state == "latched" else "kill switch が解除されました"), _event_integer(payload.get("generation"), limit=integer_limit)
             return text + (f" (世代 {generation})" if generation is not None else "") + "。"
+        if guard == "paper_dd" and state == "tripped":
+            trip = _event_integer(payload.get("generation"), limit=integer_limit)
+            return PAPER_DD_TRIPPED_TEXT.format(
+                label=f"作動 #{trip}" if trip is not None else "作動")
         if guard == "data_feed":
             text = _data_feed_event_text(state, payload.get("generation"))
             if text is not None: return text
         return f"ガード {escape_discord(guard)} の状態が {escape_discord(state)} になりました。"
     if code == "service_health_changed":
         component, health = _event_value(payload.get("component_code")), _event_value(payload.get("health_code"))
+        if component == PAPER_ACCOUNT_RECORD_COMPONENT and health in PAPER_ACCOUNT_RECORD_TEXTS:
+            return PAPER_ACCOUNT_RECORD_TEXTS[health]
         return _generic_event(payload) if component is None or health is None else f"{escape_discord(component)} の健全性が {escape_discord(health)} になりました。"
     if code == "ops_request_terminal":
         endpoint, result = _event_value(payload.get("endpoint_code")), _event_value(payload.get("result_code"))

@@ -50,6 +50,7 @@ from .contracts import (ACTOR_PRINCIPALS, IMPROVE_RUNS_DEFAULT_LIMIT,
                         IMPROVE_RUNS_MAX_LIMIT, PRINCIPAL_SCOPES, Caller, ErrorCode, OpsError,
                         Principal, Scope, ShellCaller, assert_authorized,
                         validate_asserted_actor)
+from . import events as events_mod
 from .events import EventSchemaError, EventStore
 from . import performance_view, rebase_service
 from .rebase_accounting import RebaseOutcomeUnknown, apply_rebase
@@ -730,7 +731,8 @@ class OpsService:
                  settings=None, activity_log=None,
                  improve_reports_dir: Path | None = None,
                  rebase: RebaseWiring | None = None,
-                 datafeed_notices: bool = False) -> None:
+                 datafeed_notices: bool = False,
+                 paper_dd_health=None) -> None:
         self.stop_event = stop_event or threading.Event()
         self._owns_decide_conn = decide_conn is None
         raw_decide = decide_conn if decide_conn is not None else self._open_peer(conn)
@@ -782,6 +784,7 @@ class OpsService:
         self._improve_reports_dir = improve_reports_dir
         self._settings = settings
         self._rebase = rebase
+        self._paper_dd_health = paper_dd_health
         self._activity_log = activity_log
         self.jobs = JobRegistry(monotonic=monotonic)
         self._ops_lock = threading.RLock()
@@ -2082,6 +2085,52 @@ class OpsService:
             self._finish_notices(notices)
         return emitted
 
+    @staticmethod
+    def _utc_or_none(value: object) -> datetime | None:
+        return _parse_utc(value)
+
+    def _paper_dd_trip_notices_in_lane(self) -> None:
+        """台帳の作動のうち event が無いものを、古い順に 1 件ずつ 1 つの txn で出す。
+
+        存在確認と INSERT は BEGIN IMMEDIATE の中。失敗は未通知のまま次の sweep で再試行する。
+        台帳は更新しない (通知済みかどうかは event 側で判定する)。"""
+        if not self._lane_owned():
+            raise GuardLaneNotHeld()
+        for trip_id, tripped_at in events_mod.unnotified_paper_dd_trips(self._conn):
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                if not events_mod.paper_dd_trip_event_exists(self._conn, trip_id):
+                    self.events.insert(
+                        "guard_state_changed", "instance",
+                        {"guard_kind": events_mod.PAPER_DD_GUARD_KIND, "state": "tripped",
+                         "generation": trip_id},
+                        not_before=self._utc_or_none(tripped_at))
+                self._conn.commit()
+            except Exception:  # noqa: BLE001 -- 通知の失敗で取引・他の通知を止めない
+                with contextlib.suppress(Exception):
+                    self._conn.rollback()
+                _log.warning("paper_dd_notice_deferred")
+                return
+
+    def _paper_dd_health_notices_in_lane(self) -> None:
+        """口座記録の故障・回復の遷移を古い順に event にする。
+
+        保存できた分だけ消費し、失敗した遷移は残して次の sweep で再試行する
+        (口座 health と取引可否には触れない)。"""
+        health = self._paper_dd_health
+        if health is None:
+            return
+        for pending in health.pending_events():
+            event_id = self.events.emit_best_effort(
+                "service_health_changed", "instance",
+                {"component_code": events_mod.PAPER_ACCOUNT_RECORD_COMPONENT,
+                 "health_code": pending["code"]},
+                not_before=self._utc_or_none(pending["at"]))
+            if event_id is None:
+                _log.warning("paper_dd_notice_deferred")
+                return
+            health.ack_event(pending["seq"])
+
     def _datafeed_notices_in_lane(self) -> None:
         """データの停止・再開待ちの記録を event にする。最初の 1 回 (起動) は先に補完する。
 
@@ -2125,6 +2174,12 @@ class OpsService:
                     _log.warning("guard_notice_deferred")
                 if self._datafeed_notices:
                     self._datafeed_notices_in_lane()
+                for step in (self._paper_dd_trip_notices_in_lane,
+                             self._paper_dd_health_notices_in_lane):
+                    try:
+                        step()
+                    except Exception:  # noqa: BLE001
+                        _log.warning("paper_dd_notice_deferred")
         except OpsError:
             _log.warning("guard_notice_deferred")
             return  # lane が空かなかった。次の周期に回す

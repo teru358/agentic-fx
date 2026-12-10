@@ -8,6 +8,7 @@ from __future__ import annotations
 import enum
 import math
 import sqlite3
+import threading
 
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.store import snapshots
@@ -121,6 +122,12 @@ REASON_RECORD_FAILED = "口座記録の故障 (DD 記録を含む)"
 REASON_UNVERIFIED = "起動後の口座確認待ち"
 REASON_TRANSACTION_RESIDUAL = "transaction_residual"
 
+# 通知 (service_health_changed) の対象になる遷移。unverified→ok と failed→failed は出さない。
+_NOTIFIED = {(HEALTH_UNVERIFIED, HEALTH_FAILED): "failed",
+             (HEALTH_OK, HEALTH_FAILED): "failed",
+             (HEALTH_FAILED, HEALTH_OK): "restored"}
+_PENDING_EVENTS_MAX = 64
+
 
 class PaperDDHealth:
     """MTM と作動の記録が確定できているかの状態 (RECORD_ONLY 専用)。
@@ -137,6 +144,11 @@ class PaperDDHealth:
         self._failures = 0
         self._last_reason: str | None = None
         self._history: list[dict] = []
+        # 未配送の通知対象の遷移 (古い順)。配送側 (core_lock の外) が読むので専用の
+        # lock で守る。保存に失敗した分は残して再試行し、溢れたら古い方から捨てる。
+        self._pending_lock = threading.Lock()
+        self._pending_events: list[dict] = []
+        self._event_seq = 0
         self._snap = self._build_snapshot()
 
     def _assert_owned(self) -> None:
@@ -151,6 +163,14 @@ class PaperDDHealth:
             return False
         self._history.append({"at": None if now is None else now.isoformat(),
                               "from": self._state, "to": to})
+        code = _NOTIFIED.get((self._state, to))
+        if code is not None:
+            with self._pending_lock:
+                self._event_seq += 1
+                self._pending_events.append(
+                    {"seq": self._event_seq, "code": code,
+                     "at": None if now is None else now.isoformat()})
+                del self._pending_events[:-_PENDING_EVENTS_MAX]
         self._state = to
         return True
 
@@ -208,3 +228,13 @@ class PaperDDHealth:
     def history(self) -> list[dict]:
         self._assert_owned()
         return list(self._history)
+
+    def pending_events(self) -> list[dict]:
+        """通知の配送側が読む未配送の遷移 (古い順、seq・code・at)。lock を取らない側から呼ぶ。"""
+        with self._pending_lock:
+            return [dict(e) for e in self._pending_events]
+
+    def ack_event(self, seq: int) -> None:
+        """配送できた遷移を消費済みにする (それ以前の分も含む)。"""
+        with self._pending_lock:
+            self._pending_events = [e for e in self._pending_events if e["seq"] > seq]

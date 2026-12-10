@@ -224,3 +224,31 @@ def test_data_feed_guard_sentences_carry_no_amounts_counts_or_durations():
     for text in [*_DATA_FEED_SENTENCES.values()]:
         assert not any(ch.isdigit() for ch in text) and "%" not in text
         assert len(text) <= 600
+
+
+def test_paper_dd_trip_text_names_the_ledger_id_and_carries_no_percentage():
+    rendered = render_event(_event("guard_state_changed", {
+        "guard_kind": "paper_dd", "state": "tripped", "generation": 7})).content
+    assert rendered == ("paper の DD 作動を記録しました (作動 #7)。記録のみで、取引は続けています。"
+                        "操作は不要です。live なら新規の約定を止めていた地点で、HWM を付け直しました。")
+    assert "%" not in rendered and "kill switch" not in rendered
+
+
+def test_paper_dd_trip_text_without_a_usable_id_omits_the_number():
+    rendered = render_event(_event("guard_state_changed", {
+        "guard_kind": "paper_dd", "state": "tripped", "generation": int("9" * 19)})).content
+    assert rendered.startswith("paper の DD 作動を記録しました (作動)。")
+
+
+@pytest.mark.parametrize("health", ["failed", "restored"])
+def test_paper_account_record_health_text_uses_the_fault_word(health):
+    rendered = render_event(_event("service_health_changed", {
+        "component_code": "paper_account_record", "health_code": health})).content
+    assert "口座記録の故障 (DD 記録を含む)" in rendered
+    assert "paper_account_record" not in rendered
+
+
+def test_other_service_health_events_keep_the_generic_sentence():
+    rendered = render_event(_event("service_health_changed", {
+        "component_code": "trade_event_sink", "health_code": "degraded"})).content
+    assert rendered == r"trade\_event\_sink の健全性が degraded になりました。"

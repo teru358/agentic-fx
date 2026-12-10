@@ -1971,7 +1971,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             trade_event_sink=trade_sink, ingest=ingest, admission=admission,
             econ_health=econ_health, capacity_reader=capacity_reader,
             econ_status_cache=econ_status_cache, core_lock=core_lock, broker=broker,
-            archive_usage=archive_usage)
+            archive_usage=archive_usage, paper_dd_health=paper_dd_health)
         # 親専有の日次 report。市場の当日 close 後に 1 回、起動時は当日分が無ければ 1 回
         # (scheduler が呼ぶ。生成側が取引日で一意にする)。
         scheduler.register_daily_report(econ_signal_report.make_daily_report_callback(
@@ -2222,7 +2222,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        outage, trade_event_sink=None, ingest=None,
                        admission=None, econ_health=None,
                        capacity_reader=None, econ_status_cache=None,
-                       core_lock=None, broker=None,
+                       core_lock=None, broker=None, paper_dd_health=None,
                        archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
@@ -2339,7 +2339,8 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         policy_path=directives_path(root), state_store=state,
         status_provider=status_provider, log_path=root / "logs" / "agentic.log",
         activity_path=root / "logs" / "activity.log", data_resume=data_resume,
-        datafeed_notices=True, ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
+        datafeed_notices=True, paper_dd_health=paper_dd_health,
+        ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
         improve_reports_dir=root / "data" / "improve_reports",
         # HWM の付け直しだけが使う依存。core_lock か broker が無ければ付け直しだけ使えない。
