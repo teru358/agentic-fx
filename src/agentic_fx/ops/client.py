@@ -51,7 +51,7 @@ from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
-from . import base_view, bot_health, change_limits, keys, rebase_view, redactor
+from . import base_view, bot_health, change_limits, keys, paper_dd_view, rebase_view, redactor
 from .contracts import IMPROVE_RUNS_DEFAULT_LIMIT, IMPROVE_RUNS_MAX_LIMIT, Principal
 from .events import EventCursor, EventPage
 from .tail import ACTIVITY_CATEGORIES
@@ -810,7 +810,10 @@ def _admission_line(data: dict) -> str | None:
 def format_status(data: dict) -> str:
     tz = _tz_of(data)
     kill = data.get("kill_switch") if isinstance(data.get("kill_switch"), dict) else {}
-    if kill.get("latched") is True:
+    record_only = kill.get("record_only") is True
+    if record_only:
+        ks = paper_dd_view.KILL_SWITCH_WORD
+    elif kill.get("latched") is True:
         ks = (f"LATCHED gen={_ident(kill.get('generation'))} "
               f"since={_when(kill.get('latched_at'), tz)} "
               "(`afx ctl killswitch reset` で解除手順を表示)")
@@ -827,9 +830,15 @@ def format_status(data: dict) -> str:
              f"残高: {_num(data.get('balance'))} / エクイティ: {_num(data.get('equity'))}",
              f"アクティブ orders: {_num(orders.get('active'))}",
              f"直近 mission: {last}"]
-    if kill.get("reconcile_required") is True:
+    if record_only:
+        lines.extend(paper_dd_view.leftover_lines(
+            kill.get("latched") is True, kill.get("reconcile_required") is True))
+    elif kill.get("reconcile_required") is True:
         lines.append("kill switch: 解除の途中で止まった印あり "
                      "(`afx ctl --as approver killswitch reconcile` で確認)")
+    if record_only:
+        lines.extend(paper_dd_view.status_lines(
+            data.get("paper_dd"), lambda value: _when(value, tz)))
     health = data.get("health") if isinstance(data.get("health"), dict) else {}
     if health.get("latched") is True:
         lines.append(f"health: LATCHED (failures {_num(health.get('failures'))})")

@@ -1,7 +1,7 @@
 ---
 id: rd-b8-paper-dd-record-only
 title: paper DD の記録専用化と解除整理
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 保守
 opened: 2026-12-05
@@ -10,7 +10,7 @@ related: []
 ---
 # [rd-b8-paper-dd-record-only] paper DD の記録専用化と解除整理
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+**状態**: 実装中 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -46,3 +46,5 @@ related: []
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-10: 状態: 実装中 — 前半 A01 の設計 C5 (2026-12-08 承認、検知は MTM で新 snapshot を保存した tick、replay は LATCH のまま) の資金保護の核を実装: paper は DD・ラッチで新規・約定を止めず、MTM の transaction 内で作動を台帳 paper_dd_trips に記録し HWM を付け直す。口座記録の故障状態 (起動直後は未検証で新規・約定を保留)、rollback 失敗で残った transaction の接続の commit を SQLite の authorizer で拒否、起動時に旧ラッチと marker を収束。codex 4 周・/code-review high・変異 143 件 (生存は同値のみ) で閉鎖。通知・表示・文書と D01/C05/C02/D07/C04 は残り
+- 2026-12-10: 状態: 実装中 — 前半 A01 の通知と表示・文書を入れ、main に merge。通知: paper の作動を guard_state_changed で、口座記録の故障・回復・未確定の書込みの残存を service_health_changed で出す (再起動をまたぐ回復も通知)。表示: status と web は記録のみを旧ラッチより優先し、累積 cut が閾値の 3 倍を超えるか集計に非有限値があれば警告、資金推移の最大 DD は入出金を繰り越した高値で出す。codex 3 周・/code-review high・ローカル LLM 3 本 (test の穴 9 件を補完)・全束判定で閉鎖。残りは D01・C05・C02・D07・C04

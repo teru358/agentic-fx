@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.activity import ActivityLog
 from agentic_fx.config import load_settings
 from agentic_fx.core.accounting import record_snapshot
@@ -51,7 +52,7 @@ def _loop(tmp_path, results, healthy=True, monotonic_fn=None, conn=None):
         return ConversionRate(value=1.0, from_ccy=ccy, to_ccy=account_ccy,
                               leg_ts=(now,))
 
-    executor = Executor(
+    executor = Executor(dd_policy=DDPolicy.LATCH,
         conn=conn, broker=broker, settings=SETTINGS,
         state_store=StateStore(tmp_path / "s.json"),
         activity=ActivityLog(tmp_path / "a.log"),

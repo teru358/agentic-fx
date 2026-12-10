@@ -18,6 +18,7 @@ from agentic_fx.core.contracts import (
 )
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker, compute_pnl
+from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, validate_policy
 from agentic_fx.core.risk_gate import GateContext, evaluate
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.store import intents as intents_store
@@ -206,14 +207,22 @@ class Executor:
     def __init__(self, *, conn: sqlite3.Connection, broker: PaperBroker,
                  settings: Settings, state_store: StateStore,
                  activity: ActivityLog, notifier: Notifier, clock: Clock,
+                 dd_policy: DDPolicy,
                  monotonic_fn: Callable[[], float] = time.monotonic,
                  quote_fn: Callable[[str], Quote],
                  spec_fn: Callable[[str], InstrumentSpec],
                  rate_fn: RateFn,
                  state_fn: Callable[[], str] = _always_ready,
+                 paper_dd_health: PaperDDHealth | None = None,
                  ) -> None:
         self.conn = conn
         self.broker = broker
+        self.dd_policy = validate_policy(dd_policy, broker)
+        if (self.dd_policy is DDPolicy.RECORD_ONLY) != (
+                paper_dd_health is not None):
+            raise ValueError(
+                "paper_dd_health は RECORD_ONLY のときだけ (必須) 渡す")
+        self.paper_dd_health = paper_dd_health
         self.settings = settings
         self.state = state_store
         self.activity = activity
@@ -538,6 +547,22 @@ class Executor:
                             ref_id=str(iid))
         return {"result": "rejected", "order_id": order_id, "reasons": reasons}
 
+    def _reject_if_dd_record_unhealthy(self, iid: int) -> dict | None:
+        """RECORD_ONLY で口座記録が未検証・故障のとき新規 open を止める (core_lock 保持中)。"""
+        health = self.paper_dd_health
+        if health is None:
+            return None
+        reason = health.check()
+        if reason is None:
+            return None
+        reasons = [f"{reason} (fail closed)"]
+        intents_store.set_gate_result(self.conn, iid, accepted=False,
+                                      reject_reason=reasons[0],
+                                      reject_category="risk_gate")
+        self.activity.write(Category.TRADE, "gate_rejected", reasons[0],
+                            ref_id=str(iid))
+        return {"result": "rejected", "order_id": None, "reasons": reasons}
+
     # ---- open -----------------------------------------------------------
 
     def _reject_if_not_tradable(self, intent: TradeIntent, iid: int) -> dict | None:
@@ -577,6 +602,9 @@ class Executor:
         # 新規成行 open (新規の drawdown/kill switch 判定を含む) を一切
         # 行わない。
         rejected = self._reject_if_data_not_ready(iid)
+        if rejected is not None:
+            return rejected
+        rejected = self._reject_if_dd_record_unhealthy(iid)
         if rejected is not None:
             return rejected
         account = accounting.current_account(self.conn, now)
@@ -621,7 +649,7 @@ class Executor:
             account_currency=self.settings.account_currency,
             quote_to_account=quote_to_account,
             base_to_account=base_to_account,
-            now=now)
+            now=now, dd_policy=self.dd_policy)
         return self._evaluate_and_execute_open(intent, iid, ctx)
 
     def _best_effort_record(self, kind: str, msg: str) -> None:
@@ -639,6 +667,9 @@ class Executor:
         """`_open`/`open_from_snapshot` の共有末尾 (判定ロジック不変—
         Global Constraints: risk_gate は diff ゼロ)。既存 `_open` の
         `result = evaluate(...)` 以降を逐語移動しただけ。"""
+        rejected = self._reject_if_dd_record_unhealthy(iid)
+        if rejected is not None:
+            return rejected
         result = evaluate(intent, ctx, self.settings.risk)
         if not result.accepted:
             intents_store.set_gate_result(self.conn, iid, accepted=False,
@@ -647,8 +678,9 @@ class Executor:
                                               "econ_window"
                                               if result.econ_window_rejected
                                               else "risk_gate"))
-            if any("kill switch" in r and "latched" not in r
-                   for r in result.reasons):
+            if self.dd_policy is DDPolicy.LATCH and any(
+                    "kill switch" in r and "latched" not in r
+                    for r in result.reasons):
                 try:
                     self.state.update(kill_switch_latched=True)
                 except DurabilityUncertain:
@@ -835,6 +867,9 @@ class Executor:
         rejected = self._reject_if_data_not_ready(iid)
         if rejected is not None:
             return rejected
+        rejected = self._reject_if_dd_record_unhealthy(iid)
+        if rejected is not None:
+            return rejected
         stale_reason = snapshot_age_exceeded(snapshot, now, max_snapshot_age_sec)
         if stale_reason is not None:
             reasons = [stale_reason]
@@ -919,7 +954,7 @@ class Executor:
             account_currency=self.settings.account_currency,
             quote_to_account=quote_to_account,
             base_to_account=base_to_account,
-            now=now,
+            now=now, dd_policy=self.dd_policy,
             econ_window_in_window=(econ_window[0]
                                    if econ_window is not None else None),
             econ_window_event_ids=(econ_window[1]

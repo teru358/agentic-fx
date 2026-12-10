@@ -44,6 +44,7 @@ from agentic_fx.core.executor import Executor
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
+from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, dd_policy_for
 from agentic_fx.core.scheduler import TICK_INTERVAL_SEC, Scheduler
 from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
 from agentic_fx.core.supervisor import MissionSupervisor, SubmitResult
@@ -1283,6 +1284,28 @@ def _assumed_spread_pips(settings, pair: str) -> float:
     return rule.assumed_spread_pips if rule else 0.0
 
 
+def _settle_legacy_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
+    """起動時の kill switch の状態を方針に合わせて整える。
+
+    RECORD_ONLY (paper) は DD でラッチしないので、旧版が残したラッチと
+    解除途中の印を片付ける (読取・保存・marker 削除の失敗は起動エラー)。
+    それ以外 (LATCH) は何も収束させず、印が残っていれば reconcile を案内する。
+    """
+    if dd_policy is DDPolicy.RECORD_ONLY:
+        was_latched, had_marker = state.clear_for_record_only()
+        if was_latched or had_marker:
+            activity.write(
+                Category.SYSTEM, "paper_dd_legacy_latch_cleared",
+                "paper の DD は記録のみ — 旧版のラッチを解除しました "
+                f"(ラッチ: {'有' if was_latched else '無'}、"
+                f"解除途中の印: {'有' if had_marker else '無'})")
+    elif state.reconcile_marker() is not None:
+        activity.write(
+            Category.SYSTEM, "kill_switch_reconcile_required",
+            "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
+            "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
+
+
 def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
               clock: Clock | None = None, quote_fn=None, spec_fn=None,
               bars_fn=None, embedding_fn=None,
@@ -1350,13 +1373,15 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     trade_token = None
 
     try:
-        if state.reconcile_marker() is not None:
-            activity.write(
-                Category.SYSTEM, "kill_switch_reconcile_required",
-                "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-                "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
         conn_core = connect(root / "data" / "agentic.db")
         init_db(conn_core, root=root)
+        # broker の種類から DD の方針を 1 回だけ決める (以後の配線はこの値を渡す)。
+        broker = PaperBroker(conn_core, settings, clock)
+        dd_policy = dd_policy_for(broker)
+        core_lock = core_lock_factory()
+        paper_dd_health = (PaperDDHealth(core_lock)
+                           if dd_policy is DDPolicy.RECORD_ONLY else None)
+        _settle_legacy_kill_switch(state, activity, dd_policy)
         # instance lock を持ったまま、最初の tick より前に時刻規則の切替を判定する。
         time_cutover.ensure_cutover(conn_core, now=clock.now(), activity=activity)
         conn_signal = connect(root / "data" / "agentic.db")
@@ -1464,7 +1489,6 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                  lock_timeout_sec=settings.worker.rpc_timeout_sec)
         collector = NewsCollector(conn_core, rag, activity, clock,
                                   timeout_sec=settings.worker.data_hook_timeout_sec)
-        broker = PaperBroker(conn_core, settings, clock)
         notifier = Notifier(enabled=settings.discord.enabled,
                             webhook_url=os.environ.get("DISCORD_WEBHOOK_URL"))
         # `outage` (OutageStateMachine) はこの後で構築される (hard_keys が
@@ -1474,6 +1498,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         executor = Executor(conn=conn_core, broker=broker, settings=settings,
                             state_store=state, activity=activity,
                             notifier=notifier, clock=clock,
+                            dd_policy=dd_policy,
+                            paper_dd_health=paper_dd_health,
                             quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn,
                             state_fn=lambda: outage.state)
 
@@ -1589,7 +1615,6 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # 上書き 3: MissionWatch は 1 インスタンスを trade_loop / reflection に共有注入
         mission_watch = MissionWatch()
 
-        core_lock = core_lock_factory()
 
         # プラン 8 (Task 15, レビュー反映1回目 裁定書 F-6/CR-5): TradeLoop の
         # provider は healthcheck 専用 (lock 外で呼ばれる) — 書込可能な
@@ -1883,7 +1908,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
 
         scheduler = Scheduler(conn=conn_core, executor=executor,
                               settings=settings, state_store=state,
-                              activity=activity,
+                              activity=activity, dd_policy=dd_policy,
+                              paper_dd_health=paper_dd_health,
                               bars_fn=bars_fn if supplied_provider else db_latest_1m_bar,
                               on_trade_mission=on_trade_mission,
                               on_news_cycle=collector.collect,
@@ -1945,7 +1971,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             trade_event_sink=trade_sink, ingest=ingest, admission=admission,
             econ_health=econ_health, capacity_reader=capacity_reader,
             econ_status_cache=econ_status_cache, core_lock=core_lock, broker=broker,
-            archive_usage=archive_usage)
+            archive_usage=archive_usage, paper_dd_health=paper_dd_health)
         # 親専有の日次 report。市場の当日 close 後に 1 回、起動時は当日分が無ければ 1 回
         # (scheduler が呼ぶ。生成側が取引日で一意にする)。
         scheduler.register_daily_report(econ_signal_report.make_daily_report_callback(
@@ -2196,7 +2222,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        outage, trade_event_sink=None, ingest=None,
                        admission=None, econ_health=None,
                        capacity_reader=None, econ_status_cache=None,
-                       core_lock=None, broker=None,
+                       core_lock=None, broker=None, paper_dd_health=None,
                        archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
@@ -2313,7 +2339,8 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         policy_path=directives_path(root), state_store=state,
         status_provider=status_provider, log_path=root / "logs" / "agentic.log",
         activity_path=root / "logs" / "activity.log", data_resume=data_resume,
-        datafeed_notices=True, ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
+        datafeed_notices=True, paper_dd_health=paper_dd_health,
+        ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
         improve_reports_dir=root / "data" / "improve_reports",
         # HWM の付け直しだけが使う依存。core_lock か broker が無ければ付け直しだけ使えない。
@@ -2557,7 +2584,12 @@ def _scheduler_tick_body(app: App) -> None:
             # 必ずこの tick の commit 直後の watermark を使って判定される。
             # ingest 側の例外はここでも握って activity に書き、
             # scheduler.tick() は資金保護のため必ず走らせる。
-            if app.ingest is not None and ingest_result is not None:
+            # 接続に未確定の書込みが残っていれば、ingest の commit・outage の観測の
+            # 前に片付ける。片付かない間はそれらをこの接続で走らせない。
+            settle = getattr(app.scheduler, "settle_residual", None)
+            connection_clean = settle is None or settle(now)
+            if (connection_clean and app.ingest is not None
+                    and ingest_result is not None):
                 # prepare() が例外を投げた tick は、全 hard key が失敗した
                 # report に置き換えて observe まで進める (取得できなかった
                 # tick を「観測なし」で流すと、停止の判定が 1 tick 遅れる)。

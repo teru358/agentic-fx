@@ -4,6 +4,9 @@ from pathlib import Path
 
 import pytest
 
+import threading
+
+from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth
 from agentic_fx.activity import ActivityLog
 from agentic_fx.config import load_settings
 from agentic_fx.core import market_hours
@@ -62,9 +65,12 @@ def _default_rate_fn(ccy, account_ccy, now):
 class Env:
     def __init__(self, tmp_path, quote_fn=None, base=WED, news_fn=None,
                  econ_fn=None, rate_fn=None, seed_cron_bar=True,
-                 state_fn=None, signal_due_fn=None, on_signal_maintenance=None):
+                 state_fn=None, signal_due_fn=None, on_signal_maintenance=None,
+                 dd_policy=DDPolicy.LATCH, health_verified=True,
+                 conn_factory=None):
         from agentic_fx.core.notifier import Notifier
-        self.conn = connect(tmp_path / "t.db")
+        self.conn = (connect(tmp_path / "t.db") if conn_factory is None
+                     else connect(tmp_path / "t.db", factory=conn_factory))
         init_db(self.conn)
         record_snapshot(self.conn, now=base, balance=1_000_000, equity=1_000_000)
         self.state = StateStore(tmp_path / "state.json")
@@ -79,7 +85,14 @@ class Env:
         self._state_fn = state_fn
         self.base = base
         clock = FixedClock(base)
-        self.executor = Executor(
+        self.lock = threading.RLock()
+        self.health = (PaperDDHealth(self.lock)
+                       if dd_policy is DDPolicy.RECORD_ONLY else None)
+        if self.health is not None and health_verified:
+            with self.lock:
+                self.health.record_valid(base)
+        self.executor = Executor(dd_policy=dd_policy,
+            paper_dd_health=self.health,
             conn=self.conn, broker=PaperBroker(self.conn, SETTINGS, clock),
             settings=SETTINGS, state_store=self.state,
             activity=ActivityLog(tmp_path / "a.log"),
@@ -96,7 +109,8 @@ class Env:
             sched_kwargs["signal_due_fn"] = signal_due_fn
         if on_signal_maintenance is not None:
             sched_kwargs["on_signal_maintenance"] = self._signal_maintenance
-        self.sched = Scheduler(
+        self.sched = Scheduler(dd_policy=dd_policy,
+            paper_dd_health=self.health,
             conn=self.conn, executor=self.executor, settings=SETTINGS,
             state_store=self.state, activity=ActivityLog(tmp_path / "a.log"),
             bars_fn=lambda p: self.bars.get(p),
@@ -135,7 +149,8 @@ class Env:
              "expires_in": f"{hours}h", "stop_loss": sl, "take_profit": tp,
              "reasoning": "t"}, origin=Origin.SCHEDULER)
         mid = missions.start(self.conn, "trade", "local", "m", self.base)
-        return self.executor.handle_intent(it, mid)["order_id"]
+        with self.lock:
+            return self.executor.handle_intent(it, mid)["order_id"]
 
 
 def test_hourly_trade_mission(tmp_path):
@@ -408,6 +423,7 @@ def test_scheduler_requires_on_econ_cycle_without_default(tmp_path):
     kwargs = dict(
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=ActivityLog(tmp_path / "a.log"),
+        dd_policy=DDPolicy.LATCH,
         bars_fn=lambda p: None, on_trade_mission=lambda: None,
         on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
     assert Scheduler(**kwargs) is not None      # 完全な kwargs では構築できる
@@ -1233,7 +1249,7 @@ def test_snapshot_out_of_order_still_skips_whole_tick(tmp_path):
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
     assert "snapshot_out_of_order" in log
     assert "mark_to_market_error" not in log    # 広い except の側ではない
-    assert "ValueError" in log                  # safe_error_text 経由 (型名付き)
+    assert "SnapshotOutOfOrder" in log          # safe_error_text 経由 (型名付き)
 
 
 def test_exit_monitoring_continues_when_one_orders_bar_lookup_raises(tmp_path):

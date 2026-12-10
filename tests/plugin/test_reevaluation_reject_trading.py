@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.contracts import Origin, TradeIntent
 from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.supervisor import SubmitResult
@@ -218,7 +219,7 @@ def _scheduler_and_position(case: Case, tmp_path: Path):
     conn, loop, _runner, _ = _loop(tmp_path, [MissionResult("completed", ACCEPT, [])],
                                    conn=case.conn)
     bars: dict = {}
-    scheduler = Scheduler(
+    scheduler = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=conn, executor=loop.executor, settings=SETTINGS,
         state_store=StateStore(tmp_path / "scheduler.json"), activity=loop.activity,
         bars_fn=lambda pair: bars.get(pair),

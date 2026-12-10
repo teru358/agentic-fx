@@ -172,7 +172,8 @@ def test_funds_protection_continues_during_blocked_mission(tmp_path):
         acquired = app.core_lock.acquire(timeout=3.0)
         assert acquired, "Mission 実行中に core_lock を取得できなかった"
         try:
-            app.scheduler.tick(now + timedelta(minutes=1))
+            with app.core_lock:
+                app.scheduler.tick(now + timedelta(minutes=1))
         finally:
             app.core_lock.release()
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import load_settings
 from agentic_fx.core.accounting import record_snapshot
@@ -71,7 +72,7 @@ def _make_executor(tmp_path, *, quote_fn=None, spec_fn=None, rate_fn=None,
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     record_snapshot(conn, now=NOW, balance=1_000_000, equity=1_000_000)
-    return Executor(
+    return Executor(dd_policy=DDPolicy.LATCH,
         conn=conn,
         broker=broker or PaperBroker(conn, SETTINGS, FixedClock(NOW)),
         settings=SETTINGS, state_store=StateStore(tmp_path / "state.json"),

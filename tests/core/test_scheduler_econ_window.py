@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core import band_notice
 from agentic_fx.core.contracts import Bar
 from agentic_fx.core.econ_window import WindowSettings
@@ -238,7 +239,7 @@ def test_the_notice_is_written_once_per_order_and_survives_a_restart(tmp_path):
         _tick(env, WED + timedelta(minutes=minute))
     assert _log(env).count(EVENT) == 1
     # 同じ DB を引き継ぐ新しい scheduler (再起動) でも、同じ成分では書かない
-    fresh = Scheduler(
+    fresh = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: env.bars.get(p), on_trade_mission=env._trade,
@@ -550,7 +551,7 @@ def test_a_restart_does_not_repeat_the_same_trading_day(tmp_path):
     env = _report_env(tmp_path, calls)
     _run(env, env.sched.tick(WED))
     _run(env, env.sched.tick(WED + timedelta(minutes=1)))     # 終わった日の記録を書く
-    again = Scheduler(
+    again = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: None, on_trade_mission=env._trade,
@@ -660,7 +661,7 @@ def test_holiday_boundaries_do_not_fire_and_survive_a_restart(
     _run(env, env.sched.tick(holiday_eve + timedelta(minutes=1)))   # 記録を書く
     _run(env, env.sched.tick(holiday_night))                # 休場日の境界は数えない
     assert calls == [closed]
-    again = Scheduler(
+    again = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: None, on_trade_mission=env._trade,
@@ -754,7 +755,7 @@ def test_a_restart_before_the_marker_is_written_calls_the_day_again(tmp_path):
     env = _report_env(tmp_path, calls)
     _run(env, env.sched.tick(WED))
     assert alert_state.get(env.conn, alert_state.DAILY_REPORT_KEY) is None
-    again = Scheduler(
+    again = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: None, on_trade_mission=env._trade,

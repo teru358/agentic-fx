@@ -20,6 +20,7 @@ DEFAULT_RANGE = "30d"
 RANGE_LABELS = {"7d": "7 日", "30d": "30 日", "90d": "90 日", "all": "全期間"}
 
 MAX_MARKS = 20
+MAX_PAPER_DD_MARKS = 20   # 作動 (paper_dd) の印は他の印とは別枠 (daemon と同じ)
 # 資金推移の画面の合計と、印の表の部品の予算 (UTF-8 byte)
 PAGE_BUDGET_BYTES = 60 * 1024
 MARKS_BUDGET_BYTES = 7 * 1024
@@ -40,12 +41,16 @@ FILL_HOLD_NOTE = {
     "unknown": "状態を読めないため、止まっていないとは言えません",
     "stale": "最新の記録が古いため止まっています",
     "drawdown": "DD が作動の水準に届いています",
+    "account_record": "口座記録の故障 (DD 記録を含む) のため止まっています",
+    "account_unverified": "起動後の口座確認待ちのため止まっています (故障ではありません)",
     "none": "止める理由は見つかっていません",
 }
 MARK_KINDS = {"latched": ("✕", "作動"), "released": ("↑", "解除"),
               "rebase": ("▽", "HWM の付け直し"), "cashflow": ("◇", "入出金"),
-              "unknown_hwm_drop": ("△", "不明な HWM 下降")}
+              "unknown_hwm_drop": ("△", "不明な HWM 下降"),
+              "paper_dd": ("◆", "作動 (記録のみ)")}
 TIME_SOURCES = {"state": "今の状態の記録", "ledger": "付け直しの台帳", "event_ts": "通知の記録",
+                "trip_ledger": "作動の台帳",
                 "snapshot": "口座の記録"}
 MARK_HEADERS = ("種別", "位置", "実時刻", "記録時刻", "台帳の位置", "操作時刻", "世代", "出所")
 
@@ -181,7 +186,11 @@ def _supports_none(current: Mapping[str, object], tz: str) -> bool:
     """「止める理由なし」と出してよいのは、kill switch が解除と読め、最新記録が新鮮で、
     必要な 2 つの時刻が読め、応答の中の経過秒数・DD・equity が停止条件に反しないときだけ。
     欠ける・矛盾するなら不明に倒す。判定の作り直しはここまでで、以上は daemon を正とする。"""
-    if not (marks.classify_kill_switch(current.get("kill_switch")) == (marks.OK, "解除")
+    record_only = current.get("record_only") is True
+    ks_ok = (marks.OK, "記録のみ") if record_only else (marks.OK, "解除")
+    if record_only and _dict(current.get("account_record")).get("state") != "ok":
+        return False
+    if not (marks.classify_kill_switch(current.get("kill_switch")) == ks_ok
             and current.get("snapshot_freshness") == "fresh"
             and _time(current.get("snapshot_at"), tz) != UNKNOWN
             and _time(current.get("state_fetched_at"), tz) != UNKNOWN):
@@ -194,6 +203,8 @@ def _supports_none(current: Mapping[str, object], tz: str) -> bool:
     headroom = _number(current.get("headroom"))
     if None in (age, limit, dd, threshold, level, headroom):
         return False
+    if record_only:  # DD では止めないので、閾値との比較は条件に入れない
+        return age <= limit * 60 and level + headroom > 0
     return age <= limit * 60 and dd < threshold and level + headroom > 0
 
 
@@ -202,6 +213,7 @@ def _current(data: Mapping[str, object], tz: str) -> str:
     unit = _currency(data)
     suffix = f" {unit}" if unit else ""
     kill_switch = current.get("kill_switch")
+    record_only = current.get("record_only") is True
     generation = _dict(kill_switch).get("generation")
     raw_hold = current.get("fill_hold")
     contradicted = raw_hold == "none" and not _supports_none(current, tz)
@@ -222,8 +234,10 @@ def _current(data: Mapping[str, object], tz: str) -> str:
         ("新規の約定", hold),
         ("DD", _esc(_percent(current.get("dd_pct")))),
         ("閾値 (DD)", _esc(_percent(current.get("kill_pct")))),
-        ("作動の水準", money(current.get("kill_level"))),
-        ("余裕", money(current.get("headroom"))),
+        (("次の作動の水準", money(current.get("kill_level"))) if record_only
+         else ("作動の水準", money(current.get("kill_level")))),
+        (("次の作動まで", money(current.get("headroom"))) if record_only
+         else ("余裕", money(current.get("headroom")))),
         ("最新記録の鮮度", fresh),
         ("最新記録からの経過", _esc(_elapsed(current.get("snapshot_age_sec")))),
         ("世代", _count(generation)),
@@ -233,8 +247,13 @@ def _current(data: Mapping[str, object], tz: str) -> str:
         stale = "最新記録が古い場合は古い記録として扱います。"
     else:
         stale = f"{limit:g} 分を超えた最新記録は古い記録として扱います。"
-    notes = ("<p>余裕が正でも解除されたとは限りません。新規の約定が止まっているかどうかは"
-             "「新規の約定」の欄が示します。" + stale + "</p>")
+    if record_only:
+        notes = ("<p>paper は DD で取引を止めません。作動の水準に届くと作動を記録して HWM を付け直します"
+                 "(次の作動まで = equity と作動の水準の差)。新規の約定が止まっているかどうかは"
+                 "「新規の約定」の欄が示します。" + stale + "</p>")
+    else:
+        notes = ("<p>余裕が正でも解除されたとは限りません。新規の約定が止まっているかどうかは"
+                 "「新規の約定」の欄が示します。" + stale + "</p>")
     notice = (f"<p>状態の取得時刻: {_time(current.get('state_fetched_at'), tz)} / "
               f"最新記録の時刻: {_time(current.get('snapshot_at'), tz)}</p>"
               "<p>この画面は自動で更新しません。今の状態は再読み込みか Status 画面 (自動で更新) で"
@@ -260,13 +279,45 @@ def _stats(data: Mapping[str, object], tz: str) -> str:
     first, last = _time(stats.get("first_at"), tz), _time(stats.get("last_at"), tz)
     scope = UNKNOWN if first == last == UNKNOWN else f"{first} 〜 {last}"
     span = (f"<p>記録の範囲: {scope}" + (f" (単位: {_esc(unit)})" if unit else "") + "</p>")
-    peak, peak_at = _esc(_percent(stats.get("dd_max"))), _time(stats.get("dd_max_at"), tz)
-    if peak == UNKNOWN:
-        peak_text = UNKNOWN
-    else:
-        peak_text = f"{peak} ({peak_at})" if peak_at != UNKNOWN else f"{peak} (時刻は不明)"
-    drawdown = f"<p>最大 DD: {peak_text}</p>"
+    def peak_line(label: str, value: object, at: object) -> str:
+        peak, peak_at = _esc(_percent(value)), _time(at, tz)
+        if peak == UNKNOWN:
+            peak_text = UNKNOWN
+        else:
+            peak_text = f"{peak} ({peak_at})" if peak_at != UNKNOWN else f"{peak} (時刻は不明)"
+        return f"<p>{label}: {peak_text}</p>"
+    if "equity_dd_max" in stats:  # HWM の付け直しに依らない値と、HWM 基準の値を別のラベルで並べる
+        drawdown = (peak_line("最大 DD (equity の実高値から)", stats.get("equity_dd_max"),
+                              stats.get("equity_dd_max_at"))
+                    + peak_line("最大 DD (記録上の HWM 基準。HWM を付け直すと小さく出ます)",
+                                stats.get("dd_max"), stats.get("dd_max_at")))
+    else:  # 旧 daemon
+        drawdown = peak_line("最大 DD", stats.get("dd_max"), stats.get("dd_max_at"))
     return "<section><h2>数字で読む</h2>" + table + span + drawdown + "</section>"
+
+
+def _cuts(data: Mapping[str, object]) -> str:
+    """HWM の cut の累積。自動の作動と手動の付け直しの台帳を別枠で出し、合算は警告の判定だけ。
+    旧 daemon (cuts が無い) では出さない。replay の ``kill_switch_latches`` とは別の欄。"""
+    if "cuts" not in data:
+        return ""
+    cuts = _dict(data.get("cuts"))
+    trips, manual, cumulative = (_dict(cuts.get(k)) for k in ("trips", "manual_rebases",
+                                                               "cumulative"))
+    rows = [("paper の作動 (自動、記録のみ)", trips), ("手動の HWM 付け直し", manual)]
+    body = "".join(
+        f"<tr><td>{_esc(label)}</td><td>{_count(item.get('count'))}</td>"
+        f"<td>{_esc(_percent(item.get('rate_sum')))}</td></tr>" for label, item in rows)
+    table = ('<table class="num"><thead><tr><th>台帳</th><th>回数</th><th>各回率の合計</th></tr>'
+             "</thead><tbody>" + body + "</tbody></table>")
+    verdict = marks.render_verdict(marks.classify_cut_warning(
+        {"cumulative": cumulative} if cumulative else None))
+    total = (f"<p>累積 cut 率 (2 つの台帳の合計): {_esc(_percent(cumulative.get('rate_sum')))} / "
+             f"警告の水準 (今の閾値の 3 倍): {_esc(_percent(cumulative.get('limit_pct')))} {verdict}</p>")
+    note = ("<p>累積の警告は止めません。各回率は閾値に近いので、3〜4 回目以降は警告が出続けるのが"
+            "通常です。paper の作動の回数は replay (backtest) の kill_switch_latches とは規則が"
+            "違うので比較しません。</p>")
+    return "<section><h2>HWM の cut の累積</h2>" + table + total + note + "</section>"
 
 
 # --- 印の表 ------------------------------------------------------------------------------
@@ -299,10 +350,18 @@ def _mark_items(data: Mapping[str, object]) -> list[dict]:
     return [item for item in raw if type(item) is dict] if type(raw) is list else []
 
 
-def _marks_section(data: Mapping[str, object], tz: str, *, table: bool = True) -> str:
+def _shown_marks(data: Mapping[str, object]) -> tuple[list[dict], int]:
+    """表と図に出す印と、この関数で省いた数。作動 (paper_dd) とそれ以外を別々の上限で切る。"""
     items = _mark_items(data)
-    shown = items[:MAX_MARKS]
-    omitted = len(items) - len(shown)
+    others = [m for m in items if m.get("kind") != "paper_dd"][:MAX_MARKS]
+    trips = [m for m in items if m.get("kind") == "paper_dd"][:MAX_PAPER_DD_MARKS]
+    keep = {id(m) for m in others} | {id(m) for m in trips}
+    shown = [m for m in items if id(m) in keep]
+    return shown, len(items) - len(shown)
+
+
+def _marks_section(data: Mapping[str, object], tz: str, *, table: bool = True) -> str:
+    shown, omitted = _shown_marks(data)
     daemon_omitted = data.get("marks_omitted")
     if type(daemon_omitted) is int and daemon_omitted > 0:
         omitted += daemon_omitted
@@ -329,7 +388,7 @@ def _figure(data: Mapping[str, object], tz: str, *, draw: bool = True) -> str:
     empty = "first_at" in stats and "last_at" in stats and stats["first_at"] is None \
         and stats["last_at"] is None
     if draw:
-        chart = svg.draw_equity(data, tz, _mark_items(data)[:MAX_MARKS])
+        chart = svg.draw_equity(data, tz, _shown_marks(data)[0])
     else:
         chart = svg.Chart("", None, (svg.NOTE_LINES_OVER,))
     if chart.svg:
@@ -370,6 +429,10 @@ def _notes(data: Mapping[str, object], tz: str) -> str:
         "event だけから分かる印は、作動 / 解除を記録した時刻です。通知の時刻を状態が変わった時刻とは"
         "断定しません",
     ]
+    if _dict(data.get("current")).get("record_only") is True:
+        items.append("◆ 作動 (記録のみ) は paper の DD 作動の地点です。止めずに記録して HWM を付け直した"
+                     "地点で、kill switch の作動 (✕) とは別です。HWM を付け直すので、記録上の HWM "
+                     "基準の DD は実際の下落より小さく出ます (equity の実高値からの最大 DD を併記)")
     return "<section><h2>注記</h2><ul>" + "".join(f"<li>{line}</li>" for line in items) + "</ul></section>"
 
 
@@ -391,10 +454,12 @@ def _render_equity(data: Mapping[str, object], range_key: str) -> bytes:
     head = "<p>paper の記録です</p>" + _warnings(data)
     current = _current(data, tz) + _range_links(tab, range_key)
     stats = _stats(data, tz)
+    cuts = _cuts(data)
     tail = _notes(data, tz)
 
     def build(figure: str, marks_part: str) -> bytes:
-        return render._document("Performance", head + current + figure + stats + marks_part + tail,
+        return render._document("Performance",
+                                head + current + figure + stats + cuts + marks_part + tail,
                                 tz, current=PATH, tabs=bar, refresh=False)
     figure = _figure(data, tz)
     document = build(figure, _marks_section(data, tz))
@@ -405,7 +470,7 @@ def _render_equity(data: Mapping[str, object], range_key: str) -> bytes:
     if len(document) <= PAGE_BUDGET_BYTES:
         return document
     return render._page("Performance", head + current + _figure(data, tz, draw=False) + stats
-                        + replaced + tail, tz, current=PATH, tabs=bar, refresh=False)
+                        + cuts + replaced + tail, tz, current=PATH, tabs=bar, refresh=False)
 
 
 # --- 戦略別 ------------------------------------------------------------------------------------

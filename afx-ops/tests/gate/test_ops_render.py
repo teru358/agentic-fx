@@ -224,3 +224,54 @@ def test_data_feed_guard_sentences_carry_no_amounts_counts_or_durations():
     for text in [*_DATA_FEED_SENTENCES.values()]:
         assert not any(ch.isdigit() for ch in text) and "%" not in text
         assert len(text) <= 600
+
+
+def test_paper_dd_trip_text_names_the_ledger_id_and_carries_no_percentage():
+    rendered = render_event(_event("guard_state_changed", {
+        "guard_kind": "paper_dd", "state": "tripped", "generation": 7})).content
+    assert rendered == ("paper の DD 作動を記録しました (作動 #7)。記録のみで、取引は続けています。"
+                        "操作は不要です。live なら新規の約定を止めていた地点で、HWM を付け直しました。")
+    assert "%" not in rendered and "kill switch" not in rendered
+
+
+@pytest.mark.parametrize("generation", [10**18, 2**63 - 1])
+def test_paper_dd_trip_text_shows_the_ledger_id_up_to_the_sqlite_maximum(generation):
+    rendered = render_event(_event("guard_state_changed", {
+        "guard_kind": "paper_dd", "state": "tripped", "generation": generation})).content
+    assert rendered.startswith(f"paper の DD 作動を記録しました (作動 #{generation})。")
+
+
+@pytest.mark.parametrize("generation", [2**63, int("9" * 19), 0])
+def test_paper_dd_trip_text_without_a_usable_id_omits_the_number(generation):
+    rendered = render_event(_event("guard_state_changed", {
+        "guard_kind": "paper_dd", "state": "tripped", "generation": generation})).content
+    assert rendered.startswith("paper の DD 作動を記録しました (作動)。")
+
+
+def test_paper_dd_trip_with_a_negative_id_is_rejected_before_rendering():
+    with pytest.raises(Exception):
+        render_event(_event("guard_state_changed", {
+            "guard_kind": "paper_dd", "state": "tripped", "generation": -1}))
+
+
+@pytest.mark.parametrize("health", ["failed", "residual", "restored"])
+def test_paper_account_record_health_text_uses_the_fault_word(health):
+    rendered = render_event(_event("service_health_changed", {
+        "component_code": "paper_account_record", "health_code": health})).content
+    assert "口座記録の故障 (DD 記録を含む)" in rendered
+    assert "paper_account_record" not in rendered
+
+
+def test_the_residual_text_says_exits_may_be_stopped_and_the_ordinary_one_keeps_exits():
+    def text(code):
+        return render_event(_event("service_health_changed", {
+            "component_code": "paper_account_record", "health_code": code})).content
+    assert "exits・強制決済も止まっている" in text("residual")
+    assert "続けています" not in text("residual")
+    assert "決済・取消・exits は続けています" in text("failed")
+
+
+def test_other_service_health_events_keep_the_generic_sentence():
+    rendered = render_event(_event("service_health_changed", {
+        "component_code": "trade_event_sink", "health_code": "degraded"})).content
+    assert rendered == r"trade\_event\_sink の健全性が degraded になりました。"

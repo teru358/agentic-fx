@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import logging
 import os
 import re
@@ -735,6 +736,28 @@ CREATE TRIGGER IF NOT EXISTS kill_switch_hwm_rebases_no_delete
 BEFORE DELETE ON kill_switch_hwm_rebases BEGIN
   SELECT RAISE(ABORT, 'kill_switch_hwm_rebases is append-only');
 END;
+CREATE TABLE IF NOT EXISTS paper_dd_trips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tripped_at TEXT NOT NULL,
+  source_snapshot_id INTEGER NOT NULL UNIQUE REFERENCES account_snapshots(id),
+  cut_snapshot_id INTEGER NOT NULL UNIQUE REFERENCES account_snapshots(id),
+  hwm_before REAL NOT NULL,
+  hwm_after REAL NOT NULL,
+  equity REAL NOT NULL,
+  balance REAL NOT NULL,
+  drawdown_pct REAL NOT NULL,
+  threshold_pct REAL NOT NULL,
+  cut REAL NOT NULL,
+  cut_pct REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS paper_dd_trips_no_update
+BEFORE UPDATE ON paper_dd_trips BEGIN
+  SELECT RAISE(ABORT, 'paper_dd_trips is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS paper_dd_trips_no_delete
+BEFORE DELETE ON paper_dd_trips BEGIN
+  SELECT RAISE(ABORT, 'paper_dd_trips is append-only');
+END;
 -- Task 12 Fix Round 1 (ユーザー裁定): snapshots.latest() の
 -- `ORDER BY ts DESC, id DESC LIMIT 1` が無索引で全表スキャンになり、tick
 -- 毎に呼ばれる実運用・バックテスト双方で行数に対し劣化する (O(n^2) 実測 —
@@ -1074,13 +1097,14 @@ TABLE_NAMES = frozenset({
     "improve_run_notices",
     "improve_run_summaries", "signal_decisions", "signal_shadow", "ohlcv_slice_sets", "ohlcv_slices",
     "ohlcv_slice_generations", "econ_reaction_keys", "econ_reaction_values",
-    "kill_switch_hwm_rebases",
+    "kill_switch_hwm_rebases", "paper_dd_trips",
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
 })
 
 
 HWM_REBASE_SOURCE = "manual_ks_rebase"
-SNAPSHOT_SOURCES = ("paper", HWM_REBASE_SOURCE)
+AUTO_DD_CUT_SOURCE = "auto_dd_cut"
+SNAPSHOT_SOURCES = ("paper", HWM_REBASE_SOURCE, AUTO_DD_CUT_SOURCE)
 
 
 def read_hwm_rebase_ledger(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -1091,7 +1115,146 @@ def read_hwm_rebase_ledger(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "LEFT JOIN account_snapshots s ON s.id=l.source_snapshot_id ORDER BY l.id").fetchall()
 
 
-def connect(db_path: Path, *, check_same_thread: bool = False) -> sqlite3.Connection:
+#: 累積 cut 率 (自動の作動と手動の付け直しの各回率の合計) の警告倍率 (今の閾値に対する)。
+#: 警告のみで、止めない・拒否しない。
+CUMULATIVE_CUT_WARNING_MULTIPLE = 3
+
+
+def read_cut_totals(conn: sqlite3.Connection) -> dict:
+    """HWM の cut の累積を 2 つの台帳から別々に読む (自動 = 作動の台帳、手動 = 付け直しの台帳)。
+
+    ``auto`` / ``manual`` は回数・幅の合計・各回率の合計 (有限な行だけ)。``invalid`` は幅か率が
+    有限な数でない行の数で、1 件でもあれば集計は信用できない (SQL の SUM は +inf と -inf を
+    NULL にして 0 に化けさせるので、行ごとに読む)。``last_trip`` は直近の作動 (無ければ None)。"""
+    def finite(value: object) -> bool:
+        return type(value) in (int, float) and math.isfinite(value)
+
+    def totals(table: str) -> dict:
+        rows = conn.execute(f"SELECT cut, cut_pct FROM {table}").fetchall()
+        good = [r for r in rows if finite(r[0]) and finite(r[1])]
+        return {"count": len(rows), "cut": sum(r[0] for r in good),
+                "cut_pct": sum(r[1] for r in good), "invalid": len(rows) - len(good)}
+    last = conn.execute(
+        "SELECT id, tripped_at, cut, cut_pct FROM paper_dd_trips "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    return {"auto": totals("paper_dd_trips"), "manual": totals("kill_switch_hwm_rebases"),
+            "last_trip": None if last is None else {
+                "id": last[0], "tripped_at": last[1],
+                "cut": last[2] if finite(last[2]) else None,
+                "cut_pct": last[3] if finite(last[3]) else None}}
+
+
+def cumulative_cut_warning(cut_pct_sum: float, threshold_pct: float) -> bool:
+    """累積率が今の閾値の 3 倍を厳密に超えたか (ちょうど 3 倍は警告なし)。
+    非有限は、判断できないので警告の側に倒す。"""
+    try:
+        limit = CUMULATIVE_CUT_WARNING_MULTIPLE * float(threshold_pct)
+        total = float(cut_pct_sum)
+    except (TypeError, ValueError):
+        return True
+    if not (math.isfinite(limit) and math.isfinite(total)):
+        return True
+    return total > limit
+
+
+class GuardedConnection(sqlite3.Connection):
+    """commit を一時的に拒否できる接続。
+
+    未確定の書込みが残った接続 (rollback に失敗した transaction) を、後続の
+    どの処理も確定させないために使う。拒否中は SQLite の authorizer で
+    ``COMMIT`` / ``END`` と ``RELEASE`` を prepare の層で拒否する (cursor 経由・
+    コメント付き・``isolation_level`` / ``autocommit`` の変更に伴う暗黙の確定も
+    止まる)。``commit()``・``with conn:``・``execute``・``executescript`` は
+    加えて ``sqlite3.OperationalError`` で拒否する。rollback と ROLLBACK TO は
+    guard 自体は拒否しない。``set_authorizer`` で利用者が入れた authorizer は
+    拒否中も合成して働き、その制約は rollback の SQL にも適用される。拒否が
+    立っていないときの挙動は素の接続と同じ。
+    """
+
+    _commit_block_reason: str | None = None
+    _user_authorizer = None
+
+    def _commit_guard_authorizer(self, action, arg1, arg2, database, trigger):
+        if ((action == sqlite3.SQLITE_TRANSACTION and arg1 == "COMMIT")
+                or (action == sqlite3.SQLITE_SAVEPOINT and arg1 == "RELEASE")):
+            return sqlite3.SQLITE_DENY
+        user = self._user_authorizer
+        if user is None:
+            return sqlite3.SQLITE_OK
+        return user(action, arg1, arg2, database, trigger)
+
+    def _install_authorizer(self) -> None:
+        if self._commit_block_reason is not None:
+            super().set_authorizer(self._commit_guard_authorizer)
+        else:
+            super().set_authorizer(self._user_authorizer)
+
+    def set_authorizer(self, authorizer_callback) -> None:
+        self._user_authorizer = authorizer_callback
+        self._install_authorizer()
+
+    def block_commit(self, reason: str) -> None:
+        self._commit_block_reason = reason
+        self._install_authorizer()
+
+    def unblock_commit(self) -> None:
+        self._commit_block_reason = None
+        self._install_authorizer()
+
+    @property
+    def commit_blocked(self) -> bool:
+        return self._commit_block_reason is not None
+
+    def _refuse_if_blocked(self) -> None:
+        if self._commit_block_reason is not None:
+            raise sqlite3.OperationalError(
+                f"commit refused: {self._commit_block_reason}")
+
+    # 属性の変更は暗黙の確定を試みたうえで値だけ変わるため、拒否中は変えさせない。
+    @property
+    def isolation_level(self):
+        return sqlite3.Connection.isolation_level.__get__(self)
+
+    @isolation_level.setter
+    def isolation_level(self, value) -> None:
+        self._refuse_if_blocked()
+        sqlite3.Connection.isolation_level.__set__(self, value)
+
+    if hasattr(sqlite3.Connection, "autocommit"):
+        @property
+        def autocommit(self):
+            return sqlite3.Connection.autocommit.__get__(self)
+
+        @autocommit.setter
+        def autocommit(self, value) -> None:
+            self._refuse_if_blocked()
+            sqlite3.Connection.autocommit.__set__(self, value)
+
+    def commit(self) -> None:
+        self._refuse_if_blocked()
+        super().commit()
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self._refuse_if_blocked()
+        return super().__exit__(exc_type, exc, tb)
+
+    def execute(self, sql, *args, **kwargs):
+        if self._commit_block_reason is None:
+            return super().execute(sql, *args, **kwargs)
+        if isinstance(sql, str) and sql.lstrip().upper().startswith(
+                ("COMMIT", "END")):
+            self._refuse_if_blocked()
+        return super().execute(sql, *args, **kwargs)
+
+    def executescript(self, sql_script):
+        self._refuse_if_blocked()
+        return super().executescript(sql_script)
+
+
+def connect(db_path: Path, *, check_same_thread: bool = False,
+            factory: type[sqlite3.Connection] = GuardedConnection
+            ) -> sqlite3.Connection:
     # プラン 8 B 束: signals.py の claim_oldest/requeue/reclaim_expired は
     # RETURNING 句に依存する (SQLite 3.35.0 = 2021-03-12 以降)。古い
     # SQLite では RETURNING が構文エラーになり、失敗の意味が分かりにくい
@@ -1102,7 +1265,8 @@ def connect(db_path: Path, *, check_same_thread: bool = False) -> sqlite3.Connec
             f"SQLite {sqlite3.sqlite_version} is too old (>= 3.35 required "
             "for signals.py RETURNING clauses)")
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
+    conn = sqlite3.connect(db_path, check_same_thread=check_same_thread,
+                           factory=factory)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")

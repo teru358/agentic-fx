@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.activity import ActivityLog
 from agentic_fx.config import load_settings
@@ -44,7 +45,7 @@ def test_full_paper_cycle(tmp_path):
     activity = ActivityLog(tmp_path / "activity.log")
     clock = FixedClock(WED)
     bars = {}
-    executor = Executor(conn=conn,
+    executor = Executor(dd_policy=DDPolicy.LATCH, conn=conn,
                         broker=PaperBroker(conn, SETTINGS, clock),
                         settings=SETTINGS, state_store=state,
                         activity=activity,
@@ -52,7 +53,7 @@ def test_full_paper_cycle(tmp_path):
                         clock=clock,
                         quote_fn=lambda p: Quote(p, 148.49, 148.51, WED, "t"),
                         spec_fn=lambda p: SPEC, rate_fn=_rate_fn)
-    sched = Scheduler(conn=conn, executor=executor, settings=SETTINGS,
+    sched = Scheduler(dd_policy=DDPolicy.LATCH, conn=conn, executor=executor, settings=SETTINGS,
                       state_store=state, activity=activity,
                       bars_fn=lambda p: bars.get(p),
                       on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),

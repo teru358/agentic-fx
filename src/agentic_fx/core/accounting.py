@@ -9,13 +9,35 @@ from agentic_fx.core.timeutil import as_utc
 from agentic_fx.store import snapshots
 
 
+class SnapshotOutOfOrder(ValueError):
+    """record_snapshot が時系列逆行の挿入を拒否した (時計異常)。"""
+
+
+def _refuse_commits_while_residual(conn: sqlite3.Connection) -> None:
+    """rollback できず未確定の書込みが残ったら、接続に commit を拒否させる。"""
+    block = getattr(conn, "block_commit", None)
+    if block is not None and conn.in_transaction:
+        block("transaction_residual")
+
+
 def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
                     equity: float, cashflow: float = 0.0,
-                    source: str = "paper") -> dict:
-    now = as_utc(now)
-    # read-modify-write を単一トランザクションで (HWM の巻き戻り防止)
-    conn.execute("BEGIN IMMEDIATE")
+                    source: str = "paper",
+                    paper_dd_threshold_pct: float | None = None) -> dict:
+    """口座 snapshot を 1 transaction で記録する。
+
+    ``paper_dd_threshold_pct`` を渡した呼び出し (paper の記録専用規則) は、
+    同じ transaction の中で DD 作動の判定と仮想 HWM の cut まで確定する。
+    その経路では時刻逆行 (``SnapshotOutOfOrder``) 以外の失敗をすべて
+    ``PaperDDRecordError`` に包み、transaction 全体を rollback する。
+    """
+    from agentic_fx.core import paper_dd
+
+    record_only = paper_dd_threshold_pct is not None
     try:
+        now = as_utc(now)
+        # read-modify-write を単一トランザクションで (HWM の巻き戻り防止)
+        conn.execute("BEGIN IMMEDIATE")
         prev = snapshots.latest(conn)
         if prev is not None:
             prev_ts = datetime.fromisoformat(prev["ts"])
@@ -23,22 +45,53 @@ def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
                 # HWM 連鎖は時系列順の挿入を前提とした累積計算であり、
                 # out-of-order 挿入は HWM を巻き戻しうる (fail-open の方向)
                 # ため、その場で拒否する。同一 ts は許可 (now == prev_ts は OK)。
-                raise ValueError(
+                raise SnapshotOutOfOrder(
                     f"record_snapshot: now ({now.isoformat()}) is older than "
                     f"the latest snapshot ts ({prev['ts']}) — 時系列順の挿入"
                     "が必要です (HWM 連鎖の巻き戻りを防止)")
         prev_hwm = (prev["hwm"] + cashflow) if prev else equity
+        if record_only:
+            # max() が非有限の直前 HWM を有限値で上書きしてしまう前に検査する
+            paper_dd.require_finite(prev_hwm=prev_hwm, balance=balance,
+                                    equity=equity, cashflow=cashflow)
         hwm = max(prev_hwm, equity)
-        conn.execute(
+        if record_only:
+            paper_dd.require_finite(balance=balance, equity=equity, hwm=hwm,
+                                    cashflow=cashflow)
+        cur = conn.execute(
             "INSERT INTO account_snapshots (ts, balance, equity, hwm, "
             "cashflow, source) VALUES (?,?,?,?,?,?)",
             (now.isoformat(), balance, equity, hwm, cashflow, source))
+        trip = None
+        if record_only:
+            trip = paper_dd.trip_in_txn(
+                conn,
+                {"id": cur.lastrowid, "ts": now.isoformat(),
+                 "balance": balance, "equity": equity, "hwm": hwm,
+                 "cashflow": cashflow, "source": source},
+                paper_dd_threshold_pct)
         conn.commit()
-    except BaseException:
-        conn.rollback()
+    except BaseException as e:
+        try:
+            conn.rollback()
+        except BaseException as rollback_error:  # noqa: BLE001
+            _refuse_commits_while_residual(conn)
+            # KeyboardInterrupt・SystemExit は握らず伝播させる。通常の失敗は
+            # 記録専用なら元の例外を優先する
+            if (not isinstance(rollback_error, Exception) or not record_only
+                    or not isinstance(e, Exception)):
+                raise
+        if record_only and isinstance(e, Exception) \
+                and not isinstance(e, (SnapshotOutOfOrder,
+                                       paper_dd.PaperDDRecordError)):
+            raise paper_dd.PaperDDRecordError(
+                f"{type(e).__name__}: {e}") from e
         raise
-    return {"ts": now.isoformat(), "balance": balance, "equity": equity,
-            "hwm": hwm, "cashflow": cashflow, "source": source}
+    result = {"ts": now.isoformat(), "balance": balance, "equity": equity,
+              "hwm": hwm, "cashflow": cashflow, "source": source}
+    if record_only:
+        result["trip"] = trip
+    return result
 
 
 def drawdown_pct(equity: float, hwm: float) -> float:

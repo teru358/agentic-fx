@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.activity import ActivityLog
 from agentic_fx.config import load_settings
@@ -57,7 +58,7 @@ def _env(tmp_path, now, on_econ_cycle=None):
     activity = ActivityLog(tmp_path / "activity.log")
     provider = PriceProvider(conn, settings, clock)
     state = StateStore(tmp_path / "state.json")
-    executor = Executor(
+    executor = Executor(dd_policy=DDPolicy.LATCH,
         conn=conn, broker=PaperBroker(conn, settings, clock),
         settings=settings, state_store=state, activity=activity,
         notifier=Notifier(enabled=False, webhook_url=None), clock=clock,
@@ -76,7 +77,7 @@ def _env(tmp_path, now, on_econ_cycle=None):
         activity, clock, timeout_sec=10)
     trade_calls: list[str] = []
     econ_calls: list[int] = []
-    scheduler = Scheduler(
+    scheduler = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=conn, executor=executor, settings=settings, state_store=state,
         activity=activity,
         bars_fn=provider.latest_1m_bar,          # ★ 注入点

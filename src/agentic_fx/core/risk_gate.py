@@ -12,6 +12,7 @@ from agentic_fx.core.contracts import (
 from agentic_fx.core.market_hours import is_friday_after
 from agentic_fx.core.sizing import SizeResult, SizingError, compute_size
 from agentic_fx.core.accounting import drawdown_kill_reached, drawdown_pct
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.timeutil import as_utc
 
 
@@ -41,6 +42,8 @@ class GateContext:
     # decision path (for example backtests and signal accept).
     econ_window_in_window: bool | None = None
     econ_window_event_ids: tuple[int, ...] = ()
+    # RECORD_ONLY (paper) は DD・ラッチを拒否理由にしない。既定は止める側。
+    dd_policy: DDPolicy = DDPolicy.LATCH
 
 
 def _validate_context(intent: TradeIntent, ctx: GateContext) -> list[str]:
@@ -190,9 +193,11 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
             reasons.append(f"rr {rr:.2f} < {risk.rr_min}")
 
     # kill switch (ラッチ・現在 DD は独立に判定し、両方該当時は両方を列挙する)
-    if ctx.kill_switch_latched:
+    latch_policy = ctx.dd_policy is DDPolicy.LATCH
+    if latch_policy and ctx.kill_switch_latched:
         reasons.append("kill switch latched")
-    if drawdown_kill_reached(ctx.equity, ctx.hwm, risk.drawdown_kill_pct):
+    if latch_policy and drawdown_kill_reached(
+            ctx.equity, ctx.hwm, risk.drawdown_kill_pct):
         reasons.append(
             f"kill switch: drawdown {drawdown_pct(ctx.equity, ctx.hwm):.2f}% "
             f">= {risk.drawdown_kill_pct}%")

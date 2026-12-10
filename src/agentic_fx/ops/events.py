@@ -18,6 +18,8 @@ from . import trade_events
 from .contracts import ErrorCode, OpsError
 
 IMPROVE_CODE = "improve_run_changed"
+PAPER_ACCOUNT_RECORD_COMPONENT = "paper_account_record"
+PAPER_DD_GUARD_KIND = "paper_dd"
 
 FIELDS = {
     "ops_request_terminal": frozenset({"endpoint_code", "result_code", "authenticated_principal"}),
@@ -287,6 +289,36 @@ def kill_switch_event_states(conn: sqlite3.Connection, generation: int) -> list[
         "AND json_extract(fields_json,'$.generation')=?", (generation,)).fetchall()
     return [(row[0], row[1]) for row in rows]
 
+
+
+def unnotified_paper_dd_trips(conn: sqlite3.Connection) -> list[tuple[int, str]]:
+    """同じ generation の paper_dd の event がまだ無い作動 (id, tripped_at) を古い順に返す。"""
+    rows = conn.execute(
+        "SELECT t.id, t.tripped_at FROM paper_dd_trips t WHERE NOT EXISTS ("
+        "SELECT 1 FROM ops_events e WHERE e.code='guard_state_changed' AND e.ref='instance' "
+        "AND json_extract(e.fields_json,'$.guard_kind')=? "
+        "AND json_extract(e.fields_json,'$.generation')=t.id) ORDER BY t.id",
+        (PAPER_DD_GUARD_KIND,)).fetchall()
+    return [(row[0], row[1]) for row in rows]
+
+
+def paper_dd_trip_event_exists(conn: sqlite3.Connection, trip_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM ops_events WHERE code='guard_state_changed' AND ref='instance' "
+        "AND json_extract(fields_json,'$.guard_kind')=? "
+        "AND json_extract(fields_json,'$.generation')=? LIMIT 1",
+        (PAPER_DD_GUARD_KIND, trip_id)).fetchone() is not None
+
+
+def last_paper_account_record_health(conn: sqlite3.Connection) -> str | None:
+    """口座記録の ``service_health_changed`` のうち最新の health_code。無ければ None。読むだけ。"""
+    row = conn.execute(
+        "SELECT json_extract(fields_json,'$.health_code') FROM ops_events "
+        "WHERE code='service_health_changed' AND ref='instance' "
+        "AND json_extract(fields_json,'$.component_code')=? "
+        "ORDER BY id DESC LIMIT 1",
+        (PAPER_ACCOUNT_RECORD_COMPONENT,)).fetchone()
+    return None if row is None else row[0]
 
 
 def data_feed_guard_event_id(conn: sqlite3.Connection, *, generation: int, state: str) -> int | None:

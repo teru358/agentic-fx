@@ -23,7 +23,7 @@ FREE = {"latched": False, "generation": 0, "latched_at": None, "reconcile_requir
 
 TOP_KEYS = {"range", "from", "to", "bucket_sec", "account_currency", "current", "points",
             "hwm_steps", "stats", "marks", "marks_omitted", "marks_since", "other_sources",
-            "strategies", "forward", "thresholds", "series_limits", "omissions", "quality"}
+            "strategies", "forward", "thresholds", "series_limits", "omissions", "quality", "cuts"}
 CURRENT_KEYS = {"kill_switch", "state_fetched_at", "snapshot_at", "snapshot_fetched_at",
                 "snapshot_age_sec", "snapshot_freshness", "dd_pct", "kill_level", "headroom",
                 "kill_pct", "fill_hold", "snapshot_max_age_min"}
@@ -104,7 +104,8 @@ def test_an_empty_database_returns_every_key_and_an_unknown_current(ops_env):
     assert data["current"]["dd_pct"] is None and data["current"]["headroom"] is None
     assert set(data["stats"]) == {
         "first_at", "last_at", "equity_first", "equity_last", "balance_first", "balance_last",
-        "equity_min", "equity_max", "balance_min", "balance_max", "dd_max", "dd_max_at"}
+        "equity_min", "equity_max", "balance_min", "balance_max", "dd_max", "dd_max_at",
+        "equity_dd_max", "equity_dd_max_at"}
     assert all(value is None for value in data["stats"].values())
     assert data["thresholds"] == {"min_count": 5, "reference_count": 30}
     assert data["series_limits"] == {"events": pv.SERIES_EVENTS, "series": pv.MAX_SERIES}
@@ -325,6 +326,56 @@ def test_a_rebase_row_without_a_ledger_is_an_unknown_drop(ops_env):
     data = read(ops_env, "7d")
     assert data["quality"]["unknown_hwm_drops"] == 1
     assert [m["kind"] for m in data["marks"]] == ["unknown_hwm_drop"]
+
+
+def _trip(conn, source_id, cut_id):
+    conn.execute(
+        "INSERT INTO paper_dd_trips (tripped_at, source_snapshot_id, cut_snapshot_id, "
+        "hwm_before, hwm_after, equity, balance, drawdown_pct, threshold_pct, cut, cut_pct) "
+        "VALUES (?,?,?,1000,700,700,700,30,20,300,30)",
+        (NOW.isoformat(), source_id, cut_id))
+    conn.commit()
+
+
+def test_an_auto_dd_cut_with_a_trip_record_is_not_an_unknown_drop(ops_env):
+    conn = ops_env.conn
+    source = snap(conn, at(-10), 700.0, 1000.0)
+    cut = snap(conn, at(-10), 700.0, 700.0, source="auto_dd_cut")
+    _trip(conn, source, cut)
+    snap(conn, at(-9), 701.0, 701.0)
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 0
+    assert "unknown_hwm_drop" not in [m["kind"] for m in data["marks"]]
+
+
+def test_an_auto_dd_cut_without_a_trip_record_is_an_unknown_drop(ops_env):
+    conn = ops_env.conn
+    snap(conn, at(-10), 1000.0, 1000.0)
+    snap(conn, at(-9), 700.0, 700.0, source="auto_dd_cut")
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 1
+    assert [m["kind"] for m in data["marks"]] == ["unknown_hwm_drop"]
+
+
+def test_a_trip_record_naming_a_non_cut_row_does_not_explain_its_drop(ops_env):
+    conn = ops_env.conn
+    first = snap(conn, at(-10), 1000.0, 1000.0)
+    dropped = snap(conn, at(-9), 700.0, 700.0)  # source は paper
+    _trip(conn, first, dropped)
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 1
+    assert sorted(m["kind"] for m in data["marks"]) == ["paper_dd", "unknown_hwm_drop"]
+
+
+def test_a_trip_record_does_not_explain_a_drop_on_another_row(ops_env):
+    conn = ops_env.conn
+    source = snap(conn, at(-10), 700.0, 1000.0)
+    cut = snap(conn, at(-10), 700.0, 700.0, source="auto_dd_cut")
+    _trip(conn, source, cut)
+    snap(conn, at(-9), 701.0, 701.0)
+    snap(conn, at(-8), 650.0, 600.0)
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 1
 
 
 def test_a_rebase_is_adopted_by_the_source_time_not_the_applied_time(ops_env):

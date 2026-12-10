@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.store import fetch_attempts
 
@@ -19,7 +20,7 @@ from tests.core.test_scheduler import SETTINGS, WED, Env
 
 def _restart(env: Env) -> Scheduler:
     """同じ DB・同じ hook で scheduler だけ作り直す (プロセス再起動の模擬)。"""
-    return Scheduler(
+    return Scheduler(dd_policy=DDPolicy.LATCH,
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: env.bars.get(p),

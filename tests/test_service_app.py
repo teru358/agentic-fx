@@ -727,18 +727,19 @@ def test_splash_does_not_report_start_pending_while_the_service_is_running(tmp_p
         assert "未完の手順" not in splash
 
 
-def test_unfinished_reset_marker_is_shown_at_startup_and_in_splash(tmp_path):
+def test_unfinished_reset_marker_is_cleared_at_paper_startup(tmp_path):
     _init(tmp_path)
     marker = tmp_path / "data" / "state" / "app_state.json.reset-in-progress"
     marker.write_text("{}")
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
-        assert app.state.load().kill_switch_latched is True  # 起動は拒否しない
-        assert "killswitch reconcile" in build_splash(app)
-        assert "`afx ctl --as approver killswitch reconcile`" in build_splash(app)
+        # paper は DD でラッチしない。旧版が残した途中の印は起動時に片付く
+        assert app.state.load().kill_switch_latched is False
+        assert app.state.reconcile_marker() is None
+        assert "reconcile" not in build_splash(app)
         log = (tmp_path / "logs" / "activity.log").read_text()
-        assert "kill_switch_reconcile_required" in log
-        assert "`afx ctl --as approver killswitch reconcile`" in log
+        assert "kill_switch_reconcile_required" not in log
+        assert "paper_dd_legacy_latch_cleared" in log
     finally:
         app.conn_core.close()
 
@@ -778,10 +779,12 @@ def test_service_tick_records_deferred_with_supervisor_phase(tmp_path):
         def _run_ticks():
             with _no_real_network():
                 with app.core_lock:
-                    app.scheduler.tick(NOW)
+                    with app.core_lock:
+                        app.scheduler.tick(NOW)
                 _seed_decision_bar(app.conn_core, NOW - timedelta(hours=1))
                 with app.core_lock:
-                    app.scheduler.tick(NOW + timedelta(minutes=1))
+                    with app.core_lock:
+                        app.scheduler.tick(NOW + timedelta(minutes=1))
             done.set()
 
         th = threading.Thread(target=_run_ticks, daemon=True)
@@ -842,7 +845,8 @@ def test_cron_tick_records_decision_bar_provenance_end_to_end(tmp_path):
             # upsert と supervisor スレッドの prepare が conn_core を同時に
             # 触らないように)
             with app.core_lock:
-                app.scheduler.tick(NOW)
+                with app.core_lock:
+                    app.scheduler.tick(NOW)
             assert len(captured) == 1
             captured[0].result(timeout=5.0)
         mid = app.conn_core.execute(
@@ -880,7 +884,8 @@ def _run_tick_and_wait(app, now):
          patch.object(app.trade_loop.provider, "healthcheck",
                       return_value="yfinance"):
         with app.core_lock:
-            app.scheduler.tick(now)
+            with app.core_lock:
+                app.scheduler.tick(now)
         for future in captured:
             future.result(timeout=5.0)
     return len(captured)
@@ -994,6 +999,8 @@ def test_cron_leaves_signal_for_the_dedicated_mission(tmp_path):
         app.trade_loop.runner = fake
         app.scheduler.on_improve_tick = None
         app.scheduler._mark_to_market = lambda now: True
+        with app.core_lock:  # MTM を止めたので口座記録は検証済みにしておく
+            app.executor.paper_dd_health.record_valid(clock.now())
         app.scheduler._process_limit_fills = lambda now: set()
         events = []
         real_maintenance = app.scheduler.on_signal_maintenance
@@ -1281,7 +1288,8 @@ def test_signal_not_taken_by_any_mission_is_abandoned_only_after_fresh_until(tmp
                     datetime(2026, 9, 24, 15, 0, 30, tzinfo=timezone.utc)):
             clock.current = now
             with _no_real_network(), app.core_lock:
-                pending = app.scheduler.tick(now)
+                with app.core_lock:
+                    pending = app.scheduler.tick(now)
             for hook in pending:
                 hook()
             statuses.append(app.conn_core.execute(
@@ -1402,7 +1410,8 @@ def test_on_trade_mission_runs_loop_and_reflection(tmp_path):
              patch.object(app.trade_loop.provider, "healthcheck",
                           return_value="yfinance"):
             with app.core_lock:
-                app.scheduler.tick(NOW)
+                with app.core_lock:
+                    app.scheduler.tick(NOW)
             assert captured, "no Future was captured"
             assert captured[0] is not None
             captured[0].result(timeout=5.0)  # Mission 完了まで待つ (patch 内側)
@@ -1458,7 +1467,8 @@ def test_on_trade_mission_wrapper_also_runs_reflection(tmp_path):
              patch.object(app.trade_loop.provider, "healthcheck",
                           return_value="yfinance"):
             with app.core_lock:
-                app.scheduler.tick(NOW)
+                with app.core_lock:
+                    app.scheduler.tick(NOW)
             assert captured, "no Future was captured"
             assert captured[0] is not None
             captured[0].result(timeout=5.0)  # Mission 完了まで待つ (patch 内側)
@@ -1590,7 +1600,8 @@ def test_tick_propagates_trigger_to_missions_row(tmp_path):
              patch.object(app.trade_loop.provider, "healthcheck",
                           return_value="yfinance"):
             with app.core_lock:
-                app.scheduler.tick(NOW)
+                with app.core_lock:
+                    app.scheduler.tick(NOW)
             # Future が返されたことを確認
             assert captured, "no Future was captured (on_trade_mission not called)"
             assert captured[0] is not None, "Supervisor rejected the job"
@@ -1699,7 +1710,8 @@ def test_f1a_signal_maintenance_wiring_inserts_rows_via_real_tick(tmp_path):
         with _no_real_network(), \
              patch.object(app.provider, "healthcheck", return_value="yfinance"):
             with app.core_lock:
-                pending = app.scheduler.tick(NOW)
+                with app.core_lock:
+                    pending = app.scheduler.tick(NOW)
             for hook in pending:
                 hook()
 
@@ -1746,7 +1758,8 @@ def test_live_plugin_failure_reaches_the_production_activity_log(tmp_path):
         with _no_real_network(), \
              patch.object(app.provider, "healthcheck", return_value="yfinance"):
             with app.core_lock:
-                pending = app.scheduler.tick(NOW)
+                with app.core_lock:
+                    pending = app.scheduler.tick(NOW)
             for hook in pending:
                 hook()
 
@@ -1779,7 +1792,8 @@ def test_f1b_signal_mission_does_not_fire_without_d2_position(tmp_path):
 
     with _no_real_network(), \
          patch.object(app.provider, "healthcheck", return_value="yfinance"):
-        app.scheduler.tick(NOW + timedelta(minutes=5))
+        with app.core_lock:
+            app.scheduler.tick(NOW + timedelta(minutes=5))
 
     app.trade_loop.run_once.assert_not_called()  # D2 不成立で起動しない
 
@@ -4432,7 +4446,8 @@ def test_15m_ingest_commit_healthcheck_and_scheduler_contract(tmp_path):
         assert app.ingest.registry.required_closed_bars("USDJPY", "15m") == 1
         fired = []
         app.scheduler.on_trade_mission = lambda reason, **_: fired.append(reason) or SubmitResult.accepted_with(None, checked_at=0.0)
-        app.scheduler.tick(now)
+        with app.core_lock:
+            app.scheduler.tick(now)
         assert fired == []
         with pytest.raises(DataUnhealthy):
             app.trade_loop.provider.healthcheck("USDJPY")
@@ -4447,9 +4462,11 @@ def test_15m_ingest_commit_healthcheck_and_scheduler_contract(tmp_path):
         assert count >= 2
         assert app.ingest.commit(app.conn_core) >= 2
         assert app.trade_loop.provider.healthcheck("USDJPY") == "yfinance"
-        app.scheduler.tick(now)
+        with app.core_lock:
+            app.scheduler.tick(now)
         assert fired == ["cron"]
-        app.scheduler.tick(now + timedelta(minutes=1))
+        with app.core_lock:
+            app.scheduler.tick(now + timedelta(minutes=1))
         assert fired == ["cron"]
 
         clock.current = now + timedelta(minutes=20, seconds=30)

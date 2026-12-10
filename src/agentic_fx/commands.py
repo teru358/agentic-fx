@@ -21,6 +21,7 @@ from agentic_fx.core.display_time import (
 from agentic_fx.core.contracts import Clock
 from agentic_fx.display_tz import region_name_warning
 from agentic_fx.core.idea_check import idea_looks_unintended, normalize_idea_display
+from agentic_fx.ops import paper_dd_view
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.cli_surface import render_shell_help
@@ -677,15 +678,27 @@ class Commands:
         last = (f"{recent[0]['loop']}:"
                 f"{econ_signal_report.display_mission_status(recent[0]['status'])} "
                 f"({self._when(recent[0]['started_at'])})") if recent else "なし"
-        ks = ("LATCHED" + (f" gen={s.kill_switch_generation}"
-                           f" since={self._when(s.kill_switch_latched_at)}")
-              if s.kill_switch_latched else "ok")
+        paper_dd = (self.ops_service.paper_dd_status()
+                    if self.ops_service is not None else None)
+        if paper_dd is not None:
+            ks = paper_dd_view.KILL_SWITCH_WORD
+        elif s.kill_switch_latched:
+            ks = ("LATCHED" + f" gen={s.kill_switch_generation}"
+                  f" since={self._when(s.kill_switch_latched_at)}")
+        else:
+            ks = "ok"
         result = (f"{display_header(self._tz())}\n"
                 f"kill switch: {ks}\n"
                 f"残高: {balance:,.0f} / エクイティ: {equity:,.0f}\n"
                 f"アクティブ orders: {len(active)}\n"
                 f"直近 mission: {last}")
-        if self.state.reconcile_marker() is not None:
+        marker = self.state.reconcile_marker() is not None
+        if paper_dd is not None:
+            for line in paper_dd_view.leftover_lines(bool(s.kill_switch_latched), marker):
+                result += "\n" + line
+            for line in paper_dd_view.status_lines(paper_dd, self._when):
+                result += "\n" + line
+        elif marker:
             result += ("\nkill switch: 解除の途中で止まった印あり "
                        "(`killswitch reconcile` で確認)")
         if self.health_latch.is_latched():

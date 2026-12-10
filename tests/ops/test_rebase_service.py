@@ -799,3 +799,99 @@ def test_apply_value_error_is_internal_without_accounting_writes(rig, monkeypatc
     assert not isinstance(raised.value, OpsError) or raised.value.code == ErrorCode.INTERNAL
     assert _write_counts(rig.conn) == before
     assert _rebase_requests(rig.conn)[-1]["result_code"] == "internal"
+
+
+def _auto_trip(conn, index, *, cut_pct, cut=100.0):
+    ts = NOW - timedelta(hours=5, minutes=index)
+    source = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=1000.0)
+    cut_row = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=900.0,
+                        source="auto_dd_cut")
+    conn.execute(
+        "INSERT INTO paper_dd_trips (tripped_at, source_snapshot_id, cut_snapshot_id, "
+        "hwm_before, hwm_after, equity, balance, drawdown_pct, threshold_pct, cut, cut_pct) "
+        "VALUES (?,?,?,1000,900,900,900,10,10,?,?)",
+        (ts.isoformat(), source, cut_row, cut, cut_pct))
+    conn.commit()
+
+
+def test_the_real_evaluation_adds_the_automatic_cuts_to_the_confirmation_text(rig):
+    from agentic_fx.ops import rebase_view
+    quiet = _preview(rig)
+    assert quiet["cumulative_warning"] is False
+    assert "警告" not in rebase_view.confirm_sentence(quiet, 1)
+    for index in range(3):  # 閾値 2% の 3 倍 = 6% を、自動の作動だけで超える
+        _auto_trip(rig.conn, index, cut_pct=2.5)
+    view = _preview(rig)
+    assert view["eligible"] is True
+    assert view["auto_cut_count"] == 3 and view["auto_cut_pct"] == pytest.approx(7.5)
+    assert view["cumulative_cut_pct_after"] == pytest.approx(7.5 + view["cut_pct"])
+    assert view["cumulative_warning"] is True
+    assert "警告" in rebase_view.confirm_sentence(view, 1)
+    assert "paper の自動の作動" in "\n".join(rebase_view.preview_lines(view, 1, str))
+    # 確認文は、評価の結果の合計の率を表示する
+    assert f"{view['cumulative_cut_pct_after']:.2f}%" in rebase_view.confirm_sentence(view, 1)
+
+
+def test_a_non_finite_automatic_ledger_row_warns_in_the_real_evaluation(rig):
+    _auto_trip(rig.conn, 0, cut_pct=float("inf"))
+    _auto_trip(rig.conn, 1, cut_pct=float("-inf"))
+    view = _preview(rig)
+    assert view["eligible"] is True and view["cumulative_warning"] is True
+
+
+def _manual_row(conn, index, cut_pct):
+    ts = NOW - timedelta(hours=8, minutes=index)
+    a = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=1000.0)
+    b = _snapshot(conn, ts, balance=900.0, equity=900.0, hwm=900.0,
+                  source="manual_ks_rebase")
+    audit = conn.execute(
+        "INSERT INTO ops_requests(request_id,endpoint,authenticated_principal,body_sha256,"
+        "phase,created_at) VALUES (?,?,?,?,?,?)",
+        (f"m{a}-{b}", "killswitch_rebase", "approver", "h", "accepted",
+         ts.isoformat())).lastrowid
+    conn.execute(
+        "INSERT INTO kill_switch_hwm_rebases (applied_at,generation,latched_at,"
+        "source_snapshot_id,rebase_snapshot_id,accepted_audit_id,digest_version,preview_token,"
+        "hwm_before,hwm_after,equity,balance,drawdown_pct,threshold_pct,cut,cut_pct,"
+        "additional_headroom) VALUES (?,1,NULL,?,?,?,1,'t',1,1,1,1,1,1,?,?,1)",
+        (ts.isoformat(), a, b, audit, cut_pct, cut_pct))
+    conn.commit()
+
+
+def test_a_non_finite_manual_ledger_warns_through_the_evaluation_and_the_text(rig):
+    from agentic_fx.ops import rebase_view
+    _manual_row(rig.conn, 0, float("inf"))
+    _manual_row(rig.conn, 1, float("-inf"))
+    view = _preview(rig)
+    assert view["eligible"] is True
+    assert view["invalid_ledger_rows"] == 2 and view["cumulative_warning"] is True
+    sentence = rebase_view.confirm_sentence(view, 1)
+    assert "信用できません" in sentence and "3 倍を超えます" not in sentence
+    lines = "\n".join(rebase_view.preview_lines(view, 1, str))
+    assert "有限でない値の行が 2 件" in lines and "(現在の DD 閾値の3倍)" not in lines
+
+
+def test_the_warning_words_differ_by_reason(rig):
+    from agentic_fx.ops import rebase_view
+    for index in range(3):
+        _auto_trip(rig.conn, index, cut_pct=2.5)  # 有限の超過
+    view = _preview(rig)
+    assert view["invalid_ledger_rows"] == 0 and view["cumulative_warning"] is True
+    sentence = rebase_view.confirm_sentence(view, 1)
+    assert "3 倍を超えます" in sentence and "信用できません" not in sentence
+    lines = "\n".join(rebase_view.preview_lines(view, 1, str))
+    assert "(現在の DD 閾値の3倍)" in lines and "有限でない" not in lines
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf")])
+def test_a_single_non_finite_manual_row_reaches_the_warning_and_keeps_a_deterministic_token(rig, bad):
+    _manual_row(rig.conn, 0, bad)
+    first = _preview(rig)
+    assert first["eligible"] is True
+    assert first["invalid_ledger_rows"] == 1 and first["cumulative_warning"] is True
+    again = _preview(rig)
+    assert again["preview_token"] == first["preview_token"]
+    assert len(first["preview_token"]) == 64
+    _manual_row(rig.conn, 1, 1.0)
+    changed = _preview(rig)
+    assert changed["eligible"] is True and changed["preview_token"] != first["preview_token"]

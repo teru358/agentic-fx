@@ -36,7 +36,8 @@ OPENING = (f'<svg viewBox="0 0 {VIEW_W} {VIEW_H}" role="img" '
 # 印の種別 → (記号, 語, class)。表 (perf_pages.MARK_KINDS) と同じ記号・語
 MARK_STYLE = {"latched": ("✕", "作動", "ev"), "released": ("↑", "解除", "rl"),
               "rebase": ("▽", "HWM の付け直し", "rb"), "cashflow": ("◇", "入出金", "cf"),
-              "unknown_hwm_drop": ("△", "不明な HWM 下降", "rb")}
+              "unknown_hwm_drop": ("△", "不明な HWM 下降", "rb"),
+              "paper_dd": ("◆", "作動 (記録のみ)", "rb")}
 LINE_LEGEND = (("c1", "equity"), ("c2", "balance"), ("c3", "HWM"), ("c4", "作動の水準 (今の閾値)"))
 BAND_LEGEND = "帯: その時間内の最小〜最大"
 LEGEND_STEP = 176

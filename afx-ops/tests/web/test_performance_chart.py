@@ -89,7 +89,7 @@ ALLOWED_CLASSES = {"ax", "c1", "c2", "c3", "c4", "bd", "ev", "rb", "rl", "cf"}
 
 def full_data():
     marks = [mark(kind=k, plot_at=iso(1500 + 500 * i)) for i, k in enumerate(
-        ["latched", "released", "rebase", "cashflow", "unknown_hwm_drop"])]
+        ["latched", "released", "rebase", "cashflow", "unknown_hwm_drop", "paper_dd"])]
     return data_with(SIMPLE, STEPS, marks)
 
 
@@ -242,7 +242,7 @@ def test_a_flat_series_still_has_a_scale_and_ticks():
 
 def test_each_mark_kind_has_its_symbol_color_class_and_a_title_with_the_display_time():
     markup = draw(full_data()).svg
-    expected = {"✕": "ev", "↑": "rl", "▽": "rb", "◇": "cf", "△": "rb"}
+    expected = {"✕": "ev", "↑": "rl", "▽": "rb", "◇": "cf", "△": "rb", "◆": "rb"}
     titled = re.findall(r'<text class="(\w+)" x="\d+" y="\d+" text-anchor="middle">'
                         r'<title>([^<]*)</title>(.)</text>', markup)
     assert [(c, s) for c, _, s in titled] == [(expected[s], s) for _, _, s in titled]

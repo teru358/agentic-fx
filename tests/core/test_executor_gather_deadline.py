@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import load_settings
 from agentic_fx.core.accounting import record_snapshot
@@ -71,7 +72,7 @@ def _make_executor(tmp_path, *, monotonic_fn, quote_fn, spec_fn,
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     record_snapshot(conn, now=NOW, balance=1_000_000, equity=1_000_000)
-    return Executor(
+    return Executor(dd_policy=DDPolicy.LATCH,
         conn=conn, broker=PaperBroker(conn, SETTINGS, FixedClock(NOW)),
         settings=SETTINGS, state_store=StateStore(tmp_path / "state.json"),
         activity=ActivityLog(tmp_path / "activity.log"),
@@ -419,7 +420,7 @@ def test_gather_close_snapshot_absorbs_cross_leg_deadline_into_degraded_rate(
     def spec_fn(pair):
         return eurjpy_spec
 
-    ex = Executor(
+    ex = Executor(dd_policy=DDPolicy.LATCH,
         conn=conn, broker=PaperBroker(conn, SETTINGS, FixedClock(NOW)),
         settings=SETTINGS, state_store=StateStore(tmp_path / "state.json"),
         activity=ActivityLog(tmp_path / "activity.log"),
