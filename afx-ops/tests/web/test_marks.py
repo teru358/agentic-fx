@@ -336,6 +336,7 @@ def test_a_word_outside_the_table_is_unknown_whatever_the_display_words(raw):
 def test_the_fill_hold_words_name_each_reason_and_every_stop_keeps_its_level():
     assert marks.FILL_HOLD_TEXT == {"none": "止めていない", "kill_switch": "kill switch で停止",
                                     "stale": "記録が古く停止", "drawdown": "DD 到達で停止",
+                                    "account_record": "口座記録の故障 (DD 記録を含む) で停止",
                                     "unknown": "不明"}
     assert set(marks.FILL_HOLD_TEXT) == set(marks.FILL_HOLD)
     for raw, text in marks.FILL_HOLD_TEXT.items():

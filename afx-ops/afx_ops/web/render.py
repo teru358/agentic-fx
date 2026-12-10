@@ -124,7 +124,7 @@ _EMPHASIS = {"kill_switch": "danger"}
 
 # server DTO の新 field を表示面へ自動的に広げないための allowlist。
 STATUS_FIELDS = frozenset({"kill_switch", "equity", "balance", "orders",
-                           "mission", "health", "data"})
+                           "mission", "health", "data", "paper_dd"})
 # 承認待ちの表の列。表示してよい項目の唯一の定義 (列の並びがそのまま表の並び)
 _APPROVAL_COLUMNS = ("id", "kind", "name", "created_at", "content_hash")
 APPROVAL_FIELDS = frozenset(_APPROVAL_COLUMNS)
@@ -140,7 +140,12 @@ NESTED_FIELDS = frozenset({"latched", "generation", "latched_at", "reconcile_req
                            "status", "failures", "state", "trades", "pf", "avg_r", "max_drawdown",
                            "win_rate", "total_pnl", "evaluable", "id", "attempts", "n",
                            "content_hash8", "same_hash_as_submitted", "analysis_call_count",
-                           "trials_omitted", "run_id", "result", "approval_id"})
+                           "trials_omitted", "run_id", "result", "approval_id",
+                           # paper の DD 記録専用 (`_flat_paper_dd` が 2 階層に平らにした key)
+                           "record_only", "since", "last_reason", "trip_count",
+                           "trip_rate_sum", "last_trip_id", "tripped_at",
+                           "manual_rebase_count", "manual_rate_sum", "rate_sum",
+                           "limit_pct", "warning", "cuts_unavailable"})
 
 
 def _text(value: object) -> str:
@@ -227,7 +232,7 @@ def _page(title: str, body: str, tz: str | None = None, *, current: str | None =
 
 # Status の概要の群と、群の中の並び。allowlist (STATUS_FIELDS) と同じ集合を並べる
 STATUS_GROUPS = (
-    ("安全", ("kill_switch", "health")),
+    ("安全", ("kill_switch", "paper_dd", "health")),
     ("資金", ("equity", "balance")),
     ("稼働", ("mission", "data", "orders")),
 )
@@ -256,6 +261,9 @@ def _status_cards(data: Mapping[str, object]) -> tuple[str, set[str]]:
 
     marked("kill_switch", marks.classify_kill_switch, "kill switch", hide_when_ok=True)
     marked("health", marks.classify_health, "health", hide_when_ok=True)
+    marked("paper_dd", marks.classify_account_record, "口座記録 (DD 記録を含む)",
+           hide_when_ok=False)
+    marked("paper_dd", marks.classify_cut_warning, "累積 cut", hide_when_ok=False)
     for key in ("equity", "balance"):
         label, value = _scalar_card(data, key)
         items.append((label, value))
@@ -291,11 +299,33 @@ def _data_guidance(data: Mapping[str, object], tz: str | None = None) -> str:
             + note + "</section>")
 
 
+def _flat_paper_dd(block: object) -> object:
+    """paper_dd を、汎用の dl が描ける 2 階層 (key は NESTED_FIELDS の許可語) にする。
+
+    分類 (カード) は元の入れ子から行い、ここは dl の行だけに使う。dict でなければそのまま返す。"""
+    if type(block) is not dict:
+        return block
+    record, trips, manual, cumulative = (
+        block.get(key) if type(block.get(key)) is dict else {}
+        for key in ("account_record", "trips", "manual_rebases", "cumulative"))
+    flat = {"record_only": block.get("record_only"), "state": record.get("state"),
+            "since": record.get("since"), "failures": record.get("failures"),
+            "last_reason": record.get("last_reason"), "trip_count": trips.get("count"),
+            "trip_rate_sum": trips.get("rate_sum"), "last_trip_id": trips.get("last_id"),
+            "tripped_at": trips.get("tripped_at"), "manual_rebase_count": manual.get("count"),
+            "manual_rate_sum": manual.get("rate_sum"),
+            "rate_sum": cumulative.get("rate_sum"), "limit_pct": cumulative.get("limit_pct"),
+            "warning": cumulative.get("warning"), "cuts_unavailable": block.get("cuts_unavailable")}
+    return {key: value for key, value in flat.items() if value is not None}
+
+
 def _status_overview(data: Mapping[str, object], tz: str) -> str:
     cards, covered = _status_cards(data)
+    rows_data = {**data, "paper_dd": _flat_paper_dd(data["paper_dd"])} if "paper_dd" in data \
+        else data
     parts = [cards]
     for title, keys in STATUS_GROUPS:
-        rows = _pairs(data, STATUS_FIELDS, nested_allowed=NESTED_FIELDS, emphasis=_EMPHASIS,
+        rows = _pairs(rows_data, STATUS_FIELDS, nested_allowed=NESTED_FIELDS, emphasis=_EMPHASIS,
                       tz=tz, order=[key for key in keys if key not in covered])
         if rows:
             parts.append(f"<section><h2>{title}</h2>{rows}</section>")

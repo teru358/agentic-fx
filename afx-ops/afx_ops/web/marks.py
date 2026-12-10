@@ -79,7 +79,7 @@ APPROVAL_STATUS = {"approved": OK, "pending": WARN, "rejected": NEUTRAL, "expire
 
 # performance (今の資金保護の状態)。語は daemon の performance 応答の写し
 FILL_HOLD = {"kill_switch": DANGER, "unknown": UNKNOWN, "stale": WARN, "drawdown": DANGER,
-             "none": OK}
+             "account_record": DANGER, "none": OK}
 FRESHNESS = {"fresh": OK, "stale": WARN, "unknown": UNKNOWN}
 
 # --- 表示の語。daemon の生の語を使う人の言葉に替える (分類はこの語に依らない)。Status と
@@ -89,7 +89,8 @@ FRESHNESS = {"fresh": OK, "stale": WARN, "unknown": UNKNOWN}
 WORD_TEXT = {"fresh": "新しい", "stale": "古い", "unknown": UNKNOWN_WORD}
 # 新規の約定を止めている理由。停止の語は弱めない
 FILL_HOLD_TEXT = {"none": "止めていない", "kill_switch": "kill switch で停止",
-                  "stale": "記録が古く停止", "drawdown": "DD 到達で停止", "unknown": UNKNOWN_WORD}
+                  "stale": "記録が古く停止", "drawdown": "DD 到達で停止",
+                  "account_record": "口座記録の故障 (DD 記録を含む) で停止", "unknown": UNKNOWN_WORD}
 
 
 def level_of(table: Mapping[str, str], raw: object) -> str:
@@ -119,7 +120,32 @@ def classify_kill_switch(raw: object) -> Verdict:
     if reconcile is True:
         return WARN, "照合待ち"
     if reconcile is False:
-        return OK, "解除"
+        # paper の記録のみ。旧 daemon は record_only を持たず、従来どおり「解除」
+        return (OK, "記録のみ") if raw.get("record_only") is True else (OK, "解除")
+    return _UNKNOWN
+
+
+ACCOUNT_RECORD = {"ok": (OK, "正常"), "unverified": (WARN, "確認待ち"),
+                  "failed": (DANGER, "故障")}
+
+
+def classify_account_record(raw: object) -> Verdict:
+    """paper の口座記録 (DD 記録を含む) の状態。表に無い語・型違いは不明。"""
+    record = raw.get("account_record") if type(raw) is dict else None
+    state = record.get("state") if type(record) is dict else None
+    return ACCOUNT_RECORD[state] if type(state) is str and state in ACCOUNT_RECORD else _UNKNOWN
+
+
+def classify_cut_warning(raw: object) -> Verdict:
+    """累積 cut 率の警告 (止めない警告)。読めない・型違いは不明。"""
+    if type(raw) is not dict or raw.get("cuts_unavailable") is True:
+        return _UNKNOWN
+    cumulative = raw.get("cumulative")
+    warning = cumulative.get("warning") if type(cumulative) is dict else None
+    if warning is True:
+        return WARN, "警告 (閾値の3倍を超過)"
+    if warning is False:
+        return OK, "警告なし"
     return _UNKNOWN
 
 
