@@ -356,6 +356,16 @@ def test_an_auto_dd_cut_without_a_trip_record_is_an_unknown_drop(ops_env):
     assert [m["kind"] for m in data["marks"]] == ["unknown_hwm_drop"]
 
 
+def test_a_trip_record_naming_a_non_cut_row_does_not_explain_its_drop(ops_env):
+    conn = ops_env.conn
+    first = snap(conn, at(-10), 1000.0, 1000.0)
+    dropped = snap(conn, at(-9), 700.0, 700.0)  # source は paper
+    _trip(conn, first, dropped)
+    data = read(ops_env, "7d")
+    assert data["quality"]["unknown_hwm_drops"] == 1
+    assert [m["kind"] for m in data["marks"]] == ["unknown_hwm_drop"]
+
+
 def test_a_trip_record_does_not_explain_a_drop_on_another_row(ops_env):
     conn = ops_env.conn
     source = snap(conn, at(-10), 700.0, 1000.0)

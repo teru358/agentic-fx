@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -175,3 +176,23 @@ def test_record_only_converges_without_reconcile_guidance(tmp_path):
     text = _log_text(tmp_path / "a.log")
     assert "paper_dd_legacy_latch_cleared" in text
     assert "kill_switch_reconcile_required" not in text
+
+
+@pytest.mark.parametrize("latched,marker,noted", [
+    (True, False, True), (False, True, True), (True, True, True),
+    (False, False, False)])
+def test_record_only_notes_the_cleanup_when_either_leftover_existed(
+        tmp_path, latched, marker, noted):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    gen = store.load().kill_switch_generation
+    if marker:
+        store._write_marker(gen)
+    if not latched:
+        store.save(replace(store.load(), kill_switch_latched=False))
+    activity = ActivityLog(tmp_path / "a.log")
+    service._settle_legacy_kill_switch(store, activity, DDPolicy.RECORD_ONLY)
+    text = _log_text(tmp_path / "a.log")
+    assert ("paper_dd_legacy_latch_cleared" in text) is noted
+    assert store.load().kill_switch_latched is False
+    assert store.reconcile_marker() is None

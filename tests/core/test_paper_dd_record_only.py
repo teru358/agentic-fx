@@ -473,3 +473,28 @@ def test_hook_failure_after_inserting_rows_leaves_nothing(tmp_path, monkeypatch)
     assert calls == [1]
     assert _count(conn, "account_snapshots") == 1
     assert real is not partial
+
+
+def test_clear_for_record_only_propagates_a_marker_removal_failure(
+        tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    store._write_marker(store.load().kill_switch_generation)
+
+    def denied():
+        raise PermissionError("read-only")
+    monkeypatch.setattr(store, "_remove_marker", denied)
+    with pytest.raises(PermissionError):
+        store.clear_for_record_only()
+
+
+def test_clear_for_record_only_tolerates_a_marker_that_is_already_gone(
+        tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    store._write_marker(store.load().kill_switch_generation)
+
+    def gone():
+        raise FileNotFoundError("raced")
+    monkeypatch.setattr(store, "_remove_marker", gone)
+    assert store.clear_for_record_only() == (True, True)
