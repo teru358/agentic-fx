@@ -276,6 +276,62 @@ def test_record_only_skips_the_tick_only_for_a_time_regression(tmp_path,
     assert "snapshot_out_of_order" not in _events(env)
 
 
+def test_time_regression_without_a_residual_skips_the_whole_tick(
+        tmp_path, monkeypatch):
+    env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
+    accounting.record_snapshot(env.conn, now=WED + timedelta(hours=1),
+                               balance=1_000_000, equity=1_000_000)
+    ran = []
+    monkeypatch.setattr(env.sched, "_process_exits",
+                        lambda now, ids: ran.append("exits"))
+    monkeypatch.setattr(env.sched, "_evaluate_positions",
+                        lambda now: (1_000_000.0, 0.0, False))
+    before = env.health.snapshot()["state"]
+    with env.lock:
+        assert env.sched._mark_to_market(WED + timedelta(minutes=1)) is False
+    assert "snapshot_out_of_order" in _events(env)
+    assert env.health.snapshot()["state"] == before
+    assert not env.conn.in_transaction
+    _tick(env, 1)
+    assert ran == []
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(1)])
+def test_an_interrupt_raised_while_recording_is_not_swallowed(
+        tmp_path, monkeypatch, error):
+    env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
+
+    def interrupted(*a, **k):
+        raise error
+    monkeypatch.setattr(accounting, "record_snapshot", interrupted)
+    with pytest.raises(type(error)):
+        _tick(env, 1)
+    assert not env.conn.in_transaction
+    assert env.health.snapshot()["state"] != HEALTH_FAILED
+
+
+def test_the_failed_state_is_set_even_when_the_activity_write_fails(
+        tmp_path, monkeypatch):
+    env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
+
+    def broken(*a, **k):
+        raise paper_dd.PaperDDRecordError("injected")
+    monkeypatch.setattr(accounting, "record_snapshot", broken)
+
+    def disk_full(*a, **k):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(env.sched.activity, "write", disk_full)
+    monkeypatch.setattr(env.sched, "_evaluate_positions",
+                        lambda now: (1_000_000.0, 0.0, False))
+    try:
+        with env.lock:
+            env.sched._mark_to_market(WED + timedelta(minutes=1))
+    except Exception:  # noqa: BLE001 - 結果ではなく故障状態だけを見る
+        pass
+    assert env.health.snapshot()["state"] == HEALTH_FAILED
+    assert env.health.snapshot()["last_reason"] == "record_failed"
+
+
 @pytest.mark.parametrize("bad", [float("-inf"), float("inf")])
 def test_non_finite_previous_hwm_is_refused_not_rebased(tmp_path, bad):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)

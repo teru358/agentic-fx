@@ -143,6 +143,16 @@ def test_gate_record_only_ignores_dd_and_latch_but_keeps_other_rules():
     assert not bad_hwm.accepted
 
 
+def test_gate_record_only_keeps_position_slots_and_total_risk_rules():
+    full = evaluate(_intent(), _ctx(open_position_count=RISK.max_positions,
+                                    dd_policy=DDPolicy.RECORD_ONLY), RISK)
+    assert not full.accepted
+    assert any("max positions" in r for r in full.reasons), full.reasons
+    heavy = evaluate(_intent(), _ctx(existing_risk_account=1e9,
+                                     dd_policy=DDPolicy.RECORD_ONLY), RISK)
+    assert any("total risk" in r for r in heavy.reasons), heavy.reasons
+
+
 def test_gate_latch_still_rejects_dd_and_latch():
     r = evaluate(_intent(), _ctx(kill_switch_latched=True,
                                  dd_policy=DDPolicy.LATCH), RISK)
@@ -433,6 +443,16 @@ def test_threshold_must_be_valid(tmp_path):
     assert _count(conn, "account_snapshots") == 1
 
 
+def test_threshold_of_exactly_100_percent_is_accepted(tmp_path):
+    conn = _conn(tmp_path)
+    accounting.record_snapshot(conn, now=WED, balance=1e6, equity=1e6)
+    snap = accounting.record_snapshot(
+        conn, now=WED + timedelta(minutes=1), balance=9e5, equity=9e5,
+        paper_dd_threshold_pct=100.0)
+    assert snap["trip"] is None
+    assert _count(conn, "account_snapshots") == 2
+
+
 @pytest.mark.parametrize("exc", [ValueError("x"), sqlite3.OperationalError("x"),
                                  sqlite3.IntegrityError("x")])
 def test_hook_exceptions_never_stop_exits_or_force_close(tmp_path, monkeypatch, exc):
@@ -498,3 +518,45 @@ def test_clear_for_record_only_tolerates_a_marker_that_is_already_gone(
         raise FileNotFoundError("raced")
     monkeypatch.setattr(store, "_remove_marker", gone)
     assert store.clear_for_record_only() == (True, True)
+
+
+def test_clear_for_record_only_treats_an_empty_object_marker_as_present(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    store._marker.write_text("{}", encoding="utf-8")
+    assert store.reconcile_marker() == {}
+    assert store.clear_for_record_only() == (True, True)
+    assert store.reconcile_marker() is None
+    assert store.load().kill_switch_latched is False
+
+
+def test_clear_for_record_only_removes_an_empty_object_marker_when_not_latched(
+        tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=False)
+    store._marker.write_text("{}", encoding="utf-8")
+    assert store.clear_for_record_only() == (False, True)
+    assert not store._marker.exists()
+
+
+def test_clear_for_record_only_propagates_a_save_failure(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+
+    def denied(state):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(store, "save", denied)
+    with pytest.raises(PermissionError):
+        store.clear_for_record_only()
+
+
+def test_clear_for_record_only_propagates_a_state_read_failure(
+        tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+
+    def unreadable():
+        raise OSError("unreadable")
+    monkeypatch.setattr(store, "_load_unlocked", unreadable)
+    with pytest.raises(OSError):
+        store.clear_for_record_only()

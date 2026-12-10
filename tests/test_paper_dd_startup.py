@@ -155,6 +155,18 @@ def test_latch_does_not_converge_and_announces_reconcile(tmp_path, monkeypatch):
     assert "paper_dd_legacy_latch_cleared" not in text
 
 
+def test_latch_announces_reconcile_for_an_empty_object_marker(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    store._marker.write_text("{}", encoding="utf-8")
+    assert store.reconcile_marker() == {}
+    activity = ActivityLog(tmp_path / "a.log")
+    service._settle_legacy_kill_switch(store, activity, DDPolicy.LATCH)
+    assert store.load().kill_switch_latched is True
+    assert store.reconcile_marker() == {}
+    assert "kill_switch_reconcile_required" in _log_text(tmp_path / "a.log")
+
+
 def test_latch_without_marker_is_silent_and_keeps_latch(tmp_path, monkeypatch):
     store = StateStore(tmp_path / "state.json")
     store.update(kill_switch_latched=True)

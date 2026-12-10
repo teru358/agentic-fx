@@ -313,6 +313,9 @@ _BREAKS = {
     "daily-base-changes": (
         "UPDATE account_snapshots SET cashflow = 500 "
         "WHERE id = NEW.cut_snapshot_id;"),
+    "daily-base-lowers": (
+        "UPDATE account_snapshots SET cashflow = -500 "
+        "WHERE id = NEW.cut_snapshot_id;"),
 }
 
 
@@ -415,5 +418,34 @@ def test_failure_reason_survives_snapshot_staleness(tmp_path, monkeypatch):
         "action": "open", "pair": "USDJPY", "direction": "long",
         "entry_type": "market", "horizon": "day", "stop_loss": 147.80,
         "take_profit": 150.50, "reasoning": "t"})
+    assert out["result"] == "rejected"
+    assert all(REASON_RECORD_FAILED in x for x in out["reasons"]), out["reasons"]
+
+
+def test_a_stale_snapshot_does_not_hide_the_record_failure_reason(
+        tmp_path, monkeypatch):
+    from agentic_fx.core.executor import intent_payload
+    from agentic_fx.store import intents as intents_store, missions
+    env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY,
+              rate_fn=lambda ccy, account_ccy, now, **_kw: _default_rate_fn(
+                  ccy, account_ccy, now))
+    _set_equity(env, _dd_equity(THRESHOLD + 1))
+    with monkeypatch.context() as m:
+        _fail_trip(m)
+        _tick(env, 1)
+    assert _health(env)["state"] == HEALTH_FAILED
+    intent = TradeIntent.from_llm_dict({
+        "action": "open", "pair": "USDJPY", "direction": "long",
+        "entry_type": "market", "horizon": "day", "stop_loss": 147.80,
+        "take_profit": 150.50, "reasoning": "t"}, origin=Origin.SCHEDULER)
+    mid = missions.start(env.conn, "trade", "local", "m", env.base)
+    iid = intents_store.insert(env.conn, mid, intent_payload(intent),
+                               env.base, action=intent.action.value)
+    with env.lock:
+        snap = env.executor.gather_open_snapshot(intent, exposure_pairs=[])
+        env.executor.clock = FixedClock(
+            env.executor.clock.now() + timedelta(seconds=60))
+        out = env.executor.open_from_snapshot(
+            intent, iid, snap, max_snapshot_age_sec=5.0)
     assert out["result"] == "rejected"
     assert all(REASON_RECORD_FAILED in x for x in out["reasons"]), out["reasons"]
