@@ -230,4 +230,5 @@ def test_status_shows_the_failure_cause_of_the_account_record():
                                "failures": 0, "last_reason": "transaction_residual",
                                "cause": "residual"}
     html = status_html(paper_dd=block)
-    assert "<dt>cause</dt>" in html and "residual" in html
+    assert "<dt>cause</dt>" in html
+    assert "残ったことがある" in html and "止まっていた可能性" in html and "残っている" not in html

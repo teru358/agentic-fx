@@ -45,7 +45,8 @@ def test_shell_status_names_the_residual_cause(tmp_path):
     block = {**BLOCK, "account_record": {**BLOCK["account_record"], "cause": "residual"}}
     cmds.ops_service = SimpleNamespace(paper_dd_status=lambda: block)
     out = cmds.dispatch("status")
-    assert "未確定の書込みが接続に残っている" in out and "exits・強制決済も止まっている" in out
+    assert "未確定の書込みが接続に残ったことがあります" in out
+    assert "止まっていた可能性" in out and "残っている" not in out
     plain = SimpleNamespace(paper_dd_status=lambda: BLOCK)
     cmds.ops_service = plain
     assert "未確定" not in cmds.dispatch("status")

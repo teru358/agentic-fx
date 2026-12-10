@@ -302,6 +302,9 @@ def _data_guidance(data: Mapping[str, object], tz: str | None = None) -> str:
             + note + "</section>")
 
 
+_CAUSE_WORDS = {"residual": "この故障の間に未確定の書込みが接続に残ったことがある (その間は exits・強制決済も止まっていた可能性)"}
+
+
 def _flat_paper_dd(block: object) -> object:
     """paper_dd を、汎用の dl が描ける 2 階層 (key は NESTED_FIELDS の許可語) にする。
 
@@ -313,7 +316,7 @@ def _flat_paper_dd(block: object) -> object:
         for key in ("account_record", "trips", "manual_rebases", "cumulative"))
     flat = {"record_only": block.get("record_only"), "state": record.get("state"),
             "since": record.get("since"), "failures": record.get("failures"),
-            "last_reason": record.get("last_reason"), "cause": record.get("cause"), "trip_count": trips.get("count"),
+            "last_reason": record.get("last_reason"), "cause": _CAUSE_WORDS.get(record.get("cause")), "trip_count": trips.get("count"),
             "trip_rate_sum": trips.get("rate_sum"), "last_trip_id": trips.get("last_id"),
             "tripped_at": trips.get("tripped_at"),
             "last_trip_rate": trips.get("last_rate"), "manual_rebase_count": manual.get("count"),

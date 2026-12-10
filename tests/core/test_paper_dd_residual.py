@@ -431,3 +431,20 @@ def test_duplicate_trip_in_tick_is_rolled_back_whole(tmp_path):
     assert _count(env.conn, "paper_dd_trips") == 1
     assert _count(env.conn, "account_snapshots") == 1
     assert not env.conn.in_transaction
+
+
+def test_status_words_the_residual_as_history_after_the_residual_is_cleared_and_the_failure_continues(
+        tmp_path):
+    from agentic_fx.ops import paper_dd_view
+    env = _make_env(tmp_path)
+    _leave_residual(env)
+    assert env.health.snapshot()["cause"] == "residual"
+    env.conn.fail_rollback = False
+    _tick(env, 2)  # rollback できて残存は解消、台帳 INSERT の失敗 (通常の記録故障) は続く
+    assert not env.conn.in_transaction
+    snap = env.health.snapshot()
+    assert snap["state"] == "failed" and snap["cause"] == "residual"
+    lines = paper_dd_view.status_lines({"account_record": snap}, str)
+    text = "\n".join(lines)
+    assert "残ったことがあります" in text and "止まっていた可能性" in text
+    assert "残っている" not in text

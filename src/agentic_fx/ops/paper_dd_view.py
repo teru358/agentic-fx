@@ -96,8 +96,8 @@ def status_lines(block: object, when) -> list[str]:
         if state == "failed":
             text += f" 開始 {when(record.get('since'))} 回数 {_count(record.get('failures'))}"
             if record.get("cause") == "residual":
-                text += (" 原因: 未確定の書込みが接続に残っている"
-                         " (exits・強制決済も止まっている可能性があります)")
+                text += (" この故障の間に、未確定の書込みが接続に残ったことがあります"
+                         " (その間は exits・強制決済も止まっていた可能性があります)")
         lines.append(text)
     if block.get("cuts_unavailable") is True:
         lines.append("DD の作動の記録: 読めません")
