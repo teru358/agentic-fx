@@ -739,6 +739,8 @@ def test_every_guard_event_literal_lives_in_events_or_service():
 class _Recorder:
     """公開 wrapper を実 service へ委譲しつつ、呼出し時点の state と event を記録する。"""
 
+    record_only = False
+
     def __init__(self, rig, error=None) -> None:
         self.rig = rig
         self.error = error

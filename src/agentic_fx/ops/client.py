@@ -51,7 +51,7 @@ from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
-from . import base_view, bot_health, change_limits, keys, paper_dd_view, rebase_view, redactor
+from . import base_view, bot_health, change_limits, keys, paper_dd_view, redactor
 from .contracts import IMPROVE_RUNS_DEFAULT_LIMIT, IMPROVE_RUNS_MAX_LIMIT, Principal
 from .events import EventCursor, EventPage
 from .tail import ACTIVITY_CATEGORIES
@@ -106,15 +106,6 @@ MESSAGES = {
     "cancelled": "取り消しました (何も送っていません)",
 }
 
-_REBASE_PREVIEW = "/v1/killswitch/rebase-preview"
-_REBASE_MAX_ROUNDS = 5
-_REBASE_MOVED = ("状態が変わっているため同じ要求を再送しません。付け直しが適用されたかは "
-                 "`afx ctl status` と台帳で確認し、必要なら改めて "
-                 "`afx ctl --as approver killswitch rebase <世代>` を実行してください")
-_REBASE_UNKNOWN = ("付け直しの結果が不明です。自動では再送しません。"
-                   "`afx ctl status` で HWM と DD を確認し、台帳 (受理した要求の audit id) で"
-                   "成立を調べてから、必要なら改めて実行してください")
-
 # 409 などの業務上の失敗。対話シェルと同じ言い回しにそろえる。
 _ERROR_TEXT = {
     "invalid_argument": "引数が不正です",
@@ -131,10 +122,6 @@ _ERROR_TEXT = {
     "generation_mismatch": "kill switch のラッチが更新されたので status を確認してから"
                            "もう一度実行してください",
     "not_latched": "kill switch はラッチされていません",
-    "preview_changed": "表示した後に値が変わったため付け直しませんでした。"
-                       "もう一度確認してください",
-    "market_closed": "閉場中は付け直せません。市場が開き、新しい MTM が記録されてから"
-                     "再実行してください",
     "invalid_state": "現在の状態ではこの操作を行えません",
     "attempt_changed": "試行記録が更新されたため戻しませんでした。もう一度実行してください",
     "idempotency_mismatch": "同じ要求 key で別の内容が送られました",
@@ -436,6 +423,7 @@ class Reply:
     status: int
     data: dict | None
     code: str | None
+    detail: object = None
 
 
 class ApiClient:
@@ -537,7 +525,7 @@ def _reply(response: httpx.Response) -> Reply:
         return Reply(response.status_code, payload["data"], None)
     error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
     code = error.get("code") if isinstance(error.get("code"), str) else "internal"
-    reply = Reply(response.status_code, None, code)
+    reply = Reply(response.status_code, None, code, error.get("detail"))
     if response.status_code in (401, 403, 503):
         key = {401: "unauthenticated", 503: "unavailable"}.get(response.status_code)
         if response.status_code == 403:
@@ -1138,8 +1126,11 @@ def _save_cursor(path: Path, position: int, high_watermark: int = 0) -> None:
 
 
 _APPROVER_OPS = frozenset({"approve", "reject", "retry", "killswitch_reset",
-                           "killswitch_reconcile", "killswitch_rebase", "data_resume"})
+                           "killswitch_reconcile", "data_resume"})
 _CONFIRM_OPS = _APPROVER_OPS | {"job_cancel"}
+# approver・端末の検査の前に status を読み、paper (記録のみ) なら何も送らずに案内する操作。
+_KILLSWITCH_PREFLIGHT_OPS = frozenset({"killswitch_show", "killswitch_reset",
+                                       "killswitch_reconcile"})
 # approve job が done で返す outcome のうち、承認されて版が切り替わったもの。
 _APPROVING_OUTCOMES = frozenset({"deployed", "deployed_after_rollback"})
 
@@ -1227,8 +1218,6 @@ def parse(tokens: list[str]) -> Op:
             return Op("killswitch_reset", [_int_arg(args[1])])
     if cmd == "killswitch" and args in (["reconcile"], ["reconcile", "confirm"]):
         return Op("killswitch_reconcile", [])
-    if cmd == "killswitch" and n == 2 and args[0] == "rebase":
-        return Op("killswitch_rebase", [_int_arg(args[1])])
     if cmd == "data" and args in (["resume"], ["resume", "--acknowledge"]):
         return Op("data_resume", [n == 2])
     if cmd == "jobs" and n == 2 and args[0] in ("get", "cancel"):
@@ -1343,6 +1332,7 @@ class Runner:
         self.stdin, self.stdout = stdin, stdout
         self.stderr = stderr if stderr is not None else sys.stderr
         self.sleep, self.monotonic = sleep, monotonic
+        self._preflight_status: dict | None = None
 
     def say(self, text: str) -> None:
         print(text, file=self.stdout, flush=True)
@@ -1369,11 +1359,21 @@ class Runner:
             return RC_OK
         if op.name == "stop":
             raise ClientError(RC_USAGE, STOP_GUIDANCE)
+        self._preflight_status = None
+        if op.name in _KILLSWITCH_PREFLIGHT_OPS:
+            status = self._get("/v1/status")
+            if _kill_switch(status).get("record_only") is True:
+                if op.name == "killswitch_show":
+                    self.say(paper_dd_view.RECORD_ONLY_NOT_SENT)
+                    return RC_OK
+                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_NOT_SENT)
+            self._preflight_status = status
         if op.name in _APPROVER_OPS and self.api.principal is not Principal.APPROVER:
             raise ClientError(RC_UNREACHABLE, MESSAGES["need_approver"])
         terminal = None
         if op.name in _CONFIRM_OPS:
-            # 確認が要る操作は、端末を確かめる前に何も送らない。
+            # 確認が要る操作は、端末を確かめる前に変更の要求を送らない (killswitch の
+            # 操作は先に status を読む)。
             terminal = Terminal.open(self.stdin)
             if terminal is None:
                 raise ClientError(RC_USAGE, MESSAGES["need_terminal"])
@@ -1382,6 +1382,11 @@ class Runner:
         finally:
             if terminal is not None:
                 terminal.close()
+
+    def _status_for_killswitch(self) -> dict:
+        """preflight で読んだ status。無ければ読む (一度使ったら捨てる)。"""
+        status, self._preflight_status = self._preflight_status, None
+        return status if status is not None else self._get("/v1/status")
 
     def _get(self, path: str, **params) -> dict:
         reply = self.api.request("GET", path, params=params or None)
@@ -1686,7 +1691,7 @@ class Runner:
         return RC_OK
 
     def _op_killswitch_show(self, *, terminal) -> int:
-        status = self._get("/v1/status")
+        status = self._status_for_killswitch()
         tz = _tz_of(status)
         kill = _kill_switch(status)
         if kill.get("latched") is not True:
@@ -1800,7 +1805,7 @@ class Runner:
         return RC_OK
 
     def _op_killswitch_reset(self, generation: int, *, terminal: Terminal) -> int:
-        data = self._get("/v1/status")
+        data = self._status_for_killswitch()
         kill = _kill_switch(data)
         self.say(f"kill switch: {'LATCHED' if kill.get('latched') is True else '解除済み'} "
                  f"gen={_ident(kill.get('generation'))} "
@@ -1817,6 +1822,8 @@ class Runner:
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
         reply = self._post("/v1/killswitch/reset", {"expected_generation": generation})
         if reply.data is None:
+            if reply.code == "invalid_state" and reply.detail == "record_only":
+                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_UNCHANGED)
             if reply.code == "invalid_state":
                 raise ClientError(RC_FAILED, "kill switch の状態が不確定です (解除の途中で止まった"
                                   "印が残っています)。`afx ctl --as approver killswitch "
@@ -1825,84 +1832,10 @@ class Runner:
         shown_generation = _ident(reply.data.get("generation"))
         self.say(f"kill switch ラッチを解除しました (gen={shown_generation})")
         self.say(KILL_SWITCH_RESET_WARNING)
-        # DD の状態は推測せず、毎回同じ案内を出す。
-        self.say(f"HWM を付け直すには `afx ctl --as approver killswitch rebase {generation}` を"
-                 "実行してください")
-        return RC_OK
-
-    def _op_killswitch_rebase(self, generation: int, *, terminal: Terminal) -> int:
-        """preview を読み、`rebase <世代>` の完全一致だけを受けて POST する。
-
-        金額は再計算せず DTO の値を写す。値が変わったときは preview を取り直して確認も
-        取り直す。同じ token を送り直すのは、取り直した preview の token が同じ (= 台帳も
-        HWM も動いていない) と分かった無変更の timeout の後だけ。成功・不明は再送しない。"""
-        try:
-            tz = _tz_of(self._get("/v1/status"))
-        except ClientError:
-            tz = _tz_of({})
-        sent_token: str | None = None
-        for _ in range(_REBASE_MAX_ROUNDS):
-            data = self._get(_REBASE_PREVIEW, expected_generation=generation)
-            token = data.get("preview_token")
-            if data.get("eligible") is not True or not isinstance(token, str) or not token:
-                text = rebase_view.reason_text(data.get("reason"))
-                if sent_token is not None:
-                    # 送った後に不適格になった: 適用された可能性があるので理由だけで終えない。
-                    text += "\n" + _REBASE_MOVED
-                raise ClientError(RC_FAILED, text)
-            if sent_token is not None and token != sent_token:
-                raise ClientError(RC_FAILED, _REBASE_MOVED)
-            try:
-                terminal.show("".join(line + "\n" for line in rebase_view.preview_lines(
-                    data, generation, lambda value: _when(value, tz))))
-                answer = terminal.ask(rebase_view.confirm_sentence(data, generation), exact=True)
-            except OSError:
-                raise ClientError(RC_FAILED, "端末での確認に失敗しました") from None
-            if answer != f"rebase {generation}":
-                raise ClientError(RC_FAILED, MESSAGES["cancelled"])
-            try:
-                reply = self._post("/v1/killswitch/rebase",
-                                   {"expected_generation": generation, "preview_token": token})
-            except _ResponseLost:
-                raise ClientError(RC_FAILED, _REBASE_UNKNOWN) from None
-            if reply.data is not None:
-                return self._rebase_done(reply.data, generation)
-            if reply.code == "preview_changed":
-                self.say(rebase_view.CHANGED)
-                sent_token = None
-                continue
-            if reply.code in ("request_timeout", "database_busy"):
-                self.say("時間内に処理できず、付け直しは適用されていない可能性があります。"
-                         "preview を取り直して無変更を確かめます。")
-                sent_token = token
-                continue
-            if reply.code == "outcome_unknown":
-                raise ClientError(RC_FAILED, _REBASE_UNKNOWN)
-            if reply.code == "invalid_state":
-                raise ClientError(RC_FAILED, rebase_view.REASON_TEXT["state_unavailable"])
-            raise _fail(reply)
-        if sent_token is not None:
-            raise ClientError(RC_FAILED, "時間切れが続きました。付け直しは適用されていません。")
-        raise ClientError(RC_FAILED, "確認のあいだに状況が変わり続けています。"
-                          "時間をおいてもう一度実行してください")
-
-    def _rebase_done(self, data: dict, generation: int) -> int:
-        rebase_id, snapshot_id = _ident(data.get("rebase_id")), _ident(data.get("snapshot_id"))
-        shown = _ident(data.get("generation"))
-        self.say(f"rebase_id={rebase_id} snapshot_id={snapshot_id} gen={shown}")
-        latched = data.get("latched")
-        if latched is True:
-            self.say(rebase_view.SUCCESS_LATCHED)
-            self.say(f"解除するには別に `afx ctl --as approver killswitch reset {shown}` を"
-                     "実行してください")
-        elif latched is False:
-            self.say(rebase_view.SUCCESS_CLEAR)
-        else:
-            self.say(rebase_view.SUCCESS_UNSTATED)
         return RC_OK
 
     def _op_killswitch_reconcile(self, *, terminal: Terminal) -> int:
-        status = self._get("/v1/status")
+        status = self._status_for_killswitch()
         tz = _tz_of(status)
         kill = _kill_switch(status)
         if kill.get("reconcile_required") is not True:
@@ -1919,6 +1852,8 @@ class Runner:
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
         reply = self._post("/v1/killswitch/reconcile")
         if reply.data is None:
+            if reply.code == "invalid_state" and reply.detail == "record_only":
+                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_UNCHANGED)
             raise _fail(reply)
         generation = _ident(reply.data.get("generation"))
         self.say(f"kill switch をラッチ中として確定しました (gen={generation})。"

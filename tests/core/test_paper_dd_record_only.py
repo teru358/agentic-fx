@@ -73,7 +73,7 @@ def test_dd_policy_for_is_exact_type_match(tmp_path):
     assert dd_policy_for(object()) is DDPolicy.LATCH
 
 
-def test_dd_policy_for_is_called_only_from_service():
+def test_dd_policy_for_is_called_only_from_service_and_the_shell_judgement():
     root = Path(__file__).resolve().parents[2]
     callers = []
     for path in (root / "src").rglob("*.py"):
@@ -85,7 +85,7 @@ def test_dd_policy_for_is_called_only_from_service():
                     f.attr if isinstance(f, ast.Attribute) else None)
                 if name == "dd_policy_for":
                     callers.append(path.name)
-    assert callers == ["service.py"]
+    assert sorted(callers) == ["commands.py", "service.py"]
 
 
 def _executor(tmp_path, *, broker_cls=PaperBroker, policy=DDPolicy.RECORD_ONLY):

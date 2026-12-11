@@ -11,15 +11,17 @@ from agentic_fx.activity import Category
 from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.store.state import AppState
 
-from tests.test_commands import _commands as _build
+from tests.test_commands import _LatchBroker, _commands as _build
 
 
 def _commands(path):
     path.mkdir(parents=True, exist_ok=True)
-    return _build(path)
+    return _build(path, _LatchBroker)
 
 
 class _Wrapper:
+    record_only = False
+
     def __init__(self, error: BaseException | None = None) -> None:
         self.calls: list[AppState | None] = []
         self.error = error

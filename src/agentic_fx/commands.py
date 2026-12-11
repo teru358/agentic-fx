@@ -24,6 +24,7 @@ from agentic_fx.core.idea_check import idea_looks_unintended, normalize_idea_dis
 from agentic_fx.ops import paper_dd_view
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
+from agentic_fx.core.paper_dd import DDPolicy, dd_policy_for
 from agentic_fx.cli_surface import render_shell_help
 from agentic_fx.datafeed.outage import format_unprocessed_positions
 from agentic_fx.datafeed.resume_reply import resume_reply
@@ -128,6 +129,15 @@ class Commands:
         # 注入する。未注入の間は従来の直接経路のまま動く。
         self.ops_service = None
         self.econ_status_source = None
+
+    @property
+    def record_only(self) -> bool:
+        """paper の DD 記録専用 (RECORD_ONLY) か。ops を注入した後はその述語、未注入は broker から。
+
+        `is True` で取り、truthy な偽物を RECORD_ONLY に倒さない。"""
+        if self.ops_service is not None:
+            return self.ops_service.record_only is True
+        return dd_policy_for(self.broker) is DDPolicy.RECORD_ONLY
 
     def use_econ_status_source(self, source) -> None:
         """status 行に足す econ 集計の読み口 (共有 cache)。status 全体は走らせない。"""
@@ -293,6 +303,8 @@ class Commands:
                 return self._killswitch_reconcile(args[1:])
             if cmd == "killswitch" and args and args[0] == "reset":
                 if len(args) == 1:
+                    if self.record_only:
+                        return paper_dd_view.RECORD_ONLY_UNCHANGED
                     shown = self.state.load()
                     if not shown.kill_switch_latched:
                         return "kill switch はラッチされていません"
@@ -306,6 +318,8 @@ class Commands:
                     generation = int(args[1])
                 if generation is None:
                     return "usage: killswitch reset [<世代>]"
+                if self.record_only:
+                    return paper_dd_view.RECORD_ONLY_UNCHANGED
                 self._emit_guard_notices(None)
                 try:
                     before = self.state.load()
@@ -631,6 +645,8 @@ class Commands:
     def _killswitch_reconcile(self, rest: list[str]) -> str:
         if rest not in ([], ["confirm"]):
             return "usage: killswitch reconcile [confirm]"
+        if self.record_only:
+            return paper_dd_view.RECORD_ONLY_UNCHANGED
         marker = self.state.reconcile_marker()
         if marker is None:
             return "確認が必要な状態はありません (解除の途中で止まった印は無し)"
@@ -678,9 +694,10 @@ class Commands:
         last = (f"{recent[0]['loop']}:"
                 f"{econ_signal_report.display_mission_status(recent[0]['status'])} "
                 f"({self._when(recent[0]['started_at'])})") if recent else "なし"
+        record_only = self.record_only
         paper_dd = (self.ops_service.paper_dd_status()
-                    if self.ops_service is not None else None)
-        if paper_dd is not None:
+                    if record_only and self.ops_service is not None else None)
+        if record_only:
             ks = paper_dd_view.KILL_SWITCH_WORD
         elif s.kill_switch_latched:
             ks = ("LATCHED" + f" gen={s.kill_switch_generation}"
@@ -693,11 +710,12 @@ class Commands:
                 f"アクティブ orders: {len(active)}\n"
                 f"直近 mission: {last}")
         marker = self.state.reconcile_marker() is not None
-        if paper_dd is not None:
+        if record_only:
             for line in paper_dd_view.leftover_lines(bool(s.kill_switch_latched), marker):
                 result += "\n" + line
-            for line in paper_dd_view.status_lines(paper_dd, self._when):
-                result += "\n" + line
+            if paper_dd is not None:
+                for line in paper_dd_view.status_lines(paper_dd, self._when):
+                    result += "\n" + line
         elif marker:
             result += ("\nkill switch: 解除の途中で止まった印あり "
                        "(`killswitch reconcile` で確認)")

@@ -131,7 +131,6 @@ EXPECTED = (
     ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset', 'killswitch reset', "READ", False, False, 'status.read', 'status', True, None),
     ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset <generation>', 'killswitch reset <世代>', "CHANGE", True, True, 'local_guard', 'killswitch_reset', True, None),
     ('ctl killswitch reconcile', G.RECOVERY, "CTL", 'afx ctl killswitch reconcile [confirm]', 'killswitch reconcile [confirm]', "CHANGE", True, True, 'local_guard', 'killswitch_reconcile', True, None),
-    ('ctl killswitch rebase', G.RECOVERY, "CTL", 'afx ctl killswitch rebase <generation>', None, "CHANGE", True, True, 'local_guard', 'killswitch_rebase', True, None),
     ('ctl data resume', G.RECOVERY, "CTL", 'afx ctl data resume [--acknowledge]', 'data resume [--acknowledge]', "CHANGE", True, True, 'local_guard', 'data_resume', True, None),
     ('stop', None, "CTL", 'afx stop', 'stop', "CHANGE", False, False, None, None, False, None),
 )
@@ -205,10 +204,12 @@ def test_killswitch_read_and_change_forms_share_one_parser_node():
     assert not any("generation" in r.command for r in cli_surface.COMMANDS)
     r = _renderer()
     assert r.parser_help("ctl killswitch reset") == (
-        "[下位操作ごと] kill switch の世代を表示する / kill switch を解除する")
-    assert r.leaf_help("afx ctl killswitch reset") == "[読取] kill switch の世代を表示する"
+        "[下位操作ごと] kill switch の世代を表示する (paper 以外の broker のみ) / "
+        "kill switch を解除する (paper 以外の broker のみ)")
+    assert r.leaf_help("afx ctl killswitch reset") == (
+        "[読取] kill switch の世代を表示する (paper 以外の broker のみ)")
     assert r.leaf_help("afx ctl killswitch reset <generation>") == (
-        "[変更] [確認] [approver] kill switch を解除する")
+        "[変更] [確認] [approver] kill switch を解除する (paper 以外の broker のみ)")
     epilog = r.render_epilog("ctl killswitch")
     assert epilog.count("afx ctl killswitch reset  ") == 1
     assert epilog.count("afx ctl killswitch reset <generation>  ") == 1

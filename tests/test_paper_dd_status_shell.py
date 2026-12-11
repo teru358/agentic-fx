@@ -16,7 +16,7 @@ BLOCK = {"record_only": True,
 
 def test_shell_status_shows_record_only_and_the_account_record(tmp_path):
     _, _, _, cmds = _commands(tmp_path)
-    cmds.ops_service = SimpleNamespace(paper_dd_status=lambda: BLOCK)
+    cmds.ops_service = SimpleNamespace(record_only=True, paper_dd_status=lambda: BLOCK)
     out = cmds.dispatch("status")
     assert "kill switch: 記録のみ (paper)" in out
     assert "口座記録: 故障" in out and "回数 2" in out
@@ -25,7 +25,7 @@ def test_shell_status_shows_record_only_and_the_account_record(tmp_path):
 
 def test_shell_status_for_live_is_unchanged(tmp_path):
     _, _, _, cmds = _commands(tmp_path)
-    cmds.ops_service = SimpleNamespace(paper_dd_status=lambda: None)
+    cmds.ops_service = SimpleNamespace(record_only=False, paper_dd_status=lambda: None)
     out = cmds.dispatch("status")
     assert "kill switch: ok" in out and "口座記録" not in out
 
@@ -34,7 +34,7 @@ def test_shell_status_for_live_is_unchanged(tmp_path):
 def test_shell_status_for_record_only_shows_a_leftover_latch_only_as_a_diagnostic(tmp_path):
     _, state, _, cmds = _commands(tmp_path)
     state.update(kill_switch_latched=True)
-    cmds.ops_service = SimpleNamespace(paper_dd_status=lambda: BLOCK)
+    cmds.ops_service = SimpleNamespace(record_only=True, paper_dd_status=lambda: BLOCK)
     out = cmds.dispatch("status")
     assert out.splitlines()[1] == "kill switch: 記録のみ (paper)"
     assert "旧ラッチの残り" in out and "LATCHED" not in out
@@ -43,10 +43,10 @@ def test_shell_status_for_record_only_shows_a_leftover_latch_only_as_a_diagnosti
 def test_shell_status_names_the_residual_cause(tmp_path):
     _, _, _, cmds = _commands(tmp_path)
     block = {**BLOCK, "account_record": {**BLOCK["account_record"], "cause": "residual"}}
-    cmds.ops_service = SimpleNamespace(paper_dd_status=lambda: block)
+    cmds.ops_service = SimpleNamespace(record_only=True, paper_dd_status=lambda: block)
     out = cmds.dispatch("status")
     assert "未確定の書込みが接続に残ったことがあります" in out
     assert "止まっていた可能性" in out and "残っている" not in out
-    plain = SimpleNamespace(paper_dd_status=lambda: BLOCK)
+    plain = SimpleNamespace(record_only=True, paper_dd_status=lambda: BLOCK)
     cmds.ops_service = plain
     assert "未確定" not in cmds.dispatch("status")

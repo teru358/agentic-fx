@@ -302,11 +302,20 @@ def test_broken_settings_is_rc3(tmp_path):
 
 
 @pytest.mark.parametrize("argv", [["approve", "abc"], ["log", "-1"], ["jobs", "get", "x"],
-                                  ["events", "--limit", "0"], ["killswitch", "explode"]])
+                                  ["events", "--limit", "0"], ["killswitch", "explode"],
+                                  ["killswitch", "rebase", "5"]])
 def test_malformed_arguments_are_usage_rc2(tmp_path, argv):
     rc, out, err = run_ctl(tmp_path, argv)
     assert (rc, out) == (2, "")
     assert "usage: afx ctl" in err
+
+
+def test_the_retired_rebase_command_is_usage_and_sends_nothing(ctl_api):
+    env = ctl_api.env
+    rc, out, err = run_ctl(env.root, ["--as", "approver", "killswitch", "rebase", "5"])
+    assert (rc, out) == (2, "")
+    assert "usage: afx ctl" in err and "rebase" not in err
+    assert env.ops_rows() == []
 
 
 def test_business_refusal_code_is_rc1(tmp_path):
@@ -322,7 +331,7 @@ def test_business_refusal_code_is_rc1(tmp_path):
 
 @pytest.mark.parametrize("argv", [
     ["approve", "{id}"], ["reject", "{id}"], ["approval", "retry", "{id}"],
-    ["killswitch", "reset", "1"], ["killswitch", "reconcile"], ["data", "resume"]])
+    ["data", "resume"]])
 def test_operator_is_refused_every_approver_operation_without_connecting(ctl_api, argv):
     env = ctl_api.env
     approval_id = env.raw_approval()
@@ -841,10 +850,9 @@ def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(
     assert runner._op_killswitch_reset(3, terminal=_Typed("reset")) == 0
 
     lines = out.getvalue().splitlines()
-    assert lines[-3] == "kill switch ラッチを解除しました (gen=3)"
-    assert lines[-2] == "DD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。"
-    assert lines[-1] == ("HWM を付け直すには `afx ctl --as approver killswitch rebase 3` を"
-                         "実行してください")
+    assert lines[-2] == "kill switch ラッチを解除しました (gen=3)"
+    assert lines[-1] == "DD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。"
+    assert "rebase" not in out.getvalue() and "付け直" not in out.getvalue()
     assert out.getvalue().count("閾値以上のまま") == 1
 
 

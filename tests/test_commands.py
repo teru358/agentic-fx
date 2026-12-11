@@ -30,7 +30,11 @@ SETTINGS = load_settings(
     Path(__file__).resolve().parents[1] / "config" / "settings.yaml.example")
 
 
-def _commands(tmp_path):
+class _LatchBroker(PaperBroker):
+    """PaperBroker の subclass。dd_policy_for は厳密な型で見るので LATCH になる。"""
+
+
+def _commands(tmp_path, broker_cls=PaperBroker):
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     state = StateStore(tmp_path / "s.json")
@@ -42,15 +46,15 @@ def _commands(tmp_path):
     trade_loop.ask_once.return_value = "回答です"
     health_latch = HealthLatch()
     cmds = Commands(conn=conn, state_store=state,
-                    broker=PaperBroker(conn, SETTINGS, FixedClock(NOW)),
+                    broker=broker_cls(conn, SETTINGS, FixedClock(NOW)),
                     trade_loop=trade_loop, activity=activity,
                     log_dir=tmp_path / "logs", clock=FixedClock(NOW),
                     health_latch=health_latch)
     return conn, state, activity, cmds
 
 
-def _commands_with_outage(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+def _commands_with_outage(tmp_path, broker_cls=PaperBroker):
+    conn, state, activity, cmds = _commands(tmp_path, broker_cls)
     outage = OutageStateMachine(
         conn, hard_keys=frozenset({("USDJPY", "1m")}),
         interval_widths={"1m": timedelta(minutes=1)},
@@ -234,17 +238,23 @@ def test_data_resume_without_outage_backend(tmp_path):
 
 
 def test_status(tmp_path):
-    _, _, _, cmds = _commands(tmp_path)
+    _, _, _, cmds = _commands(tmp_path, _LatchBroker)
     out = cmds.dispatch("status")
     assert "1,000,000" in out
     # F3: kill switch と orders 行の表示確認
     assert "アクティブ orders: 0" in out
-    assert "ok" in out  # kill_switch_latched=False
+    assert "kill switch: ok" in out  # kill_switch_latched=False
+
+
+def test_status_for_paper_shows_record_only(tmp_path):
+    _, _, _, cmds = _commands(tmp_path)
+    out = cmds.dispatch("status")
+    assert "kill switch: 記録のみ (paper)" in out
 
 
 def test_status_latched(tmp_path):
     """F3: kill_switch_latched=True の表示確認。"""
-    _, state, _, cmds = _commands(tmp_path)
+    _, state, _, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     out = cmds.dispatch("status")
     assert "LATCHED" in out
@@ -381,7 +391,7 @@ def test_approve_nonexistent(tmp_path):
 
 def test_killswitch_reset(tmp_path):
     """F2: killswitch reset で activity 記録を確認。"""
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     # Set non-default state
     state.update(kill_switch_latched=True, initialized=True)
     snapshots.add(conn, ts=NOW, balance=1_000_000, equity=980_000,
@@ -407,7 +417,7 @@ def test_killswitch_reset(tmp_path):
 
 
 def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     gen = state.load().kill_switch_generation
 
@@ -418,7 +428,7 @@ def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(
 
 
 def test_killswitch_reset_that_does_not_release_prints_no_warning(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     seen = state.load().kill_switch_generation
     state.reset_kill_switch(seen)
@@ -428,11 +438,14 @@ def test_killswitch_reset_that_does_not_release_prints_no_warning(tmp_path):
     state.reset_kill_switch(state.load().kill_switch_generation)
     outs.append(cmds.dispatch(f"killswitch reset {seen}"))
 
+    assert "LATCHED です" in outs[0]
+    assert "ラッチが更新されたので" in outs[1]
+    assert "ラッチされていません" in outs[2]
     assert all("閾値以上のまま" not in out for out in outs)
 
 
 def test_killswitch_reset_when_not_latched_says_so(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     out = cmds.dispatch("killswitch reset")
     assert "ラッチされていません" in out
     assert state.load().kill_switch_latched is False
@@ -442,7 +455,7 @@ def test_killswitch_reset_when_not_latched_says_so(tmp_path):
 
 def test_killswitch_reset_refuses_when_latch_was_renewed(tmp_path):
     """status で見た世代の後にラッチが更新されたら、新しいラッチを消さない。"""
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     seen = state.load().kill_switch_generation
     # 人が確認した後に、解除と再ラッチが起きる
@@ -456,7 +469,7 @@ def test_killswitch_reset_refuses_when_latch_was_renewed(tmp_path):
 
 
 def test_killswitch_reset_without_generation_only_shows_the_latch(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")
     s = state.load()
@@ -469,7 +482,7 @@ def test_killswitch_reset_without_generation_only_shows_the_latch(tmp_path):
 
 
 def test_killswitch_reset_rejects_a_non_numeric_generation(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     out = cmds.dispatch("killswitch reset abc")
     assert "usage" in out
@@ -477,7 +490,7 @@ def test_killswitch_reset_rejects_a_non_numeric_generation(tmp_path):
 
 
 def test_status_shows_generation_and_time_only_while_latched(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     assert "kill switch: ok\n" in cmds.dispatch("status")
     state.update(kill_switch_latched=True)
     state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")
@@ -512,7 +525,7 @@ def _fail_dir_fsync(monkeypatch, *, times):
 
 def test_killswitch_reset_says_not_applied_when_save_fails_but_old_state_is_restored(
         tmp_path, monkeypatch):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     gen = state.load().kill_switch_generation
     _fail_dir_fsync(monkeypatch, times=1)
@@ -526,7 +539,7 @@ def test_killswitch_reset_says_not_applied_when_save_fails_but_old_state_is_rest
 def test_killswitch_reset_reports_pending_marker_and_writes_activity(
         tmp_path, monkeypatch):
     import os
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     gen = state.load().kill_switch_generation
     real_replace = os.replace
@@ -549,7 +562,7 @@ def test_killswitch_reset_reports_pending_marker_and_writes_activity(
 
 
 def test_killswitch_reconcile_shows_state_and_confirm_latches(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     assert "確認が必要な状態はありません" in cmds.dispatch("killswitch reconcile")
     state.update(kill_switch_latched=True)
     marker = tmp_path / "s.json.reset-in-progress"
@@ -1841,7 +1854,7 @@ def test_reject_nonexistent_is_reported_as_missing(tmp_path):
 
 @pytest.mark.parametrize("arg", ["-1", "１", "1.5", "abc", "1 2"])
 def test_killswitch_reset_rejects_out_of_range_generation(tmp_path, arg):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     out = cmds.dispatch(f"killswitch reset {arg}")
     assert out.startswith("usage:")
@@ -1850,7 +1863,7 @@ def test_killswitch_reset_rejects_out_of_range_generation(tmp_path, arg):
 
 def test_killswitch_reset_activity_records_generation_and_old_latch_time(
         tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")
     s = state.load()
@@ -1863,7 +1876,7 @@ def test_killswitch_reset_activity_records_generation_and_old_latch_time(
 
 
 def test_killswitch_reset_refusals_leave_an_activity_with_generation(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     cmds.dispatch("killswitch reset 1")  # NotLatched
     state.update(kill_switch_latched=True)
     cmds.dispatch("killswitch reset 5")  # GenerationMismatch
@@ -1875,7 +1888,7 @@ def test_killswitch_reset_refusals_leave_an_activity_with_generation(tmp_path):
 
 
 def test_killswitch_reset_accepts_any_non_negative_generation_and_compares_it(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     out = cmds.dispatch("killswitch reset 99999999999999999999")
     assert not out.startswith("usage:")
@@ -1915,7 +1928,7 @@ def test_status_shows_system_filtered_as_a_known_terminal(tmp_path):
 
 def test_status_adds_econ_signal_lines_from_the_shared_cache_not_the_ops_status(tmp_path):
     _, _, _, cmds = _commands(tmp_path)
-    cmds.ops_service = MagicMock()
+    cmds.ops_service = MagicMock(record_only=False)
     cmds.use_econ_status_source(lambda: _ECON)
     out = cmds.dispatch("status")
     assert "econ signal: worker=alive" in out

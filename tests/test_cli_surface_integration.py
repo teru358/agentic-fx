@@ -69,8 +69,7 @@ DAILY_HELP = """agentic-fx: 日常と通知の後に使う入口
   方針を足す  afx ctl policy add
   問い合わせ  afx ctl ask
   job         afx ctl jobs get <id> / jobs cancel <id>
-  保護の回復  afx ctl killswitch reset (世代と解除コマンドを表示) /
-              afx ctl --as approver data resume
+  保護の回復  afx ctl --as approver data resume
   導入・検査  afx init / afx check
   全部: afx help all / サービスの停止・起動: systemctl --user (停止中は paper の保護も止まる)
 """
@@ -175,7 +174,9 @@ Plugin を採否・配備する:
 
 保護状態を回復する:
   [読取] killswitch reset
-  [変更] [確認] [approver] killswitch reset <世代> / killswitch reconcile [confirm] / killswitch rebase <世代>
+      paper 以外の broker のみ。paper は記録のみで操作不要
+  [変更] [確認] [approver] killswitch reset <世代> / killswitch reconcile [confirm]
+      paper 以外の broker のみ。paper は記録のみで操作不要
   [変更] [確認] [approver] data resume [--acknowledge]
 
 互換名: improve add <idea> / approvals list / approvals show / approval <id> / retry <id>
@@ -598,7 +599,6 @@ _CTL_GRAMMAR = {
     "afx ctl killswitch reset": (["killswitch", "reset"], "killswitch_show"),
     "afx ctl killswitch reset <generation>": (["killswitch", "reset", "7"], "killswitch_reset"),
     "afx ctl killswitch reconcile [confirm]": (["killswitch", "reconcile"], "killswitch_reconcile"),
-    "afx ctl killswitch rebase <generation>": (["killswitch", "rebase", "7"], "killswitch_rebase"),
     "afx ctl data resume [--acknowledge]": (["data", "resume"], "data_resume"),
     "afx stop": (["stop"], "stop"),
 }
@@ -933,6 +933,18 @@ def test_every_ctl_record_syntax_is_found_in_the_full_ctl_help(capsys):
             assert any(syntax.endswith(text) for syntax in reachable), record.usage
 
 
+def test_full_ctl_help_notes_that_killswitch_operations_exclude_paper(capsys):
+    assert entry_main(["ctl", "help", "all"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    note = "paper 以外の broker のみ。paper は記録のみで操作不要"
+    assert note == cli_surface.KILL_SWITCH_CTL_NOTE
+    for syntax in ("killswitch reset", "killswitch reset <世代> / killswitch reconcile [confirm]"):
+        index = next(i for i, line in enumerate(lines) if line.rstrip().endswith(syntax))
+        assert lines[index + 1].strip() == note
+    assert sum(note in line for line in lines) == 2
+    assert note not in cli_surface.render_daily_help()
+
+
 def test_the_ctl_fold_survives_the_daily_help_columns():
     """通常 help の行は全件 help の join・cover の絞込みに触れない。"""
     full = cli_surface.render_ctl_help()
@@ -940,7 +952,7 @@ def test_the_ctl_fold_survives_the_daily_help_columns():
     assert "backlog reopen" not in full.replace("reject|reopen|note", "")
     assert "[読取] approval list [n] / approval show <id>" in full
     assert "reject <id> [理由] / approval retry <id>" in full
-    assert "killswitch reset <世代> / killswitch reconcile [confirm] / killswitch rebase <世代>" in full
+    assert "killswitch reset <世代> / killswitch reconcile [confirm]" in full
     trimmed = tuple(dataclasses.replace(r, daily_help=None) for r in cli_surface.COMMANDS)
     assert cli_surface.SurfaceRenderer(trimmed).render_ctl_help() == full
 

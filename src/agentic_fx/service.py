@@ -60,10 +60,9 @@ from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider
 from agentic_fx.logging_setup import setup_technical_logging
-from agentic_fx.ops import bot_health
+from agentic_fx.ops import bot_health, paper_dd_view
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
-from agentic_fx.ops.rebase_service import RebaseWiring
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
 from agentic_fx import weekly_review, weekly_review_report
@@ -1970,7 +1969,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             improve_supervisor=improve_supervisor, plugins_dir=plugins_dir, outage=outage,
             trade_event_sink=trade_sink, ingest=ingest, admission=admission,
             econ_health=econ_health, capacity_reader=capacity_reader,
-            econ_status_cache=econ_status_cache, core_lock=core_lock, broker=broker,
+            econ_status_cache=econ_status_cache,
             archive_usage=archive_usage, paper_dd_health=paper_dd_health)
         # 親専有の日次 report。市場の当日 close 後に 1 回、起動時は当日分が無ければ 1 回
         # (scheduler が呼ぶ。生成側が取引日で一意にする)。
@@ -2222,7 +2221,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        outage, trade_event_sink=None, ingest=None,
                        admission=None, econ_health=None,
                        capacity_reader=None, econ_status_cache=None,
-                       core_lock=None, broker=None, paper_dd_health=None,
+                       paper_dd_health=None,
                        archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
@@ -2342,10 +2341,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         datafeed_notices=True, paper_dd_health=paper_dd_health,
         ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
-        improve_reports_dir=root / "data" / "improve_reports",
-        # HWM の付け直しだけが使う依存。core_lock か broker が無ければ付け直しだけ使えない。
-        rebase=(RebaseWiring(core_lock=core_lock, broker=broker, clock=clock)
-                if core_lock is not None and broker is not None else None))
+        improve_reports_dir=root / "data" / "improve_reports")
     holder.append(service)
     return service
 
@@ -2488,10 +2484,17 @@ def build_splash(app: App) -> str:
     pending = len(approvals.pending(app.conn_shell))
     limits = len(orders.list_by_status(app.conn_shell, "pending_fill"))
     setup_section = _splash_setup_section(app)
+    record_only = app.commands.record_only
+    if record_only:
+        kill_switch_word = paper_dd_view.KILL_SWITCH_WORD
+    else:
+        kill_switch_word = "LATCHED" if s.kill_switch_latched else "ok"
+    reconcile_line = (_RECONCILE_SPLASH_LINE
+                      if not record_only and app.state.reconcile_marker() is not None else "")
     return (
         "=== agentic-fx ===\n"
-        f"kill switch: {'LATCHED' if s.kill_switch_latched else 'ok'}\n"
-        f"{_RECONCILE_SPLASH_LINE if app.state.reconcile_marker() is not None else ''}"
+        f"kill switch: {kill_switch_word}\n"
+        f"{reconcile_line}"
         f"pairs: {', '.join(app.settings.pairs)}\n"
         f"runner: {app.settings.runner.trade.backend}"
         f" ({app.settings.runner.trade.model})\n"

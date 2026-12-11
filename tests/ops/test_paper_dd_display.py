@@ -11,7 +11,6 @@ from agentic_fx.core.paper_dd import PaperDDHealth
 from agentic_fx.ops import client as ops_client
 from agentic_fx.ops import paper_dd_view
 from agentic_fx.ops import performance_view as pv
-from agentic_fx.ops import rebase_view
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.store import db
 
@@ -129,18 +128,6 @@ def test_the_scheduler_warns_in_activity_only_above_the_limit(ops_env):
     add_trip(ops_env.conn, -5, cut_pct=0.5)
     Scheduler._warn_cumulative_cut(fake, {"id": 4})
     assert [w[1] for w in written] == ["paper_dd_cumulative_cut_warning"]
-
-
-def test_the_rebase_confirmation_warns_and_counts_the_automatic_cuts():
-    data = {"cut": 1.0, "cut_pct": 1.0, "cumulative_cut_after": 2.0,
-            "cumulative_cut_pct_after": 31.0, "count_after": 1, "cumulative_warning": True,
-            "warning_threshold_pct": 30.0, "auto_cut_count": 2, "auto_cut_pct": 20.0,
-            "past_cut": 0.0, "past_cut_pct": 10.0, "past_count": 0}
-    assert "警告" in rebase_view.confirm_sentence(data, 1)
-    text = "\n".join(rebase_view.preview_lines(data, 1, str))
-    assert "paper の自動の作動" in text and "20.00%" in text
-    data["cumulative_warning"] = False
-    assert "警告" not in rebase_view.confirm_sentence(data, 1)
 
 
 # --- status ---------------------------------------------------------------------------------

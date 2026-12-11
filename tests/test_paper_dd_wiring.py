@@ -11,7 +11,7 @@ from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.paper_dd import DDPolicy, HEALTH_UNVERIFIED
 from agentic_fx.runners.fake_runner import FakeRunner
-from agentic_fx.service import build_app
+from agentic_fx.service import build_app, build_splash
 from agentic_fx.store.state import StateStore
 from tests.store.test_rag import FakeEmbedding
 from tests.test_service_app import _init
@@ -66,5 +66,19 @@ def test_startup_clears_legacy_latch_and_marker_keeping_generation(tmp_path):
         text = _events(tmp_path)
         assert "paper_dd_legacy_latch_cleared" in text
         assert "kill_switch_reconcile_required" not in text
+    finally:
+        app.close()
+
+
+def test_record_only_holds_exactly_when_the_ops_service_has_the_health(tmp_path):
+    _init(tmp_path)
+    app = _build(tmp_path)
+    try:
+        health = app.executor.paper_dd_health
+        assert health is not None and app.ops._paper_dd_health is health
+        assert app.ops.record_only is True
+        assert app.commands.ops_service is app.ops
+        assert app.commands.record_only is True
+        assert "kill switch: 記録のみ (paper)" in build_splash(app)
     finally:
         app.close()

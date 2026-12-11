@@ -66,6 +66,7 @@ class CommandRecord:
     remove_in: str | None = None
     ctl_text: str | None = None
     ctl_fold: str = ""
+    ctl_note: str | None = None
     overview_term: str | None = None
     overview: bool = True
     daily_help: DailyHelp | None = None
@@ -97,6 +98,9 @@ def version_tuple(value: str) -> tuple[int, ...]:
     return tuple(int(piece) for piece in match["release"].split("."))
 
 
+KILL_SWITCH_CTL_NOTE = "paper 以外の broker のみ。paper は記録のみで操作不要"
+
+
 def _record(group: Group | None, lane: Lane, command: str, usage: str, label: Label,
             summary: str, definition: str, *, shell_usage: str | None = None,
             confirm: bool = False, approver: bool = False, scope: str | None = None,
@@ -105,7 +109,7 @@ def _record(group: Group | None, lane: Lane, command: str, usage: str, label: La
             classified: bool = True, implemented: bool = True, exposed: bool = False,
             planned: bool = False, deprecated_since: str | None = None,
             remove_in: str | None = None, ctl_text: str | None = None, ctl_fold: str = "",
-            overview_term: str | None = None, overview: bool = True,
+            ctl_note: str | None = None, overview_term: str | None = None, overview: bool = True,
             daily_help: DailyHelp | None = None) -> CommandRecord:
     return CommandRecord(
         group=group,
@@ -134,6 +138,7 @@ def _record(group: Group | None, lane: Lane, command: str, usage: str, label: La
         remove_in=remove_in,
         ctl_text=ctl_text,
         ctl_fold=ctl_fold,
+        ctl_note=ctl_note,
         overview_term=overview_term,
         overview=overview,
         daily_help=daily_help,
@@ -362,24 +367,19 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             confirm=True, approver=True, scope="decide", endpoint_code="retry", daemon_required=True, exposed=True),
 
     _record(Group.RECOVERY, Lane.CTL, "ctl killswitch reset", "afx ctl killswitch reset", Label.READ,
-            "kill switch の世代を表示する", "ops/client.py", shell_usage="killswitch reset", shell=True,
-            scope="status.read", endpoint_code="status", daemon_required=True, exposed=True,
-            daily_help=DailyHelp(8, "afx ctl killswitch reset (世代と解除コマンドを表示)")),
+            "kill switch の世代を表示する (paper 以外の broker のみ)", "ops/client.py", shell_usage="killswitch reset", shell=True,
+            ctl_note=KILL_SWITCH_CTL_NOTE,
+            scope="status.read", endpoint_code="status", daemon_required=True, exposed=True),
     _record(Group.RECOVERY, Lane.CTL, "ctl killswitch reset",
-            "afx ctl killswitch reset <generation>", Label.CHANGE, "kill switch を解除する",
+            "afx ctl killswitch reset <generation>", Label.CHANGE, "kill switch を解除する (paper 以外の broker のみ)",
             "ops/client.py", shell_usage="killswitch reset <世代>", shell=True,
-            ctl_text="killswitch reset <世代>", confirm=True,
+            ctl_text="killswitch reset <世代>", ctl_note=KILL_SWITCH_CTL_NOTE, confirm=True,
             approver=True, scope="local_guard", endpoint_code="killswitch_reset", daemon_required=True, exposed=True),
     _record(Group.RECOVERY, Lane.CTL, "ctl killswitch reconcile",
-            "afx ctl killswitch reconcile [confirm]", Label.CHANGE, "kill switch の状態を確定する",
+            "afx ctl killswitch reconcile [confirm]", Label.CHANGE, "kill switch の状態を確定する (paper 以外の broker のみ)",
             "ops/client.py", shell_usage="killswitch reconcile [confirm]", shell=True,
             ctl_fold="join", confirm=True,
             approver=True, scope="local_guard", endpoint_code="killswitch_reconcile", daemon_required=True, exposed=True),
-    _record(Group.RECOVERY, Lane.CTL, "ctl killswitch rebase",
-            "afx ctl killswitch rebase <generation>", Label.CHANGE,
-            "確定した損失を受け入れて HWM を付け直す", "ops/client.py",
-            ctl_text="killswitch rebase <世代>", ctl_fold="join", confirm=True,
-            approver=True, scope="local_guard", endpoint_code="killswitch_rebase", daemon_required=True, exposed=True),
     _record(Group.RECOVERY, Lane.CTL, "ctl data resume", "afx ctl data resume [--acknowledge]",
             Label.CHANGE, "価格源の手動復帰を要求する", "ops/client.py",
             shell_usage="data resume [--acknowledge]", shell=True, overview_term="data resume", confirm=True, approver=True,
@@ -523,7 +523,7 @@ PARENTS: tuple[ParentRecord, ...] = (
     ParentRecord("ctl policy", "ユーザー方針 (directives) の操作"),
     ParentRecord("ctl reflect", "反省処理の操作"),
     ParentRecord("ctl approval", "承認申請の表示と再試行"),
-    ParentRecord("ctl killswitch", "kill switch の表示・解除・状態確定・HWM の付け直し"),
+    ParentRecord("ctl killswitch", "kill switch の表示・解除・状態確定 (paper 以外の broker のみ。paper は記録のみで操作不要)"),
     ParentRecord("ctl data", "価格源の復旧操作"),
     ParentRecord("history", "履歴データ操作"),
     ParentRecord("history gaps", "同期の gap queue の表示"),
@@ -767,6 +767,7 @@ class SurfaceRenderer:
         for group in Group:
             lines.extend(["", f"{group.value}:"])
             entries: list[str] = []
+            notes: dict[int, str] = {}
             for record in self._visible:
                 if record.group is not group or record.lane is not Lane.CTL:
                     continue
@@ -775,7 +776,12 @@ class SurfaceRenderer:
                     entries[-1] += f" / {text}"
                 elif record.ctl_fold != "cover":
                     entries.append(f"{_labels(record)} {text}")
-            lines.extend(f"  {entry}" for entry in entries or ["—"])
+                if record.ctl_note is not None and record.ctl_fold != "cover":
+                    notes[len(entries) - 1] = record.ctl_note
+            for index, entry in enumerate(entries or ["—"]):
+                lines.append(f"  {entry}")
+                if index in notes:
+                    lines.append(f"      {notes[index]}")
         lines.extend(["",
                       "互換名: improve add <idea> / approvals list / approvals show / approval <id> / retry <id>",
                       "API に発注・SL 変更・クローズ・サービス停止は無い。"])

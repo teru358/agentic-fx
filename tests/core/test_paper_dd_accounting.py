@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import agentic_fx.ops.rebase_accounting as rebase_accounting
-from agentic_fx.core import accounting, market_hours, paper_dd
+from agentic_fx.core import accounting, market_hours
 from agentic_fx.core.contracts import FixedClock, Origin, TradeIntent
 from agentic_fx.core.paper_dd import (
     DDPolicy, HEALTH_FAILED, HEALTH_OK, REASON_RECORD_FAILED)
@@ -62,7 +62,7 @@ def _rebase(ops_conn, audit_id, validate):
         preview_token="t", threshold_pct=THRESHOLD, now=MIN2, validate=validate)
 
 
-# ---- 2 接続の同時 MTM と手動 rebase ----
+# ---- 2 接続の同時 MTM と会計部品の rebase ----
 
 def test_rebase_first_then_mtm_has_no_trip_and_consistent_ledger(tmp_path):
     path = tmp_path / "c.db"
@@ -105,53 +105,6 @@ def test_rebase_first_then_mtm_has_no_trip_and_consistent_ledger(tmp_path):
     assert rebased["ts"] == MIN1.isoformat()
     # MTM は rebase 後の HWM を引き継ぎ、閾値未満なので作動しない
     assert results["mtm"]["hwm"] == 9e5 and results["mtm"]["trip"] is None
-    assert not mtm_conn.in_transaction and not ops_conn.in_transaction
-
-
-def test_trip_first_then_rebase_is_rejected_and_ledgers_agree(
-        tmp_path, monkeypatch):
-    path = tmp_path / "c.db"
-    mtm_conn = connect(path)
-    init_db(mtm_conn)
-    ops_conn = connect(path)
-    _seed_in_drawdown(mtm_conn)
-    audit = _accepted(ops_conn, 1)
-    real = paper_dd.trip_in_txn
-    inside, release = threading.Event(), threading.Event()
-
-    def held(conn, source, threshold):
-        out = real(conn, source, threshold)
-        inside.set()
-        assert release.wait(5)
-        return out
-
-    monkeypatch.setattr(paper_dd, "trip_in_txn", held)
-    results = {}
-    mtm = _run(results, "mtm", lambda: accounting.record_snapshot(
-        mtm_conn, now=MIN2, balance=9e5, equity=9e5,
-        paper_dd_threshold_pct=THRESHOLD))
-    mtm.start()
-    assert inside.wait(5)
-    rebase = _run(results, "rebase",
-                  lambda: _rebase(ops_conn, audit, _rebase_eligible))
-    rebase.start()
-    rebase.join(0.3)
-    assert rebase.is_alive()  # MTM + trip が確定するまで rebase は待つ
-    release.set()
-    mtm.join(10)
-    rebase.join(10)
-    assert not rebase.is_alive() and not mtm.is_alive()
-    assert not isinstance(results["mtm"], BaseException), results["mtm"]
-    assert results["mtm"]["trip"] is not None
-    # 手動側は確定済みの cut 行を source にできず拒否される
-    assert isinstance(results["rebase"], ValueError)
-    assert str(results["rebase"]) == "account_snapshot_unavailable"
-
-    assert _sources(mtm_conn) == ["paper", "paper", "paper", AUTO_DD_CUT_SOURCE]
-    assert _count(mtm_conn, "kill_switch_hwm_rebases") == 0
-    assert _count(mtm_conn, "paper_dd_trips") == 1
-    cut = snapshots.latest(mtm_conn)
-    assert cut["equity"] == cut["hwm"] == 9e5 and cut["cashflow"] == 0
     assert not mtm_conn.in_transaction and not ops_conn.in_transaction
 
 
