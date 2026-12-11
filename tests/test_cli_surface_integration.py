@@ -69,8 +69,7 @@ DAILY_HELP = """agentic-fx: 日常と通知の後に使う入口
   方針を足す  afx ctl policy add
   問い合わせ  afx ctl ask
   job         afx ctl jobs get <id> / jobs cancel <id>
-  保護の回復  afx ctl killswitch reset (世代と解除コマンドを表示) /
-              afx ctl --as approver data resume
+  保護の回復  afx ctl --as approver data resume
   導入・検査  afx init / afx check
   全部: afx help all / サービスの停止・起動: systemctl --user (停止中は paper の保護も止まる)
 """

@@ -6,7 +6,7 @@ from datetime import timedelta
 from agentic_fx.activity import Category
 
 from tests.test_commands import (
-    NOW, SETTINGS, _commands, _commands_with_outage, _pending_plugin_approval, _stall)
+    NOW, SETTINGS, _LatchBroker, _commands, _commands_with_outage, _pending_plugin_approval, _stall)
 
 assert SETTINGS.display_timezone == "Asia/Tokyo"
 
@@ -27,7 +27,7 @@ def test_status_without_settings_names_utc(tmp_path):
 
 
 def test_status_converts_the_latch_time_and_the_data_gap_times(tmp_path):
-    conn, state, _, cmds, outage = _commands_with_outage(tmp_path)
+    conn, state, _, cmds, outage = _commands_with_outage(tmp_path, _LatchBroker)
     _tokyo(cmds)
     assert _stall(conn, outage, NOW)[0] == "restricted"
     state.update(kill_switch_latched=True)
@@ -88,7 +88,7 @@ def test_approval_list_and_detail_times_are_converted(tmp_path):
 
 
 def test_the_kill_switch_reset_activity_body_is_a_utc_token_in_every_zone(tmp_path):
-    _, state, activity, cmds = _commands(tmp_path)
+    _, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     _tokyo(cmds)
     state.update(kill_switch_latched=True)
     state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")

@@ -60,7 +60,7 @@ from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider
 from agentic_fx.logging_setup import setup_technical_logging
-from agentic_fx.ops import bot_health
+from agentic_fx.ops import bot_health, paper_dd_view
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
@@ -2484,10 +2484,17 @@ def build_splash(app: App) -> str:
     pending = len(approvals.pending(app.conn_shell))
     limits = len(orders.list_by_status(app.conn_shell, "pending_fill"))
     setup_section = _splash_setup_section(app)
+    record_only = app.commands.record_only
+    if record_only:
+        kill_switch_word = paper_dd_view.KILL_SWITCH_WORD
+    else:
+        kill_switch_word = "LATCHED" if s.kill_switch_latched else "ok"
+    reconcile_line = (_RECONCILE_SPLASH_LINE
+                      if not record_only and app.state.reconcile_marker() is not None else "")
     return (
         "=== agentic-fx ===\n"
-        f"kill switch: {'LATCHED' if s.kill_switch_latched else 'ok'}\n"
-        f"{_RECONCILE_SPLASH_LINE if app.state.reconcile_marker() is not None else ''}"
+        f"kill switch: {kill_switch_word}\n"
+        f"{reconcile_line}"
         f"pairs: {', '.join(app.settings.pairs)}\n"
         f"runner: {app.settings.runner.trade.backend}"
         f" ({app.settings.runner.trade.model})\n"

@@ -331,7 +331,7 @@ def test_business_refusal_code_is_rc1(tmp_path):
 
 @pytest.mark.parametrize("argv", [
     ["approve", "{id}"], ["reject", "{id}"], ["approval", "retry", "{id}"],
-    ["killswitch", "reset", "1"], ["killswitch", "reconcile"], ["data", "resume"]])
+    ["data", "resume"]])
 def test_operator_is_refused_every_approver_operation_without_connecting(ctl_api, argv):
     env = ctl_api.env
     approval_id = env.raw_approval()

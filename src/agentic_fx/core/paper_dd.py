@@ -25,7 +25,7 @@ class PaperDDRecordError(Exception):
 
 
 def dd_policy_for(broker: object) -> DDPolicy:
-    """broker の種類から方針を導く。呼出し元は service.py だけ。
+    """broker の種類から方針を導く。呼出し元は service.py と、ops 未注入の Commands。
 
     厳密に PaperBroker のときだけ RECORD_ONLY。subclass・wrapper・未知の
     broker は LATCH (明示的に対応を足すまで止める側)。

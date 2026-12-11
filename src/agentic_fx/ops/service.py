@@ -1052,6 +1052,11 @@ class OpsService:
             data["improve_repeat"] = self._job_view(repeat)
         return data
 
+    @property
+    def record_only(self) -> bool:
+        """paper の DD 記録専用 (RECORD_ONLY) か。health の注入は RECORD_ONLY のときだけ。"""
+        return self._paper_dd_health is not None
+
     def paper_dd_status(self) -> dict | None:
         """paper の DD 記録専用 (RECORD_ONLY) の表示用の写し。live (LATCH) では None。
 
@@ -1092,7 +1097,7 @@ class OpsService:
             kill_switch.update({"requested_generation": marker.get("requested_generation"),
                                 "started_at": marker.get("started_at"),
                                 "file_latched": raw.kill_switch_latched})
-        if self._paper_dd_health is not None:
+        if self.record_only:
             kill_switch["record_only"] = True
         return state, kill_switch
 
@@ -1830,6 +1835,8 @@ class OpsService:
         def action(deadline_: float, _accepted: AcceptedRequest) -> dict:
             from agentic_fx.store.state import (GenerationMismatch, NotLatched,
                                                 ResetNotApplied, StateUncertain)
+            if self.record_only:
+                raise OpsError(ErrorCode.INVALID_STATE, detail="record_only")
             if self._state_store is None:
                 raise OpsError(ErrorCode.INVALID_STATE)
             notices = _NoticeRun()
@@ -1865,6 +1872,8 @@ class OpsService:
         _authorize(principal, "killswitch_reconcile")
 
         def action(deadline_: float, _accepted: AcceptedRequest) -> dict:
+            if self.record_only:
+                raise OpsError(ErrorCode.INVALID_STATE, detail="record_only")
             if self._state_store is None or self._state_store.reconcile_marker() is None:
                 raise OpsError(ErrorCode.INVALID_STATE)
             notices = _NoticeRun()

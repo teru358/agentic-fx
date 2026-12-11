@@ -423,6 +423,7 @@ class Reply:
     status: int
     data: dict | None
     code: str | None
+    detail: object = None
 
 
 class ApiClient:
@@ -524,7 +525,7 @@ def _reply(response: httpx.Response) -> Reply:
         return Reply(response.status_code, payload["data"], None)
     error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
     code = error.get("code") if isinstance(error.get("code"), str) else "internal"
-    reply = Reply(response.status_code, None, code)
+    reply = Reply(response.status_code, None, code, error.get("detail"))
     if response.status_code in (401, 403, 503):
         key = {401: "unauthenticated", 503: "unavailable"}.get(response.status_code)
         if response.status_code == 403:
@@ -1127,6 +1128,9 @@ def _save_cursor(path: Path, position: int, high_watermark: int = 0) -> None:
 _APPROVER_OPS = frozenset({"approve", "reject", "retry", "killswitch_reset",
                            "killswitch_reconcile", "data_resume"})
 _CONFIRM_OPS = _APPROVER_OPS | {"job_cancel"}
+# approver・端末の検査の前に status を読み、paper (記録のみ) なら何も送らずに案内する操作。
+_KILLSWITCH_PREFLIGHT_OPS = frozenset({"killswitch_show", "killswitch_reset",
+                                       "killswitch_reconcile"})
 # approve job が done で返す outcome のうち、承認されて版が切り替わったもの。
 _APPROVING_OUTCOMES = frozenset({"deployed", "deployed_after_rollback"})
 
@@ -1328,6 +1332,7 @@ class Runner:
         self.stdin, self.stdout = stdin, stdout
         self.stderr = stderr if stderr is not None else sys.stderr
         self.sleep, self.monotonic = sleep, monotonic
+        self._preflight_status: dict | None = None
 
     def say(self, text: str) -> None:
         print(text, file=self.stdout, flush=True)
@@ -1354,6 +1359,15 @@ class Runner:
             return RC_OK
         if op.name == "stop":
             raise ClientError(RC_USAGE, STOP_GUIDANCE)
+        self._preflight_status = None
+        if op.name in _KILLSWITCH_PREFLIGHT_OPS:
+            status = self._get("/v1/status")
+            if _kill_switch(status).get("record_only") is True:
+                if op.name == "killswitch_show":
+                    self.say(paper_dd_view.RECORD_ONLY_NOT_SENT)
+                    return RC_OK
+                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_NOT_SENT)
+            self._preflight_status = status
         if op.name in _APPROVER_OPS and self.api.principal is not Principal.APPROVER:
             raise ClientError(RC_UNREACHABLE, MESSAGES["need_approver"])
         terminal = None
@@ -1367,6 +1381,11 @@ class Runner:
         finally:
             if terminal is not None:
                 terminal.close()
+
+    def _status_for_killswitch(self) -> dict:
+        """preflight で読んだ status。無ければ読む (一度使ったら捨てる)。"""
+        status, self._preflight_status = self._preflight_status, None
+        return status if status is not None else self._get("/v1/status")
 
     def _get(self, path: str, **params) -> dict:
         reply = self.api.request("GET", path, params=params or None)
@@ -1671,7 +1690,7 @@ class Runner:
         return RC_OK
 
     def _op_killswitch_show(self, *, terminal) -> int:
-        status = self._get("/v1/status")
+        status = self._status_for_killswitch()
         tz = _tz_of(status)
         kill = _kill_switch(status)
         if kill.get("latched") is not True:
@@ -1785,7 +1804,7 @@ class Runner:
         return RC_OK
 
     def _op_killswitch_reset(self, generation: int, *, terminal: Terminal) -> int:
-        data = self._get("/v1/status")
+        data = self._status_for_killswitch()
         kill = _kill_switch(data)
         self.say(f"kill switch: {'LATCHED' if kill.get('latched') is True else '解除済み'} "
                  f"gen={_ident(kill.get('generation'))} "
@@ -1802,6 +1821,8 @@ class Runner:
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
         reply = self._post("/v1/killswitch/reset", {"expected_generation": generation})
         if reply.data is None:
+            if reply.code == "invalid_state" and reply.detail == "record_only":
+                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_UNCHANGED)
             if reply.code == "invalid_state":
                 raise ClientError(RC_FAILED, "kill switch の状態が不確定です (解除の途中で止まった"
                                   "印が残っています)。`afx ctl --as approver killswitch "
@@ -1813,7 +1834,7 @@ class Runner:
         return RC_OK
 
     def _op_killswitch_reconcile(self, *, terminal: Terminal) -> int:
-        status = self._get("/v1/status")
+        status = self._status_for_killswitch()
         tz = _tz_of(status)
         kill = _kill_switch(status)
         if kill.get("reconcile_required") is not True:
@@ -1830,6 +1851,8 @@ class Runner:
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
         reply = self._post("/v1/killswitch/reconcile")
         if reply.data is None:
+            if reply.code == "invalid_state" and reply.detail == "record_only":
+                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_UNCHANGED)
             raise _fail(reply)
         generation = _ident(reply.data.get("generation"))
         self.say(f"kill switch をラッチ中として確定しました (gen={generation})。"
