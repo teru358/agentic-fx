@@ -49,6 +49,8 @@ bot は state dir の `gateway.snapshot` に最新の状態を置き、daemon �
 
 ## 4. kill switch の通知と reset
 
+この節は paper 以外の broker (将来の live) の手順です。paper では DD が記録のみで、reset・reconcile は要りません (§6)。
+
 - drawdown でラッチすると、通常は次の scheduler tick の末尾で `guard_state_changed` (latched) の event が出ます。event になるまでの通常の遅れは、最大でおよそ 1 分に tick の処理時間を足した程度です。ラッチ自体の判定時点は変わりません。
 - event になることと、届くことは別です。ops lane が取れない、DB が一時的に使えないといったときは、event 化が次の起動か tick に延びます。journal に固定語 `guard_notice_deferred` が出て、`afx status` の `guard_notice_pending` が立ちます。次の tick で自動的に再試行するので、通常は待つだけで足ります。続くときは DB と daemon の状態を確かめます。event が出た後の配送も、Discord や notify の障害で遅れたり止まったりします。届かないときは `afx ops bot status` と bot の health を確かめます。
 - reset と reconcile の event も同じ経路で出ます。解除済みで event が無い世代 (導入前の世代) には後から通知しません。導入後の最初の起動で `guard_notice_backfill_skipped` が journal に出ることがありますが、閉じた世代を飛ばした正常な動作です。
@@ -58,7 +60,7 @@ bot は state dir の `gateway.snapshot` に最新の状態を置き、daemon �
 DD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。
 ```
 
-- reset は HWM を付け直しません。DD が閾値以上のままなら、次の新規判断で再びラッチし、新しい世代の通知が出ます。固定文に数値は付かず、API の応答や event にも DD の数値は載りません。HWM を付け直す操作は別の `afx ctl --as approver killswitch rebase <世代>` です。`afx ctl` の reset の成功後は毎回この案内が出ます (DD は推測しません。shell の reset は固定文だけです)。詳細は [操作 API](ops-api-2026-10-09.md) の「kill switch の HWM 付け直し」です。
+- reset は HWM を付け直しません。DD が閾値以上のままなら、次の新規判断で再びラッチし、新しい世代の通知が出ます。固定文に数値は付かず、API の応答や event にも DD の数値は載りません。
 - bot や notify を止めても、kill switch の state と世代は変わりません。status、web、journal で確認できます。
 
 ## 5. rollback
@@ -72,7 +74,13 @@ DD が閾値以上のままなら、次の新規判断で kill switch が再び�
 
 ## 6. paper の DD は記録のみ (止めない)
 
-paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`) に届いても取引を止めません。資金が仮想なので、届いた地点を記録して仮想 HWM を付け直します。live は従来どおりで、ラッチ・reset・rebase の手順は 1〜5 節のとおりです。replay (backtest) も従来どおりラッチ規則で動きます。設定キーでこの方針を切り替えることはできません。
+paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`) に届いても取引を止めません。資金が仮想なので、届いた地点を記録して仮想 HWM を付け直します。live (paper 以外の broker) は従来どおりで、ラッチ・reset の手順は 1〜5 節のとおりです。paper では `afx ctl killswitch reset`・`killswitch reconcile` (shell の同名の操作を含む) は何も変えずに断られ、手動の HWM の付け直しの入口はありません。断るときの固定文は次です。replay (backtest) も従来どおりラッチ規則で動きます。設定キーでこの方針を切り替えることはできません。
+
+```text
+paper の DD kill switch は記録のみです。取引は止まらず、解除や HWM の付け直しの操作は要りません (何も変えていません)
+```
+
+`afx ctl` の事前確認で断るときは末尾が「(変更の要求は送っていません)」になります。
 
 ### 動作
 
@@ -83,13 +91,13 @@ paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`
 
 ### 見方
 
-- `afx status` と web の Status: kill switch は「記録のみ (paper)」、直近の作動、累積 cut (自動の回数と各回率の合計・手動の回数と合計)、口座記録の状態を出します。`afx ctl killswitch reset` の案内は出しません (解除する物がありません)。
+- `afx ctl status` と web の Status: kill switch は「記録のみ (paper)」、直近の作動、累積 cut (自動の回数と各回率の合計・手動の回数と合計)、口座記録の状態を出します。`afx ctl killswitch reset` の案内は出しません (解除する物がありません)。`afx status` は state の生の値 (`kill_switch=clear` など) を出す別の表示です。
 - web の Performance: 「作動の水準」「余裕」は「次の作動の水準」「次の作動まで」になります。作動の地点は ◆ の印 (kill switch の ✕ とは別)。最大 DD は、入出金を除いた equity の実高値から測った値と、記録上の HWM 基準の値を別のラベルで並べます (HWM を付け直すので、後者は実際の下落より小さく出ます)。
 - 旧 daemon (この方針より前) の応答には該当の field が無く、画面は従来の表示に戻ります。paper の作動の回数と backtest の `kill_switch_latches` は規則が違うので、同じ欄には並べません。
 
 ### 累積 cut の警告
 
-累積は、自動の作動と手動の付け直しの各回率の合計です。比較先は今の閾値の 3 倍で、厳密に超えたときだけ警告します (ちょうど 3 倍は警告なし)。作動のたびに activity (`paper_dd_cumulative_cut_warning`)・status・web に出し、手動の rebase の確認文にも出ます。各回率はほぼ閾値以上なので、3〜4 回目以降は常に警告が出ます。これは意図どおりで、止めません。閾値を変えると判定も変わります。
+累積は、自動の作動と手動の付け直しの各回率の合計です。比較先は今の閾値の 3 倍で、厳密に超えたときだけ警告します (ちょうど 3 倍は警告なし)。作動のたびに activity (`paper_dd_cumulative_cut_warning`)・status・web に出します。各回率はほぼ閾値以上なので、3〜4 回目以降は常に警告が出ます。これは意図どおりで、止めません。閾値を変えると判定も変わります。
 
 ### 口座記録の故障 (DD 記録を含む)
 
@@ -108,15 +116,15 @@ MTM と作動の記録が確定できないときの状態です。DD に関係�
 
 ### 既存の HWM が非有限のとき
 
-直前の行の HWM が NaN・±inf だと、以後の有限な MTM も「非有限の会計値」として拒否され続け、口座記録の故障が続きます。次の有限な MTM で自然に回復する状況ではありません。通常の手動 rebase でも直せません (非有限の HWM は `account_snapshot_unavailable` で拒否されます)。次の順で扱います。
+直前の行の HWM が NaN・±inf だと、以後の有限な MTM も「非有限の会計値」として拒否され続け、口座記録の故障が続きます。次の有限な MTM で自然に回復する状況ではありません。通常の DD 操作による修復の入口はありません (paper の手動の付け直しは無く、afx に会計の修復操作はありません)。次の順で扱います。
 
 1. 検出: status の口座記録が「故障」で回数が増え続け、activity の `paper_dd_record_failed` は故障へ遷移した最初の 1 回だけ出ます (連続の失敗では再発行されません)。継続は status の失敗回数の増加と、activity の `mark_to_market_error` で確かめます。最新の行を読み取り専用で確かめます (例: `sqlite3 -readonly data/agentic.db "SELECT id, ts, equity, hwm, source FROM account_snapshots ORDER BY ts DESC, id DESC LIMIT 5"`)。HWM が数でない (`NaN`・`Inf`) ことを確認します。
 2. 退避: daemon を止め、DB の `.backup`・`app_state.json`・設定を、配備前の状態として別の場所にコピーします。行の削除・UPDATE で直さないでください (HWM の連鎖と監査を壊します)。
-3. 承認された会計修復: 原因 (どの行・どの経路で非有限になったか) と影響を記録した上で、利用者が承認した個別の会計作業として行います。修復の中身は、有限な HWM を持つ訂正の snapshot を追記する形を基本とし、既存の行は残します。承認の無い書込みはしません。
-4. 再検証: 起動後、最新の行が有限であること、次の有効な MTM が commit され、status の口座記録が「正常」に戻ること、新規の open と指値の約定が再開することを確かめます。
+3. 承認された会計修復: 原因 (どの行・どの経路で非有限になったか) と影響を記録した上で、利用者が承認した個別の会計作業として行います。daemon を止め、既存の行は残したまま、cashflow 0 で有限な HWM の訂正 snapshot (source `paper`) を追記します。架空の入出金を作らず、通常の修復では手動の台帳を作りません。承認の無い書込みはしません。
+4. 再検証: 起動後、最新の行が有限であること、次の有効な MTM が commit され、口座記録の故障から抜けて status の口座記録が「正常」に戻ること、新規の open と指値の約定が再開することを確かめます。
 
 ### 戻し方
 
 - 旧版へ戻すと、cut で下げた HWM が旧版にも引き継がれます (HWM は直前の行から連鎖します)。解除済みの state も残るので、旧い高い HWM に基づく停止は戻りません。行を削除して戻さないでください (HWM の連鎖と監査を壊します)。
 - 旧版の web は、未知の source の行を不明な下降として出すことがあります。
-- 退避 (DB の `.backup`・`app_state.json`・設定) から戻すのは、配備前の状態へ丸ごと戻したいときだけです。
+- 退避 (DB の `.backup`・`app_state.json`・設定) から戻すのは、配備前の状態へ丸ごと戻したいときだけです。非有限の HWM の修復では、訂正 snapshot の追記の代わりに取れる別の選択肢です。
