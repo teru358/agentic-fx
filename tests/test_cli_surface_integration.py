@@ -174,7 +174,9 @@ Plugin を採否・配備する:
 
 保護状態を回復する:
   [読取] killswitch reset
+      paper 以外の broker のみ。paper は記録のみで操作不要
   [変更] [確認] [approver] killswitch reset <世代> / killswitch reconcile [confirm]
+      paper 以外の broker のみ。paper は記録のみで操作不要
   [変更] [確認] [approver] data resume [--acknowledge]
 
 互換名: improve add <idea> / approvals list / approvals show / approval <id> / retry <id>
