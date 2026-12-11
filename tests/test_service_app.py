@@ -241,9 +241,18 @@ def _no_real_network():
     2 秒超のブレ)。フェッチ層そのものを patch して、タイミング (スレッド
     レース) に関係なく構造的に実 HTTP を遮断する。`app.scheduler.tick(...)`
     を直接呼ぶテスト (`test_tick_propagates_trigger_to_missions_row`) にも
-    同じ理由で使う。"""
+    同じ理由で使う。価格源 (yfinance の quote・bars) も同様に遮断する:
+    実 HTTP の遅延が mission の完了待ちや watchdog の監視間隔を超えると、
+    待ちの期限切れで test が落ちる。遮断した価格源は接続失敗として振る舞い、
+    呼び出し側は既存の失敗処理 (quote なし・取得失敗) を通る。"""
     from agentic_fx.datafeed.econ_calendar import CalendarFetch
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+
+    def _offline(*_a, **_kw):
+        raise ConnectionError("test では実 HTTP を使わない")
+
+    with patch("agentic_fx.datafeed.sources.yf_quote", _offline), \
+         patch("agentic_fx.datafeed.sources.yf_bars", _offline), \
+         patch("agentic_fx.datafeed.news_collector.fetch_feed",
                return_value=[]), \
          patch("agentic_fx.datafeed.news_collector.fetch_web",
                return_value=[]), \
