@@ -1372,7 +1372,8 @@ class Runner:
             raise ClientError(RC_UNREACHABLE, MESSAGES["need_approver"])
         terminal = None
         if op.name in _CONFIRM_OPS:
-            # 確認が要る操作は、端末を確かめる前に何も送らない。
+            # 確認が要る操作は、端末を確かめる前に変更の要求を送らない (killswitch の
+            # 操作は先に status を読む)。
             terminal = Terminal.open(self.stdin)
             if terminal is None:
                 raise ClientError(RC_USAGE, MESSAGES["need_terminal"])

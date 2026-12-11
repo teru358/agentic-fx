@@ -3,6 +3,8 @@
 ---
 # Kill switch / guard state
 
+手動 rebase の入口 (route 2 本・ctl の `killswitch rebase`・OpsService の wrapper・`evaluate_rebase`) は撤去済み。この頁の該当項 (K-REBASE など) は撤去前の記録で、この頁は保守しない方針である。
+
 観測 revision: `160f1e47` (HWM の merge。C4 の `0dbcb27f` との `src/`・`afx-ops/` の差は HWM の file だけ)。
 この頁は資金保護の latch、解除と通知の到達先を読む。
 入口は live の二経路、replay、ops API と shell である。
