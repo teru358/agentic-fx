@@ -428,7 +428,7 @@ def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(
 
 
 def test_killswitch_reset_that_does_not_release_prints_no_warning(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     seen = state.load().kill_switch_generation
     state.reset_kill_switch(seen)
@@ -438,6 +438,9 @@ def test_killswitch_reset_that_does_not_release_prints_no_warning(tmp_path):
     state.reset_kill_switch(state.load().kill_switch_generation)
     outs.append(cmds.dispatch(f"killswitch reset {seen}"))
 
+    assert "LATCHED です" in outs[0]
+    assert "ラッチが更新されたので" in outs[1]
+    assert "ラッチされていません" in outs[2]
     assert all("閾値以上のまま" not in out for out in outs)
 
 
@@ -479,7 +482,7 @@ def test_killswitch_reset_without_generation_only_shows_the_latch(tmp_path):
 
 
 def test_killswitch_reset_rejects_a_non_numeric_generation(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     out = cmds.dispatch("killswitch reset abc")
     assert "usage" in out
@@ -1851,7 +1854,7 @@ def test_reject_nonexistent_is_reported_as_missing(tmp_path):
 
 @pytest.mark.parametrize("arg", ["-1", "１", "1.5", "abc", "1 2"])
 def test_killswitch_reset_rejects_out_of_range_generation(tmp_path, arg):
-    conn, state, activity, cmds = _commands(tmp_path)
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     out = cmds.dispatch(f"killswitch reset {arg}")
     assert out.startswith("usage:")

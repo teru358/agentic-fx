@@ -931,6 +931,18 @@ def test_every_ctl_record_syntax_is_found_in_the_full_ctl_help(capsys):
             assert any(syntax.endswith(text) for syntax in reachable), record.usage
 
 
+def test_full_ctl_help_notes_that_killswitch_operations_exclude_paper(capsys):
+    assert entry_main(["ctl", "help", "all"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    note = "paper 以外の broker のみ。paper は記録のみで操作不要"
+    assert note == cli_surface.KILL_SWITCH_CTL_NOTE
+    for syntax in ("killswitch reset", "killswitch reset <世代> / killswitch reconcile [confirm]"):
+        index = next(i for i, line in enumerate(lines) if line.rstrip().endswith(syntax))
+        assert lines[index + 1].strip() == note
+    assert sum(note in line for line in lines) == 2
+    assert note not in cli_surface.render_daily_help()
+
+
 def test_the_ctl_fold_survives_the_daily_help_columns():
     """通常 help の行は全件 help の join・cover の絞込みに触れない。"""
     full = cli_surface.render_ctl_help()
