@@ -1,4 +1,4 @@
-"""資金保護の回帰: HWM の付け直しは人の明示操作だけで、設定・自動処理・LLM から到達しない。
+"""資金保護の回帰: 手動の HWM 付け直しの入口は無く、設定・自動処理・LLM からも到達しない。
 
 実装の細部ではなく、「誰からも呼ばれない」「設定で動かせない」を source と schema で固定する。"""
 from __future__ import annotations
@@ -16,19 +16,17 @@ REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "agentic_fx"
 EXAMPLE = REPO / "config" / "settings.yaml.example"
 
-REBASE_NAMES = ("rebase_kill_switch", "rebase_preview", "apply_rebase", "evaluate_rebase",
-                "rebase_service", "rebase_accounting", "RebaseWiring",
-                "kill_switch_hwm_rebases", "manual_ks_rebase", "killswitch/rebase",
-                "killswitch_rebase")
+# 撤去した手動 rebase の入口と到達経路の識別子。src のどこにも現れてはならない
+# (過去の監査行の route を旧 code に解決する退役 route 表だけが例外)。
+REMOVED_ENTRY_NAMES = ("rebase_kill_switch", "rebase_preview", "evaluate_rebase",
+                       "rebase_service", "rebase_view", "RebaseWiring", "killswitch/rebase",
+                       "rebase-preview", "killswitch_rebase", "_op_killswitch_rebase")
 
-# rebase の識別子を書いてよい file。ここに無い file (LLM の tool 表・plugin worker・ask・
-# improve・scheduler・reset・reconcile・replay・shell を含む) には現れてはならない。
-ALLOWED = {
-    "service.py",  # RebaseWiring を ops へ渡す配線だけ
-    "cli_surface.py",  # endpoint_code の表
-    "ops/service.py", "ops/api_server.py", "ops/rebase_service.py",
-    "ops/rebase_accounting.py", "ops/client.py", "store/db.py",
-}
+# 台帳 schema・source 名・会計部品の識別子。書いてよい file はここだけ (読取りの識別子は対象外)。
+LEDGER_NAMES = ("apply_rebase", "rebase_accounting", "kill_switch_hwm_rebases",
+                "manual_ks_rebase")
+LEDGER_ALLOWED = {"ops/rebase_accounting.py", "store/db.py"}
+RETIRED_TABLE = re.compile(r"RETIRED_ROUTE_CODES: dict\[str, str\] = \{.*?\n\}\n", re.S)
 
 
 def _sources() -> dict[str, str]:
@@ -92,21 +90,36 @@ def test_unknown_rebase_keys_are_rejected_not_silently_accepted(tmp_path):
         load_settings(path)
 
 
-def test_rebase_identifiers_appear_only_in_the_ops_files_and_the_wiring():
-    leaks = {}
-    for name, text in _sources().items():
-        if name in ALLOWED:
-            continue
-        found = [word for word in REBASE_NAMES if word in text]
-        if found:
-            leaks[name] = found
-    assert leaks == {}
+def _sources_without_retired_table() -> dict[str, str]:
+    sources = _sources()
+    text = sources["ops/service.py"]
+    assert RETIRED_TABLE.search(text) is not None
+    sources["ops/service.py"] = RETIRED_TABLE.sub("", text)
+    return sources
 
 
-def test_the_scan_sees_the_files_it_is_meant_to_exclude():
+def test_the_removed_entry_names_appear_nowhere_in_src():
+    leaks = {name: [word for word in REMOVED_ENTRY_NAMES if word in text]
+             for name, text in _sources_without_retired_table().items()}
+    assert {name: found for name, found in leaks.items() if found} == {}
+
+
+def test_the_retired_route_table_is_the_only_place_that_names_the_old_routes():
+    sources = _sources()
+    holders = {name for name, text in sources.items()
+               if "killswitch/rebase" in text or "killswitch_rebase" in text}
+    assert holders == {"ops/service.py"}
+
+
+def test_the_removed_entry_files_do_not_exist():
+    assert not (SRC / "ops" / "rebase_service.py").exists()
+    assert not (SRC / "ops" / "rebase_view.py").exists()
+
+
+def test_ledger_identifiers_appear_only_in_the_accounting_ledger_and_read_files():
     present = {name for name, text in _sources().items()
-               if any(word in text for word in REBASE_NAMES)}
-    assert present == ALLOWED
+               if any(word in text for word in LEDGER_NAMES)}
+    assert present == LEDGER_ALLOWED
 
 
 def _calls(tree: ast.AST, name: str) -> list[ast.Call]:
@@ -120,18 +133,26 @@ def _calls(tree: ast.AST, name: str) -> list[ast.Call]:
     return out
 
 
-def test_service_methods_are_called_only_by_the_api_dispatch():
+def test_no_rebase_wrapper_exists_in_src_and_apply_rebase_is_called_by_nobody():
     sources = _sources()
-    callers = {}
-    for method in ("rebase_kill_switch", "rebase_preview"):
-        callers[method] = sorted(name for name, text in sources.items()
-                                 if _calls(ast.parse(text), method))
-    assert callers == {"rebase_kill_switch": ["ops/api_server.py"],
-                       "rebase_preview": ["ops/api_server.py"]}
-    for function in ("apply_rebase", "evaluate_rebase"):
-        users = sorted(name for name, text in sources.items()
-                       if _calls(ast.parse(text), function))
-        assert users and set(users) <= {"ops/service.py", "ops/rebase_service.py"}, function
+    for name, text in sources.items():
+        tree = ast.parse(text)
+        defined = {node.name for node in ast.walk(tree)
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        assert not defined & {"rebase_kill_switch", "rebase_preview", "evaluate_rebase",
+                              "_rebase_under_core", "_rebase_commit"}, name
+        for function in ("rebase_kill_switch", "rebase_preview", "evaluate_rebase",
+                         "apply_rebase"):
+            assert not _calls(tree, function), (name, function)
+
+
+def test_the_endpoint_table_and_the_cli_surface_have_no_rebase_entry():
+    from agentic_fx.cli_surface import COMMANDS
+    from agentic_fx.ops.service import ENDPOINTS
+    assert not [code for code in ENDPOINTS if "rebase" in code]
+    assert not [endpoint.route for endpoint in ENDPOINTS.values() if "rebase" in endpoint.route]
+    assert not [record for record in COMMANDS if "rebase" in record.command
+                or "rebase" in (record.endpoint_code or "")]
 
 
 def test_ops_service_reset_and_reconcile_never_call_the_rebase_path():
@@ -169,16 +190,13 @@ def test_only_the_cli_entry_runs_the_client_operations():
     assert dict(importers).get("setup/post_start.py") == ("ApiClient", "ClientError")
 
 
-def test_the_client_op_is_built_only_by_the_argument_parser():
-    tree = ast.parse((SRC / "ops" / "client.py").read_text(encoding="utf-8"))
-    builders = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            for call in _calls(node, "Op"):
-                if call.args and isinstance(call.args[0], ast.Constant) \
-                        and call.args[0].value == "killswitch_rebase":
-                    builders.append(node.name)
-    assert builders == ["parse"]
+def test_the_client_has_no_rebase_operation():
+    from agentic_fx.ops import client
+    assert not [name for name in dir(client.ApiClient) if "rebase" in name]
+    assert "killswitch_rebase" not in client._APPROVER_OPS | client._CONFIRM_OPS
+    with pytest.raises(client.ClientError) as raised:
+        client.parse(["killswitch", "rebase", "5"])
+    assert raised.value.rc == client.RC_USAGE
 
 
 def test_no_llm_tool_or_plugin_worker_surface_exposes_a_rebase():

@@ -1,7 +1,6 @@
-"""HWM の付け直しは人の明示操作だけが動かし、金額は専用の preview と DB の台帳にしか出ない。
+"""手動台帳の履歴は reset・reconcile・自動の再ラッチ・起動時の回復で変わらず、金額は DB の台帳にしか出ない。
 
-reset・reconcile・自動の再ラッチ・起動時の回復は HWM と台帳を変えない。通常の status・
-event・journal・audit に新しい金額 field も preview の中身も出ない。"""
+通常の status・event・journal・audit に新しい金額 field も台帳の中身も出ない。"""
 from __future__ import annotations
 
 import json
@@ -10,11 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.ops.contracts import Principal
 
-from .test_rebase_service import (LOSS, START, _gen, _ledger, _post, _preview,  # noqa: F401
-                                  _snapshots, rig)
+from ._kill_switch_ledger_rig import (LEDGER_TOKEN, LOSS, NOW, START, _gen,  # noqa: F401
+                                      _ledger, _snapshots, add_ledger_row, rig)
 
 APPROVER = Principal.APPROVER
 
@@ -28,7 +28,7 @@ def _dump(conn):
 
 
 def _rebased(rig):
-    _post(rig, _preview(rig)["preview_token"])
+    add_ledger_row(rig)
     return _dump(rig.conn)
 
 
@@ -71,7 +71,7 @@ def test_relatch_after_reset_and_new_generation_do_not_change_hwm_or_ledger(rig)
 
 def test_startup_recovery_does_not_change_hwm_or_ledger(rig):
     before = _rebased(rig)
-    restarted = rig.env.service(rebase=rig.wiring)
+    restarted = rig.env.service()
     restarted.recover_after_journal()
     assert _dump(rig.conn) == before
     assert rig.state.load().kill_switch_latched is True
@@ -128,48 +128,6 @@ def _all_text(rig, caplog, journal=None):
     if journal is not None:
         parts.append(_journal_text(journal))
     return "\n".join(parts)
-
-
-def test_audit_event_activity_and_journal_carry_no_preview_or_amounts(rig, caplog):
-    caplog.set_level(logging.DEBUG)
-    view = _preview(rig)
-    token = view["preview_token"]
-    _post(rig, token)
-    text = _all_text(rig, caplog)
-    for word in PREVIEW_ONLY_WORDS:
-        if word == "preview_token":
-            continue  # 台帳の列。audit の本文には載せない (下で検査)
-        assert word not in text, word
-    for amount in (START, START - LOSS, LOSS, view["additional_headroom"]):
-        for form in (str(amount), f"{amount:,.0f}", f"{amount:.2f}", str(int(amount))):
-            assert form not in text, form
-    # 要求本文の token は audit / event / journal / activity に残さない。
-    assert token not in text
-    # 台帳には token が残る (調査用)。
-    assert _ledger(rig.conn)[0]["preview_token"] == token
-
-
-def test_ops_terminal_response_is_the_four_ids_only(rig):
-    _post(rig, _preview(rig)["preview_token"])
-    rows = rig.conn.execute(
-        "SELECT response_json FROM ops_requests WHERE endpoint LIKE '%rebase' "
-        "AND phase != 'accepted'").fetchall()
-    assert rows
-    for row in rows:
-        assert set(json.loads(row["response_json"])) <= {
-            "rebase_id", "snapshot_id", "generation", "latched", "error"}
-
-
-def test_a_failed_post_also_leaves_no_amounts(rig, caplog):
-    caplog.set_level(logging.DEBUG)
-    view = _preview(rig)
-    with pytest.raises(Exception):
-        _post(rig, "f" * 64)  # token 不一致 = preview_changed
-    text = _all_text(rig, caplog)
-    for amount in (START, START - LOSS, LOSS):
-        assert str(amount) not in text and f"{amount:,.0f}" not in text
-    assert "f" * 64 not in text
-    assert view["preview_token"] not in text
 
 
 def test_status_and_event_sources_know_no_rebase_field():
@@ -309,15 +267,14 @@ def test_executor_auto_relatch_after_reset_changes_neither_hwm_nor_ledger(rig):
     from agentic_fx.store import missions
     from tests.core.test_executor import QUOTE, SPEC, _rate_fn
 
-    _post(rig, _preview(rig)["preview_token"])
+    add_ledger_row(rig)
     rig.state.reset_kill_switch(_gen(rig))
-    from .test_rebase_service import NOW
     # 付け直し後にさらに損失が出て DD が閾値を超えた状態 (通常の snapshot 記録)。
     record_snapshot(rig.conn, now=NOW, balance=START - LOSS - 120_000,
                     equity=START - LOSS - 120_000)
     before = _dump(rig.conn)
     executor = Executor(dd_policy=DDPolicy.LATCH,
-        conn=rig.conn, broker=rig.wiring.broker, settings=rig.env.settings,
+        conn=rig.conn, broker=PaperBroker(rig.conn, rig.env.settings, _Clock()), settings=rig.env.settings,
         state_store=rig.state, activity=ActivityLog(rig.env.activity_path),
         notifier=Notifier(enabled=False, webhook_url=None), clock=FixedClock(NOW),
         quote_fn=lambda pair: QUOTE, spec_fn=lambda pair: SPEC, rate_fn=_rate_fn)
@@ -339,6 +296,15 @@ def test_journal_capture_sees_the_real_output_destinations(journal):
     assert "probe-line" in journal.file.read_text(encoding="utf-8")
 
 
+class _Clock:
+    def now(self):
+        return NOW
+
+
+def _view():
+    return {"additional_headroom": (START - LOSS) * 2.0 / 100}
+
+
 def _leaks(text, view, token, canaries):
     found = [word for word in PREVIEW_ONLY_WORDS if word != "preview_token" and word in text]
     found += [c for c in canaries if c in text]
@@ -351,33 +317,21 @@ def _leaks(text, view, token, canaries):
     return found
 
 
-def test_success_leaves_no_preview_amount_or_secret_in_audit_event_activity_or_journal(
+def test_reset_after_a_ledger_row_leaves_no_preview_amount_or_secret_in_any_output(
         rig, caplog, journal, canaries):
     caplog.set_level(logging.DEBUG)
-    view = _preview(rig)
-    token = view["preview_token"]
-    _post(rig, token)
+    view = _view()
+    add_ledger_row(rig)
     rig.service.reset_kill_switch(APPROVER, _gen(rig))
-    assert _leaks(_all_text(rig, caplog, journal), view, token, canaries) == []
-
-
-def test_failure_leaves_no_preview_amount_or_secret_in_any_output(rig, caplog, journal,
-                                                                  canaries):
-    caplog.set_level(logging.DEBUG)
-    view = _preview(rig)
-    token = view["preview_token"]
-    with pytest.raises(Exception):
-        _post(rig, "f" * 64)
-    assert _leaks(_all_text(rig, caplog, journal), view, token, canaries + ["f" * 64]) == []
+    assert _leaks(_all_text(rig, caplog, journal), view, LEDGER_TOKEN, canaries) == []
 
 
 @pytest.mark.parametrize("kind", ["bridge", "ops_key", "token", "word", "amount"])
 def test_the_leak_check_itself_detects_each_kind_in_the_journal(rig, caplog, journal,
                                                                canaries, kind):
-    view = _preview(rig)
-    token = view["preview_token"]
-    planted = {"bridge": canaries[0], "ops_key": canaries[-1], "token": token,
+    view = _view()
+    planted = {"bridge": canaries[0], "ops_key": canaries[-1], "token": LEDGER_TOKEN,
                "word": "cumulative_cut", "amount": f"{START - LOSS:,.0f}"}[kind]
-    assert _leaks(_all_text(rig, caplog, journal), view, token, canaries) == []
+    assert _leaks(_all_text(rig, caplog, journal), view, LEDGER_TOKEN, canaries) == []
     journal.logger.getChild("plant").error("x %s", planted)
-    assert _leaks(_all_text(rig, caplog, journal), view, token, canaries)
+    assert _leaks(_all_text(rig, caplog, journal), view, LEDGER_TOKEN, canaries)

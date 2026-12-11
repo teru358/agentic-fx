@@ -14,11 +14,6 @@ import pytest
 from tests.ops import _lock_scan as scan
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "agentic_fx"
-STATE_LOCKING_CALLS = frozenset({
-    "load", "file_value", "_exclusive", "_shared",
-    "reset_kill_switch", "confirm_latched", "shared_guard", "_current_state",
-    "_guard_step", "_sweep_kill_switch", "emit_pending_guard_notices",
-    "emit_pending_notices", "_ops_lane"})
 
 # core lock を取る関数 (with / acquire / 補助関数への受け渡し)。増減は意図した変更だけ。
 CORE_ACQUISITION_SITES = [
@@ -30,7 +25,6 @@ CORE_ACQUISITION_SITES = [
     "loops/trade_loop.py:TradeLoop._notify_gate_reject_streak",
     "loops/trade_loop.py:TradeLoop._run_once_impl",
     "loops/trade_loop.py:TradeLoop._run_signal_mission",
-    "ops/service.py:OpsService._rebase_under_core",
     "service.py:_scheduler_tick_body",
 ]
 
@@ -143,51 +137,6 @@ def test_acquisition_sites_list_every_form():
         "synthetic0.py:e"]
 
 
-# ------------------------------------------------------------ rebase 区間
-
-def _function(source: str, name: str) -> ast.FunctionDef:
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-    raise AssertionError(name)
-
-
-def locking_calls_in(source: str, function: str) -> set[str]:
-    calls = set()
-    for sub in ast.walk(_function(source, function)):
-        if not (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)):
-            continue
-        # state store の書込み (update / save) は dict.update と区別して受け手の名前で見る。
-        if sub.func.attr in STATE_LOCKING_CALLS or (
-                sub.func.attr in ("update", "save") and "state" in ast.unparse(sub.func.value)):
-            calls.add(sub.func.attr)
-    return calls
-
-
-def test_rebase_critical_section_takes_no_state_lock_or_sweep():
-    source = (SRC / "ops" / "service.py").read_text(encoding="utf-8")
-    # core 取得 → 共有 guard → 書込みの区間と、その中で呼ぶ関数。
-    assert locking_calls_in(source, "_rebase_commit") == set()
-    under_core = locking_calls_in(source, "_rebase_under_core")
-    assert under_core == {"shared_guard"}  # 共有 guard を取るのはここだけ
-    evaluator = (SRC / "ops" / "rebase_service.py").read_text(encoding="utf-8")
-    assert locking_calls_in(evaluator, "evaluate_rebase") == set()
-
-
-def test_ops_lane_is_taken_before_core_in_the_rebase_post():
-    source = (SRC / "ops" / "service.py").read_text(encoding="utf-8")
-    method = ast.unparse(_function(source, "rebase_kill_switch"))
-    assert "_mutate" in method and "core_lock" not in method  # core は ops lane の内側の action だけ
-    under_core = ast.unparse(_function(source, "_rebase_under_core"))
-    assert under_core.index("core_lock") < under_core.index("shared_guard")
-
-
-def test_preview_never_takes_the_core_lock():
-    source = (SRC / "ops" / "service.py").read_text(encoding="utf-8")
-    assert "core_lock" not in ast.unparse(_function(source, "rebase_preview"))
-    assert "core_lock" not in ast.unparse(_function(source, "_rebase_preview_state"))
-
-
 def test_acquire_success_branch_is_scanned():
     source = "def f(self):\n    if self._core_lock.acquire():\n        self.ops.status()\n"
     assert scan.core_to_ops(_synthetic(source))
@@ -282,10 +231,6 @@ UNRESOLVED_CALLS = [
     "loops/trade_loop.py:TradeLoop._run_signal_mission str(claimed['id']) (with)",
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(mid) (with)',
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(signal_id) (with) x4',
-    'ops/service.py:OpsService._rebase_under_core min(deadline, self._monotonic() + self._REBASE_HOLD_SECONDS) (acquire)',
-    'ops/service.py:OpsService._rebase_under_core self._monotonic() (acquire)',
-    'ops/service.py:OpsService._rebase_under_core stack.enter_context(self._conn.waiting_until(hold)) (acquire)',
-    'ops/service.py:OpsService._rebase_under_core stack.enter_context(self._state_store.shared_guard(deadline=self._foreign(hold), stop_event=self.stop_event)) (acquire)',
     "service.py:_scheduler_tick_body _log.exception('failed to record ingest commit failure') (with)",
     "service.py:_scheduler_tick_body _log.exception('failed to record outage observe failure') (with)",
     "service.py:_scheduler_tick_body _log.warning('ingest commit failed: %s', safe_error_text(exc)) (with)",

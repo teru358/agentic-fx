@@ -175,7 +175,7 @@ Plugin を採否・配備する:
 
 保護状態を回復する:
   [読取] killswitch reset
-  [変更] [確認] [approver] killswitch reset <世代> / killswitch reconcile [confirm] / killswitch rebase <世代>
+  [変更] [確認] [approver] killswitch reset <世代> / killswitch reconcile [confirm]
   [変更] [確認] [approver] data resume [--acknowledge]
 
 互換名: improve add <idea> / approvals list / approvals show / approval <id> / retry <id>
@@ -598,7 +598,6 @@ _CTL_GRAMMAR = {
     "afx ctl killswitch reset": (["killswitch", "reset"], "killswitch_show"),
     "afx ctl killswitch reset <generation>": (["killswitch", "reset", "7"], "killswitch_reset"),
     "afx ctl killswitch reconcile [confirm]": (["killswitch", "reconcile"], "killswitch_reconcile"),
-    "afx ctl killswitch rebase <generation>": (["killswitch", "rebase", "7"], "killswitch_rebase"),
     "afx ctl data resume [--acknowledge]": (["data", "resume"], "data_resume"),
     "afx stop": (["stop"], "stop"),
 }
@@ -940,7 +939,7 @@ def test_the_ctl_fold_survives_the_daily_help_columns():
     assert "backlog reopen" not in full.replace("reject|reopen|note", "")
     assert "[読取] approval list [n] / approval show <id>" in full
     assert "reject <id> [理由] / approval retry <id>" in full
-    assert "killswitch reset <世代> / killswitch reconcile [confirm] / killswitch rebase <世代>" in full
+    assert "killswitch reset <世代> / killswitch reconcile [confirm]" in full
     trimmed = tuple(dataclasses.replace(r, daily_help=None) for r in cli_surface.COMMANDS)
     assert cli_surface.SurfaceRenderer(trimmed).render_ctl_help() == full
 

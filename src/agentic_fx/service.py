@@ -63,7 +63,6 @@ from agentic_fx.logging_setup import setup_technical_logging
 from agentic_fx.ops import bot_health
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
-from agentic_fx.ops.rebase_service import RebaseWiring
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
 from agentic_fx import weekly_review, weekly_review_report
@@ -2342,10 +2341,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         datafeed_notices=True, paper_dd_health=paper_dd_health,
         ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
-        improve_reports_dir=root / "data" / "improve_reports",
-        # HWM の付け直しだけが使う依存。core_lock か broker が無ければ付け直しだけ使えない。
-        rebase=(RebaseWiring(core_lock=core_lock, broker=broker, clock=clock)
-                if core_lock is not None and broker is not None else None))
+        improve_reports_dir=root / "data" / "improve_reports")
     holder.append(service)
     return service
 
