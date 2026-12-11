@@ -164,7 +164,8 @@ def test_run_service_runs_the_worker_in_its_thread_until_stop(tmp_path):
     app.econ_worker = _FakeWorker(wait_for_stop)
     assert _serve(tmp_path, app, stop_event) == 0
     # 起動時補完は build_app が済ませる。worker の thread は台帳を揃え直さない。
-    assert syncs == []
+    # scheduler の thread は econ の取得周期の refresh で揃え直してよい。
+    assert THREAD not in syncs
     [(name, stop)] = app.econ_worker.runs
     assert name == THREAD and stop is stop_event
     assert _alive() == []
