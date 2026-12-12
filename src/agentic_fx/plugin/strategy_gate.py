@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
 from agentic_fx.plugin.sandbox import SandboxError
+from agentic_fx.store import history_lease
 
 if TYPE_CHECKING:
     from agentic_fx.plugin.resolve import (
@@ -90,6 +92,9 @@ class StrategyGateVerdict:  # 新規命名 (元 _StrategyGateVerdict — 独立
     # 履歴検査が ready だったときの証跡 (人間専用、承認 payload の
     # `history_guard`)。検査に到達しない・不合格なら None。
     history_guard: dict | None = None
+    # 評価時点 (replay の区切り・`backtest_runs`・証跡の期間が使った時刻)。履歴検査が
+    # 決めた値で、検査に到達する前の戻り値は None。実時刻とは別。
+    eval_now: datetime | None = None
 
 
 # 履歴検査の不合格を表す判別子 (agent には固定の `not_submitted` だけを返す)。
@@ -395,9 +400,32 @@ def floor_rule_text(gate_settings: "ImproveGateSettings", *,
     return " または ".join(parts)
 
 
-def evaluate_strategy_adoption_gate(
+def evaluate_strategy_adoption_gate(conn, *, kind: str = "strategy", history_conn=None,
+                                    **kwargs) -> "StrategyGateVerdict | None":
+    """戦略採用ゲート。履歴を読む間 (評価時点の決定の前から最後の replay の後まで)、
+    履歴 lease を共有で持つ。取れなければ `history_check_unavailable` で評価不能にする。
+    `now` は実時刻。評価時点は履歴検査が決めて verdict の `eval_now` に載せる。
+    引数の意味は `_evaluate_adoption_gate`。"""
+    if kind != "strategy":
+        return None
+    dataset = kwargs["settings"].backtest.dataset()
+    stack = ExitStack()
+    if not dataset.unconfigured:
+        try:
+            stack.enter_context(history_lease.history_shared_lease(
+                conn if history_conn is None else history_conn))
+        except (history_lease.HistoryLeaseBusy, OSError):
+            return StrategyGateVerdict(
+                evaluable=False, observation_reason=history_health.HISTORY_UNAVAILABLE,
+                unevaluable_kind=history_health.HISTORY_UNAVAILABLE)
+    with stack:
+        return _evaluate_adoption_gate(conn, kind=kind, history_conn=history_conn,
+                                       dataset=dataset, **kwargs)
+
+
+def _evaluate_adoption_gate(
     conn, *, meta: "PluginMeta | None", now: datetime, settings: "Settings",
-    resolved: "ResolvedIndicatorSet",
+    dataset, resolved: "ResolvedIndicatorSet",
     inventory: "InventoryBuildResult | None" = None,
     name: str | None = None, pairs: "list[str] | None" = None,
     timeframe: str | None = None, content_hash: str | None = None,
@@ -472,7 +500,7 @@ def evaluate_strategy_adoption_gate(
     無言で失われる (どちらの corridor も auto-commit に頼っていないため)。
 
     `compare_mode` が `shadow` / `enforce` のとき、配備中の同名版
-    (`inventory` から引く) を候補と同じ `now`・dataset・分割で回して比べる。
+    (`inventory` から引く) を候補と同じ評価時点・dataset・分割で回して比べる。
     `inventory` が無いと配備中の版を引けないので `ValueError`。`off` は
     比較なし (従来どおり)。契約検査は床より前、再生は床通過の後。
     `baseline_replay_wall_clock_max_sec` は床通過直後に始まり、配備中の
@@ -489,7 +517,6 @@ def evaluate_strategy_adoption_gate(
     if (not math.isfinite(baseline_replay_wall_clock_max_sec)
             or baseline_replay_wall_clock_max_sec <= 0):
         raise ValueError("baseline_replay_wall_clock_max_sec must be finite and > 0")
-    dataset = settings.backtest.dataset()
     if dataset.unconfigured:
         return StrategyGateVerdict(
             evaluable=False,
@@ -594,6 +621,13 @@ def evaluate_strategy_adoption_gate(
             _log.warning("evaluation sink failed scope=%s pair=%s",
                          scope, pair, exc_info=True)
 
+    # 履歴検査は評価時点を決める。in-sample の前に 1 回だけ行い、結果 (不合格の返却は
+    # 従来どおり in-sample と床の後) は後で使う。以降の replay・記録は評価時点で行う。
+    wall_now = now
+    history_guard, history_failure, eval_now = _check_history(
+        history_conn, dataset=dataset, pairs=pairs, now=wall_now, settings=settings,
+        fn=history_health_fn, no_bars_path=no_bars_path)
+
     cpu_samples: list[tuple[str, str, float | None]] = []
     per_pair = {}
     for pair in pairs:
@@ -606,7 +640,7 @@ def evaluate_strategy_adoption_gate(
                 settings, history_conn=history_conn, symbol=pair,
                 dataset=dataset, intent_source=intent_source,
                 eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
-                content_hash=content_hash, kind="strategy", now=now,
+                content_hash=content_hash, kind="strategy", now=eval_now,
                 record_fn=_in_sample_record_fn)
         except Exception as exc:
             error = exc
@@ -623,7 +657,7 @@ def evaluate_strategy_adoption_gate(
         return StrategyGateVerdict(
             evaluable=False,
             observation_reason=f"insufficient_trades:{total_trades}",
-            cpu_samples=tuple(cpu_samples))
+            cpu_samples=tuple(cpu_samples), eval_now=eval_now)
 
     # [profitability-floor] T1 Step 1-2 (2026-09-12、設計書 §3):
     # in_sample 段の判定は total_trades 判定の直後 (holdout ループより前)。
@@ -639,17 +673,15 @@ def evaluate_strategy_adoption_gate(
         return StrategyGateVerdict(
             evaluable=True, floor_reason=in_sample_floor_reason,
             floor_detail=in_sample_floor_detail, candidate_metrics=per_pair,
-            cpu_samples=tuple(cpu_samples))
+            cpu_samples=tuple(cpu_samples), eval_now=eval_now)
 
-    # 評価用履歴の鮮度と充足は、in-sample の床の後・holdout の前に 1 回だけ検査する。
-    # 不合格なら候補・baseline の holdout は回さない (`floor_mode=warn` でも迂回不可)。
-    history_guard, history_failure = _check_history(
-        history_conn, dataset=dataset, pairs=pairs, now=now, settings=settings,
-        fn=history_health_fn, no_bars_path=no_bars_path)
+    # 履歴検査が不合格なら候補・baseline の holdout は回さない (`floor_mode=warn` でも
+    # 迂回不可)。検査は in-sample の前に済んでいる。
     if history_failure is not None:
         return StrategyGateVerdict(
             evaluable=False, observation_reason=history_failure,
-            unevaluable_kind=history_failure, cpu_samples=tuple(cpu_samples))
+            unevaluable_kind=history_failure, cpu_samples=tuple(cpu_samples),
+            eval_now=eval_now)
 
     holdout_per_pair: dict = {}
     for pair in pairs:
@@ -664,7 +696,7 @@ def evaluate_strategy_adoption_gate(
                 settings, history_conn=history_conn, symbol=pair,
                 dataset=dataset, intent_source=intent_source,
                 eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
-                content_hash=content_hash, kind="strategy", now=now,
+                content_hash=content_hash, kind="strategy", now=eval_now,
                 record_fn=record_fn)
         except Exception as exc:
             error = exc
@@ -691,7 +723,7 @@ def evaluate_strategy_adoption_gate(
             comparison, failure_code, replay_rows = _compare_with_deployed(
                 deployed_meta, inventory=inventory, mode=compare_mode,
                 conn=conn, history_conn=history_conn, settings=settings,
-                dataset=dataset, pairs=list(pairs), now=now,
+                dataset=dataset, pairs=list(pairs), now=eval_now,
                 plugin_ref=plugin_ref, candidate_hash=content_hash,
                 eval_timeframe=eval_timeframe,
                 candidate={"in_sample": per_pair, "holdout": holdout_per_pair},
@@ -707,7 +739,8 @@ def evaluate_strategy_adoption_gate(
             not_improved=bool(
                 comparison and comparison["verdict"] == "not_improved"),
             baseline_failure_code=failure_code,
-            baseline_rows=tuple(replay_rows), history_guard=history_guard)
+            baseline_rows=tuple(replay_rows), history_guard=history_guard,
+            eval_now=eval_now)
 
     for row in in_sample_rows:
         no_strategy_row = dict(row)
@@ -731,12 +764,14 @@ def evaluate_strategy_adoption_gate(
         baseline_row=baseline_row, candidate_metrics=per_pair,
         floor_reason=floor_reason, floor_detail=floor_detail,
         holdout_metrics=holdout_per_pair, cpu_samples=tuple(cpu_samples),
-        history_guard=history_guard)
+        history_guard=history_guard, eval_now=eval_now)
 
 
 def _check_history(history_conn, *, dataset, pairs, now: datetime, settings, fn,
-                   no_bars_path) -> "tuple[dict | None, str | None]":
-    """履歴検査の結果。ready なら (証跡, None)、不合格・検査不能なら (None, 固定語)。
+                   no_bars_path) -> "tuple[dict | None, str | None, datetime]":
+    """履歴検査の結果と評価時点。ready なら (証跡, None, 評価時点)、不合格・検査不能なら
+    (None, 固定語, 評価時点)。`now` は実時刻で、評価時点は検査が決める。検査が評価時点を
+    返せないとき (例外) は実時刻。
 
     `fn` が None のときは、呼出しの時点で `history_health.evaluate_history` を
     引く (関数を束縛しない)。検査が例外を投げても通さず、検査不能として止める。"""
@@ -748,15 +783,16 @@ def _check_history(history_conn, *, dataset, pairs, now: datetime, settings, fn,
             holdout_months=settings.backtest.holdout_months,
             grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
             no_bars_path=path)
+        eval_now = health.eval_now
         if health.ready:
-            return history_evidence.build_evidence(health), None
+            return history_evidence.build_evidence(health), None, eval_now
         verdict = health.verdict
     except Exception:  # noqa: BLE001 - an unreadable check must stop, never pass
         _log.warning("history check failed", exc_info=True)
-        return None, history_health.HISTORY_UNAVAILABLE
+        return None, history_health.HISTORY_UNAVAILABLE, now
     if verdict in HISTORY_UNEVALUABLE_KINDS:
-        return None, verdict
-    return None, history_health.HISTORY_UNAVAILABLE
+        return None, verdict, eval_now
+    return None, history_health.HISTORY_UNAVAILABLE, eval_now
 
 
 def _compare_with_deployed(

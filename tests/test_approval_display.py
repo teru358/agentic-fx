@@ -800,3 +800,27 @@ def test_the_shell_table_shows_eight_metrics_and_each_pair_verdict(tmp_path):
             for key in ("pf", "trades", "win_rate", "avg_r", "max_drawdown", "total_pnl",
                         "kill_switch_latches", "evaluable"):
                 assert f" {key}=" in line
+
+
+# ---- 評価時点の遅れ ----
+
+def test_the_detail_shows_how_far_the_evaluated_bars_reach_and_how_late_they_were(tmp_path):
+    from datetime import timedelta
+    evidence = ready_evidence(source="mt5", base_interval="5m", now=NOW - timedelta(days=3))
+    evidence["checked_at"] = NOW.isoformat()
+    last = datetime.fromisoformat(evidence["latest_confirmed_bar"]["USDJPY"])
+    out = _show(tmp_path, _new_payload(history_guard=evidence))
+    assert last.tzinfo is not None
+    lines = [line for line in out.split("\n") if line.startswith("評価は ")]
+    assert len(lines) == 1 and lines[0].endswith("の足まで (3 日遅れ)")
+
+
+@pytest.mark.parametrize("guard", [None, "x", {}, {"latest_confirmed_bar": {}},
+                                   {"latest_confirmed_bar": {"A": "bad"}, "checked_at": "x",
+                                    "dataset": {"source": "mt5", "base_interval": "5m"}}])
+def test_a_missing_or_unreadable_evidence_adds_no_line_and_does_not_fail(tmp_path, guard):
+    payload = _new_payload()
+    if guard is not None:
+        payload["history_guard"] = guard
+    out = _show(tmp_path, payload)
+    assert "評価は " not in out

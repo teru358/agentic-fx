@@ -1,17 +1,20 @@
 """評価用履歴 (ohlcv_history) の鮮度と充足の共通検査。
 
-主 pair ごとに、固定した時刻 ``T`` の時点で次を判定する。
+実時刻 ``W`` を受け、評価時点 ``E'`` をこの module が決めて結果に載せる。``E'`` は
+主 pair の最新確定足の終端のうち最も古いものに猶予を足した時刻 (どれか 1 pair でも
+確定足が無ければ ``W``)。
 
-- 鮮度: 最新確定足の終端から ``T`` までの開場時間が 24 時間を超えたら
+- 鮮度 (``W`` で数える): 最新確定足の終端から ``W`` までが 14 暦日を超えたら
   ``history_stale``。
-- 充足: ``[B, N)`` の期待格子に対する存在本数の比が 0.99 未満、または完了した
-  UTC 日の欠損が 60 分ぶんを超える日があれば ``history_gap``。
+- 充足 (``E'`` で数える): ``[B, E')`` の期待格子に対する存在本数の比が 0.99 未満、
+  または完了した UTC 日の欠損が 60 分ぶんを超える日があれば ``history_gap``。
+  末尾の遅れだけでは穴にならない。
 - 判定不能: 期待本数が 0、設定・暦・DB・無足日一覧の読取失敗は
   ``history_check_unavailable``。
 
 判定は純関数 (``expected_grid`` / ``open_duration`` / ``assess_pair``) と、
 DB を読む薄い層 (``check_history`` / ``evaluate_history``) に分かれる。時刻は
-呼び出し側が渡す ``now`` だけを使い、この module は壁時計を読まない。ネットワーク
+呼び出し側が渡す実時刻だけを使い、この module は壁時計を読まない。ネットワーク
 取得や履歴の変更もしない。
 
 閾値は人間が持つ定数で、設定や引数では変えられない。
@@ -35,10 +38,10 @@ from agentic_fx.backtest.holdout import _normalize_now, in_sample_until
 from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.store.ohlcv import IMPORT_SOURCES
 
-GUARD_VERSION = 1
+GUARD_VERSION = 2
 CALENDAR_VERSION = "fx-ny1700-xmas-newyear-v1"
 
-STALE_OPEN_HOURS = 24
+STALE_MAX_DAYS = 14
 MIN_FILL_RATIO = Fraction(99, 100)
 # 完了した UTC 日の欠けがこの時間分を超えたら穴。足の幅で本数に換算する
 # (5m なら 12 本、1m なら 60 本、15m なら 4 本)。
@@ -77,10 +80,21 @@ def _guarded_calendar(is_open: IsOpen) -> IsOpen:
     return guarded
 
 
-def threshold_snapshot() -> dict:
-    return {"stale_open_hours": STALE_OPEN_HOURS,
-            "min_fill_ratio": f"{MIN_FILL_RATIO.numerator}/{MIN_FILL_RATIO.denominator}",
+def _fill_and_day_thresholds() -> dict:
+    return {"min_fill_ratio": f"{MIN_FILL_RATIO.numerator}/{MIN_FILL_RATIO.denominator}",
             "max_day_missing_minutes": int(MAX_DAY_MISSING.total_seconds() // 60)}
+
+
+def threshold_snapshot() -> dict:
+    return {"stale_max_days": STALE_MAX_DAYS, **_fill_and_day_thresholds()}
+
+
+# 証跡の版ごとの既知の方針。版 1 は遅れを開場時間 24 時間で見ていた。
+# 版 1 の証跡は承認と rollback で有効のまま受け付ける。
+KNOWN_POLICIES: dict[int, dict] = {
+    1: {"stale_open_hours": 24, **_fill_and_day_thresholds()},
+    2: threshold_snapshot(),
+}
 
 
 # ---- 人が無足を認める日の一覧 -------------------------------------------------
@@ -297,11 +311,17 @@ def assess_pair(symbol: str, *, window_start: datetime, window_end: datetime,
                 present_times: Iterable[datetime], latest_confirmed: datetime | None,
                 latest_stored: datetime | None = None, is_open: IsOpen = is_market_open,
                 excluded_dates: frozenset[date] = frozenset(),
-                grid: list[datetime] | None = None) -> PairHealth:
+                grid: list[datetime] | None = None,
+                wall_now: datetime | None = None) -> PairHealth:
     """1 pair の判定。入力は読取済みの値だけで、DB も時計も触らない。
+
+    ``now`` は評価時点 (格子・充足・完了日の数え)、``wall_now`` は実時刻 (遅れの判定)。
+    ``wall_now`` を省くと ``now`` と同じ。
 
     ``grid`` は ``open_grid`` の結果。渡されれば開場の判定を繰り返さず、この pair の
     無足日だけを引く。"""
+    if wall_now is None:
+        wall_now = now
     if grid is None:
         grid = open_grid(window_start, window_end, width=width, now=now, grace=grace,
                          is_open=is_open)
@@ -331,10 +351,10 @@ def assess_pair(symbol: str, *, window_start: datetime, window_end: datetime,
         reasons += [HISTORY_STALE, HISTORY_GAP]
     else:
         latest_end = latest_confirmed + width
-        wall_gap = now - latest_end
-        open_gap = open_duration(latest_end, now, is_open=is_open,
+        wall_gap = wall_now - latest_end
+        open_gap = open_duration(latest_end, wall_now, is_open=is_open,
                                  excluded_dates=excluded_dates)
-        if open_gap > timedelta(hours=STALE_OPEN_HOURS):
+        if wall_gap > timedelta(days=STALE_MAX_DAYS):
             reasons.append(HISTORY_STALE)
         if fill < MIN_FILL_RATIO or missing_days:
             reasons.append(HISTORY_GAP)
@@ -356,6 +376,13 @@ class HistoryHealth:
     no_bars_digest: str
     applied_no_bars: tuple[NoBarsEntry, ...] = ()
     detail: str | None = None
+    # 評価時点。窓・充足・日別の欠けと、審査の replay の区切りがこの時刻を使う。
+    # 省略時は ``checked_at`` (実時刻) と同じ。
+    eval_now: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.eval_now is None:
+            object.__setattr__(self, "eval_now", self.checked_at)
 
     @property
     def ready(self) -> bool:
@@ -415,51 +442,77 @@ def _parse_bar_time(raw: str, width: timedelta) -> datetime | None:
     return parsed
 
 
-def _read_series(conn: sqlite3.Connection, dataset: HistoryDataset, symbol: str,
-                 window_start: datetime, window_end: datetime, now: datetime,
-                 grace: timedelta) -> tuple[list[datetime], datetime | None, datetime | None]:
-    """(窓内の存在する足, 最新確定足, 最新保存足 (診断用))。
+def _parse_stored(raw) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
 
-    最新確定足は格子整列かつ ``t + 幅 + grace <= now`` を満たす行から選ぶ。
+
+def _read_series(conn: sqlite3.Connection, dataset: HistoryDataset, symbol: str,
+                 wall_now: datetime, grace: timedelta
+                 ) -> tuple[datetime | None, datetime | None]:
+    """(最新確定足, 最新保存足 (診断用))。
+
+    最新確定足は格子整列かつ ``t + 幅 + grace <= wall_now`` を満たす行から選ぶ。
     単純な最大 bar_time は使わない。
     """
     width = dataset.width
+    key = (symbol, dataset.base_interval, dataset.source)
+    row = conn.execute(
+        "SELECT MAX(bar_time) FROM ohlcv_history WHERE symbol=? AND interval=? AND source=?",
+        key).fetchone()
+    stored = None if row is None or row[0] is None else _parse_stored(row[0])
+    latest = None
+    cutoff = (wall_now - grace - width).isoformat()
+    for (raw,) in conn.execute(
+            "SELECT bar_time FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? "
+            "AND bar_time <= ? ORDER BY bar_time DESC", (*key, cutoff)):
+        parsed = _parse_bar_time(raw, width)
+        if parsed is not None and parsed + width + grace <= wall_now:
+            latest = parsed
+            break
+    return latest, stored
+
+
+def _read_present(conn: sqlite3.Connection, dataset: HistoryDataset, symbol: str,
+                  window_start: datetime, window_end: datetime) -> list[datetime]:
+    """窓 ``[window_start, window_end)`` に存在する足の開始時刻。"""
     key = (symbol, dataset.base_interval, dataset.source)
     present = []
     for (raw,) in conn.execute(
             "SELECT bar_time FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? "
             "AND bar_time >= ? AND bar_time < ?",
             (*key, window_start.isoformat(), window_end.isoformat())):
-        parsed = _parse_bar_time(raw, width)
+        parsed = _parse_bar_time(raw, dataset.width)
         if parsed is not None:
             present.append(parsed)
-    row = conn.execute(
-        "SELECT MAX(bar_time) FROM ohlcv_history WHERE symbol=? AND interval=? AND source=?",
-        key).fetchone()
-    stored = None
-    if row is not None and row[0] is not None:
-        try:
-            parsed = datetime.fromisoformat(row[0])
-        except ValueError:
-            parsed = None
-        stored = parsed.astimezone(timezone.utc) if parsed is not None and parsed.tzinfo else None
-    latest = None
-    cutoff = (now - grace - width).isoformat()
-    for (raw,) in conn.execute(
-            "SELECT bar_time FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? "
-            "AND bar_time <= ? ORDER BY bar_time DESC", (*key, cutoff)):
-        parsed = _parse_bar_time(raw, width)
-        if parsed is not None and parsed + width + grace <= now:
-            latest = parsed
-            break
-    return present, latest, stored
+    return present
+
+
+def evaluation_time(wall_now: datetime, latest_confirmed: Iterable[datetime | None], *,
+                    width: timedelta, grace: timedelta) -> datetime:
+    """評価時点。全 pair の最新確定足の終端のうち最も古いものに猶予を足した時刻 (実時刻
+    を超えない)。確定足が無い pair があるときは実時刻。"""
+    ends = []
+    for latest in latest_confirmed:
+        if latest is None:
+            return wall_now
+        ends.append(latest + width)
+    if not ends:
+        return wall_now
+    return min(wall_now, min(ends) + grace)
 
 
 def check_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
                   pairs: Iterable[str], now: datetime, holdout_months: int,
                   grace: timedelta, no_bars: NoBarsList = EMPTY_NO_BARS,
                   is_open: IsOpen = is_market_open) -> HistoryHealth:
-    """主 pair すべてを ``now`` で検査する。1 pair でも不合格なら不合格。
+    """主 pair すべてを検査する。1 pair でも不合格なら不合格。
+
+    ``now`` は実時刻。評価時点は最新確定足から自分で決めて結果の ``eval_now`` に載せる。
+    遅れは実時刻、窓・充足・日別の欠けは評価時点で数える。
 
     読取は 1 つの短い read transaction にまとめる (呼び出し側が transaction を
     持っていればそれを使い、閉じない)。DB・暦・設定の読取失敗は例外にせず
@@ -469,32 +522,42 @@ def check_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
     pair_list = list(dict.fromkeys(pairs))
     is_open = _guarded_calendar(is_open)
 
-    def unavailable(detail: str, start=None, end=None) -> HistoryHealth:
+    def unavailable(detail: str, start=None, end=None, eval_now=None) -> HistoryHealth:
         return HistoryHealth(
             HISTORY_UNAVAILABLE, (HISTORY_UNAVAILABLE,),
             tuple(_unavailable_pair(p, detail) for p in pair_list), now, dataset,
-            start, end, no_bars.digest, (), detail)
+            start, end, no_bars.digest, (), detail, eval_now)
 
     try:
         dataset.require_configured()
         if not pair_list:
             return unavailable("no primary pairs")
-        window_end = _normalize_now(now, dataset.base_interval)
-        window_start = in_sample_until(now, holdout_months, base_interval=dataset.base_interval)
     except Exception as exc:  # 設定・暦の不整合は判定不能 (DatasetError など)
         return unavailable(type(exc).__name__)
 
-    series: dict[str, tuple] = {}
+    latest_by_pair: dict[str, tuple] = {}
+    present_by_pair: dict[str, list[datetime]] = {}
+    eval_now = now
     own = False
     try:
         own = not conn.in_transaction
         if own:
             conn.execute("BEGIN")
         for pair in pair_list:
-            series[pair] = _read_series(conn, dataset, pair, window_start, window_end,
-                                        now, grace)
+            latest_by_pair[pair] = _read_series(conn, dataset, pair, now, grace)
+        eval_now = evaluation_time(now, (v[0] for v in latest_by_pair.values()),
+                                   width=dataset.width, grace=grace)
+        try:
+            window_end = _normalize_now(eval_now, dataset.base_interval)
+            window_start = in_sample_until(eval_now, holdout_months,
+                                           base_interval=dataset.base_interval)
+        except Exception as exc:  # 設定・暦の不整合は判定不能
+            return unavailable(type(exc).__name__, eval_now=eval_now)
+        for pair in pair_list:
+            present_by_pair[pair] = _read_present(conn, dataset, pair, window_start,
+                                                  window_end)
     except sqlite3.Error as exc:
-        return unavailable(type(exc).__name__, window_start, window_end)
+        return unavailable(type(exc).__name__, eval_now=eval_now)
     finally:
         if own:
             try:
@@ -507,30 +570,30 @@ def check_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
     applied: list[NoBarsEntry] = []
     grid: list[datetime] | Exception
     try:
-        grid = open_grid(window_start, window_end, width=dataset.width, now=now,
+        grid = open_grid(window_start, window_end, width=dataset.width, now=eval_now,
                          grace=grace, is_open=is_open)
     except (CalendarUnavailable,) + _FILE_ERRORS as exc:
         grid = exc
     for pair in pair_list:
-        present, latest, stored = series[pair]
+        latest, stored = latest_by_pair[pair]
         excluded = no_bars.dates_for(dataset.source, dataset.base_interval, pair)
         try:
             if isinstance(grid, Exception):
                 raise grid
             results.append(assess_pair(
-                pair, window_start=window_start, window_end=window_end, now=now,
-                width=dataset.width, grace=grace, present_times=present,
+                pair, window_start=window_start, window_end=window_end, now=eval_now,
+                width=dataset.width, grace=grace, present_times=present_by_pair[pair],
                 latest_confirmed=latest, latest_stored=stored, is_open=is_open,
-                excluded_dates=excluded, grid=grid))
+                excluded_dates=excluded, grid=grid, wall_now=now))
         except (CalendarUnavailable,) + _FILE_ERRORS as exc:
             results.append(_unavailable_pair(pair, type(exc).__name__))
         applied += [e for e in no_bars.entries
                     if (e.source, e.base_interval, e.symbol) ==
                     (dataset.source, dataset.base_interval, pair)
-                    and window_start.date() <= e.date_utc <= now.date()]
+                    and window_start.date() <= e.date_utc <= eval_now.date()]
     verdict, reasons = _combine(results)
     return HistoryHealth(verdict, reasons, tuple(results), now, dataset, window_start,
-                         window_end, no_bars.digest, tuple(applied))
+                         window_end, no_bars.digest, tuple(applied), None, eval_now)
 
 
 def evaluate_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,

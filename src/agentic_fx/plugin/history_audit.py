@@ -775,6 +775,8 @@ def _build_report(target, trial_id, started, finished, trial: _Trial, settings,
                 local_id += 1
                 rows.append({"local_row_id": local_id, "db_run_id": None, "scope": scope,
                              "pair": pair, **item["entry"]})
+    outcome_eval_now = getattr(trial.outcome, "eval_now", None)
+    eval_now = outcome_eval_now if outcome_eval_now is not None else started
     condition = {
         "dataset": {"source": dataset.source, "base_interval": dataset.base_interval},
         "holdout_months": settings.backtest.holdout_months,
@@ -796,7 +798,7 @@ def _build_report(target, trial_id, started, finished, trial: _Trial, settings,
         "input_checks": trial.input_checks,
         "evaluation": {
             "started_at": _iso(started), "finished_at": _iso(finished),
-            "eval_now": _iso(started), "core_commit": condition["core_commit"],
+            "eval_now": _iso(eval_now), "core_commit": condition["core_commit"],
             "dataset": condition["dataset"], "pairs": pairs, "timeframe": condition["timeframe"],
             "holdout_months": condition["holdout_months"], "history_epoch": trial.epoch,
             "conditions_digest": _digest(condition),

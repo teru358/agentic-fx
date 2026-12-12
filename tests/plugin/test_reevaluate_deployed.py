@@ -164,6 +164,17 @@ def test_the_evaluation_time_is_the_shared_now_cut_to_the_base_grid(dep):
     assert shown.isoformat() == "2026-11-08T12:17:00+09:00"
 
 
+def test_the_evaluation_time_the_gate_decided_is_what_the_request_records(dep):
+    dep.settings.backtest.base_interval = "5m"
+    decided = datetime(2026, 11, 6, 21, 0, 30, tzinfo=timezone.utc)
+
+    result = dep.reevaluate(FakeGate(eval_now=decided))
+
+    payload = dep.payload(result.approval_id)
+    assert datetime.fromisoformat(payload["eval_now"]) == datetime(
+        2026, 11, 6, 21, 0, tzinfo=timezone.utc)
+
+
 def test_the_gate_is_given_the_shared_now_and_a_fixed_input(dep):
     gate = FakeGate()
 

@@ -669,6 +669,16 @@ class Commands:
         except Exception:  # noqa: BLE001 — 比較の表示が読めなくても詳細は出す
             return None
 
+    def _evaluated_until_lines(self, payload: dict) -> list[str]:
+        """履歴の検査証跡から「評価は <日時> の足まで (<n> 日遅れ)」。証跡が無い・読めない
+        ときは行を出さない。"""
+        from agentic_fx.backtest import history_evidence
+        found = history_evidence.evaluated_until(payload.get("history_guard"))
+        if found is None:
+            return []
+        bar, days = found
+        return [f"評価は {self._when(bar.isoformat())} の足まで ({days} 日遅れ)"]
+
     def _approval_detail(self, approval_id: int) -> str:
         row = self.conn.execute(
             "SELECT kind, status, payload_json, reason, decided_by, "
@@ -698,6 +708,7 @@ class Commands:
         ]
         lines += reevaluation_view.lines(
             self._reevaluation_view(payload), self._when)
+        lines += self._evaluated_until_lines(payload)
         lines += self._metrics_lines("in_sample", payload.get("in_sample"))
         lines += self._metrics_lines("holdout", payload.get("holdout"))
         warning = None

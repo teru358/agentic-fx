@@ -36,6 +36,7 @@ def world(tmp_path):
 def _settings_with_reference():
     settings = _settings()
     settings.datafeed.watch_symbols = ["JP225"]
+    settings.datafeed.primary = "mt5"
     return settings
 
 
@@ -103,19 +104,133 @@ def test_a_fresh_database_has_never_run_and_a_ready_history_has_no_next(world):
     assert "evaluation history: ready" in text
 
 
-def test_effective_state_is_disabled_until_a_worker_and_the_measurement_exist(world):
-    on = _collect(world).history_sync
-    assert on.auto_enabled is True
-    assert on.effective_reason == "measurement_not_accepted"
-    assert on.measurement == "not_measured" and on.worker == "not_running"
-    settings = _settings()
+def _promote_record(conn, **overrides):
+    import json
+    from agentic_fx.store import alert_state
+    record = {"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00",
+              "last_ok_at": "2026-11-10T06:00:00+00:00",
+              "pairs": {"USDJPY": {"result": "ok", "reason": None, "inserted": 12,
+                                   "held_blocks": 1, "mismatched": 0,
+                                   "last_bar": "2026-11-10T05:55:00+00:00"}}}
+    record.update(overrides)
+    alert_state.set(conn, alert_state.HISTORY_PROMOTE_STATE_KEY, json.dumps(record), now=NOW)
+
+
+def test_the_fixed_effective_lines_are_gone_and_two_lines_describe_the_pairs_and_the_references(world):
+    text = _text(world)
+    for gone in ("effective: disabled", "self-measurement", "worker: not_running",
+                 "measurement_not_accepted"):
+        assert gone not in text
+    assert "  trading pairs: auto copy of ingested bars enabled; no record yet" in text
+    assert "  reference symbols: manual sync only (`afx history sync`)" in text
+    promote = _collect(world).history_sync.promote
+    assert promote.state is sh.PromoteState.ENABLED and promote.record is sh.PromoteRecord.NONE
+
+
+def test_a_disabled_setting_and_an_out_of_scope_feed_are_shown_by_their_cause(world):
+    settings = _settings_with_reference()
     settings.backtest.history_sync.auto_enabled = False
-    off = _collect(world, settings).history_sync
-    assert off.auto_enabled is False
-    assert off.effective_reason == "auto_disabled"
+    off = _collect(world, settings).history_sync.promote
+    assert (off.state, off.reason) == (sh.PromoteState.DISABLED, "auto_enabled_false")
+    assert "auto copy of ingested bars disabled (backtest.history_sync.auto_enabled=false)" \
+        in _text(world, settings)
+    other = _settings_with_reference()
+    other.datafeed.primary = "yfinance"
+    out = _collect(world, other).history_sync.promote
+    assert (out.state, out.reason) == (sh.PromoteState.OUT_OF_SCOPE, "datafeed_primary_not_mt5")
+    assert "not applicable (datafeed.primary is not mt5)" in _text(world, other)
+
+
+def test_a_recorded_result_shows_the_last_run_the_last_bar_and_the_mismatch_count(world):
+    root, conn = world
+    _promote_record(conn, pairs={"USDJPY": {
+        "result": "partial", "reason": "lease_busy", "inserted": 4, "held_blocks": 2,
+        "mismatched": 3, "last_bar": "2026-11-10T05:55:00+00:00"}})
+    text = _text(world)
+    assert "enabled; last run 2026-11-10 15:00:00 +09:00 (last ok 2026-11-10 15:00:00 +09:00)" in text
+    assert ("USDJPY: partial (lease_busy) last bar 2026-11-10 14:55:00 +09:00 "
+            "inserted=4 held=2") in text
+    assert "既にある足と違う: 3 本" in text
+
+
+def test_no_mismatch_line_when_nothing_differs(world):
+    _promote_record(world[1])
+    assert "既にある足と違う" not in _text(world)
+
+
+@pytest.mark.parametrize("value", [
+    "not json", "[]", '{"version": 2}', '{"version": true}',
+    '{"version": 1, "last_run_at": "x", "last_ok_at": null, "pairs": {}}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, "pairs": 3}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
+    '"pairs": {"USDJPY": {"result": "boom", "reason": null, "inserted": 0, "held_blocks": 0, '
+    '"mismatched": 0, "last_bar": null}}}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
+    '"pairs": {"USDJPY": {"result": "ok", "reason": "Bad Reason!", "inserted": 0, '
+    '"held_blocks": 0, "mismatched": 0, "last_bar": null}}}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
+    '"pairs": {"USDJPY": {"result": "ok", "reason": null, "inserted": -1, "held_blocks": 0, '
+    '"mismatched": 0, "last_bar": null}}}',
+])
+def test_a_broken_or_unknown_record_is_unknown_and_never_drops_the_status(world, value):
+    from agentic_fx.store import alert_state
+    root, conn = world
+    alert_state.set(conn, alert_state.HISTORY_PROMOTE_STATE_KEY, value, now=NOW)
+    result = _collect(world)
+    assert result.history_sync.promote.record is sh.PromoteRecord.UNKNOWN
+    assert "the last result is unreadable" in "\n".join(sh.render(result, "UTC"))
+    assert result.evaluation_history.state is sh.State.READY
+
+
+def test_a_missing_alert_state_table_does_not_drop_the_status(world):
+    root, conn = world
+    conn.execute("DROP TABLE alert_state")
+    conn.commit()
+    result = _collect(world)
+    assert result.history_sync.promote.record is sh.PromoteRecord.UNKNOWN
+    assert result.evaluation_history.state is sh.State.READY
+
+
+def test_a_disabled_setting_never_reads_the_record(world):
+    root, conn = world
+    _promote_record(conn)
+    settings = _settings_with_reference()
+    settings.backtest.history_sync.auto_enabled = False
+    assert _collect(world, settings).history_sync.promote.pairs == ()
+
+
+def test_the_evaluated_until_line_shows_the_oldest_pair_bar_and_the_days_behind(world):
+    root, conn = world
+    _fill(conn, "EURUSD", until=datetime(2026, 11, 9, 12, 0, tzinfo=UTC))
+    settings = _settings_with_reference()
+    settings.pairs = ["USDJPY", "EURUSD"]
     text = _text(world, settings)
-    assert "auto_enabled=false lookback_days=7; effective: disabled (auto_disabled)" in text
-    assert "self-measurement: not_measured; worker: not_running" in text
+    assert "  評価は 2026-11-09 20:55:00 +09:00 の足まで (0 日遅れ)" in text
+
+
+def test_the_evaluated_until_line_counts_whole_days_late(world):
+    root, conn = world
+    conn.execute("DELETE FROM ohlcv_history")
+    conn.commit()
+    _fill(conn, "USDJPY", until=datetime(2026, 11, 6, 12, 0, tzinfo=UTC),
+          start=datetime(2026, 9, 1, tzinfo=UTC))
+    result = _collect(world)
+    assert result.evaluation_history.state is sh.State.READY
+    assert result.evaluation_history.days_behind == 3
+    assert "の足まで (3 日遅れ)" in "\n".join(sh.render(result, "UTC"))
+
+
+def test_no_evaluated_until_line_without_any_bar(world):
+    root, conn = world
+    conn.execute("DELETE FROM ohlcv_history")
+    conn.commit()
+    text = _text(world)
+    assert "評価は" not in text
+
+
+def test_the_texts_no_longer_say_there_is_no_automatic_sync():
+    for text in sh._NEXT_TEXT.values():
+        assert "自動同期はまだありません" not in text and "自動自己計測" not in text
 
 
 def test_a_non_mt5_dataset_is_not_applicable(world):

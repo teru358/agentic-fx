@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -103,6 +104,19 @@ def test_a_stale_history_is_unevaluable_and_leaves_holdout_unexecuted(make):
     assert report["axes"]["floor"]["holdout"]["result"] == "not_run"
     assert {"item": "holdout:USDJPY", "reason": hh.HISTORY_STALE} in report["axes"]["unexecuted"]
     assert not any(c[0] == "holdout_gate" for c in world.replay.calls)
+
+
+def test_the_report_evaluation_time_is_the_one_the_replays_used_not_the_wall_clock(make):
+    world = make(history="lag")
+    _v, target = world.stored()
+    report = _result(world, target).report
+    last = world.conn.execute("SELECT MAX(bar_time) FROM ohlcv_history").fetchone()[0]
+    end = datetime.fromisoformat(last) + timedelta(minutes=5)
+    grace = timedelta(seconds=world.settings.datafeed.closed_bar_grace_sec)
+    assert report["result"]["overall"] == "pass"
+    assert report["evaluation"]["eval_now"] == (end + grace).isoformat()
+    assert report["evaluation"]["started_at"] != report["evaluation"]["eval_now"]
+    assert set(world.replay.nows) == {end + grace}
 
 
 def test_insufficient_trades_is_unevaluable(make):
