@@ -12,6 +12,7 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import Settings
 from agentic_fx.core import accounting, transitions
+from agentic_fx.core.app_state_health import UNAVAILABLE_STATE
 from agentic_fx.core.contracts import (
     Action, BrokerResult, Clock, ConversionRate, InstrumentSpec, Origin,
     OrderStatus as S, Quote, TradeIntent,
@@ -537,7 +538,11 @@ class Executor:
         data_state = self.state_fn()
         if data_state == "ready":
             return None
-        reasons = [f"data state {data_state} (fail closed)"]
+        if data_state == UNAVAILABLE_STATE:
+            # データの停止ではない。状態ファイルを読めていない間の停止。
+            reasons = ["app state unavailable (fail closed)"]
+        else:
+            reasons = [f"data state {data_state} (fail closed)"]
         intents_store.set_gate_result(self.conn, iid, accepted=False,
                                       reject_reason=reasons[0],
                                       reject_category="risk_gate")

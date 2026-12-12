@@ -32,6 +32,7 @@ from agentic_fx.config import (
     load_env_file, load_settings, load_settings_text, warn_surplus_pair_rules,
 )
 from agentic_fx.core import landlock
+from agentic_fx.core.app_state_health import AppStateHealth
 from agentic_fx.core import mission_ceiling
 from agentic_fx.core import time_cutover
 from agentic_fx.core import transitions
@@ -122,8 +123,9 @@ _log = logging.getLogger("agentic_fx.service")
 _OHLCV_PRUNE_BATCH_LIMIT = 5000
 
 
-def _state_store(root: Path) -> StateStore:
-    return StateStore(root / "data" / "state" / "app_state.json")
+def _state_store(root: Path, *, must_exist: bool = False) -> StateStore:
+    return StateStore(root / "data" / "state" / "app_state.json",
+                      must_exist=must_exist)
 
 
 def ensure_initialized(root: Path) -> None:
@@ -1345,12 +1347,24 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     supplied_provider = provider is not None
     clock = clock or SystemClock()
     stop_event = stop_event if stop_event is not None else threading.Event()
-    state = _state_store(root)
+    # 稼働中は状態ファイルが無いことを「未初期化」にせず、故障として扱う。
+    state = _state_store(root, must_exist=True)
     health_latch = HealthLatch()
     activity = ActivityLog(
         root / "logs" / "activity.log",
         on_write_failure=lambda e: health_latch.record_failure(
             f"activity write failed: {safe_error_text(e)}"))
+
+    def _note_app_state(old: str, new: str, detail: str) -> None:
+        activity.write(Category.SYSTEM, "app_state_health_changed",
+                       f"状態ファイルの観測: {old} -> {new}"
+                       + (f" ({detail})" if detail else ""))
+
+    app_state_health = AppStateHealth(state, note=_note_app_state)
+    # 状態ファイルを読めている間だけデータ状態に従う。scheduler と executor へ同じ
+    # 関数を渡し、判断起動・指値約定・新規発注・signal の消費が一度に止まる。
+    # `outage` は後で構築されるので、呼び出し時に引く。
+    gate_state_fn = app_state_health.state_fn(lambda: outage.state)
     watchdog_heartbeat = time.monotonic()
 
     # FC-2 (裁定書): recover_interrupted は起動時に status='running' の
@@ -1500,7 +1514,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                             dd_policy=dd_policy,
                             paper_dd_health=paper_dd_health,
                             quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn,
-                            state_fn=lambda: outage.state)
+                            state_fn=gate_state_fn)
 
         plugins_dir = root / "plugins"
 
@@ -1919,7 +1933,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               on_calendar_observe=calendar_notice.observe,
                               signal_due_fn=signal_due_fn,
                               stop_event=stop_event,
-                              state_fn=lambda: outage.state,
+                              state_fn=gate_state_fn,
+                              app_state_health=app_state_health,
                               econ_window=econ_window_settings,
                               pair_currencies=pair_currencies,
                               writer_admission=writer_admission)

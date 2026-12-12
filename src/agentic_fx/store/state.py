@@ -23,6 +23,13 @@ class StateError(Exception):
     """
 
 
+class StateMissing(StateError):
+    """稼働中の読取で状態ファイルが無かった (`must_exist` のとき)。
+
+    既定値から作り直さない。消えた原因を隠さず、復旧の手順で戻すまで止める側に倒す。
+    """
+
+
 class NotLatched(Exception):
     """kill switch がラッチされていないのに解除が要求された。"""
 
@@ -137,13 +144,17 @@ _MARKER_SUFFIX = ".reset-in-progress"
 
 class StateStore:
     def __init__(self, path: Path, *, clock: Clock | None = None,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 monotonic: Callable[[], float] = time.monotonic,
+                 must_exist: bool = False) -> None:
         # symlink 経由の別名でも lock・marker・一時ファイルが同じ場所になるよう、
         # 実体のパスに揃える。
         self._path = Path(os.path.realpath(path))
         self._clock = clock if clock is not None else SystemClock()
         self._monotonic = monotonic
         self._thread_lock = threading.Lock()
+        # 真のとき、ファイルが無いことを「未初期化」の既定値にせず StateMissing にする。
+        # 稼働中の daemon の instance だけが真にする (init・backtest は無いのが正常)。
+        self._must_exist = must_exist
 
     @contextmanager
     def _exclusive(self, *, deadline: float | None = None,
@@ -278,10 +289,16 @@ class StateStore:
             return self._load_unlocked()
 
     def _load_unlocked(self) -> AppState:
-        if not self._path.exists():
-            return AppState()
-        raw = json.loads(self._path.read_text(encoding="utf-8"))
-        return parse_state(raw)
+        if self._must_exist:
+            try:
+                text = self._path.read_text(encoding="utf-8")
+            except FileNotFoundError as e:
+                raise StateMissing("state file is missing") from e
+        else:
+            if not self._path.exists():
+                return AppState()
+            text = self._path.read_text(encoding="utf-8")
+        return parse_state(json.loads(text))
 
     def save(self, state: AppState) -> None:
         """一意名の一時ファイル → fsync → os.replace → 親 dir の fsync。"""

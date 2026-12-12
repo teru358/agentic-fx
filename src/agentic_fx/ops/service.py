@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from agentic_fx.core.app_state_health import UNREADABLE, classify_state_failure
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
@@ -1037,9 +1038,17 @@ class OpsService:
                 state, kill_switch = self._read_kill_switch(deadline)
             except BaseException as exc:
                 code = self._map_exception(exc)
-                if code is None or isinstance(exc, OpsError):
+                if isinstance(exc, OpsError):
                     raise
-                raise OpsError(code) from None
+                if code is not None:
+                    raise OpsError(code) from None
+                if not isinstance(exc, Exception):
+                    raise
+                # 状態ファイルを読めない。status 全体は落とさず、kill switch 欄だけ
+                # 理由つきの「不明」にして残りの欄を返す。
+                kill_switch = {"state_error": classify_state_failure(exc, UNREADABLE)}
+                if self.record_only:
+                    kill_switch["record_only"] = True
             data["kill_switch"] = kill_switch
         paper_dd = self.paper_dd_status()
         if paper_dd is not None:

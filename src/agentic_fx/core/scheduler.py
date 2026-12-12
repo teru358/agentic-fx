@@ -21,6 +21,7 @@ from agentic_fx.core import (
     accounting, band_notice, market_hours, time_cutover, transitions)
 from agentic_fx.core import display_time
 from agentic_fx.core.display_time import bar_label
+from agentic_fx.core.app_state_health import AppStateHealth
 from agentic_fx.core.contracts import Bar, ConversionRate, OrderStatus as S
 from agentic_fx.core.executor import Executor, open_risk_and_notional
 from agentic_fx.core.econ_window import WindowSettings
@@ -99,7 +100,8 @@ class Scheduler:
                  econ_window: WindowSettings | None = None,
                  pair_currencies: Mapping[str, tuple[str, str]] | None = None,
                  writer_admission: WriterAdmission | None = None,
-                 paper_dd_health: PaperDDHealth | None = None) -> None:
+                 paper_dd_health: PaperDDHealth | None = None,
+                 app_state_health: AppStateHealth | None = None) -> None:
         self.conn = conn
         if not isinstance(dd_policy, DDPolicy):
             raise TypeError(f"dd_policy must be DDPolicy, got {dd_policy!r}")
@@ -112,6 +114,9 @@ class Scheduler:
             raise ValueError(
                 "Scheduler と Executor の paper_dd_health は同一インスタンス")
         self.paper_dd_health = paper_dd_health
+        # 渡されたときだけ、tick ごとに状態ファイルを読めているか観測する。
+        # 渡さない構成 (replay・既存 test) は state を読まない。
+        self.app_state_health = app_state_health
         self._dirty_txn = False
         self._trip_skipped = False
         self._fill_guard_unavailable = False
@@ -254,6 +259,10 @@ class Scheduler:
 
     def _tick_body(self, now: datetime) -> list[Callable[[], None]]:
         pending: list[Callable[[], None]] = []
+        # 状態ファイルの観測は何より先に 1 回 (開場・閉場とも)。lock は待たず、
+        # 例外も出さないので、これより後の保護の処理を止めない。
+        if self.app_state_health is not None:
+            self.app_state_health.observe()
         # 未確定の transaction が残る接続は、何を使うより先に片付ける。片付かない
         # 間はこの tick で接続を使う処理 (hooks・cursor・約定・exits・mission) を
         # 一切走らせない。

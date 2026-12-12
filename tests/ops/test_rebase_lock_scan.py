@@ -227,7 +227,6 @@ UNRESOLVED_CALLS = [
     "loops/trade_loop.py:TradeLoop._run_signal_mission self.activity.write(Category.AGGREGATE, 'signal_filtered_econ_window', signal_decisions.SYSTEM_REJECT_CODE, ref_id=str(signal_id)) (with)",
     "loops/trade_loop.py:TradeLoop._run_signal_mission self.activity.write(Category.AGGREGATE, 'signal_rejected_by_llm', reject_code, ref_id=str(signal_id)) (with)",
     'loops/trade_loop.py:TradeLoop._run_signal_mission self.clock.now() (with)',
-    'loops/trade_loop.py:TradeLoop._run_signal_mission self.executor.state_fn() (with)',
     "loops/trade_loop.py:TradeLoop._run_signal_mission str(claimed['id']) (with)",
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(mid) (with)',
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(signal_id) (with) x4',

@@ -554,3 +554,33 @@ def _reset_bridge_observer():
     bridge_observe.reset()
     yield
     bridge_observe.reset()
+
+
+@pytest.fixture(autouse=True)
+def _seed_app_state_for_build_app(request, monkeypatch):
+    """init を通さずに build_app を呼ぶ test のために、無ければ状態ファイルを用意する。
+
+    稼働中の状態ファイルは「無い」が故障なので、build_app は無いまま起動できない。
+    消失を確かめる test は `no_app_state_seed` を付けて、自分で用意する。
+    """
+    if request.node.get_closest_marker("no_app_state_seed") is not None:
+        yield
+        return
+    import json
+
+    from agentic_fx import service
+
+    real = service._state_store
+
+    def seeded(root, *, must_exist=False):
+        if must_exist:
+            path = Path(root) / "data" / "state" / "app_state.json"
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(
+                    {"initialized": True, "kill_switch_latched": False}),
+                    encoding="utf-8")
+        return real(root, must_exist=must_exist)
+
+    monkeypatch.setattr(service, "_state_store", seeded)
+    yield
