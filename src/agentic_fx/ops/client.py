@@ -1053,13 +1053,13 @@ _BLOCKED_OUTCOME_TEXT = {
 # still_pending で止まった理由 (固定語) の原因と次の操作。集合に無い語には何も足さない。
 _STILL_PENDING_TEXT = {
     "candidate_missing": ("候補のディレクトリが見つかりません",
-                          "候補を保存して submit し直してください"),
+                          "候補を作り直して submit し直してください"),
     "hash_mismatch": ("候補の内容が依頼時から変わっています",
                       "候補を保存して submit し直してください"),
     "snapshot_invalid": ("候補の検査に失敗しました",
-                         "`plugins/{name}` の候補と版を確認してください"),
-    "reverify_failed": ("切替後の再検証に失敗しました",
-                        "`plugins/{name}` の候補と版を確認してください"),
+                         "候補を直して submit し直してください"),
+    "reverify_failed": ("版の再検証に失敗しました",
+                        "`plugins/.versions/{name}` の版を確かめてから再試行してください"),
     "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
                                        "`afx plugin reevaluate` か approve を使ってください"),
     "unresolved_journal": ("同じ plugin に未終端の切替があります",

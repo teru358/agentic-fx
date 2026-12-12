@@ -1071,13 +1071,13 @@ def test_a_blocked_decision_without_a_name_in_the_detail_shows_a_placeholder(tmp
 
 _PENDING_CAUSES = {
     "candidate_missing": ("候補のディレクトリが見つかりません",
-                          "候補を保存して submit し直してください"),
+                          "候補を作り直して submit し直してください"),
     "hash_mismatch": ("候補の内容が依頼時から変わっています",
                       "候補を保存して submit し直してください"),
     "snapshot_invalid": ("候補の検査に失敗しました",
-                         "`plugins/sma_cross` の候補と版を確認してください"),
-    "reverify_failed": ("切替後の再検証に失敗しました",
-                        "`plugins/sma_cross` の候補と版を確認してください"),
+                         "候補を直して submit し直してください"),
+    "reverify_failed": ("版の再検証に失敗しました",
+                        "`plugins/.versions/sma_cross` の版を確かめてから再試行してください"),
     "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
                                        "`afx plugin reevaluate` か approve を使ってください"),
 }
