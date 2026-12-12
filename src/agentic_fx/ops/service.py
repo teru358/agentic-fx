@@ -43,7 +43,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
                                           inspect_policy_file, reconcile_policy_file,
                                           regenerate_policy_file, unmanaged_policy_lines)
 
-from . import base_view, redactor
+from . import base_view, evaluated_until_view, redactor
 from . import datafeed_notices as notice_sweep
 from .activity import SuppressedActivity
 from .audit import AcceptedRequest, AuditStore, IdempotencyReplay
@@ -1295,6 +1295,7 @@ class OpsService:
             gate["gate_lines"] = approval_facts.gate_lines(payload)
         reevaluation = self._reevaluation_detail(payload, row["status"], row["decided_at"])
         return {**gate, **reevaluation,
+                "evaluated_until": evaluated_until_view.build(payload),
                 "id": approval_id, "kind": display_text(row["kind"]),
                 "status": row["status"], "change": change,
                 "parent_facts": payload.get("parent_facts"),

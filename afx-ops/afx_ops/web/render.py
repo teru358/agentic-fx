@@ -6,8 +6,8 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 
-from afx_ops import (base_text, display_time, guidance_text, history_text, plugin_text,
-                     reevaluation_text)
+from afx_ops import (base_text, display_time, evaluated_until_text, guidance_text, history_text,
+                     plugin_text, reevaluation_text)
 from afx_ops.display_zone import zone_of
 from afx_ops.metric_words import metric_items
 from afx_ops.web import marks
@@ -991,6 +991,10 @@ def _overview_section(data: Mapping[str, object], change: Mapping[str, object], 
     if reason is not None:
         target += "<p>" + REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]) + "</p>"
     head = _approval_cards(data, name, label)
+    until = evaluated_until_text.line(data.get("evaluated_until"),
+                                      lambda value: _time_text(value, tz))
+    if until is not None:
+        head += "<p>" + until + "</p>"
     return ("<section><h2>概要</h2>" + head
             + _approval_groups(data, tz, parent=parent, target=target, metrics=False) + "</section>")
 

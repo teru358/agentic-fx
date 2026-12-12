@@ -44,7 +44,7 @@ from agentic_fx.core.econ_window import FRESHNESS_UNKNOWN, FRESHNESS_VALUES
 from agentic_fx.datafeed.reference_status import REFERENCE_STATES
 from agentic_fx.loops.econ_signal_report import format_econ_lines
 from agentic_fx.loops import approval_facts
-from agentic_fx.ops import reevaluation_view
+from agentic_fx.ops import evaluated_until_view, reevaluation_view
 from agentic_fx.plugin import base_identity, history_reasons
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_usage_error, render_daily_help
@@ -1092,6 +1092,7 @@ def format_approval_detail(data: dict) -> str:
     lines = [f"approval #{_ident(data.get('id'))} kind={display_text(data.get('kind'))} "
              f"status={display_text(data.get('status'))}"]
     lines += reevaluation_view.lines(data.get("reevaluation"), lambda value: _when(value, tz))
+    lines += evaluated_until_view.lines(data.get("evaluated_until"), lambda value: _when(value, tz))
     lines += Commands._metrics_lines("in_sample", data.get("in_sample"))
     lines += Commands._metrics_lines("holdout", data.get("holdout"))
     lines += Commands._baseline_comparison_lines(data.get("baseline"),

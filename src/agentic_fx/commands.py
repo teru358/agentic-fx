@@ -31,7 +31,7 @@ from agentic_fx.store import (backlog, candidate_archives,
                               reflections)
 from agentic_fx.store.state import StateStore
 from agentic_fx.loops import econ_signal_report
-from agentic_fx.ops import base_view, reevaluation_view
+from agentic_fx.ops import base_view, evaluated_until_view, reevaluation_view
 from agentic_fx.ops.contracts import ErrorCode, OpsError, ShellCaller
 from agentic_fx.policy_projection import (
     POLICY_TEXT_LIMIT, MigrationRecordUnknown, ProjectionReconcileBlocked, insert_policy,
@@ -672,12 +672,7 @@ class Commands:
     def _evaluated_until_lines(self, payload: dict) -> list[str]:
         """履歴の検査証跡から「評価は <日時> の足まで (<n> 日遅れ)」。証跡が無い・読めない
         ときは行を出さない。"""
-        from agentic_fx.backtest import history_evidence
-        found = history_evidence.evaluated_until(payload.get("history_guard"))
-        if found is None:
-            return []
-        bar, days = found
-        return [f"評価は {self._when(bar.isoformat())} の足まで ({days} 日遅れ)"]
+        return evaluated_until_view.lines(evaluated_until_view.build(payload), self._when)
 
     def _approval_detail(self, approval_id: int) -> str:
         row = self.conn.execute(

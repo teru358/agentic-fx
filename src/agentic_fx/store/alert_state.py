@@ -24,8 +24,6 @@ HISTORY_PROMOTE_STATE_KEY = "history_promote.state"
 WEEKLY_REVIEW_START_KEY = "weekly_review.start"
 # 週次の確定の試行: `<prefix><週>|<UTC 日>` ごとの JSON {"count", "attempts": [{"id", "state"}]}
 WEEKLY_REVIEW_ATTEMPT_PREFIX = "weekly_review.attempt."
-# 取り込み済みの 1 分足を評価用履歴へ写す処理の直近の結果: JSON
-HISTORY_PROMOTE_STATE_KEY = "history_promote.state"
 
 _KNOWN_KEYS = frozenset({
     GATE_REJECT_STREAK_KEY, DAILY_REPORT_KEY, WAIT_BUDGET_NOTIFIED_KEY,
