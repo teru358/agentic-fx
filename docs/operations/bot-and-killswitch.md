@@ -142,7 +142,7 @@ MTM と作動の記録が確定できないときの状態です。DD に関係�
 
 **稼働中なら daemon は止めません** (止めると建玉の保護も止まり、戻すまで起動できません)。起動できずに止まっているときも同じ手順で、最後に起動します。live (paper 以外の broker) では使わないでください。作り直しでラッチが消え、止まっているべき取引が再開します。
 
-コマンドは、導入した dir (`config/` と `data/` がある所) で、daemon を動かす利用者として実行します。`data/state/` ごと無くなっていれば、先に `mkdir -p data/state` で作ります。`data/agentic.db` も無くなっているときはこの手順では戻りません。記録と建玉の台帳も失われているので、`data/` 全体を退避から戻してください。
+コマンドは、導入した dir (`config/` と `data/` がある所) で、daemon を動かす利用者として実行します。`data/state/` ごと無くなっていれば、先に `mkdir -p data/state` で作ります。`data/agentic.db` も無くなっている・壊れているときは、この手順を使いません (次の「DB も失われたとき」)。
 
 1. 壊れたファイルが残っていれば別名へ移します。原因を調べるために消さずに残します。
 
@@ -163,6 +163,17 @@ mv data/state/app_state.restore data/state/app_state.json
 ```
 
 4. 1 分ほど待って `afx ctl status` を見ます。kill switch が「記録のみ (paper)」に戻れば完了です。戻らなければ、`data/state/` の権限とディスクを確かめます。
+
+### DB も失われたとき
+
+記録と建玉の台帳も失われています。**稼働中に DB を差し替えないでください。** daemon は元の DB を開いたままなので、戻した DB や WAL と食い違います。
+
+1. daemon を止めます (`systemctl --user stop afx`)。止めている間は建玉の保護も止まります。
+2. 残っている `data/agentic.db`・`data/agentic.db-wal`・`data/agentic.db-shm`・`data/state/app_state.json` を別の dir へ移して残します。`data/` のほかのファイルは動かしません。
+3. 同じ時点に取った DB (`.backup`)・`app_state.json` の組を退避から戻します。別の時点のものを混ぜません。
+4. 起動し、`afx ctl status` と建玉を確かめます。退避より後の記録は戻りません。
+
+退避が無ければ復旧の手順はありません。
 
 ### 注意
 
