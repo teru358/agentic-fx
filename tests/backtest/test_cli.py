@@ -2197,8 +2197,11 @@ def test_plugin_bless_after_switch_runtime_error_has_recovery_hint(
     captured = capsys.readouterr()
     assert "エラー:" in captured.err
     assert "live content_hash mismatch after switch (...)" in captured.err
-    assert "approval retry" in captured.err
-    assert ".versions/" in captured.err and "reject" in captured.err
+    assert "afx ctl --as approver approval retry <id>" in captured.err
+    assert "afx ctl approval show <id>" in captured.err
+    assert "afx ctl --as approver reject <id>" in captured.err
+    assert ".versions/" in captured.err
+    assert "対話シェル" not in captured.err and "afx>" not in captured.err
     assert "fsck" not in captured.err
     assert "approval id=" not in captured.out
     assert "Traceback" not in captured.err
@@ -2223,8 +2226,11 @@ def test_plugin_bless_version_runtime_error_has_version_dir_hint(
     captured = capsys.readouterr()
     assert "エラー:" in captured.err
     assert "plugin 'x': version content_hash mismatch" in captured.err
-    assert "approval retry" in captured.err
-    assert ".versions/" in captured.err and "reject" in captured.err
+    assert "afx ctl --as approver approval retry <id>" in captured.err
+    assert "afx ctl approval show <id>" in captured.err
+    assert "afx ctl --as approver reject <id>" in captured.err
+    assert ".versions/" in captured.err
+    assert "対話シェル" not in captured.err and "afx>" not in captured.err
     assert "fsck" not in captured.err
     assert "approval id=" not in captured.out
     assert "Traceback" not in captured.err
@@ -2249,7 +2255,9 @@ def test_plugin_bless_history_git_error_has_fsck_hint(
     captured = capsys.readouterr()
     assert "エラー:" in captured.err
     assert "plugins/.history.git: damaged" in captured.err
-    assert "approval retry" in captured.err
+    assert "afx ctl approval list" in captured.err
+    assert "afx ctl --as approver approval retry <id>" in captured.err
+    assert "対話シェル" not in captured.err and "afx>" not in captured.err
     assert "fsck" in captured.err
     assert ".versions/" not in captured.err
     assert "approval id=" not in captured.out
@@ -2326,8 +2334,8 @@ def test_plugin_retire_unresolved_journal_is_rc1_with_next_step(
     # (片方だけ変わる drift を殺す)。
     second_line = err.splitlines()[1]
     assert second_line == (
-        "  収束手順: サービスの対話シェルで `approval list` → "
-        "`approval retry <approval_id>`"), second_line
+        "  収束手順: `afx ctl approval list` → "
+        "`afx ctl --as approver approval retry <approval_id>`"), second_line
 
 
 def test_plugin_retire_value_error_is_rc1_without_next_step(

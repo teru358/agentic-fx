@@ -813,16 +813,16 @@ _HISTORY_GIT_RECOVERY_HINT = (
     "(初期化先・権限・git 実行環境・履歴 repo "
     "`plugins/.history.git`・候補と版の一致)。"
     "`git -C plugins/.history.git fsck` は repo が使える場合の診断のみで、"
-    "修復はしません。原因を解消したらサービスの対話シェルで "
-    "`approval list` から対象を確認し、`approval retry <id>` を実行してください。"
+    "修復はしません。原因を解消したら `afx ctl approval list` から対象を確認し、"
+    "`afx ctl --as approver approval retry <id>` を実行してください。"
 )
 
 _HASH_MISMATCH_RECOVERY_HINT = (
-    "  次の一手: サービスの対話シェルで `approval list` → "
-    "`approval <id>` で対象を確認し、版 "
+    "  次の一手: `afx ctl approval list` → "
+    "`afx ctl approval show <id>` で対象を確認し、版 "
     "(`plugins/.versions/<name>/`) を承認対象と一致するよう復旧してから "
-    "`approval retry <id>` を実行してください。取り消すなら "
-    "`reject <id> [理由]` を実行してください。"
+    "`afx ctl --as approver approval retry <id>` を実行してください。取り消すなら "
+    "`afx ctl --as approver reject <id> [理由]` を実行してください。"
 )
 
 
@@ -888,7 +888,7 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
         print(
             f"警告: この候補は収益性フロア ({condition}) "
             "を満たしません。人間裁定で承認申請を作成しました。詳細は "
-            "`afx> approval <id>`", file=sys.stderr)
+            "`afx ctl approval show <id>`", file=sys.stderr)
 
     try:
         approval_id = plugin_switch.bless_candidate(

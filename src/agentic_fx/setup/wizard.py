@@ -577,6 +577,7 @@ def build_record(a: Answers, *, now_iso: str, previous: Mapping[str, Any] | None
         "bridge_plan": a.bridge_plan,
         "history": {"source": a.eval_source},
         "api": {"enabled": a.api_enabled, "result": api_result},
+        "daemon": a.daemon,
         **carried,
     }
 
@@ -843,6 +844,15 @@ _HELP_STAGE = {
 }
 
 
+def _recorded_daemon(root: Path) -> bool | None:
+    """前回の初期設定が残した常駐の選択。記録が無い・読めない・旧版で欄が無いときは None。"""
+    read = read_setup_record(root)
+    if read.state != "ok" or read.record is None:
+        return None
+    value = read.record.data.get("daemon")
+    return value if isinstance(value, bool) else None
+
+
 def _initial_answers(sess: _Session, st: _Start) -> Answers:
     s = st.base_settings
     balance = s.paper.starting_balance
@@ -862,7 +872,12 @@ def _initial_answers(sess: _Session, st: _Start) -> Answers:
             shown = f" `{found}`" if _SAFE_ZONE_NAME.fullmatch(found) else ""
             zone_note = f"この機械の tz{shown} は地域名として読めないため、初期値を UTC にしました。"
     unit_dir = sess.deps.unit_dir or unit_module.default_unit_dir(sess.deps.environ)
-    daemon = True if st.mode == "fresh" else (s.api.enabled or (unit_dir / "afx.service").is_file())
+    if st.mode == "fresh":
+        daemon = True
+    else:
+        recorded = _recorded_daemon(sess.root)
+        daemon = recorded if recorded is not None else (
+            s.api.enabled or (unit_dir / "afx.service").is_file())
     return Answers(
         display_timezone=zone, account_currency=s.account_currency,
         pairs=list(s.pairs), starting_balance=balance, timeframe=s.datafeed.decision_timeframe,
@@ -1862,9 +1877,11 @@ def _stage8(sess: _Session, st: _Start, a: Answers) -> None:
     sess.say("")
     sess.say("[段 8 常駐サービスと .env]")
     sess.say("常駐なら `afx ctl` と bot / web / notify で操作し、承認もそこから行います。")
-    sess.say("手動起動なら対話シェルで操作し、外からは見えません。")
+    sess.say("手動起動なら、その端末の対話シェルで状態を見て、承認と保護の回復は別の端末の "
+             "`afx ctl --as approver` で行います。")
     a.daemon = sess.yesno("afx を常駐サービス (systemd user unit) として動かしますか", a.daemon)
-    a.api_enabled = a.daemon
+    # 操作 API は同じマシンの UDS だけで、手動起動でも承認の入口はこれしかない。
+    a.api_enabled = True
     keys: list[str] = []
     if a.source == "twelvedata":
         keys.append("TWELVEDATA_API_KEY")
@@ -2630,6 +2647,12 @@ def _tail_removal(sess: _Session) -> None:
     sess.phase = "committed"
 
 
+def _resumed_daemon(sess: _Session, settings: Settings) -> bool:
+    """確定の続きを再開するときの常駐の選択。記録に無い旧版は API が有効かどうかで推定する。"""
+    recorded = _recorded_daemon(sess.root)
+    return recorded if recorded is not None else settings.api.enabled
+
+
 def run_wizard(root: Path, io: WizardIO, deps: WizardDeps | None = None) -> int:
     """対話ウィザードの入口。戻り値は終了コード。"""
     deps = deps or WizardDeps()
@@ -2658,7 +2681,7 @@ def run_wizard(root: Path, io: WizardIO, deps: WizardDeps | None = None) -> int:
             _stage11(sess, settings, sess.lease)
             _stage12(sess, answers)
             _stage13(sess, settings, resume_handoff=False,
-                     daemon=answers.daemon if answers else settings.api.enabled)
+                     daemon=answers.daemon if answers else _resumed_daemon(sess, settings))
             _stage14(sess, settings)
             return RC_OK
         except _Interrupted as stop:

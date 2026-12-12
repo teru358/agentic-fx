@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 99 件。完了分は closed/。
+未完了: 98 件。完了分は closed/。
 
 ## 実装中 (8)
 
@@ -65,7 +65,7 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (83)
+## 設計待ち (82)
 
 ### 不具合 (41)
 
@@ -137,7 +137,7 @@
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (23)
+### 保守 (22)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -160,7 +160,6 @@
 | [rd-b10-history-auto-sync](open/rd-b10-history-auto-sync.md) | 低 | 2026-12-05 | 履歴の自動同期とオンライン保守 |
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 通知と現在状態の表示 |
 | [rd-b7-auto-disable](open/rd-b7-auto-disable.md) | 低 | 2026-12-05 | 不合格版の自動 disable |
-| [afx-start-banner-shell-era-wording](open/afx-start-banner-shell-era-wording.md) | 低 | 2026-12-07 | afx の起動表示に shell 時代の「stop で終了」が残る |
 | [legacy-oc-resume-discard](open/legacy-oc-resume-discard.md) | 低 |  | resume 時の report 降格経路が未発火で未検証 |
 | [loader-double-read-hash](open/loader-double-read-hash.md) | 低 |  | `_discover_one` が bytes を持ちながら path 版 `content_hash(entry)`… |
 | [opencode-node-modules-copytree](open/opencode-node-modules-copytree.md) | 低 |  | mission 毎に node_modules 63MB/3648 file を copytree。symlink +… |

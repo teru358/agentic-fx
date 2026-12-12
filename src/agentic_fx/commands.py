@@ -26,7 +26,7 @@ from agentic_fx.cli_surface import render_shell_help
 from agentic_fx.datafeed.outage import format_unprocessed_positions
 from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
-from agentic_fx.store import (approvals, backlog, candidate_archives,
+from agentic_fx.store import (backlog, candidate_archives,
                               missions, orders, reflection_attempts,
                               reflections)
 from agentic_fx.store.state import StateStore

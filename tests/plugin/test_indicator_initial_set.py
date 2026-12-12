@@ -1035,4 +1035,4 @@ def test_runbook_cli_bless_after_post_gate_failure_raises_traceback(
     assert f"approval_id={open_journal['approval_id']}" in err2
     # **この行は T6 で足した案内文そのもの** — 元の例外文言にも
     # "approval retry" は含まれるので、そちらでは判別力がない (変異で実測)。
-    assert "収束手順: サービスの対話シェルで `approval list`" in err2
+    assert "収束手順: `afx ctl approval list` → `afx ctl --as approver approval retry" in err2

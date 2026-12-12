@@ -2540,9 +2540,21 @@ def build_splash(app: App) -> str:
         f"risk: {app.settings.risk.risk_per_trade_pct}%/trade,"
         f" DD kill {app.settings.risk.drawdown_kill_pct}%,"
         f" daily {app.settings.risk.daily_loss_limit_pct}%\n"
-        f"残高: {balance:,.0f} / 承認待ち: {pending} / 未約定指値: {limits}\n"
-        f"{setup_section}"
-        "コマンドは help を参照。stop で終了。")
+        f"残高: {balance:,.0f} / 承認待ち: {pending} / 未約定指値: {limits}"
+        + setup_section.rstrip("\n"))
+
+
+def splash_footer(app: App, *, daemon: bool) -> str:
+    """起動画面の最後の行。操作 API の listener を開いた後に、その結果を見て選ぶ。
+
+    API が使えないと承認と保護の回復の手段が無いので、どちらの起動でも `afx ctl` は
+    案内せず、直す先を示す。"""
+    if not isinstance(app.api, ApiRuntime):
+        return ("操作 API は使えません。承認と保護の回復はできません。"
+                "`api.enabled` か logs/activity.log の理由を直して再起動してください")
+    if daemon:
+        return "操作は `afx ctl`、停止・起動は systemctl --user"
+    return "help で一覧。終了は Ctrl-C"
 
 
 def _all_hard_keys_failed(app: App, exc: Exception) -> IngestTickReport:
@@ -3187,6 +3199,7 @@ def run_service(root: Path, *, daemon: bool = False,
                                safe_error_text(exc))
         # 起動時回復 (build_app 内) の後に listener を開く。tick の起動は待たせない。
         start_ops_api(app, root)
+        print(splash_footer(app, daemon=daemon), flush=True)
         if daemon:
             while not stop_event.is_set():
                 try:

@@ -124,13 +124,13 @@ def test_enabling_the_operation_api_changes_one_line_and_creates_no_key(tmp_path
     assert not (root / "data" / "run").exists()
 
 
-def test_declining_daemon_disables_the_operation_api_without_placing_a_unit(tmp_path):
+def test_declining_daemon_keeps_the_operation_api_enabled_without_placing_a_unit(tmp_path):
     root = make_root(tmp_path)
     deps, calls, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder(("afx を常駐サービス", "n")))
     assert run_wizard(root, io, deps) == 0, io.text
-    changes = _api_line_change(root)
-    assert len(changes) == 1 and "false" in changes[0][1]
+    assert _api_line_change(root) == []
     data = read_setup_record(root).record.data
-    assert data["api"]["enabled"] is False and data["unit"] == "not_installed"
+    assert data["api"]["enabled"] is True and data["daemon"] is False
+    assert data["unit"] == "not_installed"
     assert calls.place_unit == [] and "手動起動" in io.text
