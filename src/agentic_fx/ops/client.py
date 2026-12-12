@@ -1053,15 +1053,16 @@ _BLOCKED_OUTCOME_TEXT = {
 # still_pending で止まった理由 (固定語) の原因と次の操作。集合に無い語には何も足さない。
 _STILL_PENDING_TEXT = {
     "candidate_missing": ("候補のディレクトリが見つかりません",
-                          "候補を作り直して submit し直してください"),
+                          "`afx plugin submit {name} --from _human` で申請し直してください"),
     "hash_mismatch": ("候補の内容が依頼時から変わっています",
-                      "候補を保存して submit し直してください"),
+                      "`afx plugin submit {name} --from _human` で申請し直してください"),
     "snapshot_invalid": ("候補の検査に失敗しました",
-                         "候補を直して submit し直してください"),
+                         "`afx plugin submit {name} --from _human` で申請し直してください"),
     "reverify_failed": ("版の再検証に失敗しました",
                         "`plugins/.versions/{name}` の版を確かめてから再試行してください"),
     "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
-                                       "`afx plugin reevaluate` か approve を使ってください"),
+                                       "`afx ctl --as approver approve {id}` で承認するか、"
+                                       "`afx plugin reevaluate {name}` で再評価し直してください"),
     "unresolved_journal": ("同じ plugin に未終端の切替があります",
                            "`afx ctl approval list` の「未終端の切替ジャーナル」で対象の "
                            "approval を確かめ、`afx ctl --as approver approval retry "
@@ -1072,7 +1073,8 @@ _STILL_PENDING_TEXT = {
 }
 
 
-def _still_pending_line(result: dict, name: str | None) -> str | None:
+def _still_pending_line(result: dict, name: str | None,
+                        approval_id: object = None) -> str | None:
     if result.get("outcome") not in ("still_pending", "already_decided"):
         return None
     reason = result.get("reason")
@@ -1080,7 +1082,7 @@ def _still_pending_line(result: dict, name: str | None) -> str | None:
     if entry is None:
         return None
     cause, step = entry
-    return f"原因: {cause} ({reason})。{step.format(name=name or '<name>')}"
+    return f"原因: {cause} ({reason})。{step.format(name=name or '<name>', id=approval_id if approval_id is not None else '<id>')}"
 
 
 def format_approval_detail(data: dict) -> str:
@@ -1830,7 +1832,7 @@ class Runner:
                 blocked = _BLOCKED_OUTCOME_TEXT.get(result.get("outcome"))
                 if blocked is not None:
                     tail += "\n" + blocked.format(name=name or "<name>")
-            held = _still_pending_line(result, name)
+            held = _still_pending_line(result, name, approval_id)
             if held is not None:
                 tail += "\n" + held
             if kind == "reject" and held is not None:

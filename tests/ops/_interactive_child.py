@@ -10,6 +10,8 @@ usage: _interactive_child.py <root> <mode>
 mode:
   plain              何も足さない
   slow_ask           `ask` が 2 秒かかる (命令の実行中の停止要求を見る)
+  mission_ignores_stop  本物の ask の経路 (_SupervisorAsk → supervisor) を通り、Mission の
+                     側 (TradeLoop.ask_once) だけが停止要求を無視して 4 秒かかる
   int_in_splash      起動画面を出す途中で自分に SIGINT (起動画面・診断 thread より前に届く形)
   int_after_threads  listener を開いた直後に自分に SIGINT (各 thread の起動より後)
   int_in_close       app.close の中で自分に SIGINT (停止処理の途中の 2 回目)
@@ -88,6 +90,15 @@ def main() -> int:
                 note("ask_returned")
                 return "ask-answer-text"
             app.commands.trade_loop = SimpleNamespace(ask_once=ask_once)
+        if mode == "mission_ignores_stop":
+            from agentic_fx.loops.trade_loop import TradeLoop
+
+            def mission_ask_once(self, question):
+                note("mission_ask_started")
+                time.sleep(4.0)
+                note("mission_ask_returned")
+                return "late-answer"
+            TradeLoop.ask_once = mission_ask_once
         return app
 
     def stop_ops_api(app):

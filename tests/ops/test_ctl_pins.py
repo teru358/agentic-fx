@@ -1071,15 +1071,16 @@ def test_a_blocked_decision_without_a_name_in_the_detail_shows_a_placeholder(tmp
 
 _PENDING_CAUSES = {
     "candidate_missing": ("候補のディレクトリが見つかりません",
-                          "候補を作り直して submit し直してください"),
+                          "`afx plugin submit sma_cross --from _human` で申請し直してください"),
     "hash_mismatch": ("候補の内容が依頼時から変わっています",
-                      "候補を保存して submit し直してください"),
+                      "`afx plugin submit sma_cross --from _human` で申請し直してください"),
     "snapshot_invalid": ("候補の検査に失敗しました",
-                         "候補を直して submit し直してください"),
+                         "`afx plugin submit sma_cross --from _human` で申請し直してください"),
     "reverify_failed": ("版の再検証に失敗しました",
                         "`plugins/.versions/sma_cross` の版を確かめてから再試行してください"),
     "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
-                                       "`afx plugin reevaluate` か approve を使ってください"),
+                                       "`afx ctl --as approver approve 7` で承認するか、"
+                                       "`afx plugin reevaluate sma_cross` で再評価し直してください"),
 }
 
 
@@ -1380,3 +1381,20 @@ def test_reset_with_a_marker_is_refused_with_the_notice(tmp_path, pending, sent)
     assert caught.value.message == MARKER_PENDING_NOTICE
     assert "reconcile" not in out.getvalue() + caught.value.message
     assert [method for method, *_ in api.sent] == sent
+
+
+def test_every_command_the_pending_causes_name_exists_in_the_command_table():
+    from agentic_fx import cli_surface
+    records = {record.command: record for record in cli_surface.COMMANDS}
+    submit = records["plugin submit"]
+    assert submit.implemented and "--from _human" in submit.usage
+    assert "<name>" in submit.usage
+    reevaluate = records["plugin reevaluate"]
+    assert reevaluate.implemented and "<name>" in reevaluate.usage
+    approve = records["ctl approve"]
+    assert approve.implemented and approve.approver and approve.usage == "afx ctl approve <id>"
+    for reason in ("candidate_missing", "hash_mismatch", "snapshot_invalid"):
+        assert "afx plugin submit {name} --from _human" in client._STILL_PENDING_TEXT[reason][1]
+    text = client._STILL_PENDING_TEXT["reevaluation_retry_unsupported"][1]
+    assert "afx ctl --as approver approve {id}" in text
+    assert "afx plugin reevaluate {name}" in text

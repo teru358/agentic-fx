@@ -139,6 +139,23 @@ def test_ctrl_c_while_a_command_is_running_waits_for_it_then_shuts_down(start):
     assert "ask-answer-text" in session.text()
 
 
+def test_ctrl_c_during_a_slow_mission_says_stopping_before_the_mission_ends(start):
+    """命令の側の待ちは停止要求で抜け、Mission の終了は停止処理が待ってから app.close へ進む。
+    時間の差は event の順序で見る (停止の告知の直後に supervisor_shutdown が記録される)。"""
+    session = start("mission_ignores_stop")
+    session.wait_prompt()
+    session.send(b"ask hello\n")
+    session.wait_for(lambda: "mission_ask_started" in session.events(), "the mission start")
+    session.send(CTRL_C)
+    rc = session.finish()
+    assert rc == 0, session.text()
+    events = session.events()
+    assert "停止しています" in session.text()
+    assert events.index("supervisor_shutdown") < events.index("mission_ask_returned")
+    assert events.index("mission_ask_returned") < events.index("app_close_started")
+    assert "late-answer" not in session.text()
+
+
 def test_an_interrupt_before_the_threads_start_still_runs_the_whole_shutdown(start):
     session = start("int_in_splash")
     _assert_a_full_shutdown(session, session.finish())

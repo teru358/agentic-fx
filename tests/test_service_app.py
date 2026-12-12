@@ -1388,6 +1388,73 @@ def test_supervisor_ask_returns_busy_message_on_rejection():
     assert ok.ask_once("q") == "answer"
 
 
+class _FixedSup:
+    def __init__(self, future):
+        from agentic_fx.core.supervisor import SubmitResult
+        self._result = SubmitResult.accepted_with(future, checked_at=0.0)
+
+    def try_submit(self, kind, **kwargs):
+        return self._result
+
+
+STOP_NOTICE = "(停止要求のため回答を待たずに終えます)"
+
+
+def test_supervisor_ask_leaves_the_wait_within_a_second_of_a_stop_request():
+    from concurrent.futures import Future
+    from agentic_fx.service import _SupervisorAsk
+    pending: Future = Future()
+    stop = threading.Event()
+    ask = _SupervisorAsk(_FixedSup(pending), 60.0, stop)
+    timer = threading.Timer(0.3, stop.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        assert ask.ask_once("q") == STOP_NOTICE
+    finally:
+        timer.cancel()
+    assert time.monotonic() - started < 1.0
+    assert not pending.done() and not pending.cancelled()
+
+
+def test_supervisor_ask_returns_a_finished_answer_even_when_stop_is_requested():
+    from concurrent.futures import Future
+    from agentic_fx.service import _SupervisorAsk
+    done: Future = Future()
+    done.set_result("answer")
+    stop = threading.Event()
+    stop.set()
+    assert _SupervisorAsk(_FixedSup(done), 1.0, stop).ask_once("q") == "answer"
+
+
+def test_supervisor_ask_keeps_its_timeout_and_failure_sentences():
+    from concurrent.futures import Future
+    from agentic_fx.service import _SupervisorAsk
+    stop = threading.Event()
+    waiting: Future = Future()
+    assert _SupervisorAsk(_FixedSup(waiting), 0.3, stop).ask_once("q") == (
+        "(Mission 失敗: ask がタイムアウトしました)")
+    timed_out: Future = Future()
+    timed_out.set_exception(TimeoutError("inner"))
+    assert _SupervisorAsk(_FixedSup(timed_out), 5.0, stop).ask_once("q") == (
+        "(Mission 失敗: ask がタイムアウトしました)")
+    failed: Future = Future()
+    failed.set_exception(RuntimeError("boom"))
+    assert _SupervisorAsk(_FixedSup(failed), 5.0, stop).ask_once("q") == "(Mission 失敗: boom)"
+
+
+def test_build_app_gives_the_supervisor_ask_the_services_stop_event(tmp_path):
+    _init(tmp_path)
+    stop = threading.Event()
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"),
+                    runner=FakeRunner([]), clock=FixedClock(NOW), stop_event=stop)
+    try:
+        assert app.commands.trade_loop._stop_event is stop
+    finally:
+        app.supervisor.shutdown(drain_exc=RuntimeError("test shutdown"))
+        app.close()
+
+
 def test_on_trade_mission_runs_loop_and_reflection(tmp_path):
     """Task 13 fix (coordinator指摘): scheduler.tick() 起点で on_trade_mission の
     配線を検証。Future 待ちを patch 内側に移動。"""

@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import wait as futures_wait
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
@@ -1179,10 +1180,14 @@ class _SupervisorAsk:
     """ask を supervisor 経由で実行する薄いラッパー (`_LockedAsk` の後継 —
     設計書 §3.3「ask の統一」。core_lock を直接掴まない)。"""
 
+    _POLL_SEC = 0.2
+
     def __init__(self, supervisor: MissionSupervisor,
-                wait_timeout_sec: float) -> None:
+                wait_timeout_sec: float,
+                stop_event: threading.Event | None = None) -> None:
         self._supervisor = supervisor
         self._wait_timeout_sec = wait_timeout_sec
+        self._stop_event = stop_event
 
     def ask_once(self, question: str) -> str:
         submitted = self._supervisor.try_submit("ask", question=question)
@@ -1190,8 +1195,20 @@ class _SupervisorAsk:
             return ("(現在 Mission 実行中のため質問を受け付けられません。"
                     "しばらくして再試行してください)")
         future = submitted.future
+        # 停止要求を短い間隔で見て待ちを抜ける。Future と Mission は cancel しない
+        # (走っている Mission の後始末は停止処理が行う)。完了していれば停止中でも
+        # その回答を返す。待ちの時間切れは future.done() で判定し、Future 自身が
+        # 持つ TimeoutError と取り違えない。
+        deadline = time.monotonic() + self._wait_timeout_sec
+        while not future.done():
+            if self._stop_event is not None and self._stop_event.is_set():
+                return "(停止要求のため回答を待たずに終えます)"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "(Mission 失敗: ask がタイムアウトしました)"
+            futures_wait([future], timeout=min(self._POLL_SEC, remaining))
         try:
-            return future.result(timeout=self._wait_timeout_sec)
+            return future.result(timeout=0)
         except TimeoutError:
             return "(Mission 失敗: ask がタイムアウトしました)"
         except Exception as e:  # noqa: BLE001 — 元の ask_once の service
@@ -1983,7 +2000,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                                 + settings.worker.worker_terminate_grace_sec + 10.0)
         commands = Commands(conn=conn_shell, state_store=state,
                             broker=shell_broker,
-                            trade_loop=_SupervisorAsk(supervisor, ask_wait_timeout_sec),
+                            trade_loop=_SupervisorAsk(supervisor, ask_wait_timeout_sec,
+                                                   stop_event),
                             activity=activity, log_dir=root / "logs", clock=clock,
                             health_latch=health_latch,
                             improve_supervisor=improve_supervisor,
