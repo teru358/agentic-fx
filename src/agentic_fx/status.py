@@ -457,7 +457,8 @@ def collect_status(root: Path, *, run: Callable[..., Any] = subprocess.run,
             state = read_state(root)
         except Exception:  # noqa: BLE001
             state = "unavailable"
-        if state == "clear" and _installed_without_state(root):
+        # 解除途中の印だけが残って "latched" と読めるときも、ファイルの消失を優先する。
+        if state != "unavailable" and _installed_without_state(root):
             state = "unavailable"
             warnings.append(state_error_view.OFFLINE_MISSING_WARNING)
     db_path, db_kind = _observer_db_path(root)

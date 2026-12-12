@@ -134,8 +134,7 @@ def ensure_initialized(root: Path) -> None:
 
     壊れているときは `afx init` を勧めない (途中で失敗して導入中の印が残るため)。"""
     try:
-        initialized = StateStore(root / "data" / "state" / "app_state.json",
-                                 must_exist=True).load().initialized
+        initialized = _state_store(root, must_exist=True).load().initialized
     except Exception as exc:  # noqa: BLE001 — traceback を出さず分類して案内する
         kind = state_error_view.failure_kind(exc) or UNREADABLE
         print(state_error_view.startup_message(kind), file=sys.stderr)

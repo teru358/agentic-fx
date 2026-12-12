@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from agentic_fx.core.app_state_health import MISSING, OK, UNREADABLE, AppStateHealth
+from agentic_fx.core.app_state_health import MISSING, OK, AppStateHealth
 from agentic_fx.service import ensure_initialized
 from agentic_fx.store.state import StateStore
 
@@ -23,15 +24,22 @@ def _blocks(lang: str) -> list[str]:
     return re.findall(rf"```{lang}\n(.*?)```", _recovery_section(), flags=re.S)
 
 
-@pytest.mark.parametrize("broken, observed", [(False, MISSING), (True, UNREADABLE)])
-def test_following_the_document_recovers_a_running_observation(tmp_path, broken, observed):
+@pytest.mark.parametrize("damage", ["file_gone", "broken", "directory_gone"])
+def test_following_the_document_recovers_a_running_observation(tmp_path, damage):
     state_dir = tmp_path / "data" / "state"
     state_dir.mkdir(parents=True)
     path = state_dir / "app_state.json"
     health = AppStateHealth(StateStore(path, must_exist=True))
+    broken = damage == "broken"
     if broken:
         path.write_text('{"initialized": tr', encoding="utf-8")
-    assert health.observe() == observed
+    if damage == "directory_gone":
+        shutil.rmtree(state_dir)
+    assert health.observe() != OK
+    if damage == "directory_gone":
+        mkdir, = re.findall(r"`(mkdir [^`]+)`", _recovery_section())
+        shutil.rmtree(state_dir, ignore_errors=True)  # 観測が lock のために作り直しても
+        subprocess.run(mkdir, shell=True, check=True, cwd=tmp_path)
 
     move_broken, move_restored = _blocks("sh")
     content, = _blocks("json")

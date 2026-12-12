@@ -118,3 +118,15 @@ def test_an_unknown_instance_lock_keeps_the_existing_unavailable_without_the_war
     _, out = _run(tmp_path, capsys)
     assert "state: kill_switch=unavailable" in out
     assert "状態ファイルがありません" not in out
+
+
+def test_a_leftover_reset_marker_does_not_hide_the_missing_file(tmp_path, capsys):
+    write_setup(tmp_path, "ok")
+    _state_dir(tmp_path)
+    (tmp_path / "data" / "state" / "app_state.json.reset-in-progress").write_text(
+        "{}", encoding="utf-8")
+    _lock(tmp_path)
+    rc, out = _run(tmp_path, capsys)
+    assert "state: kill_switch=unavailable" in out
+    assert WARNING in out
+    assert rc == 1
