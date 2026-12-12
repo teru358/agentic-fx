@@ -60,13 +60,21 @@ def not_sent(value: object) -> str:
     return "\n".join(lines(value)) + _NOT_SENT_TAIL
 
 
-def startup_message(kind: str) -> str:
+def _root_cause_name(exc: BaseException) -> str:
+    """大元の例外の型名。権限の不足と中身の壊れを見分けるため。本文は出さない。"""
+    while exc.__cause__ is not None:
+        exc = exc.__cause__
+    return type(exc).__name__
+
+
+def startup_message(kind: str, exc: BaseException | None = None) -> str:
     """起動できないときの案内。壊れているときは `afx init` を勧めない (途中で失敗して
     導入中の印が残るため)。"""
     if kind == MISSING:
         return (f"状態ファイルがありません。{RECOVERY_REFERENCE}を参照してください。"
                 "初めての導入なら `uv run afx init` を実行してください。")
-    return (f"状態ファイルが読めません。{RECOVERY_REFERENCE}を参照してください。")
+    cause = "" if exc is None else f" ({_root_cause_name(exc)})"
+    return (f"状態ファイルが読めません{cause}。{RECOVERY_REFERENCE}を参照してください。")
 
 
 #: offline status の warning (導入済みなのに状態ファイルが無い)。

@@ -137,7 +137,7 @@ def ensure_initialized(root: Path) -> None:
         initialized = _state_store(root, must_exist=True).load().initialized
     except Exception as exc:  # noqa: BLE001 — traceback を出さず分類して案内する
         kind = state_error_view.failure_kind(exc) or UNREADABLE
-        print(state_error_view.startup_message(kind), file=sys.stderr)
+        print(state_error_view.startup_message(kind, exc), file=sys.stderr)
         raise SystemExit(2) from None
     if not initialized:
         print("初期化が完了していません。先に `uv run afx init` を実行してください。",

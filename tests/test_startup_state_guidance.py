@@ -1,5 +1,6 @@
 """起動の入口 (ensure_initialized): 状態ファイルが無い・読めないときは案内して rc 2。"""
 import json
+import os
 
 import pytest
 
@@ -41,6 +42,20 @@ def test_a_broken_file_says_so_without_a_traceback_and_without_recommending_init
     assert "状態ファイルが読めません" in err
     assert "『状態ファイルの復旧』" in err
     assert "afx init" not in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限で止まらない")
+@pytest.mark.parametrize("denied", ["file", "lock"])
+def test_a_permission_failure_is_told_apart_from_a_broken_file(tmp_path, capsys, denied):
+    _write(tmp_path, json.dumps({"initialized": True, "kill_switch_latched": False}))
+    target = _path(tmp_path)
+    if denied == "lock":
+        target = target.with_name(target.name + ".lock")
+        target.touch()
+    target.chmod(0)
+    err = _refused(tmp_path, capsys)
+    assert "状態ファイルが読めません (PermissionError)。" in err
+    assert str(tmp_path) not in err
 
 
 def test_an_uninitialised_file_keeps_the_existing_sentence_and_rc(tmp_path, capsys):
