@@ -155,11 +155,11 @@ def test_the_endpoint_table_and_the_cli_surface_have_no_rebase_entry():
                 or "rebase" in (record.endpoint_code or "")]
 
 
-def test_ops_service_reset_and_reconcile_never_call_the_rebase_path():
+def test_ops_service_reset_never_calls_the_rebase_path():
     tree = ast.parse((SRC / "ops" / "service.py").read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name in (
-                "reset_kill_switch", "reconcile_kill_switch"):
+                "reset_kill_switch",):
             body = ast.unparse(node)
             assert "rebase" not in body, node.name
 

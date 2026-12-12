@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
+
 from ._ctl import ctl_api, run_ctl, run_pty  # noqa: F401
 
 CRASH_CHILD = Path(__file__).with_name("_reset_crash_child.py")
@@ -65,7 +67,7 @@ def test_ac20_approve_with_wrong_id_is_not_sent(ctl_api):
 
 @pytest.mark.parametrize("argv", [
     ["reject", "{id}"], ["approval", "retry", "{id}"], ["data", "resume"],
-    ["killswitch", "reset", "1"], ["killswitch", "reconcile"],
+    ["killswitch", "reset", "1"],
     ["jobs", "cancel", "0" * 32]])
 def test_ac20_confirmed_operations_refuse_non_terminal_stdin(ctl_api, argv):
     env = ctl_api.env
@@ -164,40 +166,33 @@ def marked(ctl_api):
     return env, generation
 
 
-def test_ac53_reconcile_shows_marker_then_confirms(marked):
-    env, generation = marked
-    result = run_pty(env.root, APPROVER + ["killswitch", "reconcile"], [("[y/N]", "y")])
-    assert result.rc == 0, result.output
-    shown = result.output.split("[y/N]")[0]
-    assert f"requested_generation={generation}" in shown
-    assert "状態ファイルの値: LATCHED" in shown
-    assert "started_at=" in shown and "ラッチ中として確定" in shown
-    assert "ラッチ中として確定しました" in result.output
-    assert f"killswitch reset {generation}" in result.output
-    # 確定はラッチ側だけ。解除は自動で行わない
-    assert env.state.reconcile_marker() is None
-    assert env.state.load().kill_switch_latched is True
-
-
-def test_ac53_reconcile_declined_keeps_marker(marked):
+def test_ac53_status_shows_the_restart_notice_for_a_pending_marker(marked):
     env, _ = marked
-    result = run_pty(env.root, APPROVER + ["killswitch", "reconcile"], [("[y/N]", "n")])
-    assert result.rc == 1, result.output
+    rc, out, err = run_ctl(env.root, ["status"])
+    assert rc == 0, err
+    assert MARKER_PENDING_NOTICE in out
+    assert "reconcile" not in out
     assert env.state.reconcile_marker() is not None
 
 
-def test_ac53_reconcile_with_piped_stdin_is_not_sent(marked):
+@pytest.mark.parametrize("argv", [["killswitch", "reconcile"],
+                                  ["killswitch", "reconcile", "confirm"]])
+def test_ac53_the_retired_reconcile_is_a_usage_error_and_keeps_the_marker(marked, argv):
     env, _ = marked
-    result = run_pty(env.root, APPROVER + ["killswitch", "reconcile"], [], stdin_pipe="y\n")
+    before = env.state._path.read_bytes()
+    result = run_pty(env.root, APPROVER + argv, [])
     assert result.rc == 2, result.output
+    assert "[y/N]" not in result.output
     assert env.state.reconcile_marker() is not None
+    assert env.state._path.read_bytes() == before
     assert env.ops_rows() == []
 
 
-def test_ac53_reconcile_without_marker_reports_nothing_to_do(ctl_api):
-    env = ctl_api.env
-    env.state.update(kill_switch_latched=True)
-    result = run_pty(env.root, APPROVER + ["killswitch", "reconcile"], [])
-    assert result.rc == 0, result.output
-    assert "確認が必要な状態はありません" in result.output
-    assert env.ops_rows() == []
+def test_ac53_reset_with_a_pending_marker_is_refused_with_the_restart_notice(marked):
+    env, generation = marked
+    result = run_pty(env.root, APPROVER + ["killswitch", "reset", str(generation)],
+                     [("reset と入力", "reset")])
+    assert result.rc == 1, result.output
+    assert MARKER_PENDING_NOTICE in result.output
+    assert env.state.reconcile_marker() is not None
+    assert env.state.load().kill_switch_latched is True

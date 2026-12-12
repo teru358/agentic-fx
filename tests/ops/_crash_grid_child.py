@@ -1,7 +1,7 @@
 """変更 endpoint の要求を 1 本実行し、指定の点で process ごと落ちる子 (os._exit)。
 
 argv: root endpoint point
-- endpoint: approve | retry | reject | killswitch_reset | killswitch_reconcile
+- endpoint: approve | retry | reject | killswitch_reset
   | backlog_reject | backlog_reopen | job_cancel
 - point:
   before_accept   対象要求の accepted を書く前
@@ -129,9 +129,9 @@ def _install_effect_hooks(point: str) -> None:
                 self._conn.commit()
 
         backlog.transition = lambda conn, *a, **k: original(_CrashOnCommit(conn), *a, **k)
-    elif point in ("during:reset_marker_written", "during:reconcile_before_replace"):
+    elif point == "during:reset_marker_written":
         StateStore.save = lambda *a, **k: _crash()
-    elif point in ("during:reset_replaced", "during:reconcile_replaced"):
+    elif point == "during:reset_replaced":
         StateStore._remove_marker = lambda *a, **k: _crash()
     elif point == "during:reset_marker_removed":
         original_remove = StateStore._remove_marker
@@ -191,8 +191,6 @@ def main(root: Path, endpoint: str, point: str) -> None:
         service.wait_for_job(reply["job_id"], timeout=30)
     elif endpoint == "killswitch_reset":
         service.reset_kill_switch(ap, args["generation"])
-    elif endpoint == "killswitch_reconcile":
-        service.reconcile_kill_switch(ap)
     elif endpoint in ("backlog_reject", "backlog_reopen"):
         service.transition_backlog(op, args["backlog_id"], endpoint.split("_", 1)[1])
     elif endpoint == "job_cancel":

@@ -53,14 +53,15 @@ class DurabilityUncertain(Exception):
 class ResetNotApplied(Exception):
     """解除は完了しなかった。完了前の失敗なので新規 OPEN は止まったまま。
 
-    marker が残っているときは load() がラッチ中として返し続ける (`reconcile`)。
+    marker が残っているときは load() がラッチ中として返し続け、次の起動で
+    ラッチ側で確定される。
     """
 
 
 class StateUncertain(Exception):
     """kill switch の状態が不確定のまま (marker が残っている、または消せない)。
 
-    人が `killswitch reconcile` で確認するまで解除を受け付けない。
+    次の起動でラッチ側で確定されるまで解除を受け付けない。
     """
 
 
@@ -271,7 +272,7 @@ class StateStore:
         """共有 flock を with の終わりまで保持し、保持中に読んだ state と marker を返す。
 
         state が読めないとき ``state`` は None。保持中に state writer / reset /
-        reconcile / 公開 `load` を呼んではならない。
+        confirm_latched / 公開 `load` を呼んではならない。
         値は返された :class:`GuardedState` から使う。
         """
         with self._shared(deadline=deadline, stop_event=stop_event):
@@ -281,12 +282,6 @@ class StateStore:
                 state = None
             pending = self.reconcile_marker() is not None
             yield GuardedState(state=state, marker_pending=pending)
-
-    def file_value(self, *, deadline: float | None = None,
-                   stop_event: threading.Event | None = None) -> AppState:
-        """marker を無視した、ファイルそのままの値 (reconcile の表示用)。"""
-        with self._shared(deadline=deadline, stop_event=stop_event):
-            return self._load_unlocked()
 
     def _load_unlocked(self) -> AppState:
         if self._must_exist:
@@ -395,7 +390,7 @@ class StateStore:
             except FileNotFoundError:
                 pass
             except OSError as unlink_error:
-                # 作りかけの印が残った。ラッチ側に倒れたまま人の確認を待つ。
+                # 作りかけの印が残った。ラッチ側に倒れたまま次の起動での確定を待つ。
                 raise StateUncertain(
                     "reset marker could not be created or removed") \
                     from unlink_error
@@ -425,7 +420,8 @@ class StateStore:
         with self._exclusive(deadline=deadline, stop_event=stop_event):
             if self.reconcile_marker() is not None:
                 raise StateUncertain(
-                    "a previous reset did not finish; run `killswitch reconcile`")
+                    "a previous reset did not finish; "
+                    "it is settled on the latched side at the next startup")
             current = self._load_unlocked()
             if not current.kill_switch_latched:
                 raise NotLatched()

@@ -1,4 +1,4 @@
-"""shell (afx>) の killswitch reset・reconcile と status: paper (記録のみ) と LATCH の判定。
+"""shell (afx>) の killswitch reset と status: paper (記録のみ) と LATCH の判定。
 
 判定は Commands 1 つ。ops を注入した後はその `record_only` (`is True` のときだけ)、未注入なら
 broker の種類から決める。記録のみでは state に一切触れず、固定文を返す。"""
@@ -10,14 +10,17 @@ from unittest.mock import MagicMock
 import pytest
 
 from agentic_fx.activity import Category
+from agentic_fx.cli_surface import render_shell_help
 from agentic_fx.ops import paper_dd_view
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 
 from tests.test_commands import _LatchBroker, _commands
 
 UNCHANGED = ("paper の DD kill switch は記録のみです。取引は止まらず、"
              "解除や HWM の付け直しの操作は要りません (何も変えていません)")
-FORMS = ["killswitch reset", "killswitch reset {gen}", "killswitch reset 99",
-         "killswitch reconcile", "killswitch reconcile confirm"]
+FORMS = ["killswitch reset", "killswitch reset {gen}", "killswitch reset 99"]
+RETIRED_FORMS = ["killswitch reconcile", "killswitch reconcile confirm",
+                 "killswitch reconcile now"]
 
 
 class _Forbidden:
@@ -91,8 +94,8 @@ def test_record_only_refuses_all_forms_without_touching_state(record_only_shell,
                         lambda *a, **k: notices.append(a) or (_ for _ in ()).throw(
                             AssertionError("notices")))
     store = shell.cmds.state
-    # reset は状態ファイルを読めるかを先に確かめる (読むだけ)。reconcile は何にも触れない。
-    shell.cmds.state = _LoadOnly(store) if "reset" in form else _Forbidden()
+    # reset は状態ファイルを読めるかを先に確かめる (読むだけ)。
+    shell.cmds.state = _LoadOnly(store)
     try:
         out = shell.cmds.dispatch(form.format(gen=shell.gen))
     finally:
@@ -105,10 +108,26 @@ def test_record_only_refuses_all_forms_without_touching_state(record_only_shell,
         assert shell.ops.notice_calls == 0
 
 
+@pytest.mark.parametrize("form", RETIRED_FORMS)
+def test_the_retired_reconcile_forms_only_show_the_help_and_touch_nothing(
+        record_only_shell, form):
+    shell = record_only_shell
+    before = _snapshot(shell.state)
+    acts_before = shell.activity.tail(50, Category.SYSTEM)
+    store = shell.cmds.state
+    shell.cmds.state = _Forbidden()
+    try:
+        out = shell.cmds.dispatch(form)
+    finally:
+        shell.cmds.state = store
+    assert out == render_shell_help()
+    assert _snapshot(shell.state) == before
+    assert shell.activity.tail(50, Category.SYSTEM) == acts_before
+
+
 @pytest.mark.parametrize("form,usage", [
     ("killswitch reset x", "usage: killswitch reset [<世代>]"),
-    ("killswitch reset 1 2", "usage: killswitch reset [<世代>]"),
-    ("killswitch reconcile now", "usage: killswitch reconcile [confirm]")])
+    ("killswitch reset 1 2", "usage: killswitch reset [<世代>]")])
 def test_a_malformed_form_still_gets_its_usage(record_only_shell, form, usage):
     assert record_only_shell.cmds.dispatch(form) == usage
 
@@ -128,12 +147,12 @@ def test_injected_record_only_without_details_still_hides_the_reconcile_guidance
     out = cmds.dispatch("status")
     assert "kill switch: 記録のみ (paper)" in out
     assert "reconcile" not in out and "LATCHED" not in out
-    assert cmds.dispatch("killswitch reconcile") == UNCHANGED
+    assert cmds.dispatch("killswitch reset") == UNCHANGED
 
 
 # ---------------------------------------------------------------- LATCH は現行どおり
 
-def test_a_non_paper_broker_without_ops_resets_and_shows_the_reconcile_guidance(tmp_path):
+def test_a_non_paper_broker_without_ops_resets_and_shows_the_marker_notice(tmp_path):
     _, state, _, cmds = _commands(tmp_path, _LatchBroker)
     state.update(kill_switch_latched=True)
     generation = state.load().kill_switch_generation
@@ -144,8 +163,8 @@ def test_a_non_paper_broker_without_ops_resets_and_shows_the_reconcile_guidance(
     assert state.load().kill_switch_latched is False
     state.update(kill_switch_latched=True)
     state._write_marker(state.load().kill_switch_generation)
-    assert "`killswitch reconcile` で確認" in cmds.dispatch("status")
-    assert "解除の途中で止まった印があります" in cmds.dispatch("killswitch reconcile")
+    assert MARKER_PENDING_NOTICE in cmds.dispatch("status")
+    assert MARKER_PENDING_NOTICE in cmds.dispatch(f"killswitch reset {generation + 1}")
 
 
 @pytest.mark.parametrize("ops", [_Ops(False), MagicMock(), SimpleNamespace(record_only=1),
@@ -171,7 +190,7 @@ def test_the_status_and_the_operations_use_the_same_judgement(tmp_path):
     for flag in (True, False):
         cmds.ops_service = _Ops(flag)
         cmds.ops_service.emit_pending_guard_notices = lambda after=None, **kw: 0
-        refused = cmds.dispatch("killswitch reconcile") == UNCHANGED
+        refused = cmds.dispatch("killswitch reset") == UNCHANGED
         shows_word = "記録のみ (paper)" in cmds.dispatch("status")
         assert refused is shows_word is flag
     assert generation == state.load().kill_switch_generation

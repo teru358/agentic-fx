@@ -8,6 +8,7 @@ import io
 import pytest
 
 from agentic_fx.ops import client
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 
 from .test_ctl_killswitch_record_only import _StubApi, _Typed, _ok  # noqa: F401
 
@@ -122,3 +123,10 @@ def test_reset_with_a_non_bool_latched_is_unknown_and_never_posts(tmp_path, latc
     assert "不明" in caught.value.message
     assert "ラッチされていません" not in caught.value.message
     assert [item[0] for item in api.sent] == ["GET"]
+
+
+@pytest.mark.parametrize("extra", [{}, {"record_only": True}])
+def test_the_marker_notice_is_not_shown_when_the_state_file_is_unreadable(extra):
+    kill = {"state_error": "unreadable", "reconcile_required": True, **extra}
+    text = client.format_status(_data(kill))
+    assert MARKER_PENDING_NOTICE not in text

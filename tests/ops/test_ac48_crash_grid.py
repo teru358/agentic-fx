@@ -7,6 +7,8 @@
 - journal が決めた決定はその結果、それ以外は outcome_unknown (成功らしく見えても推測しない)
 - 現状態は監査ではなく approval GET / status (reconcile_required) / generation CAS で確かめる
 
+起動時の印の収束 (LATCH) の crash は test_kill_switch_startup_settle_crash.py にある。
+
 他の点の組は test_ac48_50_crash_recovery.py (policy・backlog add / note・reflection retry・
 ask・improve・killswitch reset・data resume と approve の journal phase) にある。
 """
@@ -22,6 +24,9 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx import service as app_service
+from agentic_fx.activity import ActivityLog
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.ops import ErrorCode, OpsError
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.plugin import switch
@@ -29,7 +34,6 @@ from agentic_fx.store import backlog
 
 from ._api import make_api
 from .conftest import APPROVER, OPERATOR, digest_of
-from .test_ac51_killswitch_api import _crash_reset
 
 CHILD = Path(__file__).with_name("_crash_grid_child.py")
 COMMON = ["before_accept", "after_accept", "after_effect", "after_terminal"]
@@ -41,7 +45,6 @@ DURING = {
     "reject": ["during:reject_decided_before_staging_drop"],
     "killswitch_reset": ["during:reset_marker_written", "during:reset_replaced",
                          "during:reset_marker_removed"],
-    "killswitch_reconcile": ["during:reconcile_before_replace", "during:reconcile_replaced"],
     "backlog_reject": ["during:backlog_updated_not_committed"],
     "backlog_reopen": ["during:backlog_updated_not_committed"],
     "job_cancel": ["during:cancelled_job_terminal"],
@@ -51,7 +54,6 @@ GRID = [(endpoint, point) for endpoint, during in DURING.items()
 _ROUTES = {
     "approve": "POST /v1/approvals/{id}/approve", "retry": "POST /v1/approvals/{id}/retry",
     "reject": "POST /v1/approvals/{id}/reject", "killswitch_reset": "POST /v1/killswitch/reset",
-    "killswitch_reconcile": "POST /v1/killswitch/reconcile",
     "backlog_reject": "POST /v1/backlog/{id}/reject",
     "backlog_reopen": "POST /v1/backlog/{id}/reopen",
     "job_cancel": "POST /v1/jobs/{id}/cancel",
@@ -65,11 +67,6 @@ def _prepare(env, endpoint: str) -> dict:
         args = {"approval_id": approval_id, "digest": digest_of(env, approval_id)}
     elif endpoint == "killswitch_reset":
         args["generation"] = env.state.update(kill_switch_latched=True).kill_switch_generation
-    elif endpoint == "killswitch_reconcile":
-        # 解除が state replace の後・marker 削除の前で止まった状態 (ファイル上は解除済み)
-        generation = env.state.update(kill_switch_latched=True).kill_switch_generation
-        _crash_reset(env, generation, "after_replace")
-        assert env.state.reconcile_marker() is not None
     elif endpoint in ("backlog_reject", "backlog_reopen"):
         backlog_id = backlog.add(env.conn, "seed", "user", env.wall())
         if endpoint == "backlog_reopen":
@@ -98,7 +95,7 @@ def _snapshot(env, endpoint: str, args: dict) -> tuple:
         return (row["status"], row["decided_by"],
                 os.path.lexists(env.plugins_root / "sma"))
     if endpoint.startswith("killswitch"):
-        raw = env.state.file_value()
+        raw = env.state._load_unlocked()
         return (raw.kill_switch_latched, raw.kill_switch_generation,
                 env.state.reconcile_marker() is not None)
     status = env.conn.execute("SELECT status FROM improvement_backlog WHERE id=?",
@@ -129,10 +126,7 @@ def _expected_effect(endpoint: str, point: str, generation: int) -> tuple:
                 "during:reset_replaced": (False, generation, True),
                 "during:reset_marker_removed": (False, generation, False)}.get(
                     point, (False, generation, False))
-    # killswitch_reconcile: 準備でファイル上は解除済み + marker
-    return {"during:reconcile_replaced": (True, generation + 1, True)}.get(
-        point, (False, generation, True) if early or point.startswith("during")
-        else (True, generation + 1, False))
+    raise AssertionError(endpoint)
 
 
 def _target_rows(env, endpoint: str) -> list:
@@ -165,7 +159,7 @@ def _expected_terminal(endpoint: str, point: str) -> tuple[str, str] | None:
 @pytest.mark.parametrize("endpoint,point", GRID)
 def test_ac48_crash_point_is_recovered_once_and_never_replayed(ops_env, endpoint, point):
     args = _prepare(ops_env, endpoint)
-    generation = ops_env.state.file_value().kill_switch_generation
+    generation = ops_env.state._load_unlocked().kill_switch_generation
     _run_child(ops_env, endpoint, point)
     assert _snapshot(ops_env, endpoint, args) == _expected_effect(endpoint, point, generation)
 
@@ -220,7 +214,9 @@ def _check_current_state(api, env, endpoint: str, args: dict) -> None:
             same = approver.post("/v1/killswitch/reset",
                                  json={"expected_generation": kill["generation"]})
             assert same.json()["error"]["code"] == "invalid_state"
-            assert approver.post("/v1/killswitch/reconcile", json={}).status_code == 200
+            # 次の起動で機械がラッチ側で確定する (人の確認の入口は無い)
+            app_service._settle_kill_switch(
+                env.state, ActivityLog(env.root / "settle.log"), DDPolicy.LATCH)
             kill = approver.get("/v1/status").json()["data"]["kill_switch"]
             assert kill["reconcile_required"] is False and kill["latched"] is True
         if kill["latched"]:
@@ -231,8 +227,10 @@ def _check_current_state(api, env, endpoint: str, args: dict) -> None:
                                      json={"expected_generation": kill["generation"]})
             assert released.status_code == 200
         else:
-            assert approver.post("/v1/killswitch/reconcile",
-                                 json={}).json()["error"]["code"] == "invalid_state"
+            assert approver.post(
+                "/v1/killswitch/reset",
+                json={"expected_generation": kill["generation"]}).json()["error"][
+                    "code"] == "not_latched"
 
 
 def test_ac48_retry_after_an_interrupted_approve_follows_the_same_rules(ops_env):

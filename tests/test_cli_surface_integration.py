@@ -175,7 +175,7 @@ Plugin を採否・配備する:
 保護状態を回復する:
   [読取] killswitch reset
       paper 以外の broker のみ。paper は記録のみで操作不要
-  [変更] [確認] [approver] killswitch reset <世代> / killswitch reconcile [confirm]
+  [変更] [確認] [approver] killswitch reset <世代>
       paper 以外の broker のみ。paper は記録のみで操作不要
   [変更] [確認] [approver] data resume [--acknowledge]
 
@@ -598,7 +598,6 @@ _CTL_GRAMMAR = {
     "afx ctl approval retry <id>": (["approval", "retry", "5"], "retry"),
     "afx ctl killswitch reset": (["killswitch", "reset"], "killswitch_show"),
     "afx ctl killswitch reset <generation>": (["killswitch", "reset", "7"], "killswitch_reset"),
-    "afx ctl killswitch reconcile [confirm]": (["killswitch", "reconcile"], "killswitch_reconcile"),
     "afx ctl data resume [--acknowledge]": (["data", "resume"], "data_resume"),
     "afx stop": (["stop"], "stop"),
 }
@@ -938,7 +937,7 @@ def test_full_ctl_help_notes_that_killswitch_operations_exclude_paper(capsys):
     lines = capsys.readouterr().out.splitlines()
     note = "paper 以外の broker のみ。paper は記録のみで操作不要"
     assert note == cli_surface.KILL_SWITCH_CTL_NOTE
-    for syntax in ("killswitch reset", "killswitch reset <世代> / killswitch reconcile [confirm]"):
+    for syntax in ("killswitch reset", "killswitch reset <世代>"):
         index = next(i for i, line in enumerate(lines) if line.rstrip().endswith(syntax))
         assert lines[index + 1].strip() == note
     assert sum(note in line for line in lines) == 2
@@ -952,7 +951,8 @@ def test_the_ctl_fold_survives_the_daily_help_columns():
     assert "backlog reopen" not in full.replace("reject|reopen|note", "")
     assert "[読取] approval list [n] / approval show <id>" in full
     assert "reject <id> [理由] / approval retry <id>" in full
-    assert "killswitch reset <世代> / killswitch reconcile [confirm]" in full
+    assert "[変更] [確認] [approver] killswitch reset <世代>\n" in full
+    assert "killswitch reconcile" not in full
     trimmed = tuple(dataclasses.replace(r, daily_help=None) for r in cli_surface.COMMANDS)
     assert cli_surface.SurfaceRenderer(trimmed).render_ctl_help() == full
 

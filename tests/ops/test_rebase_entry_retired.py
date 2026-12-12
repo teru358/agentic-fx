@@ -53,14 +53,16 @@ def test_the_old_rebase_routes_are_404_over_the_real_uds(api, method, path):
     assert len(api.env.ops_rows()) == requests_before  # 受付行も作らない
 
 
-def test_the_endpoint_table_holds_34_routes_and_no_rebase():
-    assert len(ENDPOINTS) == 34
+def test_the_endpoint_table_holds_33_routes_and_no_rebase():
+    assert len(ENDPOINTS) == 33
     assert not [code for code in ENDPOINTS if "rebase" in code]
     assert not [e.route for e in ENDPOINTS.values() if "rebase" in e.route]
 
 
-def test_the_retired_route_table_is_exactly_the_two_old_routes():
-    assert RETIRED_ROUTE_CODES == {
+def test_the_retired_route_table_holds_the_two_old_rebase_routes():
+    # 退役 route 表の全体 (reconcile の行を含む) は test_reconcile_entry_retired が固定する
+    assert {route: RETIRED_ROUTE_CODES[route] for route in (
+        "GET /v1/killswitch/rebase-preview", "POST /v1/killswitch/rebase")} == {
         "GET /v1/killswitch/rebase-preview": "killswitch_rebase_preview",
         "POST /v1/killswitch/rebase": "killswitch_rebase"}
     assert not set(RETIRED_ROUTE_CODES) & {e.route for e in ENDPOINTS.values()}

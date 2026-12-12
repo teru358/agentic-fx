@@ -1,5 +1,5 @@
 """AC-13: selected の backlog は人手遷移を受けない。
-AC-23: kill switch がラッチ中でも GET / reject / ask / jobs / killswitch reconcile は API で通る。"""
+AC-23: kill switch がラッチ中でも GET / reject / ask / jobs / killswitch reset は API で通る。"""
 from __future__ import annotations
 
 import concurrent.futures
@@ -49,12 +49,12 @@ def _latched_env(ops_env):
     return ops_env.state.load().kill_switch_generation
 
 
-def test_ac23_reads_reject_ask_jobs_and_reconcile_pass_while_latched(ops_env):
+def test_ac23_reads_reject_ask_jobs_and_reset_pass_while_latched(ops_env):
     future = concurrent.futures.Future()
     future.set_result("answer")
     service = ops_env.service(ask_submitter=lambda question: future)
     approval_id = ops_env.make_plugin_approval()
-    _latched_env(ops_env)
+    generation = _latched_env(ops_env)
     assert service.status(OPERATOR)["kill_switch"]["latched"] is True
     assert service.approval_list(OPERATOR)["approvals"][0]["id"] == approval_id
     assert service.approval_detail(OPERATOR, approval_id)["status"] == "pending"
@@ -65,10 +65,11 @@ def test_ac23_reads_reject_ask_jobs_and_reconcile_pass_while_latched(ops_env):
     asked = service.ask(OPERATOR, "k-ask", "質問")
     assert wait_job(service, asked["job_id"])["state"] == "done"
     assert service.get_job(OPERATOR, asked["job_id"])["state"] == "done"
-    # reconcile はラッチ中でも通り、marker が無ければ 409 invalid_state で無変更。
+    # reset はラッチ中でも受け付けられ、世代が違えば 409 generation_mismatch で無変更。
     with pytest.raises(OpsError) as raised:
-        service.reconcile_kill_switch(APPROVER)
-    assert raised.value.code is ErrorCode.INVALID_STATE
+        service.reset_kill_switch(APPROVER, generation + 5)
+    assert raised.value.code is ErrorCode.GENERATION_MISMATCH
+    assert ops_env.state.load().kill_switch_latched is True
 
 
 def test_approval_detail_and_client_renderer_describe_a_revocation_without_candidate_fields(ops_env):

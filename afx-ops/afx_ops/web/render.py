@@ -136,7 +136,7 @@ OVERVIEW_FIELDS = DETAIL_FIELDS - {"in_sample", "holdout"}
 ACTIVITY_FIELDS = frozenset({"id", "ts", "category", "code", "ref", "state", "result_code",
                              "component_code", "health_code", "job_kind", "guard_kind", "generation"})
 NESTED_FIELDS = frozenset({"latched", "generation", "latched_at", "reconcile_required",
-                           "requested_generation", "started_at", "file_latched", "active", "loop",
+                           "started_at", "active", "loop",
                            "status", "failures", "state", "trades", "pf", "avg_r", "max_drawdown",
                            "win_rate", "total_pnl", "evaluable", "id", "attempts", "n",
                            "content_hash8", "same_hash_as_submitted", "analysis_call_count",

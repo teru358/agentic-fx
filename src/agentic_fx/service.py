@@ -62,6 +62,7 @@ from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider
 from agentic_fx.logging_setup import setup_technical_logging
 from agentic_fx.ops import bot_health, paper_dd_view, state_error_view
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
@@ -1295,12 +1296,13 @@ def _assumed_spread_pips(settings, pair: str) -> float:
     return rule.assumed_spread_pips if rule else 0.0
 
 
-def _settle_legacy_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
+def _settle_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
     """起動時の kill switch の状態を方針に合わせて整える。
 
     RECORD_ONLY (paper) は DD でラッチしないので、旧版が残したラッチと
     解除途中の印を片付ける (読取・保存・marker 削除の失敗は起動エラー)。
-    それ以外 (LATCH) は何も収束させず、印が残っていれば reconcile を案内する。
+    LATCH は、解除の途中で止まった印が残っていればラッチ側で確定して印を消す
+    (解除側には倒さない。読取・保存・印の削除の失敗は起動エラー)。
     """
     if dd_policy is DDPolicy.RECORD_ONLY:
         was_latched, had_marker = state.clear_for_record_only()
@@ -1311,10 +1313,14 @@ def _settle_legacy_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
                 f"(ラッチ: {'有' if was_latched else '無'}、"
                 f"解除途中の印: {'有' if had_marker else '無'})")
     elif state.reconcile_marker() is not None:
-        activity.write(
-            Category.SYSTEM, "kill_switch_reconcile_required",
-            "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-            "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
+        settled = state.confirm_latched()
+        try:
+            activity.write(
+                Category.SYSTEM, "kill_switch_marker_settled",
+                "解除の途中で止まった印をラッチ側で確定して消しました "
+                f"(世代: {settled.kill_switch_generation})")
+        except Exception:  # noqa: BLE001 — 確定は済んでいる。記録の失敗で起動を止めない
+            _log.warning("kill_switch_marker_settled activity not written")
 
 
 def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
@@ -1404,7 +1410,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         core_lock = core_lock_factory()
         paper_dd_health = (PaperDDHealth(core_lock)
                            if dd_policy is DDPolicy.RECORD_ONLY else None)
-        _settle_legacy_kill_switch(state, activity, dd_policy)
+        _settle_kill_switch(state, activity, dd_policy)
         # instance lock を持ったまま、最初の tick より前に時刻規則の切替を判定する。
         time_cutover.ensure_cutover(conn_core, now=clock.now(), activity=activity)
         conn_signal = connect(root / "data" / "agentic.db")
@@ -2478,11 +2484,6 @@ def stop_ops_api(app: App) -> None:
         api.flush_thread.join(max(0.0, deadline - time.monotonic()))
 
 
-_RECONCILE_SPLASH_LINE = (
-    "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-    "`afx ctl --as approver killswitch reconcile` で確認\n")
-
-
 def _splash_setup_section(app: App) -> str:
     """起動スプラッシュの「未完の手順」。算出に失敗しても起動は止めない。
 
@@ -2525,15 +2526,15 @@ def build_splash(app: App) -> str:
         kill_switch_word = paper_dd_view.KILL_SWITCH_WORD
     else:
         kill_switch_word = "LATCHED" if s.kill_switch_latched else "ok"
-    reconcile_line = (_RECONCILE_SPLASH_LINE
-                      if failure is None and not record_only
-                      and app.state.reconcile_marker() is not None else "")
+    marker_line = (MARKER_PENDING_NOTICE + "\n"
+                   if failure is None and not record_only
+                   and app.state.reconcile_marker() is not None else "")
     failure_lines = "".join(line + "\n" for line in state_error_view.detail_lines(failure))
     return (
         "=== agentic-fx ===\n"
         f"kill switch: {kill_switch_word}\n"
         f"{failure_lines}"
-        f"{reconcile_line}"
+        f"{marker_line}"
         f"pairs: {', '.join(app.settings.pairs)}\n"
         f"runner: {app.settings.runner.trade.backend}"
         f" ({app.settings.runner.trade.model})\n"

@@ -8,6 +8,7 @@ import os
 import pytest
 
 from agentic_fx.activity import Category
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.store.state import AppState
 
@@ -91,13 +92,14 @@ def test_reset_not_applied_with_marker_calls_the_wrapper_once_with_projected_sta
     with monkeypatch.context() as patch:
         _fail_replace(patch)
         out = cmds.dispatch(f"killswitch reset {gen}")
-    assert out == base_out and "killswitch reconcile" in out
+    assert out == base_out and MARKER_PENDING_NOTICE in out
     assert any("killswitch_release_not_applied" in r for r in activity.tail(20, Category.SYSTEM))
     assert len(wrapper.calls) == 2 and wrapper.calls[0] is None
     assert wrapper.calls[1].kill_switch_latched is True  # marker を投影した安全側の state
 
 
-def test_reconcile_confirm_calls_the_wrapper_once(tmp_path):
+@pytest.mark.parametrize("form", ["killswitch reconcile", "killswitch reconcile confirm"])
+def test_the_retired_reconcile_forms_never_call_the_wrapper(tmp_path, form):
     conn, state, activity, cmds = _commands(tmp_path)
     wrapper = _Wrapper()
     cmds.ops_service = wrapper
@@ -105,21 +107,9 @@ def test_reconcile_confirm_calls_the_wrapper_once(tmp_path):
     marker = tmp_path / "s.json.reset-in-progress"
     marker.write_text(json.dumps({"kind": "kill_switch_reset", "requested_generation": 1,
                                   "started_at": "T"}))
-    out = cmds.dispatch("killswitch reconcile confirm")
-    assert "ラッチ中として確定しました" in out
-    assert len(wrapper.calls) == 2 and wrapper.calls[0] is None
-    assert wrapper.calls[1].kill_switch_latched is True
-
-
-def test_reconcile_view_without_confirm_does_not_call_the_wrapper(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path)
-    wrapper = _Wrapper()
-    cmds.ops_service = wrapper
-    state.update(kill_switch_latched=True)
-    (tmp_path / "s.json.reset-in-progress").write_text(
-        json.dumps({"kind": "kill_switch_reset", "requested_generation": 1, "started_at": "T"}))
-    cmds.dispatch("killswitch reconcile")
+    cmds.dispatch(form)
     assert wrapper.calls == []
+    assert marker.exists()
 
 
 def test_reset_without_generation_does_not_call_the_wrapper(tmp_path):
@@ -154,12 +144,9 @@ def test_no_ops_service_means_no_notice_call_and_normal_behaviour(tmp_path):
 
 
 @pytest.mark.parametrize("failures", [{0}, {1}, {0, 1}])
-@pytest.mark.parametrize("operation", ["reset", "reconcile"])
-def test_operation_logs_once_for_failed_wrapper_calls(tmp_path, caplog, failures, operation):
+def test_operation_logs_once_for_failed_wrapper_calls(tmp_path, caplog, failures):
     conn, state, activity, cmds = _commands(tmp_path)
     state.update(kill_switch_latched=True)
-    if operation == "reconcile":
-        state._write_marker(1)
     class Flaky(_Wrapper):
         def emit_pending_guard_notices(self, after=None, **kwargs):
             index = len(self.calls)
@@ -169,8 +156,7 @@ def test_operation_logs_once_for_failed_wrapper_calls(tmp_path, caplog, failures
             return 0
     wrapper = Flaky()
     cmds.ops_service = wrapper
-    command = (f"killswitch reset {state.load().kill_switch_generation}"
-               if operation == "reset" else "killswitch reconcile confirm")
+    command = f"killswitch reset {state.load().kill_switch_generation}"
     with caplog.at_level(logging.WARNING):
         cmds.dispatch(command)
     assert len(wrapper.calls) == 2

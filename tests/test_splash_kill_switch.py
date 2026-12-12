@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentic_fx import service as service_mod
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.paper_broker import PaperBroker
@@ -52,8 +53,9 @@ def test_a_latch_splash_keeps_its_word(tmp_path, monkeypatch, latched, word):
     assert "reconcile" not in splash
 
 
-def test_a_latch_splash_shows_the_reconcile_line_only_with_a_marker(tmp_path, monkeypatch):
+def test_a_latch_splash_shows_the_marker_notice_only_with_a_marker(tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch, record_only=False, latched=True, marker=True)
     splash = service_mod.build_splash(app)
     assert "kill switch: LATCHED\n" in splash
-    assert service_mod._RECONCILE_SPLASH_LINE in splash
+    assert MARKER_PENDING_NOTICE in splash
+    assert "reconcile" not in splash

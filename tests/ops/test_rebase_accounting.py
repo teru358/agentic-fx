@@ -8,8 +8,9 @@ import pytest
 import agentic_fx.ops.rebase_accounting as accounting
 from agentic_fx.config import PaperSettings
 from agentic_fx.core.accounting import daily_start_equity, record_snapshot
+from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.ops.rebase_accounting import (
-    RebaseOutcomeUnknown, apply_rebase, paper_equity, read_rebase_totals,
+    RebaseOutcomeUnknown, apply_rebase, read_rebase_totals,
 )
 from agentic_fx.store import snapshots
 from agentic_fx.store.db import connect, init_db
@@ -147,7 +148,7 @@ def test_repeated_rebases_sum_paperbroker_equity_values(tmp_path):
     _insert_closed_order(conn, now, -0.1)
     _insert_closed_order(conn, now, -0.2)
     _insert_closed_order(conn, now, -0.3)
-    initial_balance, initial_equity = paper_equity(conn, settings, Clock())
+    initial_balance, initial_equity = PaperBroker(conn, settings, Clock()).equity()
     assert initial_balance == pytest.approx(999.4)
     assert initial_equity == initial_balance
     conn.execute("INSERT INTO account_snapshots(ts,balance,equity,hwm,cashflow,source) "
@@ -160,7 +161,7 @@ def test_repeated_rebases_sum_paperbroker_equity_values(tmp_path):
     expected_cut = expected_pct = 0.0
     for n in range(5):
         _insert_closed_order(conn, now + timedelta(seconds=n), -(0.07 + n / 1000))
-        balance, equity = paper_equity(conn, settings, Clock())
+        balance, equity = PaperBroker(conn, settings, Clock()).equity()
         assert balance == pytest.approx(999.4 - sum(0.07 + i / 1000 for i in range(n + 1)))
         hwm = equity + 10.123456789 + n * 0.0314159265
         source = conn.execute(
@@ -208,8 +209,8 @@ def test_preview_reads_snapshot_orders_ledger_and_broker_in_one_read_transaction
     snapshot = snapshots.latest(conn)
     order_count = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
     totals = read_rebase_totals(conn)
-    broker_values = paper_equity(
-        conn, SimpleNamespace(paper=PaperSettings(starting_balance=1000.0)), Clock())
+    broker_values = PaperBroker(
+        conn, SimpleNamespace(paper=PaperSettings(starting_balance=1000.0)), Clock()).equity()
     assert conn.in_transaction
     assert snapshot["equity"] == broker_values[1] == 999.875
     assert order_count == 1
@@ -513,3 +514,8 @@ def test_time_callable_cannot_write_or_end_transaction(tmp_path, time_arg, actio
                      balance=900, threshold_pct=5, validate=lambda db: None, **kwargs)
     conn.close()
     assert _counts(path) == (0, 1)
+
+
+def test_the_broker_equity_helper_is_not_part_of_the_accounting_module():
+    assert not hasattr(accounting, "paper_equity")
+    assert not hasattr(accounting, "PaperBroker")

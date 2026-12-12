@@ -19,6 +19,7 @@ from agentic_fx.core.contracts import (
     Action, ConversionRate, Direction, EntryType, FixedClock, Horizon,
     InstrumentSpec, Origin, Quote, TradeIntent,
 )
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.runners.base import MissionResult
 from agentic_fx.runners.fake_runner import FakeRunner
@@ -745,9 +746,9 @@ def test_unfinished_reset_marker_is_cleared_at_paper_startup(tmp_path):
         # paper は DD でラッチしない。旧版が残した途中の印は起動時に片付く
         assert app.state.load().kill_switch_latched is False
         assert app.state.reconcile_marker() is None
-        assert "reconcile" not in build_splash(app)
+        assert MARKER_PENDING_NOTICE not in build_splash(app)
         log = (tmp_path / "logs" / "activity.log").read_text()
-        assert "kill_switch_reconcile_required" not in log
+        assert "kill_switch_marker_settled" not in log
         assert "paper_dd_legacy_latch_cleared" in log
     finally:
         app.conn_core.close()
@@ -757,7 +758,7 @@ def test_splash_has_no_reconcile_line_without_marker(tmp_path):
     _init(tmp_path)
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
-        assert "reconcile" not in build_splash(app)
+        assert MARKER_PENDING_NOTICE not in build_splash(app)
     finally:
         app.conn_core.close()
 

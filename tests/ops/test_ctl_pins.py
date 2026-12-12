@@ -14,6 +14,7 @@ import pytest
 
 from agentic_fx.ops import client, keys
 from agentic_fx.ops.contracts import Principal
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 
 from ._ctl import FakeServer, ctl_api, run_ctl, run_pty  # noqa: F401
 
@@ -860,9 +861,6 @@ def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(
     ([_latched_status(), client.Reply(409, None, "generation_mismatch")],
      lambda runner: runner._op_killswitch_reset(3, terminal=_Typed("reset")),
      "ラッチが更新されたので"),
-    ([_ok({"kill_switch": {"reconcile_required": True}}), client.Reply(409, None, "invalid_state")],
-     lambda runner: runner._op_killswitch_reconcile(terminal=_Typed("y")),
-     "現在の状態では"),
     ([client.Reply(409, None, "invalid_state")],
      lambda runner: runner._op_data_resume(False, terminal=_Typed("y")),
      "現在の状態では"),
@@ -873,7 +871,7 @@ def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(
       client.Reply(409, None, "attempt_changed")],
      lambda runner: runner._op_reflection_retry(9, terminal=None),
      "試行記録が更新された"),
-], ids=["killswitch_reset", "killswitch_reconcile", "data_resume", "job_cancel", "reflect_retry"])
+], ids=["killswitch_reset", "data_resume", "job_cancel", "reflect_retry"])
 def test_refused_change_is_rc1_and_not_reported_as_done(tmp_path, replies, call, text):
     api = _StubApi(tmp_path, replies, principal=Principal.APPROVER)
     out = io.StringIO()
@@ -944,9 +942,7 @@ def test_interactive_mode_ends_at_eof(tmp_path):
 @pytest.mark.parametrize("kill", ["latched", ["latched"], 1])
 @pytest.mark.parametrize("call,text", [
     (lambda runner: runner._op_killswitch_show(terminal=None), "ラッチされていません"),
-    (lambda runner: runner._op_killswitch_reconcile(terminal=_Typed("y")),
-     "確認が必要な状態はありません"),
-], ids=["show", "reconcile"])
+], ids=["show"])
 def test_kill_switch_that_is_not_an_object_is_shown_as_not_latched(tmp_path, kill, call, text):
     api = _StubApi(tmp_path, [_ok({"kill_switch": kill})], principal=Principal.APPROVER)
     out = io.StringIO()
@@ -1148,7 +1144,23 @@ def test_status_points_a_latched_kill_switch_to_the_reset_command_only_while_lat
     assert "解除手順" not in free
 
 
-def test_status_reconcile_guidance_names_the_approver_entry():
+def test_status_with_a_pending_marker_shows_the_one_restart_notice():
     text = client.format_status({"kill_switch": {"latched": True, "generation": 1,
                                                 "reconcile_required": True}})
-    assert "`afx ctl --as approver killswitch reconcile` で確認" in text
+    assert MARKER_PENDING_NOTICE in text
+    assert "reconcile" not in text
+
+
+def test_reset_with_a_pending_marker_shows_the_notice_and_refuses_with_it(tmp_path):
+    api = _StubApi(tmp_path, [_ok({"kill_switch": {"latched": True, "generation": 3,
+                                                  "latched_at": "t",
+                                                  "reconcile_required": True}}),
+                              client.Reply(409, None, "invalid_state")],
+                   principal=Principal.APPROVER)
+    out = io.StringIO()
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=out)
+    with pytest.raises(client.ClientError) as caught:
+        runner._op_killswitch_reset(3, terminal=_Typed("reset"))
+    assert MARKER_PENDING_NOTICE in out.getvalue()
+    assert caught.value.message == MARKER_PENDING_NOTICE
+    assert "reconcile" not in out.getvalue() + caught.value.message

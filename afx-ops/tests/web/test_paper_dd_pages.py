@@ -189,7 +189,7 @@ def test_a_leftover_latch_under_record_only_is_a_diagnostic_card_not_a_stop():
     html = status_html(kill_switch=ks)
     body = text(html)
     assert "kill switch の診断" in body and "旧ラッチの残り" in body and "取引には効いていません" in body
-    assert "作動中" not in body and "照合待ち" not in body
+    assert "作動中" not in body and "解除の途中 (再起動で確定)" not in body
     assert "kill switch の診断" not in status_html()
 
 

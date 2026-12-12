@@ -23,7 +23,6 @@ def test_operator_cannot_decide_or_use_local_guard(ops_env):
         lambda: service.reject(OPERATOR, approval_id),
         lambda: service.retry(OPERATOR, approval_id, "0" * 64),
         lambda: service.reset_kill_switch(OPERATOR, 1),
-        lambda: service.reconcile_kill_switch(OPERATOR),
         lambda: service.resume_data(OPERATOR, acknowledge=True),
     ]
     for call in calls:
@@ -133,7 +132,6 @@ def _every_endpoint(service):
         "reject": lambda p: service.reject(p, 9999),
         "retry": lambda p: service.retry(p, 9999, "0" * 64),
         "killswitch_reset": lambda p: service.reset_kill_switch(p, 0),
-        "killswitch_reconcile": lambda p: service.reconcile_kill_switch(p),
         "reflection_retry": lambda p: service.retry_reflection(
             p, f"k-ref-{p}", 9999, expected_attempts=0, expected_last_attempt_at=None),
         "improve": lambda p: service.improve(p, f"k-imp-{p}"),

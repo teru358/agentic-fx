@@ -180,7 +180,6 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("reject", "POST /v1/approvals/{id}/reject", Scope.DECIDE, True),
     Endpoint("retry", "POST /v1/approvals/{id}/retry", Scope.DECIDE, True),
     Endpoint("killswitch_reset", "POST /v1/killswitch/reset", Scope.LOCAL_GUARD, True),
-    Endpoint("killswitch_reconcile", "POST /v1/killswitch/reconcile", Scope.LOCAL_GUARD, True),
     Endpoint("reflection_retry", "POST /v1/reflections/{order_id}/retry", Scope.OPERATE, True,
              idempotent=True),
     Endpoint("improve", "POST /v1/improve/runs", Scope.IMPROVE_RUN, True, idempotent=True),
@@ -203,6 +202,7 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
 RETIRED_ROUTE_CODES: dict[str, str] = {
     "GET /v1/killswitch/rebase-preview": "killswitch_rebase_preview",
     "POST /v1/killswitch/rebase": "killswitch_rebase",
+    "POST /v1/killswitch/reconcile": "killswitch_reconcile",
 }
 
 POLICY_SHOW_LIMIT = 200
@@ -1103,12 +1103,6 @@ class OpsService:
                        "generation": state.kill_switch_generation,
                        "latched_at": state.kill_switch_latched_at,
                        "reconcile_required": marker is not None}
-        if marker is not None:
-            raw = self._state_store.file_value(deadline=self._foreign(deadline),
-                                               stop_event=self.stop_event)
-            kill_switch.update({"requested_generation": marker.get("requested_generation"),
-                                "started_at": marker.get("started_at"),
-                                "file_latched": raw.kill_switch_latched})
         if self.record_only:
             kill_switch["record_only"] = True
         return state, kill_switch
@@ -1876,31 +1870,6 @@ class OpsService:
 
         return self._mutate(principal, ENDPOINTS["killswitch_reset"],
                             {"expected_generation": expected_generation}, "killswitch",
-                            action, deadline=deadline)
-
-    def reconcile_kill_switch(self, principal: Caller, *,
-                              deadline: float | None = None) -> dict:
-        """解除の途中で止まった印を、ラッチ中として確定する。解除側には倒さない。"""
-        _authorize(principal, "killswitch_reconcile")
-
-        def action(deadline_: float, _accepted: AcceptedRequest) -> dict:
-            if self.record_only:
-                raise OpsError(ErrorCode.INVALID_STATE, detail="record_only")
-            if self._state_store is None or self._state_store.reconcile_marker() is None:
-                raise OpsError(ErrorCode.INVALID_STATE)
-            notices = _NoticeRun()
-            try:
-                self._guard_step(notices, lambda: self._current_state(deadline_))
-                state = self._state_store.confirm_latched(
-                    deadline=self._foreign(deadline_), stop_event=self.stop_event)
-                self._guard_step(notices, lambda: state)
-                self._guard_step(notices, lambda: self._current_state(deadline_))
-            finally:
-                self._finish_notices(notices)
-            return {"latched": state.kill_switch_latched,
-                    "generation": state.kill_switch_generation}
-
-        return self._mutate(principal, ENDPOINTS["killswitch_reconcile"], {}, "killswitch",
                             action, deadline=deadline)
 
     def cancel_job(self, principal: Caller, job_id: str, *,

@@ -13,9 +13,6 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from agentic_fx.core.accounting import daily_start_equity, drawdown_pct
-from agentic_fx.core.paper_broker import PaperBroker
-from agentic_fx.config import Settings
-from agentic_fx.core.contracts import Clock
 from agentic_fx.core.timeutil import as_utc
 
 
@@ -59,12 +56,6 @@ def _rollback_quietly(conn: sqlite3.Connection) -> None:
         conn.rollback()
     except Exception:
         pass
-
-
-def paper_equity(conn: sqlite3.Connection, settings: Settings,
-                 clock: Clock) -> tuple[float, float]:
-    """Evaluate the configured PaperBroker on the supplied ops connection."""
-    return PaperBroker(conn, settings, clock).equity()
 
 
 @dataclass(frozen=True)

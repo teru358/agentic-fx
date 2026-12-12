@@ -8,7 +8,9 @@ import pytest
 
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.plugin import switch as plugin_switch
+from agentic_fx.cli_surface import render_shell_help
 from agentic_fx.commands import Commands
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.health_latch import HealthLatch
@@ -550,40 +552,40 @@ def test_killswitch_reset_reports_pending_marker_and_writes_activity(
     monkeypatch.setattr(os, "replace", boom)
     out = cmds.dispatch(f"killswitch reset {gen}")
     monkeypatch.setattr(os, "replace", real_replace)
-    assert "killswitch reconcile" in out
+    assert MARKER_PENDING_NOTICE in out and "reconcile" not in out
     assert state.load().kill_switch_latched is True
     recs = activity.tail(10, Category.SYSTEM)
     assert any("killswitch_release_not_applied" in r for r in recs)
     assert not any("kill_switch_reset" in r for r in recs)
     again = cmds.dispatch(f"killswitch reset {gen}")  # 印が残る間は受け付けない
-    assert "killswitch reconcile" in again
+    assert MARKER_PENDING_NOTICE in again and "reconcile" not in again
     assert any("kill_switch_state_uncertain" in r
                for r in activity.tail(10, Category.SYSTEM))
 
 
-def test_killswitch_reconcile_shows_state_and_confirm_latches(tmp_path):
+def test_killswitch_reconcile_is_not_a_shell_operation_and_changes_nothing(tmp_path):
     conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    assert "確認が必要な状態はありません" in cmds.dispatch("killswitch reconcile")
     state.update(kill_switch_latched=True)
     marker = tmp_path / "s.json.reset-in-progress"
     marker.write_text('{"kind": "kill_switch_reset", '
                       '"requested_generation": 1, "started_at": "T"}')
-    import json
-    raw = json.loads((tmp_path / "s.json").read_text())
-    raw["kill_switch_latched"] = False
-    (tmp_path / "s.json").write_text(json.dumps(raw))
-    out = cmds.dispatch("killswitch reconcile")
-    assert "解除済み" in out and "requested_generation=1" in out
-    assert "killswitch reconcile confirm" in out
-    assert marker.exists()  # 表示だけでは何も変えない
-    assert "reconcile" in cmds.dispatch("status")
-    out = cmds.dispatch("killswitch reconcile confirm")
-    assert "ラッチ中として確定" in out
-    assert not marker.exists()
-    assert state.load().kill_switch_latched is True
-    assert any("kill_switch_reconcile_confirmed" in r
-               for r in activity.tail(10, Category.SYSTEM))
-    assert "usage" in cmds.dispatch("killswitch reconcile bogus")
+    before = ((tmp_path / "s.json").read_bytes(), marker.read_bytes(),
+              activity.tail(50, Category.SYSTEM))
+    for form in ("killswitch reconcile", "killswitch reconcile confirm",
+                 "killswitch reconcile bogus"):
+        assert cmds.dispatch(form) == render_shell_help()
+    assert "killswitch reconcile" not in render_shell_help()
+    assert ((tmp_path / "s.json").read_bytes(), marker.read_bytes(),
+            activity.tail(50, Category.SYSTEM)) == before
+
+
+def test_status_with_a_pending_marker_shows_the_one_notice_and_no_operation(tmp_path):
+    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
+    state.update(kill_switch_latched=True)
+    (tmp_path / "s.json.reset-in-progress").write_text("{}")
+    out = cmds.dispatch("status")
+    assert MARKER_PENDING_NOTICE in out
+    assert "reconcile" not in out
 
 
 def test_unknown_shows_help(tmp_path):

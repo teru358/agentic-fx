@@ -10,15 +10,6 @@
   },
   {
     "path": "src/agentic_fx/commands.py",
-    "qualified_symbol": "Commands._killswitch_reconcile",
-    "callee_method": "StateStore.confirm_latched",
-    "d_id": "D02",
-    "reason": "Shell confirm directly mutates the store outside the shared lane; the notice wrapper supplements notification.",
-    "ticket": "not filed (accepted residual risk)",
-    "approval_boundary": "Existing shell confirm mutation remains outside the lane; no additional direct mutation is approved."
-  },
-  {
-    "path": "src/agentic_fx/commands.py",
     "qualified_symbol": "Commands._data_resume",
     "callee_method": "OutageStateMachine.request_resume",
     "d_id": "D04",

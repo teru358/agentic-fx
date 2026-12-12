@@ -1,4 +1,4 @@
-"""手動台帳の履歴は reset・reconcile・自動の再ラッチ・起動時の回復で変わらず、金額は DB の台帳にしか出ない。
+"""手動台帳の履歴は reset・起動時の印の確定・自動の再ラッチ・起動時の回復で変わらず、金額は DB の台帳にしか出ない。
 
 通常の status・event・journal・audit に新しい金額 field も台帳の中身も出ない。"""
 from __future__ import annotations
@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx import service as app_service
+from agentic_fx.activity import ActivityLog
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.ops.contracts import Principal
@@ -53,10 +55,11 @@ def test_shell_style_direct_reset_does_not_change_hwm_or_ledger(rig):
     assert _dump(rig.conn) == before
 
 
-def test_reconcile_confirm_does_not_change_hwm_or_ledger(rig):
+def test_startup_settlement_of_a_marker_does_not_change_hwm_or_ledger(rig):
     before = _rebased(rig)
     rig.state._write_marker(_gen(rig))
-    rig.service.reconcile_kill_switch(APPROVER)
+    app_service._settle_kill_switch(rig.state, ActivityLog(rig.env.root / "settle.log"),
+                                    DDPolicy.LATCH)
     assert rig.state.reconcile_marker() is None
     assert _dump(rig.conn) == before
 

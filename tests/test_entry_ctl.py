@@ -59,8 +59,9 @@ def test_ctl_help_all_lists_operations(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(root)
     assert entry_main(["ctl", "help", "all"]) == 0
     out = capsys.readouterr().out
-    for word in ("approve <id>", "killswitch reconcile", "jobs cancel", "events", "互換名:"):
+    for word in ("approve <id>", "killswitch reset <世代>", "jobs cancel", "events", "互換名:"):
         assert word in out
+    assert "killswitch reconcile" not in out
 
 
 @pytest.mark.parametrize("argv", [["ctl", "help"], ["ctl", "-h"], ["ctl", "--help"],

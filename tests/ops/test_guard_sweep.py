@@ -14,6 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx import service as app_service
+from agentic_fx.activity import ActivityLog
+from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.ops import service as service_mod
 from agentic_fx.ops.contracts import ErrorCode, OpsError, Principal
 from agentic_fx.ops.events import EventStore
@@ -203,6 +206,16 @@ def test_wrapper_after_state_is_swept_before_the_current_state(rig):
     assert _sweep(rig, after=cleared) == 0
 
 
+def _settle(rig):
+    """起動時の収束 (LATCH)。通知は出さず、state と印だけを直す。"""
+    app_service._settle_kill_switch(
+        rig.state, ActivityLog(rig.env.root / "settle.log"), DDPolicy.LATCH)
+
+
+def _file_latched(rig):
+    return rig.state._load_unlocked().kill_switch_latched
+
+
 def _write_marker(rig, generation=1):
     marker = Path(str(rig.state._path) + ".reset-in-progress")
     marker.write_text(json.dumps({"kind": "kill_switch_reset",
@@ -211,13 +224,13 @@ def _write_marker(rig, generation=1):
     return marker
 
 
-def test_marker_projects_latched_and_reconcile_does_not_duplicate(rig):
+def test_marker_projects_latched_and_startup_settle_does_not_duplicate(rig):
     _latch(rig)
     _write_marker(rig)
     assert rig.state.load().kill_switch_latched is True
-    assert rig.state.file_value().kill_switch_latched is True
+    assert _file_latched(rig) is True
     assert _sweep(rig) == 1
-    rig.service.reconcile_kill_switch(APPROVER)
+    _settle(rig)
     rig.service.emit_pending_notices(improve_enabled=False)
     assert _events(rig.conn) == [("latched", 1)]
 
@@ -227,17 +240,32 @@ def test_marker_over_cleared_file_does_not_emit_released(rig):
     _seed(rig.conn, "latched", 1, T0)
     _clear(rig)
     _write_marker(rig)
-    assert rig.state.file_value().kill_switch_latched is False
+    assert _file_latched(rig) is False
     assert rig.state.load().kill_switch_latched is True
     assert _sweep(rig) == 0
     assert _events(rig.conn) == [("latched", 1)]
 
 
-def test_reconcile_with_unemitted_latch_emits_one_latched(rig):
+def test_startup_settle_then_sweep_emits_one_latched_for_an_unemitted_latch(rig):
     _latch(rig)
     _write_marker(rig)
-    rig.service.reconcile_kill_switch(APPROVER)
+    _settle(rig)
+    assert rig.state.reconcile_marker() is None
+    assert _sweep(rig) == 1
+    assert _sweep(rig) == 0
     assert _events(rig.conn) == [("latched", 1)]
+
+
+def test_startup_settle_of_a_cleared_file_latches_a_new_generation_and_emits_it_once(rig):
+    _latch(rig)
+    _clear(rig)
+    _write_marker(rig)
+    _settle(rig)
+    assert rig.state.load().kill_switch_generation == 2
+    assert _sweep(rig) == 1
+    assert _sweep(rig) == 0
+    assert _events(rig.conn)[-1] == ("latched", 2)
+    assert _events(rig.conn).count(("latched", 2)) == 1
 
 
 # ------------------------------------------------------------------ 時刻
@@ -399,22 +427,25 @@ def test_failed_pre_sweep_still_lets_the_mutation_run_and_loses_clear_history(ri
     assert _events(rig.conn) == []
 
 
-def test_reconcile_failures_do_not_change_result(rig, caplog, monkeypatch):
+def test_a_failing_sweep_after_the_startup_settle_does_not_undo_it_and_recovers(
+        rig, caplog, monkeypatch):
     _latch(rig)
     _write_marker(rig)
+    _settle(rig)
 
     def busy(conn, state):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(service_mod, "plan_kill_switch_notice", busy)
-    with caplog.at_level(logging.WARNING):
-        response = rig.service.reconcile_kill_switch(APPROVER)
-    assert response == {"latched": True, "generation": 1}
+    with monkeypatch.context() as patch:
+        patch.setattr(service_mod, "plan_kill_switch_notice", busy)
+        with caplog.at_level(logging.WARNING):
+            rig.service.emit_pending_notices(improve_enabled=False)
     assert not Path(str(rig.state._path) + ".reset-in-progress").exists()
-    row = rig.conn.execute("SELECT phase,result_code FROM ops_requests "
-                           "WHERE endpoint LIKE '%killswitch/reconcile'").fetchall()[-1]
-    assert (row["phase"], row["result_code"]) == ("succeeded", "ok")
+    assert rig.state.load().kill_switch_latched is True
+    assert _events(rig.conn) == []
     assert len(_warnings(caplog, "guard_notice_deferred")) == 1
+    assert _sweep(rig) == 1
+    assert _events(rig.conn) == [("latched", 1)]
 
 
 def test_failure_leaves_no_open_transaction_and_next_sweep_recovers(rig, monkeypatch):
@@ -756,7 +787,6 @@ class _Recorder:
 
 def _shell(rig, recorder=None):
     from unittest.mock import MagicMock
-    from agentic_fx.activity import ActivityLog
     from agentic_fx.commands import Commands
     cmds = Commands(conn=rig.conn, state_store=rig.state, broker=MagicMock(),
                     trade_loop=MagicMock(), activity=ActivityLog(rig.env.activity_path),
@@ -774,20 +804,6 @@ def test_shell_reset_before_the_first_tick_emits_latched_then_released(rig):
     (before_after, before_latched, before_events), (post_after, _, _) = rec.calls
     assert before_after is None and before_latched is True and before_events == []
     assert post_after is not None and post_after.kill_switch_latched is False
-
-
-def test_shell_reconcile_confirm_emits_the_unsent_latched_before_the_new_generation(rig):
-    _latch(rig)
-    _clear(rig)
-    (rig.env.root / "data" / "app_state.json.reset-in-progress").write_text(
-        json.dumps({"kind": "kill_switch_reset", "requested_generation": 1,
-                    "started_at": "T"}))
-    rec = _Recorder(rig)
-    out = _shell(rig, rec).dispatch("killswitch reconcile confirm")
-    assert "ラッチ中として確定しました" in out
-    assert _events(rig.conn) == [("latched", 1), ("latched", 2)]
-    assert rec.calls[0][0] is None and rec.calls[0][2] == []
-    assert rec.calls[1][0].kill_switch_generation == 2
 
 
 def test_shell_reset_survives_a_failing_before_call(rig, caplog):
@@ -829,12 +845,9 @@ def test_startup_lane_failure_logs_and_next_tick_retries(rig, caplog, monkeypatc
     assert _events(rig.conn) == [("latched", 1)]
 
 
-@pytest.mark.parametrize("operation", ["reset", "reconcile"])
 @pytest.mark.parametrize("failures", [{0}, {1}, {0, 1}, {0, 1, 2}])
-def test_api_sweep_failures_are_aggregated(rig, caplog, monkeypatch, operation, failures):
+def test_api_sweep_failures_are_aggregated(rig, caplog, monkeypatch, failures):
     _latch(rig)
-    if operation == "reconcile":
-        _write_marker(rig)
     real = service_mod.plan_kill_switch_notice
     calls = []
     def flaky(conn, state):
@@ -845,10 +858,7 @@ def test_api_sweep_failures_are_aggregated(rig, caplog, monkeypatch, operation, 
         return real(conn, state)
     monkeypatch.setattr(service_mod, "plan_kill_switch_notice", flaky)
     with caplog.at_level(logging.WARNING):
-        if operation == "reset":
-            rig.service.reset_kill_switch(APPROVER, 1)
-        else:
-            rig.service.reconcile_kill_switch(APPROVER)
+        rig.service.reset_kill_switch(APPROVER, 1)
     assert len(calls) == 3
     assert _warnings(caplog, "guard_notice_deferred") == ["guard_notice_deferred"]
 

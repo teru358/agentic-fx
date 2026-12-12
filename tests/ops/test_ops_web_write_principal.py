@@ -53,7 +53,7 @@ def test_every_route_is_allowed_to_ops_web_write_exactly_as_designed(api5):
         else:
             assert response.status_code == 403 and code == "forbidden", route.handler
     assert seen >= ALLOWED
-    assert len(ROUTES) == 34
+    assert len(ROUTES) == 33
 
 
 def test_ops_web_write_cannot_reach_ask_backlog_policy_or_the_local_guard(api5, ops_env):
@@ -61,7 +61,6 @@ def test_ops_web_write_cannot_reach_ask_backlog_policy_or_the_local_guard(api5, 
     for path, body in (("/v1/policy", {"text": "t"}), ("/v1/backlog", {"idea": "i"}),
                        ("/v1/asks", {"question": "q"}),
                        ("/v1/killswitch/reset", {"expected_generation": 0}),
-                       ("/v1/killswitch/reconcile", {}),
                        ("/v1/data/resume", {"acknowledge": True}),
                        ("/v1/backlog/1/reject", {}), ("/v1/policy/1/remove", {}),
                        ("/v1/policy/reconcile", {}),

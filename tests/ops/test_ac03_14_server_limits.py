@@ -117,7 +117,8 @@ def test_ac3_pidfd_unavailable_refuses_decide_and_local_guard_only(ops_env):
         approval = ops_env.make_plugin_approval("p1", 1.0)
         assert client.get("/v1/status").status_code == 200
         assert client.post(f"/v1/approvals/{approval}/reject", json={}).status_code == 403
-        assert client.post("/v1/killswitch/reconcile", json={}).status_code == 403
+        assert client.post("/v1/killswitch/reset",
+                           json={"expected_generation": 0}).status_code == 403
         assert client.post("/v1/backlog", json={"idea": "x"},
                            headers={"Idempotency-Key": "k"}).status_code == 200
         assert ops_env.approval(approval)["status"] == "pending"
@@ -442,7 +443,6 @@ def test_ac29_local_guard_is_404_on_a_tcp_listener(api):
             "Authorization": "Bearer " + api.token(Principal.APPROVER)},
             event_hooks={"request": [_declare_empty_body]})
         for path, body in (("/v1/killswitch/reset", {"expected_generation": 0}),
-                           ("/v1/killswitch/reconcile", {}),
                            ("/v1/data/resume", {"acknowledge": True})):
             response = client.post(path, json=body)
             assert response.status_code == 404, path

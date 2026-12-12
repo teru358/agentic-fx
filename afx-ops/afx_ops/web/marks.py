@@ -139,7 +139,7 @@ def classify_kill_switch(raw: object) -> Verdict:
     if latched is not False:
         return _UNKNOWN
     if reconcile is True:
-        return WARN, "照合待ち"
+        return WARN, "解除の途中 (再起動で確定)"
     if reconcile is False:
         return OK, "解除"
     return _UNKNOWN
