@@ -18,9 +18,14 @@ NOW = datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc)
 
 def ready_health(*, dataset: HistoryDataset, pairs, now: datetime, holdout_months: int = 3,
                  no_bars_path: Path | None = None,
-                 verdict: str = hh.HISTORY_READY) -> hh.HistoryHealth:
+                 verdict: str = hh.HISTORY_READY,
+                 eval_now: datetime | None = None) -> hh.HistoryHealth:
+    """``now`` は実時刻。``eval_now`` を渡すと、窓と最新足はその評価時点で作る。"""
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
+    wall_now = now
+    if eval_now is not None:
+        now = eval_now
     if not isinstance(holdout_months, int):
         holdout_months = 3
     start = in_sample_until(now, holdout_months, base_interval=dataset.base_interval)
@@ -30,7 +35,7 @@ def ready_health(*, dataset: HistoryDataset, pairs, now: datetime, holdout_month
     latest = end - dataset.width
     if verdict == hh.HISTORY_READY:
         health_pairs = tuple(
-            hh.PairHealth(p, (), latest, latest, now - end, timedelta(0), 1000, 1000,
+            hh.PairHealth(p, (), latest, latest, wall_now - end, timedelta(0), 1000, 1000,
                           Fraction(1), (), (end.date(), 0)) for p in pair_list)
         reasons: tuple[str, ...] = ()
     else:
@@ -40,8 +45,8 @@ def ready_health(*, dataset: HistoryDataset, pairs, now: datetime, holdout_month
         reasons = (verdict,)
     applied = ev.scope_no_bars(no_bars.entries, dataset=dataset, pairs=pair_list,
                                start=start, end=end)
-    return hh.HistoryHealth(verdict, reasons, health_pairs, now, dataset, start, end,
-                            no_bars.digest, applied)
+    return hh.HistoryHealth(verdict, reasons, health_pairs, wall_now, dataset, start, end,
+                            no_bars.digest, applied, None, now)
 
 
 def ready_evidence(*, source: str = "dukascopy", base_interval: str = "1m", pairs=("USDJPY",),
@@ -71,11 +76,12 @@ def fill_history(conn, *, source: str, pairs, now: datetime, scenario: str = "no
                  interval: str = "5m") -> None:
     """``now`` の時点で ``scenario`` の形になる履歴を pair ごとに入れる。
 
-    normal = 直近の確定足まで揃う / stale = 最終足が 72 時間前 / gap = 直近まで揃うが
+    normal = 直近の確定足まで揃う / stale = 最終足が 15 日前 / lag = 最終足が 3 日前 (遅れは許容内) / gap = 直近まで揃うが
     1 日に 60 分を超える欠損がある。足は FX 暦の開場中だけ。"""
     from agentic_fx.core.market_hours import is_market_open
     step = timedelta(minutes=int(interval[:-1]))
-    last = _floor5(now) if scenario != "stale" else _floor5(now - timedelta(hours=72))
+    last = {"stale": _floor5(now - timedelta(days=15)),
+            "lag": _floor5(now - timedelta(days=3))}.get(scenario, _floor5(now))
     hole = hole_day(now) if scenario == "gap" else None
     rows = []
     for symbol in pairs:

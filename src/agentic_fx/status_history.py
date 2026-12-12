@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,7 @@ from typing import Any
 
 from agentic_fx.backtest import history_evidence, history_health as hh, history_sync as sync_layer
 from agentic_fx.core.display_time import convert_or_raw
+from agentic_fx.store import alert_state
 from agentic_fx.store import history_sync as sync_store
 
 UNAVAILABLE_LINE = "evaluation history: unavailable"
@@ -130,6 +132,9 @@ class EvaluationHistory:
     no_bars: NoBarsInfo | None = None
     references: References | None = None
     next_actions: tuple[NextAction, ...] = ()
+    # 評価した最後の足の開始時刻 (全 pair のうち最も古いもの) と、検査時点での遅れ (暦日)。
+    evaluated_bar: datetime | None = None
+    days_behind: int | None = None
 
 
 class SyncState(str, Enum):
@@ -151,6 +156,7 @@ _DEFERRED_STATUSES = frozenset({"deferred", "completed_with_gaps"})
 _ID = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\Z")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 NOT_INITIALIZED_LINE = "history sync: not initialized"
+REFERENCE_SYNC_LINE = "reference symbols: manual sync only (`afx history sync`)"
 SYNC_SCOPE_NOTE = "対象は holdout 内と直近。in-sample は作らない"
 EXECUTOR_UNSUPPORTED_LINE = ("history_executor_url: 設定あり。3b (履歴専用の別 bridge) は未実装・未対応で、"
                              "取得先には使いません (値は表示しません)")
@@ -194,6 +200,45 @@ class SuspectedDay:
     detail: sync_store.GapDetail
 
 
+class PromoteState(str, Enum):
+    ENABLED = "enabled"
+    DISABLED = "disabled"
+    OUT_OF_SCOPE = "out_of_scope"
+
+
+class PromoteRecord(str, Enum):
+    """写しの最後の結果の記録の状態。無い・読めない・未知の版は ``UNKNOWN``。"""
+    NONE = "none"
+    OK = "recorded"
+    UNKNOWN = "unknown"
+
+
+_PROMOTE_RESULTS = frozenset({"ok", "failed", "partial"})
+_FIXED_WORD = re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
+
+
+@dataclass(frozen=True)
+class PromotePair:
+    symbol: str
+    result: str
+    reason: str | None
+    inserted: int
+    held_blocks: int
+    mismatched: int
+    last_bar: datetime | None
+
+
+@dataclass(frozen=True)
+class PromoteObservation:
+    """取引 pair の写し (1 分足 → 評価用の足) の観測。設定で無効・条件外のときは記録を読まない。"""
+    state: PromoteState
+    reason: str | None = None
+    record: PromoteRecord = PromoteRecord.NONE
+    last_run_at: datetime | None = None
+    last_ok_at: datetime | None = None
+    pairs: tuple[PromotePair, ...] = ()
+
+
 @dataclass(frozen=True)
 class HistorySync:
     """同期の永続表の観測。人間専用の構造化結果で、agent の tool・prompt には出さない。"""
@@ -205,8 +250,7 @@ class HistorySync:
     auto_enabled: bool | None = None
     lookback_days: int | None = None
     effective_reason: str | None = None
-    measurement: str = "not_measured"
-    worker: str = "not_running"
+    promote: "PromoteObservation | None" = None
     executor_unsupported: bool = False
     last_run: SyncRun | None = None
     last_success: SyncRun | None = None
@@ -409,6 +453,80 @@ def _executor_configured(settings: Any) -> bool:
         return False
 
 
+def _int(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _aware(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+
+
+def _promote_record(conn: sqlite3.Connection, symbols: set[str]) -> PromoteObservation:
+    """`alert_state` の写しの結果を読む。無ければ ``NONE``、壊れている・未知の版は
+    ``UNKNOWN`` (どちらも status を落とさない)。固定語・数・時刻だけを取り出す。"""
+    base = PromoteObservation(PromoteState.ENABLED)
+    try:
+        row = conn.execute("SELECT value FROM alert_state WHERE key=?",
+                           (alert_state.HISTORY_PROMOTE_STATE_KEY,)).fetchone()
+    except sqlite3.Error:
+        return replace(base, record=PromoteRecord.UNKNOWN)
+    if row is None:
+        return base
+    unknown = replace(base, record=PromoteRecord.UNKNOWN)
+    try:
+        data = json.loads(row[0])
+    except (TypeError, ValueError, RecursionError):
+        return unknown
+    if (not isinstance(data, dict) or data.get("version") != 1
+            or type(data.get("version")) is not int):
+        return unknown
+    last_run = _aware(data.get("last_run_at"))
+    last_ok_raw = data.get("last_ok_at")
+    last_ok = None if last_ok_raw is None else _aware(last_ok_raw)
+    raw_pairs = data.get("pairs")
+    if last_run is None or (last_ok_raw is not None and last_ok is None) or not isinstance(
+            raw_pairs, dict):
+        return unknown
+    pairs = []
+    for symbol in sorted(raw_pairs):
+        item = raw_pairs[symbol]
+        if symbol not in symbols:
+            continue
+        if not isinstance(item, dict) or item.get("result") not in _PROMOTE_RESULTS:
+            return unknown
+        reason, last_bar_raw = item.get("reason"), item.get("last_bar")
+        counts = [_int(item.get(k)) for k in ("inserted", "held_blocks", "mismatched")]
+        last_bar = None if last_bar_raw is None else _aware(last_bar_raw)
+        if (None in counts or (last_bar_raw is not None and last_bar is None)
+                or (reason is not None and not (isinstance(reason, str)
+                                                and _FIXED_WORD.match(reason)))):
+            return unknown
+        pairs.append(PromotePair(symbol, item["result"], reason, *counts, last_bar))
+    return PromoteObservation(PromoteState.ENABLED, None, PromoteRecord.OK, last_run, last_ok,
+                              tuple(pairs))
+
+
+def _promote_observation(conn: sqlite3.Connection, settings: Any, auto: bool | None
+                         ) -> PromoteObservation:
+    """取引 pair の写しの状態。設定で無効・条件外なら理由だけ (記録は読まない)。"""
+    if auto is False:
+        return PromoteObservation(PromoteState.DISABLED, "auto_enabled_false")
+    try:
+        primary = settings.datafeed.primary
+        symbols = set(settings.pairs)
+    except Exception:  # noqa: BLE001 - the observation alone is lost
+        return PromoteObservation(PromoteState.ENABLED, None, PromoteRecord.UNKNOWN)
+    if primary != "mt5":
+        return PromoteObservation(PromoteState.OUT_OF_SCOPE, "datafeed_primary_not_mt5")
+    return _promote_record(conn, symbols)
+
+
 def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
                   now: datetime, lock_state: str = "unknown") -> HistorySync:
     """同期の永続表を最小列だけ読む。読取専用接続で、表が無ければ not_initialized。"""
@@ -423,13 +541,12 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
                   lookback_days=lookback, executor_unsupported=executor)
     if source != "mt5":
         return HistorySync(SyncState.NOT_APPLICABLE, **common, effective_reason="source_not_mt5")
-    # 自動の取得は worker (段 3) が担う。worker も計測も受入も無い間は常に実効無効。
-    reason = "auto_disabled" if auto is False else "measurement_not_accepted"
     try:
         present = _tables(conn)
         needed = {"history_sync_runs", "history_sync_series_state", "history_sync_gaps"}
         if not needed <= present:
-            return HistorySync(SyncState.NOT_INITIALIZED, **common, effective_reason=reason,
+            return HistorySync(SyncState.NOT_INITIALIZED, **common,
+                               promote=_promote_observation(conn, settings, auto),
                                next_actions=(NextAction.RESTART_TO_INTRODUCE_SYNC_SCHEMA,))
         where = "WHERE source=? AND interval=?"
         params = (source, interval)
@@ -474,8 +591,7 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
                 f"SELECT COUNT(*) FROM history_conflicts {where} AND state='open'",
                 params).fetchone()[0])
     except Exception:  # noqa: BLE001 - this block alone becomes unavailable
-        return HistorySync(SyncState.UNAVAILABLE, **common, reason_code=ReasonCode.SYNC_QUERY_FAILED,
-                           effective_reason=reason)
+        return HistorySync(SyncState.UNAVAILABLE, **common, reason_code=ReasonCode.SYNC_QUERY_FAILED)
     last_run = None if last is None else _sync_run(last)
     primary_open = bool(gap_counts["primary_exact"] or gap_counts["unprocessed"])
     if last_run is None:
@@ -494,11 +610,22 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
     else:
         state = SyncState.ATTENTION
     observed = HistorySync(
-        state, **common, effective_reason=reason, last_run=last_run,
+        state, **common, promote=_promote_observation(conn, settings, auto), last_run=last_run,
         last_success=None if success is None else _sync_run(success), series=series,
         open_gaps=tuple(gap_counts.items()), expired_days=_count(expired), suspected=suspected,
         open_conflicts=conflicts)
     return replace(observed, next_actions=_sync_next(observed))
+
+
+def _evaluated_until(health: hh.HistoryHealth, dataset: Any
+                     ) -> tuple[datetime | None, int | None]:
+    """評価した最後の足 (全 pair のうち最も古い最新確定足) と、検査時点での遅れ (暦日)。
+    どれかの pair に確定足が無ければ決められない。"""
+    bars = [p.latest_confirmed for p in health.pairs]
+    if not bars or any(b is None for b in bars):
+        return None, None
+    oldest = min(bars)
+    return oldest, max(0, (health.checked_at - (oldest + dataset.width)).days)
 
 
 def unavailable(now: datetime, reason: ReasonCode) -> HistoryStatus:
@@ -561,12 +688,14 @@ def collect(root: Path, settings: Any, conn: sqlite3.Connection | None, tz: str,
         except Exception:  # noqa: BLE001 - one section must not hide the others
             observed = HistorySync(SyncState.UNAVAILABLE, now, reason_code=ReasonCode.SYNC_QUERY_FAILED,
                                source=dataset.source, base_interval=dataset.base_interval)
+        evaluated_bar, days_behind = _evaluated_until(health, dataset)
         return HistoryStatus(now, EvaluationHistory(
             state, ReasonCode.HISTORY_CHECK_UNAVAILABLE if state is State.UNAVAILABLE else None,
             reasons, dataset.source, dataset.base_interval, health.checked_at,
             health.holdout_start, health.holdout_end, hh.GUARD_VERSION, hh.CALENDAR_VERSION,
             hh.threshold_snapshot(), pairs, dataset.width.total_seconds() / 60,
-            _no_bars_info(root, health, load_error), references, _next_actions(state)), observed)
+            _no_bars_info(root, health, load_error), references, _next_actions(state),
+            evaluated_bar, days_behind), observed)
     except Exception:  # noqa: BLE001 - the block alone becomes unavailable
         return unavailable(now, ReasonCode.HISTORY_CHECK_UNAVAILABLE)
 
@@ -582,11 +711,11 @@ _NEXT_TEXT = {
         "daemon を再起動して同期の schema を導入し、`afx status` を再実行",
     NextAction.STOP_DAEMON_THEN_SYNC:
         "daemon を止めて `afx history sync` を実行 (停止中は kill switch の監視も止まります。"
-        "自動同期はまだありません)、その後 `afx status`",
+        "参照銘柄は手動の同期だけで取ります)、その後 `afx status`",
     NextAction.LIST_GAPS:
         "`afx history gaps list` で範囲を確認 (自動修復の予定はありません)",
     NextAction.UPDATE_BRIDGE:
-        "bridge を更新し、前提成立後に daemon の自動自己計測を待つ (取得は停止中)",
+        "bridge を更新し、daemon を止めて `afx history sync` を再実行 (取得は停止中)",
     NextAction.CHECK_COMPLETION_PENDING:
         "完了証拠を確認できるまで取得を停止し、bridge の保守復旧手順を確認",
     NextAction.LIST_CONFLICTS:
@@ -638,6 +767,31 @@ def _suspect_text(item: SuspectedDay) -> str:
     return f"    {item.symbol} {item.day}{missing}" + (f" {detail}" if detail else "")
 
 
+def _promote_lines(promote: PromoteObservation | None, tz: str) -> list[str]:
+    head = "  trading pairs: auto copy of ingested bars"
+    if promote is None:
+        return [f"{head} unknown"]
+    if promote.state is PromoteState.DISABLED:
+        return [f"{head} disabled (backtest.history_sync.auto_enabled=false)"]
+    if promote.state is PromoteState.OUT_OF_SCOPE:
+        return [f"{head} not applicable (datafeed.primary is not mt5)"]
+    if promote.record is PromoteRecord.NONE:
+        return [f"{head} enabled; no record yet"]
+    if promote.record is PromoteRecord.UNKNOWN:
+        return [f"{head} enabled; the last result is unreadable"]
+    lines = [f"{head} enabled; last run {_shown(promote.last_run_at, tz)} "
+             f"(last ok {_shown(promote.last_ok_at, tz)})"]
+    for item in promote.pairs:
+        cause = "" if item.reason is None else f" ({item.reason})"
+        lines.append(f"    {item.symbol}: {item.result}{cause} last bar {_shown(item.last_bar, tz)} "
+                     f"inserted={item.inserted} held={item.held_blocks}")
+    mismatched = sum(item.mismatched for item in promote.pairs)
+    if mismatched:
+        lines.append(f"    既にある足と違う: {mismatched} 本 "
+                     "(`afx history sync` が取り直して照合・記録します)")
+    return lines
+
+
 def render_sync(sync: HistorySync | str, tz: str) -> tuple[str, ...]:
     """同期の観測を並べる。固定語と件数・時刻だけで、自由な文字列・URL は出さない。"""
     if not isinstance(sync, HistorySync):
@@ -658,12 +812,9 @@ def render_sync(sync: HistorySync | str, tz: str) -> tuple[str, ...]:
     if sync.state not in (SyncState.NOT_APPLICABLE, SyncState.NOT_INITIALIZED,
                           SyncState.UNAVAILABLE):
         lines.append(f"  {SYNC_SCOPE_NOTE}")
-    if sync.state is not SyncState.NOT_APPLICABLE:
-        cfg = ("unknown" if sync.auto_enabled is None else
-               f"auto_enabled={'true' if sync.auto_enabled else 'false'} "
-               f"lookback_days={sync.lookback_days}")
-        lines.append(f"  config: {cfg}; effective: disabled ({sync.effective_reason}); "
-                     f"self-measurement: {sync.measurement}; worker: {sync.worker}")
+    if sync.state not in (SyncState.NOT_APPLICABLE, SyncState.UNAVAILABLE):
+        lines += _promote_lines(sync.promote, tz)
+        lines.append(f"  {REFERENCE_SYNC_LINE}")
     if sync.state in (SyncState.OK, SyncState.NEVER_RUN, SyncState.RUNNING, SyncState.DEFERRED,
                       SyncState.ATTENTION):
         lines.append(_sync_run_line("last run", sync.last_run, tz))
@@ -712,6 +863,8 @@ def render(status: HistoryStatus, tz: str) -> tuple[str, ...]:
                 *(f"  next: {_NEXT_TEXT[a]}" for a in h.next_actions or _next_actions(h.state)))
     lines = [f"evaluation history: {_STATE_SHOWN.get(h.state, h.state.value)}" + (f" ({','.join(h.reasons)})" if len(h.reasons) > 1 else ""),
              f"  dataset: {h.source} {h.base_interval}  checked at {_shown(h.checked_at, tz)}",
+             *([f"  評価は {_shown(h.evaluated_bar, tz)} の足まで ({h.days_behind} 日遅れ)"]
+               if h.evaluated_bar is not None else []),
              f"  rules: guard v{h.guard_version} calendar {h.calendar_version} thresholds "
              f"{h.thresholds}"]
     if h.reason_code is not None:

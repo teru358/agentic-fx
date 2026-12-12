@@ -3420,7 +3420,8 @@ def _store_reevaluation(conn, snapshot: _Snapshot, verdict, rows: list, *, setti
             "holdout": verdict.holdout_metrics or {},
             "run_ids": run_ids,
             "history_epoch": snapshot.history_epoch,
-            "eval_now": holdout._normalize_now(now, dataset.base_interval).isoformat(),
+            "eval_now": holdout._normalize_now(
+                verdict.eval_now or now, dataset.base_interval).isoformat(),
             "reevaluates_approval_id": snapshot.previous_id,
             "basis_decision_id": snapshot.decision_id,
             "deploy_generation": list(snapshot.deploy_generation),
