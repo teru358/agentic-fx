@@ -58,6 +58,13 @@ APPROVAL_OUTCOMES = frozenset({
     "reevaluation_confirmed", "rejected", history_reasons.OUTCOME,
 })
 
+# still_pending に付ける reason の全語。操作 API が結果へ載せてよい語はこれだけ
+# (自由文を外へ出さない)。ApprovalOutcome(outcome="still_pending") の reason と一致させる。
+STILL_PENDING_REASONS = frozenset({
+    "candidate_missing", "hash_mismatch", "snapshot_invalid", "reverify_failed",
+    "reevaluation_retry_unsupported",
+})
+
 REEVALUATION_ORIGIN = "reevaluation"
 
 

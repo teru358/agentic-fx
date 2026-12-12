@@ -2518,11 +2518,26 @@ class OpsService:
                     result = {"approval_id": approval_id, "outcome": outcome.outcome,
                               "status": outcome.status}
                     if (outcome.reason in ("reevaluation_stale", base_identity.BASE_CHANGED)
-                            or outcome.reason in history_reasons.REASONS):
+                            or outcome.reason in history_reasons.REASONS
+                            or (outcome.outcome == "still_pending"
+                                and outcome.reason in switch.STILL_PENDING_REASONS)):
                         result["reason"] = outcome.reason
             except switch.PluginBusyError:
                 raise OpsError(ErrorCode.UNAVAILABLE if self.stop_event.is_set()
                                else ErrorCode.PLUGIN_BUSY) from None
+            except switch.UnresolvedJournalError as exc:
+                # 未終端の切替・配備操作が決定を止めた。利用者が解ける状態なので、例外文
+                # (plugin 名・op_id を含む) は載せず、行の実際の状態と固定語だけを返す。
+                row = self._decide_conn.execute(
+                    "SELECT status FROM approval_requests WHERE id=?",
+                    (approval_id,)).fetchone()
+                status = row["status"] if row is not None else "pending"
+                raise _DecisionOutcome(ErrorCode.INVALID_STATE, {
+                    "approval_id": approval_id,
+                    "outcome": "still_pending" if status == "pending" else "already_decided",
+                    "status": status,
+                    "reason": ("open_deploy_op" if isinstance(exc, switch.OpenDeployOpError)
+                               else "unresolved_journal")}) from None
             except switch.ApprovalKindUnsupported:
                 raise OpsError(ErrorCode.UNSUPPORTED_KIND) from None
             except switch.ApprovalPayloadChanged:

@@ -576,8 +576,8 @@ def _runner_check_result(settings, *, which: str) -> CheckResult:
 
 
 def _non_interactive_record(settings, price: CheckResult, trade: CheckResult,
-                            improve: CheckResult) -> SetupRecord:
-    return SetupRecord({
+                            improve: CheckResult, *, daemon: bool | None = None) -> SetupRecord:
+    record = SetupRecord({
         "version": 1,
         "completed_at": datetime.now(timezone.utc).isoformat(),
         "mode": "non-interactive",
@@ -595,6 +595,9 @@ def _non_interactive_record(settings, price: CheckResult, trade: CheckResult,
         "start": {"result": "skipped"},
         "unit": "not_installed",
     })
+    if daemon is not None:
+        record.data["daemon"] = daemon
+    return record
 
 
 class _NotRegularFile(Exception):
@@ -712,8 +715,11 @@ def run_init(root: Path, *, config_file: Path | None = None) -> int:
         trade_result = _runner_check_result(settings, which="trade")
         improve_result = _runner_check_result(settings, which="improve")
 
-        write_setup_record(root, _non_interactive_record(settings, price_result,
-                                                          trade_result, improve_result))
+        previous = read_setup_record(root)
+        kept = (previous.record.data.get("daemon") if previous.state == "ok" else None)
+        write_setup_record(root, _non_interactive_record(
+            settings, price_result, trade_result, improve_result,
+            daemon=kept if isinstance(kept, bool) else None))
         store = _state_store(root)
         store.update(initialized=True)
 
@@ -2550,8 +2556,9 @@ def splash_footer(app: App, *, daemon: bool) -> str:
     API が使えないと承認と保護の回復の手段が無いので、どちらの起動でも `afx ctl` は
     案内せず、直す先を示す。"""
     if not isinstance(app.api, ApiRuntime):
-        return ("操作 API は使えません。承認と保護の回復はできません。"
+        text = ("操作 API は使えません。承認と保護の回復はできません。"
                 "`api.enabled` か logs/activity.log の理由を直して再起動してください")
+        return text if daemon else text + "。終了は Ctrl-C"
     if daemon:
         return "操作は `afx ctl`、停止・起動は systemctl --user"
     return "help で一覧。終了は Ctrl-C"

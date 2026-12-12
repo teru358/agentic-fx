@@ -161,6 +161,40 @@ def test_init_writes_a_valid_non_interactive_confirmation_record(tmp_path):
     assert saved.record.data["llm_improve"]["result"] == "unverified"
 
 
+def _record_with_daemon(root, value):
+    saved = read_setup_record(root)
+    data = dict(saved.record.data)
+    data["daemon"] = value
+    from agentic_fx.store.setup_record import SetupRecord, write_setup_record
+    write_setup_record(root, SetupRecord(data))
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_second_non_interactive_init_keeps_the_recorded_start_choice(tmp_path, value):
+    _example(tmp_path)
+    assert run_init(tmp_path) == 0
+    _record_with_daemon(tmp_path, value)
+    assert run_init(tmp_path) == 0
+    assert read_setup_record(tmp_path).record.data["daemon"] is value
+
+
+def test_a_non_interactive_init_without_a_record_leaves_the_start_choice_out(tmp_path):
+    _example(tmp_path)
+    assert run_init(tmp_path) == 0
+    assert "daemon" not in read_setup_record(tmp_path).record.data
+
+
+@pytest.mark.parametrize("content", ["{not json", '{"version": 1, "daemon": true}'])
+def test_a_non_interactive_init_over_an_unreadable_record_leaves_the_start_choice_out(
+        tmp_path, content):
+    _example(tmp_path)
+    assert run_init(tmp_path) == 0
+    path = tmp_path / "data" / "state" / "setup.json"
+    path.write_text(content, encoding="utf-8")
+    assert run_init(tmp_path) == 0
+    assert "daemon" not in read_setup_record(tmp_path).record.data
+
+
 def test_init_removes_its_marker_after_a_successful_commit(tmp_path):
     _example(tmp_path)
     assert run_init(tmp_path) == 0

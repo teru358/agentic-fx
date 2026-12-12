@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -152,6 +153,118 @@ def test_the_lane_turns_each_switch_outcome_into_one_job_result(ops_env, monkeyp
     events = [json.loads(r["fields_json"]) for r in ops_env.conn.execute(
         "SELECT fields_json FROM ops_events WHERE code='approval_state_changed'")]
     assert [e["state"] for e in events] == ([] if event_state is None else [event_state])
+
+
+_STILL_PENDING_REASONS = ("candidate_missing", "hash_mismatch", "snapshot_invalid",
+                          "reverify_failed", "reevaluation_retry_unsupported")
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("reason", _STILL_PENDING_REASONS)
+def test_a_decision_held_pending_carries_its_fixed_reason(ops_env, monkeypatch, kind, reason):
+    from agentic_fx.plugin import switch
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    held = _outcome(outcome="still_pending", status="pending", target=None, reason=reason)
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "retry_approval",
+                        lambda *a, **kw: held)
+
+    reply = getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["state"] == "failed"
+    assert job["result"]["reason"] == reason
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("reason", ["free text with /home/user/secret", "unknown_word", None])
+def test_a_decision_held_pending_never_carries_a_word_outside_the_set(
+        ops_env, monkeypatch, kind, reason):
+    from agentic_fx.plugin import switch
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    held = _outcome(outcome="still_pending", status="pending", target=None, reason=reason)
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "retry_approval",
+                        lambda *a, **kw: held)
+
+    reply = getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert "reason" not in job["result"]
+
+
+def test_the_set_of_carried_reasons_is_every_reason_switch_gives_a_pending_outcome():
+    """switch が still_pending に付ける reason の全数と、API に載せてよい集合が一致する。"""
+    import ast
+    from agentic_fx.plugin import switch
+    tree = ast.parse(Path(switch.__file__).read_text(encoding="utf-8"))
+    found = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ApprovalOutcome"):
+            continue
+        keywords = {k.arg: k.value for k in node.keywords}
+        outcome = keywords.get("outcome")
+        if isinstance(outcome, ast.Constant) and outcome.value == "still_pending":
+            reason = keywords["reason"]
+            assert isinstance(reason, ast.Constant)
+            found.add(reason.value)
+    assert found == set(_STILL_PENDING_REASONS)
+    assert switch.STILL_PENDING_REASONS == frozenset(_STILL_PENDING_REASONS)
+
+
+_BLOCKERS = [("unresolved_journal", "UnresolvedJournalError"),
+             ("open_deploy_op", "OpenDeployOpError")]
+_DECISION_FUNCTIONS = {"approve": "approve_candidate", "retry": "retry_approval",
+                       "reject": "reject_candidate"}
+
+
+def _blocked(monkeypatch, kind, error_name, *, then=None):
+    from agentic_fx.plugin import switch
+
+    def blocked(*_args, **_kwargs):
+        if then is not None:
+            then()
+        raise getattr(switch, error_name)("plugin 'sma' op_id=9 /home/user/secret")
+
+    monkeypatch.setattr(switch, _DECISION_FUNCTIONS[kind], blocked)
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry", "reject"])
+@pytest.mark.parametrize("reason,error_name", _BLOCKERS)
+def test_a_decision_stopped_by_an_open_operation_is_invalid_state_with_a_fixed_reason(
+        ops_env, monkeypatch, kind, reason, error_name):
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    _blocked(monkeypatch, kind, error_name)
+
+    reply = (service.reject(APPROVER, approval_id, "x") if kind == "reject"
+             else getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id)))
+    job = wait_job(service, reply["job_id"])
+
+    assert (job["state"], job["result_code"]) == ("failed", "invalid_state")
+    assert job["result"] == {"approval_id": approval_id, "outcome": "still_pending",
+                             "status": "pending", "reason": reason}
+    assert "secret" not in json.dumps(job)
+    assert ops_env.approval(approval_id)["status"] == "pending"
+    terminals = [r["result_code"] for r in ops_env.ops_rows() if r["phase"] != "accepted"]
+    assert "invalid_state" in terminals and "internal" not in terminals
+
+
+def test_a_blocked_decision_reports_the_rows_real_status_not_a_guess(ops_env, monkeypatch):
+    from agentic_fx.store import approvals
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    _blocked(monkeypatch, "retry", "UnresolvedJournalError",
+             then=lambda: approvals.apply_decision(
+                 ops_env.conn, approval_id, "approved", decided_by="competitor",
+                 now=ops_env.wall(), commit=True))
+
+    reply = service.retry(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["result"]["status"] == "approved"
+    assert job["result"]["outcome"] == "already_decided"
+    assert job["result"]["reason"] == "unresolved_journal"
 
 
 @pytest.mark.parametrize("kind", ["approve", "reject"])

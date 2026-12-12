@@ -1050,6 +1050,39 @@ _BLOCKED_OUTCOME_TEXT = {
 }
 
 
+# still_pending で止まった理由 (固定語) の原因と次の操作。集合に無い語には何も足さない。
+_STILL_PENDING_TEXT = {
+    "candidate_missing": ("候補のディレクトリが見つかりません",
+                          "候補を保存して submit し直してください"),
+    "hash_mismatch": ("候補の内容が依頼時から変わっています",
+                      "候補を保存して submit し直してください"),
+    "snapshot_invalid": ("候補の検査に失敗しました",
+                         "`plugins/{name}` の候補と版を確認してください"),
+    "reverify_failed": ("切替後の再検証に失敗しました",
+                        "`plugins/{name}` の候補と版を確認してください"),
+    "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
+                                       "`afx plugin reevaluate` か approve を使ってください"),
+    "unresolved_journal": ("同じ plugin に未終端の切替があります",
+                           "`afx ctl approval list` の「未終端の切替ジャーナル」で対象の "
+                           "approval を確かめ、`afx ctl --as approver approval retry "
+                           "<approval_id>` で収束させてください"),
+    "open_deploy_op": ("未完の配備操作があります",
+                       "daemon の起動時 reconcile を待つか、同じ指定で CLI を再実行して "
+                       "その操作を終端させてから、やり直してください"),
+}
+
+
+def _still_pending_line(result: dict, name: str | None) -> str | None:
+    if result.get("outcome") not in ("still_pending", "already_decided"):
+        return None
+    reason = result.get("reason")
+    entry = _STILL_PENDING_TEXT.get(reason) if isinstance(reason, str) else None
+    if entry is None:
+        return None
+    cause, step = entry
+    return f"原因: {cause} ({reason})。{step.format(name=name or '<name>')}"
+
+
 def format_approval_detail(data: dict) -> str:
     tz = _tz_of(data)
     # in_sample / holdout の行は対話シェルの承認詳細と同じ renderer を使う。
@@ -1797,6 +1830,12 @@ class Runner:
                 blocked = _BLOCKED_OUTCOME_TEXT.get(result.get("outcome"))
                 if blocked is not None:
                     tail += "\n" + blocked.format(name=name or "<name>")
+            held = _still_pending_line(result, name)
+            if held is not None:
+                tail += "\n" + held
+            if kind == "reject" and held is not None:
+                raise ClientError(RC_FAILED, f"approval #{approval_id} を却下できませんでした "
+                                  f"(status={status} outcome={outcome})" + tail)
             if kind == "retry" and result:
                 raise ClientError(RC_FAILED, f"approval #{approval_id} の再試行は完了しませんでした "
                                   f"(status={status} outcome={outcome})" + tail)

@@ -169,6 +169,17 @@ def test_a_rejection_blocked_by_an_open_journal_fails_and_changes_nothing(fx, op
     assert "reevaluation_rejected" not in _activity_events(ops_env)
 
 
+@pytest.mark.parametrize("kind,reason", [("approve", "unresolved_journal"),
+                                         ("retry", "reevaluation_retry_unsupported")])
+def test_an_open_journal_blocks_a_reevaluation_approve_and_retry_is_refused_first(
+        fx, ops_env, kind, reason):
+    insert_journal(ops_env, fx.basis, NAME, "symlink", fx.target, phase="switched")
+    job = _run(ops_env, ops_env.service(), kind, fx.approval_id)
+    assert (job["state"], job["result_code"]) == ("failed", "invalid_state")
+    assert job["result"]["reason"] == reason
+    assert fx.row()["status"] == "pending"
+
+
 @pytest.mark.parametrize("kind", ["approve", "reject"])
 def test_a_stale_request_ends_as_invalidated_for_both_decisions(fx, ops_env, kind):
     fx.stale()

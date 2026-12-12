@@ -28,7 +28,7 @@ def _running():
     (_running(), True, "操作は `afx ctl`、停止・起動は systemctl --user"),
     (_running(), False, "help で一覧。終了は Ctrl-C"),
     (None, True, API_UNAVAILABLE),
-    (None, False, API_UNAVAILABLE),
+    (None, False, API_UNAVAILABLE + "。終了は Ctrl-C"),
 ])
 def test_the_last_line_follows_the_start_kind_and_the_api(api, daemon, expected):
     line = splash_footer(_app(api), daemon=daemon)
