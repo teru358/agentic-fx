@@ -11,7 +11,8 @@ mode:
   plain              何も足さない
   slow_ask           `ask` が 2 秒かかる (命令の実行中の停止要求を見る)
   mission_ignores_stop  本物の ask の経路 (_SupervisorAsk → supervisor) を通り、Mission の
-                     側 (TradeLoop.ask_once) だけが停止要求を無視して 4 秒かかる
+                     側 (TradeLoop.ask_once) だけが停止要求を無視し、停止処理が supervisor の停止に
+                     入るまで返らない (入らなければ 30 秒で返る)
   int_in_splash      起動画面を出す途中で自分に SIGINT (起動画面・診断 thread より前に届く形)
   int_after_threads  listener を開いた直後に自分に SIGINT (各 thread の起動より後)
   int_in_close       app.close の中で自分に SIGINT (停止処理の途中の 2 回目)
@@ -95,7 +96,10 @@ def main() -> int:
 
             def mission_ask_once(self, question):
                 note("mission_ask_started")
-                time.sleep(4.0)
+                end = time.monotonic() + 30.0
+                while (time.monotonic() < end and "supervisor_shutdown"
+                       not in events.read_text(encoding="utf-8").splitlines()):
+                    time.sleep(0.05)
                 note("mission_ask_returned")
                 return "late-answer"
             TradeLoop.ask_once = mission_ask_once
