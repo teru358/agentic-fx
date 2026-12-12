@@ -43,7 +43,7 @@ datafeed:
   context_timeframes: []             # 参考足。発注判断の足ではない。判断足を含めない (表示のみ、強制ではない)。tool 呼出しごとに primary へ要求が出得る
   context_daily_call_budget: 1000    # market tool (get_ohlcv/get_indicators) の起動回数の 1 日 (UTC) あたり警告閾値 (観測ベース、代表的なフル稼働日の実測後に再調整)。超えると activity に WARNING を 1 回書くだけで拒否はしない。プロセス再起動で当日カウンタは 0 に戻る。null で警告無効
   watch_symbols: []           # 参照銘柄 (MT5 の raw 名。例 JP225)。取引不可・分析専用で pair enum には入らない。非空には primary: mt5 が必須。`afx init` の段 3 で bridge の一覧から選べる。bridge に無い名前は `afx check` が warning にする
-  cache_retention_days: 30    # ohlcv_cache の保持期間 (日)。intervals の構成が要求する最小日数を下回ると起動拒否 (プラン9 Task16)
+  cache_retention_days: 90    # ohlcv_cache の保持期間 (日)。intervals の構成が要求する最小日数を下回ると起動拒否 (プラン9 Task16)。取り込み済みの 1 分足を評価用履歴へ写す処理の材料もこの期間だけ残る
   # retention: {yfinance: {1m: "2d", 1h: "30d"}}  # source ごとの保持。cache_retention_days とは併用不可
 
 runner:
@@ -75,7 +75,7 @@ backtest:                      # コア所有 (§6) — holdout_months の変更
   initial_balance: 1000000
   eval_source: "none"          # [init] 評価用 history source。MT5 bridge をつなげたら "mt5"
   base_interval: "1m"          # [init] バックテスト基底足。1m/5m/15m。ライブの datafeed.intervals とは別軸
-  history_sync: {auto_enabled: true, lookback_days: 7}  # 評価用履歴の同期 (eval_source: mt5 のときだけ働く。省略時はこの既定値)。auto_enabled=false で daemon の自動取得だけを止める (手動の afx history sync は常に使える。自動取得は取得前提の受入・自己計測を満たした環境だけで動く)。lookback_days は手動同期の後ろ窓の日数 (始端は E - lookback_days 日、2〜31)
+  history_sync: {auto_enabled: true, lookback_days: 7}  # 評価用履歴の同期 (eval_source: mt5 のときだけ働く。省略時はこの既定値)。auto_enabled=false で、daemon が取り込み済みの 1 分足を履歴へ写す処理 (取引 pair、価格源が mt5 のとき) だけを止める (手動の afx history sync は常に使える。参照銘柄は手動のみ)。lookback_days は手動同期の後ろ窓の日数 (始端は E - lookback_days 日、2〜31)
 
 econ:                          # 経済指標の回避帯。省略可 (省略時は下の既定値)
   window:

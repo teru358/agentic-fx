@@ -121,17 +121,30 @@ def test_a_full_series_is_ready_with_exact_counts():
     assert health.missing_days == () and health.worst_day[1] == 0
 
 
-def test_stale_is_open_time_since_the_latest_confirmed_bar_beyond_24h():
+def test_stale_is_wall_time_since_the_latest_confirmed_bar_beyond_14_days():
     present = _times(*WIN)
-    # 24 開場時間ちょうど (T = latest 足の終端 + 24h、平日内) は合格、1 秒超過で stale
+    # 14 暦日ちょうどは合格、1 秒超過で stale (実時刻で数え、週末を除かない)
     latest = datetime(2026, 11, 3, 6, 0, tzinfo=UTC)
-    now = latest + W + timedelta(hours=24)
-    exact = _pair(present, latest=latest, now=now + timedelta(0), window=WIN)
-    assert HISTORY_STALE not in exact.reasons
+    now = latest + W + timedelta(days=hh.STALE_MAX_DAYS)
+    exact = _pair(present, latest=latest, now=now, window=WIN)
+    assert HISTORY_STALE not in exact.reasons and exact.wall_gap == timedelta(days=14)
     over = _pair(present, latest=latest, now=now + timedelta(seconds=1))
     assert HISTORY_STALE in over.reasons
-    assert over.open_gap > timedelta(hours=24)
-    assert over.wall_gap == over.open_gap
+    assert over.wall_gap > timedelta(days=14)
+
+
+def test_the_wall_clock_decides_staleness_and_the_given_time_decides_the_window():
+    present = _times(*WIN)
+    latest = present[-1]
+    eval_now = latest + W + GRACE
+    late = latest + W + timedelta(days=14, seconds=1)
+    assert HISTORY_STALE in assess_pair(
+        "USDJPY", window_start=WIN[0], window_end=WIN[1], now=eval_now, wall_now=late,
+        width=W, grace=GRACE, present_times=present, latest_confirmed=latest).reasons
+    assert HISTORY_STALE not in assess_pair(
+        "USDJPY", window_start=WIN[0], window_end=WIN[1], now=eval_now,
+        wall_now=latest + W + timedelta(days=14), width=W, grace=GRACE,
+        present_times=present, latest_confirmed=latest).reasons
 
 
 def test_stale_ignores_weekend_and_known_holiday_hours():
@@ -252,7 +265,7 @@ def test_healthy_db_is_ready_and_window_follows_holdout_boundary(tmp_path):
 
 def test_a_stopped_update_is_stale_and_gap(tmp_path):
     conn = _conn(tmp_path)
-    _fill_db(conn, until=datetime(2026, 11, 4, tzinfo=UTC))
+    _fill_db(conn, until=datetime(2026, 10, 20, tzinfo=UTC))
     r = _check(conn)
     assert r.verdict == HISTORY_STALE
     assert r.reasons == (HISTORY_STALE, HISTORY_GAP)
@@ -276,32 +289,32 @@ def test_rows_of_other_source_interval_offgrid_and_unconfirmed_are_not_counted(t
 
 def test_other_source_and_interval_rows_fill_no_hole_and_make_nothing_fresh(tmp_path):
     conn = _conn(tmp_path)
-    _fill_db(conn, until=datetime(2026, 11, 4, tzinfo=UTC))
+    _fill_db(conn, until=datetime(2026, 10, 20, tzinfo=UTC))
     later = _times(datetime(2026, 11, 4, tzinfo=UTC), datetime(2026, 11, 10, 6, 0, tzinfo=UTC))
     _insert(conn, "USDJPY", later, source="dukascopy")
     _insert(conn, "USDJPY", later, interval="1m")
     r = _check(conn)
     p = r.pairs[0]
     assert HISTORY_STALE in r.reasons and HISTORY_GAP in r.reasons
-    assert p.latest_confirmed < datetime(2026, 11, 5, tzinfo=UTC)
-    assert p.market_present < p.market_expected - 1000
+    assert p.latest_confirmed < datetime(2026, 10, 21, tzinfo=UTC)
+    assert p.market_present < p.market_expected
 
 
 def test_stale_series_with_newer_off_grid_row_is_not_fresh(tmp_path):
     conn = _conn(tmp_path)
-    _fill_db(conn, until=datetime(2026, 11, 4, tzinfo=UTC))
+    _fill_db(conn, until=datetime(2026, 10, 20, tzinfo=UTC))
     conn.execute("INSERT INTO ohlcv_history VALUES ('USDJPY','5m',?,1,1,1,1,1,'mt5',NULL)",
                  (datetime(2026, 11, 10, 5, 52, 30, tzinfo=UTC).isoformat(),))
     conn.commit()
     r = _check(conn)
     assert HISTORY_STALE in r.reasons
-    assert r.pairs[0].latest_confirmed < datetime(2026, 11, 5, tzinfo=UTC)
+    assert r.pairs[0].latest_confirmed < datetime(2026, 10, 21, tzinfo=UTC)
 
 
 def test_every_primary_pair_must_pass_and_reasons_are_kept_per_pair(tmp_path):
     conn = _conn(tmp_path)
-    _fill_db(conn, "USDJPY")
-    _fill_db(conn, "EURUSD", until=datetime(2026, 11, 4, tzinfo=UTC))
+    _fill_long(conn, "USDJPY", until=datetime(2026, 11, 10, 6, 0, tzinfo=UTC))
+    _fill_long(conn, "EURUSD", until=datetime(2026, 10, 20, tzinfo=UTC))
     r = _check(conn, ("USDJPY", "EURUSD"))
     assert r.verdict == HISTORY_STALE
     by = {p.symbol: p for p in r.pairs}
@@ -583,7 +596,7 @@ def test_evidence_has_the_agreed_shape_and_is_json_serializable(tmp_path):
     assert ev["worst_day"]["USDJPY"]["missing"] == 0
     assert ev["calendar_version"] == hh.CALENDAR_VERSION
     assert ev["threshold_snapshot"] == {
-        "stale_open_hours": 24, "min_fill_ratio": "99/100", "max_day_missing_minutes": 60}
+        "stale_max_days": 14, "min_fill_ratio": "99/100", "max_day_missing_minutes": 60}
     assert ev["no_bars_digest"] == nb.digest
 
 
@@ -606,7 +619,7 @@ def test_the_evidence_is_only_offered_under_an_operator_name():
 
 
 def test_thresholds_are_fixed_constants():
-    assert hh.STALE_OPEN_HOURS == 24
+    assert hh.STALE_MAX_DAYS == 14
     assert hh.MIN_FILL_RATIO == Fraction(99, 100)
     assert hh.MAX_DAY_MISSING == timedelta(minutes=60)
 
@@ -643,3 +656,120 @@ def test_the_open_calendar_is_computed_once_per_check_whatever_the_pair_count(tm
     three = check_history(conn, **kw)
     assert len(calls) < single * 1.5               # pair 数に比例して増えない
     assert three.pairs[0].market_expected == one.pairs[0].market_expected
+
+
+# ---- 評価時点と遅れ ---------------------------------------------------------------
+
+def _fill_long(conn, symbol="USDJPY", *, until):
+    _insert(conn, symbol, _times(datetime(2026, 8, 1, tzinfo=UTC), until))
+
+
+@pytest.mark.parametrize("days", [0, 3, 13])
+def test_a_tail_delay_within_14_days_is_ready_and_judged_at_the_evaluation_time(tmp_path, days):
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 10, 6, 0, tzinfo=UTC)
+    _fill_long(conn, until=end)
+    now = end + timedelta(days=days, seconds=140)
+    r = _check(conn, now=now)
+    assert r.verdict == HISTORY_READY and r.reasons == ()
+    assert r.checked_at == now
+    assert r.eval_now == end + GRACE                      # 最新確定足の終端 + 猶予
+    assert r.holdout_end == end
+    assert r.holdout_start == datetime(2026, 10, 10, 6, 0, tzinfo=UTC)
+
+
+def test_exactly_14_days_late_is_ready_and_one_second_more_is_stale(tmp_path):
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 10, 6, 0, tzinfo=UTC)
+    _fill_long(conn, until=end)
+    on_the_line = _check(conn, now=end + timedelta(days=14))
+    assert on_the_line.pairs[0].wall_gap == timedelta(days=14)
+    assert on_the_line.verdict == HISTORY_READY
+    over = _check(conn, now=end + timedelta(days=14, seconds=1))
+    assert over.verdict == HISTORY_STALE and over.reasons == (HISTORY_STALE,)
+
+
+def test_a_tail_delay_alone_never_makes_a_gap_but_an_inner_hole_does(tmp_path):
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 3, 6, 0, tzinfo=UTC)
+    _fill_long(conn, until=end)
+    assert _check(conn).verdict == HISTORY_READY
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= '2026-10-20T00:00:00+00:00' "
+                 "AND bar_time < '2026-10-20T06:00:00+00:00'")
+    conn.commit()
+    r = _check(conn)
+    assert r.verdict == HISTORY_GAP and r.reasons == (HISTORY_GAP,)
+
+
+def test_one_late_pair_among_fresh_ones_is_stale_and_the_others_stay_clean(tmp_path):
+    conn = _conn(tmp_path)
+    _fill_long(conn, "USDJPY", until=datetime(2026, 11, 10, 6, 0, tzinfo=UTC))
+    _fill_long(conn, "EURUSD", until=datetime(2026, 10, 22, 6, 0, tzinfo=UTC))
+    r = _check(conn, ("USDJPY", "EURUSD"))
+    by = {p.symbol: p for p in r.pairs}
+    assert r.verdict == HISTORY_STALE and r.reasons == (HISTORY_STALE,)
+    assert by["USDJPY"].reasons == () and by["EURUSD"].reasons == (HISTORY_STALE,)
+    assert r.eval_now == datetime(2026, 10, 22, 6, 0, tzinfo=UTC) + GRACE   # 最も古い pair
+
+
+def test_one_late_pair_inside_14_days_moves_the_evaluation_time_to_its_end(tmp_path):
+    conn = _conn(tmp_path)
+    _fill_long(conn, "USDJPY", until=datetime(2026, 11, 10, 6, 0, tzinfo=UTC))
+    _fill_long(conn, "EURUSD", until=datetime(2026, 11, 5, 6, 0, tzinfo=UTC))
+    r = _check(conn, ("USDJPY", "EURUSD"))
+    assert r.verdict == HISTORY_READY
+    assert r.holdout_end == datetime(2026, 11, 5, 6, 0, tzinfo=UTC)
+    assert r.pairs[0].market_expected == r.pairs[1].market_expected
+
+
+def test_no_bars_at_all_is_not_ready_and_the_evaluation_time_is_the_wall_clock(tmp_path):
+    conn = _conn(tmp_path)
+    r = _check(conn)
+    assert r.verdict == HISTORY_STALE and r.reasons == (HISTORY_STALE, HISTORY_GAP)
+    assert r.eval_now == NOW
+
+
+def test_the_evidence_period_follows_the_evaluation_time(tmp_path):
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 6, 6, 0, tzinfo=UTC)
+    _fill_long(conn, until=end)
+    ev = _check(conn).to_operator_evidence()
+    assert ev["holdout_end"] == end.isoformat() and ev["checked_at"] == NOW.isoformat()
+
+
+# ---- 最新足と同じ UTC 日の内側の穴 ---------------------------------------------------
+
+FRI_END = datetime(2026, 11, 6, 21, 0, tzinfo=UTC)
+SAT = datetime(2026, 11, 7, 8, 0, tzinfo=UTC)
+
+
+def _hole_on_the_latest_day(conn):
+    _fill_long(conn, until=FRI_END)
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= '2026-11-06T10:00:00+00:00' "
+                 "AND bar_time < '2026-11-06T12:00:00+00:00'")
+    conn.commit()
+
+
+def test_an_inner_hole_on_the_day_of_the_latest_bar_is_a_gap_once_the_wall_clock_is_past_it(
+        tmp_path):
+    conn = _conn(tmp_path)
+    _hole_on_the_latest_day(conn)
+    r = _check(conn, now=SAT)
+    assert r.eval_now == FRI_END + GRACE
+    assert r.verdict == HISTORY_GAP and r.reasons == (HISTORY_GAP,)
+    assert r.pairs[0].missing_days == ((datetime(2026, 11, 6).date(), 24),)
+
+
+def test_the_wall_clock_day_itself_is_still_not_judged_by_day(tmp_path):
+    conn = _conn(tmp_path)
+    _hole_on_the_latest_day(conn)
+    r = _check(conn, now=FRI_END + timedelta(minutes=2))
+    assert r.pairs[0].missing_days == ()
+
+
+@pytest.mark.parametrize("days", [3, 14])
+def test_a_tail_delay_alone_after_a_clean_latest_day_stays_ready(tmp_path, days):
+    conn = _conn(tmp_path)
+    _fill_long(conn, until=FRI_END)
+    r = _check(conn, now=FRI_END + timedelta(days=days))
+    assert r.verdict == HISTORY_READY and r.pairs[0].missing_days == ()

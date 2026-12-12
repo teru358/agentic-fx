@@ -109,9 +109,9 @@ def _parse_dt(value: object) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError):
         return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
 
 
 def _shape_problem(evidence: Mapping, pairs: list) -> str | None:
@@ -163,7 +163,8 @@ def verify_evidence(evidence: object, *, eval_source: object = None,
                     no_bars_path: Path) -> EvidenceCheck:
     """提出時の証跡を現在の方針と照合する。DB は測り直さない。
 
-    見るもの: 証跡の存在と形、``verdict=ready``、規則版・暦版・閾値の完全一致、
+    見るもの: 証跡の存在と形、``verdict=ready``、規則版が既知で、暦版・閾値がその版の
+    方針と完全一致すること (版 1 と版 2 を受け付ける)、
     payload の評価対象 (dataset・pair 集合) との一致、証跡の対象範囲に当たる
     無足日項目の一致。時計が進んだだけでは落ちない。
 
@@ -175,13 +176,14 @@ def verify_evidence(evidence: object, *, eval_source: object = None,
     if set(evidence) != _EVIDENCE_KEYS:
         return _invalid("evidence has an unexpected set of fields")
     version = evidence["version"]
-    if type(version) is not int or version != hh.GUARD_VERSION:
+    policy = hh.KNOWN_POLICIES.get(version) if type(version) is int else None
+    if policy is None:
         return _invalid("guard version differs")
     if evidence["verdict"] != hh.HISTORY_READY:
         return _invalid("evidence is not ready")
     if evidence["calendar_version"] != hh.CALENDAR_VERSION:
         return _invalid("calendar version differs")
-    if evidence["threshold_snapshot"] != hh.threshold_snapshot():
+    if evidence["threshold_snapshot"] != policy:
         return _invalid("thresholds differ")
     raw_dataset = evidence["dataset"]
     if not isinstance(raw_dataset, dict) or set(raw_dataset) != {"source", "base_interval"}:
@@ -225,3 +227,28 @@ def verify_evidence(evidence: object, *, eval_source: object = None,
             or stored_digest != scoped_digest(scoped)):
         return _invalid("no-bars entries in the evaluated range differ")
     return EvidenceCheck(CHECK_OK)
+
+
+def evaluated_until(evidence: object) -> "tuple[datetime, int] | None":
+    """証跡が評価した最後の足の開始時刻と、検査した時点でのその終端からの遅れ (暦日、
+    切り捨て)。表示専用で、読めなければ None。"""
+    if not isinstance(evidence, Mapping):
+        return None
+    bars = evidence.get("latest_confirmed_bar")
+    dataset = evidence.get("dataset")
+    checked = _parse_dt(evidence.get("checked_at"))
+    if not isinstance(bars, Mapping) or not bars or checked is None or not isinstance(
+            dataset, Mapping):
+        return None
+    try:
+        width = HistoryDataset(dataset["source"], dataset["base_interval"]).width
+    except (DatasetError, TypeError, KeyError):
+        return None
+    parsed = [_parse_dt(v) for v in bars.values()]
+    if any(p is None for p in parsed):
+        return None
+    oldest = min(parsed)
+    try:
+        return oldest, max(0, (checked - (oldest + width)).days)
+    except OverflowError:
+        return None

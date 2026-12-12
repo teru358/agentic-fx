@@ -511,6 +511,8 @@ class HistoryGuardFake:
         self.verdict = hh.HISTORY_READY
         self.calls: list[dict] = []
         self.error: Exception | None = None
+        # 評価時点を実時刻よりこれだけ前にする (最新足の遅れの再現)。
+        self.eval_lag = None
 
 
 def _make_ready_health(fake, conn, *, dataset, pairs, now, holdout_months, grace,
@@ -522,7 +524,8 @@ def _make_ready_health(fake, conn, *, dataset, pairs, now, holdout_months, grace
     if fake.error is not None:
         raise fake.error
     return ready_health(dataset=dataset, pairs=pairs, now=now, holdout_months=holdout_months,
-                        no_bars_path=no_bars_path, verdict=fake.verdict)
+                        no_bars_path=no_bars_path, verdict=fake.verdict,
+                        eval_now=None if fake.eval_lag is None else now - fake.eval_lag)
 
 
 @pytest.fixture(autouse=True)

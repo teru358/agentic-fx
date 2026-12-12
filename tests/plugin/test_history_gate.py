@@ -93,7 +93,7 @@ def test_a_healthy_history_passes_and_the_evidence_reaches_the_verdict(tmp_path,
 
 @pytest.mark.real_history_guard
 @pytest.mark.parametrize("until,kind", [
-    (datetime(2026, 11, 5, tzinfo=UTC), "history_stale"),
+    (datetime(2026, 10, 20, tzinfo=UTC), "history_stale"),
 ])
 def test_a_stale_history_stops_before_any_holdout_and_files_nothing(tmp_path, runs, until, kind):
     conn = _conn(tmp_path)
@@ -111,7 +111,7 @@ def test_a_stale_history_stops_before_any_holdout_and_files_nothing(tmp_path, ru
 def test_one_unhealthy_pair_stops_the_candidate_even_if_the_other_is_fine(tmp_path, runs):
     conn = _conn(tmp_path)
     _fill(conn, "USDJPY")
-    _fill(conn, "EURUSD", until=datetime(2026, 11, 3, tzinfo=UTC))
+    _fill(conn, "EURUSD", until=datetime(2026, 10, 20, tzinfo=UTC))
     verdict = _gate(conn, _settings(), pairs=("USDJPY", "EURUSD"),
                     no_bars_path=tmp_path / "none.yaml")
     assert verdict.unevaluable_kind == "history_stale"
@@ -154,7 +154,7 @@ def test_a_same_name_update_carries_the_evidence_too(tmp_path, runs):
 
 # ---- 差し替えた検査: 位置・回数・引数 -----------------------------------------------
 
-def test_the_check_runs_once_after_the_in_sample_floor_with_the_gates_own_clock(
+def test_the_check_runs_once_with_the_gates_own_clock(
         tmp_path, runs, history_guard_fake):
     conn = _conn(tmp_path)
     verdict = _gate(conn, _settings(), pairs=("USDJPY", "EURUSD"),
@@ -178,19 +178,41 @@ def test_the_check_runs_once_with_a_baseline_replay_too(tmp_path, runs, history_
     assert len(history_guard_fake.calls) == 1
 
 
-def test_too_few_trades_never_reach_the_check(tmp_path, monkeypatch, runs, history_guard_fake):
+def test_too_few_trades_return_before_any_history_failure_is_reported(
+        tmp_path, monkeypatch, runs, history_guard_fake):
     monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
                         lambda *a, **kw: _metrics(trades=3, pf=1.5))
+    history_guard_fake.verdict = hh.HISTORY_STALE
     verdict = _gate(_conn(tmp_path), _settings())
-    assert verdict.unevaluable_kind == "insufficient_trades" and history_guard_fake.calls == []
+    assert verdict.unevaluable_kind == "insufficient_trades"
+    assert len(history_guard_fake.calls) == 1 and runs["holdout"] == []
 
 
-def test_an_enforced_floor_failure_never_reaches_the_check(
+def test_an_enforced_floor_failure_returns_before_any_history_failure_is_reported(
         tmp_path, monkeypatch, runs, history_guard_fake):
     monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
                         lambda *a, **kw: _metrics(trades=40, pf=0.5))
+    history_guard_fake.verdict = hh.HISTORY_STALE
     verdict = _gate(_conn(tmp_path), _settings())
-    assert verdict.floor_reason and history_guard_fake.calls == []
+    assert verdict.floor_reason and verdict.unevaluable_kind != "history_stale"
+    assert verdict.evaluable is True and runs["holdout"] == []
+
+
+def test_the_check_runs_before_the_first_in_sample_replay(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    order = []
+
+    class Spy(list):
+        def append(self, item):
+            order.append("check")
+            super().append(item)
+
+    history_guard_fake.calls = Spy()
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+        lambda *a, **kw: order.append("in_sample") or _metrics(trades=40, pf=1.5))
+    _gate(_conn(tmp_path), _settings(), pairs=("USDJPY", "EURUSD"))
+    assert order[:3] == ["check", "in_sample", "in_sample"]
 
 
 def test_a_warned_floor_failure_still_goes_through_the_check_and_cannot_skip_it(
@@ -257,3 +279,284 @@ def test_the_explicit_injection_replaces_the_module_check(tmp_path, runs, histor
 def test_only_ok_and_a_warned_floor_may_continue(kind, evaluable, mode, expected):
     outcome = approval.GateOutcome(metrics={}, evaluable=evaluable, verdict_kind=kind)
     assert switch._gate_outcome_may_continue(outcome, floor_mode=mode) is expected
+
+
+# ---- 評価時点と共有 lease ------------------------------------------------------------
+
+LAG = timedelta(days=3)
+
+
+@pytest.fixture
+def seen_nows(monkeypatch, runs):
+    """replay が受けた `now` (scope 別)。"""
+    seen = {"in_sample": [], "holdout": []}
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+        lambda *a, **kw: seen["in_sample"].append(kw["now"]) or _metrics(trades=40, pf=1.5))
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate",
+        lambda *a, **kw: seen["holdout"].append(kw["now"]) or _metrics(trades=40, pf=1.5))
+    return seen
+
+
+@pytest.mark.real_history_guard
+def test_every_replay_and_the_evidence_use_the_evaluation_time_not_the_wall_clock(
+        tmp_path, seen_nows):
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
+    _fill(conn, until=end)
+    verdict = _gate(conn, _settings(), no_bars_path=tmp_path / "none.yaml")
+    eval_now = end + timedelta(seconds=30)
+    assert verdict.evaluable and verdict.eval_now == eval_now
+    assert seen_nows["in_sample"] == [eval_now] and seen_nows["holdout"] == [eval_now]
+    guard = verdict.history_guard
+    assert guard["holdout_end"] == end.isoformat() and guard["checked_at"] == NOW.isoformat()
+
+
+@pytest.mark.real_history_guard
+def test_a_baseline_replay_uses_the_same_evaluation_time(tmp_path, seen_nows):
+    from agentic_fx.store import approvals as approvals_store
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
+    _fill(conn, until=end)
+    approvals_store.create(conn, kind="plugin", payload={
+        "name": "myst", "kind": "strategy", "content_hash": "base"}, now=NOW, commit=False)
+    conn.execute("UPDATE approval_requests SET status='approved'")
+    conn.commit()
+    verdict = _gate(conn, _settings(), no_bars_path=tmp_path / "none.yaml")
+    assert verdict.baseline_variant == "baseline"
+    assert set(seen_nows["in_sample"]) == {end + timedelta(seconds=30)}
+
+
+def test_the_evaluation_time_reaches_every_kind_of_verdict(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    history_guard_fake.eval_lag = LAG
+    expected = NOW - LAG
+    ok = _gate(_conn(tmp_path), _settings())
+    assert ok.evaluable and ok.eval_now == expected
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+                        lambda *a, **kw: _metrics(trades=3, pf=1.5))
+    assert _gate(_conn(tmp_path), _settings()).eval_now == expected
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+                        lambda *a, **kw: _metrics(trades=40, pf=0.5))
+    assert _gate(_conn(tmp_path), _settings()).eval_now == expected
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+                        lambda *a, **kw: _metrics(trades=40, pf=1.5))
+    history_guard_fake.verdict = hh.HISTORY_GAP
+    assert _gate(_conn(tmp_path), _settings()).eval_now == expected
+
+
+@pytest.mark.parametrize("kind", ["ok", "floor", "insufficient_trades", "history_stale"])
+def test_the_gate_outcome_carries_the_evaluation_time(tmp_path, monkeypatch, kind):
+    from agentic_fx.plugin.strategy_gate import StrategyGateVerdict
+    decided = NOW - LAG
+    verdicts = {
+        "ok": StrategyGateVerdict(evaluable=True, candidate_metrics={}, eval_now=decided),
+        "floor": StrategyGateVerdict(evaluable=True, floor_reason="unprofitable",
+                                     candidate_metrics={}, eval_now=decided),
+        "insufficient_trades": StrategyGateVerdict(
+            evaluable=False, observation_reason="insufficient_trades:1", eval_now=decided),
+        "history_stale": StrategyGateVerdict(
+            evaluable=False, observation_reason="history_stale",
+            unevaluable_kind="history_stale", eval_now=decided)}
+    monkeypatch.setattr(strategy_gate, "evaluate_strategy_adoption_gate",
+                        lambda *a, **kw: verdicts[kind])
+    from agentic_fx.plugin.resolve import ApprovedInventory, InventoryBuildResult
+    inventory = InventoryBuildResult(
+        inventory=ApprovedInventory(root=tmp_path, metas=()), phase1_metas=(), resolved={},
+        rejected_strategies=())
+    outcome = approval.run_kind_gate(_conn(tmp_path), _meta(), settings=_settings(), now=NOW,
+                                     inventory=inventory)
+    assert outcome.eval_now == decided
+
+
+def _hold_exclusively(conn):
+    from agentic_fx.store.history_lease import history_mutation_lease
+    return history_mutation_lease(conn)
+
+
+def test_the_gate_holds_a_shared_lease_from_the_check_to_the_last_replay(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    from agentic_fx.store.history_lease import HistoryLeaseBusy
+    conn = _conn(tmp_path)
+    other = _conn(tmp_path)
+    held = []
+
+    def probe(label):
+        try:
+            with _hold_exclusively(other):
+                held.append((label, False))
+        except HistoryLeaseBusy:
+            held.append((label, True))
+
+    class Probe(list):
+        def append(self, item):
+            probe("check")
+            super().append(item)
+
+    history_guard_fake.calls = Probe()
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+                        lambda *a, **kw: probe("in_sample") or _metrics(trades=40, pf=1.5))
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate",
+                        lambda *a, **kw: probe("holdout") or _metrics(trades=40, pf=1.5))
+    verdict = _gate(conn, _settings())
+    assert verdict.evaluable
+    assert held == [("check", True), ("in_sample", True), ("holdout", True)]
+    probe("after")
+    assert held[-1] == ("after", False)
+
+
+def test_the_gate_holds_the_lease_through_a_baseline_replay_too(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    from agentic_fx.store import approvals as approvals_store
+    from agentic_fx.store.history_lease import HistoryLeaseBusy
+    conn, other = _conn(tmp_path), _conn(tmp_path)
+    approvals_store.create(conn, kind="plugin", payload={
+        "name": "myst", "kind": "strategy", "content_hash": "base"}, now=NOW, commit=False)
+    conn.execute("UPDATE approval_requests SET status='approved'")
+    conn.commit()
+    flags = []
+
+    def probe(*a, **kw):
+        try:
+            with _hold_exclusively(other):
+                flags.append(False)
+        except HistoryLeaseBusy:
+            flags.append(True)
+        return _metrics(trades=40, pf=1.5)
+
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate", probe)
+    _gate(conn, _settings())
+    assert flags and all(flags)
+
+
+def test_the_lease_is_released_when_a_replay_raises(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    conn, other = _conn(tmp_path), _conn(tmp_path)
+
+    def boom(*a, **kw):
+        raise RuntimeError("replay failed")
+
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate", boom)
+    with pytest.raises(RuntimeError):
+        _gate(conn, _settings())
+    with _hold_exclusively(other):
+        pass
+
+
+def test_an_early_return_releases_the_lease(tmp_path, monkeypatch, runs, history_guard_fake):
+    conn, other = _conn(tmp_path), _conn(tmp_path)
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+                        lambda *a, **kw: _metrics(trades=3, pf=1.5))
+    assert _gate(conn, _settings()).unevaluable_kind == "insufficient_trades"
+    with _hold_exclusively(other):
+        pass
+
+
+def test_a_writer_holding_the_lease_makes_the_gate_unavailable_without_any_replay(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    from agentic_fx.store import history_lease
+    conn, other = _conn(tmp_path), _conn(tmp_path)
+    real = history_lease.history_shared_lease
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.history_lease.history_shared_lease",
+        lambda c: real(c, wait_sec=0.2))
+    with _hold_exclusively(other):
+        verdict = _gate(conn, _settings())
+    assert verdict.evaluable is False
+    assert verdict.unevaluable_kind == "history_check_unavailable"
+    assert runs["in_sample"] == [] and runs["holdout"] == [] and history_guard_fake.calls == []
+
+
+def test_two_gates_in_one_process_do_not_block_each_other(
+        tmp_path, runs, history_guard_fake):
+    from agentic_fx.store.history_lease import history_shared_lease
+    conn = _conn(tmp_path)
+    with history_shared_lease(_conn(tmp_path)):
+        assert _gate(conn, _settings()).evaluable
+
+
+def test_an_unconfigured_source_does_not_take_the_lease(tmp_path, runs, history_guard_fake):
+    conn, other = _conn(tmp_path), _conn(tmp_path)
+    settings = _settings()
+    settings.backtest.eval_source = "none"
+    with _hold_exclusively(other):
+        verdict = _gate(conn, settings)
+    assert verdict.unevaluable_kind == "history_source_unconfigured"
+
+
+@pytest.mark.real_history_guard
+def test_the_gate_and_the_status_agree_on_an_inner_hole_on_the_day_of_the_latest_bar(
+        tmp_path, runs):
+    from agentic_fx import status_history
+    conn = _conn(tmp_path)
+    friday_end = datetime(2026, 11, 6, 21, 0, tzinfo=UTC)
+    saturday = datetime(2026, 11, 7, 8, 0, tzinfo=UTC)
+    _fill(conn, until=friday_end)
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= '2026-11-06T10:00:00+00:00' "
+                 "AND bar_time < '2026-11-06T12:00:00+00:00'")
+    conn.commit()
+    settings = _settings()
+    settings.pairs = ["USDJPY"]
+    verdict = evaluate_strategy_adoption_gate(
+        conn, meta=_meta(pairs=("USDJPY",)), name="myst", pairs=["USDJPY"], timeframe="1h",
+        resolved=EMPTY, content_hash="h1", now=saturday, settings=settings,
+        floor_mode="enforce", no_bars_path=tmp_path / "none.yaml")
+    assert verdict.unevaluable_kind == "history_gap" and runs["holdout"] == []
+    shown = status_history.collect(tmp_path, settings, conn, "UTC", saturday)
+    assert shown.evaluation_history.state is status_history.State.GAP
+
+
+# ---- 配備版の replay も評価時点で、共有 lease を持つ間に動く -------------------------
+
+def _inventory_with_a_deployed_version(root, content_hash="base"):
+    from agentic_fx.plugin.resolve import ApprovedInventory, InventoryBuildResult
+    deployed = _meta(content_hash=content_hash)
+    return InventoryBuildResult(
+        inventory=ApprovedInventory(root=root, metas=(deployed,)), phase1_metas=(deployed,),
+        resolved={}, rejected_strategies=())
+
+
+@pytest.fixture
+def traced_replays(tmp_path, monkeypatch, runs):
+    """全 replay の (scope, content_hash, now, lease が他から排他で取れないか)。"""
+    from agentic_fx.store.history_lease import HistoryLeaseBusy, history_mutation_lease
+    other = _conn(tmp_path)
+    calls = []
+
+    def trace(scope):
+        def fn(*a, **kw):
+            try:
+                with history_mutation_lease(other):
+                    held = False
+            except HistoryLeaseBusy:
+                held = True
+            calls.append((scope, kw["content_hash"], kw["now"], held))
+            return _metrics(trades=40, pf=1.5)
+        return fn
+
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+                        trace("in_sample"))
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate",
+                        trace("holdout"))
+    return calls
+
+
+@pytest.mark.real_history_guard
+def test_the_deployed_version_is_replayed_at_the_evaluation_time_and_inside_the_lease(
+        tmp_path, traced_replays):
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
+    _fill(conn, until=end)
+    verdict = _gate(conn, _settings(), no_bars_path=tmp_path / "none.yaml",
+                    inventory=_inventory_with_a_deployed_version(tmp_path),
+                    compare_mode="enforce")
+    assert verdict.evaluable and verdict.baseline_variant == "baseline"
+    assert verdict.comparison is not None
+    eval_now = end + timedelta(seconds=30)
+    deployed = [c for c in traced_replays if c[1] == "base"]
+    candidate = [c for c in traced_replays if c[1] == "h1"]
+    assert sorted(c[0] for c in deployed) == ["holdout", "in_sample"]
+    assert sorted(c[0] for c in candidate) == ["holdout", "in_sample"]
+    assert {c[2] for c in traced_replays} == {eval_now}
+    assert all(c[3] for c in traced_replays)

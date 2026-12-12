@@ -92,6 +92,11 @@ def test_time_passing_alone_does_not_invalidate_an_evidence(world):
 @pytest.mark.parametrize("mutate", [
     lambda e: e.pop("verdict"),
     lambda e: e.update(version=0),
+    lambda e: e.update(version=3),
+    lambda e: e.update(version=1),                     # 版と閾値の食い違い (版 2 の閾値)
+    lambda e: e["threshold_snapshot"].pop("stale_max_days"),
+    lambda e: e["threshold_snapshot"].update(stale_max_days=15),
+    lambda e: e["threshold_snapshot"].update(stale_open_hours=24),
     lambda e: e.update(version=True),
     lambda e: e.update(verdict="history_stale"),
     lambda e: e.update(calendar_version="old"),
@@ -208,7 +213,7 @@ def test_the_policy_key_follows_the_rule_calendar_and_thresholds(world):
     conn, path = world
     evidence = _evidence(conn, path)
     assert ev.policy_key(evidence) == ev.current_policy_key()
-    for mutate in (lambda e: e.update(version=2), lambda e: e.update(calendar_version="x"),
+    for mutate in (lambda e: e.update(version=1), lambda e: e.update(calendar_version="x"),
                    lambda e: e["threshold_snapshot"].update(stale_open_hours=48)):
         other = copy.deepcopy(evidence)
         mutate(other)
@@ -246,3 +251,90 @@ def test_every_payload_check_infers_pairs_the_same_way(world):
     assert ev.verify_payload(ok, no_bars_path=path).ok
     other = {**ok, "metrics": {"EURUSD": {}}}
     assert ev.verify_payload(other, no_bars_path=path).status == ev.CHECK_INVALID
+
+
+def _as_version_1(evidence):
+    old = copy.deepcopy(evidence)
+    old["version"] = 1
+    old["threshold_snapshot"] = {
+        "stale_open_hours": 24, "min_fill_ratio": "99/100", "max_day_missing_minutes": 60}
+    return old
+
+
+def test_the_current_guard_version_is_2_and_a_version_1_evidence_still_verifies(world):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    assert hh.GUARD_VERSION == 2 and evidence["version"] == 2
+    old = _as_version_1(evidence)
+    assert _verify(old, path, pairs=["USDJPY"]).ok
+    assert ev.policy_key(old) != ev.current_policy_key()      # 再評価の使い回しの鍵には合わない
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda e: e["threshold_snapshot"].update(stale_open_hours=48),
+    lambda e: e["threshold_snapshot"].update(stale_max_days=14),
+    lambda e: e["threshold_snapshot"].update(min_fill_ratio="1/2"),
+    lambda e: e.update(calendar_version="old"),
+])
+def test_a_version_1_evidence_must_match_the_version_1_policy_exactly(world, mutate):
+    conn, path = world
+    old = _as_version_1(_evidence(conn, path))
+    mutate(old)
+    assert _verify(old, path).status == ev.CHECK_INVALID
+
+
+def test_a_version_2_evidence_with_the_version_1_thresholds_is_invalid(world):
+    conn, path = world
+    evidence = _as_version_1(_evidence(conn, path))
+    evidence["version"] = 2
+    assert _verify(evidence, path).status == ev.CHECK_INVALID
+
+
+# ---- 範囲外の日時 -------------------------------------------------------------------
+
+_LOWEST = "0001-01-01T00:00:00+14:00"      # UTC に直すと 1 年より前
+_HIGHEST = "9999-12-31T23:59:00+00:00"     # 足幅を足すと 9999 年を超える
+
+
+@pytest.mark.parametrize("bar", [_LOWEST, _HIGHEST, "9999-12-31T23:59:59.999999+00:00"])
+def test_the_evaluated_until_of_an_out_of_range_bar_is_none_not_an_error(world, bar):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence["latest_confirmed_bar"] = {"USDJPY": bar}
+    assert ev.evaluated_until(evidence) is None
+
+
+@pytest.mark.parametrize("checked", [_LOWEST, _HIGHEST])
+def test_the_evaluated_until_of_an_out_of_range_check_time_is_none_or_a_pair(world, checked):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence["checked_at"] = checked
+    found = ev.evaluated_until(evidence)
+    assert found is None or (isinstance(found[1], int) and found[1] >= 0)
+
+
+@pytest.mark.parametrize("field", ["holdout_start", "holdout_end", "checked_at"])
+def test_a_time_that_cannot_be_converted_is_invalid_not_an_error(world, field):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence[field] = _LOWEST
+    check = _verify(evidence, path, pairs=["USDJPY"])
+    assert not check.ok and check.status == ev.CHECK_INVALID
+
+
+@pytest.mark.parametrize("field", ["holdout_start", "holdout_end", "checked_at"])
+def test_the_highest_time_does_not_raise_in_the_verification(world, field):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence[field] = _HIGHEST
+    assert _verify(evidence, path, pairs=["USDJPY"]).status in (ev.CHECK_OK, ev.CHECK_INVALID)
+
+
+def test_an_unconvertible_latest_bar_is_invalid_and_the_highest_one_does_not_raise(world):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence["latest_confirmed_bar"] = {"USDJPY": _LOWEST}
+    check = _verify(evidence, path, pairs=["USDJPY"])
+    assert not check.ok and check.status == ev.CHECK_INVALID
+    evidence["latest_confirmed_bar"] = {"USDJPY": _HIGHEST}
+    assert _verify(evidence, path, pairs=["USDJPY"]).status in (ev.CHECK_OK, ev.CHECK_INVALID)

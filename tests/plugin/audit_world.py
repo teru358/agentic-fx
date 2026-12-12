@@ -49,11 +49,13 @@ class Replay:
             "in_sample": in_sample or (lambda pair: _metrics(trades=40, pf=1.5)),
             "holdout_gate": holdout or (lambda pair: _metrics(trades=40, pf=1.5))}
         self.calls: list[tuple[str, str]] = []
+        self.nows: list = []
 
     def runner(self, scope: str):
         def run(settings, *, history_conn, symbol, dataset, intent_source, eval_timeframe,
                 plugin_ref, content_hash, kind, now, record_fn=None):
             self.calls.append((scope, symbol))
+            self.nows.append(now)
             metrics = self.metrics[scope](symbol)
             if record_fn is not None:
                 end = now.replace(second=0, microsecond=0)

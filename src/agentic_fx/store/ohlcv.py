@@ -178,6 +178,22 @@ def load_cache_bars(conn: sqlite3.Connection, symbol: str, interval: str, *,
             for r in rows]
 
 
+def load_latest_cache_bar(conn: sqlite3.Connection, symbol: str, interval: str, *,
+                          source: str) -> Bar | None:
+    """同じ (symbol, interval, source) の最後の 1 本だけを読む。足が無ければ None。"""
+    if source not in LIVE_SOURCES:
+        raise ValueError(
+            f"load_latest_cache_bar: source={source!r} は LIVE_SOURCES "
+            f"{sorted(LIVE_SOURCES)} に含まれません")
+    r = conn.execute(
+        "SELECT * FROM ohlcv_cache WHERE symbol=? AND interval=? AND source=? "
+        "ORDER BY bar_time DESC LIMIT 1", (symbol, interval, source)).fetchone()
+    if r is None:
+        return None
+    return Bar(r["symbol"], r["interval"], datetime.fromisoformat(r["bar_time"]),
+               r["open"], r["high"], r["low"], r["close"], r["volume"])
+
+
 def latest_closed_cache_bar_time(conn: sqlite3.Connection, symbol: str,
                                  interval: str, *, now: datetime,
                                  width: timedelta, grace: timedelta,

@@ -58,7 +58,8 @@ def new_bar_findings(conn, source: str, ranges: dict[str, tuple[datetime | None,
     for pair, (lower, upper) in sorted(ranges.items()):
         if upper is None or (lower is not None and upper <= lower):
             continue
-        found = ohlcv.load_cache_bars(conn, pair, "1m", source=source, until=upper)
+        found = ohlcv.load_cache_bars(conn, pair, "1m", source=source, since=lower,
+                                      until=upper)
         if lower is not None:
             found = [b for b in found if b.ts > lower]
         bars.extend(found)

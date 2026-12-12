@@ -76,7 +76,7 @@ def test_a_healthy_history_is_ready_and_shows_times_in_the_display_zone(world):
 
 
 def test_a_stopped_update_shows_the_stale_reason_and_the_open_time_gap(world):
-    _fill(world[1], "USDJPY", until=datetime(2026, 11, 4, tzinfo=UTC))
+    _fill(world[1], "USDJPY", until=datetime(2026, 10, 20, tzinfo=UTC))
     text = _block(world)
     assert text.startswith("evaluation history: history_stale")
     assert "open-time gap" in text and "history_gap" in text
@@ -178,7 +178,7 @@ def test_a_failing_main_pair_comparison_makes_only_the_references_unavailable(wo
 
 
 def test_next_is_conditional_on_the_current_verdict(world):
-    _fill(world[1], "USDJPY", until=datetime(2026, 11, 4, tzinfo=UTC))
+    _fill(world[1], "USDJPY", until=datetime(2026, 10, 20, tzinfo=UTC))
     stale = _block(world)
     assert "next: " in stale and "daemon を止めて `afx history import --source mt5`" in stale
     assert "reevaluate" not in stale
@@ -355,7 +355,7 @@ def test_an_unconfigured_source_is_not_configured_even_without_a_database(world)
 def test_the_dto_states_use_the_design_words_and_the_renderer_keeps_the_display_words(world):
     assert {s.value for s in status_history.State} == {
         "ready", "stale", "gap", "unavailable", "not_configured"}
-    _fill(world[1], "USDJPY", until=datetime(2026, 11, 4, tzinfo=UTC))
+    _fill(world[1], "USDJPY", until=datetime(2026, 10, 20, tzinfo=UTC))
     result = _collect(world)
     assert result.evaluation_history.state is status_history.State.STALE
     assert result.evaluation_history.state.value == "stale"

@@ -1,8 +1,8 @@
 ---
 id: rd-b10-history-auto-sync
 title: 履歴の自動同期とオンライン保守
-status: 設計待ち
-priority: 低
+status: 実装中
+priority: 高
 kind: 保守
 opened: 2026-12-05
 closed: null
@@ -10,7 +10,7 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 ---
 # [rd-b10-history-auto-sync] 履歴の自動同期とオンライン保守
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 保守
+**状態**: 実装中 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -46,3 +46,4 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-12: 状態: 実装中、優先: 高 — 2026-12-12: 段 1 (取引 pair) を実装。bridge から取り直す案は採らず、取り込み済みの 1 分足を評価用の足に束ね、上位足と一致した区間だけを履歴に足す (docs/superpowers/specs/2026-12-12-promote-live-bars-to-history-design.md)。審査は手元の最新の確定足を評価時点とし、遅れは 14 日まで認める。取引用の足の保存は example で 90 日。残り: 参照銘柄の自動化、C09 (古い穴の扱い)、C10 (停止なしの同期・取込・修復)。

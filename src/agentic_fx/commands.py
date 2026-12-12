@@ -31,7 +31,7 @@ from agentic_fx.store import (backlog, candidate_archives,
                               reflections)
 from agentic_fx.store.state import StateStore
 from agentic_fx.loops import econ_signal_report
-from agentic_fx.ops import base_view, reevaluation_view
+from agentic_fx.ops import base_view, evaluated_until_view, reevaluation_view
 from agentic_fx.ops.contracts import ErrorCode, OpsError, ShellCaller
 from agentic_fx.policy_projection import (
     POLICY_TEXT_LIMIT, MigrationRecordUnknown, ProjectionReconcileBlocked, insert_policy,
@@ -669,6 +669,11 @@ class Commands:
         except Exception:  # noqa: BLE001 — 比較の表示が読めなくても詳細は出す
             return None
 
+    def _evaluated_until_lines(self, payload: dict) -> list[str]:
+        """履歴の検査証跡から「評価は <日時> の足まで (<n> 日遅れ)」。証跡が無い・読めない
+        ときは行を出さない。"""
+        return evaluated_until_view.lines(evaluated_until_view.build(payload), self._when)
+
     def _approval_detail(self, approval_id: int) -> str:
         row = self.conn.execute(
             "SELECT kind, status, payload_json, reason, decided_by, "
@@ -698,6 +703,7 @@ class Commands:
         ]
         lines += reevaluation_view.lines(
             self._reevaluation_view(payload), self._when)
+        lines += self._evaluated_until_lines(payload)
         lines += self._metrics_lines("in_sample", payload.get("in_sample"))
         lines += self._metrics_lines("holdout", payload.get("holdout"))
         warning = None
