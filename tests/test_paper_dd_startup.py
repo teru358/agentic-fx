@@ -42,15 +42,15 @@ def test_build_app_order_is_broker_policy_settle_events_sweep_statically():
     fn = _build_app_node()
     first = {name: _call_lines(fn, name)[0] for name in (
         "init_db", "PaperBroker", "dd_policy_for", "PaperDDHealth",
-        "_settle_legacy_kill_switch", "Executor", "_start_trade_events",
+        "_settle_kill_switch", "Executor", "_start_trade_events",
         "emit_pending_notices")}
     # init_db の最初の呼出しは conn_core のもの
     order = ["init_db", "PaperBroker", "dd_policy_for", "PaperDDHealth",
-             "_settle_legacy_kill_switch", "_start_trade_events",
+             "_settle_kill_switch", "_start_trade_events",
              "emit_pending_notices"]
     lines = [first[n] for n in order]
     assert lines == sorted(lines) and len(set(lines)) == len(lines), first
-    assert first["Executor"] > first["_settle_legacy_kill_switch"]
+    assert first["Executor"] > first["_settle_kill_switch"]
 
 
 def test_core_broker_is_constructed_once_before_policy_and_not_in_place():
@@ -70,22 +70,23 @@ def test_core_broker_is_constructed_once_before_policy_and_not_in_place():
     assert len(rebinding) == 1
 
 
-def test_reconcile_guidance_lives_only_in_the_latch_branch():
-    fn = _build_app_node()
-    assert "kill_switch_reconcile_required" not in ast.get_source_segment(
-        SERVICE_PY.read_text(encoding="utf-8"), fn)
-    tree = ast.parse(SERVICE_PY.read_text(encoding="utf-8"))
+def test_marker_convergence_lives_only_in_the_latch_branch():
+    source = SERVICE_PY.read_text(encoding="utf-8")
+    assert "_settle_legacy_kill_switch" not in source
+    assert "kill_switch_reconcile_required" not in source
+    tree = ast.parse(source)
     settle = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-                  and n.name == "_settle_legacy_kill_switch")
+                  and n.name == "_settle_kill_switch")
     branch = next(n for n in settle.body if isinstance(n, ast.If))
     assert _call_lines(ast.Module(body=branch.body, type_ignores=[]),
                        "clear_for_record_only")
-    assert not _call_lines(ast.Module(body=branch.orelse, type_ignores=[]),
-                           "clear_for_record_only")
-    text = ast.get_source_segment(SERVICE_PY.read_text(encoding="utf-8"),
-                                  branch.orelse[0])
-    assert "kill_switch_reconcile_required" in text
-    assert "reconcile_marker" in text
+    assert not _call_lines(ast.Module(body=branch.body, type_ignores=[]),
+                           "confirm_latched")
+    latch = ast.Module(body=branch.orelse, type_ignores=[])
+    assert not _call_lines(latch, "clear_for_record_only")
+    assert len(_call_lines(latch, "confirm_latched")) == 1
+    assert "kill_switch_marker_settled" in ast.get_source_segment(
+        source, branch.orelse[0])
 
 
 def test_build_app_runs_in_the_designed_order(tmp_path, monkeypatch):
@@ -101,7 +102,7 @@ def test_build_app_runs_in_the_designed_order(tmp_path, monkeypatch):
 
     wrap(service, "PaperBroker", "broker")
     wrap(service, "dd_policy_for", "policy")
-    wrap(service, "_settle_legacy_kill_switch", "settle")
+    wrap(service, "_settle_kill_switch", "settle")
     wrap(service, "Executor", "executor")
     wrap(service, "_start_trade_events", "trade_events")
     wrap(OpsService, "emit_pending_notices", "sweep")
@@ -121,7 +122,7 @@ def test_build_app_runs_in_the_designed_order(tmp_path, monkeypatch):
         app.close()
 
 
-# ---- LATCH では収束しない ----
+# ---- LATCH は印をラッチ側で確定する ----
 
 def _legacy_state(tmp_path):
     store = StateStore(tmp_path / "state.json")
@@ -135,59 +136,178 @@ def _log_text(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
-def test_latch_does_not_converge_and_announces_reconcile(tmp_path, monkeypatch):
+def _file_value(store):
+    return store._load_unlocked()
+
+
+def test_latch_confirms_the_marker_on_the_latched_side(tmp_path, monkeypatch):
     store = _legacy_state(tmp_path)
-    before = store.load()
+    before = _file_value(store)
     calls = []
     real = StateStore.clear_for_record_only
     monkeypatch.setattr(
         StateStore, "clear_for_record_only",
         lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
     activity = ActivityLog(tmp_path / "a.log")
-    service._settle_legacy_kill_switch(store, activity, DDPolicy.LATCH)
+    service._settle_kill_switch(store, activity, DDPolicy.LATCH)
     assert calls == []
     after = store.load()
     assert after.kill_switch_latched is True
     assert after.kill_switch_generation == before.kill_switch_generation
-    assert store.reconcile_marker() is not None
+    assert store.reconcile_marker() is None
     text = _log_text(tmp_path / "a.log")
-    assert "kill_switch_reconcile_required" in text
+    assert "kill_switch_marker_settled" in text
+    assert "kill_switch_reconcile" not in text
     assert "paper_dd_legacy_latch_cleared" not in text
 
 
-def test_latch_announces_reconcile_for_an_empty_object_marker(tmp_path):
+def test_latch_with_a_marker_over_a_cleared_file_latches_one_generation_up(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    generation = store.load().kill_switch_generation
+    store._write_marker(generation)
+    store.save(replace(_file_value(store), kill_switch_latched=False))
+    assert _file_value(store).kill_switch_latched is False
+    service._settle_kill_switch(store, ActivityLog(tmp_path / "a.log"), DDPolicy.LATCH)
+    after = store.load()
+    assert after.kill_switch_latched is True
+    assert after.kill_switch_generation == generation + 1
+    assert store.reconcile_marker() is None
+
+
+def test_latch_settles_an_empty_object_marker(tmp_path):
     store = StateStore(tmp_path / "state.json")
     store.update(kill_switch_latched=True)
     store._marker.write_text("{}", encoding="utf-8")
     assert store.reconcile_marker() == {}
-    activity = ActivityLog(tmp_path / "a.log")
-    service._settle_legacy_kill_switch(store, activity, DDPolicy.LATCH)
+    service._settle_kill_switch(store, ActivityLog(tmp_path / "a.log"), DDPolicy.LATCH)
     assert store.load().kill_switch_latched is True
-    assert store.reconcile_marker() == {}
-    assert "kill_switch_reconcile_required" in _log_text(tmp_path / "a.log")
+    assert store.reconcile_marker() is None
+    assert "kill_switch_marker_settled" in _log_text(tmp_path / "a.log")
 
 
-def test_latch_without_marker_is_silent_and_keeps_latch(tmp_path, monkeypatch):
+def test_latch_settles_an_unreadable_marker(tmp_path):
     store = StateStore(tmp_path / "state.json")
     store.update(kill_switch_latched=True)
+    store._marker.write_text("not json", encoding="utf-8")
+    service._settle_kill_switch(store, ActivityLog(tmp_path / "a.log"), DDPolicy.LATCH)
+    assert store.reconcile_marker() is None
+    assert store.load().kill_switch_latched is True
+
+
+def test_latch_settling_twice_does_not_raise_the_generation_again(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    store._write_marker(store.load().kill_switch_generation)
+    store.save(replace(_file_value(store), kill_switch_latched=False))
+    activity = ActivityLog(tmp_path / "a.log")
+    service._settle_kill_switch(store, activity, DDPolicy.LATCH)
+    first = store.load()
+    service._settle_kill_switch(store, activity, DDPolicy.LATCH)
+    assert store.load() == first
+
+
+def test_latch_without_marker_is_silent_and_writes_nothing(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.json")
+    store.update(kill_switch_latched=True)
+    raw = (tmp_path / "state.json").read_bytes()
     monkeypatch.setattr(
         StateStore, "clear_for_record_only",
-        lambda self, *a, **k: pytest.fail("LATCH で収束してはならない"))
+        lambda self, *a, **k: pytest.fail("LATCH で記録のみの収束をしてはならない"))
+    monkeypatch.setattr(
+        StateStore, "confirm_latched",
+        lambda self, *a, **k: pytest.fail("印が無ければ確定しない"))
     activity = ActivityLog(tmp_path / "a.log")
-    service._settle_legacy_kill_switch(store, activity, DDPolicy.LATCH)
+    service._settle_kill_switch(store, activity, DDPolicy.LATCH)
     assert store.load().kill_switch_latched is True
+    assert (tmp_path / "state.json").read_bytes() == raw
     assert _log_text(tmp_path / "a.log") == ""
 
 
-def test_record_only_converges_without_reconcile_guidance(tmp_path):
+def test_latch_save_failure_fails_the_startup_and_keeps_the_marker(tmp_path, monkeypatch):
+    store = _legacy_state(tmp_path)
+    store.save(replace(_file_value(store), kill_switch_latched=False))
+    monkeypatch.setattr(StateStore, "save",
+                        lambda self, *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(OSError):
+        service._settle_kill_switch(store, ActivityLog(tmp_path / "a.log"), DDPolicy.LATCH)
+    assert store.reconcile_marker() is not None
+    assert store.load().kill_switch_latched is True
+    assert "kill_switch_marker_settled" not in _log_text(tmp_path / "a.log")
+
+
+def test_latch_marker_unlink_failure_fails_the_startup(tmp_path, monkeypatch):
+    store = _legacy_state(tmp_path)
+    original = Path.unlink
+
+    def failing(self, *a, **k):
+        if str(self).endswith(".reset-in-progress"):
+            raise PermissionError("read-only")
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", failing)
+    with pytest.raises(OSError):
+        service._settle_kill_switch(store, ActivityLog(tmp_path / "a.log"), DDPolicy.LATCH)
+    monkeypatch.setattr(Path, "unlink", original)
+    assert store.reconcile_marker() is not None
+    assert store.load().kill_switch_latched is True
+
+
+def test_latch_directory_fsync_failure_after_unlink_is_tolerated(tmp_path, monkeypatch):
+    store = _legacy_state(tmp_path)
+    real = StateStore._fsync_dir
+
+    def failing_after_unlink(self):
+        if self.reconcile_marker() is None:
+            raise OSError("fsync")
+        return real(self)
+
+    monkeypatch.setattr(StateStore, "_fsync_dir", failing_after_unlink)
+    service._settle_kill_switch(store, ActivityLog(tmp_path / "a.log"), DDPolicy.LATCH)
+    assert store.reconcile_marker() is None
+    assert store.load().kill_switch_latched is True
+
+
+@pytest.mark.parametrize("damage", ["missing", "broken"])
+def test_latch_with_an_unusable_state_file_fails_the_startup(tmp_path, damage):
+    seed = StateStore(tmp_path / "state.json")
+    seed.update(kill_switch_latched=True)
+    seed._write_marker(seed.load().kill_switch_generation)
+    store = StateStore(tmp_path / "state.json", must_exist=True)
+    path = tmp_path / "state.json"
+    if damage == "missing":
+        path.unlink()
+    else:
+        path.write_text("{broken", encoding="utf-8")
+    with pytest.raises(Exception):
+        service._settle_kill_switch(store, ActivityLog(tmp_path / "a.log"), DDPolicy.LATCH)
+    assert store.reconcile_marker() is not None
+    assert "kill_switch_marker_settled" not in _log_text(tmp_path / "a.log")
+    if damage == "missing":
+        assert not path.exists()
+
+
+def test_latch_activity_failure_is_best_effort(tmp_path):
+    store = _legacy_state(tmp_path)
+
+    class _Broken:
+        def write(self, *a, **k):
+            raise OSError("log full")
+
+    service._settle_kill_switch(store, _Broken(), DDPolicy.LATCH)
+    assert store.reconcile_marker() is None
+    assert store.load().kill_switch_latched is True
+
+
+def test_record_only_converges_without_marker_activity(tmp_path):
     store = _legacy_state(tmp_path)
     activity = ActivityLog(tmp_path / "a.log")
-    service._settle_legacy_kill_switch(store, activity, DDPolicy.RECORD_ONLY)
+    service._settle_kill_switch(store, activity, DDPolicy.RECORD_ONLY)
     assert store.load().kill_switch_latched is False
     assert store.reconcile_marker() is None
     text = _log_text(tmp_path / "a.log")
     assert "paper_dd_legacy_latch_cleared" in text
-    assert "kill_switch_reconcile_required" not in text
+    assert "kill_switch_marker_settled" not in text
 
 
 @pytest.mark.parametrize("latched,marker,noted", [
@@ -203,7 +323,7 @@ def test_record_only_notes_the_cleanup_when_either_leftover_existed(
     if not latched:
         store.save(replace(store.load(), kill_switch_latched=False))
     activity = ActivityLog(tmp_path / "a.log")
-    service._settle_legacy_kill_switch(store, activity, DDPolicy.RECORD_ONLY)
+    service._settle_kill_switch(store, activity, DDPolicy.RECORD_ONLY)
     text = _log_text(tmp_path / "a.log")
     assert ("paper_dd_legacy_latch_cleared" in text) is noted
     assert store.load().kill_switch_latched is False

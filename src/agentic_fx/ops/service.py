@@ -30,6 +30,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from agentic_fx.core.app_state_health import (
+    MISSING, OK as APP_STATE_OK, UNOBSERVED, UNREADABLE, classify_state_failure)
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
@@ -178,7 +180,6 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("reject", "POST /v1/approvals/{id}/reject", Scope.DECIDE, True),
     Endpoint("retry", "POST /v1/approvals/{id}/retry", Scope.DECIDE, True),
     Endpoint("killswitch_reset", "POST /v1/killswitch/reset", Scope.LOCAL_GUARD, True),
-    Endpoint("killswitch_reconcile", "POST /v1/killswitch/reconcile", Scope.LOCAL_GUARD, True),
     Endpoint("reflection_retry", "POST /v1/reflections/{order_id}/retry", Scope.OPERATE, True,
              idempotent=True),
     Endpoint("improve", "POST /v1/improve/runs", Scope.IMPROVE_RUN, True, idempotent=True),
@@ -201,6 +202,7 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
 RETIRED_ROUTE_CODES: dict[str, str] = {
     "GET /v1/killswitch/rebase-preview": "killswitch_rebase_preview",
     "POST /v1/killswitch/rebase": "killswitch_rebase",
+    "POST /v1/killswitch/reconcile": "killswitch_reconcile",
 }
 
 POLICY_SHOW_LIMIT = 200
@@ -732,7 +734,8 @@ class OpsService:
                  settings=None, activity_log=None,
                  improve_reports_dir: Path | None = None,
                  datafeed_notices: bool = False,
-                 paper_dd_health=None) -> None:
+                 paper_dd_health=None,
+                 app_state_health=None) -> None:
         self.stop_event = stop_event or threading.Event()
         self._owns_decide_conn = decide_conn is None
         raw_decide = decide_conn if decide_conn is not None else self._open_peer(conn)
@@ -784,6 +787,7 @@ class OpsService:
         self._improve_reports_dir = improve_reports_dir
         self._settings = settings
         self._paper_dd_health = paper_dd_health
+        self._app_state_health = app_state_health
         self._arm_paper_dd_restore(conn)
         self._activity_log = activity_log
         self.jobs = JobRegistry(monotonic=monotonic)
@@ -1037,9 +1041,17 @@ class OpsService:
                 state, kill_switch = self._read_kill_switch(deadline)
             except BaseException as exc:
                 code = self._map_exception(exc)
-                if code is None or isinstance(exc, OpsError):
+                if isinstance(exc, OpsError):
                     raise
-                raise OpsError(code) from None
+                if code is not None:
+                    raise OpsError(code) from None
+                if not isinstance(exc, Exception):
+                    raise
+                # 状態ファイルを読めない。status 全体は落とさず、kill switch 欄だけ
+                # 理由つきの「不明」にして残りの欄を返す。
+                kill_switch = {"state_error": classify_state_failure(exc, UNREADABLE)}
+                if self.record_only:
+                    kill_switch["record_only"] = True
             data["kill_switch"] = kill_switch
         paper_dd = self.paper_dd_status()
         if paper_dd is not None:
@@ -1091,12 +1103,6 @@ class OpsService:
                        "generation": state.kill_switch_generation,
                        "latched_at": state.kill_switch_latched_at,
                        "reconcile_required": marker is not None}
-        if marker is not None:
-            raw = self._state_store.file_value(deadline=self._foreign(deadline),
-                                               stop_event=self.stop_event)
-            kill_switch.update({"requested_generation": marker.get("requested_generation"),
-                                "started_at": marker.get("started_at"),
-                                "file_latched": raw.kill_switch_latched})
         if self.record_only:
             kill_switch["record_only"] = True
         return state, kill_switch
@@ -1866,31 +1872,6 @@ class OpsService:
                             {"expected_generation": expected_generation}, "killswitch",
                             action, deadline=deadline)
 
-    def reconcile_kill_switch(self, principal: Caller, *,
-                              deadline: float | None = None) -> dict:
-        """解除の途中で止まった印を、ラッチ中として確定する。解除側には倒さない。"""
-        _authorize(principal, "killswitch_reconcile")
-
-        def action(deadline_: float, _accepted: AcceptedRequest) -> dict:
-            if self.record_only:
-                raise OpsError(ErrorCode.INVALID_STATE, detail="record_only")
-            if self._state_store is None or self._state_store.reconcile_marker() is None:
-                raise OpsError(ErrorCode.INVALID_STATE)
-            notices = _NoticeRun()
-            try:
-                self._guard_step(notices, lambda: self._current_state(deadline_))
-                state = self._state_store.confirm_latched(
-                    deadline=self._foreign(deadline_), stop_event=self.stop_event)
-                self._guard_step(notices, lambda: state)
-                self._guard_step(notices, lambda: self._current_state(deadline_))
-            finally:
-                self._finish_notices(notices)
-            return {"latched": state.kill_switch_latched,
-                    "generation": state.kill_switch_generation}
-
-        return self._mutate(principal, ENDPOINTS["killswitch_reconcile"], {}, "killswitch",
-                            action, deadline=deadline)
-
     def cancel_job(self, principal: Caller, job_id: str, *,
                    deadline: float | None = None, asserted_actor: str | None = None) -> dict:
         _authorize(principal, "job_cancel")
@@ -2040,6 +2021,33 @@ class OpsService:
                 return
             health.ack_event(pending["seq"])
 
+    def _app_state_unavailable(self) -> bool:
+        """状態ファイルを読めていない観測か。観測前・未配線は偽 (故障とは見ない)。"""
+        health = self._app_state_health
+        return health is not None and health.value in (MISSING, UNREADABLE)
+
+    def _app_state_notices_in_lane(self) -> None:
+        """状態ファイルの観測値と、最新の永続 event を比べ、食い違うときだけ 1 件出す。
+
+        故障で最新が failed でなければ failed、ok で最新が failed なら ok。保存に失敗すれば
+        最新は変わらないので次の周期で再試行され、再起動をまたいでも同じ規則で足りる。
+        最新の event を読めなかった周期は見送る (「event なし」にしない)。観測は変えない。"""
+        health = self._app_state_health
+        if health is None:
+            return
+        value = health.value
+        if value == UNOBSERVED:
+            return
+        want = "ok" if value == APP_STATE_OK else "failed"
+        last = events_mod.last_app_state_health(self._conn)
+        if last == want or (want == "ok" and last != "failed"):
+            return
+        event_id = self.events.emit_best_effort(
+            "service_health_changed", "instance",
+            {"component_code": events_mod.APP_STATE_COMPONENT, "health_code": want})
+        if event_id is None:
+            _log.warning("app_state_notice_deferred")
+
     def _datafeed_notices_in_lane(self) -> None:
         """データの停止・再開待ちの記録を event にする。最初の 1 回 (起動) は先に補完する。
 
@@ -2078,9 +2086,18 @@ class OpsService:
                         with contextlib.suppress(Exception):
                             self._conn.rollback()
                 try:
-                    self._guard_notices_in_lane()
+                    self._app_state_notices_in_lane()
                 except Exception:  # noqa: BLE001
-                    _log.warning("guard_notice_deferred")
+                    _log.warning("app_state_notice_deferred")
+                    with contextlib.suppress(Exception):
+                        self._conn.rollback()
+                # 状態ファイルが読めない間は kill switch の照合も読めないので飛ばす
+                # (毎周期の保留の記録を出さない)。
+                if not self._app_state_unavailable():
+                    try:
+                        self._guard_notices_in_lane()
+                    except Exception:  # noqa: BLE001
+                        _log.warning("guard_notice_deferred")
                 if self._datafeed_notices:
                     self._datafeed_notices_in_lane()
                 for step in (self._paper_dd_trip_notices_in_lane,

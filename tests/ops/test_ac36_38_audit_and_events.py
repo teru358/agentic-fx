@@ -1,4 +1,4 @@
-"""AC-36: 変更系 17 本の append-only 監査と自由文の不保存。
+"""AC-36: 変更系 16 本の append-only 監査と自由文の不保存。
 AC-38: event の固定 schema、cursor 再配送、best-effort 生成。"""
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def test_ac38_equal_high_watermark_is_not_a_rewind():
 
 
 def _drive_all_mutations(env, service):
-    """17 本の変更 endpoint をそれぞれ 1 回ずつ呼び、呼んだ code を返す。"""
+    """16 本の変更 endpoint をそれぞれ 1 回ずつ呼び、呼んだ code を返す。"""
     called = []
 
     def run(code, call):
@@ -72,7 +72,6 @@ def _drive_all_mutations(env, service):
     run("reject", lambda: service.reject(APPROVER, reject_id, REASON))
     run("retry", lambda: service.retry(APPROVER, retry_id, digest_of(env, retry_id)))
     run("killswitch_reset", lambda: service.reset_kill_switch(APPROVER, generation))
-    run("killswitch_reconcile", lambda: service.reconcile_kill_switch(APPROVER))
     run("reflection_retry", lambda: service.retry_reflection(
         OPERATOR, "k-ref", order_id, expected_attempts=0, expected_last_attempt_at=None))
     run("improve", lambda: service.improve(OPERATOR, "k-imp"))
@@ -96,7 +95,7 @@ def test_ac36_every_mutating_endpoint_leaves_accepted_and_one_terminal(ops_env):
                               improve_supervisor=_Improve())
     called = _drive_all_mutations(ops_env, service)
     mutating = sorted(code for code, e in ENDPOINTS.items() if e.mutating)
-    assert sorted(called) == mutating and len(mutating) == 17
+    assert sorted(called) == mutating and len(mutating) == 16
     rows = ops_env.ops_rows()
     accepted = {r["id"]: r for r in rows if r["phase"] == "accepted"}
     terminals = [r for r in rows if r["phase"] != "accepted"]
@@ -107,11 +106,10 @@ def test_ac36_every_mutating_endpoint_leaves_accepted_and_one_terminal(ops_env):
         by_target.setdefault(row["target_ref"], []).append(row)
     for audit_id in accepted:
         assert len(by_target.get(f"audit:{audit_id}", [])) == 1
-    # 失敗した要求 (存在しない job の cancel、marker の無い reconcile) も終端を持つ。
+    # 失敗した要求 (存在しない job の cancel) も終端を持つ。
     phases = {routes[accepted[int(t["target_ref"].split(':')[1])]["endpoint"]]: t["phase"]
               for t in terminals}
     assert phases["job_cancel"] == "failed"
-    assert phases["killswitch_reconcile"] == "failed"
     assert phases["approve"] == "succeeded"
     with pytest.raises(sqlite3.DatabaseError):
         ops_env.conn.execute("UPDATE ops_requests SET phase='failed'")
@@ -351,13 +349,6 @@ class _SeamState:
         self.hook("killswitch_reset")
         return self.inner.reset_kill_switch(*args, **kwargs)
 
-    def reconcile_marker(self):
-        return {"requested_generation": 1}
-
-    def confirm_latched(self, **kwargs):
-        self.hook("killswitch_reconcile")
-        return self.inner.load()
-
 
 class _Seams:
     """副作用の入口で、別接続から accepted 行が既に読めるかを記録する。"""
@@ -453,7 +444,6 @@ def _seamed_call(env, monkeypatch, code):
         "retry": lambda: service.retry(APPROVER, approval_id, digest_of(env, approval_id)),
         "reject": lambda: service.reject(APPROVER, approval_id, "x"),
         "killswitch_reset": lambda: service.reset_kill_switch(APPROVER, generation),
-        "killswitch_reconcile": lambda: service.reconcile_kill_switch(APPROVER),
         "reflection_retry": lambda: service.retry_reflection(
             OPERATOR, "k", order_id, expected_attempts=1,
             expected_last_attempt_at="2026-10-05T00:00:00+00:00"),

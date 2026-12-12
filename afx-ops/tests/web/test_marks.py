@@ -52,7 +52,7 @@ def test_a_mark_escapes_its_word():
 
 @pytest.mark.parametrize(("raw", "expected"), [
     ({"latched": False, "reconcile_required": False}, ("ok", "解除")),
-    ({"latched": False, "reconcile_required": True}, ("warn", "照合待ち")),
+    ({"latched": False, "reconcile_required": True}, ("warn", "解除の途中 (再起動で確定)")),
     ({"latched": True, "reconcile_required": False}, ("danger", "作動中")),
     ({"latched": True}, ("danger", "作動中")),
     ({"latched": False}, ("unknown", "不明")),
@@ -166,7 +166,7 @@ def test_the_status_overview_card_row_fits_its_byte_budget():
 
 @pytest.mark.parametrize(("status", "word"), [
     (dict(FULL, kill_switch={"latched": True}), "✕ 作動中"),
-    (dict(FULL, kill_switch={"latched": False, "reconcile_required": True}), "△ 照合待ち"),
+    (dict(FULL, kill_switch={"latched": False, "reconcile_required": True}), "△ 解除の途中 (再起動で確定)"),
     (dict(FULL, health={"latched": False, "failures": 2}), "△ 異常の記録 2 件"),
     (dict(FULL, data={"state": "degraded"}), "△ degraded")])
 def test_an_abnormal_status_is_marked_with_a_symbol_and_a_word(status, word):

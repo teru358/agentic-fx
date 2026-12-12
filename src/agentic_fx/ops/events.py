@@ -19,6 +19,7 @@ from .contracts import ErrorCode, OpsError
 
 IMPROVE_CODE = "improve_run_changed"
 PAPER_ACCOUNT_RECORD_COMPONENT = "paper_account_record"
+APP_STATE_COMPONENT = "app_state"
 PAPER_DD_GUARD_KIND = "paper_dd"
 
 FIELDS = {
@@ -318,6 +319,19 @@ def last_paper_account_record_health(conn: sqlite3.Connection) -> str | None:
         "AND json_extract(fields_json,'$.component_code')=? "
         "ORDER BY id DESC LIMIT 1",
         (PAPER_ACCOUNT_RECORD_COMPONENT,)).fetchone()
+    return None if row is None else row[0]
+
+
+def last_app_state_health(conn: sqlite3.Connection) -> str | None:
+    """状態ファイルの ``service_health_changed`` のうち最新の health_code。無ければ None。
+
+    読めなかったときは例外のまま返す (「event なし」と同じにしない)。読むだけ。"""
+    row = conn.execute(
+        "SELECT json_extract(fields_json,'$.health_code') FROM ops_events "
+        "WHERE code='service_health_changed' AND ref='instance' "
+        "AND json_extract(fields_json,'$.component_code')=? "
+        "ORDER BY id DESC LIMIT 1",
+        (APP_STATE_COMPONENT,)).fetchone()
     return None if row is None else row[0]
 
 

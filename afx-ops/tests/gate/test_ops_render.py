@@ -275,3 +275,30 @@ def test_other_service_health_events_keep_the_generic_sentence():
     rendered = render_event(_event("service_health_changed", {
         "component_code": "trade_event_sink", "health_code": "degraded"})).content
     assert rendered == r"trade\_event\_sink の健全性が degraded になりました。"
+
+
+def test_the_app_state_failure_text_names_the_scope_and_the_recovery_section():
+    text = render_event(_event("service_health_changed", {
+        "component_code": "app_state", "health_code": "failed"})).content
+    assert "状態ファイル" in text
+    assert "新規発注・指値約定・判断の起動を止めています" in text
+    assert "建玉の保護は続いています" in text
+    assert "docs/operations/bot-and-killswitch.md の『状態ファイルの復旧』" in text
+    assert "daemon は止めないでください" in text
+    assert "app_state" not in text
+
+
+def test_the_app_state_recovery_text_does_not_promise_that_trading_resumed():
+    text = render_event(_event("service_health_changed", {
+        "component_code": "app_state", "health_code": "ok"})).content
+    assert "状態ファイルの読取が回復しました" in text
+    assert "状態ファイルによる停止を解除しました" in text
+    # データ停止などの別の停止が重なっていれば再開していない
+    assert "再開しました" not in text
+    assert "app_state" not in text
+
+
+def test_an_unknown_app_state_health_word_keeps_the_generic_sentence():
+    rendered = render_event(_event("service_health_changed", {
+        "component_code": "app_state", "health_code": "weird"})).content
+    assert rendered == r"app\_state の健全性が weird になりました。"

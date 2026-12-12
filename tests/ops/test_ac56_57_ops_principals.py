@@ -125,7 +125,6 @@ def test_ac56_bot_cannot_operate_or_guard_and_web_notify_cannot_change(api5):
     for path, body in (("/v1/policy", {"text": "t"}), ("/v1/backlog", {"idea": "i"}),
                        ("/v1/asks", {"question": "q"}), ("/v1/improve/runs", {}),
                        ("/v1/killswitch/reset", {"expected_generation": 0}),
-                       ("/v1/killswitch/reconcile", {}),
                        ("/v1/data/resume", {"acknowledge": True})):
         response = bot.post(path, json=body, headers={"Idempotency-Key": "k", **actor})
         assert response.status_code == 403, path

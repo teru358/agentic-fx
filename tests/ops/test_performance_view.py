@@ -504,9 +504,7 @@ def test_the_kill_switch_state_is_passed_through_and_none_stays_none(ops_env):
     assert _current(ops_env, kill_switch=None)["kill_switch"] is None
 
 
-MARKER = {"latched": True, "generation": 3, "latched_at": None, "reconcile_required": True,
-          "requested_generation": 4, "started_at": "2026-11-19T11:00:00+00:00",
-          "file_latched": False}
+MARKER = {"latched": True, "generation": 3, "latched_at": None, "reconcile_required": True}
 RELEASED_MARKER = {**FREE, "reconcile_required": True}
 _ACCOUNTS = {"fresh_ok": (5, 900.0, 1000.0), "fresh_dd": (5, 800.0, 1000.0),
              "stale": (601, 900.0, 1000.0), "no_row": None, "zero_equity": (5, 0.0, 1000.0),
@@ -1065,7 +1063,7 @@ def test_the_kill_switch_state_is_read_with_the_same_function_as_status(ops_env)
     assert set(status) == {"latched", "generation", "latched_at", "reconcile_required"}
 
 
-def test_an_unreadable_state_becomes_an_unknown_kill_switch_while_status_still_fails(
+def test_an_unreadable_state_becomes_an_unknown_kill_switch_and_status_names_the_cause(
         ops_env, monkeypatch):
     service = ops_env.service()
 
@@ -1075,8 +1073,8 @@ def test_an_unreadable_state_becomes_an_unknown_kill_switch_while_status_still_f
     monkeypatch.setattr(service, "_read_kill_switch", broken)
     data = service.performance(Principal.OPS_WEB, "7d")
     assert data["current"]["kill_switch"] is None
-    with pytest.raises(OSError):
-        service.status(Principal.OPS_WEB)
+    assert service.status(Principal.OPS_WEB)["kill_switch"] == {
+        "state_error": "unreadable"}
 
 
 def test_a_busy_database_is_reported_as_busy(ops_env, monkeypatch):

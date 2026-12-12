@@ -1,6 +1,9 @@
 """専用採否経路は data state が使えない間、判断確定を保留する。"""
 from types import SimpleNamespace
 
+import pytest
+
+from agentic_fx.core.app_state_health import UNAVAILABLE_STATE
 from tests.loops.test_trade_loop import NOW
 from agentic_fx.runners.base import MissionResult
 
@@ -16,6 +19,33 @@ def test_non_ready_state_requeues_without_decision_or_intent(tmp_path):
     loop.executor.gather_open_snapshot = lambda intent, **kwargs: SimpleNamespace(
         captured_at=NOW)
 
+    loop.run_once("signal")
+
+    row = conn.execute(
+        "SELECT status,requeue_count FROM signals WHERE id=?", (signal_id,)
+    ).fetchone()
+    assert tuple(row) == ("pending", 1)
+    assert conn.execute("SELECT COUNT(*) FROM signal_decisions").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM trade_intents").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("output", [
+    {"decision": "accept", "reject_code": None},
+    {"decision": "reject", "reject_code": "news_shock"}])
+def test_an_unavailable_app_state_keeps_the_signal_for_either_decision(tmp_path, output):
+    conn, loop, _, _ = _loop(tmp_path, [MissionResult("completed", output, [])])
+    gate = ["ready"]
+    loop.executor.state_fn = lambda: gate[0]
+    signal_id = _add_signal(conn)
+    loop.executor.gather_open_snapshot = lambda intent, **kwargs: SimpleNamespace(
+        captured_at=NOW)
+    run = loop.runner.run
+
+    def lose_the_state_file_while_running(mission):
+        gate[0] = UNAVAILABLE_STATE
+        return run(mission)
+
+    loop.runner.run = lose_the_state_file_while_running
     loop.run_once("signal")
 
     row = conn.execute(

@@ -554,3 +554,40 @@ def _reset_bridge_observer():
     bridge_observe.reset()
     yield
     bridge_observe.reset()
+
+
+@pytest.fixture(autouse=True)
+def _seed_app_state_for_build_app(request, monkeypatch):
+    """init を通さずに build_app を呼ぶ test のために、無ければ状態ファイルを用意する。
+
+    稼働中の状態ファイルは「無い」が故障なので、build_app は無いまま起動できない。
+    用意するのは root ごとに最初の build_app の 1 回だけ。作った後に消した・別の入口
+    (起動の確認など) から読んだときは、本番と同じ失敗のまま見せる。
+    最初から無い起動を確かめる test は `no_app_state_seed` を付ける。
+    """
+    if request.node.get_closest_marker("no_app_state_seed") is not None:
+        yield
+        return
+    import json
+    import sys
+
+    from agentic_fx import service
+
+    real = service._state_store
+    build_code = service.build_app.__code__  # test が build_app を差し替えても照合できる
+    built: set[Path] = set()
+
+    def seeded(root, *, must_exist=False):
+        if must_exist and sys._getframe(1).f_code is build_code:
+            path = (Path(root) / "data" / "state" / "app_state.json").resolve()
+            first = path not in built
+            built.add(path)
+            if first and not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(
+                    {"initialized": True, "kill_switch_latched": False}),
+                    encoding="utf-8")
+        return real(root, must_exist=must_exist)
+
+    monkeypatch.setattr(service, "_state_store", seeded)
+    yield

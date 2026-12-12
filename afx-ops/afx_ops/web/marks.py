@@ -110,9 +110,24 @@ def classify_word(table: Mapping[str, str], raw: object,
     return _UNKNOWN
 
 
+_STATE_ERROR_REASONS = {"missing": "状態ファイルがありません",
+                        "unreadable": "状態ファイルが読めません"}
+
+
+def state_error_of(raw: object) -> str | None:
+    """部分応答の理由の語。既知の 2 語以外は None (値は出さない)。"""
+    value = raw.get("state_error") if type(raw) is dict else None
+    return value if type(value) is str and value in _STATE_ERROR_REASONS else None
+
+
 def classify_kill_switch(raw: object) -> Verdict:
     if type(raw) is not dict:
         return _UNKNOWN
+    if raw.get("state_error") is not None:
+        # 状態ファイルを読めない部分応答。record_only より先に見る (paper は常に伴う)
+        reason = state_error_of(raw)
+        return _UNKNOWN if reason is None else (
+            UNKNOWN, f"{UNKNOWN_WORD} ({_STATE_ERROR_REASONS[reason]})")
     latched, reconcile = raw.get("latched"), raw.get("reconcile_required")
     if raw.get("record_only") is True:
         # paper の記録のみ。止めないので、残ったラッチ・印は主表示に使わない (別の診断で出す)
@@ -124,7 +139,7 @@ def classify_kill_switch(raw: object) -> Verdict:
     if latched is not False:
         return _UNKNOWN
     if reconcile is True:
-        return WARN, "照合待ち"
+        return WARN, "解除の途中 (再起動で確定)"
     if reconcile is False:
         return OK, "解除"
     return _UNKNOWN

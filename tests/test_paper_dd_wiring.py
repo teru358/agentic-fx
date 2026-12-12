@@ -65,7 +65,7 @@ def test_startup_clears_legacy_latch_and_marker_keeping_generation(tmp_path):
         assert after.kill_switch_latched_at == before.kill_switch_latched_at
         text = _events(tmp_path)
         assert "paper_dd_legacy_latch_cleared" in text
-        assert "kill_switch_reconcile_required" not in text
+        assert "kill_switch_marker_settled" not in text
     finally:
         app.close()
 

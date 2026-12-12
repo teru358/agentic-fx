@@ -49,11 +49,11 @@ bot は state dir の `gateway.snapshot` に最新の状態を置き、daemon �
 
 ## 4. kill switch の通知と reset
 
-この節は paper 以外の broker (将来の live) の手順です。paper では DD が記録のみで、reset・reconcile は要りません (§6)。
+この節は paper 以外の broker (将来の live) の手順です。paper では DD が記録のみで、reset は要りません (§6)。
 
 - drawdown でラッチすると、通常は次の scheduler tick の末尾で `guard_state_changed` (latched) の event が出ます。event になるまでの通常の遅れは、最大でおよそ 1 分に tick の処理時間を足した程度です。ラッチ自体の判定時点は変わりません。
 - event になることと、届くことは別です。ops lane が取れない、DB が一時的に使えないといったときは、event 化が次の起動か tick に延びます。journal に固定語 `guard_notice_deferred` が出て、`afx status` の `guard_notice_pending` が立ちます。次の tick で自動的に再試行するので、通常は待つだけで足ります。続くときは DB と daemon の状態を確かめます。event が出た後の配送も、Discord や notify の障害で遅れたり止まったりします。届かないときは `afx ops bot status` と bot の health を確かめます。
-- reset と reconcile の event も同じ経路で出ます。解除済みで event が無い世代 (導入前の世代) には後から通知しません。導入後の最初の起動で `guard_notice_backfill_skipped` が journal に出ることがありますが、閉じた世代を飛ばした正常な動作です。
+- reset の event と、起動時に解除途中の印をラッチ側で確定した世代の event も同じ経路で出ます。解除済みで event が無い世代 (導入前の世代) には後から通知しません。導入後の最初の起動で `guard_notice_backfill_skipped` が journal に出ることがありますが、閉じた世代を飛ばした正常な動作です。
 - reset は `afx ctl --as approver killswitch reset <世代>` (または shell の `killswitch reset <世代>`) です。成功すると、どちらも次の固定文を 1 回出します。
 
 ```text
@@ -61,6 +61,7 @@ DD が閾値以上のままなら、次の新規判断で kill switch が再び�
 ```
 
 - reset は HWM を付け直しません。DD が閾値以上のままなら、次の新規判断で再びラッチし、新しい世代の通知が出ます。固定文に数値は付かず、API の応答や event にも DD の数値は載りません。
+- reset の途中で止まって印が残ったときは、ラッチしたままです (人が確認する操作は無い)。サービスを再起動すると、起動時に機械がラッチ側で確定して印を消します。ファイルが未ラッチだったときは世代が 1 つ進み、ラッチ済みなら変わりません。再起動後に `afx ctl status` で世代を確かめて reset してください。再起動の間は建玉の保護も止まります。読取・保存・印の削除に失敗する間は起動しません。確定した事実は activity `kill_switch_marker_settled` に残ります。
 - bot や notify を止めても、kill switch の state と世代は変わりません。status、web、journal で確認できます。
 
 ## 5. rollback
@@ -74,7 +75,7 @@ DD が閾値以上のままなら、次の新規判断で kill switch が再び�
 
 ## 6. paper の DD は記録のみ (止めない)
 
-paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`) に届いても取引を止めません。資金が仮想なので、届いた地点を記録して仮想 HWM を付け直します。live (paper 以外の broker) は従来どおりで、ラッチ・reset の手順は 1〜5 節のとおりです。paper では `afx ctl killswitch reset`・`killswitch reconcile` (shell の同名の操作を含む) は何も変えずに断られ、手動の HWM の付け直しの入口はありません。断るときの固定文は次です。replay (backtest) も従来どおりラッチ規則で動きます。設定キーでこの方針を切り替えることはできません。
+paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`) に届いても取引を止めません。資金が仮想なので、届いた地点を記録して仮想 HWM を付け直します。live (paper 以外の broker) は従来どおりで、ラッチ・reset の手順は 1〜5 節のとおりです。paper では `afx ctl killswitch reset` (shell の同名の操作を含む) は何も変えずに断られ、手動の HWM の付け直しの入口はありません。断るときの固定文は次です。replay (backtest) も従来どおりラッチ規則で動きます。設定キーでこの方針を切り替えることはできません。
 
 ```text
 paper の DD kill switch は記録のみです。取引は止まらず、解除や HWM の付け直しの操作は要りません (何も変えていません)
@@ -127,4 +128,57 @@ MTM と作動の記録が確定できないときの状態です。DD に関係�
 
 - 旧版へ戻すと、cut で下げた HWM が旧版にも引き継がれます (HWM は直前の行から連鎖します)。解除済みの state も残るので、旧い高い HWM に基づく停止は戻りません。行を削除して戻さないでください (HWM の連鎖と監査を壊します)。
 - 旧版の web は、未知の source の行を不明な下降として出すことがあります。
-- 退避 (DB の `.backup`・`app_state.json`・設定) から戻すのは、配備前の状態へ丸ごと戻したいときだけです。非有限の HWM の修復では、訂正 snapshot の追記の代わりに取れる別の選択肢です。
+- 退避 (DB の `.backup`・`app_state.json`・設定) から戻すのは、配備前の状態へ丸ごと戻したいときだけです。状態ファイルだけが無くなった・壊れたときは §7 です。非有限の HWM の修復では、訂正 snapshot の追記の代わりに取れる別の選択肢です。
+
+## 7. 状態ファイルの復旧
+
+状態ファイルは `data/state/app_state.json` です。稼働中に無くなるか読めなくなると、次の tick (通常 1 分以内) から次のようになります。
+
+- 新規発注・指値の約定・取引判断の起動を止めます。指値の注文は取り消しません。建玉の SL/TP・強制決済・期限切れ・取消は続けます。振り返り・ask・改善ループも続けます。
+- `afx ctl status`・shell・起動画面の kill switch の行が「不明 (状態ファイルがありません)」か「不明 (状態ファイルが読めません)」になり、web も「不明」と理由を出します。通知 (`service_health_changed`、`component_code=app_state`) が故障と回復で 1 回ずつ出ます。
+- 読めるようになると次の tick で自動で再開します。止まっていた間の判断足は、最新の 1 本だけ起動します。
+
+### 手順 (paper 限定)
+
+**稼働中なら daemon は止めません** (止めると建玉の保護も止まり、戻すまで起動できません)。起動できずに止まっているときも同じ手順で、最後に起動します。live (paper 以外の broker) では使わないでください。作り直しでラッチが消え、止まっているべき取引が再開します。
+
+コマンドは、導入した dir (`config/` と `data/` がある所) で、daemon を動かす利用者として実行します。`data/state/` ごと無くなっていれば、先に `mkdir -p data/state` で作ります。`data/agentic.db` も無くなっている・壊れているときは、この手順を使いません (次の「DB も失われたとき」)。
+
+1. 壊れたファイルが残っていれば別名へ移します。原因を調べるために消さずに残します。
+
+```sh
+mv data/state/app_state.json data/state/app_state.broken
+```
+
+2. 正しい退避があれば、それを `data/state/app_state.restore` という名前で置きます。無ければ次の中身で作ります (paper で意味を持つのは初期化済みの印だけです)。daemon を動かす利用者が読めるようにします。
+
+```json
+{"initialized": true, "kill_switch_latched": false}
+```
+
+3. 同じ dir の中で名前を変えます。途中まで書いたファイルを読ませないためです。`app_state.json.*.tmp` という名前は、保存処理が残骸として消すので使いません。
+
+```sh
+mv data/state/app_state.restore data/state/app_state.json
+```
+
+4. 1 分ほど待って `afx ctl status` を見ます。kill switch が「記録のみ (paper)」に戻れば完了です。戻らなければ、`data/state/` の権限とディスクを確かめます。
+
+### DB も失われたとき
+
+記録と建玉の台帳も失われています。**稼働中に DB を差し替えないでください。** daemon は元の DB を開いたままなので、戻した DB や WAL と食い違います。
+
+1. daemon を止めます (`systemctl --user stop afx`)。止めている間は建玉の保護も止まります。
+2. 残っている `data/agentic.db`・`data/agentic.db-wal`・`data/agentic.db-shm`・`data/state/app_state.json` を別の dir へ移して残します。`data/` のほかのファイルは動かしません。
+3. 同じ時点に取った DB (`.backup`)・`app_state.json` の組を退避から戻します。別の時点のものを混ぜません。
+4. 起動し、`afx ctl status` と建玉を確かめます。退避より後の記録は戻りません。
+
+退避が無ければ復旧の手順はありません。
+
+### 注意
+
+- **壊れたファイルのまま `afx init` を実行しないでください。** 途中で失敗して導入中の印が残り、その後は正しいファイルを戻しても起動しません。
+- 導入していない環境で「状態ファイルがありません」と出たときは、復旧ではなく `uv run afx init` です。
+- 古い退避にラッチが入っていると、「旧ラッチの残り」の表示や作動の通知が出ることがあります。paper の取引には効かず、次の起動で片付きます。`initialized: false` の退避は次の起動で断られます。
+- tick と tick の間に消えて戻った場合は通知しません。
+- daemon 停止中の `afx status` は、導入の確認記録があるのに状態ファイルが無いとき `kill_switch=unavailable` と警告を出し、rc 1 です。

@@ -924,3 +924,118 @@ def test_shared_guard_with_an_already_reached_deadline_fails_without_waiting(
         os.close(fd)
     assert len(flocks) == 1 and flocks[0] & fcntl.LOCK_NB
     assert sleeps == []
+
+
+# ---- must_exist: 稼働中は「無い」を既定値にしない ----------------------------
+
+from agentic_fx.store.state import StateMissing, StateUncertain  # noqa: E402
+
+
+def _seeded(tmp_path):
+    path = tmp_path / "state" / "app_state.json"
+    StateStore(path).update(initialized=True)
+    return path
+
+
+def test_must_exist_missing_file_raises_state_missing(tmp_path):
+    store = StateStore(tmp_path / "state" / "app_state.json", must_exist=True)
+    with pytest.raises(StateMissing):
+        store.load()
+
+
+def test_state_missing_is_a_state_error():
+    assert issubclass(StateMissing, StateError)
+
+
+def test_must_exist_is_keyword_only_and_off_by_default(tmp_path):
+    with pytest.raises(TypeError):
+        StateStore(tmp_path / "s.json", None, None, True)  # type: ignore[misc]
+    assert StateStore(tmp_path / "x" / "s.json").load() == AppState()
+
+
+def test_must_exist_reads_an_existing_file_as_before(tmp_path):
+    path = _seeded(tmp_path)
+    assert StateStore(path, must_exist=True).load().initialized is True
+
+
+def test_must_exist_marker_does_not_hide_the_missing_file(tmp_path):
+    path = _seeded(tmp_path)
+    store = StateStore(path, must_exist=True)
+    store._write_marker(0)
+    path.unlink()
+    with pytest.raises(StateMissing):
+        store.load()
+
+
+def test_must_exist_parent_directory_missing(tmp_path):
+    store = StateStore(tmp_path / "gone" / "app_state.json", must_exist=True)
+    with pytest.raises(StateMissing):
+        store.load()
+
+
+def test_must_exist_lock_file_alone_is_missing(tmp_path):
+    path = _seeded(tmp_path)
+    path.unlink()
+    assert (tmp_path / "state" / "app_state.json.lock").exists()
+    with pytest.raises(StateMissing):
+        StateStore(path, must_exist=True).load()
+
+
+def test_must_exist_shared_guard_gives_none_without_raising(tmp_path):
+    store = StateStore(tmp_path / "state" / "app_state.json", must_exist=True)
+    with store.shared_guard() as guard:
+        assert guard.state is None
+        assert guard.projected is None
+
+
+@pytest.mark.parametrize("call", [
+    lambda s: s.update(kill_switch_latched=True),
+    lambda s: s.clear_for_record_only(),
+])
+def test_must_exist_writers_do_not_recreate_the_file(tmp_path, call):
+    path = _seeded(tmp_path)
+    path.unlink()
+    store = StateStore(path, must_exist=True)
+    with pytest.raises(StateMissing):
+        call(store)
+    assert not path.exists()
+
+
+def test_must_exist_confirm_latched_with_marker_does_not_recreate(tmp_path):
+    path = _seeded(tmp_path)
+    store = StateStore(path, must_exist=True)
+    store._write_marker(0)
+    path.unlink()
+    with pytest.raises(StateMissing):
+        store.confirm_latched()
+    assert not path.exists()
+    assert store.reconcile_marker() is not None
+
+
+def test_must_exist_reset_without_marker_is_missing_and_writes_nothing(tmp_path):
+    path = _seeded(tmp_path)
+    path.unlink()
+    store = StateStore(path, must_exist=True)
+    with pytest.raises(StateMissing):
+        store.reset_kill_switch(1)
+    assert not path.exists()
+    assert store.reconcile_marker() is None
+
+
+def test_must_exist_reset_with_marker_keeps_the_uncertain_answer(tmp_path):
+    path = _seeded(tmp_path)
+    store = StateStore(path, must_exist=True)
+    store._write_marker(1)
+    path.unlink()
+    with pytest.raises(StateUncertain):
+        store.reset_kill_switch(1)
+    assert not path.exists()
+
+
+def test_must_exist_off_keeps_the_old_writer_behaviour(tmp_path):
+    path = tmp_path / "state" / "app_state.json"
+    store = StateStore(path)
+    assert store.clear_for_record_only() == (False, False)
+    assert not path.exists()
+    store.update(initialized=True)
+    assert path.exists()

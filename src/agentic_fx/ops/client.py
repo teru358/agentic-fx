@@ -51,7 +51,9 @@ from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
-from . import base_view, bot_health, change_limits, keys, paper_dd_view, redactor
+from . import (base_view, bot_health, change_limits, keys, paper_dd_view, redactor,
+               state_error_view)
+from .kill_switch_marker_view import MARKER_PENDING_NOTICE
 from .contracts import IMPROVE_RUNS_DEFAULT_LIMIT, IMPROVE_RUNS_MAX_LIMIT, Principal
 from .events import EventCursor, EventPage
 from .tail import ACTIVITY_CATEGORIES
@@ -798,8 +800,12 @@ def _admission_line(data: dict) -> str | None:
 def format_status(data: dict) -> str:
     tz = _tz_of(data)
     kill = data.get("kill_switch") if isinstance(data.get("kill_switch"), dict) else {}
-    record_only = kill.get("record_only") is True
-    if record_only:
+    # 状態ファイルを読めない部分応答を最初に見る (paper は常に record_only を伴う)。
+    unknown = state_error_view.has_state_error(kill) or not _kill_switch_is_known(kill)
+    record_only = not unknown and kill.get("record_only") is True
+    if unknown:
+        ks = state_error_view.headline(kill.get("state_error"))
+    elif record_only:
         ks = paper_dd_view.KILL_SWITCH_WORD
     elif kill.get("latched") is True:
         ks = (f"LATCHED gen={_ident(kill.get('generation'))} "
@@ -818,13 +824,14 @@ def format_status(data: dict) -> str:
              f"残高: {_num(data.get('balance'))} / エクイティ: {_num(data.get('equity'))}",
              f"アクティブ orders: {_num(orders.get('active'))}",
              f"直近 mission: {last}"]
-    if record_only:
+    if unknown:
+        lines.extend(state_error_view.detail_lines(kill.get("state_error")))
+    elif record_only:
         lines.extend(paper_dd_view.leftover_lines(
             kill.get("latched") is True, kill.get("reconcile_required") is True))
     elif kill.get("reconcile_required") is True:
-        lines.append("kill switch: 解除の途中で止まった印あり "
-                     "(`afx ctl --as approver killswitch reconcile` で確認)")
-    if record_only:
+        lines.append("kill switch: " + MARKER_PENDING_NOTICE)
+    if record_only or (unknown and kill.get("record_only") is True):
         lines.extend(paper_dd_view.status_lines(
             data.get("paper_dd"), lambda value: _when(value, tz)))
     health = data.get("health") if isinstance(data.get("health"), dict) else {}
@@ -1126,11 +1133,10 @@ def _save_cursor(path: Path, position: int, high_watermark: int = 0) -> None:
 
 
 _APPROVER_OPS = frozenset({"approve", "reject", "retry", "killswitch_reset",
-                           "killswitch_reconcile", "data_resume"})
+                           "data_resume"})
 _CONFIRM_OPS = _APPROVER_OPS | {"job_cancel"}
 # approver・端末の検査の前に status を読み、paper (記録のみ) なら何も送らずに案内する操作。
-_KILLSWITCH_PREFLIGHT_OPS = frozenset({"killswitch_show", "killswitch_reset",
-                                       "killswitch_reconcile"})
+_KILLSWITCH_PREFLIGHT_OPS = frozenset({"killswitch_show", "killswitch_reset"})
 # approve job が done で返す outcome のうち、承認されて版が切り替わったもの。
 _APPROVING_OUTCOMES = frozenset({"deployed", "deployed_after_rollback"})
 
@@ -1216,8 +1222,6 @@ def parse(tokens: list[str]) -> Op:
             return Op("killswitch_show", [])
         if n == 2:
             return Op("killswitch_reset", [_int_arg(args[1])])
-    if cmd == "killswitch" and args in (["reconcile"], ["reconcile", "confirm"]):
-        return Op("killswitch_reconcile", [])
     if cmd == "data" and args in (["resume"], ["resume", "--acknowledge"]):
         return Op("data_resume", [n == 2])
     if cmd == "jobs" and n == 2 and args[0] in ("get", "cancel"):
@@ -1362,11 +1366,22 @@ class Runner:
         self._preflight_status = None
         if op.name in _KILLSWITCH_PREFLIGHT_OPS:
             status = self._get("/v1/status")
-            if _kill_switch(status).get("record_only") is True:
+            kill = _kill_switch(status)
+            # 状態ファイルを読めない応答は record_only より先に見る。bool でない latched は
+            # 「ラッチされていません」と読まない。
+            if state_error_view.has_state_error(kill):
+                sentence = state_error_view.not_sent(kill.get("state_error"))
+            elif kill.get("record_only") is True:
+                sentence = paper_dd_view.RECORD_ONLY_NOT_SENT
+            elif not _kill_switch_is_known(kill):
+                sentence = state_error_view.not_sent(None)
+            else:
+                sentence = None
+            if sentence is not None:
                 if op.name == "killswitch_show":
-                    self.say(paper_dd_view.RECORD_ONLY_NOT_SENT)
+                    self.say(sentence)
                     return RC_OK
-                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_NOT_SENT)
+                raise ClientError(RC_FAILED, sentence)
             self._preflight_status = status
         if op.name in _APPROVER_OPS and self.api.principal is not Principal.APPROVER:
             raise ClientError(RC_UNREACHABLE, MESSAGES["need_approver"])
@@ -1812,8 +1827,8 @@ class Runner:
                  f"発動時刻={_when(kill.get('latched_at'), _tz_of(data))} "
                  f"エクイティ={_num(data.get('equity'))}")
         if kill.get("reconcile_required") is True:
-            self.say("解除の途中で止まった印があります。先に `afx ctl --as approver killswitch "
-                     "reconcile` でラッチ中として確定してください")
+            # 印がある間の解除は daemon が必ず断る。確認を出さず、何も送らない。
+            raise ClientError(RC_FAILED, MARKER_PENDING_NOTICE)
         if kill.get("latched") is not True:
             raise ClientError(RC_FAILED, "kill switch はラッチされていません")
         answer = terminal.ask(f"世代 {generation} のラッチを解除するには reset と入力して"
@@ -1825,40 +1840,11 @@ class Runner:
             if reply.code == "invalid_state" and reply.detail == "record_only":
                 raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_UNCHANGED)
             if reply.code == "invalid_state":
-                raise ClientError(RC_FAILED, "kill switch の状態が不確定です (解除の途中で止まった"
-                                  "印が残っています)。`afx ctl --as approver killswitch "
-                                  "reconcile` で確認してください")
+                raise ClientError(RC_FAILED, MARKER_PENDING_NOTICE)
             raise _fail(reply)
         shown_generation = _ident(reply.data.get("generation"))
         self.say(f"kill switch ラッチを解除しました (gen={shown_generation})")
         self.say(KILL_SWITCH_RESET_WARNING)
-        return RC_OK
-
-    def _op_killswitch_reconcile(self, *, terminal: Terminal) -> int:
-        status = self._status_for_killswitch()
-        tz = _tz_of(status)
-        kill = _kill_switch(status)
-        if kill.get("reconcile_required") is not True:
-            self.say("確認が必要な状態はありません (解除の途中で止まった印は無し)")
-            return RC_OK
-        file_line = "LATCHED" if kill.get("file_latched") is True else "解除済み"
-        self.say("解除の途中で止まった印があります。新規の取引は止めています。\n"
-                 f"状態ファイルの値: {file_line}\n"
-                 f"印の内容: requested_generation="
-                 f"{_ident(kill.get('requested_generation'))} "
-                 f"started_at={_when(kill.get('started_at'), tz)}\n"
-                 "ラッチ中として確定し、印を消します (解除側には倒しません)。")
-        if not terminal.yes("ラッチ中として確定しますか"):
-            raise ClientError(RC_FAILED, MESSAGES["cancelled"])
-        reply = self._post("/v1/killswitch/reconcile")
-        if reply.data is None:
-            if reply.code == "invalid_state" and reply.detail == "record_only":
-                raise ClientError(RC_FAILED, paper_dd_view.RECORD_ONLY_UNCHANGED)
-            raise _fail(reply)
-        generation = _ident(reply.data.get("generation"))
-        self.say(f"kill switch をラッチ中として確定しました (gen={generation})。"
-                 "自動では解除しません。解除するには別に "
-                 f"`afx ctl --as approver killswitch reset {generation}` を実行してください")
         return RC_OK
 
     def _op_data_resume(self, acknowledge: bool, *, terminal: Terminal) -> int:
@@ -1994,6 +1980,11 @@ def _span_text(seconds: int) -> str:
 def _repeat_span(minutes: int) -> str:
     hours, minutes = divmod(minutes, 60)
     return f"{hours}h{minutes:02d}m" if hours > 0 else f"{minutes}m"
+
+
+def _kill_switch_is_known(kill: dict) -> bool:
+    """paper の記録のみは latched を使わない。それ以外は latched が bool のときだけ読める。"""
+    return kill.get("record_only") is True or isinstance(kill.get("latched"), bool)
 
 
 def _kill_switch(status: dict) -> dict:

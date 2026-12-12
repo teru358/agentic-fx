@@ -23,6 +23,13 @@ class StateError(Exception):
     """
 
 
+class StateMissing(StateError):
+    """稼働中の読取で状態ファイルが無かった (`must_exist` のとき)。
+
+    既定値から作り直さない。消えた原因を隠さず、復旧の手順で戻すまで止める側に倒す。
+    """
+
+
 class NotLatched(Exception):
     """kill switch がラッチされていないのに解除が要求された。"""
 
@@ -46,14 +53,15 @@ class DurabilityUncertain(Exception):
 class ResetNotApplied(Exception):
     """解除は完了しなかった。完了前の失敗なので新規 OPEN は止まったまま。
 
-    marker が残っているときは load() がラッチ中として返し続ける (`reconcile`)。
+    marker が残っているときは load() がラッチ中として返し続け、次の起動で
+    ラッチ側で確定される。
     """
 
 
 class StateUncertain(Exception):
     """kill switch の状態が不確定のまま (marker が残っている、または消せない)。
 
-    人が `killswitch reconcile` で確認するまで解除を受け付けない。
+    次の起動でラッチ側で確定されるまで解除を受け付けない。
     """
 
 
@@ -137,13 +145,17 @@ _MARKER_SUFFIX = ".reset-in-progress"
 
 class StateStore:
     def __init__(self, path: Path, *, clock: Clock | None = None,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 monotonic: Callable[[], float] = time.monotonic,
+                 must_exist: bool = False) -> None:
         # symlink 経由の別名でも lock・marker・一時ファイルが同じ場所になるよう、
         # 実体のパスに揃える。
         self._path = Path(os.path.realpath(path))
         self._clock = clock if clock is not None else SystemClock()
         self._monotonic = monotonic
         self._thread_lock = threading.Lock()
+        # 真のとき、ファイルが無いことを「未初期化」の既定値にせず StateMissing にする。
+        # 稼働中の daemon の instance だけが真にする (init・backtest は無いのが正常)。
+        self._must_exist = must_exist
 
     @contextmanager
     def _exclusive(self, *, deadline: float | None = None,
@@ -260,7 +272,7 @@ class StateStore:
         """共有 flock を with の終わりまで保持し、保持中に読んだ state と marker を返す。
 
         state が読めないとき ``state`` は None。保持中に state writer / reset /
-        reconcile / 公開 `load` を呼んではならない。
+        confirm_latched / 公開 `load` を呼んではならない。
         値は返された :class:`GuardedState` から使う。
         """
         with self._shared(deadline=deadline, stop_event=stop_event):
@@ -271,17 +283,17 @@ class StateStore:
             pending = self.reconcile_marker() is not None
             yield GuardedState(state=state, marker_pending=pending)
 
-    def file_value(self, *, deadline: float | None = None,
-                   stop_event: threading.Event | None = None) -> AppState:
-        """marker を無視した、ファイルそのままの値 (reconcile の表示用)。"""
-        with self._shared(deadline=deadline, stop_event=stop_event):
-            return self._load_unlocked()
-
     def _load_unlocked(self) -> AppState:
-        if not self._path.exists():
-            return AppState()
-        raw = json.loads(self._path.read_text(encoding="utf-8"))
-        return parse_state(raw)
+        if self._must_exist:
+            try:
+                text = self._path.read_text(encoding="utf-8")
+            except FileNotFoundError as e:
+                raise StateMissing("state file is missing") from e
+        else:
+            if not self._path.exists():
+                return AppState()
+            text = self._path.read_text(encoding="utf-8")
+        return parse_state(json.loads(text))
 
     def save(self, state: AppState) -> None:
         """一意名の一時ファイル → fsync → os.replace → 親 dir の fsync。"""
@@ -378,7 +390,7 @@ class StateStore:
             except FileNotFoundError:
                 pass
             except OSError as unlink_error:
-                # 作りかけの印が残った。ラッチ側に倒れたまま人の確認を待つ。
+                # 作りかけの印が残った。ラッチ側に倒れたまま次の起動での確定を待つ。
                 raise StateUncertain(
                     "reset marker could not be created or removed") \
                     from unlink_error
@@ -408,7 +420,8 @@ class StateStore:
         with self._exclusive(deadline=deadline, stop_event=stop_event):
             if self.reconcile_marker() is not None:
                 raise StateUncertain(
-                    "a previous reset did not finish; run `killswitch reconcile`")
+                    "a previous reset did not finish; "
+                    "it is settled on the latched side at the next startup")
             current = self._load_unlocked()
             if not current.kill_switch_latched:
                 raise NotLatched()

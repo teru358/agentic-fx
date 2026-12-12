@@ -21,7 +21,8 @@ from agentic_fx.core.display_time import (
 from agentic_fx.core.contracts import Clock
 from agentic_fx.display_tz import region_name_warning
 from agentic_fx.core.idea_check import idea_looks_unintended, normalize_idea_display
-from agentic_fx.ops import paper_dd_view
+from agentic_fx.ops import paper_dd_view, state_error_view
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, dd_policy_for
@@ -88,11 +89,6 @@ def add_backlog_idea(conn: sqlite3.Connection, activity: ActivityLog, text: str,
     activity.write(Category.IMPROVE, "backlog_added", f"#{bid} via {via}", ref_id=str(bid))
     return bid
 
-
-
-_RECONCILE_NOTICE = (
-    "kill switch の状態が不確定です (解除の途中で止まった印が残っています)。"
-    "新規の取引は止めたままです。`killswitch reconcile` で確認してください。")
 
 
 class Commands:
@@ -299,10 +295,11 @@ class Commands:
                 # 承認待ち件数のみ)、承認判断が agent の自己申告に偏って
                 # いた欠陥の一部。
                 return self._approval_detail(int(args[0]))
-            if cmd == "killswitch" and args and args[0] == "reconcile":
-                return self._killswitch_reconcile(args[1:])
             if cmd == "killswitch" and args and args[0] == "reset":
                 if len(args) == 1:
+                    failure = self._state_failure()
+                    if failure is not None:
+                        return state_error_view.unchanged(failure)
                     if self.record_only:
                         return paper_dd_view.RECORD_ONLY_UNCHANGED
                     shown = self.state.load()
@@ -318,6 +315,9 @@ class Commands:
                     generation = int(args[1])
                 if generation is None:
                     return "usage: killswitch reset [<世代>]"
+                failure = self._state_failure()
+                if failure is not None:
+                    return state_error_view.unchanged(failure)
                 if self.record_only:
                     return paper_dd_view.RECORD_ONLY_UNCHANGED
                 self._emit_guard_notices(None)
@@ -341,14 +341,14 @@ class Commands:
                     self.activity.write(
                         Category.SYSTEM, "killswitch_release_not_applied",
                         f"save failed, latch kept (gen={generation}) "
-                        f"reconcile_required={pending}")
+                        f"marker_pending={pending}")
                     self._emit_guard_notices(self._projected_state)
                     if pending:
-                        return (_RECONCILE_NOTICE + "解除は完了していません。")
+                        return (MARKER_PENDING_NOTICE + "。解除は完了していません。")
                     return ("解除は適用されていません (保存に失敗)。"
                             "再試行してください")
                 except StateUncertain:
-                    msg = _RECONCILE_NOTICE
+                    msg = MARKER_PENDING_NOTICE
                     self.activity.write(Category.SYSTEM,
                                         "kill_switch_state_uncertain", msg)
                     return msg
@@ -621,6 +621,19 @@ class Commands:
         suffix = "" if seen["attempts"] > 0 else " (台帳に試行記録なし)"
         return f"order #{order_id} を reflection 再試行対象へ戻しました{suffix}"
 
+    def _state_failure(self) -> str | None:
+        """状態ファイルを読めなければ `missing` / `unreadable`、読めれば None。
+
+        lock の期限・中止は今までどおり例外のまま返す。"""
+        try:
+            self.state.load()
+        except Exception as exc:  # noqa: BLE001 — 分類は共通の関数に任せる
+            kind = state_error_view.failure_kind(exc)
+            if kind is None:
+                raise
+            return kind
+        return None
+
     def _projected_state(self):
         return self.state.load()
 
@@ -642,51 +655,15 @@ class Commands:
             else:
                 failures.append(True)
 
-    def _killswitch_reconcile(self, rest: list[str]) -> str:
-        if rest not in ([], ["confirm"]):
-            return "usage: killswitch reconcile [confirm]"
-        if self.record_only:
-            return paper_dd_view.RECORD_ONLY_UNCHANGED
-        marker = self.state.reconcile_marker()
-        if marker is None:
-            return "確認が必要な状態はありません (解除の途中で止まった印は無し)"
-        if rest == ["confirm"]:
-            self._emit_guard_notices(None)
-            try:
-                state = self.state.confirm_latched()
-            except Exception as e:  # noqa: BLE001 — 確定に失敗しても印は残る
-                msg = (f"確定に失敗しました ({type(e).__name__})。印は残して"
-                       "新規の取引は止めたままです。ディスクを確認して再実行してください")
-                self.activity.write(Category.SYSTEM,
-                                    "kill_switch_reconcile_failed", msg)
-                return msg
-            self.activity.write(
-                Category.SYSTEM, "kill_switch_reconcile_confirmed",
-                f"latched confirmed gen={state.kill_switch_generation}")
-            self._emit_guard_notices(lambda: state)
-            return (f"kill switch をラッチ中として確定しました "
-                    f"(gen={state.kill_switch_generation})。解除するには "
-                    f"`killswitch reset {state.kill_switch_generation}`")
-        try:
-            raw = self.state.file_value()
-        except Exception as e:  # noqa: BLE001
-            return f"状態ファイルを読めません ({type(e).__name__})"
-        file_line = ("LATCHED" if raw.kill_switch_latched else "解除済み")
-        return (
-            "解除の途中で止まった印があります。新規の取引は止めています。\n"
-            f"状態ファイルの値: {file_line} "
-            f"(gen={raw.kill_switch_generation} "
-            f"since={self._when(raw.kill_switch_latched_at)})\n"
-            f"印の内容: requested_generation="
-            f"{marker.get('requested_generation')} "
-            f"started_at={self._when(marker.get('started_at'))}"
-            + (f" unreadable={marker['unreadable']}"
-               if "unreadable" in marker else "") + "\n"
-            "ラッチ中として確定するには `killswitch reconcile confirm` を実行して"
-            "ください (解除する場合は確定のあとに `killswitch reset <世代>`)")
-
     def _status(self) -> str:
-        s = self.state.load()
+        failure: str | None = None
+        s = None
+        try:
+            s = self.state.load()
+        except Exception as exc:  # noqa: BLE001 — 分類は共通の関数に任せる
+            failure = state_error_view.failure_kind(exc)
+            if failure is None:
+                raise
         balance, equity = self.broker.equity()
         active = orders.list_by_status(self.conn, "open", "pending_fill",
                                        "protection_pending")
@@ -697,7 +674,9 @@ class Commands:
         record_only = self.record_only
         paper_dd = (self.ops_service.paper_dd_status()
                     if record_only and self.ops_service is not None else None)
-        if record_only:
+        if failure is not None:
+            ks = state_error_view.headline(failure)
+        elif record_only:
             ks = paper_dd_view.KILL_SWITCH_WORD
         elif s.kill_switch_latched:
             ks = ("LATCHED" + f" gen={s.kill_switch_generation}"
@@ -709,16 +688,19 @@ class Commands:
                 f"残高: {balance:,.0f} / エクイティ: {equity:,.0f}\n"
                 f"アクティブ orders: {len(active)}\n"
                 f"直近 mission: {last}")
-        marker = self.state.reconcile_marker() is not None
-        if record_only:
-            for line in paper_dd_view.leftover_lines(bool(s.kill_switch_latched), marker):
+        marker = failure is None and self.state.reconcile_marker() is not None
+        if failure is not None:
+            for line in state_error_view.detail_lines(failure):
                 result += "\n" + line
+        if record_only:
+            if failure is None:
+                for line in paper_dd_view.leftover_lines(bool(s.kill_switch_latched), marker):
+                    result += "\n" + line
             if paper_dd is not None:
                 for line in paper_dd_view.status_lines(paper_dd, self._when):
                     result += "\n" + line
         elif marker:
-            result += ("\nkill switch: 解除の途中で止まった印あり "
-                       "(`killswitch reconcile` で確認)")
+            result += "\nkill switch: " + MARKER_PENDING_NOTICE
         if self.health_latch.is_latched():
             reasons = "; ".join(self.health_latch.summary()[:3])
             result += f"\nhealth: LATCHED ({reasons})"

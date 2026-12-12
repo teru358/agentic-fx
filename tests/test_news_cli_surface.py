@@ -78,7 +78,7 @@ def test_the_principle_table_lists_the_news_operations_in_the_market_row():
 # --- no route from the API or an agent -----------------------------------------------------------------
 
 def test_no_operation_endpoint_exists_for_news_and_ctl_cannot_parse_it(tmp_path, monkeypatch, capsys):
-    assert len(ENDPOINTS) == 34
+    assert len(ENDPOINTS) == 33
     assert not [code for code in ENDPOINTS if "news" in code]
     assert not [e.route for e in ENDPOINTS.values() if "news" in e.route]
     for tokens in (["news", "list"], ["news", "add", "x", "https://example.invalid/"], ["news"]):

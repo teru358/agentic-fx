@@ -32,6 +32,7 @@ from agentic_fx.config import (
     load_env_file, load_settings, load_settings_text, warn_surplus_pair_rules,
 )
 from agentic_fx.core import landlock
+from agentic_fx.core.app_state_health import UNREADABLE, AppStateHealth
 from agentic_fx.core import mission_ceiling
 from agentic_fx.core import time_cutover
 from agentic_fx.core import transitions
@@ -60,7 +61,8 @@ from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider
 from agentic_fx.logging_setup import setup_technical_logging
-from agentic_fx.ops import bot_health, paper_dd_view
+from agentic_fx.ops import bot_health, paper_dd_view, state_error_view
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
@@ -122,12 +124,22 @@ _log = logging.getLogger("agentic_fx.service")
 _OHLCV_PRUNE_BATCH_LIMIT = 5000
 
 
-def _state_store(root: Path) -> StateStore:
-    return StateStore(root / "data" / "state" / "app_state.json")
+def _state_store(root: Path, *, must_exist: bool = False) -> StateStore:
+    return StateStore(root / "data" / "state" / "app_state.json",
+                      must_exist=must_exist)
 
 
 def ensure_initialized(root: Path) -> None:
-    if not _state_store(root).load().initialized:
+    """起動の入口の確認。状態ファイルが無い・読めないときも案内して rc 2 で止める。
+
+    壊れているときは `afx init` を勧めない (途中で失敗して導入中の印が残るため)。"""
+    try:
+        initialized = _state_store(root, must_exist=True).load().initialized
+    except Exception as exc:  # noqa: BLE001 — traceback を出さず分類して案内する
+        kind = state_error_view.failure_kind(exc) or UNREADABLE
+        print(state_error_view.startup_message(kind, exc), file=sys.stderr)
+        raise SystemExit(2) from None
+    if not initialized:
         print("初期化が完了していません。先に `uv run afx init` を実行してください。",
               file=sys.stderr)
         raise SystemExit(2)
@@ -1283,12 +1295,13 @@ def _assumed_spread_pips(settings, pair: str) -> float:
     return rule.assumed_spread_pips if rule else 0.0
 
 
-def _settle_legacy_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
+def _settle_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
     """起動時の kill switch の状態を方針に合わせて整える。
 
     RECORD_ONLY (paper) は DD でラッチしないので、旧版が残したラッチと
     解除途中の印を片付ける (読取・保存・marker 削除の失敗は起動エラー)。
-    それ以外 (LATCH) は何も収束させず、印が残っていれば reconcile を案内する。
+    LATCH は、解除の途中で止まった印が残っていればラッチ側で確定して印を消す
+    (解除側には倒さない。読取・保存・印の削除の失敗は起動エラー)。
     """
     if dd_policy is DDPolicy.RECORD_ONLY:
         was_latched, had_marker = state.clear_for_record_only()
@@ -1299,10 +1312,14 @@ def _settle_legacy_kill_switch(state, activity, dd_policy: DDPolicy) -> None:
                 f"(ラッチ: {'有' if was_latched else '無'}、"
                 f"解除途中の印: {'有' if had_marker else '無'})")
     elif state.reconcile_marker() is not None:
-        activity.write(
-            Category.SYSTEM, "kill_switch_reconcile_required",
-            "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-            "新規 OPEN は止まる。`afx ctl --as approver killswitch reconcile` で確認")
+        settled = state.confirm_latched()
+        try:
+            activity.write(
+                Category.SYSTEM, "kill_switch_marker_settled",
+                "解除の途中で止まった印をラッチ側で確定して消しました "
+                f"(世代: {settled.kill_switch_generation})")
+        except Exception:  # noqa: BLE001 — 確定は済んでいる。記録の失敗で起動を止めない
+            _log.warning("kill_switch_marker_settled activity not written")
 
 
 def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
@@ -1345,12 +1362,24 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     supplied_provider = provider is not None
     clock = clock or SystemClock()
     stop_event = stop_event if stop_event is not None else threading.Event()
-    state = _state_store(root)
+    # 稼働中は状態ファイルが無いことを「未初期化」にせず、故障として扱う。
+    state = _state_store(root, must_exist=True)
     health_latch = HealthLatch()
     activity = ActivityLog(
         root / "logs" / "activity.log",
         on_write_failure=lambda e: health_latch.record_failure(
             f"activity write failed: {safe_error_text(e)}"))
+
+    def _note_app_state(old: str, new: str, detail: str) -> None:
+        activity.write(Category.SYSTEM, "app_state_health_changed",
+                       f"状態ファイルの観測: {old} -> {new}"
+                       + (f" ({detail})" if detail else ""))
+
+    app_state_health = AppStateHealth(state, note=_note_app_state)
+    # 状態ファイルを読めている間だけデータ状態に従う。scheduler と executor へ同じ
+    # 関数を渡し、判断起動・指値約定・新規発注・signal の消費が一度に止まる。
+    # `outage` は後で構築されるので、呼び出し時に引く。
+    gate_state_fn = app_state_health.gate(lambda: outage.state)
     watchdog_heartbeat = time.monotonic()
 
     # FC-2 (裁定書): recover_interrupted は起動時に status='running' の
@@ -1380,7 +1409,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         core_lock = core_lock_factory()
         paper_dd_health = (PaperDDHealth(core_lock)
                            if dd_policy is DDPolicy.RECORD_ONLY else None)
-        _settle_legacy_kill_switch(state, activity, dd_policy)
+        _settle_kill_switch(state, activity, dd_policy)
         # instance lock を持ったまま、最初の tick より前に時刻規則の切替を判定する。
         time_cutover.ensure_cutover(conn_core, now=clock.now(), activity=activity)
         conn_signal = connect(root / "data" / "agentic.db")
@@ -1500,7 +1529,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                             dd_policy=dd_policy,
                             paper_dd_health=paper_dd_health,
                             quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn,
-                            state_fn=lambda: outage.state)
+                            state_fn=gate_state_fn)
 
         plugins_dir = root / "plugins"
 
@@ -1919,7 +1948,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               on_calendar_observe=calendar_notice.observe,
                               signal_due_fn=signal_due_fn,
                               stop_event=stop_event,
-                              state_fn=lambda: outage.state,
+                              state_fn=gate_state_fn,
+                              app_state_health=app_state_health,
                               econ_window=econ_window_settings,
                               pair_currencies=pair_currencies,
                               writer_admission=writer_admission)
@@ -1970,7 +2000,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             trade_event_sink=trade_sink, ingest=ingest, admission=admission,
             econ_health=econ_health, capacity_reader=capacity_reader,
             econ_status_cache=econ_status_cache,
-            archive_usage=archive_usage, paper_dd_health=paper_dd_health)
+            archive_usage=archive_usage, paper_dd_health=paper_dd_health,
+            app_state_health=app_state_health)
         # 親専有の日次 report。市場の当日 close 後に 1 回、起動時は当日分が無ければ 1 回
         # (scheduler が呼ぶ。生成側が取引日で一意にする)。
         scheduler.register_daily_report(econ_signal_report.make_daily_report_callback(
@@ -2221,7 +2252,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        outage, trade_event_sink=None, ingest=None,
                        admission=None, econ_health=None,
                        capacity_reader=None, econ_status_cache=None,
-                       paper_dd_health=None,
+                       paper_dd_health=None, app_state_health=None,
                        archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
@@ -2339,6 +2370,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         status_provider=status_provider, log_path=root / "logs" / "agentic.log",
         activity_path=root / "logs" / "activity.log", data_resume=data_resume,
         datafeed_notices=True, paper_dd_health=paper_dd_health,
+        app_state_health=app_state_health,
         ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
         improve_reports_dir=root / "data" / "improve_reports")
@@ -2451,11 +2483,6 @@ def stop_ops_api(app: App) -> None:
         api.flush_thread.join(max(0.0, deadline - time.monotonic()))
 
 
-_RECONCILE_SPLASH_LINE = (
-    "kill switch の状態が不確定 (解除が途中で止まった印あり)。"
-    "`afx ctl --as approver killswitch reconcile` で確認\n")
-
-
 def _splash_setup_section(app: App) -> str:
     """起動スプラッシュの「未完の手順」。算出に失敗しても起動は止めない。
 
@@ -2479,22 +2506,34 @@ def build_splash(app: App) -> str:
 
     transcript_json は機微データなので出さない (grep で自己確認済み)。
     """
-    s = app.state.load()
+    failure: str | None = None
+    s = None
+    try:
+        s = app.state.load()
+    except Exception as exc:  # noqa: BLE001 — 分類は共通の関数に任せる
+        failure = state_error_view.failure_kind(exc)
+        if failure is None:
+            raise
     balance, equity = app.commands.broker.equity()  # conn_shell 側
     pending = len(approvals.pending(app.conn_shell))
     limits = len(orders.list_by_status(app.conn_shell, "pending_fill"))
     setup_section = _splash_setup_section(app)
     record_only = app.commands.record_only
-    if record_only:
+    if failure is not None:
+        kill_switch_word = state_error_view.headline(failure)
+    elif record_only:
         kill_switch_word = paper_dd_view.KILL_SWITCH_WORD
     else:
         kill_switch_word = "LATCHED" if s.kill_switch_latched else "ok"
-    reconcile_line = (_RECONCILE_SPLASH_LINE
-                      if not record_only and app.state.reconcile_marker() is not None else "")
+    marker_line = (MARKER_PENDING_NOTICE + "\n"
+                   if failure is None and not record_only
+                   and app.state.reconcile_marker() is not None else "")
+    failure_lines = "".join(line + "\n" for line in state_error_view.detail_lines(failure))
     return (
         "=== agentic-fx ===\n"
         f"kill switch: {kill_switch_word}\n"
-        f"{reconcile_line}"
+        f"{failure_lines}"
+        f"{marker_line}"
         f"pairs: {', '.join(app.settings.pairs)}\n"
         f"runner: {app.settings.runner.trade.backend}"
         f" ({app.settings.runner.trade.model})\n"

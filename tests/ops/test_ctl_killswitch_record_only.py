@@ -13,6 +13,7 @@ import pytest
 from agentic_fx.core.paper_dd import PaperDDHealth
 from agentic_fx.ops import client, paper_dd_view
 from agentic_fx.ops.contracts import Principal
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 
 from ._ctl import ctl_api, run_ctl  # noqa: F401
 
@@ -82,9 +83,8 @@ def test_show_for_a_record_only_daemon_prints_the_notice_and_returns_ok(tmp_path
 
 
 @pytest.mark.parametrize("principal", [Principal.OPERATOR, Principal.APPROVER])
-@pytest.mark.parametrize("argv", [["killswitch", "reset", "5"], ["killswitch", "reconcile"],
-                                  ["killswitch", "reconcile", "confirm"]])
-def test_reset_and_reconcile_for_a_record_only_daemon_fail_before_any_check_or_post(
+@pytest.mark.parametrize("argv", [["killswitch", "reset", "5"]])
+def test_reset_for_a_record_only_daemon_fails_before_any_check_or_post(
         tmp_path, argv, principal):
     api, out, runner = _runner(tmp_path, [RECORD_ONLY], principal)
     with pytest.raises(client.ClientError) as caught:
@@ -96,7 +96,7 @@ def test_reset_and_reconcile_for_a_record_only_daemon_fail_before_any_check_or_p
     assert out.getvalue() == ""
 
 
-@pytest.mark.parametrize("argv", [["killswitch", "reset", "3"], ["killswitch", "reconcile"]])
+@pytest.mark.parametrize("argv", [["killswitch", "reset", "3"]])
 def test_a_latch_status_goes_on_to_the_approver_check(tmp_path, argv):
     api, _, runner = _runner(tmp_path, [LATCHED], Principal.OPERATOR)
     with pytest.raises(client.ClientError) as caught:
@@ -106,7 +106,7 @@ def test_a_latch_status_goes_on_to_the_approver_check(tmp_path, argv):
     assert api.sent == [("GET", "/v1/status", None)]
 
 
-@pytest.mark.parametrize("argv", [["killswitch", "reset", "3"], ["killswitch", "reconcile"]])
+@pytest.mark.parametrize("argv", [["killswitch", "reset", "3"]])
 def test_a_latch_status_goes_on_to_the_terminal_check(tmp_path, argv):
     api, _, runner = _runner(tmp_path, [LATCHED], Principal.APPROVER)
     with pytest.raises(client.ClientError) as caught:
@@ -137,8 +137,7 @@ def test_only_a_true_record_only_flag_counts(tmp_path, flag):
     assert out.getvalue().strip() == "kill switch はラッチされていません"
 
 
-@pytest.mark.parametrize("argv", [["killswitch", "reset"], ["killswitch", "reset", "3"],
-                                  ["killswitch", "reconcile"]])
+@pytest.mark.parametrize("argv", [["killswitch", "reset"], ["killswitch", "reset", "3"]])
 def test_a_status_failure_is_returned_as_it_is_without_the_approver_guidance(tmp_path, argv):
     api, _, runner = _runner(tmp_path, [client.Reply(409, None, "invalid_state")])
     with pytest.raises(client.ClientError) as caught:
@@ -152,7 +151,7 @@ def test_an_unreachable_daemon_is_returned_as_it_is(tmp_path):
     failure = client.ClientError(client.RC_UNREACHABLE, "daemon に届きません")
     api, _, runner = _runner(tmp_path, [failure])
     with pytest.raises(client.ClientError) as caught:
-        runner.run(client.parse(["killswitch", "reconcile"]))
+        runner.run(client.parse(["killswitch", "reset", "3"]))
     assert caught.value is failure
     assert api.sent == [("GET", "/v1/status", None)]
 
@@ -181,22 +180,7 @@ def test_reset_maps_only_the_exact_record_only_detail(tmp_path, detail, mapped):
     if mapped:
         assert caught.value.message == UNCHANGED
     else:
-        assert "状態が不確定です" in caught.value.message
-
-
-@pytest.mark.parametrize("detail,mapped", [
-    ("record_only", True), (None, False), ("other", False), (True, False), (5, False)])
-def test_reconcile_maps_only_the_exact_record_only_detail(tmp_path, detail, mapped):
-    marker = _status(latched=True, generation=3, reconcile_required=True, file_latched=True)
-    api, _, runner = _runner(tmp_path, [marker, client.Reply(409, None, "invalid_state", detail)],
-                             Principal.APPROVER)
-    with pytest.raises(client.ClientError) as caught:
-        runner._op_killswitch_reconcile(terminal=_Typed("y"))
-    assert caught.value.rc == client.RC_FAILED
-    if mapped:
-        assert caught.value.message == UNCHANGED
-    else:
-        assert caught.value.message == client.error_text("invalid_state")
+        assert caught.value.message == MARKER_PENDING_NOTICE
 
 
 def test_the_mapping_does_not_leak_into_other_operations_or_codes(tmp_path):
@@ -233,7 +217,7 @@ def test_the_real_daemon_in_record_only_answers_every_form_without_a_request_row
     env = ctl_api.env
     rc, out, err = run_ctl(env.root, ["killswitch", "reset"])
     assert (rc, out.strip(), err) == (0, NOT_SENT, "")
-    for argv in (["killswitch", "reset", "1"], ["killswitch", "reconcile"]):
+    for argv in (["killswitch", "reset", "1"],):
         rc, out, err = run_ctl(env.root, argv)
         assert rc == 1 and out == ""
         assert NOT_SENT in err and "approver" not in err
@@ -254,11 +238,9 @@ def test_the_real_daemon_in_record_only_maps_the_server_refusal(ctl_api):
             return client._reply(http.post(path, json=body or {}))
 
     for operation, call in (
-            ("reset", lambda runner: runner._op_killswitch_reset(1, terminal=_Typed("reset"))),
-            ("reconcile", lambda runner: runner._op_killswitch_reconcile(terminal=_Typed("y")))):
-        marker = _status(latched=True, generation=1, latched_at="t", reconcile_required=True,
-                         file_latched=True)
-        api = _Racing(env.root, [marker], Principal.APPROVER)
+            ("reset", lambda runner: runner._op_killswitch_reset(1, terminal=_Typed("reset"))),):
+        latched = _status(latched=True, generation=1, latched_at="t", reconcile_required=False)
+        api = _Racing(env.root, [latched], Principal.APPROVER)
         runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
         with pytest.raises(client.ClientError) as caught:
             call(runner)
@@ -266,7 +248,7 @@ def test_the_real_daemon_in_record_only_maps_the_server_refusal(ctl_api):
         assert [m for m, *_ in api.sent] == ["GET", "POST"]
 
 
-@pytest.mark.parametrize("argv", [["killswitch", "reset", "1"], ["killswitch", "reconcile"]])
+@pytest.mark.parametrize("argv", [["killswitch", "reset", "1"]])
 def test_operator_is_refused_the_latch_operations_after_only_the_status_read(ctl_api, argv):
     env = ctl_api.env
     rc, out, err = run_ctl(env.root, argv)

@@ -248,7 +248,7 @@ UNRESOLVED_CALLS = [
     'store/state.py:StateStore.reset_kill_switch GenerationMismatch(current.kill_switch_generation, current.kill_switch_latched_at) (with)',
     'store/state.py:StateStore.reset_kill_switch NotLatched() (with)',
     "store/state.py:StateStore.reset_kill_switch ResetNotApplied('kill switch reset did not finish; marker kept') (with) x2",
-    "store/state.py:StateStore.reset_kill_switch StateUncertain('a previous reset did not finish; run `killswitch reconcile`') (with)",
+    "store/state.py:StateStore.reset_kill_switch StateUncertain('a previous reset did not finish; it is settled on the latched side at the next startup') (with)",
     'store/state.py:StateStore.reset_kill_switch replace(current, kill_switch_latched=False) (with)',
     "store/state.py:StateStore.update changes.get('kill_switch_latched') (with) x2",
     'store/state.py:StateStore.update replace(current, **changes) (with)',

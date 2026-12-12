@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 97 件。完了分は closed/。
+未完了: 99 件。完了分は closed/。
 
 ## 実装中 (8)
 
@@ -65,9 +65,9 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (81)
+## 設計待ち (83)
 
-### 不具合 (40)
+### 不具合 (41)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -90,6 +90,7 @@
 | [cancel-stall-in-cancelling-state](open/cancel-stall-in-cancelling-state.md) | 中 | 2026-11-16 | 取消の途中で DB 遷移に失敗した注文が CANCELLING に残り予約を占有する |
 | [account-snapshot-future-ts-treated-fresh](open/account-snapshot-future-ts-treated-fresh.md) | 中 | 2026-11-19 | 時計が戻ると未来時刻の口座 snapshot が新鮮と扱われ続ける |
 | [bot-exits-on-transient-api-rejection](open/bot-exits-on-transient-api-rejection.md) | 中 | 2026-12-07 | daemon API の一時的な非 200 で bot が終了し再起動されない |
+| [init-on-broken-state-leaves-setup-marker](open/init-on-broken-state-leaves-setup-marker.md) | 中 | 2026-12-12 | 壊れた状態ファイルで afx init を打つと起動できなくなる |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | runner.trade の backend の検証文言が受け付け方と食い違う |
@@ -112,7 +113,7 @@
 | [legacy-t9b-go-not-sent-parent-runaway](open/legacy-t9b-go-not-sent-parent-runaway.md) | 低 |  | go が送られない変異で親がスレッド暴走する |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | `missions.finished_at` は終端メソッドに渡す `now` で、親ゲート 3 本 (≒70 秒) … |
 
-### 機能 (18)
+### 機能 (19)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -134,6 +135,7 @@
 | [cli-datetime-input-in-display-timezone](open/cli-datetime-input-in-display-timezone.md) | 低 | 2026-11-06 | CLI の日時入力 (--from / --to) を表示 tz で解釈する |
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
+| [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | live の kill switch 解除を一確認の統合操作にする |
 
 ### 保守 (23)
 

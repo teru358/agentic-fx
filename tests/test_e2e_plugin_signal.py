@@ -211,6 +211,7 @@ def test_approved_strategy_signal_starts_dedicated_mission(tmp_path):
     app = _build_app(tmp_path, runner=fake, bars=bars)
     # 起動直後の data state は最初の開場中の観測が済むまで待つ。その観測を済ませてから試す
     app.outage.observe(app.clock.now(), EMPTY_REPORT)
+    app.scheduler.app_state_health.observe()
     # Verify that the approved strategy is included in the inventory.
     assert any(m.name == "sma_cross" for m in
               plugin_loader.approved_plugins(

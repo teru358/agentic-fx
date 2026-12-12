@@ -195,6 +195,8 @@ uv run afx init
 
    初期設定の記録が無い空の root では、`setup: missing`、`settings: missing`、`database: missing`、`recent mission: none`、`plugin deploy ops: none`、`recent activity: none` となり、`pending steps:` の下に `afx init` の再実行を促す 1 行が出て、`next: afx init` で終わります。
 
+   導入の確認記録があるのに `data/state/app_state.json` が無いときは、`kill_switch=unavailable` と警告 1 行が出ます (rc 1)。戻し方は `docs/operations/bot-and-killswitch.md` の §7 です。
+
    `instance: locked` のときは詳細を読まず、次の 6 行だけを出して rc 0 で終わります。
 
    ```

@@ -144,13 +144,10 @@ def test_reset_and_confirm_have_only_the_known_callers():
     assert _bag(found) == _bag({
         ("src/agentic_fx/commands.py", "Commands._dispatch",
          "reset_kill_switch"),
-        ("src/agentic_fx/commands.py", "Commands._killswitch_reconcile",
-         "confirm_latched"),
+        ("src/agentic_fx/service.py", "_settle_kill_switch", "confirm_latched"),
         ("src/agentic_fx/ops/api_server.py", "_call", "reset_kill_switch"),
         ("src/agentic_fx/ops/service.py", "OpsService.reset_kill_switch.action",
          "reset_kill_switch"),
-        ("src/agentic_fx/ops/service.py",
-         "OpsService.reconcile_kill_switch.action", "confirm_latched"),
     })
 
 

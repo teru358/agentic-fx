@@ -12,6 +12,7 @@ from agentic_fx.ops import client as ops_client
 from agentic_fx.ops import paper_dd_view
 from agentic_fx.ops import performance_view as pv
 from agentic_fx.ops.contracts import Principal
+from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.store import db
 
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
@@ -198,10 +199,12 @@ def test_a_leftover_latch_under_record_only_is_a_diagnostic_not_a_stop():
     assert "killswitch reconcile" not in out
 
 
-def test_a_live_latch_and_marker_keep_their_guidance():
+def test_a_live_latch_and_marker_show_the_restart_notice():
     data = {"kill_switch": {"latched": False, "generation": 1, "latched_at": None,
                             "reconcile_required": True}}
-    assert "killswitch reconcile" in ops_client.format_status(data)
+    out = ops_client.format_status(data)
+    assert MARKER_PENDING_NOTICE in out
+    assert "reconcile" not in out
 
 
 # --- performance: 今の状態 ------------------------------------------------------------------

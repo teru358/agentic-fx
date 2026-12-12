@@ -61,7 +61,6 @@ def _calls(api, env):
          {"payload_sha256": digest_of(env, a3)}, {}, 202),
         ("killswitch_reset", "POST", "/v1/killswitch/reset", {"expected_generation": 0}, {},
          409),
-        ("killswitch_reconcile", "POST", "/v1/killswitch/reconcile", {}, {}, 409),
         ("reflection_retry", "POST", f"/v1/reflections/{order_id}/retry",
          {"expected_attempts": 0, "expected_last_attempt_at": None}, key, 200),
         ("improve", "POST", "/v1/improve/runs", {}, key, 202),
@@ -100,13 +99,13 @@ def test_ac1_all_endpoints_over_real_uds(api):
             _wait_job(client, ask_job)
         if expected == 202:
             jobs.append(payload["data"]["job_id"])
-    assert len(ROUTES) == 34 and seen == set(ROUTES)
+    assert len(ROUTES) == 33 and seen == set(ROUTES)
     for job_id in jobs:
         assert _wait_job(client, job_id)["state"] in ("done", "failed")
-    codes = {client.post("/v1/killswitch/reset", json={"expected_generation": 0})
-             .json()["error"]["code"],
-             client.post("/v1/killswitch/reconcile", json={}).json()["error"]["code"]}
-    assert codes == {"not_latched", "invalid_state"}
+    code = client.post("/v1/killswitch/reset",
+                       json={"expected_generation": 0}).json()["error"]["code"]
+    assert code == "not_latched"
+    assert client.post("/v1/killswitch/reconcile", json={}).status_code == 404
 
 
 def test_ac1_unknown_path_and_method_are_404(api):
@@ -117,8 +116,7 @@ def test_ac1_unknown_path_and_method_are_404(api):
     assert client.get("/v1/approvals/abc").status_code == 400
 
 
-@pytest.mark.parametrize("path", ["/v1/data/resume", "/v1/killswitch/reset",
-                                  "/v1/killswitch/reconcile"])
+@pytest.mark.parametrize("path", ["/v1/data/resume", "/v1/killswitch/reset"])
 def test_ac1_local_guard_routes_do_not_match_tcp(path):
     assert _match("POST", path, "tcp") is None
     assert _match("POST", path, "uds") is not None
@@ -155,7 +153,6 @@ def test_ac2_operator_cannot_decide_or_guard_and_approver_can(api):
                        (f"/v1/approvals/{approval}/reject", {}),
                        (f"/v1/approvals/{approval}/retry", digest),
                        ("/v1/killswitch/reset", {"expected_generation": 0}),
-                       ("/v1/killswitch/reconcile", {}),
                        ("/v1/data/resume", {"acknowledge": True})):
         response = operator.post(path, json=body)
         assert response.status_code == 403, path
@@ -289,7 +286,6 @@ _EXPECTED_TABLE = {
     "reject": ("POST", "/v1/approvals/{id}/reject", Scope.DECIDE),
     "retry": ("POST", "/v1/approvals/{id}/retry", Scope.DECIDE),
     "killswitch_reset": ("POST", "/v1/killswitch/reset", Scope.LOCAL_GUARD),
-    "killswitch_reconcile": ("POST", "/v1/killswitch/reconcile", Scope.LOCAL_GUARD),
     "reflection_retry": ("POST", "/v1/reflections/{order_id}/retry", Scope.OPERATE),
     "improve": ("POST", "/v1/improve/runs", Scope.IMPROVE_RUN),
     "backlog_add": ("POST", "/v1/backlog", Scope.OPERATE),
@@ -307,7 +303,7 @@ _EXPECTED_TABLE = {
 
 def test_ac1_routes_and_endpoints_match_the_independent_table_exactly():
     from agentic_fx.ops.service import ENDPOINTS
-    assert len(_EXPECTED_TABLE) == 34
+    assert len(_EXPECTED_TABLE) == 33
     assert {code: (e.route.split(" ", 1)[0], e.route.split(" ", 1)[1], e.scope)
             for code, e in ENDPOINTS.items()} == _EXPECTED_TABLE
     assert {r.handler: (r.method, r.scope) for r in ROUTES} == {

@@ -28,6 +28,7 @@ def _app(tmp_path):
                     embedding_fn=FakeEmbedding())
     # 起動直後は最初の開場中の観測が終わるまで data state が待つ。その観測を済ませてから試す
     app.outage.observe(NOW, EMPTY_REPORT)
+    app.scheduler.app_state_health.observe()
     return app
 
 

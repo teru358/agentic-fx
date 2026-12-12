@@ -19,7 +19,7 @@ from agentic_fx.config import load_settings_text
 from agentic_fx.core.contracts import SystemClock
 from agentic_fx.core.display_time import convert_or_raw, display_header
 from agentic_fx.display_tz import display_timezone_from_text, region_name_warning
-from agentic_fx.ops import bot_health
+from agentic_fx.ops import bot_health, state_error_view
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.ops.keys import key_dir, key_file_name
 from agentic_fx.loops import econ_signal_report
@@ -119,6 +119,29 @@ def read_state(root: Path, *, sleep: Callable[[float], None] = time.sleep,
 
 
 UNKNOWN_HOLDER = "unknown (daemon 稼働中とみられる)"
+
+
+def _state_file_absent(root: Path) -> bool:
+    """状態ファイルが無いと確かめられたときだけ真。親 dir ごと無いのも含む。読めない・権限不足は偽。"""
+    try:
+        os.lstat(_state_path(root))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _installed_without_state(root: Path) -> bool:
+    """導入の確認記録があり、導入中の印が無いのに状態ファイルが無い。
+
+    DB の有無では分けない (導入前の `afx history sync` も DB を作る)。"""
+    try:
+        if read_setup_record(root).state != "ok" or setup_marker_present(root):
+            return False
+    except Exception:  # noqa: BLE001 - 判定できなければ今の表示のまま
+        return False
+    return _state_file_absent(root)
 
 
 def _locked_by(root: Path) -> str:
@@ -434,6 +457,10 @@ def collect_status(root: Path, *, run: Callable[..., Any] = subprocess.run,
             state = read_state(root)
         except Exception:  # noqa: BLE001
             state = "unavailable"
+        # 解除途中の印だけが残って "latched" と読めるときも、ファイルの消失を優先する。
+        if state != "unavailable" and _installed_without_state(root):
+            state = "unavailable"
+            warnings.append(state_error_view.OFFLINE_MISSING_WARNING)
     db_path, db_kind = _observer_db_path(root)
     conn: sqlite3.Connection | None = None
     if db_kind == "file":
