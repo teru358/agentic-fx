@@ -33,6 +33,7 @@ class _Session:
             [sys.executable, str(CHILD), str(root), mode], cwd=str(root), env=base_env(),
             stdin=slave, stdout=self._out, stderr=subprocess.STDOUT, start_new_session=True)
         os.close(slave)
+        self._closed = False
 
     def text(self) -> str:
         return self.output.read_text(encoding="utf-8", errors="replace")
@@ -60,9 +61,18 @@ class _Session:
         try:
             return self.proc.wait(timeout)
         finally:
+            self.close()
+
+    def close(self) -> None:
+        """生きていれば kill して回収し、出力 file と pty master を 1 回だけ閉じる。"""
+        if self._closed:
+            return
+        self._closed = True
+        try:
             if self.proc.poll() is None:
                 self.proc.kill()
                 self.proc.wait(30)
+        finally:
             self._out.close()
             os.close(self.master)
 
@@ -70,6 +80,21 @@ class _Session:
 @pytest.fixture
 def root(tmp_path):
     return init_root(tmp_path / "afx-root")
+
+
+@pytest.fixture
+def start(root):
+    """待機や assert の成否によらず、終了時に子を回収する Session の factory。"""
+    sessions: list[_Session] = []
+
+    def factory(mode: str) -> _Session:
+        session = _Session(root, mode)
+        sessions.append(session)
+        return session
+
+    yield factory
+    for session in sessions:
+        session.close()
 
 
 def _assert_a_full_shutdown(session: _Session, rc: int) -> None:
@@ -87,22 +112,22 @@ def _assert_a_full_shutdown(session: _Session, rc: int) -> None:
     assert events.index("supervisor_shutdown") < events.index("app_close_finished")
 
 
-def test_ctrl_c_at_the_prompt_stops_the_whole_service_with_rc_0(root):
-    session = _Session(root, "plain")
+def test_ctrl_c_at_the_prompt_stops_the_whole_service_with_rc_0(start):
+    session = start("plain")
     session.wait_prompt()
     session.send(CTRL_C)
     _assert_a_full_shutdown(session, session.finish())
 
 
-def test_ctrl_d_at_the_prompt_stops_the_whole_service_with_rc_0(root):
-    session = _Session(root, "plain")
+def test_ctrl_d_at_the_prompt_stops_the_whole_service_with_rc_0(start):
+    session = start("plain")
     session.wait_prompt()
     session.send(CTRL_D)
     _assert_a_full_shutdown(session, session.finish())
 
 
-def test_ctrl_c_while_a_command_is_running_waits_for_it_then_shuts_down(root):
-    session = _Session(root, "slow_ask")
+def test_ctrl_c_while_a_command_is_running_waits_for_it_then_shuts_down(start):
+    session = start("slow_ask")
     session.wait_prompt()
     session.send(b"ask hello\n")
     session.wait_for(lambda: "ask_started" in session.events(), "the ask start")
@@ -114,18 +139,18 @@ def test_ctrl_c_while_a_command_is_running_waits_for_it_then_shuts_down(root):
     assert "ask-answer-text" in session.text()
 
 
-def test_an_interrupt_before_the_threads_start_still_runs_the_whole_shutdown(root):
-    session = _Session(root, "int_in_splash")
+def test_an_interrupt_before_the_threads_start_still_runs_the_whole_shutdown(start):
+    session = start("int_in_splash")
     _assert_a_full_shutdown(session, session.finish())
 
 
-def test_an_interrupt_after_the_threads_started_still_runs_the_whole_shutdown(root):
-    session = _Session(root, "int_after_threads")
+def test_an_interrupt_after_the_threads_started_still_runs_the_whole_shutdown(start):
+    session = start("int_after_threads")
     _assert_a_full_shutdown(session, session.finish())
 
 
-def test_a_second_interrupt_during_the_shutdown_is_ignored_and_the_cleanup_finishes(root):
-    session = _Session(root, "int_in_close")
+def test_a_second_interrupt_during_the_shutdown_is_ignored_and_the_cleanup_finishes(start):
+    session = start("int_in_close")
     session.wait_prompt()
     session.send(CTRL_C)
     _assert_a_full_shutdown(session, session.finish())

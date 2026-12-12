@@ -103,6 +103,94 @@ def test_a_decision_reports_the_outcome_it_made_not_a_later_decision_by_another(
     assert ops_env.approval(approval_id)["decided_by"] == "competitor"
 
 
+_TARGET = ".versions/sma/" + "a" * 64
+
+
+def _outcome(**kw):
+    from agentic_fx.plugin import switch
+    base = dict(outcome="deployed", name="sma", status="approved", op_id=3, target=_TARGET)
+    base.update(kw)
+    return switch.ApprovalOutcome(**base)
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("outcome,state,code,event_state", [
+    (_outcome(), "done", None, "approved"),
+    (_outcome(outcome="deployed_after_rollback", rolled_back_op_id=2), "done", None, "approved"),
+    (_outcome(outcome="invalidated", status="invalidated", target=None), "done", None,
+     "invalidated"),
+    (_outcome(outcome="foreign_waiting", status="pending", target=None), "failed",
+     "invalid_state", None),
+    (_outcome(outcome="legacy_plain_present", status="pending", target=None), "failed",
+     "invalid_state", None),
+    (_outcome(outcome="still_pending", status="pending", target=None,
+              reason="candidate_missing"), "failed", "invalid_state", None),
+    (_outcome(outcome="already_decided", status="rejected", target=None), "failed",
+     "already_decided", None),
+], ids=["deployed", "deployed_after_rollback", "invalidated", "foreign_waiting",
+        "legacy_plain_present", "still_pending", "already_decided"])
+def test_the_lane_turns_each_switch_outcome_into_one_job_result(ops_env, monkeypatch, kind,
+                                                                outcome, state, code,
+                                                                event_state):
+    """承認も再試行も、switch が lock の中で確定した outcome をそのまま job の結果にする。
+    承認に至った outcome だけが done で、通知用の event もそのとき 1 件だけ出る。"""
+    from agentic_fx.plugin import switch
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "retry_approval",
+                        lambda *a, **kw: outcome)
+
+    reply = getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["state"] == state
+    if code is not None:
+        assert job["result_code"] == code
+    assert job["result"]["approval_id"] == approval_id
+    assert (job["result"]["outcome"], job["result"]["status"]) == (outcome.outcome,
+                                                                  outcome.status)
+    events = [json.loads(r["fields_json"]) for r in ops_env.conn.execute(
+        "SELECT fields_json FROM ops_events WHERE code='approval_state_changed'")]
+    assert [e["state"] for e in events] == ([] if event_state is None else [event_state])
+
+
+@pytest.mark.parametrize("kind", ["approve", "reject"])
+def test_an_unexpected_error_in_a_decision_fails_the_job_and_leaves_the_request_pending(
+        ops_env, monkeypatch, kind):
+    from agentic_fx.plugin import switch
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("invalid plugin name for lock: 'Upper'")
+
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "reject_candidate",
+                        broken)
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    reply = (service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
+             if kind == "approve" else service.reject(APPROVER, approval_id, "x"))
+
+    job = wait_job(service, reply["job_id"])
+
+    assert (job["state"], job["result_code"]) == ("failed", "internal")
+    assert ops_env.approval(approval_id)["status"] == "pending"
+
+
+@pytest.mark.parametrize("kind", ["approve", "reject", "retry"])
+def test_a_service_without_the_plugin_wiring_fails_the_decision_and_changes_nothing(
+        ops_env, kind):
+    service = ops_env.service(plugins_root=None)
+    approval_id = ops_env.make_plugin_approval()
+    digest = digest_of(ops_env, approval_id)
+
+    reply = (service.reject(APPROVER, approval_id, "x") if kind == "reject"
+             else getattr(service, kind)(APPROVER, approval_id, digest))
+    job = wait_job(service, reply["job_id"])
+
+    assert (job["state"], job["result_code"]) == ("failed", "invalid_state")
+    row = ops_env.approval(approval_id)
+    assert (row["status"], row["reason"]) == ("pending", None)
+
+
 @pytest.mark.parametrize("form", [
     "approve {aid}", "reject {aid} 理由", "approval retry {aid}", "killswitch reset {gen}",
     "data resume --acknowledge", "stop"])
@@ -138,6 +226,11 @@ def test_ac25_sync_failures_create_no_job(ops_env):
     with pytest.raises(OpsError) as raised:
         service.approve(APPROVER, 9999, "f" * 64)
     assert raised.value.code is ErrorCode.NOT_FOUND
+    for missing in (lambda: service.reject(APPROVER, 9999, "理由"),
+                    lambda: service.retry(APPROVER, 9999, "f" * 64)):
+        with pytest.raises(OpsError) as raised:
+            missing()
+        assert raised.value.code is ErrorCode.NOT_FOUND
     reply = service.reject(APPROVER, approval_id)
     wait_job(service, reply["job_id"])
     with pytest.raises(OpsError) as raised:

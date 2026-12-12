@@ -788,6 +788,42 @@ def test_data_resume_confirmed_on_the_terminal_is_sent(tmp_path):
         ("POST", "/v1/data/resume", {"acknowledge": True})]
 
 
+_WAIT = "次の開場中の tick の判定待ちです。"
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"request_outcome": "new", "acknowledge": False, "unprocessed_positions": 1},
+     f"resume 要求を記録しました。{_WAIT}未処理の足がある建玉 1 件"),
+    ({"request_outcome": "new", "acknowledge": True, "unprocessed_positions": 2},
+     f"resume 要求を記録しました。{_WAIT} (--acknowledge 指定あり) 未処理の足がある建玉 2 件"),
+    ({"request_outcome": "existing", "acknowledge": True, "unprocessed_positions": 0},
+     "resume 要求は既に記録済みです。要求時刻はそのままで、--acknowledge 指定ありを維持しています。"
+     f"{_WAIT}未処理の足がある建玉 0 件"),
+    ({"request_outcome": "existing", "acknowledge": False, "unprocessed_positions": 3},
+     "resume 要求は既に記録済みです。要求時刻はそのままで、--acknowledge 指定なしを維持しています。"
+     f"{_WAIT}未処理の足がある建玉 3 件"),
+    ({"request_outcome": "replaced", "acknowledge": True, "unprocessed_positions": 1},
+     f"先の要求を --acknowledge 付き要求に置き換えました。{_WAIT}未処理の足がある建玉 1 件"),
+    ({"request_outcome": "new", "acknowledge": False},
+     f"resume 要求を記録しました。{_WAIT}"),
+], ids=["new", "new_acknowledged", "existing_kept_ack", "existing_kept_no_ack", "replaced",
+        "no_unprocessed_count"])
+def test_data_resume_prints_the_outcome_sentence_then_the_unprocessed_count(tmp_path, data,
+                                                                            expected):
+    api = _StubApi(tmp_path, [_ok(data)], principal=Principal.APPROVER)
+    out = io.StringIO()
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=out)
+    assert runner._op_data_resume(data["acknowledge"], terminal=_Yes()) == 0
+    assert out.getvalue().strip() == expected
+
+
+@pytest.mark.parametrize("generation", ["-1", "１", "1.5", "abc", "1 2", "99999999999999999999"])
+def test_killswitch_reset_with_a_malformed_or_out_of_range_generation_is_usage(generation):
+    with pytest.raises(client.ClientError) as caught:
+        client.parse(["killswitch", "reset", generation])
+    assert caught.value.rc == client.RC_USAGE
+
+
 def test_job_cancel_confirmed_on_the_terminal_is_sent(tmp_path):
     api = _StubApi(tmp_path, [_ok({"id": JOB, "state": "cancelled"})])
     out = io.StringIO()

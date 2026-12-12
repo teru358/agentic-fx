@@ -99,19 +99,35 @@ def test_the_ops_result_of_a_held_reevaluation_keeps_it_pending_with_the_reason(
 
 # ---- ctl ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("reason", [history_reasons.CHECK_UNAVAILABLE,
+                                    history_reasons.EVIDENCE_REFRESH_REQUIRED])
 @pytest.mark.parametrize("kind", ["approve", "retry"])
-def test_the_ctl_shows_the_text_for_a_held_request(tmp_path, kind):
+def test_the_ctl_shows_the_text_for_a_held_request(tmp_path, kind, reason):
     api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "queued"}),
                               _ok({"id": JOB, "state": "failed", "result_code": "invalid_state",
                                    "result": {"approval_id": 7, "outcome": history_reasons.OUTCOME,
-                                              "status": "pending",
-                                              "reason": history_reasons.CHECK_UNAVAILABLE}})],
+                                              "status": "pending", "reason": reason}})],
                    principal=Principal.APPROVER)
     out = io.StringIO()
     with pytest.raises(client.ClientError) as caught:
         client.Runner(api, stdin=io.StringIO(""), stdout=out)._decide(kind, 7, {})
-    assert history_reasons.TEXT[history_reasons.CHECK_UNAVAILABLE] in caught.value.message
-    assert "status=pending" in caught.value.message
+    assert history_reasons.TEXT[reason] in caught.value.message
+    assert "status=pending" in caught.value.message and "None" not in caught.value.message
+
+
+@pytest.mark.parametrize("reason", [None, "nope"])
+def test_the_ctl_does_not_say_approved_for_a_history_outcome_with_an_unknown_reason(
+        tmp_path, reason):
+    result = {"approval_id": 7, "outcome": history_reasons.OUTCOME, "status": "invalidated"}
+    if reason is not None:
+        result["reason"] = reason
+    api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "queued"}),
+                              _ok({"id": JOB, "state": "done", "result": result})],
+                   principal=Principal.APPROVER)
+    out = io.StringIO()
+    client.Runner(api, stdin=io.StringIO(""), stdout=out)._decide("approve", 7, {})
+    assert "approved" not in out.getvalue()
+    assert f"outcome={history_reasons.OUTCOME}" in out.getvalue()
 
 
 def test_the_ctl_shows_the_text_for_an_invalidated_request(tmp_path):

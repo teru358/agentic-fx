@@ -156,6 +156,17 @@ def test_reject_through_the_lane_reports_a_stop_that_did_not_finish(fx, ops_env,
     assert job["result"]["deploy_phase"] == phase and job["result"]["status"] == "rejected"
     assert fx.events()[0][1]["deploy_phase"] == phase
     assert fx.row()["status"] == "rejected" and fx.live() == fx.target
+    events = _activity_events(ops_env)
+    assert "reevaluation_rejected" in events and "rejected" not in events
+
+
+def test_a_rejection_blocked_by_an_open_journal_fails_and_changes_nothing(fx, ops_env):
+    insert_journal(ops_env, fx.basis, NAME, "symlink", fx.target, phase="switched")
+    job = _run(ops_env, ops_env.service(), "reject", fx.approval_id)
+    assert (job["state"], job["result_code"]) == ("failed", "invalid_state")
+    assert fx.row()["status"] == "pending" and fx.live() == fx.target
+    assert fx.events() == []
+    assert "reevaluation_rejected" not in _activity_events(ops_env)
 
 
 @pytest.mark.parametrize("kind", ["approve", "reject"])
@@ -219,6 +230,7 @@ def test_an_ordinary_reject_still_reports_rejected_without_a_deploy_phase(ops_en
              ops_env.conn.execute("SELECT code, fields_json FROM ops_events")]
              if c == "approval_state_changed"][-1]
     assert "candidate_origin" not in event and "deploy_phase" not in event
+    assert not (ops_env.plugins_root / "_staging" / "1" / "sma").exists()
 
 
 def test_the_approval_detail_reads_the_deployed_version_as_unchanged(fx, ops_env):

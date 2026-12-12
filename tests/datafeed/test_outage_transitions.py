@@ -6,6 +6,7 @@
 from datetime import datetime, timedelta, timezone
 
 import sqlite3
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -598,3 +599,20 @@ def test_failure_while_accepting_a_resume_keeps_both_the_state_and_the_request(
     assert row["state"] == "degraded"
     assert row["pending_human_confirmation"] == 1
     assert row["resume_requested_at"] is not None
+
+
+def test_a_resume_request_is_written_through_the_given_connection_and_changes_no_state(tmp_path):
+    conn, machine = _rig(tmp_path)
+    _put_state(conn, machine, "degraded", pending=1)
+    tick_side = MagicMock()
+    tick_side.execute.side_effect = AssertionError("the tick-side connection was used")
+    machine.conn = tick_side
+
+    recorded = machine.request_resume(NOW, conn=conn)
+
+    assert recorded["outcome"] == "new" and recorded["acknowledge"] is False
+    tick_side.execute.assert_not_called()
+    row = conn.execute("SELECT state, pending_human_confirmation, resume_requested_at, "
+                       "resume_acknowledge FROM datafeed_outage_state WHERE id=1").fetchone()
+    assert row["state"] == "degraded" and row["pending_human_confirmation"] == 1
+    assert row["resume_requested_at"] is not None and row["resume_acknowledge"] == 0

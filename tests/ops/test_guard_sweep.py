@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import os
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -803,3 +804,80 @@ def test_api_sweep_failures_are_aggregated(rig, caplog, monkeypatch, failures):
         rig.service.reset_kill_switch(APPROVER, 1)
     assert len(calls) == 3
     assert _warnings(caplog, "guard_notice_deferred") == ["guard_notice_deferred"]
+
+
+# ------------------------------------------------------------------ 解除が成立しない形
+
+@pytest.mark.parametrize("generation", [99, 99999999999999999999])
+def test_a_refused_reset_sweeps_only_before_and_emits_no_release(rig, monkeypatch, generation):
+    _latch(rig)
+    real = service_mod.plan_kill_switch_notice
+    calls = []
+
+    def counting(conn, state):
+        calls.append(state.kill_switch_latched)
+        return real(conn, state)
+
+    monkeypatch.setattr(service_mod, "plan_kill_switch_notice", counting)
+    with pytest.raises(OpsError) as raised:
+        rig.service.reset_kill_switch(APPROVER, generation)
+    assert raised.value.code is ErrorCode.GENERATION_MISMATCH
+    assert calls == [True]
+    assert _events(rig.conn) == [("latched", 1)]
+    assert rig.state.load().kill_switch_latched is True
+    assert _terminal(rig.env)[:2] == ("failed", "generation_mismatch")
+
+
+def test_a_reset_when_not_latched_is_refused_and_emits_nothing(rig):
+    with pytest.raises(OpsError) as raised:
+        rig.service.reset_kill_switch(APPROVER, 1)
+    assert raised.value.code is ErrorCode.NOT_LATCHED
+    assert rig.state.load().kill_switch_latched is False
+    assert _events(rig.conn) == []
+    assert _terminal(rig.env)[:2] == ("failed", "not_latched")
+
+
+def test_a_reset_whose_save_fails_is_unavailable_and_a_pending_marker_refuses_the_next(
+        rig, monkeypatch):
+    _latch(rig)
+
+    def failing_replace(src, dst):
+        raise OSError(28, "injected")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", failing_replace)
+        with pytest.raises(OpsError) as first:
+            rig.service.reset_kill_switch(APPROVER, 1)
+    assert first.value.code is ErrorCode.UNAVAILABLE
+    assert rig.state.load().kill_switch_latched is True
+    assert _events(rig.conn) == [("latched", 1)]
+    assert _terminal(rig.env)[:2] == ("failed", "unavailable")
+
+    with pytest.raises(OpsError) as again:
+        rig.service.reset_kill_switch(APPROVER, 1)
+    assert again.value.code is ErrorCode.INVALID_STATE
+    assert rig.state.load().kill_switch_latched is True
+    assert _events(rig.conn) == [("latched", 1)]
+
+
+@pytest.mark.parametrize("generation", [-1, True, 1.5, "1", None])
+def test_a_malformed_generation_is_refused_before_anything_is_accepted(rig, generation):
+    _latch(rig)
+    with pytest.raises(OpsError) as raised:
+        rig.service.reset_kill_switch(APPROVER, generation)
+    assert raised.value.code is ErrorCode.INVALID_ARGUMENT
+    assert rig.state.load().kill_switch_latched is True
+    assert rig.env.ops_rows() == []
+    assert _events(rig.conn) == []
+
+
+def test_a_reset_and_its_refusal_each_leave_one_activity_line_from_the_api_projection(rig):
+    _latch(rig)
+    with pytest.raises(OpsError):
+        rig.service.reset_kill_switch(APPROVER, 99)
+    rig.service.reset_kill_switch(APPROVER, 1)
+    text = rig.env.activity_path.read_text()
+    lines = [line for line in text.splitlines() if "\tops_killswitch_reset\t" in line]
+    assert len(lines) == 2
+    assert "result=generation_mismatch" in lines[0] and "result=ok" in lines[1]
+    assert "\tkill_switch_reset\t" not in text

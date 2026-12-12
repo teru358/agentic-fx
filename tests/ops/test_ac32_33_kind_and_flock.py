@@ -26,8 +26,12 @@ def test_ac32_non_plugin_kind_is_refused_at_acceptance(ops_env, kind):
         with pytest.raises(OpsError) as raised:
             call()
         assert raised.value.code is ErrorCode.UNSUPPORTED_KIND
-    assert ops_env.approval(approval_id)["status"] == "pending"
+    row = ops_env.approval(approval_id)
+    assert (row["status"], row["reason"]) == ("pending", None)
     assert service.jobs._jobs == {}
+    text = ops_env.activity_path.read_text() if ops_env.activity_path.exists() else ""
+    written = {line.split("\t")[2] for line in text.splitlines() if line.count("\t") >= 4}
+    assert not written & {"approved", "rejected", "retry"}
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])

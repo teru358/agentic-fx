@@ -86,6 +86,24 @@ def test_the_real_status_dto_goes_through_the_ctl_formatter_as_unknown(app, tmp_
     _assert_unknown_text(text, how)
 
 
+@pytest.mark.parametrize("how", ["missing", "unreadable"])
+@pytest.mark.parametrize("generation", [0, 3])
+def test_the_real_reset_through_the_api_is_refused_and_changes_nothing(app, tmp_path, how,
+                                                                      generation):
+    from agentic_fx.ops.contracts import ErrorCode, OpsError
+    _break(tmp_path, how)
+    path = _state_path(tmp_path)
+    before = path.read_bytes() if how == "unreadable" else None
+    with pytest.raises(OpsError) as raised:
+        app.ops.reset_kill_switch(Principal.APPROVER, generation)
+    assert raised.value.code is ErrorCode.INVALID_STATE
+    assert raised.value.detail == "record_only"
+    if before is None:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == before
+
+
 def test_repeated_status_and_shell_reads_leave_the_files_alone(app, tmp_path):
     _break(tmp_path, "unreadable")
     before = _state_path(tmp_path).read_bytes()
