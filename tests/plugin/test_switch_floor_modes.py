@@ -459,7 +459,7 @@ def test_f6_4_cli_plugin_bless_floor_warning_exits_zero_and_warns_stderr(
     captured = capsys.readouterr()
     assert "警告" in captured.err
     assert "収益性フロア" in captured.err
-    assert "approval <id>" in captured.err
+    assert "`afx ctl approval show <id>`" in captured.err
 
 
 # ---- 段0 是正 G3 (2026-09-13、指揮者独立変異 M8): run_kind_gate → -----
