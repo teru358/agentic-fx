@@ -27,6 +27,19 @@ class _Forbidden:
         raise AssertionError(f"state touched: {name}")
 
 
+class _LoadOnly:
+    """読む (load) だけを許し、書く・印を見る操作は失敗にする state の代わり。"""
+
+    def __init__(self, store):
+        self._store = store
+
+    def load(self, *args, **kwargs):
+        return self._store.load(*args, **kwargs)
+
+    def __getattr__(self, name):
+        raise AssertionError(f"state touched: {name}")
+
+
 class _Ops:
     """注入する偽の ops。通知の sweep は呼ばれたら失敗にする。"""
 
@@ -78,7 +91,8 @@ def test_record_only_refuses_all_forms_without_touching_state(record_only_shell,
                         lambda *a, **k: notices.append(a) or (_ for _ in ()).throw(
                             AssertionError("notices")))
     store = shell.cmds.state
-    shell.cmds.state = _Forbidden()
+    # reset は状態ファイルを読めるかを先に確かめる (読むだけ)。reconcile は何にも触れない。
+    shell.cmds.state = _LoadOnly(store) if "reset" in form else _Forbidden()
     try:
         out = shell.cmds.dispatch(form.format(gen=shell.gen))
     finally:

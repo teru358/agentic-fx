@@ -30,7 +30,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from agentic_fx.core.app_state_health import UNREADABLE, classify_state_failure
+from agentic_fx.core.app_state_health import (
+    MISSING, OK as APP_STATE_OK, UNOBSERVED, UNREADABLE, classify_state_failure)
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
@@ -733,7 +734,8 @@ class OpsService:
                  settings=None, activity_log=None,
                  improve_reports_dir: Path | None = None,
                  datafeed_notices: bool = False,
-                 paper_dd_health=None) -> None:
+                 paper_dd_health=None,
+                 app_state_health=None) -> None:
         self.stop_event = stop_event or threading.Event()
         self._owns_decide_conn = decide_conn is None
         raw_decide = decide_conn if decide_conn is not None else self._open_peer(conn)
@@ -785,6 +787,7 @@ class OpsService:
         self._improve_reports_dir = improve_reports_dir
         self._settings = settings
         self._paper_dd_health = paper_dd_health
+        self._app_state_health = app_state_health
         self._arm_paper_dd_restore(conn)
         self._activity_log = activity_log
         self.jobs = JobRegistry(monotonic=monotonic)
@@ -2049,6 +2052,33 @@ class OpsService:
                 return
             health.ack_event(pending["seq"])
 
+    def _app_state_unavailable(self) -> bool:
+        """状態ファイルを読めていない観測か。観測前・未配線は偽 (故障とは見ない)。"""
+        health = self._app_state_health
+        return health is not None and health.value in (MISSING, UNREADABLE)
+
+    def _app_state_notices_in_lane(self) -> None:
+        """状態ファイルの観測値と、最新の永続 event を比べ、食い違うときだけ 1 件出す。
+
+        故障で最新が failed でなければ failed、ok で最新が failed なら ok。保存に失敗すれば
+        最新は変わらないので次の周期で再試行され、再起動をまたいでも同じ規則で足りる。
+        最新の event を読めなかった周期は見送る (「event なし」にしない)。観測は変えない。"""
+        health = self._app_state_health
+        if health is None:
+            return
+        value = health.value
+        if value == UNOBSERVED:
+            return
+        want = "ok" if value == APP_STATE_OK else "failed"
+        last = events_mod.last_app_state_health(self._conn)
+        if last == want or (want == "ok" and last != "failed"):
+            return
+        event_id = self.events.emit_best_effort(
+            "service_health_changed", "instance",
+            {"component_code": events_mod.APP_STATE_COMPONENT, "health_code": want})
+        if event_id is None:
+            _log.warning("app_state_notice_deferred")
+
     def _datafeed_notices_in_lane(self) -> None:
         """データの停止・再開待ちの記録を event にする。最初の 1 回 (起動) は先に補完する。
 
@@ -2087,9 +2117,18 @@ class OpsService:
                         with contextlib.suppress(Exception):
                             self._conn.rollback()
                 try:
-                    self._guard_notices_in_lane()
+                    self._app_state_notices_in_lane()
                 except Exception:  # noqa: BLE001
-                    _log.warning("guard_notice_deferred")
+                    _log.warning("app_state_notice_deferred")
+                    with contextlib.suppress(Exception):
+                        self._conn.rollback()
+                # 状態ファイルが読めない間は kill switch の照合も読めないので飛ばす
+                # (毎周期の保留の記録を出さない)。
+                if not self._app_state_unavailable():
+                    try:
+                        self._guard_notices_in_lane()
+                    except Exception:  # noqa: BLE001
+                        _log.warning("guard_notice_deferred")
                 if self._datafeed_notices:
                     self._datafeed_notices_in_lane()
                 for step in (self._paper_dd_trip_notices_in_lane,

@@ -145,7 +145,9 @@ NESTED_FIELDS = frozenset({"latched", "generation", "latched_at", "reconcile_req
                            "record_only", "since", "last_reason", "trip_count",
                            "trip_rate_sum", "last_trip_id", "tripped_at", "last_trip_rate",
                            "manual_rebase_count", "manual_rate_sum", "rate_sum",
-                           "limit_pct", "warning", "invalid_rows", "cuts_unavailable", "cause"})
+                           "limit_pct", "warning", "invalid_rows", "cuts_unavailable", "cause",
+                           # 状態ファイルを読めない kill switch 欄 (既知の語だけ出す)
+                           "state_error"})
 
 
 def _text(value: object) -> str:
@@ -330,7 +332,13 @@ def _flat_paper_dd(block: object) -> object:
 def _status_overview(data: Mapping[str, object], tz: str) -> str:
     cards, covered = _status_cards(data)
     rows_data = {**data, "paper_dd": _flat_paper_dd(data["paper_dd"])} if "paper_dd" in data \
-        else data
+        else dict(data)
+    kill = rows_data.get("kill_switch")
+    if type(kill) is dict and kill.get("state_error") is not None:
+        # 既知の語以外は値を出さず、行ごと落とす (理由はカードの「不明」だけ)
+        known = marks.state_error_of(kill)
+        rows_data["kill_switch"] = {key: value for key, value in kill.items()
+                                    if key != "state_error" or known is not None}
     parts = [cards]
     for title, keys in STATUS_GROUPS:
         rows = _pairs(rows_data, STATUS_FIELDS, nested_allowed=NESTED_FIELDS, emphasis=_EMPHASIS,

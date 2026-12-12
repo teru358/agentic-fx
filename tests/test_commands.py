@@ -737,7 +737,9 @@ def test_status_with_broken_state_json(tmp_path):
     out = cmds.dispatch("status")
     # 例外を投げずに文字列を返すこと
     assert isinstance(out, str)
-    assert "エラー" in out
+    # 汎用の「エラー」ではなく、kill switch 欄が理由つきの「不明」になる
+    assert "kill switch: 不明 (状態ファイルが読めません)" in out
+    assert "invalid json" not in out and "残高" in out
 
 
 def test_reflect_retry_deletes_attempt_row(tmp_path):

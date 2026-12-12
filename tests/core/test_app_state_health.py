@@ -32,7 +32,7 @@ def _wire(env, *, observe=False):
     store.save(AppState(initialized=True))
     notes = []
     health = AppStateHealth(store, note=lambda *a: notes.append(a))
-    fn = health.state_fn(lambda: "ready")
+    fn = health.gate(lambda: "ready")
     env.state = store
     env.sched.state = store
     env.executor.state = store

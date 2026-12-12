@@ -21,7 +21,7 @@ from agentic_fx.core.display_time import (
 from agentic_fx.core.contracts import Clock
 from agentic_fx.display_tz import region_name_warning
 from agentic_fx.core.idea_check import idea_looks_unintended, normalize_idea_display
-from agentic_fx.ops import paper_dd_view
+from agentic_fx.ops import paper_dd_view, state_error_view
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, dd_policy_for
@@ -303,6 +303,9 @@ class Commands:
                 return self._killswitch_reconcile(args[1:])
             if cmd == "killswitch" and args and args[0] == "reset":
                 if len(args) == 1:
+                    failure = self._state_failure()
+                    if failure is not None:
+                        return state_error_view.unchanged(failure)
                     if self.record_only:
                         return paper_dd_view.RECORD_ONLY_UNCHANGED
                     shown = self.state.load()
@@ -318,6 +321,9 @@ class Commands:
                     generation = int(args[1])
                 if generation is None:
                     return "usage: killswitch reset [<世代>]"
+                failure = self._state_failure()
+                if failure is not None:
+                    return state_error_view.unchanged(failure)
                 if self.record_only:
                     return paper_dd_view.RECORD_ONLY_UNCHANGED
                 self._emit_guard_notices(None)
@@ -621,6 +627,19 @@ class Commands:
         suffix = "" if seen["attempts"] > 0 else " (台帳に試行記録なし)"
         return f"order #{order_id} を reflection 再試行対象へ戻しました{suffix}"
 
+    def _state_failure(self) -> str | None:
+        """状態ファイルを読めなければ `missing` / `unreadable`、読めれば None。
+
+        lock の期限・中止は今までどおり例外のまま返す。"""
+        try:
+            self.state.load()
+        except Exception as exc:  # noqa: BLE001 — 分類は共通の関数に任せる
+            kind = state_error_view.failure_kind(exc)
+            if kind is None:
+                raise
+            return kind
+        return None
+
     def _projected_state(self):
         return self.state.load()
 
@@ -686,7 +705,14 @@ class Commands:
             "ください (解除する場合は確定のあとに `killswitch reset <世代>`)")
 
     def _status(self) -> str:
-        s = self.state.load()
+        failure: str | None = None
+        s = None
+        try:
+            s = self.state.load()
+        except Exception as exc:  # noqa: BLE001 — 分類は共通の関数に任せる
+            failure = state_error_view.failure_kind(exc)
+            if failure is None:
+                raise
         balance, equity = self.broker.equity()
         active = orders.list_by_status(self.conn, "open", "pending_fill",
                                        "protection_pending")
@@ -697,7 +723,9 @@ class Commands:
         record_only = self.record_only
         paper_dd = (self.ops_service.paper_dd_status()
                     if record_only and self.ops_service is not None else None)
-        if record_only:
+        if failure is not None:
+            ks = state_error_view.headline(failure)
+        elif record_only:
             ks = paper_dd_view.KILL_SWITCH_WORD
         elif s.kill_switch_latched:
             ks = ("LATCHED" + f" gen={s.kill_switch_generation}"
@@ -709,10 +737,14 @@ class Commands:
                 f"残高: {balance:,.0f} / エクイティ: {equity:,.0f}\n"
                 f"アクティブ orders: {len(active)}\n"
                 f"直近 mission: {last}")
-        marker = self.state.reconcile_marker() is not None
-        if record_only:
-            for line in paper_dd_view.leftover_lines(bool(s.kill_switch_latched), marker):
+        marker = failure is None and self.state.reconcile_marker() is not None
+        if failure is not None:
+            for line in state_error_view.detail_lines(failure):
                 result += "\n" + line
+        if record_only:
+            if failure is None:
+                for line in paper_dd_view.leftover_lines(bool(s.kill_switch_latched), marker):
+                    result += "\n" + line
             if paper_dd is not None:
                 for line in paper_dd_view.status_lines(paper_dd, self._when):
                     result += "\n" + line

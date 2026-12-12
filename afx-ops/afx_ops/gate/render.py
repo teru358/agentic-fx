@@ -461,6 +461,16 @@ PAPER_ACCOUNT_RECORD_TEXTS = {
 }
 
 
+APP_STATE_COMPONENT = "app_state"
+APP_STATE_TEXTS = {
+    "failed": ("状態ファイルを読めなくなりました。新規発注・指値約定・判断の起動を止めています。"
+               "建玉の保護は続いています。docs/operations/bot-and-killswitch.md の"
+               "『状態ファイルの復旧』の手順で戻すと、次の周期で自動で再開します。"
+               "daemon は止めないでください (止めると建玉の保護も止まります)。"),
+    "ok": "状態ファイルの読取が回復しました。新規発注・指値約定・判断の起動を再開しました。",
+}
+
+
 def _data_feed_event_text(state: str, generation: object) -> str | None:
     """data_feed の guard 通知の固定本文。受付は generation が無ければ結果を約束しない互換本文。"""
     if state == "resume_requested":
@@ -510,6 +520,8 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
         component, health = _event_value(payload.get("component_code")), _event_value(payload.get("health_code"))
         if component == PAPER_ACCOUNT_RECORD_COMPONENT and health in PAPER_ACCOUNT_RECORD_TEXTS:
             return PAPER_ACCOUNT_RECORD_TEXTS[health]
+        if component == APP_STATE_COMPONENT and health in APP_STATE_TEXTS:
+            return APP_STATE_TEXTS[health]
         return _generic_event(payload) if component is None or health is None else f"{escape_discord(component)} の健全性が {escape_discord(health)} になりました。"
     if code == "ops_request_terminal":
         endpoint, result = _event_value(payload.get("endpoint_code")), _event_value(payload.get("result_code"))

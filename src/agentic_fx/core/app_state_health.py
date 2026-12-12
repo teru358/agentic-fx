@@ -57,7 +57,7 @@ class AppStateHealth:
     def ok(self) -> bool:
         return self.value == OK
 
-    def state_fn(self, data_state: Callable[[], str]) -> Callable[[], str]:
+    def gate(self, data_state: Callable[[], str]) -> Callable[[], str]:
         """`ok` なら `data_state()`、それ以外 (観測前を含む) は停止を返す関数。"""
         def fn() -> str:
             return data_state() if self.ok else UNAVAILABLE_STATE
