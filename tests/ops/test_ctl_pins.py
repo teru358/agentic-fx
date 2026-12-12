@@ -1151,16 +1151,19 @@ def test_status_with_a_pending_marker_shows_the_one_restart_notice():
     assert "reconcile" not in text
 
 
-def test_reset_with_a_pending_marker_shows_the_notice_and_refuses_with_it(tmp_path):
+@pytest.mark.parametrize("pending, sent", [(True, ["GET"]), (False, ["GET", "POST"])])
+def test_reset_with_a_marker_is_refused_with_the_notice(tmp_path, pending, sent):
+    """印が見えていれば確認も送信もしない。確認の後に印ができた競合は、拒否を同じ文に写す。"""
     api = _StubApi(tmp_path, [_ok({"kill_switch": {"latched": True, "generation": 3,
                                                   "latched_at": "t",
-                                                  "reconcile_required": True}}),
+                                                  "reconcile_required": pending}}),
                               client.Reply(409, None, "invalid_state")],
                    principal=Principal.APPROVER)
     out = io.StringIO()
     runner = client.Runner(api, stdin=io.StringIO(""), stdout=out)
     with pytest.raises(client.ClientError) as caught:
         runner._op_killswitch_reset(3, terminal=_Typed("reset"))
-    assert MARKER_PENDING_NOTICE in out.getvalue()
+    assert caught.value.rc == client.RC_FAILED
     assert caught.value.message == MARKER_PENDING_NOTICE
     assert "reconcile" not in out.getvalue() + caught.value.message
+    assert [method for method, *_ in api.sent] == sent

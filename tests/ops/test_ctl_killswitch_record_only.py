@@ -239,8 +239,8 @@ def test_the_real_daemon_in_record_only_maps_the_server_refusal(ctl_api):
 
     for operation, call in (
             ("reset", lambda runner: runner._op_killswitch_reset(1, terminal=_Typed("reset"))),):
-        marker = _status(latched=True, generation=1, latched_at="t", reconcile_required=True)
-        api = _Racing(env.root, [marker], Principal.APPROVER)
+        latched = _status(latched=True, generation=1, latched_at="t", reconcile_required=False)
+        api = _Racing(env.root, [latched], Principal.APPROVER)
         runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
         with pytest.raises(client.ClientError) as caught:
             call(runner)

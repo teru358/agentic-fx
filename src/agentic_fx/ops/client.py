@@ -1827,7 +1827,8 @@ class Runner:
                  f"発動時刻={_when(kill.get('latched_at'), _tz_of(data))} "
                  f"エクイティ={_num(data.get('equity'))}")
         if kill.get("reconcile_required") is True:
-            self.say(MARKER_PENDING_NOTICE)
+            # 印がある間の解除は daemon が必ず断る。確認を出さず、何も送らない。
+            raise ClientError(RC_FAILED, MARKER_PENDING_NOTICE)
         if kill.get("latched") is not True:
             raise ClientError(RC_FAILED, "kill switch はラッチされていません")
         answer = terminal.ask(f"世代 {generation} のラッチを解除するには reset と入力して"

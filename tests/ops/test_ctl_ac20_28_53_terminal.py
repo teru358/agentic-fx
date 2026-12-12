@@ -191,8 +191,10 @@ def test_ac53_the_retired_reconcile_is_a_usage_error_and_keeps_the_marker(marked
 def test_ac53_reset_with_a_pending_marker_is_refused_with_the_restart_notice(marked):
     env, generation = marked
     result = run_pty(env.root, APPROVER + ["killswitch", "reset", str(generation)],
-                     [("reset と入力", "reset")])
+                     [])
     assert result.rc == 1, result.output
     assert MARKER_PENDING_NOTICE in result.output
+    assert "reset と入力" not in result.output
+    assert env.ops_rows() == []
     assert env.state.reconcile_marker() is not None
     assert env.state.load().kill_switch_latched is True
