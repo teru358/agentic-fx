@@ -7,8 +7,8 @@ import time
 import pytest
 
 from agentic_fx.ops import ErrorCode, OpsError
-from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, Principal, Scope, assert_authorized,
-                                      validate_principal_scopes)
+from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, SHELL_SCOPES, Principal, Scope,
+                                      ShellCaller, assert_authorized, validate_principal_scopes)
 from agentic_fx.ops.jobs import JobRegistry
 from agentic_fx.ops.service import ENDPOINTS
 
@@ -163,6 +163,57 @@ def test_every_endpoint_admits_exactly_the_principals_holding_its_scope(ops_env)
             except OpsError as exc:
                 outcome = exc.code
             assert (outcome is ErrorCode.FORBIDDEN) is (not allowed), (code, principal.value)
+
+
+def test_the_shell_holds_exactly_three_scopes():
+    assert SHELL_SCOPES == frozenset({Scope.STATUS_READ, Scope.OPERATE, Scope.IMPROVE_RUN})
+    for scope in Scope:
+        if scope in SHELL_SCOPES:
+            assert_authorized(ShellCaller.SHELL, scope)
+        else:
+            with pytest.raises(OpsError) as raised:
+                assert_authorized(ShellCaller.SHELL, scope)
+            assert raised.value.code is ErrorCode.FORBIDDEN
+
+
+def test_every_endpoint_admits_the_shell_only_for_its_three_scopes(ops_env):
+    service = ops_env.service(data_resume=lambda ack: {})
+    calls = _every_endpoint(service)
+    assert set(calls) == set(ENDPOINTS)
+    for code, call in calls.items():
+        if code == "whoami":
+            continue  # principal 自身を答える関数で、shell は呼べない (型が Principal)
+        try:
+            call(ShellCaller.SHELL)
+            outcome = None
+        except OpsError as exc:
+            outcome = exc.code
+        allowed = ENDPOINTS[code].scope in SHELL_SCOPES
+        assert (outcome is ErrorCode.FORBIDDEN) is (not allowed), code
+
+
+def test_the_shell_cannot_decide_or_use_local_guard_and_nothing_changes(ops_env):
+    """決定 3 つと保護の回復 2 つは shell から拒否される。拒否は監査行を作る前で、状態も台帳も変わらない。"""
+    service = ops_env.service(data_resume=lambda ack: {})
+    approval_id = ops_env.raw_approval()
+    ops_env.state.update(kill_switch_latched=True)
+    before_state = ops_env.state.load()
+    before_approval = tuple(ops_env.approval(approval_id))
+    calls = [
+        lambda: service.approve(ShellCaller.SHELL, approval_id, "0" * 64),
+        lambda: service.reject(ShellCaller.SHELL, approval_id),
+        lambda: service.retry(ShellCaller.SHELL, approval_id, "0" * 64),
+        lambda: service.reset_kill_switch(ShellCaller.SHELL, before_state.kill_switch_generation),
+        lambda: service.resume_data(ShellCaller.SHELL, acknowledge=True),
+    ]
+    for call in calls:
+        with pytest.raises(OpsError) as raised:
+            call()
+        assert raised.value.code is ErrorCode.FORBIDDEN
+    assert ops_env.ops_rows() == []
+    assert tuple(ops_env.approval(approval_id)) == before_approval
+    assert ops_env.state.load() == before_state
+    assert service.jobs._jobs == {}
 
 
 def test_job_owner_is_the_pair_of_principal_and_asserted_actor():

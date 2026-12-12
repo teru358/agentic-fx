@@ -839,23 +839,23 @@ def test_runbook_post_gate_failure_converges_via_approval_retry(tmp_path,
     assert f"op_id={open_journal['op_id']}" in str(excinfo.value)
     assert f"approval_id={approval_id}" in str(excinfo.value)
 
-    # 手順 3: 対話シェルの `afx> approval retry <id>`
-    # (`commands.py:139-153`。`plugins_root` / `settings` が未配線だと
-    # 何もせず文字列を返すだけなので、必ず両方渡す)。
+    # 手順 3: 承認手順の再試行 (`afx ctl --as approver approval retry <id>` が呼ぶ
+    # `switch.retry_approval` を直接呼ぶ。`plugins_root` / `settings` が要る)。
     clock = FixedClock(NOW)
+    activity = ActivityLog(root / "logs" / "activity.log")
     cmds = Commands(
         conn=conn, state_store=StateStore(root / "state.json"),
         broker=PaperBroker(conn, SETTINGS, clock), trade_loop=MagicMock(),
-        activity=ActivityLog(root / "logs" / "activity.log"),
+        activity=activity,
         log_dir=root / "logs", clock=clock, health_latch=HealthLatch(),
         plugins_root=plugins_dir, settings=SETTINGS)
-    # [switch-ops-hardening] T5: シェルは lock 内で確定した outcome を文言に
-    # 写す (設計書 §3.5)。`versioned` からの retry は新規経路を流し切るので
-    # `deployed`。
-    retry_out = cmds.dispatch(f"approval retry {approval_id}")
-    assert retry_out.startswith(f"approval #{approval_id} を再試行しました: ")
-    assert "配備まで完了しました" in retry_out
-    assert f"plugins/rsi → .versions/rsi/" in retry_out
+    # `versioned` からの retry は新規経路を流し切るので `deployed`。
+    outcome = plugin_switch.retry_approval(
+        conn, approval_id, decided_by="api:approver", now=NOW,
+        plugins_root=plugins_dir, settings=SETTINGS, activity=activity)
+    assert outcome.outcome == "deployed"
+    assert outcome.name == "rsi"
+    assert outcome.target.startswith(".versions/rsi/")
 
     # `versioned` からの retry は手順を頭から冪等に流すので、journal の終端と
     # **配備の完了**が同時に起きる。
@@ -1035,4 +1035,4 @@ def test_runbook_cli_bless_after_post_gate_failure_raises_traceback(
     assert f"approval_id={open_journal['approval_id']}" in err2
     # **この行は T6 で足した案内文そのもの** — 元の例外文言にも
     # "approval retry" は含まれるので、そちらでは判別力がない (変異で実測)。
-    assert "収束手順: サービスの対話シェルで `approval list`" in err2
+    assert "収束手順: `afx ctl approval list` → `afx ctl --as approver approval retry" in err2

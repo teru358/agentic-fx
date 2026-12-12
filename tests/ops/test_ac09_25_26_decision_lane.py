@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -74,34 +75,259 @@ def test_approval_succeeds_and_emits_event_without_kind_when_kind_read_is_locked
     assert json.loads(event["fields_json"])["plugin_kind"] is None
 
 
-def test_ac9_shell_and_api_share_the_decision_lane(ops_env):
+def test_a_decision_reports_the_outcome_it_made_not_a_later_decision_by_another(
+        ops_env, monkeypatch):
+    """lock を抜けた後に別の経路が同じ承認を approved にしても、job の結果は自分の呼出しが
+    lock 内で確定した outcome のまま (決定を読み直して自分の結果にしない)。"""
+    import shutil
+    from agentic_fx.plugin import switch
+    from agentic_fx.store import approvals
+
     service = ops_env.service()
-    shell = _shell(ops_env, service)
     approval_id = ops_env.make_plugin_approval()
-    release = hold_plugin_lock(ops_env.plugins_root, "sma")
-    try:
-        api = service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
-        text = shell.dispatch(f"approve {approval_id}")
-    finally:
-        release()
-    assert "エラー: decision_in_progress" == text
-    assert wait_job(service, api["job_id"])["state"] == "done"
-    assert shell.dispatch(f"approve {approval_id}") == "その approval は決定済みです"
-    assert ops_env.approval(approval_id)["decided_by"] == "api:approver"
-    assert _decision_count(ops_env, approval_id) == 1
+    shutil.rmtree(ops_env.plugins_root / "_staging" / "1" / "sma")
+    real = switch.approve_candidate
+
+    def then_competitor(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        approvals.apply_decision(ops_env.conn, approval_id, "approved",
+                                 decided_by="competitor", now=ops_env.wall(), commit=True)
+        return outcome
+
+    monkeypatch.setattr(switch, "approve_candidate", then_competitor)
+    reply = service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["state"] == "failed"
+    assert job["result"]["outcome"] == "still_pending"
+    assert job["result"]["status"] == "pending"
+    assert ops_env.approval(approval_id)["decided_by"] == "competitor"
 
 
-def test_ac9_shell_decision_via_lane_keeps_texts_and_decided_by(ops_env):
+_TARGET = ".versions/sma/" + "a" * 64
+
+
+def _outcome(**kw):
+    from agentic_fx.plugin import switch
+    base = dict(outcome="deployed", name="sma", status="approved", op_id=3, target=_TARGET)
+    base.update(kw)
+    return switch.ApprovalOutcome(**base)
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("outcome,state,code,event_state", [
+    (_outcome(), "done", None, "approved"),
+    (_outcome(outcome="deployed_after_rollback", rolled_back_op_id=2), "done", None, "approved"),
+    (_outcome(outcome="invalidated", status="invalidated", target=None), "done", None,
+     "invalidated"),
+    (_outcome(outcome="foreign_waiting", status="pending", target=None), "failed",
+     "invalid_state", None),
+    (_outcome(outcome="legacy_plain_present", status="pending", target=None), "failed",
+     "invalid_state", None),
+    (_outcome(outcome="still_pending", status="pending", target=None,
+              reason="candidate_missing"), "failed", "invalid_state", None),
+    (_outcome(outcome="already_decided", status="rejected", target=None), "failed",
+     "already_decided", None),
+], ids=["deployed", "deployed_after_rollback", "invalidated", "foreign_waiting",
+        "legacy_plain_present", "still_pending", "already_decided"])
+def test_the_lane_turns_each_switch_outcome_into_one_job_result(ops_env, monkeypatch, kind,
+                                                                outcome, state, code,
+                                                                event_state):
+    """承認も再試行も、switch が lock の中で確定した outcome をそのまま job の結果にする。
+    承認に至った outcome だけが done で、通知用の event もそのとき 1 件だけ出る。"""
+    from agentic_fx.plugin import switch
     service = ops_env.service()
-    shell = _shell(ops_env, service)
     approval_id = ops_env.make_plugin_approval()
-    text = shell.dispatch(f"approve {approval_id}")
-    assert text.startswith(f"approval #{approval_id} approved: ")
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "retry_approval",
+                        lambda *a, **kw: outcome)
+
+    reply = getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["state"] == state
+    if code is not None:
+        assert job["result_code"] == code
+    assert job["result"]["approval_id"] == approval_id
+    assert (job["result"]["outcome"], job["result"]["status"]) == (outcome.outcome,
+                                                                  outcome.status)
+    events = [json.loads(r["fields_json"]) for r in ops_env.conn.execute(
+        "SELECT fields_json FROM ops_events WHERE code='approval_state_changed'")]
+    assert [e["state"] for e in events] == ([] if event_state is None else [event_state])
+
+
+_STILL_PENDING_REASONS = ("candidate_missing", "hash_mismatch", "snapshot_invalid",
+                          "reverify_failed", "reevaluation_retry_unsupported")
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("reason", _STILL_PENDING_REASONS)
+def test_a_decision_held_pending_carries_its_fixed_reason(ops_env, monkeypatch, kind, reason):
+    from agentic_fx.plugin import switch
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    held = _outcome(outcome="still_pending", status="pending", target=None, reason=reason)
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "retry_approval",
+                        lambda *a, **kw: held)
+
+    reply = getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["state"] == "failed"
+    assert job["result"]["reason"] == reason
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("reason", ["free text with /home/user/secret", "unknown_word", None])
+def test_a_decision_held_pending_never_carries_a_word_outside_the_set(
+        ops_env, monkeypatch, kind, reason):
+    from agentic_fx.plugin import switch
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    held = _outcome(outcome="still_pending", status="pending", target=None, reason=reason)
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "retry_approval",
+                        lambda *a, **kw: held)
+
+    reply = getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert "reason" not in job["result"]
+
+
+def test_the_set_of_carried_reasons_is_every_reason_switch_gives_a_pending_outcome():
+    """switch が still_pending に付ける reason の全数と、API に載せてよい集合が一致する。"""
+    import ast
+    from agentic_fx.plugin import switch
+    tree = ast.parse(Path(switch.__file__).read_text(encoding="utf-8"))
+    found = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ApprovalOutcome"):
+            continue
+        keywords = {k.arg: k.value for k in node.keywords}
+        outcome = keywords.get("outcome")
+        if isinstance(outcome, ast.Constant) and outcome.value == "still_pending":
+            reason = keywords["reason"]
+            assert isinstance(reason, ast.Constant)
+            found.add(reason.value)
+    assert found == set(_STILL_PENDING_REASONS)
+    assert switch.STILL_PENDING_REASONS == frozenset(_STILL_PENDING_REASONS)
+
+
+_BLOCKERS = [("unresolved_journal", "UnresolvedJournalError"),
+             ("open_deploy_op", "OpenDeployOpError")]
+_DECISION_FUNCTIONS = {"approve": "approve_candidate", "retry": "retry_approval",
+                       "reject": "reject_candidate"}
+
+
+def _blocked(monkeypatch, kind, error_name, *, then=None):
+    from agentic_fx.plugin import switch
+
+    def blocked(*_args, **_kwargs):
+        if then is not None:
+            then()
+        raise getattr(switch, error_name)("plugin 'sma' op_id=9 /home/user/secret")
+
+    monkeypatch.setattr(switch, _DECISION_FUNCTIONS[kind], blocked)
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry", "reject"])
+@pytest.mark.parametrize("reason,error_name", _BLOCKERS)
+def test_a_decision_stopped_by_an_open_operation_is_invalid_state_with_a_fixed_reason(
+        ops_env, monkeypatch, kind, reason, error_name):
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    _blocked(monkeypatch, kind, error_name)
+
+    reply = (service.reject(APPROVER, approval_id, "x") if kind == "reject"
+             else getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id)))
+    job = wait_job(service, reply["job_id"])
+
+    assert (job["state"], job["result_code"]) == ("failed", "invalid_state")
+    assert job["result"] == {"approval_id": approval_id, "outcome": "still_pending",
+                             "status": "pending", "reason": reason}
+    assert "secret" not in json.dumps(job)
+    assert ops_env.approval(approval_id)["status"] == "pending"
+    terminals = [r["result_code"] for r in ops_env.ops_rows() if r["phase"] != "accepted"]
+    assert "invalid_state" in terminals and "internal" not in terminals
+
+
+def test_a_blocked_decision_reports_the_rows_real_status_not_a_guess(ops_env, monkeypatch):
+    from agentic_fx.store import approvals
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    _blocked(monkeypatch, "retry", "UnresolvedJournalError",
+             then=lambda: approvals.apply_decision(
+                 ops_env.conn, approval_id, "approved", decided_by="competitor",
+                 now=ops_env.wall(), commit=True))
+
+    reply = service.retry(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["result"]["status"] == "approved"
+    assert job["result"]["outcome"] == "already_decided"
+    assert job["result"]["reason"] == "unresolved_journal"
+
+
+@pytest.mark.parametrize("kind", ["approve", "reject"])
+def test_an_unexpected_error_in_a_decision_fails_the_job_and_leaves_the_request_pending(
+        ops_env, monkeypatch, kind):
+    from agentic_fx.plugin import switch
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("invalid plugin name for lock: 'Upper'")
+
+    monkeypatch.setattr(switch, "approve_candidate" if kind == "approve" else "reject_candidate",
+                        broken)
+    service = ops_env.service()
+    approval_id = ops_env.make_plugin_approval()
+    reply = (service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
+             if kind == "approve" else service.reject(APPROVER, approval_id, "x"))
+
+    job = wait_job(service, reply["job_id"])
+
+    assert (job["state"], job["result_code"]) == ("failed", "internal")
+    assert ops_env.approval(approval_id)["status"] == "pending"
+
+
+@pytest.mark.parametrize("kind", ["approve", "reject", "retry"])
+def test_a_service_without_the_plugin_wiring_fails_the_decision_and_changes_nothing(
+        ops_env, kind):
+    service = ops_env.service(plugins_root=None)
+    approval_id = ops_env.make_plugin_approval()
+    digest = digest_of(ops_env, approval_id)
+
+    reply = (service.reject(APPROVER, approval_id, "x") if kind == "reject"
+             else getattr(service, kind)(APPROVER, approval_id, digest))
+    job = wait_job(service, reply["job_id"])
+
+    assert (job["state"], job["result_code"]) == ("failed", "invalid_state")
     row = ops_env.approval(approval_id)
-    assert (row["status"], row["decided_by"]) == ("approved", "shell")
-    other = ops_env.make_plugin_approval(name="ema", mission_id=2)
-    assert shell.dispatch(f"reject {other} 理由") == f"approval #{other} rejected"
-    assert ops_env.approval(other)["decided_by"] == "shell"
+    assert (row["status"], row["reason"]) == ("pending", None)
+
+
+@pytest.mark.parametrize("form", [
+    "approve {aid}", "reject {aid} 理由", "approval retry {aid}", "killswitch reset {gen}",
+    "data resume --acknowledge", "stop"])
+def test_the_shell_cannot_reach_the_decision_lane_or_the_guard_functions(ops_env, form):
+    """ops を注入した shell でも、決定と保護の回復の語は help を返すだけで、
+    ops の監査・承認行・journal・状態・activity は変わらない。"""
+    from agentic_fx.cli_surface import render_shell_help
+    service = ops_env.service(data_resume=lambda ack: {})
+    shell = _shell(ops_env, service)
+    approval_id = ops_env.make_plugin_approval()
+    ops_env.state.update(kill_switch_latched=True)
+    generation = ops_env.state.load().kill_switch_generation
+
+    def snapshot():
+        return ([tuple(r) for r in ops_env.conn.execute("SELECT * FROM approval_requests")],
+                [tuple(r) for r in ops_env.conn.execute("SELECT * FROM plugin_switch_journal")],
+                [tuple(r) for r in ops_env.conn.execute("SELECT * FROM ops_requests")],
+                ops_env.state.load(),
+                ops_env.activity_path.read_text() if ops_env.activity_path.exists() else "")
+
+    before = snapshot()
+    assert shell.dispatch(form.format(aid=approval_id, gen=generation)) == render_shell_help()
+    assert snapshot() == before
+    assert service.jobs._jobs == {}
 
 
 def test_ac25_sync_failures_create_no_job(ops_env):
@@ -113,6 +339,11 @@ def test_ac25_sync_failures_create_no_job(ops_env):
     with pytest.raises(OpsError) as raised:
         service.approve(APPROVER, 9999, "f" * 64)
     assert raised.value.code is ErrorCode.NOT_FOUND
+    for missing in (lambda: service.reject(APPROVER, 9999, "理由"),
+                    lambda: service.retry(APPROVER, 9999, "f" * 64)):
+        with pytest.raises(OpsError) as raised:
+            missing()
+        assert raised.value.code is ErrorCode.NOT_FOUND
     reply = service.reject(APPROVER, approval_id)
     wait_job(service, reply["job_id"])
     with pytest.raises(OpsError) as raised:
@@ -231,16 +462,6 @@ def test_shell_through_the_lane_keeps_the_legacy_backlog_and_reflect_texts(ops_e
                                 "WHERE order_id IN (?,?)", tuple(closed)).fetchone()["n"] == 0
     assert sorted(_shell_routes(ops_env)) == ["POST /v1/backlog/{id}/reject",
                                               "POST /v1/reflections/{order_id}/retry"]
-
-
-def test_shell_approval_retry_goes_through_the_lane_with_the_legacy_text(ops_env):
-    service = ops_env.service()
-    lane = _shell(ops_env, service)
-    approval_id = ops_env.make_plugin_approval()
-    text = lane.dispatch(f"approval retry {approval_id}")
-    assert text.startswith(f"approval #{approval_id} を再試行しました: ")
-    assert _shell_routes(ops_env) == ["POST /v1/approvals/{id}/retry"]
-    assert ops_env.approval(approval_id)["decided_by"] == "shell"
 
 
 def test_shell_policy_backlog_and_improve_go_through_the_lane(ops_env):

@@ -48,8 +48,6 @@ class Job:
     deadline_mono: float | None = None
     audit_id: int | None = None
     terminal_mono: float | None = None
-    # 同一プロセス内の呼び出し元 (対話シェル) にだけ渡す結果。job GET には出さない。
-    detail: object = None
     done: threading.Event | None = None
     # 繰り返し job の印。走行中の cancel は cancel_event を立てるだけで state は変えない。
     repeat: bool = False
@@ -158,7 +156,7 @@ class JobRegistry:
             return None
 
     def finish(self, job: Job, *, state: JobState, result: dict | None = None,
-               error_code: str | None = None, detail: object = None) -> Job:
+               error_code: str | None = None) -> Job:
         with self._lock:
             if job.state in TERMINAL_STATES:
                 return job
@@ -171,7 +169,7 @@ class JobRegistry:
                 if job.repeat:
                     merged["phase"] = "finished"
                 result = merged
-            job.result, job.error_code, job.detail = result, error_code, detail
+            job.result, job.error_code = result, error_code
             job.state = state
             job.terminal_mono = self._monotonic()
             self._evict()

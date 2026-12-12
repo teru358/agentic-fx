@@ -14,7 +14,6 @@ _REASONS = {MISSING: "状態ファイルがありません", UNREADABLE: "状態
 _STOPPED = "新規発注・指値約定・判断の起動を止めています。建玉の保護は続いています"
 _NEXT = (f"次の操作: {RECOVERY_REFERENCE}の手順で戻すと、次の周期で自動で再開します。"
          "daemon は止めないでください (止めると建玉の保護も止まります)")
-_UNCHANGED_TAIL = " (何も変えていません)"
 _NOT_SENT_TAIL = " (変更の要求は送っていません)"
 
 
@@ -48,11 +47,6 @@ def detail_lines(value: object) -> list[str]:
 
 def lines(value: object) -> list[str]:
     return ["kill switch: " + headline(value), *detail_lines(value)]
-
-
-def unchanged(value: object) -> str:
-    """shell の `killswitch reset` が何も変えずに返す文。"""
-    return "\n".join(lines(value)) + _UNCHANGED_TAIL
 
 
 def not_sent(value: object) -> str:

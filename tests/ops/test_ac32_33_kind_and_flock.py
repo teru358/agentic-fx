@@ -13,11 +13,10 @@ from agentic_fx.ops.service import OpsLimits
 from agentic_fx.plugin.switch import PluginBusyError, _plugin_locks
 
 from .conftest import APPROVER, digest_of, hold_plugin_lock, wait_job
-from .test_ac09_25_26_decision_lane import _shell
 
 
 @pytest.mark.parametrize("kind", ["live_trade", "tech_plugin", "unknown"])
-def test_ac32_non_plugin_kind_is_refused_at_acceptance_for_api_and_shell(ops_env, kind):
+def test_ac32_non_plugin_kind_is_refused_at_acceptance(ops_env, kind):
     service = ops_env.service()
     approval_id = ops_env.raw_approval(kind)
     digest = digest_of(ops_env, approval_id)
@@ -27,12 +26,12 @@ def test_ac32_non_plugin_kind_is_refused_at_acceptance_for_api_and_shell(ops_env
         with pytest.raises(OpsError) as raised:
             call()
         assert raised.value.code is ErrorCode.UNSUPPORTED_KIND
-    shell = _shell(ops_env, service)
-    for line in (f"approve {approval_id}", f"reject {approval_id}",
-                 f"approval retry {approval_id}"):
-        assert "plugin 以外の kind" in shell.dispatch(line)
-    assert ops_env.approval(approval_id)["status"] == "pending"
+    row = ops_env.approval(approval_id)
+    assert (row["status"], row["reason"]) == ("pending", None)
     assert service.jobs._jobs == {}
+    text = ops_env.activity_path.read_text() if ops_env.activity_path.exists() else ""
+    written = {line.split("\t")[2] for line in text.splitlines() if line.count("\t") >= 4}
+    assert not written & {"approved", "rejected", "retry"}
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])

@@ -36,8 +36,8 @@ RC_USE_REVOKE = 2
 RC_USAGE = 2
 
 UNRESOLVED_JOURNAL_RECOVERY_HINT = (
-    "  収束手順: サービスの対話シェルで `approval list` → "
-    "`approval retry <approval_id>`")
+    "  収束手順: `afx ctl approval list` → "
+    "`afx ctl --as approver approval retry <approval_id>`")
 
 OPEN_DEPLOY_OP_RECOVERY_HINT = (
     "  配備操作が未完です (op_id は上記)。daemon の起動時 reconcile を待つか、"

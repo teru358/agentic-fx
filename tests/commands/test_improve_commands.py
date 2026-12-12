@@ -104,8 +104,6 @@ def test_every_shell_help_operation_reaches_a_dispatch_branch(commands):
     records = [r for r in cli_surface.COMMANDS if r.exposed and r.shell and r.shell_usage]
     assert records
     for record in records:
-        if record.command == "stop":
-            continue  # 終了は dispatch でなく shell の入力 loop が受ける
         words = []
         for word in record.shell_usage.split():
             if word.startswith(("[", "-")):

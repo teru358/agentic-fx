@@ -136,7 +136,7 @@ def test_ctl_candidates_are_the_canonical_words_of_the_ctl_grammar():
     from agentic_fx.ops.client import parse
 
     table = completion.candidate_table()
-    grammar = {usage: tokens for usage, (tokens, _name) in _CTL_GRAMMAR.items() if usage != "afx stop"}
+    grammar = {usage: tokens for usage, (tokens, _name) in _CTL_GRAMMAR.items()}
     firsts = {tokens[0] for tokens in grammar.values()}
     assert set(table[("ctl",)]) == firsts
     seconds: dict[str, set[str]] = {}

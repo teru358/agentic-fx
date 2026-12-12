@@ -54,7 +54,7 @@ bot は state dir の `gateway.snapshot` に最新の状態を置き、daemon �
 - drawdown でラッチすると、通常は次の scheduler tick の末尾で `guard_state_changed` (latched) の event が出ます。event になるまでの通常の遅れは、最大でおよそ 1 分に tick の処理時間を足した程度です。ラッチ自体の判定時点は変わりません。
 - event になることと、届くことは別です。ops lane が取れない、DB が一時的に使えないといったときは、event 化が次の起動か tick に延びます。journal に固定語 `guard_notice_deferred` が出て、`afx status` の `guard_notice_pending` が立ちます。次の tick で自動的に再試行するので、通常は待つだけで足ります。続くときは DB と daemon の状態を確かめます。event が出た後の配送も、Discord や notify の障害で遅れたり止まったりします。届かないときは `afx ops bot status` と bot の health を確かめます。
 - reset の event と、起動時に解除途中の印をラッチ側で確定した世代の event も同じ経路で出ます。解除済みで event が無い世代 (導入前の世代) には後から通知しません。導入後の最初の起動で `guard_notice_backfill_skipped` が journal に出ることがありますが、閉じた世代を飛ばした正常な動作です。
-- reset は `afx ctl --as approver killswitch reset <世代>` (または shell の `killswitch reset <世代>`) です。成功すると、どちらも次の固定文を 1 回出します。
+- reset は `afx ctl --as approver killswitch reset <世代>` です (対話 shell には reset がありません)。成功すると次の固定文を 1 回出します。
 
 ```text
 DD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。
@@ -75,7 +75,7 @@ DD が閾値以上のままなら、次の新規判断で kill switch が再び�
 
 ## 6. paper の DD は記録のみ (止めない)
 
-paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`) に届いても取引を止めません。資金が仮想なので、届いた地点を記録して仮想 HWM を付け直します。live (paper 以外の broker) は従来どおりで、ラッチ・reset の手順は 1〜5 節のとおりです。paper では `afx ctl killswitch reset` (shell の同名の操作を含む) は何も変えずに断られ、手動の HWM の付け直しの入口はありません。断るときの固定文は次です。replay (backtest) も従来どおりラッチ規則で動きます。設定キーでこの方針を切り替えることはできません。
+paper (`PaperBroker` の daemon) では、DD が閾値 (`risk.drawdown_kill_pct`) に届いても取引を止めません。資金が仮想なので、届いた地点を記録して仮想 HWM を付け直します。live (paper 以外の broker) は従来どおりで、ラッチ・reset の手順は 1〜5 節のとおりです。paper では `afx ctl killswitch reset` は何も変えずに断られ、手動の HWM の付け直しの入口はありません。断るときの固定文は次です。replay (backtest) も従来どおりラッチ規則で動きます。設定キーでこの方針を切り替えることはできません。
 
 ```text
 paper の DD kill switch は記録のみです。取引は止まらず、解除や HWM の付け直しの操作は要りません (何も変えていません)

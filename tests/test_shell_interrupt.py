@@ -105,6 +105,30 @@ def test_line_is_read_when_available(tmp_path):
     stream.close()
 
 
+def test_a_stop_line_is_passed_on_and_does_not_end_the_shell(tmp_path):
+    """`stop` はシェルの命令ではない。他の語と同じく dispatch へ渡り、シェルは続く。"""
+    r_fd, w_fd = os.pipe()
+    stream = os.fdopen(r_fd, "r")
+    writer = os.fdopen(w_fd, "w")
+    stop_event = threading.Event()
+    printed: list[str] = []
+
+    t, err = _start_shell(
+        _FakeCommands(), stop_event,
+        stdin_stream=stream, poll_interval=0.05, print_fn=printed.append)
+    writer.write("stop\n")
+    writer.flush()
+    assert _wait_until(lambda: "echo: stop" in printed)
+    time.sleep(0.2)
+
+    assert t.is_alive() and not stop_event.is_set()
+    stop_event.set()
+    t.join(timeout=15.0)
+    assert not err
+    writer.close()
+    stream.close()
+
+
 def test_multiple_lines_arriving_together_are_not_stuck(tmp_path):
     """裁定書 F-15 (IM-8) の回帰ピン: ペースト等で複数行が 1 回の書込みで
     同時到着した場合、2 行目以降が「次の新規入力が来るまで」滞留せず、

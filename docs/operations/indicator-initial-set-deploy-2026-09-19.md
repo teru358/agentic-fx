@@ -48,7 +48,7 @@ uv run afx plugin bless <名前> --from _human
 ```
 
 以下、本書の `afx plugin ...` はすべて `uv run afx plugin ...` の意味である
-(`afx> ...` と書いた箇所は、起動中のサービスの対話シェルに打つコマンド)。
+(承認の操作は、別の端末で `uv run afx ctl --as approver ...` を打つ。対話 shell には承認・却下・再試行がない)。
 
 ### (3) 結果の確認
 
@@ -123,13 +123,13 @@ ValueError: plugin 'bollinger': test_plugin.py failed pytest gate (returncode=1)
    メッセージ自身が `op_id=...` と `approval_id=...` を含む (逐語:
    `plugin '<名前>': an unresolved switch journal (op_id=..., approval_id=...)
    blocks bless — resolve it first (reconcile or approval retry)`)。
-   **または、サービスの対話シェルで `afx> approval list` を打てば同じ情報が
+   **または、`afx ctl approval list` を打てば同じ情報が
    一覧で見える** (pending approval id + 未終端の切替ジャーナルの `op_id` /
    `name` / `phase` / `approval_id`)。
-3. サービスの対話シェルで `approval <approval_id>` を見て status を確認し、
+3. `afx ctl approval show <approval_id>` を見て status を確認し、
    次を実行する:
    ```
-   afx> approval retry <approval_id>
+   afx ctl --as approver approval retry <approval_id>
    ```
    `preparing` / `versioned` / `recorded` を終端させる唯一の手段はこれ。
    **サービスの再起動だけではこの 3 phase の journal は終端しない**
@@ -137,7 +137,7 @@ ValueError: plugin 'bollinger': test_plugin.py failed pytest gate (returncode=1)
    `switched` で止まった行も、`approval retry` が**巻き戻してから新しい
    journal 行で手順を頭から流し、配備まで完了する**。
 4. それでも解けない場合 (live が第三者に触られている `foreign` 等) は
-   **自動収束しない** — `afx> approval retry <approval_id>` の応答、または
+   **自動収束しない** — `afx ctl --as approver approval retry <approval_id>` の応答、または
    `logs/activity.log` の `switch_retry_unrecognized_live_target` /
    `switch_reconcile_unrecognized_live_target` を確認し、人間が
    `plugins/<名前>` の symlink の状態を見て判断する。
@@ -176,7 +176,7 @@ phase でも確認 (no-op)** になる。`foreign` (live が第三者に触ら�
 
 ```
 エラー: plugin 'sma' has an unresolved switch journal (op_id=3, approval_id=12) blocks approval 7 — resolve it first (reconcile or approval retry)
-  収束手順: サービスの対話シェルで `approval list` → `approval retry 12`
+  収束手順: `afx ctl approval list` → `afx ctl --as approver approval retry <approval_id>`
 ```
 
 (`retire` は 2 行目のみ同じ文言で、1 行目に `approval_id=` を含まない —
@@ -190,10 +190,10 @@ phase でも確認 (no-op)** になる。`foreign` (live が第三者に触ら�
 
 **解く手順**:
 
-1. サービスの対話シェルで `afx> approval list` を打つ。未終端 journal の節に
+1. `afx ctl approval list` を打つ。未終端 journal の節に
    `op_id` / `name` / `phase` / `approval_id` が並ぶ (`approval_id` が
    1 行目に出ていなかった場合もここで拾える)。
-2. `afx> approval retry <approval_id>` を打つ。多くの場合これで完遂する
+2. `afx ctl --as approver approval retry <approval_id>` を打つ。多くの場合これで完遂する
    (journal が終端になり、必要なら live まで配備される)。
 3. **起動時 reconcile では解けない** — reconcile は `switched` 以外の
    非終端行 (`preparing`/`versioned`/`recorded`) をそもそも見に行かない。
@@ -208,7 +208,7 @@ phase でも確認 (no-op)** になる。`foreign` (live が第三者に触ら�
    (`plugins/.versions/<名前>/<artifact_hash>`) の中身を確認し、
    壊れていれば消してから (`create_version_dir` が候補から作り直す)
    `approval retry` を打ち直す。
-5. **最後の手段**: `afx> reject <approval_id>` で閉じることもできる。
+5. **最後の手段**: `afx ctl --as approver reject <approval_id>` で閉じることもできる。
    `reject` はこの approval 自身の未完 journal を巻き戻して終端にするが、
    **live への副作用は「切替が既に済んでいた (`switched`) 行」に限られる**
    — 版 dir 作成・git 記録止まり (`recorded` 以前) の行は `_revert_one` の

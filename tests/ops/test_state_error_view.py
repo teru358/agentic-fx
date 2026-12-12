@@ -31,8 +31,7 @@ def test_has_state_error_does_not_care_about_the_value(kill, expected):
     assert view.has_state_error(kill) is expected
 
 
-def test_the_refusal_sentences_say_nothing_was_changed_or_sent():
-    assert view.unchanged("missing").endswith("(何も変えていません)")
+def test_the_not_sent_sentence_says_no_request_was_sent():
     assert view.not_sent("unreadable").endswith("(変更の要求は送っていません)")
     assert "不明 (状態ファイルが読めません)" in view.not_sent("unreadable")
 

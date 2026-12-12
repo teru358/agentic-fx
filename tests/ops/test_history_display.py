@@ -15,7 +15,7 @@ from agentic_fx.ops.contracts import Principal
 from agentic_fx.plugin import history_reasons, switch
 
 from .test_ctl_pins import JOB, _ok, _StubApi
-from .test_reevaluation_decision_lane import Fixture, OPERATOR, _run, _shell
+from .test_reevaluation_decision_lane import Fixture, OPERATOR, _run
 
 REASONS = (history_reasons.EVIDENCE_INVALIDATED, history_reasons.EVIDENCE_REFRESH_REQUIRED,
            history_reasons.CHECK_UNAVAILABLE)
@@ -97,60 +97,37 @@ def test_the_ops_result_of_a_held_reevaluation_keeps_it_pending_with_the_reason(
         "pending", history_reasons.EVIDENCE_REFRESH_REQUIRED)
 
 
-# ---- shell -------------------------------------------------------------------------
-
-def test_the_shell_shows_the_text_for_each_outcome(fx, ops_env):
-    _break_reevaluation(fx)
-    text = _shell(ops_env, ops_env.service()).dispatch(f"approve {fx.approval_id}")
-    assert history_reasons.TEXT[history_reasons.EVIDENCE_REFRESH_REQUIRED] in text
-    assert "status=pending" in text and "None" not in text
-    invalidated = _ordinary_without_evidence(ops_env)
-    text = _shell(ops_env, ops_env.service()).dispatch(f"approve {invalidated}")
-    assert history_reasons.TEXT[history_reasons.EVIDENCE_INVALIDATED] in text
-    assert "既に決着" not in text
-
-
-def test_the_shell_without_the_ops_lane_shows_it_too(ops_env):
-    from agentic_fx.activity import ActivityLog
-    from agentic_fx.commands import Commands
-    from agentic_fx.core.contracts import SystemClock
-    approval_id = _ordinary_without_evidence(ops_env)
-    shell = Commands(conn=ops_env.conn, state_store=ops_env.state, broker=None,
-                     trade_loop=None, activity=ActivityLog(ops_env.activity_path),
-                     log_dir=ops_env.root / "logs", clock=SystemClock(),
-                     plugins_root=ops_env.plugins_root, settings=ops_env.settings)
-    assert history_reasons.TEXT[history_reasons.EVIDENCE_INVALIDATED] in shell.dispatch(
-        f"approve {approval_id}")
-
-
-def test_an_unknown_history_reason_fails_loudly_in_the_shell(ops_env):
-    from agentic_fx.activity import ActivityLog
-    from agentic_fx.commands import Commands
-    from agentic_fx.core.contracts import SystemClock
-    shell = Commands(conn=ops_env.conn, state_store=ops_env.state, broker=None,
-                     trade_loop=None, activity=ActivityLog(ops_env.activity_path),
-                     log_dir=ops_env.root / "logs", clock=SystemClock(),
-                     plugins_root=ops_env.plugins_root, settings=ops_env.settings)
-    with pytest.raises(ValueError):
-        shell._approval_outcome_text(switch.ApprovalOutcome(
-            outcome=history_reasons.OUTCOME, name="x", status="pending", reason=None))
-
-
 # ---- ctl ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("reason", [history_reasons.CHECK_UNAVAILABLE,
+                                    history_reasons.EVIDENCE_REFRESH_REQUIRED])
 @pytest.mark.parametrize("kind", ["approve", "retry"])
-def test_the_ctl_shows_the_text_for_a_held_request(tmp_path, kind):
+def test_the_ctl_shows_the_text_for_a_held_request(tmp_path, kind, reason):
     api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "queued"}),
                               _ok({"id": JOB, "state": "failed", "result_code": "invalid_state",
                                    "result": {"approval_id": 7, "outcome": history_reasons.OUTCOME,
-                                              "status": "pending",
-                                              "reason": history_reasons.CHECK_UNAVAILABLE}})],
+                                              "status": "pending", "reason": reason}})],
                    principal=Principal.APPROVER)
     out = io.StringIO()
     with pytest.raises(client.ClientError) as caught:
         client.Runner(api, stdin=io.StringIO(""), stdout=out)._decide(kind, 7, {})
-    assert history_reasons.TEXT[history_reasons.CHECK_UNAVAILABLE] in caught.value.message
-    assert "status=pending" in caught.value.message
+    assert history_reasons.TEXT[reason] in caught.value.message
+    assert "status=pending" in caught.value.message and "None" not in caught.value.message
+
+
+@pytest.mark.parametrize("reason", [None, "nope"])
+def test_the_ctl_does_not_say_approved_for_a_history_outcome_with_an_unknown_reason(
+        tmp_path, reason):
+    result = {"approval_id": 7, "outcome": history_reasons.OUTCOME, "status": "invalidated"}
+    if reason is not None:
+        result["reason"] = reason
+    api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "queued"}),
+                              _ok({"id": JOB, "state": "done", "result": result})],
+                   principal=Principal.APPROVER)
+    out = io.StringIO()
+    client.Runner(api, stdin=io.StringIO(""), stdout=out)._decide("approve", 7, {})
+    assert "approved" not in out.getvalue()
+    assert f"outcome={history_reasons.OUTCOME}" in out.getvalue()
 
 
 def test_the_ctl_shows_the_text_for_an_invalidated_request(tmp_path):

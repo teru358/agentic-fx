@@ -295,7 +295,7 @@ def test_ac12_request_waiting_for_the_ops_lane_is_refused_after_shutdown(ops_env
     assert ops_env.ops_rows() == []
 
 
-def test_shell_requests_are_accepted_while_the_kill_switch_is_latched(ops_env):
+def test_requests_are_accepted_while_the_kill_switch_is_latched(ops_env):
     improve = _Improve()
     improve.release.set()
     service = ops_env.service(improve_supervisor=improve, data_resume=lambda ack: {"ok": 1})
@@ -305,9 +305,9 @@ def test_shell_requests_are_accepted_while_the_kill_switch_is_latched(ops_env):
     shell = ShellCaller.SHELL
     service.add_backlog(shell, "k-bl", "idea")
     service.add_policy(shell, "k-pol", "方針")
-    service.resume_data(shell, acknowledge=True)
-    service.reset_kill_switch(shell, generation)
-    reply = service.approve(shell, approval_id, digest_of(ops_env, approval_id))
+    service.resume_data(APPROVER, acknowledge=True)
+    service.reset_kill_switch(APPROVER, generation)
+    reply = service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
     assert wait_job(service, reply["job_id"])["state"] == "done"
     reply = service.improve(shell, "k-imp")
     assert wait_job(service, reply["job_id"])["state"] == "done"

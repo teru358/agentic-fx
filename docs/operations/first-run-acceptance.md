@@ -567,7 +567,7 @@ improve.llama_swap_verified はここでは true にしません。`afx check ba
 ```
 [段 8 常駐サービスと .env]
 常駐なら `afx ctl` と bot / web / notify で操作し、承認もそこから行います。
-手動起動なら対話シェルで操作し、外からは見えません。
+手動起動なら、その端末の対話シェルで状態を見て、承認と保護の回復は別の端末の `afx ctl --as approver` で行います。
 afx を常駐サービス (systemd user unit) として動かしますか [Y/n]
 .env に必要なキーはありません。
 .env は作りません (.gitignore で除外済みです)。Discord の token と通知の webhook URL は `afx ops <feature> enable` が feature 専用の secret file に置きます。
@@ -694,7 +694,7 @@ unit (afx.service) を設置しました。
 外から見る手段を今設定しますか (既定: あとで) [y/N] 
 ```
 
-- 段 8 で常駐を選ばないと、段 13 は unit 設置・linger・enable・起動を尋ねず「手動起動: `uv run afx`。常駐に切り替えるときは `afx init` を再実行してください。」で終えます。
+- 段 8 で常駐を選ばないと、段 13 は unit 設置・linger・enable・起動を尋ねず「手動起動: `uv run afx`。常駐に切り替えるときは `afx init` を再実行してください。」で終えます。操作 API は手動起動でも有効です (確認記録 `setup.json` の `daemon` に常駐の選択が残り、再実行の既定値と途中再開が読みます)。手動起動では、操作は別の端末で `afx ctl` (操作 API が動いているとき)、終了は Ctrl-C です。
 - unit の設置前に、unit と同じ環境で `afx check` を走らせます。fatal があると unit を置きません (理由を表示)。warning だけ (LLM 未検証など) なら `afx check の warning (unit は置きます): <コード>` と表示して置きます。
 - 設置済みの unit と内容が違うと差分を表示して `この内容で unit を置きますか [y/N] ` を尋ね、旧 unit は `afx.service.bak-<時刻>` に退避します。同じなら「unit は設置済みです (内容は同じです)。」
 - web を選ぶと、web の質問 (port・自機のみ / LAN・自機のみのときの認証 (なし / Basic)・待受 address・アクセス制限・許可する IPv4 / CIDR・Basic 認証のユーザー名とパスワード) が `afx ops web enable` から端末に直接出ます。待受 address の問いには `この PC のどの IP アドレスで待ち受けるかを選んでください（他の PC はこのアドレスにアクセスします）。` の説明が付き、候補は `192.168.1.30 (enp6s0)` のように interface 名つきです。初期値は自機のみ (`127.0.0.1`) で認証はありません (自機のみでも `認証` で Basic を選べます。web の書込みを有効にするには Basic が要ります)。角括弧の中が空 Enter で採られる値です。LAN に出す場合の選択肢と注意は [操作 API と `afx ctl` の運用](ops-api-2026-10-09.md) の 10 節にあります。

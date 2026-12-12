@@ -7,6 +7,8 @@
 
 人の reconcile の入口 (route・ctl・shell の `killswitch reconcile`・`reconcile_kill_switch`・`_killswitch_reconcile`) も撤去済み。解除途中の印は起動時に `_settle_kill_switch` がラッチ側で確定する。この頁の F08・F14・F20・F85 などは撤去前の記録。
 
+対話 shell の承認・却下・再試行・`killswitch reset`・`data resume`・`stop` も撤去済み (shell は `status.read`・`operate`・`improve.run` の 3 scope だけを持つ)。この頁の F13 などの shell 書込みの項は撤去前の記録。
+
 観測 revision: `160f1e47` (HWM の merge。C4 の `0dbcb27f` との `src/`・`afx-ops/` の差は HWM の file だけ)。
 この頁は資金保護の latch、解除と通知の到達先を読む。
 入口は live の二経路、replay、ops API と shell である。

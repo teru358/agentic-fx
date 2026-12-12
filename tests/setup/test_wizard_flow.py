@@ -31,7 +31,7 @@ def test_fresh_root_with_a_connected_bridge_completes_with_only_the_answered_lin
     assert settings.datafeed.mt5.enabled and not settings.datafeed.yfinance.enabled
     assert not settings.datafeed.twelvedata.enabled
     assert settings.backtest.eval_source == "mt5"
-    assert changed_keys(root) == {"yfinance", "mt5", "eval_source", "base_interval", "enabled"}
+    assert changed_keys(root) == {"yfinance", "mt5", "eval_source", "base_interval"}
     ensure_initialized(root)
     record = read_setup_record(root).record.data
     assert record["price"]["result"] == "ok" and record["bridge_plan"] == "connected"

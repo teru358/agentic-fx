@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from agentic_fx.ops import ErrorCode, OpsError
+
 from .conftest import APPROVER
 
 
@@ -15,6 +17,15 @@ def test_only_a_newly_recorded_request_leaves_a_receipt_event(ops_env, outcome, 
     rows = ops_env.conn.execute(
         "SELECT COUNT(*) AS n FROM ops_events WHERE code='guard_state_changed'").fetchone()["n"]
     assert rows == count
+
+
+def test_without_a_data_resume_backend_the_request_is_refused_and_leaves_no_event(ops_env):
+    service = ops_env.service()
+    with pytest.raises(OpsError) as raised:
+        service.resume_data(APPROVER, acknowledge=False)
+    assert raised.value.code is ErrorCode.INVALID_STATE
+    assert ops_env.conn.execute(
+        "SELECT COUNT(*) AS n FROM ops_events WHERE code='guard_state_changed'").fetchone()["n"] == 0
 
 
 def test_a_response_without_an_outcome_keeps_the_receipt_event(ops_env):

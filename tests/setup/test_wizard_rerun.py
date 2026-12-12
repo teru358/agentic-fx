@@ -54,8 +54,7 @@ def test_answering_one_item_in_a_rerun_changes_exactly_that_line(tmp_path):
     assert run_wizard(root, io, deps) == 0, io.text
     after = (root / "config" / "settings.yaml").read_text()
     diff = line_diff(before, after)
-    assert len(diff) == 2 and diff[0][1].startswith("display_timezone: UTC")
-    assert any("enabled: false" in line for _, line in diff)
+    assert len(diff) == 1 and diff[0][1].startswith("display_timezone: UTC")
     assert diff[0][1].split("#", 1)[1] == diff[0][0].split("#", 1)[1]
     backups = sorted((root / "config").glob("settings.yaml.bak-*"))
     assert len(backups) == 1 and backups[0].read_text() == before

@@ -18,8 +18,8 @@ def test_command_records_cover_the_seven_groups_and_publish_implemented_commands
     assert tuple(group.value for group in cli_surface.Group) == (
         "導入・接続管理", "稼働観測・実行追跡", "市場入力を整える", "調査・評価する",
         "問い合わせ・改善運用", "Plugin を採否・配備する", "保護状態を回復する")
-    assert {record.group for record in cli_surface.COMMANDS if record.classified} == set(
-        cli_surface.Group)
+    assert all(record.group is not None for record in cli_surface.COMMANDS)
+    assert {record.group for record in cli_surface.COMMANDS} == set(cli_surface.Group)
     assert all(record.exposed for record in cli_surface.COMMANDS
                if record.implemented and not record.planned)
     assert all(record.implemented for record in cli_surface.COMMANDS if record.exposed)
@@ -36,12 +36,12 @@ def test_compatibility_expiry_uses_integer_version_tuples():
         cli_surface.validate_compatibility_versions("1.0.0")
 
 
-def test_shell_stop_is_an_unclassified_change_record():
-    from agentic_fx import cli_surface
-
-    stop = next(record for record in cli_surface.COMMANDS if record.command == "stop")
-    assert (stop.classified, stop.shell, stop.label, stop.shell_usage) == (
-        False, True, cli_surface.Label.CHANGE, "stop")
+def test_there_is_no_afx_stop_record_and_the_shell_has_no_stop_line():
+    """`afx stop` は CLI に無い。shell の終了は Ctrl-C か Ctrl-D で、help にも命令として載せない。"""
+    assert not [r for r in cli_surface.COMMANDS if r.command == "stop" or r.usage == "afx stop"]
+    assert not [r for r in cli_surface.COMMANDS if r.shell_usage == "stop"]
+    assert not any(line.strip().startswith("stop ")
+                   for line in _renderer().render_shell_help().splitlines())
 
 
 def test_cli_surface_import_has_no_agentic_fx_import_closure():
@@ -125,13 +125,12 @@ EXPECTED = (
     ('plugin list', G.PLUGIN, "LOCAL", 'afx plugin list [--kind indicator|strategy] [--unused]', None, "READ", False, False, None, None, False, None),
     ('ctl approval list', G.PLUGIN, "CTL", 'afx ctl approval list [n]', 'approval list [n]', "READ", False, False, 'approvals.list', 'approval_list', True, None),
     ('ctl approval show', G.PLUGIN, "CTL", 'afx ctl approval show <id>', 'approval show <id>', "READ", False, False, 'approvals.detail', 'approval_detail', True, None),
-    ('ctl approve', G.PLUGIN, "CTL", 'afx ctl approve <id>', 'approve <id>', "CHANGE", True, True, 'decide', 'approve', True, None),
-    ('ctl reject', G.PLUGIN, "CTL", 'afx ctl reject <id> [reason]', 'reject <id> [理由]', "CHANGE", True, True, 'decide', 'reject', True, None),
-    ('ctl approval retry', G.PLUGIN, "CTL", 'afx ctl approval retry <id>', 'approval retry <id>', "CHANGE", True, True, 'decide', 'retry', True, None),
-    ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset', 'killswitch reset', "READ", False, False, 'status.read', 'status', True, None),
-    ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset <generation>', 'killswitch reset <世代>', "CHANGE", True, True, 'local_guard', 'killswitch_reset', True, None),
-    ('ctl data resume', G.RECOVERY, "CTL", 'afx ctl data resume [--acknowledge]', 'data resume [--acknowledge]', "CHANGE", True, True, 'local_guard', 'data_resume', True, None),
-    ('stop', None, "CTL", 'afx stop', 'stop', "CHANGE", False, False, None, None, False, None),
+    ('ctl approve', G.PLUGIN, "CTL", 'afx ctl approve <id>', None, "CHANGE", True, True, 'decide', 'approve', True, None),
+    ('ctl reject', G.PLUGIN, "CTL", 'afx ctl reject <id> [reason]', None, "CHANGE", True, True, 'decide', 'reject', True, None),
+    ('ctl approval retry', G.PLUGIN, "CTL", 'afx ctl approval retry <id>', None, "CHANGE", True, True, 'decide', 'retry', True, None),
+    ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset', None, "READ", False, False, 'status.read', 'status', True, None),
+    ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset <generation>', None, "CHANGE", True, True, 'local_guard', 'killswitch_reset', True, None),
+    ('ctl data resume', G.RECOVERY, "CTL", 'afx ctl data resume [--acknowledge]', None, "CHANGE", True, True, 'local_guard', 'data_resume', True, None),
 )
 
 
@@ -279,19 +278,27 @@ def test_invalid_visibility_combinations_are_rejected(mutation):
 
 
 def test_lifecycle_and_classification_mutations_are_rejected():
-    base = _record("stop")
-    others = tuple(r for r in cli_surface.COMMANDS if r is not base)
+    plain = _record("ctl approve")
+    at = cli_surface.COMMANDS.index(plain)
+    base = dataclasses.replace(plain, deprecated_since="0.2.0", remove_in="1.0.0")
+
+    def with_record(record):
+        return cli_surface.COMMANDS[:at] + (record,) + cli_surface.COMMANDS[at + 1:]
+
+    cli_surface._validate_records(with_record(base))
     for mutation in ({"remove_in": None}, {"deprecated_since": None},
                      {"deprecated_since": "1.0.0", "remove_in": "1.0.0"},
-                     {"group": G.SETUP, "group_order": 1}):
+                     {"group": None, "group_order": None},
+                     {"group": G.SETUP}):
         with pytest.raises(ValueError):
-            cli_surface._validate_records((dataclasses.replace(base, **mutation),) + others)
+            cli_surface._validate_records(with_record(dataclasses.replace(base, **mutation)))
 
 
 def test_package_version_is_below_every_removal_and_checked_by_the_validator():
     current = importlib.metadata.version("agentic-fx")
     cli_surface.validate_compatibility_versions(current)
-    removals = {r.remove_in for r in cli_surface.COMMANDS if r.remove_in}
+    removals = ({cli_surface.SHELL_LIFECYCLE.remove_in}
+                | {r.remove_in for r in cli_surface.COMMANDS if r.remove_in})
     assert removals == {"1.0.0"}
     for removal in removals:
         assert cli_surface.version_tuple(current) < cli_surface.version_tuple(removal)
@@ -301,7 +308,8 @@ def test_package_version_is_below_every_removal_and_checked_by_the_validator():
 
 def test_package_version_reaches_every_deprecated_since():
     current = cli_surface.version_tuple(importlib.metadata.version("agentic-fx"))
-    since = {r.deprecated_since for r in cli_surface.COMMANDS if r.deprecated_since}
+    since = ({cli_surface.SHELL_LIFECYCLE.deprecated_since}
+             | {r.deprecated_since for r in cli_surface.COMMANDS if r.deprecated_since})
     assert since == {"0.2.0"}
     assert all(current >= cli_surface.version_tuple(value) for value in since)
 
@@ -313,20 +321,18 @@ def test_version_expiry_pin_rejects_the_shell_removal_release(monkeypatch):
 
 
 def test_shell_lifecycle_has_one_owner():
-    stop = _record("stop")
-    assert (stop.deprecated_since, stop.remove_in) == (
-        cli_surface.SHELL_LIFECYCLE.deprecated_since, cli_surface.SHELL_LIFECYCLE.remove_in)
+    assert (cli_surface.SHELL_LIFECYCLE.deprecated_since,
+            cli_surface.SHELL_LIFECYCLE.remove_in) == ("0.2.0", "1.0.0")
     assert cli_surface.RENDERER.render_shell_help()
     text = _renderer().render_shell_help()
     assert text.splitlines()[-1] == (
         "廃止予定: 対話 shell は 0.2.0 で deprecated。1.0.0 で削除予定。afx ctl を使用してください。")
-    assert "  stop  daemon を graceful shutdown する" in text.splitlines()
+    assert text.splitlines()[-2] == cli_surface.SHELL_DECISION_NOTE
+    assert "afx ctl --as approver <操作>" in cli_surface.SHELL_DECISION_NOTE
+    assert "Ctrl-C" in cli_surface.SHELL_DECISION_NOTE
     moved = cli_surface.ShellLifecycle("0.2.0", "2.0.0")
     shifted = cli_surface.SurfaceRenderer(_all_exposed(), shell_lifecycle=moved).render_shell_help()
     assert "2.0.0 で削除予定" in shifted and "1.0.0" not in shifted
-    without_stop = tuple(r for r in _all_exposed() if r.command != "stop")
-    assert cli_surface.SurfaceRenderer(without_stop).render_shell_help().splitlines()[-1] == (
-        text.splitlines()[-1])
     with pytest.raises(ValueError, match="expired compatibility record: shell"):
         cli_surface.validate_compatibility_versions(
             "2.0.0", commands=(), shell_lifecycle=cli_surface.SHELL_LIFECYCLE)

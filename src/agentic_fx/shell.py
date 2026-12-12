@@ -5,12 +5,10 @@ readline 中断 seam (プラン8, 設計書 §6 codex I3-2): 対話モードの 
 自然には解けない。`select.poll` によるポーリングへ置き換え、定期的に
 `stop_event` をチェックできるようにする。
 
-(レビュー反映 H2) 現時点で `stop_event` を立てる producer は存在しない —
-`service.py` の setter は SIGTERM/SIGINT ハンドラ (`if daemon:` の下のみ)
-と `finally` だけで、`watchdog_thread` は `stop_event` を立てない。
-`run_shell` に到達するのは非 daemon モードのみなので、この seam は現状
-end-to-end で一度も駆動されていない。producer は Task 19 (停止状態機械)
-で配線する。**本 task はその seam を用意するもの**。
+`stop_event` を立てる producer は、service の SIGTERM/SIGINT ハンドラ、
+watchdog、入力の EOF (Ctrl-D)、`run_shell` 内の KeyboardInterrupt である。
+シェルに `stop` という命令は無く、終了は Ctrl-C か Ctrl-D (どちらもサービス
+全体の停止要求になる)。
 
 実装ノート (プランからの逸脱): プラン原文は `stream.buffer.peek(1)` で
 Python 側バッファの残存を確認する方式 (裁定書 F-15/IM-8) を指定していたが、
@@ -189,9 +187,6 @@ def run_shell(commands: Commands, stop_event: threading.Event, *,
             return
         if not line:
             continue
-        if line == "stop":
-            stop_event.set()
-            return
         try:
             print_fn(commands.dispatch(line))
         except KeyboardInterrupt:

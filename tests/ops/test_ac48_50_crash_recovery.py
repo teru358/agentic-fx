@@ -236,6 +236,23 @@ def test_ac50_journal_reverted_by_reconcile_is_recorded_as_not_decided(ops_env):
     assert json.loads(terminal[0]["response_json"])["journal"] == "reverted"
 
 
+def test_ac50_an_unterminated_row_left_by_the_old_shell_is_still_closed(ops_env):
+    """旧版の shell が受理して終端が無いまま残った行も、起動時の回復が今までどおり閉じる
+    (principal=shell の決定は journal の actor も shell で、巻き戻しを見分けられる)。"""
+    approval_id = _approve_child(ops_env, "journal_switched")
+    # 台帳は追記専用の trigger で守られているので、旧版が残した行の形はそれを外して作る。
+    ops_env.conn.execute("DROP TRIGGER ops_requests_no_update")
+    ops_env.conn.execute("UPDATE ops_requests SET authenticated_principal='shell'")
+    ops_env.conn.execute("UPDATE plugin_switch_journal SET actor='shell'")
+    ops_env.conn.commit()
+    _reconcile(ops_env)
+    assert ops_env.approval(approval_id)["status"] == "pending"
+    ops_env.service().recover_after_journal()
+    terminal = _terminals(ops_env)
+    assert [(t["phase"], t["result_code"]) for t in terminal] == [("failed", "invalid_state")]
+    assert json.loads(terminal[0]["response_json"])["journal"] == "reverted"
+
+
 def test_ac48_recovered_terminal_is_projected_as_an_event(ops_env):
     service = ops_env.service()
     accepted = service.audit.accept(endpoint="POST /v1/backlog", principal=OPERATOR,

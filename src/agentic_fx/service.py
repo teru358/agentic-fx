@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import wait as futures_wait
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
@@ -576,8 +577,8 @@ def _runner_check_result(settings, *, which: str) -> CheckResult:
 
 
 def _non_interactive_record(settings, price: CheckResult, trade: CheckResult,
-                            improve: CheckResult) -> SetupRecord:
-    return SetupRecord({
+                            improve: CheckResult, *, daemon: bool | None = None) -> SetupRecord:
+    record = SetupRecord({
         "version": 1,
         "completed_at": datetime.now(timezone.utc).isoformat(),
         "mode": "non-interactive",
@@ -595,6 +596,9 @@ def _non_interactive_record(settings, price: CheckResult, trade: CheckResult,
         "start": {"result": "skipped"},
         "unit": "not_installed",
     })
+    if daemon is not None:
+        record.data["daemon"] = daemon
+    return record
 
 
 class _NotRegularFile(Exception):
@@ -712,8 +716,11 @@ def run_init(root: Path, *, config_file: Path | None = None) -> int:
         trade_result = _runner_check_result(settings, which="trade")
         improve_result = _runner_check_result(settings, which="improve")
 
-        write_setup_record(root, _non_interactive_record(settings, price_result,
-                                                          trade_result, improve_result))
+        previous = read_setup_record(root)
+        kept = (previous.record.data.get("daemon") if previous.state == "ok" else None)
+        write_setup_record(root, _non_interactive_record(
+            settings, price_result, trade_result, improve_result,
+            daemon=kept if isinstance(kept, bool) else None))
         store = _state_store(root)
         store.update(initialized=True)
 
@@ -1173,10 +1180,14 @@ class _SupervisorAsk:
     """ask を supervisor 経由で実行する薄いラッパー (`_LockedAsk` の後継 —
     設計書 §3.3「ask の統一」。core_lock を直接掴まない)。"""
 
+    _POLL_SEC = 0.2
+
     def __init__(self, supervisor: MissionSupervisor,
-                wait_timeout_sec: float) -> None:
+                wait_timeout_sec: float,
+                stop_event: threading.Event | None = None) -> None:
         self._supervisor = supervisor
         self._wait_timeout_sec = wait_timeout_sec
+        self._stop_event = stop_event
 
     def ask_once(self, question: str) -> str:
         submitted = self._supervisor.try_submit("ask", question=question)
@@ -1184,8 +1195,20 @@ class _SupervisorAsk:
             return ("(現在 Mission 実行中のため質問を受け付けられません。"
                     "しばらくして再試行してください)")
         future = submitted.future
+        # 停止要求を短い間隔で見て待ちを抜ける。Future と Mission は cancel しない
+        # (走っている Mission の後始末は停止処理が行う)。完了していれば停止中でも
+        # その回答を返す。待ちの時間切れは future.done() で判定し、Future 自身が
+        # 持つ TimeoutError と取り違えない。
+        deadline = time.monotonic() + self._wait_timeout_sec
+        while not future.done():
+            if self._stop_event is not None and self._stop_event.is_set():
+                return "(停止要求のため回答を待たずに終えます)"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "(Mission 失敗: ask がタイムアウトしました)"
+            futures_wait([future], timeout=min(self._POLL_SEC, remaining))
         try:
-            return future.result(timeout=self._wait_timeout_sec)
+            return future.result(timeout=0)
         except TimeoutError:
             return "(Mission 失敗: ask がタイムアウトしました)"
         except Exception as e:  # noqa: BLE001 — 元の ask_once の service
@@ -1977,7 +2000,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                                 + settings.worker.worker_terminate_grace_sec + 10.0)
         commands = Commands(conn=conn_shell, state_store=state,
                             broker=shell_broker,
-                            trade_loop=_SupervisorAsk(supervisor, ask_wait_timeout_sec),
+                            trade_loop=_SupervisorAsk(supervisor, ask_wait_timeout_sec,
+                                                   stop_event),
                             activity=activity, log_dir=root / "logs", clock=clock,
                             health_latch=health_latch,
                             improve_supervisor=improve_supervisor,
@@ -2540,9 +2564,22 @@ def build_splash(app: App) -> str:
         f"risk: {app.settings.risk.risk_per_trade_pct}%/trade,"
         f" DD kill {app.settings.risk.drawdown_kill_pct}%,"
         f" daily {app.settings.risk.daily_loss_limit_pct}%\n"
-        f"残高: {balance:,.0f} / 承認待ち: {pending} / 未約定指値: {limits}\n"
-        f"{setup_section}"
-        "コマンドは help を参照。stop で終了。")
+        f"残高: {balance:,.0f} / 承認待ち: {pending} / 未約定指値: {limits}"
+        + setup_section.rstrip("\n"))
+
+
+def splash_footer(app: App, *, daemon: bool) -> str:
+    """起動画面の最後の行。操作 API の listener を開いた後に、その結果を見て選ぶ。
+
+    API が使えないと承認と保護の回復の手段が無いので、どちらの起動でも `afx ctl` は
+    案内せず、直す先を示す。"""
+    if not isinstance(app.api, ApiRuntime):
+        text = ("操作 API は使えません。承認と保護の回復はできません。"
+                "`api.enabled` か logs/activity.log の理由を直して再起動してください")
+        return text if daemon else text + "。終了は Ctrl-C"
+    if daemon:
+        return "操作は `afx ctl`、停止・起動は systemctl --user"
+    return "help で一覧。終了は Ctrl-C"
 
 
 def _all_hard_keys_failed(app: App, exc: Exception) -> IngestTickReport:
@@ -2992,6 +3029,10 @@ def _run_econ_capacity_measurer(app: App, stop_event: threading.Event) -> None:
         _log.exception("econ capacity measurer stopped")
 
 
+STOPPING_NOTICE = ("停止しています (実行中の処理を片付けています。"
+                   "待てないときは Ctrl-\\。後始末を飛ばします)")
+
+
 def run_service(root: Path, *, daemon: bool = False,
                _stop_event: threading.Event | None = None) -> int:
     """`_stop_event` はテスト用のシーム (fix round 1 F4)。省略時は内部で
@@ -3051,6 +3092,13 @@ def run_service(root: Path, *, daemon: bool = False,
         print(f"afx: {exc.code}: {exc}", file=sys.stderr)
         # marker 欠落は手で直すまで直らないので、専用の終了コードで再起動を止める。
         return time_cutover.EXIT_MARKER_MISSING if exc.code == time_cutover.MARKER_MISSING else 1
+
+    # 停止要求のシグナルは build_app の成功の直後 (起動画面・診断 thread・各 thread より前) に
+    # 登録する。後ろにあると、その間に届いた SIGTERM は即時終了、SIGINT は KeyboardInterrupt
+    # になり、停止処理 (停止・join・close・記録) を飛ばしてしまう。SIGINT は daemon でも
+    # 対話でも同じく停止要求で、停止処理の途中の 2 回目は無視して後始末を最後まで行う。
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
 
     warning = Policy(directives_path(root)).size_warning()
     if warning:
@@ -3131,14 +3179,6 @@ def run_service(root: Path, *, daemon: bool = False,
                 _log.exception("watchdog tick failed")
             stop_event.wait(30)
 
-    # F2 (fix round 1): シグナルハンドラはスレッド起動より**前**に登録する。
-    # 以前はスレッド起動後に登録しており、その間に SIGTERM が届くとデフォルト
-    # 動作 (即時終了) で graceful shutdown 経路を経ずにプロセスが死ぬ窓が
-    # あった。
-    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
-    if daemon:
-        signal.signal(signal.SIGINT, lambda *_: stop_event.set())
-
     app.supervisor.start()
     # **起動順に依存しない。** 監視側は `_thread_has_died` (ident で
     # 起動前/死亡後を区別) を使うため、どちらを先に起動しても
@@ -3184,6 +3224,7 @@ def run_service(root: Path, *, daemon: bool = False,
                                safe_error_text(exc))
         # 起動時回復 (build_app 内) の後に listener を開く。tick の起動は待たせない。
         start_ops_api(app, root)
+        print(splash_footer(app, daemon=daemon), flush=True)
         if daemon:
             while not stop_event.is_set():
                 try:
@@ -3200,6 +3241,7 @@ def run_service(root: Path, *, daemon: bool = False,
             run_shell(app.commands, stop_event)
             if stop_event.is_set() and app.fatal_reason is not None:
                 print("警告: システムスレッドの異常を検出したため停止します。")
+            print(STOPPING_NOTICE, flush=True)
     finally:
         # F2: 待機部で想定外の例外 (KeyboardInterrupt 含む) が起きても、
         # shutdown 手順 (stop・join・close・記録) は必ず実行する。ここでは

@@ -13,7 +13,6 @@ from agentic_fx.ops import client, reevaluation_view
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.store import approvals as approvals_store
 
-from ._change_fixtures import insert_journal
 from .test_ctl_pins import JOB, _ok, _StubApi, _Yes
 from .test_reevaluation_decision_lane import (  # noqa: F401
     NAME, OPERATOR, Fixture, _run, _shell, fx)
@@ -238,49 +237,6 @@ def test_the_shell_detail_of_an_ordinary_approval_is_unchanged(ops_env):
     text = _shell(ops_env, ops_env.service()).dispatch(f"approval {approval_id}")
 
     assert "再評価" not in text and "前回" not in text
-
-
-# ---------------------------------------------------------------- shell の却下の終端文言
-
-def test_a_rejection_blocked_by_an_open_journal_names_the_command_that_stops_the_deployment(
-        fx, ops_env):
-    insert_journal(ops_env, fx.basis, NAME, "symlink", fx.target, phase="switched")
-
-    text = _shell(ops_env, ops_env.service()).dispatch(f"reject {fx.approval_id}")
-
-    assert text.endswith(f"\n配備を止めるなら `afx plugin disable {NAME}`")
-    assert fx.row()["status"] == "pending" and fx.live() == fx.target
-
-
-def test_a_stale_rejection_and_a_changed_epoch_name_the_command_that_stops_the_deployment(
-        fx, ops_env):
-    fx.stale()
-    stale = _shell(ops_env, ops_env.service()).dispatch(f"reject {fx.approval_id}")
-
-    assert "依頼が古いため無効にしました。配備は変えていません" in stale
-    assert stale.endswith(f"\n配備を止めるなら `afx plugin disable {NAME}`") or (
-        f"。配備を止めるなら `afx plugin disable {NAME}`" in stale)
-
-
-def test_a_changed_epoch_rejection_names_the_command_too(fx, ops_env):
-    ops_env.conn.execute("INSERT INTO data_migrations(name, applied_at) VALUES (?, ?)",
-                         ("time_repair_next", datetime(2026, 11, 2).isoformat()))
-    ops_env.conn.commit()
-
-    text = _shell(ops_env, ops_env.service()).dispatch(f"reject {fx.approval_id}")
-
-    assert "履歴が変わったため決定していません" in text
-    assert f"。配備を止めるなら `afx plugin disable {NAME}`" in text
-
-
-def test_an_ordinary_failed_rejection_has_no_stop_hint(ops_env, monkeypatch):
-    from agentic_fx.plugin import switch
-    approval_id = ops_env.make_plugin_approval()
-    monkeypatch.setattr(switch, "reject_candidate", lambda *_a, **_k: False)
-
-    text = _shell(ops_env, ops_env.service()).dispatch(f"reject {approval_id}")
-
-    assert "afx plugin disable" not in text
 
 
 # ---------------------------------------------------------------- ctl

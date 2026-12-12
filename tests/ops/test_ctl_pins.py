@@ -788,6 +788,42 @@ def test_data_resume_confirmed_on_the_terminal_is_sent(tmp_path):
         ("POST", "/v1/data/resume", {"acknowledge": True})]
 
 
+_WAIT = "次の開場中の tick の判定待ちです。"
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"request_outcome": "new", "acknowledge": False, "unprocessed_positions": 1},
+     f"resume 要求を記録しました。{_WAIT}未処理の足がある建玉 1 件"),
+    ({"request_outcome": "new", "acknowledge": True, "unprocessed_positions": 2},
+     f"resume 要求を記録しました。{_WAIT} (--acknowledge 指定あり) 未処理の足がある建玉 2 件"),
+    ({"request_outcome": "existing", "acknowledge": True, "unprocessed_positions": 0},
+     "resume 要求は既に記録済みです。要求時刻はそのままで、--acknowledge 指定ありを維持しています。"
+     f"{_WAIT}未処理の足がある建玉 0 件"),
+    ({"request_outcome": "existing", "acknowledge": False, "unprocessed_positions": 3},
+     "resume 要求は既に記録済みです。要求時刻はそのままで、--acknowledge 指定なしを維持しています。"
+     f"{_WAIT}未処理の足がある建玉 3 件"),
+    ({"request_outcome": "replaced", "acknowledge": True, "unprocessed_positions": 1},
+     f"先の要求を --acknowledge 付き要求に置き換えました。{_WAIT}未処理の足がある建玉 1 件"),
+    ({"request_outcome": "new", "acknowledge": False},
+     f"resume 要求を記録しました。{_WAIT}"),
+], ids=["new", "new_acknowledged", "existing_kept_ack", "existing_kept_no_ack", "replaced",
+        "no_unprocessed_count"])
+def test_data_resume_prints_the_outcome_sentence_then_the_unprocessed_count(tmp_path, data,
+                                                                            expected):
+    api = _StubApi(tmp_path, [_ok(data)], principal=Principal.APPROVER)
+    out = io.StringIO()
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=out)
+    assert runner._op_data_resume(data["acknowledge"], terminal=_Yes()) == 0
+    assert out.getvalue().strip() == expected
+
+
+@pytest.mark.parametrize("generation", ["-1", "１", "1.5", "abc", "1 2", "99999999999999999999"])
+def test_killswitch_reset_with_a_malformed_or_out_of_range_generation_is_usage(generation):
+    with pytest.raises(client.ClientError) as caught:
+        client.parse(["killswitch", "reset", generation])
+    assert caught.value.rc == client.RC_USAGE
+
+
 def test_job_cancel_confirmed_on_the_terminal_is_sent(tmp_path):
     api = _StubApi(tmp_path, [_ok({"id": JOB, "state": "cancelled"})])
     out = io.StringIO()
@@ -983,6 +1019,184 @@ def test_retry_that_did_not_finish_says_the_retry_did_not_complete(tmp_path):
     assert "承認され" not in caught.value.message
 
 
+class _TypesTheId:
+    """承認の確認で approval id をそのまま打つ端末。"""
+
+    def ask(self, _prompt):
+        return "7"
+
+    def yes(self, _prompt):
+        return True
+
+
+_BLOCKED_SENTENCES = {
+    "foreign_waiting": ("live が別の操作で変えられているため自動では収束しません。"
+                        "plugins/{name} の状態を確認してください"),
+    "legacy_plain_present": ("plugins/{name} が旧式のディレクトリのままです。"
+                             "先に `afx plugin retire {name}` が要ります"),
+}
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("outcome", sorted(_BLOCKED_SENTENCES))
+def test_a_blocked_decision_says_the_cause_and_the_next_step_with_the_plugin_name(
+        tmp_path, kind, outcome):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"status": "pending", "outcome": outcome}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    operation = runner._op_approve if kind == "approve" else runner._op_retry
+    with pytest.raises(client.ClientError) as caught:
+        operation(7, terminal=_TypesTheId())
+    message = caught.value.message
+    assert f"outcome={outcome}" in message
+    assert _BLOCKED_SENTENCES[outcome].format(name="sma_cross") in message
+
+
+@pytest.mark.parametrize("outcome", sorted(_BLOCKED_SENTENCES))
+def test_a_blocked_decision_without_a_name_in_the_detail_shows_a_placeholder(tmp_path, outcome):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"status": "pending", "outcome": outcome}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    with pytest.raises(client.ClientError) as caught:
+        runner._op_retry(7, terminal=_TypesTheId())
+    assert _BLOCKED_SENTENCES[outcome].format(name="<name>") in caught.value.message
+
+
+_PENDING_CAUSES = {
+    "candidate_missing": ("候補のディレクトリが見つかりません",
+                          "`afx plugin submit sma_cross --from _human` で申請し直してください"),
+    "hash_mismatch": ("候補の内容が依頼時から変わっています",
+                      "`afx plugin submit sma_cross --from _human` で申請し直してください"),
+    "snapshot_invalid": ("候補の検査に失敗しました",
+                         "`afx plugin submit sma_cross --from _human` で申請し直してください"),
+    "reverify_failed": ("版の再検証に失敗しました",
+                        "`plugins/.versions/sma_cross` の版を確かめてから再試行してください"),
+    "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
+                                       "`afx ctl --as approver approve 7` で承認するか、"
+                                       "`afx plugin reevaluate sma_cross` で再評価し直してください"),
+}
+
+
+def _held_job(reason):
+    result = {"status": "pending", "outcome": "still_pending"}
+    if reason is not None:
+        result["reason"] = reason
+    return {"id": JOB, "state": "failed", "result_code": "invalid_state", "result": result}
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("reason", sorted(_PENDING_CAUSES))
+def test_a_decision_held_pending_says_the_cause_and_the_next_step(tmp_path, kind, reason):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}),
+                              _ok(_held_job(reason))], principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    operation = runner._op_approve if kind == "approve" else runner._op_retry
+    with pytest.raises(client.ClientError) as caught:
+        operation(7, terminal=_TypesTheId())
+    cause, step = _PENDING_CAUSES[reason]
+    last_line = caught.value.message.splitlines()[-1]
+    assert last_line.startswith(f"原因: {cause} ({reason})")
+    assert step in last_line
+
+
+def test_the_pending_causes_cover_every_word_the_service_may_carry():
+    from agentic_fx.plugin import switch
+    assert set(_PENDING_CAUSES) == set(switch.STILL_PENDING_REASONS)
+    assert set(client._STILL_PENDING_TEXT) == (
+        set(switch.STILL_PENDING_REASONS) | set(_PENDING_CAUSES_OPEN))
+
+
+@pytest.mark.parametrize("reason", [None, "unknown_word", 5, ["candidate_missing"]])
+def test_a_pending_decision_with_a_missing_or_unknown_reason_gets_no_cause_line(
+        tmp_path, reason):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}}
+    job = _held_job(None)
+    if reason is not None:
+        job["result"]["reason"] = reason
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    with pytest.raises(client.ClientError) as caught:
+        runner._op_approve(7, terminal=_TypesTheId())
+    assert "原因" not in caught.value.message
+    assert "unknown_word" not in caught.value.message
+
+
+@pytest.mark.parametrize("reason", ["unresolved_journal", "open_deploy_op"])
+@pytest.mark.parametrize("kind", ["approve", "retry", "reject"])
+def test_a_decision_stopped_by_an_open_operation_says_the_cause_and_the_next_step(
+        tmp_path, kind, reason):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"approval_id": 7, "outcome": "still_pending", "status": "pending",
+                      "reason": reason}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    operation = {"approve": runner._op_approve, "retry": runner._op_retry}.get(kind)
+    with pytest.raises(client.ClientError) as caught:
+        if operation is not None:
+            operation(7, terminal=_TypesTheId())
+        else:
+            runner._op_reject(7, None, terminal=_TypesTheId())
+    message = caught.value.message
+    assert "daemon の内部エラー" not in message
+    cause, step = _PENDING_CAUSES_OPEN[reason]
+    assert f"原因: {cause} ({reason})" in message
+    assert step in message
+
+
+_PENDING_CAUSES_OPEN = {
+    "unresolved_journal": ("同じ plugin に未終端の切替があります",
+                           "`afx ctl --as approver approval retry <approval_id>`"),
+    "open_deploy_op": ("未完の配備操作があります", "daemon の起動時 reconcile を待つ"),
+}
+
+
+def test_a_reevaluation_reject_blocked_by_an_open_operation_still_ends_with_the_disable_hint(
+        tmp_path):
+    from agentic_fx.ops import reevaluation_view
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}, "candidate_origin": "reevaluation",
+              "reevaluation": {"name": "sma_cross"}}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"approval_id": 7, "outcome": "still_pending", "status": "pending",
+                      "reason": "unresolved_journal"}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)], principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    assert client._reevaluation_name(detail) == "sma_cross"
+    with pytest.raises(client.ClientError) as caught:
+        runner._op_reject(7, None, terminal=_TypesTheId())
+    lines = caught.value.message.splitlines()
+    assert "原因:" in caught.value.message
+    assert lines[-1] == reevaluation_view.STOP_HINT.format(name="sma_cross")
+
+
+def test_a_decision_stopped_for_another_reason_gets_no_extra_sentence(tmp_path):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"status": "pending", "outcome": "still_pending"}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    with pytest.raises(client.ClientError) as caught:
+        runner._op_approve(7, terminal=_TypesTheId())
+    assert "afx plugin retire" not in caught.value.message
+    assert "確認してください" not in caught.value.message
+
+
 @pytest.mark.parametrize("outcome,approved", [("deployed", True),
                                               ("deployed_after_rollback", True),
                                               ("invalidated", False)])
@@ -1167,3 +1381,20 @@ def test_reset_with_a_marker_is_refused_with_the_notice(tmp_path, pending, sent)
     assert caught.value.message == MARKER_PENDING_NOTICE
     assert "reconcile" not in out.getvalue() + caught.value.message
     assert [method for method, *_ in api.sent] == sent
+
+
+def test_every_command_the_pending_causes_name_exists_in_the_command_table():
+    from agentic_fx import cli_surface
+    records = {record.command: record for record in cli_surface.COMMANDS}
+    submit = records["plugin submit"]
+    assert submit.implemented and "--from _human" in submit.usage
+    assert "<name>" in submit.usage
+    reevaluate = records["plugin reevaluate"]
+    assert reevaluate.implemented and "<name>" in reevaluate.usage
+    approve = records["ctl approve"]
+    assert approve.implemented and approve.approver and approve.usage == "afx ctl approve <id>"
+    for reason in ("candidate_missing", "hash_mismatch", "snapshot_invalid"):
+        assert "afx plugin submit {name} --from _human" in client._STILL_PENDING_TEXT[reason][1]
+    text = client._STILL_PENDING_TEXT["reevaluation_retry_unsupported"][1]
+    assert "afx ctl --as approver approve {id}" in text
+    assert "afx plugin reevaluate {name}" in text

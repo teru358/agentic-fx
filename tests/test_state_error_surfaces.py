@@ -4,11 +4,9 @@ paper の daemon は常に record_only なので、`record_only: true` + `state_
 LATCH の組 (record_only でない) は shell・splash を直接組んで確かめる。"""
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -79,22 +77,6 @@ def test_the_real_splash_shows_unknown_and_does_not_raise(app, tmp_path, how):
 
 
 @pytest.mark.parametrize("how", ["missing", "unreadable"])
-@pytest.mark.parametrize("form", ["killswitch reset", "killswitch reset 3"])
-def test_the_real_shell_reset_says_unknown_and_changes_nothing(app, tmp_path, how, form):
-    _break(tmp_path, how)
-    path = _state_path(tmp_path)
-    before = path.read_bytes() if how == "unreadable" else None
-    text = app.commands.dispatch(form)
-    assert HEADS[how] in text and "ラッチされていません" not in text
-    assert "記録のみです" not in text
-    assert text.endswith("(何も変えていません)")
-    if before is None:
-        assert not path.exists()
-    else:
-        assert path.read_bytes() == before
-
-
-@pytest.mark.parametrize("how", ["missing", "unreadable"])
 def test_the_real_status_dto_goes_through_the_ctl_formatter_as_unknown(app, tmp_path, how):
     _break(tmp_path, how)
     data = app.ops.status(Principal.OPERATOR)
@@ -102,6 +84,24 @@ def test_the_real_status_dto_goes_through_the_ctl_formatter_as_unknown(app, tmp_
     text = client.format_status(data)
     assert text.splitlines()[0] == HEADS[how]
     _assert_unknown_text(text, how)
+
+
+@pytest.mark.parametrize("how", ["missing", "unreadable"])
+@pytest.mark.parametrize("generation", [0, 3])
+def test_the_real_reset_through_the_api_is_refused_and_changes_nothing(app, tmp_path, how,
+                                                                      generation):
+    from agentic_fx.ops.contracts import ErrorCode, OpsError
+    _break(tmp_path, how)
+    path = _state_path(tmp_path)
+    before = path.read_bytes() if how == "unreadable" else None
+    with pytest.raises(OpsError) as raised:
+        app.ops.reset_kill_switch(Principal.APPROVER, generation)
+    assert raised.value.code is ErrorCode.INVALID_STATE
+    assert raised.value.detail == "record_only"
+    if before is None:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == before
 
 
 def test_repeated_status_and_shell_reads_leave_the_files_alone(app, tmp_path):
@@ -133,7 +133,7 @@ def _shell(tmp_path, *, record_only):
 
 
 @pytest.mark.parametrize("how", ["missing", "unreadable"])
-def test_a_latch_shell_status_and_reset_also_say_unknown(tmp_path, how):
+def test_a_latch_shell_status_also_says_unknown(tmp_path, how):
     cmds, store = _shell(tmp_path, record_only=False)
     assert cmds.record_only is False
     if how == "missing":
@@ -143,10 +143,6 @@ def test_a_latch_shell_status_and_reset_also_say_unknown(tmp_path, how):
     status = cmds.dispatch("status")
     assert HEADS[how] in status and STOPPED in status
     assert "kill switch: ok" not in status and "LATCHED" not in status
-    for form in ("killswitch reset", "killswitch reset 1"):
-        out = cmds.dispatch(form)
-        assert HEADS[how] in out and "ラッチされていません" not in out
-        assert out.endswith("(何も変えていません)")
 
 
 def test_a_lock_wait_failure_keeps_the_existing_handling_in_the_shell(tmp_path):

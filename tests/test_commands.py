@@ -2,8 +2,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import os
-
 import pytest
 
 from agentic_fx.activity import ActivityLog, Category
@@ -17,7 +15,6 @@ from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.datafeed.outage import IngestTickReport, OutageStateMachine
 from agentic_fx.store import approvals
-from agentic_fx.store import snapshots
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
 from tests.fixtures.wiring_envs import (
@@ -179,66 +176,6 @@ def test_status_shows_unprocessed_breakdown_by_pair(tmp_path):
     assert "USDJPY: 1 positions / ~5 bars" in out
 
 
-def test_data_resume_without_ack_records_request_and_reports_unprocessed(tmp_path):
-    conn, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    assert _degrade(outage, NOW) == "degraded"
-    from agentic_fx.store import orders
-    orders.insert(conn, pair="USDJPY", direction="long", entry_type="market",
-                 horizon="day", status="open", now=NOW, quantity=0.1,
-                 avg_fill_price=148.0, filled_at=NOW.isoformat())
-    out = cmds.dispatch("data resume")
-    assert "resume 要求を記録しました" in out
-    assert "未処理の足がある建玉" in out
-    row = outage.status()
-    assert row["resume_requested_at"] is not None
-    assert row["resume_acknowledge"] == 0
-    # state は直接書き換わっていない (シェルは要求を記録するだけの別スレッド
-    # 想定) — 次 tick の observe でしか消費されない。
-    assert outage.state == "degraded"
-
-
-def test_data_resume_with_acknowledge_flag(tmp_path):
-    _, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    assert _degrade(outage, NOW) == "degraded"
-    out = cmds.dispatch("data resume --acknowledge")
-    assert "--acknowledge 指定あり" in out
-    row = outage.status()
-    assert row["resume_requested_at"] is not None
-    assert row["resume_acknowledge"] == 1
-
-
-def test_data_resume_writes_via_commands_connection_not_outage_bound_conn(tmp_path):
-    """`Commands` (シェルスレッド) は `outage` が構築時に束縛された接続
-    (scheduler tick が core_lock 下で使う想定の接続) を一切叩かず、自身の
-    接続 (`conn_shell` 相当) だけを使って resume 要求を書く。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    bound_conn = MagicMock()
-    bound_conn.execute.side_effect = AssertionError(
-        "outage 構築時の接続 (scheduler 側) が Commands から叩かれた")
-    outage = OutageStateMachine(
-        bound_conn, hard_keys=frozenset({("USDJPY", "1m")}),
-        interval_widths={"1m": timedelta(minutes=1)},
-        grace=timedelta(seconds=30), storage_source="mt5-live",
-        activity=activity)
-    cmds.outage = outage
-
-    out = cmds.dispatch("data resume")
-
-    assert "resume 要求を記録しました" in out
-    bound_conn.execute.assert_not_called()
-    row = conn.execute(
-        "SELECT resume_requested_at, resume_acknowledge "
-        "FROM datafeed_outage_state WHERE id=1").fetchone()
-    assert row["resume_requested_at"] is not None
-    assert row["resume_acknowledge"] == 0
-
-
-def test_data_resume_without_outage_backend(tmp_path):
-    _, _, _, cmds = _commands(tmp_path)
-    out = cmds.dispatch("data resume")
-    assert "未配線" in out
-
-
 def test_status(tmp_path):
     _, _, _, cmds = _commands(tmp_path, _LatchBroker)
     out = cmds.dispatch("status")
@@ -307,190 +244,6 @@ def test_ask_delegates(tmp_path):
     cmds.trade_loop.ask_once.assert_called_once_with("今の相場は？")
 
 
-def test_approve_refuses_non_plugin_kind_and_leaves_it_pending(tmp_path):
-    """決定の対象は kind='plugin' だけ。他の kind は拒否し、行も activity も変えない。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    aid = approvals.create(conn, "tech_plugin", {}, NOW)
-    out = cmds.dispatch(f"approve {aid}")
-    assert out == f"approval #{aid} は plugin 以外の kind のため決定できません"
-    row = conn.execute(
-        "SELECT status FROM approval_requests WHERE id=?", (aid,)).fetchone()
-    assert row["status"] == "pending"
-    assert not activity.tail(10, Category.APPROVAL)
-
-
-def test_approve_plugin_kind_reports_actual_outcome_not_always_approved(tmp_path):
-    """検収 m5 の pin: kind='plugin' の approve は `switch.approve_candidate`
-    を呼ぶが、同関数は非 pending / 後発失効 / 候補欠損 / hash 不一致 /
-    legacy_plain_present などの正常な到達状態でも例外を出さず pending の
-    まま return する。旧稿の shell handler はこれを確認せず無条件に
-    activity `approved` を書き `"approval #N approved"` を返していた
-    (acceptance-task11.md m5)。ここでは候補が存在しない
-    (candidate_missing) 状態を作り、承認が実際には成立しなかったことが
-    報告に反映されることを確認する。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
-    (plugins_dir / ".locks").mkdir()
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    approval_id = approvals.create(
-        conn, kind="plugin",
-        payload={"name": "sma", "content_hash": "h1", "artifact_hash": "a1",
-                 "candidate_origin": "staging",
-                 "candidate_path": "plugins/_staging/1/sma"},
-        now=NOW)  # candidate_path のディレクトリを作らない → candidate_missing
-
-    out = cmds.dispatch(f"approve {approval_id}")
-
-    row = conn.execute("SELECT status FROM approval_requests WHERE id=?",
-                       (approval_id,)).fetchone()
-    assert row["status"] == "pending", (
-        "candidate_missing で承認は成立しないはず (テスト前提の確認)")
-    assert out != f"approval #{approval_id} approved", (
-        "実際には approved になっていないのに『approved』と報告した (m5 の欠陥)")
-    assert "pending" in out
-
-
-def test_reject_refuses_non_plugin_kind_and_leaves_it_pending(tmp_path):
-    conn, _, activity, cmds = _commands(tmp_path)
-    aid = approvals.create(conn, "tech_plugin", {}, NOW)
-    out = cmds.dispatch(f"reject {aid} テスト理由")
-    assert out == f"approval #{aid} は plugin 以外の kind のため決定できません"
-    row = conn.execute(
-        "SELECT status, reason FROM approval_requests WHERE id=?", (aid,)).fetchone()
-    assert (row["status"], row["reason"]) == ("pending", None)
-    assert not activity.tail(10, Category.APPROVAL)
-
-
-def test_approve_already_decided(tmp_path):
-    """決定済み approval への二重決定は例外でなくメッセージ。"""
-    conn, _, _, cmds = _commands(tmp_path)
-    aid = approvals.create(conn, "plugin", {"name": "sma"}, NOW)
-    approvals.apply_decision(conn, aid, "approved", decided_by="shell", now=NOW, commit=True)
-    cmds.plugins_root = tmp_path / "plugins"
-    cmds.settings = SETTINGS
-    out = cmds.dispatch(f"reject {aid} 理由")
-    assert "決定済み" in out or "already" in out.lower()
-
-
-def test_approve_nonexistent(tmp_path):
-    """F2: 存在しない id への approve は例外でなくメッセージを返す。
-
-    E1 裁定 (2026-08-25、確定-8 と同じ軸の欠陥の是正): この assertion は
-    元々「決定済み」という文言を pin していたが、それは E1 是正前の
-    `apply_decision` が「ID 不存在」と「CAS 失敗 (決定済み)」を同一例外に
-    混同していた頃の副産物だった。存在しない approval を「決定済み」と
-    報告するのは E1 が正そうとしている混同そのものであるため、期待する
-    文言を「存在しません」に書き換える (既存テスト書き換え禁止の例外 —
-    欠陥の是正として申告)。"""
-    _, _, _, cmds = _commands(tmp_path)
-    out = cmds.dispatch("approve 9999")
-    # 例外を投げずに文字列を返すこと
-    assert isinstance(out, str)
-    assert "存在しません" in out
-
-
-def test_killswitch_reset(tmp_path):
-    """F2: killswitch reset で activity 記録を確認。"""
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    # Set non-default state
-    state.update(kill_switch_latched=True, initialized=True)
-    snapshots.add(conn, ts=NOW, balance=1_000_000, equity=980_000,
-                  hwm=1_000_000, cashflow=0, source="paper")
-    before = [dict(row) for row in conn.execute(
-        "SELECT * FROM account_snapshots ORDER BY id")]
-    gen = state.load().kill_switch_generation
-    guide = cmds.dispatch("killswitch reset")
-    assert state.load().kill_switch_latched is True  # 引数なしは何も書かない
-    assert f"killswitch reset {gen}" in guide
-    out = cmds.dispatch(f"killswitch reset {gen}")
-    after = [dict(row) for row in conn.execute(
-        "SELECT * FROM account_snapshots ORDER BY id")]
-    # kill_switch_latched=False に変更されること
-    assert state.load().kill_switch_latched is False
-    # 他の状態は保持されること
-    assert state.load().initialized is True
-    assert after == before
-    assert "解除" in out
-    # F2: activity に SYSTEM レコードが記録されること
-    records = activity.tail(10, Category.SYSTEM)
-    assert any("kill_switch_reset" in r for r in records)
-
-
-def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    gen = state.load().kill_switch_generation
-
-    out = cmds.dispatch(f"killswitch reset {gen}")
-
-    assert out == "kill switch ラッチを解除しました\nDD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。"
-    assert out.count("DD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。") == 1
-
-
-def test_killswitch_reset_that_does_not_release_prints_no_warning(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    seen = state.load().kill_switch_generation
-    state.reset_kill_switch(seen)
-    state.update(kill_switch_latched=True)
-
-    outs = [cmds.dispatch("killswitch reset"), cmds.dispatch(f"killswitch reset {seen}")]
-    state.reset_kill_switch(state.load().kill_switch_generation)
-    outs.append(cmds.dispatch(f"killswitch reset {seen}"))
-
-    assert "LATCHED です" in outs[0]
-    assert "ラッチが更新されたので" in outs[1]
-    assert "ラッチされていません" in outs[2]
-    assert all("閾値以上のまま" not in out for out in outs)
-
-
-def test_killswitch_reset_when_not_latched_says_so(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    out = cmds.dispatch("killswitch reset")
-    assert "ラッチされていません" in out
-    assert state.load().kill_switch_latched is False
-    assert not any("kill_switch_reset" in r
-                   for r in activity.tail(10, Category.SYSTEM))
-
-
-def test_killswitch_reset_refuses_when_latch_was_renewed(tmp_path):
-    """status で見た世代の後にラッチが更新されたら、新しいラッチを消さない。"""
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    seen = state.load().kill_switch_generation
-    # 人が確認した後に、解除と再ラッチが起きる
-    state.reset_kill_switch(seen)
-    state.update(kill_switch_latched=True)
-    out = cmds.dispatch(f"killswitch reset {seen}")
-    assert "ラッチが更新されたので" in out
-    assert state.load().kill_switch_latched is True
-    assert not any("kill_switch_reset" in r
-                   for r in activity.tail(10, Category.SYSTEM))
-
-
-def test_killswitch_reset_without_generation_only_shows_the_latch(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")
-    s = state.load()
-    out = cmds.dispatch("killswitch reset")
-    assert f"gen={s.kill_switch_generation}" in out
-    assert "since=2026-07-22 03:04:05 +00:00" in out
-    assert state.load() == s
-    assert not any("kill_switch_reset" in r
-                   for r in activity.tail(10, Category.SYSTEM))
-
-
-def test_killswitch_reset_rejects_a_non_numeric_generation(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    out = cmds.dispatch("killswitch reset abc")
-    assert "usage" in out
-    assert state.load().kill_switch_latched is True
-
-
 def test_status_shows_generation_and_time_only_while_latched(tmp_path):
     conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
     assert "kill switch: ok\n" in cmds.dispatch("status")
@@ -500,67 +253,6 @@ def test_status_shows_generation_and_time_only_while_latched(tmp_path):
     out = cmds.dispatch("status")
     assert (f"kill switch: LATCHED gen={s.kill_switch_generation} "
             "since=2026-07-22 03:04:05 +00:00") in out
-
-
-def _fail_dir_fsync(monkeypatch, *, times):
-    """親 dir の fsync を指定回数だけ失敗させる (replace 後の段)。"""
-    import os
-    dir_fds = set()
-    real_open, real_fsync = os.open, os.fsync
-    left = [times]
-
-    def spy_open(p, flags, *a, **k):
-        fd = real_open(p, flags, *a, **k)
-        if flags & getattr(os, "O_DIRECTORY", 0):
-            dir_fds.add(fd)
-        return fd
-
-    def fsync(fd):
-        if fd in dir_fds and left[0] > 0:
-            left[0] -= 1
-            raise OSError(5, "injected")
-        return real_fsync(fd)
-
-    monkeypatch.setattr(os, "open", spy_open)
-    monkeypatch.setattr(os, "fsync", fsync)
-
-
-def test_killswitch_reset_says_not_applied_when_save_fails_but_old_state_is_restored(
-        tmp_path, monkeypatch):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    gen = state.load().kill_switch_generation
-    _fail_dir_fsync(monkeypatch, times=1)
-    out = cmds.dispatch(f"killswitch reset {gen}")
-    assert "解除は適用されていません" in out
-    assert state.load().kill_switch_latched is True
-    assert not any("kill_switch_reset" in r
-                   for r in activity.tail(10, Category.SYSTEM))
-
-
-def test_killswitch_reset_reports_pending_marker_and_writes_activity(
-        tmp_path, monkeypatch):
-    import os
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    gen = state.load().kill_switch_generation
-    real_replace = os.replace
-
-    def boom(a, b):
-        raise OSError(28, "injected")
-
-    monkeypatch.setattr(os, "replace", boom)
-    out = cmds.dispatch(f"killswitch reset {gen}")
-    monkeypatch.setattr(os, "replace", real_replace)
-    assert MARKER_PENDING_NOTICE in out and "reconcile" not in out
-    assert state.load().kill_switch_latched is True
-    recs = activity.tail(10, Category.SYSTEM)
-    assert any("killswitch_release_not_applied" in r for r in recs)
-    assert not any("kill_switch_reset" in r for r in recs)
-    again = cmds.dispatch(f"killswitch reset {gen}")  # 印が残る間は受け付けない
-    assert MARKER_PENDING_NOTICE in again and "reconcile" not in again
-    assert any("kill_switch_state_uncertain" in r
-               for r in activity.tail(10, Category.SYSTEM))
 
 
 def test_killswitch_reconcile_is_not_a_shell_operation_and_changes_nothing(tmp_path):
@@ -586,6 +278,46 @@ def test_status_with_a_pending_marker_shows_the_one_notice_and_no_operation(tmp_
     out = cmds.dispatch("status")
     assert MARKER_PENDING_NOTICE in out
     assert "reconcile" not in out
+
+
+_REMOVED_WORDS = [
+    "approve", "approve {aid}", "reject", "reject {aid}", "reject {aid} 理由",
+    "approval retry", "approval retry {aid}", "killswitch reset", "killswitch reset {gen}",
+    "killswitch reset 99", "data resume", "data resume --acknowledge", "stop"]
+
+
+def _unchanged_snapshot(conn, state, activity, outage, tmp_path):
+    return {
+        "approvals": [tuple(r) for r in conn.execute("SELECT * FROM approval_requests")],
+        "journal": [tuple(r) for r in conn.execute("SELECT * FROM plugin_switch_journal")],
+        "audit": [tuple(r) for r in conn.execute("SELECT * FROM ops_requests")],
+        "state_file": (tmp_path / "s.json").read_bytes(),
+        "marker": state.reconcile_marker(),
+        "outage": outage.status(),
+        "activity": activity.tail(200),
+    }
+
+
+@pytest.mark.parametrize("form", _REMOVED_WORDS)
+def test_the_removed_words_return_only_the_help_and_change_nothing(tmp_path, form):
+    """承認・却下・再試行・保護の回復・停止は shell の命令ではない。help を返すだけで、
+    承認行・journal・状態ファイル・outage の要求・監査・activity は変わらない。"""
+    conn, state, activity, cmds, outage = _commands_with_outage(tmp_path, _LatchBroker)
+    plugins_dir = tmp_path / "plugins"
+    (plugins_dir / ".locks").mkdir(parents=True)
+    cmds.plugins_root = plugins_dir
+    cmds.settings = SETTINGS
+    approval_id = _pending_plugin_approval(conn)
+    state.update(kill_switch_latched=True)
+    gen = state.load().kill_switch_generation
+    assert _degrade(outage, NOW) == "degraded"
+    before = _unchanged_snapshot(conn, state, activity, outage, tmp_path)
+
+    out = cmds.dispatch(form.format(aid=approval_id, gen=gen))
+
+    assert out == render_shell_help()
+    assert _unchanged_snapshot(conn, state, activity, outage, tmp_path) == before
+    assert state.load().kill_switch_latched is True
 
 
 def test_unknown_shows_help(tmp_path):
@@ -848,106 +580,6 @@ def test_reflect_retry_rejects_extra_arguments(tmp_path):
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
     out = cmd.dispatch(f"reflect retry {oid} extra")
     assert "再試行対象へ戻しました" not in out
-
-
-
-
-def test_reject_plugin_kind_routes_through_switch_reject_candidate(tmp_path):
-    """確定-3: `reject` の kind='plugin' 分岐は `switch.reject_candidate`
-    (plugin flock 経由) を通る。staging 候補が削除される (=
-    `_drop_staging_candidate` を通った証跡) ことで配線を pin する
-    (SURVIVED 変異 c21_reject_drop_plugin_dispatch の killer)。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
-    (plugins_dir / ".locks").mkdir()
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    candidate_dir = plugins_dir / "_staging" / "1" / "sma"
-    candidate_dir.mkdir(parents=True)
-    (candidate_dir / "plugin.py").write_text("x")
-    approval_id = approvals.create(
-        conn, kind="plugin",
-        payload={"name": "sma", "content_hash": "h1", "artifact_hash": "a1",
-                 "candidate_origin": "staging",
-                 "candidate_path": "plugins/_staging/1/sma"},
-        now=NOW)
-
-    out = cmds.dispatch(f"reject {approval_id} no good")
-
-    assert "rejected" in out
-    row = conn.execute("SELECT status FROM approval_requests WHERE id=?",
-                       (approval_id,)).fetchone()
-    assert row["status"] == "rejected"
-    assert not candidate_dir.exists(), (
-        "plugin flock 経由の reject_candidate (staging 掃除を含む) を "
-        "通っていない (c21_reject_drop_plugin_dispatch の欠陥)")
-
-
-def test_reject_plugin_kind_without_plugins_root_reports_unwired(tmp_path):
-    """確定-3: `plugins_root` 未配線時、plugin kind の reject は例外でなく
-    「未配線」文言を返す (SURVIVED 変異 c21_reject_drop_wiring_guard の
-    killer)。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    assert cmds.plugins_root is None
-    approval_id = approvals.create(
-        conn, kind="plugin",
-        payload={"name": "sma", "content_hash": "h1", "artifact_hash": "a1",
-                 "candidate_origin": "staging",
-                 "candidate_path": "plugins/_staging/1/sma"},
-        now=NOW)
-
-    out = cmds.dispatch(f"reject {approval_id} no good")
-
-    assert "未配線" in out
-    row = conn.execute("SELECT status FROM approval_requests WHERE id=?",
-                       (approval_id,)).fetchone()
-    assert row["status"] == "pending"
-
-
-def test_approval_retry_dispatches_to_switch_retry_approval(tmp_path, monkeypatch):
-    """確定-3: `approval retry <id>` は `switch.retry_approval` を呼び、
-    activity `retry` を記録する (SURVIVED 変異 c21_retry_drop_branch の
-    killer)。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
-    (plugins_dir / ".locks").mkdir()
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-
-    calls = []
-
-    def _spy(conn_, approval_id, *, decided_by, now, plugins_root, settings,
-            activity=None):
-        # [switch-ops-hardening] T5: 実物は **必ず `ApprovalOutcome` を返す**。
-        # 旧 spy は `None` を返す「実物より緩い fake」で、シェルが outcome を
-        # 文言に写す契約 (設計書 §3.5) を素通りさせていた。
-        calls.append((approval_id, decided_by))
-        return plugin_switch.ApprovalOutcome(
-            outcome="deployed", name="sma", status="approved", op_id=7,
-            target=".versions/sma/" + "a" * 64)
-
-    monkeypatch.setattr("agentic_fx.plugin.switch.retry_approval", _spy)
-
-    out = cmds.dispatch("approval retry 42")
-
-    assert calls == [(42, "shell")]
-    assert "再試行" in out
-    assert "配備まで完了しました" in out
-    records = activity.tail(10, Category.APPROVAL)
-    assert any("retry" in r for r in records)
-
-
-def test_approval_retry_without_plugins_root_reports_unwired(tmp_path):
-    """確定-3: `approval retry` は `plugins_root`/`settings` 未配線時に
-    例外でなく「未配線」文言を返す。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    assert cmds.plugins_root is None
-
-    out = cmds.dispatch("approval retry 42")
-
-    assert "未配線" in out
 
 
 def test_approval_detail_shows_in_sample_and_holdout_metrics(tmp_path):
@@ -1268,52 +900,6 @@ def test_dependent_strategies_are_listed_in_decision_id_order(tmp_path):
 # --- 段 0 r2 (裁定 4、2026-09-19): CR1 が加えた `_plugin_lock` の
 #     `ValueError` が shell の 5 つ目の経路 (reject) から漏れないこと ---
 
-# 実測 (段 0 r2): `approve` は `_plugin_lock` まで届かない — その手前の
-# `candidate_path` 正規形チェック (`approve_candidate` が lock を取る前に
-# 読む `candidate_path_pre`) が先に `ValueError` を投げる。どちらの経路も
-# 同じ `except (ValueError, KeyError)` に落ちて人間向け文言になる。
-@pytest.mark.parametrize("verb,expected", [
-    ("reject", "invalid plugin name for lock: 'Upper'"),
-    ("approve", "does not match the canonical form"),
-])
-def test_plugin_decision_with_a_noncanonical_payload_name_reports_an_error(
-        tmp_path, verb, expected):
-    """段 0 r2 パート B #5 (ブリーフの 4 経路に無い 5 つ目の経路):
-    `switch.reject_candidate` は approval payload の `$.name` を**検証せず**
-    `_plugin_lock` を直接呼ぶ。CR1 後はそこで `ValueError` が上がるので、
-    CR1 以前に作られた非正規名の payload を人間が reject/approve しようと
-    したときに例外が `dispatch` の外へ出ないことを確かめる。
-
-    `dispatch` は既に `except (ValueError, KeyError)` を持つのでこの 5 つ目の
-    経路も人間向けメッセージになる (裁定 4 = pin のみ)。この pin が見るのは
-    **その except が実際にこの経路を覆っていること**と、例外が出た以上
-    決定が成立していない (pending 留置 = fail closed) こと。
-
-    `int(args[0])` も同じ `except ValueError` に落ちるので、文言は
-    `_plugin_lock` のメッセージまで含めて確かめる (前置き `エラー:` だけの
-    assert では別の ValueError と区別できない)。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    approval_id = approvals.create(
-        conn, kind="plugin",
-        payload={"name": "Upper", "content_hash": "h1", "artifact_hash": "a1",
-                 "candidate_origin": "staging",
-                 "candidate_path": "plugins/_staging/1/Upper"},
-        now=NOW)
-
-    out = cmds.dispatch(f"{verb} {approval_id} no good")
-
-    assert "エラー:" in out
-    assert expected in out
-    row = conn.execute("SELECT status FROM approval_requests WHERE id=?",
-                       (approval_id,)).fetchone()
-    assert row["status"] == "pending"
-    # lock ファイルも作られない (`.locks` の mkdir より前に落ちる)
-    assert not (plugins_dir / ".locks").exists()
-
 
 # ============================================================
 # [switch-ops-hardening] T5 / T7 — `approval list` と retry の結果報告
@@ -1511,395 +1097,6 @@ def test_approval_list_rejects_bad_argument(tmp_path):
     assert "存在しません" in cmds.dispatch("approval 999")
 
 
-def _fake_outcome(**kw):
-    base = dict(outcome="deployed", name="sma", status="approved", op_id=3,
-                target=".versions/sma/" + "a" * 64)
-    base.update(kw)
-    return plugin_switch.ApprovalOutcome(**base)
-
-
-@pytest.mark.parametrize("outcome,expected", [
-    (_fake_outcome(), "配備まで完了しました (plugins/sma → .versions/sma/" + "a" * 64 + ")"),
-    (_fake_outcome(outcome="deployed_after_rollback", rolled_back_op_id=2),
-     "中断していた切替 (op_id=2) を巻き戻してから再実行し、配備まで完了しました"),
-    (_fake_outcome(outcome="foreign_waiting", status="pending", target=None),
-     "live が第三者に触られているため自動収束しません (op_id=3)"),
-    (_fake_outcome(outcome="still_pending", status="pending", target=None,
-                   reason="candidate_missing"),
-     "approved になりませんでした (reason=candidate_missing)"),
-    (_fake_outcome(outcome="legacy_plain_present", status="pending", target=None),
-     "plugins/sma が旧式のディレクトリのままです"),
-    (_fake_outcome(outcome="already_decided", status="rejected", target=None),
-     "この承認は既に決着しています (status=rejected)"),
-    # 段 0 pin (S0-15): `invalidated` の行が無く、タプルから外す変異が
-    # SURVIVED した。7 つの outcome を全て写せることを見る。
-    (_fake_outcome(outcome="invalidated", status="invalidated", target=None),
-     "この承認は既に決着しています (status=invalidated)"),
-])
-def test_approval_retry_reports_the_locked_outcome(tmp_path, monkeypatch, outcome,
-                                                   expected):
-    """AC-14a: シェルは lock 内で確定した outcome を文言に写すだけ (全 6 行)。"""
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    monkeypatch.setattr("agentic_fx.plugin.switch.retry_approval",
-                        lambda *a, **kw: outcome)
-
-    out = cmds.dispatch("approval retry 7")
-
-    assert out.startswith("approval #7 を再試行しました: ")
-    assert expected in out
-
-
-def test_approval_retry_fails_loud_on_unknown_outcome(tmp_path, monkeypatch):
-    """AC-14d(3): 未知 / None の outcome は**文言にしない** (fail loud)。
-    接頭辞も付かず `エラー: ...` になる。"""
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    monkeypatch.setattr("agentic_fx.plugin.switch.retry_approval",
-                        lambda *a, **kw: None)
-
-    out = cmds.dispatch("approval retry 7")
-
-    assert out.startswith("エラー: ")
-    assert "を再試行しました" not in out
-
-
-def test_approval_retry_missing_id_is_value_error_with_help(tmp_path, monkeypatch):
-    """AC-14a: 存在しない approval への retry は `ValueError` 送出で、
-    先行する `except (ValueError, KeyError)` に捕まり `_HELP` が付く。"""
-    from agentic_fx.cli_surface import render_shell_help
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-
-    def _raise(*a, **kw):
-        raise ValueError("approval 42 not found")
-
-    monkeypatch.setattr("agentic_fx.plugin.switch.retry_approval", _raise)
-
-    out = cmds.dispatch("approval retry 42")
-
-    assert out == f"エラー: ValueError: approval 42 not found\n{render_shell_help()}"
-
-
-def test_approval_retry_message_unaffected_by_later_deployment(tmp_path, monkeypatch):
-    """AC-14b: lock 解放後に別の正規配備が live を進めても、**この retry の
-    報告は自分の target のまま**。シェルが lock 外で読み直さないことの pin。"""
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    (plugins_dir / ".versions" / "sma" / ("a" * 64)).mkdir(parents=True)
-    (plugins_dir / ".versions" / "sma" / ("z" * 64)).mkdir(parents=True)
-    (plugins_dir / "sma").symlink_to(".versions/sma/" + "a" * 64)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    mine = _fake_outcome()
-
-    def _retry_then_competitor(*a, **kw):
-        # retry は自分の target まで配備した。その直後に別プロセスが
-        # **正規に**次の版を配備して live を進める (IV-3 は「approved に
-        # なった瞬間」の条件なので、これは契約違反ではない)。
-        tmp_link = plugins_dir / ".sma.next"
-        tmp_link.symlink_to(".versions/sma/" + "z" * 64)
-        os.rename(tmp_link, plugins_dir / "sma")
-        return mine
-
-    monkeypatch.setattr("agentic_fx.plugin.switch.retry_approval",
-                        _retry_then_competitor)
-
-    out = cmds.dispatch("approval retry 7")
-
-    assert "配備まで完了しました" in out
-    assert "a" * 64 in out, "後続配備の target を報告してはならない"
-    assert "z" * 64 not in out
-    assert "一致しません" not in out
-
-
-def test_approval_retry_fails_loud_on_unknown_enum_value(tmp_path, monkeypatch):
-    """AC-14d(3) の対: **未知の enum 値**も文言にしない (fail loud)。
-    `None` は属性参照で落ちるが、この経路は文字列の網羅漏れを狙う。"""
-    from types import SimpleNamespace
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    monkeypatch.setattr(
-        "agentic_fx.plugin.switch.retry_approval",
-        lambda *a, **kw: SimpleNamespace(outcome="brand_new_outcome", name="sma",
-                                         status="pending", op_id=1,
-                                         rolled_back_op_id=None, target=None,
-                                         reason=None))
-
-    out = cmds.dispatch("approval retry 7")
-
-    assert out.startswith("エラー: ")
-    assert "を再試行しました" not in out
-    assert "brand_new_outcome" in out
-
-
-# ============================================================
-# [switch-ops-hardening] T9 (設計書 §3.6) — `approve <id>` も lock 内 outcome
-# を文言に写す (AC-17a〜AC-17d)。
-# ============================================================
-
-_APPROVE_TARGET = ".versions/sma/" + "a" * 64
-
-_APPROVE_OUTCOME_CASES = [
-    pytest.param(
-        _fake_outcome(op_id=3),
-        "approval #{aid} approved: 配備まで完了しました "
-        f"(plugins/sma → {_APPROVE_TARGET})",
-        True, id="deployed"),
-    pytest.param(
-        _fake_outcome(outcome="deployed_after_rollback", rolled_back_op_id=2),
-        "approval #{aid} approved: 中断していた切替 (op_id=2) を"
-        f"巻き戻してから再実行し、配備まで完了しました (plugins/sma → {_APPROVE_TARGET})",
-        True, id="deployed_after_rollback"),
-    pytest.param(
-        _fake_outcome(outcome="foreign_waiting", status="pending", target=None),
-        "approval #{aid} は今回の操作では承認されませんでした "
-        "(status=pending): live が第三者に触られているため自動収束しません "
-        "(op_id=3)。plugins/sma の状態を確認してください",
-        False, id="foreign_waiting"),
-    pytest.param(
-        _fake_outcome(outcome="still_pending", status="pending", target=None,
-                     reason="candidate_missing"),
-        "approval #{aid} は今回の操作では承認されませんでした "
-        "(status=pending): approved になりませんでした (reason=candidate_missing)",
-        False, id="still_pending"),
-    pytest.param(
-        _fake_outcome(outcome="legacy_plain_present", status="pending", target=None),
-        "approval #{aid} は今回の操作では承認されませんでした "
-        "(status=pending): plugins/sma が旧式のディレクトリのままです "
-        "(先に afx plugin retire が要ります)",
-        False, id="legacy_plain_present"),
-    # 二重 approve (既に approved 済みの承認をもう一度 approve): §3.6.5 の 1。
-    # status=approved なのに「承認されませんでした」と言う矛盾を pin する
-    # (T9-M4b の killer)。
-    pytest.param(
-        _fake_outcome(outcome="already_decided", status="approved", target=None),
-        "approval #{aid} は今回の操作では承認されませんでした "
-        "(status=approved): この承認は既に決着しています (status=approved)",
-        False, id="already_decided"),
-    pytest.param(
-        _fake_outcome(outcome="invalidated", status="invalidated", target=None),
-        "approval #{aid} は今回の操作では承認されませんでした "
-        "(status=invalidated): この承認は既に決着しています (status=invalidated)",
-        False, id="invalidated"),
-]
-
-
-@pytest.mark.parametrize("outcome,template,writes_activity", _APPROVE_OUTCOME_CASES)
-def test_approve_plugin_reports_the_locked_outcome(tmp_path, monkeypatch, outcome,
-                                                    template, writes_activity):
-    """AC-17a: `approve_candidate` の spy が 7 種の outcome を返すとき、
-    戻り文字列は §3.6.3 の逐語 (接頭辞込み、`==` で完全一致)。"""
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    approval_id = _pending_plugin_approval(conn, "sma")
-    monkeypatch.setattr("agentic_fx.plugin.switch.approve_candidate",
-                        lambda *a, **kw: outcome)
-
-    out = cmds.dispatch(f"approve {approval_id}")
-
-    assert out == template.format(aid=approval_id)
-
-
-@pytest.mark.parametrize("outcome,template,writes_activity", _APPROVE_OUTCOME_CASES)
-def test_approve_plugin_writes_activity_only_when_deployed(tmp_path, monkeypatch,
-                                                            outcome, template,
-                                                            writes_activity):
-    """AC-17b: activity `approved` を書くのは `deployed` / `deployed_after_rollback`
-    のときだけ。`already_decided` かつ `status="approved"` (二重 approve) でも
-    書かない。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    approval_id = _pending_plugin_approval(conn, "sma")
-    monkeypatch.setattr("agentic_fx.plugin.switch.approve_candidate",
-                        lambda *a, **kw: outcome)
-
-    cmds.dispatch(f"approve {approval_id}")
-
-    records = activity.tail(10, Category.APPROVAL)
-    assert any("approved" in r for r in records) == writes_activity
-
-
-def test_approve_plugin_message_unaffected_by_later_decision(tmp_path, monkeypatch):
-    """AC-17c: lock を抜けた後に別プロセスがこの approval を承認しても、
-    シェルは **自分の呼び出しが返した outcome** を報告する。lock 外で
-    `SELECT status` し直す実装 (v1.1 までの approve ハンドラ) では
-    「自分が下していない決定」を自分の結果として報告してしまう。"""
-    conn, _, activity, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
-    (plugins_dir / ".locks").mkdir()
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    approval_id = approvals.create(
-        conn, kind="plugin",
-        payload={"name": "sma", "content_hash": "h1", "artifact_hash": "a1",
-                 "candidate_origin": "staging",
-                 "candidate_path": "plugins/_staging/1/sma"},
-        now=NOW)  # candidate_path のディレクトリを作らない → candidate_missing
-    real = plugin_switch.approve_candidate
-
-    def _then_competitor(*a, **kw):
-        outcome = real(*a, **kw)          # lock はここで解放される
-        # 競合者: 別コネクションで同じ approval を approved にする
-        conn2 = connect(tmp_path / "t.db")
-        approvals.apply_decision(conn2, approval_id, "approved",
-                                 decided_by="competitor", now=NOW, commit=True)
-        conn2.close()
-        return outcome
-
-    monkeypatch.setattr("agentic_fx.plugin.switch.approve_candidate",
-                        _then_competitor)
-
-    out = cmds.dispatch(f"approve {approval_id}")
-
-    # 逐語で見る。`"approved: " not in out` だけでは旧文言
-    # `approval #N approved` (コロン無し) と区別できない。
-    assert out == (
-        f"approval #{approval_id} は今回の操作では承認されませんでした "
-        f"(status=pending): approved になりませんでした (reason=candidate_missing)")
-    assert not any("approved" in r for r in activity.tail(10, Category.APPROVAL))
-
-
-def test_approve_plugin_fails_loud_on_unknown_outcome(tmp_path, monkeypatch):
-    """AC-17d: spy が `None` を返すと `エラー: ` で始まり、
-    接頭辞 (`approval #<id> ...`) は付かない (fail loud)。"""
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    approval_id = _pending_plugin_approval(conn, "sma")
-    monkeypatch.setattr("agentic_fx.plugin.switch.approve_candidate",
-                        lambda *a, **kw: None)
-
-    out = cmds.dispatch(f"approve {approval_id}")
-
-    assert out.startswith("エラー: ")
-    assert "approval #" not in out.split("\n")[0]
-
-
-def test_approve_plugin_fails_loud_on_unknown_enum_value(tmp_path, monkeypatch):
-    """AC-17d の対: **未知の enum 値**も文言にしない (fail loud)。`None` は
-    属性参照 (`outcome.outcome`) で落ちるだけなので `_approval_outcome_text`
-    末尾の `raise ValueError` までは届かない — この経路は文字列の網羅漏れ
-    (T9-M7) を狙う (`test_approval_retry_fails_loud_on_unknown_enum_value`
-    の approve 版)。"""
-    from types import SimpleNamespace
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    approval_id = _pending_plugin_approval(conn, "sma")
-    monkeypatch.setattr(
-        "agentic_fx.plugin.switch.approve_candidate",
-        lambda *a, **kw: SimpleNamespace(outcome="brand_new_outcome", name="sma",
-                                         status="pending", op_id=1,
-                                         rolled_back_op_id=None, target=None,
-                                         reason=None))
-
-    out = cmds.dispatch(f"approve {approval_id}")
-
-    assert out.startswith("エラー: ")
-    assert "approval #" not in out.split("\n")[0]
-    assert "brand_new_outcome" in out
-
-
-def test_approve_plugin_outcome_text_is_shared_with_retry(tmp_path, monkeypatch):
-    """同じ `ApprovalOutcome` を `approve` 経路と `approval retry` 経路に流し、
-    接頭辞を除いた残りが 1 文字も違わないこと。文言生成の二重実装が入ると
-    red になる。"""
-    conn, _, _, cmds = _commands(tmp_path)
-    plugins_dir = tmp_path / "plugins"
-    (plugins_dir / ".locks").mkdir(parents=True)
-    cmds.plugins_root = plugins_dir
-    cmds.settings = SETTINGS
-    outcome = _fake_outcome()
-    approve_id = _pending_plugin_approval(conn, "sma")
-    monkeypatch.setattr("agentic_fx.plugin.switch.approve_candidate",
-                        lambda *a, **kw: outcome)
-
-    approve_out = cmds.dispatch(f"approve {approve_id}")
-
-    monkeypatch.setattr("agentic_fx.plugin.switch.retry_approval",
-                        lambda *a, **kw: outcome)
-
-    retry_out = cmds.dispatch("approval retry 99")
-
-    approve_text = approve_out[len(f"approval #{approve_id} approved: "):]
-    retry_text = retry_out[len("approval #99 を再試行しました: "):]
-    assert approve_text == retry_text
-
-
-def test_reject_nonexistent_is_reported_as_missing(tmp_path):
-    _, _, _, cmds = _commands(tmp_path)
-    assert "存在しません" in cmds.dispatch("reject 9999 理由")
-
-
-@pytest.mark.parametrize("arg", ["-1", "１", "1.5", "abc", "1 2"])
-def test_killswitch_reset_rejects_out_of_range_generation(tmp_path, arg):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    out = cmds.dispatch(f"killswitch reset {arg}")
-    assert out.startswith("usage:")
-    assert state.load().kill_switch_latched is True
-
-
-def test_killswitch_reset_activity_records_generation_and_old_latch_time(
-        tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")
-    s = state.load()
-    cmds.dispatch(f"killswitch reset {s.kill_switch_generation}")
-    rec = [r for r in activity.tail(10, Category.SYSTEM)
-           if "kill_switch_reset" in r]
-    assert len(rec) == 1
-    assert f"gen={s.kill_switch_generation}" in rec[0]
-    assert "latched_at=2026-07-22T03:04:05Z" in rec[0]
-
-
-def test_killswitch_reset_refusals_leave_an_activity_with_generation(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    cmds.dispatch("killswitch reset 1")  # NotLatched
-    state.update(kill_switch_latched=True)
-    cmds.dispatch("killswitch reset 5")  # GenerationMismatch
-    recs = [r for r in activity.tail(10, Category.SYSTEM)
-            if "killswitch_release_refused" in r]
-    assert len(recs) == 2
-    assert "gen=1" in recs[0]
-    assert "requested gen=5" in recs[1] and "current gen=1" in recs[1]
-
-
-def test_killswitch_reset_accepts_any_non_negative_generation_and_compares_it(tmp_path):
-    conn, state, activity, cmds = _commands(tmp_path, _LatchBroker)
-    state.update(kill_switch_latched=True)
-    out = cmds.dispatch("killswitch reset 99999999999999999999")
-    assert not out.startswith("usage:")
-    assert "更新された" in out
-    assert state.load().kill_switch_latched is True
-
-
 # --- signal 採否の既存 reader ---
 
 _ECON = {"slice_worker": "alive", "decisions": {"total": 3, "by_kind": {"accept": 3}},
@@ -1952,35 +1149,3 @@ def test_status_survives_an_econ_source_that_fails(tmp_path):
 
     cmds.use_econ_status_source(broken)
     assert "econ signal" not in cmds.dispatch("status")
-
-
-def test_data_resume_distinguishes_new_inquiry_and_acknowledge_replacement(tmp_path):
-    _, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    assert _degrade(outage, NOW) == "degraded"
-    first = cmds.dispatch("data resume")
-    assert first.startswith("resume 要求を記録しました。")
-    assert "次の開場中の tick の判定待ち" in first
-    requested = outage.status()["resume_requested_at"]
-
-    again = cmds.dispatch("data resume")
-    assert again.startswith("resume 要求は既に記録済みです。")
-    assert "次の開場中の tick の判定待ち" in again
-    assert "--acknowledge 指定あり" not in again
-    assert outage.status()["resume_requested_at"] == requested
-
-    replaced = cmds.dispatch("data resume --acknowledge")
-    assert replaced.startswith("先の要求を --acknowledge 付き要求に置き換えました。")
-    assert "次の開場中の tick の判定待ち" in replaced
-    assert outage.status()["resume_acknowledge"] == 1
-
-    cancelled = cmds.dispatch("data resume")
-    assert cancelled.startswith("resume 要求は既に記録済みです。")
-    assert "--acknowledge 指定あり" in cancelled
-    assert outage.status()["resume_acknowledge"] == 1
-
-
-def test_data_resume_acknowledge_mark_is_separated_from_the_unprocessed_sentence(tmp_path):
-    _, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    assert _degrade(outage, NOW) == "degraded"
-    out = cmds.dispatch("data resume --acknowledge")
-    assert "(--acknowledge 指定あり) 未処理の足がある建玉" in out
