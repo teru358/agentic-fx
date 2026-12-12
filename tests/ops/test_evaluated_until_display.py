@@ -27,6 +27,18 @@ def _afx_ops_module():
     return module
 
 
+def _afx_ops_display_time():
+    path = Path(__file__).resolve().parents[2] / "afx-ops" / "afx_ops" / "display_time.py"
+    spec = importlib.util.spec_from_file_location("afx_ops_display_time_copy", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        del sys.modules[spec.name]
+    return module
+
+
 @pytest.fixture
 def fx(ops_env):
     return Fixture(ops_env)
@@ -145,9 +157,10 @@ def test_the_detail_of_an_evidence_with_an_extreme_bar_still_opens(fx, ops_env, 
 @pytest.mark.parametrize("zone", _ZONES)
 @pytest.mark.parametrize("bar", ["0001-01-01T00:00:00+00:00", "9999-12-31T23:59:00+00:00"])
 def test_the_display_of_a_bar_at_the_limits_never_raises_in_any_zone(bar, zone):
-    from afx_ops.web import render
     view = {"bar": bar, "days_behind": 0}
+    display = _afx_ops_display_time()
     ctl = evaluated_until_view.lines(view, lambda value: client._when(value, zone))
-    web = _afx_ops_module().line(view, lambda value: render._time_text(value, zone))
+    web = _afx_ops_module().line(view, lambda value: display.convert_or_raw(
+        value, zone, display.PRECISION_SECOND, raw=value, utc_fallback=True))
     assert len(ctl) == 1 and ctl[0].startswith("評価は ")
     assert web is not None and web.startswith("評価は ")

@@ -604,7 +604,10 @@ def test_a_count_moving_between_pairs_is_still_a_change(rig):
     t = rig.tick(pairs=(PAIR, OTHER))
     t.run_once()
     rig.conn.execute("DELETE FROM ohlcv_history WHERE symbol=? AND interval='5m'", (OTHER,))
-    _differing_row(rig, PAIR)
+    rig.conn.execute(
+        "UPDATE ohlcv_history SET open=1.0, high=2.0, low=0.5, close=1.5 WHERE symbol=? "
+        "AND interval='5m' AND bar_time=?", (PAIR, T0.isoformat()))
+    rig.conn.commit()
     rig.now += timedelta(hours=1)
     t.run_once()
     assert len(rig.activity) == 2
@@ -630,7 +633,7 @@ def test_a_4h_decision_timeframe_ingests_the_1h_bars_of_the_pairs():
         "decision_timeframes": ["4h"], "primary_intervals": ["4h"],
         "intervals": ["1m", "4h"]})
     settings = settings.model_copy(update={"datafeed": datafeed})
-    keys = set(build_registry(settings, []).keys)
+    keys = set(build_registry(settings, []).keys())
     assert (PAIR, "1h") in keys and (PAIR, "4h") not in keys
     assert hp.reconcile_interval(settings.backtest.base_interval,
                                  settings.datafeed.primary_intervals) == "1h"
