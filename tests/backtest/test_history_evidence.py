@@ -288,3 +288,47 @@ def test_a_version_2_evidence_with_the_version_1_thresholds_is_invalid(world):
     evidence = _as_version_1(_evidence(conn, path))
     evidence["version"] = 2
     assert _verify(evidence, path).status == ev.CHECK_INVALID
+
+
+# ---- 範囲外の日時 -------------------------------------------------------------------
+
+_LOWEST = "0001-01-01T00:00:00+14:00"      # UTC に直すと 1 年より前
+_HIGHEST = "9999-12-31T23:59:00+00:00"     # 足幅を足すと 9999 年を超える
+
+
+@pytest.mark.parametrize("bar", [_LOWEST, _HIGHEST, "0001-01-01T00:00:00+00:00",
+                                 "9999-12-31T23:59:59.999999+00:00"])
+def test_the_evaluated_until_of_an_out_of_range_bar_is_none_not_an_error(world, bar):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence["latest_confirmed_bar"] = {"USDJPY": bar}
+    assert ev.evaluated_until(evidence) is None
+
+
+@pytest.mark.parametrize("checked", [_LOWEST, _HIGHEST])
+def test_the_evaluated_until_of_an_out_of_range_check_time_is_none_or_a_pair(world, checked):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence["checked_at"] = checked
+    found = ev.evaluated_until(evidence)
+    assert found is None or (isinstance(found[1], int) and found[1] >= 0)
+
+
+@pytest.mark.parametrize("field", ["holdout_start", "holdout_end", "checked_at"])
+@pytest.mark.parametrize("value", [_LOWEST, _HIGHEST])
+def test_an_out_of_range_time_in_the_evidence_is_invalid_not_an_error(world, field, value):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence[field] = value
+    check = _verify(evidence, path, pairs=["USDJPY"])
+    assert not check.ok and check.status == ev.CHECK_INVALID
+
+
+def test_an_unconvertible_latest_bar_is_invalid_and_the_highest_one_does_not_raise(world):
+    conn, path = world
+    evidence = _evidence(conn, path)
+    evidence["latest_confirmed_bar"] = {"USDJPY": _LOWEST}
+    check = _verify(evidence, path, pairs=["USDJPY"])
+    assert not check.ok and check.status == ev.CHECK_INVALID
+    evidence["latest_confirmed_bar"] = {"USDJPY": _HIGHEST}
+    assert _verify(evidence, path, pairs=["USDJPY"]).status in (ev.CHECK_OK, ev.CHECK_INVALID)

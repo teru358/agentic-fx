@@ -483,3 +483,80 @@ def test_an_unconfigured_source_does_not_take_the_lease(tmp_path, runs, history_
     with _hold_exclusively(other):
         verdict = _gate(conn, settings)
     assert verdict.unevaluable_kind == "history_source_unconfigured"
+
+
+@pytest.mark.real_history_guard
+def test_the_gate_and_the_status_agree_on_an_inner_hole_on_the_day_of_the_latest_bar(
+        tmp_path, runs):
+    from agentic_fx import status_history
+    conn = _conn(tmp_path)
+    friday_end = datetime(2026, 11, 6, 21, 0, tzinfo=UTC)
+    saturday = datetime(2026, 11, 7, 8, 0, tzinfo=UTC)
+    _fill(conn, until=friday_end)
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= '2026-11-06T10:00:00+00:00' "
+                 "AND bar_time < '2026-11-06T12:00:00+00:00'")
+    conn.commit()
+    settings = _settings()
+    settings.pairs = ["USDJPY"]
+    verdict = evaluate_strategy_adoption_gate(
+        conn, meta=_meta(pairs=("USDJPY",)), name="myst", pairs=["USDJPY"], timeframe="1h",
+        resolved=EMPTY, content_hash="h1", now=saturday, settings=settings,
+        floor_mode="enforce", no_bars_path=tmp_path / "none.yaml")
+    assert verdict.unevaluable_kind == "history_gap" and runs["holdout"] == []
+    shown = status_history.collect(tmp_path, settings, conn, "UTC", saturday)
+    assert shown.evaluation_history.state is status_history.State.GAP
+
+
+# ---- 配備版の replay も評価時点で、共有 lease を持つ間に動く -------------------------
+
+def _inventory_with_a_deployed_version(root, content_hash="base"):
+    from agentic_fx.plugin.resolve import ApprovedInventory, InventoryBuildResult
+    deployed = _meta(content_hash=content_hash)
+    return InventoryBuildResult(
+        inventory=ApprovedInventory(root=root, metas=(deployed,)), phase1_metas=(deployed,),
+        resolved={}, rejected_strategies=())
+
+
+@pytest.fixture
+def traced_replays(tmp_path, monkeypatch, runs):
+    """全 replay の (scope, content_hash, now, lease が他から排他で取れないか)。"""
+    from agentic_fx.store.history_lease import HistoryLeaseBusy, history_mutation_lease
+    other = _conn(tmp_path)
+    calls = []
+
+    def trace(scope):
+        def fn(*a, **kw):
+            try:
+                with history_mutation_lease(other):
+                    held = False
+            except HistoryLeaseBusy:
+                held = True
+            calls.append((scope, kw["content_hash"], kw["now"], held))
+            return _metrics(trades=40, pf=1.5)
+        return fn
+
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
+                        trace("in_sample"))
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate",
+                        trace("holdout"))
+    return calls
+
+
+@pytest.mark.real_history_guard
+def test_the_deployed_version_is_replayed_at_the_evaluation_time_and_inside_the_lease(
+        tmp_path, traced_replays):
+    conn = _conn(tmp_path)
+    end = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
+    _fill(conn, until=end)
+    verdict = _gate(conn, _settings(), no_bars_path=tmp_path / "none.yaml",
+                    inventory=_inventory_with_a_deployed_version(tmp_path),
+                    compare_mode="enforce")
+    assert verdict.evaluable and verdict.baseline_variant == "baseline"
+    assert verdict.comparison is not None
+    eval_now = end + timedelta(seconds=30)
+    deployed = [c for c in traced_replays if c[1] == "base"]
+    candidate = [c for c in traced_replays if c[1] == "h1"]
+    assert sorted(c[0] for c in deployed) == ["holdout", "in_sample"]
+    assert sorted(c[0] for c in candidate) == ["holdout", "in_sample"]
+    assert {c[2] for c in traced_replays} == {eval_now}
+    assert all(c[3] for c in traced_replays)

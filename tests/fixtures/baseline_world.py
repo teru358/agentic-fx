@@ -455,8 +455,10 @@ class TickClock:
 
 @contextmanager
 def gate_clock(clock):
-    """gate の壁時計を `clock` に差し替える (gate の `clock` 引数の既定値)。"""
+    """gate の壁時計を `clock` に差し替える (実体の `clock` 引数の既定値)。
+    公開関数は引数を実体へ渡すだけなので、既定値は実体の側にある。"""
     from agentic_fx.plugin import strategy_gate
-    defaults = strategy_gate.evaluate_strategy_adoption_gate.__kwdefaults__
+    defaults = strategy_gate._evaluate_adoption_gate.__kwdefaults__
+    assert "clock" in defaults, "gate の clock の既定値が見つからない"
     with patch.dict(defaults, {"clock": clock}):
         yield

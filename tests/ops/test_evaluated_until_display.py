@@ -121,3 +121,33 @@ def test_the_afx_ops_copy_matches_the_daemon_side():
                  None, "x", {"bar": bar, "days_behind": 2, "extra": 1}):
         daemon = evaluated_until_view.lines(view, lambda value: f"<{value}>")
         assert other.line(view, lambda value: f"<{value}>") == (daemon[0] if daemon else None)
+
+
+# ---------------------------------------------------------------- 範囲外の日時
+
+_OVERFLOWING_BARS = ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:00+00:00",
+                     "9999-12-31T23:59:59.999999+00:00"]
+_ZONES = ["UTC", "Asia/Tokyo", "America/New_York", "Pacific/Kiritimati", "Etc/GMT+12"]
+
+
+@pytest.mark.parametrize("bar", _OVERFLOWING_BARS + ["0001-01-01T00:00:00+00:00"])
+def test_the_detail_of_an_evidence_with_an_extreme_bar_still_opens(fx, ops_env, bar):
+    evidence = _late_evidence(3)
+    evidence["latest_confirmed_bar"] = {"USDJPY": bar}
+    _set_guard(fx, evidence)
+    detail = ops_env.service().approval_detail(OPERATOR, fx.approval_id)
+    if bar in _OVERFLOWING_BARS:
+        assert detail["evaluated_until"] is None
+    text = client.format_approval_detail(dict(detail, display_timezone="Asia/Tokyo"))
+    assert "approval #" in text
+
+
+@pytest.mark.parametrize("zone", _ZONES)
+@pytest.mark.parametrize("bar", ["0001-01-01T00:00:00+00:00", "9999-12-31T23:59:00+00:00"])
+def test_the_display_of_a_bar_at_the_limits_never_raises_in_any_zone(bar, zone):
+    from afx_ops.web import render
+    view = {"bar": bar, "days_behind": 0}
+    ctl = evaluated_until_view.lines(view, lambda value: client._when(value, zone))
+    web = _afx_ops_module().line(view, lambda value: render._time_text(value, zone))
+    assert len(ctl) == 1 and ctl[0].startswith("評価は ")
+    assert web is not None and web.startswith("評価は ")

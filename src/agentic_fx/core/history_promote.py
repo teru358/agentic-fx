@@ -24,8 +24,10 @@ from typing import Callable
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import Category
 from agentic_fx.core.writer_admission import WriteDeferred
+from agentic_fx.datafeed.requirements import native_interval
 from agentic_fx.store import alert_state
 from agentic_fx.store.db import values_match
+from agentic_fx.store.ohlcv import _validate_and_normalize_row as _validate_row
 from agentic_fx.store.history_import import SeriesSpec, run_series
 
 _log = logging.getLogger(__name__)
@@ -38,6 +40,15 @@ STATE_VERSION = 1
 _MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
 
 OK, FAILED, PARTIAL = "ok", "failed", "partial"
+EXCEPTION_REASON = "exception"
+
+# 状態に書く理由の語。`run_series` の結果の status と失敗の code (`store.history_import`・
+# `store.ohlcv`) の全体に、この module 自身の例外の語を足したもの。
+REASONS = frozenset({
+    "partial", "failed", "deferred", "completed_with_conflicts", "conflict_circuit_open",
+    "too_large", "database_busy", "lease_unavailable", "stage_expired", "invalid_response",
+    "classify_failed", "conflict_lines_failed", "fetch_failed", "epoch_changed",
+    "concurrent_change", "write_failed", EXCEPTION_REASON})
 
 
 def interval_minutes(interval: str) -> int | None:
@@ -46,11 +57,12 @@ def interval_minutes(interval: str) -> int | None:
 
 def reconcile_interval(base_interval: str, primary_intervals: list[str]) -> str | None:
     """照合の足: 同じ源で取り込んでいる足のうち、評価用の足の整数倍 (評価用の足より大きい) で
-    最小のもの。無ければ None。"""
+    最小のもの。無ければ None。4h 以上は 1h の足から派生するので、実際に取り込む 1h で選ぶ。"""
     base = interval_minutes(base_interval)
     if base is None:
         return None
-    found = [(m, name) for name in primary_intervals
+    ingested = dict.fromkeys(native_interval(name) for name in primary_intervals)
+    found = [(m, name) for name in ingested
              if (m := interval_minutes(name)) is not None and m > base and m % base == 0]
     return min(found)[1] if found else None
 
@@ -67,7 +79,7 @@ class PairResult:
     reason: str | None = None
     inserted: int = 0
     held_blocks: int = 0
-    mismatched: int = 0
+    mismatched: int | None = 0     # None: 照合を終えられなかった (前回の値を引き継ぐ)
     last_bar: str | None = None
 
 
@@ -122,14 +134,24 @@ def plan_pair(conn: sqlite3.Connection, pair: str, *, live_source: str, history_
             (pair, base_interval, history_source, _iso(first, base_min)))}
     settled = now.timestamp() - SETTLE.total_seconds()
 
-    def emit(bucket: int, minute_bars: list[tuple], *, count_mismatch: bool) -> None:
-        key = _iso(bucket, base_min)
-        o, h, l, c, v = _aggregate([b[1:] for b in minute_bars])  # noqa: E741
-        found = existing.get(key)
-        if found is None:
-            plan.rows.append((pair, base_interval, key, o, h, l, c, v, None))
-        elif count_mismatch and not _same(found, (o, h, l, c), 4):
-            plan.mismatched += 1
+    def emit(buckets: list[int], *, count_mismatch: bool) -> None:
+        """block の足を作る。取込側の行検査に落ちる足を含むなら、block ごと保留する。"""
+        built = []
+        for bucket in buckets:
+            o, h, l, c, v = _aggregate([b[1:] for b in per_base[bucket]])  # noqa: E741
+            row = (pair, base_interval, _iso(bucket, base_min), o, h, l, c, v, None)
+            try:
+                _validate_row(0, row)
+            except (ValueError, TypeError):
+                plan.held += 1
+                return
+            built.append(row)
+        for row in built:
+            found = existing.get(row[2])
+            if found is None:
+                plan.rows.append(row)
+            elif count_mismatch and not _same(found, row[3:7], 4):
+                plan.mismatched += 1
 
     if reconcile is None:
         for bucket in sorted(per_base):
@@ -137,7 +159,7 @@ def plan_pair(conn: sqlite3.Connection, pair: str, *, live_source: str, history_
                 continue
             bars = per_base[bucket]
             if len(bars) == base_min and len({b[0] for b in bars}) == base_min:
-                emit(bucket, bars, count_mismatch=False)
+                emit([bucket], count_mismatch=False)
             else:
                 plan.held += 1
         return plan
@@ -160,8 +182,7 @@ def plan_pair(conn: sqlite3.Connection, pair: str, *, live_source: str, history_
         if want is None or not _same(_aggregate([b[1:] for b in minute_bars]), want, 5):
             plan.held += 1
             continue
-        for bucket in sorted(blocks[block]):
-            emit(bucket, per_base[bucket], count_mismatch=True)
+        emit(sorted(blocks[block]), count_mismatch=True)
     return plan
 
 
@@ -262,14 +283,14 @@ class HistoryPromoteTick:
                 results[pair] = self._run_pair(conn, pair, started)
             if not results:
                 return False
-            self._record(conn, results, started)
-            return len(results) == len(self._pairs) and all(
+            recorded = self._record(conn, results, started)
+            return recorded and len(results) == len(self._pairs) and all(
                 r.result == OK for r in results.values())
         finally:
             conn.close()
 
     def _run_pair(self, conn: sqlite3.Connection, pair: str, now: datetime) -> PairResult:
-        result = PairResult()
+        result = PairResult(mismatched=None)
         try:
             plan = plan_pair(conn, pair, live_source=self._live, history_source=self._history,
                              base_interval=self._base, reconcile=self._reconcile, now=now)
@@ -295,7 +316,7 @@ class HistoryPromoteTick:
             result.last_bar = row[0] if row else None
         except Exception as exc:  # noqa: BLE001 - 1 pair の失敗で他を止めない
             _log.warning("history promote %s failed: %s", pair, safe_error_text(exc))
-            result.result, result.reason = FAILED, "exception"
+            result.result, result.reason = FAILED, EXCEPTION_REASON
             if conn.in_transaction:
                 conn.rollback()
         return result
@@ -303,29 +324,44 @@ class HistoryPromoteTick:
     # ---- 記録 --------------------------------------------------------------------
 
     def _record(self, conn: sqlite3.Connection, results: dict[str, PairResult],
-                now: datetime) -> None:
+                now: datetime) -> bool:
+        """状態を書く。譲歩で書けなかったら False (次の実行を早める)。"""
         previous = self._load(conn)
+        old_pairs = {p: v for p, v in (previous or {}).get("pairs", {}).items()
+                     if isinstance(v, dict)}
+        before = {p: v["mismatched"] for p, v in old_pairs.items()
+                  if type(v.get("mismatched")) is int}
         all_ok = len(results) == len(self._pairs) and all(
             r.result == OK for r in results.values())
         last_ok = now.isoformat() if all_ok else (previous or {}).get("last_ok_at")
-        state = {
-            "version": STATE_VERSION, "last_run_at": now.isoformat(), "last_ok_at": last_ok,
-            "pairs": {p: {"result": r.result, "reason": r.reason, "inserted": r.inserted,
-                          "held_blocks": r.held_blocks, "mismatched": r.mismatched,
-                          "last_bar": r.last_bar} for p, r in results.items()}}
+        pairs: dict[str, dict] = {}
+        after: dict[str, int] = {}
+        for pair in self._pairs:
+            r = results.get(pair)
+            if r is None:
+                if pair in old_pairs:
+                    pairs[pair] = old_pairs[pair]
+                    after[pair] = before.get(pair, 0)
+                continue
+            mismatched = before.get(pair, 0) if r.mismatched is None else r.mismatched
+            after[pair] = mismatched
+            pairs[pair] = {"result": r.result, "reason": r.reason, "inserted": r.inserted,
+                           "held_blocks": r.held_blocks, "mismatched": mismatched,
+                           "last_bar": r.last_bar}
+        state = {"version": STATE_VERSION, "last_run_at": now.isoformat(),
+                 "last_ok_at": last_ok, "pairs": pairs}
         try:
             with self._scope():
                 alert_state.set(conn, alert_state.HISTORY_PROMOTE_STATE_KEY,
                                 json.dumps(state, sort_keys=True), now=now)
         except WriteDeferred:
             _log.info("history promote state deferred: writer busy")
-            return
-        total = sum(r.mismatched for r in results.values())
-        before = sum(p.get("mismatched", 0) for p in (previous or {}).get("pairs", {}).values()
-                     if isinstance(p, dict) and type(p.get("mismatched")) is int)
-        if total != before and self._activity is not None:
+            return False
+        changed = any(after.get(p, 0) != before.get(p, 0) for p in {*after, *before})
+        if changed and self._activity is not None:
             self._activity.write(Category.SYSTEM, "history_promote_mismatch",
-                                 f"既にある足と違う: {total} 本")
+                                 f"既にある足と違う: {sum(after.values())} 本")
+        return True
 
     def _load(self, conn: sqlite3.Connection) -> dict | None:
         try:

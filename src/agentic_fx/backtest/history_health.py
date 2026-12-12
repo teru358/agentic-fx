@@ -315,8 +315,9 @@ def assess_pair(symbol: str, *, window_start: datetime, window_end: datetime,
                 wall_now: datetime | None = None) -> PairHealth:
     """1 pair の判定。入力は読取済みの値だけで、DB も時計も触らない。
 
-    ``now`` は評価時点 (格子・充足・完了日の数え)、``wall_now`` は実時刻 (遅れの判定)。
-    ``wall_now`` を省くと ``now`` と同じ。
+    ``now`` は評価時点 (格子・充足の数え)、``wall_now`` は実時刻 (遅れの判定と、日別の穴を
+    数える完了日の判定)。格子は評価時点で切れているので、末尾の遅れは欠けに数えない。実時刻
+    の当日は完了していない日として日別には数えない。``wall_now`` を省くと ``now`` と同じ。
 
     ``grid`` は ``open_grid`` の結果。渡されれば開場の判定を繰り返さず、この pair の
     無足日だけを引く。"""
@@ -338,7 +339,7 @@ def assess_pair(symbol: str, *, window_start: datetime, window_end: datetime,
     for t in present:
         per_day[t.date()][1] += 1
     completed = [(day, exp - got) for day, (exp, got) in sorted(per_day.items())
-                 if day < now.date()]
+                 if day < wall_now.date()]
     missing_days = tuple((day, miss) for day, miss in completed
                          if miss * width > MAX_DAY_MISSING)
     worst_day = max(completed, key=lambda item: (item[1], -item[0].toordinal()),

@@ -144,11 +144,11 @@ def test_a_disabled_setting_and_an_out_of_scope_feed_are_shown_by_their_cause(wo
 def test_a_recorded_result_shows_the_last_run_the_last_bar_and_the_mismatch_count(world):
     root, conn = world
     _promote_record(conn, pairs={"USDJPY": {
-        "result": "partial", "reason": "lease_busy", "inserted": 4, "held_blocks": 2,
+        "result": "partial", "reason": "database_busy", "inserted": 4, "held_blocks": 2,
         "mismatched": 3, "last_bar": "2026-11-10T05:55:00+00:00"}})
     text = _text(world)
     assert "enabled; last run 2026-11-10 15:00:00 +09:00 (last ok 2026-11-10 15:00:00 +09:00)" in text
-    assert ("USDJPY: partial (lease_busy) last bar 2026-11-10 14:55:00 +09:00 "
+    assert ("USDJPY: partial (database_busy) last bar 2026-11-10 14:55:00 +09:00 "
             "inserted=4 held=2") in text
     assert "既にある足と違う: 3 本" in text
 
@@ -166,9 +166,6 @@ def test_no_mismatch_line_when_nothing_differs(world):
     '"pairs": {"USDJPY": {"result": "boom", "reason": null, "inserted": 0, "held_blocks": 0, '
     '"mismatched": 0, "last_bar": null}}}',
     '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
-    '"pairs": {"USDJPY": {"result": "ok", "reason": "Bad Reason!", "inserted": 0, '
-    '"held_blocks": 0, "mismatched": 0, "last_bar": null}}}',
-    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
     '"pairs": {"USDJPY": {"result": "ok", "reason": null, "inserted": -1, "held_blocks": 0, '
     '"mismatched": 0, "last_bar": null}}}',
 ])
@@ -180,6 +177,34 @@ def test_a_broken_or_unknown_record_is_unknown_and_never_drops_the_status(world,
     assert result.history_sync.promote.record is sh.PromoteRecord.UNKNOWN
     assert "the last result is unreadable" in "\n".join(sh.render(result, "UTC"))
     assert result.evaluation_history.state is sh.State.READY
+
+
+@pytest.mark.parametrize("reason", ["Bad Reason!", "private_token_abc123", "lease_busy", "",
+                                    "x" * 80, 5])
+def test_a_reason_outside_the_writers_words_is_shown_as_unknown_and_never_as_written(
+        world, reason):
+    root, conn = world
+    _promote_record(conn, pairs={"USDJPY": {
+        "result": "failed", "reason": reason, "inserted": 0, "held_blocks": 0,
+        "mismatched": 0, "last_bar": None}})
+    result = _collect(world)
+    promote = result.history_sync.promote
+    assert promote.record is sh.PromoteRecord.OK
+    assert promote.pairs[0].reason == "unknown"
+    text = "\n".join(sh.render(result, "UTC"))
+    assert "USDJPY: failed (unknown)" in text
+    if isinstance(reason, str) and len(reason) > 4:
+        assert reason not in text
+
+
+def test_every_word_the_writer_records_is_shown_as_written(world):
+    from agentic_fx.core import history_promote
+    root, conn = world
+    for word in sorted(history_promote.REASONS):
+        _promote_record(conn, pairs={"USDJPY": {
+            "result": "failed", "reason": word, "inserted": 0, "held_blocks": 0,
+            "mismatched": 0, "last_bar": None}})
+        assert _collect(world).history_sync.promote.pairs[0].reason == word
 
 
 def test_a_missing_alert_state_table_does_not_drop_the_status(world):

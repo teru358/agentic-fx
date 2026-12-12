@@ -69,10 +69,12 @@ class Rig:
             "volume,source) VALUES (?,?,?,?,?,?,?,?,?)", rows)
         self.conn.commit()
 
-    def tick(self, *, reconcile="15m", pairs=(PAIR,), admission=None, base="5m"):
+    def tick(self, *, reconcile="15m", pairs=(PAIR,), admission=None, base="5m",
+             write_scope=None):
         return hp.HistoryPromoteTick(
             open_conn=lambda: connect(self.path), pairs=list(pairs), base_interval=base,
             reconcile=reconcile, admission=admission or WriterAdmission(),
+            write_scope=write_scope,
             activity=SimpleNamespace(write=lambda *a: self.activity.append(a)),
             stop_event=self.stop, clock=lambda: self.now)
 
@@ -496,3 +498,234 @@ def test_run_series_with_new_only_adds_missing_keys_and_never_records_a_conflict
     assert out.status == "ok" and out.inserted == 2 and out.conflicted == 0
     assert rig.conn.execute("SELECT COUNT(*) FROM history_conflicts").fetchone()[0] == 0
     assert rig.history()[0][1:5] == (1.0, 2.0, 0.5, 1.5)
+
+
+# ---- 記録できなかった回 ----------------------------------------------------------------
+
+
+def test_a_run_whose_record_was_deferred_is_retried_in_ten_minutes(rig):
+    import contextlib
+    from agentic_fx.core.writer_admission import WriteDeferred
+    _full_day(rig, 2)
+    deferred = {"on": True}
+
+    @contextlib.contextmanager
+    def scope():
+        if deferred["on"]:
+            raise WriteDeferred()
+        yield
+
+    t = rig.tick(write_scope=scope)
+    assert t.run_once() is False
+    assert len(rig.history()) == 6 and rig.state() is None
+    t.poll(NOW)
+    assert t.join(10) and rig.state() is None
+    deferred["on"] = False
+    t.poll(NOW + timedelta(minutes=9, seconds=59))
+    assert t.join(10) and rig.state() is None
+    rig.now = NOW + timedelta(minutes=10)
+    t.poll(NOW + timedelta(minutes=10))
+    assert t.join(10)
+    assert rig.state()["pairs"][PAIR]["result"] == "ok"
+
+
+# ---- 既にある足と違う数 ------------------------------------------------------------------
+
+OTHER = "EURUSD"
+
+
+def _differing_row(rig, pair):
+    rig.conn.execute(
+        "INSERT INTO ohlcv_history (symbol,interval,bar_time,open,high,low,close,volume,source,"
+        "spread) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+        (pair, "5m", T0.isoformat(), 1.0, 2.0, 0.5, 1.5, 3.0, HIST))
+    rig.conn.commit()
+
+
+def _two_pairs_with_one_mismatch(rig):
+    _full_day(rig, 2)
+    rig.add_minutes(T0, 30, pair=OTHER)
+    rig.add_reference(T0, 2, pair=OTHER)
+    _differing_row(rig, OTHER)
+
+
+def _fail_plan_for(monkeypatch, pair):
+    real = hp.plan_pair
+
+    def plan(conn, name, **kw):
+        if name == pair:
+            raise RuntimeError("boom")
+        return real(conn, name, **kw)
+
+    monkeypatch.setattr(hp, "plan_pair", plan)
+    return real
+
+
+def test_a_pair_whose_comparison_could_not_finish_keeps_its_previous_count(rig, monkeypatch):
+    _two_pairs_with_one_mismatch(rig)
+    t = rig.tick(pairs=(PAIR, OTHER))
+    t.run_once()
+    assert [a[2] for a in rig.activity] == ["既にある足と違う: 1 本"]
+    real = _fail_plan_for(monkeypatch, OTHER)
+    rig.now += timedelta(hours=1)
+    assert t.run_once() is False
+    assert rig.state()["pairs"][OTHER]["result"] == "failed"
+    assert rig.state()["pairs"][OTHER]["mismatched"] == 1
+    assert len(rig.activity) == 1
+    monkeypatch.setattr(hp, "plan_pair", real)
+    rig.now += timedelta(hours=1)
+    t.run_once()
+    assert len(rig.activity) == 1
+
+
+def test_a_pair_not_reached_because_of_the_stop_keeps_its_row_and_makes_no_noise(
+        rig, monkeypatch):
+    _two_pairs_with_one_mismatch(rig)
+    t = rig.tick(pairs=(OTHER, PAIR))
+    t.run_once()
+    before = rig.state()["pairs"][PAIR]
+    real = hp.plan_pair
+
+    def plan(conn, name, **kw):
+        out = real(conn, name, **kw)
+        rig.stop.set()
+        return out
+
+    monkeypatch.setattr(hp, "plan_pair", plan)
+    rig.now += timedelta(hours=1)
+    t.run_once()
+    state = rig.state()["pairs"]
+    assert state[PAIR] == before and OTHER in state
+    assert len(rig.activity) == 1
+
+
+def test_a_count_moving_between_pairs_is_still_a_change(rig):
+    _two_pairs_with_one_mismatch(rig)
+    t = rig.tick(pairs=(PAIR, OTHER))
+    t.run_once()
+    rig.conn.execute("DELETE FROM ohlcv_history WHERE symbol=? AND interval='5m'", (OTHER,))
+    _differing_row(rig, PAIR)
+    rig.now += timedelta(hours=1)
+    t.run_once()
+    assert len(rig.activity) == 2
+
+
+# ---- 照合の足の選び方 ----------------------------------------------------------------------
+
+
+def test_the_reference_comes_from_the_intervals_actually_ingested():
+    assert hp.reconcile_interval("5m", ["4h"]) == "1h"
+    assert hp.reconcile_interval("5m", ["1d"]) == "1h"
+    assert hp.reconcile_interval("5m", ["4h", "15m"]) == "15m"
+    assert hp.reconcile_interval("5m", ["1h", "4h"]) == "1h"
+
+
+def test_a_4h_decision_timeframe_ingests_the_1h_bars_of_the_pairs():
+    from agentic_fx.config import load_settings
+    from agentic_fx.datafeed.requirements import build_registry
+    from pathlib import Path
+    settings = load_settings(Path(__file__).resolve().parents[2] / "config"
+                             / "settings.yaml.example")
+    datafeed = settings.datafeed.model_copy(update={
+        "decision_timeframes": ["4h"], "primary_intervals": ["4h"],
+        "intervals": ["1m", "4h"]})
+    settings = settings.model_copy(update={"datafeed": datafeed})
+    keys = set(build_registry(settings, []).keys)
+    assert (PAIR, "1h") in keys and (PAIR, "4h") not in keys
+    assert hp.reconcile_interval(settings.backtest.base_interval,
+                                 settings.datafeed.primary_intervals) == "1h"
+
+
+def test_a_4h_configuration_reconciles_against_the_1h_bar_and_keeps_flat_minutes(rig):
+    rig.add_minutes(T0 - timedelta(minutes=60), 120, skip={7})
+    rig.add_reference(T0 - timedelta(minutes=60), 2, width=60, interval="1h")
+    reconcile = hp.reconcile_interval("5m", ["4h"])
+    assert rig.tick(reconcile=reconcile).run_once() is True
+    times = {r[0] for r in rig.history()}
+    assert (T0 - timedelta(minutes=60)).isoformat() in times
+    assert len(times) == 24 and rig.state()["pairs"][PAIR]["held_blocks"] == 0
+
+
+# ---- 取込側の行検査に落ちる足 ----------------------------------------------------------------
+
+
+def _break_a_minute(rig, minute):
+    """束ねた足の close がその足の high を超える 1 分足 (区間の最後の 1 分で起こす)。"""
+    rig.conn.execute(
+        "UPDATE ohlcv_cache SET close=999.0 WHERE symbol=? AND interval='1m' AND source=? "
+        "AND bar_time=?", (PAIR, LIVE, (T0 + timedelta(minutes=minute)).isoformat()))
+    rig.conn.commit()
+
+
+def test_a_bar_failing_the_import_checks_holds_its_block_and_the_rest_is_written(rig):
+    _full_day(rig, 3)
+    _break_a_minute(rig, 19)            # 2 つ目の 15 分の block の中の、5 分の最後の 1 分
+    rig.add_reference(T0, 3)            # 照合の足は壊れた 1 分足の値から作り直す
+    assert rig.tick().run_once() is True
+    times = {r[0] for r in rig.history()}
+    held = {(T0 + timedelta(minutes=m)).isoformat() for m in (15, 20, 25)}
+    assert not times & held and len(times) == 6
+    pair = rig.state()["pairs"][PAIR]
+    assert pair["result"] == "ok" and pair["held_blocks"] == 1 and pair["reason"] is None
+
+
+def test_without_a_reference_a_failing_base_bar_is_held_alone(rig):
+    rig.add_minutes(T0, 30)
+    _break_a_minute(rig, 9)
+    assert rig.tick(reconcile=None).run_once() is True
+    times = {r[0] for r in rig.history()}
+    assert (T0 + timedelta(minutes=5)).isoformat() not in times and len(times) == 5
+    assert rig.state()["pairs"][PAIR]["held_blocks"] == 1
+
+
+def test_the_import_side_check_is_the_one_used_not_a_copy():
+    from agentic_fx.store import ohlcv
+    assert hp._validate_row is ohlcv._validate_and_normalize_row
+
+
+# ---- 状態に書く理由の語 --------------------------------------------------------------------
+
+
+def _words_the_writers_can_produce():
+    import ast
+    import inspect
+    from agentic_fx.store import history_import, ohlcv
+
+    def const(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return {node.value}
+        if isinstance(node, ast.IfExp):
+            return const(node.body) | const(node.orelse)
+        return set()
+
+    words: set[str] = set()
+    for module in (history_import, ohlcv):
+        tree = ast.parse(inspect.getsource(module))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                if name == "_failed" and len(node.args) >= 3:
+                    words |= const(node.args[2])
+                if name in ("SeriesOutcome", "ApplyResult") or name.endswith("Result"):
+                    for kw in node.keywords:
+                        if kw.arg in ("status", "failure"):
+                            words |= const(kw.value)
+                if name == "_StopBeforeCommit":
+                    words |= const(node.args[0]) if node.args else set()
+            if isinstance(node, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id in ("failure", "status", "stop")
+                       for t in node.targets):
+                    words |= const(node.value)
+            if isinstance(node, ast.FunctionDef) and node.name in (
+                    "_failure_code", "before_batch"):
+                for inner in ast.walk(node):
+                    if isinstance(inner, ast.Return) and inner.value is not None:
+                        words |= const(inner.value)
+    return words - {"ok", "ok_with_conflicts", ""}
+
+
+def test_every_word_the_writers_can_produce_is_in_the_reason_set():
+    words = _words_the_writers_can_produce()
+    assert {"database_busy", "stage_expired", "write_failed", "partial", "failed"} <= words
+    assert words <= hp.REASONS, sorted(words - hp.REASONS)
+    assert hp.EXCEPTION_REASON in hp.REASONS

@@ -23,6 +23,7 @@ from typing import Any
 
 from agentic_fx.backtest import history_evidence, history_health as hh, history_sync as sync_layer
 from agentic_fx.core.display_time import convert_or_raw
+from agentic_fx.core.history_promote import REASONS as PROMOTE_REASONS
 from agentic_fx.store import alert_state
 from agentic_fx.store import history_sync as sync_store
 
@@ -214,7 +215,6 @@ class PromoteRecord(str, Enum):
 
 
 _PROMOTE_RESULTS = frozenset({"ok", "failed", "partial"})
-_FIXED_WORD = re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
 
 
 @dataclass(frozen=True)
@@ -503,11 +503,10 @@ def _promote_record(conn: sqlite3.Connection, symbols: set[str]) -> PromoteObser
         reason, last_bar_raw = item.get("reason"), item.get("last_bar")
         counts = [_int(item.get(k)) for k in ("inserted", "held_blocks", "mismatched")]
         last_bar = None if last_bar_raw is None else _aware(last_bar_raw)
-        if (None in counts or (last_bar_raw is not None and last_bar is None)
-                or (reason is not None and not (isinstance(reason, str)
-                                                and _FIXED_WORD.match(reason)))):
+        if None in counts or (last_bar_raw is not None and last_bar is None):
             return unknown
-        pairs.append(PromotePair(symbol, item["result"], reason, *counts, last_bar))
+        pairs.append(PromotePair(symbol, item["result"], _fixed(reason, PROMOTE_REASONS),
+                                 *counts, last_bar))
     return PromoteObservation(PromoteState.ENABLED, None, PromoteRecord.OK, last_run, last_ok,
                               tuple(pairs))
 

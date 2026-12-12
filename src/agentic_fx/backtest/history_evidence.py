@@ -109,9 +109,9 @@ def _parse_dt(value: object) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError):
         return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
 
 
 def _shape_problem(evidence: Mapping, pairs: list) -> str | None:
@@ -248,4 +248,7 @@ def evaluated_until(evidence: object) -> "tuple[datetime, int] | None":
     if any(p is None for p in parsed):
         return None
     oldest = min(parsed)
-    return oldest, max(0, (checked - (oldest + width)).days)
+    try:
+        return oldest, max(0, (checked - (oldest + width)).days)
+    except OverflowError:
+        return None

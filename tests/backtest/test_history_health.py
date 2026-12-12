@@ -735,3 +735,41 @@ def test_the_evidence_period_follows_the_evaluation_time(tmp_path):
     _fill_long(conn, until=end)
     ev = _check(conn).to_operator_evidence()
     assert ev["holdout_end"] == end.isoformat() and ev["checked_at"] == NOW.isoformat()
+
+
+# ---- 最新足と同じ UTC 日の内側の穴 ---------------------------------------------------
+
+FRI_END = datetime(2026, 11, 6, 21, 0, tzinfo=UTC)
+SAT = datetime(2026, 11, 7, 8, 0, tzinfo=UTC)
+
+
+def _hole_on_the_latest_day(conn):
+    _fill_long(conn, until=FRI_END)
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= '2026-11-06T10:00:00+00:00' "
+                 "AND bar_time < '2026-11-06T12:00:00+00:00'")
+    conn.commit()
+
+
+def test_an_inner_hole_on_the_day_of_the_latest_bar_is_a_gap_once_the_wall_clock_is_past_it(
+        tmp_path):
+    conn = _conn(tmp_path)
+    _hole_on_the_latest_day(conn)
+    r = _check(conn, now=SAT)
+    assert r.eval_now == FRI_END + GRACE
+    assert r.verdict == HISTORY_GAP and r.reasons == (HISTORY_GAP,)
+    assert r.pairs[0].missing_days == ((datetime(2026, 11, 6).date(), 24),)
+
+
+def test_the_wall_clock_day_itself_is_still_not_judged_by_day(tmp_path):
+    conn = _conn(tmp_path)
+    _hole_on_the_latest_day(conn)
+    r = _check(conn, now=FRI_END + timedelta(minutes=2))
+    assert r.pairs[0].missing_days == ()
+
+
+@pytest.mark.parametrize("days", [3, 14])
+def test_a_tail_delay_alone_after_a_clean_latest_day_stays_ready(tmp_path, days):
+    conn = _conn(tmp_path)
+    _fill_long(conn, until=FRI_END)
+    r = _check(conn, now=FRI_END + timedelta(days=days))
+    assert r.verdict == HISTORY_READY and r.pairs[0].missing_days == ()
