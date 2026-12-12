@@ -15,7 +15,7 @@ from agentic_fx.ops.contracts import Principal
 from agentic_fx.plugin import history_reasons, switch
 
 from .test_ctl_pins import JOB, _ok, _StubApi
-from .test_reevaluation_decision_lane import Fixture, OPERATOR, _run, _shell
+from .test_reevaluation_decision_lane import Fixture, OPERATOR, _run
 
 REASONS = (history_reasons.EVIDENCE_INVALIDATED, history_reasons.EVIDENCE_REFRESH_REQUIRED,
            history_reasons.CHECK_UNAVAILABLE)
@@ -95,45 +95,6 @@ def test_the_ops_result_of_a_held_reevaluation_keeps_it_pending_with_the_reason(
     detail = ops_env.service().approval_detail(OPERATOR, fx.approval_id)
     assert (detail["status"], detail["reason"]) == (
         "pending", history_reasons.EVIDENCE_REFRESH_REQUIRED)
-
-
-# ---- shell -------------------------------------------------------------------------
-
-def test_the_shell_shows_the_text_for_each_outcome(fx, ops_env):
-    _break_reevaluation(fx)
-    text = _shell(ops_env, ops_env.service()).dispatch(f"approve {fx.approval_id}")
-    assert history_reasons.TEXT[history_reasons.EVIDENCE_REFRESH_REQUIRED] in text
-    assert "status=pending" in text and "None" not in text
-    invalidated = _ordinary_without_evidence(ops_env)
-    text = _shell(ops_env, ops_env.service()).dispatch(f"approve {invalidated}")
-    assert history_reasons.TEXT[history_reasons.EVIDENCE_INVALIDATED] in text
-    assert "既に決着" not in text
-
-
-def test_the_shell_without_the_ops_lane_shows_it_too(ops_env):
-    from agentic_fx.activity import ActivityLog
-    from agentic_fx.commands import Commands
-    from agentic_fx.core.contracts import SystemClock
-    approval_id = _ordinary_without_evidence(ops_env)
-    shell = Commands(conn=ops_env.conn, state_store=ops_env.state, broker=None,
-                     trade_loop=None, activity=ActivityLog(ops_env.activity_path),
-                     log_dir=ops_env.root / "logs", clock=SystemClock(),
-                     plugins_root=ops_env.plugins_root, settings=ops_env.settings)
-    assert history_reasons.TEXT[history_reasons.EVIDENCE_INVALIDATED] in shell.dispatch(
-        f"approve {approval_id}")
-
-
-def test_an_unknown_history_reason_fails_loudly_in_the_shell(ops_env):
-    from agentic_fx.activity import ActivityLog
-    from agentic_fx.commands import Commands
-    from agentic_fx.core.contracts import SystemClock
-    shell = Commands(conn=ops_env.conn, state_store=ops_env.state, broker=None,
-                     trade_loop=None, activity=ActivityLog(ops_env.activity_path),
-                     log_dir=ops_env.root / "logs", clock=SystemClock(),
-                     plugins_root=ops_env.plugins_root, settings=ops_env.settings)
-    with pytest.raises(ValueError):
-        shell._approval_outcome_text(switch.ApprovalOutcome(
-            outcome=history_reasons.OUTCOME, name="x", status="pending", reason=None))
 
 
 # ---- ctl ---------------------------------------------------------------------------

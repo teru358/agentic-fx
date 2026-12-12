@@ -17,6 +17,7 @@ from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.config import load_settings
 from agentic_fx.loops import approval_facts
+from agentic_fx.plugin import switch
 from agentic_fx.store import approvals, candidate_archives
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
@@ -493,10 +494,15 @@ def test_decisions_do_not_use_the_display_path(
     monkeypatch.setattr(approval_facts, "validate_parent_facts", boom)
     monkeypatch.setattr(approval_facts, "display_text", boom)
 
-    out = cmds.dispatch(f"{decision.split()[0]} {approval_id} "
-                        + " ".join(decision.split()[1:]))
+    if decision == "approve":
+        switch.approve_candidate(
+            conn, approval_id, decided_by="api:approver", now=NOW,
+            plugins_root=cmds.plugins_root, settings=cmds.settings, activity=cmds.activity)
+    else:
+        switch.reject_candidate(
+            conn, approval_id, decided_by="api:approver", reason="because", now=NOW,
+            plugins_root=cmds.plugins_root, activity=cmds.activity)
 
-    assert "エラー" not in out
     status = conn.execute("SELECT status FROM approval_requests WHERE id=?",
                           (approval_id,)).fetchone()["status"]
     assert status == expected
@@ -510,20 +516,11 @@ def test_decision_succeeds_on_corrupt_payload(tmp_path):
     payload = {"name": "sma_cross", "parent_facts": "[[", "agent_claims": 5,
                "in_sample": [None], "holdout": "x"}
     approval_id = approvals.create(conn, kind="plugin", payload=payload, now=NOW)
-    cmds.dispatch(f"reject {approval_id} because")
+    switch.reject_candidate(
+        conn, approval_id, decided_by="api:approver", reason="because", now=NOW,
+        plugins_root=cmds.plugins_root, activity=cmds.activity)
     assert conn.execute("SELECT status FROM approval_requests WHERE id=?",
                         (approval_id,)).fetchone()["status"] == "rejected"
-
-
-@pytest.mark.parametrize("command", ["approve {id}", "reject {id} because"])
-def test_live_trade_kind_is_refused_by_the_shell_and_stays_pending(tmp_path, command):
-    conn, cmds = _commands(tmp_path)
-    approval_id = approvals.create(conn, kind="live_trade", payload={}, now=NOW)
-    out = cmds.dispatch(command.format(id=approval_id))
-    assert "plugin 以外の kind" in out
-    row = conn.execute("SELECT status FROM approval_requests WHERE id=?",
-                       (approval_id,)).fetchone()
-    assert row["status"] == "pending"
 
 
 # ---- 壊れた保存形式の細部と欄ごとの上限 ----

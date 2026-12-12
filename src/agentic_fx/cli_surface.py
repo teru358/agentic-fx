@@ -58,7 +58,6 @@ class CommandRecord:
     definition: str
     aliases: tuple[str, ...]
     shell: bool
-    classified: bool
     implemented: bool
     exposed: bool
     planned: bool
@@ -106,7 +105,7 @@ def _record(group: Group | None, lane: Lane, command: str, usage: str, label: La
             confirm: bool = False, approver: bool = False, scope: str | None = None,
             endpoint_code: str | None = None, daemon_required: bool = False,
             condition: str | None = None, aliases: tuple[str, ...] = (), shell: bool = False,
-            classified: bool = True, implemented: bool = True, exposed: bool = False,
+            implemented: bool = True, exposed: bool = False,
             planned: bool = False, deprecated_since: str | None = None,
             remove_in: str | None = None, ctl_text: str | None = None, ctl_fold: str = "",
             ctl_note: str | None = None, overview_term: str | None = None, overview: bool = True,
@@ -130,7 +129,6 @@ def _record(group: Group | None, lane: Lane, command: str, usage: str, label: La
         definition=definition,
         aliases=aliases,
         shell=shell,
-        classified=classified,
         implemented=implemented,
         exposed=exposed,
         planned=planned,
@@ -153,6 +151,9 @@ class ShellLifecycle:
     remove_in: str
 
 
+SHELL_DECISION_NOTE = (
+    "承認・却下・再試行・保護の回復は、操作 API が動いていれば別の端末で "
+    "`afx ctl --as approver <操作>`。終了は Ctrl-C (停止中は建玉の保護も止まります)")
 SHELL_LIFECYCLE = ShellLifecycle(deprecated_since="0.2.0", remove_in="1.0.0")
 
 
@@ -353,38 +354,30 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             scope="approvals.detail", endpoint_code="approval_detail", daemon_required=True, exposed=True,
             daily_help=DailyHelp(2, "approval show <id>")),
     _record(Group.PLUGIN, Lane.CTL, "ctl approve", "afx ctl approve <id>", Label.CHANGE,
-            "承認申請を承認する", "ops/client.py", shell_usage="approve <id>", shell=True,
-            confirm=True, approver=True, scope="decide", endpoint_code="approve", daemon_required=True, exposed=True,
+            "承認申請を承認する", "ops/client.py", confirm=True, approver=True, scope="decide", endpoint_code="approve", daemon_required=True, exposed=True,
             daily_help=DailyHelp(3, "afx ctl --as approver approve <id>")),
     _record(Group.PLUGIN, Lane.CTL, "ctl reject", "afx ctl reject <id> [reason]", Label.CHANGE,
-            "承認申請を却下する", "ops/client.py", shell_usage="reject <id> [理由]", shell=True,
-            ctl_text="reject <id> [理由]", ctl_fold="join",
+            "承認申請を却下する", "ops/client.py", ctl_text="reject <id> [理由]", ctl_fold="join",
             confirm=True, approver=True, scope="decide", endpoint_code="reject", daemon_required=True, exposed=True,
             daily_help=DailyHelp(3, "afx ctl --as approver reject <id>")),
     _record(Group.PLUGIN, Lane.CTL, "ctl approval retry", "afx ctl approval retry <id>", Label.CHANGE,
-            "承認手順を再試行する", "ops/client.py", shell_usage="approval retry <id>", shell=True,
-            ctl_fold="join",
+            "承認手順を再試行する", "ops/client.py", ctl_fold="join",
             confirm=True, approver=True, scope="decide", endpoint_code="retry", daemon_required=True, exposed=True),
 
     _record(Group.RECOVERY, Lane.CTL, "ctl killswitch reset", "afx ctl killswitch reset", Label.READ,
-            "kill switch の世代を表示する (paper 以外の broker のみ)", "ops/client.py", shell_usage="killswitch reset", shell=True,
+            "kill switch の世代を表示する (paper 以外の broker のみ)", "ops/client.py",
             ctl_note=KILL_SWITCH_CTL_NOTE,
             scope="status.read", endpoint_code="status", daemon_required=True, exposed=True),
     _record(Group.RECOVERY, Lane.CTL, "ctl killswitch reset",
             "afx ctl killswitch reset <generation>", Label.CHANGE, "kill switch を解除する (paper 以外の broker のみ)",
-            "ops/client.py", shell_usage="killswitch reset <世代>", shell=True,
+            "ops/client.py",
             ctl_text="killswitch reset <世代>", ctl_note=KILL_SWITCH_CTL_NOTE, confirm=True,
             approver=True, scope="local_guard", endpoint_code="killswitch_reset", daemon_required=True, exposed=True),
     _record(Group.RECOVERY, Lane.CTL, "ctl data resume", "afx ctl data resume [--acknowledge]",
             Label.CHANGE, "価格源の手動復帰を要求する", "ops/client.py",
-            shell_usage="data resume [--acknowledge]", shell=True, overview_term="data resume", confirm=True, approver=True,
+            overview_term="data resume", confirm=True, approver=True,
             scope="local_guard", endpoint_code="data_resume", daemon_required=True, exposed=True,
             daily_help=DailyHelp(8, "afx ctl --as approver data resume")),
-
-    _record(None, Lane.CTL, "stop", "afx stop", Label.CHANGE, "daemon を graceful shutdown する",
-            "commands.py", shell_usage="stop", shell=True, classified=False,
-            deprecated_since=SHELL_LIFECYCLE.deprecated_since,
-            remove_in=SHELL_LIFECYCLE.remove_in, exposed=True),
 )
 
 
@@ -446,9 +439,9 @@ def _validate_records(records: tuple[CommandRecord, ...]) -> None:
             raise ValueError(f"exposed record is not implemented: {record.usage}")
         if record.planned and record.exposed:
             raise ValueError(f"planned record is exposed: {record.usage}")
-        if record.classified != (record.group is not None):
-            raise ValueError(f"classification does not match group: {record.usage}")
-        if record.group is not None and record.group_order != tuple(Group).index(record.group) + 1:
+        if record.group is None:
+            raise ValueError(f"record has no group: {record.usage}")
+        if record.group_order != tuple(Group).index(record.group) + 1:
             raise ValueError(f"wrong group order: {record.usage}")
         if record.daily_help is not None:
             if not 1 <= record.daily_help.line <= len(DAILY_HELP_PURPOSES):
@@ -796,6 +789,7 @@ class SurfaceRenderer:
             if canonical is not None and canonical.shell_usage is not None:
                 suffix = alias.usage.removeprefix("afx ctl ").removeprefix("improve add")
                 lines.append(f"  improve add{suffix}  旧名 ({canonical.shell_usage})")
+        lines.append(SHELL_DECISION_NOTE)
         lifecycle = self._shell_lifecycle
         lines.append(f"廃止予定: 対話 shell は {lifecycle.deprecated_since} で deprecated。"
                      f"{lifecycle.remove_in} で削除予定。afx ctl を使用してください。")

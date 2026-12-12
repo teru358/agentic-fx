@@ -21,10 +21,12 @@ def _run(lines):
     return cmds, stop, outputs
 
 
-def test_stop_sets_event():
-    cmds, stop, _ = _run(["stop"])
-    assert stop.is_set()
-    cmds.dispatch.assert_not_called()
+def test_stop_is_an_ordinary_word_passed_to_dispatch():
+    """シェルに終了の命令は無い。`stop` も他の語と同じく dispatch へ渡り、入力を閉じるまで続く。"""
+    cmds, stop, outputs = _run(["stop", "status"])
+    assert [c.args for c in cmds.dispatch.call_args_list] == [("stop",), ("status",)]
+    assert outputs == ["OK", "OK"]
+    assert stop.is_set()  # 入力の終わり (EOF) で立つ
 
 
 def test_eof_sets_event():
@@ -33,13 +35,13 @@ def test_eof_sets_event():
 
 
 def test_commands_dispatched_and_printed():
-    cmds, _, outputs = _run(["status", "stop"])
+    cmds, _, outputs = _run(["status"])
     cmds.dispatch.assert_called_once_with("status")
     assert outputs == ["OK"]
 
 
 def test_empty_line_ignored():
-    cmds, _, _ = _run(["", "  ", "stop"])
+    cmds, _, _ = _run(["", "  "])
     cmds.dispatch.assert_not_called()
 
 

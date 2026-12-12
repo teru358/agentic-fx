@@ -74,7 +74,9 @@ def _seed(conn, state, generation, ts):
 
 
 def _sweep(rig, after=None):
-    return rig.service.emit_pending_guard_notices(after=after)
+    """lane の中で guard sweep を 1 回回し、出した event の数を返す (API の reset と同じ関数)。"""
+    with rig.service._ops_lane(rig.service._deadline(None)):
+        return rig.service._guard_notices_in_lane(after)
 
 
 def _latch(rig):
@@ -195,7 +197,7 @@ def test_relatch_right_after_reset_emits_released_n_then_latched_n_plus_1(rig):
 
 
 def test_wrapper_after_state_is_swept_before_the_current_state(rig):
-    """shell の経路: 解除後の state (after) を先に、次世代の現 state を後に処理する。"""
+    """reset の経路: 解除後の state (after) を先に、次世代の現 state を後に処理する。"""
     _latch(rig)
     _seed(rig.conn, "latched", 1, T0)
     cleared = _clear(rig)
@@ -504,9 +506,10 @@ def _reenter_from_reset(rig, call):
     return seen, response
 
 
-def test_wrapper_called_from_a_lane_holder_is_refused_at_once(rig):
+def test_the_guard_sweep_called_from_a_lane_holder_is_refused_at_once(rig):
     _latch(rig)
-    seen, response = _reenter_from_reset(rig, rig.service.emit_pending_guard_notices)
+    seen, response = _reenter_from_reset(
+        rig, lambda: rig.service.emit_pending_notices(improve_enabled=False))
     assert isinstance(seen["exc"], GuardLaneReentry)
     assert seen["exc"].code == "guard_lane_reentry" and str(seen["exc"]) == "guard_lane_reentry"
     assert seen["calls"] == (0, 0)  # 取得も sleep も deadline 待ちもしない
@@ -528,7 +531,7 @@ def test_other_lane_entries_are_refused_by_the_shared_check(rig, call):
     assert response == {"latched": False, "generation": 1}
 
 
-def test_ownership_clears_after_an_exception_and_a_later_wrapper_works(rig):
+def test_ownership_clears_after_an_exception_and_a_later_sweep_works(rig):
     _latch(rig)
     real = rig.state.reset_kill_switch
 
@@ -576,7 +579,8 @@ def test_other_thread_contention_still_waits_and_times_out_normally(rig):
     try:
         spy = _Spy(rig.service)
         with pytest.raises(OpsError) as raised:
-            rig.service.emit_pending_guard_notices(deadline=rig.service._monotonic() + 0.2)
+            with rig.service._ops_lane(rig.service._deadline(rig.service._monotonic() + 0.2)):
+                pass
         assert raised.value.code is ErrorCode.REQUEST_TIMEOUT
         assert spy.acquire == 1 and spy.sleep >= 1  # 従来どおり待った
     finally:
@@ -765,68 +769,6 @@ def test_every_guard_event_literal_lives_in_events_or_service():
     assert hits <= {"events.py", "service.py"}
 
 
-# ------------------------------------------------------------------ shell の前 sweep
-
-class _Recorder:
-    """公開 wrapper を実 service へ委譲しつつ、呼出し時点の state と event を記録する。"""
-
-    record_only = False
-
-    def __init__(self, rig, error=None) -> None:
-        self.rig = rig
-        self.error = error
-        self.calls = []
-
-    def emit_pending_guard_notices(self, after=None, **kwargs):
-        self.calls.append((after, self.rig.state.load().kill_switch_latched,
-                           _events(self.rig.conn)))
-        if self.error is not None:
-            raise self.error
-        return self.rig.service.emit_pending_guard_notices(after=after, **kwargs)
-
-
-def _shell(rig, recorder=None):
-    from unittest.mock import MagicMock
-    from agentic_fx.commands import Commands
-    cmds = Commands(conn=rig.conn, state_store=rig.state, broker=MagicMock(),
-                    trade_loop=MagicMock(), activity=ActivityLog(rig.env.activity_path),
-                    log_dir=rig.env.root / "logs", clock=rig.clock)
-    cmds.ops_service = recorder if recorder is not None else rig.service
-    return cmds
-
-
-def test_shell_reset_before_the_first_tick_emits_latched_then_released(rig):
-    _latch(rig)
-    rec = _Recorder(rig)
-    out = _shell(rig, rec).dispatch("killswitch reset 1")
-    assert out == "kill switch ラッチを解除しました\nDD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。"
-    assert _events(rig.conn) == [("latched", 1), ("released", 1)]
-    (before_after, before_latched, before_events), (post_after, _, _) = rec.calls
-    assert before_after is None and before_latched is True and before_events == []
-    assert post_after is not None and post_after.kill_switch_latched is False
-
-
-def test_shell_reset_survives_a_failing_before_call(rig, caplog):
-    plain = _shell(rig)
-    _latch(rig)
-    base_out = plain.dispatch("killswitch reset 1")
-    base_acts = rig.env.activity_path.read_text()
-    rig.env.activity_path.write_text("")
-    _latch(rig)
-    rec = _Recorder(rig, OpsError(ErrorCode.REQUEST_TIMEOUT))
-    with caplog.at_level(logging.WARNING):
-        out = _shell(rig, rec).dispatch("killswitch reset 2")
-    assert out == base_out == "kill switch ラッチを解除しました\nDD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。"
-    assert rig.state.load().kill_switch_latched is False
-    new_acts = rig.env.activity_path.read_text()
-    def _reset_lines(text):
-        return [l.split(" ", 2)[-1].replace("gen=2", "gen=1") for l in text.splitlines()
-                if "kill_switch_reset" in l]
-    assert _reset_lines(new_acts) == _reset_lines(base_acts) != []
-    assert len(rec.calls) == 2
-    assert _warnings(caplog, "guard_notice_deferred") == ["guard_notice_deferred"]
-
-
 @pytest.mark.parametrize("code", [ErrorCode.REQUEST_TIMEOUT, ErrorCode.UNAVAILABLE])
 def test_startup_lane_failure_logs_and_next_tick_retries(rig, caplog, monkeypatch, code):
     _latch(rig)
@@ -860,15 +802,4 @@ def test_api_sweep_failures_are_aggregated(rig, caplog, monkeypatch, failures):
     with caplog.at_level(logging.WARNING):
         rig.service.reset_kill_switch(APPROVER, 1)
     assert len(calls) == 3
-    assert _warnings(caplog, "guard_notice_deferred") == ["guard_notice_deferred"]
-
-
-def test_shell_aggregates_failures_swallowed_by_real_wrapper(rig, caplog, monkeypatch):
-    _latch(rig)
-    def busy(conn, state):
-        raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(service_mod, "plan_kill_switch_notice", busy)
-    with caplog.at_level(logging.WARNING):
-        result = _shell(rig, _Recorder(rig)).dispatch("killswitch reset 1")
-    assert result == "kill switch ラッチを解除しました\nDD が閾値以上のままなら、次の新規判断で kill switch が再びラッチします。"
     assert _warnings(caplog, "guard_notice_deferred") == ["guard_notice_deferred"]

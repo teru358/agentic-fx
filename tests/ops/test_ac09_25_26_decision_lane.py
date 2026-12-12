@@ -74,34 +74,59 @@ def test_approval_succeeds_and_emits_event_without_kind_when_kind_read_is_locked
     assert json.loads(event["fields_json"])["plugin_kind"] is None
 
 
-def test_ac9_shell_and_api_share_the_decision_lane(ops_env):
+def test_a_decision_reports_the_outcome_it_made_not_a_later_decision_by_another(
+        ops_env, monkeypatch):
+    """lock を抜けた後に別の経路が同じ承認を approved にしても、job の結果は自分の呼出しが
+    lock 内で確定した outcome のまま (決定を読み直して自分の結果にしない)。"""
+    import shutil
+    from agentic_fx.plugin import switch
+    from agentic_fx.store import approvals
+
     service = ops_env.service()
-    shell = _shell(ops_env, service)
     approval_id = ops_env.make_plugin_approval()
-    release = hold_plugin_lock(ops_env.plugins_root, "sma")
-    try:
-        api = service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
-        text = shell.dispatch(f"approve {approval_id}")
-    finally:
-        release()
-    assert "エラー: decision_in_progress" == text
-    assert wait_job(service, api["job_id"])["state"] == "done"
-    assert shell.dispatch(f"approve {approval_id}") == "その approval は決定済みです"
-    assert ops_env.approval(approval_id)["decided_by"] == "api:approver"
-    assert _decision_count(ops_env, approval_id) == 1
+    shutil.rmtree(ops_env.plugins_root / "_staging" / "1" / "sma")
+    real = switch.approve_candidate
+
+    def then_competitor(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        approvals.apply_decision(ops_env.conn, approval_id, "approved",
+                                 decided_by="competitor", now=ops_env.wall(), commit=True)
+        return outcome
+
+    monkeypatch.setattr(switch, "approve_candidate", then_competitor)
+    reply = service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
+    job = wait_job(service, reply["job_id"])
+
+    assert job["state"] == "failed"
+    assert job["result"]["outcome"] == "still_pending"
+    assert job["result"]["status"] == "pending"
+    assert ops_env.approval(approval_id)["decided_by"] == "competitor"
 
 
-def test_ac9_shell_decision_via_lane_keeps_texts_and_decided_by(ops_env):
-    service = ops_env.service()
+@pytest.mark.parametrize("form", [
+    "approve {aid}", "reject {aid} 理由", "approval retry {aid}", "killswitch reset {gen}",
+    "data resume --acknowledge", "stop"])
+def test_the_shell_cannot_reach_the_decision_lane_or_the_guard_functions(ops_env, form):
+    """ops を注入した shell でも、決定と保護の回復の語は help を返すだけで、
+    ops の監査・承認行・journal・状態・activity は変わらない。"""
+    from agentic_fx.cli_surface import render_shell_help
+    service = ops_env.service(data_resume=lambda ack: {})
     shell = _shell(ops_env, service)
     approval_id = ops_env.make_plugin_approval()
-    text = shell.dispatch(f"approve {approval_id}")
-    assert text.startswith(f"approval #{approval_id} approved: ")
-    row = ops_env.approval(approval_id)
-    assert (row["status"], row["decided_by"]) == ("approved", "shell")
-    other = ops_env.make_plugin_approval(name="ema", mission_id=2)
-    assert shell.dispatch(f"reject {other} 理由") == f"approval #{other} rejected"
-    assert ops_env.approval(other)["decided_by"] == "shell"
+    ops_env.state.update(kill_switch_latched=True)
+    generation = ops_env.state.load().kill_switch_generation
+
+    def snapshot():
+        return ([tuple(r) for r in ops_env.conn.execute("SELECT * FROM approval_requests")],
+                [tuple(r) for r in ops_env.conn.execute("SELECT * FROM plugin_switch_journal")],
+                [tuple(r) for r in ops_env.conn.execute("SELECT * FROM ops_requests")],
+                ops_env.state.load(),
+                ops_env.activity_path.read_text() if ops_env.activity_path.exists() else "")
+
+    before = snapshot()
+    assert shell.dispatch(form.format(aid=approval_id, gen=generation)) == render_shell_help()
+    assert snapshot() == before
+    assert service.jobs._jobs == {}
 
 
 def test_ac25_sync_failures_create_no_job(ops_env):
@@ -231,16 +256,6 @@ def test_shell_through_the_lane_keeps_the_legacy_backlog_and_reflect_texts(ops_e
                                 "WHERE order_id IN (?,?)", tuple(closed)).fetchone()["n"] == 0
     assert sorted(_shell_routes(ops_env)) == ["POST /v1/backlog/{id}/reject",
                                               "POST /v1/reflections/{order_id}/retry"]
-
-
-def test_shell_approval_retry_goes_through_the_lane_with_the_legacy_text(ops_env):
-    service = ops_env.service()
-    lane = _shell(ops_env, service)
-    approval_id = ops_env.make_plugin_approval()
-    text = lane.dispatch(f"approval retry {approval_id}")
-    assert text.startswith(f"approval #{approval_id} を再試行しました: ")
-    assert _shell_routes(ops_env) == ["POST /v1/approvals/{id}/retry"]
-    assert ops_env.approval(approval_id)["decided_by"] == "shell"
 
 
 def test_shell_policy_backlog_and_improve_go_through_the_lane(ops_env):

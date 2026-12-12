@@ -983,6 +983,70 @@ def test_retry_that_did_not_finish_says_the_retry_did_not_complete(tmp_path):
     assert "承認され" not in caught.value.message
 
 
+class _TypesTheId:
+    """承認の確認で approval id をそのまま打つ端末。"""
+
+    def ask(self, _prompt):
+        return "7"
+
+    def yes(self, _prompt):
+        return True
+
+
+_BLOCKED_SENTENCES = {
+    "foreign_waiting": ("live が別の操作で変えられているため自動では収束しません。"
+                        "plugins/{name} の状態を確認してください"),
+    "legacy_plain_present": ("plugins/{name} が旧式のディレクトリのままです。"
+                             "先に `afx plugin retire {name}` が要ります"),
+}
+
+
+@pytest.mark.parametrize("kind", ["approve", "retry"])
+@pytest.mark.parametrize("outcome", sorted(_BLOCKED_SENTENCES))
+def test_a_blocked_decision_says_the_cause_and_the_next_step_with_the_plugin_name(
+        tmp_path, kind, outcome):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"status": "pending", "outcome": outcome}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    operation = runner._op_approve if kind == "approve" else runner._op_retry
+    with pytest.raises(client.ClientError) as caught:
+        operation(7, terminal=_TypesTheId())
+    message = caught.value.message
+    assert f"outcome={outcome}" in message
+    assert _BLOCKED_SENTENCES[outcome].format(name="sma_cross") in message
+
+
+@pytest.mark.parametrize("outcome", sorted(_BLOCKED_SENTENCES))
+def test_a_blocked_decision_without_a_name_in_the_detail_shows_a_placeholder(tmp_path, outcome):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"status": "pending", "outcome": outcome}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    with pytest.raises(client.ClientError) as caught:
+        runner._op_retry(7, terminal=_TypesTheId())
+    assert _BLOCKED_SENTENCES[outcome].format(name="<name>") in caught.value.message
+
+
+def test_a_decision_stopped_for_another_reason_gets_no_extra_sentence(tmp_path):
+    detail = {"id": 7, "kind": "plugin", "status": "pending", "payload_sha256": "ab" * 32,
+              "change": {"name": "sma_cross"}}
+    job = {"id": JOB, "state": "failed", "result_code": "invalid_state",
+           "result": {"status": "pending", "outcome": "still_pending"}}
+    api = _StubApi(tmp_path, [_ok(detail), _ok({"job_id": JOB, "state": "queued"}), _ok(job)],
+                   principal=Principal.APPROVER)
+    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
+    with pytest.raises(client.ClientError) as caught:
+        runner._op_approve(7, terminal=_TypesTheId())
+    assert "afx plugin retire" not in caught.value.message
+    assert "確認してください" not in caught.value.message
+
+
 @pytest.mark.parametrize("outcome,approved", [("deployed", True),
                                               ("deployed_after_rollback", True),
                                               ("invalidated", False)])

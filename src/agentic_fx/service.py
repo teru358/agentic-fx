@@ -2992,6 +2992,10 @@ def _run_econ_capacity_measurer(app: App, stop_event: threading.Event) -> None:
         _log.exception("econ capacity measurer stopped")
 
 
+STOPPING_NOTICE = ("停止しています (実行中の処理を片付けています。"
+                   "待てないときは Ctrl-\\。後始末を飛ばします)")
+
+
 def run_service(root: Path, *, daemon: bool = False,
                _stop_event: threading.Event | None = None) -> int:
     """`_stop_event` はテスト用のシーム (fix round 1 F4)。省略時は内部で
@@ -3051,6 +3055,13 @@ def run_service(root: Path, *, daemon: bool = False,
         print(f"afx: {exc.code}: {exc}", file=sys.stderr)
         # marker 欠落は手で直すまで直らないので、専用の終了コードで再起動を止める。
         return time_cutover.EXIT_MARKER_MISSING if exc.code == time_cutover.MARKER_MISSING else 1
+
+    # 停止要求のシグナルは build_app の成功の直後 (起動画面・診断 thread・各 thread より前) に
+    # 登録する。後ろにあると、その間に届いた SIGTERM は即時終了、SIGINT は KeyboardInterrupt
+    # になり、停止処理 (停止・join・close・記録) を飛ばしてしまう。SIGINT は daemon でも
+    # 対話でも同じく停止要求で、停止処理の途中の 2 回目は無視して後始末を最後まで行う。
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
 
     warning = Policy(directives_path(root)).size_warning()
     if warning:
@@ -3131,14 +3142,6 @@ def run_service(root: Path, *, daemon: bool = False,
                 _log.exception("watchdog tick failed")
             stop_event.wait(30)
 
-    # F2 (fix round 1): シグナルハンドラはスレッド起動より**前**に登録する。
-    # 以前はスレッド起動後に登録しており、その間に SIGTERM が届くとデフォルト
-    # 動作 (即時終了) で graceful shutdown 経路を経ずにプロセスが死ぬ窓が
-    # あった。
-    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
-    if daemon:
-        signal.signal(signal.SIGINT, lambda *_: stop_event.set())
-
     app.supervisor.start()
     # **起動順に依存しない。** 監視側は `_thread_has_died` (ident で
     # 起動前/死亡後を区別) を使うため、どちらを先に起動しても
@@ -3200,6 +3203,7 @@ def run_service(root: Path, *, daemon: bool = False,
             run_shell(app.commands, stop_event)
             if stop_event.is_set() and app.fatal_reason is not None:
                 print("警告: システムスレッドの異常を検出したため停止します。")
+            print(STOPPING_NOTICE, flush=True)
     finally:
         # F2: 待機部で想定外の例外 (KeyboardInterrupt 含む) が起きても、
         # shutdown 手順 (stop・join・close・記録) は必ず実行する。ここでは

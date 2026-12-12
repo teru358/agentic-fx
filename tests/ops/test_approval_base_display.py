@@ -132,30 +132,6 @@ def test_the_shell_detail_shows_no_warning_when_the_base_matches(ops_env, two_ca
     assert "土台" not in text
 
 
-def test_the_shell_approve_says_why_it_was_not_deployed(ops_env, two_candidates):
-    first, second = two_candidates
-    _deploy(ops_env, first)
-
-    text = _shell(ops_env, ops_env.service()).dispatch(f"approve {second}")
-
-    assert TEXT in text
-    assert "既に決着" not in text
-
-
-def test_the_shell_without_the_ops_lane_says_it_too(ops_env, two_candidates):
-    from agentic_fx.activity import ActivityLog
-    from agentic_fx.commands import Commands
-    from agentic_fx.core.contracts import SystemClock
-    first, second = two_candidates
-    _deploy(ops_env, first)
-    shell = Commands(conn=ops_env.conn, state_store=ops_env.state, broker=None,
-                     trade_loop=None, activity=ActivityLog(ops_env.activity_path),
-                     log_dir=ops_env.root / "logs", clock=SystemClock(),
-                     plugins_root=ops_env.plugins_root, settings=ops_env.settings)
-
-    assert TEXT in shell.dispatch(f"approve {second}")
-
-
 def test_the_ctl_approve_says_why_it_was_not_deployed(tmp_path):
     api = _StubApi(tmp_path, [_ok({"job_id": JOB, "state": "queued"}),
                               _ok({"id": JOB, "state": "done", "result": {

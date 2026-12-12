@@ -202,13 +202,13 @@ def test_a_failed_latest_read_does_not_emit_a_duplicate_after_it_recovers(rig, m
     assert _codes(rig.conn) == ["failed"]
 
 
-def test_status_reads_and_shell_sweeps_do_not_add_events(rig):
+def test_status_reads_and_repeated_sweeps_do_not_add_events(rig):
     rig.health.observe()
     _break(rig)
     _sweep(rig)
     for _ in range(3):
         rig.service.status(Principal.OPS_WEB)
-        rig.service.emit_pending_guard_notices()
+        _sweep(rig)
     assert _codes(rig.conn) == ["failed"]
     assert rig.health.value == "missing"
 

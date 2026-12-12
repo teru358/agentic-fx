@@ -1,4 +1,4 @@
-"""Deciding a re-evaluation request through the ops decision lane and the shell."""
+"""Deciding a re-evaluation request through the ops decision lane (the shell only shows details)."""
 from __future__ import annotations
 
 import json
@@ -119,6 +119,8 @@ def test_approve_through_the_lane_reports_the_confirmation(fx, ops_env):
     assert (fields["state"], fields["decision_code"], fields["candidate_origin"]) == (
         "approved", "approve", "reevaluation")
     assert "deploy_phase" not in fields
+    events = _activity_events(ops_env)
+    assert "reevaluation_approved" in events and "approved" not in events
 
 
 def test_reject_through_the_lane_stops_the_deployment(fx, ops_env):
@@ -131,6 +133,8 @@ def test_reject_through_the_lane_stops_the_deployment(fx, ops_env):
     (_, fields), = fx.events()
     assert (fields["state"], fields["decision_code"], fields["deploy_phase"],
             fields["candidate_origin"]) == ("rejected", "reject", "done", "reevaluation")
+    events = _activity_events(ops_env)
+    assert "reevaluation_rejected" in events and "rejected" not in events
 
 
 @pytest.mark.parametrize("phase", ["needs_retry", "foreign"])
@@ -166,6 +170,8 @@ def test_a_stale_request_ends_as_invalidated_for_both_decisions(fx, ops_env, kin
     (_, fields), = fx.events()
     assert fields["state"] == "invalidated" and fields["candidate_origin"] == "reevaluation"
     assert "deploy_phase" not in fields
+    events = _activity_events(ops_env)
+    assert "reevaluation_invalidated" in events and "rejected" not in events
 
 
 @pytest.mark.parametrize("kind", ["approve", "reject"])
@@ -195,13 +201,6 @@ def test_retry_through_the_lane_is_refused_and_changes_nothing(fx, ops_env):
     assert after == before
 
 
-def test_retry_through_the_shell_is_refused_and_changes_nothing(fx, ops_env):
-    shell = _shell(ops_env, ops_env.service())
-    text = shell.dispatch(f"approval retry {fx.approval_id}")
-    assert "reevaluation_retry_unsupported" in text
-    assert fx.row()["status"] == "pending" and fx.live() == fx.target
-
-
 def test_an_ordinary_reject_that_returns_false_is_still_invalid_state(ops_env, monkeypatch):
     service = ops_env.service()
     approval_id = ops_env.make_plugin_approval()
@@ -220,54 +219,6 @@ def test_an_ordinary_reject_still_reports_rejected_without_a_deploy_phase(ops_en
              ops_env.conn.execute("SELECT code, fields_json FROM ops_events")]
              if c == "approval_state_changed"][-1]
     assert "candidate_origin" not in event and "deploy_phase" not in event
-
-
-@pytest.mark.parametrize("phase, expected", [
-    ("done", "却下し、配備を停止しました"),
-    ("needs_retry", "symlink を外せていません"),
-    ("foreign", "外していません。確認してください"),
-])
-def test_shell_reject_text_and_activity_follow_the_result(fx, ops_env, monkeypatch, phase,
-                                                          expected):
-    if phase == "needs_retry":
-        real = os.unlink
-        monkeypatch.setattr(os, "unlink", lambda p, *a, **k: (_ for _ in ()).throw(
-            OSError("denied")) if os.path.basename(str(p)) == NAME else real(p, *a, **k))
-    elif phase == "foreign":
-        monkeypatch.setattr(deploy_ops, "live_matches_from", lambda *_a, **_k: False)
-    shell = _shell(ops_env, ops_env.service())
-    text = shell.dispatch(f"reject {fx.approval_id}")
-    assert expected in text
-    events = _activity_events(ops_env)
-    assert "reevaluation_rejected" in events and "rejected" not in events
-
-
-def test_shell_reject_of_a_stale_request_does_not_say_rejected(fx, ops_env):
-    fx.stale()
-    text = _shell(ops_env, ops_env.service()).dispatch(f"reject {fx.approval_id}")
-    assert "却下" not in text and "古いため無効" in text
-    events = _activity_events(ops_env)
-    assert "reevaluation_invalidated" in events and "rejected" not in events
-
-
-def test_shell_reject_without_the_ops_lane_follows_the_result_too(fx, ops_env):
-    from agentic_fx.activity import ActivityLog
-    commands = Commands(conn=ops_env.conn, state_store=ops_env.state, broker=None,
-                        trade_loop=None, activity=ActivityLog(ops_env.activity_path),
-                        log_dir=ops_env.root / "logs", clock=SystemClock(),
-                        plugins_root=ops_env.plugins_root, settings=ops_env.settings)
-    text = commands.dispatch(f"reject {fx.approval_id}")
-    assert "却下し、配備を停止しました" in text
-    assert fx.live() is None
-    events = _activity_events(ops_env)
-    assert "reevaluation_rejected" in events and "rejected" not in events
-
-
-def test_shell_approve_writes_the_confirmation_not_a_plain_approval(fx, ops_env):
-    text = _shell(ops_env, ops_env.service()).dispatch(f"approve {fx.approval_id}")
-    assert text.startswith(f"approval #{fx.approval_id} approved: ")
-    events = _activity_events(ops_env)
-    assert "reevaluation_approved" in events and "approved" not in events
 
 
 def test_the_approval_detail_reads_the_deployed_version_as_unchanged(fx, ops_env):

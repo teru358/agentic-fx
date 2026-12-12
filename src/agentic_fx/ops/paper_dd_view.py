@@ -63,7 +63,7 @@ _RECORD_ONLY_REFUSAL = ("paper の DD kill switch は記録のみです。取引
                         "解除や HWM の付け直しの操作は要りません")
 #: ctl が何も送らずに返す文 (preflight)。
 RECORD_ONLY_NOT_SENT = _RECORD_ONLY_REFUSAL + " (変更の要求は送っていません)"
-#: server が拒否した後の文 (ctl の写像)と shell の文。
+#: server が拒否した後の文 (ctl の写像)。
 RECORD_ONLY_UNCHANGED = _RECORD_ONLY_REFUSAL + " (何も変えていません)"
 _ACCOUNT_RECORD_WORDS = {"ok": "正常", "unverified": "確認待ち (起動後の口座確認待ち)",
                          "failed": "故障 (口座記録の故障。DD 記録を含む)"}

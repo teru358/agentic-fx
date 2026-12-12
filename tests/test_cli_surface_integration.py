@@ -258,7 +258,12 @@ def test_surface_publication_and_shell_help():
     assert "  backlog add <idea>  バックログへ課題を追加する" in shell_help
     assert "backlog list" not in shell_help
     assert "  improve add <idea>  旧名 (backlog add <idea>)" in shell_help
-    assert "  stop  daemon を graceful shutdown する" in shell_help
+    lines = shell_help.splitlines()
+    assert not any(line.strip().startswith("stop ") for line in lines)
+    for removed in ("approve <id>", "reject <id>", "approval retry <id>", "killswitch reset",
+                    "data resume"):
+        assert not any(line.strip().startswith(removed) for line in lines), removed
+    assert lines[-2] == cli_surface.SHELL_DECISION_NOTE
     assert shell_help.endswith(
         "廃止予定: 対話 shell は 0.2.0 で deprecated。1.0.0 で削除予定。afx ctl を使用してください。")
 
@@ -599,7 +604,6 @@ _CTL_GRAMMAR = {
     "afx ctl killswitch reset": (["killswitch", "reset"], "killswitch_show"),
     "afx ctl killswitch reset <generation>": (["killswitch", "reset", "7"], "killswitch_reset"),
     "afx ctl data resume [--acknowledge]": (["data", "resume"], "data_resume"),
-    "afx stop": (["stop"], "stop"),
 }
 
 

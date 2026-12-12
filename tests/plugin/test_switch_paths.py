@@ -2243,3 +2243,41 @@ def test_plugin_lock_is_not_reentrant_within_one_process(tmp_path):
                 fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
         finally:
             second.close()
+
+
+# 実測: approve は `_plugin_lock` まで届かない。その手前の `candidate_path` 正規形の検査
+# (lock を取る前に読む) が先に ValueError を投げる。reject は payload の name を検証せず
+# `_plugin_lock` を直接呼ぶので、そこで ValueError になる。
+@pytest.mark.parametrize("verb,expected", [
+    ("reject", "invalid plugin name for lock: 'Upper'"),
+    ("approve", "does not match the canonical form"),
+])
+def test_a_decision_on_a_noncanonical_payload_name_raises_and_decides_nothing(
+        tmp_path, verb, expected):
+    """非正規の名前を持つ payload は決定が成立せず、pending のまま残る。lock も作らない。"""
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    conn = db_store.connect(tmp_path / "agentic.db")
+    db_store.init_db(conn)
+    activity = ActivityLog(tmp_path / "logs" / "activity.log")
+    approval_id = approvals_store.create(
+        conn, kind="plugin",
+        payload={"name": "Upper", "content_hash": "h1", "artifact_hash": "a1",
+                 "candidate_origin": "staging",
+                 "candidate_path": "plugins/_staging/1/Upper"},
+        now=NOW)
+
+    with pytest.raises(ValueError, match=expected):
+        if verb == "reject":
+            switch.reject_candidate(
+                conn, approval_id, decided_by="api:approver", reason="no good",
+                now=NOW, plugins_root=plugins_dir, activity=activity)
+        else:
+            switch.approve_candidate(
+                conn, approval_id, decided_by="api:approver", now=NOW,
+                plugins_root=plugins_dir, settings=SETTINGS, activity=activity)
+
+    row = conn.execute("SELECT status FROM approval_requests WHERE id=?",
+                       (approval_id,)).fetchone()
+    assert row["status"] == "pending"
+    assert not (plugins_dir / ".locks").exists()

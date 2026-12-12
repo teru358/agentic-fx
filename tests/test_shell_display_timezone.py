@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from agentic_fx.activity import Category
+from agentic_fx.core import display_time
 
 from tests.test_commands import (
     NOW, SETTINGS, _LatchBroker, _commands, _commands_with_outage, _pending_plugin_approval, _stall)
@@ -88,11 +89,10 @@ def test_approval_list_and_detail_times_are_converted(tmp_path):
 
 
 def test_the_kill_switch_reset_activity_body_is_a_utc_token_in_every_zone(tmp_path):
-    _, state, activity, cmds = _commands(tmp_path, _LatchBroker)
+    _, _, activity, cmds = _commands(tmp_path, _LatchBroker)
     _tokyo(cmds)
-    state.update(kill_switch_latched=True)
-    state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")
-    cmds.dispatch(f"killswitch reset {state.load().kill_switch_generation}")
+    # 書き手は無くなったが、過去の activity の換算に builder と表が要る。
+    activity.write(*display_time.kill_switch_reset(1, "2026-07-22T03:04:05+00:00"))
     stored = [line for line in activity.tail(10, Category.SYSTEM) if "kill_switch_reset" in line]
     assert "latched_at=2026-07-22T03:04:05Z" in stored[0]
     shown = [line for line in cmds.dispatch("activity 10 system").splitlines()

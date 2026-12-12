@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import json
-from contextvars import ContextVar
-import logging
 import math
 import sqlite3
 import uuid
@@ -13,8 +11,6 @@ from pathlib import Path
 from agentic_fx._safe_error import one_line_error, safe_error_text
 from agentic_fx import metric_words
 from agentic_fx.activity import ActivityLog, Category
-from agentic_fx.core.kill_switch_words import KILL_SWITCH_RESET_WARNING
-from agentic_fx.core import display_time
 from agentic_fx.core.display_time import (
     convert_activity_line, convert_log_line, convert_or_raw, display_header,
     effective_tz_name)
@@ -28,18 +24,14 @@ from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, dd_policy_for
 from agentic_fx.cli_surface import render_shell_help
 from agentic_fx.datafeed.outage import format_unprocessed_positions
-from agentic_fx.datafeed.resume_reply import resume_reply
 from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.store import (approvals, backlog, candidate_archives,
                               missions, orders, reflection_attempts,
                               reflections)
-from agentic_fx.store.approvals import AlreadyDecidedError, ApprovalNotFoundError
-from agentic_fx.store.state import (
-    GenerationMismatch, NotLatched, ResetNotApplied, StateStore, StateUncertain)
+from agentic_fx.store.state import StateStore
 from agentic_fx.loops import econ_signal_report
 from agentic_fx.ops import base_view, reevaluation_view
-from agentic_fx.plugin import base_identity, history_reasons
 from agentic_fx.ops.contracts import ErrorCode, OpsError, ShellCaller
 from agentic_fx.policy_projection import (
     POLICY_TEXT_LIMIT, MigrationRecordUnknown, ProjectionReconcileBlocked, insert_policy,
@@ -48,10 +40,6 @@ from agentic_fx.policy_projection import (
 POLICY_WRITE_ERRORS = (sqlite3.Error, OSError, ValueError, ProjectionReconcileBlocked,
                        MigrationRecordUnknown)
 
-_log = logging.getLogger(__name__)
-_notice_failures = ContextVar("shell_guard_notice_failures", default=None)
-
-_APPROVED_OUTCOMES = ("deployed", "deployed_after_rollback", "reevaluation_confirmed")
 
 class PolicyFileNotReflected(RuntimeError):
     """A committed policy record could not be reflected to its file."""
@@ -111,17 +99,13 @@ class Commands:
         self.health_latch = health_latch or HealthLatch()
         self.improve_supervisor = improve_supervisor
         self._policy_path = policy_path
-        # プラン10 Task11e/11g: `approval retry <id>` シェルコマンド、および
-        # kind="plugin" の approve/reject を switch.py (plugin flock 経由)
-        # へ振り分けるために必要 (B-1 是正)。
+        # 承認の詳細表示 (`approval <id>`) が plugin の状態と設定を読むために使う。
         self.plugins_root = plugins_root
         self.settings = settings
-        # `OutageStateMachine`。`Commands` は `core_lock` を取得しない —
-        # `data resume` は `outage.request_resume()` で要求を永続化する
-        # だけで、実際の判定・遷移は次 scheduler tick の lock 区間で
-        # 行われる。
+        # `OutageStateMachine`。status の data: 行を作るためだけに読む
+        # (`Commands` は `core_lock` を取得せず、outage の遷移も要求しない)。
         self.outage = outage
-        # 操作 API と同じ ops / 決定レーンを共有するときに use_ops_service で
+        # 操作 API と同じ ops レーンを共有するときに use_ops_service で
         # 注入する。未注入の間は従来の直接経路のまま動く。
         self.ops_service = None
         self.econ_status_source = None
@@ -151,22 +135,12 @@ class Commands:
         """操作 API と同じレーンを使うよう切り替える。
 
         配線は service の起動処理が行う (OpsService を作った直後に呼ぶ)。以後、
-        approve / reject / approval retry、backlog・policy・reflect retry、improve は
-        ops 関数を通り、決定は API と同じ単一の決定 worker で直列に実行される。
+        backlog・policy・reflect retry、improve は ops 関数を通る。決定と保護の
+        回復は shell から行えない (``SHELL_SCOPES`` に含まれない)。
         """
         self.ops_service = ops_service
 
     def dispatch(self, line: str) -> str:
-        failures = []
-        token = _notice_failures.set(failures)
-        try:
-            return self._dispatch(line)
-        finally:
-            _notice_failures.reset(token)
-            if failures:
-                _log.warning("guard_notice_deferred")
-
-    def _dispatch(self, line: str) -> str:
         parts = line.strip().split()
         if not parts:
             return ""
@@ -186,98 +160,6 @@ class Commands:
                 if not args:
                     return "usage: ask <質問>"
                 return self.trade_loop.ask_once(" ".join(args))
-            if cmd == "data" and args and args[0] == "resume":
-                return self._data_resume(args[1:])
-            if cmd == "approve" and args:
-                approval_id = int(args[0])
-                if self.ops_service is not None:
-                    return self._ops_decide("approve", approval_id, None, args[0])
-                # 裁定1 (11g Step1b): decide() 全廃。kind="plugin" は
-                # plugin flock を経由する switch.approve_candidate を、
-                # それ以外は apply_decision を直接通す (二重経路にしない)。
-                row = self.conn.execute(
-                    "SELECT kind FROM approval_requests WHERE id=?",
-                    (approval_id,)).fetchone()
-                if row is not None and row["kind"] == "plugin":
-                    if self.plugins_root is None or self.settings is None:
-                        return ("plugin approval backend "
-                               "(plugins_root/settings) が未配線です")
-                    from agentic_fx.plugin import switch as plugin_switch
-                    # [switch-ops-hardening] T9 (設計書 §3.6、2026-09-20 裁定 R9):
-                    # `approve_candidate` は **plugin flock の内側で確定した**
-                    # `ApprovalOutcome` を返す。検収 m5 是正の「実際の到達状態を
-                    # 読み直して報告する」形は、lock を抜けた後の DB を読むため
-                    # **別プロセスの決定を自分の結果として報告しうる** (§3.6.1)。
-                    # retry と同じく、写すだけにする。未知 / None は文言にせず
-                    # 例外に落とす (fail loud)。
-                    outcome = plugin_switch.approve_candidate(
-                        self.conn, approval_id, decided_by="shell",
-                        now=self.clock.now(), plugins_root=self.plugins_root,
-                        settings=self.settings, activity=self.activity)
-                    text = self._approval_outcome_text(outcome)
-                    if outcome.outcome not in _APPROVED_OUTCOMES:
-                        # 「今回の操作では」= status が既に `approved` の
-                        # 二重 approve (`already_decided`) でも文が矛盾しない
-                        # ようにするため (§3.6.3 / §3.6.5 の 1)。
-                        return (f"approval #{args[0]} は今回の操作では承認されません"
-                               f"でした (status={outcome.status}): {text}")
-                    if outcome.outcome != "reevaluation_confirmed":
-                        self.activity.write(Category.APPROVAL, "approved",
-                                            f"#{args[0]} via shell", ref_id=args[0])
-                    return f"approval #{args[0]} approved: {text}"
-                # 決定の対象は kind='plugin' だけ (他の kind は将来枠で、決定経路を持たない)。
-                if row is None:
-                    raise ApprovalNotFoundError(approval_id)
-                return f"approval #{args[0]} は plugin 以外の kind のため決定できません"
-            if cmd == "reject" and args:
-                approval_id = int(args[0])
-                reason = " ".join(args[1:]) or None
-                if self.ops_service is not None:
-                    return self._ops_decide("reject", approval_id, reason, args[0])
-                row = self.conn.execute(
-                    "SELECT kind FROM approval_requests WHERE id=?",
-                    (approval_id,)).fetchone()
-                if row is not None and row["kind"] == "plugin":
-                    if self.plugins_root is None:
-                        return "plugin approval backend (plugins_root) が未配線です"
-                    from agentic_fx.plugin import switch as plugin_switch
-                    decided = plugin_switch.reject_candidate(
-                        self.conn, approval_id, decided_by="shell",
-                        reason=reason or "", now=self.clock.now(),
-                        plugins_root=self.plugins_root, activity=self.activity)
-                    if isinstance(decided, plugin_switch.ApprovalOutcome):
-                        return self._reevaluation_reject_text(args[0], decided)
-                else:
-                    if row is None:
-                        raise ApprovalNotFoundError(approval_id)
-                    return f"approval #{args[0]} は plugin 以外の kind のため決定できません"
-                self.activity.write(Category.APPROVAL, "rejected",
-                                    f"#{args[0]} via shell", ref_id=args[0])
-                return f"approval #{args[0]} rejected"
-            if cmd == "approval" and len(args) == 2 and args[0] == "retry":
-                # §5.3 契機③ (11e 新規命名): 手順を頭から再試行する。
-                # plugin flock を経由する switch.retry_approval を呼ぶため
-                # plugins_root/settings の配線が必須 (B-1 是正)。
-                if self.ops_service is None and (self.plugins_root is None or self.settings is None):
-                    return "approval retry backend (plugins_root/settings) が未配線です"
-                from agentic_fx.plugin import switch as plugin_switch
-                approval_id = int(args[1])
-                if self.ops_service is not None:
-                    return self._ops_decide("retry", approval_id, None, args[1])
-                # [switch-ops-hardening] T5 (設計書 §3.5): `retry_approval` が
-                # **plugin flock の内側で確定した** outcome を返す。ここでは
-                # それを文言に写すだけで、lock の外で DB / FS を読み直さない
-                # (読み直すと、別プロセスの後続の正規配備を「契約違反」と
-                # 誤報する)。未知 / None は文言にせず例外に落とす (fail loud) —
-                # 本体の return 漏れを「普通の応答」に化けさせないため。
-                outcome = plugin_switch.retry_approval(
-                    self.conn, approval_id, decided_by="shell", now=self.clock.now(),
-                    plugins_root=self.plugins_root, settings=self.settings,
-                    activity=self.activity)
-                self.activity.write(Category.APPROVAL, "retry",
-                                    f"#{approval_id} via shell", ref_id=str(approval_id))
-                return (f"approval #{approval_id} を再試行しました: "
-                        f"{self._approval_outcome_text(outcome)}")
             if cmd == "approval" and args and args[0] == "list" and len(args) <= 2:
                 # [switch-ops-hardening] T7 (設計書 §3.5): `approval retry <id>`
                 # の id を知るための一覧。**holdout / in_sample の数値は出さない**
@@ -295,67 +177,6 @@ class Commands:
                 # 承認待ち件数のみ)、承認判断が agent の自己申告に偏って
                 # いた欠陥の一部。
                 return self._approval_detail(int(args[0]))
-            if cmd == "killswitch" and args and args[0] == "reset":
-                if len(args) == 1:
-                    failure = self._state_failure()
-                    if failure is not None:
-                        return state_error_view.unchanged(failure)
-                    if self.record_only:
-                        return paper_dd_view.RECORD_ONLY_UNCHANGED
-                    shown = self.state.load()
-                    if not shown.kill_switch_latched:
-                        return "kill switch はラッチされていません"
-                    return (f"kill switch は LATCHED です "
-                            f"(gen={shown.kill_switch_generation} "
-                            f"since={self._when(shown.kill_switch_latched_at)})。"
-                            f"解除するには `killswitch reset "
-                            f"{shown.kill_switch_generation}` を実行してください")
-                generation = None
-                if len(args) == 2 and args[1].isascii() and args[1].isdigit():
-                    generation = int(args[1])
-                if generation is None:
-                    return "usage: killswitch reset [<世代>]"
-                failure = self._state_failure()
-                if failure is not None:
-                    return state_error_view.unchanged(failure)
-                if self.record_only:
-                    return paper_dd_view.RECORD_ONLY_UNCHANGED
-                self._emit_guard_notices(None)
-                try:
-                    before = self.state.load()
-                    after = self.state.reset_kill_switch(generation)
-                except NotLatched:
-                    self.activity.write(
-                        Category.SYSTEM, "killswitch_release_refused",
-                        f"not latched (requested gen={generation})")
-                    return "kill switch はラッチされていません"
-                except GenerationMismatch as e:
-                    self.activity.write(
-                        Category.SYSTEM, "killswitch_release_refused",
-                        f"generation mismatch (requested gen={generation} "
-                        f"current gen={e.current})")
-                    return ("kill switch のラッチが更新されたので status を"
-                            "確認してからもう一度実行してください")
-                except ResetNotApplied:
-                    pending = self.state.reconcile_marker() is not None
-                    self.activity.write(
-                        Category.SYSTEM, "killswitch_release_not_applied",
-                        f"save failed, latch kept (gen={generation}) "
-                        f"marker_pending={pending}")
-                    self._emit_guard_notices(self._projected_state)
-                    if pending:
-                        return (MARKER_PENDING_NOTICE + "。解除は完了していません。")
-                    return ("解除は適用されていません (保存に失敗)。"
-                            "再試行してください")
-                except StateUncertain:
-                    msg = MARKER_PENDING_NOTICE
-                    self.activity.write(Category.SYSTEM,
-                                        "kill_switch_state_uncertain", msg)
-                    return msg
-                self.activity.write(*display_time.kill_switch_reset(
-                    generation, before.kill_switch_latched_at))
-                self._emit_guard_notices(lambda: after)
-                return f"kill switch ラッチを解除しました\n{KILL_SWITCH_RESET_WARNING}"
             if cmd == "reflect" and len(args) == 2 and args[0] == "retry":
                 order_id = int(args[1])
                 if self.ops_service is not None:
@@ -500,75 +321,11 @@ class Commands:
                 except POLICY_WRITE_ERRORS as error:
                     return f"policy を書けませんでした ({one_line_error(error)})"
                 return "policy に追記しました"
-        except ApprovalNotFoundError:
-            # E1 裁定 (2026-08-25): 「ID 不存在」は「CAS 失敗 (決定済み)」と
-            # 文言を分ける。既存の `test_approve_nonexistent` が pin して
-            # いた「決定済み」という文言は、E1 是正前の apply_decision が
-            # 両ケースを同一例外に混同していた頃の副産物であり、そのまま
-            # 残すと「存在しない approval を決定済み扱いにした」という
-            # E1 が正そうとしている混同そのものを再生産してしまう。
-            # 確定-8 と同じ「欠陥の是正」として既存テストのアサーションも
-            # 書き換える (最終報告の逸脱に明記)。
-            return f"approval #{approval_id} は存在しません"
-        except AlreadyDecidedError:
-            return "その approval は決定済みです"
         except (ValueError, KeyError) as e:
             return f"エラー: {safe_error_text(e)}\n{render_shell_help()}"
         except Exception as e:
-            return f"エラー: {safe_error_text(e)}" + self._reevaluation_stop_hint(
-                cmd == "reject" and bool(args), args[0] if args else None)
+            return f"エラー: {safe_error_text(e)}"
         return render_shell_help()
-
-    def _ops_decide(self, kind: str, approval_id: int, reason: str | None,
-                    shown_id: str) -> str:
-        """API と同じ決定レーンで決め、従来の文言で返す。"""
-        try:
-            job = self.ops_service.decide_from_shell(kind, approval_id, reason)
-        except OpsError as e:
-            if e.code is ErrorCode.NOT_FOUND:
-                return f"approval #{approval_id} は存在しません"
-            if e.code is ErrorCode.ALREADY_DECIDED:
-                return "その approval は決定済みです"
-            if e.code is ErrorCode.UNSUPPORTED_KIND:
-                return f"approval #{approval_id} は plugin 以外の kind のため決定できません"
-            return f"エラー: {e.code.value}"
-        outcome = job.detail
-        if kind == "reject":
-            from agentic_fx.plugin import switch as plugin_switch
-            if isinstance(outcome, plugin_switch.ApprovalOutcome):
-                if job.error_code is not None and outcome.outcome != "history_epoch_changed":
-                    return self._ops_decision_error(job.error_code, approval_id)
-                return self._reevaluation_reject_text(shown_id, outcome)
-            if job.error_code is not None:
-                return (self._ops_decision_error(job.error_code, approval_id)
-                        + self._reevaluation_stop_hint(True, shown_id))
-            self.activity.write(Category.APPROVAL, "rejected",
-                                f"#{shown_id} via shell", ref_id=shown_id)
-            return f"approval #{shown_id} rejected"
-        if outcome is None:
-            return self._ops_decision_error(job.error_code, approval_id)
-        text = self._approval_outcome_text(outcome)
-        if kind == "retry":
-            self.activity.write(Category.APPROVAL, "retry",
-                                f"#{approval_id} via shell", ref_id=str(approval_id))
-            return f"approval #{approval_id} を再試行しました: {text}"
-        if outcome.outcome not in _APPROVED_OUTCOMES:
-            return (f"approval #{shown_id} は今回の操作では承認されません"
-                    f"でした (status={outcome.status}): {text}")
-        if outcome.outcome != "reevaluation_confirmed":
-            self.activity.write(Category.APPROVAL, "approved",
-                                f"#{shown_id} via shell", ref_id=shown_id)
-        return f"approval #{shown_id} approved: {text}"
-
-    @staticmethod
-    def _ops_decision_error(code: str | None, approval_id: int) -> str:
-        if code == ErrorCode.NOT_FOUND.value:
-            return f"approval #{approval_id} は存在しません"
-        if code == ErrorCode.ALREADY_DECIDED.value:
-            return "その approval は決定済みです"
-        if code == ErrorCode.UNSUPPORTED_KIND.value:
-            return f"approval #{approval_id} は plugin 以外の kind のため決定できません"
-        return f"エラー: {code}"
 
     def _ops_backlog(self, bid: int, action: str) -> str:
         labels = {"reject": ("rejected", "open|observation", "reject できません",
@@ -620,40 +377,6 @@ class Commands:
                             f"order_id={order_id} via shell", ref_id=str(order_id))
         suffix = "" if seen["attempts"] > 0 else " (台帳に試行記録なし)"
         return f"order #{order_id} を reflection 再試行対象へ戻しました{suffix}"
-
-    def _state_failure(self) -> str | None:
-        """状態ファイルを読めなければ `missing` / `unreadable`、読めれば None。
-
-        lock の期限・中止は今までどおり例外のまま返す。"""
-        try:
-            self.state.load()
-        except Exception as exc:  # noqa: BLE001 — 分類は共通の関数に任せる
-            kind = state_error_view.failure_kind(exc)
-            if kind is None:
-                raise
-            return kind
-        return None
-
-    def _projected_state(self):
-        return self.state.load()
-
-    def _emit_guard_notices(self, get_after) -> None:
-        """kill switch の遷移 event を出す。通知の失敗は操作の結果へ伝えない。
-
-        ops_service が無い構成 (test など) では何もしない。get_after が None のときは
-        操作の前の呼出しで、after を渡さず現 state だけを照合する。"""
-        if self.ops_service is None:
-            return
-        try:
-            after = None if get_after is None else get_after()
-            self.ops_service.emit_pending_guard_notices(
-                after=after, on_failure=lambda: _notice_failures.get().append(True))
-        except Exception:  # noqa: BLE001
-            failures = _notice_failures.get()
-            if failures is None:
-                _log.warning("guard_notice_deferred")
-            else:
-                failures.append(True)
 
     def _status(self) -> str:
         failure: str | None = None
@@ -765,19 +488,6 @@ class Commands:
         return (f"data: {state.upper()} (epoch {info['epoch']}, "
                 f"{since_text}, gap: {gap_text}) — "
                 f"{unprocessed_text}{resume_text}{failed_note}")
-
-    def _data_resume(self, args: list[str]) -> str:
-        if self.outage is None:
-            return "outage backend が未配線です"
-        acknowledge = "--acknowledge" in args
-        now = self.clock.now()
-        info = self.outage.gap_summary(now, conn=self.conn)
-        unprocessed = info["unprocessed_positions"]
-        detail = format_unprocessed_positions(info.get("unprocessed_by_pair", {}))
-        recorded = self.outage.request_resume(now, acknowledge=acknowledge, conn=self.conn)
-        return (resume_reply(recorded["outcome"], recorded["acknowledge"])
-                + f"未処理の足がある建玉 {unprocessed} 件"
-                + (f" ({detail})" if detail else ""))
 
     @staticmethod
     def _metrics_line(prefix: str, metrics: dict | None) -> str:
@@ -891,59 +601,6 @@ class Commands:
     _APPROVAL_LIST_DEFAULT = 20
     _APPROVAL_LIST_MAX = 200
 
-    def _approval_outcome_text(self, outcome) -> str:
-        """[switch-ops-hardening] T5 / T9: `ApprovalOutcome` を文言に写す
-        (`approve` / `approval retry` 共用)。未知 / None はここで
-        `ValueError` になり、`dispatch` の包括 `except` が `エラー: ...`
-        を返す (fail loud — 設計書 §3.5 / §3.6)。"""
-        kind = outcome.outcome  # None なら AttributeError (fail loud)
-        if kind in ("deployed", "deployed_after_rollback"):
-            tail = f"配備まで完了しました (plugins/{outcome.name} → {outcome.target})"
-            if kind == "deployed_after_rollback":
-                return (f"中断していた切替 (op_id={outcome.rolled_back_op_id}) を"
-                        f"巻き戻してから再実行し、{tail}")
-            return tail
-        if kind == "foreign_waiting":
-            return (f"live が第三者に触られているため自動収束しません "
-                    f"(op_id={outcome.op_id})。plugins/{outcome.name} の状態を"
-                    "確認してください")
-        if kind == "still_pending":
-            return f"approved になりませんでした (reason={outcome.reason})"
-        if kind == "legacy_plain_present":
-            return (f"plugins/{outcome.name} が旧式のディレクトリのままです "
-                    "(先に afx plugin retire が要ります)")
-        if kind == "invalidated" and outcome.reason == "reevaluation_stale":
-            return reevaluation_view.STALE_TEXT
-        if kind == "invalidated" and outcome.reason == base_identity.BASE_CHANGED:
-            return base_identity.BASE_CHANGED_TEXT
-        if kind == "reevaluation_confirmed":
-            return reevaluation_view.CONFIRMED_TEXT
-        if kind in ("already_decided", "invalidated"):
-            return f"この承認は既に決着しています (status={outcome.status})"
-        if kind == "history_epoch_changed":
-            return "履歴修復後の評価でないため承認できません (history_epoch_changed)"
-        if kind == history_reasons.OUTCOME:
-            text = history_reasons.text_for(outcome.reason)
-            if text is None:
-                raise ValueError(f"unknown history reason: {outcome.reason!r}")
-            return text
-        raise ValueError(f"unknown approval outcome: {kind!r}")
-
-    def _reevaluation_reject_text(self, shown_id: str, outcome) -> str:
-        """再評価の依頼の却下を、結果の形どおりの文言にする。"""
-        if outcome.outcome == "rejected":
-            tail = reevaluation_view.reject_text(outcome.name, outcome.deploy_phase)
-            if tail is None:
-                raise ValueError(f"unknown deploy phase: {outcome.deploy_phase!r}")
-            return f"approval #{shown_id} {tail}"
-        if outcome.outcome == "invalidated" and outcome.reason == "reevaluation_stale":
-            return (f"approval #{shown_id} "
-                    + reevaluation_view.STALE_STOP_TEXT.format(name=outcome.name))
-        if outcome.outcome == "history_epoch_changed":
-            return (f"approval #{shown_id} "
-                    + reevaluation_view.EPOCH_STOP_TEXT.format(name=outcome.name))
-        raise ValueError(f"unexpected reject outcome: {outcome.outcome!r}")
-
     def _approval_list(self, limit_arg: "str | None") -> str:
         """承認待ちの一覧 + 未終端の切替ジャーナル (設計書 §3.5)。"""
         limit = self._APPROVAL_LIST_DEFAULT
@@ -1005,23 +662,6 @@ class Commands:
             except (TypeError, ValueError):
                 return approval_facts.INVALID_FORMAT_TEXT
         return display_text(value, approval_facts.CLAIM_DISPLAY_LIMIT)
-
-    def _reevaluation_stop_hint(self, wanted: bool, approval_id) -> str:
-        """再評価の依頼の却下が止まったとき、配備を止める手段を添える。"""
-        if not wanted:
-            return ""
-        try:
-            row = self.conn.execute(
-                "SELECT payload_json FROM approval_requests WHERE id=?",
-                (int(approval_id),)).fetchone()
-            payload = json.loads(row["payload_json"]) if row is not None else None
-        except Exception:  # noqa: BLE001
-            return ""
-        if (not isinstance(payload, dict)
-                or payload.get("candidate_origin") != reevaluation_view.ORIGIN
-                or not isinstance(payload.get("name"), str)):
-            return ""
-        return "\n" + reevaluation_view.STOP_HINT.format(name=display_text(payload["name"]))
 
     def _reevaluation_view(self, payload: dict) -> dict | None:
         try:

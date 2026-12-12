@@ -1,4 +1,4 @@
-"""HTTP adapter と対話シェルが共有する ops の入口。
+"""HTTP adapter と対話シェルが共有する ops の入口 (シェルが呼べるのは ``SHELL_SCOPES`` の操作だけ)。
 
 このクラスは listener・鍵・socket を所有しない。listener は認証後にここへ
 principal と request deadline (monotonic) を渡し、返値を JSON 応答へ、
@@ -11,7 +11,7 @@ principal と request deadline (monotonic) を渡し、返値を JSON 応答へ�
 - 起動: plugin 切替 journal の reconcile (reconcile → sweep → expire) を済ませた
   後、listener を開く前に :meth:`recover_after_journal` を呼ぶ。policy file を
   canonical record に揃えるなら続けて :meth:`regenerate_policy` を呼ぶ。
-- 対話シェル: ``Commands.use_ops_service(ops)`` で同じレーンを使わせる。
+- 対話シェル: ``Commands.use_ops_service(ops)`` で同じレーンを使わせる (決定と保護の回復は含まない)。
 - 周期: 30 秒ごとに :meth:`flush_rejections` を呼ぶ (認証失敗等の集約 flush)。
 - 停止: listener を閉じた後に :meth:`shutdown` を呼ぶ。
 """
@@ -712,8 +712,6 @@ def _error_response(code: ErrorCode | str) -> dict:
 
 def _decided_by(caller: Caller) -> str:
     # decided_by は認証済み主体だけから作る。本文の値は使わない。
-    if caller is ShellCaller.SHELL:
-        return "shell"
     return f"api:{caller.value}"
 
 
@@ -1949,17 +1947,7 @@ class OpsService:
             raise _GuardNoticeFailed()
         return 1
 
-    def emit_pending_guard_notices(self, after=None, *, deadline: float | None = None,
-                                   on_failure=None) -> int:
-        """lane の外から呼ぶ公開入口。`after` (あれば) を先に、次に現 state を照合する。
-
-        lane を持つ thread からの呼出しは待たずに ``GuardLaneReentry`` で拒否する。
-        lane を取れなかったときは ``OpsError``。照合・保存の失敗は固定語を 1 行残して握る。"""
-        self._reject_lane_reentry()
-        with self._ops_lane(self._deadline(deadline)):
-            return self._guard_notices_in_lane(after, on_failure=on_failure)
-
-    def _guard_notices_in_lane(self, after=None, *, on_failure=None) -> int:
+    def _guard_notices_in_lane(self, after=None) -> int:
         if not self._lane_owned():
             raise GuardLaneNotHeld()
         if self._state_store is None:
@@ -1969,10 +1957,7 @@ class OpsService:
         if after is not None:
             emitted += self._guard_step(notices, lambda: after)
         emitted += self._guard_step(notices, self._current_state)
-        if notices.failed and on_failure is not None:
-            on_failure()
-        else:
-            self._finish_notices(notices)
+        self._finish_notices(notices)
         return emitted
 
     @staticmethod
@@ -2546,13 +2531,12 @@ class OpsService:
                 raise OpsError(ErrorCode.NOT_FOUND) from None
             except AlreadyDecidedError:
                 raise OpsError(ErrorCode.ALREADY_DECIDED) from None
-            job.detail = outcome
             if outcome is not None and outcome.outcome == "already_decided":
-                raise _DecisionOutcome(ErrorCode.ALREADY_DECIDED, result, outcome)
+                raise _DecisionOutcome(ErrorCode.ALREADY_DECIDED, result)
             if (outcome is not None and outcome.outcome not in _DEPLOYED
                     and not (outcome.outcome == history_reasons.OUTCOME
                              and outcome.status == "invalidated")):
-                raise _DecisionOutcome(ErrorCode.INVALID_STATE, result, outcome)
+                raise _DecisionOutcome(ErrorCode.INVALID_STATE, result)
             try:
                 plugin_kind = _approval_plugin_kind(self._decide_conn, approval_id)
             except Exception:  # noqa: BLE001 — notification metadata is best-effort
@@ -2600,14 +2584,13 @@ class OpsService:
                 _log.exception("decision job failed kind=%s", job.kind)
             result = None
             if isinstance(exc, _DecisionOutcome):
-                result, job.detail = exc.result, exc.outcome
+                result = exc.result
             state = (JobState.SHUTDOWN if mapped is ErrorCode.UNAVAILABLE
                      and self.stop_event.is_set() else JobState.FAILED)
             code = mapped.value
         state, code, result = self._seal_terminal_audit(
             job, state, code, result, self._close_decision)
-        self.jobs.finish(job, state=state, error_code=code, result=result,
-                         detail=job.detail)
+        self.jobs.finish(job, state=state, error_code=code, result=result)
         self._job_event_best_effort(job, self._decide_events)
         return job
 
@@ -2622,30 +2605,6 @@ class OpsService:
     def _close_decision(self, job: Job, state: JobState, error_code: str | None) -> None:
         self._finish_job_audit(job, self._decide_audit, self._decide_events,
                                state=state, error_code=error_code)
-
-    def decide_from_shell(self, kind: str, approval_id: int, reason: str | None = None,
-                          *, timeout: float | None = None) -> Job:
-        """対話シェルの approve / reject / retry。API と同じ決定レーンを通る。
-
-        表示中の payload を受理時の digest とし、job の終端まで待って返す。
-        """
-        digest = None
-        if kind != "reject":
-            from agentic_fx.plugin.switch import payload_sha256
-            with self._ops_lane(self._deadline(None)):
-                row = self._conn.execute(
-                    "SELECT payload_json FROM approval_requests WHERE id=?",
-                    (approval_id,)).fetchone()
-            if row is None:
-                raise OpsError(ErrorCode.NOT_FOUND)
-            digest = payload_sha256(row["payload_json"])
-        reply = self._submit_decision(ShellCaller.SHELL, kind, approval_id, digest, reason,
-                                      None)
-        job = self.jobs.lookup(reply["job_id"])
-        wait = timeout if timeout is not None else self.limits.decision_deadline_seconds + 5.0
-        if job is None or not job.done.wait(wait):
-            raise OpsError(ErrorCode.REQUEST_TIMEOUT)
-        return job
 
     def wait_for_job(self, job_id: str, *, timeout: float) -> dict:
         job = self.jobs.lookup(job_id)
@@ -2774,6 +2733,6 @@ class OpsService:
 class _DecisionOutcome(Exception):
     """lock 内で確定した決定以外の outcome。job を失敗終端にしつつ結果を残す。"""
 
-    def __init__(self, code: ErrorCode, result: dict, outcome) -> None:
+    def __init__(self, code: ErrorCode, result: dict) -> None:
         super().__init__(code.value)
-        self.code, self.result, self.outcome = code, result, outcome
+        self.code, self.result = code, result

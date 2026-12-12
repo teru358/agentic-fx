@@ -19,6 +19,7 @@ from agentic_fx.core.contracts import (
     Action, ConversionRate, Direction, EntryType, FixedClock, Horizon,
     InstrumentSpec, Origin, Quote, TradeIntent,
 )
+from agentic_fx.ops.contracts import Principal
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.runners.base import MissionResult
@@ -3040,17 +3041,71 @@ def test_run_service_daemon_survives_keyboard_interrupt_during_wait(tmp_path):
     assert "service_stopped" in act and "graceful" in act
 
 
-def test_run_service_registers_sigterm_in_interactive_mode(tmp_path):
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("daemon", [False, True])
+def test_run_service_stops_on_sigterm_and_sigint_in_both_modes(tmp_path, daemon, sig):
+    """SIGTERM・SIGINT は起動の種類によらず停止要求になり、停止処理を最後まで行って rc 0 で返る。"""
+    app = _seam_app(tmp_path, FakeRunner([]))
+    stop_event = threading.Event()
+    handlers = {}
+
+    def fake_signal(number, handler):
+        handlers[number] = handler
+
+    def wait_for_stop(commands, event, **kwargs):
+        event.wait(15)
+
+    timer = threading.Timer(0.5, lambda: handlers[sig](sig, None))
+    timer.start()
+    started = time.monotonic()
+    try:
+        with _no_real_network(), \
+             patch("agentic_fx.service.build_app", return_value=app), \
+             patch("agentic_fx.service.signal.signal", side_effect=fake_signal), \
+             patch("agentic_fx.shell.run_shell", side_effect=wait_for_stop):
+            rc = run_service(tmp_path, daemon=daemon, _stop_event=stop_event)
+    finally:
+        timer.cancel()
+    assert sig in handlers, "停止要求の handler が登録されていない"
+    assert time.monotonic() - started < 12, "handler が停止要求を立てていない (待ち切りで終わった)"
+    assert rc == 0
+    assert stop_event.is_set()
+    act = (tmp_path / "logs" / "activity.log").read_text(encoding="utf-8")
+    assert "service_stopped" in act and "graceful" in act
+
+
+def test_run_service_registers_the_stop_handlers_right_after_build_app(tmp_path):
+    """登録は build_app の成功の直後で、起動画面・診断 thread・各 thread の起動より前。"""
     app = _seam_app(tmp_path, FakeRunner([]))
     stop_event = threading.Event()
     stop_event.set()
-    with patch("agentic_fx.service.build_app", return_value=app), \
-         patch("agentic_fx.service.signal.signal") as register, \
+    events: list[str] = []
+
+    def fake_build_app(*args, **kwargs):
+        events.append("build_app")
+        return app
+
+    def fake_splash(_app):
+        events.append("splash")
+        return ""
+
+    def fake_signal(sig, handler):
+        events.append(f"signal:{signal.Signals(sig).name}")
+
+    def fake_diag(*args, **kwargs):
+        events.append("diag_thread")
+
+    with patch("agentic_fx.service.build_app", side_effect=fake_build_app), \
+         patch("agentic_fx.service.build_splash", side_effect=fake_splash), \
+         patch("agentic_fx.service.signal.signal", side_effect=fake_signal), \
+         patch("agentic_fx.service._log_improve_isolation_diagnostics",
+               side_effect=fake_diag), \
          patch("agentic_fx.shell.run_shell"):
         assert run_service(tmp_path, daemon=False, _stop_event=stop_event) == 0
-    registered = [call.args[0] for call in register.call_args_list]
-    assert signal.SIGTERM in registered
-    assert signal.SIGINT not in registered
+    assert events[0] == "build_app"
+    assert {events[1], events[2]} == {"signal:SIGTERM", "signal:SIGINT"}
+    assert events.index("splash") > 2
+    assert events.index("diag_thread") > 2
 
 
 # ---- Task 0: build_app の embedding seam ---------------------------------
@@ -5751,8 +5806,8 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
         assert activity_text.count("datafeed_recovered_awaiting_resume") == 1
 
         # `data resume` — OPEN 1 件・未処理の足あり → 次 tick で拒否
-        out = app.commands.dispatch("data resume")
-        assert "1 件" in out
+        reply = app.ops.resume_data(Principal.APPROVER, acknowledge=False)
+        assert reply["unprocessed_positions"] == 1
         clock.current = t0 + timedelta(minutes=14)
         _scheduler_tick_once(app)
         assert app.outage.state == "degraded"
@@ -5763,8 +5818,8 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
         orders_store.update_fields(
             app.conn_core, oid, now=clock.current, status="closed",
             closed_at=clock.current.isoformat())
-        out = app.commands.dispatch("data resume")
-        assert "0 件" in out
+        reply = app.ops.resume_data(Principal.APPROVER, acknowledge=False)
+        assert reply["unprocessed_positions"] == 0
 
         # 11:01 (1h 足 10:00 が確定する時刻を過ぎる) の tick で ready へ遷移し、
         # cron が最新確定足 (10:00) で 1 回発火する。実際の Mission

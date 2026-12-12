@@ -1034,6 +1034,22 @@ def _reevaluation_name(detail) -> str | None:
     return display_text(name) if isinstance(name, str) else "<name>"
 
 
+def _change_name(detail) -> str | None:
+    """承認の詳細の change.name (対象の plugin 名)。取れなければ None。"""
+    change = detail.get("change") if isinstance(detail, dict) else None
+    name = change.get("name") if isinstance(change, dict) else None
+    return display_text(name) if isinstance(name, str) else None
+
+
+# 決定が止まった理由のうち、利用者が次に何をすればよいかを足す outcome。
+_BLOCKED_OUTCOME_TEXT = {
+    "foreign_waiting": ("live が別の操作で変えられているため自動では収束しません。"
+                        "plugins/{name} の状態を確認してください"),
+    "legacy_plain_present": ("plugins/{name} が旧式のディレクトリのままです。"
+                             "先に `afx plugin retire {name}` が要ります"),
+}
+
+
 def format_approval_detail(data: dict) -> str:
     tz = _tz_of(data)
     # in_sample / holdout の行は対話シェルの承認詳細と同じ renderer を使う。
@@ -1728,7 +1744,8 @@ class Runner:
         if answer != str(approval_id):
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
         # 表示した payload の digest を送る。表示後に変わっていれば server が拒否する。
-        return self._decide("approve", approval_id, {"payload_sha256": digest})
+        return self._decide("approve", approval_id, {"payload_sha256": digest},
+                            name=_change_name(detail))
 
     def _op_retry(self, approval_id: int, *, terminal: Terminal) -> int:
         detail = self._get(f"/v1/approvals/{approval_id}")
@@ -1736,7 +1753,8 @@ class Runner:
         if not terminal.yes(f"approval #{approval_id} の承認手順を再試行しますか"):
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
         return self._decide("retry", approval_id,
-                            {"payload_sha256": detail.get("payload_sha256")})
+                            {"payload_sha256": detail.get("payload_sha256")},
+                            name=_change_name(detail))
 
     def _op_reject(self, approval_id: int, reason: str | None, *, terminal: Terminal) -> int:
         # 却下は取り戻しにくい。id の打ち間違いに気付けるよう、先に対象を見せる。
@@ -1775,6 +1793,10 @@ class Runner:
             history = history_reasons.text_for(result.get("reason")) if (
                 result.get("outcome") == history_reasons.OUTCOME) else None
             tail = "" if history is None else f"\n{history}"
+            if kind in ("approve", "retry"):
+                blocked = _BLOCKED_OUTCOME_TEXT.get(result.get("outcome"))
+                if blocked is not None:
+                    tail += "\n" + blocked.format(name=name or "<name>")
             if kind == "retry" and result:
                 raise ClientError(RC_FAILED, f"approval #{approval_id} の再試行は完了しませんでした "
                                   f"(status={status} outcome={outcome})" + tail)

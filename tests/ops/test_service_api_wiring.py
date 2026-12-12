@@ -234,7 +234,7 @@ def test_status_includes_safe_setup_schema_and_falls_back_when_collection_fails(
             "record_state": "unknown", "pending_steps": []}
         assert "status setup facts unavailable: RuntimeError" in caplog.text
         assert secret not in caplog.text
-        endpoint = app.ops.log(ShellCaller.SHELL)
+        endpoint = app.ops.log(Principal.OPERATOR)
         assert secret not in "\n".join(endpoint["lines"])
     finally:
         app.close()
@@ -480,7 +480,6 @@ def _release(holders: list) -> None:
 
 def test_ac24_data_resume_busy_is_database_busy_within_the_request_deadline(tmp_path):
     from agentic_fx.ops import ErrorCode, OpsError
-    from agentic_fx.ops.contracts import ShellCaller
     _init(tmp_path)
     app = _app(tmp_path)
     holders: list = []
@@ -488,7 +487,7 @@ def test_ac24_data_resume_busy_is_database_busy_within_the_request_deadline(tmp_
     try:
         started = time.monotonic()
         with pytest.raises(OpsError) as raised:
-            app.ops.resume_data(ShellCaller.SHELL, acknowledge=True,
+            app.ops.resume_data(Principal.APPROVER, acknowledge=True,
                                 deadline=time.monotonic() + 0.5)
         elapsed = time.monotonic() - started
     finally:
@@ -500,7 +499,6 @@ def test_ac24_data_resume_busy_is_database_busy_within_the_request_deadline(tmp_
 
 def test_ac24_data_resume_stop_during_busy_is_unavailable_quickly(tmp_path):
     from agentic_fx.ops import ErrorCode, OpsError
-    from agentic_fx.ops.contracts import ShellCaller
     _init(tmp_path)
     app = _app(tmp_path)
     holders: list = []
@@ -513,7 +511,7 @@ def test_ac24_data_resume_stop_during_busy_is_unavailable_quickly(tmp_path):
     _busy_after_accept(app, tmp_path, holders, after=stop_soon)
     try:
         with pytest.raises(OpsError) as raised:
-            app.ops.resume_data(ShellCaller.SHELL, acknowledge=True,
+            app.ops.resume_data(Principal.APPROVER, acknowledge=True,
                                 deadline=time.monotonic() + 20.0)
         after_stop = time.monotonic() - stopped_at["t"]
     finally:
@@ -523,26 +521,24 @@ def test_ac24_data_resume_stop_during_busy_is_unavailable_quickly(tmp_path):
 
 
 def test_ac24_data_resume_short_busy_is_waited_out(tmp_path):
-    from agentic_fx.ops.contracts import ShellCaller
     _init(tmp_path)
     app = _app(tmp_path)
     holders: list = []
     _busy_after_accept(app, tmp_path, holders,
                        after=lambda: threading.Timer(0.4, lambda: _release(holders)).start())
-    reply = app.ops.resume_data(ShellCaller.SHELL, acknowledge=True,
+    reply = app.ops.resume_data(Principal.APPROVER, acknowledge=True,
                                 deadline=time.monotonic() + 5.0)
     assert reply["requested"] is True
 
 
 def test_ac24_data_resume_and_core_writes_do_not_hit_sqlite_busy(tmp_path):
-    from agentic_fx.ops.contracts import ShellCaller
     from .test_ac24_34_contention_and_tail import _spawn
     _init(tmp_path)
     app = _app(tmp_path)
     out = tmp_path / "core-writer"
     child = _spawn("core_writer", tmp_path / "data" / "agentic.db", 40, 0.1, out)
     for _ in range(20):
-        reply = app.ops.resume_data(ShellCaller.SHELL, acknowledge=True)
+        reply = app.ops.resume_data(Principal.APPROVER, acknowledge=True)
         assert reply["requested"] is True
         time.sleep(0.05)
     assert child.wait(60) == 0
@@ -755,10 +751,9 @@ def test_startup_rebuilds_the_policy_file_from_its_records(tmp_path):
 
 
 def test_data_resume_response_tells_new_inquiry_and_replacement_apart(tmp_path):
-    from agentic_fx.ops.contracts import ShellCaller
     _init(tmp_path)
     app = _app(tmp_path)
-    outcomes = [app.ops.resume_data(ShellCaller.SHELL, acknowledge=ack)
+    outcomes = [app.ops.resume_data(Principal.APPROVER, acknowledge=ack)
                 for ack in (False, False, True, False)]
     assert [r["request_outcome"] for r in outcomes] == ["new", "existing", "replaced", "existing"]
     assert [r["acknowledge"] for r in outcomes] == [False, False, True, True]

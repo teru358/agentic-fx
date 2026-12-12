@@ -82,14 +82,18 @@ INITIAL_PRINCIPALS: tuple[Principal, ...] = (Principal.OPERATOR, Principal.APPRO
 class ShellCaller(StrEnum):
     """対話シェル。API principal ではないので scope 表には載せない。
 
-    シェルは従来から全操作を行える信頼境界内の利用者端末であり、API と同じ
-    レーンを共有するために ops 関数を呼ぶ。監査では principal 欄に ``shell``
-    と記録し、決定の ``decided_by`` も従来どおり ``shell`` にする。
+    シェルは状態の閲覧と軽い操作 (``SHELL_SCOPES``) だけを行う利用者端末で、
+    決定と保護の回復は行えない (認証した principal の ``afx ctl`` だけ)。監査では
+    principal 欄に ``shell`` と記録する。
     """
     SHELL = "shell"
 
 
 Caller = Principal | ShellCaller
+
+# 対話シェルに許す scope。許す側を列挙し、決定 (DECIDE) と保護の回復 (LOCAL_GUARD) は含めない。
+SHELL_SCOPES: frozenset[Scope] = frozenset({
+    Scope.STATUS_READ, Scope.OPERATE, Scope.IMPROVE_RUN})
 
 
 PRINCIPAL_SCOPES: dict[Principal, frozenset[Scope]] = {
@@ -155,6 +159,8 @@ def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIP
 def assert_authorized(principal: Caller, scope: Scope) -> None:
     validate_principal_scopes()
     if principal is ShellCaller.SHELL:
+        if scope not in SHELL_SCOPES:
+            raise OpsError(ErrorCode.FORBIDDEN)
         return
     if not isinstance(principal, Principal) or scope not in PRINCIPAL_SCOPES[principal]:
         raise OpsError(ErrorCode.FORBIDDEN)

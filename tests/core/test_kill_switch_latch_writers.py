@@ -142,8 +142,6 @@ def test_reset_and_confirm_have_only_the_known_callers():
     found = [(rel, scope, _attr(node)) for rel, scope, node, _ in _calls()
              if _attr(node) in names]
     assert _bag(found) == _bag({
-        ("src/agentic_fx/commands.py", "Commands._dispatch",
-         "reset_kill_switch"),
         ("src/agentic_fx/service.py", "_settle_kill_switch", "confirm_latched"),
         ("src/agentic_fx/ops/api_server.py", "_call", "reset_kill_switch"),
         ("src/agentic_fx/ops/service.py", "OpsService.reset_kill_switch.action",
