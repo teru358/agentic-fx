@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 98 件。完了分は closed/。
 
-## 実装中 (8)
+## 実装中 (9)
 
 ### 不具合 (2)
 
@@ -20,10 +20,11 @@
 | [weekly-improve-rebacktests-deployed-strategies](open/weekly-improve-rebacktests-deployed-strategies.md) | 中 | 2026-10-25 | 週次改善の冒頭で稼働中の戦略を再 backtest し、成績を改善の方向性の材料にする |
 | [weekly-plugin-inventory-notice](open/weekly-plugin-inventory-notice.md) | 中 | 2026-10-29 | 週次の棚卸し: 未使用の指標と成績の悪い戦略を停止の提案として通知する |
 
-### 保守 (3)
+### 保守 (4)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [rd-b10-history-auto-sync](open/rd-b10-history-auto-sync.md) | 高 | 2026-12-05 | 履歴の自動同期とオンライン保守 |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b8-paper-dd-record-only](open/rd-b8-paper-dd-record-only.md) | 高 | 2026-12-05 | paper DD の記録専用化と解除整理 |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
@@ -65,7 +66,7 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (82)
+## 設計待ち (81)
 
 ### 不具合 (41)
 
@@ -137,7 +138,7 @@
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (22)
+### 保守 (21)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -157,7 +158,6 @@
 | [improve-admission-hashes-cli-every-mission](open/improve-admission-hashes-cli-every-mission.md) | 低 | 2026-10-11 | 改善 mission の admission が毎回 CLI binary を hash し fingerprint … |
 | [opencode-subreaper-real-cli-test-red](open/opencode-subreaper-real-cli-test-red.md) | 低 | 2026-11-13 | 実 opencode CLI の subreaper test が main で赤 |
 | [code-reuse-and-symbol-search](open/code-reuse-and-symbol-search.md) | 低 | 2026-11-17 | コードの重複防止と source 検索の軽量化の方式を決める |
-| [rd-b10-history-auto-sync](open/rd-b10-history-auto-sync.md) | 低 | 2026-12-05 | 履歴の自動同期とオンライン保守 |
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 通知と現在状態の表示 |
 | [rd-b7-auto-disable](open/rd-b7-auto-disable.md) | 低 | 2026-12-05 | 不合格版の自動 disable |
 | [legacy-oc-resume-discard](open/legacy-oc-resume-discard.md) | 低 |  | resume 時の report 降格経路が未発火で未検証 |
