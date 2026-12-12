@@ -822,9 +822,10 @@ def test_watch_symbols_capped_by_max():
         _settings_with(watch_symbols=[f"SYM{i}" for i in range(11)])  # 11 > 10
 
 
-def test_cache_retention_days_defaults_to_30():
-    s = load_settings(EXAMPLE)
-    assert s.datafeed.cache_retention_days == 30
+def test_cache_retention_days_is_90_in_the_example_and_30_when_omitted():
+    from agentic_fx.config import DatafeedSettings
+    assert load_settings(EXAMPLE).datafeed.cache_retention_days == 90
+    assert DatafeedSettings.model_fields["cache_retention_days"].default == 30
 
 
 def test_cache_retention_days_must_be_positive(tmp_path):

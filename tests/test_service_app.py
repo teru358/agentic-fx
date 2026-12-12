@@ -4315,7 +4315,7 @@ def test_build_app_error_message_names_interval_and_required_days(tmp_path):
 
 
 def test_build_app_accepts_default_example_intervals_and_retention(tmp_path):
-    """既定の settings.yaml.example (intervals 5 種、cache_retention_days=30)
+    """既定の settings.yaml.example (intervals 5 種、cache_retention_days=90)
     は起動を通る — 最大要求は 20 日 (4h: base=1h, ratio=4, lookback=5)。"""
     (tmp_path / "config").mkdir()
     src = open("config/settings.yaml.example", encoding="utf-8").read()
@@ -4362,9 +4362,9 @@ def test_cache_maintenance_prunes_old_cache_rows(tmp_path):
         # していた (ローカル LLM muse-glimmer が検出・指揮者が裏取り) — 例えば
         # `cutoff = NOW` (全削除) でもこのテストは PASS してしまう。
         # 残るべき 1 本を足して初めて「retention 由来の cutoff」を pin できる。
-        old_bar = Bar("USDJPY", "1m", NOW - timedelta(days=40),      # 保持外 → 消える
+        old_bar = Bar("USDJPY", "1m", NOW - timedelta(days=100),     # 保持外 → 消える
                       148.0, 148.1, 147.9, 148.05, 10)
-        keep_bar = Bar("USDJPY", "1m", NOW - timedelta(days=10),     # 保持内 → 残る
+        keep_bar = Bar("USDJPY", "1m", NOW - timedelta(days=80),     # 保持内 → 残る
                        149.0, 149.1, 148.9, 149.05, 11)
         ohlcv.upsert_cache_bars(app.conn_core, [old_bar, keep_bar],
                                 source="yfinance")
@@ -4373,9 +4373,9 @@ def test_cache_maintenance_prunes_old_cache_rows(tmp_path):
 
         rows = ohlcv.load_cache_bars(
             app.conn_core, "USDJPY", "1m", source="yfinance",
-            since=NOW - timedelta(days=41))
+            since=NOW - timedelta(days=101))
         # 「消えた」だけでなく「残った」も見る。全削除・無削除の双方を殺す。
-        assert [b.ts for b in rows] == [NOW - timedelta(days=10)]
+        assert [b.ts for b in rows] == [NOW - timedelta(days=80)]
     finally:
         app.close()
 
@@ -4383,18 +4383,15 @@ def test_cache_maintenance_prunes_old_cache_rows(tmp_path):
 def test_cache_maintenance_cutoff_follows_configured_retention_days(tmp_path):
     """cutoff は `datafeed.cache_retention_days` の**設定値**から導出される。
 
-    段 0 の変異 M16-15 (`cutoff = now - timedelta(days=30)` と固定値化) は
-    既存テストでは**生存した** — settings.yaml.example の既定が 30 日なので
-    固定値 30 が設定値と一致し、等価変異になっていた。既定と異なる保持期間
-    (45 日) を明示し、30 日固定なら消えてしまう 35 日前のバーを残ることの
-    観測点に使う。
+    既定 (example の値) と異なる保持期間 (45 日) を明示する。固定値 (30 日でも example の
+    90 日でも) なら、50 日前のバーが残るか 35 日前のバーが消えるので観測できる。
     """
     from agentic_fx.core.contracts import Bar
     from agentic_fx.store import ohlcv
 
     (tmp_path / "config").mkdir()
     src = open("config/settings.yaml.example", encoding="utf-8").read()
-    src = src.replace("cache_retention_days: 30", "cache_retention_days: 45")
+    src = src.replace("cache_retention_days: 90", "cache_retention_days: 45")
     assert "cache_retention_days: 45" in src  # 前提: 置換が効いたこと
     (tmp_path / "config" / "settings.yaml").write_text(src)
     with patch("agentic_fx.service.PriceProvider") as pp, \

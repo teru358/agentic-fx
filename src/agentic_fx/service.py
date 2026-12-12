@@ -48,6 +48,8 @@ from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, dd_policy_for
 from agentic_fx.core.scheduler import TICK_INTERVAL_SEC, Scheduler
+from agentic_fx.core.history_promote import (
+    HistoryPromoteTick, eligible as history_promote_eligible, reconcile_interval)
 from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
 from agentic_fx.core.supervisor import MissionSupervisor, SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
@@ -803,6 +805,8 @@ class App:
     econ_status_cache: object | None = None
     # 週次の確定の専用 thread (scheduler の tick が起こす)
     weekly_review_tick: object | None = None
+    # 取り込み済みの足を履歴へ写す専用 thread (scheduler の tick が起こす)
+    history_promote_tick: object | None = None
 
     def close(self, *, busy_resources: frozenset[str] = frozenset()) -> list[str]:
         skipped: list[str] = []
@@ -1913,8 +1917,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
 
         def db_latest_1m_bar(pair: str):
             source = "mt5-live" if settings.datafeed.primary == "mt5" else settings.datafeed.primary
-            rows = ohlcv.load_cache_bars(conn_core, pair, "1m", source=source)
-            return rows[-1] if rows else None
+            return ohlcv.load_latest_cache_bar(conn_core, pair, "1m", source=source)
 
         def db_healthcheck(pair: str, now: datetime | None = None) -> str:
             # `now` は呼び出し元 (TradeLoop) が単一の `clock.now()` から
@@ -1929,8 +1932,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                     f"data state {data_state} for {pair} (outage in progress)")
             source = "mt5-live" if settings.datafeed.primary == "mt5" else settings.datafeed.primary
             for interval in settings.datafeed.primary_intervals:
-                rows = ohlcv.load_cache_bars(conn_supervisor, pair, interval,
-                                             source=source)
+                latest = ohlcv.load_latest_cache_bar(conn_supervisor, pair, interval,
+                                                     source=source)
                 # DB には確定足しか無い。最新の確定足 (開始 T) の次の足が確定するのは
                 # T + 2×足幅 (+ 猶予) で、それまで DB は更新されないのが正常。だから
                 # 「開始から 2×足幅 + 猶予 + freshness」以内なら健全とみなす。開始時刻に
@@ -1940,7 +1943,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                     minutes=settings.datafeed.freshness_max_min
                     + 2 * sources.INTERVAL_MIN[interval]
                     + settings.datafeed.closed_bar_grace_sec / 60)
-                if not rows or now - rows[-1].ts > allowed:
+                if latest is None or now - latest.ts > allowed:
                     raise DataUnhealthy(f"closed DB bars unhealthy for {pair} {interval}")
             return settings.datafeed.primary
 
@@ -2051,6 +2054,18 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             write_scope=writer_admission.deferred_write, stop_event=stop_event,
             clock=clock.now)
         scheduler.register_weekly_review(weekly_tick.poll)
+        # 取引 pair の取り込み済みの 1 分足を評価用の履歴へ写す (条件を満たす構成だけ)
+        promote_tick = None
+        if history_promote_eligible(settings):
+            promote_tick = HistoryPromoteTick(
+                open_conn=lambda: connect(root / "data" / "agentic.db"),
+                pairs=list(settings.pairs),
+                base_interval=settings.backtest.base_interval,
+                reconcile=reconcile_interval(settings.backtest.base_interval,
+                                             settings.datafeed.primary_intervals),
+                admission=writer_admission, write_scope=writer_admission.deferred_write,
+                activity=activity, stop_event=stop_event, clock=clock.now)
+            scheduler.register_history_promote(promote_tick.poll)
         # 取りこぼした改善通知と kill switch 遷移の event を、listener を開く前・
         # supervisor の開始前に出す。失敗は固定語で保留し、起動は続ける。
         ops_service.emit_pending_notices(improve_enabled=settings.notify.improve_events)
@@ -2098,7 +2113,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                    econ_worker=econ_worker, econ_measurer=econ_measurer,
                    conn_econ_read=conn_econ_read,
                    conn_econ_write=conn_econ_write, econ_health=econ_health,
-                   econ_status_cache=econ_status_cache, weekly_review_tick=weekly_tick)
+                   econ_status_cache=econ_status_cache, weekly_review_tick=weekly_tick,
+                   history_promote_tick=promote_tick)
         wait_budget.evaluate_wait_budget(clock.now(), trigger="startup")
         return app
     except BaseException:
@@ -3315,6 +3331,13 @@ def run_service(root: Path, *, daemon: bool = False,
             # 週次の thread は DB に書ける。日次 report の thread と同じく、残っている間は
             # 使う資源を閉じない (保存は 1 transaction で、process 終了時の書きかけは残らない)。
             _log.warning("weekly review thread did not stop within %.0fs",
+                         _ECON_WORKER_JOIN_TIMEOUT_SEC)
+            report_still_busy = True
+        promote_tick = getattr(app, "history_promote_tick", None)
+        if promote_tick is not None and not promote_tick.join(
+                timeout=_ECON_WORKER_JOIN_TIMEOUT_SEC):
+            # 履歴へ写す thread も DB に書ける。残っている間は使う資源を閉じない。
+            _log.warning("history promote thread did not stop within %.0fs",
                          _ECON_WORKER_JOIN_TIMEOUT_SEC)
             report_still_busy = True
         # F3 (fix round 1): watchdog の join を service_stopped 記録より前に

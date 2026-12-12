@@ -202,13 +202,16 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                busy_budget: float = BUSY_BUDGET_SEC,
                admission=None, max_rows: int = ohlcv.BATCH_MAX_ROWS,
                budget_seconds: float = ohlcv.BATCH_BUDGET_SECONDS,
-               inspection_tail_bars: int | None = None, on_batch=None) -> SeriesOutcome:
+               inspection_tail_bars: int | None = None, on_batch=None,
+               new_only: bool = False) -> SeriesOutcome:
     """1 系列を取得 → 遮断判定 → 確定する。失敗は例外にせず結果に畳む。
 
     `inspection_tail_bars` (K) を渡す呼出し (同期) では、遮断に当たらない場合に限り、実重複が
     K 本未満か比較対象 `N_test` が 2 未満なら `deferred(inspection_insufficient)` とし、
     履歴・衝突とも 0 件で返す。渡さない呼出し (手動の import) の挙動は変わらない。
-    `on_batch(conn, BatchProgress)` は各 batch の commit 直前の同じ transaction で呼ばれる。"""
+    `on_batch(conn, BatchProgress)` は各 batch の commit 直前の同じ transaction で呼ばれる。
+    `new_only` は、分類後に履歴にまだ無い鍵の足だけを残す。既にある行と値が違っても衝突を
+    記録せず、衝突の表に触れない (取得から分類までの間に別の writer が足した行も同様)。"""
     if conn.in_transaction:
         raise ValueError("run_series: connection must not be inside a transaction")
     op = uuid.uuid4().hex
@@ -239,7 +242,7 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                 stage_started=stage_started, stage_ttl=stage_ttl,
                 busy_budget=busy_budget, admission=admission, max_rows=max_rows,
                 budget_seconds=budget_seconds, inspection_tail_bars=inspection_tail_bars,
-                on_batch=on_batch)
+                on_batch=on_batch, new_only=new_only)
         finally:
             conn.execute(f"PRAGMA busy_timeout={int(previous_timeout)}")
 
@@ -247,7 +250,7 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
 def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monotonic,
                         sleep, stage_started, stage_ttl, busy_budget, admission,
                         max_rows, budget_seconds, inspection_tail_bars=None,
-                        on_batch=None) -> SeriesOutcome:
+                        on_batch=None, new_only=False) -> SeriesOutcome:
     busy_spent = 0.0
 
     def stage_over() -> bool:
@@ -272,6 +275,10 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
                 continue
             code = "database_busy" if _is_busy(exc) else "classify_failed"
             return _failed(spec, op, code, error_type=type(exc).__name__)
+    if new_only:
+        classification = ohlcv.HistoryClassification(
+            classification.source, classification.epoch,
+            tuple(e for e in classification.entries if e.kind == "new"))
     common = dict(
         source=spec.source, interval=spec.interval, symbol=spec.symbol,
         requested_start=_iso(spec.requested_start), requested_end=_iso(spec.requested_end),
