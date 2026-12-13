@@ -24,6 +24,9 @@ from typing import Any
 from agentic_fx.backtest import history_evidence, history_health as hh, history_sync as sync_layer
 from agentic_fx.core.display_time import convert_or_raw
 from agentic_fx.core.history_promote import REASONS as PROMOTE_REASONS
+from agentic_fx.core.history_reference import (
+    REASONS as REFERENCE_REASONS, RESULTS as REFERENCE_RESULTS, SUPPORTED_INTERVALS)
+from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.store import alert_state
 from agentic_fx.store import history_sync as sync_store
 
@@ -157,7 +160,8 @@ _DEFERRED_STATUSES = frozenset({"deferred", "completed_with_gaps"})
 _ID = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\Z")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 NOT_INITIALIZED_LINE = "history sync: not initialized"
-REFERENCE_SYNC_LINE = "reference symbols: manual sync only (`afx history sync`)"
+REFERENCE_MANUAL_NOTE = "manual sync only (`afx history sync`)"
+REFERENCE_HEAD = "  reference symbols: auto fetch from the bridge"
 SYNC_SCOPE_NOTE = "対象は holdout 内と直近。in-sample は作らない"
 EXECUTOR_UNSUPPORTED_LINE = ("history_executor_url: 設定あり。3b (履歴専用の別 bridge) は未実装・未対応で、"
                              "取得先には使いません (値は表示しません)")
@@ -240,6 +244,31 @@ class PromoteObservation:
 
 
 @dataclass(frozen=True)
+class ReferenceSymbolResult:
+    symbol: str
+    result: str
+    reason: str | None
+    inserted: int
+    last_bar: datetime | None
+    review_day: str | None
+    mismatch_day: str | None
+    mismatch_count: int
+
+
+@dataclass(frozen=True)
+class ReferenceObservation:
+    """参照銘柄の自動取得の観測。設定で無効・条件外のときは記録を読まない。"""
+    state: PromoteState
+    reason: str | None = None
+    record: PromoteRecord = PromoteRecord.NONE
+    last_run_at: datetime | None = None
+    last_ok_at: datetime | None = None
+    round_reason: str | None = None
+    symbols: tuple[ReferenceSymbolResult, ...] = ()
+    stalled: bool = False
+
+
+@dataclass(frozen=True)
 class HistorySync:
     """同期の永続表の観測。人間専用の構造化結果で、agent の tool・prompt には出さない。"""
     state: SyncState
@@ -251,6 +280,7 @@ class HistorySync:
     lookback_days: int | None = None
     effective_reason: str | None = None
     promote: "PromoteObservation | None" = None
+    reference: "ReferenceObservation | None" = None
     executor_unsupported: bool = False
     last_run: SyncRun | None = None
     last_success: SyncRun | None = None
@@ -526,6 +556,96 @@ def _promote_observation(conn: sqlite3.Connection, settings: Any, auto: bool | N
     return _promote_record(conn, symbols)
 
 
+STALL_OPEN_HOURS = 24
+
+
+def _open_hours_since(start: datetime, now: datetime) -> int:
+    """`start` から `now` までの開場している時間数 (1 時間刻みで数え、上限を超えたら打ち切る)。"""
+    count, cur = 0, start
+    while cur < now and count < STALL_OPEN_HOURS:
+        if is_market_open(cur):
+            count += 1
+        cur += timedelta(hours=1)
+    return count
+
+
+def _reference_record(conn: sqlite3.Connection, symbols: list[str], now: datetime
+                      ) -> ReferenceObservation:
+    """`alert_state` の参照銘柄の結果を読む。無ければ ``NONE``、壊れている・未知の版は ``UNKNOWN``
+    (どちらも status を落とさない)。固定語・数・時刻・日付だけを取り出す。"""
+    base = ReferenceObservation(PromoteState.ENABLED)
+    unknown = replace(base, record=PromoteRecord.UNKNOWN)
+    try:
+        row = conn.execute("SELECT value FROM alert_state WHERE key=?",
+                           (alert_state.HISTORY_REFERENCE_STATE_KEY,)).fetchone()
+    except sqlite3.Error:
+        return unknown
+    if row is None:
+        return base
+    try:
+        data = json.loads(row[0])
+    except (TypeError, ValueError, RecursionError):
+        return unknown
+    if (not isinstance(data, dict) or data.get("version") != 1
+            or type(data.get("version")) is not int):
+        return unknown
+    last_run = _aware(data.get("last_run_at"))
+    last_ok_raw = data.get("last_ok_at")
+    last_ok = None if last_ok_raw is None else _aware(last_ok_raw)
+    raw = data.get("symbols")
+    if last_run is None or (last_ok_raw is not None and last_ok is None) or not isinstance(raw, dict):
+        return unknown
+    found = []
+    for symbol in symbols:
+        item = raw.get(symbol)
+        if item is None:
+            continue
+        if not isinstance(item, dict) or item.get("result") not in REFERENCE_RESULTS:
+            return unknown
+        inserted, last_bar_raw = _int(item.get("inserted")), item.get("last_bar")
+        last_bar = None if last_bar_raw is None else _aware(last_bar_raw)
+        mismatch = item.get("mismatch")
+        day, count = None, 0
+        if mismatch is not None:
+            if (not isinstance(mismatch, dict) or not isinstance(mismatch.get("day"), str)
+                    or not _DAY.fullmatch(mismatch["day"]) or _int(mismatch.get("count")) is None):
+                return unknown
+            day, count = mismatch["day"], mismatch["count"]
+        review = item.get("review_day")
+        if review is not None and not (isinstance(review, str) and _DAY.fullmatch(review)):
+            return unknown
+        if inserted is None or (last_bar_raw is not None and last_bar is None):
+            return unknown
+        found.append(ReferenceSymbolResult(
+            symbol, item["result"], _fixed(item.get("reason"), REFERENCE_REASONS), inserted,
+            last_bar, review, day, count))
+    since = last_ok or last_run
+    stalled = _open_hours_since(since, now) >= STALL_OPEN_HOURS
+    return ReferenceObservation(
+        PromoteState.ENABLED, None, PromoteRecord.OK, last_run, last_ok,
+        _fixed(data.get("reason"), REFERENCE_REASONS), tuple(found), stalled)
+
+
+def _reference_observation(conn: sqlite3.Connection, settings: Any, auto: bool | None,
+                           now: datetime) -> ReferenceObservation:
+    """参照銘柄の自動取得の状態。設定で無効・条件外なら理由だけ (記録は読まない)。"""
+    if auto is False:
+        return ReferenceObservation(PromoteState.DISABLED, "auto_enabled_false")
+    try:
+        if settings.datafeed.primary != "mt5":
+            return ReferenceObservation(PromoteState.OUT_OF_SCOPE, "datafeed_primary_not_mt5")
+        references = _reference_symbols(settings, set(settings.pairs))
+        if not references:
+            return ReferenceObservation(PromoteState.OUT_OF_SCOPE, "no_reference_symbols")
+        if not settings.datafeed.mt5.bridge_url:
+            return ReferenceObservation(PromoteState.OUT_OF_SCOPE, "bridge_url_not_set")
+        if settings.backtest.base_interval not in SUPPORTED_INTERVALS:
+            return ReferenceObservation(PromoteState.OUT_OF_SCOPE, "base_interval_unsupported")
+    except Exception:  # noqa: BLE001 - the observation alone is lost
+        return ReferenceObservation(PromoteState.ENABLED, None, PromoteRecord.UNKNOWN)
+    return _reference_record(conn, references, now)
+
+
 def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
                   now: datetime, lock_state: str = "unknown") -> HistorySync:
     """同期の永続表を最小列だけ読む。読取専用接続で、表が無ければ not_initialized。"""
@@ -546,6 +666,7 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
         if not needed <= present:
             return HistorySync(SyncState.NOT_INITIALIZED, **common,
                                promote=_promote_observation(conn, settings, auto),
+                               reference=_reference_observation(conn, settings, auto, now),
                                next_actions=(NextAction.RESTART_TO_INTRODUCE_SYNC_SCHEMA,))
         where = "WHERE source=? AND interval=?"
         params = (source, interval)
@@ -609,7 +730,8 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
     else:
         state = SyncState.ATTENTION
     observed = HistorySync(
-        state, **common, promote=_promote_observation(conn, settings, auto), last_run=last_run,
+        state, **common, promote=_promote_observation(conn, settings, auto),
+        reference=_reference_observation(conn, settings, auto, now), last_run=last_run,
         last_success=None if success is None else _sync_run(success), series=series,
         open_gaps=tuple(gap_counts.items()), expired_days=_count(expired), suspected=suspected,
         open_conflicts=conflicts)
@@ -791,6 +913,46 @@ def _promote_lines(promote: PromoteObservation | None, tz: str) -> list[str]:
     return lines
 
 
+def _auto_reference_lines(ref: ReferenceObservation | None, tz: str) -> list[str]:
+    head = REFERENCE_HEAD
+    if ref is None:
+        return [f"{head} unknown"]
+    if ref.state is PromoteState.DISABLED:
+        return [f"{head} disabled (backtest.history_sync.auto_enabled=false); "
+                f"{REFERENCE_MANUAL_NOTE}"]
+    if ref.state is PromoteState.OUT_OF_SCOPE:
+        return [f"{head} not applicable ({ref.reason}); {REFERENCE_MANUAL_NOTE}"]
+    if ref.record is PromoteRecord.NONE:
+        return [f"{head} enabled; no record yet"]
+    if ref.record is PromoteRecord.UNKNOWN:
+        return [f"{head} enabled; the last result is unreadable"]
+    ended = "" if ref.round_reason is None else f"; the round ended: {ref.round_reason}"
+    lines = [f"{head} enabled; last run {_shown(ref.last_run_at, tz)} "
+             f"(last complete {_shown(ref.last_ok_at, tz)}){ended}"]
+    for item in ref.symbols:
+        cause = "" if item.reason is None else f" ({item.reason})"
+        review = "" if item.review_day is None else f" reviewed to {item.review_day}"
+        lines.append(f"    {item.symbol}: {item.result}{cause} last bar {_shown(item.last_bar, tz)} "
+                     f"inserted={item.inserted}{review}")
+        if item.mismatch_count:
+            lines.append(f"      既にある足と違う: {item.mismatch_count} 本 ({item.mismatch_day}、"
+                         "自動では直さない。`afx history sync` が取り直して照合・記録します)")
+    if ref.stalled:
+        lines.append(f"    note: no complete round for {STALL_OPEN_HOURS} open hours "
+                     "(通知はしない。参照の不足は審査を止めない)")
+    return lines
+
+
+def _next_line(action: NextAction, sync: HistorySync) -> str:
+    ref = sync.reference
+    if (action is NextAction.STOP_DAEMON_THEN_SYNC and ref is not None
+            and ref.state is PromoteState.ENABLED):
+        return ("daemon を止めて `afx history sync` を実行 (停止中は kill switch の監視も止まります。"
+                "参照銘柄は自動で取るので、次の回を待つ。手動は初回・60 日を超える遅れ・"
+                "21 日より古い穴・食い違いの照合のとき)、その後 `afx status`")
+    return _NEXT_TEXT[action]
+
+
 def render_sync(sync: HistorySync | str, tz: str) -> tuple[str, ...]:
     """同期の観測を並べる。固定語と件数・時刻だけで、自由な文字列・URL は出さない。"""
     if not isinstance(sync, HistorySync):
@@ -813,7 +975,7 @@ def render_sync(sync: HistorySync | str, tz: str) -> tuple[str, ...]:
         lines.append(f"  {SYNC_SCOPE_NOTE}")
     if sync.state not in (SyncState.NOT_APPLICABLE, SyncState.UNAVAILABLE):
         lines += _promote_lines(sync.promote, tz)
-        lines.append(f"  {REFERENCE_SYNC_LINE}")
+        lines += _auto_reference_lines(sync.reference, tz)
     if sync.state in (SyncState.OK, SyncState.NEVER_RUN, SyncState.RUNNING, SyncState.DEFERRED,
                       SyncState.ATTENTION):
         lines.append(_sync_run_line("last run", sync.last_run, tz))
@@ -839,7 +1001,7 @@ def render_sync(sync: HistorySync | str, tz: str) -> tuple[str, ...]:
         lines.append(f"  observed at {_shown(sync.observed_at, tz)}")
     if sync.executor_unsupported:
         lines.append(f"  {EXECUTOR_UNSUPPORTED_LINE}")
-    lines += [f"  next: {_NEXT_TEXT[a]}" for a in sync.next_actions]
+    lines += [f"  next: {_next_line(a, sync)}" for a in sync.next_actions]
     return tuple(lines)
 
 

@@ -21,7 +21,7 @@ MT5 bridge が配信する CFD を、**発注しない分析用の参照銘柄**
 
 ## 3. 履歴の取り込みと分析
 
-参照銘柄の履歴は取引 pair と同じ `source=mt5`・同じ base interval で取り込む。
+参照銘柄の履歴は取引 pair と同じ `source=mt5`・同じ base interval で取り込む。daemon が動いている間は、開場中に 1 時間に 1 回、bridge から新しい足を自動で足す (履歴に無い足だけ。条件と手順は `history-import.md` §1a)。初回の導入と 60 日を超える遅れ・21 日より古い穴は、次のとおり手動で取り込む。
 
 ```
 afx history import --source mt5 --symbol JP225 --from 2026-09-01 --to 2026-10-01 --interval 1m
