@@ -50,10 +50,10 @@ def grid(start, end):
         t += WIDTH
 
 
-def seed(conn, symbol, start, end, *, skip=lambda t: False, shift=0.0):
+def seed(conn, symbol, start, end, *, skip=lambda t: False, shift=0.0, every_day=False):
     rows = []
     for t in grid(start, end):
-        if not is_market_open(t) or skip(t):
+        if not (every_day or is_market_open(t)) or skip(t):
             continue
         o, h, low, c = values(symbol, t, shift=shift)
         rows.append((symbol, "15m", t.isoformat(), o, h, low, c, 10.0, None))
@@ -70,12 +70,14 @@ def count(conn, symbol=None, table="ohlcv_history"):
 class FakeBridge:
     """URL の窓を解釈して 15m 足を返す。`shift` / `drop` / `missing_days` で応答を歪める。"""
 
-    def __init__(self, *, shift=0.0, drop=lambda symbol, t: False, change=None, fail=None):
+    def __init__(self, *, shift=0.0, drop=lambda symbol, t: False, change=None, fail=None,
+                 every_day=False):
         self.calls: list[tuple[str, datetime, datetime]] = []
         self.shift = shift
         self.drop = drop
         self.change = change or {}
         self.fail = fail
+        self.every_day = every_day       # FX の閉場中も足がある銘柄
 
     def __call__(self, url):
         parsed = urlparse(url)
@@ -89,7 +91,7 @@ class FakeBridge:
         bars = []
         t = start
         while t <= end:
-            if is_market_open(t) and not self.drop(symbol, t):
+            if (self.every_day or is_market_open(t)) and not self.drop(symbol, t):
                 o, h, low, c = values(symbol, t, shift=self.shift)
                 c += self.change.get((symbol, t), 0.0)
                 h = max(h, c)

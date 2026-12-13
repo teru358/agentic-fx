@@ -634,6 +634,11 @@ def test_no_round_completing_for_24_open_hours_adds_one_line_and_not_before(worl
     assert "no complete round for 24 open hours" in _text(world)
     _reference_record(world[1], last_ok_at="2026-11-10T01:00:00+00:00")
     assert "no complete round" not in _text(world)
+    # 一度も完走していなければ、最初の回から数える (最後の回からではない)
+    _reference_record(world[1], last_ok_at=None, first_run_at="2026-11-09T05:00:00+00:00")
+    assert "no complete round for 24 open hours" in _text(world)
+    _reference_record(world[1], last_ok_at=None, first_run_at="2026-11-10T01:00:00+00:00")
+    assert "no complete round" not in _text(world)
 
 
 @pytest.mark.parametrize("value", [

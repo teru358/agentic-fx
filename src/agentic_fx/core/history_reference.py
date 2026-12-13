@@ -54,6 +54,7 @@ CATCH_UP_DAYS = 60
 REVIEW_DAYS = 21
 MIN_OVERLAP = 12
 HISTORY_ID_HEADER = "X-Bridge-History-Request-Id"
+ERROR_CODE_HEADER = "X-Bridge-Error-Code"
 SUPPORTED_INTERVALS = ("1m", "5m", "15m")
 _DAY = timedelta(days=1)
 
@@ -246,17 +247,17 @@ class HistoryReferenceTick:
         return None
 
     def _run_symbol(self, conn, symbol: str, ctx: _Round, prior: dict) -> _Symbol:
-        mismatch = prior.get("mismatch")
         result = _Symbol(review_day=prior.get("review_day"),
-                         mismatch=mismatch if isinstance(mismatch, dict) else None)
+                         mismatch=self._kept_mismatch(prior.get("mismatch")))
         try:
-            self._forward_and_review(conn, symbol, ctx, result)
+            finished = self._forward_and_review(conn, symbol, ctx, result)
         except Exception as exc:  # noqa: BLE001 - 1 銘柄の失敗で他を止めない
             _log.warning("history reference %s failed: %s", symbol, safe_error_text(exc))
             result.result, result.reason = FAILED, EXCEPTION_REASON
+            finished = False
             if conn.in_transaction:
                 conn.rollback()
-        if ctx.reason is not None and result.result == OK:
+        if ctx.reason is not None and not finished and result.result == OK:
             result.result = PARTIAL if result.inserted else FAILED
             result.reason = ctx.reason
         try:
@@ -268,7 +269,20 @@ class HistoryReferenceTick:
             pass
         return result
 
-    def _forward_and_review(self, conn, symbol: str, ctx: _Round, result: _Symbol) -> None:
+    def _kept_mismatch(self, value) -> dict | None:
+        """前回までの食い違い。見直しが届かない日は直っても照合し直せないので、見つけてから
+        見直しの範囲の日数がたったら消す。"""
+        try:
+            kept = {"day": date.fromisoformat(value["day"]).isoformat(),
+                    "count": int(value["count"]), "compared": int(value["compared"]),
+                    "seen": date.fromisoformat(value["seen"]).isoformat()}
+        except (TypeError, ValueError, KeyError):
+            return None
+        age = self._clock().date() - date.fromisoformat(kept["seen"])
+        return kept if age <= timedelta(days=REVIEW_DAYS) else None
+
+    def _forward_and_review(self, conn, symbol: str, ctx: _Round, result: _Symbol) -> bool:
+        """この回に要求する窓を全部処理できたら True。"""
         now = self._clock()
         end = _floor(now.timestamp() - SETTLE.total_seconds(), interval_minutes(self._base))
         day = self._last_dense_day(conn, symbol, end)
@@ -278,7 +292,7 @@ class HistoryReferenceTick:
                 (symbol, self._base, self._history)).fetchone()
             result.result = SKIPPED
             result.reason = "too_old" if exists else "no_history"
-            return
+            return True
         first = True
         while True:
             start = _midnight(day)
@@ -286,14 +300,15 @@ class HistoryReferenceTick:
             if start >= stop:
                 break
             day += _DAY
-            if not has_open_time(start, stop, is_open=self._is_open):
+            # 起点の日は照合に使うので、FX の閉場日に足がある銘柄でも飛ばさない。
+            if not first and not has_open_time(start, stop, is_open=self._is_open):
                 continue
             if not self._window(conn, symbol, ctx, result, start, stop, first=first):
-                return
+                return False
             if ctx.reason is not None:
-                return
+                return False
             first = False
-        self._review(conn, symbol, ctx, result, now)
+        return self._review(conn, symbol, ctx, result, now)
 
     def _last_dense_day(self, conn, symbol: str, end: datetime) -> date | None:
         floor_day = (end - timedelta(days=CATCH_UP_DAYS)).date()
@@ -304,7 +319,7 @@ class HistoryReferenceTick:
              MIN_OVERLAP)).fetchone()
         return date.fromisoformat(row[0]) if row else None
 
-    def _review(self, conn, symbol: str, ctx: _Round, result: _Symbol, now: datetime) -> None:
+    def _review(self, conn, symbol: str, ctx: _Round, result: _Symbol, now: datetime) -> bool:
         """前進が終わった銘柄の、直近 21 日のうち 1 日を取り直す (成功したときだけ次の日へ進める)。"""
         today = now.date()
         newest = today - timedelta(days=2)
@@ -323,9 +338,11 @@ class HistoryReferenceTick:
             if candidate > newest:
                 candidate = oldest
         else:
-            return
-        if self._window(conn, symbol, ctx, result, start, start + _DAY, first=False):
-            result.review_day = candidate.isoformat()
+            return True
+        if not self._window(conn, symbol, ctx, result, start, start + _DAY, first=False):
+            return False
+        result.review_day = candidate.isoformat()
+        return True
 
     # ---- 1 窓 --------------------------------------------------------------------
 
@@ -361,10 +378,12 @@ class HistoryReferenceTick:
         result.inserted += inserted
         day = start.date().isoformat()
         if mismatched:
-            result.mismatch = {"day": day, "count": mismatched}
+            result.mismatch = {"day": day, "count": mismatched, "compared": outcome.n_overlap,
+                               "seen": now.date().isoformat()}
         elif (outcome.status == "ok" and result.mismatch is not None
-              and result.mismatch.get("day") == day):
-            result.mismatch = None      # 同じ日を取り直して一致した (手動の同期で直った)
+              and result.mismatch["day"] == day
+              and outcome.n_overlap >= result.mismatch["compared"]):
+            result.mismatch = None      # 同じ日を同じだけ照合し直して一致した (手動の同期で直った)
         if held.slow:
             ctx.end("slow_response")
         if ctx.reason is not None and outcome.status != "ok":
@@ -419,7 +438,9 @@ class HistoryReferenceTick:
                 ctx.end("bridge_unavailable")
                 raise _Abort()
             if status == 404:
-                held.symbol_reason = "symbol_not_found"
+                code = response.headers.get(ERROR_CODE_HEADER)
+                held.symbol_reason = ("symbol_not_found" if code == "symbol_unavailable"
+                                      else "fetch_failed")
                 raise _Abort()
             try:
                 _raise_mt5_time_rule_error(response)
@@ -469,7 +490,10 @@ class HistoryReferenceTick:
         complete = ctx.reason is None and all(
             r.result in (OK, SKIPPED) for r in results.values())
         last_ok = finished.isoformat() if complete else (previous or {}).get("last_ok_at")
-        state = {"version": STATE_VERSION, "last_run_at": started_at.isoformat(),
+        first_run = (previous or {}).get("first_run_at")
+        state = {"version": STATE_VERSION,
+                 "first_run_at": first_run if isinstance(first_run, str) else started_at.isoformat(),
+                 "last_run_at": started_at.isoformat(),
                  "last_ok_at": last_ok, "reason": ctx.reason, "symbols": symbols}
         try:
             with self._scope():

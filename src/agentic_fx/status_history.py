@@ -623,7 +623,7 @@ def _reference_record(conn: sqlite3.Connection, symbols: list[str], now: datetim
         found.append(ReferenceSymbolResult(
             symbol, item["result"], _fixed(item.get("reason"), REFERENCE_REASONS), inserted,
             last_bar, review, day, count))
-    since = last_ok or last_run
+    since = last_ok or _aware(data.get("first_run_at")) or last_run
     stalled = _open_hours_since(since, now) >= STALL_OPEN_HOURS
     return ReferenceObservation(
         PromoteState.ENABLED, None, PromoteRecord.OK, last_run, last_ok,

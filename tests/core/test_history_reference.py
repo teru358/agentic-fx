@@ -72,6 +72,9 @@ class Bridge:
             raise step
         if isinstance(step, tuple) and step[0] == "slow":
             self.vt.now += step[1]
+        elif isinstance(step, str):          # bridge の固定 error code つきの 404
+            return httpx.Response(404, json={"detail": "x"}, request=request,
+                                  headers={"X-Bridge-Error-Code": step})
         elif isinstance(step, int):
             return httpx.Response(step, json={"detail": "x"}, request=request)
         elif isinstance(step, dict):
@@ -369,7 +372,7 @@ def test_these_failures_end_the_round_and_the_next_request_waits_an_hour(rig, st
 
 def test_a_not_found_symbol_fails_alone_and_the_next_symbol_continues(rig):
     rig.seed(rig.end() - timedelta(days=2))
-    rig.bridge.script["US500"] = [404]
+    rig.bridge.script["US500"] = ["symbol_unavailable"]
     assert rig.tick().run_once() is True
     state = rig.state()
     assert state["reason"] is None
@@ -850,7 +853,7 @@ def test_a_round_with_a_failed_symbol_is_not_a_complete_one(rig):
     assert first["symbols"][SYMS[0]]["result"] == "skipped"
     assert first["last_ok_at"] is not None
 
-    rig.bridge.script[SYMS[2]] = [404]
+    rig.bridge.script[SYMS[2]] = ["symbol_unavailable"]
     rig.poll(tick, 80)
     second = rig.state()
 
@@ -874,7 +877,8 @@ def test_a_reported_difference_is_cleared_once_the_same_day_matches(tmp_path):
     put(before + 1)
     tick = rig.tick()
     rig.poll(tick, 10)
-    assert rig.state()["symbols"]["US500"]["mismatch"] == {"day": day, "count": 1}
+    found = rig.state()["symbols"]["US500"]["mismatch"]
+    assert (found["day"], found["count"], found["seen"]) == (day, 1, NOW.date().isoformat())
 
     put(before)
     rig.poll(tick, 80)
@@ -894,3 +898,83 @@ def test_a_broken_record_is_replaced_by_the_next_round(tmp_path, broken):
 
     state = rig.state()
     assert state["symbols"]["US500"]["result"] == "ok" and state["last_ok_at"] is not None
+
+
+def test_a_reported_difference_expires_when_the_day_can_no_longer_be_compared(tmp_path):
+    rig = Rig(tmp_path, symbols=["US500"])
+    rig.seed(rig.end() - timedelta(hours=2))
+
+    def record(seen):
+        alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
+            "version": 1, "symbols": {"US500": {"mismatch": {
+                "day": "2026-11-01", "count": 2, "compared": 90, "seen": seen}}}}), now=NOW)
+
+    record((NOW.date() - timedelta(days=hr.REVIEW_DAYS)).isoformat())
+    assert rig.tick().run_once() is True
+    assert rig.state()["symbols"]["US500"]["mismatch"]["count"] == 2
+
+    record((NOW.date() - timedelta(days=hr.REVIEW_DAYS + 1)).isoformat())
+    assert rig.tick().run_once() is True
+    assert rig.state()["symbols"]["US500"]["mismatch"] is None
+
+
+def test_a_not_found_response_for_another_cause_is_not_blamed_on_the_symbol_name(rig):
+    rig.seed(rig.end() - timedelta(days=2))
+    rig.bridge.script["US500"] = ["history_copy_failed"]
+    assert rig.tick().run_once() is True
+    assert rig.state()["symbols"]["US500"]["reason"] == "fetch_failed"
+
+
+def test_a_slow_last_window_leaves_the_symbol_ok(tmp_path):
+    rig = Rig(tmp_path, symbols=["US500"])
+    rig.seed(rig.end())
+    rig.bridge.script["US500"] = [None, ("slow", 2.1)]       # 当日、見直しの 1 日
+    assert rig.tick().run_once() is True
+    state = rig.state()
+    assert len(rig.bridge.calls) == 2
+    assert state["reason"] == "slow_response"
+    assert (state["symbols"]["US500"]["result"], state["symbols"]["US500"]["reason"]) == ("ok", None)
+
+
+def test_a_symbol_whose_last_bars_are_on_a_closed_day_still_moves_on(tmp_path):
+    # 土曜にも足がある銘柄。FX の閉場日が起点でも、その日と照合してから先へ進む
+    now = datetime(2026, 12, 8, 12, 0, 7, tzinfo=UTC)        # 火曜
+    rig = Rig(tmp_path, symbols=["BTCUSD"], now=now, every_day=True)
+    saturday_end = datetime(2026, 12, 6, tzinfo=UTC)
+    seed(rig.conn, "BTCUSD", saturday_end - timedelta(days=1), saturday_end, every_day=True)
+
+    assert rig.tick().run_once() is True
+
+    assert rig.state()["symbols"]["BTCUSD"]["result"] == "ok"
+    assert rig.bars("BTCUSD")[-1] == (rig.end() - timedelta(minutes=15)).isoformat()
+
+
+def test_the_first_run_time_is_kept_until_a_round_completes(rig):
+    rig.seed(rig.end() - timedelta(hours=2))
+    tick = rig.tick()
+    rig.bridge.script = {s: [httpx.ReadTimeout("x")] * 3 for s in SYMS}
+    rig.poll(tick, 10)
+    first = rig.state()
+    rig.poll(tick, 75)
+    second = rig.state()
+    assert second["last_ok_at"] is None and second["last_run_at"] != first["last_run_at"]
+    assert second["first_run_at"] == first["first_run_at"]
+
+
+@pytest.mark.parametrize(("dropped", "kept"), [("all", True), ("half", True), ("none", False)])
+def test_a_reported_difference_stays_unless_the_whole_day_was_compared_again(
+        tmp_path, dropped, kept):
+    day = datetime(2026, 12, 2, tzinfo=UTC)                  # 見直しの対象の水曜
+    drop = {"all": lambda s, t: t.date() == day.date(),
+            "half": lambda s, t: t.date() == day.date() and t.hour < 12,
+            "none": lambda s, t: False}[dropped]
+    rig = Rig(tmp_path, symbols=["US500"], drop=drop)
+    rig.seed(rig.end() - timedelta(hours=2))
+    alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
+        "version": 1, "symbols": {"US500": {"review_day": "2026-12-01", "mismatch": {
+            "day": "2026-12-02", "count": 2, "compared": 96, "seen": "2026-12-08"}}}}), now=NOW)
+
+    assert rig.tick().run_once() is True
+
+    state = rig.state()["symbols"]["US500"]
+    assert state["review_day"] == "2026-12-02" and (state["mismatch"] is not None) is kept
