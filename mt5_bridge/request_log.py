@@ -23,7 +23,7 @@ from typing import Any
 import bridge_metrics
 
 CALLER_HEADER = "X-Afx-Caller"
-CALLERS = frozenset({"tick", "mission", "cli"})
+CALLERS = frozenset({"tick", "mission", "cli", "history"})
 RETENTION_DAYS = 14
 DEFAULT_QUEUE_SIZE = 2048
 STOP_TIMEOUT_S = 2.0

@@ -362,7 +362,7 @@ class Mt5Client:
                 observed[candidate] = value
         # 同じ symbol の tick 時刻が前回の測定から変わっていなければ古い tick なので採らない。
         # (大小は問わない: サーバ側の規則が動けば新しい tick の時刻は戻りうる。)
-        ticks = []
+        accepted_by_symbol: dict[str, int] = {}
         last_ticks = self.__dict__.setdefault("_last_tick_time", {})
         for name, value in observed.items():
             previous = last_ticks.get(name)
@@ -372,14 +372,26 @@ class Mt5Client:
                 # 次に同じ symbol の tick 時刻が動いた観測を待つ。
                 continue
             if value != previous:
-                ticks.append(value)
-        if not ticks:
+                accepted_by_symbol[name] = value
+        if not accepted_by_symbol:
             return
-        accepted = [(value, snap_server_offset(value - now_epoch)) for value in ticks]
-        accepted = [(value, offset) for value, offset in accepted if offset is not None]
-        if not accepted:
-            return
-        _newest_tick, snapped = max(accepted)
+        probe_snapped = None
+        if self._probe_symbol in accepted_by_symbol:
+            probe_snapped = snap_server_offset(accepted_by_symbol[self._probe_symbol] - now_epoch)
+        if probe_snapped is not None:
+            # probe の tick が受理できる回は probe だけで決める。他銘柄の一致で不一致を隠さない。
+            snapped = probe_snapped
+        else:
+            # probe が受理できない回だけ、他銘柄の tick を規則と一致したときに限り受理する。
+            expected = _expected_offset(now)
+            matched = [
+                value for name, value in accepted_by_symbol.items()
+                if name != self._probe_symbol
+                and snap_server_offset(value - now_epoch) == expected
+            ]
+            if not matched:
+                return
+            snapped = expected
         self._measured_offset_sec = snapped
         self._measured_at = now_epoch
         if snapped == _expected_offset(now):
