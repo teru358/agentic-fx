@@ -622,6 +622,13 @@ def test_a_disabled_or_out_of_scope_reference_fetch_is_shown_by_its_cause_and_ne
     assert _collect(world, other).history_sync.reference.reason == "datafeed_primary_not_mt5"
 
 
+def test_the_reference_fetch_is_not_shown_when_the_evaluation_source_is_not_mt5(world):
+    other = _settings_with_reference()
+    other.backtest.eval_source = "dukascopy"
+    assert _collect(world, other).history_sync.reference is None
+    assert "auto fetch from the bridge" not in _text(world, other)
+
+
 def test_no_round_completing_for_24_open_hours_adds_one_line_and_not_before(world):
     _reference_record(world[1], last_ok_at="2026-11-09T05:00:00+00:00")
     assert "no complete round for 24 open hours" in _text(world)
@@ -635,6 +642,8 @@ def test_no_round_completing_for_24_open_hours_adds_one_line_and_not_before(worl
     '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, "symbols": 3}',
     '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
     '"symbols": {"JP225": {"result": "boom"}}}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
+    '"symbols": {"JP225": {"result": []}}}',
     '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
     '"symbols": {"JP225": {"result": "ok", "inserted": 1, "last_bar": null, '
     '"mismatch": {"day": "bad", "count": 1}}}}'])

@@ -246,7 +246,9 @@ class HistoryReferenceTick:
         return None
 
     def _run_symbol(self, conn, symbol: str, ctx: _Round, prior: dict) -> _Symbol:
-        result = _Symbol(review_day=prior.get("review_day"), mismatch=prior.get("mismatch"))
+        mismatch = prior.get("mismatch")
+        result = _Symbol(review_day=prior.get("review_day"),
+                         mismatch=mismatch if isinstance(mismatch, dict) else None)
         try:
             self._forward_and_review(conn, symbol, ctx, result)
         except Exception as exc:  # noqa: BLE001 - 1 銘柄の失敗で他を止めない
@@ -488,4 +490,8 @@ class HistoryReferenceTick:
             value = json.loads(alert_state.get(conn, alert_state.HISTORY_REFERENCE_STATE_KEY))
         except (TypeError, ValueError, sqlite3.Error):
             return None
-        return value if isinstance(value, dict) and value.get("version") == STATE_VERSION else None
+        # 壊れた記録は無かったものとして扱い、次の記録で置き換える。
+        if not (isinstance(value, dict) and value.get("version") == STATE_VERSION
+                and isinstance(value.get("symbols"), dict)):
+            return None
+        return value

@@ -150,7 +150,7 @@ def _midnight(dt):
     return dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-# ---- 条件 (A1) -------------------------------------------------------------------------
+# ---- 条件 -------------------------------------------------------------------------
 
 
 def _settings(**kw):
@@ -234,7 +234,7 @@ def test_the_round_stops_asking_when_the_market_closes_midway(rig):
     assert state["reason"] == "market_closed" and state["last_ok_at"] is None
 
 
-# ---- 追いつき (A2) ----------------------------------------------------------------------
+# ---- 追いつき ----------------------------------------------------------------------
 
 
 def _daily_break(symbol, t):
@@ -329,7 +329,7 @@ def test_a_day_with_fewer_than_twelve_bars_is_not_a_starting_point(rig):
     assert _midnight(until - timedelta(days=1)).date().isoformat() in first_url.replace("%3A", ":")
 
 
-# ---- 失敗の扱い (A3・A5) ------------------------------------------------------------------
+# ---- 失敗の扱い ------------------------------------------------------------------
 
 
 def test_a_failed_window_stops_the_symbol_and_the_next_round_resumes_from_it(rig):
@@ -417,7 +417,7 @@ def test_a_round_ends_when_its_ten_minutes_are_used_up(rig):
     assert rig.vt.now <= hr.ROUND_LIMIT_SEC + 1
 
 
-# ---- 既存の不変・食い違い (A4) -------------------------------------------------------------
+# ---- 既存の不変・食い違い -------------------------------------------------------------
 
 
 def test_rows_that_differ_are_left_alone_and_reported_while_missing_bars_are_added(tmp_path):
@@ -490,7 +490,7 @@ def test_later_windows_of_the_same_round_do_not_need_an_overlap(tmp_path):
     assert rig.bars("JP225") == rig.expected("JP225", until - timedelta(days=25), rig.end())
 
 
-# ---- 見直し (A3) -------------------------------------------------------------------------
+# ---- 見直し -------------------------------------------------------------------------
 
 
 def test_a_hole_inside_twenty_one_days_is_filled_by_the_review_cycle(tmp_path):
@@ -595,7 +595,7 @@ def test_a_missed_round_does_not_make_the_review_skip_a_day(tmp_path):
     assert 1 <= gap <= 3         # 閉場の日だけ飛ぶ
 
 
-# ---- 書込みの待ち (A7) -----------------------------------------------------------------------
+# ---- 書込みの待ち -----------------------------------------------------------------------
 
 
 def _busy_lease(monkeypatch, state):
@@ -685,7 +685,7 @@ def test_a_deferred_state_write_is_retried_in_ten_minutes(rig):
     assert len(rig.bridge.calls) > calls
 
 
-# ---- 停止・隔離 (A6・A8) ------------------------------------------------------------------
+# ---- 停止・隔離 ------------------------------------------------------------------
 
 
 def test_a_stop_during_the_wait_between_requests_ends_the_thread_at_once(tmp_path):
@@ -750,7 +750,7 @@ def test_a_crash_in_a_round_is_swallowed_and_retried_in_ten_minutes(rig, monkeyp
     assert t._next_due == rig.now + timedelta(minutes=10)
 
 
-# ---- 夏時間・日境界 (A10) ---------------------------------------------------------------------
+# ---- 夏時間・日境界 ---------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("now", [
@@ -782,7 +782,7 @@ def test_a_configuration_whose_trading_pair_is_not_usdjpy_fetches_usdjpy_as_a_re
     assert rig.bars("USDJPY") == rig.expected("USDJPY", until - timedelta(days=25), rig.end())
 
 
-# ---- 実物の bridge (偽の MT5) との結合 (A5) ------------------------------------------------
+# ---- 実物の bridge (偽の MT5) との結合 ------------------------------------------------
 
 
 def _bridge_python():
@@ -879,3 +879,18 @@ def test_a_reported_difference_is_cleared_once_the_same_day_matches(tmp_path):
     put(before)
     rig.poll(tick, 80)
     assert rig.state()["symbols"]["US500"]["mismatch"] is None
+
+
+@pytest.mark.parametrize("broken", [
+    '{"version": 1, "symbols": []}', '{"version": 1}', "not json", "[]",
+    '{"version": 1, "symbols": {"US500": 3}}',
+    '{"version": 1, "symbols": {"US500": {"mismatch": [], "review_day": 5}}}'])
+def test_a_broken_record_is_replaced_by_the_next_round(tmp_path, broken):
+    rig = Rig(tmp_path, symbols=["US500"])
+    rig.seed(rig.end() - timedelta(hours=2))
+    alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, broken, now=NOW)
+
+    assert rig.tick().run_once() is True
+
+    state = rig.state()
+    assert state["symbols"]["US500"]["result"] == "ok" and state["last_ok_at"] is not None

@@ -406,6 +406,10 @@ def _utc(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def _one_of(value: Any, allowed: frozenset[str]) -> bool:
+    return isinstance(value, str) and value in allowed
+
+
 def _fixed(value: Any, allowed: frozenset[str]) -> str | None:
     if value is None:
         return None
@@ -528,7 +532,7 @@ def _promote_record(conn: sqlite3.Connection, symbols: set[str]) -> PromoteObser
         item = raw_pairs[symbol]
         if symbol not in symbols:
             continue
-        if not isinstance(item, dict) or item.get("result") not in _PROMOTE_RESULTS:
+        if not isinstance(item, dict) or not _one_of(item.get("result"), _PROMOTE_RESULTS):
             return unknown
         reason, last_bar_raw = item.get("reason"), item.get("last_bar")
         counts = [_int(item.get(k)) for k in ("inserted", "held_blocks", "mismatched")]
@@ -600,7 +604,7 @@ def _reference_record(conn: sqlite3.Connection, symbols: list[str], now: datetim
         item = raw.get(symbol)
         if item is None:
             continue
-        if not isinstance(item, dict) or item.get("result") not in REFERENCE_RESULTS:
+        if not isinstance(item, dict) or not _one_of(item.get("result"), REFERENCE_RESULTS):
             return unknown
         inserted, last_bar_raw = _int(item.get("inserted")), item.get("last_bar")
         last_bar = None if last_bar_raw is None else _aware(last_bar_raw)
