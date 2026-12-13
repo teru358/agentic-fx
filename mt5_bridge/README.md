@@ -131,7 +131,7 @@ MT5 が返す時刻 (`tick.time` / `position.time` / `deal.time` / `rates["time"
 
 bridge は `America/New_York` の DST 規則と「サーバ時刻 = NY 壁時計 + 7 時間」から、要求範囲と返却された各足を個別に UTC へ換算する。実測 offset は換算には使わない。
 
-- 時刻付き endpoint が開場中に呼ばれたとき、60 秒以上間隔を空けて probe symbol と要求 symbol の tick を検査する。±12 時間、30 分丸め、残差 120 秒のガードを通った値だけを受理する。probe の tick が受理できる回は probe だけで規則と照合する。要求 symbol の tick は、probe が受理できない回(取得の失敗・初回・前回と同値・ガードで棄却)に、規則と一致したときだけ受理する。`mismatch` の間は要求 symbol の tick を使わず、probe の一致だけで戻る。
+- 時刻付き endpoint が開場中に呼ばれたとき、60 秒以上間隔を空けて probe symbol と要求 symbol の tick を検査する。±12 時間、30 分丸め、残差 120 秒のガードを通った値だけを受理する。どの銘柄も同じに扱い、2 つ採れたら新しい方を使う。規則より遅れた値は、休止した銘柄の古い tick でも出るので、同じ銘柄の tick が 300 秒以内にもう一度動いて、なお遅れているときだけ受理する。probe symbol (`SERVER_TIME_SYMBOL`) は、要求が無くても測るための銘柄で、判定の上で特別ではない。主に使う銘柄に合わせて変えてよい。
 - 受理値が規則と違えば `mismatch`。規則と一致する受理が 3 回連続するまで市場データは戻らない。起動直後、受理から 300 秒超、閉場中は `unverified`。
 - `GET /quote/{symbol}` と `GET /ohlcv/{symbol}` は `ok` のときだけ返す。`mismatch` は 503 `time_rule_mismatch`、`unverified` は 503 `time_rule_unverified`。口座・建玉・決済照合は止めない。
 - 測定値はメモリにだけ置く。`logs/server_offset.json` と環境変数 `SERVER_OFFSET_PATH` は使わない (残っていても読まない)。
