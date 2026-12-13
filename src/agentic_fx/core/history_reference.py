@@ -274,7 +274,7 @@ class HistoryReferenceTick:
         見直しの範囲の日数がたったら消す。"""
         try:
             kept = {"day": date.fromisoformat(value["day"]).isoformat(),
-                    "count": int(value["count"]), "compared": int(value["compared"]),
+                    "count": int(value["count"]),
                     "seen": date.fromisoformat(value["seen"]).isoformat()}
         except (TypeError, ValueError, KeyError):
             return None
@@ -378,12 +378,11 @@ class HistoryReferenceTick:
         result.inserted += inserted
         day = start.date().isoformat()
         if mismatched:
-            result.mismatch = {"day": day, "count": mismatched, "compared": outcome.n_overlap,
-                               "seen": now.date().isoformat()}
+            result.mismatch = {"day": day, "count": mismatched, "seen": now.date().isoformat()}
         elif (outcome.status == "ok" and result.mismatch is not None
               and result.mismatch["day"] == day
-              and outcome.n_overlap >= result.mismatch["compared"]):
-            result.mismatch = None      # 同じ日を同じだけ照合し直して一致した (手動の同期で直った)
+              and outcome.n_overlap >= self._count(conn, symbol, start, stop) - outcome.inserted):
+            result.mismatch = None      # 前からある足を全部照合し直して一致した (手動の同期で直った)
         if held.slow:
             ctx.end("slow_response")
         if ctx.reason is not None and outcome.status != "ok":
@@ -399,6 +398,12 @@ class HistoryReferenceTick:
         result.result = PARTIAL if result.inserted else FAILED
         result.reason = reason
         return False
+
+    def _count(self, conn, symbol: str, start: datetime, stop: datetime) -> int:
+        return conn.execute(
+            "SELECT COUNT(*) FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? "
+            "AND bar_time>=? AND bar_time<?",
+            (symbol, self._base, self._history, start.isoformat(), stop.isoformat())).fetchone()[0]
 
     def _fetcher(self, conn, ctx: _Round, held: _Held) -> Callable[[str], object]:
         def fetch(url: str):
@@ -487,12 +492,16 @@ class HistoryReferenceTick:
                              "mismatch": r.mismatch}
         finished = self._clock()
         # 失敗した銘柄がある回は完走に数えない。要求しない銘柄 (skipped) は手動の案内が別に出る。
-        complete = ctx.reason is None and all(
+        # 最後の応答が遅くて回が終わっても、全銘柄を処理し終えていれば完走とする。
+        complete = len(results) == len(self._symbols) and all(
             r.result in (OK, SKIPPED) for r in results.values())
         last_ok = finished.isoformat() if complete else (previous or {}).get("last_ok_at")
-        first_run = (previous or {}).get("first_run_at")
+        try:
+            first_run = datetime.fromisoformat((previous or {}).get("first_run_at")).isoformat()
+        except (TypeError, ValueError):
+            first_run = started_at.isoformat()
         state = {"version": STATE_VERSION,
-                 "first_run_at": first_run if isinstance(first_run, str) else started_at.isoformat(),
+                 "first_run_at": first_run,
                  "last_run_at": started_at.isoformat(),
                  "last_ok_at": last_ok, "reason": ctx.reason, "symbols": symbols}
         try:

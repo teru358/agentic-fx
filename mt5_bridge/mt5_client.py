@@ -37,6 +37,7 @@ _MEASURE_INTERVAL_SEC = 60
 _MEASURE_MAX_AGE_SEC = 300
 # 遅れを 2 回目の観測で確かめる期限。休止で 1 時間の倍数だけ遅れて見える tick が動くには、再開と次の
 # 休止を挟んで 58 分 (1 時間 - 残差 120 秒) 以上かかるので、それより短くする。
+# (購読を始めた直後は古い控えの tick が更新されることがある。初回の観測を数えないのはそのため。)
 _BEHIND_CONFIRM_SEC = 3000
 NY = ZoneInfo("America/New_York")
 SERVER_AHEAD_OF_NY = timedelta(hours=7)
@@ -372,13 +373,12 @@ class Mt5Client:
         for name, value in observed.items():
             previous = last_ticks.get(name)
             last_ticks[name] = value
-            offset = snap_server_offset(value - now_epoch) if value != previous else None
-            usable = self._is_usable_offset_locked(name, offset, expected, now_epoch)
             if previous is None:
                 # 初回の観測には比較対象がない。規則と一致していても古い tick かもしれないので受理せず、
                 # 次に同じ symbol の tick 時刻が動いた観測を待つ。
                 continue
-            if usable:
+            offset = snap_server_offset(value - now_epoch) if value != previous else None
+            if self._is_usable_offset_locked(name, offset, expected, now_epoch):
                 accepted.append((value, offset))
         if not accepted:
             return

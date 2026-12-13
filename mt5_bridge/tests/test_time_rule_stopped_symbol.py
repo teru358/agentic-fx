@@ -118,14 +118,15 @@ def test_the_check_works_without_a_usable_probe_symbol():
         client.clock.advance(seconds=60)
 
 
-def test_a_stopped_symbol_whose_first_tick_was_even_older_does_not_latch():
-    # 端末が購読を始めた直後: 2 時間古い控えの tick の次に、休止前の最後の tick (1 時間古い) が来る
+@pytest.mark.parametrize("ages", [(2 * HOUR, HOUR), (HOUR, HOUR)])
+def test_a_stopped_symbol_seen_for_the_first_time_through_a_cached_tick_does_not_latch(ages):
+    # 端末が購読を始めた直後: 古い控えの tick の次に、休止前の最後の tick (1 時間古い) が来る
     client = _checked_client("USDJPY")
     client._mt5.broken.add("USDJPY")
     client._last_tick_time.pop("US500", None)
     client._last_tick_time = dict(client._last_tick_time)
-    for hours in (2, 1):
-        client._mt5.frozen["US500"] = _epoch(client) + OFFSET - hours * HOUR
+    for age in (*ages, HOUR + 60):
+        client._mt5.frozen["US500"] = _epoch(client) + OFFSET - age
         _request(client, "ohlcv", "US500")
         assert client.get_server_time()["time_rule_state"] == "ok"
         client.clock.advance(seconds=60)

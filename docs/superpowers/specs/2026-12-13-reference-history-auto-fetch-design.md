@@ -41,7 +41,7 @@
 - **順番**: 設定の順を、通算時で回した位置から始める (遅い銘柄が先頭に居続けて他を止めないため)。
 - **書込み**: `import_mt5(..., interval=base_interval, new_only=True, origin="live_compare", admission=停止を見る admission)` を窓ごとに呼ぶ。既にある行・衝突の表・cursor・gap queue には触らない。
 - **時刻ずれの歯止め**: 第一は bridge の時刻検査 (要求ごとに 503)。第二に、絞る前の分類で、(a) どの窓でも既存の遮断の条件 (`classification.circuit_open`) に当たれば 1 本も足さず `conflict_circuit_open`、(b) 前進の最初の窓は、既にある足との重なりが 12 本未満 (`inspection_sufficient(…, 12)`。比較対象が 2 本以上も含む) なら足さず `inspection_insufficient` とし、その銘柄はその回を終える。同じ回の 2 つ目以降の窓は比較する足が無くてよい (最初の窓の照合と bridge の検査を信頼する)。`run_series` の `new_only` は今は絞った後に判定するので、呼び手が選ぶ引数を足す (段 1 の挙動は変えない)。
-- **食い違いの表示**: `SeriesOutcome` に、`new_only` で除いた「既にある足と違う数」を足し、銘柄ごとに最後に見つけた日と数を状態に残す。自動では直さない (置換は手動の同期だけ。既存の規律)。同じ日を同じだけ照合し直して一致したとき、または見つけてから 21 日たったときに表示を消す。30 分待っても後から訂正される足は、前進の重なりと見直しでここに出る。
+- **食い違いの表示**: `SeriesOutcome` に、`new_only` で除いた「既にある足と違う数」を足し、銘柄ごとに最後に見つけた日と数を状態に残す。自動では直さない (置換は手動の同期だけ。既存の規律)。その日の前からある足を全部照合し直して一致したとき、または見つけてから 21 日たったときに表示を消す。30 分待っても後から訂正される足は、前進の重なりと見直しでここに出る。
 
 ### 3.3 bridge への要求
 
@@ -55,7 +55,7 @@
 
 ### 3.4 記録と表示
 
-- `alert_state` の key `history_reference.state`: `{"version": 1, "first_run_at", "last_run_at", "last_ok_at", "reason": 固定語|null, "symbols": {<名>: {"result": ok|partial|failed|skipped, "reason": 固定語|null, "inserted", "last_bar", "review_day", "mismatch": {"day", "count", "compared", "seen"}|null}}}`。理由は回も銘柄も同じ 1 つの許可集合で受ける。`ok` は「要求した窓を全部処理した」、`last_ok_at` は「どの銘柄も失敗せずに最後まで進んだ回」(要求しない `skipped` は失敗に数えない) で、履歴が足りている意味ではない (充足は既存の参照の表示が出す)。
+- `alert_state` の key `history_reference.state`: `{"version": 1, "first_run_at", "last_run_at", "last_ok_at", "reason": 固定語|null, "symbols": {<名>: {"result": ok|partial|failed|skipped, "reason": 固定語|null, "inserted", "last_bar", "review_day", "mismatch": {"day", "count", "seen"}|null}}}`。理由は回も銘柄も同じ 1 つの許可集合で受ける。`ok` は「要求した窓を全部処理した」、`last_ok_at` は「どの銘柄も失敗せずに最後まで進んだ回」(要求しない `skipped` は失敗に数えない) で、履歴が足りている意味ではない (充足は既存の参照の表示が出す)。
 - `afx status` の `reference symbols: manual sync only` を、有効 / 設定で無効 / 条件外、最後の実行と完走、その回を終えた理由、銘柄ごとの結果・最後の足・食い違いに替える。最後の完走 (一度も無ければ最初の回) から開場中に 24 時間たったら、その旨を 1 行出す (通知はしない。参照の不足は審査を止めないため)。
 - 案内文「参照銘柄は手動の同期だけで取ります」を、自動が有効なら次の回を待つ案内に、無効なら従来のままに分ける。
 - 文書: `history-import.md`・`reference-series-2026-10-30.md`・`mt5_bridge/README.md` の時刻検査・正本 §7.4 と付録 B・example の注釈。チケット。設定・schema の変更は無い。
@@ -72,7 +72,7 @@
 | A6 | 停止の合図から、HTTP の timeout + 2 秒以内に thread が終わる。待ちは中断でき、書込みの待ちも短い |
 | A7 | 審査の共有 lease の間は書かず、放れた後に要求し直さずに書く。5 分放れなければその回を終える |
 | A8 | 例外・bridge 不通・DB busy・応答しない要求で、この thread が scheduler と段 1 の写しを待たせない (bridge の共有 lock による遅れは §2-4 で受容) |
-| A9 | (bridge) どの銘柄が probe でも、休止して 1 時間の倍数だけ古い tick で `mismatch` にならない (`/ohlcv`・`/quote`、毎日同じ時刻に 1 回だけ見る場合も)。probe が使えなくても要求された銘柄の一致で検査が続く。サーバの本当のずれは、どちらの銘柄からでも、遅れは 2 回目・進みは 1 回目の観測で latch する |
+| A9 | (bridge) どの銘柄が probe でも、休止して 1 時間の倍数だけ古い tick で `mismatch` にならない (`/ohlcv`・`/quote`、毎日同じ時刻に 1 回だけ見る場合も)。probe が使えなくても要求された銘柄の一致で検査が続く。サーバの本当のずれは、どちらの銘柄からでも、遅れは 2 回目・進みは 1 回目の観測で latch する (その銘柄を初めて見た観測は数えない) |
 | A10 | 夏時間の切替 (春・秋) を跨ぐ範囲と日境界で、足の抜け・重複が無い |
 | A11 | status が記録なし・壊れた記録・無効・条件外で落ちず、固定語だけを出す |
 

@@ -582,10 +582,11 @@ def test_frozen_first_tick_then_moving_tick_on_the_rule_becomes_ok():
     assert info["measured_offset_sec"] == 10800
 
 
-def test_moving_ticks_one_hour_off_the_rule_latch_a_mismatch_on_the_second_observation():
+def test_moving_ticks_one_hour_off_the_rule_latch_a_mismatch_on_the_third_observation():
     client = _client(_at(2026, 7, 28, 12, 0), 7200, observed_before=False)          # 規則は 10800
-    assert client.get_server_time()["time_rule_state"] == "unverified"
-    client.clock.advance(seconds=60)
+    for _ in range(2):                  # 初回と、1 回だけの遅れ。どちらも市場データは止まったまま
+        assert client.get_server_time()["time_rule_state"] == "unverified"
+        client.clock.advance(seconds=60)
     info = client.get_server_time()
     assert info["time_rule_state"] == "mismatch"
     assert info["measured_offset_sec"] == 7200

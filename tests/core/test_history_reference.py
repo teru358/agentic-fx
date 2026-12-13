@@ -907,7 +907,7 @@ def test_a_reported_difference_expires_when_the_day_can_no_longer_be_compared(tm
     def record(seen):
         alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
             "version": 1, "symbols": {"US500": {"mismatch": {
-                "day": "2026-11-01", "count": 2, "compared": 90, "seen": seen}}}}), now=NOW)
+                "day": "2026-11-01", "count": 2, "seen": seen}}}}), now=NOW)
 
     record((NOW.date() - timedelta(days=hr.REVIEW_DAYS)).isoformat())
     assert rig.tick().run_once() is True
@@ -934,6 +934,7 @@ def test_a_slow_last_window_leaves_the_symbol_ok(tmp_path):
     assert len(rig.bridge.calls) == 2
     assert state["reason"] == "slow_response"
     assert (state["symbols"]["US500"]["result"], state["symbols"]["US500"]["reason"]) == ("ok", None)
+    assert state["last_ok_at"] is not None          # 全部処理し終えている
 
 
 def test_a_symbol_whose_last_bars_are_on_a_closed_day_still_moves_on(tmp_path):
@@ -961,20 +962,41 @@ def test_the_first_run_time_is_kept_until_a_round_completes(rig):
     assert second["first_run_at"] == first["first_run_at"]
 
 
-@pytest.mark.parametrize(("dropped", "kept"), [("all", True), ("half", True), ("none", False)])
+@pytest.mark.parametrize(("dropped", "kept"), [
+    ("all", True), ("half", True), ("one", True), ("none", False)])
 def test_a_reported_difference_stays_unless_the_whole_day_was_compared_again(
         tmp_path, dropped, kept):
     day = datetime(2026, 12, 2, tzinfo=UTC)                  # 見直しの対象の水曜
     drop = {"all": lambda s, t: t.date() == day.date(),
+            "one": lambda s, t: t == day + timedelta(hours=9),
             "half": lambda s, t: t.date() == day.date() and t.hour < 12,
             "none": lambda s, t: False}[dropped]
     rig = Rig(tmp_path, symbols=["US500"], drop=drop)
     rig.seed(rig.end() - timedelta(hours=2))
     alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
         "version": 1, "symbols": {"US500": {"review_day": "2026-12-01", "mismatch": {
-            "day": "2026-12-02", "count": 2, "compared": 96, "seen": "2026-12-08"}}}}), now=NOW)
+            "day": "2026-12-02", "count": 2, "seen": "2026-12-08"}}}}), now=NOW)
 
     assert rig.tick().run_once() is True
 
     state = rig.state()["symbols"]["US500"]
     assert state["review_day"] == "2026-12-02" and (state["mismatch"] is not None) is kept
+
+
+def test_an_unreadable_first_run_time_is_replaced(rig):
+    rig.seed(rig.end() - timedelta(hours=2))
+    rig.bridge.script = {s: [httpx.ReadTimeout("x")] for s in SYMS}
+    alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY,
+                    json.dumps({"version": 1, "first_run_at": "bad", "symbols": {}}), now=NOW)
+    rig.tick().run_once()
+    assert rig.state()["first_run_at"] == NOW.isoformat()
+
+
+def test_a_round_that_left_symbols_untouched_is_not_a_complete_one(rig):
+    rig.seed(rig.end())
+    first = SYMS[int(NOW.timestamp() // 3600) % len(SYMS)]
+    rig.bridge.script[first] = [None, ("slow", 2.1)]
+    assert rig.tick().run_once() is True
+    state = rig.state()
+    assert list(state["symbols"]) == [first] and state["symbols"][first]["result"] == "ok"
+    assert state["last_ok_at"] is None
