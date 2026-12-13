@@ -383,6 +383,9 @@ class Mt5Client:
             snapped = probe_snapped
         else:
             # probe が受理できない回だけ、他銘柄の tick を規則と一致したときに限り受理する。
+            # probe が見つけたずれは probe だけが解ける。
+            if self._mismatch_latched:
+                return
             expected = _expected_offset(now)
             matched = [
                 value for name, value in accepted_by_symbol.items()

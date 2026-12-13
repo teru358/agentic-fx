@@ -94,18 +94,23 @@ def test_latch_is_not_released_by_matching_foreign_ticks_while_the_probe_disagre
     assert client._match_streak == 0
 
 
-def test_latch_is_released_by_three_matching_foreign_ticks_while_the_probe_is_unusable():
+def test_only_the_probe_releases_the_latch():
     client = _client(_at(2026, 11, 4, 12, 0), OFFSET)
     now = int(client.clock.now.timestamp())
     client._mt5.frozen["USDJPY"] = now + OFFSET - 3600
     with pytest.raises(TimeRuleUnavailableError, match="time_rule_mismatch"):
         _request(client, "ohlcv", "USDJPY")
     client._mt5.broken.add("USDJPY")
-    for _ in range(2):
+    for _ in range(5):
         client.clock.advance(seconds=60)
         client._mt5.frozen["EURUSD"] = int(client.clock.now.timestamp()) + OFFSET
         with pytest.raises(TimeRuleUnavailableError, match="time_rule_mismatch"):
             _request(client, "ohlcv", "EURUSD")
+    client._mt5.broken.discard("USDJPY")
+    del client._mt5.frozen["USDJPY"]
+    for _ in range(2):
+        client.clock.advance(seconds=60)
+        with pytest.raises(TimeRuleUnavailableError, match="time_rule_mismatch"):
+            _request(client, "ohlcv", "EURUSD")
     client.clock.advance(seconds=60)
-    client._mt5.frozen["EURUSD"] = int(client.clock.now.timestamp()) + OFFSET
     assert _request(client, "ohlcv", "EURUSD") == []
