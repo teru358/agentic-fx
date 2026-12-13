@@ -18,13 +18,14 @@
 - **初回は主 pair と参照を同じ開始日から入れる。** 対象は `pairs` と `datafeed.watch_symbols` の全銘柄で、足幅は設定の `backtest.base_interval` (1m / 5m / 15m) です。1 銘柄ずつ `afx history import --source mt5 --symbol <銘柄> --from <開始日> --to <終了日> --interval <base_interval>` を、daemon を止めて実行します。主だけを古くまで入れると、参照が評価から外れ得ます (評価区間の設計が確定した後は、その診断の表示に従ってください)。
 - **以後の更新と穴修復は同期で行う。** `afx history sync [--rescan-holdout] [--until-done]` は daemon 停止中の手動同期で、銘柄・期間を指定しません。対象は holdout 内と直近だけで、in-sample は作りません。`afx history gaps list` で未処理の穴と、holdout 外になって自動修復しない日数を、`afx history conflicts list` / `show <id>` で衝突を確かめます。
 - **取引 pair は自動で写る。** `datafeed.primary: mt5`・`backtest.eval_source: mt5`・`backtest.history_sync.auto_enabled: true` のとき、daemon は取り込み済みの 1 分足 (`ohlcv_cache`) を `backtest.base_interval` の足にまとめ、`ohlcv_history` (`source=mt5`) に足します。起動直後に 1 回、以後は 1 時間ごと (書けなかった回は 10 分後) で、bridge には要求せず、閉場中も動きます。照合の足 (`datafeed.primary_intervals` の足のうち、評価用の足の整数倍で最小のもの) があれば、その足 1 本の区間ごとに 1 分足の合計 (4 本値と出来高) が一致し、区間の終わりから 30 分以上たったものだけを写します。一致しない区間は保留し、揃えば次の回で写ります。既にある行・衝突の記録・cursor・gap には触りません。既にある足と 4 本値が違う区間があれば、`afx status` にその本数が出ます (直すのは手動の同期です)。自動の写しの状態も `afx status` の `history sync` に出ます。
-- **手動が要るのは、参照銘柄・大きな穴・初回です。** 参照銘柄 (`datafeed.watch_symbols`) の自動化はまだなく、手動の `afx history sync` / `afx history import` だけが取得します。`ohlcv_cache` の保持期間 (`datafeed.cache_retention_days`、example は 90 日) より古い穴、保留のまま保持期間を過ぎた区間、履歴が無い初回の導入も、手動で取り込みます。写しが動いていても、手動の同期は bridge から取り直して照合し、gap を片付ける唯一の経路です。
+- **参照銘柄も自動で取る。** 上の 3 条件に加え `datafeed.watch_symbols` (取引 pair と重ならないもの) と `datafeed.mt5.bridge_url` があり、`backtest.base_interval` が 1m / 5m / 15m のとき、daemon は開場中に 1 時間に 1 回 (起動の 10 分後が最初。始められなかった回は 10 分後) bridge の `/ohlcv` へ UTC の 1 日窓で要求し、履歴に**無い足だけ**を足します。履歴の足が 12 本以上ある直近の UTC 日から現在 (30 分前) まで古い順に取り (最初の窓は既にある足と 12 本以上重なる必要があり、足りなければ 1 本も足しません)、最近 21 日は 1 回に 1 日ずつ見直して穴を埋めます。1 回は最長 10 分、要求は 5 秒以上あけて 1 本ずつ (timeout 5 秒) で、timeout・接続失敗・409・503・2 秒を超えた応答ではその回を終えます。審査などで書込みが busy なら、取得済みの応答を持ったまま 30 秒ごとに最長 5 分、書込みだけやり直します。既にある行と値が違う足は直さず、`afx status` に日と本数が出ます (直すのは手動の同期です)。
+- **手動が要るのは、初回・60 日を超える遅れ・21 日より古い穴・食い違いの照合です。** 履歴が 1 本も無い銘柄と、最後の足が 60 日より古い銘柄は自動では要求せず、手動の `afx history sync` / `afx history import` で取得します。`ohlcv_cache` の保持期間 (`datafeed.cache_retention_days`、example は 90 日) より古い穴、保留のまま保持期間を過ぎた区間、履歴が無い初回の導入も、手動で取り込みます。写しが動いていても、手動の同期は bridge から取り直して照合し、gap を片付ける唯一の経路です。
 - `afx ctl history sync` はまだありません。
 - `datafeed.mt5.history_executor_url` を設定しても、履歴取得専用の別 bridge (3b) は未実装で使われません。`afx status` に「3b は未実装・未対応」とだけ出ます (URL は表示しません)。
 
 ## 1b. 旧コードへ戻す (rollback)
 
-1. 新コードのうちに `backtest.history_sync.auto_enabled: false` を書いて daemon を再起動する (取引 pair の自動の写しが止まる。写した行は残してよい。自動の写しが入っていない版では何も変えない)。
+1. 新コードのうちに `backtest.history_sync.auto_enabled: false` を書いて daemon を再起動する (取引 pair の自動の写しと参照銘柄の自動取得が止まる。写した行は残してよい。自動の写しが入っていない版では何も変えない)。
 2. 旧コードの settings は未知のキーを拒むので、旧コードへ戻す前に `config/settings.yaml` から `backtest.history_sync` と `datafeed.mt5.history_executor_url` の行を取り除き、`schema_version` を 5 へ戻す。評価区間の追加キーが入っているなら、それも戻す版の許可集合に合わせて取り除く (まださらに古い版へ戻すなら、その版に対応する marker にする)。旧コードの parser で検証してから起動する。
 3. DB の新しい表 (`history_sync_*`・`history_revisions`) は残す。旧コードの `init_db` は未知の表を消さず、履歴・衝突の記録・revision は削除しない。
 4. 旧コードへ戻した後は同期 worker が無いので、無効化の設定は要りません。旧版には `afx history sync` が無いので、そのコマンドが残るとは案内しません。

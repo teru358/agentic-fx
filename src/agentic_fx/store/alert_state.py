@@ -19,6 +19,8 @@ DATAFEED_NOTICE_PRODUCER_KEY = "datafeed_notice.producer_enabled_at"
 
 # 取り込み済みの 1 分足を評価用履歴へ写す処理の最後の結果: JSON (版・最終実行・pair ごとの結果)
 HISTORY_PROMOTE_STATE_KEY = "history_promote.state"
+# 参照銘柄の履歴を bridge から取る処理の最後の結果: JSON (版・最終実行・完走・理由・銘柄ごとの結果)
+HISTORY_REFERENCE_STATE_KEY = "history_reference.state"
 
 # 週次の確定の運用開始週: JSON {"week": "YYYY-MM-DD"}
 WEEKLY_REVIEW_START_KEY = "weekly_review.start"
@@ -28,7 +30,7 @@ WEEKLY_REVIEW_ATTEMPT_PREFIX = "weekly_review.attempt."
 _KNOWN_KEYS = frozenset({
     GATE_REJECT_STREAK_KEY, DAILY_REPORT_KEY, WAIT_BUDGET_NOTIFIED_KEY,
     WAIT_BUDGET_SNAPSHOT_KEY, CALENDAR_FRESHNESS_KEY, DATAFEED_NOTICE_PRODUCER_KEY,
-    WEEKLY_REVIEW_START_KEY, HISTORY_PROMOTE_STATE_KEY})
+    WEEKLY_REVIEW_START_KEY, HISTORY_PROMOTE_STATE_KEY, HISTORY_REFERENCE_STATE_KEY})
 _KNOWN_PREFIXES = (LIMIT_SUPPRESS_PREFIX, WAIT_BUDGET_NOTIFIED_PREFIX,
                    WEEKLY_REVIEW_ATTEMPT_PREFIX)
 

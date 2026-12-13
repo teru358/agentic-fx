@@ -176,6 +176,8 @@ class Scheduler:
         self._weekly_review: Callable[[datetime], None] | None = None
         # 取り込み済みの足の履歴への写しの起動。同じく呼ぶだけで、仕事は呼ばれた側の thread が行う
         self._history_promote: Callable[[datetime], None] | None = None
+        # 参照銘柄の履歴の取得の起動。同じく呼ぶだけで、仕事は呼ばれた側の thread が行う
+        self._history_reference: Callable[[datetime], None] | None = None
         # 日次 report は scheduler thread で同期実行せず、専用の 1 本の thread に渡す
         self._report_queue: collections.deque = collections.deque()
         self._report_lock = threading.Lock()
@@ -391,6 +393,7 @@ class Scheduler:
                         pending.extend(self._daily_report_pending(now))
                     self._weekly_review_poll(now)
                     self._history_promote_poll(now)
+                    self._history_reference_poll(now)
                 finally:
                     with self._writer_scope():
                         self._retry_dirty_cron_cursor(now)
@@ -527,6 +530,20 @@ class Scheduler:
             poll(now)
         except Exception as e:  # noqa: BLE001 — 写しの都合で tick を止めない
             _log.warning("history promote poll failed: %s", safe_error_text(e))
+
+    def register_history_reference(self, poll: Callable[[datetime], None]) -> None:
+        """参照銘柄の履歴を bridge から取る処理の起動 hook。毎 tick `poll(now)` を呼ぶ。`poll` は
+        待たずに返ること。"""
+        self._history_reference = poll
+
+    def _history_reference_poll(self, now: datetime) -> None:
+        poll = self._history_reference
+        if poll is None or self._stopping():
+            return
+        try:
+            poll(now)
+        except Exception as e:  # noqa: BLE001 — 参照銘柄の取得の都合で tick を止めない
+            _log.warning("history reference poll failed: %s", safe_error_text(e))
 
     @staticmethod
     def latest_trading_close(now: datetime) -> datetime | None:

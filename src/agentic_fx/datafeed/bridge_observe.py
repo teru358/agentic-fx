@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-CALLERS = ("tick", "mission", "cli", "unknown")
+CALLERS = ("tick", "mission", "cli", "history", "unknown")
 CALLER_HEADER = "X-Afx-Caller"
 RETENTION_DAYS = 14
 METRICS_DIR_PARTS = ("logs", "bridge-metrics")

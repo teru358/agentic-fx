@@ -242,6 +242,8 @@ def test_caller_defaults_scope_and_nesting(tmp_path):
             assert bridge_observe.current_caller() == "mission"
         assert bridge_observe.current_caller() == "tick"
     assert bridge_observe.current_caller() == "cli"
+    with bridge_observe.caller_scope("history"):
+        assert bridge_observe.current_caller() == "history"
     with pytest.raises(ValueError):
         with bridge_observe.caller_scope("whatever"):
             pass
