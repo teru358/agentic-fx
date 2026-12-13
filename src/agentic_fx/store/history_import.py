@@ -92,6 +92,7 @@ class SeriesOutcome:
     conflict_lines: tuple[ConflictLine, ...] = ()
     generation: int = 1
     deferred_reason: str | None = None
+    mismatched: int = 0    # new_only で除いた、既にある足と値が違う足の数
 
     @property
     def deferred(self) -> bool:
@@ -203,7 +204,8 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                admission=None, max_rows: int = ohlcv.BATCH_MAX_ROWS,
                budget_seconds: float = ohlcv.BATCH_BUDGET_SECONDS,
                inspection_tail_bars: int | None = None, on_batch=None,
-               new_only: bool = False) -> SeriesOutcome:
+               new_only: bool = False, guard_circuit: bool = False,
+               min_overlap: int | None = None) -> SeriesOutcome:
     """1 系列を取得 → 遮断判定 → 確定する。失敗は例外にせず結果に畳む。
 
     `inspection_tail_bars` (K) を渡す呼出し (同期) では、遮断に当たらない場合に限り、実重複が
@@ -211,7 +213,10 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
     履歴・衝突とも 0 件で返す。渡さない呼出し (手動の import) の挙動は変わらない。
     `on_batch(conn, BatchProgress)` は各 batch の commit 直前の同じ transaction で呼ばれる。
     `new_only` は、分類後に履歴にまだ無い鍵の足だけを残す。既にある行と値が違っても衝突を
-    記録せず、衝突の表に触れない (取得から分類までの間に別の writer が足した行も同様)。"""
+    記録せず、衝突の表に触れない (取得から分類までの間に別の writer が足した行も同様)。
+    `new_only` と併せて、`guard_circuit` は事前遮断を、`min_overlap` は重なりの本数 (比較対象が
+    2 本以上も含む) の判定を、絞る**前**の分類で行う (満たさなければ 1 本も足さない)。
+    値の違う足の数は結果の `mismatched` に返す。"""
     if conn.in_transaction:
         raise ValueError("run_series: connection must not be inside a transaction")
     op = uuid.uuid4().hex
@@ -242,7 +247,8 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                 stage_started=stage_started, stage_ttl=stage_ttl,
                 busy_budget=busy_budget, admission=admission, max_rows=max_rows,
                 budget_seconds=budget_seconds, inspection_tail_bars=inspection_tail_bars,
-                on_batch=on_batch, new_only=new_only)
+                on_batch=on_batch, new_only=new_only, guard_circuit=guard_circuit,
+                min_overlap=min_overlap)
         finally:
             conn.execute(f"PRAGMA busy_timeout={int(previous_timeout)}")
 
@@ -250,7 +256,8 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
 def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monotonic,
                         sleep, stage_started, stage_ttl, busy_budget, admission,
                         max_rows, budget_seconds, inspection_tail_bars=None,
-                        on_batch=None, new_only=False) -> SeriesOutcome:
+                        on_batch=None, new_only=False, guard_circuit=False,
+                        min_overlap=None) -> SeriesOutcome:
     busy_spent = 0.0
 
     def stage_over() -> bool:
@@ -275,29 +282,35 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
                 continue
             code = "database_busy" if _is_busy(exc) else "classify_failed"
             return _failed(spec, op, code, error_type=type(exc).__name__)
+    mismatched = 0
+    full = classification
     if new_only:
+        mismatched = sum(1 for e in full.entries if e.kind == "conflict")
         classification = ohlcv.HistoryClassification(
-            classification.source, classification.epoch,
-            tuple(e for e in classification.entries if e.kind == "new"))
+            full.source, full.epoch, tuple(e for e in full.entries if e.kind == "new"))
+    guarded = new_only and (guard_circuit or min_overlap is not None)
+    judged = full if guarded else classification
     common = dict(
         source=spec.source, interval=spec.interval, symbol=spec.symbol,
         requested_start=_iso(spec.requested_start), requested_end=_iso(spec.requested_end),
         effective_end=_iso(spec.effective_end), operation_id=op,
-        n_overlap=classification.n_overlap, n_test=classification.n_test)
-    if classification.circuit_open:
+        n_overlap=judged.n_overlap, n_test=judged.n_test, mismatched=mismatched)
+    circuit_src = full if guard_circuit else classification
+    if circuit_src.circuit_open:
         try:
-            lines = _conflict_lines(conn, classification, upto=None)
+            lines = _conflict_lines(conn, circuit_src, upto=None)
         except Exception as exc:
             code = "database_busy" if _is_busy(exc) else "conflict_lines_failed"
             return _failed(spec, op, code, error_type=type(exc).__name__)
         return SeriesOutcome(
             status="conflict_circuit_open",
-            conflicted_new=classification.conflicts_new,
-            conflicted_known=classification.conflicts_known,
+            conflicted_new=circuit_src.conflicts_new,
+            conflicted_known=circuit_src.conflicts_known,
             resume_from=_iso(spec.requested_start), conflict_lines=lines, **common)
 
-    if inspection_tail_bars is not None and not ohlcv.inspection_sufficient(
-            classification.n_overlap, classification.n_test, inspection_tail_bars):
+    tail_bars = inspection_tail_bars if inspection_tail_bars is not None else min_overlap
+    if tail_bars is not None and not ohlcv.inspection_sufficient(
+            judged.n_overlap, judged.n_test, tail_bars):
         return SeriesOutcome(
             status="deferred", deferred_reason="inspection_insufficient",
             resume_from=_iso(spec.requested_start), **common)

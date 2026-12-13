@@ -186,7 +186,7 @@ def plan_pair(conn: sqlite3.Connection, pair: str, *, live_source: str, history_
     return plan
 
 
-class _StopAwareAdmission:
+class StopAwareAdmission:
     """停止の合図の後は新しい batch を始めさせない (admit が通らず、batch の境目で止まる)。"""
 
     def __init__(self, admission, stopped: Callable[[], bool]) -> None:
@@ -299,7 +299,7 @@ class HistoryPromoteTick:
                 width = timedelta(minutes=interval_minutes(self._base))
                 start = datetime.fromisoformat(plan.rows[0][2])
                 end = datetime.fromisoformat(plan.rows[-1][2]) + width
-                admission = (_StopAwareAdmission(self._admission, self._stopped)
+                admission = (StopAwareAdmission(self._admission, self._stopped)
                              if self._admission is not None else None)
                 outcome = run_series(
                     conn, SeriesSpec(source=self._history, interval=self._base, symbol=pair,
