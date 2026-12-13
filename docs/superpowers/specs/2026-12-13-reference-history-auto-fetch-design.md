@@ -30,7 +30,7 @@
 
 段 1 の `HistoryPromoteTick` と同じ型 (scheduler は `poll(now)` の合図だけ、自分の 1 thread と接続、`core_lock` は取らない、停止後に join し、残れば使う資源を閉じない)。共通の部品は段 1 から使い、写しを作らない。
 
-- **条件**: 段 1 の `eligible` に加え、`watch_symbols` (から `pairs` を除いたもの) が空でない。
+- **条件**: 段 1 の `eligible` に加え、`watch_symbols` (から `pairs` を除いたもの) が空でなく、`bridge_url` があり、`base_interval` が 1m / 5m / 15m。
 - **いつ**: 起動の 10 分後、以後は前の回の終わりから 1 時間ごと。閉場中・非 `ready` で始められなかった回は 10 分後。1 回は最長 10 分 (超えた分は次の回)。
 - **各要求の直前に見るもの**: 停止の合図・開場中 (`is_market_open`)・`outage.state_from(自分の接続) == "ready"`・残り時間。外れたらその回を終える。確定した分は残る。
 - **窓**: UTC の 1 日ごと。終端は `now - 30 分` (段 1 の `SETTLE` と同じ) を評価用の足の格子に切り下げたもの。全体が閉場の窓は要求しない。銘柄ごとに、
@@ -55,7 +55,7 @@
 
 ### 3.4 記録と表示
 
-- `alert_state` の key `history_reference.state`: `{"version": 1, "last_run_at", "last_ok_at", "reason": 固定語|null, "symbols": {<名>: {"result": ok|partial|failed|skipped, "reason": 固定語|null, "inserted", "last_bar", "review_day", "mismatch": {"day", "count"}|null}}}`。理由は回も銘柄も同じ 1 つの許可集合で受ける。`ok` は「要求した窓を全部処理した」で、履歴が足りている意味ではない (充足は既存の参照の表示が出す)。
+- `alert_state` の key `history_reference.state`: `{"version": 1, "last_run_at", "last_ok_at", "reason": 固定語|null, "symbols": {<名>: {"result": ok|partial|failed|skipped, "reason": 固定語|null, "inserted", "last_bar", "review_day", "mismatch": {"day", "count"}|null}}}`。理由は回も銘柄も同じ 1 つの許可集合で受ける。`ok` は「要求した窓を全部処理した」、`last_ok_at` は「どの銘柄も失敗せずに最後まで進んだ回」(要求しない `skipped` は失敗に数えない) で、履歴が足りている意味ではない (充足は既存の参照の表示が出す)。
 - `afx status` の `reference symbols: manual sync only` を、有効 / 設定で無効 / 条件外、最後の実行と完走、その回を終えた理由、銘柄ごとの結果・最後の足・食い違いに替える。最後の完走から開場中に 24 時間たったら、その旨を 1 行出す (通知はしない。参照の不足は審査を止めないため)。
 - 案内文「参照銘柄は手動の同期だけで取ります」を、自動が有効なら次の回を待つ案内に、無効なら従来のままに分ける。
 - 文書: `history-import.md`・`reference-series-2026-10-30.md`・`mt5_bridge/README.md` の時刻検査・正本 §7.4 と付録 B・example の注釈。チケット。設定・schema の変更は無い。

@@ -357,8 +357,12 @@ class HistoryReferenceTick:
             inserted += outcome.inserted
             mismatched = max(mismatched, outcome.mismatched)
         result.inserted += inserted
+        day = start.date().isoformat()
         if mismatched:
-            result.mismatch = {"day": start.date().isoformat(), "count": mismatched}
+            result.mismatch = {"day": day, "count": mismatched}
+        elif (outcome.status == "ok" and result.mismatch is not None
+              and result.mismatch.get("day") == day):
+            result.mismatch = None      # 同じ日を取り直して一致した (手動の同期で直った)
         if held.slow:
             ctx.end("slow_response")
         if ctx.reason is not None and outcome.status != "ok":
@@ -459,8 +463,10 @@ class HistoryReferenceTick:
                              "last_bar": r.last_bar, "review_day": r.review_day,
                              "mismatch": r.mismatch}
         finished = self._clock()
-        last_ok = (finished.isoformat() if ctx.reason is None
-                   else (previous or {}).get("last_ok_at"))
+        # 失敗した銘柄がある回は完走に数えない。要求しない銘柄 (skipped) は手動の案内が別に出る。
+        complete = ctx.reason is None and all(
+            r.result in (OK, SKIPPED) for r in results.values())
+        last_ok = finished.isoformat() if complete else (previous or {}).get("last_ok_at")
         state = {"version": STATE_VERSION, "last_run_at": started_at.isoformat(),
                  "last_ok_at": last_ok, "reason": ctx.reason, "symbols": symbols}
         try:

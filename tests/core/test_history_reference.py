@@ -840,3 +840,42 @@ def test_a_native_call_that_does_not_return_blocks_a_second_history_request(tmp_
         (state / "release").write_text("1")
         proc.terminate()
         proc.wait(10)
+
+
+def test_a_round_with_a_failed_symbol_is_not_a_complete_one(rig):
+    rig.seed(rig.end() - timedelta(hours=2), symbols=SYMS[1:])
+    tick = rig.tick()
+    rig.poll(tick, 10)                       # 履歴の無い銘柄は要求しないだけで、失敗ではない
+    first = rig.state()
+    assert first["symbols"][SYMS[0]]["result"] == "skipped"
+    assert first["last_ok_at"] is not None
+
+    rig.bridge.script[SYMS[2]] = [404]
+    rig.poll(tick, 80)
+    second = rig.state()
+
+    assert second["reason"] is None and second["symbols"][SYMS[2]]["result"] == "failed"
+    assert second["last_ok_at"] == first["last_ok_at"]
+
+
+def test_a_reported_difference_is_cleared_once_the_same_day_matches(tmp_path):
+    rig = Rig(tmp_path, symbols=["US500"])
+    rig.seed(rig.end() - timedelta(hours=2))
+    day = rig.end().date().isoformat()
+    target = rig.bars("US500")[-1]
+    before = rig.conn.execute("SELECT volume FROM ohlcv_history WHERE symbol='US500' AND "
+                              "interval='15m' AND bar_time=?", (target,)).fetchone()[0]
+
+    def put(volume):
+        rig.conn.execute("UPDATE ohlcv_history SET volume=? WHERE symbol='US500' AND "
+                         "interval='15m' AND bar_time=?", (volume, target))
+        rig.conn.commit()
+
+    put(before + 1)
+    tick = rig.tick()
+    rig.poll(tick, 10)
+    assert rig.state()["symbols"]["US500"]["mismatch"] == {"day": day, "count": 1}
+
+    put(before)
+    rig.poll(tick, 80)
+    assert rig.state()["symbols"]["US500"]["mismatch"] is None
