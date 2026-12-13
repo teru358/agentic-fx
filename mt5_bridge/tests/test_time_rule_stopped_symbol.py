@@ -116,3 +116,49 @@ def test_the_check_works_without_a_usable_probe_symbol():
     for _ in range(8):
         assert _request(client, "ohlcv", "EURUSD") == []
         client.clock.advance(seconds=60)
+
+
+def test_a_stopped_symbol_whose_first_tick_was_even_older_does_not_latch():
+    # 端末が購読を始めた直後: 2 時間古い控えの tick の次に、休止前の最後の tick (1 時間古い) が来る
+    client = _checked_client("USDJPY")
+    client._mt5.broken.add("USDJPY")
+    client._last_tick_time.pop("US500", None)
+    client._last_tick_time = dict(client._last_tick_time)
+    for hours in (2, 1):
+        client._mt5.frozen["US500"] = _epoch(client) + OFFSET - hours * HOUR
+        _request(client, "ohlcv", "US500")
+        assert client.get_server_time()["time_rule_state"] == "ok"
+        client.clock.advance(seconds=60)
+
+
+@pytest.mark.parametrize("gap_min", [1, 6, 50])
+def test_a_server_behind_the_rule_is_found_when_ticks_or_measurements_are_sparse(gap_min):
+    client = _checked_client("USDJPY")
+    client._mt5.offset = OFFSET - HOUR
+    client.get_server_time()
+    client._mt5.frozen["USDJPY"] = client._last_tick_time["USDJPY"]
+    client.clock.advance(seconds=60)
+    client.get_server_time()                     # tick が動かない観測が挟まる
+    del client._mt5.frozen["USDJPY"]
+    client.clock.advance(seconds=(gap_min - 1) * 60 or 60)
+
+    with pytest.raises(TimeRuleUnavailableError, match="time_rule_mismatch"):
+        _request(client, "ohlcv", "USDJPY")
+
+
+def test_market_data_stops_while_the_delay_cannot_be_confirmed():
+    client = _checked_client("USDJPY")
+    client._mt5.offset = OFFSET - HOUR
+    for _ in range(3):                           # 測定の間が期限より長い
+        client.clock.advance(seconds=3060)
+        with pytest.raises(TimeRuleUnavailableError, match="time_rule_unverified"):
+            _request(client, "ohlcv", "USDJPY")
+
+
+def test_a_matching_tick_in_between_discards_the_earlier_delay():
+    client = _checked_client("USDJPY")
+    for lag in (HOUR, 0, HOUR):
+        client._mt5.frozen["USDJPY"] = _epoch(client) + OFFSET - lag
+        _request(client, "ohlcv", "USDJPY")
+        assert client.get_server_time()["time_rule_state"] == "ok"
+        client.clock.advance(seconds=60)
