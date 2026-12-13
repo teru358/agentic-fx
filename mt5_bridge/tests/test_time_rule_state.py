@@ -555,6 +555,8 @@ def test_new_tick_one_hour_off_the_rule_still_latches_a_mismatch():
     assert _ohlcv(client) == []
     client._mt5.offset = 7200
     client.clock.advance(seconds=60)
+    client.get_server_time()                 # 1 回だけの遅れは、休止した銘柄の古い tick と区別できない
+    client.clock.advance(seconds=60)
     assert client.get_server_time()["time_rule_state"] == "mismatch"
 
 

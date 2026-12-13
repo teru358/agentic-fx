@@ -240,6 +240,7 @@ class Mt5Client:
         self._probe_symbol = probe_symbol
         self._last_measure_attempt_at = 0.0
         self._last_tick_time = {}
+        self._behind_since = {}
         self._measured_offset_sec = None
         self._measured_at = None
         self._match_streak = 0
@@ -362,33 +363,51 @@ class Mt5Client:
                 observed[candidate] = value
         # 同じ symbol の tick 時刻が前回の測定から変わっていなければ古い tick なので採らない。
         # (大小は問わない: サーバ側の規則が動けば新しい tick の時刻は戻りうる。)
-        ticks = []
+        accepted = []
+        expected = _expected_offset(now)
         last_ticks = self.__dict__.setdefault("_last_tick_time", {})
         for name, value in observed.items():
             previous = last_ticks.get(name)
             last_ticks[name] = value
+            offset = snap_server_offset(value - now_epoch) if value != previous else None
+            usable = self._is_usable_offset_locked(name, offset, expected, now_epoch)
             if previous is None:
                 # 初回の観測には比較対象がない。規則と一致していても古い tick かもしれないので受理せず、
                 # 次に同じ symbol の tick 時刻が動いた観測を待つ。
                 continue
-            if value != previous:
-                ticks.append(value)
-        if not ticks:
-            return
-        accepted = [(value, snap_server_offset(value - now_epoch)) for value in ticks]
-        accepted = [(value, offset) for value, offset in accepted if offset is not None]
+            if usable:
+                accepted.append((value, offset))
         if not accepted:
             return
+        # tick は古くなることはあっても未来には進まないので、新しい方が本当のオフセットに近い。
         _newest_tick, snapped = max(accepted)
         self._measured_offset_sec = snapped
         self._measured_at = now_epoch
-        if snapped == _expected_offset(now):
+        if snapped == expected:
             self._match_streak += 1
             if self._mismatch_latched and self._match_streak >= 3:
                 self._mismatch_latched = False
         else:
             self._mismatch_latched = True
             self._match_streak = 0
+
+    def _is_usable_offset_locked(self, symbol: str, offset: int | None, expected: int,
+                                 now_epoch: float) -> bool:
+        """この銘柄の観測を検査に使うか。どの銘柄も同じに扱う。
+
+        規則より遅れた値は、休止した銘柄の最後の tick が 1 時間の倍数だけ古いときにも出る。
+        休止中の tick は動かないので、同じ銘柄の tick が短い間にもう一度動いて、なお遅れて
+        いるときだけ食い違いとして使う。
+        """
+        behind = self.__dict__.setdefault("_behind_since", {})
+        previous = behind.pop(symbol, None)
+        if offset is None:
+            return False
+        if offset >= expected:
+            return True
+        behind[symbol] = now_epoch
+        return self._mismatch_latched or (
+            previous is not None and now_epoch - previous <= _MEASURE_MAX_AGE_SEC)
 
     def _time_rule_state_locked(self, now: datetime) -> str:
         if not _market_is_open(now):

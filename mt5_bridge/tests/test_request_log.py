@@ -130,7 +130,7 @@ def test_each_request_writes_one_json_line_with_the_fixed_fields(configured, log
 
 
 @pytest.mark.parametrize("value,expected", [
-    ("tick", "tick"), ("mission", "mission"), ("cli", "cli"),
+    ("tick", "tick"), ("mission", "mission"), ("cli", "cli"), ("history", "history"),
     ("TICK", "unknown"), ("daemon", "unknown"), ("", "unknown"),
     ("tick, mission", "unknown"), (_API_KEY, "unknown"), ("x" * 5000, "unknown"),
 ])
