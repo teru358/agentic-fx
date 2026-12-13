@@ -122,7 +122,8 @@ def test_the_fixed_effective_lines_are_gone_and_two_lines_describe_the_pairs_and
                  "measurement_not_accepted"):
         assert gone not in text
     assert "  trading pairs: auto copy of ingested bars enabled; no record yet" in text
-    assert "  reference symbols: manual sync only (`afx history sync`)" in text
+    assert "  reference symbols: auto fetch from the bridge enabled; no record yet" in text
+    assert "manual sync only" not in text
     promote = _collect(world).history_sync.promote
     assert promote.state is sh.PromoteState.ENABLED and promote.record is sh.PromoteRecord.NONE
 
@@ -573,3 +574,132 @@ def test_unknown_lock_does_not_mark_running_as_interrupted(world, monkeypatch):
     observed = _collect(world).history_sync
     assert observed.last_run.status == "running"
     assert observed.state == sh.SyncState.RUNNING
+
+
+# ---- 参照銘柄の自動取得 -----------------------------------------------------------------
+
+
+def _reference_record(conn, **overrides):
+    import json
+    from agentic_fx.store import alert_state
+    record = {"version": 1, "last_run_at": "2026-11-10T05:00:00+00:00",
+              "last_ok_at": "2026-11-10T05:10:00+00:00", "reason": None,
+              "symbols": {"JP225": {"result": "ok", "reason": None, "inserted": 12,
+                                    "last_bar": "2026-11-10T04:30:00+00:00",
+                                    "review_day": "2026-11-05", "mismatch": None}}}
+    record.update(overrides)
+    alert_state.set(conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps(record), now=NOW)
+
+
+def test_a_recorded_reference_round_shows_the_runs_the_symbols_and_the_ending_reason(world):
+    _reference_record(world[1], reason="timeout", last_ok_at=None, symbols={
+        "JP225": {"result": "partial", "reason": "timeout", "inserted": 4,
+                  "last_bar": "2026-11-10T04:30:00+00:00", "review_day": "2026-11-05",
+                  "mismatch": {"day": "2026-11-09", "count": 2}}})
+    text = _text(world)
+    assert "auto fetch from the bridge enabled; last run 2026-11-10 14:00:00 +09:00 " \
+           "(last complete -); the round ended: timeout" in text
+    assert ("JP225: partial (timeout) last bar 2026-11-10 13:30:00 +09:00 inserted=4 "
+            "reviewed to 2026-11-05") in text
+    assert "既にある足と違う: 2 本 (2026-11-09" in text
+
+
+def test_a_disabled_or_out_of_scope_reference_fetch_is_shown_by_its_cause_and_never_reads(world):
+    _reference_record(world[1])
+    off = _settings_with_reference()
+    off.backtest.history_sync.auto_enabled = False
+    ref = _collect(world, off).history_sync.reference
+    assert (ref.state, ref.reason, ref.symbols) == (
+        sh.PromoteState.DISABLED, "auto_enabled_false", ())
+    assert "auto fetch from the bridge disabled (backtest.history_sync.auto_enabled=false); " \
+           "manual sync only" in _text(world, off)
+    none = _settings_with_reference()
+    none.datafeed.watch_symbols = []
+    assert _collect(world, none).history_sync.reference.reason == "no_reference_symbols"
+    other = _settings_with_reference()
+    other.datafeed.primary = "yfinance"
+    other.datafeed.watch_symbols = []
+    assert _collect(world, other).history_sync.reference.reason == "datafeed_primary_not_mt5"
+
+
+def test_no_round_completing_for_24_open_hours_adds_one_line_and_not_before(world):
+    _reference_record(world[1], last_ok_at="2026-11-09T05:00:00+00:00")
+    assert "no complete round for 24 open hours" in _text(world)
+    _reference_record(world[1], last_ok_at="2026-11-10T01:00:00+00:00")
+    assert "no complete round" not in _text(world)
+
+
+@pytest.mark.parametrize("value", [
+    "not json", "[]", '{"version": 2}',
+    '{"version": 1, "last_run_at": "x", "last_ok_at": null, "symbols": {}}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, "symbols": 3}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
+    '"symbols": {"JP225": {"result": "boom"}}}',
+    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
+    '"symbols": {"JP225": {"result": "ok", "inserted": 1, "last_bar": null, '
+    '"mismatch": {"day": "bad", "count": 1}}}}'])
+def test_a_broken_reference_record_is_unreadable_and_never_drops_the_status(world, value):
+    from agentic_fx.store import alert_state
+    alert_state.set(world[1], alert_state.HISTORY_REFERENCE_STATE_KEY, value, now=NOW)
+    result = _collect(world)
+    assert result.history_sync.reference.record is sh.PromoteRecord.UNKNOWN
+    assert "auto fetch from the bridge enabled; the last result is unreadable" in "\n".join(
+        sh.render(result, "UTC"))
+    assert result.evaluation_history.state is sh.State.READY
+
+
+def test_a_missing_alert_state_table_does_not_drop_the_reference_block(world):
+    world[1].execute("DROP TABLE alert_state")
+    world[1].commit()
+    assert _collect(world).history_sync.reference.record is sh.PromoteRecord.UNKNOWN
+
+
+@pytest.mark.parametrize("reason", ["Bad Reason!", "private_token_abc123", "", "x" * 80, 5])
+def test_a_reference_reason_outside_the_writers_words_is_shown_as_unknown(world, reason):
+    _reference_record(world[1], reason=reason, symbols={
+        "JP225": {"result": "failed", "reason": reason, "inserted": 0, "last_bar": None,
+                  "review_day": None, "mismatch": None}})
+    ref = _collect(world).history_sync.reference
+    assert ref.symbols[0].reason == "unknown"
+    text = _text(world)
+    if isinstance(reason, str) and len(reason) > 4:
+        assert reason not in text
+
+
+def test_every_word_the_reference_writer_records_is_shown_as_written(world):
+    from agentic_fx.core import history_reference
+    for word in sorted(history_reference.REASONS):
+        _reference_record(world[1], symbols={"JP225": {
+            "result": "failed", "reason": word, "inserted": 0, "last_bar": None,
+            "review_day": None, "mismatch": None}})
+        assert _collect(world).history_sync.reference.symbols[0].reason == word
+
+
+def test_only_the_configured_reference_symbols_are_shown_whatever_the_trading_pair(world):
+    _reference_record(world[1], symbols={
+        "JP225": {"result": "ok", "reason": None, "inserted": 1, "last_bar": None,
+                  "review_day": None, "mismatch": None},
+        "OLD": {"result": "ok", "reason": None, "inserted": 1, "last_bar": None,
+                "review_day": None, "mismatch": None}})
+    settings = _settings_with_reference()
+    settings.pairs = ["EURUSD"]
+    settings.datafeed.watch_symbols = ["USDJPY", "JP225"]
+    ref = _collect(world, settings).history_sync.reference
+    assert [i.symbol for i in ref.symbols] == ["JP225"]
+    assert "USDJPY" not in "\n".join(sh._auto_reference_lines(ref, "UTC")).replace(
+        "afx history sync", "")
+
+
+def test_the_next_step_says_to_wait_for_the_automatic_fetch_only_when_it_is_enabled(world):
+    root, conn = world
+    _run(conn, "r" * 32, status="failed", rc=1)
+    assert "参照銘柄は自動で取る" in _text(world)
+    off = _settings_with_reference()
+    off.backtest.history_sync.auto_enabled = False
+    assert "参照銘柄は手動の同期だけで取ります" in _text(world, off)
+    assert "参照銘柄は自動で取る" not in _text(world, off)
+
+
+def test_only_open_hours_count_towards_the_stall_line():
+    start = datetime(2026, 11, 7, 0, 0, tzinfo=UTC)         # 土曜 0 時 (閉場)
+    assert sh._open_hours_since(start, datetime(2026, 11, 9, 12, 0, tzinfo=UTC)) == 14
