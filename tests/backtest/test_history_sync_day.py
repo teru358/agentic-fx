@@ -331,3 +331,17 @@ def test_without_day_the_cli_runs_the_normal_sync(tmp_path, monkeypatch, capsys)
     assert c.cli.dispatch(c._args("sync"), root) == 0
     assert seen["days"] is None and seen["symbol"] is None
     assert "days=" not in capsys.readouterr().out
+
+
+def test_a_refusal_raised_after_the_pre_check_is_reported_with_its_code_and_rc(
+        tmp_path, monkeypatch, capsys):
+    from tests.backtest import test_history_sync_cli as c
+    monkeypatch.setattr(c.cli, "ensure_initialized", lambda _root: None)
+    root = c._seeded_root(tmp_path)
+    monkeypatch.setattr(c.history_sync_cli, "_utc_now", lambda: T)
+
+    def refuse(*_a, **_k):
+        raise hs.SyncRefused("day_not_final", 2, "2026-11-03")
+    monkeypatch.setattr(c.history_sync, "run_sync", refuse)
+    assert c.cli.dispatch(c._args("sync", "--day", "2026-11-03"), root) == 2
+    assert capsys.readouterr().err.startswith("day_not_final: 同期できません (2026-11-03)")

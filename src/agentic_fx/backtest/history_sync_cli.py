@@ -340,10 +340,15 @@ def run_sync_command(args: argparse.Namespace, root: Path, settings) -> int:
         if ready_check is not None and not ready_check():
             print(NOT_READY_TEXT, file=sys.stderr)
             return 1
-        result = history_sync.run_sync(
-            db.conn, settings, now=_utc_now(), no_bars=no_bars, rescan=args.rescan_holdout,
-            until_done=args.until_done, ready_check=ready_check, days=days or None,
-            symbol=symbol, run_kw=dict(history_import.MANUAL_WRITE_KW))
+        try:
+            result = history_sync.run_sync(
+                db.conn, settings, now=_utc_now(), no_bars=no_bars, rescan=args.rescan_holdout,
+                until_done=args.until_done, ready_check=ready_check, days=days or None,
+                symbol=symbol, run_kw=dict(history_import.MANUAL_WRITE_KW))
+        except history_sync.SyncRefused as exc:   # 検査の後に日の確定の境をまたいだとき
+            print(f"{exc.code}: 同期できません" + (f" ({exc.detail})" if exc.detail else ""),
+                  file=sys.stderr)
+            return exc.rc
         for line in history_sync.render(result, settings.backtest.dataset(),
                                         until_done=args.until_done):
             print(line)
