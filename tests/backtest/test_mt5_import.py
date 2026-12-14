@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -1152,7 +1153,8 @@ def test_a_failed_second_read_fails_the_window_instead_of_using_the_first(
 def test_the_default_wait_before_a_second_read_is_five_seconds(tmp_path, monkeypatch):
     monkeypatch.setattr(mt5_import, "REREAD_WAIT_SEC", _REREAD_WAIT_SEC)
     slept = []
-    monkeypatch.setattr(mt5_import.time, "sleep", slept.append)
+    # module の `time` ごと替える (`time.sleep` を替えると、ほかの thread の sleep まで数える)
+    monkeypatch.setattr(mt5_import, "time", SimpleNamespace(sleep=slept.append))
     fetch, _calls = _scripted(_minutes(3), _minutes(3))
     _import_mt5(_conn(tmp_path), "USDJPY", H, H + timedelta(minutes=5), base_url="http://x",
                 fetch=fetch)
