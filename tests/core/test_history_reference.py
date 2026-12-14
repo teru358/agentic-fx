@@ -1104,6 +1104,14 @@ def test_a_write_retry_after_a_second_read_asks_nothing_more(tmp_path, monkeypat
     assert _odd_volumes(rig) == 0 and rig.state()["symbols"]["US500"]["result"] == "ok"
 
 
+def test_an_unavailable_bridge_at_the_second_read_ends_the_round_without_a_write(tmp_path):
+    rig = _cut_rig(tmp_path, _cut(18), 503)
+    before = rig.bars("US500")
+    assert rig.tick().run_once() is True
+    assert len(rig.bridge.calls) == 2 and rig.bars("US500") == before
+    assert rig.state()["reason"] == "bridge_unavailable"
+
+
 def test_a_stop_during_the_wait_before_a_second_read_ends_the_round(tmp_path):
     rig = _cut_rig(tmp_path, _cut(18))
     before = rig.bars("US500")

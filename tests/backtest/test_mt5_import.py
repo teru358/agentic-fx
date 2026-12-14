@@ -1136,6 +1136,8 @@ def test_equal_responses_that_end_before_an_earlier_one_are_not_used(tmp_path, s
 
 @pytest.mark.parametrize(("error", "failure"), [
     (httpx.ReadTimeout("x"), "fetch_failed"),
+    (httpx.HTTPStatusError("503", request=httpx.Request("GET", "http://x"),
+                           response=httpx.Response(503)), "fetch_failed"),
     (BridgeTimeUnverified("x"), "time_rule_unverified"),
     (BridgeTimeRuleMismatch("x"), "time_rule_mismatch")])
 def test_a_failed_second_read_fails_the_window_instead_of_using_the_first(

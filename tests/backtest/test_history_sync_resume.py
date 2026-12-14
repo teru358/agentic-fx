@@ -387,3 +387,19 @@ def test_a_second_read_in_a_resumed_operation_does_not_use_up_the_window_budget(
     resumed = result.ops[0]
     assert resumed.resumed and resumed.requests == resumed.windows + 1
     assert used[1] == resumed.windows
+
+
+def test_an_operation_that_fails_early_uses_only_the_windows_it_asked_for(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    count = [0]
+    inner = FakeBridge()
+
+    def unstable(url):
+        count[0] += 1
+        payload = inner(url)
+        bars = payload["bars"][:-1]
+        return {**payload, "bars": [*bars[:-1], {**bars[-1], "volume": 100.0 + count[0]}]}
+
+    op = _run(conn, settings, unstable).ops[0]
+    assert op.reason == "response_unstable"
+    assert (op.requests, op.windows) == (3, 1)
