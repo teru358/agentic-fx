@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 99 件。完了分は closed/。
+未完了: 100 件。完了分は closed/。
 
 ## 実装中 (10)
 
@@ -67,7 +67,7 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (81)
+## 設計待ち (82)
 
 ### 不具合 (41)
 
@@ -139,7 +139,7 @@
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (21)
+### 保守 (22)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -156,6 +156,7 @@
 | [rd-x-sandbox-false-reject](open/rd-x-sandbox-false-reject.md) | 中 | 2026-12-05 | 改善 sandbox 検査の誤拒否 |
 | [rd-x-secret-redaction](open/rd-x-secret-redaction.md) | 中 | 2026-12-05 | 秘密・URL の伏せ字の抜け |
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |
+| [test-suite-parallel-run](open/test-suite-parallel-run.md) | 中 | 2026-12-14 | 全体テストを並列に回して時間を縮める |
 | [improve-admission-hashes-cli-every-mission](open/improve-admission-hashes-cli-every-mission.md) | 低 | 2026-10-11 | 改善 mission の admission が毎回 CLI binary を hash し fingerprint … |
 | [opencode-subreaper-real-cli-test-red](open/opencode-subreaper-real-cli-test-red.md) | 低 | 2026-11-13 | 実 opencode CLI の subreaper test が main で赤 |
 | [code-reuse-and-symbol-search](open/code-reuse-and-symbol-search.md) | 低 | 2026-11-17 | コードの重複防止と source 検索の軽量化の方式を決める |
