@@ -1,18 +1,22 @@
-"""afx history sync / import の稼働中拒否、gaps・conflicts の読み取りと解決の配線。"""
+"""afx history sync / import / resolve が afx の稼働中も動くこと、gaps・conflicts の読み取りと解決の配線。"""
 from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import shutil
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 import agentic_fx.backtest.cli as cli
-from agentic_fx.backtest import history_sync, history_sync_cli
+from agentic_fx.backtest import history_resolve, history_sync, history_sync_cli
+from agentic_fx.datafeed import history_request
 from agentic_fx.store import history_conflicts as hc
 from agentic_fx.store.db import connect, init_db
+from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
 from agentic_fx.store.instance_lock import acquire_instance_lock
 from tests.backtest.history_sync_support import Clock, FakeBridge, SYMBOL, T, seed
 
@@ -48,62 +52,105 @@ def no_init(monkeypatch):
     monkeypatch.setattr(cli, "ensure_initialized", lambda _root: None)
 
 
+@pytest.fixture(autouse=True)
+def _resolve_takes_root(monkeypatch):
+    """`resolve` が `root` を受ける版では何もしない。受けない版では渡された `root` を捨てる。"""
+    real = history_resolve.resolve
+    if "root" in inspect.signature(real).parameters:
+        return
+
+    def resolve(*args, root=None, **kw):
+        return real(*args, **kw)
+    monkeypatch.setattr(history_resolve, "resolve", resolve)
+
+
 def _boom(*_a, **_k):
     pytest.fail("must not be reached")
+
+
+def _db_ready(root):
+    """init_db 済みの DB を作る (空き状態の open_history_db が作るのと同じ形)。"""
+    conn = connect(root / "data" / "agentic.db")
+    init_db(conn)
+    conn.close()
+
+
+def _setup_holds_the_lock(monkeypatch):
+    import agentic_fx.status as status
+    monkeypatch.setattr(status, "_locked_by", lambda _root: "setup")
 
 
 IMPORT_ARGV = ["import", "--symbol", "USDJPY", "--from", "2026-11-02", "--to", "2026-11-03",
                "--interval", "1m"]
 
 
-# ---- import の稼働中拒否 ----------------------------------------------------
+# ---- import: instance lock の保持者がいても動く -------------------------------
 
 @pytest.mark.parametrize("source", ["mt5", "dukascopy"])
-def test_import_while_the_instance_lock_is_held_is_rc_1_and_touches_nothing(
+def test_import_runs_while_the_instance_lock_is_held_and_never_calls_init_db(
+        tmp_path, no_init, monkeypatch, source):
+    root = _root(tmp_path)
+    _db_ready(root)
+    seen = {}
+
+    def import_stub(conn, settings, args, **kw):
+        seen["rows"] = conn.execute("SELECT COUNT(*) FROM ohlcv_history").fetchone()[0]
+        seen["ready_check"] = kw.get("ready_check")
+        return 0
+    monkeypatch.setattr(history_sync_cli, "init_db", _boom)
+    monkeypatch.setattr(cli, "_history_import", import_stub)
+    holder = acquire_instance_lock(root / "data")
+    try:
+        rc = cli.dispatch(_args(*IMPORT_ARGV, "--source", source), root)
+    finally:
+        holder.close()
+    assert rc == 0 and seen["rows"] == 0
+    # 使用中の mt5 は各要求の前に ready を見る。bridge を使わない dukascopy は見ない。
+    assert (seen["ready_check"] is not None) == (source == "mt5")
+
+
+@pytest.mark.parametrize("source", ["mt5", "dukascopy"])
+def test_import_with_a_setup_or_enroll_holder_is_refused_and_opens_no_database(
         tmp_path, no_init, monkeypatch, capsys, source):
     root = _root(tmp_path)
     holder = acquire_instance_lock(root / "data")
     try:
-        for name in ("import_mt5", "import_dukascopy", "_history_import", "connect"):
+        _setup_holds_the_lock(monkeypatch)
+        for name in ("import_mt5", "import_dukascopy", "_history_import"):
             monkeypatch.setattr(cli, name, _boom)
         monkeypatch.setattr(history_sync_cli, "connect", _boom)
+        monkeypatch.setattr(history_sync_cli, "connect_existing_rw", _boom)
         rc = cli.dispatch(_args(*IMPORT_ARGV, "--source", source), root)
     finally:
         holder.close()
     err = capsys.readouterr().err
-    assert rc == 1 and "instance_locked" in err
-    assert "daemon" in err and "kill switch" in err
+    assert rc == 1 and "instance_locked" in err and "setup / enroll" in err
     assert not (root / "data" / "agentic.db").exists()          # DB を開いても作ってもいない
 
 
-def test_import_takes_the_instance_lock_before_it_opens_the_database_and_releases_it(
+def test_import_releases_the_instance_lock_right_after_init_db_and_keeps_the_fetch_lock(
         tmp_path, no_init, monkeypatch):
     root = _root(tmp_path)
     events = []
-    real_acquire = history_sync_cli.acquire_instance_lock
-    real_connect = history_sync_cli.connect
+    real_init = history_sync_cli.init_db
 
-    def acquire(path):
-        fh = real_acquire(path)
-        events.append("lock")
-        return fh
+    def init(conn):
+        events.append("init_db")
+        real_init(conn)
 
-    def open_db(path):
-        events.append("connect")
-        return real_connect(path)
-
-    def import_stub(conn, settings, args):
+    def import_stub(conn, settings, args, **kw):
         events.append("import")
-        with pytest.raises(history_sync_cli.InstanceAlreadyRunning):
-            real_acquire(root / "data")                         # import 中は保持している
+        acquire_instance_lock(root / "data").close()            # 長い取込の間も daemon は起動できる
+        with pytest.raises(HistoryFetchBusy):                   # 取得の間は fetch lock を持つ
+            with history_fetch_lock(root / "data"):
+                pass
         return 0
-    monkeypatch.setattr(history_sync_cli, "acquire_instance_lock", acquire)
-    monkeypatch.setattr(history_sync_cli, "connect", open_db)
-    monkeypatch.setattr(cli, "connect", open_db)
+    monkeypatch.setattr(history_sync_cli, "init_db", init)
     monkeypatch.setattr(cli, "_history_import", import_stub)
     assert cli.dispatch(_args(*IMPORT_ARGV, "--source", "mt5"), root) == 0
-    assert events == ["lock", "connect", "import"]
-    real_acquire(root / "data").close()                         # 終了後は解放されている
+    assert events == ["init_db", "import"]
+    with history_fetch_lock(root / "data"):                     # 終了後は放している
+        pass
 
 
 def test_import_validation_errors_still_come_after_the_lock_and_release_it(
@@ -115,16 +162,99 @@ def test_import_validation_errors_still_come_after_the_lock_and_release_it(
     acquire_instance_lock(root / "data").close()
 
 
+def test_import_while_in_use_with_a_not_ready_feed_requests_nothing(
+        tmp_path, no_init, monkeypatch, capsys):
+    root = _root(tmp_path)
+    _db_ready(root)
+    conn = connect(root / "data" / "agentic.db")
+    conn.execute("INSERT INTO datafeed_outage_state (id, state, updated_at) "
+                 "VALUES (1, 'degraded', '2026-11-11T00:00:00+00:00')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(cli, "_history_import", _boom)
+    monkeypatch.setattr(history_request, "history_fetch", _boom)
+    holder = acquire_instance_lock(root / "data")
+    try:
+        rc = cli.dispatch(_args(*IMPORT_ARGV, "--source", "mt5"), root)
+    finally:
+        holder.close()
+    assert rc == 1 and "not_ready" in capsys.readouterr().err
+
+
+def test_import_when_the_instance_lock_is_free_does_not_look_at_the_outage_state(
+        tmp_path, no_init, monkeypatch):
+    root = _root(tmp_path)
+    _db_ready(root)
+    conn = connect(root / "data" / "agentic.db")
+    conn.execute("INSERT INTO datafeed_outage_state (id, state, updated_at) "
+                 "VALUES (1, 'degraded', '2026-11-11T00:00:00+00:00')")
+    conn.commit()
+    conn.close()
+    seen = {}
+
+    def import_stub(conn, settings, args, **kw):
+        seen["kw"] = kw
+        return 0
+    monkeypatch.setattr(cli, "_history_import", import_stub)
+    assert cli.dispatch(_args(*IMPORT_ARGV, "--source", "mt5"), root) == 0
+    assert seen["kw"] == {"ready_check": None}
+
+
 # ---- sync -----------------------------------------------------------------
 
-def test_sync_while_the_instance_lock_is_held_is_rc_1_with_no_database_and_no_bridge(
+def _seeded_root(tmp_path):
+    root = _root(tmp_path)
+    conn = connect(root / "data" / "agentic.db")
+    init_db(conn)
+    from agentic_fx.backtest.holdout import in_sample_until
+    seed(conn, SYMBOL, in_sample_until(T, 1, base_interval="15m"),
+         datetime(2026, 11, 11, 11, 30, tzinfo=UTC))
+    conn.close()
+    return root
+
+
+def _patch_sync(monkeypatch, bridge, clock, seen=None):
+    real = history_sync.run_sync
+
+    def run(conn, settings, **kw):
+        if seen is not None:
+            seen.update(kw)
+        return real(conn, settings, fetch=bridge, monotonic=clock.monotonic,
+                    sleep=clock.sleep, **kw)
+    monkeypatch.setattr(history_sync, "run_sync", run)
+    monkeypatch.setattr(history_sync_cli, "_utc_now", lambda: T)
+
+
+def test_sync_runs_while_the_instance_lock_is_held_without_init_db_and_writes(
+        tmp_path, no_init, monkeypatch, capsys):
+    root = _seeded_root(tmp_path)
+    seen = {}
+    _patch_sync(monkeypatch, FakeBridge(), Clock(), seen)
+    monkeypatch.setattr(history_sync_cli, "init_db", _boom)
+    monkeypatch.setattr(history_sync_cli, "connect", _boom)
+    holder = acquire_instance_lock(root / "data")
+    try:
+        rc = cli.dispatch(_args("sync", "--until-done"), root)
+    finally:
+        holder.close()
+    out = capsys.readouterr().out
+    assert rc == 0 and "result=ok rc=0" in out
+    assert seen["ready_check"] is not None                       # 使用中は各要求の前に ready を見る
+    conn = connect(root / "data" / "agentic.db")
+    assert conn.execute("SELECT status FROM history_sync_runs").fetchone()[0] == "ok"
+    conn.close()
+
+
+def test_sync_with_a_setup_or_enroll_holder_is_refused_with_no_database_and_no_bridge(
         tmp_path, no_init, monkeypatch, capsys):
     root = _root(tmp_path)
     holder = acquire_instance_lock(root / "data")
     try:
+        _setup_holds_the_lock(monkeypatch)
         monkeypatch.setattr(history_sync_cli, "connect", _boom)
+        monkeypatch.setattr(history_sync_cli, "connect_existing_rw", _boom)
         monkeypatch.setattr(history_sync, "run_sync", _boom)
-        monkeypatch.setattr(history_sync, "_default_fetch", _boom)
+        monkeypatch.setattr(history_request, "history_fetch", _boom)
         rc = cli.dispatch(_args("sync"), root)
     finally:
         holder.close()
@@ -141,23 +271,20 @@ def test_sync_with_a_non_mt5_source_is_rc_2_before_any_lock_or_io(
     assert cli.dispatch(_args("sync"), root) == 2
     assert "not_applicable_eval_source" in capsys.readouterr().err
     assert not (root / "data" / "instance.lock").exists()
+    assert not (root / "data" / "history-fetch.lock").exists()
 
 
-def test_sync_runs_under_the_lock_prints_the_result_and_releases_the_lock(
+def test_sync_holds_the_fetch_lock_while_it_runs_and_frees_both_locks_after(
         tmp_path, no_init, monkeypatch, capsys):
-    root = _root(tmp_path)
-    conn = connect(root / "data" / "agentic.db")
-    init_db(conn)
-    from agentic_fx.backtest.holdout import in_sample_until
-    seed(conn, SYMBOL, in_sample_until(T, 1, base_interval="15m"),
-         datetime(2026, 11, 11, 11, 30, tzinfo=UTC))
-    conn.close()
+    root = _seeded_root(tmp_path)
     clock = Clock()
     real = history_sync.run_sync
 
     def run(conn, settings, **kw):
-        with pytest.raises(history_sync_cli.InstanceAlreadyRunning):
-            acquire_instance_lock(root / "data")                 # 実行中は保持している
+        with pytest.raises(HistoryFetchBusy):                    # 取得の間は fetch lock を持つ
+            with history_fetch_lock(root / "data"):
+                pass
+        acquire_instance_lock(root / "data").close()             # instance lock は先に放している
         return real(conn, settings, fetch=FakeBridge(), monotonic=clock.monotonic,
                     sleep=clock.sleep, **kw)
     monkeypatch.setattr(history_sync, "run_sync", run)
@@ -167,6 +294,96 @@ def test_sync_runs_under_the_lock_prints_the_result_and_releases_the_lock(
     assert rc == 0
     assert "result=ok rc=0" in out and "cursor symbol=USDJPY" in out
     acquire_instance_lock(root / "data").close()
+    with history_fetch_lock(root / "data"):
+        pass
+
+
+def test_sync_passes_the_manual_write_deadlines_to_the_import(
+        tmp_path, no_init, monkeypatch):
+    root = _seeded_root(tmp_path)
+    seen = {}
+    _patch_sync(monkeypatch, FakeBridge(), Clock(), seen)
+    assert cli.dispatch(_args("sync"), root) == 0
+    assert seen["run_kw"] == {"lease_wait": 600.0, "lease_budget": 8.0, "batch_gap": 0.02}
+
+
+def test_sync_while_in_use_with_a_not_ready_feed_requests_nothing_and_writes_no_run(
+        tmp_path, no_init, monkeypatch, capsys):
+    root = _seeded_root(tmp_path)
+    conn = connect(root / "data" / "agentic.db")
+    conn.execute("INSERT INTO datafeed_outage_state (id, state, updated_at) "
+                 "VALUES (1, 'restricted', '2026-11-11T00:00:00+00:00')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(history_sync, "run_sync", _boom)
+    monkeypatch.setattr(history_request, "history_fetch", _boom)
+    holder = acquire_instance_lock(root / "data")
+    try:
+        rc = cli.dispatch(_args("sync"), root)
+    finally:
+        holder.close()
+    assert rc == 1 and "not_ready" in capsys.readouterr().err
+    conn = connect(root / "data" / "agentic.db")
+    assert conn.execute("SELECT COUNT(*) FROM history_sync_runs").fetchone()[0] == 0
+    conn.close()
+
+
+def test_sync_with_the_instance_lock_free_ignores_the_outage_state(
+        tmp_path, no_init, monkeypatch, capsys):
+    root = _seeded_root(tmp_path)
+    conn = connect(root / "data" / "agentic.db")
+    conn.execute("INSERT INTO datafeed_outage_state (id, state, updated_at) "
+                 "VALUES (1, 'restricted', '2026-11-11T00:00:00+00:00')")
+    conn.commit()
+    conn.close()
+    seen = {}
+    _patch_sync(monkeypatch, FakeBridge(), Clock(), seen)
+    assert cli.dispatch(_args("sync"), root) == 0
+    assert seen["ready_check"] is None
+
+
+@pytest.mark.parametrize("command", ["sync", "import", "resolve"])
+def test_a_used_database_without_the_needed_columns_is_refused_and_not_touched(
+        tmp_path, no_init, monkeypatch, capsys, command):
+    root = _seeded_root(tmp_path)
+    db = root / "data" / "agentic.db"
+    raw = sqlite3.connect(db)
+    raw.execute("ALTER TABLE history_conflicts DROP COLUMN bridge_verified_run_id")
+    raw.commit()
+    raw.close()
+    before = _sha(db)
+    monkeypatch.setattr(history_sync_cli, "init_db", _boom)
+    monkeypatch.setattr(history_sync, "run_sync", _boom)
+    monkeypatch.setattr(cli, "_history_import", _boom)
+    monkeypatch.setattr(history_resolve, "resolve", _boom)
+    argv = {"sync": ["sync"], "import": [*IMPORT_ARGV, "--source", "mt5"],
+            "resolve": ["conflicts", "resolve", "1", "--action", "keep-existing",
+                        "--reason", "x"]}[command]
+    holder = acquire_instance_lock(root / "data")
+    try:
+        rc = cli.dispatch(_args(*argv), root)
+    finally:
+        holder.close()
+    err = capsys.readouterr().err
+    assert rc == 1 and err.startswith("schema_not_ready")
+    assert "history_conflicts.bridge_verified_run_id" in err and "daemon を再起動" in err
+    assert _sha(db) == before                                   # 何も書いていない
+
+
+def test_a_missing_table_in_a_used_database_is_schema_not_ready(
+        tmp_path, no_init, monkeypatch, capsys):
+    root = _root(tmp_path)
+    raw = sqlite3.connect(root / "data" / "agentic.db")
+    raw.execute("CREATE TABLE ohlcv_history (x)")
+    raw.commit()
+    raw.close()
+    monkeypatch.setattr(history_sync_cli, "init_db", _boom)
+    holder = acquire_instance_lock(root / "data")
+    try:
+        rc = cli.dispatch(_args("sync"), root)
+    finally:
+        holder.close()
+    assert rc == 1 and "schema_not_ready" in capsys.readouterr().err
 
 
 def test_sync_rc_zero_deferral_still_prints_reason_range_cursor_and_next(
@@ -346,16 +563,38 @@ def test_resolve_replace_prints_backup_revision_and_the_epoch_warning(tmp_path, 
 
 
 @pytest.mark.parametrize("action", ["keep-existing", "replace-with-incoming"])
-def test_resolve_while_the_instance_lock_is_held_is_rc_1_and_changes_nothing(
+def test_resolve_completes_while_the_instance_lock_is_held_without_init_db(
         tmp_path, no_init, monkeypatch, capsys, action):
+    root = _root(tmp_path)
+    _populate(root)
+    monkeypatch.setattr(history_sync_cli, "init_db", _boom)
+    monkeypatch.setattr(history_sync_cli, "connect", _boom)
+    holder = acquire_instance_lock(root / "data")
+    try:
+        rc = cli.dispatch(_args("conflicts", "resolve", "1", "--action", action,
+                                "--reason", "x"), root)
+    finally:
+        holder.close()
+    out = capsys.readouterr().out
+    assert rc == 0 and f"resolved id=1 action={action}" in out
+    conn = connect(root / "data" / "agentic.db")
+    state = conn.execute("SELECT state FROM history_conflicts WHERE id=1").fetchone()[0]
+    conn.close()
+    assert state == ("kept" if action == "keep-existing" else "replaced")
+
+
+def test_resolve_with_a_setup_or_enroll_holder_is_refused_and_changes_nothing(
+        tmp_path, no_init, monkeypatch, capsys):
     root = _root(tmp_path)
     _populate(root)
     db = root / "data" / "agentic.db"
     before = _sha(db)
     holder = acquire_instance_lock(root / "data")
     try:
-        monkeypatch.setattr(history_sync_cli, "connect", _boom)
-        rc = cli.dispatch(_args("conflicts", "resolve", "1", "--action", action,
+        _setup_holds_the_lock(monkeypatch)
+        monkeypatch.setattr(history_sync_cli, "connect_existing_rw", _boom)
+        monkeypatch.setattr(history_resolve, "resolve", _boom)
+        rc = cli.dispatch(_args("conflicts", "resolve", "1", "--action", "keep-existing",
                                 "--reason", "x"), root)
     finally:
         holder.close()

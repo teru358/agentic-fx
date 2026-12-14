@@ -18,8 +18,10 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog
@@ -42,6 +44,7 @@ from agentic_fx.config import ConfigError, load_env_file, load_settings
 from agentic_fx.cli_surface import (HelpFormatter, argument_help, leaf_help, parser_description, parser_help,
                                     render_epilog, wrapped_choices_usage)
 from agentic_fx.core.contracts import Bar, Origin, TradeIntent
+from agentic_fx.datafeed import history_request
 from agentic_fx.datafeed.sources import BridgeTimeRuleMismatch, BridgeTimeUnverified
 from agentic_fx.loops.verify_backend import VerifyBackendGateError
 from agentic_fx.plugin.history_git import HistoryGitError
@@ -55,8 +58,9 @@ from agentic_fx.plugin.resolve import (
     IndicatorResolutionError, resolve_indicator_deps,
 )
 from agentic_fx.service import ensure_initialized
-from agentic_fx.store import backtest_runs, ohlcv
+from agentic_fx.store import backtest_runs, history_import, ohlcv
 from agentic_fx.store.db import connect, connect_existing_rw, connect_observer_readonly, init_db
+from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
 from agentic_fx.tools import plugin_loader as tools_plugin_loader
 
 # analyze corr で --to 未指定時の in_sample_until (aware far-future 定数 —
@@ -273,7 +277,8 @@ def _make_dukascopy_progress():
     return _cb
 
 
-def _history_import(conn, settings, args: argparse.Namespace) -> int:
+def _history_import(conn, settings, args: argparse.Namespace, *,
+                    ready_check: Callable[[], bool] | None = None) -> int:
     """一括取り込み。他の history / backtest サブコマンドと違い ``--source`` は
     省略でき、省略時は ``backtest.eval_source`` を使う。それが未設定 (``none``) の
     ときは取り込み元を推測せず rc=1 で止まる。"""
@@ -318,9 +323,11 @@ def _history_import(conn, settings, args: argparse.Namespace) -> int:
                 print("確定済みの取り込み対象なし (何も取得・書込みしていません)")
                 print("inserted=0 unchanged=0 conflicted=0")
                 return 0
+            gate = _import_gate(ready_check)
             series = import_mt5(conn, args.symbol, args.from_, args.to,
                                 base_url=bridge_url, interval=args.interval,
-                                clock=lambda: now, grace=grace)
+                                clock=lambda: now, grace=grace, fetch=gate,
+                                reread_wait=gate.reread_wait, **history_import.MANUAL_WRITE_KW)
     except ImportTooLargeError as exc:
         print(f"エラー: {exc}", file=sys.stderr)
         return 2
@@ -329,20 +336,31 @@ def _history_import(conn, settings, args: argparse.Namespace) -> int:
     return outcome.rc
 
 
+def _import_gate(ready_check):
+    """手動の mt5 取込の bridge 要求 (履歴用の枠・間隔 1 秒以上・timeout 10 秒)。"""
+    return history_request.RequestGate(
+        history_request.history_fetch, spacing=history_request.IMPORT_SPACING_SEC,
+        ready_check=ready_check)
+
+
 def _history_import_locked(settings, args: argparse.Namespace, root: Path) -> int:
-    """取得の前、DB を開く前に instance lock を取る。稼働中は bridge にも DB にも触れない。"""
-    lock = history_sync_cli.acquire_or_report(root)
-    if lock is None:
-        return 1
-    conn = None
-    try:
-        conn = connect(root / "data" / "agentic.db")
-        init_db(conn)
-        return _history_import(conn, settings, args)
-    finally:
-        if conn is not None:
-            conn.close()
-        lock.close()
+    """mt5 は取得の前に fetch lock を取る。DB は `open_history_db` で開く (afx が動いていても実行できる)。"""
+    source = args.source if args.source is not None else settings.backtest.eval_source
+    with ExitStack() as stack:
+        if source == "mt5" and not history_sync_cli.hold_fetch_lock(stack, root):
+            return 1
+        try:
+            db = stack.enter_context(history_sync_cli.open_history_db(root))
+        except history_sync_cli.HistoryDbRefused as exc:
+            print(exc.text, file=sys.stderr)
+            return 1
+        if source != "mt5":
+            return _history_import(db.conn, settings, args)
+        ready_check = history_sync_cli.ready_check_for(db)
+        if ready_check is not None and not ready_check():
+            print(history_sync_cli.NOT_READY_TEXT, file=sys.stderr)
+            return 1
+        return _history_import(db.conn, settings, args, ready_check=ready_check)
 
 
 #: 通常の衝突を表示する上限 / 遮断時に表示する上限 (表示の省略は記録の省略ではない)
@@ -356,6 +374,18 @@ _FAILURE_MESSAGES = {
     "time_rule_unverified": "bridge の時刻規則を検査できていません (time_rule_unverified)。"
                             "開場中にもう一度実行してください。取り込みを中止しました。"
                             "この系列は何も書き込んでいません (0 行)。元の --from から取り直してください",
+    "timeout": "bridge が 10 秒以内に応答しませんでした (timeout)。要求を打ち切りました。"
+               "この系列は何も書き込んでいません (0 行)。しばらくしてから元の --from から取り直してください",
+    "bridge_unreachable": "bridge に接続できませんでした (bridge_unreachable)。要求を打ち切りました。"
+                          "この系列は何も書き込んでいません (0 行)。元の --from から取り直してください",
+    "bridge_unavailable": "bridge が 503 を返しました (bridge_unavailable)。要求を打ち切りました。"
+                          "この系列は何も書き込んでいません (0 行)。元の --from から取り直してください",
+    "bridge_busy": "bridge が履歴の要求で 1 分以上ふさがっていました (bridge_busy)。要求を打ち切りました。"
+                   "この系列は何も書き込んでいません (0 行)。元の --from から取り直してください",
+    "not_ready": "データ取得が ready でなくなりました (not_ready)。要求を打ち切りました。"
+                 "この系列は何も書き込んでいません (0 行)。`afx status` を確認してください",
+    "lease_budget": "履歴の書込み lease を持つ時間 (8 秒) に達したため、新しい batch を始めずに"
+                    "放しました (lease_budget)。確定済みの行は残っています",
 }
 
 
@@ -483,11 +513,22 @@ def _history_repair_time(conn, args: argparse.Namespace, root: Path, settings) -
             lock = acquire_instance_lock(db_path.parent)
         except InstanceAlreadyRunning as exc:
             raise time_repair.RepairError(str(exc), 1) from exc
+        # 手動の同期・mt5 取込・参照銘柄の自動取得とは重ならない (待たずに断る)。
+        fetch_stack = ExitStack()
+        try:
+            fetch_stack.enter_context(history_fetch_lock(db_path.parent))
+        except HistoryFetchBusy as exc:
+            lock.close()
+            raise time_repair.RepairError(history_sync_cli.FETCH_BUSY_TEXT, 1) from exc
+        except BaseException:
+            lock.close()
+            raise
         opened_here = conn is None
         if opened_here:
             try:
                 conn = connect_existing_rw(db_path)
             except BaseException:
+                fetch_stack.close()
                 lock.close()
                 raise
         try:
@@ -496,6 +537,7 @@ def _history_repair_time(conn, args: argparse.Namespace, root: Path, settings) -
         finally:
             if opened_here:
                 conn.close()
+            fetch_stack.close()
             lock.close()
         print("time repair applied")
         return 0

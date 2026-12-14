@@ -2080,7 +2080,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 base_url=settings.datafeed.mt5.bridge_url,
                 state_fn=outage.state_from,
                 admission=writer_admission, write_scope=writer_admission.deferred_write,
-                stop_event=stop_event, clock=clock.now)
+                stop_event=stop_event, clock=clock.now, fetch_lock_dir=root / "data")
             scheduler.register_history_reference(reference_tick.poll)
         # 取りこぼした改善通知と kill switch 遷移の event を、listener を開く前・
         # supervisor の開始前に出す。失敗は固定語で保留し、起動は続ける。

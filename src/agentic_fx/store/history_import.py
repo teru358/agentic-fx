@@ -20,8 +20,9 @@ from agentic_fx.store import history_conflicts, ohlcv
 from agentic_fx.store.history_lease import HistoryLeaseBusy, history_mutation_lease
 
 # 1 回の取り込みでメモリに溜める行数の上限 (取得・検証済みの行は書込み前にすべて保持する)。
-# 1 行 (9 要素の tuple、float 5 個、ISO 文字列) は約 0.4 KB なので、100 万行で約 0.4 GB。
-MAX_IMPORT_ROWS = 1_000_000
+# 1 行 (9 要素の tuple、float 5 個、ISO 文字列) は約 0.4 KB なので、25 万行で約 0.1 GB。
+# 履歴 lease を持つ時間を審査が待つ時間の内に収めるためにも、1 回の量を抑える。
+MAX_IMPORT_ROWS = 250_000
 
 # stage の寿命。取得が終わって stage ができた時点から数える (取得の長さは各 source の要求予算が抑える)。
 STAGE_TTL_SEC = 600.0
@@ -29,6 +30,14 @@ BUSY_BUDGET_SEC = 0.25
 BUSY_RETRY_SLEEP_SEC = 0.025
 
 RC_OK, RC_FAILURE, RC_INVALID, RC_CONFLICTS, RC_CIRCUIT = 0, 1, 2, 3, 4
+
+# 手動の同期・取込 (afx が動いたままの実行を含む) が `run_series` に渡す書込みの期限。
+# lease を待つ最長 10 分 / lease を持つ時間 8 秒 (審査が lease を待つ 10 秒の内) / batch の間 20ms。
+MANUAL_LEASE_WAIT_SEC = 600.0
+MANUAL_LEASE_BUDGET_SEC = 8.0
+MANUAL_BATCH_GAP_SEC = 0.02
+MANUAL_WRITE_KW = {"lease_wait": MANUAL_LEASE_WAIT_SEC, "lease_budget": MANUAL_LEASE_BUDGET_SEC,
+                   "batch_gap": MANUAL_BATCH_GAP_SEC}
 
 
 class ImportTooLargeError(ValueError):
@@ -205,8 +214,15 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                budget_seconds: float = ohlcv.BATCH_BUDGET_SECONDS,
                inspection_tail_bars: int | None = None, on_batch=None,
                new_only: bool = False, guard_circuit: bool = False,
-               min_overlap: int | None = None) -> SeriesOutcome:
+               min_overlap: int | None = None, lease_wait: float = 0.0,
+               lease_budget: float | None = None, batch_gap: float = 0.0) -> SeriesOutcome:
     """1 系列を取得 → 遮断判定 → 確定する。失敗は例外にせず結果に畳む。
+
+    既定は履歴 lease を待たず、持つ時間にも batch の間にも制限を付けない。手動の同期・取込は
+    `lease_wait` (lease を待つ最長。切れたら `database_busy`・0 件)、`lease_budget` (lease を
+    取れた時から数え、分類の後と各 batch の前に見る。超えたら新しい batch を始めず lease を放し、
+    確定分は残して `partial` (`lease_budget`))、`batch_gap` (batch の間に空ける秒数) を渡す。
+    `stage_ttl` は取得から書き終わりまでで、lease を待った時間は数えない。
 
     `inspection_tail_bars` (K) を渡す呼出し (同期) では、遮断に当たらない場合に限り、実重複が
     K 本未満か比較対象 `N_test` が 2 未満なら `deferred(inspection_insufficient)` とし、
@@ -234,11 +250,17 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
     previous_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
     with ExitStack() as stack:
         try:
-            stack.enter_context(history_mutation_lease(conn))
+            if lease_wait > 0:
+                asked = monotonic()
+                stack.enter_context(history_mutation_lease(conn, wait_sec=lease_wait))
+                stage_started += monotonic() - asked    # lease を待った時間は数えない
+            else:
+                stack.enter_context(history_mutation_lease(conn))
         except HistoryLeaseBusy:
             return _failed(spec, op, "database_busy")
         except OSError as exc:
             return _failed(spec, op, "lease_unavailable", error_type=type(exc).__name__)
+        lease_started = monotonic() if lease_budget is not None else 0.0
         conn.execute("PRAGMA busy_timeout=0")
         try:
             return _classify_and_apply(
@@ -248,7 +270,8 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                 busy_budget=busy_budget, admission=admission, max_rows=max_rows,
                 budget_seconds=budget_seconds, inspection_tail_bars=inspection_tail_bars,
                 on_batch=on_batch, new_only=new_only, guard_circuit=guard_circuit,
-                min_overlap=min_overlap)
+                min_overlap=min_overlap, lease_started=lease_started,
+                lease_budget=lease_budget, batch_gap=batch_gap)
         finally:
             conn.execute(f"PRAGMA busy_timeout={int(previous_timeout)}")
 
@@ -257,7 +280,8 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
                         sleep, stage_started, stage_ttl, busy_budget, admission,
                         max_rows, budget_seconds, inspection_tail_bars=None,
                         on_batch=None, new_only=False, guard_circuit=False,
-                        min_overlap=None) -> SeriesOutcome:
+                        min_overlap=None, lease_started=0.0, lease_budget=None,
+                        batch_gap=0.0) -> SeriesOutcome:
     busy_spent = 0.0
 
     def stage_over() -> bool:
@@ -327,9 +351,22 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
     last_committed = None
     failure = error_type = None
 
-    def before_batch():
+    batches_started = False
+
+    def before_commit():
         if monotonic() - stage_started >= stage_ttl:
             return "stage_expired"
+        return None
+
+    def before_batch():
+        nonlocal batches_started
+        if batches_started and batch_gap > 0:
+            sleep(batch_gap)
+        batches_started = True
+        if monotonic() - stage_started >= stage_ttl:
+            return "stage_expired"
+        if lease_budget is not None and monotonic() - lease_started >= lease_budget:
+            return "lease_budget"
         return None
 
     while True:
@@ -339,7 +376,7 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
             conn, sub, origin=origin, seen_at=seen_at, run_id=run_id,
             max_rows=max_rows, budget_seconds=budget_seconds,
             admission=admission, before_batch=before_batch,
-            before_commit=before_batch, on_batch=on_batch, verified_run_id=verified_run_id)
+            before_commit=before_commit, on_batch=on_batch, verified_run_id=verified_run_id)
         totals["inserted"] += res.inserted
         totals["unchanged"] += res.unchanged
         totals["new"] += res.conflicted_new
