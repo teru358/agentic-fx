@@ -7,7 +7,8 @@ daemon の参照銘柄の自動取得と同じ履歴用の枠 (`X-Bridge-History
 - timeout は 10 秒。timeout・接続失敗・503・`not_ready` は、そのコマンド全体を終える
   (`RequestGate.aborted` に固定語が残り、以降の要求は出さない)。native の呼出しは外から
   止められないので、重ねない。
-- 409 は 5 秒おきに最長 1 分待ち、超えたらコマンドを終える。待ちの要求も回数に数える。
+- 409 は 5 秒おき (応答が遅ければ上の間隔) に最長 1 分待ち、次の要求が期限を過ぎるなら
+  コマンドを終える。待ちの要求も回数に数える。
 - `ready_check` があれば、各要求の前に呼ぶ。偽 (読めない場合を含む) なら要求せずに終える。
 """
 from __future__ import annotations
@@ -125,7 +126,7 @@ class RequestGate:
             self._next_at = floor if self._next_at is None else max(self._next_at, floor)
 
     def __call__(self, url: str) -> dict:
-        busy_since: float | None = None
+        busy_until: float | None = None
         while True:
             if self.aborted is not None:
                 raise SeriesFetchError(self.aborted)
@@ -143,11 +144,11 @@ class RequestGate:
             except BridgeBusy:
                 end = self._monotonic()
                 self._last_end = end
-                if busy_since is None:
-                    busy_since = end
-                if end - busy_since + self._busy_wait > self._busy_limit:
-                    self._abort("bridge_busy")
+                if busy_until is None:
+                    busy_until = end + self._busy_limit
                 self._next_at = end + max(self._busy_wait, self._gap(end - began))
+                if self._next_at > busy_until:      # 待っても期限の後になる: 待たずに終える
+                    self._abort("bridge_busy")
                 continue
             except RequestAbort as exc:
                 self._last_end = self._monotonic()

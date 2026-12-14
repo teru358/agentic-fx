@@ -15,8 +15,7 @@ from agentic_fx.backtest import cli, time_repair
 from agentic_fx.store.db import connect
 from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
 from agentic_fx.store.instance_lock import acquire_instance_lock
-from tests.backtest.test_history_sync_cli import (  # noqa: F401  (autouse の fixture を取り込む)
-    _args, _resolve_takes_root, _seeded_root)
+from tests.backtest.test_history_sync_cli import _args, _seeded_root
 
 REPO = Path(__file__).resolve().parents[2]
 

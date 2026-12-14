@@ -288,6 +288,8 @@ CLI_REFUSALS = [
     (["--symbol", "USDJPY", "--until-done"], "symbol_requires_day"),
     (["--day", "2026-11-03", "--rescan-holdout"], "day_option_conflict"),
     (["--day", "2026-11-03", "--until-done"], "day_option_conflict"),
+    (["--symbol", ""], "symbol_requires_day"),
+    (["--day", ""], "invalid_day"),
 ]
 
 

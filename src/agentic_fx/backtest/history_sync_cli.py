@@ -316,7 +316,7 @@ def run_sync_command(args: argparse.Namespace, root: Path, settings) -> int:
     symbol = getattr(args, "symbol", None)
     try:
         history_sync.preflight(settings)
-        if days or symbol:
+        if days is not None or symbol is not None:
             history_sync.plan_days(settings, _utc_now(), days=days or [], symbol=symbol,
                                    rescan=args.rescan_holdout, until_done=args.until_done)
     except history_sync.SyncRefused as exc:
@@ -343,7 +343,7 @@ def run_sync_command(args: argparse.Namespace, root: Path, settings) -> int:
         try:
             result = history_sync.run_sync(
                 db.conn, settings, now=_utc_now(), no_bars=no_bars, rescan=args.rescan_holdout,
-                until_done=args.until_done, ready_check=ready_check, days=days or None,
+                until_done=args.until_done, ready_check=ready_check, days=days,
                 symbol=symbol, run_kw=dict(history_import.MANUAL_WRITE_KW))
         except history_sync.SyncRefused as exc:   # 検査の後に日の確定の境をまたいだとき
             print(f"{exc.code}: 同期できません" + (f" ({exc.detail})" if exc.detail else ""),

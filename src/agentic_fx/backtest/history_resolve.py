@@ -46,7 +46,8 @@ class ResolveError(Exception):
 
 UNVERIFIED_HINT = (
     "この衝突は、検査を通過した MT5 取得 (afx history sync) として再観測されていないため、"
-    "incoming への置換はできません。`afx history sync` (古い日は `--day <日>`) で同じ足を再観測すれば証明が付きます。"
+    "incoming への置換はできません。`afx history sync` (古い日は `--day <日>`) で同じ足を"
+    "再観測すれば証明が付きます。"
     "同期の取得範囲外の足は後続の対応が必要です。既存値の維持 (keep-existing) は選べます。")
 
 

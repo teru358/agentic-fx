@@ -307,7 +307,8 @@ def _history_import(conn, settings, args: argparse.Namespace, *,
             kw = {} if args.max_requests is None else {
                 "max_requests": args.max_requests}
             series = import_dukascopy(conn, args.symbol, args.from_, args.to,
-                                      progress=_make_dukascopy_progress(), **kw)
+                                      progress=_make_dukascopy_progress(),
+                                      **history_import.MANUAL_WRITE_KW, **kw)
         else:  # mt5
             bridge_url = settings.datafeed.mt5.bridge_url
             if bridge_url is None:
