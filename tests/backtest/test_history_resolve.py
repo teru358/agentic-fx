@@ -476,6 +476,58 @@ def test_a_replace_that_did_not_happen_leaves_no_backup_behind(tmp_path, point, 
     assert _bar(conn) == OLD and _backups(path) == []
 
 
+def test_a_retry_after_the_lease_deadline_gives_up_instead_of_replacing(tmp_path, monkeypatch):
+    """guard を取り直した時に期限を過ぎていれば、lease が空いていても置換しない。"""
+    monkeypatch.setattr(hr, "LEASE_SLICE_SEC", 0.1)
+    monkeypatch.setattr(hr, "LEASE_RETRY_SEC", 0.1)
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "lease-shared")
+    entries = []
+
+    def hook(name):
+        if name == "after_guard":
+            entries.append(name)
+            if len(entries) == 2:
+                _release(holder)
+                time.sleep(1.2)
+    try:
+        with pytest.raises(hr.ResolveError) as err:
+            _resolve(conn, path, cid, "replace-with-incoming", hook=hook, lease_wait_sec=1.0)
+    finally:
+        holder.kill()
+    assert err.value.code == "database_busy" and len(entries) == 2
+    assert _bar(conn) == OLD and _backups(path) == []
+
+
+def test_retaking_the_guard_never_waits_past_the_lease_deadline(tmp_path, monkeypatch):
+    """lease を待つ途中で配備の操作が guard を持ち続けても、guard の待ちを始めから数え直さない。"""
+    from contextlib import contextmanager
+
+    from agentic_fx.plugin import switch
+    monkeypatch.setattr(hr, "LEASE_SLICE_SEC", 0.1)
+    monkeypatch.setattr(hr, "LEASE_RETRY_SEC", 0.1)
+    real, seen = switch.deploy_guard, []
+
+    @contextmanager
+    def recording(plugins, *, exclusive, deadline):
+        seen.append(deadline - time.monotonic())
+        with real(plugins, exclusive=exclusive, deadline=deadline):
+            yield
+    monkeypatch.setattr(switch, "deploy_guard", recording)
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "lease-shared")
+    try:
+        with pytest.raises(hr.ResolveError) as err:
+            _resolve(conn, path, cid, "replace-with-incoming", guard_wait_sec=50.0,
+                     lease_wait_sec=1.0)
+    finally:
+        _release(holder)
+    assert err.value.code == "database_busy"
+    assert seen[0] > 40 and len(seen) > 1 and max(seen[1:]) <= 1.0
+
+
 def test_a_failure_after_the_replacement_was_committed_keeps_the_backup(tmp_path, monkeypatch):
     from contextlib import contextmanager
     conn, path = _db(tmp_path)

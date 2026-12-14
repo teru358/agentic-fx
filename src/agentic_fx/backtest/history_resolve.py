@@ -245,17 +245,19 @@ def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook, root: Pa
             raise ResolveError("backup_failed") from exc
         if hook is not None:
             hook("after_backup")
-        lease_deadline = None
+        guard_deadline, lease_deadline = time.monotonic() + guard_wait_sec, None
         while True:
             try:
-                with deploy_guard(root / "plugins", exclusive=True,
-                                  deadline=time.monotonic() + guard_wait_sec):
+                with deploy_guard(root / "plugins", exclusive=True, deadline=guard_deadline):
                     if hook is not None:
                         hook("after_guard")
                     if _deploy_unfinished(conn):
                         raise ResolveError("deploy_unfinished")
                     if lease_deadline is None:
-                        lease_deadline = time.monotonic() + lease_wait_sec
+                        # 取り直しの待ちは、lease を待つ期限までに収める。
+                        guard_deadline = lease_deadline = time.monotonic() + lease_wait_sec
+                    elif time.monotonic() >= lease_deadline:
+                        raise ResolveError("database_busy")
                     left = max(0.0, lease_deadline - time.monotonic())
                     with history_mutation_lease(conn, wait_sec=min(LEASE_SLICE_SEC, left)):
                         revision_id, epoch_before, epoch_after = _write_replace(
@@ -267,7 +269,7 @@ def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook, root: Pa
             except HistoryLeaseBusy as exc:
                 if time.monotonic() >= lease_deadline:
                     raise ResolveError("database_busy") from exc
-            time.sleep(LEASE_RETRY_SEC)
+            time.sleep(min(LEASE_RETRY_SEC, max(0.0, lease_deadline - time.monotonic())))
     except BaseException:
         if not replaced:                       # 置換していなければ、自分が作った控えは残さない
             backup.unlink(missing_ok=True)

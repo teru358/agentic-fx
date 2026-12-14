@@ -11,7 +11,7 @@ scheduler の tick からは `poll` を呼ぶだけで、仕事は専用の 1 �
 - 要求は単一 in-flight・開始間隔 5 秒以上で、時間切れ・接続失敗・409・503・遅い応答はその回を終える。
   取得済みの応答は手元に持ち、書込みが busy なら要求し直さずに書込みだけやり直す。
 - 手動の同期・mt5 取込と重ならないよう、1 回の間は `history-fetch.lock` を持つ (thread が終わるまで
-  放さない)。取れなければ待たず、要求しないまま `manual_running` で 10 分後にやり直す。
+  放さない)。0.5 秒で取れなければ、要求しないまま `manual_running` で 10 分後にやり直す。
 """
 from __future__ import annotations
 
@@ -59,6 +59,8 @@ CATCH_UP_DAYS = 60
 REVIEW_DAYS = 21
 MIN_OVERLAP = 12
 SUPPORTED_INTERVALS = ("1m", "5m", "15m")
+# `afx status` が lock を一瞬だけ覗くのとぶつかっても、手動が動いていると取り違えない長さ。
+FETCH_LOCK_WAIT_SEC = 0.5
 _DAY = timedelta(days=1)
 
 SKIPPED = "skipped"
@@ -236,7 +238,7 @@ class HistoryReferenceTick:
             if self._fetch_lock_dir is None:
                 return self._run_round(conn, started_at)
             try:
-                with history_fetch_lock(self._fetch_lock_dir):
+                with history_fetch_lock(self._fetch_lock_dir, wait_sec=FETCH_LOCK_WAIT_SEC):
                     return self._run_round(conn, started_at)
             except HistoryFetchBusy:
                 return self._record_not_started(conn, started_at, "manual_running")

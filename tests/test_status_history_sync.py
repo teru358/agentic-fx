@@ -832,5 +832,6 @@ def test_the_mismatch_command_leaves_out_a_day_that_is_not_final_yet(world):
         return _text(world)
     text = show("2026-11-10", "2026-11-09")
     assert "`afx history sync --day 2026-11-09 --symbol JP225`" in text
+    assert "`afx history sync --day 2026-11-09 --symbol JP225`" in show("2026-11-09", "2026-01-05")
     only_today = show("2026-11-10")
-    assert "--day 2026-11-10" not in only_today and "確定してから" in only_today
+    assert "--day 2026-11-10" not in only_today and "全部確定した (翌日以後の)" in only_today

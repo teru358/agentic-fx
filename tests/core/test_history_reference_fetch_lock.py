@@ -1,13 +1,15 @@
 """参照銘柄の自動取得と history-fetch.lock: 持つ間・取れないときは要求せず 10 分後・停止しても放さない。"""
 from __future__ import annotations
 
+import fcntl
 import threading
 from datetime import timedelta
 
 import pytest
 
 from agentic_fx.core import history_reference as hr
-from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
+from agentic_fx.store.history_fetch_lock import (
+    FETCH_LOCK_FILE, HistoryFetchBusy, history_fetch_lock)
 from tests.core.test_history_reference import NOW, Rig
 from tests.store.test_history_fetch_lock import _hold_in_another_process, _release
 
@@ -80,6 +82,19 @@ def test_a_lock_held_by_another_process_blocks_the_round_too(rig):
     finally:
         _release(proc)
     assert _tick(rig).run_once() is True and rig.bridge.calls
+
+
+def test_a_momentary_look_at_the_lock_does_not_postpone_the_round(rig):
+    """`afx status` は共有 flock を一瞬だけ取って覗く。手動の取得と取り違えない。"""
+    with open(rig.path.parent / FETCH_LOCK_FILE, "a") as peek:
+        fcntl.flock(peek, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        timer = threading.Timer(0.1, lambda: fcntl.flock(peek, fcntl.LOCK_UN))
+        timer.start()
+        try:
+            assert _tick(rig).run_once() is True
+        finally:
+            timer.join()
+    assert rig.bridge.calls
 
 
 def test_the_gate_conditions_come_before_the_lock(rig):

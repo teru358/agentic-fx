@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_fx.backtest import history_evidence, history_health as hh, history_sync as sync_layer
+from agentic_fx.backtest.holdout import in_sample_until
 from agentic_fx.core.display_time import convert_or_raw
 from agentic_fx.core.history_promote import REASONS as PROMOTE_REASONS
 from agentic_fx.core.history_reference import (
@@ -277,6 +278,7 @@ class HistorySync:
     base_interval: str | None = None
     auto_enabled: bool | None = None
     lookback_days: int | None = None
+    holdout_start: datetime | None = None    # 手動の同期が照合できる範囲の始まり
     effective_reason: str | None = None
     promote: "PromoteObservation | None" = None
     reference: "ReferenceObservation | None" = None
@@ -665,8 +667,14 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
         auto, lookback = bool(cfg.auto_enabled), int(cfg.lookback_days)
     except Exception:  # noqa: BLE001
         auto, lookback = None, None
+    try:
+        holdout_start = in_sample_until(now, settings.backtest.holdout_months,
+                                        base_interval=interval)
+    except Exception:  # noqa: BLE001 - 案内の絞り込みだけを失う
+        holdout_start = None
     common = dict(observed_at=now, source=source, base_interval=interval, auto_enabled=auto,
-                  lookback_days=lookback, executor_unsupported=executor)
+                  lookback_days=lookback, executor_unsupported=executor,
+                  holdout_start=holdout_start)
     if source != "mt5":
         return HistorySync(SyncState.NOT_APPLICABLE, **common, effective_reason="source_not_mt5")
     try:
@@ -934,13 +942,16 @@ def _promote_lines(promote: PromoteObservation | None, tz: str) -> list[str]:
     return lines
 
 
-def _day_is_final(day: str, now: datetime) -> bool:
-    """`--day` が受け付ける、全部確定した UTC 日か (終わりから 1 時間の余裕を見る)。"""
+def _day_can_be_checked(day: str, now: datetime, holdout_start: datetime | None) -> bool:
+    """`--day` が受け付ける UTC 日か: 全部確定していて (終わりから 1 時間の余裕を見る)、
+    holdout の始まり以後。"""
     start = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
-    return start + timedelta(days=1, hours=1) <= now
+    return (start + timedelta(days=1, hours=1) <= now
+            and (holdout_start is None or start >= holdout_start))
 
 
-def _auto_reference_lines(ref: ReferenceObservation | None, tz: str, now: datetime) -> list[str]:
+def _auto_reference_lines(ref: ReferenceObservation | None, tz: str, now: datetime,
+                          holdout_start: datetime | None = None) -> list[str]:
     head = REFERENCE_HEAD
     if ref is None:
         return [f"{head} unknown"]
@@ -965,13 +976,15 @@ def _auto_reference_lines(ref: ReferenceObservation | None, tz: str, now: dateti
             days = "、".join(day for day, _count in item.mismatches[:MISMATCH_DAYS_SHOWN])
             rest = len(item.mismatches) - MISMATCH_DAYS_SHOWN
             more = f" ほか {rest} 日" if rest > 0 else ""
-            final = [d for d, _c in item.mismatches if _day_is_final(d, now)][:MISMATCH_DAYS_SHOWN]
+            final = [d for d, _c in item.mismatches
+                     if _day_can_be_checked(d, now, holdout_start)][:MISMATCH_DAYS_SHOWN]
             if final:
                 command = " ".join(f"--day {d}" for d in final)
                 how = (f"`afx history sync {command} --symbol {item.symbol}` "
                        "で取り直して照合・記録できます")
             else:
-                how = "その日の足が全部確定してから (翌日) `afx history sync --day <日>` で照合できます"
+                how = ("`afx history sync --day <日>` で照合できるのは、全部確定した (翌日以後の) "
+                       "holdout の始まり以後の日だけです")
             lines.append(f"      既にある足と違う: {sum(c for _d, c in item.mismatches)} 本 ({days}{more}、"
                          f"自動では直さない。{how})")
     if ref.stalled:
@@ -1012,7 +1025,7 @@ def render_sync(sync: HistorySync | str, tz: str) -> tuple[str, ...]:
         lines.append(f"  {SYNC_SCOPE_NOTE}")
     if sync.state not in (SyncState.NOT_APPLICABLE, SyncState.UNAVAILABLE):
         lines += _promote_lines(sync.promote, tz)
-        lines += _auto_reference_lines(sync.reference, tz, sync.observed_at)
+        lines += _auto_reference_lines(sync.reference, tz, sync.observed_at, sync.holdout_start)
     if sync.state in (SyncState.OK, SyncState.NEVER_RUN, SyncState.RUNNING, SyncState.DEFERRED,
                       SyncState.ATTENTION):
         lines.append(_sync_run_line("last run", sync.last_run, tz))
