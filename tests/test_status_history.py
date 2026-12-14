@@ -180,7 +180,8 @@ def test_a_failing_main_pair_comparison_makes_only_the_references_unavailable(wo
 def test_next_is_conditional_on_the_current_verdict(world):
     _fill(world[1], "USDJPY", until=datetime(2026, 10, 20, tzinfo=UTC))
     stale = _block(world)
-    assert "next: " in stale and "daemon を止めて `afx history import --source mt5`" in stale
+    assert "next: " in stale and "`afx history import --source mt5`" in stale
+    assert "daemon を止めて" not in stale
     assert "reevaluate" not in stale
     root, conn = world
     path = root / "config" / "history-no-bars.yaml"
@@ -381,9 +382,9 @@ def test_unconfigured_source_reports_executor_unsupported(world):
     ("conflict_circuit_open", None, None, (status_history.NextAction.LIST_CONFLICTS,)),
     ("failed", "history_executor_unsupported", None, (status_history.NextAction.UPDATE_BRIDGE,)),
     ("failed", "history_completion_pending", None, (status_history.NextAction.CHECK_COMPLETION_PENDING,)),
-    ("failed", "bridge_unavailable", None, (status_history.NextAction.STOP_DAEMON_THEN_SYNC,)),
-    ("partial", "state_write_failed", None, (status_history.NextAction.STOP_DAEMON_THEN_SYNC,)),
-    ("interrupted", None, None, (status_history.NextAction.STOP_DAEMON_THEN_SYNC,)),
+    ("failed", "bridge_unavailable", None, (status_history.NextAction.RUN_SYNC,)),
+    ("partial", "state_write_failed", None, (status_history.NextAction.RUN_SYNC,)),
+    ("interrupted", None, None, (status_history.NextAction.RUN_SYNC,)),
 ])
 def test_sync_next_depends_on_run_status_and_reason(world, run_status, failure, deferred, expected):
     from agentic_fx.store import history_sync as store
@@ -413,7 +414,7 @@ def test_primary_gap_still_requests_sync_and_gap_listing(world):
                  "VALUES (?,?,?,?,?,?,?)", ("mt5", "5m", "USDJPY", "2026-11-10",
                  "primary_exact", NOW.isoformat(), NOW.isoformat()))
     sync = status_history._collect_sync(conn, _settings(), _settings().backtest.dataset(), NOW)
-    assert sync.next_actions == (status_history.NextAction.STOP_DAEMON_THEN_SYNC,
+    assert sync.next_actions == (status_history.NextAction.RUN_SYNC,
                                  status_history.NextAction.LIST_GAPS)
 
 

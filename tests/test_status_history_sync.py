@@ -151,7 +151,7 @@ def test_a_recorded_result_shows_the_last_run_the_last_bar_and_the_mismatch_coun
     assert "enabled; last run 2026-11-10 15:00:00 +09:00 (last ok 2026-11-10 15:00:00 +09:00)" in text
     assert ("USDJPY: partial (database_busy) last bar 2026-11-10 14:55:00 +09:00 "
             "inserted=4 held=2") in text
-    assert "既にある足と違う: 3 本" in text
+    assert "既にある足と違う: 3 本" in text and "`afx history sync --day <日>` で取り直して" in text
 
 
 def test_no_mismatch_line_when_nothing_differs(world):
@@ -281,7 +281,7 @@ def test_the_last_run_and_the_last_success_are_shown_separately_in_the_display_z
     assert "status=failed rc=1 run=c3c3c3c3c3c34d4e9111111111111111 trigger=manual error=bridge_unavailable" in last
     assert "started 2026-11-10 14:02:20 +09:00" in last and "requests=3" in last
     assert f"run=a1a1a1a1a1a14b2c8000000000000000 request={REQ_1}" in ok
-    assert "daemon を止めて `afx history sync` を実行" in text
+    assert "`afx history sync` を実行 (daemon は止めなくてよい" in text and "daemon を止めて" not in text
 
 
 def test_series_cursors_gaps_expired_days_and_conflicts_are_counted_for_this_dataset_only(world):
@@ -325,7 +325,8 @@ def test_open_conflicts_are_counted_and_point_to_list_and_show(world):
     assert sync.open_conflicts == 1 and sh.NextAction.LIST_CONFLICTS in sync.next_actions
     text = _text(world)
     assert "open conflicts: 1" in text
-    assert "`afx history conflicts list` / `show <id>`" in text and "置換には daemon の停止が必要" in text
+    assert "`afx history conflicts list` / `show <id>`" in text and "daemon は止めなくてよい" in text
+    assert "daemon の停止が必要" not in text
     conn.execute("UPDATE history_conflicts SET state='kept'")
     conn.commit()
     assert _collect(world).history_sync.open_conflicts == 0
@@ -487,7 +488,7 @@ def test_a_running_row_without_the_instance_lock_is_a_trace_of_a_stop(world):
     observed = _collect(world, lock_state="free").history_sync
     assert observed.state is sh.SyncState.ATTENTION
     assert observed.last_run.status == "interrupted"
-    assert observed.next_actions == (sh.NextAction.STOP_DAEMON_THEN_SYNC,)
+    assert observed.next_actions == (sh.NextAction.RUN_SYNC,)
     assert "history sync: attention" in _text(world, lock_state="free")
 
 
@@ -602,6 +603,7 @@ def test_a_recorded_reference_round_shows_the_runs_the_symbols_and_the_ending_re
     assert ("JP225: partial (timeout) last bar 2026-11-10 13:30:00 +09:00 inserted=4 "
             "reviewed to 2026-11-05") in text
     assert "既にある足と違う: 2 本 (2026-11-09" in text
+    assert "`afx history sync --day 2026-11-09 --symbol JP225` で取り直して照合・記録できます" in text
 
 
 def test_a_disabled_or_out_of_scope_reference_fetch_is_shown_by_its_cause_and_never_reads(world):
@@ -741,3 +743,13 @@ def test_an_unstable_response_is_shown_by_its_word(world):
         "JP225": {"result": "failed", "reason": "response_unstable", "inserted": 0,
                   "last_bar": None, "review_day": None, "mismatches": []}})
     assert "JP225: failed (response_unstable)" in _text(world)
+
+
+def test_the_mismatch_command_names_the_shown_days_and_the_symbol(world):
+    _reference_record(world[1], symbols={
+        "JP225": {"result": "ok", "reason": None, "inserted": 1, "last_bar": None,
+                  "review_day": None,
+                  "mismatches": [{"day": f"2026-11-0{d}", "count": 1} for d in (9, 6, 5, 4, 3)]}})
+    text = _text(world)
+    assert "`afx history sync --day 2026-11-09 --day 2026-11-06 --day 2026-11-05 --symbol JP225`" in text
+    assert "--day 2026-11-04" not in text

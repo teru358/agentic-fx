@@ -62,10 +62,10 @@ class ReasonCode(str, Enum):
 
 
 class NextAction(str, Enum):
-    STOP_DAEMON_THEN_IMPORT = "stop_daemon_then_import"
+    RUN_IMPORT = "run_import"
     CHECK_INPUTS_AND_RERUN = "check_inputs_and_rerun"
     RESTART_TO_INTRODUCE_SYNC_SCHEMA = "restart_to_introduce_sync_schema"
-    STOP_DAEMON_THEN_SYNC = "stop_daemon_then_sync"
+    RUN_SYNC = "run_sync"
     LIST_GAPS = "list_gaps"
     LIST_CONFLICTS = "list_conflicts"
     UPDATE_BRIDGE = "update_bridge"
@@ -469,9 +469,9 @@ def _sync_next(observed: HistorySync) -> tuple[NextAction, ...]:
         elif run.failure_code == "history_completion_pending":
             actions.append(NextAction.CHECK_COMPLETION_PENDING)
         else:
-            actions.append(NextAction.STOP_DAEMON_THEN_SYNC)
+            actions.append(NextAction.RUN_SYNC)
     if primary_open and not actions:
-        actions.append(NextAction.STOP_DAEMON_THEN_SYNC)
+        actions.append(NextAction.RUN_SYNC)
     if primary_open or open_gaps.get("reference_suspected"):
         actions.append(NextAction.LIST_GAPS)
     if observed.open_conflicts or (run and run.status in ("completed_with_conflicts", "conflict_circuit_open")):
@@ -763,7 +763,7 @@ def unavailable(now: datetime, reason: ReasonCode) -> HistoryStatus:
 
 def _next_actions(state: State) -> tuple[NextAction, ...]:
     if state in (State.STALE, State.GAP):
-        return (NextAction.STOP_DAEMON_THEN_IMPORT,)
+        return (NextAction.RUN_IMPORT,)
     if state is State.UNAVAILABLE:
         return (NextAction.CHECK_INPUTS_AND_RERUN,)
     return ()
@@ -830,25 +830,25 @@ def collect(root: Path, settings: Any, conn: sqlite3.Connection | None, tz: str,
 
 
 _NEXT_TEXT = {
-    NextAction.STOP_DAEMON_THEN_IMPORT:
-        "不足 pair・範囲を確認し、daemon を止めて `afx history import --source {source}` "
+    NextAction.RUN_IMPORT:
+        "不足 pair・範囲を確認し、`afx history import --source {source}` "
         "(初回・holdout より古い履歴) か `afx history sync` (holdout 内の更新・穴修復) "
-        "を実行、その後 `afx status`",
+        "を実行 (daemon は止めなくてよい)、その後 `afx status`",
     NextAction.CHECK_INPUTS_AND_RERUN:
         "上の reason に沿って設定・DB・no-bars 一覧を確認し、`afx status` を再実行",
     NextAction.RESTART_TO_INTRODUCE_SYNC_SCHEMA:
         "daemon を再起動して同期の schema を導入し、`afx status` を再実行",
-    NextAction.STOP_DAEMON_THEN_SYNC:
-        "daemon を止めて `afx history sync` を実行 (停止中は kill switch の監視も止まります。"
+    NextAction.RUN_SYNC:
+        "`afx history sync` を実行 (daemon は止めなくてよい。"
         "参照銘柄は手動の同期だけで取ります)、その後 `afx status`",
     NextAction.LIST_GAPS:
         "`afx history gaps list` で範囲を確認 (自動修復の予定はありません)",
     NextAction.UPDATE_BRIDGE:
-        "bridge を更新し、daemon を止めて `afx history sync` を再実行 (取得は停止中)",
+        "bridge を更新し、`afx history sync` を再実行 (取得は停止中)",
     NextAction.CHECK_COMPLETION_PENDING:
         "完了証拠を確認できるまで取得を停止し、bridge の保守復旧手順を確認",
     NextAction.LIST_CONFLICTS:
-        "`afx history conflicts list` / `show <id>` で確認 (置換には daemon の停止が必要)",
+        "`afx history conflicts list` / `show <id>` で確認 (置換は `resolve` で、daemon は止めなくてよい)",
 }
 
 
@@ -917,7 +917,7 @@ def _promote_lines(promote: PromoteObservation | None, tz: str) -> list[str]:
     mismatched = sum(item.mismatched for item in promote.pairs)
     if mismatched:
         lines.append(f"    既にある足と違う: {mismatched} 本 "
-                     "(`afx history sync` が取り直して照合・記録します)")
+                     "(自動では直さない。日が分かれば `afx history sync --day <日>` で取り直して照合・記録できます)")
     return lines
 
 
@@ -946,8 +946,11 @@ def _auto_reference_lines(ref: ReferenceObservation | None, tz: str) -> list[str
             days = "、".join(day for day, _count in item.mismatches[:MISMATCH_DAYS_SHOWN])
             rest = len(item.mismatches) - MISMATCH_DAYS_SHOWN
             more = f" ほか {rest} 日" if rest > 0 else ""
+            command = ("`afx history sync " + " ".join(
+                f"--day {d}" for d, _c in item.mismatches[:MISMATCH_DAYS_SHOWN])
+                + f" --symbol {item.symbol}`")
             lines.append(f"      既にある足と違う: {sum(c for _d, c in item.mismatches)} 本 ({days}{more}、"
-                         "自動では直さない。`afx history sync` が取り直して照合・記録します)")
+                         f"自動では直さない。{command} で取り直して照合・記録できます)")
     if ref.stalled:
         lines.append(f"    note: no complete round for {STALL_OPEN_HOURS} open hours "
                      "(通知はしない。参照の不足は審査を止めない)")
@@ -956,11 +959,11 @@ def _auto_reference_lines(ref: ReferenceObservation | None, tz: str) -> list[str
 
 def _next_line(action: NextAction, sync: HistorySync) -> str:
     ref = sync.reference
-    if (action is NextAction.STOP_DAEMON_THEN_SYNC and ref is not None
+    if (action is NextAction.RUN_SYNC and ref is not None
             and ref.state is PromoteState.ENABLED):
-        return ("daemon を止めて `afx history sync` を実行 (停止中は kill switch の監視も止まります。"
+        return ("`afx history sync` を実行 (daemon は止めなくてよい。"
                 "参照銘柄は自動で取るので、次の回を待つ。手動は初回・60 日を超える遅れ・"
-                "21 日より古い穴・食い違いの照合のとき)、その後 `afx status`")
+                "21 日より古い穴・食い違いの照合 (`--day <日>`) のとき)、その後 `afx status`")
     return _NEXT_TEXT[action]
 
 

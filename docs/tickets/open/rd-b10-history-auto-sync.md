@@ -18,8 +18,8 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 
 含む差分 ID と要点 (出典: 差分表):
 - A03 (§7.4): 主 pair・参照系列を同じ有界な daemon 履歴同期へ。auto_enabled を実制御にし、保護回復取得は通常同期停止から独立 (L)
-- C09 (§7.4): holdout 外の古い穴を expired にして自動修復対象から外す扱いを変更。未完 queue 保持、部分取得を完了扱いにしない (M)
-- C10 (§7.4): 同期・import・衝突解決・時刻修復を daemon と共通の排他へ。サービス停止要件を置換 (L)
+- C09 (§7.4): holdout 外の古い穴を expired にして自動修復対象から外す扱いを変更。未完 queue 保持、部分取得を完了扱いにしない (M)。2026-12-14: `expired` の廃止は rd-b4 (holdout の廃止) へ移した。後半の「部分取得・上限外を完了扱いにしない」は今の同期が満たしている
+- C10 (§7.4): 同期・import・衝突解決・時刻修復を daemon と共通の排他へ。サービス停止要件を置換 (L)。2026-12-14: 同期・mt5 import・衝突解決は止めずに行える。時刻修復 (`repair-time --apply`) は停止必須のまま残す。あわせて指定した日を照合する `afx history sync --day` を足した
 
 前提の束: B4、B9
 
@@ -50,3 +50,4 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 - 2026-12-13: 状態: 実装中 — 段 2 (参照銘柄の自動取得) の設計を承認。`docs/superpowers/specs/2026-12-13-reference-history-auto-fetch-design.md`。11-14 の裁定「計測を通ってから・超過で永続停止」は取り下げ
 - 2026-12-13: 状態: 実装中 — 段 2 (参照銘柄の自動取得) を実装。レビューは設計 3 回・実装 4 回で閉鎖。実機の確認 (開場後の追いつき、bridge の占有) が残る。残りは C09 (古い穴の扱い) と C10 (停止なしの同期・取込・修復)
 - 2026-12-14: 状態: 実装中 — 段 2 の開場後の確認を終えた。見つけた不具合 (応答の最後の足が途中の値) は mt5-response-tail-partial-bar で是正・配備済み。残りは C09 (古い穴の扱い) と C10 (停止なしの同期・取込・修復)
+- 2026-12-14: 状態: 実装中 — C10 を実装 (設計 `docs/superpowers/specs/2026-12-14-online-history-maintenance-design.md`)。同期・mt5 import・衝突解決は afx が動いたまま実行でき、取得は `history-fetch.lock`、置換は `deploy_guard` を排他で取る。時刻修復は停止必須のまま (一度きりの大きな書換えで、止めずに行う形にする費用に見合わない)。8 日以上前の食い違いを照合する `afx history sync --day <日> [--symbol <銘柄>]` を足した。C09 は holdout の廃止と一緒に行うため rd-b4 へ移した (`expired` の基準が holdout の境界そのものだから)。実機の確認 (開場中の `--until-done` と、cursor が止まった期間の再照合) が残る

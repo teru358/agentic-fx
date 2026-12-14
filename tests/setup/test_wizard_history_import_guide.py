@@ -12,7 +12,7 @@ def test_the_import_step_covers_the_pair_and_references_with_the_configured_widt
     step = _step()
     assert "datafeed.watch_symbols" in step and "同じ開始日" in step
     assert "--interval <base_interval>" in step and "backtest.base_interval" in step
-    assert "daemon を止めて" in step
+    assert "daemon は止めずに" in step and "daemon を止めて" not in step and "停止中" not in step
 
 
 def test_the_import_step_is_not_a_single_symbol_or_a_fixed_width_example():
