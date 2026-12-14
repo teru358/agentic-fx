@@ -48,7 +48,7 @@ REASONS = frozenset({
     "partial", "failed", "deferred", "completed_with_conflicts", "conflict_circuit_open",
     "too_large", "database_busy", "lease_unavailable", "stage_expired", "invalid_response",
     "classify_failed", "conflict_lines_failed", "fetch_failed", "epoch_changed",
-    "concurrent_change", "write_failed", EXCEPTION_REASON})
+    "concurrent_change", "write_failed", "lease_budget", EXCEPTION_REASON})
 
 
 def interval_minutes(interval: str) -> int | None:

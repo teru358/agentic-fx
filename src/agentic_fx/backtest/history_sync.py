@@ -1,9 +1,9 @@
-"""停止中の手動同期 (`afx history sync`)。
+"""手動の履歴同期 (`afx history sync`)。
 
 対象は設定順に重複を除いた `pairs + datafeed.watch_symbols`、source は mt5、足幅は
 `backtest.base_interval`。取得は共通の取込 (`store.history_import.run_series`、
 `origin=sync`) に乗せ、比較・監査・遮断・batch・rc は import と同じ契約を使う。
-呼出し側が instance lock を持っている間だけ呼ぶこと (稼働中の worker とは排他)。
+呼出し側が `history-fetch.lock` を持っている間だけ呼ぶこと (ほかの取得とは排他)。
 
 1 回の同期 (subrun) は、系列ごとの recent 操作 1 本 (後ろ窓 + 検査尾) と、queue の古い gap
 (UTC 日ごとの独立操作、全系列合計 32 日窓まで) からなる。`until_done` は上限付きの subrun を
@@ -23,7 +23,8 @@ from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.backtest.history_health import (
     CALENDAR_VERSION, EMPTY_NO_BARS, MAX_DAY_MISSING, NoBarsList, expected_grid)
 from agentic_fx.backtest.holdout import in_sample_until
-from agentic_fx.backtest.mt5_import import REREAD_WAIT_SEC, _default_fetch, import_mt5
+from agentic_fx.backtest.mt5_import import import_mt5
+from agentic_fx.datafeed import history_request as request_layer
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.store import history_sync as store
@@ -57,7 +58,8 @@ REASON_CODES = frozenset({
     "time_rule_pending", "bridge_unavailable", "bridge_auth", "symbol_unavailable",
     "history_copy_failed", "history_executor_unsupported", "capacity_not_accepted",
     "history_completion_pending", "history_lock_budget_exceeded", "history_metrics_unavailable",
-    "conflict_circuit_open", "interrupted",
+    "conflict_circuit_open", "interrupted", "lease_budget", "timeout", "bridge_unreachable",
+    "bridge_busy", "not_ready",
 })
 
 
@@ -89,29 +91,7 @@ def split_targets(settings) -> tuple[list[str], list[str]]:
     return primary, references
 
 
-class RequestGate:
-    """要求を単一 in-flight・開始間隔 5 秒以上に絞り、回数を数える (失敗した要求も数える)。"""
-
-    def __init__(self, fetch: Callable[[str], dict], *, spacing: float = REQUEST_SPACING_SEC,
-                 monotonic: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep):
-        self._fetch = fetch
-        self._spacing = spacing
-        self._monotonic = monotonic
-        self._sleep = sleep
-        self._last_start: float | None = None
-        self.count = 0
-        self.urls: set[str] = set()      # 1 操作で要求した窓 (読み直しは同じ URL なので 1 つ)
-
-    def __call__(self, url: str) -> dict:
-        if self._last_start is not None:
-            wait = self._spacing - (self._monotonic() - self._last_start)
-            if wait > 0:
-                self._sleep(wait)
-        self._last_start = self._monotonic()
-        self.count += 1
-        self.urls.add(url)
-        return self._fetch(url)
+RequestGate = request_layer.RequestGate
 
 
 @dataclass
@@ -156,6 +136,7 @@ class SyncResult:
     new_reference_suspects: int = 0
     deferred_reasons: list[str] = field(default_factory=list)
     stopped: str | None = None
+    aborted: str | None = None        # bridge への要求を打ち切った理由 (固定語)
     unrecorded_series: int = 0
     required_write_failures: list[str] = field(default_factory=list)
     unprocessed: list[str] = field(default_factory=list)
@@ -304,11 +285,14 @@ def run_sync(conn, settings, *, now: datetime, no_bars: NoBarsList = EMPTY_NO_BA
              is_open=is_market_open, monotonic: Callable[[], float] = time.monotonic,
              sleep: Callable[[float], None] = time.sleep,
              spacing: float = REQUEST_SPACING_SEC, max_subruns: int = MAX_SUBRUNS,
-             run_kw: dict | None = None) -> SyncResult:
-    """停止中の手動同期を 1 回 (until_done なら複数 subrun) 行う。
+             run_kw: dict | None = None,
+             ready_check: Callable[[], bool] | None = None) -> SyncResult:
+    """手動同期を 1 回 (until_done なら複数 subrun) 行う。
 
-    呼出し側は preflight 済みで、instance lock を保持した状態であること。`fetch` は bridge への
+    呼出し側は preflight 済みで、`history-fetch.lock` を保持した状態であること。`fetch` は bridge への
     1 要求 (URL → 応答 dict)。`now` は固定する T (全範囲・時刻の記録に同じ値を使う)。
+    `ready_check` があれば各要求の前に呼び、偽なら `not_ready` でコマンド全体を終える。
+    timeout・接続失敗・503・`not_ready` の後は、別の系列・subrun にも進まない (`result.aborted`)。
     """
     primary, references = split_targets(settings)
     targets = [*primary, *references]
@@ -321,8 +305,8 @@ def run_sync(conn, settings, *, now: datetime, no_bars: NoBarsList = EMPTY_NO_BA
     boundary = in_sample_until(now, settings.backtest.holdout_months,
                                base_interval=dataset.base_interval)
     limit = plan.effective_end(now, now, grace=grace, width=width)
-    gate = RequestGate(fetch or _default_fetch, spacing=spacing, monotonic=monotonic,
-                       sleep=sleep)
+    gate = RequestGate(fetch or request_layer.history_fetch, spacing=spacing,
+                       monotonic=monotonic, sleep=sleep, ready_check=ready_check)
     tail_k = inspection_tail_bars(int(width.total_seconds()))
     run_id = run_id or uuid.uuid4().hex
     result = SyncResult(run_id, "running", RC_OK, now, boundary, limit)
@@ -485,8 +469,7 @@ class _Run:
             on_batch=self._progress(series_id, symbol, op_key, start, end, request_start,
                                     prior_end),
             exclude_range=exclude_range, insert_from=start,
-            # `RequestGate` の間隔は前の要求の開始から測るので、応答が遅いと足りない。
-            reread_wait=lambda: self.sleep(REREAD_WAIT_SEC),
+            reread_wait=self.gate.reread_wait,
             **self.run_kw)
         op.requests, op.windows = self.gate.count - before, len(self.gate.urls)
         op.outcome = outcome
@@ -608,6 +591,8 @@ class _Run:
             self.result.deferred_reasons.append(REASON_NO_RANGE)
             return
         for symbol in self.targets:
+            if self.gate.aborted:
+                break
             op = self._recent_once(symbol)
             # 中断した操作の再開が完走したときだけ、続けて今回の recent を行う。
             if op.resumed and op.status in ("ok", "completed_with_conflicts"):
@@ -660,7 +645,8 @@ class _Run:
 
     # -- 古い gap --
     def can_continue(self) -> bool:
-        return (self.executed_last > 0 and not self.result.required_write_failures
+        return (self.executed_last > 0 and not self.gate.aborted
+                and not self.result.required_write_failures
                 and not self.result.unrecorded_series and not any(
                     o.status in ("partial", "failed", "conflict_circuit_open")
                     for o in self.result.ops))
@@ -674,6 +660,8 @@ class _Run:
         used = executed = 0
         last_symbol = None
         for row in ordered:
+            if self.gate.aborted:
+                break
             gap_key = (row["symbol"], row["day_utc"], row["kind"])
             if gap_key in self.deferred_gaps:
                 continue
@@ -854,6 +842,7 @@ class _Run:
             row = store.get_state(self.conn, SOURCE, interval, symbol)
             result.cursors[symbol] = None if row is None else row["last_processed_e"]
         result.requests = self.gate.count
+        result.aborted = self.gate.aborted
         outcomes = [o.outcome for o in result.ops if o.outcome is not None]
         deferred_ops = [o for o in result.ops if o.status == "deferred"]
         summary = summarize(outcomes) if outcomes else None
@@ -920,6 +909,9 @@ def render(result: SyncResult, dataset: HistoryDataset, *, until_done: bool) -> 
             f"conflicted={op.conflicted_new + op.conflicted_known} requests={op.requests}")
     if omitted_deferred:
         lines.append(f"series ... (+{omitted_deferred} deferred)")
+    if result.aborted:
+        lines.append(f"stopped reason={result.aborted} (bridge への要求を打ち切りました。"
+                     "残りの系列には進んでいません。打ち直せば続きから進みます)")
     for symbol, cursor in result.cursors.items():
         lines.append(f"cursor symbol={symbol} last_processed_e={cursor or 'uninitialized'}")
     counts = result.gap_counts

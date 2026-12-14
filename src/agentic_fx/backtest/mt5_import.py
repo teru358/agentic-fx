@@ -25,6 +25,7 @@ from agentic_fx.datafeed.closed_bars import normalize_closed_range
 from agentic_fx.core.contracts import Bar
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.datafeed import bridge_observe
+from agentic_fx.datafeed.history_request import REREAD_WAIT_SEC
 from agentic_fx.datafeed.sources import (
     BridgeTimeRuleMismatch, BridgeTimeUnverified, _mt5_headers,
     _raise_mt5_time_rule_error)
@@ -59,8 +60,8 @@ _INTERVAL_SECONDS = {"1m": 60, "5m": 300, "15m": 900}
 # ローカル・bridge・MT5 の時計差に対し、grace とは別に確定足 1 本分の余裕を取る。
 # 無制限な時計差への保証ではない。
 CLOCK_MARGIN_BARS = 1
-# 終端まで届かない応答を読み直す前に空ける時間と、1 窓の要求の上限 (最初の 1 回を含む)。
-REREAD_WAIT_SEC = 5.0
+# 1 窓の要求の上限 (最初の 1 回を含む)。終端まで届かない応答を読み直す前の待ちは
+# `datafeed.history_request.REREAD_WAIT_SEC`。
 MAX_WINDOW_READS = 3
 DEFAULT_GRACE = timedelta(seconds=30)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -239,6 +240,8 @@ def _fetch_window(url: str, *, symbol, interval, current, window_end, fetch, now
             raise SeriesFetchError("time_rule_mismatch", error_type=type(exc).__name__)
         except BridgeTimeUnverified as exc:
             raise SeriesFetchError("time_rule_unverified", error_type=type(exc).__name__)
+        except SeriesFetchError:
+            raise                       # 要求の層が決めた固定の失敗 (コマンドを終える等)
         except Exception as exc:
             raise SeriesFetchError(
                 "fetch_failed", safe_error_text(exc), type(exc).__name__) from exc

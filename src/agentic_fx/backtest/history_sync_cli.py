@@ -1,27 +1,50 @@
 """`afx history sync / gaps list / conflicts list|show|resolve` の CLI。
 
-sync と resolve は停止中の local CHANGE: DB を開く前に instance lock を取り、取れなければ
-rc=1・固定理由 `instance_locked` で何も開かない。gaps list と conflicts list/show は
-読み取り専用で、DB を作らず `mode=ro` で開く (setup/enroll の保持者がいるときは読まない)。
+sync・import (mt5)・resolve は afx が動いたままでも実行できる local CHANGE。DB は `open_history_db`
+で開く: instance lock が取れたら `init_db` をして**すぐ放し**、取れなければ (保持者を決めつけず)
+「使用中」として `init_db` を呼ばずに開く。bridge から取る sync・import は先に
+`history-fetch.lock` を取り、「使用中」のときは各要求の前に `datafeed_outage_state` が ready かを見る。
+gaps list と conflicts list/show は読み取り専用で、DB を作らず `mode=ro` で開く
+(setup/enroll の保持者がいるときは読まない)。
 """
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable, Iterator
 
 from agentic_fx.backtest import history_resolve, history_sync
 from agentic_fx.backtest.history_health import NO_BARS_RELPATH, NoBarsConfigError, load_no_bars
 from agentic_fx.config import load_settings
 from agentic_fx.store import history_sync as sync_store
-from agentic_fx.store.db import connect, connect_observer_readonly, init_db
+from agentic_fx.datafeed import history_request
+from agentic_fx.store import history_import
+from agentic_fx.store.db import connect, connect_existing_rw, connect_observer_readonly, init_db
+from agentic_fx.store.history_fetch_lock import (
+    MANUAL_WAIT_SEC, HistoryFetchBusy, history_fetch_lock)
+from agentic_fx.store.history_schema_check import missing_history_schema
 from agentic_fx.store.instance_lock import InstanceAlreadyRunning, acquire_instance_lock
 
 LOCKED_CODE = "instance_locked"
-LOCKED_TEXT = (f"{LOCKED_CODE}: daemon などが稼働中のため実行できません "
-               "(保持者は特定できません)。daemon を止めてから再実行してください。"
-               "その間は kill switch の監視も止まります")
+LOCKED_TEXT = (f"{LOCKED_CODE}: setup / enroll の実行中のため実行できません。"
+               "終わってから再実行してください")
+FETCH_BUSY_CODE = "history_fetch_busy"
+FETCH_WAIT_TEXT = ("別の履歴の取得 (afx history sync・import・参照銘柄の自動取得) が進行中です。"
+                   "終わるまで最長 {minutes} 分待ちます")
+FETCH_BUSY_TEXT = (f"{FETCH_BUSY_CODE}: 別の履歴の取得が終わらなかったため実行できません。"
+                   "終わってから再実行してください")
+SCHEMA_NOT_READY_CODE = "schema_not_ready"
+SCHEMA_NOT_READY_TEXT = (f"{SCHEMA_NOT_READY_CODE}: 使用中の DB に、この操作に要る表または列が"
+                         "ありません ({missing})。何も書いていません。daemon を再起動して schema を"
+                         "導入してから再実行してください")
+NOT_READY_CODE = "not_ready"
+NOT_READY_TEXT = (f"{NOT_READY_CODE}: データ取得が ready ではないため、bridge には何も要求しません。"
+                  "`afx status` で状態を確認してください")
 NOT_INITIALIZED = "history_sync: not initialized (daemon を再起動して schema を導入してください)"
 
 READONLY_COMMANDS = {("gaps", "list"), ("conflicts", "list"), ("conflicts", "show")}
@@ -39,20 +62,96 @@ def _sub(args: argparse.Namespace) -> str | None:
     return (getattr(args, "gaps_command", None) or getattr(args, "conflicts_command", None))
 
 
-def needs_instance_lock(args: argparse.Namespace) -> bool:
+def is_history_change(args: argparse.Namespace) -> bool:
     command = getattr(args, "history_command", None)
     if command in ("import", "sync"):
         return True
     return command == "conflicts" and getattr(args, "conflicts_command", None) == "resolve"
 
 
-def acquire_or_report(root: Path):
-    """instance lock を取る。取れなければ固定理由を出して None。DB は開かない。"""
+class HistoryDbRefused(Exception):
+    """DB を開かずに断る。text は人間向けの 1 行 (固定語から始まる)。"""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.text = text
+
+
+@dataclass
+class HistoryDb:
+    conn: sqlite3.Connection
+    in_use: bool        # instance lock を別の process が持っていた (保持者は決めつけない)
+
+
+def outage_ready(conn: sqlite3.Connection) -> bool:
+    """`datafeed_outage_state` が ready (行が無い間は daemon と同じく ready)。"""
+    row = conn.execute("SELECT state FROM datafeed_outage_state WHERE id=1").fetchone()
+    return row is None or row[0] == "ready"
+
+
+@contextmanager
+def open_history_db(root: Path) -> Iterator[HistoryDb]:
+    """履歴の変更に使う DB 接続を開く。
+
+    instance lock が取れたら `init_db` をして**すぐ放す** (長い取込の間、daemon の起動を妨げない)。
+    取れなければ、setup・enroll の印があるときだけ断り、それ以外は「使用中」として
+    `init_db` を呼ばずに既存の DB を開き、要る表と列を検査する (足りなければ断る)。"""
+    db_dir = root / "data"
+    db_path = db_dir / "agentic.db"
     try:
-        return acquire_instance_lock(root / "data")
+        lock = acquire_instance_lock(db_dir)
     except InstanceAlreadyRunning:
-        print(LOCKED_TEXT, file=sys.stderr)
-        return None
+        lock = None
+    conn = None
+    try:
+        if lock is not None:
+            conn = connect(db_path)
+            init_db(conn)
+            in_use = False
+        else:
+            from agentic_fx.status import UNKNOWN_HOLDER, _locked_by
+
+            if _locked_by(root) != UNKNOWN_HOLDER:
+                raise HistoryDbRefused(LOCKED_TEXT)
+            try:
+                conn = connect_existing_rw(db_path)
+            except FileNotFoundError:
+                raise HistoryDbRefused(SCHEMA_NOT_READY_TEXT.format(missing="database")) from None
+            missing = missing_history_schema(conn)
+            if missing:
+                raise HistoryDbRefused(SCHEMA_NOT_READY_TEXT.format(
+                    missing=", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")))
+            in_use = True
+    except BaseException:
+        if conn is not None:
+            conn.close()
+        raise
+    finally:
+        if lock is not None:
+            lock.close()
+    try:
+        yield HistoryDb(conn, in_use)
+    finally:
+        conn.close()
+
+
+def hold_fetch_lock(stack: ExitStack, root: Path) -> bool:
+    """bridge から取る手動の操作が、取得の前から終わりまで持つ lock。最長 12 分待つ。取れなければ
+    固定理由を出して False。"""
+    def announce() -> None:
+        print(FETCH_WAIT_TEXT.format(minutes=int(MANUAL_WAIT_SEC // 60)), file=sys.stderr)
+    try:
+        stack.enter_context(history_fetch_lock(root / "data", wait_sec=MANUAL_WAIT_SEC,
+                                               on_wait=announce))
+    except HistoryFetchBusy:
+        print(FETCH_BUSY_TEXT, file=sys.stderr)
+        return False
+    return True
+
+
+def ready_check_for(db: HistoryDb) -> Callable[[], bool] | None:
+    """「使用中」のときだけ、各要求の前に見る ready の検査。空いていたときは見ない。"""
+    return (lambda: outage_ready(db.conn)) if db.in_use else None
 
 
 def register(history_sub, surface_kw) -> None:
@@ -203,10 +302,10 @@ def _conflicts_show(conn, conflict_id: int) -> int:
     return 0
 
 
-# ---- 停止中の変更 -------------------------------------------------------------
+# ---- 変更 ---------------------------------------------------------------------
 
 def run_sync_command(args: argparse.Namespace, root: Path, settings) -> int:
-    """preflight は I/O の前 (lock も取らない)。以降は instance lock を保持して実行する。"""
+    """preflight は I/O の前 (lock も取らない)。以降は fetch lock を取ってから DB を開く。"""
     try:
         history_sync.preflight(settings)
     except history_sync.SyncRefused as exc:
@@ -217,54 +316,49 @@ def run_sync_command(args: argparse.Namespace, root: Path, settings) -> int:
     except NoBarsConfigError as exc:
         print(f"no_bars_unavailable: {exc}", file=sys.stderr)
         return 1
-    lock = acquire_or_report(root)
-    if lock is None:
-        return 1
-    conn = None
-    try:
-        conn = connect(root / "data" / "agentic.db")
-        init_db(conn)
+    with ExitStack() as stack:
+        if not hold_fetch_lock(stack, root):
+            return 1
+        try:
+            db = stack.enter_context(open_history_db(root))
+        except HistoryDbRefused as exc:
+            print(exc.text, file=sys.stderr)
+            return 1
+        ready_check = ready_check_for(db)
+        if ready_check is not None and not ready_check():
+            print(NOT_READY_TEXT, file=sys.stderr)
+            return 1
         result = history_sync.run_sync(
-            conn, settings, now=_utc_now(), no_bars=no_bars, rescan=args.rescan_holdout,
-            until_done=args.until_done)
+            db.conn, settings, now=_utc_now(), no_bars=no_bars, rescan=args.rescan_holdout,
+            until_done=args.until_done, ready_check=ready_check,
+            run_kw=dict(history_import.MANUAL_WRITE_KW))
         for line in history_sync.render(result, settings.backtest.dataset(),
                                         until_done=args.until_done):
             print(line)
         return result.rc
-    finally:
-        if conn is not None:
-            conn.close()
-        lock.close()
 
 
 def run_resolve_command(args: argparse.Namespace, root: Path) -> int:
-    lock = acquire_or_report(root)
-    if lock is None:
-        return 1
     db_path = root / "data" / "agentic.db"
-    conn = None
     try:
-        conn = connect(db_path)
-        init_db(conn)
-        try:
-            done = history_resolve.resolve(
-                conn, db_path, conflict_id=args.conflict_id, action=args.action,
-                reason=args.reason, root=root)
-        except history_resolve.ResolveError as exc:
-            print(f"{exc.code}: 解決しませんでした (conflict id={args.conflict_id})",
-                  file=sys.stderr)
-            if exc.hint:
-                print(exc.hint, file=sys.stderr)
-            return exc.rc
-        note = "" if done.changed else " (すでに同じ状態です。変更なし)"
-        print(f"resolved id={done.conflict_id} action={done.action} state={done.state}{note}")
-        if done.revision_id is not None:
-            print(f"revision={done.revision_id} backup={done.backup}")
-            print("注意: 履歴の置換で epoch が変わります。旧 epoch に結びついた pending の承認・"
-                  "rollback は照合不一致になり得ます (売買・配備は自動では止まりません)。"
-                  "daemon を再開すると kill switch の監視も戻ります")
-        return 0
-    finally:
-        if conn is not None:
-            conn.close()
-        lock.close()
+        with open_history_db(root) as db:
+            try:
+                done = history_resolve.resolve(
+                    db.conn, db_path, conflict_id=args.conflict_id, action=args.action,
+                    reason=args.reason, root=root)
+            except history_resolve.ResolveError as exc:
+                print(f"{exc.code}: 解決しませんでした (conflict id={args.conflict_id})",
+                      file=sys.stderr)
+                if exc.hint:
+                    print(exc.hint, file=sys.stderr)
+                return exc.rc
+    except HistoryDbRefused as exc:
+        print(exc.text, file=sys.stderr)
+        return 1
+    note = "" if done.changed else " (すでに同じ状態です。変更なし)"
+    print(f"resolved id={done.conflict_id} action={done.action} state={done.state}{note}")
+    if done.revision_id is not None:
+        print(f"revision={done.revision_id} backup={done.backup}")
+        print("注意: 履歴の置換で epoch が変わります。旧 epoch に結びついた pending の承認・"
+              "rollback は照合不一致になり得ます (売買・配備は自動では止まりません)")
+    return 0
