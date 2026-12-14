@@ -1,13 +1,16 @@
 """手動の同期の bridge 要求: timeout・接続失敗・503・not_ready の後は別の系列・subrun に進まない。409 は待つ。"""
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from agentic_fx.backtest import history_sync as hs
 from agentic_fx.datafeed.history_request import BridgeBusy, RequestAbort
 from agentic_fx.datafeed.sources import BridgeTimeRuleMismatch, BridgeTimeUnverified
 from tests.backtest.history_sync_support import REF, SYMBOL, T, FakeBridge, make_settings
-from tests.backtest.test_history_sync import E, _run, _seeded
+from tests.backtest.history_sync_support import Clock
+from tests.backtest.test_history_sync import E, _holes, _run, _seeded
 
 
 def _two_symbols(tmp_path):
@@ -123,3 +126,40 @@ def test_the_reasons_the_sync_stores_are_in_the_fixed_word_list():
     for word in ("timeout", "bridge_unreachable", "bridge_busy", "not_ready", "lease_budget",
                  "bridge_unavailable", "database_busy"):
         assert word in hs.REASON_CODES
+
+
+def test_a_failure_during_the_old_gap_phase_requests_no_further_gap(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    days = [date(2026, 10, 20), date(2026, 10, 22)]
+    _holes(conn, days)
+    inner = FakeBridge()
+    gap_calls = []
+
+    def fetch(url):
+        if any(f"2026-10-{d}" in url for d in ("19", "20", "21", "22")):
+            gap_calls.append(url)
+            raise RequestAbort("timeout")
+        return inner(url)
+    result = _run(conn, settings, fetch, until_done=True)
+    assert result.aborted == "timeout" and result.rc == 1 and result.subruns == 1
+    assert len(gap_calls) == 1                                   # 2 つ目の gap の日は要求しない
+    gap_ops = [o for o in result.ops if o.operation == "gap"]
+    assert [(o.day, o.status, o.reason) for o in gap_ops] == [("2026-10-20", "failed", "timeout")]
+
+
+def test_a_second_read_waits_five_seconds_even_when_the_spacing_floor_is_lower(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    clock, inner, spans = Clock(), FakeBridge(), []
+
+    def short(url):
+        began = clock.now
+        clock.now += 0.2
+        spans.append((url, began, clock.now))
+        payload = inner(url)
+        from datetime import datetime
+        return {**payload, "bars": [b for b in payload["bars"]
+                                    if datetime.fromisoformat(b["time"]) < E]}
+
+    assert _run(conn, settings, short, clock=clock, spacing=1.0).ops[0].status == "ok"
+    gaps = [b[1] - a[2] for a, b in zip(spans, spans[1:]) if a[0] == b[0]]
+    assert gaps and all(gap == pytest.approx(5.0) for gap in gaps)
