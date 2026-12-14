@@ -5,12 +5,14 @@ from datetime import timedelta
 
 import pytest
 
-from agentic_fx.backtest import cli
+from agentic_fx.backtest import cli, importer
 from agentic_fx.backtest.mt5_import import import_mt5
 from agentic_fx.datafeed import history_request
 from agentic_fx.datafeed.history_request import BridgeBusy, RequestAbort, RequestGate
+from agentic_fx.entry import main
 from agentic_fx.store.history_import import MANUAL_WRITE_KW
 from tests.backtest.factories import H, _conn
+from tests.backtest.test_cli import _install_settings
 from tests.backtest.test_mt5_import import _minutes, _scripted
 from tests.backtest.test_mt5_import_clock import T2, _bridge, _cli_import
 
@@ -107,3 +109,21 @@ def test_the_cli_import_waits_five_seconds_before_it_rereads_a_short_answer(
                           lambda url: pytest.fail("gate を通らない要求"), interval="1m")
     assert rc == 0 and "inserted=5" in out.out, out
     assert len(calls) == 2 and clock.sleeps == [5.0]
+
+
+def test_the_cli_dukascopy_import_writes_with_the_manual_deadlines(tmp_path, monkeypatch, capsys):
+    """Dukascopy の書込みも、lease を待ち、持つ時間を抑え、batch の間を空ける。"""
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    seen = {}
+    real = importer.run_series
+
+    def spy(*args, **kw):
+        seen.update(kw)
+        return real(*args, **kw)
+    monkeypatch.setattr(importer, "run_series", spy)
+    monkeypatch.setattr(importer, "_default_fetch", lambda url: b"")
+    monkeypatch.setattr(cli, "ensure_initialized", lambda *a, **k: None)
+    main(["history", "import", "--source", "dukascopy", "--symbol", "USDJPY", "--interval", "1m",
+          "--from", "2026-11-04T10:00", "--to", "2026-11-04T11:00"])
+    assert {k: seen.get(k) for k in MANUAL_WRITE_KW} == MANUAL_WRITE_KW

@@ -178,6 +178,23 @@ def test_409_waits_five_seconds_and_continues_counting_each_waiting_request():
     assert gate.count == 4 and gate.aborted is None
 
 
+@pytest.mark.parametrize("took, requests", [(9.0, 1), (4.0, 2)])
+def test_a_slow_409_never_stretches_the_wait_beyond_one_minute(took, requests):
+    """次に要求できる時刻が期限を超えるなら、待たずにその場で終える。"""
+    clock, calls = Clock(), []
+
+    def fetch(url):
+        calls.append(clock.now)
+        clock.now += took
+        raise BridgeBusy()
+    gate = RequestGate(fetch, spacing=5.0, monotonic=clock.monotonic, sleep=clock.sleep)
+    with pytest.raises(SeriesFetchError) as err:
+        gate("u")
+    assert err.value.code == "bridge_busy" and gate.aborted == "bridge_busy"
+    assert len(calls) == requests
+    assert calls[-1] - (calls[0] + took) <= 60.0
+
+
 def test_409_ends_the_command_after_one_minute():
     clock, calls = Clock(), []
 
