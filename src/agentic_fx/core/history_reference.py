@@ -290,10 +290,12 @@ class HistoryReferenceTick:
         kept: dict[str, dict] = {}
         for value in values:
             try:
-                item = {"day": date.fromisoformat(value["day"]).isoformat(),
-                        "count": int(value["count"]),
+                count = value["count"]
+                if type(count) is not int or count <= 0:
+                    continue
+                item = {"day": date.fromisoformat(value["day"]).isoformat(), "count": count,
                         "seen": date.fromisoformat(value["seen"]).isoformat()}
-            except (TypeError, ValueError, KeyError, OverflowError):
+            except (TypeError, ValueError, KeyError):
                 continue
             age = self._clock().date() - date.fromisoformat(item["seen"])
             if age <= timedelta(days=REVIEW_DAYS):

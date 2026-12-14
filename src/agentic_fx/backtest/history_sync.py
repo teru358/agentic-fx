@@ -23,7 +23,7 @@ from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.backtest.history_health import (
     CALENDAR_VERSION, EMPTY_NO_BARS, MAX_DAY_MISSING, NoBarsList, expected_grid)
 from agentic_fx.backtest.holdout import in_sample_until
-from agentic_fx.backtest.mt5_import import _default_fetch, import_mt5
+from agentic_fx.backtest.mt5_import import REREAD_WAIT_SEC, _default_fetch, import_mt5
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.store import history_sync as store
@@ -128,6 +128,7 @@ class OpResult:
     conflicted_new: int = 0
     conflicted_known: int = 0
     requests: int = 0
+    windows: int = 0          # 見積もった窓の数。要求の枠はこちらで数え、読み直しは入れない
     recorded: bool = True
     outcome: SeriesOutcome | None = None
     op_key: str = "recent"
@@ -472,6 +473,7 @@ class _Run:
             self._finish_series(series_id, op)
             return op
         before = self.gate.count
+        op.windows = windows
         outcome = import_mt5(
             self.conn, symbol, request_start, end, base_url=self.base_url, fetch=self.gate,
             interval=self.dataset.base_interval, clock=lambda: self.now, grace=self.grace,
@@ -481,7 +483,8 @@ class _Run:
             on_batch=self._progress(series_id, symbol, op_key, start, end, request_start,
                                     prior_end),
             exclude_range=exclude_range, insert_from=start,
-            reread_wait=lambda: None,       # 間隔は `RequestGate` が空ける
+            # `RequestGate` の間隔は前の要求の開始から測るので、応答が遅いと足りない。
+            reread_wait=lambda: self.sleep(REREAD_WAIT_SEC),
             **self.run_kw)
         op.requests = self.gate.count - before
         op.outcome = outcome
@@ -606,7 +609,7 @@ class _Run:
             op = self._recent_once(symbol)
             # 中断した操作の再開が完走したときだけ、続けて今回の recent を行う。
             if op.resumed and op.status in ("ok", "completed_with_conflicts"):
-                self._recent_once(symbol, cap_used=op.requests)
+                self._recent_once(symbol, cap_used=min(op.requests, op.windows))
 
     def _recent_once(self, symbol: str, *, cap_used: int = 0) -> OpResult:
         interval = self.dataset.base_interval
@@ -682,7 +685,7 @@ class _Run:
                               start=clipped[0], end=clipped[1], day=row["day_utc"],
                               window_cap=OLD_GAP_WINDOWS, cap_used=used,
                               op_key=f"gap:{row['day_utc']}:{row['kind']}")
-            used += max(op.requests, 0)
+            used += min(op.requests, op.windows)
             if op.status == "deferred":
                 if op.resume_action is not None:
                     self._after_op(op, advance_to=None)

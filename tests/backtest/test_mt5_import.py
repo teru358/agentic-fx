@@ -14,6 +14,9 @@ from agentic_fx.store import ohlcv
 from tests.backtest.factories import H, SETTINGS, _conn
 
 
+_REREAD_WAIT_SEC = mt5_import.REREAD_WAIT_SEC
+
+
 @pytest.fixture(autouse=True)
 def _no_reread_wait(monkeypatch):
     monkeypatch.setattr(mt5_import, "REREAD_WAIT_SEC", 0.0)
@@ -1118,16 +1121,34 @@ def test_an_empty_response_is_read_again(tmp_path, second, inserted):
     assert (out.status, out.inserted, len(calls)) == ("ok", inserted, 2)
 
 
-def test_a_failed_second_read_fails_the_window_instead_of_using_the_first(tmp_path):
+def test_bars_after_an_empty_response_still_need_two_equal_responses(tmp_path):
+    fetch, calls = _scripted([], _minutes(3, last=1), _minutes(3))
+    out = _import_five(_conn(tmp_path), fetch)
+    assert (out.failure, out.inserted, len(calls)) == ("response_unstable", 0, 3)
+
+
+@pytest.mark.parametrize("shorter", [_minutes(2), []])
+def test_equal_responses_that_end_before_an_earlier_one_are_not_used(tmp_path, shorter):
+    fetch, calls = _scripted(_minutes(3), shorter, shorter)
+    out = _import_five(_conn(tmp_path), fetch)
+    assert (out.failure, out.inserted, len(calls)) == ("response_unstable", 0, 3)
+
+
+@pytest.mark.parametrize(("error", "failure"), [
+    (httpx.ReadTimeout("x"), "fetch_failed"),
+    (BridgeTimeUnverified("x"), "time_rule_unverified"),
+    (BridgeTimeRuleMismatch("x"), "time_rule_mismatch")])
+def test_a_failed_second_read_fails_the_window_instead_of_using_the_first(
+        tmp_path, error, failure):
     conn = _conn(tmp_path)
-    fetch, calls = _scripted(_minutes(3, last=1), httpx.ReadTimeout("x"))
+    fetch, calls = _scripted(_minutes(3, last=1), error)
     out = _import_five(conn, fetch)
-    assert (out.status, out.failure, len(calls)) == ("failed", "fetch_failed", 2)
+    assert (out.status, out.failure, len(calls)) == ("failed", failure, 2)
     assert _stored_row_count(conn) == 0
 
 
 def test_the_default_wait_before_a_second_read_is_five_seconds(tmp_path, monkeypatch):
-    monkeypatch.undo()
+    monkeypatch.setattr(mt5_import, "REREAD_WAIT_SEC", _REREAD_WAIT_SEC)
     slept = []
     monkeypatch.setattr(mt5_import.time, "sleep", slept.append)
     fetch, _calls = _scripted(_minutes(3), _minutes(3))

@@ -221,7 +221,7 @@ def test_aware_non_utc_bridge_time_is_normalized(tmp_path):
 
     def fetch(url):
         return {"symbol": "USDJPY", "interval": "5m",
-                "bars": [_bar(t, time=t.astimezone(jst).isoformat())]}
+                "bars": [_bar(t, time=t.astimezone(jst).isoformat()), _bar(NOON)]}
     _run(conn, t, NOON, T2 + timedelta(hours=3), fetch=fetch)
     assert _stored(conn) == [t]
 

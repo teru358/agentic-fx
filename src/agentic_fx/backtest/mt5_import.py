@@ -223,9 +223,13 @@ def _fetch_window(url: str, *, symbol, interval, current, window_end, fetch, now
 
     端末は要求の直後に手元の古い控えを返すことがあり、その応答は終端より手前で終わって、最後の足は
     控えが止まった時点の途中の値になる。終端の足があればそこまで届いているので 1 回で採る。無ければ
-    読み直し、最後の足 (空なら空どうし) が続けて同じだったときだけ後の応答を採る。揃わなければ
-    足を落とさずに窓ごと失敗にする (落とすと、成功として先へ進んだ後で拾い直せない)。"""
+    読み直し、最後の足 (空なら空どうし) が続けて同じで、それまでに見たどの応答よりも手前で
+    終わっていないときだけ後の応答を採る。揃わなければ足を落とさずに窓ごと失敗にする
+    (落とすと、成功として先へ進んだ後で拾い直せない)。
+
+    窓の終端は `effective_import_end` 以下なので、窓の中の足は全部確定している。"""
     previous: list[tuple] | None = None
+    furthest = ""                       # これまでの応答の最後の足の時刻 (正規化済みの UTC の文字列)
     for attempt in range(MAX_WINDOW_READS):
         if attempt:
             reread_wait()
@@ -247,9 +251,11 @@ def _fetch_window(url: str, *, symbol, interval, current, window_end, fetch, now
                 "invalid_response",
                 f"failed window [{current.isoformat()}, {window_end.isoformat()}): {exc}",
                 type(exc).__name__) from exc
-        if right_edges or (previous is not None and rows[-1:] == previous[-1:]):
+        last = rows[-1][2] if rows else ""
+        if right_edges or (previous is not None and rows[-1:] == previous[-1:]
+                           and last >= furthest):
             return rows, right_edges
-        previous = rows
+        previous, furthest = rows, max(furthest, last)
     raise SeriesFetchError(
         "response_unstable",
         f"window [{current.isoformat()}, {window_end.isoformat()}): the last bar kept changing")

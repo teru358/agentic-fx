@@ -217,11 +217,12 @@ def test_multi_series_budget_includes_resumes_deferrals_and_gap_windows(tmp_path
     bridge = FakeBridge()
     result = _run(conn, settings, bridge)
     recent = [o for o in result.ops if o.operation == 'recent']
-    gap_requests = sum(o.requests for o in result.ops if o.operation == 'gap')
+    gap_windows = sum(o.windows for o in result.ops if o.operation == 'gap')
+    rereads = len(bridge.calls) - len(set(bridge.calls))       # 終端の足が無い金曜の窓。枠には入れない
     assert recent[0].resumed and recent[0].requests == 3
     assert recent[1].status == 'deferred' and recent[1].requests == 0
-    assert gap_requests == 32
-    assert result.requests == len(bridge.calls) <= (2 + 2) * 2 + 32
+    assert gap_windows == 32
+    assert result.requests == len(bridge.calls) <= (2 + 2) * 2 + 32 + rereads
 
 
 def test_insufficient_recent_discards_provisional_resume_and_next_day_uses_new_range(tmp_path):
@@ -271,8 +272,9 @@ def test_insufficient_gaps_count_toward_request_budget(tmp_path):
     result = _run(conn, settings, FakeBridge(drop=lambda _symbol, _t: True))
     gaps = [op for op in result.ops if op.operation == 'gap']
     assert len(gaps) == 17
-    assert sum(op.requests for op in gaps) == 32
-    assert sum(op.reason == 'inspection_insufficient' and op.requests == 2 for op in gaps) == 16
+    # 空の応答は 1 回ずつ読み直すので、要求は窓の 2 倍
+    assert sum(op.windows for op in gaps) == 32 and sum(op.requests for op in gaps) == 64
+    assert sum(op.reason == 'inspection_insufficient' and op.windows == 2 for op in gaps) == 16
     assert gaps[-1].reason == 'request_budget' and gaps[-1].requests == 0
 
 
@@ -370,3 +372,18 @@ def test_reconcile_clears_interrupted_gap_resume_before_gap_reopens(tmp_path, mo
     third = _run(conn, settings, FakeBridge())
     reopened = next(op for op in third.ops if op.operation == 'gap' and op.day == day)
     assert not reopened.resumed and reopened.status == 'ok'
+
+
+def test_a_second_read_in_a_resumed_operation_does_not_use_up_the_window_budget(tmp_path, monkeypatch):
+    conn, settings, _, _ = _partial_run(tmp_path)
+    used, original = [], hs._Run._run_op
+
+    def spy(self, **kw):
+        used.append(kw.get("cap_used", 0))
+        return original(self, **kw)
+
+    monkeypatch.setattr(hs._Run, "_run_op", spy)
+    result = _run(conn, settings, FakeBridge(drop=lambda _symbol, t: t >= E))   # 終端の足が無い
+    resumed = result.ops[0]
+    assert resumed.resumed and resumed.requests == resumed.windows + 1
+    assert used[1] == resumed.windows

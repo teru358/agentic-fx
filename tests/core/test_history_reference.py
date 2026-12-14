@@ -1120,7 +1120,9 @@ def test_differences_on_several_days_are_kept_and_cleared_one_by_one(tmp_path):
             {"day": "2026-11-26", "count": 1, "seen": "2026-12-07"}]
     alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
         "version": 1, "symbols": {
-            "US500": {"review_day": "2026-12-01", "mismatches": [days[1], "broken", days[0]]},
+            "US500": {"review_day": "2026-12-01", "mismatches": [
+                days[1], "broken", {**days[1], "day": "2026-11-27", "count": -1},
+                {**days[1], "day": "2026-11-30", "count": True}, days[0]]},
             "JP225": {"mismatch": days[1]}}}), now=NOW)
     rig.bridge.script["US500"] = [None, ("slow", 2.1)]     # JP225 に回る前に回が終わる
     rig.symbols = ["US500", "JP225"] if int(NOW.timestamp() // 3600) % 2 == 0 else ["JP225", "US500"]

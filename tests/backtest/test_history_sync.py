@@ -267,9 +267,9 @@ def test_the_old_gap_budget_is_32_day_windows_per_subrun_and_until_done_finishes
     gap_ops = [o for o in first.ops if o.operation == "gap" and o.status != "deferred"]
     # (窓の数の上限。金曜のように終端の足が無い窓の読み直しは数えない)
     rereads = len(bridge.calls) - len(set(bridge.calls))
-    assert sum(o.requests for o in gap_ops) <= hs.OLD_GAP_WINDOWS + rereads
-    assert len(gap_ops) >= (hs.OLD_GAP_WINDOWS - rereads) // 2
-    assert first.requests <= (2 + 2) * 1 + hs.OLD_GAP_WINDOWS
+    assert rereads and sum(o.requests for o in gap_ops) <= hs.OLD_GAP_WINDOWS + rereads
+    assert len(gap_ops) >= hs.OLD_GAP_WINDOWS // 2
+    assert first.requests <= (2 + 2) * 1 + hs.OLD_GAP_WINDOWS + rereads
     assert "request_budget" in first.deferred_reasons
     assert first.result == "completed_with_gaps" and first.rc == 3
     open_after_first = first.gap_counts["open"]
@@ -914,3 +914,20 @@ def test_an_unstable_last_bar_fails_the_sync_and_the_next_one_starts_from_the_sa
         "SELECT symbol, last_processed_e FROM history_sync_series_state")] == before
     done = _run(conn, settings, FakeBridge())
     assert done.ops[0].status == "ok" and done.ops[0].inserted == 1
+
+
+def test_a_second_read_waits_five_seconds_after_a_slow_response(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    clock, inner, spans = Clock(), FakeBridge(), []
+
+    def slow(url):
+        began = clock.now
+        clock.now += 8.0
+        spans.append((url, began, clock.now))
+        payload = inner(url)
+        return {**payload, "bars": [b for b in payload["bars"]
+                                    if datetime.fromisoformat(b["time"]) < E]}
+
+    assert _run(conn, settings, slow, clock=clock).ops[0].status == "ok"
+    gaps = [b[1] - a[2] for a, b in zip(spans, spans[1:]) if a[0] == b[0]]
+    assert gaps and all(gap == pytest.approx(5.0) for gap in gaps)
