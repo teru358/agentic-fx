@@ -14,6 +14,11 @@ from agentic_fx.store import ohlcv
 from tests.backtest.factories import H, SETTINGS, _conn
 
 
+@pytest.fixture(autouse=True)
+def _no_reread_wait(monkeypatch):
+    monkeypatch.setattr(mt5_import, "REREAD_WAIT_SEC", 0.0)
+
+
 def import_mt5(*args, **kwargs):
     """検証系の test 用。取得・検証の拒否は結果の failure (履歴 0 件) になるので、
     ここでは ValueError に読み替えて、拒否の理由を `match` で確かめる。
@@ -42,8 +47,8 @@ def test_import_mt5_pages_daily_and_imports(tmp_path):
     assert r.inserted >= 1
     bars = ohlcv.load_history_bars(conn, "USDJPY", "1m", source="mt5")
     assert bars and bars[0].close == 148.1
-    # 上書き §5: 2 日指定で fetch は 1 日窓 x 2 回呼ばれる
-    assert len(calls) == 2
+    # 2 日指定は 1 日窓 x 2。終端の足が無い応答なので、窓ごとに 1 回ずつ読み直す
+    assert len(calls) == 4 and len(set(calls)) == 2
     for u in calls:
         assert "/ohlcv/USDJPY?" in u and "interval=1m" in u
     # MT5 は bid 系列を mid 近似として保存する — spread は必ず None (0.0 等の
@@ -159,9 +164,9 @@ def test_import_mt5_last_window_clipped_to_end(tmp_path):
 
     end = H + timedelta(days=1, hours=3)
     import_mt5(conn, "USDJPY", H, end, base_url="http://x", fetch=fetch)
-    assert len(calls) == 2
+    assert len(calls) == 4 and len(set(calls)) == 2       # 空の応答も 1 回ずつ読み直す
     # 2 本目の窓は end (H+1d3h) で打ち切られ、+2d の窓終端は含まれない
-    to_param = _query_param(calls[1], "to")
+    to_param = _query_param(calls[-1], "to")
     assert datetime.fromisoformat(to_param) == end
     assert datetime.fromisoformat(to_param) != H + timedelta(days=2)
 
@@ -562,7 +567,7 @@ def test_import_mt5_rejects_oversized_window_before_validating_its_rows(tmp_path
 
     with pytest.raises(ValueError, match="exceeds window capacity"):
         import_mt5(conn, "USDJPY", H, end, base_url="http://x", fetch=fetch)
-    assert len(calls) == 2
+    assert calls == [H, H, H + timedelta(days=1)]         # 壊れた応答は読み直さない
     assert _stored_row_count(conn) == 0
 
 
@@ -722,7 +727,7 @@ def test_import_mt5_isolated_conflict_is_recorded_and_import_continues(tmp_path)
 
     out = _import_mt5(conn, "USDJPY", H, H + timedelta(days=2),
                       base_url="http://x", fetch=fetch)
-    assert len(calls) == 2
+    assert len(set(calls)) == 2
     assert out.status == "completed_with_conflicts"
     assert (out.inserted, out.unchanged, out.conflicted_new) == (1, 0, 1)
     stored = ohlcv.load_history_bars(conn, "USDJPY", "1m", source="mt5")
@@ -998,7 +1003,7 @@ def test_import_mt5_does_not_hold_the_write_lock_while_fetching(tmp_path):
 
     result = import_mt5(conn, "USDJPY", H, H + timedelta(days=3),
                         base_url="http://x", fetch=fetch)
-    assert len(seen) == 3
+    assert len(set(seen)) == 3
     assert result.inserted == 3
 
 
@@ -1032,3 +1037,100 @@ def test_symbol_is_encoded_as_one_url_path_segment(symbol, encoded):
     parsed = urlsplit(url)
     assert parsed.path == '/ohlcv/' + encoded
     assert parse_qs(parsed.query)['interval'] == ['1m']
+
+
+# ---- 終端まで届かない応答の読み直し ----------------------------------------------------
+
+
+def _scripted(*responses):
+    """呼ばれた順に応答を返す。値は足の並びか、送出する例外。"""
+    calls = []
+
+    def fetch(url):
+        step = responses[len(calls)]
+        calls.append(url)
+        if isinstance(step, Exception):
+            raise step
+        return _payload(*step)
+    return fetch, calls
+
+
+def _minutes(n, *, edge=False, last=None):
+    bars = [_bar(H + timedelta(minutes=i)) for i in range(n)]
+    if last is not None:
+        bars[-1] = _bar(H + timedelta(minutes=n - 1), volume=last)
+    return bars + ([_bar(H + timedelta(minutes=5))] if edge else [])
+
+
+def _import_five(conn, fetch, **kw):
+    kw.setdefault("reread_wait", lambda: None)
+    return _import_mt5(conn, "USDJPY", H, H + timedelta(minutes=5), base_url="http://x",
+                       fetch=fetch, **kw)
+
+
+def _volumes(conn):
+    return [r[0] for r in conn.execute("SELECT volume FROM ohlcv_history ORDER BY bar_time")]
+
+
+def test_a_response_cut_at_a_partial_bar_is_read_again_and_only_the_full_one_is_stored(tmp_path):
+    conn = _conn(tmp_path)
+    fetch, calls = _scripted(_minutes(3, last=1), _minutes(5, edge=True))
+    out = _import_five(conn, fetch)
+    assert (out.status, out.inserted, len(calls)) == ("ok", 5, 2)
+    assert _volumes(conn) == [_bar(H)["volume"]] * 5
+
+
+def test_a_response_that_reaches_the_end_is_read_once(tmp_path):
+    waits = []
+    fetch, calls = _scripted(_minutes(5, edge=True))
+    out = _import_five(_conn(tmp_path), fetch, reread_wait=lambda: waits.append(1))
+    assert (out.inserted, len(calls), waits) == (5, 1, [])
+
+
+def test_the_last_bar_before_a_close_is_stored_after_two_equal_responses(tmp_path):
+    conn = _conn(tmp_path)
+    fetch, calls = _scripted(_minutes(3), _minutes(3))
+    out = _import_five(conn, fetch)
+    assert (out.status, out.inserted, len(calls)) == ("ok", 3, 2)
+
+
+def test_the_later_of_two_equal_responses_is_used_after_a_different_first_one(tmp_path):
+    conn = _conn(tmp_path)
+    fetch, calls = _scripted(_minutes(2, last=1), _minutes(3), _minutes(3))
+    out = _import_five(conn, fetch)
+    assert (out.status, out.inserted, len(calls)) == ("ok", 3, 3)
+    assert _volumes(conn) == [_bar(H)["volume"]] * 3
+
+
+def test_a_last_bar_that_keeps_changing_fails_the_window_without_storing_anything(tmp_path):
+    conn = _conn(tmp_path)
+    fetch, calls = _scripted(*[_minutes(3, last=v) for v in (1, 2, 3)])
+    out = _import_five(conn, fetch)
+    assert (out.status, out.failure, out.inserted, len(calls)) == (
+        "failed", "response_unstable", 0, 3)
+    assert _stored_row_count(conn) == 0
+
+
+@pytest.mark.parametrize(("second", "inserted"), [([], 0), (_minutes(5, edge=True), 5)])
+def test_an_empty_response_is_read_again(tmp_path, second, inserted):
+    fetch, calls = _scripted([], second)
+    out = _import_five(_conn(tmp_path), fetch)
+    assert (out.status, out.inserted, len(calls)) == ("ok", inserted, 2)
+
+
+def test_a_failed_second_read_fails_the_window_instead_of_using_the_first(tmp_path):
+    conn = _conn(tmp_path)
+    fetch, calls = _scripted(_minutes(3, last=1), httpx.ReadTimeout("x"))
+    out = _import_five(conn, fetch)
+    assert (out.status, out.failure, len(calls)) == ("failed", "fetch_failed", 2)
+    assert _stored_row_count(conn) == 0
+
+
+def test_the_default_wait_before_a_second_read_is_five_seconds(tmp_path, monkeypatch):
+    monkeypatch.undo()
+    slept = []
+    monkeypatch.setattr(mt5_import.time, "sleep", slept.append)
+    fetch, _calls = _scripted(_minutes(3), _minutes(3))
+    _import_mt5(_conn(tmp_path), "USDJPY", H, H + timedelta(minutes=5), base_url="http://x",
+                fetch=fetch)
+    assert slept == [5.0]

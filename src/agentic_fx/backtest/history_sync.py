@@ -50,7 +50,7 @@ REASON_NO_RANGE = "empty_range"
 REASON_CODES = frozenset({
     REASON_NOT_APPLICABLE, REASON_NO_BRIDGE, REASON_REQUEST_BUDGET, REASON_NO_RANGE,
     plan.REASON_UNINITIALIZED, plan.REASON_BACKLOG, plan.REASON_INSPECTION, plan.REASON_TAIL_LIMIT,
-    "failed", "partial", "fetch_failed", "too_large", "database_busy", "lease_unavailable",
+    "failed", "partial", "fetch_failed", "response_unstable", "too_large", "database_busy", "lease_unavailable",
     "stage_expired", "invalid_response", "classify_failed", "conflict_lines_failed",
     "write_failed", "state_write_failed", "epoch_changed", "concurrent_change",
     "time_rule_mismatch", "time_rule_unverified", "market_closed", "tick_active",
@@ -480,7 +480,9 @@ class _Run:
             inspection_tail_bars=self.tail_k,
             on_batch=self._progress(series_id, symbol, op_key, start, end, request_start,
                                     prior_end),
-            exclude_range=exclude_range, insert_from=start, **self.run_kw)
+            exclude_range=exclude_range, insert_from=start,
+            reread_wait=lambda: None,       # 間隔は `RequestGate` が空ける
+            **self.run_kw)
         op.requests = self.gate.count - before
         op.outcome = outcome
         op.status = outcome.status

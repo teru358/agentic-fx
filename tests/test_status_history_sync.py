@@ -648,10 +648,7 @@ def test_no_round_completing_for_24_open_hours_adds_one_line_and_not_before(worl
     '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
     '"symbols": {"JP225": {"result": "boom"}}}',
     '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
-    '"symbols": {"JP225": {"result": []}}}',
-    '{"version": 1, "last_run_at": "2026-11-10T06:00:00+00:00", "last_ok_at": null, '
-    '"symbols": {"JP225": {"result": "ok", "inserted": 1, "last_bar": null, '
-    '"mismatch": {"day": "bad", "count": 1}}}}'])
+    '"symbols": {"JP225": {"result": []}}}'])
 def test_a_broken_reference_record_is_unreadable_and_never_drops_the_status(world, value):
     from agentic_fx.store import alert_state
     alert_state.set(world[1], alert_state.HISTORY_REFERENCE_STATE_KEY, value, now=NOW)
@@ -717,3 +714,30 @@ def test_the_next_step_says_to_wait_for_the_automatic_fetch_only_when_it_is_enab
 def test_only_open_hours_count_towards_the_stall_line():
     start = datetime(2026, 11, 7, 0, 0, tzinfo=UTC)         # 土曜 0 時 (閉場)
     assert sh._open_hours_since(start, datetime(2026, 11, 9, 12, 0, tzinfo=UTC)) == 14
+
+
+@pytest.mark.parametrize(("fields", "line"), [
+    ({"mismatch": {"day": "2026-11-09", "count": 1},
+      "mismatches": [{"day": "2026-11-09", "count": 1}, {"day": "2026-11-02", "count": 2}]},
+     "既にある足と違う: 3 本 (2026-11-09、2026-11-02、"),
+    ({"mismatches": [{"day": f"2026-11-0{d}", "count": 1} for d in (9, 6, 5, 4, 3)]},
+     "既にある足と違う: 5 本 (2026-11-09、2026-11-06、2026-11-05 ほか 2 日、"),
+    ({"mismatch": {"day": "2026-11-09", "count": 2}}, "既にある足と違う: 2 本 (2026-11-09、"),
+    ({"mismatches": ["x", {"day": "bad", "count": 1}, {"day": "2026-11-02", "count": 1}]},
+     "既にある足と違う: 1 本 (2026-11-02、"),
+    ({"mismatch": {"day": "bad", "count": 1}}, None),
+    ({"mismatches": []}, None)])
+def test_every_day_with_a_difference_is_shown_and_a_broken_entry_is_dropped(world, fields, line):
+    _reference_record(world[1], symbols={
+        "JP225": {"result": "ok", "reason": None, "inserted": 1, "last_bar": None,
+                  "review_day": None, **fields}})
+    text = _text(world)
+    assert "JP225: ok" in text
+    assert ("既にある足と違う" in text) is (line is not None) and (line is None or line in text)
+
+
+def test_an_unstable_response_is_shown_by_its_word(world):
+    _reference_record(world[1], symbols={
+        "JP225": {"result": "failed", "reason": "response_unstable", "inserted": 0,
+                  "last_bar": None, "review_day": None, "mismatches": []}})
+    assert "JP225: failed (response_unstable)" in _text(world)

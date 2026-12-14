@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import quote
@@ -58,6 +59,9 @@ _INTERVAL_SECONDS = {"1m": 60, "5m": 300, "15m": 900}
 # ローカル・bridge・MT5 の時計差に対し、grace とは別に確定足 1 本分の余裕を取る。
 # 無制限な時計差への保証ではない。
 CLOCK_MARGIN_BARS = 1
+# 終端まで届かない応答を読み直す前に空ける時間と、1 窓の要求の上限 (最初の 1 回を含む)。
+REREAD_WAIT_SEC = 5.0
+MAX_WINDOW_READS = 3
 DEFAULT_GRACE = timedelta(seconds=30)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _BAR_FIELDS = ("time", "open", "high", "low", "close", "volume")
@@ -213,8 +217,51 @@ def _validated_window_rows(payload, *, symbol: str, interval: str,
     return rows, right_edge_count
 
 
+def _fetch_window(url: str, *, symbol, interval, current, window_end, fetch, now, grace,
+                  reread_wait) -> tuple[list[tuple], int]:
+    """1 窓を取得・検証する。(行, 終端ちょうどの足の数) を返す。
+
+    端末は要求の直後に手元の古い控えを返すことがあり、その応答は終端より手前で終わって、最後の足は
+    控えが止まった時点の途中の値になる。終端の足があればそこまで届いているので 1 回で採る。無ければ
+    読み直し、最後の足 (空なら空どうし) が続けて同じだったときだけ後の応答を採る。揃わなければ
+    足を落とさずに窓ごと失敗にする (落とすと、成功として先へ進んだ後で拾い直せない)。"""
+    previous: list[tuple] | None = None
+    for attempt in range(MAX_WINDOW_READS):
+        if attempt:
+            reread_wait()
+        try:
+            payload = fetch(url)
+        except BridgeTimeRuleMismatch as exc:
+            raise SeriesFetchError("time_rule_mismatch", error_type=type(exc).__name__)
+        except BridgeTimeUnverified as exc:
+            raise SeriesFetchError("time_rule_unverified", error_type=type(exc).__name__)
+        except Exception as exc:
+            raise SeriesFetchError(
+                "fetch_failed", safe_error_text(exc), type(exc).__name__) from exc
+        try:
+            rows, right_edges = _validated_window_rows(
+                payload, symbol=symbol, interval=interval, current=current,
+                window_end=window_end, now=now, grace=grace)
+        except ValueError as exc:
+            raise SeriesFetchError(
+                "invalid_response",
+                f"failed window [{current.isoformat()}, {window_end.isoformat()}): {exc}",
+                type(exc).__name__) from exc
+        if right_edges or (previous is not None and rows[-1:] == previous[-1:]):
+            return rows, right_edges
+        previous = rows
+    raise SeriesFetchError(
+        "response_unstable",
+        f"window [{current.isoformat()}, {window_end.isoformat()}): the last bar kept changing")
+
+
+def _wait_before_reread() -> None:
+    time.sleep(REREAD_WAIT_SEC)
+
+
 def _fetch_all_windows(*, symbol, interval, start, end, base_url, fetch, now, grace,
-                       skip_window=None, utc_day_windows=False):
+                       skip_window=None, utc_day_windows=False,
+                       reread_wait=_wait_before_reread):
     """全窓を取得・検証して行を返す。DB には触れない。失敗は SeriesFetchError。
 
     `utc_day_windows` なら窓を UTC 日境界で区切る。`skip_window(start, end)` が真の窓は
@@ -231,25 +278,10 @@ def _fetch_all_windows(*, symbol, interval, start, end, base_url, fetch, now, gr
         if skip_window is not None and skip_window(current, window_end):
             current = window_end
             continue
-        url = _window_url(base_url, symbol, current, window_end, interval)
-        try:
-            payload = fetch(url)
-        except BridgeTimeRuleMismatch as exc:
-            raise SeriesFetchError("time_rule_mismatch", error_type=type(exc).__name__)
-        except BridgeTimeUnverified as exc:
-            raise SeriesFetchError("time_rule_unverified", error_type=type(exc).__name__)
-        except Exception as exc:
-            raise SeriesFetchError(
-                "fetch_failed", safe_error_text(exc), type(exc).__name__) from exc
-        try:
-            window_rows, window_right_edges = _validated_window_rows(
-                payload, symbol=symbol, interval=interval, current=current,
-                window_end=window_end, now=now, grace=grace)
-        except ValueError as exc:
-            raise SeriesFetchError(
-                "invalid_response",
-                f"failed window [{current.isoformat()}, {window_end.isoformat()}): {exc}",
-                type(exc).__name__) from exc
+        window_rows, window_right_edges = _fetch_window(
+            _window_url(base_url, symbol, current, window_end, interval),
+            symbol=symbol, interval=interval, current=current, window_end=window_end,
+            fetch=fetch, now=now, grace=grace, reread_wait=reread_wait)
         right_edge_drops += window_right_edges
         rows.extend(window_rows)
         if len(rows) > MAX_IMPORT_ROWS:
@@ -272,6 +304,7 @@ def import_mt5(conn, symbol: str, start: datetime, end: datetime, *,
                utc_day_windows: bool = False,
                exclude_range: tuple[datetime, datetime] | None = None,
                insert_from: datetime | None = None,
+               reread_wait: Callable[[], None] = _wait_before_reread,
                **run_kw) -> SeriesOutcome:
     """MT5 bridge から足を 1 日窓でページングして全取得し、遮断判定のうえ取り込む。
 
@@ -291,6 +324,8 @@ def import_mt5(conn, symbol: str, start: datetime, end: datetime, *,
             うちこの区間のものは分類・分母に入れない (中断した同期の再開用)。
         insert_from: これより前の足は検査尾として既存行との比較・衝突監査だけに使い、既存行の
             無い足は新規挿入しない。
+        reread_wait: 終端まで届かない応答を読み直す前の待ち。既定は 5 秒。`fetch` が要求の間隔を
+            自分で空ける呼び手は、何もしない関数を渡す。
         run_kw: `history_import.run_series` へ渡す (origin / run_id / admission 等)。
 
     終端: 保存するのは ``start <= t < E`` かつ ``t + 幅 + grace <= T`` の足だけ。
@@ -354,7 +389,7 @@ def import_mt5(conn, symbol: str, start: datetime, end: datetime, *,
         rows = _fetch_all_windows(
             symbol=symbol, interval=interval, start=start, end=end,
             base_url=base_url, fetch=fetch, now=now, grace=grace,
-            skip_window=window_skip, utc_day_windows=utc_day_windows)
+            skip_window=window_skip, utc_day_windows=utc_day_windows, reread_wait=reread_wait)
         if exclude_range is None:
             return rows
         return [r for r in rows

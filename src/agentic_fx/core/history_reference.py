@@ -66,7 +66,8 @@ ROUND_REASONS = frozenset({
     "bridge_busy", "bridge_unavailable", "bridge_error", "time_rule_mismatch",
     "time_rule_unverified", "slow_response", "database_busy"})
 SYMBOL_REASONS = frozenset({
-    "no_history", "too_old", "symbol_not_found", "inspection_insufficient"})
+    "no_history", "too_old", "symbol_not_found", "inspection_insufficient",
+    "response_unstable"})
 REASONS = frozenset(PROMOTE_REASONS | ROUND_REASONS | SYMBOL_REASONS)
 RESULTS = frozenset({OK, PARTIAL, FAILED, SKIPPED})
 
@@ -101,8 +102,10 @@ class _Round:
 
 @dataclass
 class _Held:
-    """1 窓の取得済みの応答。書込みだけをやり直すときに同じ応答を返す。"""
+    """1 窓の最後に受けた応答。採られる応答は必ず最後のものなので、書込みだけをやり直すとき
+    (`replay`) は何度呼ばれてもこれを返せば、読み直しがあった窓でも同じ判定になる。"""
     fetched: bool = False
+    replay: bool = False
     payload: object = None
     slow: bool = False
     symbol_reason: str | None = None
@@ -115,7 +118,16 @@ class _Symbol:
     inserted: int = 0
     last_bar: str | None = None
     review_day: str | None = None
-    mismatch: dict | None = None
+    mismatches: list[dict] = field(default_factory=list)     # 日ごとに 1 件、新しい日が先
+
+
+def _newest_first(items) -> list[dict]:
+    return sorted(items, key=lambda item: item["day"], reverse=True)[:REVIEW_DAYS]
+
+
+def _mismatch_fields(items: list[dict]) -> dict:
+    """状態に書く食い違い。`mismatch` は一覧を知らない読み手のための先頭の 1 件。"""
+    return {"mismatch": items[0] if items else None, "mismatches": items}
 
 
 def _floor(ts: float, minutes: int) -> datetime:
@@ -248,7 +260,7 @@ class HistoryReferenceTick:
 
     def _run_symbol(self, conn, symbol: str, ctx: _Round, prior: dict) -> _Symbol:
         result = _Symbol(review_day=prior.get("review_day"),
-                         mismatch=self._kept_mismatch(prior.get("mismatch")))
+                         mismatches=self._kept_mismatches(prior))
         try:
             finished = self._forward_and_review(conn, symbol, ctx, result)
         except Exception as exc:  # noqa: BLE001 - 1 銘柄の失敗で他を止めない
@@ -269,17 +281,24 @@ class HistoryReferenceTick:
             pass
         return result
 
-    def _kept_mismatch(self, value) -> dict | None:
+    def _kept_mismatches(self, prior: dict) -> list[dict]:
         """前回までの食い違い。見直しが届かない日は直っても照合し直せないので、見つけてから
-        見直しの範囲の日数がたったら消す。"""
-        try:
-            kept = {"day": date.fromisoformat(value["day"]).isoformat(),
-                    "count": int(value["count"]),
-                    "seen": date.fromisoformat(value["seen"]).isoformat()}
-        except (TypeError, ValueError, KeyError):
-            return None
-        age = self._clock().date() - date.fromisoformat(kept["seen"])
-        return kept if age <= timedelta(days=REVIEW_DAYS) else None
+        見直しの範囲の日数がたったら消す。一覧の無い記録は `mismatch` の 1 件を引き継ぐ。"""
+        values = prior.get("mismatches")
+        if not isinstance(values, list):
+            values = [prior.get("mismatch")]
+        kept: dict[str, dict] = {}
+        for value in values:
+            try:
+                item = {"day": date.fromisoformat(value["day"]).isoformat(),
+                        "count": int(value["count"]),
+                        "seen": date.fromisoformat(value["seen"]).isoformat()}
+            except (TypeError, ValueError, KeyError, OverflowError):
+                continue
+            age = self._clock().date() - date.fromisoformat(item["seen"])
+            if age <= timedelta(days=REVIEW_DAYS):
+                kept.setdefault(item["day"], item)
+        return _newest_first(kept.values())
 
     def _forward_and_review(self, conn, symbol: str, ctx: _Round, result: _Symbol) -> bool:
         """この回に要求する窓を全部処理できたら True。"""
@@ -360,9 +379,11 @@ class HistoryReferenceTick:
                 fetch=self._fetcher(conn, ctx, held), interval=self._base,
                 clock=lambda: now, utc_day_windows=True, origin="live_compare",
                 admission=admission, new_only=True, guard_circuit=True,
-                min_overlap=MIN_OVERLAP if first else None)
+                min_overlap=MIN_OVERLAP if first else None,
+                reread_wait=lambda: None)       # 間隔は `_pace` が空ける
 
         outcome = attempt()
+        held.replay = held.fetched
         inserted, mismatched = outcome.inserted, outcome.mismatched
         retry_started = self._monotonic()
         while (outcome.failure == "database_busy" and held.fetched and ctx.reason is None
@@ -377,12 +398,13 @@ class HistoryReferenceTick:
             mismatched = max(mismatched, outcome.mismatched)
         result.inserted += inserted
         day = start.date().isoformat()
+        others = [m for m in result.mismatches if m["day"] != day]
         if mismatched:
-            result.mismatch = {"day": day, "count": mismatched, "seen": now.date().isoformat()}
-        elif (outcome.status == "ok" and result.mismatch is not None
-              and result.mismatch["day"] == day
+            result.mismatches = _newest_first(
+                [*others, {"day": day, "count": mismatched, "seen": now.date().isoformat()}])
+        elif (outcome.status == "ok" and len(others) < len(result.mismatches)
               and outcome.n_overlap >= self._count(conn, symbol, start, stop) - outcome.inserted):
-            result.mismatch = None      # 前からある足を全部照合し直して一致した (手動の同期で直った)
+            result.mismatches = others  # 前からある足を全部照合し直して一致した (手動の同期で直った)
         if held.slow:
             ctx.end("slow_response")
         if ctx.reason is not None and outcome.status != "ok":
@@ -407,8 +429,11 @@ class HistoryReferenceTick:
 
     def _fetcher(self, conn, ctx: _Round, held: _Held) -> Callable[[str], object]:
         def fetch(url: str):
-            if held.fetched:
+            if held.replay:
                 return held.payload
+            if held.slow:           # まだ採れる応答が無く、遅い応答の後なので次は要求しない
+                ctx.end("slow_response")
+                raise _Abort()
             if self._pace(ctx):
                 raise _Abort()
             reason = self._gate(conn, ctx)
@@ -456,7 +481,8 @@ class HistoryReferenceTick:
                 payload = response.json()
             except ValueError:
                 payload = None
-            held.payload, held.fetched, held.slow = payload, True, elapsed > SLOW_RESPONSE_SEC
+            held.payload, held.fetched = payload, True
+            held.slow = elapsed > SLOW_RESPONSE_SEC
             return payload
         return fetch
 
@@ -485,11 +511,12 @@ class HistoryReferenceTick:
             r = results.get(name)
             if r is None:
                 if name in old:
-                    symbols[name] = old[name]
+                    symbols[name] = {**old[name],
+                                     **_mismatch_fields(self._kept_mismatches(old[name]))}
                 continue
             symbols[name] = {"result": r.result, "reason": r.reason, "inserted": r.inserted,
                              "last_bar": r.last_bar, "review_day": r.review_day,
-                             "mismatch": r.mismatch}
+                             **_mismatch_fields(r.mismatches)}
         finished = self._clock()
         # 失敗した銘柄がある回は完走に数えない。要求しない銘柄 (skipped) は手動の案内が別に出る。
         # 最後の応答が遅くて回が終わっても、全銘柄を処理し終えていれば完走とする。

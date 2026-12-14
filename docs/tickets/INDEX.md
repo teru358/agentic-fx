@@ -3,14 +3,15 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 99 件。完了分は closed/。
 
-## 実装中 (9)
+## 実装中 (10)
 
-### 不具合 (2)
+### 不具合 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [live-confirmed-bars-into-history](open/live-confirmed-bars-into-history.md) | 高 | 2026-09-21 | backtest の履歴が自動で更新されず、評価が古い入力で通る |
 | [signal-mission-max-turns-failures](open/signal-mission-max-turns-failures.md) | 高 | 2026-11-21 | signal で起動する取引判断の 4 割が手数の上限で判断を出せずに終わる |
+| [mt5-response-tail-partial-bar](open/mt5-response-tail-partial-bar.md) | 高 | 2026-12-14 | MT5 の応答の最後の足が途中の値のまま履歴に入る |
 
 ### 機能 (3)
 
@@ -44,13 +45,12 @@
 |---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 中 | 2026-09-06 | 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 
-## 裁定待ち (6)
+## 裁定待ち (5)
 
-### 不具合 (2)
+### 不具合 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [mt5-response-tail-partial-bar](open/mt5-response-tail-partial-bar.md) | 高 | 2026-12-14 | MT5 の応答の最後の足が途中の値のまま履歴に入る |
 | [improve-catchup-runs-at-startup](open/improve-catchup-runs-at-startup.md) | 低 | 2026-09-20 | 起動直後に改善 mission が自動起動する (catch-up と推定) |
 
 ### 機能 (3)
