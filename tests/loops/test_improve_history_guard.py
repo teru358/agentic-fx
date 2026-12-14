@@ -87,3 +87,33 @@ def test_a_submitted_candidate_carries_the_gates_evidence_in_its_payload(
         evidence, eval_source=payload["eval_source"], base_interval=payload["base_interval"],
         no_bars_path=ev.no_bars_path(root))
     assert check.ok, check
+
+
+def test_the_payload_epoch_is_the_one_the_gate_read_not_the_one_at_request_time(
+        improve_env, history_guard_fake):
+    """世代が審査の後に動いても、依頼には審査の lease の中で読んだ世代が載る
+    (動いたことは承認時の照合で見つかる)。"""
+    from agentic_fx.core.history_epoch import history_epoch
+    from tests.loops.test_improve_candidate_ledger import _payload
+
+    app, root = improve_env
+    conn = app.conn_core
+    assert history_epoch(conn) == "none"
+    base = _fake_in_sample_metrics(40)
+
+    def in_sample_then_the_epoch_moves(*a, **kw):
+        result = base(*a, **kw)
+        conn.execute(
+            "INSERT INTO history_revisions (kind, source, interval, symbol, bar_time, "
+            "history_epoch, conflict_id, actor, created_at, reason_ref) VALUES "
+            "('replace_with_incoming','mt5','5m','USDJPY','2026-11-03T13:45:00+00:00','none',1,"
+            "'t','2026-11-14T00:00:00+00:00','r')")
+        conn.commit()
+        return result
+
+    loop, ctx, seeded = _run(
+        app, root, _plugin_artifact("cand", kind="strategy"), files=_strategy(),
+        in_sample=in_sample_then_the_epoch_moves, holdout_fn=_fake_holdout_metrics())
+    _expect_rows(conn, ctx, seeded, "pending")
+    assert history_epoch(conn) != "none"
+    assert _payload(conn)["history_epoch"] == "none"

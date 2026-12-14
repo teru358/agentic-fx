@@ -282,3 +282,32 @@ def test_freeze_ledger_drain_waits_accept_drain_sec_before_dropping(
     log = log_path.read_text() if log_path.exists() else ""
     assert "ledger_freeze_timeout" not in log
     assert ctx.ledger.entries() == []
+
+
+def _strategy_payload(loop_min, conn, gate_metrics):
+    ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={})
+    ledger.freeze()
+    return loop_min._build_approval_payload(
+        conn, name="x", kind="strategy", content_hash="c", artifact_hash="a",
+        ctx_ledger=ledger, mission_id=1, backlog_id=1, candidate_origin="staging",
+        candidate_path="p", gate_metrics=gate_metrics, output={},
+        now=loop_min._clock.now(), base={"kind": "none"})
+
+
+def test_the_strategy_payload_writes_the_epoch_the_gate_read_not_the_current_one(loop_min, conn):
+    conn.execute(
+        "INSERT INTO history_revisions (kind, source, interval, symbol, bar_time, history_epoch, "
+        "conflict_id, actor, created_at, reason_ref) VALUES ('replace_with_incoming','mt5','5m',"
+        "'USDJPY','2026-11-03T13:45:00+00:00','none',1,'t','2026-11-14T00:00:00+00:00','r')")
+    conn.commit()
+    payload = _strategy_payload(loop_min, conn, {"history_epoch": "none"})
+    assert payload["history_epoch"] == "none"
+    from agentic_fx.core.history_epoch import history_epoch
+    assert history_epoch(conn) != "none"
+
+
+def test_the_strategy_payload_falls_back_to_the_current_epoch_without_a_gate_value(
+        loop_min, conn):
+    from agentic_fx.core.history_epoch import history_epoch
+    assert _strategy_payload(loop_min, conn, {"history_epoch": None})["history_epoch"] == (
+        history_epoch(conn))

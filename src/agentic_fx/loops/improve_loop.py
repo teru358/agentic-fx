@@ -2436,7 +2436,8 @@ class ImproveLoop:
             "eval_timeframe": (_strategy_gate_eval_timeframe(
                                    getattr(gate_metrics.get("meta"), "timeframe", None))
                                if kind == "strategy" else None),
-            **({"history_epoch": history_epoch(conn)} if kind == "strategy" else {}),
+            **({"history_epoch": gate_metrics.get("history_epoch") or history_epoch(conn)}
+               if kind == "strategy" else {}),
             **({"history_guard": gate_metrics.get("history_guard")}
                if kind == "strategy" else {}),
             "live_source": self._settings.datafeed.primary,
@@ -4136,6 +4137,7 @@ class ImproveLoop:
                             **baseline_for_payload, "comparison": comparison}
                     gate_metrics["baseline"] = baseline_for_payload
                     gate_metrics["history_guard"] = strategy_verdict.history_guard
+                    gate_metrics["history_epoch"] = strategy_verdict.history_epoch
                     # [approval-payload-missing-gate-metrics] 是正 (A4 10
                     # 回目 claude #69 観測 A、2026-09-11): ゲートが実際に
                     # 測った in-sample/holdout の成績を承認 payload へ載せる。

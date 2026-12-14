@@ -604,3 +604,20 @@ def _resolve_in_thread_keep(conn, path, cid):
     thread = threading.Thread(target=run)
     thread.start()
     return thread, box
+
+
+def test_an_approval_requested_before_a_replacement_is_refused_at_approval_time(tmp_path):
+    from agentic_fx.plugin import switch
+    from agentic_fx.store import approvals
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    before = history_epoch(conn)
+    approval_id = approvals.create(conn, "plugin", {
+        "kind": "strategy", "eval_source": "mt5", "name": "strat", "history_epoch": before,
+        "candidate_origin": "human", "candidate_path": "plugins/_human/strat"}, NOW)
+    _resolve(conn, path, cid, "replace-with-incoming")
+    outcome = switch.approve_candidate(conn, approval_id, decided_by="test", now=NOW,
+                                       plugins_root=tmp_path / "plugins", settings=None)
+    assert outcome.outcome == "history_epoch_changed"
+    assert conn.execute("SELECT status FROM approval_requests WHERE id=?",
+                        (approval_id,)).fetchone()[0] == "pending"

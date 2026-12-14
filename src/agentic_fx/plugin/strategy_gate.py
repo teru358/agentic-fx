@@ -8,7 +8,7 @@ import logging
 import math
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 from agentic_fx.backtest import history_evidence, history_health, holdout
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
 from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES
+from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
 from agentic_fx.plugin.sandbox import SandboxError
@@ -95,6 +96,9 @@ class StrategyGateVerdict:  # 新規命名 (元 _StrategyGateVerdict — 独立
     # 評価時点 (replay の区切り・`backtest_runs`・証跡の期間が使った時刻)。履歴検査が
     # 決めた値で、検査に到達する前の戻り値は None。実時刻とは別。
     eval_now: datetime | None = None
+    # 履歴 lease を共有で持った状態で読んだ世代。lease を取らない経路 (履歴源が未設定など)
+    # では None。承認の依頼はこの値を書く。
+    history_epoch: str | None = None
 
 
 # 履歴検査の不合格を表す判別子 (agent には固定の `not_submitted` だけを返す)。
@@ -403,7 +407,8 @@ def floor_rule_text(gate_settings: "ImproveGateSettings", *,
 def evaluate_strategy_adoption_gate(conn, *, kind: str = "strategy", history_conn=None,
                                     **kwargs) -> "StrategyGateVerdict | None":
     """戦略採用ゲート。履歴を読む間 (評価時点の決定の前から最後の replay の後まで)、
-    履歴 lease を共有で持つ。取れなければ `history_check_unavailable` で評価不能にする。
+    履歴 lease を共有で持ち、その中で世代を読んで verdict に載せる。取れなければ
+    `history_check_unavailable` で評価不能にする。
     `now` は実時刻。評価時点は履歴検査が決めて verdict の `eval_now` に載せる。
     引数の意味は `_evaluate_adoption_gate`。"""
     if kind != "strategy":
@@ -419,8 +424,12 @@ def evaluate_strategy_adoption_gate(conn, *, kind: str = "strategy", history_con
                 evaluable=False, observation_reason=history_health.HISTORY_UNAVAILABLE,
                 unevaluable_kind=history_health.HISTORY_UNAVAILABLE)
     with stack:
-        return _evaluate_adoption_gate(conn, kind=kind, history_conn=history_conn,
-                                       dataset=dataset, **kwargs)
+        epoch = None if dataset.unconfigured else history_epoch(
+            conn if history_conn is None else history_conn)
+        verdict = _evaluate_adoption_gate(conn, kind=kind, history_conn=history_conn,
+                                          dataset=dataset, **kwargs)
+        return verdict if verdict is None or epoch is None else replace(
+            verdict, history_epoch=epoch)
 
 
 def _evaluate_adoption_gate(
