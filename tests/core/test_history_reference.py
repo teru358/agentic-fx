@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from agentic_fx.backtest import history_sync as hs
+from agentic_fx.backtest import history_sync as hs, mt5_import
 from agentic_fx.backtest.history_sync_plan import has_open_time
 from agentic_fx.core import history_reference as hr
 from agentic_fx.core.history_promote import HistoryPromoteTick
@@ -25,6 +25,12 @@ UTC = timezone.utc
 NOW = datetime(2026, 12, 9, 12, 0, 7, tzinfo=UTC)       # 水曜、開場中
 SYMS = ["JP225", "US500", "DE40", "UK100", "FR40"]
 BASE = "http://bridge.invalid"
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_of_the_importer(monkeypatch):
+    """要求の間隔は呼び手が空ける。取込側の待ちが呼ばれたら、待てずに失敗する。"""
+    monkeypatch.setattr(mt5_import, "REREAD_WAIT_SEC", None)
 
 
 class VTime:
@@ -47,7 +53,7 @@ class Bridge:
     """`request(url, headers, timeout)` の偽物。応答は `FakeBridge` の 15m 足。
 
     `script[symbol]` は呼ばれるたびに 1 つ取り出す: 数なら HTTP status、`("slow", s)` なら s 秒かかる、
-    例外ならそれを送出、None なら通常の応答。"""
+    例外ならそれを送出、関数なら通常の応答を渡して返り値を応答にする、None なら通常の応答。"""
 
     def __init__(self, vt: VTime, *, drop=lambda symbol, t: False, shift_hours=0, **kw):
         self.vt = vt
@@ -80,6 +86,8 @@ class Bridge:
         elif isinstance(step, dict):
             return httpx.Response(503, json=step, request=request)
         payload = self.inner(url)
+        if callable(step):
+            payload = step(payload)
         if self.shift:
             for bar in payload["bars"]:
                 bar["time"] = (datetime.fromisoformat(bar["time"]) + self.shift).isoformat()
@@ -259,7 +267,8 @@ def test_five_symbols_twelve_trading_days_behind_catch_up_in_one_round(tmp_path)
         assert len(got) > before[s]
         assert state["symbols"][s]["result"] == "ok"
         assert state["symbols"][s]["last_bar"] == got[-1]
-    assert 60 <= len(rig.bridge.calls) <= 80
+    urls = [c[0] for c in rig.bridge.calls]
+    assert 60 <= len(set(urls)) <= 80 and len(urls) - len(set(urls)) <= 2 * len(SYMS)   # 金曜の窓
     assert rig.vt.now < hr.ROUND_LIMIT_SEC
 
 
@@ -907,7 +916,7 @@ def test_a_reported_difference_expires_when_the_day_can_no_longer_be_compared(tm
     def record(seen):
         alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
             "version": 1, "symbols": {"US500": {"mismatch": {
-                "day": "2026-11-01", "count": 2, "seen": seen}}}}), now=NOW)
+                "day": "2026-11-01", "count": 2, "seen": seen}}}}), now=NOW)        # 一覧の無い記録
 
     record((NOW.date() - timedelta(days=hr.REVIEW_DAYS)).isoformat())
     assert rig.tick().run_once() is True
@@ -1000,3 +1009,148 @@ def test_a_round_that_left_symbols_untouched_is_not_a_complete_one(rig):
     state = rig.state()
     assert list(state["symbols"]) == [first] and state["symbols"][first]["result"] == "ok"
     assert state["last_ok_at"] is None
+
+
+# ---- 終端まで届かない応答 -------------------------------------------------------------
+
+
+def _cut(hours, volume=1.0, slow=None):
+    """その日の `hours` 時の足で終わり、最後の足が途中の値の応答にする。"""
+    def change(payload):
+        if slow is not None:
+            slow.now += 2.1
+        stop = _midnight(datetime.fromisoformat(payload["bars"][0]["time"])) + timedelta(hours=hours)
+        kept = [b for b in payload["bars"] if datetime.fromisoformat(b["time"]) < stop]
+        return {**payload, "bars": [*kept[:-1], {**kept[-1], "volume": volume}]}
+    return change
+
+
+def _cut_rig(tmp_path, *steps):
+    """1 日遅れの 1 銘柄。既にある足と重なる最初の窓 (昨日) の応答を `steps` にする。"""
+    rig = Rig(tmp_path, symbols=["US500"])
+    rig.seed(_midnight(NOW) - timedelta(hours=12))
+    rig.bridge.script["US500"] = list(steps)
+    return rig
+
+
+def _odd_volumes(rig):
+    return rig.conn.execute("SELECT COUNT(*) FROM ohlcv_history WHERE volume<>10").fetchone()[0]
+
+
+def test_a_partial_last_bar_is_read_again_in_the_same_round_and_never_stored(tmp_path):
+    rig = _cut_rig(tmp_path, _cut(18))
+    assert rig.tick().run_once() is True
+    urls = [c[0] for c in rig.bridge.calls]
+    assert urls[0] == urls[1] and urls.count(urls[0]) == 2
+    assert rig.vt.waits[0] == pytest.approx(hr.REQUEST_SPACING_SEC)
+    ids = [c[1][hr.HISTORY_ID_HEADER] for c in rig.bridge.calls]
+    assert len(set(ids)) == len(ids)
+    assert _odd_volumes(rig) == 0
+    assert rig.bars("US500")[-1] == (rig.end() - WIDTH).isoformat()
+    assert rig.state()["last_ok_at"] is not None
+
+
+def test_a_last_bar_that_keeps_changing_leaves_the_symbol_for_the_next_round(tmp_path):
+    rig = _cut_rig(tmp_path, *[_cut(18, v) for v in (1.0, 2.0, 3.0)])
+    rig.symbols = ["US500", "JP225"]
+    rig.seed(_midnight(NOW) - timedelta(hours=12), symbols=["JP225"])
+    before = rig.bars("US500")
+    assert rig.tick().run_once() is True
+    state = rig.state()
+    assert (state["symbols"]["US500"]["result"], state["symbols"]["US500"]["reason"]) == (
+        "failed", "response_unstable")
+    assert state["symbols"]["JP225"]["result"] == "ok" and state["last_ok_at"] is None
+    assert rig.bars("US500") == before
+    assert rig.tick().run_once() is True
+    assert rig.bars("US500")[-1] == (rig.end() - WIDTH).isoformat() and _odd_volumes(rig) == 0
+
+
+def test_a_slow_cut_response_is_not_followed_by_another_request(tmp_path):
+    rig = _cut_rig(tmp_path)
+    rig.bridge.script["US500"] = [_cut(18, slow=rig.vt)]
+    before = rig.bars("US500")
+    assert rig.tick().run_once() is True
+    assert len(rig.bridge.calls) == 1 and rig.bars("US500") == before
+    state = rig.state()
+    assert state["reason"] == "slow_response" and state["symbols"]["US500"]["result"] == "failed"
+
+
+def test_a_slow_second_response_is_written_when_it_confirms_the_first(tmp_path):
+    rig = _cut_rig(tmp_path)
+    rig.bridge.script["US500"] = [_cut(18, 10.0), _cut(18, 10.0, slow=rig.vt)]
+    assert rig.tick().run_once() is True
+    assert len(rig.bridge.calls) == 2 and rig.state()["reason"] == "slow_response"
+    assert rig.bars("US500")[-1] == (_midnight(NOW) - timedelta(hours=6) - WIDTH).isoformat()
+
+
+@pytest.mark.parametrize("steps", [
+    (_cut(18), None),                                      # 読み直しで終端まで届く
+    (_cut(18), _cut(20, 10.0), _cut(20, 10.0))])           # 3 回目で揃う
+def test_a_write_retry_after_a_second_read_asks_nothing_more(tmp_path, monkeypatch, steps):
+    rig = _cut_rig(tmp_path, *steps)
+    state, retries = {"busy": True}, []
+    _busy_lease(monkeypatch, state)
+
+    def wait(seconds):
+        if seconds == hr.WRITE_RETRY_WAIT_SEC:
+            retries.append(len(rig.bridge.calls))
+            state["busy"] = len(retries) < 2
+        return rig.vt.wait(seconds)
+
+    t = rig.tick()
+    t._wait_for = wait
+    assert t.run_once() is True
+    assert retries == [len(steps)] * 2                     # やり直しの間に要求が増えない
+    assert _odd_volumes(rig) == 0 and rig.state()["symbols"]["US500"]["result"] == "ok"
+
+
+def test_an_unavailable_bridge_at_the_second_read_ends_the_round_without_a_write(tmp_path):
+    rig = _cut_rig(tmp_path, _cut(18), 503)
+    before = rig.bars("US500")
+    assert rig.tick().run_once() is True
+    assert len(rig.bridge.calls) == 2 and rig.bars("US500") == before
+    assert rig.state()["reason"] == "bridge_unavailable"
+
+
+def test_a_stop_during_the_wait_before_a_second_read_ends_the_round(tmp_path):
+    rig = _cut_rig(tmp_path, _cut(18))
+    before = rig.bars("US500")
+    t = rig.tick()
+    t._wait_for = lambda seconds: True
+    t.run_once()
+    assert len(rig.bridge.calls) == 1 and rig.bars("US500") == before
+
+
+def test_differences_on_several_days_are_kept_and_cleared_one_by_one(tmp_path):
+    rig = Rig(tmp_path, symbols=["US500", "JP225"])
+    rig.seed(rig.end() - timedelta(hours=2))
+    days = [{"day": "2026-12-02", "count": 2, "seen": "2026-12-08"},
+            {"day": "2026-11-26", "count": 1, "seen": "2026-12-07"}]
+    alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
+        "version": 1, "symbols": {
+            "US500": {"review_day": "2026-12-01", "mismatches": [
+                days[1], "broken", {**days[1], "day": "2026-11-27", "count": -1},
+                {**days[1], "day": "2026-11-30", "count": True}, days[0]]},
+            "JP225": {"mismatch": days[1]}}}), now=NOW)
+    rig.bridge.script["US500"] = [None, ("slow", 2.1)]     # JP225 に回る前に回が終わる
+    rig.symbols = ["US500", "JP225"] if int(NOW.timestamp() // 3600) % 2 == 0 else ["JP225", "US500"]
+    assert rig.tick().run_once() is True                   # US500 が 12-02 を見直す
+    symbols = rig.state()["symbols"]
+    assert symbols["US500"]["mismatches"] == [days[1]]
+    assert symbols["US500"]["mismatch"] == days[1]         # 一覧を知らない読み手のための 1 件
+    assert "result" not in symbols["JP225"] and symbols["JP225"]["mismatches"] == [days[1]]
+
+
+def test_a_new_difference_does_not_hide_an_older_day(tmp_path):
+    rig = Rig(tmp_path, symbols=["US500"])
+    rig.seed(rig.end() - timedelta(hours=2))
+    old = {"day": "2026-11-26", "count": 1, "seen": "2026-12-08"}
+    alert_state.set(rig.conn, alert_state.HISTORY_REFERENCE_STATE_KEY, json.dumps({
+        "version": 1, "symbols": {"US500": {"review_day": "2026-12-01", "mismatch": old}}}), now=NOW)
+    rig.conn.execute("UPDATE ohlcv_history SET volume=3 WHERE bar_time=?",
+                     ((rig.end() - timedelta(hours=3)).isoformat(),))
+    rig.conn.commit()
+    assert rig.tick().run_once() is True
+    state = rig.state()["symbols"]["US500"]
+    today = {"day": NOW.date().isoformat(), "count": 1, "seen": NOW.date().isoformat()}
+    assert state["mismatches"] == [today, old] and state["mismatch"] == today

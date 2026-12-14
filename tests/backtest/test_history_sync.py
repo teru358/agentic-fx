@@ -6,7 +6,7 @@ from fractions import Fraction
 
 import pytest
 
-from agentic_fx.backtest import history_sync as hs
+from agentic_fx.backtest import history_sync as hs, mt5_import
 from agentic_fx.backtest.history_health import NoBarsEntry, NoBarsList, assess_pair
 from agentic_fx.backtest.holdout import in_sample_until
 from agentic_fx.core.market_hours import is_market_open
@@ -17,6 +17,12 @@ from tests.backtest.history_sync_support import (
 B1 = in_sample_until(T, 1, base_interval="15m")          # 2026-10-11 12:00
 B2 = in_sample_until(T, 2, base_interval="15m")          # 2026-09-11 12:00
 E = datetime(2026, 11, 11, 11, 30, tzinfo=UTC)            # T - 30s - 15m を格子に切り下げ
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_of_the_importer(monkeypatch):
+    """要求の間隔は呼び手が空ける。取込側の待ちが呼ばれたら、待てずに失敗する。"""
+    monkeypatch.setattr(mt5_import, "REREAD_WAIT_SEC", None)
 
 
 def _run(conn, settings, bridge=None, *, now=T, until_done=False, rescan=False, clock=None,
@@ -259,9 +265,11 @@ def test_the_old_gap_budget_is_32_day_windows_per_subrun_and_until_done_finishes
     first = _run(conn, settings, bridge)
     # 1 回の上限: recent 3 + 古い gap 32 窓。1 操作は検査尾の前日窓 + 当日窓 = 2 窓
     gap_ops = [o for o in first.ops if o.operation == "gap" and o.status != "deferred"]
-    assert sum(o.requests for o in gap_ops) <= hs.OLD_GAP_WINDOWS
+    # (窓の数の上限。金曜のように終端の足が無い窓の読み直しは数えない)
+    rereads = len(bridge.calls) - len(set(bridge.calls))
+    assert rereads and sum(o.requests for o in gap_ops) <= hs.OLD_GAP_WINDOWS + rereads
     assert len(gap_ops) >= hs.OLD_GAP_WINDOWS // 2
-    assert first.requests <= (2 + 2) * 1 + hs.OLD_GAP_WINDOWS
+    assert first.requests <= (2 + 2) * 1 + hs.OLD_GAP_WINDOWS + rereads
     assert "request_budget" in first.deferred_reasons
     assert first.result == "completed_with_gaps" and first.rc == 3
     open_after_first = first.gap_counts["open"]
@@ -878,3 +886,48 @@ def test_multiple_reference_gap_attempts_share_suspect_scan_without_inserts(tmp_
     assert calls == [REF]
     assert conn.execute("SELECT COUNT(*) FROM history_sync_gaps WHERE symbol=? AND kind='reference_suspected' "
                         "AND state='open' AND attempts=1", (REF,)).fetchone()[0] == 2
+
+
+def test_an_unstable_last_bar_fails_the_sync_and_the_next_one_starts_from_the_same_place(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    _run(conn, settings, FakeBridge())
+    last = E - WIDTH
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time=?", (last.isoformat(),))
+    conn.commit()
+    before = [tuple(x) for x in conn.execute(
+        "SELECT symbol, last_processed_e FROM history_sync_series_state")]
+    inner, seen = FakeBridge(), []
+
+    def unstable(url):
+        payload = inner(url)
+        kept = [b for b in payload["bars"] if datetime.fromisoformat(b["time"]) < E]
+        if len(kept) != len(payload["bars"]):
+            seen.append(url)
+            kept[-1] = {**kept[-1], "volume": 1.0 + len(seen)}
+        return {**payload, "bars": kept}
+
+    failed = _run(conn, settings, unstable)
+    assert len(seen) == 3 and failed.requests == len(inner.calls)
+    assert failed.ops[0].reason == "response_unstable" and "response_unstable" in hs.REASON_CODES
+    assert failed.clock.sleeps and max(failed.clock.sleeps) <= hs.REQUEST_SPACING_SEC
+    assert [tuple(x) for x in conn.execute(
+        "SELECT symbol, last_processed_e FROM history_sync_series_state")] == before
+    done = _run(conn, settings, FakeBridge())
+    assert done.ops[0].status == "ok" and done.ops[0].inserted == 1
+
+
+def test_a_second_read_waits_five_seconds_after_a_slow_response(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    clock, inner, spans = Clock(), FakeBridge(), []
+
+    def slow(url):
+        began = clock.now
+        clock.now += 8.0
+        spans.append((url, began, clock.now))
+        payload = inner(url)
+        return {**payload, "bars": [b for b in payload["bars"]
+                                    if datetime.fromisoformat(b["time"]) < E]}
+
+    assert _run(conn, settings, slow, clock=clock).ops[0].status == "ok"
+    gaps = [b[1] - a[2] for a, b in zip(spans, spans[1:]) if a[0] == b[0]]
+    assert gaps and all(gap == pytest.approx(5.0) for gap in gaps)

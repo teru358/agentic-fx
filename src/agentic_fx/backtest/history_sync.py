@@ -23,7 +23,7 @@ from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.backtest.history_health import (
     CALENDAR_VERSION, EMPTY_NO_BARS, MAX_DAY_MISSING, NoBarsList, expected_grid)
 from agentic_fx.backtest.holdout import in_sample_until
-from agentic_fx.backtest.mt5_import import _default_fetch, import_mt5
+from agentic_fx.backtest.mt5_import import REREAD_WAIT_SEC, _default_fetch, import_mt5
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.store import history_sync as store
@@ -50,7 +50,7 @@ REASON_NO_RANGE = "empty_range"
 REASON_CODES = frozenset({
     REASON_NOT_APPLICABLE, REASON_NO_BRIDGE, REASON_REQUEST_BUDGET, REASON_NO_RANGE,
     plan.REASON_UNINITIALIZED, plan.REASON_BACKLOG, plan.REASON_INSPECTION, plan.REASON_TAIL_LIMIT,
-    "failed", "partial", "fetch_failed", "too_large", "database_busy", "lease_unavailable",
+    "failed", "partial", "fetch_failed", "response_unstable", "too_large", "database_busy", "lease_unavailable",
     "stage_expired", "invalid_response", "classify_failed", "conflict_lines_failed",
     "write_failed", "state_write_failed", "epoch_changed", "concurrent_change",
     "time_rule_mismatch", "time_rule_unverified", "market_closed", "tick_active",
@@ -101,6 +101,7 @@ class RequestGate:
         self._sleep = sleep
         self._last_start: float | None = None
         self.count = 0
+        self.urls: set[str] = set()      # 1 操作で要求した窓 (読み直しは同じ URL なので 1 つ)
 
     def __call__(self, url: str) -> dict:
         if self._last_start is not None:
@@ -109,6 +110,7 @@ class RequestGate:
                 self._sleep(wait)
         self._last_start = self._monotonic()
         self.count += 1
+        self.urls.add(url)
         return self._fetch(url)
 
 
@@ -128,6 +130,7 @@ class OpResult:
     conflicted_new: int = 0
     conflicted_known: int = 0
     requests: int = 0
+    windows: int = 0          # 要求した窓の数 (読み直しは入れない)。要求の枠はこちらで数える
     recorded: bool = True
     outcome: SeriesOutcome | None = None
     op_key: str = "recent"
@@ -472,6 +475,7 @@ class _Run:
             self._finish_series(series_id, op)
             return op
         before = self.gate.count
+        self.gate.urls.clear()
         outcome = import_mt5(
             self.conn, symbol, request_start, end, base_url=self.base_url, fetch=self.gate,
             interval=self.dataset.base_interval, clock=lambda: self.now, grace=self.grace,
@@ -480,8 +484,11 @@ class _Run:
             inspection_tail_bars=self.tail_k,
             on_batch=self._progress(series_id, symbol, op_key, start, end, request_start,
                                     prior_end),
-            exclude_range=exclude_range, insert_from=start, **self.run_kw)
-        op.requests = self.gate.count - before
+            exclude_range=exclude_range, insert_from=start,
+            # `RequestGate` の間隔は前の要求の開始から測るので、応答が遅いと足りない。
+            reread_wait=lambda: self.sleep(REREAD_WAIT_SEC),
+            **self.run_kw)
+        op.requests, op.windows = self.gate.count - before, len(self.gate.urls)
         op.outcome = outcome
         op.status = outcome.status
         op.reason = outcome.failure or outcome.deferred_reason
@@ -604,7 +611,7 @@ class _Run:
             op = self._recent_once(symbol)
             # 中断した操作の再開が完走したときだけ、続けて今回の recent を行う。
             if op.resumed and op.status in ("ok", "completed_with_conflicts"):
-                self._recent_once(symbol, cap_used=op.requests)
+                self._recent_once(symbol, cap_used=op.windows)
 
     def _recent_once(self, symbol: str, *, cap_used: int = 0) -> OpResult:
         interval = self.dataset.base_interval
@@ -680,7 +687,7 @@ class _Run:
                               start=clipped[0], end=clipped[1], day=row["day_utc"],
                               window_cap=OLD_GAP_WINDOWS, cap_used=used,
                               op_key=f"gap:{row['day_utc']}:{row['kind']}")
-            used += max(op.requests, 0)
+            used += op.windows
             if op.status == "deferred":
                 if op.resume_action is not None:
                     self._after_op(op, advance_to=None)

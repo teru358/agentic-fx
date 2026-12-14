@@ -251,8 +251,7 @@ class ReferenceSymbolResult:
     inserted: int
     last_bar: datetime | None
     review_day: str | None
-    mismatch_day: str | None
-    mismatch_count: int
+    mismatches: tuple[tuple[str, int], ...] = ()       # (日, 本数)、新しい日が先
 
 
 @dataclass(frozen=True)
@@ -561,6 +560,7 @@ def _promote_observation(conn: sqlite3.Connection, settings: Any, auto: bool | N
 
 
 STALL_OPEN_HOURS = 24
+MISMATCH_DAYS_SHOWN = 3
 
 
 def _open_hours_since(start: datetime, now: datetime) -> int:
@@ -571,6 +571,17 @@ def _open_hours_since(start: datetime, now: datetime) -> int:
             count += 1
         cur += timedelta(hours=1)
     return count
+
+
+def _mismatches(item: dict) -> tuple[tuple[str, int], ...]:
+    """食い違いの (日, 本数)。一覧の無い記録は `mismatch` の 1 件を読む。壊れた要素だけを捨てる。"""
+    values = item.get("mismatches")
+    if not isinstance(values, list):
+        values = [item.get("mismatch")]
+    return tuple(
+        (value["day"], value["count"]) for value in values
+        if isinstance(value, dict) and isinstance(value.get("day"), str)
+        and _DAY.fullmatch(value["day"]) and _int(value.get("count")))
 
 
 def _reference_record(conn: sqlite3.Connection, symbols: list[str], now: datetime
@@ -608,13 +619,6 @@ def _reference_record(conn: sqlite3.Connection, symbols: list[str], now: datetim
             return unknown
         inserted, last_bar_raw = _int(item.get("inserted")), item.get("last_bar")
         last_bar = None if last_bar_raw is None else _aware(last_bar_raw)
-        mismatch = item.get("mismatch")
-        day, count = None, 0
-        if mismatch is not None:
-            if (not isinstance(mismatch, dict) or not isinstance(mismatch.get("day"), str)
-                    or not _DAY.fullmatch(mismatch["day"]) or _int(mismatch.get("count")) is None):
-                return unknown
-            day, count = mismatch["day"], mismatch["count"]
         review = item.get("review_day")
         if review is not None and not (isinstance(review, str) and _DAY.fullmatch(review)):
             return unknown
@@ -622,7 +626,7 @@ def _reference_record(conn: sqlite3.Connection, symbols: list[str], now: datetim
             return unknown
         found.append(ReferenceSymbolResult(
             symbol, item["result"], _fixed(item.get("reason"), REFERENCE_REASONS), inserted,
-            last_bar, review, day, count))
+            last_bar, review, _mismatches(item)))
     since = last_ok or _aware(data.get("first_run_at")) or last_run
     stalled = _open_hours_since(since, now) >= STALL_OPEN_HOURS
     return ReferenceObservation(
@@ -938,8 +942,11 @@ def _auto_reference_lines(ref: ReferenceObservation | None, tz: str) -> list[str
         review = "" if item.review_day is None else f" reviewed to {item.review_day}"
         lines.append(f"    {item.symbol}: {item.result}{cause} last bar {_shown(item.last_bar, tz)} "
                      f"inserted={item.inserted}{review}")
-        if item.mismatch_count:
-            lines.append(f"      既にある足と違う: {item.mismatch_count} 本 ({item.mismatch_day}、"
+        if item.mismatches:
+            days = "、".join(day for day, _count in item.mismatches[:MISMATCH_DAYS_SHOWN])
+            rest = len(item.mismatches) - MISMATCH_DAYS_SHOWN
+            more = f" ほか {rest} 日" if rest > 0 else ""
+            lines.append(f"      既にある足と違う: {sum(c for _d, c in item.mismatches)} 本 ({days}{more}、"
                          "自動では直さない。`afx history sync` が取り直して照合・記録します)")
     if ref.stalled:
         lines.append(f"    note: no complete round for {STALL_OPEN_HOURS} open hours "
