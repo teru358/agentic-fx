@@ -1,17 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 100 件。完了分は closed/。
+未完了: 98 件。完了分は closed/。
 
-## 実装中 (10)
+## 実装中 (8)
 
-### 不具合 (3)
+### 不具合 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [live-confirmed-bars-into-history](open/live-confirmed-bars-into-history.md) | 高 | 2026-09-21 | backtest の履歴が自動で更新されず、評価が古い入力で通る |
 | [signal-mission-max-turns-failures](open/signal-mission-max-turns-failures.md) | 高 | 2026-11-21 | signal で起動する取引判断の 4 割が手数の上限で判断を出せずに終わる |
-| [mt5-response-tail-partial-bar](open/mt5-response-tail-partial-bar.md) | 高 | 2026-12-14 | MT5 の応答の最後の足が途中の値のまま履歴に入る |
 
 ### 機能 (3)
 

@@ -1,10 +1,10 @@
 ---
 id: live-confirmed-bars-into-history
 title: backtest の履歴が自動で更新されず、評価が古い入力で通る
-status: 実装中
+status: 是正済
 priority: 高
 opened: 2026-09-21
-closed: null
+closed: 2026-12-14
 related: [history-import-stops-at-first-conflict, status-history-hidden-while-daemon-runs, improve-eval-window-reference-availability, cross-cutting-invariant-review]
 backfilled: true
 source_section: 完了ログ
@@ -12,11 +12,15 @@ kind: 不具合
 ---
 # [live-confirmed-bars-into-history]
 
-**状態**: 実装中 / **優先**: 高 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 高 / **種別**: 不具合
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
 **[live-confirmed-bars-into-history]** (2026-09-21 ユーザー論点 + codex 確認 `tmp/design-a2/unify-check.md`、A2-1 の後): ライブで集めた確定足をバックテスト履歴に不変で積み上げ、cache は形成中の最新値だけにする (二重保存の解消、MT5 再 import を不要に)。前提 = A2-1 が確定足の規則を import と揃えること。設計項目: live 収集行の source 名と HistoryDataset の許可 / **`prune_cache` が source を問わず消す — 履歴を消さない GC** / 確定後に源が値を訂正した場合 / `backtest_runs` にデータの版 (fingerprint / as-of) が無く、履歴が日々増えると同条件の再実行で結果が変わる / 物理的な 2 表 → 1 表統合 (約 20.8 万行、テスト 11 ファイル、3 本目の data migration) はその先。
+
+## 修正内容
+
+- 2026-12-14: 取引 pair は取り込み済みの 1 分足から、参照銘柄は bridge からの自動取得で、評価用の履歴へ足す。2026-12-13 に配備し、2026-12-14 の開場後に追いつきと bridge の占有 (最大 52 ms、待ち 0) を確認した。
 
 ## 経緯
 
@@ -32,3 +36,4 @@ kind: 不具合
 - 2026-11-16: 状態: 実装中 — 2026-11-16: history import (USDJPY 5m +258、参照 5 銘柄の 11-03〜11-16) で評価用履歴 ready。段 1b task 1.4 の 3 回目 = 7 版を評価 (pass #21 #72 / floor #23 #39 #71 / insufficient_trades #24 #25)、manifest を版 2 にして 7 行記入、validate と verify_against_db は 0 件。同期 段 2 (T2・T3) を main に merge (36ee2a9f)、afx 再起動。afx status の history sync は effective disabled (measurement_not_accepted、自動取得は段 3)。残り: 段 3 と未解消の衝突 9 件の扱い
 - 2026-11-18: 状態: 実装中 — 段 3 の T4 (bridge の受動計測と基準線の記録) を main に merge。bridge は応答 header に lock の待ち・占有と履歴 slot を付け、要求ごとの記録を mt5_bridge/logs/bridge-metrics/ に UTC 日付入りで書く。daemon は固定の caller ラベルを送り、client から見た経過・timeout を logs/bridge-metrics/ に書く。集計は scripts/bridge_metrics_report.py。設計は C5.8。残り: bridge と afx の配備、金曜閉場を含む 1 週間の基準線、T5 (目標確定)、T6 (3a 最小形)、未解消の衝突 9 件
 - 2026-12-12: 状態: 実装中 — 2026-12-12: 取引 pair の確定足を評価用履歴へ自動で写す実装を rd-b10-history-auto-sync の段 1 として入れた (起票時の案)。表の統合はしない。cache の prune は履歴の表に触らない。残りは配備後の確認で、参照銘柄の自動化は rd-b10-history-auto-sync に引き継ぐ。
+- 2026-12-14: 是正内容 — 取引 pair は取り込み済みの 1 分足から、参照銘柄は bridge からの自動取得で、評価用の履歴へ足す。2026-12-13 に配備し、2026-12-14 の開場後に追いつきと bridge の占有 (最大 52 ms、待ち 0) を確認した。
