@@ -432,6 +432,48 @@ def test_replace_gives_up_with_deploy_busy_at_the_guard_deadline_and_writes_noth
     assert _backups(path) == []
 
 
+def test_a_failed_replace_never_removes_the_backup_of_a_concurrent_one(tmp_path, monkeypatch):
+    """同じ秒・同じ衝突の 2 つ: 先に確定した側の控えは、期限で諦めた側に消されない。"""
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz is None else NOW.astimezone(tz)
+    monkeypatch.setattr(hr, "datetime", Fixed)
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    other = connect(path)
+    seen = {}
+
+    def hook(name):
+        if name == "after_backup":
+            seen["won"] = _resolve(other, path, cid, "replace-with-incoming",
+                                   guard_wait_sec=5.0, lease_wait_sec=5.0)
+            seen["holder"] = _hold(tmp_path, "guard-shared")
+    try:
+        with pytest.raises(hr.ResolveError) as err:
+            _resolve(conn, path, cid, "replace-with-incoming", hook=hook, guard_wait_sec=0.3)
+    finally:
+        if "holder" in seen:
+            _release(seen["holder"])
+    assert err.value.code == "deploy_busy" and "won" in seen
+    won = Path(seen["won"].backup)
+    assert _backups(path) == [won]
+    with sqlite3.connect(won) as copy:
+        assert _bar(copy) == OLD
+
+
+def test_a_backup_name_already_taken_is_refused_and_the_file_is_left_alone(tmp_path, monkeypatch):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    taken = path.with_name(f"{path.name}.bak-history-replace-taken")
+    taken.write_bytes(b"keep me")
+    monkeypatch.setattr(hr, "_backup_path", lambda *_: taken)
+    with pytest.raises(hr.ResolveError) as err:
+        _resolve(conn, path, cid, "replace-with-incoming")
+    assert err.value.code == "backup_failed"
+    assert taken.read_bytes() == b"keep me" and _bar(conn) == OLD
+
+
 def test_replace_waits_for_a_review_in_another_process_holding_the_lease_then_proceeds(tmp_path):
     conn, path = _db(tmp_path)
     cid = _conflict(conn)

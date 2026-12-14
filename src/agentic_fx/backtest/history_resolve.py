@@ -19,6 +19,7 @@ import json
 import shutil
 import sqlite3
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -207,6 +208,13 @@ def _write_replace(conn, conflict_id: int, reason: str, stamp: str, hook):
     return revision_id, epoch_before, epoch_after
 
 
+def _backup_path(db_path: Path, conflict_id: int) -> Path:
+    """控えの置き場。同じ衝突を同時に置換しても重ならない名前にする。"""
+    return db_path.with_name(
+        f"{db_path.name}.bak-history-replace-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+        f"-{conflict_id}-{uuid.uuid4().hex[:8]}")
+
+
 def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook, root: Path,
              guard_wait_sec: float, lease_wait_sec: float) -> Resolved:
     from agentic_fx.plugin.switch import PluginBusyError, deploy_guard
@@ -219,9 +227,11 @@ def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook, root: Pa
         raise ResolveError("replace_refused_unverified", hint=UNVERIFIED_HINT)
     if shutil.disk_usage(db_path.parent).free < db_path.stat().st_size * 2:
         raise ResolveError("insufficient_free_space")
-    backup = db_path.with_name(
-        f"{db_path.name}.bak-history-replace-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
-        f"-{conflict_id}")
+    backup = _backup_path(db_path, conflict_id)
+    try:
+        backup.open("xb").close()          # 既にある file は上書きも削除もしない
+    except OSError as exc:
+        raise ResolveError("backup_failed") from exc
     try:
         time_repair._backup_database(conn, backup)
     except Exception as exc:
