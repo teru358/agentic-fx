@@ -42,6 +42,8 @@ SCHEMA_NOT_READY_CODE = "schema_not_ready"
 SCHEMA_NOT_READY_TEXT = (f"{SCHEMA_NOT_READY_CODE}: 使用中の DB に、この操作に要る表または列が"
                          "ありません ({missing})。何も書いていません。daemon を再起動して schema を"
                          "導入してから再実行してください")
+REPLACE_WAIT_TEXT = ("DB の控えを取ってから置換します。審査や配備の操作の最中なら、"
+                     "終わるのをそれぞれ最長 10 分待ちます")
 NOT_READY_CODE = "not_ready"
 NOT_READY_TEXT = (f"{NOT_READY_CODE}: データ取得が ready ではないため、bridge には何も要求しません。"
                   "`afx status` で状態を確認してください")
@@ -359,6 +361,8 @@ def run_resolve_command(args: argparse.Namespace, root: Path) -> int:
     db_path = root / "data" / "agentic.db"
     try:
         with open_history_db(root) as db:
+            if args.action == "replace-with-incoming":
+                print(REPLACE_WAIT_TEXT, file=sys.stderr)
             try:
                 done = history_resolve.resolve(
                     db.conn, db_path, conflict_id=args.conflict_id, action=args.action,

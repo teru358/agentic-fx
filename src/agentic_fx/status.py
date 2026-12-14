@@ -32,6 +32,7 @@ from agentic_fx.setup.pending_text import render_pending_step
 from agentic_fx.setup.unit import UNIT_NAME, default_unit_dir, linger_state
 from agentic_fx.store import approvals, missions
 from agentic_fx.store.db import connect_observer_readonly
+from agentic_fx.store.history_fetch_lock import FETCH_LOCK_FILE
 from agentic_fx.store.plugin_deploy_ops import count_open_readonly
 from agentic_fx.store.setup_marker import setup_marker_present
 from agentic_fx.store.setup_record import read_setup_record
@@ -44,8 +45,19 @@ _NOTE = "note: この表示は観測時点の情報です。複数データ源�
 
 def probe_instance_lock(root: Path) -> str:
     """Return the one-shot shared-lock observation without creating a file."""
+    return _probe_lock(Path(root) / "data" / "instance.lock")
+
+
+def probe_fetch_lock(root: Path) -> str:
+    """履歴の取得 (手動の同期など) が動いているか。lock file が無ければ、まだ誰も取得していない。"""
+    return _probe_lock(Path(root) / "data" / FETCH_LOCK_FILE, missing="free")
+
+
+def _probe_lock(path: Path, *, missing: str = "unknown") -> str:
     try:
-        fd = os.open(Path(root) / "data" / "instance.lock", os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return missing
     except OSError:
         return "unknown"
     try:
@@ -213,7 +225,8 @@ def _locked_history(root: Path, now: datetime | None) -> tuple[str, tuple[str, .
                     conn = None
             if conn is None:
                 reason = status_history.ReasonCode.DATABASE_UNAVAILABLE
-        history = status_history.collect(root, settings, conn, tz, when, unavailable_reason=reason, lock_state="locked")
+        history = status_history.collect(root, settings, conn, tz, when, unavailable_reason=reason,
+                                        lock_state=probe_fetch_lock(root))
         return tz, status_history.render(history, tz)
     except Exception:  # noqa: BLE001 - history is fail-soft; locked info is always shown
         return tz, status_history.render(status_history.unavailable(
@@ -477,7 +490,7 @@ def collect_status(root: Path, *, run: Callable[..., Any] = subprocess.run,
         econ = _econ(conn, tz)
         history = status_history.collect(
             root, settings_value, conn, tz, SystemClock().now() if now is None else now,
-            lock_state=instance)
+            lock_state=probe_fetch_lock(root))
     finally:
         if conn is not None:
             conn.close()

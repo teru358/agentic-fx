@@ -127,3 +127,28 @@ def test_the_cli_dukascopy_import_writes_with_the_manual_deadlines(tmp_path, mon
     main(["history", "import", "--source", "dukascopy", "--symbol", "USDJPY", "--interval", "1m",
           "--from", "2026-11-04T10:00", "--to", "2026-11-04T11:00"])
     assert {k: seen.get(k) for k in MANUAL_WRITE_KW} == MANUAL_WRITE_KW
+
+
+@pytest.mark.parametrize("frm, to, url, rc, word", [
+    ("2020-01-01", "2026-11-01", "http://x", 2, "期間が最大"),
+    ("2026-11-04", "2026-11-04", "http://x", 2, "--from は --to より前"),
+    ("2026-11-04", "2026-11-05", None, 1, "bridge_url が未設定"),
+])
+def test_an_import_refused_by_its_arguments_never_waits_for_the_fetch_lock(
+        tmp_path, monkeypatch, capsys, frm, to, url, rc, word):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    def never(*_a, **_k):
+        pytest.fail("lock を待った")
+    monkeypatch.setattr(cli.history_sync_cli, "hold_fetch_lock", never)
+    monkeypatch.setattr(cli, "_utc_now", lambda: T2)
+    settings = SimpleNamespace(
+        backtest=SimpleNamespace(eval_source="mt5"),
+        datafeed=SimpleNamespace(closed_bar_grace_sec=30, mt5=SimpleNamespace(bridge_url=url)))
+
+    def day(text):
+        return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+    args = SimpleNamespace(source=None, symbol="USDJPY", interval="5m", from_=day(frm), to=day(to))
+    assert cli._history_import_locked(settings, args, tmp_path) == rc
+    assert word in capsys.readouterr().err and not (tmp_path / "data").exists()

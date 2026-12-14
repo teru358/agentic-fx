@@ -94,6 +94,10 @@ def _row(conn, conflict_id: int) -> sqlite3.Row:
 
 GUARD_WAIT_SEC = 600.0
 LEASE_WAIT_SEC = 600.0
+# 配備 guard を持ったまま lease を待つ長さと、取れずに guard を放しておく長さ。審査が長く続いても、
+# 承認・rollback・停止がその間に通れるようにする。
+LEASE_SLICE_SEC = 2.0
+LEASE_RETRY_SEC = 1.0
 
 
 def resolve(conn: sqlite3.Connection, db_path: Path, *, conflict_id: int, action: str,
@@ -198,6 +202,7 @@ def _write_replace(conn, conflict_id: int, reason: str, stamp: str, hook):
             "AND state='open'", (stamp, ACTOR, str(revision_id), row["source"],
                                   row["interval"], row["symbol"], row["bar_time"],
                                   conflict_id))
+        epoch_after = history_epoch(conn)
         if hook is not None:
             hook("before_commit")
         conn.commit()
@@ -205,7 +210,6 @@ def _write_replace(conn, conflict_id: int, reason: str, stamp: str, hook):
         if conn.in_transaction:
             conn.rollback()
         raise
-    epoch_after = history_epoch(conn)
     return revision_id, epoch_before, epoch_after
 
 
@@ -233,30 +237,39 @@ def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook, root: Pa
         backup.open("xb").close()          # 既にある file は上書きも削除もしない
     except OSError as exc:
         raise ResolveError("backup_failed") from exc
-    try:
-        time_repair._backup_database(conn, backup)
-    except Exception as exc:
-        backup.unlink(missing_ok=True)
-        raise ResolveError("backup_failed") from exc
-    if hook is not None:
-        hook("after_backup")
+    replaced = False
     try:
         try:
-            with deploy_guard(root / "plugins", exclusive=True,
-                              deadline=time.monotonic() + guard_wait_sec):
-                if hook is not None:
-                    hook("after_guard")
-                if _deploy_unfinished(conn):
-                    raise ResolveError("deploy_unfinished")
-                with history_mutation_lease(conn, wait_sec=lease_wait_sec):
-                    revision_id, epoch_before, epoch_after = _write_replace(
-                        conn, conflict_id, reason, stamp, hook)
-        except PluginBusyError as exc:
-            raise ResolveError("deploy_busy") from exc
-        except HistoryLeaseBusy as exc:
-            raise ResolveError("database_busy") from exc
-    except ResolveError as exc:
-        if exc.code in ("deploy_busy", "deploy_unfinished", "database_busy"):
+            time_repair._backup_database(conn, backup)
+        except Exception as exc:
+            raise ResolveError("backup_failed") from exc
+        if hook is not None:
+            hook("after_backup")
+        lease_deadline = None
+        while True:
+            try:
+                with deploy_guard(root / "plugins", exclusive=True,
+                                  deadline=time.monotonic() + guard_wait_sec):
+                    if hook is not None:
+                        hook("after_guard")
+                    if _deploy_unfinished(conn):
+                        raise ResolveError("deploy_unfinished")
+                    if lease_deadline is None:
+                        lease_deadline = time.monotonic() + lease_wait_sec
+                    left = max(0.0, lease_deadline - time.monotonic())
+                    with history_mutation_lease(conn, wait_sec=min(LEASE_SLICE_SEC, left)):
+                        revision_id, epoch_before, epoch_after = _write_replace(
+                            conn, conflict_id, reason, stamp, hook)
+                        replaced = True
+                break
+            except PluginBusyError as exc:
+                raise ResolveError("deploy_busy") from exc
+            except HistoryLeaseBusy as exc:
+                if time.monotonic() >= lease_deadline:
+                    raise ResolveError("database_busy") from exc
+            time.sleep(LEASE_RETRY_SEC)
+    except BaseException:
+        if not replaced:                       # 置換していなければ、自分が作った控えは残さない
             backup.unlink(missing_ok=True)
         raise
     return Resolved(conflict_id, "replace-with-incoming", "replaced", True, revision_id,

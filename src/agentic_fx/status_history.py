@@ -283,6 +283,7 @@ class HistorySync:
     executor_unsupported: bool = False
     last_run: SyncRun | None = None
     last_success: SyncRun | None = None
+    last_day_run: SyncRun | None = None      # 日を指定した照合 (`--day`)。状態の判定には使わない
     series: tuple[SyncSeries, ...] = ()
     open_gaps: tuple[tuple[str, int], ...] = ()
     expired_days: int = 0
@@ -670,7 +671,8 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
         return HistorySync(SyncState.NOT_APPLICABLE, **common, effective_reason="source_not_mt5")
     try:
         present = _tables(conn)
-        needed = {"history_sync_runs", "history_sync_series_state", "history_sync_gaps"}
+        needed = {"history_sync_runs", "history_sync_series", "history_sync_series_state",
+                  "history_sync_gaps"}
         if not needed <= present:
             return HistorySync(SyncState.NOT_INITIALIZED, **common,
                                promote=_promote_observation(conn, settings, auto),
@@ -678,11 +680,18 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
                                next_actions=(NextAction.RESTART_TO_INTRODUCE_SYNC_SCHEMA,))
         where = "WHERE source=? AND interval=?"
         params = (source, interval)
-        last = conn.execute(f"SELECT {_RUN_COLUMNS} FROM history_sync_runs {where} "
-                            "ORDER BY started_at DESC, id DESC LIMIT 1", params).fetchone()
-        success = conn.execute(
-            f"SELECT {_RUN_COLUMNS} FROM history_sync_runs {where} AND status='ok' "
-            "ORDER BY started_at DESC, id DESC LIMIT 1", params).fetchone()
+        # 日を指定した照合は一部の日・銘柄しか見ないので、通常の同期の最後の回・成功に数えない。
+        is_day = ("EXISTS (SELECT 1 FROM history_sync_series AS s "
+                  "WHERE s.run_id=history_sync_runs.id AND s.range_kind=?)")
+
+        def newest(condition: str) -> sqlite3.Row | None:
+            return conn.execute(
+                f"SELECT {_RUN_COLUMNS} FROM history_sync_runs {where} AND {condition} "
+                "ORDER BY started_at DESC, id DESC LIMIT 1",
+                (*params, sync_store.DAY_RANGE_KIND)).fetchone()
+        last = newest(f"NOT {is_day}")
+        success = newest(f"NOT {is_day} AND status='ok'")
+        day_run = newest(is_day)
         symbols = set(settings.pairs) | set(settings.datafeed.watch_symbols)
         series = tuple(
             SyncSeries(r["symbol"], _utc(r["last_processed_e"]), _optional_count(r["attempts"]),
@@ -721,6 +730,9 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
     except Exception:  # noqa: BLE001 - this block alone becomes unavailable
         return HistorySync(SyncState.UNAVAILABLE, **common, reason_code=ReasonCode.SYNC_QUERY_FAILED)
     last_run = None if last is None else _sync_run(last)
+    last_day_run = None if day_run is None else _sync_run(day_run)
+    if last_day_run is not None and last_day_run.status == "running" and lock_state == "free":
+        last_day_run = replace(last_day_run, status="interrupted")
     primary_open = bool(gap_counts["primary_exact"] or gap_counts["unprocessed"])
     if last_run is None:
         state = SyncState.NEVER_RUN
@@ -728,7 +740,7 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
         if lock_state != "free":
             state = SyncState.RUNNING
         else:
-            # lock が保持されていない running は強制終了などの停止の痕跡。
+            # 取得の lock が保持されていない running は強制終了などの停止の痕跡。
             last_run = replace(last_run, status="interrupted")
             state = SyncState.ATTENTION
     elif last_run.status in _DEFERRED_STATUSES and not primary_open:
@@ -740,7 +752,8 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
     observed = HistorySync(
         state, **common, promote=_promote_observation(conn, settings, auto),
         reference=_reference_observation(conn, settings, auto, now), last_run=last_run,
-        last_success=None if success is None else _sync_run(success), series=series,
+        last_success=None if success is None else _sync_run(success),
+        last_day_run=last_day_run, series=series,
         open_gaps=tuple(gap_counts.items()), expired_days=_count(expired), suspected=suspected,
         open_conflicts=conflicts)
     return replace(observed, next_actions=_sync_next(observed))
@@ -921,7 +934,13 @@ def _promote_lines(promote: PromoteObservation | None, tz: str) -> list[str]:
     return lines
 
 
-def _auto_reference_lines(ref: ReferenceObservation | None, tz: str) -> list[str]:
+def _day_is_final(day: str, now: datetime) -> bool:
+    """`--day` が受け付ける、全部確定した UTC 日か (終わりから 1 時間の余裕を見る)。"""
+    start = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+    return start + timedelta(days=1, hours=1) <= now
+
+
+def _auto_reference_lines(ref: ReferenceObservation | None, tz: str, now: datetime) -> list[str]:
     head = REFERENCE_HEAD
     if ref is None:
         return [f"{head} unknown"]
@@ -946,11 +965,15 @@ def _auto_reference_lines(ref: ReferenceObservation | None, tz: str) -> list[str
             days = "、".join(day for day, _count in item.mismatches[:MISMATCH_DAYS_SHOWN])
             rest = len(item.mismatches) - MISMATCH_DAYS_SHOWN
             more = f" ほか {rest} 日" if rest > 0 else ""
-            command = ("`afx history sync " + " ".join(
-                f"--day {d}" for d, _c in item.mismatches[:MISMATCH_DAYS_SHOWN])
-                + f" --symbol {item.symbol}`")
+            final = [d for d, _c in item.mismatches if _day_is_final(d, now)][:MISMATCH_DAYS_SHOWN]
+            if final:
+                command = " ".join(f"--day {d}" for d in final)
+                how = (f"`afx history sync {command} --symbol {item.symbol}` "
+                       "で取り直して照合・記録できます")
+            else:
+                how = "その日の足が全部確定してから (翌日) `afx history sync --day <日>` で照合できます"
             lines.append(f"      既にある足と違う: {sum(c for _d, c in item.mismatches)} 本 ({days}{more}、"
-                         f"自動では直さない。{command} で取り直して照合・記録できます)")
+                         f"自動では直さない。{how})")
     if ref.stalled:
         lines.append(f"    note: no complete round for {STALL_OPEN_HOURS} open hours "
                      "(通知はしない。参照の不足は審査を止めない)")
@@ -989,11 +1012,13 @@ def render_sync(sync: HistorySync | str, tz: str) -> tuple[str, ...]:
         lines.append(f"  {SYNC_SCOPE_NOTE}")
     if sync.state not in (SyncState.NOT_APPLICABLE, SyncState.UNAVAILABLE):
         lines += _promote_lines(sync.promote, tz)
-        lines += _auto_reference_lines(sync.reference, tz)
+        lines += _auto_reference_lines(sync.reference, tz, sync.observed_at)
     if sync.state in (SyncState.OK, SyncState.NEVER_RUN, SyncState.RUNNING, SyncState.DEFERRED,
                       SyncState.ATTENTION):
         lines.append(_sync_run_line("last run", sync.last_run, tz))
         lines.append(_sync_run_line("last success", sync.last_success, tz))
+        if sync.last_day_run is not None:
+            lines.append(_sync_run_line("last --day run", sync.last_day_run, tz))
         for item in sync.series:
             retry = "-" if item.next_retry_at is None else _shown(item.next_retry_at, tz)
             cursor = ("uninitialized" if item.last_processed_e is None

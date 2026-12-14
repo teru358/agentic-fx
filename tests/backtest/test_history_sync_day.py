@@ -161,7 +161,7 @@ def test_a_failed_day_saves_a_day_key_and_the_same_day_completes_from_it(tmp_pat
     first = _day(conn, settings, FakeBridge(), "2026-11-03", run_kw=_partial_kw(6))
     assert first.ops[0].status == "partial"
     rows = _resume_rows(conn)
-    assert [r["op_key"] for r in rows] == ["day:2026-11-03"]
+    assert [r["op_key"] for r in rows] == ["day:2026-11-03:none"]
     bridge = FakeBridge()
     second = _day(conn, settings, bridge, "2026-11-03")
     assert second.ops[0].resumed and second.ops[0].status == "ok" and second.rc == 0
@@ -198,12 +198,12 @@ def test_day_resume_points_leave_recent_and_gap_resume_points_alone_and_are_left
 def test_a_normal_sync_never_picks_a_day_key_even_for_the_recent_range(tmp_path):
     conn, settings = _seeded(tmp_path)
     store.write_txn(conn, lambda c: store.save_resume(
-        c, source="mt5", interval="15m", symbol=SYMBOL, op_key="day:2026-11-10",
+        c, source="mt5", interval="15m", symbol=SYMBOL, op_key="day:2026-11-10:none",
         range_start=_dt(2026, 11, 10), range_end=_dt(2026, 11, 11), tail_start=_dt(2026, 11, 9, 22),
         prefix_end=_dt(2026, 11, 10, 12), now=T), sleep=lambda _s: None)
     result = _run(conn, settings, FakeBridge())
     assert not any(o.resumed for o in result.ops)
-    assert [r["op_key"] for r in _resume_rows(conn)] == ["day:2026-11-10"]
+    assert [r["op_key"] for r in _resume_rows(conn)] == ["day:2026-11-10:none"]
 
 
 # ---- 遮断・検査尾の不足・bridge の失敗 -----------------------------------------
@@ -276,6 +276,61 @@ def test_a_day_that_failed_midway_completes_from_the_same_day_and_still_proves_t
     assert _replace(conn, tmp_path, rows[0]["id"]).state == "replaced"
 
 
+def test_a_replacement_between_the_failure_and_the_rerun_restarts_the_day_from_the_beginning(
+        tmp_path):
+    """世代が変わった後の打ち直しは確定済みの部分も照合し直し、その衝突も置換できる。"""
+    conn, settings = _seeded(tmp_path)
+    early = _dt(2026, 11, 2, 1)
+    bridge = FakeBridge(change={(SYMBOL, early): 0.3, (SYMBOL, _dt(2026, 11, 3, 1)): 0.3})
+    assert _day(conn, settings, bridge, "2026-11-02", symbol=SYMBOL,
+                run_kw=_partial_kw(6)).ops[0].status == "partial"
+    _day(conn, settings, bridge, "2026-11-03", symbol=SYMBOL)
+    ids = {r["bar_time"]: r["id"] for r in conn.execute("SELECT id, bar_time FROM history_conflicts")}
+    assert len(ids) == 2
+    _replace(conn, tmp_path, ids[_dt(2026, 11, 3, 1).isoformat()])       # 世代が変わる
+    with pytest.raises(hr.ResolveError) as err:
+        _replace(conn, tmp_path, ids[early.isoformat()])
+    assert err.value.code == "epoch_changed"
+    again = _day(conn, settings, bridge, "2026-11-02", symbol=SYMBOL)
+    assert not again.ops[0].resumed and _resume_rows(conn) == []
+    newest = conn.execute("SELECT id FROM history_conflicts WHERE bar_time=? AND state='open' "
+                          "ORDER BY id DESC LIMIT 1", (early.isoformat(),)).fetchone()[0]
+    assert _replace(conn, tmp_path, newest).state == "replaced"
+
+
+def test_a_gap_before_the_boundary_is_expired_not_resolved_by_a_day_run(tmp_path):
+    """前回の同期の後に境界が進んだ穴は、埋まっていないので解決済みにしない。"""
+    conn, settings = _seeded(tmp_path)
+    store.write_txn(conn, lambda c: store.observe_gap(
+        c, source="mt5", interval="15m", symbol=SYMBOL, day_utc="2026-10-05",
+        kind="primary_exact", missing_count=90, run_id="x", now=T), sleep=lambda _s: None)
+    result = _day(conn, settings, FakeBridge(), "2026-11-03")
+    assert conn.execute("SELECT state FROM history_sync_gaps WHERE day_utc='2026-10-05'"
+                        ).fetchone()[0] == "expired"
+    assert result.gap_counts["expired"] == 1
+
+
+def test_the_next_step_after_a_deferred_day_names_the_day_option(tmp_path):
+    """通常の同期は古い日を取り直さないので、同じ `--day` を案内する。"""
+    text = hs._next_text(["inspection_insufficient"], False, day_mode=True)
+    assert "`--day`" in text and "`afx history sync`" not in text
+    assert "`--day`" in hs._next_text(["other"], False, day_mode=True)
+
+
+def test_old_day_resume_points_are_collected_after_the_retention(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    _day(conn, settings, FakeBridge(), "2026-11-03", run_kw=_partial_kw(6))
+    store.write_txn(conn, lambda c: store.collect_garbage(c, now=T + timedelta(days=89)),
+                    sleep=lambda _s: None)
+    assert len(_resume_rows(conn)) >= 1
+    store.write_txn(conn, lambda c: store.collect_garbage(c, now=T + timedelta(days=91)),
+                    sleep=lambda _s: None)
+    assert _resume_rows(conn) == []
+    # 通常の同期と見分ける印 (series の行) は残る
+    assert conn.execute("SELECT COUNT(*) FROM history_sync_series WHERE range_kind='day'"
+                        ).fetchone()[0] >= 1
+
+
 # ---- CLI: 引数だけで分かる断りは lock も DB も開かない -----------------------------
 
 CLI_REFUSALS = [
@@ -289,6 +344,7 @@ CLI_REFUSALS = [
     (["--day", "2026-11-03", "--rescan-holdout"], "day_option_conflict"),
     (["--day", "2026-11-03", "--until-done"], "day_option_conflict"),
     (["--symbol", ""], "symbol_requires_day"),
+    (["--day", "9999-12-31"], "day_not_final"),
     (["--day", ""], "invalid_day"),
 ]
 

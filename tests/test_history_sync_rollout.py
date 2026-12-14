@@ -188,16 +188,14 @@ def test_the_restart_introduces_the_tables_once_and_a_second_start_changes_nothi
     assert result.history_sync.state is sh.SyncState.NEVER_RUN
 
 
-def test_the_order_is_enforced_by_the_instance_lock_not_by_the_caller(tmp_path, capsys):
+def test_a_running_old_daemon_keeps_the_sync_out_until_the_restart_introduces_the_schema(
+        tmp_path, capsys):
+    """再起動の前 (古い版が動いていて表が無い) は、CLI が表を作らず、何も書かずに断る。"""
     root = tmp_path / "root"
     (root / "config").mkdir(parents=True)
-    (root / "data").mkdir()
     (root / "config" / "settings.yaml").write_text(_example_text().replace(
         'eval_source: "none"', 'eval_source: "mt5"', 1), encoding="utf-8")
-    db = root / "data" / "agentic.db"
-    conn = connect(db)
-    init_db(conn)
-    conn.close()
+    db = _old_database(root)
     before = _sha(db)
     settings = load_settings_text((root / "config" / "settings.yaml").read_text(encoding="utf-8"))
     daemon = acquire_instance_lock(root / "data")
@@ -208,7 +206,8 @@ def test_the_order_is_enforced_by_the_instance_lock_not_by_the_caller(tmp_path, 
         assert cli.run_sync_command(Args, root, settings) == 1
     finally:
         daemon.close()
-    assert cli.LOCKED_CODE in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert cli.SCHEMA_NOT_READY_CODE in err and "再起動" in err
     assert _sha(db) == before
 
 

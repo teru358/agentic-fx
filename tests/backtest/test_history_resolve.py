@@ -462,6 +462,58 @@ def test_a_failed_replace_never_removes_the_backup_of_a_concurrent_one(tmp_path,
         assert _bar(copy) == OLD
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), sqlite3.OperationalError("locked")])
+@pytest.mark.parametrize("point", ["after_backup", "after_guard", "after_revision", "before_commit"])
+def test_a_replace_that_did_not_happen_leaves_no_backup_behind(tmp_path, point, error):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+
+    def hook(name):
+        if name == point:
+            raise error
+    with pytest.raises(type(error)):
+        _resolve(conn, path, cid, "replace-with-incoming", hook=hook)
+    assert _bar(conn) == OLD and _backups(path) == []
+
+
+def test_a_failure_after_the_replacement_was_committed_keeps_the_backup(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+
+    @contextmanager
+    def failing_release(_conn, *, wait_sec=0.0):
+        yield
+        raise OSError("release")
+    monkeypatch.setattr(hr, "history_mutation_lease", failing_release)
+    with pytest.raises(OSError):
+        _resolve(conn, path, cid, "replace-with-incoming")
+    assert _bar(conn) == NEW and len(_backups(path)) == 1
+
+
+def test_waiting_for_a_long_review_lets_deploy_operations_through_in_between(tmp_path, monkeypatch):
+    """審査が lease を持ち続けても、配備 guard を握ったまま待たない。"""
+    monkeypatch.setattr(hr, "LEASE_SLICE_SEC", 0.2)
+    monkeypatch.setattr(hr, "LEASE_RETRY_SEC", 0.5)
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "lease-shared")
+    entered = threading.Event()
+    try:
+        thread, box = _resolve_in_thread(
+            conn, path, cid, lease_wait_sec=60.0,
+            hook=lambda name: entered.set() if name == "after_guard" else None)
+        assert entered.wait(30)
+        with deploy_guard(tmp_path / "plugins", exclusive=False,
+                          deadline=time.monotonic() + 10.0):
+            assert thread.is_alive() and _bar(connect(path)) == OLD
+        _release(holder)
+        thread.join(30)
+    finally:
+        holder.kill()
+    assert "done" in box and _bar(connect(path)) == NEW
+
+
 def test_a_backup_name_already_taken_is_refused_and_the_file_is_left_alone(tmp_path, monkeypatch):
     conn, path = _db(tmp_path)
     cid = _conflict(conn)

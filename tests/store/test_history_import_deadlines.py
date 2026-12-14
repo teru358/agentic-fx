@@ -141,7 +141,7 @@ def test_the_lease_budget_stops_before_the_next_batch_keeps_committed_rows_and_f
     assert (again.status, again.unchanged, again.inserted) == ("ok", 4, 2)
 
 
-def test_the_budget_is_also_checked_after_classification_before_the_first_batch(
+def test_a_slow_classification_still_commits_one_batch_so_a_rerun_makes_progress(
         conn, monkeypatch):
     now = [0.0]
     real = history_import.ohlcv.classify_history_rows
@@ -150,10 +150,10 @@ def test_the_budget_is_also_checked_after_classification_before_the_first_batch(
         now[0] += 9.0
         return real(*a, **kw)
     monkeypatch.setattr(history_import.ohlcv, "classify_history_rows", slow_classify)
-    out = run_series(conn, _spec([_row(i) for i in range(4)]), lease_budget=8.0,
-                     monotonic=lambda: now[0])
-    assert (out.status, out.failure, out.inserted) == ("failed", "lease_budget", 0)
-    assert _count(conn) == 0
+    rows = [_row(i) for i in range(4)]
+    out = run_series(conn, _spec(rows), lease_budget=8.0, max_rows=2, monotonic=lambda: now[0])
+    assert (out.status, out.failure, out.inserted) == ("partial", "lease_budget", 2)
+    assert _count(conn) == 2
 
 
 def test_the_budget_counts_from_when_the_lease_was_taken_not_from_the_wait(conn, other):

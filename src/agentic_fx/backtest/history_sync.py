@@ -10,7 +10,8 @@
 連続させ、due の gap 取得が尽きる・失敗・進捗なしのいずれかで止まる。
 
 `days` を渡すと日を指定した照合になる。指定した完了済みの UTC 日だけを、系列ごとに gap と同じ
-操作 (検査尾つき・遮断あり、再開点は `day:<日>`) で取り直す。recent と gap の取得、cursor・gap の
+操作 (検査尾つき・遮断あり、再開点は `day:<日>:<世代>`) で取り直す。世代が変わると、途中まで確定した
+日も最初から照合し直す (古い世代の衝突の記録は置換の根拠にならない)。recent と gap の取得、cursor・gap の
 試行回数・系列状態の失敗記録は動かさず、最後の DB の読み直しだけは全範囲・全銘柄を見る。
 """
 from __future__ import annotations
@@ -47,7 +48,6 @@ SUSPECT_MEDIAN_DAYS = 20
 
 RC_COMPLETED_WITH_GAPS = 3
 DAY_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}")
-DAY_OP_PREFIX = "day:"
 REFUSE_DAY_OPTION = "day_option_conflict"
 REFUSE_SYMBOL_WITHOUT_DAY = "symbol_requires_day"
 REFUSE_INVALID_DAY = "invalid_day"
@@ -143,7 +143,7 @@ def plan_days(settings, now: datetime, *, days: Sequence[str], symbol: str | Non
         day0 = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
         if day0 < boundary:
             raise SyncRefused(REFUSE_DAY_BEFORE_HOLDOUT, 2, day.isoformat())
-        if day0 + timedelta(days=1) > limit:
+        if day0 > limit - timedelta(days=1):
             raise SyncRefused(REFUSE_DAY_NOT_FINAL, 2, day.isoformat())
         if not _open_slot_count(day, dataset.width, is_open):
             raise SyncRefused(REFUSE_DAY_CLOSED, 2, day.isoformat())
@@ -387,6 +387,7 @@ def run_sync(conn, settings, *, now: datetime, no_bars: NoBarsList = EMPTY_NO_BA
     state.open_run(owner)
     try:
         if day_list is not None:
+            state.prepare(False)          # 境界より前の穴を先に expired へ (解決済みにしない)
             state.day_phase(day_list, day_symbols)
             state.reconcile()
             result.subruns = 1
@@ -725,9 +726,14 @@ class _Run:
             for symbol in symbols:
                 if self.gate.aborted:
                     return
-                op = self._run_op(operation="gap", symbol=symbol, range_kind="day", start=day0,
+                prefix = f"{store.DAY_OP_PREFIX}{day.isoformat()}:"
+                op_key = prefix + history_epoch(self.conn)
+                self._write(lambda c, s=symbol, p=prefix, k=op_key: store.clear_other_resumes(
+                    c, SOURCE, self.dataset.base_interval, s, prefix=p, keep=k))
+                op = self._run_op(operation="gap", symbol=symbol,
+                                  range_kind=store.DAY_RANGE_KIND, start=day0,
                                   end=day0 + timedelta(days=1), day=day.isoformat(),
-                                  window_cap=None, op_key=f"{DAY_OP_PREFIX}{day.isoformat()}")
+                                  window_cap=None, op_key=op_key)
                 if op.status == "deferred" and op.resume_action is None:
                     self.result.ops.append(op)
                     if op.reason not in self.result.deferred_reasons:
@@ -1019,8 +1025,8 @@ def render(result: SyncResult, dataset: HistoryDataset, *, until_done: bool) -> 
         remaining = "; ".join(f"{o.symbol} [{o.start.isoformat()},{o.end.isoformat()})"
                               for o in deferred) or "-"
         lines.append(f"deferred reason={','.join(reasons)} remaining={remaining}")
-        lines.append(_next_text(reasons, until_done))
-    elif result.primary_open_gaps and not until_done:
+        lines.append(_next_text(reasons, until_done, day_mode=bool(result.days)))
+    elif result.primary_open_gaps and not until_done and not result.days:
         lines.append("next: 古い gap が残っています。`afx history sync --until-done` で上限付きの"
                      "取得を続けるか、`afx history gaps list` で範囲を確認してください")
     if result.unprocessed:
@@ -1039,7 +1045,12 @@ def render(result: SyncResult, dataset: HistoryDataset, *, until_done: bool) -> 
     return lines
 
 
-def _next_text(reasons: list[str], until_done: bool) -> str:
+def _next_text(reasons: list[str], until_done: bool, *, day_mode: bool = False) -> str:
+    if day_mode:
+        if "inspection_insufficient" in reasons or "tail_exceeds_limit" in reasons:
+            return ("next: 指定した日の前に、比較できる既存の足が足りません。その前の期間を "
+                    "`afx history import` で導入してから、同じ `--day` (と `--symbol`) で打ち直してください")
+        return "next: 条件を確認して、同じ `--day` (と `--symbol`) で打ち直してください"
     if "inspection_insufficient" in reasons or "tail_exceeds_limit" in reasons:
         return ("next: 比較できる既存の足が足りません。主 pair と参照を同じ開始日から "
                 "`afx history import` で導入し、その後 `afx history sync` を再実行してください")

@@ -220,7 +220,7 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
 
     既定は履歴 lease を待たず、持つ時間にも batch の間にも制限を付けない。手動の同期・取込は
     `lease_wait` (lease を待つ最長。切れたら `database_busy`・0 件)、`lease_budget` (lease を
-    取れた時から数え、分類の後と各 batch の前に見る。超えたら新しい batch を始めず lease を放し、
+    取れた時から数え、2 つ目以降の batch の前に見る。超えたら新しい batch を始めず lease を放し、
     確定分は残して `partial` (`lease_budget`))、`batch_gap` (batch の間に空ける秒数) を渡す。
     `stage_ttl` は取得から書き終わりまでで、lease を待った時間は数えない。
 
@@ -360,12 +360,14 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
 
     def before_batch():
         nonlocal batches_started
-        if batches_started and batch_gap > 0:
+        first, batches_started = not batches_started, True
+        if not first and batch_gap > 0:
             sleep(batch_gap)
-        batches_started = True
         if monotonic() - stage_started >= stage_ttl:
             return "stage_expired"
-        if lease_budget is not None and monotonic() - lease_started >= lease_budget:
+        # 最初の batch は必ず試す (分類だけで使い切っても、打ち直すたびに前へ進む)。
+        if (not first and lease_budget is not None
+                and monotonic() - lease_started >= lease_budget):
             return "lease_budget"
         return None
 

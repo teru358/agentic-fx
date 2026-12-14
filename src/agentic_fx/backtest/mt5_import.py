@@ -41,6 +41,14 @@ def _too_large_message(start: datetime, end: datetime, detail: str) -> str:
             f"期間を分けて取り込んでください (開始 {start.isoformat()})")
 
 
+def check_import_size(start: datetime, end: datetime, *, interval: str) -> None:
+    """期間の格子数 (閉場中も数える) が 1 回の上限を超えれば `ImportTooLargeError`。"""
+    slots = int((end - start).total_seconds()) // _INTERVAL_SECONDS[interval]
+    if slots > MAX_IMPORT_ROWS:
+        raise ImportTooLargeError(_too_large_message(
+            start, end, f"期間が最大 {slots} 本分で多すぎます"))
+
+
 def _default_fetch(url: str) -> dict:
     """既定 fetch。httpx.get + `X-Bridge-Api-Key` ヘッダ + `raise_for_status`。
 
@@ -379,10 +387,7 @@ def import_mt5(conn, symbol: str, start: datetime, end: datetime, *,
 
     # 窓ごとの行数は窓の格子数を超えられない (検証済み) ので、期間の格子数で保持行数の上限が決まる。
     if start < end:
-        slots = int((end - start).total_seconds()) // width_sec
-        if slots > MAX_IMPORT_ROWS:
-            raise ImportTooLargeError(_too_large_message(
-                start, end, f"期間が最大 {slots} 本分で多すぎます"))
+        check_import_size(start, end, interval=interval)
     else:
         _log.info("import_mt5: no confirmed bars to import for symbol=%s "
                   "(effective end %s)", symbol, end.isoformat())

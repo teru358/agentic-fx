@@ -16,6 +16,9 @@ from typing import Callable
 
 CONTROL_SYMBOL = "__control__"
 RETENTION_DAYS = 90
+#: 日を指定した照合の、再開点の鍵の頭と series の range_kind (通常の同期と見分ける印)
+DAY_OP_PREFIX = "day:"
+DAY_RANGE_KIND = "day"
 GAP_KINDS = ("primary_exact", "reference_suspected", "unprocessed")
 GAP_OPEN, GAP_RESOLVED, GAP_EXPIRED = "open", "resolved", "expired"
 
@@ -282,6 +285,13 @@ def save_resume(conn, *, source, interval, symbol, op_key: str, range_start: dat
          iso(prefix_end), iso(now)))
 
 
+def clear_other_resumes(conn, source, interval, symbol, *, prefix: str, keep: str) -> None:
+    """`prefix` で始まる再開点のうち `keep` 以外を消す (世代が変わって使えなくなったもの)。"""
+    conn.execute("DELETE FROM history_sync_resume WHERE source=? AND interval=? AND symbol=? "
+                 "AND substr(op_key, 1, ?)=? AND op_key<>?",
+                 (source, interval, symbol, len(prefix), prefix, keep))
+
+
 def clear_resume(conn, source, interval, symbol, op_key: str) -> None:
     conn.execute("DELETE FROM history_sync_resume WHERE source=? AND interval=? AND symbol=? "
                  "AND op_key=?", (source, interval, symbol, op_key))
@@ -511,6 +521,8 @@ def collect_garbage(conn, *, now: datetime, retention_days: int = RETENTION_DAYS
         "AND g.interval=history_sync_resume.interval AND g.symbol=history_sync_resume.symbol "
         "AND g.state='open' AND history_sync_resume.op_key='gap:' || g.day_utc || ':' || g.kind)")
     cutoff = iso(now - timedelta(days=retention_days))
+    conn.execute("DELETE FROM history_sync_resume WHERE op_key GLOB ? AND updated_at < ?",
+                 (f"{DAY_OP_PREFIX}*", cutoff))
     referenced = set()
     for sql in ("SELECT first_run_id AS r FROM history_sync_gaps UNION "
                 "SELECT last_run_id FROM history_sync_gaps UNION "
@@ -529,8 +541,9 @@ def collect_garbage(conn, *, now: datetime, retention_days: int = RETENTION_DAYS
                          "unprocessed_json=NULL WHERE id=?", (run_id,))
             tombstoned += 1
             continue
-        series_deleted += conn.execute("DELETE FROM history_sync_series WHERE run_id=?",
-                                       (run_id,)).rowcount
+        # 日を指定した照合の行は、その run を通常の同期と見分ける印なので残す。
+        series_deleted += conn.execute("DELETE FROM history_sync_series WHERE run_id=? "
+                                       "AND range_kind<>?", (run_id, DAY_RANGE_KIND)).rowcount
         conn.execute("UPDATE history_sync_runs SET tombstone=1, request_id=NULL, "
                      "unprocessed_json=NULL WHERE id=?", (run_id,))
         tombstoned += 1

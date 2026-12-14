@@ -33,7 +33,7 @@ from agentic_fx.backtest.holdout import (
 from agentic_fx.backtest.importer import import_dukascopy
 from agentic_fx.backtest.metrics import compute_metrics
 from agentic_fx.backtest.mt5_import import (
-    _is_grid_aligned, compare_sources, effective_import_end, import_mt5)
+    _is_grid_aligned, check_import_size, compare_sources, effective_import_end, import_mt5)
 from agentic_fx.store.history_import import (
     ImportOutcome, ImportTooLargeError, SeriesOutcome, summarize)
 from agentic_fx.backtest import history_sync_cli
@@ -277,12 +277,13 @@ def _make_dukascopy_progress():
     return _cb
 
 
-def _history_import(conn, settings, args: argparse.Namespace, *,
-                    ready_check: Callable[[], bool] | None = None) -> int:
-    """一括取り込み。他の history / backtest サブコマンドと違い ``--source`` は
-    省略でき、省略時は ``backtest.eval_source`` を使う。それが未設定 (``none``) の
-    ときは取り込み元を推測せず rc=1 で止まる。"""
-    source = args.source if args.source is not None else settings.backtest.eval_source
+def _import_source(settings, args: argparse.Namespace) -> str:
+    return args.source if args.source is not None else settings.backtest.eval_source
+
+
+def _refuse_import(settings, args: argparse.Namespace) -> int | None:
+    """引数・設定・時刻だけで分かる断り。理由を出して rc を返し、問題なければ None。"""
+    source = _import_source(settings, args)
     if source == UNCONFIGURED_SOURCE:
         print("履歴源が設定されていません。--source を指定するか "
               "settings.yaml の backtest.eval_source を設定してください",
@@ -302,6 +303,30 @@ def _history_import(conn, settings, args: argparse.Namespace, *,
         print(f"エラー: --from/--to は {args.interval} 格子に整列が必要です",
               file=sys.stderr)
         return 2
+    if source == "mt5":
+        if settings.datafeed.mt5.bridge_url is None:
+            print("datafeed.mt5.bridge_url が未設定です", file=sys.stderr)
+            return 1
+        end = effective_import_end(
+            args.to, _utc_now(), interval=args.interval,
+            grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec))
+        try:
+            check_import_size(args.from_, end, interval=args.interval)
+        except ImportTooLargeError as exc:
+            print(f"エラー: {exc}", file=sys.stderr)
+            return 2
+    return None
+
+
+def _history_import(conn, settings, args: argparse.Namespace, *,
+                    ready_check: Callable[[], bool] | None = None) -> int:
+    """一括取り込み。他の history / backtest サブコマンドと違い ``--source`` は
+    省略でき、省略時は ``backtest.eval_source`` を使う。それが未設定 (``none``) の
+    ときは取り込み元を推測せず rc=1 で止まる。"""
+    refused = _refuse_import(settings, args)
+    if refused is not None:
+        return refused
+    source = _import_source(settings, args)
     try:
         if source == "dukascopy":
             kw = {} if args.max_requests is None else {
@@ -311,9 +336,6 @@ def _history_import(conn, settings, args: argparse.Namespace, *,
                                       **history_import.MANUAL_WRITE_KW, **kw)
         else:  # mt5
             bridge_url = settings.datafeed.mt5.bridge_url
-            if bridge_url is None:
-                print("datafeed.mt5.bridge_url が未設定です", file=sys.stderr)
-                return 1
             grace = timedelta(seconds=settings.datafeed.closed_bar_grace_sec)
             now = _utc_now()
             effective_end = effective_import_end(
@@ -346,7 +368,10 @@ def _import_gate(ready_check):
 
 def _history_import_locked(settings, args: argparse.Namespace, root: Path) -> int:
     """mt5 は取得の前に fetch lock を取る。DB は `open_history_db` で開く (afx が動いていても実行できる)。"""
-    source = args.source if args.source is not None else settings.backtest.eval_source
+    refused = _refuse_import(settings, args)          # 断るなら、lock を待つ前に断る
+    if refused is not None:
+        return refused
+    source = _import_source(settings, args)
     with ExitStack() as stack:
         if source == "mt5" and not history_sync_cli.hold_fetch_lock(stack, root):
             return 1
@@ -386,7 +411,7 @@ _FAILURE_MESSAGES = {
     "not_ready": "データ取得が ready でなくなりました (not_ready)。要求を打ち切りました。"
                  "この系列は何も書き込んでいません (0 行)。`afx status` を確認してください",
     "lease_budget": "履歴の書込み lease を持つ時間 (8 秒) に達したため、新しい batch を始めずに"
-                    "放しました (lease_budget)。確定済みの行は残っています",
+                    "放しました (lease_budget)。確定した行は残っています。打ち直すと残りが入ります",
 }
 
 
