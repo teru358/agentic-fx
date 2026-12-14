@@ -1,7 +1,7 @@
 ---
 id: mt5-response-tail-partial-bar
 title: MT5 の応答の最後の足が途中の値のまま履歴に入る
-status: 設計待ち
+status: 裁定待ち
 priority: 高
 kind: 不具合
 opened: 2026-12-14
@@ -10,7 +10,7 @@ related: [rd-b10-history-auto-sync]
 ---
 # [mt5-response-tail-partial-bar] MT5 の応答の最後の足が途中の値のまま履歴に入る
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 裁定待ち / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [rd-b10-history-auto-sync]
 
 - 2026-12-14: 起票。
 - 2026-12-14: 状態: 設計待ち — 設計: docs/superpowers/specs/2026-12-14-mt5-response-tail-design.md
+- 2026-12-14: 状態: 裁定待ち — 設計 C2、レビュー 2 回で閉鎖。途中の値のまま残す足: 5m の JP225・US500・XAUUSD・USOIL 2026-11-26 11:50Z、XAUUSD・USOIL 2026-12-14 04:45Z (履歴の置換は epoch を変えて切戻しを塞ぐので行わない)
