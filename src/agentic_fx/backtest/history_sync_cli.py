@@ -249,7 +249,7 @@ def run_resolve_command(args: argparse.Namespace, root: Path) -> int:
         try:
             done = history_resolve.resolve(
                 conn, db_path, conflict_id=args.conflict_id, action=args.action,
-                reason=args.reason)
+                reason=args.reason, root=root)
         except history_resolve.ResolveError as exc:
             print(f"{exc.code}: 解決しませんでした (conflict id={args.conflict_id})",
                   file=sys.stderr)

@@ -410,23 +410,33 @@ def _call_hook(hook, point: str) -> None:
 
 
 def _backup_database(conn: sqlite3.Connection, path: Path) -> tuple[str, dict[str, int]]:
-    names = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' "
-                                            "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-    counts = {}
-    for name in names:
-        quoted = '"' + name.replace('"', '""') + '"'
-        counts[name] = conn.execute(f"SELECT count(*) FROM {quoted}").fetchone()[0]
-    dest = sqlite3.connect(path)
+    """行数の計上と複製を 1 つの読取り transaction の中で行う (他が書いていても食い違わない)。
+    呼出し側が transaction を持っていればそれに従う。"""
+    owns_read = not conn.in_transaction
+    if owns_read:
+        conn.execute("BEGIN")
     try:
-        conn.backup(dest)
-        if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise sqlite3.DatabaseError("backup integrity_check failed")
-        for name, count in counts.items():
+        names = [row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        counts = {}
+        for name in names:
             quoted = '"' + name.replace('"', '""') + '"'
-            if dest.execute(f"SELECT count(*) FROM {quoted}").fetchone()[0] != count:
-                raise sqlite3.DatabaseError(f"backup row count differs for {name}")
+            counts[name] = conn.execute(f"SELECT count(*) FROM {quoted}").fetchone()[0]
+        dest = sqlite3.connect(path)
+        try:
+            conn.backup(dest)
+            if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("backup integrity_check failed")
+            for name, count in counts.items():
+                quoted = '"' + name.replace('"', '""') + '"'
+                if dest.execute(f"SELECT count(*) FROM {quoted}").fetchone()[0] != count:
+                    raise sqlite3.DatabaseError(f"backup row count differs for {name}")
+        finally:
+            dest.close()
     finally:
-        dest.close()
+        if owns_read and conn.in_transaction:
+            conn.rollback()
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     return digest, counts
 

@@ -1,7 +1,13 @@
 """衝突記録の人による解決 (keep / replace): CAS・epoch・revision・backup・原子性 (実 sqlite)。"""
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
+import sys
+import textwrap
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,8 +16,11 @@ import pytest
 from agentic_fx.backtest import history_resolve as hr
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.store import history_conflicts as hc
-from agentic_fx.store.db import connect, init_db
-from agentic_fx.store.history_lease import history_mutation_lease
+from agentic_fx.store.db import GuardedConnection, connect, init_db
+from agentic_fx.plugin.switch import deploy_guard
+from agentic_fx.store import plugin_deploy_ops, plugin_switch_journal
+from agentic_fx.store.history_lease import (
+    history_mutation_lease, history_shared_lease)
 
 NOW = datetime(2026, 11, 14, 3, 0, tzinfo=timezone.utc)
 BAR = "2026-11-03T13:45:00+00:00"
@@ -64,6 +73,7 @@ def _bar(conn):
 
 
 def _resolve(conn, path, cid, action, reason="人が確認した", **kw):
+    kw.setdefault("root", path.parent)
     return hr.resolve(conn, path, conflict_id=cid, action=action, reason=reason, now=NOW, **kw)
 
 
@@ -249,7 +259,7 @@ def test_a_busy_history_mutation_lease_is_database_busy_with_nothing_written(tmp
     other = connect(path)
     with history_mutation_lease(other):
         with pytest.raises(hr.ResolveError) as err:
-            _resolve(conn, path, cid, action)
+            _resolve(conn, path, cid, action, lease_wait_sec=0.0)
     assert (err.value.code, err.value.rc) == ("database_busy", 1)
     assert _row(conn, cid)["state"] == "open" and _bar(conn) == OLD
 
@@ -333,3 +343,238 @@ def test_an_unverified_reobservation_returns_the_proof_to_null(tmp_path):
     conn.commit()
     row = _row(conn, cid)
     assert row["bridge_verified_run_id"] is None and row["seen_count"] == 2
+
+
+# ---- 配備 guard・lease の排他と控え -----------------------------------------------
+
+_PROC_ROOT = Path(__file__).resolve().parents[2]
+_HOLD = textwrap.dedent("""
+    import sys
+    from pathlib import Path
+    from agentic_fx.store.db import connect
+    from agentic_fx.store.history_lease import history_shared_lease
+    from agentic_fx.plugin.switch import deploy_guard
+    kind, root = sys.argv[1], Path(sys.argv[2])
+    if kind == "guard-shared":
+        cm = deploy_guard(root / "plugins", exclusive=False)
+    elif kind == "lease-shared":
+        cm = history_shared_lease(connect(root / "t.db"))
+    else:
+        cm = deploy_guard(root / "plugins", exclusive=True)
+    with cm:
+        print("held", flush=True)
+        sys.stdin.readline()
+""")
+
+
+def _hold(root: Path, kind: str):
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLD, kind, str(root)], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, text=True, cwd=_PROC_ROOT,
+        env={**os.environ, "PYTHONPATH": str(_PROC_ROOT / "src")})
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def _release(proc):
+    proc.stdin.write("\n")
+    proc.stdin.flush()
+    proc.wait(timeout=20)
+
+
+def _backups(path):
+    return list(path.parent.glob(f"{path.name}.bak-history-replace-*"))
+
+
+def _resolve_in_thread(conn, path, cid, **kw):
+    box = {}
+
+    def run():
+        try:
+            box["done"] = _resolve(conn, path, cid, "replace-with-incoming", **kw)
+        except hr.ResolveError as exc:
+            box["error"] = exc
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, box
+
+
+@pytest.mark.parametrize("kind", ["guard-shared", "guard-exclusive"])
+def test_replace_waits_for_another_process_holding_the_deploy_guard_then_proceeds(tmp_path, kind):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, kind)
+    try:
+        thread, box = _resolve_in_thread(conn, path, cid, guard_wait_sec=60.0)
+        thread.join(0.8)
+        assert thread.is_alive() and _bar(conn) == OLD
+        _release(holder)
+        thread.join(30)
+    finally:
+        holder.kill()
+    assert "done" in box and box["done"].state == "replaced"
+    assert _bar(conn) == NEW
+
+
+def test_replace_gives_up_with_deploy_busy_at_the_guard_deadline_and_writes_nothing(tmp_path):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "guard-shared")
+    try:
+        with pytest.raises(hr.ResolveError) as err:
+            _resolve(conn, path, cid, "replace-with-incoming", guard_wait_sec=0.3)
+    finally:
+        _release(holder)
+    assert (err.value.code, err.value.rc) == ("deploy_busy", 1)
+    assert _bar(conn) == OLD and _row(conn, cid)["state"] == "open"
+    assert conn.execute("SELECT COUNT(*) FROM history_revisions").fetchone()[0] == 0
+    assert _backups(path) == []
+
+
+def test_replace_waits_for_a_review_in_another_process_holding_the_lease_then_proceeds(tmp_path):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "lease-shared")
+    try:
+        thread, box = _resolve_in_thread(conn, path, cid, lease_wait_sec=60.0)
+        thread.join(0.8)
+        assert thread.is_alive() and _bar(conn) == OLD
+        _release(holder)
+        thread.join(30)
+    finally:
+        holder.kill()
+    assert "done" in box and _bar(conn) == NEW
+
+
+def test_replace_gives_up_with_database_busy_at_the_lease_deadline_and_removes_the_backup(tmp_path):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "lease-shared")
+    try:
+        with pytest.raises(hr.ResolveError) as err:
+            _resolve(conn, path, cid, "replace-with-incoming", lease_wait_sec=0.3)
+    finally:
+        _release(holder)
+    assert (err.value.code, err.value.rc) == ("database_busy", 1)
+    assert _bar(conn) == OLD and _backups(path) == []
+
+
+def test_the_backup_is_taken_before_the_guard_and_lease_and_the_guard_comes_first(tmp_path):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    other = connect(path)
+    seen = {}
+
+    def hook(name):
+        if name == "after_backup":
+            with history_shared_lease(other, wait_sec=0.0):      # 控えの後も lease は空いている
+                seen["lease_free"] = True
+            with deploy_guard(path.parent / "plugins", exclusive=True,
+                              deadline=time.monotonic() + 0.2):  # guard も持っていない
+                seen["guard_free"] = True
+        if name == "after_guard":
+            with history_shared_lease(other, wait_sec=0.0):
+                seen["lease_free_in_guard"] = True
+    _resolve(conn, path, cid, "replace-with-incoming", hook=hook)
+    assert seen == {"lease_free": True, "guard_free": True, "lease_free_in_guard": True}
+
+
+class _WritingBackupConn(GuardedConnection):
+    """複製の直前に別の接続から足を書き込む (動いている DB の再現)。"""
+    writer_path = None
+
+    def backup(self, target, **kw):
+        other = sqlite3.connect(self.writer_path)
+        other.execute("INSERT INTO ohlcv_history (symbol, interval, bar_time, open, high, low, "
+                      "close, volume, source) VALUES ('EURUSD','15m',?,1,1,1,1,1,'mt5')",
+                      (BAR,))
+        other.commit()
+        other.close()
+        return super().backup(target, **kw)
+
+
+def test_the_backup_count_matches_while_another_connection_keeps_writing(tmp_path):
+    path = tmp_path / "t.db"
+    _WritingBackupConn.writer_path = path
+    conn = connect(path, factory=_WritingBackupConn)
+    init_db(conn)
+    conn.execute("INSERT INTO ohlcv_history (symbol, interval, bar_time, open, high, low, close, "
+                 "volume, source, spread) VALUES ('USDJPY','15m',?,?,?,?,?,?,'mt5',?)", (BAR, *OLD))
+    conn.commit()
+    cid = _conflict(conn)
+    done = _resolve(conn, path, cid, "replace-with-incoming")
+    assert done.state == "replaced" and not conn.in_transaction
+
+
+def test_the_backup_while_writing_across_processes_never_disagrees_on_counts(tmp_path):
+    conn, path = _db(tmp_path)
+    writer = subprocess.Popen(
+        [sys.executable, "-c", textwrap.dedent("""
+            import sqlite3, sys
+            db = sqlite3.connect(sys.argv[1], timeout=30)
+            i = 0
+            print("go", flush=True)
+            while True:
+                i += 1
+                db.execute("INSERT OR IGNORE INTO ohlcv_history (symbol, interval, bar_time, open, "
+                           "high, low, close, volume, source) VALUES ('EURUSD','15m',?,1,1,1,1,1,"
+                           "'mt5')", (f"2026-01-01T00:00:{i % 60:02d}+00:00-{i}",))
+                db.commit()
+        """), str(path)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert writer.stdout.readline().strip() == "go"
+        cid = _conflict(conn)
+        done = _resolve(conn, path, cid, "replace-with-incoming")
+        assert done.state == "replaced"
+    finally:
+        writer.kill()
+        writer.wait()
+
+
+@pytest.mark.parametrize("kind", ["journal", "deploy_op"])
+def test_replace_is_refused_while_an_unfinished_switch_or_deploy_op_remains(tmp_path, kind):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    if kind == "journal":
+        op = plugin_switch_journal.insert(
+            conn, kind="approve", approval_id=7, name="stuck", old_kind="absent",
+            old_target=None, temp_path="t1", new_target="n1", switch_required=True,
+            actor="test", now=NOW)
+    else:
+        op = plugin_deploy_ops.insert_intent(
+            conn, op_kind="retire_plain", name="stuck", from_kind="plain", to_kind="retired",
+            from_target=None, to_target=None, retired_path="r1", subject_content_hash=None,
+            subject_artifact_hash=None, target_content_hash=None, target_artifact_hash=None,
+            approval_id=None, revoke=False, revoke_row_id=None, force=False, actor="test",
+            now=NOW)
+    with pytest.raises(hr.ResolveError) as err:
+        _resolve(conn, path, cid, "replace-with-incoming")
+    assert (err.value.code, err.value.rc) == ("deploy_unfinished", 1)
+    assert _bar(conn) == OLD and _row(conn, cid)["state"] == "open" and _backups(path) == []
+    # 再開が完走して終端に入れば通る
+    if kind == "journal":
+        plugin_switch_journal.set_phase(conn, op, "decided", now=NOW)
+    else:
+        plugin_deploy_ops.set_phase(conn, op, "done", now=NOW)
+    assert _resolve(conn, path, cid, "replace-with-incoming").state == "replaced"
+    assert _bar(conn) == NEW
+
+
+def test_keep_existing_waits_for_the_lease_but_needs_no_guard_or_backup(tmp_path):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "guard-exclusive")
+    try:
+        done = _resolve(conn, path, cid, "keep-existing", guard_wait_sec=0.0)
+    finally:
+        _release(holder)
+    assert done.state == "kept" and _backups(path) == []
+    other = _conflict(conn, bar="2026-11-03T14:00:00+00:00")
+    holder = _hold(tmp_path, "lease-shared")
+    try:
+        with pytest.raises(hr.ResolveError) as err:
+            _resolve(conn, path, other, "keep-existing", lease_wait_sec=0.3)
+    finally:
+        _release(holder)
+    assert err.value.code == "database_busy"

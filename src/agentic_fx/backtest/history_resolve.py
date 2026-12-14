@@ -1,11 +1,14 @@
-"""履歴の衝突記録の人による解決 (停止中の local 操作)。
+"""履歴の衝突記録の人による解決 (local 操作)。
 
 `keep_existing` は既存値を維持する判断を記録するだけで、履歴も epoch も変えない。
-`replace_with_incoming` は衝突の incoming 値で既存の足を置き換える。daemon 停止中 (呼出し側が
-instance lock を保持) に限り、backup を取り、epoch と既存値の digest を照合 (CAS) し、
-履歴の変更・revision の追記・解決の監査を 1 つの transaction で確定する。
-置換は global epoch を変えるため、旧 epoch に結びついた pending の承認・rollback は
-照合不一致になり得る (売買・配備は自動では止まらない)。
+`replace_with_incoming` は衝突の incoming 値で既存の足を置き換える。控え (backup) を、
+lease も配備 guard も持たずに 1 つの読取り transaction の中で取り、次に配備 guard を排他で
+(未完の切替・配備 op があれば断る)、続いて履歴 lease を取って、epoch と既存値の digest を
+照合 (CAS) し、履歴の変更・revision の追記・解決の監査を 1 つの transaction で確定する。
+控えは置換の直前の復元点ではない (控えの後に入った足は含まない)。戻す元の値は衝突記録の
+`existing_json` にある。
+配備 guard を排他で持つ間は、承認・rollback などの配備操作は照合から確定まで割り込まない。
+旧 epoch に結びついた pending の承認・rollback は、置換の後は照合不一致になる。
 live 比較由来の記録は置換できない。incoming への置換は、その衝突が検査を通過した MT5 取得 (sync) で
 最後に観測されたと証明できる (`bridge_verified_run_id` が同 source・足幅の同期 run を指す) ときだけ許す。
 証明のない記録 (手動 import・旧い記録・未検証の再観測) は拒否し、keep は許す。理由 (自由文) は人間専用でログ・event へ出さない。
@@ -15,6 +18,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,9 +90,15 @@ def _row(conn, conflict_id: int) -> sqlite3.Row:
     return row
 
 
+GUARD_WAIT_SEC = 600.0
+LEASE_WAIT_SEC = 600.0
+
+
 def resolve(conn: sqlite3.Connection, db_path: Path, *, conflict_id: int, action: str,
-            reason: str | None, now: datetime | None = None, hook=None) -> Resolved:
-    """`conn` は instance lock 保持下の接続 (transaction の外)。"""
+            reason: str | None, now: datetime | None = None, hook=None,
+            root: Path | None = None, guard_wait_sec: float = GUARD_WAIT_SEC,
+            lease_wait_sec: float = LEASE_WAIT_SEC) -> Resolved:
+    """`conn` は transaction の外の接続。`root` は plugins の置き場 (既定は DB の 2 つ上)。"""
     if action not in ACTIONS:
         raise ResolveError("action_invalid", 2)
     text = _clean_reason(reason)
@@ -97,14 +107,15 @@ def resolve(conn: sqlite3.Connection, db_path: Path, *, conflict_id: int, action
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
     first = _row(conn, conflict_id)
     if action == "keep-existing":
-        return _keep(conn, first, text, stamp)
-    return _replace(conn, db_path, first, text, stamp, hook)
+        return _keep(conn, first, text, stamp, lease_wait_sec)
+    return _replace(conn, db_path, first, text, stamp, hook,
+                    root or db_path.parent.parent, guard_wait_sec, lease_wait_sec)
 
 
-def _keep(conn, first, reason: str, stamp: str) -> Resolved:
+def _keep(conn, first, reason: str, stamp: str, lease_wait_sec: float) -> Resolved:
     conflict_id = first["id"]
     try:
-        with history_mutation_lease(conn):
+        with history_mutation_lease(conn, wait_sec=lease_wait_sec):
             conn.execute("BEGIN IMMEDIATE")
             try:
                 row = _row(conn, conflict_id)
@@ -127,7 +138,78 @@ def _keep(conn, first, reason: str, stamp: str) -> Resolved:
     return Resolved(conflict_id, "keep-existing", "kept", True)
 
 
-def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook) -> Resolved:
+def _deploy_unfinished(conn) -> bool:
+    """途中で止まった切替 journal か配備 op が残っているか。"""
+    from agentic_fx.store import plugin_deploy_ops, plugin_switch_journal
+    return bool(plugin_switch_journal.list_non_terminal(conn)
+                or plugin_deploy_ops.list_open(conn))
+
+
+def _write_replace(conn, conflict_id: int, reason: str, stamp: str, hook):
+    """lease と配備 guard を持った状態で、今ある検査と書込みを 1 つの transaction で行う。"""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _row(conn, conflict_id)
+        if row["state"] not in ("open", "kept"):
+            raise ResolveError("conflict_closed")
+        if not _bridge_verified(conn, row):
+            raise ResolveError("replace_refused_unverified", hint=UNVERIFIED_HINT)
+        epoch_before = history_epoch(conn)
+        if row["history_epoch"] != epoch_before:
+            raise ResolveError("epoch_changed")
+        current = conn.execute(
+            "SELECT open, high, low, close, volume, spread FROM ohlcv_history "
+            "WHERE symbol=? AND interval=? AND source=? AND bar_time=?",
+            (row["symbol"], row["interval"], row["source"], row["bar_time"])
+        ).fetchone()
+        if current is None:
+            raise ResolveError("history_row_missing")
+        _json, current_digest = history_conflicts.canonical_values(tuple(current))
+        if current_digest != row["existing_digest"]:
+            raise ResolveError("existing_changed")
+        incoming = json.loads(row["incoming_json"])
+        values = tuple(incoming[name] for name in _VALUE_COLUMNS)
+        cur = conn.execute(
+            "INSERT INTO history_revisions (kind, source, interval, symbol, bar_time, "
+            "history_epoch, conflict_id, actor, created_at, reason_ref) "
+            "VALUES ('replace_with_incoming',?,?,?,?,?,?,?,?,?)",
+            (row["source"], row["interval"], row["symbol"], row["bar_time"],
+             epoch_before, conflict_id, ACTOR, stamp, reason))
+        revision_id = int(cur.lastrowid)
+        if hook is not None:
+            hook("after_revision")
+        updated = conn.execute(
+            "UPDATE ohlcv_history SET open=?, high=?, low=?, close=?, volume=?, "
+            "spread=? WHERE symbol=? AND interval=? AND source=? AND bar_time=?",
+            (*values, row["symbol"], row["interval"], row["source"], row["bar_time"]))
+        if updated.rowcount != 1:
+            raise ResolveError("history_update_failed")
+        conn.execute(
+            "UPDATE history_conflicts SET state='replaced', resolved_at=?, "
+            "resolved_by=?, resolution_action='replace_with_incoming', reason_ref=?, "
+            "revision_id=? WHERE id=?", (stamp, ACTOR, reason, str(revision_id),
+                                         conflict_id))
+        conn.execute(
+            "UPDATE history_conflicts SET state='superseded', resolved_at=?, "
+            "resolved_by=?, resolution_action='supersede', revision_id=? "
+            "WHERE source=? AND interval=? AND symbol=? AND bar_time=? AND id<>? "
+            "AND state='open'", (stamp, ACTOR, str(revision_id), row["source"],
+                                  row["interval"], row["symbol"], row["bar_time"],
+                                  conflict_id))
+        if hook is not None:
+            hook("before_commit")
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    epoch_after = history_epoch(conn)
+    return revision_id, epoch_before, epoch_after
+
+
+def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook, root: Path,
+             guard_wait_sec: float, lease_wait_sec: float) -> Resolved:
+    from agentic_fx.plugin.switch import PluginBusyError, deploy_guard
     conflict_id = first["id"]
     if "live_compare" in (first["origin"], first["last_origin"]):
         raise ResolveError("replace_refused_live_compare")
@@ -137,75 +219,34 @@ def _replace(conn, db_path: Path, first, reason: str, stamp: str, hook) -> Resol
         raise ResolveError("replace_refused_unverified", hint=UNVERIFIED_HINT)
     if shutil.disk_usage(db_path.parent).free < db_path.stat().st_size * 2:
         raise ResolveError("insufficient_free_space")
+    backup = db_path.with_name(
+        f"{db_path.name}.bak-history-replace-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+        f"-{conflict_id}")
     try:
-        with history_mutation_lease(conn):
-            backup = db_path.with_name(
-                f"{db_path.name}.bak-history-replace-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
-                f"-{conflict_id}")
-            try:
-                time_repair._backup_database(conn, backup)
-            except Exception as exc:
-                raise ResolveError("backup_failed") from exc
-            if hook is not None:
-                hook("after_backup")
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = _row(conn, conflict_id)
-                if row["state"] not in ("open", "kept"):
-                    raise ResolveError("conflict_closed")
-                if not _bridge_verified(conn, row):
-                    raise ResolveError("replace_refused_unverified", hint=UNVERIFIED_HINT)
-                epoch_before = history_epoch(conn)
-                if row["history_epoch"] != epoch_before:
-                    raise ResolveError("epoch_changed")
-                current = conn.execute(
-                    "SELECT open, high, low, close, volume, spread FROM ohlcv_history "
-                    "WHERE symbol=? AND interval=? AND source=? AND bar_time=?",
-                    (row["symbol"], row["interval"], row["source"], row["bar_time"])
-                ).fetchone()
-                if current is None:
-                    raise ResolveError("history_row_missing")
-                _json, current_digest = history_conflicts.canonical_values(tuple(current))
-                if current_digest != row["existing_digest"]:
-                    raise ResolveError("existing_changed")
-                incoming = json.loads(row["incoming_json"])
-                values = tuple(incoming[name] for name in _VALUE_COLUMNS)
-                cur = conn.execute(
-                    "INSERT INTO history_revisions (kind, source, interval, symbol, bar_time, "
-                    "history_epoch, conflict_id, actor, created_at, reason_ref) "
-                    "VALUES ('replace_with_incoming',?,?,?,?,?,?,?,?,?)",
-                    (row["source"], row["interval"], row["symbol"], row["bar_time"],
-                     epoch_before, conflict_id, ACTOR, stamp, reason))
-                revision_id = int(cur.lastrowid)
+        time_repair._backup_database(conn, backup)
+    except Exception as exc:
+        backup.unlink(missing_ok=True)
+        raise ResolveError("backup_failed") from exc
+    if hook is not None:
+        hook("after_backup")
+    try:
+        try:
+            with deploy_guard(root / "plugins", exclusive=True,
+                              deadline=time.monotonic() + guard_wait_sec):
                 if hook is not None:
-                    hook("after_revision")
-                updated = conn.execute(
-                    "UPDATE ohlcv_history SET open=?, high=?, low=?, close=?, volume=?, "
-                    "spread=? WHERE symbol=? AND interval=? AND source=? AND bar_time=?",
-                    (*values, row["symbol"], row["interval"], row["source"], row["bar_time"]))
-                if updated.rowcount != 1:
-                    raise ResolveError("history_update_failed")
-                conn.execute(
-                    "UPDATE history_conflicts SET state='replaced', resolved_at=?, "
-                    "resolved_by=?, resolution_action='replace_with_incoming', reason_ref=?, "
-                    "revision_id=? WHERE id=?", (stamp, ACTOR, reason, str(revision_id),
-                                                 conflict_id))
-                conn.execute(
-                    "UPDATE history_conflicts SET state='superseded', resolved_at=?, "
-                    "resolved_by=?, resolution_action='supersede', revision_id=? "
-                    "WHERE source=? AND interval=? AND symbol=? AND bar_time=? AND id<>? "
-                    "AND state='open'", (stamp, ACTOR, str(revision_id), row["source"],
-                                          row["interval"], row["symbol"], row["bar_time"],
-                                          conflict_id))
-                if hook is not None:
-                    hook("before_commit")
-                conn.commit()
-            except BaseException:
-                if conn.in_transaction:
-                    conn.rollback()
-                raise
-            epoch_after = history_epoch(conn)
-    except HistoryLeaseBusy as exc:
-        raise ResolveError("database_busy") from exc
+                    hook("after_guard")
+                if _deploy_unfinished(conn):
+                    raise ResolveError("deploy_unfinished")
+                with history_mutation_lease(conn, wait_sec=lease_wait_sec):
+                    revision_id, epoch_before, epoch_after = _write_replace(
+                        conn, conflict_id, reason, stamp, hook)
+        except PluginBusyError as exc:
+            raise ResolveError("deploy_busy") from exc
+        except HistoryLeaseBusy as exc:
+            raise ResolveError("database_busy") from exc
+    except ResolveError as exc:
+        if exc.code in ("deploy_busy", "deploy_unfinished", "database_busy"):
+            backup.unlink(missing_ok=True)
+        raise
     return Resolved(conflict_id, "replace-with-incoming", "replaced", True, revision_id,
                     str(backup), epoch_before, epoch_after)
