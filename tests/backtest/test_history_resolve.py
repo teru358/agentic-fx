@@ -578,3 +578,29 @@ def test_keep_existing_waits_for_the_lease_but_needs_no_guard_or_backup(tmp_path
     finally:
         _release(holder)
     assert err.value.code == "database_busy"
+
+
+def test_keep_existing_waits_for_a_review_holding_the_lease_then_proceeds(tmp_path):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    holder = _hold(tmp_path, "lease-shared")
+    try:
+        thread, box = _resolve_in_thread_keep(conn, path, cid)
+        thread.join(0.8)
+        assert thread.is_alive()
+        _release(holder)
+        thread.join(30)
+    finally:
+        holder.kill()
+    assert box["done"].state == "kept"
+
+
+def _resolve_in_thread_keep(conn, path, cid):
+    box = {}
+
+    def run():
+        box["done"] = _resolve(conn, path, cid, "keep-existing", lease_wait_sec=60.0)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, box
