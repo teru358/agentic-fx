@@ -237,7 +237,7 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.MARKET, Lane.LOCAL, "history import", "afx history import …", Label.CHANGE,
             "履歴データを取り込む", "backtest/cli.py", condition="daemon 停止中のみ", exposed=True),
     _record(Group.MARKET, Lane.LOCAL, "history sync",
-            "afx history sync [--rescan-holdout] [--until-done]", Label.CHANGE,
+            "afx history sync [--rescan-holdout] [--until-done] [--day <日> ...] [--symbol <銘柄>]", Label.CHANGE,
             "履歴を同期する", "backtest/history_sync_cli.py",
             condition="daemon 停止中のみ", exposed=True),
     _record(Group.MARKET, Lane.LOCAL, "history gaps list", "afx history gaps list", Label.READ,

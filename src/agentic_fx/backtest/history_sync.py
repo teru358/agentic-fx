@@ -8,15 +8,20 @@
 1 回の同期 (subrun) は、系列ごとの recent 操作 1 本 (後ろ窓 + 検査尾) と、queue の古い gap
 (UTC 日ごとの独立操作、全系列合計 32 日窓まで) からなる。`until_done` は上限付きの subrun を
 連続させ、due の gap 取得が尽きる・失敗・進捗なしのいずれかで止まる。
+
+`days` を渡すと日を指定した照合になる。指定した完了済みの UTC 日だけを、系列ごとに gap と同じ
+操作 (検査尾つき・遮断あり、再開点は `day:<日>`) で取り直す。recent と gap の取得、cursor・gap の
+試行回数・系列状態の失敗記録は動かさず、最後の DB の読み直しだけは全範囲・全銘柄を見る。
 """
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
-from typing import Callable
+from typing import Callable, Sequence
 
 from agentic_fx.backtest import history_sync_plan as plan
 from agentic_fx.backtest.dataset import HistoryDataset
@@ -41,6 +46,15 @@ MAX_SUBRUNS = 64
 SUSPECT_MEDIAN_DAYS = 20
 
 RC_COMPLETED_WITH_GAPS = 3
+DAY_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}")
+DAY_OP_PREFIX = "day:"
+REFUSE_DAY_OPTION = "day_option_conflict"
+REFUSE_SYMBOL_WITHOUT_DAY = "symbol_requires_day"
+REFUSE_INVALID_DAY = "invalid_day"
+REFUSE_DAY_BEFORE_HOLDOUT = "day_before_holdout"
+REFUSE_DAY_NOT_FINAL = "day_not_final"
+REFUSE_DAY_CLOSED = "day_market_closed"
+REFUSE_SYMBOL_NOT_TARGET = "symbol_not_target"
 REASON_NOT_APPLICABLE = "not_applicable_eval_source"
 REASON_NO_BRIDGE = "bridge_not_configured"
 REASON_REQUEST_BUDGET = "request_budget"
@@ -64,12 +78,14 @@ REASON_CODES = frozenset({
 
 
 class SyncRefused(Exception):
-    """I/O の前に拒否する。code は固定語、rc は終了コード (引数・前提の不備は 2)。"""
+    """I/O の前に拒否する。code は固定語、rc は終了コード (引数・前提の不備は 2)。
+    detail は利用者が直せる対象 (日・銘柄) の表示用。"""
 
-    def __init__(self, code: str, rc: int):
+    def __init__(self, code: str, rc: int, detail: str | None = None):
         super().__init__(code)
         self.code = code
         self.rc = rc
+        self.detail = detail
 
 
 def preflight(settings) -> None:
@@ -89,6 +105,49 @@ def split_targets(settings) -> tuple[list[str], list[str]]:
             seen.add(symbol)
             references.append(symbol)
     return primary, references
+
+
+def plan_days(settings, now: datetime, *, days: Sequence[str], symbol: str | None = None,
+              rescan: bool = False, until_done: bool = False, is_open=is_market_open
+              ) -> tuple[list[date], list[str]]:
+    """`--day` の指定を、(日付順で重複のない日, 設定順の銘柄) にする。引数と設定と時刻だけで決め、
+    I/O をしない。照合できない指定は `SyncRefused` (rc 2) で、日付の形・holdout の始まりより前・
+    まだ全部は確定していない日・予定の足が 0 の日・対象外の銘柄・併用できない指定のいずれか。"""
+    if not days:
+        if symbol is not None:
+            raise SyncRefused(REFUSE_SYMBOL_WITHOUT_DAY, 2)
+        raise SyncRefused(REFUSE_INVALID_DAY, 2)
+    if rescan or until_done:
+        raise SyncRefused(REFUSE_DAY_OPTION, 2)
+    parsed: set[date] = set()
+    for raw in days:
+        if not DAY_FORMAT.fullmatch(raw):
+            raise SyncRefused(REFUSE_INVALID_DAY, 2)
+        try:
+            parsed.add(date.fromisoformat(raw))
+        except ValueError:
+            raise SyncRefused(REFUSE_INVALID_DAY, 2) from None
+    primary, references = split_targets(settings)
+    targets = [*primary, *references]
+    if symbol is not None and symbol not in targets:
+        raise SyncRefused(REFUSE_SYMBOL_NOT_TARGET, 2, symbol)
+    dataset = settings.backtest.dataset()
+    now = now.astimezone(timezone.utc)
+    boundary = in_sample_until(now, settings.backtest.holdout_months,
+                               base_interval=dataset.base_interval)
+    limit = plan.effective_end(
+        now, now, grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
+        width=dataset.width)
+    ordered = sorted(parsed)
+    for day in ordered:
+        day0 = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        if day0 < boundary:
+            raise SyncRefused(REFUSE_DAY_BEFORE_HOLDOUT, 2, day.isoformat())
+        if day0 + timedelta(days=1) > limit:
+            raise SyncRefused(REFUSE_DAY_NOT_FINAL, 2, day.isoformat())
+        if not _open_slot_count(day, dataset.width, is_open):
+            raise SyncRefused(REFUSE_DAY_CLOSED, 2, day.isoformat())
+    return ordered, [s for s in targets if symbol is None or s == symbol]
 
 
 RequestGate = request_layer.RequestGate
@@ -140,6 +199,7 @@ class SyncResult:
     unrecorded_series: int = 0
     required_write_failures: list[str] = field(default_factory=list)
     unprocessed: list[str] = field(default_factory=list)
+    days: list[str] = field(default_factory=list)     # 日を指定した照合のとき、その日
 
     @property
     def inserted(self) -> int:
@@ -286,14 +346,21 @@ def run_sync(conn, settings, *, now: datetime, no_bars: NoBarsList = EMPTY_NO_BA
              sleep: Callable[[float], None] = time.sleep,
              spacing: float = REQUEST_SPACING_SEC, max_subruns: int = MAX_SUBRUNS,
              run_kw: dict | None = None,
-             ready_check: Callable[[], bool] | None = None) -> SyncResult:
+             ready_check: Callable[[], bool] | None = None,
+             days: Sequence[str] | None = None, symbol: str | None = None) -> SyncResult:
     """手動同期を 1 回 (until_done なら複数 subrun) 行う。
 
     呼出し側は preflight 済みで、`history-fetch.lock` を保持した状態であること。`fetch` は bridge への
     1 要求 (URL → 応答 dict)。`now` は固定する T (全範囲・時刻の記録に同じ値を使う)。
     `ready_check` があれば各要求の前に呼び、偽なら `not_ready` でコマンド全体を終える。
     timeout・接続失敗・503・`not_ready` の後は、別の系列・subrun にも進まない (`result.aborted`)。
+    `days` (`YYYY-MM-DD`) があれば日を指定した照合で、`symbol` はその銘柄だけに絞る。
     """
+    day_list: list[date] | None = None
+    day_symbols: list[str] = []
+    if days is not None:
+        day_list, day_symbols = plan_days(settings, now, days=days, symbol=symbol,
+                                          rescan=rescan, until_done=until_done, is_open=is_open)
     primary, references = split_targets(settings)
     targets = [*primary, *references]
     dataset = settings.backtest.dataset()
@@ -310,23 +377,30 @@ def run_sync(conn, settings, *, now: datetime, no_bars: NoBarsList = EMPTY_NO_BA
     tail_k = inspection_tail_bars(int(width.total_seconds()))
     run_id = run_id or uuid.uuid4().hex
     result = SyncResult(run_id, "running", RC_OK, now, boundary, limit)
+    if day_list is not None:
+        result.days = [d.isoformat() for d in day_list]
     state = _Run(conn=conn, settings=settings, dataset=dataset, width=width, grace=grace,
                  lookback=lookback, base_url=base_url, now=now, boundary=boundary,
                  limit=limit, gate=gate, tail_k=tail_k, run_id=run_id, no_bars=no_bars,
                  is_open=is_open, primary=primary, references=references, targets=targets,
-                 sleep=sleep, result=result, run_kw=run_kw or {})
+                 sleep=sleep, result=result, run_kw=run_kw or {}, day_mode=day_list is not None)
     state.open_run(owner)
     try:
-        state.prepare(rescan)
-        state.recent_phase()
-        state.reconcile()
-        subrun = 1
-        state.gap_phase()
-        while until_done and subrun < max_subruns and state.can_continue():
-            subrun += 1
-            if state.gap_phase() == 0:
-                break
-        result.subruns = subrun
+        if day_list is not None:
+            state.day_phase(day_list, day_symbols)
+            state.reconcile()
+            result.subruns = 1
+        else:
+            state.prepare(rescan)
+            state.recent_phase()
+            state.reconcile()
+            subrun = 1
+            state.gap_phase()
+            while until_done and subrun < max_subruns and state.can_continue():
+                subrun += 1
+                if state.gap_phase() == 0:
+                    break
+            result.subruns = subrun
         state.finalize()
     except BaseException:
         state.abort()
@@ -578,7 +652,7 @@ class _Run:
                 store.advance_cursor(c, SOURCE, interval, op.symbol,
                                      last_processed_e=advance_to, run_id=self.run_id,
                                      now=self.now)
-            elif failed:
+            elif failed and not self.day_mode:
                 store.record_series_failure(c, SOURCE, interval, op.symbol,
                                             error_code=op.reason or op.status,
                                             run_id=self.run_id, now=self.now)
@@ -642,6 +716,24 @@ class _Run:
             store.observe_gap(c, source=SOURCE, interval=interval, symbol=symbol,
                               day_utc=day, kind="unprocessed", missing_count=None,
                               detail={"ranges": ranges}, run_id=self.run_id, now=self.now)
+
+    # -- 日を指定した照合 --
+    def day_phase(self, days: list[date], symbols: list[str]) -> None:
+        """日付順・銘柄順に、指定した日だけを取り直す。bridge への要求を打ち切ったら残りへ進まない。"""
+        for day in days:
+            day0 = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+            for symbol in symbols:
+                if self.gate.aborted:
+                    return
+                op = self._run_op(operation="gap", symbol=symbol, range_kind="day", start=day0,
+                                  end=day0 + timedelta(days=1), day=day.isoformat(),
+                                  window_cap=None, op_key=f"{DAY_OP_PREFIX}{day.isoformat()}")
+                if op.status == "deferred" and op.resume_action is None:
+                    self.result.ops.append(op)
+                    if op.reason not in self.result.deferred_reasons:
+                        self.result.deferred_reasons.append(op.reason)
+                else:
+                    self._after_op(op, advance_to=None)
 
     # -- 古い gap --
     def can_continue(self) -> bool:
@@ -892,6 +984,8 @@ def render(result: SyncResult, dataset: HistoryDataset, *, until_done: bool) -> 
     lines = [f"history sync: dataset={dataset.source}/{dataset.base_interval} "
              f"T={result.t.isoformat()} B={result.b.isoformat()} E={result.e.isoformat()} "
              f"requests={result.requests} subruns={result.subruns}"]
+    if result.days:
+        lines.append("days=" + ",".join(result.days))
     shown_deferred = 0
     omitted_deferred = 0
     for op in result.ops:

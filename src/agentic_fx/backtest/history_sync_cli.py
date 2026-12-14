@@ -161,6 +161,11 @@ def register(history_sub, surface_kw) -> None:
                       help="現在の holdout を再検査して gap queue を作り直す (取得範囲は広げない)")
     sync.add_argument("--until-done", action="store_true", dest="until_done",
                       help="due の gap 取得が尽きる・失敗・進捗なしまで、上限付きの回を続ける")
+    sync.add_argument("--day", action="append", dest="days", metavar="YYYY-MM-DD",
+                      help="その UTC 日だけを bridge と照合し直す (繰り返せる。holdout の始まり以後の、"
+                           "全部確定した日のみ)")
+    sync.add_argument("--symbol", dest="symbol",
+                      help="--day の照合を、この銘柄だけにする (省けば全銘柄)")
 
     gaps = history_sub.add_parser("gaps", **surface_kw("history gaps"))
     gaps_sub = gaps.add_subparsers(dest="gaps_command", required=True)
@@ -305,11 +310,18 @@ def _conflicts_show(conn, conflict_id: int) -> int:
 # ---- 変更 ---------------------------------------------------------------------
 
 def run_sync_command(args: argparse.Namespace, root: Path, settings) -> int:
-    """preflight は I/O の前 (lock も取らない)。以降は fetch lock を取ってから DB を開く。"""
+    """preflight と `--day` の検査は I/O の前 (lock も DB も開かない)。以降は fetch lock を取ってから
+    DB を開く。"""
+    days = getattr(args, "days", None)
+    symbol = getattr(args, "symbol", None)
     try:
         history_sync.preflight(settings)
+        if days or symbol:
+            history_sync.plan_days(settings, _utc_now(), days=days or [], symbol=symbol,
+                                   rescan=args.rescan_holdout, until_done=args.until_done)
     except history_sync.SyncRefused as exc:
-        print(f"{exc.code}: 同期できません", file=sys.stderr)
+        print(f"{exc.code}: 同期できません" + (f" ({exc.detail})" if exc.detail else ""),
+              file=sys.stderr)
         return exc.rc
     try:
         no_bars = load_no_bars(root / NO_BARS_RELPATH)
@@ -330,8 +342,8 @@ def run_sync_command(args: argparse.Namespace, root: Path, settings) -> int:
             return 1
         result = history_sync.run_sync(
             db.conn, settings, now=_utc_now(), no_bars=no_bars, rescan=args.rescan_holdout,
-            until_done=args.until_done, ready_check=ready_check,
-            run_kw=dict(history_import.MANUAL_WRITE_KW))
+            until_done=args.until_done, ready_check=ready_check, days=days or None,
+            symbol=symbol, run_kw=dict(history_import.MANUAL_WRITE_KW))
         for line in history_sync.render(result, settings.backtest.dataset(),
                                         until_done=args.until_done):
             print(line)

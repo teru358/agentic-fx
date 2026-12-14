@@ -89,7 +89,7 @@ EXPECTED = (
     ('news enable', G.MARKET, "LOCAL", 'afx news enable <name>', None, "CHANGE", False, False, None, None, False, '次の収集周期で反映'),
     ('news disable', G.MARKET, "LOCAL", 'afx news disable <name>', None, "CHANGE", False, False, None, None, False, '次の収集周期で反映'),
     ('history import', G.MARKET, "LOCAL", 'afx history import …', None, "CHANGE", False, False, None, None, False, 'daemon 停止中のみ'),
-    ('history sync', G.MARKET, "LOCAL", 'afx history sync [--rescan-holdout] [--until-done]', None, "CHANGE", False, False, None, None, False, 'daemon 停止中のみ'),
+    ('history sync', G.MARKET, "LOCAL", 'afx history sync [--rescan-holdout] [--until-done] [--day <日> ...] [--symbol <銘柄>]', None, "CHANGE", False, False, None, None, False, 'daemon 停止中のみ'),
     ('history gaps list', G.MARKET, "LOCAL", 'afx history gaps list', None, "READ", False, False, None, None, False, None),
     ('history conflicts list', G.MARKET, "LOCAL", 'afx history conflicts list [--state <s>]', None, "READ", False, False, None, None, False, None),
     ('history conflicts show', G.MARKET, "LOCAL", 'afx history conflicts show <id>', None, "READ", False, False, None, None, False, None),
