@@ -1,0 +1,27 @@
+---
+id: history-sync-tail-short-session
+title: 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない
+status: 設計待ち
+priority: 低
+kind: 不具合
+opened: 2026-12-15
+closed: null
+related: [rd-b10-history-auto-sync]
+---
+# [history-sync-tail-short-session] 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない
+
+**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+
+## 現象
+
+照合の前に直前 2〜3 開場時間の既存の足 24 本を求めるが、開場時間の暦は CFD の短縮取引と毎日の休止を開場と数える。2026-11-26・27 の短縮取引のため、JP225・US500・USOIL・XAUUSD の 11-27・11-29・11-30 が inspection_insufficient / tail_exceeds_limit で保留になり、--until-done や --day を繰り返しても進まない。XAUUSD の 11-26 は前日の 23:00 UTC の足が 1 本無いだけで上限 3 時間を 5 分超えて保留。案内は afx history import を勧めるが、取得元にも足が無いので効かない。年末年始の短縮取引でも起こりうる。足の追加は別の経路 (自動取得) で済んでおり、評価は ready のまま。併せて、同期の記録の finished_at が started_at と同じ時刻になり、所要時間 (実測 888 秒) が分からない
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-15: 起票。
