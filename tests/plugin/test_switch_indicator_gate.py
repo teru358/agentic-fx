@@ -604,6 +604,7 @@ def test_approve_does_not_rejudge_a_payload_that_is_not_an_indicator(env, monkey
     payload = _payload(env.conn, approval_id)
     payload["kind"] = "strategy"
     payload["history_guard"] = ready_evidence()
+    payload["replay_rules"] = 2
     env.conn.execute("UPDATE approval_requests SET payload_json=? WHERE id=?",
                      (json.dumps(payload), approval_id))
     env.conn.commit()
