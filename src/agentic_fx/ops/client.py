@@ -1452,6 +1452,12 @@ class Runner:
             if terminal is not None:
                 terminal.close()
 
+    def _get_object(self, path: str, **params) -> dict:
+        data = self._get(path, **params)
+        if not isinstance(data, dict):
+            raise ClientError(RC_FAILED, ctl_home.BAD_REPLY)
+        return data
+
     def _status_for_killswitch(self) -> dict:
         """preflight で読んだ status。無ければ読む (一度使ったら捨てる)。"""
         status, self._preflight_status = self._preflight_status, None
@@ -1940,13 +1946,13 @@ class Runner:
 
     # ---- 対応が要る項目の番号から呼ぶ操作 (parse からは作られない)
     def _op_home_approval(self, approval_id: int, *, terminal: Terminal) -> int:
-        detail = self._get(f"/v1/approvals/{approval_id}")
+        detail = self._get_object(f"/v1/approvals/{approval_id}")
         status = detail.get("status")
-        if status != "pending":
-            if not isinstance(status, str):
-                raise ClientError(RC_FAILED, ctl_home.STATUS_UNKNOWN)
-            self.say(f"{ctl_home.ALREADY_DONE} (状態: {display_text(status)})")
+        if status in ctl_home.DECIDED:
+            self.say(f"{ctl_home.ALREADY_DONE} (状態: {status})")
             return RC_OK
+        if status != "pending":
+            raise ClientError(RC_FAILED, ctl_home.STATUS_UNKNOWN)
         self.say(format_approval_detail(detail))
         answer = terminal.ask("承認は a / 却下は r / 戻るは Enter: ")
         if answer == "a":
@@ -1971,7 +1977,7 @@ class Runner:
         return self._send_data_resume(shown.acknowledge)
 
     def _resume_is_unchanged(self, shown: ctl_home.Resume) -> bool:
-        status = self._get("/v1/status")
+        status = self._get_object("/v1/status")
         if ctl_home.resume_of(status) == shown:
             return True
         self.say(ctl_home.why_not_sent(status.get("data")))
@@ -2188,7 +2194,7 @@ def _show_home(runner: Runner) -> tuple[ctl_home.Item, ...]:
     for path, params in (("/v1/status", {}),
                          ("/v1/approvals", {"status": "pending", "limit": ctl_home.FETCH_LIMIT})):
         try:
-            replies.append(runner._get(path, **params))
+            replies.append(runner._get_object(path, **params))
         except ClientError as err:
             if err.rc == RC_UNREACHABLE:
                 runner.warn(f"afx ctl: {err.message}")

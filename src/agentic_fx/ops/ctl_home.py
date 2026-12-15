@@ -10,7 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from agentic_fx.cli_surface import CTL_HOME_NUMBER_HINT
-from agentic_fx.datafeed.guidance_text import checked_pair, count_of, guidance_lines
+from agentic_fx.datafeed.guidance_text import (
+    checked_pair, contact_lines, count_of, guidance_lines)
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.core.display_time import effective_tz_name
 
@@ -24,7 +25,10 @@ ALREADY_DONE = "すでに対応済みです"
 CHANGED = "停止の状態が変わったので送っていません。一覧を読み直します"
 NO_SUCH_NUMBER = "その番号の項目はありません"
 NOTHING = "対応が要る項目はありません"
+#: 決定が終わった承認の status。これ以外の語は終わったとは言わない。
+DECIDED = ("approved", "rejected", "expired")
 STATUS_UNKNOWN = "承認の状態を確認できません (何も送っていません)"
+BAD_REPLY = "daemon の応答の形が違います"
 DAEMON_HINT = "対応が要る項目は読めていません。daemon が動いているかは `afx status` で分かります"
 
 
@@ -56,8 +60,11 @@ def _rows_of_dicts(value: object) -> bool:
 
 
 def _contacts_readable(feed: dict) -> bool:
+    """接触の行が 1 つも欠けずに表示できるか。欠けた案内のまま再開を選ばせない。"""
     contacts = feed.get("contacts", [])
-    return _rows_of_dicts(contacts) and all(isinstance(c.get("kind"), str) for c in contacts)
+    if not (_rows_of_dicts(contacts) and all(isinstance(c.get("kind"), str) for c in contacts)):
+        return False
+    return all(len(contact_lines({"contacts": [c]})) == 1 for c in contacts)
 
 
 def resume_of(status: dict) -> Resume | None:

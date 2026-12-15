@@ -52,6 +52,10 @@ def test_nothing_to_do_only_when_every_section_was_read():
     (_status(plugin_deploy_ops={"open": [None], "attention": []}), NONE_PENDING, "配備操作"),
     (_status(data={**WAITING, "contacts": [{"kind": []}]}), NONE_PENDING, "価格データ"),
     (_status(data={**WAITING, "contacts": 1}), NONE_PENDING, "価格データ"),
+    (_status(data={**WAITING, "contacts": [{"order_id": "3", "bar_time": "t", "kind": "sl"}]}),
+     NONE_PENDING, "価格データ"),
+    (_status(data={**WAITING, "contacts": [{"order_id": 3, "bar_time": "t", "kind": "new"}]}),
+     NONE_PENDING, "価格データ"),
     (_status(), None, "承認待ち"),
     (_status(), {"open_journals": []}, "承認待ち"),
     (_status(), {"approvals": [{"id": "7"}], "open_journals": []}, "承認待ち"),
@@ -210,6 +214,9 @@ def test_approval_is_shown_once_and_decided(tmp_path, monkeypatch, answers, kind
     ([""], _detail(), ""), (["a", "8"], _detail(), ""), (["r", "n"], _detail(), ""),
     ([], _detail(status="approved"), ctl_home.ALREADY_DONE + " (状態: approved)"),
     ([], _detail(status=None), ""),
+    ([], _detail(status=[]), ""),
+    ([], _detail(status="future"), ""),
+    ([], ["not an object"], ""),
 ])
 def test_approval_sends_nothing_when_cancelled_or_finished(tmp_path, monkeypatch, answers, detail,
                                                            text):
@@ -237,6 +244,13 @@ def test_help_works_while_the_daemon_is_stopped(tmp_path, monkeypatch):
     out, err = daemon.run(tmp_path, "help\n")
     assert "daemon は停止しています" in err and ctl_home.DAEMON_HINT in out
     assert client.render_daily_help() in out and len(daemon.sent) == 1
+
+
+def test_a_reply_that_is_not_an_object_is_named_and_the_session_continues(tmp_path, monkeypatch):
+    daemon = _Daemon(monkeypatch, status=[["x"]], approvals="x")
+    out, _ = daemon.run(tmp_path, "help\n")
+    assert all(name in out for name in ("価格データ", "承認待ち", "配備操作", "kill switch"))
+    assert client.render_daily_help() in out
 
 
 def test_a_failed_approval_read_is_named(tmp_path, monkeypatch):
