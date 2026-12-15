@@ -560,3 +560,58 @@ def test_the_deployed_version_is_replayed_at_the_evaluation_time_and_inside_the_
     assert sorted(c[0] for c in candidate) == ["holdout", "in_sample"]
     assert {c[2] for c in traced_replays} == {eval_now}
     assert all(c[3] for c in traced_replays)
+
+
+def _add_revision(conn):
+    conn.execute(
+        "INSERT INTO history_revisions (kind, source, interval, symbol, bar_time, history_epoch, "
+        "conflict_id, actor, created_at, reason_ref) VALUES ('replace_with_incoming','mt5','5m',"
+        "'USDJPY','2026-11-03T13:45:00+00:00','none',1,'t','2026-11-14T00:00:00+00:00','r')")
+    conn.commit()
+
+
+def test_the_verdict_carries_the_epoch_read_while_the_shared_lease_is_held(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    from agentic_fx.core.history_epoch import history_epoch
+    from agentic_fx.store.history_lease import HistoryLeaseBusy
+    conn, other = _conn(tmp_path), _conn(tmp_path)
+    _add_revision(conn)
+    seen = []
+    real = strategy_gate.history_epoch
+
+    def probe(c):
+        try:
+            with _hold_exclusively(other):
+                seen.append(False)
+        except HistoryLeaseBusy:
+            seen.append(True)
+        return real(c)
+
+    monkeypatch.setattr(strategy_gate, "history_epoch", probe)
+    verdict = _gate(conn, _settings())
+    assert seen == [True]
+    assert verdict.history_epoch == history_epoch(conn) != "none"
+
+
+def test_a_change_after_the_lease_is_released_does_not_alter_the_verdict_epoch(
+        tmp_path, runs, history_guard_fake):
+    from agentic_fx.core.history_epoch import history_epoch
+    conn = _conn(tmp_path)
+    verdict = _gate(conn, _settings())
+    _add_revision(conn)
+    assert verdict.history_epoch == "none" and history_epoch(conn) != "none"
+
+
+def test_no_epoch_is_carried_when_the_lease_is_not_taken_or_not_obtained(
+        tmp_path, monkeypatch, runs, history_guard_fake):
+    from agentic_fx.store import history_lease
+    conn, other = _conn(tmp_path), _conn(tmp_path)
+    settings = _settings()
+    settings.backtest.eval_source = "none"
+    assert _gate(conn, settings).history_epoch is None
+    real = history_lease.history_shared_lease
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.history_lease.history_shared_lease",
+        lambda c: real(c, wait_sec=0.2))
+    with _hold_exclusively(other):
+        assert _gate(conn, _settings()).history_epoch is None

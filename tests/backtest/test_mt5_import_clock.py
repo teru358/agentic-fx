@@ -9,6 +9,7 @@ import pytest
 
 from agentic_fx.backtest import cli, mt5_import
 from agentic_fx.backtest.mt5_import import effective_import_end, import_mt5
+from agentic_fx.datafeed import history_request
 from agentic_fx.entry import main
 from agentic_fx.store import ohlcv
 from tests.backtest.factories import _conn
@@ -266,14 +267,14 @@ def test_cli_rejects_a_nonzero_offset_before_touching_anything(tmp_path, monkeyp
     store.assert_not_called()
 
 
-def _cli_import(tmp_path, monkeypatch, capsys, now, frm, to, fetch):
+def _cli_import(tmp_path, monkeypatch, capsys, now, frm, to, fetch, interval="5m"):
     monkeypatch.chdir(tmp_path)
     _install_settings(tmp_path)
     monkeypatch.setattr(cli, "_utc_now", lambda: now)
     with patch("agentic_fx.backtest.cli.ensure_initialized"), \
-         patch.object(mt5_import, "_default_fetch", side_effect=fetch):
+         patch.object(history_request, "history_fetch", side_effect=fetch):
         rc = main(["history", "import", "--source", "mt5", "--symbol", "USDJPY",
-                   "--interval", "5m", "--from", frm, "--to", to])
+                   "--interval", interval, "--from", frm, "--to", to])
     return rc, capsys.readouterr()
 
 

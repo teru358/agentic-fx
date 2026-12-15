@@ -165,6 +165,9 @@ class Scheduler:
         # 無改変で動く)。"ready" 以外の間、新規判断 mission (cron/signal)・
         # signal maintenance・新規ペーパー約定を止める。
         self.state_fn = state_fn
+        # core_lock の外 (signal maintenance) で読むための口。service が、scheduler の
+        # 接続に触れない読み方へ差し替える。
+        self.unlocked_state_fn = state_fn
         # 指標回避帯の設定と pair ごとの対象通貨。どちらかが None なら limit の
         # 約定抑止は無効 (既存呼び出し元・テストは無改変で動く)。
         self.econ_window = econ_window

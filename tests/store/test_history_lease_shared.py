@@ -189,3 +189,36 @@ def test_a_released_lease_is_not_kept_by_a_child_started_while_it_was_held(tmp_p
     finally:
         child.kill()
         child.wait()
+
+
+def test_an_exclusive_writer_waits_for_a_shared_lease_and_enters_after_release(any_conn):
+    entered = threading.Event()
+
+    def writer():
+        with history_mutation_lease(any_conn, wait_sec=5.0):
+            entered.set()
+
+    with history_shared_lease(any_conn):
+        thread = threading.Thread(target=writer)
+        thread.start()
+        assert not entered.wait(0.3)
+    thread.join(5)
+    assert entered.is_set()
+
+
+def test_an_exclusive_writer_gives_up_after_its_wait(any_conn):
+    with history_shared_lease(any_conn):
+        started = time.monotonic()
+        with pytest.raises(HistoryLeaseBusy):
+            with history_mutation_lease(any_conn, wait_sec=0.3):
+                pytest.fail("the exclusive lease must not be granted")
+        assert 0.25 <= time.monotonic() - started < 3.0
+
+
+def test_an_exclusive_writer_does_not_wait_by_default(any_conn):
+    with history_mutation_lease(any_conn):
+        started = time.monotonic()
+        with pytest.raises(HistoryLeaseBusy):
+            with history_mutation_lease(any_conn):
+                pytest.fail("the exclusive lease must not be granted")
+        assert time.monotonic() - started < 0.2

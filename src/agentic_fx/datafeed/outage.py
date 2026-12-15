@@ -288,6 +288,8 @@ class OutageStateMachine:
 
     @property
     def state(self) -> str:
+        # `self.conn` で読むので core_lock の保持中だけ。lock の外では `state_from` を使う
+        # (書込みの transaction に読取りが混ざると、その書込みが待たずに SQLITE_BUSY になる)。
         # observe() をまだ一度も呼んでいない (行が無い) 場合は既定の
         # 'ready' を返す — この読み出し専用アクセサ自体は行を作らない。
         # 全 gate はこの読み口を見るので、直近の observe が失敗している間は

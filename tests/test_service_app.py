@@ -3456,7 +3456,7 @@ def test_signal_maintenance_callback_integration(tmp_path, monkeypatch):
 
     # scheduler の callback を通じて on_signal_maintenance を呼ぶ
     test_now = datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc)
-    app.scheduler.state_fn = lambda: "ready"
+    app.scheduler.unlocked_state_fn = lambda: "ready"
     app.scheduler.on_signal_maintenance(test_now)
 
     # callback が呼ばれたことと、全引数が渡されたことを確認

@@ -151,7 +151,7 @@ def test_a_recorded_result_shows_the_last_run_the_last_bar_and_the_mismatch_coun
     assert "enabled; last run 2026-11-10 15:00:00 +09:00 (last ok 2026-11-10 15:00:00 +09:00)" in text
     assert ("USDJPY: partial (database_busy) last bar 2026-11-10 14:55:00 +09:00 "
             "inserted=4 held=2") in text
-    assert "既にある足と違う: 3 本" in text
+    assert "既にある足と違う: 3 本" in text and "`afx history sync --day <日>` で取り直して" in text
 
 
 def test_no_mismatch_line_when_nothing_differs(world):
@@ -281,7 +281,7 @@ def test_the_last_run_and_the_last_success_are_shown_separately_in_the_display_z
     assert "status=failed rc=1 run=c3c3c3c3c3c34d4e9111111111111111 trigger=manual error=bridge_unavailable" in last
     assert "started 2026-11-10 14:02:20 +09:00" in last and "requests=3" in last
     assert f"run=a1a1a1a1a1a14b2c8000000000000000 request={REQ_1}" in ok
-    assert "daemon を止めて `afx history sync` を実行" in text
+    assert "`afx history sync` を実行 (daemon は止めなくてよい" in text and "daemon を止めて" not in text
 
 
 def test_series_cursors_gaps_expired_days_and_conflicts_are_counted_for_this_dataset_only(world):
@@ -325,7 +325,8 @@ def test_open_conflicts_are_counted_and_point_to_list_and_show(world):
     assert sync.open_conflicts == 1 and sh.NextAction.LIST_CONFLICTS in sync.next_actions
     text = _text(world)
     assert "open conflicts: 1" in text
-    assert "`afx history conflicts list` / `show <id>`" in text and "置換には daemon の停止が必要" in text
+    assert "`afx history conflicts list` / `show <id>`" in text and "daemon は止めなくてよい" in text
+    assert "daemon の停止が必要" not in text
     conn.execute("UPDATE history_conflicts SET state='kept'")
     conn.commit()
     assert _collect(world).history_sync.open_conflicts == 0
@@ -444,8 +445,11 @@ def test_the_unknown_path_reads_only_the_allowed_tables_and_no_prices_of_conflic
         conn.set_authorizer(None)
     tables = {t for t, _c in seen}
     allowed = {"sqlite_master", "sqlite_schema", "ohlcv_history", "history_sync_runs",
-               "history_sync_series_state", "history_sync_gaps", "history_conflicts", "history_revisions"}
+               "history_sync_series", "history_sync_series_state", "history_sync_gaps",
+               "history_conflicts", "history_revisions"}
     assert tables <= allowed, tables - allowed
+    # 日を指定した照合の見分けに要る列だけ
+    assert {c for t, c in seen if t == "history_sync_series"} <= {"run_id", "range_kind", ""}
     conflict_columns = {c for t, c in seen if t == "history_conflicts"}
     assert conflict_columns <= {"state", "source", "interval", ""}, conflict_columns
     assert not {"existing_json", "incoming_json", "reason_ref"} & {c for _t, c in seen}
@@ -481,27 +485,92 @@ def _stale_running(conn, run_id="aa" * 6 + "4" + "000" + "8" + "0" * 15):
     conn.commit()
 
 
-def test_a_running_row_without_the_instance_lock_is_a_trace_of_a_stop(world):
+def test_a_running_row_without_the_fetch_lock_is_a_trace_of_a_stop(world):
     root, conn = world
     _stale_running(conn)
     observed = _collect(world, lock_state="free").history_sync
     assert observed.state is sh.SyncState.ATTENTION
     assert observed.last_run.status == "interrupted"
-    assert observed.next_actions == (sh.NextAction.STOP_DAEMON_THEN_SYNC,)
+    assert observed.next_actions == (sh.NextAction.RUN_SYNC,)
     assert "history sync: attention" in _text(world, lock_state="free")
 
 
-def test_a_running_row_under_a_held_instance_lock_is_shown_as_running(world):
+def test_a_running_row_under_a_held_fetch_lock_is_shown_as_running(world):
     import fcntl
+    from agentic_fx import status
     root, conn = world
     _stale_running(conn)
     (root / "data").mkdir(exist_ok=True)
-    with open(root / "data" / "instance.lock", "w") as held:
+    with open(root / "data" / "history-fetch.lock", "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        observed = _collect(world).history_sync
-        text = _text(world)
+        state = status.probe_fetch_lock(root)
+        observed = _collect(world, lock_state=state).history_sync
+        text = _text(world, lock_state=state)
+    assert state == "locked" and status.probe_fetch_lock(root) == "free"
     assert observed.state is sh.SyncState.RUNNING and observed.next_actions == ()
     assert "history sync: running (開始 2026-11-10 15:02:20 +09:00)" in text
+
+
+def test_the_fetch_lock_probe_never_creates_the_file_and_a_missing_file_means_nobody_fetches(tmp_path):
+    from agentic_fx import status
+    assert status.probe_fetch_lock(tmp_path) == "free"
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("daemon", [True, False])
+def test_status_tells_a_running_sync_from_a_stopped_one_whether_or_not_the_daemon_runs(
+        world, monkeypatch, daemon):
+    """同期は instance lock を持ち続けないので、daemon の有無に左右されない。"""
+    import fcntl
+    from agentic_fx import status
+    root, conn = world
+    _stale_running(conn)
+    monkeypatch.setattr(status, "_settings_text", lambda _root: ("ok", ""))
+    monkeypatch.setattr(status, "_parse_settings", lambda s, _raw: (s, _settings_with_reference()))
+
+    def text():
+        if daemon:
+            return "\n".join(status._locked_history(root, NOW)[1])
+        seen = {}
+        real = sh.collect
+        monkeypatch.setattr(sh, "collect", lambda *a, **kw: seen.setdefault("h", real(*a, **kw)))
+        status.collect_status(root, instance="free", now=NOW)
+        monkeypatch.setattr(sh, "collect", real)
+        return "\n".join(sh.render(seen["h"], "Asia/Tokyo"))
+    assert "history sync: attention" in text() and "status=interrupted" in text()
+    with open(root / "data" / "history-fetch.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert "history sync: running" in text()
+
+
+def _day_run(conn, run_id, **kw):
+    _run(conn, run_id, **kw)
+    sync_store.insert_series(
+        conn, run_id=run_id, op_seq=1, operation="gap", symbol="USDJPY",
+        range_kind=sync_store.DAY_RANGE_KIND, range_start=NOW - timedelta(days=8),
+        range_end=NOW - timedelta(days=7), day_utc="2026-11-02", started_at=NOW)
+    conn.commit()
+
+
+def test_a_day_run_never_stands_in_for_the_normal_sync(world):
+    """1 日だけの照合が成功しても、通常の同期の失敗と再実行の案内は消えない。"""
+    root, conn = world
+    normal, day = "dd" * 6 + "4" + "333" + "8" + "3" * 15, "ee" * 6 + "4" + "444" + "8" + "4" * 15
+    _run(conn, normal, status="failed", rc=1, failure="timeout", started=NOW - timedelta(days=3))
+    _day_run(conn, day, started=NOW - timedelta(hours=1))
+    observed = _collect(world).history_sync
+    text = _text(world)
+    assert observed.state is sh.SyncState.ATTENTION
+    assert observed.last_run.status == "failed" and observed.last_success is None
+    assert observed.last_day_run.status == "ok"
+    assert sh.NextAction.RUN_SYNC in observed.next_actions
+    assert "last --day run: status=ok" in text and "last success: none" in text
+
+
+def test_only_day_runs_means_the_normal_sync_has_never_run(world):
+    root, conn = world
+    _day_run(conn, "ee" * 6 + "4" + "444" + "8" + "4" * 15)
+    assert _collect(world).history_sync.state is sh.SyncState.NEVER_RUN
 
 
 def test_open_gaps_are_counted_by_the_same_conditions_as_the_lists(world):
@@ -602,6 +671,7 @@ def test_a_recorded_reference_round_shows_the_runs_the_symbols_and_the_ending_re
     assert ("JP225: partial (timeout) last bar 2026-11-10 13:30:00 +09:00 inserted=4 "
             "reviewed to 2026-11-05") in text
     assert "既にある足と違う: 2 本 (2026-11-09" in text
+    assert "`afx history sync --day 2026-11-09 --symbol JP225` で取り直して照合・記録できます" in text
 
 
 def test_a_disabled_or_out_of_scope_reference_fetch_is_shown_by_its_cause_and_never_reads(world):
@@ -697,7 +767,7 @@ def test_only_the_configured_reference_symbols_are_shown_whatever_the_trading_pa
     settings.datafeed.watch_symbols = ["USDJPY", "JP225"]
     ref = _collect(world, settings).history_sync.reference
     assert [i.symbol for i in ref.symbols] == ["JP225"]
-    assert "USDJPY" not in "\n".join(sh._auto_reference_lines(ref, "UTC")).replace(
+    assert "USDJPY" not in "\n".join(sh._auto_reference_lines(ref, "UTC", NOW)).replace(
         "afx history sync", "")
 
 
@@ -741,3 +811,27 @@ def test_an_unstable_response_is_shown_by_its_word(world):
         "JP225": {"result": "failed", "reason": "response_unstable", "inserted": 0,
                   "last_bar": None, "review_day": None, "mismatches": []}})
     assert "JP225: failed (response_unstable)" in _text(world)
+
+
+def test_the_mismatch_command_names_the_shown_days_and_the_symbol(world):
+    _reference_record(world[1], symbols={
+        "JP225": {"result": "ok", "reason": None, "inserted": 1, "last_bar": None,
+                  "review_day": None,
+                  "mismatches": [{"day": f"2026-11-0{d}", "count": 1} for d in (9, 6, 5, 4, 3)]}})
+    text = _text(world)
+    assert "`afx history sync --day 2026-11-09 --day 2026-11-06 --day 2026-11-05 --symbol JP225`" in text
+    assert "--day 2026-11-04" not in text
+
+
+def test_the_mismatch_command_leaves_out_a_day_that_is_not_final_yet(world):
+    """当日は `--day` が断るので、案内のコマンドに入れない。"""
+    def show(*days):
+        _reference_record(world[1], symbols={
+            "JP225": {"result": "ok", "reason": None, "inserted": 1, "last_bar": None,
+                      "review_day": None, "mismatches": [{"day": d, "count": 1} for d in days]}})
+        return _text(world)
+    text = show("2026-11-10", "2026-11-09")
+    assert "`afx history sync --day 2026-11-09 --symbol JP225`" in text
+    assert "`afx history sync --day 2026-11-09 --symbol JP225`" in show("2026-11-09", "2026-01-05")
+    only_today = show("2026-11-10")
+    assert "--day 2026-11-10" not in only_today and "全部確定した (翌日以後の)" in only_today

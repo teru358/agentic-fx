@@ -30,7 +30,7 @@ def _records(conn):
 
 def _replace(conn, tmp_path, cid):
     return hr.resolve(conn, tmp_path / "t.db", conflict_id=cid, action="replace-with-incoming",
-                      reason="人が確認した", now=T)
+                      reason="人が確認した", now=T, root=tmp_path)
 
 
 def test_an_old_record_without_a_run_gains_a_proof_from_a_sync_reobservation_and_is_replaceable(

@@ -1,7 +1,7 @@
 """履歴を書く処理 (取込・修復・置換) 同士を直列化する advisory lease。
 
 DB の write transaction を長く持つ代わりに、DB と同じ directory の lock file に
-`flock(LOCK_EX | LOCK_NB)` をかける。待たない: 取れなければ `HistoryLeaseBusy`。
+`flock(LOCK_EX | LOCK_NB)` をかける。既定は待たない (取れなければ `HistoryLeaseBusy`)。`wait_sec` で待てる。
 取得の順序は lease → (WriterAdmission) → BEGIN。取得 (network) の間は持たない。
 scheduler の通常の取引 DB 書込みと読取りは対象外で、履歴 writer 同士だけを排他する。
 
@@ -43,14 +43,20 @@ def _db_file(conn: sqlite3.Connection) -> Path | None:
 
 
 @contextmanager
-def history_mutation_lease(conn: sqlite3.Connection) -> Iterator[None]:
-    """`conn` の DB に対する履歴 writer の排他を取る。取れなければ HistoryLeaseBusy。"""
+def history_mutation_lease(conn: sqlite3.Connection, *,
+                           wait_sec: float = 0.0) -> Iterator[None]:
+    """`conn` の DB に対する履歴 writer の排他を取る。既定は待たない。`wait_sec` が正なら
+    その秒数まで待ち、取れなければ HistoryLeaseBusy。"""
+    deadline = time.monotonic() + wait_sec
     db_file = _db_file(conn)
     if db_file is None:                       # 一時 DB (file なし): process 内だけ排他
         global _memory_exclusive
         with _memory_state:
-            if _memory_exclusive or _memory_shared:
-                raise HistoryLeaseBusy("history mutation lease is held")
+            while _memory_exclusive or _memory_shared:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise HistoryLeaseBusy("history mutation lease is held")
+                _memory_state.wait(remaining)
             _memory_exclusive = True
         try:
             yield
@@ -61,10 +67,14 @@ def history_mutation_lease(conn: sqlite3.Connection) -> Iterator[None]:
         return
     fh = open(db_file.parent / LEASE_FILE, "a")
     try:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise HistoryLeaseBusy("history mutation lease is held") from exc
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise HistoryLeaseBusy("history mutation lease is held") from exc
+                time.sleep(_POLL_SEC)
         try:
             yield
         finally:

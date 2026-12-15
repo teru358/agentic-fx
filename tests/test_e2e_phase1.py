@@ -11,6 +11,7 @@ from agentic_fx.runners.base import MissionResult
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import _scheduler_tick_once, build_app, run_init
 
+from tests.core_conn_guard import watch_core_conn
 from tests.test_service_app import _no_real_network
 from tests.store.test_rag import FakeEmbedding
 
@@ -35,6 +36,22 @@ def _seed_decision_bar_1h(conn, bar_time, pair="USDJPY"):
         (pair, "1h", bar_time.isoformat(), 148.0, 148.1, 147.9, 148.0, 1.0,
          "yfinance"))
     conn.commit()
+
+
+def _wait_for_mission(app, limit_sec: float = 30.0) -> None:
+    """tick が依頼した Mission (振り返りを含む) が終わるまで待つ。受理は tick の中で
+    同期に済むので、依頼が無かった tick ではすぐ戻る。"""
+    deadline = time.monotonic() + limit_sec
+    while app.supervisor._phase != "idle":
+        assert time.monotonic() < deadline, "Mission が終わらない: " + _what_happened(app)
+        time.sleep(0.01)
+
+
+def _what_happened(app) -> str:
+    """発注が無いときに、どこで止まったかを読むための記録。"""
+    return "\n".join(
+        f"{table}: {[dict(r) for r in app.conn_core.execute(f'SELECT * FROM {table}')]}"
+        for table in ("missions", "trade_intents", "orders"))
 
 
 def test_phase1_full_cycle(tmp_path):
@@ -86,13 +103,14 @@ def test_phase1_full_cycle(tmp_path):
         with patch.object(app.provider, "healthcheck", return_value="test"), \
              patch.object(app.trade_loop.provider, "healthcheck",
                           return_value="test"), \
+             watch_core_conn(app) as outside_lock, \
              _no_real_network():
             # tick 1: fake source から ingest が commit した確定 1h 足で
             # cron Mission → 指値発注
             _scheduler_tick_once(app)
-            time.sleep(0.5)  # supervisor スレッドが job を実行するまで待機
+            _wait_for_mission(app)
             rows = app.conn_core.execute("SELECT * FROM orders").fetchall()
-            assert len(rows) == 1 and rows[0]["status"] == "pending_fill"
+            assert [r["status"] for r in rows] == ["pending_fill"], _what_happened(app)
 
             # [outage-stop-and-backfill]: OutageStateMachine は判断足
             # (1h, hard key) の watermark 停滞も見る。このフィクスチャは
@@ -124,8 +142,9 @@ def test_phase1_full_cycle(tmp_path):
                            148.25, 100)]
             app.clock = FixedClock(WED + timedelta(minutes=2))
             _scheduler_tick_once(app)
-            time.sleep(0.5)
-            assert app.outage.state == "ready"
+            _wait_for_mission(app)
+            with app.core_lock:
+                assert app.outage.state == "ready"
             assert app.conn_core.execute(
                 "SELECT status FROM orders").fetchone()["status"] == "open"
 
@@ -135,7 +154,7 @@ def test_phase1_full_cycle(tmp_path):
                            148.90, 149.10, 148.85, 149.05, 100)]
             app.clock = FixedClock(WED + timedelta(minutes=3))
             _scheduler_tick_once(app)
-            time.sleep(0.5)
+            _wait_for_mission(app)
             row = app.conn_core.execute("SELECT * FROM orders").fetchone()
             assert row["status"] == "closed" and row["realized_pnl"] > 0
             # fix round 1 F3: 正の PnL なら何でも通ってしまうのを塞ぐ — SL 逆行
@@ -164,12 +183,13 @@ def test_phase1_full_cycle(tmp_path):
                                   ((WED + timedelta(hours=1)).isoformat(),))
             app.conn_core.commit()
             _scheduler_tick_once(app)
-            time.sleep(0.5)
+            _wait_for_mission(app)
             refl = app.conn_core.execute("SELECT * FROM reflections").fetchall()
             assert len(refl) == 1
             # fix round 1 F3: 件数だけでは誤対象・別内容でも通ってしまうのを塞ぐ
             assert refl[0]["order_id"] == closed_order_id
             assert refl[0]["content"] == "振り返り"
+            assert outside_lock == []
     finally:
         app.supervisor.shutdown(drain_exc=RuntimeError("test shutdown"))
 

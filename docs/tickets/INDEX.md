@@ -1,15 +1,16 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 98 件。完了分は closed/。
+未完了: 99 件。完了分は closed/。
 
-## 実装中 (8)
+## 実装中 (9)
 
-### 不具合 (1)
+### 不具合 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [signal-mission-max-turns-failures](open/signal-mission-max-turns-failures.md) | 高 | 2026-11-21 | signal で起動する取引判断の 4 割が手数の上限で判断を出せずに終わる |
+| [core-conn-read-outside-lock](open/core-conn-read-outside-lock.md) | 高 | 2026-12-15 | 発注の書込みが稀に database is locked で即座に失敗する |
 
 ### 機能 (3)
 

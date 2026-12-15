@@ -10,6 +10,8 @@ scheduler の tick からは `poll` を呼ぶだけで、仕事は専用の 1 �
 - 見直し: 前進が終わった銘柄だけ、1 回に 1 日、直近 21 日の穴を巡って埋める。
 - 要求は単一 in-flight・開始間隔 5 秒以上で、時間切れ・接続失敗・409・503・遅い応答はその回を終える。
   取得済みの応答は手元に持ち、書込みが busy なら要求し直さずに書込みだけやり直す。
+- 手動の同期・mt5 取込と重ならないよう、1 回の間は `history-fetch.lock` を持つ (thread が終わるまで
+  放さない)。0.5 秒で取れなければ、要求しないまま `manual_running` で 10 分後にやり直す。
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import threading
 import time
 import uuid
 from contextlib import nullcontext
+from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable
@@ -35,9 +38,11 @@ from agentic_fx.core.history_promote import (
 from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed import bridge_observe
+from agentic_fx.datafeed.history_request import ERROR_CODE_HEADER, HISTORY_ID_HEADER
 from agentic_fx.datafeed.sources import (
     BridgeTimeRuleMismatch, BridgeTimeUnverified, _mt5_headers, _raise_mt5_time_rule_error)
 from agentic_fx.store import alert_state
+from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
 
 _log = logging.getLogger(__name__)
 
@@ -53,9 +58,9 @@ STATE_BUSY_TIMEOUT_MS = 250
 CATCH_UP_DAYS = 60
 REVIEW_DAYS = 21
 MIN_OVERLAP = 12
-HISTORY_ID_HEADER = "X-Bridge-History-Request-Id"
-ERROR_CODE_HEADER = "X-Bridge-Error-Code"
 SUPPORTED_INTERVALS = ("1m", "5m", "15m")
+# `afx status` が lock を一瞬だけ覗くのとぶつかっても、手動が動いていると取り違えない長さ。
+FETCH_LOCK_WAIT_SEC = 0.5
 _DAY = timedelta(days=1)
 
 SKIPPED = "skipped"
@@ -64,7 +69,7 @@ SKIPPED = "skipped"
 ROUND_REASONS = frozenset({
     "stopped", "market_closed", "not_ready", "time_budget", "timeout", "bridge_unreachable",
     "bridge_busy", "bridge_unavailable", "bridge_error", "time_rule_mismatch",
-    "time_rule_unverified", "slow_response", "database_busy"})
+    "time_rule_unverified", "slow_response", "database_busy", "manual_running"})
 SYMBOL_REASONS = frozenset({
     "no_history", "too_old", "symbol_not_found", "inspection_insufficient",
     "response_unstable"})
@@ -148,7 +153,7 @@ class HistoryReferenceTick:
                  monotonic: Callable[[], float] = time.monotonic,
                  is_open: Callable[[datetime], bool] = is_market_open,
                  request: Callable | None = None, wait: Callable[[float], bool] | None = None,
-                 history_source: str = "mt5") -> None:
+                 history_source: str = "mt5", fetch_lock_dir: Path | None = None) -> None:
         self._open_conn = open_conn
         self._symbols = list(symbols)
         self._base = base_interval
@@ -163,6 +168,7 @@ class HistoryReferenceTick:
         self._request = request or bridge_observe.bridge_get
         self._wait_for = wait
         self._history = history_source
+        self._fetch_lock_dir = fetch_lock_dir
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._next_due: datetime | None = self._clock() + FIRST_DELAY
@@ -229,19 +235,38 @@ class HistoryReferenceTick:
             started_at = self._clock()
             if self._gate(conn, _Round(started=self._monotonic())) is not None:
                 return False
-            ctx = _Round(started=self._monotonic())
-            previous = self._load(conn)
-            old = {s: v for s, v in (previous or {}).get("symbols", {}).items()
-                   if isinstance(v, dict)}
-            results: dict[str, _Symbol] = {}
-            offset = int(started_at.timestamp() // 3600) % len(self._symbols)
-            for symbol in self._symbols[offset:] + self._symbols[:offset]:
-                if ctx.reason is not None:
-                    break
-                results[symbol] = self._run_symbol(conn, symbol, ctx, old.get(symbol, {}))
-            return self._record(conn, results, ctx, started_at, previous, old)
+            if self._fetch_lock_dir is None:
+                return self._run_round(conn, started_at)
+            try:
+                with history_fetch_lock(self._fetch_lock_dir, wait_sec=FETCH_LOCK_WAIT_SEC):
+                    return self._run_round(conn, started_at)
+            except HistoryFetchBusy:
+                return self._record_not_started(conn, started_at, "manual_running")
         finally:
             conn.close()
+
+    def _record_not_started(self, conn, started_at: datetime, reason: str) -> bool:
+        """要求しないまま終えた回を、理由つきで記録する (10 分後にやり直す)。"""
+        ctx = _Round(started=self._monotonic(), reason=reason)
+        previous = self._load(conn)
+        old = {s: v for s, v in (previous or {}).get("symbols", {}).items()
+               if isinstance(v, dict)}
+        self._record(conn, {}, ctx, started_at, previous, old)
+        return False
+
+    def _run_round(self, conn: sqlite3.Connection, started_at: datetime) -> bool:
+        """fetch lock を持った状態で (持たない構成なら直接)、銘柄を順に取る。"""
+        ctx = _Round(started=self._monotonic())
+        previous = self._load(conn)
+        old = {s: v for s, v in (previous or {}).get("symbols", {}).items()
+               if isinstance(v, dict)}
+        results: dict[str, _Symbol] = {}
+        offset = int(started_at.timestamp() // 3600) % len(self._symbols)
+        for symbol in self._symbols[offset:] + self._symbols[:offset]:
+            if ctx.reason is not None:
+                break
+            results[symbol] = self._run_symbol(conn, symbol, ctx, old.get(symbol, {}))
+        return self._record(conn, results, ctx, started_at, previous, old)
 
     def _gate(self, conn: sqlite3.Connection, ctx: _Round) -> str | None:
         """要求の直前に見る: 停止の合図・開場中・outage が ready・残り時間。"""

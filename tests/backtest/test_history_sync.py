@@ -930,4 +930,22 @@ def test_a_second_read_waits_five_seconds_after_a_slow_response(tmp_path):
 
     assert _run(conn, settings, slow, clock=clock).ops[0].status == "ok"
     gaps = [b[1] - a[2] for a, b in zip(spans, spans[1:]) if a[0] == b[0]]
+    # 間隔は応答の終わりから、下限 5 秒と所要 (8 秒) の 10 倍の大きい方
+    assert gaps and all(gap == pytest.approx(80.0) for gap in gaps)
+
+
+def test_a_second_read_waits_the_floor_after_a_quick_response(tmp_path):
+    conn, settings = _seeded(tmp_path)
+    clock, inner, spans = Clock(), FakeBridge(), []
+
+    def quick(url):
+        began = clock.now
+        clock.now += 0.2
+        spans.append((url, began, clock.now))
+        payload = inner(url)
+        return {**payload, "bars": [b for b in payload["bars"]
+                                    if datetime.fromisoformat(b["time"]) < E]}
+
+    assert _run(conn, settings, quick, clock=clock).ops[0].status == "ok"
+    gaps = [b[1] - a[2] for a, b in zip(spans, spans[1:]) if a[0] == b[0]]
     assert gaps and all(gap == pytest.approx(5.0) for gap in gaps)

@@ -25,6 +25,7 @@ from agentic_fx.datafeed.closed_bars import normalize_closed_range
 from agentic_fx.core.contracts import Bar
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.datafeed import bridge_observe
+from agentic_fx.datafeed.history_request import REREAD_WAIT_SEC
 from agentic_fx.datafeed.sources import (
     BridgeTimeRuleMismatch, BridgeTimeUnverified, _mt5_headers,
     _raise_mt5_time_rule_error)
@@ -38,6 +39,14 @@ _log = logging.getLogger(__name__)
 def _too_large_message(start: datetime, end: datetime, detail: str) -> str:
     return (f"import_mt5: {detail} (上限 {MAX_IMPORT_ROWS} 行)。何も書き込んでいません。"
             f"期間を分けて取り込んでください (開始 {start.isoformat()})")
+
+
+def check_import_size(start: datetime, end: datetime, *, interval: str) -> None:
+    """期間の格子数 (閉場中も数える) が 1 回の上限を超えれば `ImportTooLargeError`。"""
+    slots = int((end - start).total_seconds()) // _INTERVAL_SECONDS[interval]
+    if slots > MAX_IMPORT_ROWS:
+        raise ImportTooLargeError(_too_large_message(
+            start, end, f"期間が最大 {slots} 本分で多すぎます"))
 
 
 def _default_fetch(url: str) -> dict:
@@ -59,8 +68,8 @@ _INTERVAL_SECONDS = {"1m": 60, "5m": 300, "15m": 900}
 # ローカル・bridge・MT5 の時計差に対し、grace とは別に確定足 1 本分の余裕を取る。
 # 無制限な時計差への保証ではない。
 CLOCK_MARGIN_BARS = 1
-# 終端まで届かない応答を読み直す前に空ける時間と、1 窓の要求の上限 (最初の 1 回を含む)。
-REREAD_WAIT_SEC = 5.0
+# 1 窓の要求の上限 (最初の 1 回を含む)。終端まで届かない応答を読み直す前の待ちは
+# `datafeed.history_request.REREAD_WAIT_SEC`。
 MAX_WINDOW_READS = 3
 DEFAULT_GRACE = timedelta(seconds=30)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -239,6 +248,8 @@ def _fetch_window(url: str, *, symbol, interval, current, window_end, fetch, now
             raise SeriesFetchError("time_rule_mismatch", error_type=type(exc).__name__)
         except BridgeTimeUnverified as exc:
             raise SeriesFetchError("time_rule_unverified", error_type=type(exc).__name__)
+        except SeriesFetchError:
+            raise                       # 要求の層が決めた固定の失敗 (コマンドを終える等)
         except Exception as exc:
             raise SeriesFetchError(
                 "fetch_failed", safe_error_text(exc), type(exc).__name__) from exc
@@ -376,10 +387,7 @@ def import_mt5(conn, symbol: str, start: datetime, end: datetime, *,
 
     # 窓ごとの行数は窓の格子数を超えられない (検証済み) ので、期間の格子数で保持行数の上限が決まる。
     if start < end:
-        slots = int((end - start).total_seconds()) // width_sec
-        if slots > MAX_IMPORT_ROWS:
-            raise ImportTooLargeError(_too_large_message(
-                start, end, f"期間が最大 {slots} 本分で多すぎます"))
+        check_import_size(start, end, interval=interval)
     else:
         _log.info("import_mt5: no confirmed bars to import for symbol=%s "
                   "(effective end %s)", symbol, end.isoformat())

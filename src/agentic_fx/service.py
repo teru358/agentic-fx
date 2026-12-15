@@ -1831,7 +1831,9 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             # strategy が存在するとき、どちらか一方の `ResolvedIndicatorSet`
             # が失われる。
             try:
-                if scheduler.state_fn() == "ready":
+                # ここは core_lock の外。scheduler の接続で読むと、別 thread の書込みの
+                # transaction に読取りが混ざり、その書込みが待たずに失敗しうる。
+                if scheduler.unlocked_state_fn() == "ready":
                     _run_signal_maintenance(
                         conn=app.conn_signal, signal_producer=signal_producer,
                         approved=approved, settings=settings, now=now,
@@ -1930,7 +1932,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             # 読む。
             if now is None:
                 now = clock.now()
-            data_state = outage.state
+            # core_lock の外 (判断 thread) から呼ばれるので、scheduler の接続では読まない
+            data_state = outage.state_from(conn_supervisor)
             if data_state != "ready":
                 raise DataUnhealthy(
                     f"data state {data_state} for {pair} (outage in progress)")
@@ -1983,6 +1986,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               econ_window=econ_window_settings,
                               pair_currencies=pair_currencies,
                               writer_admission=writer_admission)
+        scheduler.unlocked_state_fn = app_state_health.gate(
+            lambda: outage.state_from(app.conn_signal))
         # 接触検査は通常保護と同じ spread (scheduler の想定値) で評価する
         outage.spread_fn = scheduler._spread_for
 
@@ -2080,7 +2085,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 base_url=settings.datafeed.mt5.bridge_url,
                 state_fn=outage.state_from,
                 admission=writer_admission, write_scope=writer_admission.deferred_write,
-                stop_event=stop_event, clock=clock.now)
+                stop_event=stop_event, clock=clock.now, fetch_lock_dir=root / "data")
             scheduler.register_history_reference(reference_tick.poll)
         # 取りこぼした改善通知と kill switch 遷移の event を、listener を開く前・
         # supervisor の開始前に出す。失敗は固定語で保留し、起動は続ける。

@@ -167,3 +167,23 @@ def test_run_service_closes_normally_when_the_reference_thread_has_stopped(tmp_p
          patch("agentic_fx.service.signal.signal"):
         rc = run_service(tmp_path, daemon=True, _stop_event=stop_event)
     assert "conn_core" not in closed["busy"] and rc == 0
+
+
+def test_a_scheduler_tick_makes_no_request_while_a_manual_run_holds_the_fetch_lock(tmp_path):
+    from agentic_fx.store.history_fetch_lock import history_fetch_lock
+    app = _build(tmp_path, _config(tmp_path))
+    try:
+        tick = app.history_reference_tick
+        requests: list = []
+        tick._request = _bridge(requests)
+        tick._wait_for = lambda seconds: False
+        tick._state_fn = lambda conn: "ready"
+        tick._next_due = None
+        with history_fetch_lock(tmp_path / "data"):
+            _scheduler_tick_once(app)
+            assert tick.join(60)
+        assert requests == []
+        state = json.loads(alert_state.get(app.conn_core, alert_state.HISTORY_REFERENCE_STATE_KEY))
+        assert state["reason"] == "manual_running"
+    finally:
+        app.close()

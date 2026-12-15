@@ -54,6 +54,7 @@ from agentic_fx.store.db import connect, init_db
 from agentic_fx.tools import plugin_loader
 
 from tests.store.test_rag import FakeEmbedding
+from tests.core_conn_guard import watch_core_conn
 from tests.test_service_app import _no_real_network
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -227,7 +228,8 @@ def test_approved_strategy_signal_starts_dedicated_mission(tmp_path):
         with _no_real_network(), \
              patch.object(app.provider, "healthcheck", return_value="yfinance"), \
              patch.object(app.trade_loop.provider, "healthcheck",
-                          return_value="yfinance"):
+                          return_value="yfinance"), \
+             watch_core_conn(app) as outside_lock:
             app.scheduler.on_signal_maintenance(NOW_PRODUCER)
 
             signal_row = app.conn_core.execute(
@@ -254,7 +256,8 @@ def test_approved_strategy_signal_starts_dedicated_mission(tmp_path):
                         "bars_origin": "yfinance:1h"}
 
             # Leave only a signal start due at this tick.
-            app.scheduler._baseline_cron_watermarks(NOW_TICK)
+            with app.core_lock:
+                app.scheduler._baseline_cron_watermarks(NOW_TICK)
             cron_watermarks_before = dict(app.scheduler._cron_watermarks)
 
             with app.core_lock:
@@ -262,6 +265,7 @@ def test_approved_strategy_signal_starts_dedicated_mission(tmp_path):
             time.sleep(0.5)
     finally:
         app.supervisor.shutdown(drain_exc=RuntimeError("test shutdown"))
+    assert outside_lock == []
 
     signal_row = app.conn_core.execute(
         "SELECT * FROM signals WHERE id=?", (signal_row["id"],)).fetchone()
