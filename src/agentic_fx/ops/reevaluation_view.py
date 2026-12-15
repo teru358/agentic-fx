@@ -31,6 +31,7 @@ REJECT_TEXT = {
 STOP_HINT = "配備を止めるなら `afx plugin disable {name}`"
 STALE_STOP_TEXT = STALE_TEXT + "。" + STOP_HINT
 EPOCH_STOP_TEXT = EPOCH_TEXT + "。" + STOP_HINT
+RULES_NOTE = "規則が違う比較です (前回は旧い再生の規則、DD で止めて翌日解除)"
 _SOURCE_TEXT = {"payload": "承認時の記録", "unknown": "不明"}
 
 
@@ -82,12 +83,15 @@ def build_view(conn: sqlite3.Connection, payload: dict) -> dict | None:
         if row is not None:
             previous_at = row["decided_at"] or row["created_at"]
     rows = []
+    previous_rules = set()
     for pair in pairs:
         for scope in SCOPES:
             before = (previous.get(scope) or {}).get(pair) if isinstance(
                 previous.get(scope), dict) else None
             before = before if isinstance(before, dict) else {}
             metrics = _pick(before.get("metrics"))
+            if isinstance(before.get("metrics"), dict):
+                previous_rules.add(before["metrics"].get("replay_rules"))
             source = before.get("source") if before.get("source") in SOURCES else "unknown"
             run_id = before.get("run_id")
             rows.append({
@@ -104,6 +108,8 @@ def build_view(conn: sqlite3.Connection, payload: dict) -> dict | None:
         "reevaluates_approval_id": previous_id,
         "previous_at": previous_at if isinstance(previous_at, str) else None,
         "eval_now": eval_now if isinstance(eval_now, str) else None,
+        # 前回の指標の再生の規則 (印なしは旧規則) が今回と違うか
+        "rules_differ": bool(previous_rules - {payload.get("replay_rules")}),
         "rows": rows}
 
 
@@ -155,6 +161,8 @@ def lines(view: object, when: Callable[[str], str]) -> list[str]:
                + (when(previous_at) if isinstance(previous_at, str) else "-")
                + " / 今回 " + (when(eval_now) if isinstance(eval_now, str) else "-")
                + " (期間が違う比較です)")
+    if view.get("rules_differ") is True:
+        out.append(RULES_NOTE)
     for row in view.get("rows") or []:
         if isinstance(row, dict):
             out.append(row_text(row))

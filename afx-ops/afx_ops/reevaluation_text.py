@@ -22,6 +22,7 @@ NO_CODE_CHANGE = "コード変更なし。承認すると承認の根拠だけ�
 UNKNOWN_REJECT_WARNING = "Reject で配備を止める可能性があります"
 STOP_HINT = "配備を止めるなら `afx plugin disable {name}`"
 PERIOD_NOTE = "(期間が違う比較です)"
+RULES_NOTE = "規則が違う比較です (前回は旧い再生の規則、DD で止めて翌日解除)"
 STALE_TEXT = ("依頼が古いため無効にしました。配備は変えていません。"
               "再評価をやり直してください")
 CONFIRMED_TEXT = "再評価の結果で承認の根拠を差し替えました (配備は変わりません)"
@@ -114,6 +115,8 @@ def describe(detail: object, when: Callable[[str], str]) -> Description | None:
     notes.append("評価時点: 前回 " + (when(previous_at) if type(previous_at) is str else "-")
                  + " / 今回 " + (when(eval_now) if type(eval_now) is str else "-")
                  + " " + PERIOD_NOTE)
+    if view.get("rules_differ") is True:
+        notes.append(RULES_NOTE)
     rows = []
     for row in (view.get("rows") if type(view.get("rows")) is list else [])[:16]:
         if type(row) is dict and type(row.get("pair")) is str and row.get("scope") in SCOPES:
