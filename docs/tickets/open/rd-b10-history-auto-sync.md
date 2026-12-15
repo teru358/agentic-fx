@@ -51,3 +51,4 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 - 2026-12-13: 状態: 実装中 — 段 2 (参照銘柄の自動取得) を実装。レビューは設計 3 回・実装 4 回で閉鎖。実機の確認 (開場後の追いつき、bridge の占有) が残る。残りは C09 (古い穴の扱い) と C10 (停止なしの同期・取込・修復)
 - 2026-12-14: 状態: 実装中 — 段 2 の開場後の確認を終えた。見つけた不具合 (応答の最後の足が途中の値) は mt5-response-tail-partial-bar で是正・配備済み。残りは C09 (古い穴の扱い) と C10 (停止なしの同期・取込・修復)
 - 2026-12-14: 状態: 実装中 — C10 を実装 (設計 `docs/superpowers/specs/2026-12-14-online-history-maintenance-design.md`)。同期・mt5 import・衝突解決は afx が動いたまま実行でき、取得は `history-fetch.lock`、置換は `deploy_guard` を排他で取る。時刻修復は停止必須のまま (一度きりの大きな書換えで、止めずに行う形にする費用に見合わない)。8 日以上前の食い違いを照合する `afx history sync --day <日> [--symbol <銘柄>]` を足した。C09 は holdout の廃止と一緒に行うため rd-b4 へ移した (`expired` の基準が holdout の境界そのものだから)。実機の確認 (開場中の `--until-done` と、cursor が止まった期間の再照合) が残る
+- 2026-12-15: 状態: 実装中 — C10 を配備 (2026-12-15)。残りは実機の確認 (開場中の --until-done、cursor が止まった期間の --day での照合) と、吸収した 6 件の行き先

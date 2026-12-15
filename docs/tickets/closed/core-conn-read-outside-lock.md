@@ -1,16 +1,16 @@
 ---
 id: core-conn-read-outside-lock
 title: 発注の書込みが稀に database is locked で即座に失敗する
-status: 実装中
+status: 是正済
 priority: 高
 kind: 不具合
 opened: 2026-12-15
-closed: null
+closed: 2026-12-15
 related: [e2e-phase1-reflection-not-generated, rd-b10-history-auto-sync]
 ---
 # [core-conn-read-outside-lock] 発注の書込みが稀に database is locked で即座に失敗する
 
-**状態**: 実装中 / **優先**: 高 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -35,8 +35,10 @@ related: [e2e-phase1-reflection-not-generated, rd-b10-history-auto-sync]
 - ② 読取専用の接続 (`conn_supervisor`) で読む
 - ③ `core_lock` を短く取って読む
 - 見張り (`tests/core_conn_guard.py`) を 2 本の通しの test に掛け、lock の外で `conn_core` を使ったら赤にする。割り込んでも書込みが待って成功することを固定の順の test で確かめる
+- 2026-12-15: lock の外の読取り 3 か所を、保守専用・読取専用の接続か短い core_lock で読む形に直した。通しの test は 120 回で失敗 0 (修正前 1〜10%)。2026-12-15 に配備し、再起動後の取引判断の完了を確認
 
 ## 経緯
 
 - 2026-12-15: 起票。
 - 2026-12-15: 状態: 実装中 — 利用者が案を承認 (直してから配備)
+- 2026-12-15: 是正内容 — lock の外の読取り 3 か所を、保守専用・読取専用の接続か短い core_lock で読む形に直した。通しの test は 120 回で失敗 0 (修正前 1〜10%)。2026-12-15 に配備し、再起動後の取引判断の完了を確認
