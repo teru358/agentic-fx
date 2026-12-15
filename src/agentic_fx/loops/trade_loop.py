@@ -545,7 +545,9 @@ class TradeLoop:
                         Category.AGGREGATE, "signal_snapshot_requeue",
                         type(exc).__name__, ref_id=str(mid))
                     raise
-                if self.executor.state_fn() != "ready":
+                with self._core_lock:         # state_fn は scheduler の接続で読む
+                    state = self.executor.state_fn()
+                if state != "ready":
                     return None
                 quote = getattr(snapshot, "quote", None)
             else:

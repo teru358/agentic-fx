@@ -1,7 +1,7 @@
 ---
 id: core-conn-read-outside-lock
 title: 発注の書込みが稀に database is locked で即座に失敗する
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 不具合
 opened: 2026-12-15
@@ -10,7 +10,7 @@ related: [e2e-phase1-reflection-not-generated, rd-b10-history-auto-sync]
 ---
 # [core-conn-read-outside-lock] 発注の書込みが稀に database is locked で即座に失敗する
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -23,7 +23,7 @@ related: [e2e-phase1-reflection-not-generated, rd-b10-history-auto-sync]
 確かめたこと:
 - 失敗した瞬間の記録で、3 つの thread (executor の UPDATE・保守の SELECT・週次の集計の書込み) の重なりを確認した
 - 2 接続だけの再現: 別 thread の読取りが無ければ 0.5 秒待って成功、あれば 0 ms で失敗
-- `test_e2e_phase1` の間に `conn_core` を `core_lock` の外で使う製品側の箇所は、この 1 か所だけ
+- 全数調査 (静的 + 実行して記録) で、lock の外の読取りは 3 か所: ①シグナル保守の状態判定 (`on_signal_maintenance`)、②判断の前の健全性確認 (`db_healthcheck`)、③シグナル起動の発注前の確認 (`TradeLoop._run_signal_mission`)。②③は判断の thread で動き、tick の書込み (SL / TP の決済を含む) と重なりうる。`PriceProvider` の気配・換算レートは DB 接続に触れない
 
 ## 処置案・裁定
 
@@ -31,6 +31,12 @@ related: [e2e-phase1-reflection-not-generated, rd-b10-history-auto-sync]
 
 ## 修正内容
 
+- ① `Scheduler.unlocked_state_fn` を置き、保守専用の接続で `outage.state_from` を読む。止める条件 (データ状態 + 状態ファイル) は lock の中の判定と同じ
+- ② 読取専用の接続 (`conn_supervisor`) で読む
+- ③ `core_lock` を短く取って読む
+- 見張り (`tests/core_conn_guard.py`) を 2 本の通しの test に掛け、lock の外で `conn_core` を使ったら赤にする。割り込んでも書込みが待って成功することを固定の順の test で確かめる
+
 ## 経緯
 
 - 2026-12-15: 起票。
+- 2026-12-15: 状態: 実装中 — 利用者が案を承認 (直してから配備)

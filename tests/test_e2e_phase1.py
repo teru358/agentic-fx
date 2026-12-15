@@ -11,6 +11,7 @@ from agentic_fx.runners.base import MissionResult
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import _scheduler_tick_once, build_app, run_init
 
+from tests.core_conn_guard import watch_core_conn
 from tests.test_service_app import _no_real_network
 from tests.store.test_rag import FakeEmbedding
 
@@ -102,6 +103,7 @@ def test_phase1_full_cycle(tmp_path):
         with patch.object(app.provider, "healthcheck", return_value="test"), \
              patch.object(app.trade_loop.provider, "healthcheck",
                           return_value="test"), \
+             watch_core_conn(app) as outside_lock, \
              _no_real_network():
             # tick 1: fake source から ingest が commit した確定 1h 足で
             # cron Mission → 指値発注
@@ -141,7 +143,8 @@ def test_phase1_full_cycle(tmp_path):
             app.clock = FixedClock(WED + timedelta(minutes=2))
             _scheduler_tick_once(app)
             _wait_for_mission(app)
-            assert app.outage.state == "ready"
+            with app.core_lock:
+                assert app.outage.state == "ready"
             assert app.conn_core.execute(
                 "SELECT status FROM orders").fetchone()["status"] == "open"
 
@@ -186,6 +189,7 @@ def test_phase1_full_cycle(tmp_path):
             # fix round 1 F3: 件数だけでは誤対象・別内容でも通ってしまうのを塞ぐ
             assert refl[0]["order_id"] == closed_order_id
             assert refl[0]["content"] == "振り返り"
+            assert outside_lock == []
     finally:
         app.supervisor.shutdown(drain_exc=RuntimeError("test shutdown"))
 

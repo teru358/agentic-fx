@@ -420,7 +420,7 @@ def test_a_deploy_op_while_running_lifts_s_to_the_producer_through_the_real_path
     try:
         with monkeypatch.context() as patch:
             patch.setattr(service.plugin_loader, "approved_plugins", fake_inventory)
-            app.scheduler.state_fn = lambda: "ready"
+            app.scheduler.unlocked_state_fn = lambda: "ready"
             hook = app.scheduler.on_signal_maintenance
             hook(NOW + timedelta(minutes=1))                  # 初回: 運用日の読み
             assert loads == [1]
@@ -562,14 +562,14 @@ def test_data_outage_keeps_pending_signal_until_ready_maintenance(tmp_path):
     try:
         signal_id = _signal(app.conn_core, bar_ts=NOW - timedelta(hours=1))
         after_deadline = NOW + timedelta(hours=1, seconds=TICK_INTERVAL_SEC + 1)
-        app.scheduler.state_fn = lambda: "restricted"
+        app.scheduler.unlocked_state_fn = lambda: "restricted"
         app.scheduler.on_signal_maintenance(after_deadline)
         row = app.conn_core.execute(
             "SELECT status,abandon_reason,abandoned_at FROM signals WHERE id=?",
             (signal_id,)).fetchone()
         assert tuple(row) == ("pending", None, None)
 
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
         app.scheduler.on_signal_maintenance(after_deadline)
         row = app.conn_core.execute(
             "SELECT status,abandon_reason,abandoned_at FROM signals WHERE id=?",
@@ -619,7 +619,7 @@ def test_reflection_holds_a_due_signal_until_deadline_and_dispatch_ceiling(tmp_p
 
         deadline = fresh_until + timedelta(seconds=TICK_INTERVAL_SEC)
         clock[0] = (deadline - NOW).total_seconds()
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
         app.scheduler.on_signal_maintenance(deadline)
         row = app.conn_core.execute(
             "SELECT status,abandon_reason,abandoned_at FROM signals WHERE id=?",
@@ -703,7 +703,7 @@ def test_a_failing_observation_does_not_stop_the_signal_pipeline(tmp_path):
     """配備集合の取り直しと待機上限の評価の例外で、expire / reclaim / producer を止めない。"""
     app = _app(tmp_path)
     try:
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
 
         def boom(*args, **kwargs):
             raise RuntimeError("observation broke")
@@ -723,7 +723,7 @@ def test_a_failing_deployed_refresh_does_not_stop_the_signal_pipeline(
     import agentic_fx.signal_admission as sa
     app = _app(tmp_path)
     try:
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
         sid = _signal(app.conn_signal, bar_ts=NOW - timedelta(hours=3))
 
         def boom(self, now):
@@ -776,7 +776,7 @@ def test_the_writer_flag_covers_only_the_transactions_a_tick_opens(tmp_path, mon
             prepare=lambda now: (note("prepare"), (None, "report"))[1],
             commit=lambda conn: note("commit"))
         app.outage = None
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
         app.scheduler.on_improve_tick = lambda now: note("improve")
         real_bars = app.scheduler.bars_fn
         app.scheduler.bars_fn = lambda p: (note("tick"), real_bars(p))[1]
@@ -835,7 +835,7 @@ def test_the_terminal_evaluation_runs_after_the_commit_and_outside_the_core_lock
     app = _app(tmp_path)
     try:
         sid = _signal(app.conn_core, bar_ts=NOW - timedelta(hours=3))
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
         calls = []
 
         def spy(signal_id, kind):
@@ -937,7 +937,7 @@ def test_the_wired_maintenance_passes_freshness_terminals_to_the_evaluator(tmp_p
     app = _app(tmp_path)
     try:
         _signal(app.conn_signal, bar_ts=NOW - timedelta(hours=3))
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
         app.scheduler.on_signal_maintenance(NOW)
         snap = app.ops._status_provider()["wait_budget"]
         assert snap["trigger"] == "freshness_abandoned"
@@ -958,7 +958,7 @@ def test_the_wired_maintenance_reevaluates_at_a_new_operating_day(tmp_path):
     try:
         before = app.ops._status_provider()["wait_budget"]
         assert before["trigger"] == "startup"
-        app.scheduler.state_fn = lambda: "ready"
+        app.scheduler.unlocked_state_fn = lambda: "ready"
         app.scheduler.on_signal_maintenance(NOW + timedelta(minutes=5))
         assert app.ops._status_provider()["wait_budget"]["trigger"] == "startup"
         app.scheduler.on_signal_maintenance(NOW + timedelta(days=2))
