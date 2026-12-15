@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from agentic_fx.cli_surface import CTL_HOME_NUMBER_HINT
@@ -47,14 +48,29 @@ class Home:
     unknown: tuple[str, ...]
 
 
+def _rows_of_dicts(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(row, dict) for row in value)
+
+
+def _contacts_readable(feed: dict) -> bool:
+    contacts = feed.get("contacts", [])
+    return _rows_of_dicts(contacts) and all(isinstance(c.get("kind"), str) for c in contacts)
+
+
 def resume_of(feed: object) -> Resume | None:
-    """人の再開操作を待っている状態なら、その対象。それ以外は None。"""
-    if not isinstance(feed, dict):
+    """人の再開操作を待っている状態なら、その対象。それ以外と、読めない応答は None。"""
+    if not isinstance(feed, dict) or not _contacts_readable(feed):
         return None
     _, action = checked_pair(feed)
     if action not in ("resume", "resume_with_ack"):
         return None
     return Resume(feed=feed, count=count_of(feed), acknowledge=action == "resume_with_ack")
+
+
+def why_not_sent(feed: object) -> str:
+    """見せた対象と違っていたときの文。終わったと分かるときだけ「対応済み」と言う。"""
+    phase = checked_pair(feed)[0] if isinstance(feed, dict) else "unknown"
+    return ALREADY_DONE if phase in ("ready", "resume_requested") else CHANGED
 
 
 def _approval_item(row: object) -> Item | None:
@@ -67,7 +83,7 @@ def _approval_item(row: object) -> Item | None:
 
 
 def classify(status: object, approvals: object, *, kill_known: bool,
-             deploy_lines: list[str]) -> Home:
+             deploy_lines: Callable[[dict], list[str]]) -> Home:
     items: list[Item] = []
     notices: list[str] = []
     unknown: list[str] = []
@@ -79,7 +95,8 @@ def classify(status: object, approvals: object, *, kill_known: bool,
     if resume is not None:
         items.append(Item("home_resume", resume,
                           f"価格データの再開  未処理の足がある建玉 {resume.count} 件"))
-    elif not isinstance(feed, dict) or checked_pair(feed)[0] == "unknown":
+    elif (not isinstance(feed, dict) or not _contacts_readable(feed)
+            or checked_pair(feed)[0] == "unknown"):
         unknown.append("価格データ")
     elif checked_pair(feed)[1] != "none":
         notices.extend(guidance_lines(feed) or ())
@@ -92,10 +109,11 @@ def classify(status: object, approvals: object, *, kill_known: bool,
     elif kill.get("latched") is True and kill.get("record_only") is not True:
         notices.append("kill switch が作動しています (`afx ctl status`)")
     deploy = status.get("plugin_deploy_ops")
-    if not isinstance(deploy, dict) or not (deploy.get("unavailable") is True or all(
-            isinstance(deploy.get(key), list) for key in ("open", "attention"))):
+    if isinstance(deploy, dict) and (deploy.get("unavailable") is True or all(
+            _rows_of_dicts(deploy.get(key)) for key in ("open", "attention"))):
+        notices.extend(deploy_lines(deploy))
+    else:
         unknown.append("配備操作")
-    notices.extend(deploy_lines)
 
     rows = approvals.get("approvals")
     found = [_approval_item(row) for row in rows] if isinstance(rows, list) else [None]
@@ -107,7 +125,7 @@ def classify(status: object, approvals: object, *, kill_known: bool,
         notices.append("承認待ちの続きがあります (`afx ctl approval list`)")
 
     journals = approvals.get("open_journals")
-    if not isinstance(journals, list) or not all(isinstance(j, dict) for j in journals):
+    if not _rows_of_dicts(journals):
         unknown.append("承認の途中の操作")
     elif journals:
         notices.append(f"承認の途中で止まった操作 {len(journals)} 件 (`afx ctl approval list`)")

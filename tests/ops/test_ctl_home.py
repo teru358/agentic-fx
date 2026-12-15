@@ -28,8 +28,7 @@ def _row(number):
 def _home(status, approvals):
     kill = client._kill_switch(status) if isinstance(status, dict) else {}
     return ctl_home.classify(status, approvals, kill_known=client._kill_switch_is_known(kill),
-                             deploy_lines=client._deploy_ops_lines(
-                                 (status or {}).get("plugin_deploy_ops")))
+                             deploy_lines=client._deploy_ops_lines)
 
 
 # ---------------------------------------------------------------- 分類
@@ -49,6 +48,10 @@ def test_nothing_to_do_only_when_every_section_was_read():
     (_status(kill_switch={"latched": "no"}), NONE_PENDING, "kill switch"),
     (_status(plugin_deploy_ops=None), NONE_PENDING, "配備操作"),
     (_status(plugin_deploy_ops={"open": []}), NONE_PENDING, "配備操作"),
+    (_status(plugin_deploy_ops={"open": 1, "attention": []}), NONE_PENDING, "配備操作"),
+    (_status(plugin_deploy_ops={"open": [None], "attention": []}), NONE_PENDING, "配備操作"),
+    (_status(data={**WAITING, "contacts": [{"kind": []}]}), NONE_PENDING, "価格データ"),
+    (_status(data={**WAITING, "contacts": 1}), NONE_PENDING, "価格データ"),
     (_status(), None, "承認待ち"),
     (_status(), {"open_journals": []}, "承認待ち"),
     (_status(), {"approvals": [{"id": "7"}], "open_journals": []}, "承認待ち"),
@@ -163,6 +166,8 @@ def test_number_resumes_with_a_separate_approver_client(tmp_path, monkeypatch):
     ([WAITING, {**WAITING, "unprocessed_positions": 3}], [], ctl_home.CHANGED),
     ([WAITING, WAITING, {**WAITING, "unprocessed_positions": 3}], ["y"], ctl_home.CHANGED),
     ([WAITING, WAITING, READY], ["y"], ctl_home.ALREADY_DONE),
+    ([WAITING, {"phase": "future"}], [], ctl_home.CHANGED),
+    ([WAITING, {**WAITING, "contacts": [{"kind": []}]}], [], ctl_home.CHANGED),
     ([WAITING, WAITING], ["n"], ""),
 ])
 def test_resume_sends_nothing_when_declined_or_changed(tmp_path, monkeypatch, seen, answers, text):
@@ -204,8 +209,8 @@ def test_approval_sends_nothing_when_cancelled_or_finished(tmp_path, monkeypatch
 
 def test_a_number_outside_the_list_runs_nothing(tmp_path, monkeypatch):
     daemon = _Daemon(monkeypatch, status=[_status()])
-    _, err = daemon.run(tmp_path, "0\n1\n")
-    assert err.count(ctl_home.NO_SUCH_NUMBER) == 2 and len(daemon.sent) == 2
+    _, err = daemon.run(tmp_path, "0\n1\n" + "9" * 5000 + "\n")
+    assert err.count(ctl_home.NO_SUCH_NUMBER) == 3 and len(daemon.sent) == 2
 
 
 def test_typed_approver_commands_still_need_the_approver_principal(tmp_path, monkeypatch):

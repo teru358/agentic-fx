@@ -1965,10 +1965,10 @@ class Runner:
         return self._send_data_resume(shown.acknowledge)
 
     def _resume_is_unchanged(self, shown: ctl_home.Resume) -> bool:
-        now = ctl_home.resume_of(self._get("/v1/status").get("data"))
-        if now == shown:
+        feed = self._get("/v1/status").get("data")
+        if ctl_home.resume_of(feed) == shown:
             return True
-        self.say(ctl_home.ALREADY_DONE if now is None else ctl_home.CHANGED)
+        self.say(ctl_home.why_not_sent(feed))
         return False
 
     def _op_job_cancel(self, job_id: str, *, terminal: Terminal) -> int:
@@ -2193,19 +2193,19 @@ def _show_home(runner: Runner) -> tuple[ctl_home.Item, ...]:
     kill = _kill_switch(status) if status is not None else {}
     home = ctl_home.classify(
         status, approvals, kill_known=_kill_switch_is_known(kill),
-        deploy_lines=_deploy_ops_lines((status or {}).get("plugin_deploy_ops")))
+        deploy_lines=_deploy_ops_lines)
     checked_at = _when(datetime.now(timezone.utc).isoformat(), _tz_of(status or {}))
     runner.say("\n".join(ctl_home.lines(home, checked_at)))
     return home.items
 
 
-def _run_home_item(runner: Runner, items: tuple[ctl_home.Item, ...], number: int, *,
+def _run_home_item(runner: Runner, items: tuple[ctl_home.Item, ...], number: str, *,
                    root: Path, uid) -> tuple[ctl_home.Item, ...]:
     """番号の項目を 1 回だけ approver で実行し、読み直した一覧の項目を返す。"""
-    if not 1 <= number <= len(items):
+    item = {str(index): item for index, item in enumerate(items, 1)}.get(number)
+    if item is None:
         runner.warn(f"afx ctl: {ctl_home.NO_SUCH_NUMBER}")
         return items
-    item = items[number - 1]
     try:
         # 起動時の主体は変えない。番号の操作だけが別の client を使い、終われば捨てる。
         approver = Runner(ApiClient(root, Principal.APPROVER, uid=uid), stdin=runner.stdin,
@@ -2241,7 +2241,7 @@ def _interactive(root: Path, principal: Principal, *, uid, stdin, stdout, stderr
             return RC_OK
         if len(tokens) == 1 and tokens[0].isascii() and tokens[0].isdigit():
             try:
-                items = _run_home_item(runner, items, int(tokens[0]), root=root, uid=uid)
+                items = _run_home_item(runner, items, tokens[0], root=root, uid=uid)
             except KeyboardInterrupt:
                 print("", file=stdout, flush=True)
             continue
