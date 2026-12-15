@@ -372,6 +372,7 @@ def _shell(monkeypatch, text):
             self.principal = Principal.OPERATOR
 
     monkeypatch.setattr(client, "ApiClient", FakeApi)
+    monkeypatch.setattr(client, "_show_home", lambda runner: ())
     monkeypatch.setattr(client.Runner, "run", lambda self, op: seen.append(op) or 0)
     out, err = io.StringIO(), io.StringIO()
     rc = client._interactive(None, Principal.OPERATOR, uid=None, stdin=io.StringIO(text),

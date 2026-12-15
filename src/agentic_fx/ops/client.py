@@ -51,7 +51,7 @@ from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_
 from agentic_fx.setup.pending_text import (STEP_PARAMS, PendingStep, is_ident,
                                            parse_observed_at, render_pending_step)
 
-from . import (base_view, bot_health, change_limits, keys, paper_dd_view, redactor,
+from . import (base_view, bot_health, change_limits, ctl_home, keys, paper_dd_view, redactor,
                state_error_view)
 from .kill_switch_marker_view import MARKER_PENDING_NOTICE
 from .contracts import IMPROVE_RUNS_DEFAULT_LIMIT, IMPROVE_RUNS_MAX_LIMIT, Principal
@@ -1187,6 +1187,8 @@ def _save_cursor(path: Path, position: int, high_watermark: int = 0) -> None:
 _APPROVER_OPS = frozenset({"approve", "reject", "retry", "killswitch_reset",
                            "data_resume"})
 _CONFIRM_OPS = _APPROVER_OPS | {"job_cancel"}
+# 番号からだけ呼ぶ操作。approver の client と端末の確認が要るのは、打ち込む操作と同じ。
+_HOME_OPS = frozenset({"home_approval", "home_resume"})
 # approver・端末の検査の前に status を読み、paper (記録のみ) なら何も送らずに案内する操作。
 _KILLSWITCH_PREFLIGHT_OPS = frozenset({"killswitch_show", "killswitch_reset"})
 # approve job が done で返す outcome のうち、承認されて版が切り替わったもの。
@@ -1435,10 +1437,10 @@ class Runner:
                     return RC_OK
                 raise ClientError(RC_FAILED, sentence)
             self._preflight_status = status
-        if op.name in _APPROVER_OPS and self.api.principal is not Principal.APPROVER:
+        if op.name in _APPROVER_OPS | _HOME_OPS and self.api.principal is not Principal.APPROVER:
             raise ClientError(RC_UNREACHABLE, MESSAGES["need_approver"])
         terminal = None
-        if op.name in _CONFIRM_OPS:
+        if op.name in _CONFIRM_OPS | _HOME_OPS:
             # 確認が要る操作は、端末を確かめる前に変更の要求を送らない (killswitch の
             # 操作は先に status を読む)。
             terminal = Terminal.open(self.stdin)
@@ -1774,6 +1776,9 @@ class Runner:
     def _op_approve(self, approval_id: int, *, terminal: Terminal) -> int:
         detail = self._get(f"/v1/approvals/{approval_id}")
         self.say(format_approval_detail(detail))
+        return self._confirm_approve(approval_id, detail, terminal)
+
+    def _confirm_approve(self, approval_id: int, detail: dict, terminal: Terminal) -> int:
         digest = detail.get("payload_sha256")
         answer = terminal.ask(f"承認するには approval id ({approval_id}) をもう一度入力して"
                               "ください: ")
@@ -1796,6 +1801,10 @@ class Runner:
         # 却下は取り戻しにくい。id の打ち間違いに気付けるよう、先に対象を見せる。
         detail = self._get(f"/v1/approvals/{approval_id}")
         self.say(format_approval_detail(detail))
+        return self._confirm_reject(approval_id, detail, reason, terminal)
+
+    def _confirm_reject(self, approval_id: int, detail: dict, reason: str | None,
+                        terminal: Terminal) -> int:
         name = _reevaluation_name(detail)
         question = f"approval #{approval_id} を却下しますか"
         if name is not None:
@@ -1915,6 +1924,9 @@ class Runner:
         if not terminal.yes("価格源の手動復帰を要求しますか"
                             + (" (--acknowledge)" if acknowledge else "")):
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
+        return self._send_data_resume(acknowledge)
+
+    def _send_data_resume(self, acknowledge: bool) -> int:
         reply = self._post("/v1/data/resume", {"acknowledge": acknowledge})
         if reply.data is None:
             raise _fail(reply)
@@ -1925,6 +1937,39 @@ class Runner:
                  + (f"未処理の足がある建玉 {_num(unprocessed)} 件" if unprocessed is not None
                     else ""))
         return RC_OK
+
+    # ---- 対応が要る項目の番号から呼ぶ操作 (parse からは作られない)
+    def _op_home_approval(self, approval_id: int, *, terminal: Terminal) -> int:
+        detail = self._get(f"/v1/approvals/{approval_id}")
+        if detail.get("status") != "pending":
+            self.say(ctl_home.ALREADY_DONE)
+            return RC_OK
+        self.say(format_approval_detail(detail))
+        answer = terminal.ask("承認は a / 却下は r / 戻るは Enter: ")
+        if answer == "a":
+            return self._confirm_approve(approval_id, detail, terminal)
+        if answer == "r":
+            return self._confirm_reject(approval_id, detail, None, terminal)
+        raise ClientError(RC_FAILED, MESSAGES["cancelled"])
+
+    def _op_home_resume(self, shown: ctl_home.Resume, *, terminal: Terminal) -> int:
+        if not self._resume_is_unchanged(shown):
+            return RC_OK
+        for line in guidance_text.contact_lines(shown.feed):
+            self.say(display_text(line))
+        if not terminal.yes(f"価格データの再開を要求しますか (未処理の足がある建玉 {shown.count} 件)"):
+            raise ClientError(RC_FAILED, MESSAGES["cancelled"])
+        # 確認を待つ間に停止の状態が変わっていれば、見せていない状態への再開を送らない。
+        if not self._resume_is_unchanged(shown):
+            return RC_OK
+        return self._send_data_resume(shown.acknowledge)
+
+    def _resume_is_unchanged(self, shown: ctl_home.Resume) -> bool:
+        now = ctl_home.resume_of(self._get("/v1/status").get("data"))
+        if now == shown:
+            return True
+        self.say(ctl_home.ALREADY_DONE if now is None else ctl_home.CHANGED)
+        return False
 
     def _op_job_cancel(self, job_id: str, *, terminal: Terminal) -> int:
         if not terminal.yes(f"job {job_id} を取り消しますか"):
@@ -2131,11 +2176,54 @@ def main(argv: list[str], *, root: Path, stdin: TextIO | None = None,
         return RC_INTERRUPTED
 
 
+def _show_home(runner: Runner) -> tuple[ctl_home.Item, ...]:
+    """対応が要る項目を読んで出し、番号で選べる項目を返す。読めなくても対話は続ける。"""
+    replies: list[dict | None] = []
+    for path, params in (("/v1/status", {}),
+                         ("/v1/approvals", {"status": "pending", "limit": ctl_home.FETCH_LIMIT})):
+        try:
+            replies.append(runner._get(path, **params))
+        except ClientError as err:
+            if err.rc == RC_UNREACHABLE:
+                runner.warn(f"afx ctl: {err.message}")
+                runner.say(ctl_home.DAEMON_HINT)
+                return ()
+            replies.append(None)
+    status, approvals = replies
+    kill = _kill_switch(status) if status is not None else {}
+    home = ctl_home.classify(
+        status, approvals, kill_known=_kill_switch_is_known(kill),
+        deploy_lines=_deploy_ops_lines((status or {}).get("plugin_deploy_ops")))
+    checked_at = _when(datetime.now(timezone.utc).isoformat(), _tz_of(status or {}))
+    runner.say("\n".join(ctl_home.lines(home, checked_at)))
+    return home.items
+
+
+def _run_home_item(runner: Runner, items: tuple[ctl_home.Item, ...], number: int, *,
+                   root: Path, uid) -> tuple[ctl_home.Item, ...]:
+    """番号の項目を 1 回だけ approver で実行し、読み直した一覧の項目を返す。"""
+    if not 1 <= number <= len(items):
+        runner.warn(f"afx ctl: {ctl_home.NO_SUCH_NUMBER}")
+        return items
+    item = items[number - 1]
+    try:
+        # 起動時の主体は変えない。番号の操作だけが別の client を使い、終われば捨てる。
+        approver = Runner(ApiClient(root, Principal.APPROVER, uid=uid), stdin=runner.stdin,
+                          stdout=runner.stdout, stderr=runner.stderr, sleep=runner.sleep)
+        approver.run(Op(item.op, [item.target]))
+    except ClientError as err:
+        runner.warn(f"afx ctl: {err.message}")
+    except KeyboardInterrupt:
+        runner.say("")
+    return _show_home(runner)
+
+
 def _interactive(root: Path, principal: Principal, *, uid, stdin, stdout, stderr,
                  sleep) -> int:
     """``afx ctl>``。approver 操作は 1 回ごとに端末で確認する (まとめて許可しない)。"""
     api = ApiClient(root, principal, uid=uid)
     runner = Runner(api, stdin=stdin, stdout=stdout, stderr=stderr, sleep=sleep)
+    items = _show_home(runner)
     print(f"afx ctl ({principal.value})。{CTL_BANNER_HINT}", file=stdout, flush=True)
     while True:
         print("afx ctl> ", end="", file=stdout, flush=True)
@@ -2151,6 +2239,12 @@ def _interactive(root: Path, principal: Principal, *, uid, stdin, stdout, stderr
             continue
         if tokens[0] in ("exit", "quit") and len(tokens) == 1:
             return RC_OK
+        if len(tokens) == 1 and tokens[0].isascii() and tokens[0].isdigit():
+            try:
+                items = _run_home_item(runner, items, int(tokens[0]), root=root, uid=uid)
+            except KeyboardInterrupt:
+                print("", file=stdout, flush=True)
+            continue
         if tokens[0] == "improve" and tokens[1:2] != ["add"]:
             # improve の option だけは引用が使える。他のコマンドの自由文は壊さない。
             try:
