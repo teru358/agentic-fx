@@ -125,7 +125,7 @@ def test_the_signal_producer_reads_the_ingest_fetch_state_snapshot(tmp_path, mon
         with monkeypatch.context() as patch:
             patch.setattr(service_mod, "_run_signal_maintenance",
                           lambda **kwargs: seen.setdefault("producer", kwargs["signal_producer"]))
-            app.scheduler.state_fn = lambda: "ready"
+            app.scheduler.unlocked_state_fn = lambda: "ready"
             app.scheduler.on_signal_maintenance(NOW)
         producer = seen["producer"]
         app.ingest.reference_fetch_state = MappingProxyType({("JP225", "1h"): "fetch_failed"})

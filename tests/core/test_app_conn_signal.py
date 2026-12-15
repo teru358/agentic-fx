@@ -137,7 +137,7 @@ def test_nonready_state_still_repairs_signal_connection_without_maintenance(
                             MagicMock(side_effect=OSError("database busy")))
         monkeypatch.setattr("agentic_fx.service._run_signal_maintenance",
                             maintenance)
-        app.scheduler.state_fn = lambda: state
+        app.scheduler.unlocked_state_fn = lambda: state
 
         app.scheduler.on_signal_maintenance(NOW)
 
@@ -160,7 +160,7 @@ def test_maintenance_runs_only_when_ready_after_a_successful_repair(
         monkeypatch.setattr("agentic_fx.service.connect", lambda _p: replacement)
         monkeypatch.setattr("agentic_fx.service._run_signal_maintenance",
                             lambda **kw: received.append(kw["conn"]))
-        app.scheduler.state_fn = lambda: state
+        app.scheduler.unlocked_state_fn = lambda: state
 
         app.scheduler.on_signal_maintenance(NOW)
 
