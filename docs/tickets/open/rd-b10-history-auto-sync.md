@@ -53,3 +53,4 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 - 2026-12-14: 状態: 実装中 — C10 を実装 (設計 `docs/superpowers/specs/2026-12-14-online-history-maintenance-design.md`)。同期・mt5 import・衝突解決は afx が動いたまま実行でき、取得は `history-fetch.lock`、置換は `deploy_guard` を排他で取る。時刻修復は停止必須のまま (一度きりの大きな書換えで、止めずに行う形にする費用に見合わない)。8 日以上前の食い違いを照合する `afx history sync --day <日> [--symbol <銘柄>]` を足した。C09 は holdout の廃止と一緒に行うため rd-b4 へ移した (`expired` の基準が holdout の境界そのものだから)。実機の確認 (開場中の `--until-done` と、cursor が止まった期間の再照合) が残る
 - 2026-12-15: 状態: 実装中 — C10 を配備 (2026-12-15)。残りは実機の確認 (開場中の --until-done、cursor が止まった期間の --day での照合) と、吸収した 6 件の行き先
 - 2026-12-15: 状態: 実装中 — 実機の確認 (2026-12-15、開場中・afx 稼働のまま): --until-done は 888 秒・178 要求・98 本追加、--day 2 日は 157 秒。既存の足の変化 0、毎分の取り込みと判断に遅れ無し。参照の 13 日分は照合が保留 (history-sync-tail-short-session)。残りは open の衝突 14 件の扱いと、吸収した 6 件の行き先
+- 2026-12-15: 状態: 実装中 — open の衝突 14 件は途中の値の足と見て、既存値の維持で決着した (2026-12-15)。残りは吸収した 6 件の行き先
