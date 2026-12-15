@@ -1,16 +1,16 @@
 ---
 id: backtest-dedup-cache
-status: 見送り
+status: 設計待ち
 priority: 中
 opened: 2026-09-08
-closed: 2026-12-05
+closed: null
 related: [mission-abort-on-tool-budget, gate-failed-ledger-discarded]
 backfilled: true
 source_section: 未完了
 ---
 # [backtest-dedup-cache]
 
-**状態**: 見送り / **優先**: 中 / **種別**: 機能
+**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
@@ -20,3 +20,4 @@ source_section: 未完了
 
 - 2026-09-29: `.superpowers/sdd/plan10-plan/tickets.md` から機械移行 (backfilled)。状態は移行時の判定。
 - 2026-12-05: 見送り理由 — 束 rd-b10-history-auto-sync に統合して閉じる
+- 2026-12-15: 状態: 設計待ち — rd-b10 の実装では扱わなかったので、個別のチケットに戻す (2026-12-15)

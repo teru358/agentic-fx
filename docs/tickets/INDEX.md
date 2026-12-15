@@ -1,9 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 99 件。完了分は closed/。
+未完了: 103 件。完了分は closed/。
 
-## 実装中 (8)
+## 実装中 (7)
 
 ### 不具合 (1)
 
@@ -19,11 +19,10 @@
 | [weekly-improve-rebacktests-deployed-strategies](open/weekly-improve-rebacktests-deployed-strategies.md) | 中 | 2026-10-25 | 週次改善の冒頭で稼働中の戦略を再 backtest し、成績を改善の方向性の材料にする |
 | [weekly-plugin-inventory-notice](open/weekly-plugin-inventory-notice.md) | 中 | 2026-10-29 | 週次の棚卸し: 未使用の指標と成績の悪い戦略を停止の提案として通知する |
 
-### 保守 (4)
+### 保守 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [rd-b10-history-auto-sync](open/rd-b10-history-auto-sync.md) | 高 | 2026-12-05 | 履歴の自動同期とオンライン保守 |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b8-paper-dd-record-only](open/rd-b8-paper-dd-record-only.md) | 高 | 2026-12-05 | paper DD の記録専用化と解除整理 |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
@@ -43,13 +42,14 @@
 |---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 中 | 2026-09-06 | 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 
-## 裁定待ち (5)
+## 裁定待ち (6)
 
-### 不具合 (1)
+### 不具合 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [improve-catchup-runs-at-startup](open/improve-catchup-runs-at-startup.md) | 低 | 2026-09-20 | 起動直後に改善 mission が自動起動する (catch-up と推定) |
+| [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | --from がデータ開始より前だと importer が停止する |
 
 ### 機能 (3)
 
@@ -65,9 +65,9 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (83)
+## 設計待ち (87)
 
-### 不具合 (42)
+### 不具合 (41)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -82,7 +82,6 @@
 | [ops-probe-child-env-drops-xdg-config-home](open/ops-probe-child-env-drops-xdg-config-home.md) | 中 | 2026-10-24 | afx ops の probe 子 process に XDG_CONFIG_HOME が渡らない |
 | [scheduler-tick-watchdog-health-check-test-fails](open/scheduler-tick-watchdog-health-check-test-fails.md) | 中 | 2026-10-24 | scheduler tick が watchdog の健全性チェックを呼ぶ test が main で落ちる |
 | [backtest-tmp-state-leaks-and-tmp-quota](open/backtest-tmp-state-leaks-and-tmp-quota.md) | 中 | 2026-10-25 | backtest の一時 state が /tmp に残り続け、/tmp の枯渇で改善 mission が落ちる |
-| [e2e-phase1-reflection-not-generated](open/e2e-phase1-reflection-not-generated.md) | 中 | 2026-10-25 | test_e2e_phase1 の tick 4 で reflection が 0 件 (main で恒常的に赤) |
 | [news-cli-distinguish-permission-from-missing-db](open/news-cli-distinguish-permission-from-missing-db.md) | 中 | 2026-10-25 | afx news が root 未解決・権限不足も「DB がありません」と出す |
 | [ohlcv-cache-retention-cutoff-fixed-at-start](open/ohlcv-cache-retention-cutoff-fixed-at-start.md) | 中 | 2026-11-03 | cache の保持期間 cutoff が起動時刻で固定され再起動まで進まない |
 | [plugin-inherited-filter-test-hits-fingerprint-selftest-first](open/plugin-inherited-filter-test-hits-fingerprint-selftest-first.md) | 中 | 2026-11-07 | 継承 seccomp filter の拒否 test が fingerprint 自己試験の失敗を先に返す |
@@ -114,10 +113,12 @@
 | [legacy-t9b-go-not-sent-parent-runaway](open/legacy-t9b-go-not-sent-parent-runaway.md) | 低 |  | go が送られない変異で親がスレッド暴走する |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | `missions.finished_at` は終端メソッドに渡す `now` で、親ゲート 3 本 (≒70 秒) … |
 
-### 機能 (19)
+### 機能 (21)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [backtest-history-snapshot-reproducibility](open/backtest-history-snapshot-reproducibility.md) | 高 | 2026-11-14 | 履歴が変わった後も同じ入力で backtest を再現できるようにする |
+| [backtest-dedup-cache](open/backtest-dedup-cache.md) | 中 | 2026-09-08 | 同一 (候補, config) の backtest 再実行で予算を消費しない (run6: 6 枠中 3 枠がビット… |
 | [improve-runner-choice](open/improve-runner-choice.md) | 中 | 2026-11-08 | 改善の実行ごとに backend / model の候補を選べるようにする |
 | [web-https-for-writes](open/web-https-for-writes.md) | 中 | 2026-11-08 | 同梱 web を HTTPS で動かし LAN から書込めるようにする |
 | [rd-x-config-reload](open/rd-x-config-reload.md) | 中 | 2026-12-06 | 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) |
@@ -138,7 +139,7 @@
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (22)
+### 保守 (25)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -156,8 +157,11 @@
 | [rd-x-secret-redaction](open/rd-x-secret-redaction.md) | 中 | 2026-12-05 | 秘密・URL の伏せ字の抜け |
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |
 | [test-suite-parallel-run](open/test-suite-parallel-run.md) | 中 | 2026-12-14 | 全体テストを並列に回して時間を縮める |
+| [live-storage-source-mapping-scattered](open/live-storage-source-mapping-scattered.md) | 低 | 2026-09-28 | primary → ライブ保存名 (`mt5` → `mt5-live`) の写像が 8 箇所に散在 (service… |
 | [improve-admission-hashes-cli-every-mission](open/improve-admission-hashes-cli-every-mission.md) | 低 | 2026-10-11 | 改善 mission の admission が毎回 CLI binary を hash し fingerprint … |
+| [time-repair-generalize-beyond-known-fingerprint](open/time-repair-generalize-beyond-known-fingerprint.md) | 低 | 2026-11-03 | repair と cache 誤り行検出を他の利用者の履歴へ一般化する |
 | [opencode-subreaper-real-cli-test-red](open/opencode-subreaper-real-cli-test-red.md) | 低 | 2026-11-13 | 実 opencode CLI の subreaper test が main で赤 |
+| [history-audit-work-root-guarded-misreported](open/history-audit-work-root-guarded-misreported.md) | 低 | 2026-11-15 | 非配備版の監査で work_root を隔離の保護領域に置くと理由が worker_failed になる |
 | [code-reuse-and-symbol-search](open/code-reuse-and-symbol-search.md) | 低 | 2026-11-17 | コードの重複防止と source 検索の軽量化の方式を決める |
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 通知と現在状態の表示 |
 | [rd-b7-auto-disable](open/rd-b7-auto-disable.md) | 低 | 2026-12-05 | 不合格版の自動 disable |

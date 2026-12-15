@@ -1,10 +1,10 @@
 ---
 id: mt5-import-window-before-data-start
 title: --from がデータ開始より前だと importer が停止する
-status: 見送り
+status: 裁定待ち
 priority: 低
 opened: null
-closed: 2026-12-05
+closed: null
 related: []
 backfilled: true
 source_section: 未完了
@@ -12,7 +12,7 @@ kind: 不具合
 ---
 # [mt5-import-window-before-data-start]
 
-**状態**: 見送り / **優先**: 低 / **種別**: 不具合
+**状態**: 裁定待ち / **優先**: 低 / **種別**: 不具合
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
@@ -24,3 +24,4 @@ kind: 不具合
 - 2026-10-02: 状態: 裁定待ち、優先: 低、題名: --from がデータ開始より前だと importer が停止する — 仕分け (2026-10-02、現物で成立を確認): 窓外の最古バーを空扱いにするかの判断が要る。運用回避は最古日以降を指定。 根拠: mt5_import.py:152-157 が窓外のバーで ValueError を出す fail-closed のまま。
 - 2026-10-25: 種別: 不具合 — 種別を付与
 - 2026-12-05: 見送り理由 — 束 rd-b10-history-auto-sync に統合して閉じる
+- 2026-12-15: 状態: 裁定待ち — rd-b10 の実装では扱わなかったので、個別のチケットに戻す (2026-12-15)

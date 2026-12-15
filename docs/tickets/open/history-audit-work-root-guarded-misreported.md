@@ -1,16 +1,16 @@
 ---
 id: history-audit-work-root-guarded-misreported
 title: 非配備版の監査で work_root を隔離の保護領域に置くと理由が worker_failed になる
-status: 見送り
+status: 設計待ち
 priority: 低
 kind: 保守
 opened: 2026-11-15
-closed: 2026-12-05
+closed: null
 related: [live-confirmed-bars-into-history]
 ---
 # [history-audit-work-root-guarded-misreported] 非配備版の監査で work_root を隔離の保護領域に置くと理由が worker_failed になる
 
-**状態**: 見送り / **優先**: 低 / **種別**: 保守
+**状態**: 設計待ち / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -26,3 +26,4 @@ audit_non_deployed_version の work_root を data/ など改善隔離の保護�
 
 - 2026-11-15: 起票。
 - 2026-12-05: 見送り理由 — 束 rd-b10-history-auto-sync に統合して閉じる
+- 2026-12-15: 状態: 設計待ち — rd-b10 の実装では扱わなかったので、個別のチケットに戻す (2026-12-15)

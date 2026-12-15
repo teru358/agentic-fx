@@ -1,16 +1,16 @@
 ---
 id: rd-b10-history-auto-sync
 title: 履歴の自動同期とオンライン保守
-status: 実装中
+status: 是正済
 priority: 高
 kind: 保守
 opened: 2026-12-05
-closed: null
+closed: 2026-12-15
 related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-replay, live-confirmed-bars-into-history]
 ---
 # [rd-b10-history-auto-sync] 履歴の自動同期とオンライン保守
 
-**状態**: 実装中 / **優先**: 高 / **種別**: 保守
+**状態**: 是正済 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -43,6 +43,8 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 
 ## 修正内容
 
+- 2026-12-15: 取引 pair は取り込み済みの足から、参照銘柄は bridge から自動で履歴に足す。手動の同期・MT5 の取込・食い違いの解決は afx を止めずに行える (時刻修復の適用は停止必須のまま)。指定日の照合 --day を追加。2026-12-15 に配備し、開場中の実機で確認。古い穴の expired の廃止は rd-b4 へ移し、短縮取引の翌日の照合は history-sync-tail-short-session に分けた
+
 ## 経緯
 
 - 2026-12-05: 起票。
@@ -54,3 +56,4 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-b9-data-outage-protection-
 - 2026-12-15: 状態: 実装中 — C10 を配備 (2026-12-15)。残りは実機の確認 (開場中の --until-done、cursor が止まった期間の --day での照合) と、吸収した 6 件の行き先
 - 2026-12-15: 状態: 実装中 — 実機の確認 (2026-12-15、開場中・afx 稼働のまま): --until-done は 888 秒・178 要求・98 本追加、--day 2 日は 157 秒。既存の足の変化 0、毎分の取り込みと判断に遅れ無し。参照の 13 日分は照合が保留 (history-sync-tail-short-session)。残りは open の衝突 14 件の扱いと、吸収した 6 件の行き先
 - 2026-12-15: 状態: 実装中 — open の衝突 14 件は途中の値の足と見て、既存値の維持で決着した (2026-12-15)。残りは吸収した 6 件の行き先
+- 2026-12-15: 是正内容 — 取引 pair は取り込み済みの足から、参照銘柄は bridge から自動で履歴に足す。手動の同期・MT5 の取込・食い違いの解決は afx を止めずに行える (時刻修復の適用は停止必須のまま)。指定日の照合 --day を追加。2026-12-15 に配備し、開場中の実機で確認。古い穴の expired の廃止は rd-b4 へ移し、短縮取引の翌日の照合は history-sync-tail-short-session に分けた

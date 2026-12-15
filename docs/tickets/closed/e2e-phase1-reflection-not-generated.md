@@ -1,16 +1,16 @@
 ---
 id: e2e-phase1-reflection-not-generated
 title: test_e2e_phase1 の tick 4 で reflection が 0 件 (main で恒常的に赤)
-status: 設計待ち
+status: 是正済
 priority: 中
 opened: 2026-10-25
-closed: null
+closed: 2026-12-15
 related: [scheduler-tick-watchdog-health-check-test-fails]
 kind: 不具合
 ---
 # [e2e-phase1-reflection-not-generated] test_e2e_phase1 の tick 4 で reflection が 0 件 (main で恒常的に赤)
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -22,7 +22,10 @@ kind: 不具合
 
 ## 修正内容
 
+- 2026-12-15: 起票時の「毎回落ちる」は今の main では再現しない (当時の原因は特定していない)。残っていた低頻度の失敗は core-conn-read-outside-lock の是正で消え、通しの test は 120 回で失敗 0 (2026-12-15)
+
 ## 経緯
 
 - 2026-10-25: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+- 2026-12-15: 是正内容 — 起票時の「毎回落ちる」は今の main では再現しない (当時の原因は特定していない)。残っていた低頻度の失敗は core-conn-read-outside-lock の是正で消え、通しの test は 120 回で失敗 0 (2026-12-15)
