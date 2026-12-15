@@ -61,7 +61,7 @@ def _rows_of_dicts(value: object) -> bool:
 
 def _contacts_readable(feed: dict) -> bool:
     """接触の行が 1 つも欠けずに表示できるか。欠けた案内のまま再開を選ばせない。"""
-    contacts = feed.get("contacts", [])
+    contacts = feed.get("contacts")
     if not (_rows_of_dicts(contacts) and all(isinstance(c.get("kind"), str) for c in contacts)):
         return False
     return all(len(contact_lines({"contacts": [c]})) == 1 for c in contacts)

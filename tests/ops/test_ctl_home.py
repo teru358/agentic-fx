@@ -8,7 +8,7 @@ from agentic_fx.ops.keys import Principal
 
 from ._ctl import ctl_api, run_pty  # noqa: F401
 
-READY = {"phase": "ready", "next_action": "none"}
+READY = {"phase": "ready", "next_action": "none", "contacts": []}
 WAITING = {"phase": "awaiting_resume", "next_action": "resume_with_ack",
            "unprocessed_positions": 2, "contacts": []}
 DEPLOY = {"open": [], "attention": []}
@@ -52,6 +52,8 @@ def test_nothing_to_do_only_when_every_section_was_read():
     (_status(plugin_deploy_ops={"open": [None], "attention": []}), NONE_PENDING, "配備操作"),
     (_status(data={**WAITING, "contacts": [{"kind": []}]}), NONE_PENDING, "価格データ"),
     (_status(data={**WAITING, "contacts": 1}), NONE_PENDING, "価格データ"),
+    (_status(data={k: v for k, v in WAITING.items() if k != "contacts"}), NONE_PENDING,
+     "価格データ"),
     (_status(data={**WAITING, "contacts": [{"order_id": "3", "bar_time": "t", "kind": "sl"}]}),
      NONE_PENDING, "価格データ"),
     (_status(data={**WAITING, "contacts": [{"order_id": 3, "bar_time": "t", "kind": "new"}]}),
@@ -82,7 +84,7 @@ def test_numbers_cover_the_resume_and_the_five_oldest_approvals():
 
 
 @pytest.mark.parametrize("status, text", [
-    (_status(data={"phase": "stopped", "next_action": "restore_source"}), "停止理由"),
+    (_status(data={**READY, "phase": "stopped", "next_action": "restore_source"}), "停止理由"),
     (_status(kill_switch={"state_error": "unreadable"}), "状態ファイル"),
     (_status(kill_switch={"latched": True}), "kill switch が作動"),
     (_status(plugin_deploy_ops={"unavailable": True, "reason": "database_error"}), "配備操作"),
