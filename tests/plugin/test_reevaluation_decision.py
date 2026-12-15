@@ -66,6 +66,7 @@ class Case:
             "candidate_path": f"plugins/.versions/{NAME}/{self.artifact}",
             "in_sample": {}, "holdout": {}, "run_ids": {},
             "history_epoch": switch.history_epoch(self.conn),
+            "replay_rules": 2,
             "eval_now": at(30).isoformat(),
             "reevaluates_approval_id": self.basis_id,
             "basis_decision_id": self.basis_id,
@@ -664,3 +665,21 @@ def test_an_ordinary_candidate_submitted_before_the_approval_deploys_after_it(
     assert case.conn.execute("SELECT status FROM approval_requests WHERE id=?",
                              (candidate_id,)).fetchone()[0] == "approved"
     assert not (case.root / "_staging" / "1" / NAME).exists()
+
+
+@pytest.mark.parametrize("rules", [None, 1])
+def test_approve_of_a_request_from_another_replay_rule_stays_pending(tmp_path, rules):
+    case = Case(tmp_path)
+    payload = case.payload()
+    if rules is None:
+        payload.pop("replay_rules")
+    else:
+        payload["replay_rules"] = rules
+    case.approval_id = approvals_store.create(case.conn, "plugin", payload, at(41))
+    before = case.state()
+
+    outcome = case.approve()
+
+    assert (outcome.outcome, outcome.status, outcome.reason) == (
+        "history_not_ready", "pending", "history_evidence_refresh_required")
+    assert case.state()[:2] == before[:2]

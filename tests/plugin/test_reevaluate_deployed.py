@@ -784,3 +784,16 @@ def test_the_previous_of_a_re_evaluation_is_the_earlier_request(dep):
     assert payload["previous"]["in_sample"]["USDJPY"]["source"] == "payload"
     assert payload["previous"]["in_sample"]["USDJPY"]["metrics"]["trades"] == 40
     assert payload["in_sample"]["USDJPY"]["trades"] == 60
+
+
+def test_a_request_of_another_replay_rule_is_not_reused(dep):
+    first = dep.reevaluate(FakeGate())
+    payload = dep.payload(first.approval_id)
+    payload.pop("replay_rules")
+    dep.conn.execute("UPDATE approval_requests SET payload_json=? WHERE id=?",
+                     (json.dumps(payload, sort_keys=True), first.approval_id))
+    dep.conn.commit()
+
+    second = dep.reevaluate(FakeGate())
+
+    assert second.status == "created" and second.approval_id != first.approval_id

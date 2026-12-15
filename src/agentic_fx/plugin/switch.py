@@ -35,6 +35,7 @@ from agentic_fx.plugin.sandbox import SandboxError, check_source
 from agentic_fx.tools import plugin_loader as tools_plugin_loader
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.backtest import history_evidence
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.store import backtest_runs as backtest_runs_store  # [profitability-floor] T1 Step 1-6: 人間 corridor の gate 行保存
 from agentic_fx.store import candidate_archives as candidate_archives_store  # T4 §1 L4 の archive GC が使う
@@ -1662,6 +1663,7 @@ def submit_candidate(
             "eval_timeframe": (strategy_gate._eval_timeframe(meta.timeframe)
                               if meta.kind == "strategy" else None),
             **({"history_epoch": history_epoch(conn)} if meta.kind == "strategy" else {}),
+            **({"replay_rules": REPLAY_RULES} if meta.kind == "strategy" else {}),
             **({"history_guard": outcome.history_guard} if meta.kind == "strategy" else {}),
             "live_source": settings.datafeed.primary,
             "mission_id": mission_id, "backlog_id": backlog_id,
@@ -2169,9 +2171,11 @@ def _hold_for_history_evidence(conn, approval_id: int, payload: dict, *,
     削除しない)。一覧の読取失敗などは pending のまま保留する。"""
     name = payload["name"]
     check = _approval_evidence_check(payload, plugins_root)
-    if check.ok:
+    # 再生の規則が違う (旧規則・印なし) 依頼は証跡の照合より先に失効させる
+    rules_ok = payload.get("replay_rules") == REPLAY_RULES
+    if check.ok and rules_ok:
         return None
-    if check.status == history_evidence.CHECK_UNAVAILABLE:
+    if check.status == history_evidence.CHECK_UNAVAILABLE and rules_ok:
         approvals_store.set_reason(
             conn, approval_id, history_reasons.CHECK_UNAVAILABLE, commit=True)
         return ApprovalOutcome(
@@ -2194,9 +2198,10 @@ def _confirm_reevaluation(conn, approval_id, payload, *, decided_by, now, activi
                           epoch_changed, plugins_root) -> "ApprovalOutcome":
     name = payload["name"]
     check = _approval_evidence_check(payload, plugins_root)
-    if not check.ok:
+    if not check.ok or payload.get("replay_rules") != REPLAY_RULES:
         reason = (history_reasons.CHECK_UNAVAILABLE
                   if check.status == history_evidence.CHECK_UNAVAILABLE
+                  and payload.get("replay_rules") == REPLAY_RULES
                   else history_reasons.EVIDENCE_REFRESH_REQUIRED)
         approvals_store.set_reason(conn, approval_id, reason, commit=True)
         return ApprovalOutcome(outcome=history_reasons.OUTCOME, name=name,
@@ -2953,6 +2958,7 @@ def bless_candidate(
             "eval_timeframe": (strategy_gate._eval_timeframe(meta.timeframe)
                               if meta.kind == "strategy" else None),
             **({"history_epoch": history_epoch(conn)} if meta.kind == "strategy" else {}),
+            **({"replay_rules": REPLAY_RULES} if meta.kind == "strategy" else {}),
             **({"history_guard": outcome.history_guard} if meta.kind == "strategy" else {}),
             "live_source": settings.datafeed.primary,
             "mission_id": None, "backlog_id": None,
@@ -3075,7 +3081,7 @@ class _Snapshot:
         方針 (規則版・暦版・閾値) も含めるので、方針が変われば旧依頼は同じ依頼にならない。"""
         return (self.meta.name, self.meta.content_hash, self.meta.artifact_hash,
                 self.history_epoch, self.decision_id, tuple(self.deploy_generation),
-                history_evidence.current_policy_key())
+                history_evidence.current_policy_key(), REPLAY_RULES)
 
 
 def reevaluation_candidate_names(plugins_root: Path) -> list[str]:
@@ -3094,7 +3100,8 @@ def _reevaluation_key(payload: dict) -> tuple:
     return (payload.get("name"), payload.get("content_hash"), payload.get("artifact_hash"),
             payload.get("history_epoch"), payload.get("basis_decision_id"),
             tuple(generation) if isinstance(generation, (list, tuple)) else generation,
-            history_evidence.policy_key(payload.get("history_guard")))
+            history_evidence.policy_key(payload.get("history_guard")),
+            payload.get("replay_rules"))
 
 
 def _evidence_check(payload: dict, no_bars_path) -> "history_evidence.EvidenceCheck":
@@ -3420,6 +3427,7 @@ def _store_reevaluation(conn, snapshot: _Snapshot, verdict, rows: list, *, setti
             "holdout": verdict.holdout_metrics or {},
             "run_ids": run_ids,
             "history_epoch": snapshot.history_epoch,
+            "replay_rules": REPLAY_RULES,
             "eval_now": holdout._normalize_now(
                 verdict.eval_now or now, dataset.base_interval).isoformat(),
             "reevaluates_approval_id": snapshot.previous_id,

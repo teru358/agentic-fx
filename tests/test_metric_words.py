@@ -65,3 +65,11 @@ def test_afx_ops_floor_condition_kinds_match_the_gate():
             assert tuple(ast.literal_eval(node.value)) == FLOOR_CONDITION_KINDS
             return
     raise AssertionError("CONDITION_LABELS not found")
+
+
+def test_dd_trips_are_shown_as_record_only_and_old_latches_still_read():
+    from agentic_fx.metric_words import metric_items
+    assert "DD 作動 3回 (記録のみ)" in metric_items({"dd_trips": 3, "replay_rules": 2})
+    assert "kill switch 2回" in metric_items({"kill_switch_latches": 2})
+    assert metric_items({"win_rate": 0.5}) == ["勝率 50.0%"]
+    assert metric_items({"dd_trips": True}) == []
