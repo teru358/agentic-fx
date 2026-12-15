@@ -539,7 +539,8 @@ class Commands:
                 for pair, metrics in value.items()]
 
     _COMPARISON_KEYS = ("pf", "trades", "win_rate", "avg_r", "max_drawdown",
-                        "total_pnl", "kill_switch_latches", "evaluable")
+                        "total_pnl", "kill_switch_latches", "dd_trips",
+                        "replay_rules", "evaluable")
 
     @classmethod
     def _comparison_metrics_line(cls, prefix: str, metrics: dict) -> str:

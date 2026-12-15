@@ -423,7 +423,8 @@ def test_run_scope_save_kwargs_base_interval_and_params_via_record_fn(
     expected = int((period_end - period_start) // timedelta(minutes=5))
     assert kwargs["params"] == {
         "raw_grid_bars_expected": expected,
-        "raw_grid_bars_present": 3}
+        "raw_grid_bars_present": 3,
+        "stale_skips": 0}
 
 
 def test_run_in_sample_without_record_fn_keeps_existing_behavior(

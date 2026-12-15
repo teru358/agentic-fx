@@ -1,4 +1,4 @@
-"""golden-v3 は replay kill-switch 規約後の 1m replay を逐語固定する。"""
+"""golden-v4 は replay kill-switch 規約後の 1m replay を逐語固定する。"""
 from __future__ import annotations
 
 import difflib
@@ -8,7 +8,7 @@ from pathlib import Path
 from tests.backtest.golden.generate import build_golden
 
 
-GOLDEN_PATH = Path(__file__).parent / "golden" / "golden-v3.json"
+GOLDEN_PATH = Path(__file__).parent / "golden" / "golden-v4.json"
 
 # generate.py の main() が golden-v1.json を書く際の canonical serialization
 # (段階 1 レビュー是正 6b): sort_keys / 固定 separators (indent=2 の既定
@@ -32,14 +32,16 @@ def test_golden_v3_replay_observations_are_verbatim():
     if actual_text != expected_text:
         diff = "\n".join(difflib.unified_diff(
             expected_text.splitlines(), actual_text.splitlines(),
-            fromfile="golden-v3.json", tofile="actual", lineterm=""))
-        raise AssertionError(f"golden-v3 mismatch:\n{diff}")
+            fromfile="golden-v4.json", tofile="actual", lineterm=""))
+        raise AssertionError(f"golden-v4 mismatch:\n{diff}")
 
     close_reasons = [row["close_reason"] for row in actual["orders"]]
     assert "sl" in close_reasons
     assert "tp" in close_reasons
     assert actual["snapshots"]
-    assert actual["metrics"]["kill_switch_latches"] == 1
+    assert actual["metrics"]["replay_rules"] == 2
+    assert actual["metrics"]["dd_trips"] >= 1
+    assert "kill_switch_latches" not in actual["metrics"]
 
 
 def test_golden_v1_byte_comparison_catches_int_vs_float_representation():

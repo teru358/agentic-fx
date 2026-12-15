@@ -56,3 +56,10 @@ v2 は保持する。v3 は replay kill-switch 評価規約を正とし、既存
 
 `tests/backtest/test_golden_diff_v2_v3.py` が上表と、9 種の不許可差分を
 機械検証する。分類不能が 1 件でもあれば golden は更新しない。
+
+## golden-v3 → golden-v4 差分分類
+
+v1〜v3 は残す。v4 は DD を止めずに記録のみにする再生規則 (`replay_rules: 2`)。
+`kill_switch_events` は無く、`kill_switch_latches` は `dd_trips` に替わる。
+orders と equity_curve は v3 と一致し、口座の流れに作動の cut が 1 行増え、作動以後の仮想 HWM が付け直される。
+`tests/backtest/test_golden_diff_v3_v4.py` が機械分類する。
