@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from agentic_fx.cli_surface import CTL_HOME_NUMBER_HINT
 from agentic_fx.datafeed.guidance_text import checked_pair, count_of, guidance_lines
 from agentic_fx.loops.approval_facts import display_text
+from agentic_fx.core.display_time import effective_tz_name
 
 from . import state_error_view
 
@@ -23,7 +24,8 @@ ALREADY_DONE = "すでに対応済みです"
 CHANGED = "停止の状態が変わったので送っていません。一覧を読み直します"
 NO_SUCH_NUMBER = "その番号の項目はありません"
 NOTHING = "対応が要る項目はありません"
-DAEMON_HINT = "daemon の状態は `afx status` で確認してください"
+STATUS_UNKNOWN = "承認の状態を確認できません (何も送っていません)"
+DAEMON_HINT = "対応が要る項目は読めていません。daemon が動いているかは `afx status` で分かります"
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class Resume:
     feed: dict = field(repr=False)
     count: int
     acknowledge: bool
+    tz: str
 
 
 @dataclass(frozen=True)
@@ -57,14 +60,16 @@ def _contacts_readable(feed: dict) -> bool:
     return _rows_of_dicts(contacts) and all(isinstance(c.get("kind"), str) for c in contacts)
 
 
-def resume_of(feed: object) -> Resume | None:
+def resume_of(status: dict) -> Resume | None:
     """人の再開操作を待っている状態なら、その対象。それ以外と、読めない応答は None。"""
+    feed = status.get("data")
     if not isinstance(feed, dict) or not _contacts_readable(feed):
         return None
     _, action = checked_pair(feed)
     if action not in ("resume", "resume_with_ack"):
         return None
-    return Resume(feed=feed, count=count_of(feed), acknowledge=action == "resume_with_ack")
+    return Resume(feed=feed, count=count_of(feed), acknowledge=action == "resume_with_ack",
+                  tz=effective_tz_name(status.get("display_timezone")))
 
 
 def why_not_sent(feed: object) -> str:
@@ -91,7 +96,7 @@ def classify(status: object, approvals: object, *, kill_known: bool,
     approvals = approvals if isinstance(approvals, dict) else {}
 
     feed = status.get("data")
-    resume = resume_of(feed)
+    resume = resume_of(status)
     if resume is not None:
         items.append(Item("home_resume", resume,
                           f"価格データの再開  未処理の足がある建玉 {resume.count} 件"))

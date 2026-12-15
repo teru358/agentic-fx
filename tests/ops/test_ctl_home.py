@@ -156,7 +156,7 @@ def test_number_resumes_with_a_separate_approver_client(tmp_path, monkeypatch):
     daemon = _Daemon(monkeypatch, status=[waiting, waiting, waiting, _status()], answers=["y"])
     out, _ = daemon.run(tmp_path, "1\n")
     assert daemon.posts == [(Principal.APPROVER, "/v1/data/resume", {"acknowledge": True})]
-    assert "2 件" in daemon.terminal.asked[0]
+    assert "2 件を確認済みとして" in daemon.terminal.asked[0]
     assert ctl_home.NOTHING in out
     assert daemon.sent[-1][0] is Principal.OPERATOR
 
@@ -174,6 +174,17 @@ def test_resume_sends_nothing_when_declined_or_changed(tmp_path, monkeypatch, se
     daemon = _Daemon(monkeypatch, status=[_status(data=feed) for feed in seen], answers=answers)
     out, _ = daemon.run(tmp_path, "1\n")
     assert daemon.posts == [] and text in out and daemon.terminal.answers == []
+
+
+def test_resume_shows_contact_times_in_the_display_zone(tmp_path, monkeypatch):
+    feed = {**WAITING, "unprocessed_positions": 0, "contacts": [
+        {"order_id": 3, "bar_time": "2026-12-14T23:00:00+00:00", "kind": "sl"}]}
+    daemon = _Daemon(monkeypatch, status=[_status(data=feed, display_timezone="Asia/Tokyo")],
+                     answers=["y"])
+    out, _ = daemon.run(tmp_path, "1\n")
+    assert "注文 #3 / 足 2026-12-15 08:00:00 +09:00" in out
+    assert "確認済み" not in daemon.terminal.asked[0]
+    assert daemon.posts[0][2] == {"acknowledge": False}
 
 
 def _detail(**over):
@@ -197,7 +208,8 @@ def test_approval_is_shown_once_and_decided(tmp_path, monkeypatch, answers, kind
 
 @pytest.mark.parametrize("answers, detail, text", [
     ([""], _detail(), ""), (["a", "8"], _detail(), ""), (["r", "n"], _detail(), ""),
-    ([], _detail(status="approved"), ctl_home.ALREADY_DONE),
+    ([], _detail(status="approved"), ctl_home.ALREADY_DONE + " (状態: approved)"),
+    ([], _detail(status=None), ""),
 ])
 def test_approval_sends_nothing_when_cancelled_or_finished(tmp_path, monkeypatch, answers, detail,
                                                            text):

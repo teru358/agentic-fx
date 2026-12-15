@@ -1941,8 +1941,11 @@ class Runner:
     # ---- 対応が要る項目の番号から呼ぶ操作 (parse からは作られない)
     def _op_home_approval(self, approval_id: int, *, terminal: Terminal) -> int:
         detail = self._get(f"/v1/approvals/{approval_id}")
-        if detail.get("status") != "pending":
-            self.say(ctl_home.ALREADY_DONE)
+        status = detail.get("status")
+        if status != "pending":
+            if not isinstance(status, str):
+                raise ClientError(RC_FAILED, ctl_home.STATUS_UNKNOWN)
+            self.say(f"{ctl_home.ALREADY_DONE} (状態: {display_text(status)})")
             return RC_OK
         self.say(format_approval_detail(detail))
         answer = terminal.ask("承認は a / 却下は r / 戻るは Enter: ")
@@ -1955,9 +1958,12 @@ class Runner:
     def _op_home_resume(self, shown: ctl_home.Resume, *, terminal: Terminal) -> int:
         if not self._resume_is_unchanged(shown):
             return RC_OK
-        for line in guidance_text.contact_lines(shown.feed):
+        for line in guidance_text.contact_lines(
+                shown.feed, lambda value: convert_or_raw(value, shown.tz)):
             self.say(display_text(line))
-        if not terminal.yes(f"価格データの再開を要求しますか (未処理の足がある建玉 {shown.count} 件)"):
+        accepted = (f"未処理の足がある建玉 {shown.count} 件を確認済みとして、"
+                    if shown.acknowledge else "")
+        if not terminal.yes(f"{accepted}価格データの再開を要求しますか"):
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
         # 確認を待つ間に停止の状態が変わっていれば、見せていない状態への再開を送らない。
         if not self._resume_is_unchanged(shown):
@@ -1965,10 +1971,10 @@ class Runner:
         return self._send_data_resume(shown.acknowledge)
 
     def _resume_is_unchanged(self, shown: ctl_home.Resume) -> bool:
-        feed = self._get("/v1/status").get("data")
-        if ctl_home.resume_of(feed) == shown:
+        status = self._get("/v1/status")
+        if ctl_home.resume_of(status) == shown:
             return True
-        self.say(ctl_home.why_not_sent(feed))
+        self.say(ctl_home.why_not_sent(status.get("data")))
         return False
 
     def _op_job_cancel(self, job_id: str, *, terminal: Terminal) -> int:
