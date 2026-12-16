@@ -49,7 +49,7 @@ def test_improved_comparison_shows_both_versions_eight_metrics_verdict_and_hash(
     assert "判定: 改善" in page
     assert "base_content_hash: " + "b" * 12 in page and "b" * 13 not in page
     for column in ("pf", "trades", "win_rate", "avg_r", "max_drawdown", "total_pnl",
-                   "kill_switch_latches", "evaluable", "verdict"):
+                   "kill_switch_latches", "dd_trips", "replay_rules", "evaluable", "verdict"):
         assert f"<th>{column}</th>" in page
     assert page.count("<td>候補</td>") == 2 and page.count("<td>配備中の版</td>") == 2
     assert "<td>1.31</td>" in page and "<td>1.17</td>" in page

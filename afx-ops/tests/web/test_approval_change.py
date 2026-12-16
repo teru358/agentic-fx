@@ -511,6 +511,9 @@ def test_performance_rows_show_win_rate_max_dd_and_kill_switch_for_both_scopes()
            "max_drawdown": 0.2903, "kill_switch_latches": 55}
     text = _performance_section({"performance": {"in_sample": [row], "holdout": [row]}})
     assert text.count("勝率 40.7% max DD 29.0% kill switch 55回") == 2
+    trips = {**row, "kill_switch_latches": None, "dd_trips": 4}
+    text = _performance_section({"performance": {"in_sample": [trips], "holdout": []}})
+    assert "max DD 29.0% DD 作動 4回 (記録のみ)" in text and "kill switch" not in text
     old = _performance_section({"performance": {"in_sample": [{"pair": "USDJPY", "trades": 1}],
                                                 "holdout": []}})
     assert "勝率" not in old

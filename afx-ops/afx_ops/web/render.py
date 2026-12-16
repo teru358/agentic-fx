@@ -712,7 +712,8 @@ def _baseline_section(data: Mapping[str, object]) -> str:
         rows.append("<h3>" + html.escape(stage) + "</h3><table><thead><tr>"
                     "<th>pair</th><th>version</th><th>pf</th><th>trades</th>"
                     "<th>win_rate</th><th>avg_r</th><th>max_drawdown</th>"
-                    "<th>total_pnl</th><th>kill_switch_latches</th><th>evaluable</th>"
+                    "<th>total_pnl</th><th>kill_switch_latches</th><th>dd_trips</th>"
+                    "<th>replay_rules</th><th>evaluable</th>"
                     "<th>verdict</th></tr></thead><tbody>")
         for pair, entry in list(pairs.items())[:MAX_ITEMS]:
             if type(entry) is not dict:
@@ -723,7 +724,8 @@ def _baseline_section(data: Mapping[str, object]) -> str:
                     continue
                 cells = "".join("<td>" + _text(metrics.get(key)) + "</td>" for key in
                                 ("pf", "trades", "win_rate", "avg_r", "max_drawdown",
-                                 "total_pnl", "kill_switch_latches", "evaluable"))
+                                 "total_pnl", "kill_switch_latches", "dd_trips",
+                                 "replay_rules", "evaluable"))
                 rows.append("<tr><td>" + _text(pair) + "</td><td>" + label_ + "</td>" + cells
                             + "<td>" + _text(entry.get("verdict")) + "</td></tr>")
         rows.append("</tbody></table>")

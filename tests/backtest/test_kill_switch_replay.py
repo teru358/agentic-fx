@@ -76,21 +76,53 @@ def _weekend_replay(tmp_path, *, stale_release_tick=False):
     return result
 
 
-def test_trip_is_recorded_and_trading_continues(tmp_path):
-    result = _weekend_replay(tmp_path)
-    assert result.dd_trips >= 1
-    assert result.snapshots and any(
-        r["source"] == "auto_dd_cut" or "dd" in r["source"]
-        for r in result.snapshots)
-    # 作動の tick でも新規が通る (止める規則ではない)
-    trip_ts = (THU + timedelta(minutes=3)).isoformat()
-    assert any(o["created_at"] >= (THU + timedelta(minutes=1)).isoformat()
-               for o in result.orders)
-    assert trip_ts
-    assert not hasattr(result, "kill_switch_events")
-    m = compute_metrics(result)
-    assert m["replay_rules"] == 2 and m["dd_trips"] == result.dd_trips
-    assert "kill_switch_latches" not in m
+def _replay(tmp_path, rows, source, *, start, minutes):
+    hist = _conn(tmp_path)
+    ohlcv.import_history_bars(hist, rows, source="dukascopy")
+    settings = SETTINGS.model_copy(update={
+        "risk": SETTINGS.risk.model_copy(update={"drawdown_kill_pct": 0.05})})
+    return run_replay(
+        settings, symbol="USDJPY", dataset=DATASET_1M, start=start,
+        end=start + timedelta(minutes=minutes), intent_source=source,
+        eval_timeframe="1m", history_conn=hist)
+
+
+def _flat_row(ts, price):
+    return _row_at(ts, o=price, h=price + 0.05, l=price - 0.05, c=price)
+
+
+def test_a_limit_placed_after_the_trip_is_accepted_and_filled(tmp_path):
+    prices = [148.5, 148.5] + [147.5] * 4 + [147.3] * 4
+    rows = [_flat_row(THU + timedelta(minutes=i), p) for i, p in enumerate(prices)]
+
+    def source(bar):
+        if bar.ts == THU:
+            return dict(SAFE_OPEN)
+        if bar.ts == THU + timedelta(minutes=3):
+            return {**SAFE_OPEN, "entry_type": "limit", "limit_price": 147.4,
+                    "expires_in": "4h", "stop_loss": 146.4}
+        return None
+
+    result = _replay(tmp_path, rows, source, start=THU, minutes=len(prices))
+    assert result.dd_trips == 1
+    [trip] = [s["ts"] for s in result.snapshots if s["source"] == "auto_dd_cut"]
+    before, after = result.orders
+    assert before["created_at"] < trip < after["created_at"] < after["filled_at"]
+    assert (after["entry_type"], after["status"]) == ("limit", "open")
+    assert after["avg_fill_price"] == pytest.approx(147.305)
+    metrics = compute_metrics(result)
+    assert metrics["replay_rules"] == 2 and metrics["dd_trips"] == 1
+    assert "kill_switch_latches" not in metrics
+
+
+def test_a_replay_starting_while_closed_orders_only_after_the_first_valuation(tmp_path):
+    start = SUN_OPEN - timedelta(minutes=2)
+    rows = [_flat_row(start + timedelta(minutes=i), 148.5) for i in range(8)]
+    result = _replay(tmp_path, rows, lambda bar: dict(SAFE_OPEN), start=start, minutes=8)
+    first_valuation = min(s["ts"] for s in result.snapshots
+                          if s["ts"] >= SUN_OPEN.isoformat())
+    assert result.orders
+    assert all(o["created_at"] >= first_valuation for o in result.orders)
 
 
 def test_stale_ticks_are_allowed_and_counted(tmp_path):

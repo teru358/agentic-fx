@@ -746,7 +746,6 @@ def _floor_table(lines: list[str], start: int, stage: str,
 
 
 def _parse_floor_report(text: str, mission_id: int) -> FloorDetail:
-    metric_keys = tuple(ImproveLoop._FLOOR_REPORT_METRIC_KEYS)
     lines = text.split("\n")
     while lines and lines[-1] == "":
         lines.pop()
@@ -781,8 +780,13 @@ def _parse_floor_report(text: str, mission_id: int) -> FloorDetail:
         raise ValueError("thresholds")
     # `failed` 列の有無は in_sample 表の見出しで決める。無い旧形式は 1 段だけ読む。
     first_header = next((line for line in lines[i + 3:] if line.startswith("| pair |")), "")
-    with_failed = first_header == "| pair | " + " | ".join(metric_keys + ("failed",)) + " |"
-    keys = metric_keys + (("failed",) if with_failed else ())
+    columns = tuple(first_header[2:-2].split(" | "))[1:]
+    with_failed = columns[-1:] == ("failed",)
+    if (columns[:-1] if with_failed else columns) not in (
+            ImproveLoop._FLOOR_REPORT_METRIC_KEYS,
+            ImproveLoop._LEGACY_FLOOR_REPORT_METRIC_KEYS):
+        raise ValueError("table columns")
+    keys = columns
     if not with_failed and len(stage_names) != 1:
         raise ValueError("legacy report with several stages")
     in_sample, i = _floor_table(lines, i + 3, "in_sample", keys)
@@ -4779,6 +4783,10 @@ class ImproveLoop:
 
     _FLOOR_REPORT_METRIC_KEYS = (
         "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
+        "dd_trips", "replay_rules", "evaluable")
+    # DD で止めて翌日解除する規則で再生していた頃のレポートの列 (読むだけ)。
+    _LEGACY_FLOOR_REPORT_METRIC_KEYS = (
+        "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
         "kill_switch_latches", "evaluable")
 
     def _render_floor_report_detail(self, *, in_sample_metrics: dict,
@@ -4787,7 +4795,7 @@ class ImproveLoop:
         `_finalize_gate_failed` のフロア不合格レポート本文専用の
         Markdown を組み立てる。in_sample/holdout の pair ごとに
         `trades/pf/win_rate/avg_r/max_drawdown/total_pnl/
-        kill_switch_latches/evaluable` の 8 指標 + 落ちた段 + 落ちた
+        dd_trips/replay_rules/evaluable` の 9 指標 + 落ちた段 + 落ちた
         pair + 適用閾値を含める。`floor_fail_items` (`_check_
         profitability_floor` と同じ判定条件) を再利用し、判定条件を
         二重実装しない。

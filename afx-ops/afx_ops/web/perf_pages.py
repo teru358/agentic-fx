@@ -298,7 +298,7 @@ def _stats(data: Mapping[str, object], tz: str) -> str:
 
 def _cuts(data: Mapping[str, object]) -> str:
     """HWM の cut の累積。自動の作動と手動の付け直しの台帳を別枠で出し、合算は警告の判定だけ。
-    旧 daemon (cuts が無い) では出さない。replay の ``kill_switch_latches`` とは別の欄。"""
+    旧 daemon (cuts が無い) では出さない。"""
     if "cuts" not in data:
         return ""
     cuts = _dict(data.get("cuts"))
@@ -315,8 +315,7 @@ def _cuts(data: Mapping[str, object]) -> str:
     total = (f"<p>累積 cut 率 (2 つの台帳の合計): {_esc(_percent(cumulative.get('rate_sum')))} / "
              f"警告の水準 (今の閾値の 3 倍): {_esc(_percent(cumulative.get('limit_pct')))} {verdict}</p>")
     note = ("<p>累積の警告は止めません。各回率は閾値に近いので、3〜4 回目以降は警告が出続けるのが"
-            "通常です。paper の作動の回数は replay (backtest) の kill_switch_latches とは規則が"
-            "違うので比較しません。</p>")
+            "通常です。</p>")
     return "<section><h2>HWM の cut の累積</h2>" + table + total + note + "</section>"
 
 

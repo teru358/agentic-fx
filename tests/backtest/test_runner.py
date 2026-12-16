@@ -806,19 +806,6 @@ def test_recording_activity_write_failure_does_not_change_replay_outcome(
     # (StateStore 由来は影響を受けない) — replay 自体は止まらないことが主眼。
 
 
-# ---------------------------------------------------------------------------
-# 段階 1 レビュー是正 6c: kill_switch_events 境界テスト
-# ---------------------------------------------------------------------------
-
-
-def _snap(conn, *, ts, equity, hwm, balance=None):
-    conn.execute(
-        "INSERT INTO account_snapshots (ts, balance, equity, hwm, cashflow, "
-        "source) VALUES (?,?,?,?,0,'paper')",
-        (ts, balance if balance is not None else equity, equity, hwm))
-    conn.commit()
-
-
 def _flat_rows(start, minutes):
     return [_row_at(start + timedelta(minutes=i), o=148.5, h=148.6,
                     l=148.4, c=148.5) for i in range(minutes)]

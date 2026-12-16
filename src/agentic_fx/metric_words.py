@@ -1,4 +1,4 @@
-"""人間向けの成績行に添える 3 項目 (勝率・max DD・kill switch 回数) の語と桁。
+"""人間向けの成績行に添える項目 (勝率・max DD・kill switch 回数・DD 作動回数) の語と桁。
 
 語と桁はここを正本とする。afx-ops の `afx_ops/metric_words.py` は別パッケージなので
 同じリテラルの写しを持ち、一致は test が `ast` で確かめる。agent 向けの面では使わない。"""
@@ -26,7 +26,7 @@ def _percent(value: object) -> str | None:
 
 
 def metric_items(metrics: object) -> list[str]:
-    """勝率・max DD・kill switch 回数のうち、読める項目だけを順に返す。
+    """勝率・max DD・kill switch 回数・DD 作動回数のうち、読める項目だけを順に返す。
     鍵が無い (旧 payload)・型が違う項目は黙って省く。"""
     if not isinstance(metrics, dict):
         return []
