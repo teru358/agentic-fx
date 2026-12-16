@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from agentic_fx.activity import ActivityLog
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.commands import Commands
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.health_latch import HealthLatch
@@ -484,7 +485,8 @@ def test_decisions_do_not_use_the_display_path(
     _wire_plugins(tmp_path, cmds)
     payload = _new_payload(candidate_origin="staging",
                            candidate_path="plugins/_staging/1/sma_cross",
-                           artifact_hash="a" * 64, history_guard=ready_evidence())
+                           artifact_hash="a" * 64, history_guard=ready_evidence(),
+                           replay_rules=REPLAY_RULES)
     approval_id = approvals.create(conn, kind="plugin", payload=payload, now=NOW)
 
     def boom(*a, **k):
