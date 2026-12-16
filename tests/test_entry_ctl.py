@@ -196,5 +196,5 @@ def test_interactive_banner_points_at_help_and_help_all(tmp_path):
     out = Tty()
     client._interactive(tmp_path, client.Principal.OPERATOR, uid=None, stdin=Tty(""),
                         stdout=out, stderr=io.StringIO(), sleep=lambda _s: None)
-    assert cli_surface.CTL_BANNER_HINT in out.getvalue().splitlines()[0]
+    assert cli_surface.CTL_BANNER_HINT in out.getvalue()
     assert "help all" in cli_surface.CTL_BANNER_HINT

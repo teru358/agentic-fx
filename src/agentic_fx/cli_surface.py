@@ -411,6 +411,7 @@ DAILY_HELP_LAST = ("全部: afx help all / サービスの停止・起動: syste
                    "(停止中は paper の保護も止まる)")
 CTL_FULL_HELP_HINT = "全部は `afx ctl help all`"
 CTL_BANNER_HINT = "help で入口、help all で全件、exit で終了"
+CTL_HOME_NUMBER_HINT = "番号で選ぶと、確認してから実行します"
 
 
 def validate_compatibility_versions(
