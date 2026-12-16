@@ -1,0 +1,125 @@
+"""注文 1 件の「まだ判定していない足」を集め、純関数に当てた結果を返す。読むだけで書かない。
+
+scheduler (決済・約定を実行する側) と executor (LLM の決済を通すか決める側) が同じものを使う。
+"""
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from agentic_fx.core import market_hours
+from agentic_fx.core.contracts import Bar
+from agentic_fx.core.order_protection import Plan, plan_open, plan_pending
+from agentic_fx.store import order_protection
+
+# 1 注文が 1 回に読む足の上限。残りは水位を進めて次の回に続ける
+BAR_LIMIT = 500
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+# (pair, 開始の下限 (含む), now, 上限) → now までに確定した足を古い順に
+BarsFrom = Callable[[str, datetime, datetime, int], Sequence[Bar]]
+
+
+@dataclass(frozen=True, slots=True)
+class Look:
+    """`more` は、上限を超えて残った足があること。`progress` は水位を進めるときに書く列。"""
+
+    plan: Plan
+    more: bool
+    applied_through: datetime | None
+    deadline: datetime | None
+    progress: dict
+
+
+def _floor(at: datetime, width: timedelta) -> datetime:
+    return at - (at - _EPOCH) % width
+
+
+def _ceil(at: datetime, width: timedelta) -> datetime:
+    floor = _floor(at, width)
+    return floor if floor == at else floor + width
+
+
+def _utc(text: str) -> datetime:
+    at = datetime.fromisoformat(text)
+    if at.tzinfo is None:
+        raise ValueError("order times must be timezone-aware")
+    return at.astimezone(timezone.utc)
+
+
+class ProtectionReader:
+    def __init__(self, *, conn: sqlite3.Connection, bars_from_fn: BarsFrom,
+                 spread_fn: Callable[[str], float], width: timedelta,
+                 rollover_fn: Callable[[datetime, datetime], datetime]) -> None:
+        """`rollover_fn(約定の有効時刻, now)` は、day の建玉を閉じる日境界。"""
+        self._conn = conn
+        self._bars_from = bars_from_fn
+        self._spread = spread_fn
+        self._rollover = rollover_fn
+        self.width = width
+
+    def market_fill(self, now: datetime) -> dict:
+        """成行の約定の記録。約定を途中に含む足は、TP だけでは決済しない。"""
+        bar = _floor(now, self.width)
+        return {"filled_effective_at": now, "fill_bar_time": None if bar == now else bar}
+
+    def limit_fill(self, bar: Bar) -> dict:
+        return {"filled_effective_at": bar.ts + self.width, "fill_bar_time": bar.ts}
+
+    def held(self, row: dict, now: datetime) -> Look:
+        """保有中の注文。記録の無い成行は約定時刻から導き、記録の無い指値は約定の処理の後に
+        始まる足から見る (約定した足は分からない)。"""
+        mark = order_protection.get(self._conn, row["id"]) or {}
+        effective = mark.get("filled_effective_at")
+        fill_bar = mark.get("fill_bar_time")
+        if effective is None:
+            effective = _utc(row["filled_at"] or row["created_at"])
+            if row["entry_type"] == "market":
+                fill_bar = self.market_fill(effective)["fill_bar_time"]
+        first = fill_bar if fill_bar is not None else _ceil(effective, self.width)
+        applied = mark.get("applied_through")
+        # 約定より前の水位は、約定待ちの間に進めたもの
+        start = first if applied is None or applied < first else applied + self.width
+        deadline = None
+        if row["horizon"] == "day":
+            # 期限の後に約定した建玉を、約定より前の価格で決済しない
+            deadline = max(self._rollover(effective, now) - market_hours.DAY_CLOSE_BUFFER,
+                           effective)
+        bars, more = self._bars(row["pair"], start, now)
+        plan = plan_open(row, bars, width=self.width, spread=self._spread(row["pair"]),
+                         deadline=deadline, fill_bar_time=fill_bar, after=start - self.width)
+        progress = self._progress(plan)
+        if plan.missing_bars:
+            progress["missing_bars"] = (mark.get("missing_bars") or 0) + plan.missing_bars
+            progress["missing_from"] = mark.get("missing_from") or plan.missing_from
+        return Look(plan, more, plan.applied_through or applied, deadline, progress)
+
+    def pending(self, row: dict, now: datetime, *, expires_at: datetime | None,
+                may_fill: Callable[[Bar], bool]) -> Look:
+        """約定待ちの指値。発注の後に始まる足から見る。"""
+        mark = order_protection.get(self._conn, row["id"]) or {}
+        applied = mark.get("applied_through")
+        start = (_ceil(_utc(row["created_at"]), self.width) if applied is None
+                 else applied + self.width)
+        bars, more = self._bars(row["pair"], start, now)
+        plan = plan_pending(row, bars, width=self.width, spread=self._spread(row["pair"]),
+                            expires_at=expires_at, may_fill=may_fill,
+                            after=start - self.width)
+        return Look(plan, more, plan.applied_through or applied, None, self._progress(plan))
+
+    def covers(self, look: Look, until: datetime) -> bool:
+        """`until` までに終わる足を全部見たか。"""
+        if look.more or look.applied_through is None:
+            return False
+        following = market_hours.next_expected_trading_time(look.applied_through, self.width)
+        return following + self.width > until
+
+    def _bars(self, pair: str, start: datetime, now: datetime) -> tuple[list[Bar], bool]:
+        bars = list(self._bars_from(pair, start, now, BAR_LIMIT + 1))
+        return bars[:BAR_LIMIT], len(bars) > BAR_LIMIT
+
+    @staticmethod
+    def _progress(plan: Plan) -> dict:
+        return {} if plan.applied_through is None else {"applied_through": plan.applied_through}
