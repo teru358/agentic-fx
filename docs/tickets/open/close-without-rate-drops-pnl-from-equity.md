@@ -1,0 +1,27 @@
+---
+id: close-without-rate-drops-pnl-from-equity
+title: 換算レートが無い決済の損益が equity から漏れる
+status: 設計待ち
+priority: 中
+kind: 不具合
+opened: 2026-12-16
+closed: null
+related: [rd-b9-data-outage-protection-replay]
+---
+# [close-without-rate-drops-pnl-from-equity] 換算レートが無い決済の損益が equity から漏れる
+
+**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+
+## 現象
+
+決済のとき換算レートも最後の健全レートも無いと、realized_pnl が NULL のまま closed になる (`executor._finish_close`)。残高の集計は NULL を除き、建玉も時価評価から外れるので、その損益が equity と DD に出ない。口座通貨と決済通貨が同じ銘柄では起きない。換算が戻ったら確定し、それまで口座の値を信用しない扱いを、人手なしで戻る形で決める
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-16: 起票。
