@@ -150,9 +150,8 @@ def test_status_and_event_sources_know_no_rebase_field():
 
 # ------------------------------------------------------------------ 自動解除の実経路
 #
-# 本番の経路で latch を False にするのは明示操作の reset だけ (下の source scan)。
-# 自動で解除する経路は replay の `_auto_release_kill_switch` だけで、replay 専用の DB と
-# state に対して `replay_ks_rebase` の snapshot を足す。手動の台帳は触らない。
+# 利用者の latch を False にする操作は明示の reset だけ (下の source scan)。
+# replay は止めずに記録して自分の DB の HWM を付け直す。本番の HWM・台帳・state は触らない。
 
 def _latch_writers(source):
     import ast
@@ -210,7 +209,6 @@ def test_only_known_functions_write_latch_in_src():
     writers = sorted(f"{path.relative_to(src)}:{name}" for path in src.rglob("*.py")
                      for name in _latch_writers(path.read_text(encoding="utf-8")))
     assert writers == [
-        "backtest/runner.py:_auto_release_kill_switch",
         "core/executor.py:Executor._evaluate_and_execute_open",
         "core/executor.py:Executor._open",
         "core/executor.py:Executor.open_from_snapshot",
@@ -223,39 +221,21 @@ def test_only_known_functions_write_latch_in_src():
     ]
 
 
-def test_replay_auto_release_changes_neither_the_live_hwm_nor_the_manual_ledger(rig, tmp_path):
-    from datetime import datetime, timezone
-
-    from agentic_fx.backtest.replay import ReplayClock
-    from agentic_fx.backtest.runner import (_RecordingActivity, _RecordingStateStore,
-                                            _auto_release_kill_switch)
-    from agentic_fx.store import snapshots
-    from agentic_fx.store.db import connect, init_db
+def test_a_replay_trip_changes_neither_the_live_hwm_nor_the_manual_ledger(rig, tmp_path):
+    from tests.backtest.test_kill_switch_replay import _weekend_replay
 
     before = _rebased(rig)  # 本番側: 台帳 1 行、snapshot 追加済み
     live_state = rig.state._path.read_bytes()
+    replay_dir = tmp_path / "replay"
+    replay_dir.mkdir()
 
-    now = datetime(2026, 9, 6, 21, tzinfo=timezone.utc)
-    replay_conn = connect(tmp_path / "replay.db")
-    init_db(replay_conn)
-    replay_conn.execute(
-        "INSERT INTO account_snapshots(ts,balance,equity,hwm,cashflow,source) "
-        "VALUES (?,?,?,?,?,?)", (now.isoformat(), 98_000.0, 98_000.0, 100_000.0, 0.0, "paper"))
-    replay_conn.commit()
-    mtm = snapshots.latest(replay_conn)
-    clock = ReplayClock(now)
-    replay_state = _RecordingStateStore(tmp_path / "replay_state.json", clock=clock)
-    replay_state.update(kill_switch_latched=True, transition_snapshot_id=mtm["id"])
-    assert _auto_release_kill_switch(
-        replay_conn, state=replay_state, activity=_RecordingActivity(clock), now=now,
-        mtm=mtm, latched_at=datetime(2026, 9, 4, 20, tzinfo=timezone.utc))
+    result = _weekend_replay(replay_dir)
 
-    # 実際に自動解除が動いた (replay の HWM は付け直され、latch は外れた)
-    assert replay_state.load().kill_switch_latched is False
-    assert snapshots.latest(replay_conn)["source"] == "replay_ks_rebase"
-    assert snapshots.latest(replay_conn)["hwm"] == 98_000.0
-    # 手動の台帳には書かない
-    assert replay_conn.execute("SELECT COUNT(*) FROM kill_switch_hwm_rebases").fetchone()[0] == 0
+    # 実際に作動し、replay の HWM は付け直された
+    assert result.dd_trips >= 1
+    cuts = [s for s in result.snapshots if s["source"] == "auto_dd_cut"]
+    assert len(cuts) == result.dd_trips
+    assert all(s["hwm"] == s["equity"] for s in cuts)
     # 本番の HWM・台帳・state ファイルは変わらない
     assert _dump(rig.conn) == before
     assert rig.state._path.read_bytes() == live_state
