@@ -26,7 +26,7 @@ CHANGED = "停止の状態が変わったので送っていません。一覧を
 NO_SUCH_NUMBER = "その番号の項目はありません"
 NOTHING = "対応が要る項目はありません"
 #: 決定が終わった承認の status。これ以外の語は終わったとは言わない。
-DECIDED = ("approved", "rejected", "expired")
+DECIDED = ("approved", "rejected", "expired", "invalidated")
 STATUS_UNKNOWN = "承認の状態を確認できません (何も送っていません)"
 BAD_REPLY = "daemon の応答の形が違います"
 DAEMON_HINT = "対応が要る項目は読めていません。daemon が動いているかは `afx status` で分かります"

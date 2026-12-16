@@ -215,6 +215,7 @@ def test_approval_is_shown_once_and_decided(tmp_path, monkeypatch, answers, kind
 @pytest.mark.parametrize("answers, detail, text", [
     ([""], _detail(), ""), (["a", "8"], _detail(), ""), (["r", "n"], _detail(), ""),
     ([], _detail(status="approved"), ctl_home.ALREADY_DONE + " (状態: approved)"),
+    ([], _detail(status="invalidated"), ctl_home.ALREADY_DONE + " (状態: invalidated)"),
     ([], _detail(status=None), ""),
     ([], _detail(status=[]), ""),
     ([], _detail(status="future"), ""),
