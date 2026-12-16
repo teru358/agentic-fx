@@ -35,6 +35,7 @@ from agentic_fx._safe_error import safe_error_text, safe_text
 from agentic_fx.activity import Category
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
 from agentic_fx.backtest import history_evidence
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
     # module-level で import する (関数内 import だと monkeypatch.setattr
     # ("agentic_fx.loops.improve_loop.holdout.run_in_sample", ...) が
@@ -2442,7 +2443,8 @@ class ImproveLoop:
                                if kind == "strategy" else None),
             **({"history_epoch": gate_metrics.get("history_epoch") or history_epoch(conn)}
                if kind == "strategy" else {}),
-            **({"history_guard": gate_metrics.get("history_guard")}
+            **({"history_guard": gate_metrics.get("history_guard"),
+                "replay_rules": REPLAY_RULES}
                if kind == "strategy" else {}),
             "live_source": self._settings.datafeed.primary,
             "mission_id": mission_id, "backlog_id": backlog_id,

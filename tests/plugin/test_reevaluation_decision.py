@@ -681,5 +681,5 @@ def test_approve_of_a_request_from_another_replay_rule_stays_pending(tmp_path, r
     outcome = case.approve()
 
     assert (outcome.outcome, outcome.status, outcome.reason) == (
-        "history_not_ready", "pending", "history_evidence_refresh_required")
+        "history_not_ready", "pending", "replay_rules_refresh_required")
     assert case.state()[:2] == before[:2]

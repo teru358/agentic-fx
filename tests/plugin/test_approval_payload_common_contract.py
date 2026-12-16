@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from agentic_fx.activity import ActivityLog
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
@@ -56,6 +57,8 @@ TEST_PY_OK = "def test_x():\n    pass\n"
 
 _CONTRACT_KEYS = {
     "eval_source", "base_interval", "eval_timeframe", "live_source"}
+#: strategy だけが持つ鍵。無いと承認のときに旧規則とみなされて失効する。
+_STRATEGY_RULES = {"replay_rules": REPLAY_RULES}
 
 
 def _conn(tmp_path):
@@ -229,6 +232,8 @@ def test_four_payload_systems_share_eval_contract(tmp_path, monkeypatch, kind):
             f"{system}: {_CONTRACT_KEYS - payload.keys()} キーが欠落")
         actual = {k: payload[k] for k in _CONTRACT_KEYS}
         assert actual == expected, f"{system}: {actual} != {expected}"
+        rules = {k: payload[k] for k in _STRATEGY_RULES if k in payload}
+        assert rules == (_STRATEGY_RULES if kind == "strategy" else {}), system
 
 
 @pytest.mark.parametrize("kind", ["strategy", "indicator"])

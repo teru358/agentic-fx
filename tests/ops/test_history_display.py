@@ -12,13 +12,15 @@ import pytest
 from agentic_fx import improve_notice_codes as codes
 from agentic_fx.ops import client
 from agentic_fx.ops.contracts import Principal
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.plugin import history_reasons, switch
 
 from .test_ctl_pins import JOB, _ok, _StubApi
 from .test_reevaluation_decision_lane import Fixture, OPERATOR, _run
 
 REASONS = (history_reasons.EVIDENCE_INVALIDATED, history_reasons.EVIDENCE_REFRESH_REQUIRED,
-           history_reasons.CHECK_UNAVAILABLE)
+           history_reasons.REPLAY_RULES_INVALIDATED,
+           history_reasons.REPLAY_RULES_REFRESH_REQUIRED, history_reasons.CHECK_UNAVAILABLE)
 
 
 def _afx_ops_module(name: str):
@@ -50,7 +52,8 @@ def _ordinary_without_evidence(ops_env) -> int:
     return ops_env.raw_approval("plugin", {
         "name": "cand", "kind": "strategy", "candidate_origin": "staging",
         "candidate_path": "plugins/_staging/1/cand", "content_hash": "c" * 64,
-        "artifact_hash": "a" * 64, "history_epoch": switch.history_epoch(ops_env.conn)})
+        "artifact_hash": "a" * 64, "replay_rules": REPLAY_RULES,
+        "history_epoch": switch.history_epoch(ops_env.conn)})
 
 
 def test_every_reason_has_its_text_and_the_afx_ops_copy_matches():

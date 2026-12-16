@@ -2181,28 +2181,32 @@ def _hold_for_history_evidence(conn, approval_id: int, payload: dict, *,
         return ApprovalOutcome(
             outcome=history_reasons.OUTCOME, name=name, status="pending",
             reason=history_reasons.CHECK_UNAVAILABLE)
+    reason = (history_reasons.EVIDENCE_INVALIDATED if rules_ok
+              else history_reasons.REPLAY_RULES_INVALIDATED)
     with _immediate_tx(conn):
         approvals_store.apply_decision(
             conn, approval_id, "invalidated", decided_by="system", now=now,
-            reason=history_reasons.EVIDENCE_INVALIDATED, commit=False)
+            reason=reason, commit=False)
     if activity is not None:
         activity.write(
             Category.APPROVAL, "approval_history_evidence_invalidated",
             f"name={name} approval_id={approval_id}")
     return ApprovalOutcome(
-        outcome=history_reasons.OUTCOME, name=name, status="invalidated",
-        reason=history_reasons.EVIDENCE_INVALIDATED)
+        outcome=history_reasons.OUTCOME, name=name, status="invalidated", reason=reason)
 
 
 def _confirm_reevaluation(conn, approval_id, payload, *, decided_by, now, activity,
                           epoch_changed, plugins_root) -> "ApprovalOutcome":
     name = payload["name"]
     check = _approval_evidence_check(payload, plugins_root)
-    if not check.ok or payload.get("replay_rules") != REPLAY_RULES:
-        reason = (history_reasons.CHECK_UNAVAILABLE
-                  if check.status == history_evidence.CHECK_UNAVAILABLE
-                  and payload.get("replay_rules") == REPLAY_RULES
-                  else history_reasons.EVIDENCE_REFRESH_REQUIRED)
+    rules_ok = payload.get("replay_rules") == REPLAY_RULES
+    if not check.ok or not rules_ok:
+        if not rules_ok:
+            reason = history_reasons.REPLAY_RULES_REFRESH_REQUIRED
+        elif check.status == history_evidence.CHECK_UNAVAILABLE:
+            reason = history_reasons.CHECK_UNAVAILABLE
+        else:
+            reason = history_reasons.EVIDENCE_REFRESH_REQUIRED
         approvals_store.set_reason(conn, approval_id, reason, commit=True)
         return ApprovalOutcome(outcome=history_reasons.OUTCOME, name=name,
                                status="pending", reason=reason)

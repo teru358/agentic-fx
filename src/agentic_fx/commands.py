@@ -544,7 +544,7 @@ class Commands:
 
     @classmethod
     def _comparison_metrics_line(cls, prefix: str, metrics: dict) -> str:
-        """比較表の 1 行。8 指標を固定の順で出し、値が無ければ `-`、数値でなければ不正形式。"""
+        """比較表の 1 行。指標を固定の順で出し、値が無ければ `-`、数値でなければ不正形式。"""
         cells = []
         for key in cls._COMPARISON_KEYS:
             v = metrics.get(key)

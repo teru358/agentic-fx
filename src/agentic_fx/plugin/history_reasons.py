@@ -11,6 +11,9 @@ OUTCOME = "history_not_ready"
 EVIDENCE_INVALIDATED = "history_evidence_invalidated"
 # 再評価依頼の確定した証跡不一致 (status=pending)。
 EVIDENCE_REFRESH_REQUIRED = "history_evidence_refresh_required"
+# 再生の規則の版が今と違う通常依頼 (invalidated) と再評価依頼 (pending)。履歴の問題ではない。
+REPLAY_RULES_INVALIDATED = "replay_rules_invalidated"
+REPLAY_RULES_REFRESH_REQUIRED = "replay_rules_refresh_required"
 # 設定・一覧の読取失敗などで照合できない (status=pending)。
 CHECK_UNAVAILABLE = "history_check_unavailable"
 
@@ -23,6 +26,13 @@ TEXT = {
         "候補を `plugins/_human/<name>` に保存し、履歴条件を確認して人間submitし直してください"),
     EVIDENCE_REFRESH_REQUIRED: (
         "再評価証跡の更新が必要です。依頼は保留中です。履歴条件を確認し、"
+        "`afx plugin reevaluate --all-deployed --yes` を再実行してください。"
+        "整理のために却下しないでください"),
+    REPLAY_RULES_INVALIDATED: (
+        "今と違う規則の backtest で評価した依頼のため、失効しました。"
+        "候補を `plugins/_human/<name>` に保存し、人間submitし直してください"),
+    REPLAY_RULES_REFRESH_REQUIRED: (
+        "今と違う規則の backtest で評価した依頼です。依頼は保留中です。"
         "`afx plugin reevaluate --all-deployed --yes` を再実行してください。"
         "整理のために却下しないでください"),
     CHECK_UNAVAILABLE: (
