@@ -28,6 +28,7 @@ from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest import history_health as hh
 from agentic_fx.backtest.history_migration import (
     HEX64 as _HEX64, REPORT_FORMAT, UNEVALUABLE_REASONS_V2)
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.plugin import loader, strategy_gate, switch
 from agentic_fx.plugin.gate_pytest import (
@@ -50,7 +51,8 @@ FLOOR_PASS, FLOOR_FAIL, FLOOR_INDETERMINATE, FLOOR_NOT_RUN = (
     "pass", "fail", "indeterminate", "not_run")
 SCOPES = ("in_sample", "holdout")
 _ROW_SCOPE = {"in_sample": "in_sample", "holdout_gate": "holdout"}
-_METRIC_KEYS = ("trades", "pf", "win_rate", "avg_r", "max_drawdown", "evaluable", "eval_bars")
+_METRIC_KEYS = ("trades", "pf", "win_rate", "avg_r", "max_drawdown", "evaluable", "eval_bars",
+                "dd_trips", "replay_rules")
 
 
 class VersionCopyError(Exception):
@@ -783,6 +785,7 @@ def _build_report(target, trial_id, started, finished, trial: _Trial, settings,
         "floor": settings.improve.gate.snapshot(),
         "guard_version": hh.GUARD_VERSION, "calendar_version": hh.CALENDAR_VERSION,
         "thresholds": hh.threshold_snapshot(),
+        "replay_rules": REPLAY_RULES,
         "core_commit": backtest_runs_store.core_commit(),
         "pairs": pairs, "timeframe": None if meta is None else meta.timeframe}
     return {
@@ -801,6 +804,7 @@ def _build_report(target, trial_id, started, finished, trial: _Trial, settings,
             "eval_now": _iso(eval_now), "core_commit": condition["core_commit"],
             "dataset": condition["dataset"], "pairs": pairs, "timeframe": condition["timeframe"],
             "holdout_months": condition["holdout_months"], "history_epoch": trial.epoch,
+            "replay_rules": condition["replay_rules"],
             "conditions_digest": _digest(condition),
             "mode": {"floor_mode": "warn", "compare_mode": "off"}},
         "axes": {

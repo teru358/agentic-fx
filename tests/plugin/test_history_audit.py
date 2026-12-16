@@ -574,7 +574,7 @@ def test_the_report_holds_only_allowed_fields(make):
         "result", "rows"}
     assert set(report["rows"][0]) == {
         "local_row_id", "db_run_id", "scope", "pair", "trades", "pf", "win_rate", "avg_r",
-        "max_drawdown", "evaluable", "eval_bars", "period"}
+        "max_drawdown", "evaluable", "eval_bars", "dd_trips", "replay_rules", "period"}
 
 
 def test_a_report_is_published_once_and_never_overwritten(make, tmp_path):
@@ -623,6 +623,16 @@ def test_an_interrupt_leaves_an_interrupted_report_and_reraises(make):
     assert (report["result"]["overall"], report["result"]["reason"]) == (
         "unevaluable", "interrupted")
     assert list(world.work_root.iterdir()) == []
+
+
+def test_the_conditions_carry_the_replay_rules(make, monkeypatch):
+    world = make()
+    _v, target = world.stored()
+    one = world.run(target, clock=lambda: TUESDAY).report["evaluation"]
+    assert one["replay_rules"] == 2
+    monkeypatch.setattr(audit, "REPLAY_RULES", 3)
+    two = world.run(target, clock=lambda: TUESDAY).report["evaluation"]
+    assert one["conditions_digest"] != two["conditions_digest"]
 
 
 def test_the_conditions_digest_changes_with_the_evaluation_conditions(make):
