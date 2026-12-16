@@ -167,6 +167,12 @@ def test_number_resumes_with_a_separate_approver_client(tmp_path, monkeypatch):
     assert daemon.sent[-1][0] is Principal.OPERATOR
 
 
+def test_a_latch_left_while_only_recording_is_not_listed():
+    home = ctl_home.classify(_status(kill_switch={"latched": True, "record_only": True}),
+                             NONE_PENDING, kill_known=True, deploy_lines=lambda _d: [])
+    assert home.notices == () and home.unknown == ()
+
+
 @pytest.mark.parametrize("seen, answers, text", [
     ([WAITING, READY], [], ctl_home.ALREADY_DONE),
     ([WAITING, {**WAITING, "unprocessed_positions": 3}], [], ctl_home.CHANGED),

@@ -221,8 +221,15 @@ def test_only_known_functions_write_latch_in_src():
     ]
 
 
-def test_a_replay_trip_changes_neither_the_live_hwm_nor_the_manual_ledger(rig, tmp_path):
+def test_a_replay_trip_changes_neither_the_live_hwm_nor_the_manual_ledger(
+        rig, tmp_path, monkeypatch):
+    from agentic_fx.backtest import runner
     from tests.backtest.test_kill_switch_replay import _weekend_replay
+
+    opened = []
+    real_connect = runner.connect
+    monkeypatch.setattr(runner, "connect",
+                        lambda *a, **k: opened.append(real_connect(*a, **k)) or opened[-1])
 
     before = _rebased(rig)  # 本番側: 台帳 1 行、snapshot 追加済み
     live_state = rig.state._path.read_bytes()
@@ -236,6 +243,11 @@ def test_a_replay_trip_changes_neither_the_live_hwm_nor_the_manual_ledger(rig, t
     cuts = [s for s in result.snapshots if s["source"] == "auto_dd_cut"]
     assert len(cuts) == result.dd_trips
     assert all(s["hwm"] == s["equity"] for s in cuts)
+    # 手動の台帳には、replay の DB でも書かない
+    [replay_conn] = opened
+    assert replay_conn.execute("SELECT COUNT(*) FROM paper_dd_trips").fetchone()[0] \
+        == result.dd_trips
+    assert replay_conn.execute("SELECT COUNT(*) FROM kill_switch_hwm_rebases").fetchone()[0] == 0
     # 本番の HWM・台帳・state ファイルは変わらない
     assert _dump(rig.conn) == before
     assert rig.state._path.read_bytes() == live_state

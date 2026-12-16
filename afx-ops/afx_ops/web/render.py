@@ -681,11 +681,15 @@ def _change_is_well_formed(change: Mapping[str, object]) -> bool:
 
 
 def _comparison_keys(pairs: Mapping[str, object]) -> tuple[str, ...]:
-    """比較表の列。DD の欄は再生の規則で違う。規則の版が無いのは、止めて翌日解除していた頃の結果。"""
-    current = any(type(metrics) is dict and "replay_rules" in metrics
-                  for entry in pairs.values() if type(entry) is dict
-                  for metrics in (entry.get("candidate"), entry.get("deployed")))
-    dd = ("dd_trips", "replay_rules") if current else ("kill_switch_latches",)
+    """比較表の列。DD の欄は再生の規則で違う。規則の版が無いのは、止めて翌日解除していた頃の結果。
+
+    両方の規則の行があるときは両方の欄を出す。"""
+    current = {"replay_rules" in metrics
+               for entry in pairs.values() if type(entry) is dict
+               for metrics in (entry.get("candidate"), entry.get("deployed"))
+               if type(metrics) is dict}
+    dd = ((("kill_switch_latches",) if current != {True} else ())
+          + (("dd_trips", "replay_rules") if True in current else ()))
     return ("pf", "trades", "win_rate", "avg_r", "max_drawdown", "total_pnl", *dd, "evaluable")
 
 
