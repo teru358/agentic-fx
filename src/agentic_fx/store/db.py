@@ -687,6 +687,21 @@ CREATE TABLE IF NOT EXISTS orders (
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   filled_at TEXT, closed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS order_protection (
+  order_id INTEGER PRIMARY KEY REFERENCES orders(id),
+  applied_through TEXT,
+  fill_bar_time TEXT,
+  filled_effective_at TEXT,
+  missing_bars INTEGER NOT NULL DEFAULT 0 CHECK (missing_bars >= 0),
+  missing_from TEXT,
+  deadline_at TEXT,
+  close_price_at TEXT,
+  close_price REAL,
+  close_reason TEXT,
+  close_basis TEXT CHECK (close_basis IS NULL OR close_basis IN
+    ('bar', 'deadline_bar', 'late_bar', 'live_quote')),
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reflections (
   order_id INTEGER PRIMARY KEY REFERENCES orders(id),
   content TEXT NOT NULL, created_at TEXT NOT NULL
@@ -1155,6 +1170,19 @@ def cumulative_cut_warning(cut_pct_sum: float, threshold_pct: float) -> bool:
     if not (math.isfinite(limit) and math.isfinite(total)):
         return True
     return total > limit
+
+
+def rollback_or_block(conn: sqlite3.Connection) -> None:
+    """失敗した transaction を戻す。戻せなければ、後続の処理が途中の書込みを確定させない
+    よう接続に commit を拒否させる。例外は出さない (呼び出し元は元の例外を返す)。"""
+    try:
+        conn.rollback()
+    except Exception:  # noqa: BLE001 — 残りは下で封じる
+        pass
+    if conn.in_transaction:
+        block = getattr(conn, "block_commit", None)
+        if block is not None:
+            block("transaction_residual")
 
 
 class GuardedConnection(sqlite3.Connection):

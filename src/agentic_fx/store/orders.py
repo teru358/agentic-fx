@@ -44,6 +44,13 @@ def get(conn: sqlite3.Connection, order_id: int) -> dict | None:
 
 def update_fields(conn: sqlite3.Connection, order_id: int, *,
                   now: datetime, **fields) -> None:
+    write_fields(conn, order_id, now=now, **fields)
+    conn.commit()
+
+
+def write_fields(conn: sqlite3.Connection, order_id: int, *,
+                 now: datetime, **fields) -> None:
+    """`update_fields` と同じ更新。commit は呼び出し元の transaction が行う。"""
     frozen = set(fields) & _IMMUTABLE_AFTER_INSERT
     if frozen:
         raise ValueError(f"immutable order fields: {frozen}")
@@ -54,7 +61,6 @@ def update_fields(conn: sqlite3.Connection, order_id: int, *,
     sets = ", ".join(f"{k}=?" for k in fields) + ", updated_at=?"
     conn.execute(f"UPDATE orders SET {sets} WHERE id=?",
                  [*fields.values(), now.isoformat(), order_id])
-    conn.commit()
 
 
 def list_by_status(conn: sqlite3.Connection, *statuses) -> list[dict]:

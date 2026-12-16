@@ -4,11 +4,12 @@ from __future__ import annotations
 import itertools
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from agentic_fx.core.contracts import OrderStatus as S
-from agentic_fx.store import orders
+from agentic_fx.store import order_protection, orders
+from agentic_fx.store.db import rollback_or_block
 
 
 class LockFreeCounter:
@@ -123,18 +124,57 @@ ALLOWED: dict[S, frozenset[S]] = {
 
 def transition(conn: sqlite3.Connection, order_id: int, to: S,
                now: datetime, **fields) -> dict:
+    cur = _checked_status(conn, order_id, to)
+    orders.update_fields(conn, order_id, now=now, status=to, **fields)
+    new = orders.get(conn, order_id)
+    _notify(conn, new, cur, to)
+    return new
+
+
+def _checked_status(conn: sqlite3.Connection, order_id: int, to: S) -> S:
     row = orders.get(conn, order_id)
     if row is None:
         raise IllegalTransition(f"order {order_id} not found")
     cur = S(row["status"])
     if cur in TERMINAL or to not in ALLOWED.get(cur, frozenset()):
         raise IllegalTransition(f"{cur.value} -> {to.value} is not allowed")
-    orders.update_fields(conn, order_id, now=now, status=to, **fields)
-    new = orders.get(conn, order_id)
+    return cur
+
+
+def _notify(conn: sqlite3.Connection, new: dict | None, cur: S, to: S) -> None:
     observer = _REGISTRY.get(conn)
     if observer is not None and new is not None:
         try:
             observer(dict(new), cur.value, to.value)
         except Exception:  # noqa: BLE001 — 通知は注文処理を止めない。数えるだけ
             observer_failures.incr()
-    return new
+
+
+def transition_with_record(conn: sqlite3.Connection, order_id: int,
+                           steps: Sequence[tuple[S, dict]], now: datetime, *,
+                           record: dict) -> dict:
+    """続けて起こる遷移と保護の記録 (`order_protection`) を 1 つの transaction で確定する。
+
+    途中で落ちたら全部が無かったことになる。observer は commit の後に、遷移の順で呼ぶ。
+    失敗したら rollback して例外を返す。rollback できなければ接続に commit を拒否させ、
+    後続の処理が途中の書込みを確定させないようにする。
+    """
+    if not steps:
+        raise ValueError("steps must not be empty")
+    if conn.in_transaction:
+        raise sqlite3.OperationalError("a transaction is already open on this connection")
+    seen: list[tuple[dict, S, S]] = []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for to, fields in steps:
+            cur = _checked_status(conn, order_id, to)
+            orders.write_fields(conn, order_id, now=now, status=to, **fields)
+            seen.append((orders.get(conn, order_id), cur, to))
+        order_protection.write(conn, order_id, now=now, **record)
+        conn.commit()
+    except BaseException:
+        rollback_or_block(conn)
+        raise
+    for new, cur, to in seen:
+        _notify(conn, new, cur, to)
+    return seen[-1][0]
