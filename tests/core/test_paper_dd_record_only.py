@@ -109,7 +109,7 @@ def test_executor_rejects_bad_policy_and_record_only_on_non_paper(tmp_path):
         _executor(tmp_path, policy="record_only")
     with pytest.raises(ValueError):
         _executor(tmp_path, broker_cls=_SubPaper)
-    # PaperBroker に LATCH は許す (replay)
+    # PaperBroker に LATCH は許す (live の規則の検査用)
     assert _executor(tmp_path, policy=DDPolicy.LATCH).dd_policy is DDPolicy.LATCH
 
 
@@ -371,7 +371,7 @@ def test_clear_for_record_only_removes_reset_marker(tmp_path):
     assert store.load().kill_switch_latched is False
 
 
-def test_replay_runner_injects_latch_explicitly():
+def test_replay_runner_injects_record_only_explicitly():
     root = Path(__file__).resolve().parents[2]
     tree = ast.parse((root / "src/agentic_fx/backtest/runner.py").read_text(
         encoding="utf-8"))
@@ -381,7 +381,7 @@ def test_replay_runner_injects_latch_explicitly():
                 and node.func.id in ("Executor", "Scheduler"):
             kw = {k.arg: k.value for k in node.keywords}
             v = kw.get("dd_policy")
-            assert isinstance(v, ast.Attribute) and v.attr == "LATCH" \
+            assert isinstance(v, ast.Attribute) and v.attr == "RECORD_ONLY" \
                 and v.value.id == "DDPolicy", node.func.id
             seen[node.func.id] = True
     assert seen == {"Executor": True, "Scheduler": True}

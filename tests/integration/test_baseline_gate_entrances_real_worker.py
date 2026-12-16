@@ -458,7 +458,7 @@ def test_the_monitor_section_counts_terminated_missions_and_says_so(runs):
 # === 承認詳細の 3 面 =============================================================
 
 _METRIC_KEYS = ("pf", "trades", "win_rate", "avg_r", "max_drawdown",
-                "total_pnl", "kill_switch_latches", "evaluable")
+                "total_pnl", "dd_trips", "replay_rules", "evaluable")
 _VERSION_LABEL = {"candidate": "候補", "deployed": "配備中の版"}
 
 
@@ -517,7 +517,7 @@ def test_cli_shell_and_web_show_the_same_stored_values(runs):
                             "max_drawdown", "total_pnl"):
                     assert shown[key] == str(metrics[key]), (
                         name, stage, version, key, shown)
-    # 8 指標のうち kill_switch_latches も、保存された実値のまま 3 面に出る
+    # dd_trips も、保存された実値のまま 3 面に出る
     payload = json.loads(conn.execute(
         "SELECT payload_json FROM approval_requests WHERE id=?",
         (approval_id,)).fetchone()[0])
@@ -530,14 +530,14 @@ def test_cli_shell_and_web_show_the_same_stored_values(runs):
         entry = comparison["stages"][stage]["USDJPY"]
         for version, chash in (("candidate", payload["content_hash"]),
                                ("deployed", runs.deployed)):
-            expected = stored[(scope, chash)]["kill_switch_latches"]
-            assert entry[version].get("kill_switch_latches") == expected, (
+            expected = stored[(scope, chash)]["dd_trips"]
+            assert entry[version].get("dd_trips") == expected, (
                 stage, version)
     for surface in (cli, shell):
         for line in surface.splitlines():
             if "候補:" in line or "配備中の版:" in line:
-                assert "kill_switch_latches=-" not in line, line
-    assert "<th>kill_switch_latches</th>" in web_result
+                assert "dd_trips=-" not in line, line
+    assert "<th>dd_trips</th>" in web_result
     assert "<td></td>" not in web
 
 

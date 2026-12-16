@@ -49,10 +49,22 @@ def test_improved_comparison_shows_both_versions_eight_metrics_verdict_and_hash(
     assert "判定: 改善" in page
     assert "base_content_hash: " + "b" * 12 in page and "b" * 13 not in page
     for column in ("pf", "trades", "win_rate", "avg_r", "max_drawdown", "total_pnl",
-                   "kill_switch_latches", "dd_trips", "replay_rules", "evaluable", "verdict"):
+                   "kill_switch_latches", "evaluable", "verdict"):
         assert f"<th>{column}</th>" in page
     assert page.count("<td>候補</td>") == 2 and page.count("<td>配備中の版</td>") == 2
     assert "<td>1.31</td>" in page and "<td>1.17</td>" in page
+
+
+def test_a_result_of_the_current_replay_rules_shows_the_trip_count_instead():
+    comparison = _comparison()
+    for pairs in comparison["stages"].values():
+        for version in ("candidate", "deployed"):
+            metrics = pairs["USDJPY"][version]
+            metrics.pop("kill_switch_latches", None)
+            metrics.update(dd_trips=41, replay_rules=2)
+    page = _page(_data(baseline={"base_content_hash": BASE, "comparison": comparison}))
+    assert "<th>dd_trips</th><th>replay_rules</th>" in page and "<td>41</td><td>2</td>" in page
+    assert "kill_switch_latches" not in page
 
 
 def test_the_section_is_below_the_in_sample_and_holdout_tables():

@@ -1503,23 +1503,23 @@ params: {}
 """
 
 # [profitability-floor-fix] codex 差分レビュー Important (2026-09-13):
-# 2 pair とも 8 指標が全部異なる値にし、列 1 つ落とす変異や 2 番目の pair
-# を落とす変異のどちらも「全 8 値 × 2 pair」の厳密一致で確実に KILL する。
+# 2 pair とも 9 指標が全部異なる値にし、列 1 つ落とす変異や 2 番目の pair
+# を落とす変異のどちらも「全 9 値 × 2 pair」の厳密一致で確実に KILL する。
 _TWO_PAIR_IN_SAMPLE_METRICS = {
     "USDJPY": {"trades": 40, "pf": 1.5, "win_rate": 0.5, "avg_r": 0.3,
                "max_drawdown": 0.05, "total_pnl": 120.0,
-               "kill_switch_latches": 0, "evaluable": True},
+               "dd_trips": 0, "replay_rules": 2, "evaluable": True},
     "EURUSD": {"trades": 45, "pf": 1.8, "win_rate": 0.55, "avg_r": 0.25,
                "max_drawdown": 0.04, "total_pnl": 200.0,
-               "kill_switch_latches": 2, "evaluable": True},
+               "dd_trips": 2, "replay_rules": 2, "evaluable": True},
 }
 _TWO_PAIR_HOLDOUT_METRICS = {
     "USDJPY": {"trades": 35, "pf": 0.7, "win_rate": 0.4, "avg_r": -0.2,
                "max_drawdown": 0.08, "total_pnl": -50.0,
-               "kill_switch_latches": 1, "evaluable": True},
+               "dd_trips": 1, "replay_rules": 2, "evaluable": True},
     "EURUSD": {"trades": 38, "pf": 1.2, "win_rate": 0.6, "avg_r": 0.15,
                "max_drawdown": 0.03, "total_pnl": 80.0,
-               "kill_switch_latches": 3, "evaluable": True},
+               "dd_trips": 3, "replay_rules": 2, "evaluable": True},
 }
 
 
@@ -1549,9 +1549,9 @@ def _fake_holdout_per_pair(metrics_by_pair: dict):
 def test_floor_report_detail_holdout_fail_two_pairs_full_metrics(improve_env):
     """[profitability-floor-fix] codex 差分レビュー Important (2026-09-13):
     2 pair (値がすべて異なる fixture) で holdout 段が不合格になったとき、
-    レポート本文のヘッダ行 (8 列名) が完全一致し、in_sample・holdout の
-    各表に**全 8 値 × 2 pair** がそのまま出ることを固定する。列を 1 つ
-    落とす変異 (代表: `win_rate`/`kill_switch_latches`) や 2 番目の pair
+    レポート本文のヘッダ行 (9 列名) が完全一致し、in_sample・holdout の
+    各表に**全 9 値 × 2 pair** がそのまま出ることを固定する。列を 1 つ
+    落とす変異 (代表: `win_rate`/`dd_trips`) や 2 番目の pair
     を落とす変異のどちらも、行全体の厳密一致で KILL される。"""
     app, root = improve_env
     conn = app.conn_core
@@ -1593,18 +1593,18 @@ def test_floor_report_detail_holdout_fail_two_pairs_full_metrics(improve_env):
     report_text = report_files[0].read_text(encoding="utf-8")
 
     header = ("| pair | trades | pf | win_rate | avg_r | max_drawdown | "
-              "total_pnl | kill_switch_latches | evaluable |")
+              "total_pnl | dd_trips | replay_rules | evaluable |")
     assert header in report_text
 
     assert "### in_sample" in report_text
     assert "### holdout" in report_text
-    assert ("| USDJPY | 40 | 1.5 | 0.5 | 0.3 | 0.05 | 120.0 | 0 | True |"
+    assert ("| USDJPY | 40 | 1.5 | 0.5 | 0.3 | 0.05 | 120.0 | 0 | 2 | True |"
             in report_text)
-    assert ("| EURUSD | 45 | 1.8 | 0.55 | 0.25 | 0.04 | 200.0 | 2 | True |"
+    assert ("| EURUSD | 45 | 1.8 | 0.55 | 0.25 | 0.04 | 200.0 | 2 | 2 | True |"
             in report_text)
-    assert ("| USDJPY | 35 | 0.7 | 0.4 | -0.2 | 0.08 | -50.0 | 1 | True |"
+    assert ("| USDJPY | 35 | 0.7 | 0.4 | -0.2 | 0.08 | -50.0 | 1 | 2 | True |"
             in report_text)
-    assert ("| EURUSD | 38 | 1.2 | 0.6 | 0.15 | 0.03 | 80.0 | 3 | True |"
+    assert ("| EURUSD | 38 | 1.2 | 0.6 | 0.15 | 0.03 | 80.0 | 3 | 2 | True |"
             in report_text)
 
 

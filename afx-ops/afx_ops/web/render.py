@@ -680,6 +680,15 @@ def _change_is_well_formed(change: Mapping[str, object]) -> bool:
     return type(params) is dict and type(params.get("items", [])) is list
 
 
+def _comparison_keys(pairs: Mapping[str, object]) -> tuple[str, ...]:
+    """比較表の列。DD の欄は再生の規則で違う。規則の版が無いのは、止めて翌日解除していた頃の結果。"""
+    current = any(type(metrics) is dict and "replay_rules" in metrics
+                  for entry in pairs.values() if type(entry) is dict
+                  for metrics in (entry.get("candidate"), entry.get("deployed")))
+    dd = ("dd_trips", "replay_rules") if current else ("kill_switch_latches",)
+    return ("pf", "trades", "win_rate", "avg_r", "max_drawdown", "total_pnl", *dd, "evaluable")
+
+
 def _baseline_section(data: Mapping[str, object]) -> str:
     baseline = data.get("baseline")
     if type(baseline) is not dict or type(baseline.get("comparison")) is not dict:
@@ -709,12 +718,11 @@ def _baseline_section(data: Mapping[str, object]) -> str:
         pairs = stages.get(stage)
         if type(pairs) is not dict:
             continue
+        keys = _comparison_keys(pairs)
         rows.append("<h3>" + html.escape(stage) + "</h3><table><thead><tr>"
-                    "<th>pair</th><th>version</th><th>pf</th><th>trades</th>"
-                    "<th>win_rate</th><th>avg_r</th><th>max_drawdown</th>"
-                    "<th>total_pnl</th><th>kill_switch_latches</th><th>dd_trips</th>"
-                    "<th>replay_rules</th><th>evaluable</th>"
-                    "<th>verdict</th></tr></thead><tbody>")
+                    "<th>pair</th><th>version</th>"
+                    + "".join("<th>" + key + "</th>" for key in keys)
+                    + "<th>verdict</th></tr></thead><tbody>")
         for pair, entry in list(pairs.items())[:MAX_ITEMS]:
             if type(entry) is not dict:
                 continue
@@ -722,10 +730,7 @@ def _baseline_section(data: Mapping[str, object]) -> str:
                 metrics = entry.get(version)
                 if type(metrics) is not dict:
                     continue
-                cells = "".join("<td>" + _text(metrics.get(key)) + "</td>" for key in
-                                ("pf", "trades", "win_rate", "avg_r", "max_drawdown",
-                                 "total_pnl", "kill_switch_latches", "dd_trips",
-                                 "replay_rules", "evaluable"))
+                cells = "".join("<td>" + _text(metrics.get(key)) + "</td>" for key in keys)
                 rows.append("<tr><td>" + _text(pair) + "</td><td>" + label_ + "</td>" + cells
                             + "<td>" + _text(entry.get("verdict")) + "</td></tr>")
         rows.append("</tbody></table>")
