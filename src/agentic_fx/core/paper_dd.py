@@ -1,7 +1,7 @@
 """paper の DD 記録専用規則 — 方針の判定と作動 (trip) の記録。
 
 paper は資金が仮想なので、DD で取引を止めず、閾値に届いた地点を台帳に
-記録して仮想 HWM を付け直す (cut)。live・replay (LATCH) は従来どおり止める。
+記録して仮想 HWM を付け直す (cut)。backtest の再生も同じ規則。live (LATCH) は止める。
 """
 from __future__ import annotations
 

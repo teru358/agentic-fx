@@ -246,7 +246,7 @@ def test_comparison_payload_schema(monkeypatch):
         assert list(entry) == ["candidate", "deployed", "verdict"]
         assert set(entry["candidate"]) == {
             "trades", "pf", "win_rate", "avg_r", "max_drawdown",
-            "total_pnl", "kill_switch_latches", "evaluable",
+            "total_pnl", "kill_switch_latches", "dd_trips", "replay_rules", "evaluable",
             "fallback_spread_used"}
         assert set(entry["deployed"]) == set(entry["candidate"])
     import json

@@ -539,13 +539,20 @@ class Commands:
                 for pair, metrics in value.items()]
 
     _COMPARISON_KEYS = ("pf", "trades", "win_rate", "avg_r", "max_drawdown",
-                        "total_pnl", "kill_switch_latches", "evaluable")
+                        "total_pnl")
+
+    @classmethod
+    def _comparison_keys(cls, metrics: dict) -> tuple[str, ...]:
+        """DD の欄は再生の規則で違う。規則の版が無いのは、止めて翌日解除していた頃の結果。"""
+        dd = (("dd_trips", "replay_rules") if "replay_rules" in metrics
+              else ("kill_switch_latches",))
+        return cls._COMPARISON_KEYS + dd + ("evaluable",)
 
     @classmethod
     def _comparison_metrics_line(cls, prefix: str, metrics: dict) -> str:
-        """比較表の 1 行。8 指標を固定の順で出し、値が無ければ `-`、数値でなければ不正形式。"""
+        """比較表の 1 行。指標を固定の順で出し、値が無ければ `-`、数値でなければ不正形式。"""
         cells = []
-        for key in cls._COMPARISON_KEYS:
+        for key in cls._comparison_keys(metrics):
             v = metrics.get(key)
             if v is None:
                 cells.append(f"{key}=-")

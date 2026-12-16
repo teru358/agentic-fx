@@ -32,6 +32,7 @@ def _plain(text):
     return text.replace("\\", "")
 
 REASONS = (history_text.EVIDENCE_INVALIDATED, history_text.EVIDENCE_REFRESH_REQUIRED,
+           history_text.REPLAY_RULES_INVALIDATED, history_text.REPLAY_RULES_REFRESH_REQUIRED,
            history_text.CHECK_UNAVAILABLE)
 
 

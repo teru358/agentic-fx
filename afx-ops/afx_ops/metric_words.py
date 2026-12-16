@@ -1,4 +1,4 @@
-"""成績行に添える 3 項目 (勝率・max DD・kill switch 回数) の語と桁。
+"""成績行に添える項目 (勝率・max DD・kill switch 回数・DD 作動回数) の語と桁。
 
 daemon 側 `agentic_fx/metric_words.py` の写し。別パッケージなので import せず、
 リテラルの一致は daemon 側の test が `ast` で確かめる。"""
@@ -10,6 +10,8 @@ WIN_RATE_LABEL = "勝率"
 MAX_DD_LABEL = "max DD"
 KILL_SWITCH_LABEL = "kill switch"
 KILL_SWITCH_UNIT = "回"
+DD_TRIPS_LABEL = "DD 作動"
+DD_TRIPS_UNIT = "回 (記録のみ)"
 PERCENT_FORMAT = "{:.1f}%"
 
 
@@ -33,4 +35,7 @@ def metric_items(metrics: object) -> list[str]:
     latches = metrics.get("kill_switch_latches")
     if type(latches) is int and latches >= 0:
         items.append(f"{KILL_SWITCH_LABEL} {latches}{KILL_SWITCH_UNIT}")
+    trips = metrics.get("dd_trips")
+    if type(trips) is int and trips >= 0:
+        items.append(f"{DD_TRIPS_LABEL} {trips}{DD_TRIPS_UNIT}")
     return items

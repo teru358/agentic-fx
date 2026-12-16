@@ -413,7 +413,8 @@ def _metric_row(pair: object, metrics: object) -> dict | None:
             "avg_r": _metric_number(metrics.get("avg_r")),
             "win_rate": _metric_number(metrics.get("win_rate")),
             "max_drawdown": _metric_number(metrics.get("max_drawdown")),
-            "kill_switch_latches": _metric_number(metrics.get("kill_switch_latches"))}
+            "kill_switch_latches": _metric_number(metrics.get("kill_switch_latches")),
+            "dd_trips": _metric_number(metrics.get("dd_trips"))}
 
 
 def _performance(value: object) -> list[dict]:

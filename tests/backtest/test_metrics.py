@@ -13,6 +13,9 @@ from __future__ import annotations
 import pytest
 
 from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
+
+# 新しい結果が返す key (旧規則の kill_switch_latches は読むだけ)
+_NEW_KEYS = METRIC_KEYS - {"kill_switch_latches"}
 from agentic_fx.backtest.runner import BacktestResult
 
 from tests.backtest.factories import H
@@ -33,14 +36,14 @@ def _closed_row(pnl: float, *, avg_fill_price=148.0, stop_loss=147.8,
 
 def _result_with_closed(pnls: list[float], *, equity_curve=None,
                         fallback_spread_used=False,
-                        kill_switch_latches=0) -> BacktestResult:
+                        dd_trips=0) -> BacktestResult:
     orders = [_closed_row(p, id_=i) for i, p in enumerate(pnls)]
     curve = equity_curve if equity_curve is not None else [
         (H.isoformat(), 1_000_000.0)]
     result = BacktestResult(
         orders=orders, equity_curve=curve, start=H, end=H,
         source="dukascopy", fallback_spread_used=fallback_spread_used)
-    result.kill_switch_latches = kill_switch_latches
+    result.dd_trips = dd_trips
     return result
 
 
@@ -62,14 +65,19 @@ def test_zero_trades_returns_none_metrics_but_not_evaluable():
     assert m == {
         "trades": 0, "pf": None, "win_rate": None, "avg_r": None,
         "total_pnl": 0.0, "max_drawdown": 0.0, "evaluable": False,
-        "fallback_spread_used": True, "kill_switch_latches": 0,
+        "fallback_spread_used": True, "dd_trips": 0, "replay_rules": 2,
         "eval_bars": 0,
     }
 
 
-def test_kill_switch_latches_is_exposed_for_nonzero_trades():
-    assert compute_metrics(_result_with_closed(
-        [100.0], kill_switch_latches=2))["kill_switch_latches"] == 2
+def test_dd_trips_and_replay_rules_are_exposed_for_nonzero_trades():
+    m = compute_metrics(_result_with_closed([100.0], dd_trips=2))
+    assert m["dd_trips"] == 2 and m["replay_rules"] == 2
+    assert "kill_switch_latches" not in m
+
+
+def test_metric_keys_allow_old_and_new_keys():
+    assert {"kill_switch_latches", "dd_trips", "replay_rules"} <= METRIC_KEYS
 
 
 def test_pf_none_when_no_losses():
@@ -184,10 +192,10 @@ def test_metric_keys_constant_matches_returned_dict_keys():
     zero = compute_metrics(BacktestResult(
         orders=[], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
         end=H, source="dukascopy", fallback_spread_used=False))
-    assert set(zero.keys()) == METRIC_KEYS
+    assert set(zero.keys()) == _NEW_KEYS
 
     nonzero = compute_metrics(_result_with_closed(pnls=[100.0] * 30))
-    assert set(nonzero.keys()) == METRIC_KEYS
+    assert set(nonzero.keys()) == _NEW_KEYS
 
 
 def test_avg_r_multi_trade_average_is_not_sum():
@@ -286,8 +294,8 @@ def test_eval_bars_is_exposed_for_zero_and_nonzero_trades():
 
 
 def test_metric_keys_match_compute_metrics_output_for_both_branches():
-    assert set(compute_metrics(_result_with_closed([100.0]))) == METRIC_KEYS
+    assert set(compute_metrics(_result_with_closed([100.0]))) == _NEW_KEYS
     empty = BacktestResult(
         orders=[], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
         end=H, source="dukascopy", fallback_spread_used=False)
-    assert set(compute_metrics(empty)) == METRIC_KEYS
+    assert set(compute_metrics(empty)) == _NEW_KEYS

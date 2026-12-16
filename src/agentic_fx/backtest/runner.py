@@ -33,6 +33,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,7 +50,8 @@ from agentic_fx.core.contracts import Bar, ConversionRate, Origin, TradeIntent
 from agentic_fx.core.executor import Executor
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
-from agentic_fx.core.paper_dd import DDPolicy
+from agentic_fx.core.paper_dd import (
+    HEALTH_FAILED, DDPolicy, PaperDDHealth)
 from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.datafeed.price_provider import _SPECS
@@ -62,8 +64,27 @@ from agentic_fx.store.state import StateStore
 IntentSource = Callable[[Bar], dict | None]
 
 
-class _KillSwitchCompensationError(RuntimeError):
-    pass
+class ReplayAccountError(RuntimeError):
+    """再生中に口座記録が確定できなかった (時価評価の例外・時刻の逆行・作動の記録の失敗)。
+
+    後の tick で回復しても成績は残さない。
+    """
+
+
+class _ReplayDDHealth(PaperDDHealth):
+    """本体と同じ状態機械に、再生向けの観測 (見送りの種類) を足す。"""
+
+    def __init__(self, lock) -> None:
+        super().__init__(lock)
+        self.fatal_skip: str | None = None
+        self.stale_skips = 0
+
+    def note_skipped(self, reason: str) -> None:
+        super().note_skipped(reason)
+        if reason == "stale":
+            self.stale_skips += 1
+        elif self.fatal_skip is None:
+            self.fatal_skip = reason
 
 _TF_RE = re.compile(r"^(\d+)(m|h)$")
 # バケット境界の錨。実運用の datafeed.bars.BAR_ANCHOR="epoch" と揃える
@@ -99,40 +120,6 @@ class _RecordingActivity:
             return
 
 
-class _RecordingStateStore(StateStore):
-    """ラッチ遷移を replay の観測面へ追加する StateStore。"""
-
-    def __init__(self, path: Path, *, clock: ReplayClock,
-                 snapshot_id_fn: Callable[[], int | None] | None = None) -> None:
-        super().__init__(path, clock=clock)
-        self._snapshot_id_fn = snapshot_id_fn
-        self.kill_switch_transitions: list[dict] = []
-
-    def update(self, *, transition_snapshot_id=None, publish=True, **changes):
-        before = self.load().kill_switch_latched
-        snapshot_id = transition_snapshot_id
-        is_transition = ("kill_switch_latched" in changes and
-                         changes["kill_switch_latched"] != before)
-        if (is_transition and snapshot_id is None and
-                self._snapshot_id_fn is not None):
-            snapshot_id = self._snapshot_id_fn()
-        result = super().update(**changes)
-        if publish and result.kill_switch_latched != before:
-            self.kill_switch_transitions.append({
-                "ts": self._clock.now().astimezone(timezone.utc).isoformat(),
-                "kind": "latched" if result.kill_switch_latched else "released",
-                "reason": "state_store kill_switch_latched transition",
-                "snapshot_id": snapshot_id,
-            })
-        return result
-
-    def publish_released(self, *, ts: datetime, snapshot_id: int,
-                         reason: str) -> None:
-        self.kill_switch_transitions.append({
-            "ts": ts.astimezone(timezone.utc).isoformat(), "kind": "released",
-            "reason": reason, "snapshot_id": snapshot_id})
-
-
 @dataclass
 class BacktestResult:
     orders: list[dict]
@@ -142,8 +129,10 @@ class BacktestResult:
     source: str
     fallback_spread_used: bool
     snapshots: list[dict] = field(default_factory=list)
-    kill_switch_events: list[dict] = field(default_factory=list)
-    kill_switch_latches: int = 0
+    # DD の作動回数 (記録のみ。止めない)。replay_rules=2 の結果だけが持つ。
+    dd_trips: int = 0
+    # 価格が古くて時価評価を見送った回数
+    stale_skips: int = 0
     first_decision_at: datetime | None = None
     # intent_source を評価した回数 (確定バーがあり市場オープンの境界だけ)。
     eval_bars: int = 0
@@ -200,119 +189,6 @@ def _aggregate_bucket(feed: BarFeed, symbol: str, interval: str,
         volume=sum(b.volume for b in bars))
 
 
-def _kill_switch_event(conn: sqlite3.Connection, entry: dict, kind: str,
-                       activity_entries: list[dict] | None = None) -> dict:
-    """kill_switch_events の 1 要素を組み立てる (段階 1 レビュー是正 6c を
-    テスト可能にするための module-level 抽出 — 挙動は不変)。
-
-    ``drawdown_pct`` は ``entry["ts"]`` 以前の最新 ``account_snapshots``
-    (``ORDER BY ts DESC, id DESC LIMIT 1`` — 同時刻の複数 snapshot は最大
-    id を選ぶ) から ``(hwm − equity)/hwm×100`` を計算する。``hwm <= 0``
-    (未初期化・境界) は ``None`` (計算不能)。
-    """
-    row = None
-    if entry.get("snapshot_id") is not None:
-        row = conn.execute("SELECT equity, hwm FROM account_snapshots WHERE id=?",
-                           (entry["snapshot_id"],)).fetchone()
-    elif "snapshot_id" not in entry:  # legacy direct helper callers
-        row = conn.execute(
-            "SELECT equity, hwm FROM account_snapshots WHERE ts <= ? "
-            "ORDER BY ts DESC, id DESC LIMIT 1", (entry["ts"],)).fetchone()
-    drawdown = None
-    if row is not None and row["hwm"] > 0:
-        drawdown = max(0.0, (row["hwm"] - row["equity"])
-                       / row["hwm"] * 100.0)
-    reason = entry.get("reason", "state_store kill_switch_latched transition")
-    if kind == "latched" and activity_entries is not None:
-        match = next((a for a in activity_entries
-                      if a["ts"] == entry["ts"] and
-                      a["kind"] == "kill_switch_latched"), None)
-        if match is not None:
-            reason = match["text"]
-    return {"ts": entry["ts"], "kind": kind, "reason": reason,
-            "drawdown_pct": drawdown}
-
-
-def _auto_release_kill_switch(conn: sqlite3.Connection, *,
-                              state: _RecordingStateStore,
-                              activity: _RecordingActivity, now: datetime,
-                              mtm: dict, latched_at: datetime) -> bool:
-    """Replay-local kill-switch release with DB rollback/state compensation."""
-    if now < datetime.fromisoformat(mtm["ts"]):
-        activity.write(Category.SYSTEM, "replay_kill_switch_release_deferred",
-                       "MTM snapshot timestamp is after release tick")
-        return False
-    hwm_before = mtm["hwm"]
-    try:
-        conn.execute("BEGIN")
-        cur = conn.execute(
-            "INSERT INTO account_snapshots "
-            "(ts,balance,equity,hwm,cashflow,source) VALUES (?,?,?,?,?,?)",
-            (now.astimezone(timezone.utc).isoformat(), mtm["balance"],
-             mtm["equity"], mtm["equity"], 0.0, "replay_ks_rebase"))
-        rebase_id = cur.lastrowid
-        rebased = snapshot_store.latest(conn)
-        valid = (rebased is not None and rebased["id"] == rebase_id and
-                 rebased["ts"] == now.astimezone(timezone.utc).isoformat() and
-                 rebased["source"] == "replay_ks_rebase" and
-                 rebased["equity"] == rebased["hwm"] and
-                 drawdown_pct(rebased["equity"], rebased["hwm"]) == 0)
-        if not valid:
-            conn.rollback()
-            activity.write(Category.SYSTEM,
-                           "replay_kill_switch_release_deferred",
-                           "rebase snapshot postcondition failed")
-            return False
-        state.update(kill_switch_latched=False,
-                     transition_snapshot_id=rebase_id, publish=False)
-        try:
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            try:
-                state.update(kill_switch_latched=True, publish=False)
-            except Exception as exc:
-                raise _KillSwitchCompensationError(
-                    "kill-switch state compensation failed") from exc
-            activity.write(Category.SYSTEM, "replay_kill_switch_release_failed",
-                           "commit failed; state compensated")
-            return False
-        state.publish_released(ts=now, snapshot_id=rebase_id,
-                               reason="replay_kill_switch_auto_release")
-        activity.write(
-            Category.SYSTEM, "replay_kill_switch_auto_release",
-            f"latched_at={latched_at.isoformat()} released_at={now.isoformat()} "
-            f"hwm_before={hwm_before} hwm_after={rebased['hwm']} "
-            f"rebase_id={rebase_id}")
-        return True
-    except _KillSwitchCompensationError:
-        conn.rollback()
-        raise
-    except Exception as exc:
-        conn.rollback()
-        activity.write(Category.SYSTEM, "replay_kill_switch_release_deferred",
-                       f"release operation failed: {type(exc).__name__}")
-        return False
-    finally:
-        assert conn.in_transaction is False
-
-
-def _release_is_due(*, now: datetime, latched_at: datetime, mtm: dict | None,
-                    before_id: int) -> bool:
-    return bool(now >= market_hours.next_rollover(latched_at)
-                and market_hours.is_market_open(now) and mtm is not None
-                and mtm["id"] > before_id and mtm["ts"] == now.isoformat()
-                and mtm["source"] == "paper")
-
-
-def _executor_transition_snapshot_id(latest: dict | None,
-                                     now: datetime) -> int | None:
-    if (latest is None or latest["ts"] != now.isoformat()
-            or latest["source"] != "paper"):
-        return None
-    return latest["id"]
-
-
 def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
                start: datetime, end: datetime,
                intent_source: IntentSource,
@@ -336,13 +212,9 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     conn = connect(Path(":memory:"))
     init_db(conn)
     clock = ReplayClock(first_decision_at, dataset.width)
-    def transition_snapshot_id() -> int | None:
-        return _executor_transition_snapshot_id(snapshot_store.latest(conn),
-                                                clock.now())
-
-    state = _RecordingStateStore(Path(tempfile.mkdtemp()) / "state.json",
-                                 clock=clock,
-                                 snapshot_id_fn=transition_snapshot_id)
+    state = StateStore(Path(tempfile.mkdtemp()) / "state.json", clock=clock)
+    core_lock = threading.RLock()
+    health = _ReplayDDHealth(core_lock)
 
     # レビュー裁定 sonnet C1: PaperBroker.equity() は settings.paper.
     # starting_balance 基準のため、backtest.initial_balance と二重基準に
@@ -414,10 +286,12 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     executor = Executor(
         conn=conn, broker=broker, settings=bt_settings, state_store=state,
         activity=activity, notifier=Notifier(False, None), clock=clock,
-        dd_policy=DDPolicy.LATCH, quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn)
+        dd_policy=DDPolicy.RECORD_ONLY, paper_dd_health=health,
+        quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn)
     scheduler = Scheduler(
         conn=conn, executor=executor, settings=bt_settings, state_store=state,
-        activity=activity, dd_policy=DDPolicy.LATCH, bars_fn=bars_fn,
+        activity=activity, dd_policy=DDPolicy.RECORD_ONLY,
+        paper_dd_health=health, bars_fn=bars_fn,
         # バックテストは判断 mission を起こさない (in-memory DB の ohlcv_cache
         # は空で cron は due にならない)。呼ばれても受理しない。
         on_trade_mission=lambda reason, **_: SubmitResult.rejected(
@@ -432,20 +306,14 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     now = first_decision_at
     while now < end:
         current_ts = now
-        before = snapshot_store.latest(conn)
-        before_id = before["id"] if before is not None else 0
-        scheduler.tick(now)            # 市場クローズ判定は tick 内部 — 無条件に毎分呼ぶ
-        if state.load().kill_switch_latched:
-            latched = next((t for t in reversed(state.kill_switch_transitions)
-                            if t["kind"] == "latched"), None)
-            if latched is not None:
-                latched_at = datetime.fromisoformat(latched["ts"])
-                mtm = snapshot_store.latest(conn)
-                if _release_is_due(now=now, latched_at=latched_at, mtm=mtm,
-                                   before_id=before_id):
-                    _auto_release_kill_switch(
-                        conn, state=state, activity=activity, now=now,
-                        mtm=mtm, latched_at=latched_at)
+        with core_lock:
+            scheduler.tick(now)        # 市場クローズ判定は tick 内部 — 無条件に毎分呼ぶ
+            # 3 種の失敗は後の tick の回復で隠さず、その場で再生の失敗にする
+            if health.fatal_skip is not None or health.snapshot()["state"] == HEALTH_FAILED:
+                raise ReplayAccountError(
+                    "replay account record failed at "
+                    f"{now.isoformat()}: "
+                    f"{health.fatal_skip or health.snapshot()['last_reason']}")
         assert conn.in_transaction is False
         if pending_proposal is not None:
             # fix round 1 F2 (codex Important + sonnet Important): 評価時は
@@ -460,7 +328,8 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
                                 now)
                 intent = TradeIntent.from_llm_dict(pending_proposal,
                                                    origin=Origin.SCHEDULER)
-                executor.handle_intent(intent, mid)
+                with core_lock:
+                    executor.handle_intent(intent, mid)
             elif market_hours.is_market_open(now):
                 activity.write(
                     Category.TRADE, "proposal_dropped_no_bar",
@@ -495,16 +364,10 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     snapshots = [dict(r) for r in conn.execute(
         "SELECT * FROM account_snapshots ORDER BY ts, id").fetchall()]
 
-    kill_switch_events = [
-        _kill_switch_event(conn, transition, transition["kind"], activity.entries)
-        for transition in state.kill_switch_transitions]
-    # 観測面の順序は時刻で固定する (activity 由来と StateStore 由来が
-    # 別 list から合流するため、合流順に依存させない)。
-    kill_switch_events.sort(key=lambda e: (e["ts"], e["kind"]))
+    dd_trips = conn.execute("SELECT COUNT(*) FROM paper_dd_trips").fetchone()[0]
     return BacktestResult(
         orders=order_rows, equity_curve=equity_curve, start=start, end=end,
         source=dataset.source, fallback_spread_used=fallback_spread_used,
-        snapshots=snapshots, kill_switch_events=kill_switch_events,
-        kill_switch_latches=sum(
-            t["kind"] == "latched" for t in state.kill_switch_transitions),
+        snapshots=snapshots, dd_trips=dd_trips,
+        stale_skips=health.stale_skips,
         first_decision_at=first_decision_at, eval_bars=eval_bars)

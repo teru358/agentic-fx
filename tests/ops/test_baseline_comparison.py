@@ -359,6 +359,17 @@ _EIGHT = ("pf", "trades", "win_rate", "avg_r", "max_drawdown", "total_pnl",
           "kill_switch_latches", "evaluable")
 
 
+def test_the_dd_column_follows_the_replay_rules_of_the_result():
+    from agentic_fx.commands import Commands
+    line = Commands._comparison_metrics_line
+    old = line("x", _metrics(1.9, 0.4))
+    assert "kill_switch_latches=0" in old and "dd_trips" not in old
+    new = {k: v for k, v in _metrics(1.9, 0.4).items() if k != "kill_switch_latches"}
+    shown = line("x", {**new, "dd_trips": 41, "replay_rules": 2})
+    assert "dd_trips=41 replay_rules=2 evaluable=True" in shown
+    assert "kill_switch_latches" not in shown
+
+
 def test_the_cli_table_shows_eight_metrics_and_each_pair_verdict(ops_env):
     shown = client.format_approval_detail(_detail(
         ops_env, {"base_content_hash": "b" * 64, "comparison": _comparison()}))

@@ -662,16 +662,14 @@ def test_nonconvergence_5m_bucket_hides_intrabar_dd_delays_kill_switch():
     assert all(o["status"] == "open" for o in res1.orders)
     assert all(o["status"] == "open" for o in res5.orders)
     # 1m: 谷 (13:05) の直後 (13:06) の tick で mark-to-market が谷の
-    # close をそのまま反映し、決定 2 (13:06 執行) が kill switch で
-    # rejected される → 建玉は position1 の 1 件のみ。
-    assert len(res1.orders) == 1
-    assert res1.kill_switch_events
-    assert res1.kill_switch_events[0]["kind"] == "latched"
+    # close をそのまま反映して DD の作動を記録するが、止めないので決定 2 は通る。
+    assert len(res1.orders) == 2
+    assert res1.dd_trips >= 1
     # 5m: 決定 2 の執行 tick (13:10) で使われる直前完成バケット
     # [13:05,13:10) の close は最終分 (13:09、回復済み) — 谷が隠れて
     # kill switch は発火せず、決定 2 も通って建玉が 2 件になる (非収束)。
     assert len(res5.orders) == 2
-    assert res5.kill_switch_events == []
+    assert res5.dd_trips == 0
 
 
 def test_start_on_base_grid_but_off_eval_grid_shifts_first_decision_identically():

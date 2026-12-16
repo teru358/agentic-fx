@@ -39,7 +39,7 @@ from agentic_fx.store.history_import import (
 from agentic_fx.backtest import history_sync_cli
 from agentic_fx.backtest import plugin_deploy_cli
 from agentic_fx.backtest import time_repair
-from agentic_fx.backtest.runner import run_replay
+from agentic_fx.backtest.runner import ReplayAccountError, run_replay
 from agentic_fx.config import ConfigError, load_env_file, load_settings
 from agentic_fx.cli_surface import (HelpFormatter, argument_help, leaf_help, parser_description, parser_help,
                                     render_epilog, wrapped_choices_usage)
@@ -714,7 +714,7 @@ def _backtest_run_proposal(conn, settings, args: argparse.Namespace) -> int:
         settings_hash=backtest_runs.settings_snapshot_hash(settings),
         core_commit=backtest_runs.core_commit(),
         initial_balance=settings.backtest.initial_balance,
-        now=datetime.now(timezone.utc))
+        now=datetime.now(timezone.utc), params={"stale_skips": result.stale_skips})
     print(f"backtest run id={run_id}")
     print(metrics)
     return 0
@@ -839,7 +839,7 @@ def _backtest_run_plugin(conn, settings, args: argparse.Namespace,
         settings_hash=backtest_runs.settings_snapshot_hash(settings),
         core_commit=backtest_runs.core_commit(),
         initial_balance=settings.backtest.initial_balance,
-        now=datetime.now(timezone.utc))
+        now=datetime.now(timezone.utc), params={"stale_skips": result.stale_skips})
     print(f"backtest run id={run_id}")
     print(metrics)
     return 0
@@ -1226,6 +1226,6 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
         print(f"エラー: {e}", file=sys.stderr)
         return e.exit_code
     except (ValueError, KeyError, OSError, sqlite3.Error,
-           VerifyBackendGateError) as e:
+           VerifyBackendGateError, ReplayAccountError) as e:
         print(f"エラー: {e}", file=sys.stderr)
         return 1

@@ -159,5 +159,5 @@ def test_e2e_import_run_in_sample_in_sample_view(tmp_path, monkeypatch):
     # ④ metrics_json 展開キーが METRIC_KEYS と完全一致 (subset だと
     #    白リスト濾過が無検証になる — METRIC_KEYS 自体が compute_metrics の
     #    厳密な返却キー集合なので等価性で固定する)。
-    assert set(row["metrics"]) == METRIC_KEYS
+    assert set(row["metrics"]) == METRIC_KEYS - {"kill_switch_latches"}
     assert row["metrics"]["trades"] == 3

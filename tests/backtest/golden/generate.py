@@ -1,4 +1,4 @@
-"""再現可能な 1m backtest golden-v2 の生成器。"""
+"""再現可能な 1m backtest golden の生成器。"""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,7 @@ from agentic_fx.store import ohlcv
 from tests.backtest.factories import SETTINGS, WED, _conn, _row_at, DATASET_1M
 
 
-_GOLDEN_PATH = Path(__file__).with_name("golden-v3.json")
+_GOLDEN_PATH = Path(__file__).with_name("golden-v4.json")
 _DAY = timedelta(days=1)
 
 
@@ -63,7 +63,7 @@ def _intent(bar):
 def _json_safe(value: Any) -> Any:
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise ValueError("golden-v3 must not contain non-finite floats")
+            raise ValueError("golden-v4 must not contain non-finite floats")
         return value
     if isinstance(value, dict):
         return {key: _json_safe(item) for key, item in value.items()}
@@ -91,7 +91,6 @@ def build_golden() -> dict:
         "metrics": compute_metrics(result),
         "fallback_spread_used": result.fallback_spread_used,
         "snapshots": result.snapshots,
-        "kill_switch_events": result.kill_switch_events,
         "start": result.start.isoformat(),
         "end": result.end.isoformat(),
         "first_decision_at": result.first_decision_at.isoformat()

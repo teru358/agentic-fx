@@ -28,7 +28,11 @@ EVALUABLE_MIN_TRADES = 30
 METRIC_KEYS = frozenset({
     "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
     "evaluable", "fallback_spread_used", "kill_switch_latches", "eval_bars",
+    "dd_trips", "replay_rules",
 })
+
+# 再生の規則の版。2 = DD は止めずに記録のみ。key が無い結果は旧規則 (止めて翌日解除)。
+REPLAY_RULES = 2
 
 
 def _max_drawdown(equity_curve: list[tuple[str, float]]) -> float:
@@ -122,7 +126,8 @@ def compute_metrics(result: BacktestResult) -> dict:
             "total_pnl": 0.0,
             "evaluable": False,
             "fallback_spread_used": result.fallback_spread_used,
-            "kill_switch_latches": result.kill_switch_latches,
+            "dd_trips": result.dd_trips,
+            "replay_rules": REPLAY_RULES,
             "eval_bars": result.eval_bars,
         }
 
@@ -141,6 +146,7 @@ def compute_metrics(result: BacktestResult) -> dict:
         "total_pnl": total_pnl,
         "evaluable": trades >= EVALUABLE_MIN_TRADES,
         "fallback_spread_used": result.fallback_spread_used,
-        "kill_switch_latches": result.kill_switch_latches,
+        "dd_trips": result.dd_trips,
+        "replay_rules": REPLAY_RULES,
         "eval_bars": result.eval_bars,
     }

@@ -55,6 +55,30 @@ def test_improved_comparison_shows_both_versions_eight_metrics_verdict_and_hash(
     assert "<td>1.31</td>" in page and "<td>1.17</td>" in page
 
 
+def test_a_result_of_the_current_replay_rules_shows_the_trip_count_instead():
+    comparison = _comparison()
+    for pairs in comparison["stages"].values():
+        for version in ("candidate", "deployed"):
+            metrics = pairs["USDJPY"][version]
+            metrics.pop("kill_switch_latches", None)
+            metrics.update(dd_trips=41, replay_rules=2)
+    page = _page(_data(baseline={"base_content_hash": BASE, "comparison": comparison}))
+    assert "<th>dd_trips</th><th>replay_rules</th>" in page and "<td>41</td><td>2</td>" in page
+    assert "kill_switch_latches" not in page
+
+
+def test_rows_of_different_replay_rules_keep_both_dd_columns():
+    comparison = _comparison()
+    for pairs in comparison["stages"].values():
+        pairs["USDJPY"] = {**pairs["USDJPY"],
+                           "candidate": {"pf": 1.5, "dd_trips": 41, "replay_rules": 2},
+                           "deployed": {"pf": 1.4, "kill_switch_latches": 37}}
+    page = _page(_data(baseline={"base_content_hash": BASE, "comparison": comparison}))
+    assert "<th>kill_switch_latches</th><th>dd_trips</th><th>replay_rules</th>" in page
+    assert "<td></td><td>41</td><td>2</td>" in page
+    assert "<td>37</td><td></td><td></td>" in page
+
+
 def test_the_section_is_below_the_in_sample_and_holdout_tables():
     change = {"name": "sma_cross", "kind": "strategy", "classification": "updated",
               "candidate_hash": "a" * 64, "baseline_hash": "b" * 64,

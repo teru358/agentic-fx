@@ -86,6 +86,7 @@ def _versions(case):
 def test_an_untampered_request_deploys_and_carries_the_gates_evidence(case, monkeypatch):
     approval_id = _submit(case, monkeypatch)
     assert _payload(case, approval_id)["history_guard"]["verdict"] == "ready"
+    assert _payload(case, approval_id)["replay_rules"] == 2
     assert _approve(case, approval_id).outcome == "deployed"
 
 
@@ -118,6 +119,25 @@ def test_a_confirmed_mismatch_invalidates_with_a_fixed_reason_and_changes_nothin
     assert case.conn.execute(
         "SELECT COUNT(*) FROM plugin_switch_journal").fetchone()[0] == journals
     assert "approval_history_evidence_invalidated" in case.activity.names()
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda p: p.pop("replay_rules"),
+    lambda p: p.update(replay_rules=1),
+])
+def test_a_request_judged_under_other_replay_rules_is_invalidated_with_its_own_reason(
+        case, monkeypatch, tamper):
+    approval_id = _submit(case, monkeypatch)
+    payload = _payload(case, approval_id)
+    tamper(payload)
+    _store(case, approval_id, payload)
+    before = (case.live_target(), _versions(case))
+
+    assert _approve(case, approval_id).reason == history_reasons.REPLAY_RULES_INVALIDATED
+
+    assert _status(case, approval_id) == (
+        "invalidated", history_reasons.REPLAY_RULES_INVALIDATED)
+    assert (case.live_target(), _versions(case)) == before
 
 
 def test_filling_the_history_later_does_not_revive_a_request_without_evidence(

@@ -37,7 +37,10 @@ def summarize_comparisons(records: list[dict]) -> list[dict]:
         for row in rows:
             base = row.get("base") if isinstance(row.get("base"), str) else ""
             prior = runs.get(base)
-            step = _direction(prior[0], row) if prior is not None else 0
+            # 再生の規則 (replay_rules。印の無い旧結果は None) が変わった所で数え直す
+            same_rules = (prior is not None
+                          and prior[0].get("replay_rules") == row.get("replay_rules"))
+            step = _direction(prior[0], row) if same_rules else 0
             if step != 0 and (prior[2] == 0 or prior[2] == step):
                 length, heading = prior[1] + 1, step
             elif step != 0:
@@ -102,13 +105,14 @@ def monitor_summary(conn: sqlite3.Connection) -> list[dict]:
         first = group[0]
         payload, comparison = by_candidate.get(first["ref_content_hash"], ({}, {}))
         verdict = comparison.get("verdict") if comparison else first["mission_outcome"]
-        pf = avg_r = None
+        pf = avg_r = replay_rules = None
         try:
             metrics = json.loads(first["metrics_json"]) if first["metrics_json"] else {}
         except (TypeError, ValueError):
             metrics = {}
         if isinstance(metrics, dict):
             pf, avg_r = metrics.get("pf"), metrics.get("avg_r")
+            replay_rules = metrics.get("replay_rules")
         overlaps = []
         for row in group:
             window = windows.get((row["content_hash"], row["pair"]))
@@ -120,7 +124,7 @@ def monitor_summary(conn: sqlite3.Connection) -> list[dict]:
             "strategy": _strategy_name(first["plugin_ref"]),
             "candidate": first["ref_content_hash"], "base": first["content_hash"],
             "verdict": verdict, "not_submitted": not payload,
-            "pf": pf, "avg_r": avg_r,
+            "pf": pf, "avg_r": avg_r, "replay_rules": replay_rules,
             "window_overlap": fmean(overlaps) if overlaps else None}))
     for approval_id, _status, payload in approvals:
         candidate = payload["content_hash"]

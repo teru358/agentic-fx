@@ -611,6 +611,21 @@ def test_cli_backtest_run_passes_base_interval_arg_to_save_human_run(
     assert rc == 0
     _, kwargs = br.save_human_run.call_args
     assert kwargs["base_interval"] == "5m"
+    assert kwargs["params"] == {"stale_skips": 0}
+
+
+def test_a_failed_account_record_is_an_error_line_and_saves_nothing(tmp_path, monkeypatch, capsys):
+    def fail(*_args, **_kwargs):
+        raise runner_module.ReplayAccountError("replay account record failed")
+
+    monkeypatch.setattr(cli, "_backtest_run", fail)
+    monkeypatch.setattr(cli, "ensure_initialized", lambda *_a, **_k: None)
+    _install_settings(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    rc = main(["backtest", "run", "--symbol", "USDJPY", "--source", "mt5",
+               "--from", "2026-07-01", "--to", "2026-07-02", "--plugin", "x"])
+    assert rc == 1
+    assert "エラー: replay account record failed" in capsys.readouterr().err
 
 
 def test_cli_backtest_run_rejects_empty_history(tmp_path, monkeypatch):

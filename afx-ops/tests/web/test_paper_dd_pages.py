@@ -153,13 +153,13 @@ def test_an_old_daemon_keeps_the_single_maximum_drawdown_label():
     assert "最大 DD: 12.3%" in body
 
 
-def test_the_cuts_section_lists_each_ledger_and_not_the_replay_latch_count():
+def test_the_cuts_section_lists_each_ledger():
     data = payload(cuts={"trips": BLOCK["trips"], "manual_rebases": BLOCK["manual_rebases"],
                          "cumulative": {**BLOCK["cumulative"], "warning": True}})
     body = text(page(data))
     assert "HWM の cut の累積" in body and "paper の作動 (自動、記録のみ)" in body
     assert "手動の HWM 付け直し" in body and "警告 (閾値の3倍を超過)" in body
-    assert "kill_switch_latches" in body  # 比較しない旨の注記だけ
+    assert "kill_switch_latches" not in body
     assert "HWM の cut の累積" not in text(page(payload()))
 
 

@@ -119,8 +119,6 @@ def test_every_call_that_can_set_latched_true_is_enumerated():
         # gate の入力へ現在の値を写す読取
         ("src/agentic_fx/core/executor.py", "Executor._open"),
         ("src/agentic_fx/core/executor.py", "Executor.open_from_snapshot"),
-        # replay の解除失敗時の補償 (単一 thread)
-        ("src/agentic_fx/backtest/runner.py", "_auto_release_kill_switch"),
         # marker の投影 (読取) と marker 中の確定
         ("src/agentic_fx/store/state.py", "GuardedState.projected"),
         ("src/agentic_fx/store/state.py", "StateStore.load"),
@@ -170,16 +168,10 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
         ("src/agentic_fx/ops_setup/stages.py", "OpsSetup._set_stage", (), 1),
         ("src/agentic_fx/ops_setup/web_write.py", "_switch",
          ("write_principal", "write_step", "write_target"), 0),
-        ("src/agentic_fx/backtest/runner.py", "_auto_release_kill_switch",
-         ("kill_switch_latched", "publish", "transition_snapshot_id"), 0),
-        ("src/agentic_fx/backtest/runner.py", "_auto_release_kill_switch",
-         ("kill_switch_latched", "publish"), 0),
         ("src/agentic_fx/setup/wizard.py", "_commit", ("initialized",), 0),
         ("src/agentic_fx/core/executor.py", "Executor._evaluate_and_execute_open",
          ("kill_switch_latched",), 0),
         # 以下は state ではない (dict / 別 store の update)
-        ("src/agentic_fx/backtest/runner.py", "_RecordingStateStore.update",
-         ("**",), 0),
         ("src/agentic_fx/egress/handoff.py", "SyncHandoff._judge",
          ("accepted_inode", "client_inode", "client_state", "server_inode",
           "server_state"), 0),
@@ -256,7 +248,9 @@ def _concurrency_imports(source):
 def test_replay_open_runs_in_a_single_threaded_module():
     source = (REPO / "src/agentic_fx/backtest/runner.py").read_text(
         encoding="utf-8")
-    assert _concurrency_imports(source) == []
+    # 再生専用の RLock (PaperDDHealth の所有検査用) だけ。thread は起こさない
+    assert _concurrency_imports(source) == ["threading"]
+    assert "Thread(" not in source
     assert "kill_switch_hwm_rebases" not in source
     assert "rebase_accounting" not in source
 

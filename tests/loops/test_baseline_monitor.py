@@ -94,3 +94,16 @@ def test_monitor_up_up_down_down_counts_the_reversal_as_a_two_row_run():
     rows = summarize_comparisons([_rec("a", 1.0, 0.1), _rec("b", 1.1, 0.2), _rec("c", 1.2, 0.3),
                                   _rec("d", 1.1, 0.2), _rec("e", 1.0, 0.1)])
     assert [h["monotone_run"] for h in rows[0]["by_candidate_hash"]] == [1, 2, 3, 2, 3]
+
+
+def test_monitor_run_restarts_where_the_replay_rules_change():
+    common = {"strategy": "s", "base": "b" * 64, "verdict": "improved",
+              "not_submitted": False, "window_overlap": None}
+    rows = summarize_comparisons([
+        {**common, "candidate": "a" * 64, "pf": 1.1, "avg_r": 0.1},
+        {**common, "candidate": "c" * 64, "pf": 1.2, "avg_r": 0.2},
+        {**common, "candidate": "d" * 64, "pf": 1.3, "avg_r": 0.3, "replay_rules": 2},
+        {**common, "candidate": "e" * 64, "pf": 1.4, "avg_r": 0.4, "replay_rules": 2},
+    ])
+    runs = [h["monotone_run"] for h in rows[0]["by_candidate_hash"]]
+    assert runs == [1, 2, 1, 2]

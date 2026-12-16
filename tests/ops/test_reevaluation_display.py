@@ -411,6 +411,7 @@ def test_the_wording_in_afx_ops_matches_the_daemon_side():
         {"reevaluates_approval_id": 1}, lambda v: v))
     assert daemon_lines.startswith(other.HEADING)
     assert other.PERIOD_NOTE.strip("()") in daemon_lines
+    assert other.RULES_NOTE == reevaluation_view.RULES_NOTE
     for metrics in ({"pf": 1.0165433487012487, "trades": 40, "avg_r": float("inf"),
                      "max_drawdown": 0.14966326623788673},
                     {"pf": True, "trades": 10 ** 309, "avg_r": -0.0001234567},
@@ -419,3 +420,22 @@ def test_the_wording_in_afx_ops_matches_the_daemon_side():
     from agentic_fx.loops import approval_facts
     assert other._CELL_LIMIT == approval_facts.FIELD_DISPLAY_LIMIT
     assert other._CUT == approval_facts.TRUNCATION_SUFFIX
+
+
+def test_rules_note_only_when_the_previous_replay_rules_differ():
+    from agentic_fx.ops import reevaluation_view
+    same = reevaluation_view.lines({"reevaluates_approval_id": 1}, lambda v: v)
+    assert reevaluation_view.RULES_NOTE not in same
+    differ = reevaluation_view.lines(
+        {"reevaluates_approval_id": 1, "rules_differ": True}, lambda v: v)
+    assert reevaluation_view.RULES_NOTE in differ
+
+
+def test_build_view_marks_a_previous_result_of_another_replay_rule():
+    from agentic_fx.ops import reevaluation_view
+    payload = {"candidate_origin": "reevaluation", "pairs": ["USDJPY"], "replay_rules": 2,
+               "previous": {"in_sample": {"USDJPY": {"metrics": {"pf": 1.0, "trades": 3}}}}}
+    view = reevaluation_view.build_view(None, payload)
+    assert view["rules_differ"] is True
+    payload["previous"]["in_sample"]["USDJPY"]["metrics"]["replay_rules"] = 2
+    assert reevaluation_view.build_view(None, payload)["rules_differ"] is False
