@@ -1096,6 +1096,7 @@ BEFORE DELETE ON plugin_inventory_weekly BEGIN
 """
 
 TABLE_NAMES = frozenset({
+    "order_protection",
     "ohlcv_cache", "ohlcv_history", "history_conflicts", "history_sync_runs",
     "history_sync_series", "history_sync_series_state", "history_sync_gaps",
     "history_sync_resume", "history_sync_daily", "history_revisions", "data_migrations", "missions", "trade_intents", "orders",

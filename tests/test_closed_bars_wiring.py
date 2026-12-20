@@ -12,7 +12,7 @@ from agentic_fx.datafeed.price_provider import PriceProvider
 from agentic_fx.plugin.loader import PluginMeta
 from agentic_fx.plugin.signal_producer import SignalProducer
 from agentic_fx.service import build_app, run_init
-from agentic_fx.store import ohlcv, orders, snapshots
+from agentic_fx.store import ohlcv, order_protection, orders, snapshots
 from agentic_fx.tools import market_tools
 
 from tests.store.test_rag import FakeEmbedding
@@ -180,7 +180,7 @@ def test_forming_bar_does_not_advance_exit_cursor_or_duplicate_stop_fill(tmp_pat
             with app.core_lock:
                 app.scheduler.tick(now)
             assert orders.get(app.conn_core, order_id)["status"] == "open"
-            assert "USDJPY" not in app.scheduler._processed_bar_ts
+            assert order_protection.get(app.conn_core, order_id) is None
 
             clock.value = now + timedelta(seconds=61)
             with app.core_lock:
@@ -263,3 +263,40 @@ def test_unavailable_closed_bar_is_reported_per_pair_and_after_restart(tmp_path)
         ]
     finally:
         app.close()
+
+
+def test_protection_reads_every_confirmed_bar_since_the_mark_in_the_production_wiring(tmp_path):
+    """止まっている間に SL へ届き、戻った後の足では届いていない建玉も、DB の足から決済する。
+    確定の猶予 (30 秒) が過ぎていない足はまだ使わない。"""
+    _init(tmp_path)
+    filled = datetime(2026, 7, 22, 9, 0, tzinfo=UTC)
+    touched = filled + timedelta(minutes=3)
+    clock = MutableClock(filled)
+    app = _app(tmp_path, filled, {})
+    try:
+        source = app.settings.datafeed.primary
+        ohlcv.upsert_cache_bars(app.conn_core, [
+            _bar(filled + timedelta(minutes=i), low=150.0 if i == 3 else 156.60)
+            for i in range(4)], source=source)
+        oid = orders.insert(
+            app.conn_core, pair="USDJPY", direction="long", entry_type="market",
+            horizon="swing", status="open", now=filled, quantity=0.1, avg_fill_price=156.70,
+            stop_loss=155.0, take_profit=160.0, filled_at=filled.isoformat())
+
+        def tick(at):
+            clock.value = at
+            app.executor.clock = app.executor.broker._clock = clock
+            with app.core_lock:
+                app.scheduler.tick(at)
+            return orders.get(app.conn_core, oid)
+
+        assert tick(touched + timedelta(seconds=89))["status"] == "open"
+        mark = order_protection.get(app.conn_core, oid)
+        assert mark["applied_through"] == touched - timedelta(minutes=1)
+        ohlcv.upsert_cache_bars(app.conn_core, [
+            _bar(filled + timedelta(minutes=i)) for i in range(4, 60)], source=source)
+        row = tick(filled + timedelta(minutes=61))
+        assert (row["status"], row["close_reason"]) == ("closed", "sl")
+        assert order_protection.get(app.conn_core, oid)["close_price_at"] == touched
+    finally:
+        app.close() if hasattr(app, "close") else None

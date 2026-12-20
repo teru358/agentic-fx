@@ -65,21 +65,21 @@ def test_hooks_run_after_deterministic_block_when_market_open(tmp_path):
     """通常経路: hooks は fills_allowed ゲート・fills・exits の**後**に
     走る (fills_allowed の判定材料を hooks が汚染しないことの構造確認 —
     news/econ/signal_maintenance の呼び出し順を記録し、
-    _process_limit_fills/_process_exits より後であることを確認する)。
+    _process_pending/_protect_held より後であることを確認する)。
     """
     env = Env(tmp_path)
     order: list[str] = []
     env.sched.on_news_cycle = lambda: order.append("news")
-    orig_fills = env.sched._process_limit_fills
-    env.sched._process_limit_fills = lambda now: (
+    orig_fills = env.sched._process_pending
+    env.sched._process_pending = lambda now: (
         order.append("fills") or orig_fills(now))
-    orig_exits = env.sched._process_exits
-    env.sched._process_exits = lambda now, filled_ids: (
-        order.append("exits") or orig_exits(now, filled_ids))
+    orig_exits = env.sched._protect_held
+    env.sched._protect_held = lambda now: (
+        order.append("exits") or orig_exits(now))
 
     env.sched.tick(WED)
 
-    assert order.index("fills") < order.index("exits") < order.index("news")
+    assert order.index("exits") < order.index("fills") < order.index("news")
 
 
 def test_hooks_run_even_when_mark_to_market_regresses(tmp_path):
@@ -121,8 +121,8 @@ def test_account_unknown_still_cancels_pending_before_hooks_run(tmp_path):
     assert row["close_reason"] == "account_unknown"
 
 
-def test_hooks_run_even_when_process_exits_raises(tmp_path):
-    """プラン 8 レビュー修正 F1: _process_exits が未捕捉例外を投げても
+def test_hooks_run_even_when_protect_held_raises(tmp_path):
+    """プラン 8 レビュー修正 F1: _protect_held が未捕捉例外を投げても
     hooks は走る (try/finally で構造的に保証される)。また例外は
     呼び出し元に伝播する (握り潰されない)。
     """
@@ -131,14 +131,14 @@ def test_hooks_run_even_when_process_exits_raises(tmp_path):
     env.sched.on_news_cycle = lambda: hooks_called.append("news")
     env.sched.on_signal_maintenance = lambda now: hooks_called.append("signal")
 
-    # _process_exits を例外で置き換え
-    def raise_in_exits(now, filled_ids):
-        raise RuntimeError("simulated _process_exits failure")
+    # _protect_held を例外で置き換え
+    def raise_in_exits(now):
+        raise RuntimeError("simulated _protect_held failure")
 
-    env.sched._process_exits = raise_in_exits
+    env.sched._protect_held = raise_in_exits
 
     # 例外は伝播するはず
-    with pytest.raises(RuntimeError, match="simulated _process_exits failure"):
+    with pytest.raises(RuntimeError, match="simulated _protect_held failure"):
         env.sched.tick(WED)
 
     # 同期 hooks は実行される。signal hook は遅延 callable なので、tick が

@@ -94,7 +94,7 @@ paper の DD kill switch は記録のみです。取引は止まらず、解除�
 
 - `afx ctl status` と web の Status: kill switch は「記録のみ (paper)」、直近の作動、累積 cut (自動の回数と各回率の合計・手動の回数と合計)、口座記録の状態を出します。`afx ctl killswitch reset` の案内は出しません (解除する物がありません)。`afx status` は state の生の値 (`kill_switch=clear` など) を出す別の表示です。
 - web の Performance: 「作動の水準」「余裕」は「次の作動の水準」「次の作動まで」になります。作動の地点は ◆ の印 (kill switch の ✕ とは別)。最大 DD は、入出金を除いた equity の実高値から測った値と、記録上の HWM 基準の値を別のラベルで並べます (HWM を付け直すので、後者は実際の下落より小さく出ます)。
-- 旧 daemon (この方針より前) の応答には該当の field が無く、画面は従来の表示に戻ります。backtest の再生も paper と同じく DD で止めず記録のみにします (結果の `replay_rules: 2`、作動回数は `dd_trips`、作動の時刻は保存しません)。旧規則の結果 (止めて翌日解除、`kill_switch_latches`) は読めますが、規則が違うので同じ欄の数としては比べません。
+- 旧 daemon (この方針より前) の応答には該当の field が無く、画面は従来の表示に戻ります。backtest の再生も paper と同じく DD で止めず記録のみにします (結果の `replay_rules` が 2 以上、作動回数は `dd_trips`、作動の時刻は保存しません)。旧規則の結果 (止めて翌日解除、`kill_switch_latches`) は読めますが、規則が違うので同じ欄の数としては比べません。
 
 ### 累積 cut の警告
 

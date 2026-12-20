@@ -176,12 +176,13 @@ def test_scheduler_protection_precedes_signal_commit_and_deferred_name_lock(tmp_
     switch.set_plugin_lock_owner_guard(
         lambda: lock_owners.append(core_lock.owned_by_current_thread()))
 
-    def exits(_now, _filled):
+    def exits(_now):
         events.append("sltp")
         sltp_entered.set()
         assert allow_scheduler_release.wait(5)
+        return True
 
-    env.sched._process_exits = exits
+    env.sched._protect_held = exits
 
     def delayed_hook(_now):
         with switch._plugin_locks(loop._plugins_root, {"maintenance"}):

@@ -25,11 +25,14 @@ from agentic_fx.core.app_state_health import AppStateHealth
 from agentic_fx.core.contracts import Bar, ConversionRate, OrderStatus as S
 from agentic_fx.core.executor import Executor, open_risk_and_notional
 from agentic_fx.core.econ_window import WindowSettings
-from agentic_fx.core.paper_fills import check_exit, check_limit_fill
+from agentic_fx.core.order_protection import (
+    BASIS_BAR, BASIS_DEADLINE, BASIS_QUOTE, REASON_DAY, Close, Expire, Fill)
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, PaperDDRecordError
+from agentic_fx.core.protection_reader import BarsFrom, Look, ProtectionReader
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
-from agentic_fx.store import alert_state, cron_cursor, econ_events, fetch_attempts, ohlcv, orders
+from agentic_fx.store import (
+    alert_state, cron_cursor, econ_events, fetch_attempts, ohlcv, order_protection, orders)
 from agentic_fx.store.db import cumulative_cut_warning, read_cut_totals
 from agentic_fx.store.state import StateStore
 
@@ -46,6 +49,10 @@ _NEWS_INTERVAL = timedelta(minutes=30)
 _ECON_INTERVAL = fetch_attempts.ECON_REFRESH_INTERVAL
 _BAR_FRESHNESS = timedelta(minutes=5)
 _ONE_MINUTE = timedelta(minutes=1)
+# 期限の足を待つ長さ。取得の周期 1 分 + 足幅 1 分 + 確定の猶予 30 秒に余裕を足した値
+_DEADLINE_WAIT = timedelta(minutes=3)
+# 足が終わってからこれ以上たった決済は、遅れとして記録する
+_LATE_CLOSE = timedelta(minutes=2)
 # service の scheduler thread が次の tick を始めるまでの最短間隔。待機上限の式の T。
 TICK_INTERVAL_SEC = 60
 
@@ -96,6 +103,9 @@ class Scheduler:
                  signal_due_fn: Callable[[datetime], bool] | None = None,
                  stop_event: threading.Event | None = None,
                  bar_freshness: timedelta = _BAR_FRESHNESS,
+                 bars_from_fn: BarsFrom | None = None,
+                 bar_width: timedelta = _ONE_MINUTE,
+                 live_quote_close: bool = True,
                  state_fn: Callable[[], str] = _always_ready,
                  econ_window: WindowSettings | None = None,
                  pair_currencies: Mapping[str, tuple[str, str]] | None = None,
@@ -159,6 +169,19 @@ class Scheduler:
         self.on_calendar_observe = on_calendar_observe
         self._stop_event = stop_event
         self.bar_freshness = bar_freshness
+        # 期限の足が届かないとき、実際の気配で決済するか (気配の無い再生では False)
+        self.live_quote_close = live_quote_close
+        # 範囲で足を読めない構成 (最新の 1 本だけを返す provider) では、取り逃しは戻らない
+        self.protection = ProtectionReader(
+            conn=conn, bars_from_fn=bars_from_fn or self._latest_bar_only,
+            spread_fn=lambda pair: self._spread_for(pair), width=bar_width,
+            rollover_fn=self._day_close_rollover)
+        executor.protection = self.protection
+        # 指値の約定を許し始めた tick。これ以後に始まる足だけが約定できる
+        self._fills_open_since: datetime | None = None
+        self._snapshot_at: datetime | None = None
+        self._day_close_window: tuple[datetime, bool, object] | None = None
+        self._day_close_deferred: set[tuple[int, datetime]] = set()
         # `app.outage` (OutageStateMachine) の観測結果を Scheduler へ
         # 注入する。Scheduler 自身は outage を知らない (signal_due_fn と
         # 同じ流儀の注入点) — 既定は常に "ready" (既存呼び出し元・テストは
@@ -207,7 +230,6 @@ class Scheduler:
         self._last_econ: datetime | None = None
         # 永続した前回の試行時刻で _last_* を初期化したか (プロセスで 1 回だけ)
         self._fetch_anchors_loaded = False
-        self._processed_bar_ts: dict[str, datetime] = {}
         self._closed_bar_unavailable_pairs: set[str] = set()
         self._day_close_window_logged: set[date] = set()
         # 永続化に失敗した (pair, interval)。同一プロセスが生きている間は
@@ -242,7 +264,7 @@ class Scheduler:
 
         **呼び出し契約 (codex C-M5)**: `tick()` は **単一スレッド・単一
         タイマーからの逐次呼び出し**を前提とする。再入ガード (ロック) は
-        **持たない** — 同時に 2 本走らせると、`_processed_bar_ts` の
+        **持たない** — 同時に 2 本走らせると、足の水位の
         read-modify-write や「取消 → 約定スキップ」の 2 段構えが
         インターリーブし、同じバーの二重約定や取消と約定の競合を生む。
         直列化はプロセス側の責務で、service 配線が `core_lock` の下に
@@ -251,9 +273,9 @@ class Scheduler:
         あり、scheduler 内部の自前ロックではその範囲を張れないため。
 
         **tick 再編 (プラン 8, 設計書 §3.2 codex C2-1/C3-1)**: 決定論
-        ブロック (mark-to-market → account/予約再検証 → fills_allowed
-        判定 → `_process_limit_fills` → `_process_exits`) は内部順序を
-        一切変えずそのまま先頭で実行する。データ hooks (news/econ/signal
+        ブロック (時計の逆行の検査 → 結果不明の照合 → `_protect_held` →
+        mark-to-market → fills_allowed 判定 → account/予約再検証 →
+        `_process_pending`) はこの順序のまま先頭で実行する。データ hooks (news/econ/signal
         maintenance) は `_run_hooks` に切り出し、**try/finally で構造的に
         全ての return パスおよび未捕捉例外経路でも必ず呼ぶ** — 市場閉鎖中も
         hooks が走ることを維持する (cross-plan 修正① の意図の保存。単純に
@@ -266,6 +288,9 @@ class Scheduler:
 
     def _tick_body(self, now: datetime) -> list[Callable[[], None]]:
         pending: list[Callable[[], None]] = []
+        # 約定を許すと確かめ終えるまでは、許していない扱いにする。未確定の transaction・閉場・
+        # 時計の逆行・途中の失敗で tick を抜けたときも、次に許した時刻から数え直すため。
+        fills_open_since, self._fills_open_since = self._fills_open_since, None
         # 状態ファイルの観測は何より先に 1 回 (開場・閉場とも)。lock は待たず、
         # 例外も出さないので、これより後の保護の処理を止めない。
         if self.app_state_health is not None:
@@ -282,7 +307,13 @@ class Scheduler:
         hold.up()
         try:
             open_now = market_hours.is_market_open(now)
+            in_order = self._clock_in_order(now)
             if not open_now:
+                # 到着済みの足による既存建玉の保護は、閉場中も行う
+                if in_order:
+                    self._protect_held(now)
+                    if not self.settle_residual(now):
+                        return pending
                 # state_fn() が "ready" のときだけ cursor を最新確定足まで
                 # 進める。degraded 中に閉場を迎えた場合、gate でまだ未
                 # submit の判断足まで cursor を進めてしまうと、resume 後
@@ -295,18 +326,27 @@ class Scheduler:
                 return pending
             self._observe_closed_bar_availability(now)
 
-            # レビュー修正 3: record_snapshot が時系列逆行 (NTP 補正等) で
-            # ValueError を送出した場合、mark-to-market 自体が信頼できないため、
-            # この tick は安全側に全体スキップする。
-            if not self._mark_to_market(now):
+            # 時計が最新の snapshot より前へ戻っている間は、どの時刻の判定も信用できない
+            # ので、この tick は全体を見送る。
+            if not in_order:
                 return pending
             self._resolve_unknowns(now)
-            self._expire_limits(now)
+            # 既存建玉の保護を時価評価より先に行う。過去の足で決済されるはずの建玉を
+            # 最新の価格で評価し、DD の作動を記録しないため。
+            caught_up = self._protect_held(now)
+            if not self.settle_residual(now):
+                return pending
+            if caught_up:
+                if not self._mark_to_market(now):
+                    return pending
+                if self._snapshot_at == now:
+                    self.executor.protection_behind = False
+            else:
+                self._note_protection_behind()
             # kill switch ラッチ・state 読取障害は約定だけを止める。以降の
             # 判定は AND で重ね、ここで落とした False を True に戻さない。
             fills_allowed = self._fills_allowed_by_state(now)
-            if self.paper_dd_health is not None \
-                    and self.paper_dd_health.check() is not None:
+            if self.executor.account_hold_reason() is not None:
                 fills_allowed = False
             # codex 1: account snapshot が陳腐化/欠損 (current_account が None) の
             # 場合、総リスク・レバレッジを再検証できない。_maintain_reservations
@@ -317,7 +357,7 @@ class Scheduler:
             # 扱う。以前は _maintain_reservations が equity<=0 で早期 return し
             # 「新規発注側の gate (fail closed) に委ねる」としていたが、gate は
             # **新規発注時にしか走らない** — 予約済み指値が約定する経路
-            # (_process_limit_fills) では再実行されないので、到達バーが来れば
+            # (_process_pending) では再実行されないので、到達バーが来れば
             # 債務超過のまま OPEN が生まれてしまう (fail-open)。account 欠損と
             # 同じ経路で全 pending_fill を取消し、この tick の約定処理も飛ばす。
             account = accounting.current_account(self.conn, now)
@@ -332,7 +372,11 @@ class Scheduler:
                     # 間は約定だけを止める (取消もラッチ書込みもしない)。
                     fills_allowed = False
                 self._note_drawdown_fill_hold(reached, account[0], account[1])
-            if account is None:
+            if account is None and not caught_up:
+                # 建玉の保護が追いつくのを待つ間は時価評価を記録しない。約定は上で
+                # 止めてあるので、予約は取り消さずに残す。
+                pass
+            elif account is None:
                 self._cancel_all_pending(
                     now, reason="account_unknown",
                     event="account_unknown_cancel_pending",
@@ -346,7 +390,7 @@ class Scheduler:
                 # 新規 Important (fix round 2): _maintain_reservations が
                 # リスク超過の予約取消に失敗して中断 (C1 の except -> return)
                 # した場合でも、ここで fills_allowed を False に落とさないと、
-                # その予約が同一 tick の _process_limit_fills で (取消対象と
+                # その予約が同一 tick の _process_pending で (取消対象と
                 # 判定されたにも関わらず) 到達バーで約定してしまう fail-open
                 # 窓が開く (gate は予約約定経路では再実行されないため —
                 # レビュアー実測)。account 不明 / equity<=0 と同じ 2 層構えに
@@ -359,8 +403,7 @@ class Scheduler:
                 # 無保護なら tick 全体が死ぬ (レビュアー実測: GBPJPY の
                 # PENDING_FILL 1 件 + spec_fn が GBPJPY のみ raise + USDJPY
                 # OPEN の SL 未執行)。取消失敗時と同じ 2 層構えに揃え、例外時は
-                # fills_allowed=False にして後続の _process_exits (資金保護)
-                # を必ず生かす。
+                # fills_allowed=False にして tick の残りを必ず生かす。
                 try:
                     if not self._maintain_reservations(now, account):
                         fills_allowed = False
@@ -371,14 +414,12 @@ class Scheduler:
                         f"{text} — この tick の予約維持処理を中断")
                     _log.warning("maintain_reservations failed: %s", text)
                     fills_allowed = False
-            self._force_close_day(now)
-            # 新規ペーパー約定 (指値到達) は state != "ready" の間止める —
-            # 既存 OPEN の SL/TP 判定 (_process_exits) はここでは止めない
-            # (資金保護は継続)。
-            filled_ids = (self._process_limit_fills(now)
-                         if fills_allowed and self.state_fn() == "ready"
-                         else set())
-            self._process_exits(now, filled_ids)
+            # 新規ペーパー約定 (指値到達) は state != "ready" の間止める。
+            if fills_allowed and self.state_fn() == "ready":
+                self._fills_open_since = fills_open_since or now
+            self._process_pending(now)
+            if not self.settle_residual(now):
+                return pending
             self._refresh_suppressed_count()
         finally:
             hold.down()
@@ -985,7 +1026,7 @@ class Scheduler:
     def _run_data_hook(self, kind: str, fn: Callable[[], None]) -> bool:
         """ニュース / econ の収集フックを fail-open で呼ぶ。
 
-        cross-plan 修正②: これらは tick の冒頭 = `_process_exits`
+        cross-plan 修正②: これらは tick の冒頭 = `_protect_held`
         (SL/TP 監視 = 資金保護) より前に立つ。ニュース・経済指標は
         「欠損で取引を止めるデータではない」(fail-open) 一方、資金保護は
         絶対なので、収集経路の例外を tick に貫通させてはならない。
@@ -1008,7 +1049,7 @@ class Scheduler:
             _log.warning("%s cycle failed: %s", kind, text)
             # fix round 1 F5 (codex): activity.write 自体が故障 (ディスク
             # I/O 障害等) すると、この二次例外がここを突き抜けて tick が
-            # 死ぬ — このフックは `_process_limit_fills`/`_process_exits`
+            # 死ぬ — このフックは `_process_pending`/`_protect_held`
             # (資金保護) より前に立つため、二重故障で約定処理・SL/TP 監視
             # まで止まってしまう (except ハンドラが故障源を共有するパター
             # ン)。activity.write 自体も保護し、失敗時は技術ログのみへ
@@ -1020,14 +1061,35 @@ class Scheduler:
                     "%s cycle failed and activity.write also failed", kind)
             return False
 
-    def _fresh_bar(self, pair: str, now: datetime) -> Bar | None:
-        """鮮度検証 + 同一バー再処理防止を通ったバーのみ返す。"""
+    def _latest_bar_only(self, pair: str, start: datetime, now: datetime,
+                         limit: int) -> list[Bar]:
         bar = self.bars_fn(pair)
-        if bar is None or now - bar.ts > self.bar_freshness:
-            return None
-        if self._processed_bar_ts.get(pair) == bar.ts:
-            return None
-        return bar
+        if bar is None or bar.ts < start or now - bar.ts > self.bar_freshness:
+            return []
+        return [bar]
+
+    def _clock_in_order(self, now: datetime) -> bool:
+        """時計が最新の snapshot より前へ戻っていなければ True。読めないときは止めない
+        (時価評価の記録が同じ検査をもう一度行う)。"""
+        try:
+            accounting.require_clock_in_order(self.conn, now)
+        except accounting.SnapshotOutOfOrder as e:
+            text = safe_error_text(e)
+            self.activity.write(Category.SYSTEM, "snapshot_out_of_order", text)
+            _log.warning("tick skipped (clock regression?): %s", text)
+            if self.paper_dd_health is not None:
+                self.paper_dd_health.note_skipped("snapshot_out_of_order")
+            return False
+        except Exception as e:  # noqa: BLE001 — 観測の失敗で保護を止めない
+            _log.warning("clock order check failed: %s", safe_error_text(e))
+        return True
+
+    def _note_protection_behind(self) -> None:
+        """未判定の足が残る tick。時価評価の記録を見送る。"""
+        self.activity.write(Category.SYSTEM, "snapshot_protection_behind_skip",
+                            "未判定の足が残る建玉がある — 時価評価を見送り、新規を止める")
+        if self.paper_dd_health is not None:
+            self.paper_dd_health.note_skipped("protection_behind")
 
     def _observe_closed_bar_availability(self, now: datetime) -> None:
         """保護対象の確定足欠落を、継続中の障害ごとに一度だけ記録する。"""
@@ -1064,7 +1126,7 @@ class Scheduler:
         は `DataUnhealthy` を握って None を返すので典型的なデータ不健全は
         既に安全だが、`broker.equity()` / `spec_fn` (未知ペアの
         DataUnhealthy) / sqlite3.Error 等の**想定外例外**は貫通し、
-        tick 全体 = `_process_exits` (SL/TP 監視 = 資金保護) を殺していた。
+        tick 全体 = `_protect_held` (SL/TP 監視 = 資金保護) を殺していた。
         想定外例外では snapshot を記録せず **tick は継続** する
         (snapshot が止まれば current_account がやがて陳腐化し、新規約定側は
         自動的に fail closed になる — 止まってはいけないのは保護の側だけ)。
@@ -1128,6 +1190,7 @@ class Scheduler:
                         "paper_dd_record_failed",
                         "口座記録の故障 (DD 記録を含む) — 新規 open・指値約定を止める")
             return not residual
+        self._snapshot_at = now
         if health is not None:
             if health.record_valid(now) == "restored":
                 self._note_health(
@@ -1342,6 +1405,14 @@ class Scheduler:
         for row in orders.list_by_status(self.conn, S.CLOSING):
             self._retry_close(row, now)
 
+    def _retry_price(self, row: dict) -> float:
+        """決済の開始と同時に保存した価格。無ければ (裁量の決済) いまの気配。"""
+        mark = order_protection.get(self.conn, row["id"])
+        if mark is not None and mark["close_price"] is not None:
+            return mark["close_price"]
+        q = self.executor.quote_fn(row["pair"])
+        return q.bid if row["direction"] == "long" else q.ask
+
     def _retry_close(self, row: dict, now: datetime) -> None:
         """CLOSING の再試行。
 
@@ -1359,7 +1430,7 @@ class Scheduler:
           乗せなければならない。
         """
         try:
-            q = self.executor.quote_fn(row["pair"])
+            price = self._retry_price(row)
         except Exception as e:  # noqa: BLE001 — broker 未接触。次 tick 再試行
             text = safe_error_text(e)   # codex C-I3
             self.activity.write(Category.TRADE, "close_retry_deferred",
@@ -1367,7 +1438,6 @@ class Scheduler:
             _log.warning("close retry deferred (quote) #%s: %s", row["id"],
                          text)
             return
-        price = q.bid if row["direction"] == "long" else q.ask
         fresh = orders.get(self.conn, row["id"])
         try:
             br2 = self.executor.broker.close(fresh, price, "retry")
@@ -1417,101 +1487,92 @@ class Scheduler:
         else:
             transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
 
-    def _expire_limits(self, now: datetime) -> None:
-        for row in orders.list_by_status(self.conn, S.PENDING_FILL):
-            # I2 (fix round 1, advisor 指摘で追加): broker が結論
-            # (br.status) を返した**後**の失敗と、broker に結論を出させる
-            # 前の失敗を区別するフラグ。前者で無条件に CANCEL_UNKNOWN へ
-            # 落とすと、broker が "rejected" (= 既に約定済み/保護済み) と
-            # 教えてくれた注文が、こちら側の DB 書き込み失敗のせいで
-            # reconcile 経由 (not_found) で黙って cancelled になり得る
-            # (資金保護のハザード — Phase 1 の PaperBroker は "ok" しか
-            # 返さないため未到達だが、Phase 3 の MT5 で "rejected"/
-            # "unknown" が現実になる)。_retry_close が CLOSE_UNKNOWN を
-            # 「broker 未接触/結果不明」専用にしているのと同じ規律に揃える。
-            broker_answered = False
-            # N3/I1 (fix round 1): 期限判定 (datetime.fromisoformat) 自体も
-            # 隔離の内側に置く。以前は try の外にあり、不正な expires_at
-            # (ISO でない文字列等) の行が 1 件あるだけで毎 tick 同じ行で
-            # 例外を吐き、資金保護が恒久停止していた (レビュアー実測)。
-            # 注文単位で隔離する (_cancel_all_pending / _process_limit_fills
-            # / _process_exits と同型パターン)。
-            try:
-                if not (row["expires_at"] and datetime.fromisoformat(
-                        row["expires_at"]) < now):
-                    continue
-                transitions.transition(self.conn, row["id"], S.CANCELLING, now)
-                br = self.executor.broker.cancel(row)
-                broker_answered = True
-                if br.status == "ok":
-                    transitions.transition(self.conn, row["id"], S.EXPIRED, now)
-                    self.activity.write(Category.TRADE, "limit_expired",
-                                        f"{row['pair']}", ref_id=str(row["id"]))
-                elif br.status == "rejected":
-                    transitions.transition(self.conn, row["id"],
-                                           S.PROTECTION_PENDING, now)
-                else:
-                    transitions.transition(self.conn, row["id"],
-                                           S.CANCEL_UNKNOWN, now)
-            except Exception as e:  # noqa: BLE001 — 他の期限切れ注文を止めない
-                text = safe_error_text(e)
-                # I2 (fix round 1): 以前の文言「— 次 tick 再試行」は事実に
-                # 反していた。broker.cancel 例外後の行は CANCELLING に
-                # 留まり、_expire_limits の PENDING_FILL 走査にも
-                # _resolve_unknowns の走査集合 (_UNKNOWN) にも入らず、
-                # 誰も再試行しない (gate も止まらない一方、_EXPOSURE には
-                # 算入されリスク枠を恒久占有する — 実測)。CANCEL_UNKNOWN へ
-                # 遷移させ _resolve_unknowns の走査に乗せる。
-                #
-                # ただし broker_answered が True (= broker が結論を返した
-                # 後の失敗) の場合はこの遷移を試みない — 上のコメント参照。
-                # broker が返した結論を無視して CANCELLING に留めておく方が、
-                # 誤って cancelled にするより安全側。
-                #
-                # 遷移の罠: 例外源が CANCELLING 遷移そのものだった場合、
-                # 行はまだ PENDING_FILL のままで ALLOWED[PENDING_FILL] に
-                # CANCEL_UNKNOWN は無く、無条件に遷移を試みると
-                # IllegalTransition がこのハンドラから漏れる。現在状態を
-                # 読み直し、CANCEL_UNKNOWN へ遷移可能な場合のみ試みる。
-                # 遷移呼び出し自体も独自の try で包み、どんな失敗でも
-                # この隔離を破らない。
-                note = "reconcile 未実施 — 手動確認が必要な場合あり"
-                if not broker_answered:
-                    # 新規 Critical (fix round 2): 以前はこの復旧処理の
-                    # うち transitions.transition だけを内側 try で
-                    # 包んでおり、orders.get / S(current["status"]) は
-                    # 無保護のままだった。外側例外 (broker.cancel の
-                    # 例外) の最も自然な源は DB 障害であり、**同じ conn**
-                    # を使うこの orders.get も同じ理由で落ちうる
-                    # (レビュアー実測: sqlite3.OperationalError で SL
-                    # 未執行)。ここで例外が漏れると _expire_limits に
-                    # 外側 try が無いため tick を貫通し、後続の
-                    # _process_exits (SL/TP 監視) が丸ごと死ぬ。
-                    # orders.get / S(...) / 遷移をまとめて 1 つの try で
-                    # 包み、どんな失敗でもこの隔離を破らないようにする。
-                    try:
-                        current = orders.get(self.conn, row["id"])
-                        cur_status = (S(current["status"])
-                                     if current else None)
-                        if (cur_status is not None and S.CANCEL_UNKNOWN
-                                in transitions.ALLOWED.get(cur_status,
-                                                           frozenset())):
-                            transitions.transition(self.conn, row["id"],
-                                                   S.CANCEL_UNKNOWN, now)
-                            note = ("cancel_unknown へ遷移 — 次 tick の "
-                                   "reconcile で解決")
-                    except Exception as trans_err:  # noqa: BLE001 —
-                        # 隔離を破らない (復旧処理の失敗でもこの注文を
-                        # スキップするのみ)
-                        _log.warning(
-                            "limit expire -> cancel_unknown failed "
-                            "#%s: %s", row["id"],
-                            safe_error_text(trans_err))
-                self.activity.write(
-                    Category.TRADE, "limit_expire_error",
-                    f"#{row['id']} {row['pair']}: {text} — {note}",
-                    ref_id=str(row["id"]))
-                _log.warning("limit expire failed #%s: %s", row["id"], text)
+    def _expire_limit(self, row: dict, now: datetime) -> None:
+        """期限を過ぎた指値 1 件を取り消す。例外は出さない。"""
+        # broker が結論
+        # (br.status) を返した**後**の失敗と、broker に結論を出させる
+        # 前の失敗を区別するフラグ。前者で無条件に CANCEL_UNKNOWN へ
+        # 落とすと、broker が "rejected" (= 既に約定済み/保護済み) と
+        # 教えてくれた注文が、こちら側の DB 書き込み失敗のせいで
+        # reconcile 経由 (not_found) で黙って cancelled になり得る
+        # (資金保護のハザード — Phase 1 の PaperBroker は "ok" しか
+        # 返さないため未到達だが、Phase 3 の MT5 で "rejected"/
+        # "unknown" が現実になる)。_retry_close が CLOSE_UNKNOWN を
+        # 「broker 未接触/結果不明」専用にしているのと同じ規律に揃える。
+        broker_answered = False
+        try:
+            transitions.transition(self.conn, row["id"], S.CANCELLING, now)
+            br = self.executor.broker.cancel(row)
+            broker_answered = True
+            if br.status == "ok":
+                transitions.transition(self.conn, row["id"], S.EXPIRED, now)
+                self.activity.write(Category.TRADE, "limit_expired",
+                                    f"{row['pair']}", ref_id=str(row["id"]))
+            elif br.status == "rejected":
+                transitions.transition(self.conn, row["id"],
+                                       S.PROTECTION_PENDING, now)
+            else:
+                transitions.transition(self.conn, row["id"],
+                                       S.CANCEL_UNKNOWN, now)
+        except Exception as e:  # noqa: BLE001 — 他の期限切れ注文を止めない
+            text = safe_error_text(e)
+            # 以前の文言「— 次 tick 再試行」は事実に
+            # 反していた。broker.cancel 例外後の行は CANCELLING に
+            # 留まり、_process_pending の PENDING_FILL 走査にも
+            # _resolve_unknowns の走査集合 (_UNKNOWN) にも入らず、
+            # 誰も再試行しない (gate も止まらない一方、_EXPOSURE には
+            # 算入されリスク枠を恒久占有する — 実測)。CANCEL_UNKNOWN へ
+            # 遷移させ _resolve_unknowns の走査に乗せる。
+            #
+            # ただし broker_answered が True (= broker が結論を返した
+            # 後の失敗) の場合はこの遷移を試みない — 上のコメント参照。
+            # broker が返した結論を無視して CANCELLING に留めておく方が、
+            # 誤って cancelled にするより安全側。
+            #
+            # 遷移の罠: 例外源が CANCELLING 遷移そのものだった場合、
+            # 行はまだ PENDING_FILL のままで ALLOWED[PENDING_FILL] に
+            # CANCEL_UNKNOWN は無く、無条件に遷移を試みると
+            # IllegalTransition がこのハンドラから漏れる。現在状態を
+            # 読み直し、CANCEL_UNKNOWN へ遷移可能な場合のみ試みる。
+            # 遷移呼び出し自体も独自の try で包み、どんな失敗でも
+            # この隔離を破らない。
+            note = "reconcile 未実施 — 手動確認が必要な場合あり"
+            if not broker_answered:
+                # 以前はこの復旧処理の
+                # うち transitions.transition だけを内側 try で
+                # 包んでおり、orders.get / S(current["status"]) は
+                # 無保護のままだった。外側例外 (broker.cancel の
+                # 例外) の最も自然な源は DB 障害であり、**同じ conn**
+                # を使うこの orders.get も同じ理由で落ちうる
+                # (実測: sqlite3.OperationalError で SL
+                # 未執行)。ここで例外が漏れると _process_pending に
+                # 外側 try が無いため tick を貫通し、後続の
+                # _protect_held (SL/TP 監視) が丸ごと死ぬ。
+                # orders.get / S(...) / 遷移をまとめて 1 つの try で
+                # 包み、どんな失敗でもこの隔離を破らないようにする。
+                try:
+                    current = orders.get(self.conn, row["id"])
+                    cur_status = (S(current["status"])
+                                 if current else None)
+                    if (cur_status is not None and S.CANCEL_UNKNOWN
+                            in transitions.ALLOWED.get(cur_status,
+                                                       frozenset())):
+                        transitions.transition(self.conn, row["id"],
+                                               S.CANCEL_UNKNOWN, now)
+                        note = ("cancel_unknown へ遷移 — 次 tick の "
+                               "reconcile で解決")
+                except Exception as trans_err:  # noqa: BLE001 —
+                    # 隔離を破らない (復旧処理の失敗でもこの注文を
+                    # スキップするのみ)
+                    _log.warning(
+                        "limit expire -> cancel_unknown failed "
+                        "#%s: %s", row["id"],
+                        safe_error_text(trans_err))
+            self.activity.write(
+                Category.TRADE, "limit_expire_error",
+                f"#{row['id']} {row['pair']}: {text} — {note}",
+                ref_id=str(row["id"]))
+            _log.warning("limit expire failed #%s: %s", row["id"], text)
 
     def _fills_allowed_by_state(self, now: datetime) -> bool:
         """state を一度だけ非 blocking で読み、約定してよいかを返す。
@@ -1616,9 +1677,9 @@ class Scheduler:
                              safe_error_text(e))
         for row in pending:
             # N3: この関数は equity<=0 (債務超過 = SL/TP が最も要る状態) で
-            # 呼ばれ、_process_exits より **前** に立つ。1 件の cancel_order
+            # 呼ばれ、_protect_held より **前** に立つ。1 件の cancel_order
             # 例外で以降の取消と後続の資金保護が全部止まってはならない —
-            # 注文単位で隔離する (_process_limit_fills / _process_exits と
+            # 注文単位で隔離する (_process_pending / _protect_held と
             # 同型パターン)。
             try:
                 self.executor.cancel_order(row, reason=reason)
@@ -1647,11 +1708,11 @@ class Scheduler:
         以前は戻り値を持たず、except -> return (C1 の無限ループ回避) だけ
         していた。しかしそれだけだと、リスク超過と判定され取消対象に
         上がった予約が、cancel_order 失敗で PENDING_FILL に残ったまま
-        fills_allowed=True の tick で _process_limit_fills に処理され、
+        fills_allowed=True の tick で _process_pending に処理され、
         到達バーがあれば約定してしまう fail-open 窓が開く (gate は予約
         約定経路では再実行されないため — レビュアー実測)。account 不明 /
         equity<=0 のときの 2 層構え (全 pending 取消 + fills_allowed=False)
-        に揃え、`_process_exits` (資金保護) は影響を受けず通常どおり走る。
+        に揃え、`_protect_held` (資金保護) は影響を受けず通常どおり走る。
         """
         equity, _ = account
         if equity <= 0:
@@ -1686,7 +1747,7 @@ class Scheduler:
             # continue を当てると、cancel_order が同じ行で毎回 raise する
             # 限り同じ行を掴み続けて無限ループ (tick ハング) になる
             # (レビュアー実測)。他の隔離 site と異なり **return** して
-            # この tick の予約トリミングを諦め、後続の _process_exits
+            # この tick の予約トリミングを諦め、後続の _protect_held
             # (資金保護) に処理を渡す。
             try:
                 self.executor.cancel_order(newest, reason="reservation")
@@ -1777,151 +1838,201 @@ class Scheduler:
                             row["id"], ctext)
         return ok
 
-    def _force_close_day(self, now: datetime) -> None:
-        """期限は注文毎に (filled_at 起点の next_rollover で) 導出
-        する。tick 全体の「次の rollover まで 5 分以内」だけを条件にすると、
-        rollover (NY 17:00 = 夏 21:00 UTC / 冬 22:00 UTC) の 5 分前から
-        quote 障害が続き rollover を過ぎた途端に
-        next_rollover(now) が翌日を指してしまい、day ポジションが対象から
-        外れて約 24 時間 (金曜なら週末) 残ってしまう。注文毎の期限を過ぎた
-        後もこの条件は真であり続けるため、quote が復旧し次第、毎 tick
-        再試行される。quote 取得失敗時に架空価格で閉じない挙動は維持する。
+    def _day_close_rollover(self, opened: datetime, now: datetime) -> datetime:
+        """`opened` に建てた day の建玉を閉じる日境界。
+
+        切替の窓は tick の間変わらないので 1 度だけ引く。読めなければ旧規則と新規則の
+        早い方で閉じる (期限を延ばさない側に倒す)。
         """
-        day_rows = [row for row in orders.list_by_status(self.conn, S.OPEN)
-                    if row["horizon"] == "day"]
-        if not day_rows:
-            return
-        # 切替の窓は tick の間変わらないので 1 度だけ引く。読めなければ
-        # 旧規則と新規則の早い方で閉じる (期限を延ばさない側に倒す)。
-        window_readable = True
-        window = None
-        try:
-            window = time_cutover.active_window(self.conn, now)
-        except Exception as e:  # noqa: BLE001 — 後続の _process_exits を止めない
-            window_readable = False
-            text = safe_error_text(e)
-            day = market_hours.trading_date(now)
-            if day not in self._day_close_window_logged:
-                self._day_close_window_logged.add(day)
-                self.activity.write(
-                    Category.TRADE, "day_close_window_unreadable",
-                    f"切替の窓を読めない: {text} — 旧規則と新規則の早い方の"
-                    "期限で day 建玉を閉じる", ref_id=day.isoformat())
-            _log.warning("day close window unreadable: %s", text)
-        for row in day_rows:
-            # site 2 (fix round 3): ポジション単位で隔離する。以前は
-            # datetime.fromisoformat(anchor) (I1 と同型の欠陥) も
-            # self.executor.close_order(...) も無保護で、1 件のポジション
-            # の例外 (close_order 内の spec_fn が DataUnhealthy で raise
-            # する等) が _force_close_day → tick を貫通し、後続の
-            # _process_exits (SL/TP 監視 = 資金保護) を丸ごと止めていた
-            # (レビュアー実測)。
+        if self._day_close_window is None or self._day_close_window[0] != now:
+            readable, window = True, None
             try:
-                anchor = row["filled_at"] or row["created_at"]
-                opened = datetime.fromisoformat(anchor)
-                deadline = (
-                    time_cutover.day_close_rollover(window, opened)
-                    if window_readable
-                    else time_cutover.earliest_day_close_rollover(opened))
-                if now < deadline - market_hours.DAY_CLOSE_BUFFER:
-                    continue
-                try:
-                    q = self.executor.quote_fn(row["pair"])
-                except Exception as e:  # noqa: BLE001 — 架空価格で閉じない
-                    text = safe_error_text(e)   # codex C-I3
-                    self.activity.write(Category.TRADE, "day_close_deferred",
-                                        f"{row['pair']}: {text}",
-                                        ref_id=str(row["id"]))
-                    continue
-                price = q.bid if row["direction"] == "long" else q.ask
-                self.executor.close_order(row, price, reason="day_rollover")
-            except Exception as e:  # noqa: BLE001 — 他ポジションの day 強制
-                # 決済・後続の _process_exits (資金保護) を止めない。
+                window = time_cutover.active_window(self.conn, now)
+            except Exception as e:  # noqa: BLE001 — 保護を止めない
+                readable = False
                 text = safe_error_text(e)
-                # 注文状態がどちらに転んでも次 tick に必ず再走査される
-                # ため「次 tick 再試行」は事実に即している (I2 の教訓):
-                # ①close_order の例外源が spec_fn や CLOSING 遷移そのもの
-                # なら行は OPEN のまま残り、この関数自身が次 tick も
-                # day 判定を再実行する。②CLOSING まで進んだ後の失敗
-                # (broker.close 後の DB 確定処理等) なら、CLOSING は
-                # _resolve_unknowns の _retry_close の走査対象であり、
-                # 次 tick に必ず拾われる (I2 の CANCELLING のような
-                # 「誰の走査集合にも入らない」状態にはならない)。
-                # このため except ハンドラ内で orders.get 等の復旧処理を
-                # 追加していない — F1 の教訓 (復旧処理自体が外側例外と
-                # 同じ故障源で落ちる) をそもそも踏まない設計にした。
+                day = market_hours.trading_date(now)
+                if day not in self._day_close_window_logged:
+                    self._day_close_window_logged.add(day)
+                    self.activity.write(
+                        Category.TRADE, "day_close_window_unreadable",
+                        f"切替の窓を読めない: {text} — 旧規則と新規則の早い方の"
+                        "期限で day 建玉を閉じる", ref_id=day.isoformat())
+                _log.warning("day close window unreadable: %s", text)
+            self._day_close_window = (now, readable, window)
+        _, readable, window = self._day_close_window
+        return (time_cutover.day_close_rollover(window, opened) if readable
+                else time_cutover.earliest_day_close_rollover(opened))
+
+    def _protect_held(self, now: datetime) -> bool:
+        """保有中の注文に、まだ判定していない足を時刻の順に当てる。全件が追いつけば True。
+
+        口座 snapshot の有無・data の停止・約定の可否に関わらず必ず行う (資金保護)。
+        追いつかない注文が残れば、新規のリスクを止める印を立てる。
+        """
+        caught_up = self._recover_fills(now)
+        for row in orders.list_by_status(self.conn, S.OPEN):
+            caught_up = self._protect(row, now) and caught_up
+            if self._residual():
+                break
+        return caught_up
+
+    def _recover_fills(self, now: datetime) -> bool:
+        """約定の途中で落ちた注文を保有中に進める。約定は済んでいるので、保護に載せる。"""
+        recovered = True
+        for row in orders.list_by_status(self.conn, S.PROTECTION_PENDING):
+            if not row["filled_at"]:
+                continue
+            try:
+                transitions.transition(self.conn, row["id"], S.OPEN, now)
+            except Exception as e:  # noqa: BLE001 — 他の注文の保護を止めない
+                recovered = False
+                self.executor.protection_behind = True
+                _log.warning("fill recovery failed #%s: %s", row["id"], safe_error_text(e))
+                continue
+            self.activity.write(Category.TRADE, "protection_pending_recovered",
+                                f"#{row['id']} {row['pair']}: 約定の途中で止まっていた注文を"
+                                "保有中に進めた", ref_id=str(row["id"]))
+        return recovered
+
+    def _protect(self, row: dict, now: datetime) -> bool:
+        """注文 1 件の保護。失敗しても他の注文を止めず、水位を進めないので次の tick に
+        同じ足から判定し直す。架空の価格では決済しない。"""
+        try:
+            look = self.protection.held(row, now)
+            if look.plan.action is not None:
+                self._close_by_rule(row, look, look.plan.action, now)
+                return True
+            if look.progress:
+                order_protection.advance(self.conn, row["id"], now=now, **look.progress)
+            if not look.more:
+                self._close_at_quote_if_due(row, look, now)
+                return True
+        except Exception as e:  # noqa: BLE001 — 他注文の保護を止めない
+            text = safe_error_text(e)
+            # 注入された activity が例外を投げても、残りの注文の保護は止めない
+            try:
                 self.activity.write(
-                    Category.TRADE, "day_close_error",
+                    Category.TRADE, "exit_check_error",
                     f"#{row['id']} {row['pair']}: {text} — 次 tick 再試行",
                     ref_id=str(row["id"]))
-                _log.warning("day close failed #%s: %s", row["id"], text)
+            except Exception as write_err:  # noqa: BLE001
+                _log.warning("activity write failed (exit_check_error) #%s: %s",
+                             row["id"], safe_error_text(write_err))
+            _log.warning("exit check failed #%s: %s", row["id"], text)
+        self.executor.protection_behind = True
+        return False
 
-    def _process_limit_fills(self, now: datetime) -> set[int]:
-        """PENDING_FILL の約定処理。約定させた注文 ID の集合を返す。
+    def _close_by_rule(self, row: dict, look: Look, close: Close, now: datetime) -> None:
+        """規則で決まった価格で決済する。証拠は決済の開始と同時に確定する。"""
+        status = self.executor.close_order(row, close.price, reason=close.reason, record={
+            **look.progress, "deadline_at": look.deadline, "close_price_at": close.price_at,
+            "close_price": close.price, "close_reason": close.reason,
+            "close_basis": close.basis})
+        delay = now - close.price_at
+        if close.basis == BASIS_QUOTE:
+            note = "期限の足が届かず、いまの気配で決済した"
+        elif close.basis not in (BASIS_BAR, BASIS_DEADLINE):
+            note = "期限の足が欠けていたので、次に届いた足の始値で決済した"
+        elif delay >= self.protection.width + _LATE_CLOSE:
+            note = "過ぎた足の判定で決済した"
+        else:
+            return
+        if status is not S.CLOSED:
+            note += " (決済の結果は未確定)"
+        self.activity.write(
+            Category.TRADE, "protection_close_late",
+            f"#{row['id']} {row['pair']} {close.reason}: {note} "
+            f"(価格の時刻 {bar_label(close.price_at)}、処理 {bar_label(now)}、"
+            f"遅れ {int(delay.total_seconds() // 60)} 分)", ref_id=str(row["id"]))
 
-        修正ラウンド 2: account が不明な tick では呼ばない (tick() 側で
-        判定する) — 総リスク・レバレッジを再検証できない状態で新規建玉を
-        作らないため (codex 1)。SL/TP 監視 (`_process_exits`) とは別関数に
-        分離した (口座不明時に約定処理だけ止め、既存ポジションの保護は
-        止めないため)。
-        """
-        # レビュー修正 1: 同一 tick で新規に約定させた注文 (OPEN に遷移させた
-        # もの) は _process_exits 側で再評価しない。check_exit の
-        # entry_same_bar=True 抑制 (同一バー内でのエントリー成立と TP 到達は
-        # 順序判定不能) が、直後に entry_same_bar=False として再評価される
-        # と無効化され、本来確定できないはずの TP が確定してしまう欠陥が
-        # あった。
-        filled_ids: set[int] = set()
-        for row in orders.list_by_status(self.conn, S.PENDING_FILL):
-            # codex C-I2: この関数は _process_exits (資金保護) の **前** に
-            # 走るので、1 注文分の例外 (bars_fn / spec_fn の想定外例外、
-            # DB 障害等) がここを貫通すると、既存建玉の SL/TP 監視ごと
-            # 飛んでしまう。注文単位で隔離する。
-            #
-            # filled_ids.add は例外を投げうる呼び出し (_check_one_exit) の
-            # **前** に置く: 約定が成立した後で例外を握った場合、その注文が
-            # filled_ids に入っていないと _process_exits が
-            # entry_same_bar=False で再評価してしまい、レビュー修正 1 で
-            # 塞いだ「同一バー TP の誤確定」が再発する。
-            try:
-                bar = self._fresh_bar(row["pair"], now)
-                if bar is None:
-                    continue
-                price = check_limit_fill(row, bar,
-                                         self._spread_for(row["pair"]))
-                if price is None:
-                    continue
-                if self._suppress_fill(row, bar, now):
-                    continue
-                transitions.transition(
-                    self.conn, row["id"], S.PROTECTION_PENDING, now,
-                    avg_fill_price=price, filled_quantity=row["quantity"],
-                    remaining_quantity=0.0, filled_at=now.isoformat())
-                transitions.transition(self.conn, row["id"], S.OPEN, now)
-                # filled_ids への追加は OPEN 遷移の**直後・activity より前**。
-                # activity.write は I/O (ENOSPC 等で OSError になり得る) で、
-                # ここで例外が出ると「DB は OPEN なのに filled_ids に無い」
-                # 注文が生まれ、_process_exits が entry_same_bar=False で
-                # 再評価して同一バー TP を誤確定させる (再レビュー N1 で実測)。
-                filled_ids.add(row["id"])
-                self.activity.write(Category.TRADE, "limit_filled",
-                                    f"{row['pair']} @{price}",
+    def _close_at_quote_if_due(self, row: dict, look: Look, now: datetime) -> None:
+        """期限を過ぎても期限以後の足が 1 本も届かない day の建玉を、実際の気配で決済する。
+
+        取得済みの足は全部判定し終えている。気配も無ければ保有のまま待つ。"""
+        if (look.deadline is None or now < look.deadline + _DEADLINE_WAIT
+                or not self.live_quote_close or not market_hours.is_market_open(now)):
+            return
+        try:
+            q = self.executor.quote_fn(row["pair"])
+            if q.ts < look.deadline:
+                raise ValueError(f"quote is older than the deadline: {q.ts.isoformat()}")
+        except Exception as e:  # noqa: BLE001 — 架空価格・期限より前の価格で閉じない
+            key = (row["id"], look.deadline)
+            if key not in self._day_close_deferred:
+                self._day_close_deferred.add(key)
+                self.activity.write(Category.TRADE, "day_close_deferred",
+                                    f"{row['pair']}: {safe_error_text(e)}",
                                     ref_id=str(row["id"]))
-                # 同一バーで SL/TP に到達し得る → 保守則で即時判定
-                filled = orders.get(self.conn, row["id"])
-                self._check_one_exit(filled, bar, entry_same_bar=True)
-            except Exception as e:  # noqa: BLE001 — 資金保護を止めない
+            return
+        price = q.bid if row["direction"] == "long" else q.ask
+        self._close_by_rule(row, look, Close(REASON_DAY, price, q.ts, BASIS_QUOTE), now)
+
+    def _process_pending(self, now: datetime) -> None:
+        """約定待ちの指値に、まだ判定していない足を時刻の順に当てる。
+
+        約定を許していない tick でも水位は進める (後から許しても、その足では約定しない)。
+        1 注文の失敗は、その注文だけを見送る。
+        """
+        for row in orders.list_by_status(self.conn, S.PENDING_FILL):
+            try:
+                self._advance_pending(row, now)
+            except Exception as e:  # noqa: BLE001 — 他の注文を止めない
                 text = safe_error_text(e)
                 self.activity.write(Category.TRADE, "limit_fill_error",
                                     f"#{row['id']} {row['pair']}: {text} "
                                     "— 次 tick 再試行", ref_id=str(row["id"]))
                 _log.warning("limit fill failed #%s: %s", row["id"], text)
-        return filled_ids
+            if self._residual():
+                return
+
+    def _advance_pending(self, row: dict, now: datetime) -> None:
+        since = self._fills_open_since
+        expires = datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None
+        overdue = expires is not None and now > expires
+        # 約定しえない注文と、期限から十分に待った注文は、まだ届かない足を待たない
+        give_up = overdue and (since is None or now > expires + _DEADLINE_WAIT)
+        try:
+            look = self.protection.pending(
+                row, now, expires_at=expires,
+                may_fill=lambda bar: (since is not None and bar.ts >= since
+                                      and not self._suppress_fill(row, bar, now)))
+        except Exception:
+            if give_up:
+                self._expire_limit(row, now)
+                return
+            raise
+        action = look.plan.action
+        # 届いている足が残るうちは、期限を過ぎていても先に全部を判定する
+        unread = look.more and since is not None
+        if isinstance(action, Fill):
+            self._fill_limit(row, look, action, now)
+        elif isinstance(action, Expire) or (give_up and not unread) or (
+                overdue and self.protection.covers(look, expires)):
+            self._expire_limit(row, now)
+        elif look.progress:
+            order_protection.advance(self.conn, row["id"], now=now, **look.progress)
+
+    def _fill_limit(self, row: dict, look: Look, fill: Fill, now: datetime) -> None:
+        """約定を記録と同時に確定し、同じ足から続けて保護を判定する。"""
+        filled = transitions.transition_with_record(
+            self.conn, row["id"],
+            [(S.PROTECTION_PENDING, {"avg_fill_price": fill.price,
+                                     "filled_quantity": row["quantity"],
+                                     "remaining_quantity": 0.0,
+                                     "filled_at": now.isoformat()}),
+             (S.OPEN, {})], now,
+            record={**look.progress, **self.protection.limit_fill(fill.bar)})
+        self.activity.write(Category.TRADE, "limit_filled", f"{row['pair']} @{fill.price}",
+                            ref_id=str(row["id"]))
+        if not self._protect(filled, now):
+            # 口座の値を信用できなくなったので、この tick の残りの指値は約定させない
+            self._fills_open_since = None
 
     def _suppress_fill(self, row: dict, bar: Bar, now: datetime) -> bool:
         """足 `[bar.ts, bar.ts + 1m]` が指標回避帯と交差するなら、約定させない。
 
-        注文は cancel せず期限も延ばさない (期限切れは `_expire_limits` が従来どおり)。
+        注文は cancel せず期限も延ばさない。
         帯は足の区間だけで決め、`now` を使わない。通知は order × 連結成分で 1 回
         (成分は event を共有する限り同じ)。判定、保存、通知のどれかが例外を出したときは
         この足を約定させず (fail-closed)、(order, 運用日) ごとに 1 回だけ warning を出す。
@@ -1996,83 +2107,12 @@ class Scheduler:
                 alert_state.delete(self.conn, key)
         return kept
 
-    def _process_exits(self, now: datetime, filled_ids: set[int]) -> None:
-        """OPEN ポジションの SL/TP 到達判定。
-
-        修正ラウンド 2 (Major 回帰の修正): 既存ポジションの資金保護は
-        口座 snapshot の有無に関わらず**必ず**実行する。以前は
-        `_process_fills` 一つの関数の中で約定処理と SL/TP 監視を両方行って
-        おり、account 不明時に呼び出し自体をスキップしていたため、口座
-        陳腐化中は建玉の SL/TP 監視まで丸ごと止まってしまっていた
-        (絶対制約「資金保護は決定論的コードで強制する」に抵触)。
-        """
-        for row in orders.list_by_status(self.conn, S.OPEN):
-            if row["id"] in filled_ids:
-                continue  # 同一 tick で約定済み — entry_same_bar=True 判定済み
-            # codex C-I2: 1 注文分の例外 (bars_fn / spec_fn / broker の
-            # 想定外例外) が、**残りの注文の SL/TP 監視を殺してはならない**。
-            # 例外時はその注文をスキップして記録するだけ — **架空価格で
-            # クローズはしない** (価格が取れていないのだから、閉じるより
-            # 次 tick に賭けるほうが安全)。
-            try:
-                bar = self._fresh_bar(row["pair"], now)
-                if bar is not None:
-                    self._check_one_exit(row, bar, entry_same_bar=False)
-            except Exception as e:  # noqa: BLE001 — 他注文の保護を止めない
-                text = safe_error_text(e)
-                # N2 第二層 (defense in depth): ActivityLog.write は送出しない
-                # 契約 (一次修正) だが、ここは資金保護の最重要走査なので、
-                # 注入された activity double が契約を破って例外を投げても
-                # 走査 (残りの注文の SL/TP 監視) は止めない。
-                try:
-                    self.activity.write(
-                        Category.TRADE, "exit_check_error",
-                        f"#{row['id']} {row['pair']}: {text} — 次 tick 再試行",
-                        ref_id=str(row["id"]))
-                except Exception as write_err:  # noqa: BLE001
-                    _log.warning(
-                        "activity write failed (exit_check_error) #%s: %s",
-                        row["id"], safe_error_text(write_err))
-                _log.warning("exit check failed #%s: %s", row["id"], text)
-        # レビュー修正 5: 今 tick で見たバーを処理済みとして記録する走査対象
-        # は、その時点の orders テーブルの状態 (PENDING_FILL/OPEN/CLOSED/
-        # CANCELLED が存在する pair) ではなく、config で宣言されている全
-        # ペアにする。元の実装は「この tick でこれら 4 状態のいずれの注文も
-        # 無い pair」のバーを一切マーキングせず、状態集合のドリフト (期限
-        # 切れのみ・unknown のみ等) に依存してしまっていた。マーキングは
-        # account の有無に関わらず (_process_limit_fills が呼ばれなかった
-        # tick でも) 必ず行う。
-        # codex C-I2: マーキングも同じ bars_fn を呼ぶ。ここで例外が漏れると
-        # tick の残り (毎時 Mission) まで飛ぶうえ、_process_exits の末尾
-        # という「資金保護の直後」で落ちるため見た目が紛らわしい。ペア単位で
-        # 隔離する (マーキング漏れは同一バーの再処理を許すだけで、
-        # 保守側の check_exit が二重クローズを作ることはない)。
-        for pair in self.settings.pairs:
-            try:
-                bar = self.bars_fn(pair)
-            except Exception as e:  # noqa: BLE001
-                _log.warning("processed-bar marking failed for %s: %s", pair,
-                             safe_error_text(e))
-                continue
-            if bar is not None:
-                self._processed_bar_ts[pair] = bar.ts
-
     def _spread_for(self, pair: str) -> float:
         """想定 spread (価格単位)。バーは方向非依存の系列なので、約定判定は
         long は ask 側 / short は bid 側へ half spread ずらして保守的に扱う。"""
         rule = self.settings.risk.pair_rules.get(pair)
         spec = self.executor.spec_fn(pair)
         return rule.assumed_spread_pips * spec.pip_size if rule else 0.0
-
-    def _check_one_exit(self, row: dict, bar: Bar, *,
-                        entry_same_bar: bool) -> None:
-        if row["status"] != S.OPEN.value:
-            return
-        spread = self._spread_for(row["pair"])
-        hit = check_exit(row, bar, spread, entry_same_bar=entry_same_bar)
-        if hit is not None:
-            kind, price = hit
-            self.executor.close_order(row, price, reason=kind)
 
 
 _WEEKDAY_NAMES = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4,

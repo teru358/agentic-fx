@@ -19,6 +19,7 @@ from agentic_fx.core.contracts import (
 )
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker, compute_pnl
+from agentic_fx.core.protection_reader import ProtectionReader
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, validate_policy
 from agentic_fx.core.risk_gate import GateContext, evaluate
 from agentic_fx.datafeed.health import DataUnhealthy
@@ -203,6 +204,10 @@ class RateFn(Protocol):
                  deadline_check: Callable[[str], None] | None = None
                  ) -> ConversionRate: ...
 
+REASON_PROTECTION_BEHIND = "protection_behind"
+REASON_PROTECTION_DUE = "protection_due"
+REASON_PROTECTION_UNKNOWN = "protection_unknown"
+
 
 class Executor:
     def __init__(self, *, conn: sqlite3.Connection, broker: PaperBroker,
@@ -224,6 +229,10 @@ class Executor:
             raise ValueError(
                 "paper_dd_health は RECORD_ONLY のときだけ (必須) 渡す")
         self.paper_dd_health = paper_dd_health
+        # 注文ごとの未判定の足を読む口。scheduler が作って渡す (無い構成では検査しない)
+        self.protection: ProtectionReader | None = None
+        # 未判定の足に追いつけていない建玉があり、口座の値を信用できない
+        self.protection_behind = False
         self.settings = settings
         self.state = state_store
         self.activity = activity
@@ -552,12 +561,44 @@ class Executor:
                             ref_id=str(iid))
         return {"result": "rejected", "order_id": order_id, "reasons": reasons}
 
-    def _reject_if_dd_record_unhealthy(self, iid: int) -> dict | None:
-        """RECORD_ONLY で口座記録が未検証・故障のとき新規 open を止める (core_lock 保持中)。"""
-        health = self.paper_dd_health
-        if health is None:
+    def account_hold_reason(self) -> str | None:
+        """口座の値を信用できず、新規のリスクを止める理由。無ければ None (core_lock 保持中)。
+
+        建玉の保護が追いついていないか、RECORD_ONLY で口座記録が未検証・故障のとき。"""
+        if self.protection_behind:
+            return REASON_PROTECTION_BEHIND
+        return None if self.paper_dd_health is None else self.paper_dd_health.check()
+
+    def _close_hold_reason(self, row: dict, now: datetime) -> str | None:
+        """裁量の決済を断る理由。無ければ None。
+
+        未判定の足・期限で規則の決済が先に決まっていれば、次の tick が規則の価格で閉じる。
+        読むのは DB だけで、ここでは決済しない。"""
+        if self.protection is None:
             return None
-        reason = health.check()
+        try:
+            look = self.protection.held(row, now)
+        except Exception as e:  # noqa: BLE001 — 確かめられなければ通さない
+            return f"{REASON_PROTECTION_UNKNOWN}: {safe_error_text(e)}"
+        if look.plan.action is not None:
+            return (f"{REASON_PROTECTION_DUE}: {look.plan.action.reason} が先に決まっている — "
+                    "次の tick が規則の価格で決済する")
+        if look.more:
+            return f"{REASON_PROTECTION_UNKNOWN}: 未判定の足が残っている"
+        return None
+
+    def _reject_close_if_held(self, row: dict, iid: int, now: datetime) -> dict | None:
+        reason = self._close_hold_reason(row, now)
+        if reason is None:
+            return None
+        intents_store.set_gate_result(self.conn, iid, accepted=False, reject_reason=reason,
+                                      reject_category="execution")
+        self.activity.write(Category.TRADE, "gate_rejected", reason, ref_id=str(iid))
+        return {"result": "rejected", "order_id": row["id"], "reasons": [reason]}
+
+    def _reject_if_dd_record_unhealthy(self, iid: int) -> dict | None:
+        """口座の値を信用できないとき新規 open を止める (core_lock 保持中)。"""
+        reason = self.account_hold_reason()
         if reason is None:
             return None
         reasons = [f"{reason} (fail closed)"]
@@ -752,12 +793,16 @@ class Executor:
                                broker_order_id=br.broker_order_id,
                                broker_position_id=br.broker_position_id)
         if is_market:
-            transitions.transition(self.conn, oid, S.PROTECTION_PENDING, now,
-                                   avg_fill_price=result.entry_price,
-                                   filled_quantity=result.size.quantity,
-                                   remaining_quantity=0.0,
-                                   filled_at=now.isoformat())
-            transitions.transition(self.conn, oid, S.OPEN, now)  # paper: 保護は常に成功
+            record = ({"filled_effective_at": now} if self.protection is None
+                      else self.protection.market_fill(now))
+            # paper: 保護は常に成功。途中の状態を残さないよう 1 回で確定する
+            transitions.transition_with_record(
+                self.conn, oid,
+                [(S.PROTECTION_PENDING, {"avg_fill_price": result.entry_price,
+                                         "filled_quantity": result.size.quantity,
+                                         "remaining_quantity": 0.0,
+                                         "filled_at": now.isoformat()}),
+                 (S.OPEN, {})], now, record=record)
             self.activity.write(Category.TRADE, "order_opened",
                                 f"{intent.pair} {intent.direction.value} "
                                 f"{result.size.quantity}lot @{result.entry_price}",
@@ -1028,6 +1073,9 @@ class Executor:
                                 ref_id=str(iid))
             return {"result": "rejected", "order_id": intent.order_id,
                     "reasons": reasons}
+        rejected = self._reject_close_if_held(row, iid, now)
+        if rejected is not None:
+            return rejected
         intents_store.set_gate_result(self.conn, iid, accepted=True,
                                       reject_reason=None,
                                       reject_category=None)
@@ -1037,18 +1085,27 @@ class Executor:
         result = "closed" if final == S.CLOSED else "unknown"
         return {"result": result, "order_id": row["id"], "reasons": []}
 
-    def close_order(self, row: dict, price: float, reason: str) -> S:
+    def close_order(self, row: dict, price: float, reason: str, *,
+                    record: dict | None = None) -> S:
         """裁量クローズ・SL/TP・強制クローズ共通の決定論的クローズ経路
         (scheduler の SL/TP・day rollover 等が使う — lock 保持中に自前で
         spec_fn/resolve_close_rate を呼ぶ既存動作は不変。**snapshot 版は
         close_order_from_snapshot** — Mission の commit-core から使う)。
         結果不明は closed 扱いにしない (設計書 §12)。snapshot (mark-to-
         market) は scheduler が記録する。戻り値は遷移後の状態
-        (S.CLOSED / S.CLOSE_UNKNOWN) — cancel_order と対称。"""
+        (S.CLOSED / S.CLOSE_UNKNOWN) — cancel_order と対称。
+
+        `record` は規則による決済の証拠 (`order_protection` の列)。決済の開始と同時に確定し、
+        再試行は保存した価格を使う。"""
         now = self.clock.now()
         spec = self.spec_fn(row["pair"])
-        transitions.transition(self.conn, row["id"], S.CLOSING, now,
-                               close_reason=reason)
+        if record is None:
+            transitions.transition(self.conn, row["id"], S.CLOSING, now,
+                                   close_reason=reason)
+        else:
+            transitions.transition_with_record(
+                self.conn, row["id"], [(S.CLOSING, {"close_reason": reason})], now,
+                record=record)
         try:
             br = self.broker.close(row, price, reason)
         except Exception as e:  # noqa: BLE001 — 結果不明として扱う (codex 2)
@@ -1174,6 +1231,9 @@ class Executor:
                                 ref_id=str(iid))
             return {"result": "rejected", "order_id": intent.order_id,
                     "reasons": reasons}
+        rejected = self._reject_close_if_held(row, iid, now)
+        if rejected is not None:
+            return rejected
         intents_store.set_gate_result(self.conn, iid, accepted=True,
                                       reject_reason=None,
                                       reject_category=None)

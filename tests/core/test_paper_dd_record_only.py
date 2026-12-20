@@ -324,8 +324,8 @@ def test_scheduler_continues_tick_when_record_fails(tmp_path, monkeypatch):
     ran = []
     monkeypatch.setattr(paper_dd, "trip_in_txn",
                         lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append("exits"))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append("exits") or True)
     _set_equity(env, _dd_equity(THRESHOLD + 1))
     _tick(env)
     assert ran == ["exits"]
@@ -340,8 +340,8 @@ def test_latch_tick_continues_on_non_ordering_value_error(tmp_path, monkeypatch)
     def bad(*a, **k):
         raise ValueError("broken ts")
     monkeypatch.setattr(accounting, "record_snapshot", bad)
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append("exits"))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append("exits") or True)
     _tick(env)
     assert ran == ["exits"]
 
@@ -455,19 +455,17 @@ def test_threshold_of_exactly_100_percent_is_accepted(tmp_path):
 
 @pytest.mark.parametrize("exc", [ValueError("x"), sqlite3.OperationalError("x"),
                                  sqlite3.IntegrityError("x")])
-def test_hook_exceptions_never_stop_exits_or_force_close(tmp_path, monkeypatch, exc):
+def test_hook_exceptions_never_stop_protection(tmp_path, monkeypatch, exc):
     from agentic_fx.core import paper_dd
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
     ran = []
     monkeypatch.setattr(paper_dd, "trip_in_txn",
                         lambda *a, **k: (_ for _ in ()).throw(exc))
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append("exits"))
-    monkeypatch.setattr(env.sched, "_force_close_day",
-                        lambda now: ran.append("force_close"))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append("exits") or True)
     _set_equity(env, _dd_equity(THRESHOLD + 1))
     _tick(env)
-    assert ran == ["force_close", "exits"]
+    assert ran == ["exits"]
     assert _count(env.conn, "account_snapshots") == 1
     assert not env.conn.in_transaction
 

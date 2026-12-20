@@ -540,7 +540,8 @@ def test_orders_status_is_written_only_by_transition_at_pinned_call_sites():
     """production の `transitions.transition(...)` の構文上の呼出箇所 (式の数) を全数 pin する。
 
     共有 helper の複数 caller を展開した実行経路の数ではない。orders.status を書く
-    `update_fields` / `UPDATE orders` は transitions.py の 1 か所だけであること。
+    `update_fields` / `write_fields` / `UPDATE orders` は transitions.py からだけ呼ばれること
+    (`update_fields` は `write_fields` に commit を足したもの)。
     """
     import pathlib
     import re
@@ -553,12 +554,14 @@ def test_orders_status_is_written_only_by_transition_at_pinned_call_sites():
         tree = ast.parse(text)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and ast.unparse(node.func) in (
-                    "transitions.transition", "transition"):
+                    "transitions.transition", "transition",
+                    "transitions.transition_with_record"):
                 if rel != "core/transitions.py":
                     calls[rel] = calls.get(rel, 0) + 1
-            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("update_fields"):
+            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(("update_fields", "write_fields")):
                 writers.append(rel)
         if re.search(r"UPDATE\s+orders\b", text, re.IGNORECASE):
             writers.append(rel + ":sql")
     assert calls == {"core/executor.py": 15, "core/scheduler.py": 11}
-    assert sorted(writers) == ["core/transitions.py", "store/orders.py:sql"]
+    assert sorted(writers) == ["core/transitions.py", "core/transitions.py",
+                               "store/orders.py", "store/orders.py:sql"]

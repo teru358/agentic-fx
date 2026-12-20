@@ -31,7 +31,7 @@ def test_tick_skips_cache_maintenance_when_not_configured(tmp_path):
 
 def test_cache_maintenance_failure_does_not_stop_tick(tmp_path):
     """_run_data_hook と同じ fail-open 契約 — prune 失敗が資金保護
-    (_process_exits) を止めてはならない。"""
+    (_protect_held) を止めてはならない。"""
     def _boom(now):
         raise RuntimeError("prune failed")
     env = Env(tmp_path)

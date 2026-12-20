@@ -156,7 +156,7 @@ def test_cursor_advance_exception_leaves_day_close_and_sl_already_done(
 
     near_close = WED.replace(hour=20, minute=57)
     _seed_decision_bar(env, WED.replace(hour=19))
-    env.bars["USDJPY"] = Bar("USDJPY", "1m", near_close, 147.70, 147.75,
+    env.bars["USDJPY"] = Bar("USDJPY", "1m", near_close, 148.00, 148.00,
                              147.50, 147.55, 100)
 
     def boom(*_args, **_kwargs):
@@ -318,7 +318,7 @@ def test_session_start_exception_leaves_day_close_and_sl_already_done(
     env.sched.tick(WED.replace(minute=1))
     near_close = WED.replace(hour=20, minute=57)
     _seed_decision_bar(env, WED.replace(hour=19))
-    env.bars["USDJPY"] = Bar("USDJPY", "1m", near_close, 147.70, 147.75,
+    env.bars["USDJPY"] = Bar("USDJPY", "1m", near_close, 148.00, 148.00,
                              147.50, 147.55, 100)
 
     def boom(_now):

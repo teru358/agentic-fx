@@ -119,13 +119,13 @@ def test_failed_tick_blocks_fill_and_still_runs_exits(tmp_path, monkeypatch):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
     oid = env.place_limit(price=148.20)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(set(ids)))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
     _set_equity(env, _dd_equity(THRESHOLD + 1))
     with monkeypatch.context() as m:
         _fail_trip(m)
         _tick(env, 1)
-    assert ran == [set()]
+    assert ran == [1]
     assert orders.get(env.conn, oid)["status"] == "pending_fill"
 
 
@@ -158,8 +158,8 @@ def test_residual_transaction_stops_rest_of_tick_until_cleared(
         tmp_path, monkeypatch):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(1))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
     # 失敗の後も transaction が残る状況を作る (rollback が効かない接続)
     real_conn = env.conn
 
@@ -188,14 +188,14 @@ def test_residual_transaction_stops_rest_of_tick_until_cleared(
     with monkeypatch.context() as m:
         m.setattr(acc, "record_snapshot", fail)
         _tick(env, 1)
-        assert ran == []                     # 残りは走らせない
+        assert ran == [1]                    # 保護は記録の失敗より前に済んでいる
         assert env.sched._dirty_txn is True
         _tick(env, 2)                        # まだ残存 -> 入口で止まる
-        assert ran == []
+        assert ran == [1]
     dirty.stuck = False                      # 解消
     _tick(env, 3)
     assert env.sched._dirty_txn is False
-    assert ran == [1]
+    assert ran == [1, 1]
     assert _health(env)["state"] == HEALTH_OK
 
 

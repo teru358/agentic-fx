@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -84,6 +85,7 @@ class Env:
         self._econ_fn = econ_fn
         self._state_fn = state_fn
         self.base = base
+        self.quote_at = base
         clock = FixedClock(base)
         self.lock = threading.RLock()
         self.health = (PaperDDHealth(self.lock)
@@ -97,7 +99,7 @@ class Env:
             settings=SETTINGS, state_store=self.state,
             activity=ActivityLog(tmp_path / "a.log"),
             notifier=Notifier(enabled=False, webhook_url=None), clock=clock,
-            quote_fn=quote_fn or (lambda p: QUOTE), spec_fn=lambda p: SPEC,
+            quote_fn=quote_fn or self.quote, spec_fn=lambda p: SPEC,
             rate_fn=rate_fn or _default_rate_fn,
             **({"state_fn": state_fn} if state_fn is not None else {}))
         self.signal_maintenance_calls = 0
@@ -117,8 +119,20 @@ class Env:
             on_trade_mission=self._trade, on_news_cycle=self._news,
             on_econ_cycle=self._econ,
             **sched_kwargs)
+        protect = self.sched._protect_held
+
+        def timed_protect(now):
+            self.quote_at = now
+            return protect(now)
+        self.sched._protect_held = timed_protect
+        # 稼働中の scheduler を表す: base より前の tick から約定を許している
+        self.sched._fills_open_since = base
         if seed_cron_bar:
             _seed_decision_bar(self, base - timedelta(hours=1, seconds=30))
+
+    def quote(self, _pair):
+        """価格は固定、時刻は直近の保護の処理と同じ。"""
+        return replace(QUOTE, ts=self.quote_at)
 
     def _trade(self, reason, **_kwargs):
         self.trade_calls += 1
@@ -441,7 +455,7 @@ def _boom(msg="hook down"):
 
 
 def test_news_cycle_exception_does_not_stop_fill_and_exit_monitoring(tmp_path):
-    """修正 2 の核心: news cycle は tick の冒頭 (= _process_exits より前)
+    """修正 2 の核心: news cycle は tick の冒頭 (= _protect_held より前)
     に移ったので、ニュース経路の障害が SL/TP 監視 (資金保護) を止めては
     ならない。例外が起きた**その tick**で約定処理と SL 判定が走ること。"""
     env = Env(tmp_path, news_fn=_boom("news down"))
@@ -512,7 +526,7 @@ def test_hook_failure_is_recorded_in_activity_and_log_without_secrets(
 def test_failed_hook_still_advances_the_interval(tmp_path):
     """失敗しても `_last_news` / `_last_econ` を進める (毎 tick 再試行しない)。
 
-    根拠: hook は _process_exits (資金保護) より前に立つので、**遅い失敗**
+    根拠: hook は _protect_held (資金保護) より前に立つので、**遅い失敗**
     (HTTP タイムアウト) を毎 tick 再試行すると、その遅延を毎 tick 資金保護
     に負わせることになる。ニュース / econ は fail-open なので、間隔を空けて
     再試行するほうが安全側。"""
@@ -573,7 +587,7 @@ def test_day_forced_close_uses_quote_side(tmp_path):
     env.bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.30, 148.35, 148.15,
                              148.25, 100)
     env.sched.tick(WED + timedelta(minutes=1))
-    near_close = WED.replace(hour=20, minute=57)
+    near_close = WED.replace(hour=20, minute=58)
     env.sched.tick(near_close)
     row = orders.get(env.conn, oid)
     assert row["status"] == "closed"
@@ -598,10 +612,12 @@ def test_day_close_deadline_is_five_minutes_before_new_york_close(
     env.sched.tick(base + timedelta(minutes=1))
     assert orders.get(env.conn, oid)["status"] == "open"
 
-    env.sched._force_close_day(last_open)
+    # 期限の足が届かないので、期限の 3 分後に実際の気配で決済する
+    wait = timedelta(minutes=3)
+    env.sched._protect_held(last_open + wait)
     assert orders.get(env.conn, oid)["status"] == "open"
 
-    env.sched._force_close_day(close_at)
+    env.sched._protect_held(close_at + wait)
     row = orders.get(env.conn, oid)
     assert row["status"] == "closed"
     assert row["close_reason"] == "day_rollover"
@@ -617,7 +633,7 @@ def test_day_close_deferred_on_quote_failure(tmp_path):
                              148.25, 100)
     env.sched.tick(WED + timedelta(minutes=1))
     env.executor.quote_fn = bad_quote
-    near_close = WED.replace(hour=20, minute=57)
+    near_close = WED.replace(hour=20, minute=58)
     env.sched.tick(near_close)
     row = orders.get(env.conn, oid)
     assert row["status"] == "open"  # 架空価格で閉じない (次 tick 再試行)
@@ -687,7 +703,7 @@ def test_day_forced_close_on_friday_2057(tmp_path):
     env.bars["USDJPY"] = Bar("USDJPY", "1m", FRI, 148.30, 148.35, 148.15,
                              148.25, 100)
     env.sched.tick(FRI + timedelta(minutes=1))  # fill
-    fri_near_close = FRI.replace(hour=20, minute=57)
+    fri_near_close = FRI.replace(hour=20, minute=58)
     env.sched.tick(fri_near_close)
     row = orders.get(env.conn, oid)
     assert row["status"] == "closed"
@@ -770,20 +786,14 @@ def test_closing_retry_db_failure_is_not_swallowed(tmp_path):
         scheduler_mod.transitions.transition = orig_transition
 
 
-def test_processed_bar_marking_covers_pairs_without_tracked_orders(tmp_path):
-    """レビュー修正 5: _processed_bar_ts のマーキングが従来
-    (PENDING_FILL/OPEN/CLOSED/CANCELLED のいずれかが存在する pair のみ) だと、
-    ある tick でそれら 4 状態のどれも無い pair のバーはマーキングされない。
-    settings.pairs を直接走査してマーキングすることで、この抜けを塞ぐ。"""
+def test_a_bar_that_began_before_the_order_never_fills_it(tmp_path):
+    """発注の前に始まった足は、値が指値に届いていても約定の根拠にしない。"""
     env = Env(tmp_path)
-    bar = Bar("USDJPY", "1m", WED, 148.30, 148.35, 148.15, 148.25, 100)
-    env.bars["USDJPY"] = bar
-    # この tick 時点では USDJPY に一切注文が無い (4 状態のどれにも該当しない)
+    env.bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.30, 148.35, 148.15, 148.25, 100)
     env.sched.tick(WED + timedelta(minutes=1))
-    # フィード停止を模して同一バーのまま、直後に新規指値を出す
-    oid = env.place_limit()  # entry=148.20 (bar の high/low 内 → 約定しうる)
+    env.executor.clock = FixedClock(WED + timedelta(minutes=1))
+    oid = env.place_limit()  # entry=148.20 (bar の high/low 内)
     env.sched.tick(WED + timedelta(minutes=2))
-    # 直前 tick で「処理済み」としてマーキングされた同一バーでは約定させない
     assert orders.get(env.conn, oid)["status"] == "pending_fill"
 
 
@@ -793,7 +803,7 @@ def test_reservation_maintenance_zero_equity_no_crash(tmp_path):
     codex C-I1 で期待値を更新した。旧版は
     `assert row["status"] == "pending_fill"  # gate 側の fail closed に委ねる`
     で、**欠陥をテストが固定していた** — gate は「新規発注」時にしか走らず、
-    既に予約済みの指値が約定する経路 (`_process_limit_fills`) では再実行
+    既に予約済みの指値が約定する経路 (`_process_pending`) では再実行
     されないので、equity<=0 (債務超過) のまま到達バーが来れば OPEN が
     生まれてしまう。equity<=0 は口座 snapshot 欠損と同等以上に扱い、
     全 pending_fill を取消す。ゼロ除算にならないことの検証はそのまま。
@@ -821,7 +831,7 @@ def test_zero_equity_cancels_pending_and_never_opens_but_exits_still_run(tmp_pat
     """
     env = Env(tmp_path)
     pending = env.place_limit(price=148.20, sl=147.80, tp=149.00)
-    # 既存 OPEN (swing — _force_close_day の対象外にして経路を混ぜない)
+    # 既存 OPEN (swing — _protect_held の対象外にして経路を混ぜない)
     open_id = orders.insert(env.conn, pair="USDJPY", direction="long",
                             entry_type="market", horizon="swing",
                             status="open", now=WED, quantity=0.1,
@@ -849,7 +859,7 @@ def test_zero_equity_skips_limit_fills_even_if_cancellation_is_neutralized(
     """2 層目 (fills スキップ) の単独ピン。
 
     1 層目 (全 pending 取消) が効いていると pending_fill が空になるため、
-    「`_process_limit_fills` のスキップ条件から equity<=0 を外す」変異は
+    「`_process_pending` のスキップ条件から equity<=0 を外す」変異は
     上のテストでは検知できない (取消でマスクされる)。取消を無効化した
     状態で、なお約定しないことを直接固定する。
     """
@@ -931,11 +941,12 @@ def test_day_forced_close_retries_past_rollover_after_quote_recovers(tmp_path):
                              148.25, 100)
     env.sched.tick(WED + timedelta(minutes=1))  # fill (filled_at ≈ WED+1min)
     env.executor.quote_fn = bad_quote
-    near_close = WED.replace(hour=20, minute=57)
+    near_close = WED.replace(hour=20, minute=58)
     env.sched.tick(near_close)  # quote 障害で延期
     assert orders.get(env.conn, oid)["status"] == "open"
+    assert (env.tmp_path / "a.log").read_text().count("day_close_deferred") == 1
 
-    env.executor.quote_fn = lambda p: QUOTE  # quote 復旧
+    env.executor.quote_fn = env.quote  # quote 復旧
     after_rollover = WED.replace(hour=21, minute=30)  # 期限 (21:00) を過ぎている
     env.sched.tick(after_rollover)
     row = orders.get(env.conn, oid)
@@ -998,7 +1009,7 @@ def test_open_position_sl_still_monitored_when_account_snapshot_unknown(tmp_path
 
 
 def test_pending_fill_still_skipped_when_account_snapshot_unknown_after_split(tmp_path):
-    """_process_limit_fills / _process_exits に分離した後も、修正 1 の意図
+    """_process_pending / _protect_held に分離した後も、修正 1 の意図
     (口座不明時は新規約定させない) が維持されていることの回帰確認。"""
     env = Env(tmp_path)
     oid = env.place_limit()  # USDJPY entry=148.20
@@ -1253,7 +1264,7 @@ def test_snapshot_out_of_order_still_skips_whole_tick(tmp_path):
 
 
 def test_exit_monitoring_continues_when_one_orders_bar_lookup_raises(tmp_path):
-    """`_process_exits` は注文単位で例外を隔離する。
+    """`_protect_held` は注文単位で例外を隔離する。
 
     1 注文分の `bars_fn` 例外が、残りの注文の SL/TP 監視を殺してはならない。
     末尾の `_processed_bar_ts` マーキング (settings.pairs 走査) も同じ
@@ -1291,7 +1302,7 @@ def test_exit_monitoring_continues_when_one_orders_bar_lookup_raises(tmp_path):
 
 
 def test_limit_fill_bar_exception_does_not_stop_exit_monitoring(tmp_path):
-    """`_process_limit_fills` は `_process_exits` の**前**に走るので、
+    """`_process_pending` は `_protect_held` の**前**に走るので、
     そこで例外が漏れると資金保護に到達しない。約定処理も注文単位で隔離する。"""
     env = Env(tmp_path)
     pending = env.place_limit(price=148.20)          # USDJPY (bars_fn が例外)
@@ -1375,7 +1386,7 @@ def test_close_retry_and_day_close_activity_have_no_url(tmp_path):
                               148.25, 100)
     env3.sched.tick(WED + timedelta(minutes=1))     # fill -> OPEN (day)
     env3.executor.quote_fn = bad_quote
-    env3.sched.tick(WED.replace(hour=20, minute=57))
+    env3.sched.tick(WED.replace(hour=20, minute=58))
     assert orders.get(env3.conn, oid)["status"] == "open"
     log3 = (env3.tmp_path / "a.log").read_text(encoding="utf-8")
     assert "day_close_deferred" in log3
@@ -1413,39 +1424,32 @@ def test_reconcile_pending_activity_has_no_url(tmp_path):
     _assert_no_url(log)
 
 
-def test_filled_id_is_recorded_before_the_same_bar_exit_check_can_raise(tmp_path):
-    """C-I2 の注文単位 try が、レビュー修正 1 (同一バー TP の誤確定) を
-    復活させないこと。
-
-    `_process_limit_fills` は約定させた注文を `filled_ids` に入れてから
-    同一バーの SL/TP を `entry_same_bar=True` (順序判定不能なので TP は
-    抑制) で判定する。この判定が例外を投げたとき、`filled_ids.add` が
-    **後**に置かれていると、その注文は `_process_exits` で
-    `entry_same_bar=False` として再評価され、本来確定できないはずの TP が
-    確定してしまう。try/except の導入で新しく開いた窓なので直接固定する。
-    """
+def test_a_failure_right_after_the_fill_does_not_award_the_take_profit_of_the_same_bar(tmp_path):
+    """約定は確定したが、同じ足の保護の判定が失敗したとき。次の tick は同じ足から判定し直し、
+    約定と TP の順序が分からない足の TP は確定しない。"""
     env = Env(tmp_path)
     oid = env.place_limit(price=148.20, sl=147.80, tp=149.00)
-    calls = []
-    orig = env.sched._check_one_exit
+    held = env.sched.protection.held
+    fail = [True]
 
-    def spy(row, bar, *, entry_same_bar):
-        calls.append((row["id"], entry_same_bar))
-        if entry_same_bar:
-            raise RuntimeError(LEAKY)      # 同一バー判定の途中で失敗
-        return orig(row, bar, entry_same_bar=entry_same_bar)
+    def flaky(row, now):
+        if fail:
+            fail.pop()
+            raise RuntimeError(LEAKY)
+        return held(row, now)
 
-    env.sched._check_one_exit = spy
-    # 指値 (148.20) に到達し、同一バーで TP (149.00) も超えるバー
-    env.bars["USDJPY"] = Bar("USDJPY", "1m", WED + timedelta(minutes=1),
-                             148.30, 149.10, 148.15, 149.00, 100)
+    env.sched.protection.held = flaky
+    # 指値 (148.20) に到達し、同じ足で TP (149.00) も超える
+    env.bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.30, 149.10, 148.15, 149.00, 100)
     env.sched.tick(WED + timedelta(minutes=1))
-    assert calls == [(oid, True)]      # entry_same_bar=False で再評価しない
+    assert orders.get(env.conn, oid)["status"] == "open"
+    assert env.executor.protection_behind is True       # 追いつくまで新規を止める
+    env.sched.tick(WED + timedelta(minutes=2))
     row = orders.get(env.conn, oid)
-    assert row["status"] == "open"     # TP は確定させない
-    assert row["close_reason"] is None
+    assert (row["status"], row["close_reason"]) == ("open", None)
+    assert env.executor.protection_behind is False
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "limit_fill_error" in log   # 失敗は無音にしない
+    assert "exit_check_error" in log   # 失敗は無音にしない
     _assert_no_url(log)
 
 
@@ -1457,7 +1461,7 @@ def test_activity_write_failure_does_not_reopen_same_bar_tp_window(tmp_path):
 
     70167fb は filled_ids.add を _check_one_exit の前に置いたが
     activity.write の後のままで、write が OSError (ENOSPC 等) になると
-    「DB は OPEN なのに filled_ids に無い」注文が生まれ、_process_exits が
+    「DB は OPEN なのに filled_ids に無い」注文が生まれ、_protect_held が
     entry_same_bar=False で再評価して TP を誤確定させていた
     (再レビュー N1、実測で closed/tp を確認)。add を OPEN 遷移直後へ移動。
     """
@@ -1486,7 +1490,7 @@ def test_activity_write_failure_does_not_reopen_same_bar_tp_window(tmp_path):
 
 def test_exit_check_activity_write_failure_does_not_stop_remaining_orders(
         tmp_path, caplog):
-    """N2 第二層のピン: `_process_exits` の per-order 隔離ハンドラが
+    """N2 第二層のピン: `_protect_held` の per-order 隔離ハンドラが
     `exit_check_error` を書こうとした ``activity.write`` 自体が (契約を
     破る double で) 例外を投げても、後続の OPEN 注文の SL/TP 監視
     (資金保護の最重要走査) を止めてはならず、tick 自体も完走すること。
@@ -1531,7 +1535,7 @@ def test_exit_check_activity_write_failure_does_not_stop_remaining_orders(
     assert row_a["status"] == "open"     # A は隔離されてスキップされるだけ
     assert row_b["status"] == "closed"   # B の保護は生きている (第二層で保証)
     assert row_b["close_reason"] == "sl"
-    assert env.trade_calls == 1          # tick は _process_exits の後まで完走
+    assert env.trade_calls == 1          # tick は _protect_held の後まで完走
     _assert_no_url(caplog.text)          # 第二層の safe_error_text(write_err)
     # M-b: 第二層の except 本体が `pass` に変異しても上のアサーションは
     # 全部通ってしまう (B の保護と tick 完走は第二層以前の一次修正だけで
@@ -1539,12 +1543,12 @@ def test_exit_check_activity_write_failure_does_not_stop_remaining_orders(
     assert "activity write failed (exit_check_error)" in caplog.text
 
 
-# --- N3: _cancel_all_pending / _expire_limits の無保護ループ --------------
+# --- N3: _cancel_all_pending / _process_pending の無保護ループ --------------
 
 def test_cancel_all_pending_continues_after_one_cancel_order_raises(tmp_path):
     """N3: equity<=0 (債務超過 = SL/TP が最も要る状態) で呼ばれる
     `_cancel_all_pending` の 1 件目の cancel_order が例外を投げても、
-    2 件目の取消と、同一 tick 内の `_process_exits` (資金保護) を
+    2 件目の取消と、同一 tick 内の `_protect_held` (資金保護) を
     止めてはならない。例外メッセージは `safe_error_text` を通した形で
     activity に残ること (`LEAKY` で URL/秘密が漏れないことも確認)。"""
     env = Env(tmp_path)
@@ -1589,7 +1593,7 @@ def test_expire_limits_continues_after_one_broker_cancel_raises(tmp_path):
     2 件目の expire 処理と tick 全体は継続すること。例外メッセージは
     `safe_error_text` を通した形で activity に残ること (`LEAKY` で
     URL/秘密が漏れないことも確認)。"""
-    expired = (WED - timedelta(minutes=1)).isoformat()
+    expired = (WED - timedelta(minutes=4)).isoformat()
     env = Env(tmp_path)
     e1 = orders.insert(env.conn, pair="USDJPY", direction="long",
                        entry_type="limit", horizon="day",
@@ -1678,7 +1682,7 @@ def test_news_hook_non_runtime_error_does_not_stop_tick(tmp_path):
 
 
 def test_limit_fill_non_runtime_error_isolated_per_order(tmp_path):
-    """R2/R3: `_process_limit_fills` の隔離 `except Exception` を
+    """R2/R3: `_process_pending` の隔離 `except Exception` を
     `except RuntimeError` に狭める変異は、既存テスト (RuntimeError) では
     検出できない。ValueError で直接ピンする。"""
     env = Env(tmp_path)
@@ -1706,7 +1710,7 @@ def test_limit_fill_non_runtime_error_isolated_per_order(tmp_path):
 
 
 def test_exit_monitoring_non_runtime_error_isolated_per_order(tmp_path):
-    """R2/R3: `_process_exits` の隔離 `except Exception` を
+    """R2/R3: `_protect_held` の隔離 `except Exception` を
     `except RuntimeError` に狭める変異は、既存テスト (RuntimeError) では
     検出できない。OSError で直接ピンする。"""
     env = Env(tmp_path)
@@ -1767,7 +1771,7 @@ def test_maintain_reservations_cancel_order_exception_falls_through_to_exits(
     続けて無限ループ (tick ハング) になる (レビュアー実測)。
 
     正しい修正は except → **return** — この tick の予約トリミングは
-    諦め、後続の `_process_exits` (資金保護) に処理を渡す。
+    諦め、後続の `_protect_held` (資金保護) に処理を渡す。
 
     レバレッジ超過の予約 1 件 + SL 到達バーの OPEN 1 件で、
     ①tick が完走する (ハングしない) ②OPEN の SL が同一 tick で
@@ -1820,7 +1824,7 @@ def test_maintain_reservations_cancel_order_exception_falls_through_to_exits(
     _assert_no_url(log)
 
 
-# I1: _expire_limits の期限判定 (datetime.fromisoformat) 自体が隔離の外
+# I1: _process_pending の期限判定 (datetime.fromisoformat) 自体が隔離の外
 
 def test_expire_limits_invalid_expires_at_isolated_per_order(tmp_path):
     """I1 (Important): `datetime.fromisoformat(row["expires_at"])` が隔離
@@ -1862,13 +1866,13 @@ def test_expire_limits_invalid_expires_at_isolated_per_order(tmp_path):
     assert row_open2["close_reason"] == "sl"
 
 
-# I2: _expire_limits の except 内の文言/状態遷移
+# I2: _process_pending の except 内の文言/状態遷移
 
 def test_expire_limits_broker_cancel_exception_transitions_to_cancel_unknown(
         tmp_path):
     """I2 (Important): 以前の except 内文言「— 次 tick 再試行」は事実に
     反していた — `broker.cancel` 例外後の行は `CANCELLING` に留まり、
-    `_expire_limits` の `PENDING_FILL` 走査にも `_resolve_unknowns` の
+    `_process_pending` の `PENDING_FILL` 走査にも `_resolve_unknowns` の
     走査集合にも入らず、誰も再試行しない (`_UNKNOWN` に含まれず gate も
     止まらない一方、`_EXPOSURE` には算入されリスク枠を恒久占有する —
     レビュアー実測)。
@@ -1878,7 +1882,7 @@ def test_expire_limits_broker_cancel_exception_transitions_to_cancel_unknown(
     `_resolve_unknowns` の走査に乗せる。paper broker の reconcile は
     常に not_found を返すため、次 tick で実際に `cancelled` まで解決
     されることを確認する。"""
-    expired = (WED - timedelta(minutes=1)).isoformat()
+    expired = (WED - timedelta(minutes=4)).isoformat()
     env = Env(tmp_path)
     oid = orders.insert(env.conn, pair="USDJPY", direction="long",
                         entry_type="limit", horizon="day",
@@ -1920,7 +1924,7 @@ def test_expire_limits_broker_rejected_write_failure_does_not_mark_cancel_unknow
     from agentic_fx.core import scheduler as scheduler_mod
     from agentic_fx.core.contracts import BrokerResult
 
-    expired = (WED - timedelta(minutes=1)).isoformat()
+    expired = (WED - timedelta(minutes=4)).isoformat()
     env = Env(tmp_path)
     oid = orders.insert(env.conn, pair="USDJPY", direction="long",
                         entry_type="limit", horizon="day",
@@ -2026,10 +2030,10 @@ def test_cancel_all_pending_non_runtime_error_isolated_per_order(tmp_path):
 
 
 def test_expire_limits_non_runtime_error_isolated_per_order(tmp_path):
-    """I4: `_expire_limits` の隔離 `except Exception` を `except
+    """I4: `_process_pending` の隔離 `except Exception` を `except
     RuntimeError` に狭める変異は、既存テストでは検出できない。ValueError
     で直接ピンする。"""
-    expired = (WED - timedelta(minutes=1)).isoformat()
+    expired = (WED - timedelta(minutes=4)).isoformat()
     env = Env(tmp_path)
     e1 = orders.insert(env.conn, pair="USDJPY", direction="long",
                        entry_type="limit", horizon="day",
@@ -2059,12 +2063,12 @@ def test_expire_limits_non_runtime_error_isolated_per_order(tmp_path):
 
 def test_expire_limits_recovery_orders_get_failure_does_not_stop_tick(
         tmp_path, caplog):
-    """新規 Critical: `_expire_limits` の except ハンドラ内の復旧処理
+    """新規 Critical: `_process_pending` の except ハンドラ内の復旧処理
     (`orders.get` / `S(current["status"])`) が無保護だった。内側 try
     (`transitions.transition` のみ) の外にあり、broker.cancel が DB 障害の
     連鎖で例外を投げる状況では、**同じ conn** を使うこの `orders.get` も
-    同じ理由で落ちる。その例外は except 節から漏れ、`_expire_limits` に
-    外側 try が無いため tick を貫通し、後続の `_process_exits`
+    同じ理由で落ちる。その例外は except 節から漏れ、`_process_pending` に
+    外側 try が無いため tick を貫通し、後続の `_protect_held`
     (SL 執行) が丸ごと死ぬ (レビュアー実測: sqlite3.OperationalError で
     SL 未執行)。
 
@@ -2130,13 +2134,13 @@ def test_maintain_reservations_cancel_order_failure_does_not_allow_same_tick_fil
 
     `_maintain_reservations` がリスク超過と判定した予約の取消に失敗して
     `return` しても、tick 側の `fills_allowed` は True のままだったため、
-    同一 tick の `_process_limit_fills` が到達バーでその予約を約定させて
+    同一 tick の `_process_pending` が到達バーでその予約を約定させて
     しまっていた (gate は予約約定経路では再実行されない — レビュアー実測:
     a0a014f 時点では約定しなかったのに、C1 の fix 由来でこの回帰が入った)。
 
     修正: `_maintain_reservations` が中断 (bool False) を呼び出し元へ返し、
     tick がその tick の `fills_allowed` を False にする (account 不明/
-    equity<=0 と同じ既存の 2 層構えに揃える)。`_process_exits` は
+    equity<=0 と同じ既存の 2 層構えに揃える)。`_protect_held` は
     `filled_ids=set()` で通常どおり走り続けること (C1 の目的である資金
     保護継続と両立) も確認する。"""
     env = Env(tmp_path)
@@ -2174,8 +2178,8 @@ def test_maintain_reservations_cancel_order_failure_does_not_allow_same_tick_fil
 
 # --- fix round 3 (独立レビュー再判定 — 未裁定の既存無保護 site 2 件) -------
 #
-# 判定基準: 「pre-_process_exits の障害は、_process_exits 自身が同じ障害を
-# 生き延びるならば欠陥」— _process_exits は注文単位隔離 (line ~700 台) を
+# 判定基準: 「pre-_protect_held の障害は、_protect_held 自身が同じ障害を
+# 生き延びるならば欠陥」— _protect_held は注文単位隔離 (line ~700 台) を
 # 持つのでペアローカル障害を吸収するのに、その前に立つ無保護呼び出しで
 # tick 全体が死ぬ非対称性が問題。
 
@@ -2189,7 +2193,7 @@ def test_maintain_reservations_call_spec_fn_failure_does_not_stop_tick(
     のみ raise + USDJPY OPEN に SL 割れバー → RuntimeError が tick を
     貫通し USDJPY の SL 未執行)。呼び出しを try/except で包み、例外時は
     `fills_allowed = False` にして (取消失敗時の既存 2 層構えと同じ扱い)、
-    後続の `_process_exits` (資金保護) は必ず生かす。2 tick 目も死なない
+    後続の `_protect_held` (資金保護) は必ず生かす。2 tick 目も死なない
     ことも確認する。"""
     env = Env(tmp_path)
     gbp = orders.insert(env.conn, pair="GBPJPY", direction="long",
@@ -2244,19 +2248,19 @@ def test_maintain_reservations_call_spec_fn_failure_does_not_stop_tick(
     assert row_open2["close_reason"] == "sl"
 
 
-def test_force_close_day_close_order_failure_isolated_per_position(
+def test_protect_held_close_order_failure_isolated_per_position(
         tmp_path):
-    """site 2 (Critical 相当): `_force_close_day` の `close_order`
+    """site 2 (Critical 相当): `_protect_held` の `close_order`
     (`tick():155` → `scheduler.py` 内) が無保護 (既存 try は `quote_fn`
     だけを包んでいた)。1 件の day ポジションの `close_order` 例外
-    (spec_fn の DataUnhealthy 等) が `_force_close_day` → tick を貫通し、
-    後続の `_process_exits` (SL/TP 監視) を丸ごと止めていた (レビュアー
+    (spec_fn の DataUnhealthy 等) が `_protect_held` → tick を貫通し、
+    後続の `_protect_held` (SL/TP 監視) を丸ごと止めていた (レビュアー
     実測: EURUSD の day ポジションの close_order だけ raise →
     RuntimeError が tick を貫通、USDJPY の SL 未執行)。ポジション単位で
     隔離し、`datetime.fromisoformat(anchor)` (I1 と同型) も保護の内側へ
     入れる。
 
-    注文状態がどちらに転んでも (OPEN のまま → 次 tick に `_force_close_day`
+    注文状態がどちらに転んでも (OPEN のまま → 次 tick に `_protect_held`
     自身が再走査 / CLOSING に進んだ → `_resolve_unknowns` の
     `_retry_close` が次 tick 再走査) 必ず再試行されるため、「次 tick
     再試行」の文言は事実に即している。除外処理 (except ハンドラ) は
@@ -2303,7 +2307,7 @@ def test_force_close_day_close_order_failure_isolated_per_position(
     assert row_b["close_reason"] == "sl"
     assert env.trade_calls == 1
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "day_close_error" in _event_names(log)
+    assert "exit_check_error" in _event_names(log)
     _assert_no_url(log)
 
     # 2 tick 目 (同じ EURUSD ポジションが再び走査される) でも死なず、
@@ -2316,7 +2320,7 @@ def test_force_close_day_close_order_failure_isolated_per_position(
     assert row_c["close_reason"] == "sl"
 
 
-def test_force_close_day_invalid_filled_at_isolated_per_position(tmp_path):
+def test_protect_held_invalid_filled_at_isolated_per_position(tmp_path):
     """site 2 の I1 相当部分: `datetime.fromisoformat(anchor)`
     (旧 `scheduler.py:606` 付近) が隔離の外にあると、不正な `filled_at`/
     `created_at` を持つ day ポジション 1 件で毎 tick 同じ行が例外を吐き、
@@ -2417,7 +2421,7 @@ def test_site2_close_order_failure_does_not_stop_remaining_day_positions(
         tmp_path):
     """変異 B の識別テスト (Minor): site 2 の except 末尾に `return`
     を足しても (ループを打ち切っても)、既存の site 2 テスト
-    (`test_force_close_day_close_order_failure_isolated_per_position`)
+    (`test_protect_held_close_order_failure_isolated_per_position`)
     は day ポジションが 1 件しか無いため 2 件目への継続が検証されず、
     この変異を殺せなかった (実測)。
 
@@ -2446,11 +2450,11 @@ def test_site2_close_order_failure_does_not_stop_remaining_day_positions(
         return orig_spec_fn(pair)
 
     env.executor.spec_fn = flaky_spec_fn
-    near_close = WED.replace(hour=20, minute=57)
+    near_close = WED.replace(hour=20, minute=58)
     env.sched.tick(near_close)
 
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "day_close_error" in _event_names(log)
+    assert "exit_check_error" in _event_names(log)
     assert orders.get(env.conn, a)["status"] == "open"   # A は隔離される
     row_b = orders.get(env.conn, b)
     assert row_b["status"] == "closed", (
@@ -3074,7 +3078,7 @@ def test_state_gate_blocks_new_limit_fill_but_not_existing_sl_exit(tmp_path):
     state = {"v": "ready"}
     env = Env(tmp_path, seed_cron_bar=False, state_fn=lambda: state["v"])
     # 指値は "ready" のうちに置く (_open 自体の state gate はここでは
-    # 対象外 — 対象は「置かれた後」の到達判定 `_process_limit_fills`)。
+    # 対象外 — 対象は「置かれた後」の到達判定 `_process_pending`)。
     pending_oid = env.place_limit(price=148.20, sl=147.80, tp=149.00)
     open_oid = orders.insert(
         env.conn, pair="USDJPY", direction="long", entry_type="market",
@@ -3173,15 +3177,18 @@ def test_closed_tick_baselines_cursor_when_state_stays_ready(tmp_path):
     assert env.trade_calls == 0
 
 
-def test_day_forced_close_starts_exactly_five_minutes_before_rollover(tmp_path):
+def test_day_close_uses_the_open_of_the_bar_that_starts_at_the_deadline(tmp_path):
     env = Env(tmp_path)
     oid = env.place_limit()
     env.bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.30, 148.35, 148.15,
                              148.25, 100)
     env.sched.tick(WED + timedelta(minutes=1))
-    env.sched.tick(WED.replace(hour=20, minute=54, second=59))
-    assert orders.get(env.conn, oid)["status"] == "open"
-    env.sched.tick(WED.replace(hour=20, minute=55))
+    deadline = WED.replace(hour=20, minute=55)
+    for start, opened in ((deadline - timedelta(minutes=1), 148.40), (deadline, 148.60)):
+        assert orders.get(env.conn, oid)["status"] == "open"
+        env.bars["USDJPY"] = Bar("USDJPY", "1m", start, opened, opened, opened, opened, 100)
+        env.sched.tick(start + timedelta(minutes=1))
     row = orders.get(env.conn, oid)
-    assert row["status"] == "closed"
-    assert row["close_reason"] == "day_rollover"
+    half = SETTINGS.risk.pair_rules["USDJPY"].assumed_spread_pips * SPEC.pip_size / 2
+    assert (row["status"], row["close_reason"]) == ("closed", "day_rollover")
+    assert row["close_price"] == pytest.approx(148.60 - half)

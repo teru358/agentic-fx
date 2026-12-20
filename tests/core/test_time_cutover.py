@@ -462,6 +462,10 @@ def test_real_activity_log_that_cannot_be_written_stays_unlogged(tmp_path):
     assert _capture(c)["activity_logged"] is True
 
 
+# 期限の足が届かないとき、実際の気配で決済するまで待つ長さ
+DEADLINE_WAIT = timedelta(minutes=3)
+
+
 # ---- day positions through the scheduler ----------------------------
 
 def _filled_day_env(tmp_path, *, name, placed_at, filled_at, cutover_at=None):
@@ -485,22 +489,20 @@ def test_position_opened_by_the_old_rule_after_2100_closes_at_the_new_boundary(t
     env, oid = _filled_day_env(
         tmp_path, name="a", placed_at=_dt(2026, 11, 3, 21, 9),
         filled_at=_dt(2026, 11, 3, 21, 10), cutover_at=T_C)
-    env.sched._force_close_day(_dt(2026, 11, 3, 21, 54))
+    env.sched._protect_held(_dt(2026, 11, 3, 21, 54) + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "open"
-    env.sched._force_close_day(_dt(2026, 11, 3, 21, 55))
+    env.sched._protect_held(_dt(2026, 11, 3, 21, 55) + DEADLINE_WAIT)
     row = orders.get(env.conn, oid)
     assert (row["status"], row["close_reason"]) == ("closed", "day_rollover")
 
 
 def test_position_whose_old_deadline_passed_is_retried_right_after_the_cutover(tmp_path):
-    from tests.core.test_scheduler import QUOTE
-
     quote_ok = {"value": False}
 
     def quote(pair):
         if not quote_ok["value"]:
             raise RuntimeError("quote down")
-        return QUOTE
+        return env.quote(pair)
 
     env, oid = _filled_day_env(
         tmp_path, name="b", placed_at=_dt(2026, 11, 3, 9, 59),
@@ -508,11 +510,11 @@ def test_position_whose_old_deadline_passed_is_retried_right_after_the_cutover(t
     time_cutover.ensure_cutover(env.conn, now=T_C,
                                 activity=ActivityLog(tmp_path / "b" / "cut.log"))
     env.executor.quote_fn = quote
-    env.sched._force_close_day(T_C)
+    env.sched._protect_held(T_C + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "open"
     assert "day_close_deferred" in (tmp_path / "b" / "a.log").read_text(encoding="utf-8")
     quote_ok["value"] = True
-    env.sched._force_close_day(T_C + timedelta(seconds=30))
+    env.sched._protect_held(T_C + timedelta(seconds=30) + DEADLINE_WAIT)
     row = orders.get(env.conn, oid)
     assert (row["status"], row["close_reason"]) == ("closed", "day_rollover")
 
@@ -521,7 +523,7 @@ def test_without_a_cutover_the_same_position_would_wait_for_the_new_boundary(tmp
     env, oid = _filled_day_env(
         tmp_path, name="b0", placed_at=_dt(2026, 11, 3, 9, 59),
         filled_at=_dt(2026, 11, 3, 10, 0))
-    env.sched._force_close_day(T_C)
+    env.sched._protect_held(T_C + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "open"
 
 
@@ -529,9 +531,9 @@ def test_position_opened_after_the_cutover_follows_the_new_rule_only(tmp_path):
     env, oid = _filled_day_env(
         tmp_path, name="c", placed_at=_dt(2026, 11, 3, 21, 39),
         filled_at=_dt(2026, 11, 3, 21, 40), cutover_at=T_C)
-    env.sched._force_close_day(_dt(2026, 11, 3, 21, 54))
+    env.sched._protect_held(_dt(2026, 11, 3, 21, 54) + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "open"
-    env.sched._force_close_day(_dt(2026, 11, 3, 21, 55))
+    env.sched._protect_held(_dt(2026, 11, 3, 21, 55) + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "closed"
 
 
@@ -597,11 +599,11 @@ def test_limit_expiry_is_the_same_across_the_cutover(tmp_path):
     env = Env(tmp_path, base=_dt(2026, 11, 3, 21, 0))
     oid = env.place_limit(hours=2)
     time_cutover.ensure_cutover(env.conn, now=T_C, activity=ActivityLog(tmp_path / "cut.log"))
-    env.sched._expire_limits(_dt(2026, 11, 3, 22, 59))
+    env.sched._process_pending(_dt(2026, 11, 3, 23, 3))
     assert orders.get(env.conn, oid)["status"] == "pending_fill"
-    env.sched._expire_limits(_dt(2026, 11, 3, 23, 1))
+    env.sched._process_pending(_dt(2026, 11, 3, 23, 4))
     assert orders.get(env.conn, oid)["status"] == "expired"
-    env.sched._expire_limits(_dt(2026, 11, 3, 23, 2))
+    env.sched._process_pending(_dt(2026, 11, 3, 23, 5))
     assert (tmp_path / "a.log").read_text(encoding="utf-8").count("limit_expired") == 1
 
 
@@ -841,7 +843,7 @@ def test_force_close_reads_the_marker_once_however_many_day_positions(tmp_path):
                                 activity=ActivityLog(tmp_path / "q" / "cut.log"))
     seen: list[str] = []
     env.conn.set_trace_callback(seen.append)
-    env.sched._force_close_day(T_C - timedelta(hours=5))
+    env.sched._protect_held(T_C - timedelta(hours=5) + DEADLINE_WAIT)
     env.conn.set_trace_callback(None)
     reads = [s for s in seen if "FROM data_migrations" in s]
     assert len(reads) == 1
@@ -861,9 +863,9 @@ def test_unreadable_window_closes_at_the_earlier_legacy_deadline_in_winter(tmp_p
     env, oid = _failsafe_env(tmp_path, "r", (2026, 11, 3), 10)
     with monkeypatch.context() as m:
         m.setattr(time_cutover, "active_window", _broken_window)
-        env.sched._force_close_day(_dt(2026, 11, 3, 20, 54))
+        env.sched._protect_held(_dt(2026, 11, 3, 20, 54) + DEADLINE_WAIT)
         assert orders.get(env.conn, oid)["status"] == "open"
-        env.sched._force_close_day(_dt(2026, 11, 3, 20, 55))
+        env.sched._protect_held(_dt(2026, 11, 3, 20, 55) + DEADLINE_WAIT)
     row = orders.get(env.conn, oid)
     assert (row["status"], row["close_reason"]) == ("closed", "day_rollover")
 
@@ -872,9 +874,9 @@ def test_unreadable_window_closes_at_the_shared_deadline_in_summer(tmp_path, mon
     env, oid = _failsafe_env(tmp_path, "s", (2026, 7, 1), 10)
     with monkeypatch.context() as m:
         m.setattr(time_cutover, "active_window", _broken_window)
-        env.sched._force_close_day(_dt(2026, 7, 1, 20, 54))
+        env.sched._protect_held(_dt(2026, 7, 1, 20, 54) + DEADLINE_WAIT)
         assert orders.get(env.conn, oid)["status"] == "open"
-        env.sched._force_close_day(_dt(2026, 7, 1, 20, 55))
+        env.sched._protect_held(_dt(2026, 7, 1, 20, 55) + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "closed"
 
 
@@ -882,8 +884,8 @@ def test_unreadable_window_is_logged_once_per_trading_day(tmp_path, monkeypatch)
     env, _ = _failsafe_env(tmp_path, "t", (2026, 11, 3), 10)
     with monkeypatch.context() as m:
         m.setattr(time_cutover, "active_window", _broken_window)
-        env.sched._force_close_day(_dt(2026, 11, 3, 12, 0))
-        env.sched._force_close_day(_dt(2026, 11, 3, 12, 0, 30))
+        env.sched._protect_held(_dt(2026, 11, 3, 12, 0) + DEADLINE_WAIT)
+        env.sched._protect_held(_dt(2026, 11, 3, 12, 0, 30) + DEADLINE_WAIT)
     text = (tmp_path / "t" / "a.log").read_text(encoding="utf-8")
     assert text.count("day_close_window_unreadable") == 1
     assert "day_close_error" not in text
@@ -893,10 +895,10 @@ def test_window_read_recovery_returns_to_the_new_rule(tmp_path, monkeypatch):
     env, oid = _failsafe_env(tmp_path, "u", (2026, 11, 3), 10)
     with monkeypatch.context() as m:
         m.setattr(time_cutover, "active_window", _broken_window)
-        env.sched._force_close_day(_dt(2026, 11, 3, 12, 0))
-    env.sched._force_close_day(_dt(2026, 11, 3, 20, 55))
+        env.sched._protect_held(_dt(2026, 11, 3, 12, 0) + DEADLINE_WAIT)
+    env.sched._protect_held(_dt(2026, 11, 3, 20, 55) + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "open"
-    env.sched._force_close_day(_dt(2026, 11, 3, 21, 55))
+    env.sched._protect_held(_dt(2026, 11, 3, 21, 55) + DEADLINE_WAIT)
     assert orders.get(env.conn, oid)["status"] == "closed"
 
 

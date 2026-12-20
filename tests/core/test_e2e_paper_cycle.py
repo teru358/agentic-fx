@@ -73,7 +73,8 @@ def test_full_paper_cycle(tmp_path):
     oid = out["order_id"]
     assert orders.get(conn, oid)["status"] == "pending_fill"
 
-    # 2. 指値到達 → open
+    # 2. 指値到達 → open (約定を許し始めた tick より後に始まる足)
+    sched.tick(WED)
     bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.30, 148.32, 148.18,
                          148.25, 100)
     sched.tick(WED + timedelta(minutes=1))

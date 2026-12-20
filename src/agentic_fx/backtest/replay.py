@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta, timezone
 
 from agentic_fx.core.contracts import Bar, Quote
@@ -115,6 +116,7 @@ class BarFeed:
             # Store spread if available
             if row["spread"] is not None:
                 self._spreads[normalized_key] = row["spread"]
+        self._ordered = list(self._bars.values())
 
     def bar_at(self, ts: datetime) -> Bar | None:
         """Return bar at given timestamp, or None if gap (no look-back).
@@ -150,6 +152,14 @@ class BarFeed:
         if ts.tzinfo is None:
             raise ValueError("ts must be timezone-aware")
         return self.bar_at(ts - self._width)
+
+    def completed_from(self, start: datetime, now: datetime, limit: int) -> list[Bar]:
+        """start 以後に始まり now までに終わった足を、古い順に limit 本まで返す。"""
+        if start.tzinfo is None or now.tzinfo is None:
+            raise ValueError("start and now must be timezone-aware")
+        first = bisect_left(self._ordered, start, key=lambda bar: bar.ts)
+        end = bisect_right(self._ordered, now - self._width, key=lambda bar: bar.ts)
+        return self._ordered[first:min(end, first + limit)]
 
     def spread_at(self, ts: datetime) -> float | None:
         """Return spread at given timestamp, or None if missing.

@@ -288,7 +288,9 @@ def test_pending_limit_is_neither_filled_nor_cancelled(tmp_path, how):
     assert row["status"] == "pending_fill"
     assert row["close_reason"] is None
     _restore(env)
-    _tick(env, 3)
+    _tick(env, 3)                       # 止めていた間に始まった足では約定しない
+    assert _status(env, oid) == "pending_fill"
+    _tick(env, 4)
     assert _status(env, oid) == "open"
 
 

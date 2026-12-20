@@ -179,6 +179,9 @@ def test_drawdown_stop_ends_when_the_drawdown_recovers(tmp_path):
     assert _status(env, oid) == "pending_fill"
     _set_equity(env, 1_000_000.0)
     _tick(env, 2)
+    # 止めていた間に始まった足では約定しない
+    assert _status(env, oid) == "pending_fill"
+    _tick(env, 3)
     assert _status(env, oid) == "open"
 
 
@@ -349,12 +352,15 @@ def test_unavailable_activity_is_recorded_once_per_outage_and_recovers(tmp_path)
     finally:
         _release(fd)
     _tick(env, 3)
+    # 止めていた間に始まった足では約定しない
+    assert _status(env, oid) == "pending_fill"
+    _tick(env, 4)
     assert _status(env, oid) == "open"
     assert _events(env).count("kill_switch_fill_guard_unavailable") == 1
     second = env.place_limit(price=148.10)
     fd = _contend(env)
     try:
-        _tick(env, 4)
+        _tick(env, 5)
     finally:
         _release(fd)
     assert _status(env, second) == "pending_fill"
@@ -398,6 +404,7 @@ def test_restored_activity_failure_does_not_stop_the_fill(tmp_path, monkeypatch)
 
     monkeypatch.setattr(env.sched.activity, "write", write)
     _tick(env, 2)
+    _tick(env, 3)
     assert _status(env, oid) == "open"
 
 
@@ -428,6 +435,7 @@ def test_unreadable_state_file_stops_only_the_fill(tmp_path, content):
     assert _events(env).count("kill_switch_fill_guard_unavailable") == 1
     (tmp_path / "state.json").unlink()
     _tick(env, 2)
+    _tick(env, 3)
     assert _status(env, oid) == "open"
 
 
@@ -686,14 +694,14 @@ def test_cancelled_plan_does_not_come_back_after_the_latch_is_cleared(tmp_path):
     assert orders.get(env.conn, oid)["close_reason"] == "kill_switch"
 
 
-def test_expiry_wins_over_the_latch_cancel_in_the_same_tick(tmp_path):
+def test_the_latch_cancels_an_overdue_limit_before_it_expires(tmp_path):
     env = Env(tmp_path)
     oid = env.place_limit(price=148.20, hours=1)
     _latch(env)
     env.sched.tick(WED + timedelta(hours=2))
     row = orders.get(env.conn, oid)
-    assert row["status"] == "expired"
-    assert row["close_reason"] != "kill_switch"
+    assert row["status"] == "cancelled"
+    assert row["close_reason"] == "kill_switch"
 
 
 def test_degraded_state_still_performs_the_latch_cancel(tmp_path):

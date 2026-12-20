@@ -31,8 +31,10 @@ METRIC_KEYS = frozenset({
     "dd_trips", "replay_rules",
 })
 
-# 再生の規則の版。2 = DD は止めずに記録のみ。key が無い結果は旧規則 (止めて翌日解除)。
-REPLAY_RULES = 2
+# 再生の規則の版。key が無い結果は最も古い規則 (DD で止めて翌日解除)。
+# 2 = DD は止めずに記録のみ。
+# 3 = 加えて、保護を足の時刻順に判定し、日次決済は期限に始まる足の始値で行う。
+REPLAY_RULES = 3
 
 
 def _max_drawdown(equity_curve: list[tuple[str, float]]) -> float:

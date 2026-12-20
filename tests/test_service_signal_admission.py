@@ -778,8 +778,8 @@ def test_the_writer_flag_covers_only_the_transactions_a_tick_opens(tmp_path, mon
         app.outage = None
         app.scheduler.unlocked_state_fn = lambda: "ready"
         app.scheduler.on_improve_tick = lambda now: note("improve")
-        real_bars = app.scheduler.bars_fn
-        app.scheduler.bars_fn = lambda p: (note("tick"), real_bars(p))[1]
+        real_protect = app.scheduler._protect_held
+        app.scheduler._protect_held = lambda now: (note("tick"), real_protect(now))[1]
         _signal(app.conn_core, bar_ts=NOW - timedelta(hours=3))      # 鮮度切れ
         wait_budget = app.admission.wait_budget
         real_eval = wait_budget.evaluate_wait_budget

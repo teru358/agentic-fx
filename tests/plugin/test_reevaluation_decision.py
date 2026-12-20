@@ -66,7 +66,7 @@ class Case:
             "candidate_path": f"plugins/.versions/{NAME}/{self.artifact}",
             "in_sample": {}, "holdout": {}, "run_ids": {},
             "history_epoch": switch.history_epoch(self.conn),
-            "replay_rules": 2,
+            "replay_rules": 3,
             "eval_now": at(30).isoformat(),
             "reevaluates_approval_id": self.basis_id,
             "basis_decision_id": self.basis_id,

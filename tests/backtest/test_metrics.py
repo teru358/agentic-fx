@@ -65,14 +65,14 @@ def test_zero_trades_returns_none_metrics_but_not_evaluable():
     assert m == {
         "trades": 0, "pf": None, "win_rate": None, "avg_r": None,
         "total_pnl": 0.0, "max_drawdown": 0.0, "evaluable": False,
-        "fallback_spread_used": True, "dd_trips": 0, "replay_rules": 2,
+        "fallback_spread_used": True, "dd_trips": 0, "replay_rules": 3,
         "eval_bars": 0,
     }
 
 
 def test_dd_trips_and_replay_rules_are_exposed_for_nonzero_trades():
     m = compute_metrics(_result_with_closed([100.0], dd_trips=2))
-    assert m["dd_trips"] == 2 and m["replay_rules"] == 2
+    assert m["dd_trips"] == 2 and m["replay_rules"] == 3
     assert "kill_switch_latches" not in m
 
 

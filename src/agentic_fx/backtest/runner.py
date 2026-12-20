@@ -129,7 +129,7 @@ class BacktestResult:
     source: str
     fallback_spread_used: bool
     snapshots: list[dict] = field(default_factory=list)
-    # DD の作動回数 (記録のみ。止めない)。replay_rules=2 の結果だけが持つ。
+    # DD の作動回数 (記録のみ。止めない)。replay_rules が 2 以上の結果だけが持つ。
     dd_trips: int = 0
     # 価格が古くて時価評価を見送った回数
     stale_skips: int = 0
@@ -247,6 +247,9 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
             return None
         return feed.latest_completed(current_ts)
 
+    def bars_from(pair: str, start: datetime, now: datetime, limit: int) -> list[Bar]:
+        return feed.completed_from(start, now, limit) if pair == symbol else []
+
     def quote_fn(pair: str):
         # bar が None なら例外を投げてよい (executor 側の既存例外処理に
         # 任せる — 無 quote で発注が通る方が危険。レビュー裁定 上書き A)。
@@ -297,7 +300,8 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
         on_trade_mission=lambda reason, **_: SubmitResult.rejected(
             "shutdown", checked_at=0.0),
         on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
-        bar_freshness=dataset.width + timedelta(minutes=1))
+        bar_freshness=dataset.width + timedelta(minutes=1),
+        bars_from_fn=bars_from, bar_width=dataset.width, live_quote_close=False)
 
     equity_curve: list[tuple[str, float]] = [
         (start.isoformat(), initial_balance)]

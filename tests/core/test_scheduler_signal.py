@@ -182,6 +182,7 @@ def test_on_signal_maintenance_runs_even_when_closed_and_fails_open(tmp_path):
     assert len(calls) == 1
     assert calls[0] == SAT
 
+    env.sched.tick(WED)                 # 閉場の後、約定を許し始める tick
     oid = env.place_limit(price=148.20, sl=147.80, tp=149.00)
     env.bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.30, 148.35, 148.15,
                              148.25, 100)
@@ -233,7 +234,7 @@ def test_stale_pending_signal_is_abandoned_before_due_check(tmp_path):
 # ---------------------------------------------------------------------
 # fix round 1 F5 (codex): maintenance 例外 + activity.write 故障の二重
 # 故障でも tick は完走する (「except ハンドラが故障源を共有する」パターン
-# — maintenance は _process_limit_fills/_process_exits (資金保護) より前)
+# — maintenance は _process_pending/_protect_held (資金保護) より前)
 # ---------------------------------------------------------------------
 def test_signal_maintenance_and_activity_write_double_failure_does_not_kill_tick(
         tmp_path):

@@ -456,33 +456,32 @@ def test_refused_quotes_never_close_at_an_invented_price_and_protection_keeps_ru
     swing_sl = rig.open_position(avg_fill_price=148.60, stop_loss=148.30)
     rig.env.bars["USDJPY"] = Bar("USDJPY", "1m", _at(2026, 11, 8, 22, 0), 148.4, 148.5, 148.15,
                                  148.2, 10)
-    rig.env.bars["EURUSD"] = Bar("EURUSD", "1m", _at(2026, 11, 8, 22, 0), 1.10, 1.101, 1.099,
-                                 1.10, 10)
+    # EURUSD は期限より後の足も気配も無い
 
     rig.tick(_at(2026, 11, 8, 22, 1, second=30))          # /quote は 503 time_rule_unverified
 
     assert (_at(2026, 11, 8, 22, 1, second=30), 503) in rig.rig.statuses     # /quote も /ohlcv も拒否
-    assert orders.get(rig.env.conn, day_a)["status"] == "open"
+    by_bar = orders.get(rig.env.conn, day_a)             # 届いた実際の足の始値で決済する
+    assert (by_bar["status"], by_bar["close_reason"]) == ("closed", "day_rollover")
+    assert by_bar["close_price"] == pytest.approx(148.4, abs=0.01)
     assert orders.get(rig.env.conn, day_b)["status"] == "open"
     protected = orders.get(rig.env.conn, swing_sl)
     assert (protected["status"], protected["close_reason"]) == ("closed", "sl")
     assert protected["close_price"] == pytest.approx(148.30, abs=0.01)   # 他の建玉の SL は同じ tick で執行
     events = rig.scheduler_events()
-    assert events.count("day_close_deferred") == 2
+    assert events.count("day_close_deferred") == 1
     assert "day_close_error" not in events and "exit_check_error" not in events
-    assert [e[0] for e in rig.sink.events] == ["position_closed"]    # 通知は SL の 1 件だけ
+    assert [e[0] for e in rig.sink.events] == ["position_closed"] * 2
     assert rig.notifier.messages == []
 
     rig.tick(_at(2026, 11, 8, 22, 2, second=30))          # まだ検査できない
-    assert orders.get(rig.env.conn, day_a)["status"] == "open"
     assert orders.get(rig.env.conn, day_b)["status"] == "open"
-    assert rig.scheduler_events().count("day_close_deferred") == 4    # 毎 tick 再試行して見送る
+    assert rig.scheduler_events().count("day_close_deferred") == 1    # 記録は期限ごとに 1 回
 
     rig.tick(_at(2026, 11, 8, 22, 3, second=30))          # 最初の新しい tick を測れた後
-    for oid in (day_a, day_b):
-        closed = orders.get(rig.env.conn, oid)
-        assert (closed["status"], closed["close_reason"]) == ("closed", "day_rollover")
-        assert closed["close_price"] == 150.0              # bridge が返した bid (long)
+    closed = orders.get(rig.env.conn, day_b)
+    assert (closed["status"], closed["close_reason"]) == ("closed", "day_rollover")
+    assert closed["close_price"] == 150.0                  # bridge が返した bid (long)
     assert [e[0] for e in rig.sink.events] == ["position_closed"] * 3
     assert rig.sink.drops == []
     assert set(rig.kill_switch_seen) == {(False, 0)}

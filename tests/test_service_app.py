@@ -1012,7 +1012,7 @@ def test_cron_leaves_signal_for_the_dedicated_mission(tmp_path):
         app.scheduler._mark_to_market = lambda now: True
         with app.core_lock:  # MTM を止めたので口座記録は検証済みにしておく
             app.executor.paper_dd_health.record_valid(clock.now())
-        app.scheduler._process_limit_fills = lambda now: set()
+        app.scheduler._process_pending = lambda now: set()
         events = []
         real_maintenance = app.scheduler.on_signal_maintenance
         real_signal_due = app.scheduler.signal_due_fn
@@ -3759,18 +3759,18 @@ def _spy_new_risk_paths(app):
         calls["fills"] += 1
         return set()
 
-    real_exits = app.scheduler._process_exits
+    real_exits = app.scheduler._protect_held
 
-    def exits(now, filled_ids):
+    def exits(now):
         calls["exits"] += 1
-        return real_exits(now, filled_ids)
+        return real_exits(now)
 
     def maintenance(now):
         calls["maintenance"] += 1
 
     app.scheduler.on_trade_mission = mission
-    app.scheduler._process_limit_fills = fills
-    app.scheduler._process_exits = exits
+    app.scheduler._process_pending = fills
+    app.scheduler._protect_held = exits
     app.scheduler.on_signal_maintenance = maintenance
     app.scheduler.signal_due_fn = lambda now: True
     return calls
@@ -3788,7 +3788,8 @@ def test_a_tick_whose_observe_failed_stops_new_risk_but_keeps_protection(
     _scheduler_tick_once(app)
 
     assert app.outage.state == "degraded"
-    assert calls == {"mission": 0, "fills": 0, "exits": 1, "maintenance": 1}
+    assert calls == {"mission": 0, "fills": 1, "exits": 1, "maintenance": 1}
+    assert app.scheduler._fills_open_since is None      # 水位を進めるだけで、約定は許さない
     events = [c.args[1] for c in app.activity.write.call_args_list]
     assert events.count("outage_observe_failed") == 1
 
@@ -3807,7 +3808,8 @@ def test_the_next_tick_whose_observe_succeeds_returns_to_the_normal_decision(
     _scheduler_tick_once(app)
 
     assert app.outage.state == "ready"
-    assert calls["mission"] == 1 and calls["maintenance"] == 2 and calls["fills"] == 1
+    assert calls["mission"] == 1 and calls["maintenance"] == 2 and calls["fills"] == 2
+    assert app.scheduler._fills_open_since is not None
 
 
 def test_scheduler_tick_defers_close_notification_until_after_core_lock(tmp_path):

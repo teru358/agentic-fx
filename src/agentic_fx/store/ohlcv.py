@@ -156,7 +156,8 @@ def upsert_cache_bars(conn: sqlite3.Connection, bars: list[Bar], *,
 
 def load_cache_bars(conn: sqlite3.Connection, symbol: str, interval: str, *,
                     source: str, since: datetime | None = None,
-                    until: datetime | None = None) -> list[Bar]:
+                    until: datetime | None = None,
+                    limit: int | None = None) -> list[Bar]:
     if source not in LIVE_SOURCES:
         raise ValueError(
             f"load_cache_bars: source={source!r} は LIVE_SOURCES "
@@ -171,7 +172,11 @@ def load_cache_bars(conn: sqlite3.Connection, symbol: str, interval: str, *,
         until_utc = _require_aware_utc(until, "until")
         q += " AND bar_time <= ?"
         args.append(until_utc.isoformat())
-    rows = conn.execute(q + " ORDER BY bar_time", args).fetchall()
+    q += " ORDER BY bar_time"
+    if limit is not None:
+        q += " LIMIT ?"
+        args.append(limit)
+    rows = conn.execute(q, args).fetchall()
     return [Bar(r["symbol"], r["interval"],
                 datetime.fromisoformat(r["bar_time"]),
                 r["open"], r["high"], r["low"], r["close"], r["volume"])

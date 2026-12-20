@@ -113,12 +113,13 @@ def test_residual_next_tick_entry_and_closed_market_stay_blocked_then_recover(
         tmp_path, monkeypatch):
     env = _make_env(tmp_path)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(1))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
     key = ("USDJPY", "1h")
     env.sched._cron_watermarks[key] = WED
     env.sched._dirty_cron_cursor.add(key)
     _leave_residual(env)
+    ran.clear()                         # 保護は記録の失敗より前に済んでいる
     since = env.health.snapshot()["since"]
     _tick(env, 2)                       # 入口で片付かない
     with env.lock:
@@ -193,8 +194,10 @@ def test_residual_stops_service_ingest_commit_before_the_scheduler_tick(
 
 
 def test_residual_after_out_of_order_snapshot_blocks_the_rest_of_the_tick(
-        tmp_path):
+        tmp_path, monkeypatch):
     env = _make_env(tmp_path)
+    # tick の冒頭の検査では逆行が見えず、記録の transaction の中で初めて分かった場合
+    monkeypatch.setattr(env.sched, "_clock_in_order", lambda now: True)
     accounting.record_snapshot(env.conn, now=WED + timedelta(hours=1),
                                balance=1_000_000, equity=1_000_000)
     env.conn.fail_rollback = True
@@ -282,8 +285,8 @@ def test_time_regression_without_a_residual_skips_the_whole_tick(
     accounting.record_snapshot(env.conn, now=WED + timedelta(hours=1),
                                balance=1_000_000, equity=1_000_000)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append("exits"))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append("exits") or True)
     monkeypatch.setattr(env.sched, "_evaluate_positions",
                         lambda now: (1_000_000.0, 0.0, False))
     before = env.health.snapshot()["state"]

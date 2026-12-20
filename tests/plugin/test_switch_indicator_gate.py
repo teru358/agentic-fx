@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from agentic_fx import improve_notice_codes as codes
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.config import load_settings
 from agentic_fx.plugin import indicator_fixture_cache as cache
 from agentic_fx.plugin import indicator_pipeline, switch
@@ -604,7 +605,7 @@ def test_approve_does_not_rejudge_a_payload_that_is_not_an_indicator(env, monkey
     payload = _payload(env.conn, approval_id)
     payload["kind"] = "strategy"
     payload["history_guard"] = ready_evidence()
-    payload["replay_rules"] = 2
+    payload["replay_rules"] = REPLAY_RULES
     env.conn.execute("UPDATE approval_requests SET payload_json=? WHERE id=?",
                      (json.dumps(payload), approval_id))
     env.conn.commit()

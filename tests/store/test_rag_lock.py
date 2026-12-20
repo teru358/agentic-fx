@@ -152,7 +152,7 @@ def test_all_public_methods_raise_rag_unavailable_when_lock_held(tmp_path, metho
 
 def test_rag_unavailable_propagates_through_scheduler_tick(tmp_path):
     """RagUnavailable が scheduler._run_data_hook を通過して資金保護
-    (_process_exits) に到達することの確認 (波及の pin: mutation 3)。
+    (_protect_held) に到達することの確認 (波及の pin: mutation 3)。
 
     prolog: このテストは既存 test_scheduler.py の Env fixture を再利用し、
     news_fn に RagUnavailable を投げる関数を渡す。Scheduler.tick が正常に
@@ -173,7 +173,7 @@ def test_rag_unavailable_propagates_through_scheduler_tick(tmp_path):
     # **tick が最後まで走ったこと** — 「例外が出ない」だけでは不十分で、
     # 何らかの理由で tick が早期 return しても緑になってしまう。
     # `on_trade_mission` は決定論ブロック (mark-to-market → 資金保護
-    # `_process_exits`) の**後段**にあるため、ここが呼ばれていれば資金保護
+    # `_protect_held`) の**後段**にあるため、ここが呼ばれていれば資金保護
     # まで到達したことが言える (既存 tests/core/test_scheduler.py が同じ
     # イディオムを使っている — 「tick は最後まで走った」)。
     # 2026-08-08 指揮者が追加: 実装者の版は「例外が出ない」までしか

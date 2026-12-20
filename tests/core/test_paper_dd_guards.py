@@ -298,8 +298,8 @@ def test_only_a_record_error_counts_as_an_account_record_failure(
         tmp_path, monkeypatch):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(1))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
 
     def unexpected(*a, **k):
         raise RuntimeError("not a record error")
@@ -392,8 +392,8 @@ def test_a_transaction_the_failed_record_left_behind_blocks_commits(
     scheduler 自身が接続に commit を拒否させる。"""
     env = _make_env(tmp_path)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(1))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
 
     def leave_open(conn, **kw):
         conn.execute("BEGIN IMMEDIATE")
@@ -410,7 +410,7 @@ def test_a_transaction_the_failed_record_left_behind_blocks_commits(
     assert env.conn.commit_blocked
     with pytest.raises(sqlite3.OperationalError):
         env.conn.commit()
-    assert ran == []
+    assert ran == [1]
     snap = env.health.snapshot()
     assert snap["state"] == HEALTH_FAILED
     assert snap["last_reason"] == REASON_TRANSACTION_RESIDUAL

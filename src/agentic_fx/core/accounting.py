@@ -20,6 +20,21 @@ def _refuse_commits_while_residual(conn: sqlite3.Connection) -> None:
         block("transaction_residual")
 
 
+def _require_in_order(prev: dict | None, now: datetime) -> None:
+    # HWM 連鎖は時系列順の挿入を前提とした累積計算であり、out-of-order 挿入は HWM を
+    # 巻き戻しうる (fail-open の方向) ため拒否する。同一 ts は許可 (now == prev_ts は OK)。
+    if prev is not None and now < datetime.fromisoformat(prev["ts"]):
+        raise SnapshotOutOfOrder(
+            f"record_snapshot: now ({now.isoformat()}) is older than "
+            f"the latest snapshot ts ({prev['ts']}) — 時系列順の挿入"
+            "が必要です (HWM 連鎖の巻き戻りを防止)")
+
+
+def require_clock_in_order(conn: sqlite3.Connection, now: datetime) -> None:
+    """最新の snapshot より前の時刻なら `SnapshotOutOfOrder`。読むだけで書かない。"""
+    _require_in_order(snapshots.latest(conn), as_utc(now))
+
+
 def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
                     equity: float, cashflow: float = 0.0,
                     source: str = "paper",
@@ -39,16 +54,7 @@ def record_snapshot(conn: sqlite3.Connection, *, now: datetime, balance: float,
         # read-modify-write を単一トランザクションで (HWM の巻き戻り防止)
         conn.execute("BEGIN IMMEDIATE")
         prev = snapshots.latest(conn)
-        if prev is not None:
-            prev_ts = datetime.fromisoformat(prev["ts"])
-            if now < prev_ts:
-                # HWM 連鎖は時系列順の挿入を前提とした累積計算であり、
-                # out-of-order 挿入は HWM を巻き戻しうる (fail-open の方向)
-                # ため、その場で拒否する。同一 ts は許可 (now == prev_ts は OK)。
-                raise SnapshotOutOfOrder(
-                    f"record_snapshot: now ({now.isoformat()}) is older than "
-                    f"the latest snapshot ts ({prev['ts']}) — 時系列順の挿入"
-                    "が必要です (HWM 連鎖の巻き戻りを防止)")
+        _require_in_order(prev, now)
         prev_hwm = (prev["hwm"] + cashflow) if prev else equity
         if record_only:
             # max() が非有限の直前 HWM を有限値で上書きしてしまう前に検査する

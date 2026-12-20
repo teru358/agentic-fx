@@ -31,6 +31,7 @@ from agentic_fx.datafeed import sources
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider
+from agentic_fx.store import orders
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.rag import Rag
 from agentic_fx.store.state import StateStore
@@ -103,6 +104,9 @@ def test_executor_injection_points_accept_price_provider(tmp_path):
 def test_scheduler_bars_fn_accepts_latest_1m_bar(tmp_path):
     """オープン中の tick が bars_fn を実際に呼び、Bar | None を受け取れる。"""
     _, _, scheduler, trade_calls = _env(tmp_path, OPEN_NOW)
+    orders.insert(scheduler.conn, pair="USDJPY", direction="long", entry_type="market",
+                  horizon="swing", status="open", now=OPEN_NOW, quantity=0.1,
+                  avg_fill_price=148.2, stop_loss=100.0, filled_at=OPEN_NOW.isoformat())
     with patch("agentic_fx.datafeed.price_provider.sources.yf_bars",
                return_value=_bars()) as m:
         scheduler.tick(OPEN_NOW)

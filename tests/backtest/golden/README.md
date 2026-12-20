@@ -63,3 +63,10 @@ v1〜v3 は残す。v4 は DD を止めずに記録のみにする再生規則 (
 `kill_switch_events` は無く、`kill_switch_latches` は `dd_trips` に替わる。
 orders と equity_curve は v3 と一致し、口座の流れに作動の cut が 1 行増え、作動以後の仮想 HWM が付け直される。
 `tests/backtest/test_golden_diff_v3_v4.py` が機械分類する。
+
+## golden-v4 → golden-v5 差分分類
+
+v1〜v4 は残す。v5 は保護を足の時刻順に判定する再生規則 (`replay_rules: 3`)。この区間は日次決済にも
+足の欠けにも当たらないので、orders・equity_curve・成績は v4 と一致する。決済した tick の口座の記録だけが、
+決済の前の含み損益から決済の後の残高に替わる (保護が時価評価より先になったため)。
+`tests/backtest/test_golden_diff_v4_v5.py` が機械分類する。

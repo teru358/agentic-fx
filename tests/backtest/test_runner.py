@@ -468,7 +468,7 @@ def test_pending_execution_happens_after_tick_not_before(tmp_path):
 
     brief 本文 §6 が「先読み禁止の本体」と名指しする実行順序
     (scheduler.tick → pending 執行) をピンする。順序が入れ替わると、
-    市場注文が発注された**同一 tick**で SL/TP 監視 (`_process_exits`) の
+    市場注文が発注された**同一 tick**で SL/TP 監視 (`_protect_held`) の
     対象になってしまい、正しい順序では次 tick 以降でしか評価されないはず
     の建玉が同じ tick 内で閉じてしまう。
 
@@ -480,7 +480,7 @@ def test_pending_execution_happens_after_tick_not_before(tmp_path):
     (high=149.10, 同じく TP 到達) を使って初めて閉じる。つまり
     `filled_at` (発注 tick) と `closed_at` (TP 確定 tick) は**同一になり
     得ない**。順序が入れ替わると、発注直後の同一 tick (13:01) の
-    `_process_exits` が 13:00 完成バーで即座に TP 判定してしまい、
+    `_protect_held` が 13:00 完成バーで即座に TP 判定してしまい、
     `filled_at == closed_at` になる。
     """
     hist = _conn(tmp_path)
@@ -509,6 +509,32 @@ def test_pending_execution_happens_after_tick_not_before(tmp_path):
     assert closed[0]["close_reason"] == "tp"
     # 順序退行 (pending 執行 → tick) だと同一 tick (13:01) で閉じてしまう。
     assert closed[0]["filled_at"] != closed[0]["closed_at"]
+
+
+def test_a_missing_deadline_bar_is_replaced_by_the_next_bar_and_never_by_a_quote(tmp_path):
+    """日次決済の期限 (夏 20:55 UTC) から足が欠けたら、次に届いた足の始値で決済する。"""
+    hist = _conn(tmp_path)
+    start = WED + timedelta(hours=7)                    # 19:00 UTC
+    flat = dict(o=148.5, h=148.6, l=148.4, c=148.5)
+    rows = [_row_at(start + timedelta(minutes=i), **flat) for i in range(115)]
+    rows += [_row_at(start + timedelta(minutes=i), o=148.8, h=148.85, l=148.7, c=148.75)
+             for i in range(130, 150)]
+    ohlcv.import_history_bars(hist, rows, source="dukascopy")
+    fired = []
+
+    def source(bar):
+        if fired:
+            return None
+        fired.append(bar.ts)
+        return {**OPEN_MARKET, "stop_loss": 147.0, "take_profit": 152.0}
+
+    res = run_replay(SETTINGS, symbol="USDJPY", dataset=DATASET_1M, start=start,
+                     end=start + timedelta(minutes=150), intent_source=source,
+                     eval_timeframe="1h", history_conn=hist)
+    (order,) = res.orders
+    assert (order["status"], order["close_reason"]) == ("closed", "day_rollover")
+    assert order["close_price"] == pytest.approx(148.8, abs=0.02)
+    assert order["closed_at"].startswith("2026-07-22T21:11")
 
 
 def test_end_must_be_on_minute_grid(tmp_path):
@@ -659,7 +685,7 @@ def test_drawdown_kill_switch_latches_and_blocks_next_open(tmp_path):
 
 # ---------------------------------------------------------------------------
 # Step 2 (brief 裁定 codex C3): 実装前の前提検証 — 現行 Scheduler.tick は
-# mark-to-market 失敗時に early return し、_expire_limits / _force_close_day
+# mark-to-market 失敗時に early return し、_process_pending / _protect_held
 # に到達しない可能性がある。bars_fn が常に None を返す状態でも期限切れの
 # pending_fill が expired へ遷移するかを実測する。
 #
@@ -667,14 +693,14 @@ def test_drawdown_kill_switch_latches_and_blocks_next_open(tmp_path):
 # PENDING_FILL の指値のみ、OPEN ポジション無し) は、`_evaluate_positions`
 # の `stale` フラグが `orders.list_by_status(conn, S.OPEN)` をループして
 # のみ立つため、OPEN ポジションが無ければ bars_fn=None でも stale は
-# 一度も True にならず (`_expire_limits` 自体も bars_fn を参照しない)、
+# 一度も True にならず (`_process_pending` 自体も bars_fn を参照しない)、
 # 「bars_fn=None の効果」を実質何も検証していなかった (report.md の記述は
 # 実測範囲を超えて主張していた — この点も訂正する)。
 #
 # 訂正後の実測: OPEN ポジションを 1 件作った上で bars_fn=None にすると、
 # `_mark_to_market` は `_evaluate_positions` の `stale=True` を実際に通り
 # (record_snapshot はスキップされ、account_snapshots の最新 ts は不変)、
-# それでも tick() の early return は発火せず `_expire_limits` に到達して
+# それでも tick() の early return は発火せず `_process_pending` に到達して
 # 期限切れの別注文が expired になることを確認した。よって tick 内部の
 # 改修は不要という結論は変わらないが、根拠は今回のテストで正しく担保する。
 # ---------------------------------------------------------------------------
@@ -709,13 +735,13 @@ def test_expire_limits_reached_despite_stale_mark_to_market(tmp_path):
     open_oid = executor.handle_intent(market_intent, mid1)["order_id"]
     assert orders.get(conn, open_oid)["status"] == "open"
 
-    # 期限切れの pending_fill も別途作る (_expire_limits の到達対象)。
+    # 期限切れの pending_fill も別途作る (_process_pending の到達対象)。
     limit_intent = TradeIntent.from_llm_dict(dict(OPEN), origin=Origin.SCHEDULER)
     mid2 = missions.start(conn, "trade", "local", "m2", WED)
     pend_oid = executor.handle_intent(limit_intent, mid2)["order_id"]
     assert orders.get(conn, pend_oid)["status"] == "pending_fill"
     orders.update_fields(conn, pend_oid, now=WED,
-                         expires_at=(WED - timedelta(minutes=1)).isoformat())
+                         expires_at=(WED - timedelta(minutes=4)).isoformat())
 
     sched = Scheduler(dd_policy=DDPolicy.LATCH,
         conn=conn, executor=executor, settings=SETTINGS, state_store=state,

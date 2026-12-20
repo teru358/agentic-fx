@@ -465,7 +465,7 @@ def test_nonconvergence_sl_tp_same_bucket_5m_prioritizes_sl_over_first_touch():
 
 
 def test_nonconvergence_short_expiry_1_to_4_minutes_only_1m_fills():
-    """④ expiry が 1〜4 分内 — `_expire_limits` は `_process_limit_fills`
+    """④ expiry が 1〜4 分内 — `_process_pending` は `_process_pending`
     より**先に**評価される (scheduler.tick の内部順序)。expires_in を base
     幅より短く (3 分) 取ると、5m 基底は「次に評価される tick (= 次の 5m
     格子点)」の時点で既に期限切れになっており、一度も約定機会を得ないまま
@@ -520,7 +520,7 @@ def test_nonconvergence_day_close_boundary_execution_delay_shifts_rollover_day()
     """⑤ day close 直前 (expiry とは別経路) — market 注文の約定は「決定
     (closed_bar 確定) の次 tick」まで遅延する (base 幅ぶん)。この執行遅延
     が NY 17:00 (=このケースの UTC 21:00、夏時間) の日次ロールオーバー
-    境界を跨ぐと、`_force_close_day` が使う `anchor` (filled_at) の
+    境界を跨ぐと、日次決済の期限の起点 (約定の有効時刻) の
     ロールオーバー期限 (`market_hours.next_rollover`) が丸ごと 1 日ずれる。
     決定は共通 (5 分格子の同一バケット) だが、1m 基底は 1 分遅れで
     20:56 に約定し即日 21:00 の期限にかかって直後に強制決済されるのに
@@ -814,7 +814,7 @@ def test_run_replay_wires_bar_freshness_as_base_width_plus_one_minute(
 
 def test_bar_freshness_boundary_exact_fresh_and_one_second_stale():
     """`Scheduler.bar_freshness` = base 幅(5m) + 1 分 = 6 分。age==6分は
-    fresh、6分+1秒は stale — `_fresh_bar` の判定式そのものをピンする。
+    fresh、6分+1秒は stale — `_latest_bar_only` の判定式そのものをピンする。
     `_evaluate_positions` 側の別配線は
     `test_evaluate_positions_uses_self_bar_freshness_not_module_constant`
     が個別にピンする (run_replay の bars_fn は「ちょうど width 分前」か
@@ -849,7 +849,7 @@ def test_bar_freshness_boundary_exact_fresh_and_one_second_stale():
                           on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
                           on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
                           bar_freshness=timedelta(minutes=6))
-    assert scheduler._fresh_bar("USDJPY", now) is not None
+    assert scheduler._latest_bar_only("USDJPY", bar_ts, now, 1) == [bar]
 
     scheduler2 = Scheduler(dd_policy=DDPolicy.LATCH, conn=conn, executor=executor, settings=SETTINGS,
                            state_store=state, activity=_NullActivity(),
@@ -858,7 +858,7 @@ def test_bar_freshness_boundary_exact_fresh_and_one_second_stale():
                            on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
                            bar_freshness=timedelta(minutes=6))
     now_stale = bar_ts + timedelta(minutes=6, seconds=1)
-    assert scheduler2._fresh_bar("USDJPY", now_stale) is None
+    assert scheduler2._latest_bar_only("USDJPY", bar_ts, now_stale, 1) == []
 
 
 def test_evaluate_positions_uses_self_bar_freshness_not_module_constant():

@@ -84,8 +84,10 @@ class ProtectionReader:
         start = first if applied is None or applied < first else applied + self.width
         deadline = None
         if row["horizon"] == "day":
-            # 期限の後に約定した建玉を、約定より前の価格で決済しない
-            deadline = max(self._rollover(effective, now) - market_hours.DAY_CLOSE_BUFFER,
+            # 日境界で終わる足で約定しても当日の期限にするため、境界は足の開始から引く。
+            # 期限の後に約定した建玉を、約定より前の価格で決済しない。
+            opened = fill_bar if fill_bar is not None else effective
+            deadline = max(self._rollover(opened, now) - market_hours.DAY_CLOSE_BUFFER,
                            effective)
         bars, more = self._bars(row["pair"], start, now)
         plan = plan_open(row, bars, width=self.width, spread=self._spread(row["pair"]),

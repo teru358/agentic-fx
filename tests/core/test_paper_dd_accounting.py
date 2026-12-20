@@ -233,8 +233,8 @@ def test_existing_nonfinite_hwm_keeps_rejecting_finite_mtm(
     env.conn.execute("UPDATE account_snapshots SET hwm=?", (float("inf"),))
     env.conn.commit()
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(1))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
     for minute in (1, 2, 3):
         _set_equity(env, 1_000_000.0)  # 有限で閾値未満の MTM
         _tick(env, minute)
@@ -293,8 +293,8 @@ def test_trip_postcondition_violation_rolls_back_whole_mtm(
         tmp_path, monkeypatch, name):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(1))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
     env.conn.execute(_TRIGGER.format(_BREAKS[name]))
     env.conn.commit()
     _set_equity(env, _dd_equity(THRESHOLD + 1))
@@ -311,8 +311,8 @@ def test_trip_postcondition_none_daily_base_rolls_back_whole_mtm(
         tmp_path, monkeypatch, which):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
     ran = []
-    monkeypatch.setattr(env.sched, "_process_exits",
-                        lambda now, ids: ran.append(1))
+    monkeypatch.setattr(env.sched, "_protect_held",
+                        lambda now: ran.append(1) or True)
     real = accounting.daily_start_equity
     calls = []
 

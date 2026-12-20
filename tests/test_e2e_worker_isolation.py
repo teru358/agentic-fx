@@ -173,7 +173,8 @@ def test_funds_protection_continues_during_blocked_mission(tmp_path):
         assert acquired, "Mission 実行中に core_lock を取得できなかった"
         try:
             with app.core_lock:
-                app.scheduler.tick(now + timedelta(minutes=1))
+                # 12:01 の足が確定する時刻 (足幅 1 分 + 猶予 30 秒)
+                app.scheduler.tick(now + timedelta(minutes=2, seconds=30))
         finally:
             app.core_lock.release()
 

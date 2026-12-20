@@ -31,7 +31,7 @@ REJECT_TEXT = {
 STOP_HINT = "配備を止めるなら `afx plugin disable {name}`"
 STALE_STOP_TEXT = STALE_TEXT + "。" + STOP_HINT
 EPOCH_STOP_TEXT = EPOCH_TEXT + "。" + STOP_HINT
-RULES_NOTE = "規則が違う比較です (前回は旧い再生の規則、DD で止めて翌日解除)"
+RULES_NOTE = "規則が違う比較です (前回は今と違う再生の規則で評価)"
 _SOURCE_TEXT = {"payload": "承認時の記録", "unknown": "不明"}
 
 

@@ -122,7 +122,7 @@ from agentic_fx.tools.registry import ToolRegistry
 
 _log = logging.getLogger("agentic_fx.service")
 
-# プラン 9 Task 16: 1 回の DELETE が SL/TP 監視 (_process_exits) の許容
+# プラン 9 Task 16: 1 回の DELETE が SL/TP 監視 (_protect_held) の許容
 # 遅延を超えないことを基準にした有界バッチ上限。実測は Task 16 Step 43
 # のコメントを参照。実測 2026-08-12: 5000 行の DELETE が 0.0049 秒
 # (ローカル SQLite、WAL)。
@@ -1925,6 +1925,13 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             source = "mt5-live" if settings.datafeed.primary == "mt5" else settings.datafeed.primary
             return ohlcv.load_latest_cache_bar(conn_core, pair, "1m", source=source)
 
+        def db_bars_from(pair: str, start: datetime, now: datetime, limit: int):
+            source = "mt5-live" if settings.datafeed.primary == "mt5" else settings.datafeed.primary
+            confirmed = now - timedelta(
+                minutes=1, seconds=settings.datafeed.closed_bar_grace_sec)
+            return ohlcv.load_cache_bars(conn_core, pair, "1m", source=source, since=start,
+                                         until=confirmed, limit=limit)
+
         def db_healthcheck(pair: str, now: datetime | None = None) -> str:
             # `now` は呼び出し元 (TradeLoop) が単一の `clock.now()` から
             # 渡す — ここでは独自に読み直さない。単一 arg 呼び出し (既存
@@ -1972,6 +1979,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               activity=activity, dd_policy=dd_policy,
                               paper_dd_health=paper_dd_health,
                               bars_fn=bars_fn if supplied_provider else db_latest_1m_bar,
+                              bars_from_fn=None if supplied_provider else db_bars_from,
                               on_trade_mission=on_trade_mission,
                               on_news_cycle=collector.collect,
                               on_econ_cycle=econ.refresh,

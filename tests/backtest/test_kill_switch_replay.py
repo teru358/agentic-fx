@@ -111,7 +111,7 @@ def test_a_limit_placed_after_the_trip_is_accepted_and_filled(tmp_path):
     assert (after["entry_type"], after["status"]) == ("limit", "open")
     assert after["avg_fill_price"] == pytest.approx(147.305)
     metrics = compute_metrics(result)
-    assert metrics["replay_rules"] == 2 and metrics["dd_trips"] == 1
+    assert metrics["replay_rules"] == 3 and metrics["dd_trips"] == 1
     assert "kill_switch_latches" not in metrics
 
 

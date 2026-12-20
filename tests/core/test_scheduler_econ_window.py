@@ -437,6 +437,7 @@ def test_a_failure_in_the_notice_path_holds_the_fill_and_warns_once(
 def test_the_writer_flag_is_up_during_tick_and_down_afterwards(tmp_path):
     writer = WriterAdmission()
     env = _env(tmp_path, writer=writer)
+    env.place_limit()                                   # 足を読む対象
     seen = []
     env.sched.bars_fn = lambda p: (seen.append(writer.requested()), None)[1]
     env.sched.tick(WED)
@@ -450,6 +451,7 @@ def test_the_writer_flag_is_down_during_the_network_hooks_and_cache_prune(tmp_pa
     cron cursor の永続化 (DB に書く範囲) はフラグの中。"""
     writer = WriterAdmission()
     env = _env(tmp_path, writer=writer)
+    env.place_limit()                                   # 足を読む対象
     seen: dict[str, list] = {"news": [], "econ": [], "cache": [], "bars": [],
                              "mission": []}
     env._news_fn = lambda: seen["news"].append(writer.requested())
