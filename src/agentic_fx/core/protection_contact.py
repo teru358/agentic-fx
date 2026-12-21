@@ -119,16 +119,16 @@ def _classify(order: dict, bar: Bar, spread: Callable[[], float | None]) -> str 
     if status not in _NON_TERMINAL and status not in _UNFILLED_TERMINAL \
             and status != _FILLED_TERMINAL:
         return KIND_UNKNOWN
-    if created is None or not ok_end:
-        return KIND_UNKNOWN
+    if created is None or not ok_end or (end is not None and end < created):
+        return KIND_UNKNOWN              # 逆転した生存期間は、窓の外として消さない
     if bar.ts + _BAR_WIDTH <= created or (end is not None and bar.ts >= end):
         return None
     if status == _PENDING or status in _UNFILLED_TERMINAL:
-        if status in _UNFILLED_TERMINAL and order.get("filled_at") is not None:
+        if order.get("filled_at") is not None:
             return KIND_UNKNOWN          # 約定記録と矛盾する。期限で外すと接触を隠す
         if order.get("expires_at") is not None:
             expires = _parse(order.get("expires_at"))
-            if expires is None:
+            if expires is None or expires < created:
                 return KIND_UNKNOWN
             if bar.ts + _BAR_WIDTH > expires:
                 return None              # 期限の後に終わる足では約定しない (通常の保護と同じ)
@@ -153,7 +153,8 @@ def protection_contact(orders: Iterable[dict], bars: Sequence[Bar],
     窓は `created_at` から終了時刻 (`closed_at`、無ければ `updated_at`、非終端は上限なし) で、
     足の `[ts, ts+1分)` と重なる注文が対象。現在 closed / cancelled でも、窓が重なれば除外しない。
     約定していない注文 (pending_fill / cancelled / expired) は、`expires_at` の後に終わる足を
-    見ない。読めない `expires_at` と、`filled_at` のある cancelled / expired は不明とする。
+    見ない。読めない・作成より前の `expires_at`、`filled_at` のある未約定の状態、終了が作成より
+    前の注文は不明とする。
     `spread` は pair を受けて価格単位の spread を返す関数か数値 (評価時の値。足には保存しない)。
     """
     orders = sorted(orders, key=lambda o: o.get("id") or 0)

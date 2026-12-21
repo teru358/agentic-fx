@@ -272,3 +272,27 @@ def test_limit_left_over_a_weekend_and_cancelled_after_the_open_has_no_contact()
     touched_before = Bar("USDJPY", "1m", created + timedelta(minutes=30), 162.0, 162.05,
                          161.9, 162.0, 1.0)
     assert _kinds([order], [touched_before]) == [(103, touched_before.ts, "limit")]
+
+
+def test_pending_fill_with_a_fill_time_is_unknown_even_after_expiry():
+    order = _unfilled("pending_fill", expires_minute=10,
+                      filled_at=(T0 + timedelta(minutes=5)).isoformat())
+    assert _kinds([order], [_bar(30, l=147.0)]) == [(1, T0 + timedelta(minutes=30), "unknown")]
+
+
+@pytest.mark.parametrize("status", ["pending_fill", "cancelled", "expired"])
+@pytest.mark.parametrize("low", [147.85, 147.95])            # 到達する足・静かな足
+def test_expiry_before_creation_is_unknown(status, low):
+    order = _unfilled(status, expires_minute=-1)
+    assert _kinds([order], [_bar(5, l=low)]) == [(1, T0 + timedelta(minutes=5), "unknown")]
+
+
+@pytest.mark.parametrize("status,extra", [
+    ("closed", {}),
+    ("cancelled", {"requested_price": 147.9, "filled_at": None, "stop_loss": 140.0,
+                   "take_profit": None}),
+])
+def test_an_end_before_creation_is_unknown_instead_of_outside_the_window(status, extra):
+    order = _order(status=status, created_at=(T0 + timedelta(minutes=10)).isoformat(),
+                   closed_at=(T0 + timedelta(minutes=3)).isoformat(), **extra)
+    assert _kinds([order], [_bar(5)]) == [(1, T0 + timedelta(minutes=5), "unknown")]
