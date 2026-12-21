@@ -1662,6 +1662,7 @@ class Scheduler:
         `reason` は orders.close_reason に載る (取消理由が activity と DB の
         両方で区別できるよう、原因ごとに別の値を渡す)。
         """
+        self._rate_held_pairs = set()      # 予約を全部取消すので、換算不能の記録も初めから
         try:
             pending = orders.list_by_status(self.conn, S.PENDING_FILL)
         except Exception as e:  # noqa: BLE001 — 列挙の失敗で資金保護を止めない
@@ -1792,26 +1793,32 @@ class Scheduler:
         幅も検査するので、pair は `sorted()` の決定的な順で回し、幅を破った側の pair を
         記録に出す。記録は pair ごとに、取れなくなったときに 1 回だけ書く。
         """
-        unavailable: set[str] = set()
         pairs = sorted({row["pair"]
                        for row in orders.list_by_status(self.conn,
                                                         S.PENDING_FILL)})
-        for pair in pairs:
-            spec = self.executor.spec_fn(pair)   # 保護しない (docstring 参照)
-            try:
-                cycle_rate(spec.quote_currency)
-                cycle_rate(spec.base_currency)
-            except Exception as e:  # noqa: BLE001 — 換算不能は約定を止めるだけ
-                unavailable.add(pair)
-                if pair in self._rate_held_pairs:
-                    continue
-                text = safe_error_text(e)
-                self.activity.write(
-                    Category.TRADE, "reservation_rate_unavailable",
-                    f"{pair}: {text} — 約定を止める (予約は残し、期限の規則に従う)")
-                _log.warning("reservation rate unavailable for %s: %s",
-                            pair, text)
-        self._rate_held_pairs = unavailable
+        # 予約の無くなった pair は外す。まだ確かめていない pair は、取れたことにしない
+        held = self._rate_held_pairs & set(pairs)
+        unavailable = False
+        try:
+            for pair in pairs:
+                spec = self.executor.spec_fn(pair)   # 保護しない (docstring 参照)
+                try:
+                    cycle_rate(spec.quote_currency)
+                    cycle_rate(spec.base_currency)
+                except Exception as e:  # noqa: BLE001 — 換算不能は約定を止めるだけ
+                    unavailable = True
+                    if pair not in held:
+                        text = safe_error_text(e)
+                        self.activity.write(
+                            Category.TRADE, "reservation_rate_unavailable",
+                            f"{pair}: {text} — 約定を止める (予約は残し、期限の規則に従う)")
+                        _log.warning("reservation rate unavailable for %s: %s",
+                                    pair, text)
+                        held.add(pair)
+                else:
+                    held.discard(pair)
+        finally:
+            self._rate_held_pairs = held
         return not unavailable
 
     def _day_close_rollover(self, opened: datetime, now: datetime) -> datetime:

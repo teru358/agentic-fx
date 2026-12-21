@@ -21,6 +21,7 @@ from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.supervisor import SubmitResult
+from agentic_fx.store import order_protection
 from agentic_fx.store import missions, orders
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
@@ -2711,18 +2712,25 @@ def test_a_reservation_held_while_the_rate_is_down_fills_once_it_returns(tmp_pat
     rate = _SwitchableRate()
     env.executor.rate_fn = rate
     oid = _limit(env)
+    env.bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.40, 148.45, 148.30, 148.40, 100)
+    env.sched.tick(WED + timedelta(minutes=1))              # 正常で、指値に届かない足
 
     rate.down = True
-    _ticks(env, (1, 2, 3))
+    for minute in (2, 3, 4):                                # 足はまだ届かない
+        env.sched.tick(WED + timedelta(minutes=minute))
     assert orders.get(env.conn, oid)["status"] == "pending_fill"
     assert _rate_held_pairs(env) == ["USDJPY"]
 
     rate.down = False
-    _ticks(env, (4, 5, 6))
+    _reaching_bar(env, WED + timedelta(minutes=3))          # 止まっていた間の足が戻った後に届く
+    env.sched.tick(WED + timedelta(minutes=5))
+    env.sched.tick(WED + timedelta(minutes=6))
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
+    _ticks(env, (7, 8, 9))
     row = orders.get(env.conn, oid)
     assert row["status"] == "open"
-    # 止まっていた間の足では約定しない (戻った後に始まった足で約定する)
-    assert datetime.fromisoformat(row["filled_at"]) >= WED + timedelta(minutes=4)
+    mark = order_protection.get(env.conn, oid)
+    assert mark["fill_bar_time"] >= WED + timedelta(minutes=5), mark
 
 
 def test_when_the_rate_returns_the_trim_runs_before_any_fill(tmp_path):
@@ -2796,6 +2804,48 @@ def test_the_unavailable_rate_is_recorded_once_per_episode(tmp_path):
     _ticks(env, (4,))
     rate.down = True
     _ticks(env, (5, 6))
+    assert _rate_held_pairs(env) == ["USDJPY", "USDJPY"]
+
+
+def test_the_record_survives_a_failure_later_in_the_same_scan(tmp_path):
+    """EURUSD を換算不能と記録した後、GBPJPY の spec が引けず走査が例外で終わっても、
+    EURUSD を次の tick で重ねて記録しない。"""
+    env = Env(tmp_path)
+
+    def spec_fn(pair):
+        if pair == "GBPJPY":
+            raise DataUnhealthy("no spec for GBPJPY")
+        return _spec_by_pair(pair)
+
+    env.executor.spec_fn = spec_fn
+
+    def rate_fn(ccy, account_ccy, now):
+        if ccy == account_ccy:
+            return ConversionRate(1.0, ccy, account_ccy, (now,))
+        raise DataUnhealthy(f"no rate for {ccy}->{account_ccy}")
+
+    env.executor.rate_fn = rate_fn
+    for pair, price in (("EURUSD", 1.1000), ("GBPJPY", 190.0)):
+        orders.insert(env.conn, pair=pair, direction="long", entry_type="limit",
+                      horizon="day", status="pending_fill", now=WED, quantity=0.01,
+                      requested_price=price, stop_loss=price * 0.99, take_profit=price * 1.02,
+                      expires_at=(WED + timedelta(hours=4)).isoformat())
+    for minute in (1, 2, 3):
+        env.sched.tick(WED + timedelta(minutes=minute))
+    assert _rate_held_pairs(env) == ["EURUSD"]
+
+
+def test_cancelling_every_reservation_starts_the_record_over(tmp_path):
+    env = Env(tmp_path)
+    rate = _SwitchableRate()
+    env.executor.rate_fn = rate
+    _limit(env)
+    rate.down = True
+    _ticks(env, (1,))
+    env.sched._cancel_all_pending(WED + timedelta(minutes=1), reason="account_unknown",
+                                  event="account_unknown_cancel_pending", why="test")
+    _limit(env)
+    _ticks(env, (2, 3))
     assert _rate_held_pairs(env) == ["USDJPY", "USDJPY"]
 
 # --- fix round 2 (codex 節目レビュー): 判断内スナップショット全体の
