@@ -2470,16 +2470,22 @@ def test_site2_close_order_failure_does_not_stop_remaining_day_positions(
 # 本物どおり (quote=USD, base=EUR) 扱うため、spec_fn/rate_fn を明示的に
 # 差し替える。
 
+def _rate_held_pairs(env):
+    """換算できず約定を止めた pair (`reservation_rate_unavailable` の行の接頭辞)。"""
+    log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
+    return [line.split("\t")[3].split(":")[0] for line in log.splitlines()
+            if line and line.split("\t")[2] == "reservation_rate_unavailable"]
+
+
 def _spec_by_pair(pair):
     return {"USDJPY": SPEC, "EURUSD": EUR_SPEC, "GBPJPY": GBP_SPEC,
            "ZZZCHF": ZZZCHF_SPEC}.get(pair, SPEC)
 
 
-def test_maintain_reservations_cancels_only_the_pair_with_unavailable_rate(
+def test_an_unavailable_rate_keeps_every_reservation_and_stops_fills_for_the_tick(
         tmp_path):
-    """設計書 §5「レート取得不能時の層別動作」: 予約再検証で換算不能なのは
-    EURUSD (EUR->JPY が解決できない) だけであり、USDJPY の予約は健全な
-    レートで通常どおり再検証が継続すること (ペア単位の隔離)。"""
+    """正本 §6.1: 予約再検証で EURUSD (EUR->JPY) が換算できないと、どの予約も取消さず、
+    その tick は USDJPY の予約も、指値に届く足があっても約定させない。"""
     env = Env(tmp_path)
     env.executor.spec_fn = _spec_by_pair
 
@@ -2503,15 +2509,17 @@ def test_maintain_reservations_cancels_only_the_pair_with_unavailable_rate(
         requested_price=148.20, stop_loss=147.80, take_profit=149.00,
         expires_at=(WED + timedelta(hours=4)).isoformat())
 
-    env.sched.tick(WED + timedelta(minutes=1))
+    env.bars["USDJPY"] = Bar("USDJPY", "1m", WED + timedelta(minutes=1), 148.30, 148.35,
+                             148.10, 148.25, 100)          # 指値 148.20 に届く
+    for minute in (1, 2, 3):
+        env.sched.tick(WED + timedelta(minutes=minute))
+        env.bars["USDJPY"] = Bar("USDJPY", "1m", WED + timedelta(minutes=minute + 1),
+                                 148.30, 148.35, 148.10, 148.25, 100)
 
-    log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    names = _event_names(log)
-    assert "reservation_rate_unavailable" in names, names
-    assert orders.get(env.conn, eur_pending)["status"] == "cancelled"
-    # USDJPY はレート解決でき、超過も無いので pending のまま (取消されない)
-    assert orders.get(env.conn, usd_pending)["status"] == "pending_fill"
-    assert env.trade_calls == 1   # 資金保護に無関係な経路は通常どおり
+    assert _rate_held_pairs(env) == ["EURUSD"]                 # 取れなくなったときに 1 回
+    assert orders.get(env.conn, eur_pending)["status"] == "pending_fill"
+    assert orders.get(env.conn, usd_pending)["status"] == "pending_fill"   # 約定もしない
+    assert env.trade_calls >= 1   # 資金保護に無関係な経路は通常どおり
 
 
 def test_mark_to_market_skips_snapshot_when_position_rate_unavailable(
@@ -2664,55 +2672,146 @@ def test_maintain_reservations_rate_unavailable_message_is_sanitized(
     _assert_no_url(log)
 
 
-def test_maintain_reservations_rate_cancel_error_message_is_sanitized(
-        tmp_path):
-    """reservation_rate_cancel_error の例外テキストが safe_error_text を
-    通すこと (ペア単位取消自体が失敗した場合の経路)。"""
-    env = Env(tmp_path)
-    env.executor.spec_fn = _spec_by_pair
 
-    def rate_fn(ccy, account_ccy, now):
+class _SwitchableRate:
+    """USD->JPY が `down` の間だけ取れない換算レート。"""
+
+    def __init__(self, exc=None):
+        self.down = False
+        self.exc = exc or DataUnhealthy("no rate for USD->JPY")
+
+    def __call__(self, ccy, account_ccy, now):
         if ccy == account_ccy:
             return ConversionRate(1.0, ccy, account_ccy, (now,))
-        raise DataUnhealthy(f"no rate for {ccy}->{account_ccy}")  # EUR は不可
+        if self.down:
+            raise self.exc
+        return ConversionRate(QUOTE.ask, ccy, account_ccy, (now,))
 
-    env.executor.rate_fn = rate_fn
-    orig_cancel = env.executor.cancel_order
 
-    def flaky_cancel(row, reason):
-        if reason == "rate_unavailable":
-            raise RuntimeError(LEAKY)
-        return orig_cancel(row, reason)
+def _reaching_bar(env, at):
+    env.bars["USDJPY"] = Bar("USDJPY", "1m", at, 148.30, 148.35, 148.10, 148.25, 100)
 
-    env.executor.cancel_order = flaky_cancel
-    orders.insert(
-        env.conn, pair="EURUSD", direction="long", entry_type="limit",
-        horizon="day", status="pending_fill", now=WED, quantity=0.1,
-        requested_price=1.1000, stop_loss=1.0950, take_profit=1.1200,
-        expires_at=(WED + timedelta(hours=4)).isoformat())
 
-    env.sched.tick(WED + timedelta(minutes=1))
+def _limit(env, *, quantity=0.1, hours=4):
+    return orders.insert(
+        env.conn, pair="USDJPY", direction="long", entry_type="limit", horizon="day",
+        status="pending_fill", now=WED, quantity=quantity, requested_price=148.20,
+        stop_loss=147.80, take_profit=149.00,
+        expires_at=(WED + timedelta(hours=hours)).isoformat())
 
-    log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "reservation_rate_cancel_error" in _event_names(log)
-    _assert_no_url(log)
 
+def _ticks(env, minutes):
+    for minute in minutes:
+        _reaching_bar(env, WED + timedelta(minutes=minute - 1))
+        env.sched.tick(WED + timedelta(minutes=minute))
+
+
+def test_a_reservation_held_while_the_rate_is_down_fills_once_it_returns(tmp_path):
+    env = Env(tmp_path)
+    rate = _SwitchableRate()
+    env.executor.rate_fn = rate
+    oid = _limit(env)
+
+    rate.down = True
+    _ticks(env, (1, 2, 3))
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
+    assert _rate_held_pairs(env) == ["USDJPY"]
+
+    rate.down = False
+    _ticks(env, (4, 5, 6))
+    row = orders.get(env.conn, oid)
+    assert row["status"] == "open"
+    # 止まっていた間の足では約定しない (戻った後に始まった足で約定する)
+    assert datetime.fromisoformat(row["filled_at"]) >= WED + timedelta(minutes=4)
+
+
+def test_when_the_rate_returns_the_trim_runs_before_any_fill(tmp_path):
+    """止めている間に増えた予約は、戻った tick で総リスクを測り直し、超える分を新しい方から
+    取消してから約定させる。"""
+    env = Env(tmp_path)
+    rate = _SwitchableRate()
+    env.executor.rate_fn = rate
+    rule = SETTINGS.risk.pair_rules["USDJPY"]
+    per_lot = (0.40 + rule.assumed_spread_pips * SPEC.pip_size) * SPEC.contract_size \
+        + SETTINGS.risk.commission_per_lot
+    limit = 1_000_000 * SETTINGS.risk.max_total_risk_pct / 100
+    qty = round(0.6 * limit / per_lot, 2)                  # 1 件は入り、2 件は超える
+    older = _limit(env, quantity=qty)
+
+    rate.down = True
+    _ticks(env, (1, 2))
+    newer = _limit(env, quantity=qty)
+    _ticks(env, (3,))
+    assert {orders.get(env.conn, o)["status"] for o in (older, newer)} == {"pending_fill"}
+
+    rate.down = False
+    _ticks(env, (4, 5, 6))
+    assert orders.get(env.conn, newer)["status"] == "cancelled"
+    assert orders.get(env.conn, older)["status"] == "open"
+
+
+def test_a_reservation_held_past_its_expiry_expires_instead_of_filling(tmp_path):
+    env = Env(tmp_path)
+    rate = _SwitchableRate()
+    env.executor.rate_fn = rate
+    oid = orders.insert(
+        env.conn, pair="USDJPY", direction="long", entry_type="limit", horizon="day",
+        status="pending_fill", now=WED, quantity=0.1, requested_price=148.20,
+        stop_loss=147.80, take_profit=149.00,
+        expires_at=(WED + timedelta(minutes=3)).isoformat())
+
+    rate.down = True
+    _ticks(env, (1, 2, 3, 4, 5, 6, 7, 8))
+    assert orders.get(env.conn, oid)["status"] == "expired"
+
+
+def test_the_first_tick_after_the_open_does_not_cancel_a_live_limit(tmp_path):
+    """開場の直後は bridge の時刻規則を確かめるまで気配が取れない (time_rule_unverified)。
+    その tick で期限内の指値を取消さず、確かめられた後に約定できること。"""
+    from agentic_fx.datafeed.sources import BridgeTimeUnverified
+
+    env = Env(tmp_path)
+    rate = _SwitchableRate(BridgeTimeUnverified("MT5 bridge time rule is unverified"))
+    env.executor.rate_fn = rate
+    oid = _limit(env)
+
+    rate.down = True
+    _ticks(env, (1,))
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
+    assert "limit_cancelled" not in _event_names(
+        (env.tmp_path / "a.log").read_text(encoding="utf-8"))
+    rate.down = False
+    _ticks(env, (2, 3, 4))
+    assert orders.get(env.conn, oid)["status"] == "open"
+
+
+def test_the_unavailable_rate_is_recorded_once_per_episode(tmp_path):
+    env = Env(tmp_path)
+    rate = _SwitchableRate()
+    env.executor.rate_fn = rate
+    _limit(env)
+    rate.down = True
+    _ticks(env, (1, 2, 3))
+    rate.down = False
+    _ticks(env, (4,))
+    rate.down = True
+    _ticks(env, (5, 6))
+    assert _rate_held_pairs(env) == ["USDJPY", "USDJPY"]
 
 # --- fix round 2 (codex 節目レビュー): 判断内スナップショット全体の
 # 時刻差 (設計書 §5 ③)。個々の ConversionRate の個別検証を通っても、
 # 判断 (この tick の予約再検証・時価評価サイクル) で使う複数レートを
 # 跨いだ全体スパンが conversion_skew_max_min を超えれば fail closed する。
 
-def test_maintain_reservations_overall_skew_cancels_the_later_pair_only(
+def test_maintain_reservations_overall_skew_holds_on_the_later_pair(
         tmp_path):
     """③ (予約再検証層): EURUSD (quote=USD, base=EUR) と GBPJPY
     (quote=JPY 恒等, base=GBP) の 2 ペアが pending。USD/EUR の leg は
     ほぼ同時刻、GBP の leg だけ大きくずれている。ペアは `sorted()` で
     "EURUSD" → "GBPJPY" の順に処理されるため、EURUSD は先に確定して
     キャッシュされ (それ自身は個別にもスパンにも違反しない)、GBPJPY の
-    GBP 取得時点で全体スパンが破れる。**破った側 (GBPJPY) だけが取消され、
-    先に確定した EURUSD は pending のまま継続する** (順序依存の扱いの
-    根拠は report の fix round 2 節を参照)。"""
+    GBP 取得時点で全体スパンが破れる。**破った側 (GBPJPY) だけを換算不能と
+    記録し**、予約はどちらも取消さない。"""
     env = Env(tmp_path)
     env.executor.spec_fn = _spec_by_pair
     skew = SETTINGS.datafeed.conversion_skew_max_min
@@ -2744,11 +2843,9 @@ def test_maintain_reservations_overall_skew_cancels_the_later_pair_only(
     env.sched.tick(WED + timedelta(minutes=1))
 
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "reservation_rate_unavailable" in _event_names(log)
-    assert orders.get(env.conn, gbp_pending)["status"] == "cancelled", (
-        "全体スパンを破った側 (GBPJPY) が取消されていない")
-    assert orders.get(env.conn, eur_pending)["status"] == "pending_fill", (
-        "先に確定した EURUSD が巻き込まれて取消/約定した")
+    assert _rate_held_pairs(env) == ["GBPJPY"], "全体スパンを破った側を記録していない"
+    assert orders.get(env.conn, gbp_pending)["status"] == "pending_fill"
+    assert orders.get(env.conn, eur_pending)["status"] == "pending_fill"
 
 
 def test_mark_to_market_overall_skew_skips_snapshot(tmp_path):
@@ -2826,8 +2923,8 @@ def test_maintain_reservations_rejected_rate_does_not_poison_later_pairs(
         tmp_path):
     """EURUSD (健全) → GBPJPY (外れ値、GBP が全体スパンを破る) → ZZZCHF
     (健全、EURUSD と同時刻) の順に処理される (sorted)。GBPJPY だけが
-    取消され、EURUSD と ZZZCHF はどちらも pending のまま残ること。
-    エラーメッセージも真の外れ値通貨 (GBP) を指すこと。"""
+    換算不能と記録され、EURUSD と ZZZCHF は巻き添えにならないこと。どの予約も
+    取消さない。エラーメッセージも真の外れ値通貨 (GBP) を指すこと。"""
     env = Env(tmp_path)
     env.executor.spec_fn = _spec_by_pair
     skew = SETTINGS.datafeed.conversion_skew_max_min
@@ -2879,13 +2976,9 @@ def test_maintain_reservations_rejected_rate_does_not_poison_later_pairs(
     assert "offending currency: GBP)" in unavailable_lines[0], (
         "真の外れ値通貨 (GBP) が offending currency として現れていない: "
         f"{unavailable_lines[0]}")
-    assert orders.get(env.conn, gbp_pending)["status"] == "cancelled", (
-        "外れ値ペア (GBPJPY) が取消されていない")
-    assert orders.get(env.conn, eur_pending)["status"] == "pending_fill", (
-        "cascade: 先に確定した健全ペア (EURUSD) が巻き添えで取消/約定した")
-    assert orders.get(env.conn, zzz_pending)["status"] == "pending_fill", (
-        "cascade: 外れ値の後に処理された健全ペア (ZZZCHF) が"
-        "巻き添えで取消/約定した")
+    assert _rate_held_pairs(env) == ["GBPJPY"], "cascade: 健全な pair まで巻き添え"
+    for oid in (eur_pending, gbp_pending, zzz_pending):
+        assert orders.get(env.conn, oid)["status"] == "pending_fill"
 
 
 def test_maintain_reservations_span_min_not_committed_misses_old_then_new_violation(
@@ -2911,7 +3004,7 @@ def test_maintain_reservations_span_min_not_committed_misses_old_then_new_violat
     古い」(now-(skew-1)) 脚を持ち最初に処理され、GBPJPY/ZZZCHF が
     now+2min (個別には健全) の脚を持つ構成にする。真の全体 span は
     (skew-1)+2 = skew+1 > skew なので GBPJPY/ZZZCHF は本来どちらも
-    取消されるべきだが、この変異下では検出されず両方とも pending_fill の
+    換算不能と記録されるべきだが、この変異下では検出されず記録されない
     まま残ってしまう。"""
     env = Env(tmp_path)
     env.executor.spec_fn = _spec_by_pair
@@ -2950,14 +3043,10 @@ def test_maintain_reservations_span_min_not_committed_misses_old_then_new_violat
 
     env.sched.tick(WED + timedelta(minutes=1))
 
-    assert orders.get(env.conn, eur_pending)["status"] == "pending_fill", (
-        "先に確定した EURUSD (個別には健全) が巻き込まれて取消/約定した")
-    assert orders.get(env.conn, gbp_pending)["status"] == "cancelled", (
-        "span_min が確定されず、EURUSD との真の skew (>skew) が検出できて"
-        "いない (GBPJPY が取消されるべきなのに残っている)")
-    assert orders.get(env.conn, zzz_pending)["status"] == "cancelled", (
-        "span_min が確定されず、EURUSD との真の skew (>skew) が検出できて"
-        "いない (ZZZCHF が取消されるべきなのに残っている)")
+    assert _rate_held_pairs(env) == ["GBPJPY", "ZZZCHF"], (
+        "span_min が確定されず、EURUSD との真の skew (>skew) が検出できていない")
+    for oid in (eur_pending, gbp_pending, zzz_pending):
+        assert orders.get(env.conn, oid)["status"] == "pending_fill"
 
 
 def test_cron_deadline_does_not_advance_when_mission_callback_raises(tmp_path):

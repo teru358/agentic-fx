@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 107 件。完了分は closed/。
+未完了: 106 件。完了分は closed/。
 
 ## 実装中 (7)
 
@@ -65,9 +65,9 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (91)
+## 設計待ち (90)
 
-### 不具合 (46)
+### 不具合 (45)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -93,7 +93,6 @@
 | [close-without-rate-drops-pnl-from-equity](open/close-without-rate-drops-pnl-from-equity.md) | 中 | 2026-12-16 | 換算レートが無い決済の損益が equity から漏れる |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
 | [submitted-order-left-unprotected](open/submitted-order-left-unprotected.md) | 中 | 2026-12-16 | 送信済みのまま落ちた成行が保護も回収もされない |
-| [open-tick-cancels-live-limits-on-rate-unavailable](open/open-tick-cancels-live-limits-on-rate-unavailable.md) | 中 | 2026-12-21 | 開場の最初の tick で換算レートが取れないと、期限内の指値も取り消す |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | runner.trade の backend の検証文言が受け付け方と食い違う |

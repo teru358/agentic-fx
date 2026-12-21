@@ -179,6 +179,7 @@ class Scheduler:
         executor.protection = self.protection
         # 指値の約定を許し始めた tick。これ以後に始まる足だけが約定できる
         self._fills_open_since: datetime | None = None
+        self._rate_held_pairs: set[str] = set()     # 換算できず約定を止めている pair
         self._snapshot_at: datetime | None = None
         self._day_close_window: tuple[datetime, bool, object] | None = None
         self._day_close_deferred: set[tuple[int, datetime]] = set()
@@ -1701,7 +1702,8 @@ class Scheduler:
         """口座変動で維持できなくなった指値予約を約定前に取消す (設計書 §5)。
 
         戻り値 (fix round 2): **True** = 通常終了 (超過なし、または
-        解消できた/pending 無し)。**False** = cancel_order の例外で
+        解消できた/pending 無し)。**False** = 予約のある pair の換算レートが
+        取れない場合 (予約は残す)、または cancel_order の例外で
         トリミングを中断した場合 — 呼び出し元 tick() は**この tick の
         fills_allowed を False にしなければならない**。
 
@@ -1729,7 +1731,11 @@ class Scheduler:
         # (毎 tick 新規に作る) — 「予約再検証はその時点の現在レートで行う」
         # という運用方針と一貫させるため。
         cycle_rate = self.executor.cycle_rate_fn(now)
-        ok = self._cancel_pairs_with_unavailable_rate(cycle_rate)
+        if not self._hold_pairs_with_unavailable_rate(cycle_rate):
+            # 換算できない予約を含む総リスクは測れない。集計・取消に進まず、この tick は
+            # 約定させない。予約は残し、期限の規則に従わせる (正本 §6.1)
+            return False
+        ok = True
         while True:
             total_risk, notional, _ = open_risk_and_notional(
                 self.conn, self.executor.spec_fn, risk, cycle_rate)
@@ -1772,37 +1778,21 @@ class Scheduler:
                 # (上の docstring 参照)。
                 return False
 
-    def _cancel_pairs_with_unavailable_rate(
+    def _hold_pairs_with_unavailable_rate(
             self, cycle_rate: Callable[[str], ConversionRate]) -> bool:
-        """設計書 §5「レート取得不能時の層別動作」: 予約再検証で当該ペアの
-        口座通貨換算ができない場合、そのペアの pending_fill を取消す
-        (ペア単位。他ペアの予約は健全なレートで再検証を継続する)。
+        """予約のある pair の換算レートを確かめる。全部取れたら True。
 
-        **`spec_fn(pair)` の例外はここでは保護しない** (既存の site1 系
-        テストが固定する挙動: spec 自体が引けない場合は「換算不能」とは
-        別の障害クラスであり、呼び出し元 `_maintain_reservations` /
-        `open_risk_and_notional` を通じて tick() の広い except に落ちる
-        既存の全体フォールバックに委ねる — ここで拾って握ると、
-        「取消は諦められた」という既存の観測可能な挙動が変わってしまう)。
-        保護するのは `cycle_rate` (= レート取得) の失敗だけ。
+        取れない pair があれば False を返し、呼び出し元はこの tick の約定を止める。予約は
+        取消さず、期限の規則に従わせる (正本 §6.1「不成立ならその足では約定させず注文は
+        期限規則に従う」)。開場の直後は bridge の時刻規則が確かめられるまで気配が取れない
+        ことがあり、取消すと期限内の指値が週明けに消える。
 
-        戻り値: すべてのペアの取消が (取消不能ペアが無ければ) 成功した場合
-        True。取消を試みて失敗した (cancel_order が CANCELLED 以外に終わる、
-        または例外を投げる) 場合は False — 呼び出し元はこの tick の
-        fills_allowed を False にする (資金保護の 2 層構えと同じ規律)。
-
-        fix round 2 (codex 節目レビュー): `cycle_rate` は判断内の全レート
-        leg 時刻の running span も検証する (`Executor.cycle_rate_fn` 参照)。
-        そのため、あるペアの `cycle_rate` 呼び出しが「このペア自身のレート
-        個別には健全だが、既に取得済みの別ペアのレートと合わせた全体
-        スパンを破る」ことで失敗しうる。**先に処理され既にキャッシュ済みの
-        ペアは影響を受けず、後から処理されたペアの方が取消される** — この
-        関数はペアを `sorted()` で決定的な順序で処理し、「どのペアが破った
-        側として扱われるか」を再現可能にする。取消は破った側 1 ペアのみに
-        限定し、既に確定した他ペアの予約は取消さない (「当該ペアのみ取消・
-        他ペアは継続」という既存セマンティクスを維持)。
+        `spec_fn(pair)` の例外はここでは保護しない (spec 自体が引けないのは換算不能と別の
+        障害で、呼び出し元の広い except に委ねる)。`cycle_rate` は判断内の全レートの時刻の
+        幅も検査するので、pair は `sorted()` の決定的な順で回し、幅を破った側の pair を
+        記録に出す。記録は pair ごとに、取れなくなったときに 1 回だけ書く。
         """
-        ok = True
+        unavailable: set[str] = set()
         pairs = sorted({row["pair"]
                        for row in orders.list_by_status(self.conn,
                                                         S.PENDING_FILL)})
@@ -1811,32 +1801,18 @@ class Scheduler:
             try:
                 cycle_rate(spec.quote_currency)
                 cycle_rate(spec.base_currency)
-            except Exception as e:  # noqa: BLE001 — 換算不能はペア単位取消
+            except Exception as e:  # noqa: BLE001 — 換算不能は約定を止めるだけ
+                unavailable.add(pair)
+                if pair in self._rate_held_pairs:
+                    continue
                 text = safe_error_text(e)
                 self.activity.write(
                     Category.TRADE, "reservation_rate_unavailable",
-                    f"{pair}: {text} — 当該ペアの pending_fill を取消")
+                    f"{pair}: {text} — 約定を止める (予約は残し、期限の規則に従う)")
                 _log.warning("reservation rate unavailable for %s: %s",
                             pair, text)
-                for row in orders.list_by_status(self.conn, S.PENDING_FILL):
-                    if row["pair"] != pair:
-                        continue
-                    try:
-                        final = self.executor.cancel_order(
-                            row, reason="rate_unavailable")
-                        if final != S.CANCELLED:
-                            ok = False
-                    except Exception as cancel_err:  # noqa: BLE001
-                        ok = False
-                        ctext = safe_error_text(cancel_err)
-                        self.activity.write(
-                            Category.TRADE, "reservation_rate_cancel_error",
-                            f"#{row['id']} {pair}: {ctext} — この tick の"
-                            "取消を打ち切り", ref_id=str(row["id"]))
-                        _log.warning(
-                            "reservation rate cancel failed #%s: %s",
-                            row["id"], ctext)
-        return ok
+        self._rate_held_pairs = unavailable
+        return not unavailable
 
     def _day_close_rollover(self, opened: datetime, now: datetime) -> datetime:
         """`opened` に建てた day の建玉を閉じる日境界。
