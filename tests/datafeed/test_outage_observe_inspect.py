@@ -155,6 +155,39 @@ def test_without_a_touch_the_same_bulk_arrival_recovers_under_the_ordinary_flat_
     assert _row(conn)["pending_human_confirmation"] == 0
 
 
+
+def _expired_limit(conn, *, expires, cancelled):
+    """期限が停止中に過ぎ、停止明けに取り消された指値 (取消の時刻が updated_at に残る)。"""
+    oid = _order(conn, status="pending_fill", stop_loss=None, requested_price=100.0)
+    conn.execute("UPDATE orders SET status='cancelled', expires_at=?, updated_at=? WHERE id=?",
+                 (expires.isoformat(), cancelled.isoformat(), oid))
+    conn.commit()
+    return oid
+
+
+def test_a_limit_reached_only_after_its_expiry_does_not_stop_the_recovery(tmp_path):
+    conn, machine = _rig(tmp_path)
+    _state(conn, machine, "degraded", observed=_at(10, 0), confirmed=1,
+           pending_human_confirmation=1, updated=_at(10, 41))
+    _expired_limit(conn, expires=_at(10, 10), cancelled=_at(10, 41))
+    _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 20))
+
+    assert machine.observe(_at(10, 42), _ok()) == "degraded"
+    assert _contacts(conn) == []
+    states = [_tick(conn, machine, _at(10, minute)) for minute in (43, 44)]
+    assert states == ["degraded", "ready"]
+
+
+def test_a_limit_reached_before_its_expiry_still_stops_the_recovery(tmp_path):
+    conn, machine = _rig(tmp_path)
+    _state(conn, machine, "degraded", observed=_at(10, 0), confirmed=1,
+           pending_human_confirmation=1, updated=_at(10, 41))
+    oid = _expired_limit(conn, expires=_at(10, 10), cancelled=_at(10, 41))
+    _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 9))
+
+    assert machine.observe(_at(10, 42), _ok()) == "degraded"
+    assert _contacts(conn) == [(3, oid, _at(10, 9).isoformat(), "limit")]
+
 def test_an_acknowledge_is_required_even_when_flat_and_it_clears_the_contact(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", observed=_at(10, 0), updated=_at(10, 41))

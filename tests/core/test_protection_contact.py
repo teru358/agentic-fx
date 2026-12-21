@@ -200,3 +200,75 @@ def test_the_live_status_words_match_the_order_store():
     from agentic_fx.core import protection_contact as pc
     from agentic_fx.core.contracts import NON_TERMINAL_STATUSES
     assert pc._NON_TERMINAL == frozenset(NON_TERMINAL_STATUSES)
+
+
+def _unfilled(status, *, expires_minute, **kw):
+    base = dict(status=status, requested_price=147.9, stop_loss=140.0, take_profit=None,
+                filled_at=None, expires_at=(T0 + timedelta(minutes=expires_minute)).isoformat(),
+                closed_at=None, updated_at=(T0 + timedelta(minutes=60)).isoformat())
+    base.update(kw)
+    return _order(**base)
+
+
+@pytest.mark.parametrize("status", ["pending_fill", "cancelled", "expired"])
+def test_unfilled_order_ignores_bars_that_end_after_its_expiry(status):
+    order = _unfilled(status, expires_minute=10)
+    last_inside = _bar(9, l=147.85)              # 22:09〜22:10 は期限ちょうどに終わる
+    at_expiry = _bar(10, l=147.85)
+    later = _bar(30, l=147.85)
+    assert _kinds([order], [last_inside, at_expiry, later]) == [(1, last_inside.ts, "limit")]
+
+
+def test_a_bar_straddling_the_expiry_is_not_checked_like_normal_protection():
+    order = _unfilled("expired", expires_minute=10)
+    order["expires_at"] = (T0 + timedelta(minutes=9, seconds=30)).isoformat()
+    assert _kinds([order], [_bar(8, l=147.85), _bar(9, l=147.85)]) == [
+        (1, T0 + timedelta(minutes=8), "limit")]
+
+
+def test_expiry_written_in_another_offset_is_the_same_instant():
+    jst = timezone(timedelta(hours=9))
+    order = _unfilled("cancelled", expires_minute=10)
+    order["expires_at"] = (T0 + timedelta(minutes=10)).astimezone(jst).isoformat()
+    assert _kinds([order], [_bar(9, l=147.85), _bar(10, l=147.85)]) == [
+        (1, T0 + timedelta(minutes=9), "limit")]
+
+
+@pytest.mark.parametrize("bad", ["not-a-time", "2026-11-02T22:10:00", 12345])
+def test_unreadable_expiry_is_unknown(bad):
+    order = _unfilled("pending_fill", expires_minute=10, expires_at=bad)
+    assert _kinds([order], [_bar(30)]) == [(1, T0 + timedelta(minutes=30), "unknown")]
+
+
+def test_unfilled_order_without_expiry_keeps_the_old_window():
+    order = _unfilled("pending_fill", expires_minute=10, expires_at=None)
+    assert _kinds([order], [_bar(30, l=147.85)]) == [(1, T0 + timedelta(minutes=30), "limit")]
+
+
+@pytest.mark.parametrize("status", ["cancelled", "expired"])
+def test_unfilled_status_with_a_fill_time_is_unknown_even_after_expiry(status):
+    order = _unfilled(status, expires_minute=10, filled_at=(T0 + timedelta(minutes=5)).isoformat())
+    assert _kinds([order], [_bar(30)]) == [(1, T0 + timedelta(minutes=30), "unknown")]
+
+
+def test_expiry_does_not_cut_the_window_of_a_filled_order():
+    order = _order(status="closed", expires_at=(T0 + timedelta(minutes=10)).isoformat(),
+                   closed_at=(T0 + timedelta(minutes=60)).isoformat())
+    assert _kinds([order], [_bar(30, l=147.0)]) == [(1, T0 + timedelta(minutes=30), "sl")]
+
+
+def test_limit_left_over_a_weekend_and_cancelled_after_the_open_has_no_contact():
+    """期限の後で停止が明け、開場の最初の tick で取り消された指値。停止中の足は全部期限の後。"""
+    created = datetime(2026, 12, 17, 2, 47, 19, tzinfo=timezone.utc)
+    order = _order(id=103, status="cancelled", requested_price=162.02, stop_loss=161.84,
+                   take_profit=162.44, filled_at=None, closed_at=None,
+                   created_at=created.isoformat(),
+                   expires_at=(created + timedelta(hours=4)).isoformat(),
+                   updated_at=datetime(2026, 12, 20, 22, 0, 49, tzinfo=timezone.utc).isoformat())
+    start = datetime(2026, 12, 17, 9, 21, tzinfo=timezone.utc)
+    bars = [Bar("USDJPY", "1m", start + timedelta(minutes=i), 162.0, 162.05, 161.9, 162.0, 1.0)
+            for i in range(0, 60 * 30, 7)]
+    assert _kinds([order], bars) == []
+    touched_before = Bar("USDJPY", "1m", created + timedelta(minutes=30), 162.0, 162.05,
+                         161.9, 162.0, 1.0)
+    assert _kinds([order], [touched_before]) == [(103, touched_before.ts, "limit")]
