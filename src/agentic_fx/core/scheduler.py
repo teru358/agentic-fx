@@ -1662,7 +1662,19 @@ class Scheduler:
         `reason` は orders.close_reason に載る (取消理由が activity と DB の
         両方で区別できるよう、原因ごとに別の値を渡す)。
         """
-        self._rate_held_pairs = set()      # 予約を全部取消すので、換算不能の記録も初めから
+        try:
+            self._cancel_each_pending(reason=reason, event=event, why=why)
+        finally:
+            # 取消せた pair の換算不能の記録は初めから。取消せずに残った予約の記録は
+            # 残し、同じ停止を tick ごとに書き直さない
+            try:
+                left = {row["pair"] for row in
+                        orders.list_by_status(self.conn, S.PENDING_FILL)}
+            except Exception:  # noqa: BLE001 — 分からなければ初めからにする
+                left = set()
+            self._rate_held_pairs &= left
+
+    def _cancel_each_pending(self, *, reason: str, event: str, why: str) -> None:
         try:
             pending = orders.list_by_status(self.conn, S.PENDING_FILL)
         except Exception as e:  # noqa: BLE001 — 列挙の失敗で資金保護を止めない

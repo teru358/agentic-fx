@@ -2848,6 +2848,25 @@ def test_cancelling_every_reservation_starts_the_record_over(tmp_path):
     _ticks(env, (2, 3))
     assert _rate_held_pairs(env) == ["USDJPY", "USDJPY"]
 
+
+def test_a_reservation_that_survives_the_cancel_keeps_its_record(tmp_path, monkeypatch):
+    env = Env(tmp_path)
+    rate = _SwitchableRate()
+    env.executor.rate_fn = rate
+    oid = _limit(env)
+    rate.down = True
+    _ticks(env, (1,))
+
+    def refuse(row, reason):
+        raise RuntimeError("bridge down")
+
+    monkeypatch.setattr(env.executor, "cancel_order", refuse)
+    env.sched._cancel_all_pending(WED + timedelta(minutes=1), reason="account_unknown",
+                                  event="account_unknown_cancel_pending", why="test")
+    assert orders.get(env.conn, oid)["status"] == "pending_fill"
+    _ticks(env, (2, 3))
+    assert _rate_held_pairs(env) == ["USDJPY"]
+
 # --- fix round 2 (codex 節目レビュー): 判断内スナップショット全体の
 # 時刻差 (設計書 §5 ③)。個々の ConversionRate の個別検証を通っても、
 # 判断 (この tick の予約再検証・時価評価サイクル) で使う複数レートを
