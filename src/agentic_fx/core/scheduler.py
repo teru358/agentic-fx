@@ -1663,24 +1663,19 @@ class Scheduler:
         両方で区別できるよう、原因ごとに別の値を渡す)。
         """
         try:
-            self._cancel_each_pending(reason=reason, event=event, why=why)
-        finally:
-            # 取消せた pair の換算不能の記録は初めから。取消せずに残った予約の記録は
-            # 残し、同じ停止を tick ごとに書き直さない
-            try:
-                left = {row["pair"] for row in
-                        orders.list_by_status(self.conn, S.PENDING_FILL)}
-            except Exception:  # noqa: BLE001 — 分からなければ初めからにする
-                left = set()
-            self._rate_held_pairs &= left
-
-    def _cancel_each_pending(self, *, reason: str, event: str, why: str) -> None:
-        try:
             pending = orders.list_by_status(self.conn, S.PENDING_FILL)
         except Exception as e:  # noqa: BLE001 — 列挙の失敗で資金保護を止めない
             _log.warning("cancel_all_pending enumeration failed (%s): %s",
                          reason, safe_error_text(e))
+            self._rate_held_pairs = set()  # 何が残ったか分からないので初めから
             return
+        try:
+            self._cancel_listed_pending(pending, reason=reason, event=event, why=why)
+        finally:
+            self._keep_rate_holds_of_pending_left()
+
+    def _cancel_listed_pending(self, pending: list[dict], *, reason: str, event: str,
+                               why: str) -> None:
         if pending:
             try:
                 self.activity.write(
@@ -1709,6 +1704,16 @@ class Scheduler:
                                  safe_error_text(we))
                 _log.warning("cancel_all_pending failed #%s: %s", row["id"],
                             text)
+
+    def _keep_rate_holds_of_pending_left(self) -> None:
+        """全取消の後、取消せた pair の換算不能の記録は初めからにする。取消せずに残った
+        予約の記録は残し、同じ停止を tick ごとに書き直さない。"""
+        try:
+            left = {row["pair"] for row in
+                    orders.list_by_status(self.conn, S.PENDING_FILL)}
+        except Exception:  # noqa: BLE001 — 分からなければ初めからにする
+            left = set()
+        self._rate_held_pairs &= left
 
     def _maintain_reservations(self, now: datetime,
                                account: tuple[float, float]) -> bool:
