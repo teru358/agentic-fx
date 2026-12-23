@@ -2741,6 +2741,8 @@ def test_when_the_rate_returns_the_trim_runs_before_any_fill(tmp_path):
     """止めている間に増えた予約は、戻った tick で総リスクを測り直し、超える分を新しい方から
     取消してから約定させる。"""
     env = Env(tmp_path)
+    env.sched.settings = SETTINGS.model_copy(update={
+        "risk": SETTINGS.risk.model_copy(update={"risk_per_trade_pct": 1.0})})
     rate = _SwitchableRate()
     env.executor.rate_fn = rate
     rule = SETTINGS.risk.pair_rules["USDJPY"]

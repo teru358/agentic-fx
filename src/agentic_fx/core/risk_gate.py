@@ -1,6 +1,7 @@
 """Risk Gate — 全ルールを決定論的に検証 (設計書 §5)。1 つでも違反すれば却下。"""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -48,7 +49,6 @@ class GateContext:
 
 def _validate_context(intent: TradeIntent, ctx: GateContext) -> list[str]:
     """gate 入力自体の健全性 (NaN/Inf/不正 quote は fail closed — 設計書 §5)。"""
-    import math
     reasons: list[str] = []
     numbers = [ctx.quote.bid, ctx.quote.ask, ctx.equity, ctx.hwm,
                ctx.existing_risk_account, ctx.existing_notional_account]
@@ -60,9 +60,7 @@ def _validate_context(intent: TradeIntent, ctx: GateContext) -> list[str]:
                        f"quote={ctx.quote.symbol} spec={ctx.spec.symbol}")
     if ctx.has_unresolved_unknown:
         reasons.append("unresolved unknown orders exist (新規発注停止)")
-    if ctx.daily_start_equity is not None and (
-            not math.isfinite(ctx.daily_start_equity)
-            or ctx.daily_start_equity <= 0):
+    if ctx.daily_start_equity is not None and not valid_daily_base(ctx.daily_start_equity):
         reasons.append("invalid context data (fail closed): "
                        "daily_start_equity must be finite and positive")
     if ctx.hwm <= 0:
@@ -115,6 +113,65 @@ class GateResult:
     econ_window_rejected: bool = False
 
 
+def valid_daily_base(base: float) -> bool:
+    return math.isfinite(base) and base > 0
+
+
+def daily_loss_reasons(base: float | None, equity: float, risk: RiskSettings) -> list[str]:
+    if base is None:
+        return ["daily start equity unknown (fail closed)"]
+    if not valid_daily_base(base):
+        return ["invalid context data (fail closed): "
+                "daily_start_equity must be finite and positive"]
+    if not math.isfinite(equity) or equity <= 0:
+        return ["invalid context data (fail closed)"]
+    loss = (base - equity) / base * 100
+    if loss >= risk.daily_loss_limit_pct:
+        return [f"daily loss {loss:.2f}% >= {risk.daily_loss_limit_pct}%"]
+    return []
+
+
+def friday_cutoff(horizon: Horizon, at: datetime, risk: RiskSettings) -> bool:
+    return horizon is Horizon.SWING and is_friday_after(at, risk.friday_swing_cutoff_ny)
+
+
+def entry_reasons(*, pair: str, direction: Direction, entry: float, sl: float,
+                  tp: float | None, spec: InstrumentSpec, risk: RiskSettings) -> list[str]:
+    reasons: list[str] = []
+    rule = risk.pair_rules.get(pair)
+    spread = rule.assumed_spread_pips * spec.pip_size if rule else 0.0
+    if tp is None:
+        reasons.append("take_profit required (RR rule)")
+    if direction is Direction.LONG:
+        if not (sl < entry):
+            reasons.append("stop-loss side invalid (long requires SL < entry)")
+        if tp is not None and not (entry < tp):
+            reasons.append("take-profit side invalid (long requires entry < TP)")
+    else:
+        if not (sl > entry):
+            reasons.append("stop-loss side invalid (short requires SL > entry)")
+        if tp is not None and not (entry > tp):
+            reasons.append("take-profit side invalid (short requires entry > TP)")
+
+    if rule is None:
+        reasons.append(f"pair_rules missing for {pair}")
+    else:
+        dist_pips = abs(entry - sl) / spec.pip_size
+        if not (rule.sl_distance_min_pips <= dist_pips
+                <= rule.sl_distance_max_pips):
+            reasons.append(
+                f"sl distance {dist_pips:.1f}pips outside "
+                f"[{rule.sl_distance_min_pips}, {rule.sl_distance_max_pips}]")
+
+    # RR (spread 込み)
+    if tp is not None and abs(entry - sl) > 0:
+        rr = (abs(tp - entry) - spread) / (abs(entry - sl) + spread)
+        if rr < risk.rr_min:
+            reasons.append(f"rr {rr:.2f} < {risk.rr_min}")
+
+    return reasons
+
+
 def evaluate(intent: TradeIntent, ctx: GateContext,
              risk: RiskSettings) -> GateResult:
     if intent.action is not Action.OPEN:
@@ -132,9 +189,6 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
                             for event_id in ctx.econ_window_event_ids)
             reason += f" (event ids: {ids})"
         reasons.append(reason)
-    rule = risk.pair_rules.get(intent.pair)
-    spread = (rule.assumed_spread_pips * ctx.spec.pip_size) if rule else 0.0
-
     # entry 価格
     if intent.entry_type is EntryType.MARKET:
         entry = ctx.quote.ask if intent.direction is Direction.LONG \
@@ -161,36 +215,9 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
             reasons.append(f"expiry {intent.expires_in_h}h > "
                            f"{risk.limit_expiry_max_h}h")
 
-    # SL/TP 妥当性
     sl, tp = intent.stop_loss, intent.take_profit
-    if tp is None:
-        reasons.append("take_profit required (RR rule)")
-    if intent.direction is Direction.LONG:
-        if not (sl < entry):
-            reasons.append("stop-loss side invalid (long requires SL < entry)")
-        if tp is not None and not (entry < tp):
-            reasons.append("take-profit side invalid (long requires entry < TP)")
-    else:
-        if not (sl > entry):
-            reasons.append("stop-loss side invalid (short requires SL > entry)")
-        if tp is not None and not (entry > tp):
-            reasons.append("take-profit side invalid (short requires entry > TP)")
-
-    if rule is None:
-        reasons.append(f"pair_rules missing for {intent.pair}")
-    else:
-        dist_pips = abs(entry - sl) / ctx.spec.pip_size
-        if not (rule.sl_distance_min_pips <= dist_pips
-                <= rule.sl_distance_max_pips):
-            reasons.append(
-                f"sl distance {dist_pips:.1f}pips outside "
-                f"[{rule.sl_distance_min_pips}, {rule.sl_distance_max_pips}]")
-
-    # RR (spread 込み)
-    if tp is not None and abs(entry - sl) > 0:
-        rr = (abs(tp - entry) - spread) / (abs(entry - sl) + spread)
-        if rr < risk.rr_min:
-            reasons.append(f"rr {rr:.2f} < {risk.rr_min}")
+    reasons.extend(entry_reasons(pair=intent.pair, direction=intent.direction,
+                                 entry=entry, sl=sl, tp=tp, spec=ctx.spec, risk=risk))
 
     # kill switch (ラッチ・現在 DD は独立に判定し、両方該当時は両方を列挙する)
     latch_policy = ctx.dd_policy is DDPolicy.LATCH
@@ -202,15 +229,7 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
             f"kill switch: drawdown {drawdown_pct(ctx.equity, ctx.hwm):.2f}% "
             f">= {risk.drawdown_kill_pct}%")
 
-    # 日次損失 (不明は fail closed)
-    if ctx.daily_start_equity is None:
-        reasons.append("daily start equity unknown (fail closed)")
-    else:
-        loss = (ctx.daily_start_equity - ctx.equity) \
-            / ctx.daily_start_equity * 100
-        if loss >= risk.daily_loss_limit_pct:
-            reasons.append(f"daily loss {loss:.2f}% >= "
-                           f"{risk.daily_loss_limit_pct}%")
+    reasons.extend(daily_loss_reasons(ctx.daily_start_equity, ctx.equity, risk))
 
     # ポジション枠 (未約定指値込み)
     if ctx.open_position_count >= risk.max_positions:
@@ -218,8 +237,7 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
                        f"{risk.max_positions}")
 
     # 金曜 swing cutoff
-    if intent.horizon is Horizon.SWING and \
-            is_friday_after(ctx.now, risk.friday_swing_cutoff_ny):
+    if friday_cutoff(intent.horizon, ctx.now, risk):
         reasons.append("friday swing cutoff")
 
     # sizing (fail closed) + 総リスク・レバレッジ

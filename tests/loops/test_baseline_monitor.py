@@ -100,10 +100,10 @@ def test_monitor_run_restarts_where_the_replay_rules_change():
     common = {"strategy": "s", "base": "b" * 64, "verdict": "improved",
               "not_submitted": False, "window_overlap": None}
     rows = summarize_comparisons([
-        {**common, "candidate": "a" * 64, "pf": 1.1, "avg_r": 0.1},
-        {**common, "candidate": "c" * 64, "pf": 1.2, "avg_r": 0.2},
-        {**common, "candidate": "d" * 64, "pf": 1.3, "avg_r": 0.3, "replay_rules": 2},
-        {**common, "candidate": "e" * 64, "pf": 1.4, "avg_r": 0.4, "replay_rules": 2},
+        {**common, "candidate": "a" * 64, "pf": 1.1, "avg_r": 0.1, "replay_rules": 3},
+        {**common, "candidate": "c" * 64, "pf": 1.2, "avg_r": 0.2, "replay_rules": 3},
+        {**common, "candidate": "d" * 64, "pf": 1.3, "avg_r": 0.3, "replay_rules": 4},
+        {**common, "candidate": "e" * 64, "pf": 1.4, "avg_r": 0.4, "replay_rules": 4},
     ])
     runs = [h["monotone_run"] for h in rows[0]["by_candidate_hash"]]
     assert runs == [1, 2, 1, 2]

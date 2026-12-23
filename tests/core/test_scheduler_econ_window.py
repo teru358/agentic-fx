@@ -366,6 +366,8 @@ def test_a_repeated_band_failure_warns_once_per_order_and_operating_day(
     """毎足の例外で limit が黙って約定しなくならないよう、技術ログに warning を
     (order, 運用日) で 1 回出す。activity の語は増えず、SL / TP と期限は続く。"""
     env = _env(tmp_path)
+    env.sched.settings = SETTINGS.model_copy(update={
+        "risk": SETTINGS.risk.model_copy(update={"max_positions": 3, "daily_loss_limit_pct": 3})})
     oid = env.place_limit(hours=20)
     other = env.place_limit(hours=20)
     sl = orders.insert(env.conn, pair="USDJPY", direction="long",

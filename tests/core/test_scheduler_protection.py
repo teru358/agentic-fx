@@ -362,7 +362,8 @@ def test_bars_already_there_are_all_judged_before_an_overdue_limit_expires(w, mo
     w.tick(T + 70 * M)
     assert w.row(oid)["status"] == "pending_fill"
     w.tick(T + 71 * M)
-    assert w.row(oid)["status"] == "open"
+    assert w.row(oid)["status"] == "expired"
+    assert "fill bar too old" in w.log()
 
 
 def test_a_tick_skipped_by_an_unsettled_transaction_ends_the_period_in_which_fills_were_allowed(

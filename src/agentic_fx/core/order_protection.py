@@ -140,7 +140,7 @@ def close_at_open(order: dict, bar: Bar, spread: float, deadline: datetime,
 
 
 def plan_pending(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: float,
-                 expires_at: datetime | None, may_fill: Callable[[Bar], bool],
+                 expires_at: datetime | None, may_fill: Callable[[Bar, float], bool],
                  after: datetime | None = None) -> Plan:
     """約定待ちの指値。`may_fill` は指値に届いた足についてだけ、約定を許すかを尋ねる。"""
     progress = _Progress(after, width)
@@ -149,7 +149,7 @@ def plan_pending(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: 
         if expires_at is not None and bar.ts + width > expires_at:
             return progress.plan(Expire())
         price = check_limit_fill(order, bar, spread)
-        if price is not None and may_fill(bar):
+        if price is not None and may_fill(bar, price):
             return progress.plan(Fill(bar, price))
         progress.done(bar)
     return progress.plan(None)

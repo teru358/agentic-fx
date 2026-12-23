@@ -148,7 +148,7 @@ def test_a_pending_limit_starts_with_the_first_bar_after_the_order(w):
     row = w.order(at=D - 60 * M + 30 * S, entry_type="limit", status="pending_fill")
     w.add(D - 60 * M, 100, 101, 101)
     expires = D - 57 * M
-    look = w.reader.pending(row, D - 57 * M, expires_at=expires, may_fill=lambda _b: True)
+    look = w.reader.pending(row, D - 57 * M, expires_at=expires, may_fill=lambda _b, _price: True)
     assert w.asked == [D - 59 * M] and look.plan.action is None
     assert w.reader.covers(look, expires) is True
     assert w.reader.covers(look, expires + M) is False
@@ -156,7 +156,7 @@ def test_a_pending_limit_starts_with_the_first_bar_after_the_order(w):
 
 def test_nothing_is_covered_before_the_first_bar(w):
     row = w.order(at=D - 60 * M, entry_type="limit", status="pending_fill")
-    look = w.reader.pending(row, D, expires_at=D, may_fill=lambda _b: True)
+    look = w.reader.pending(row, D, expires_at=D, may_fill=lambda _b, _price: True)
     assert w.reader.covers(look, D) is False
 
 

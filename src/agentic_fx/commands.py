@@ -108,6 +108,7 @@ class Commands:
         # 注入する。未注入の間は従来の直接経路のまま動く。
         self.ops_service = None
         self.econ_status_source = None
+        self.limit_fill_hold_source = None
 
     @property
     def record_only(self) -> bool:
@@ -434,6 +435,11 @@ class Commands:
         note = region_name_warning(getattr(self.settings, "display_timezone", "UTC"))
         if note is not None:
             result += f"\nwarning: {note}"
+        if self.limit_fill_hold_source is not None and any(
+                r["status"] == "pending_fill" for r in active):
+            reason = self.limit_fill_hold_source()
+            if reason:
+                result += f"\n日次損失で指値の約定を停止中: {reason}"
         result += self._econ_signal_lines()
         return result
 

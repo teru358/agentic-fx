@@ -2030,6 +2030,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                             policy_path=directives_path(root),
                             plugins_root=plugins_dir, settings=settings,
                             outage=outage)
+        commands.limit_fill_hold_source = lambda: scheduler.limit_fill_hold_reason
         # ops 層は reconcile → sweep → expire (上) の後に作り、対話シェルにも同じ
         # レーンを使わせる。回復は listener を開く前 (run_service) に済ませる。
         conn_ops = connect(root / "data" / "agentic.db")
@@ -2047,7 +2048,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             econ_health=econ_health, capacity_reader=capacity_reader,
             econ_status_cache=econ_status_cache,
             archive_usage=archive_usage, paper_dd_health=paper_dd_health,
-            app_state_health=app_state_health)
+            app_state_health=app_state_health,
+            limit_fill_hold_source=lambda: scheduler.limit_fill_hold_reason)
         # 親専有の日次 report。市場の当日 close 後に 1 回、起動時は当日分が無ければ 1 回
         # (scheduler が呼ぶ。生成側が取引日で一意にする)。
         scheduler.register_daily_report(econ_signal_report.make_daily_report_callback(
@@ -2325,6 +2327,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        admission=None, econ_health=None,
                        capacity_reader=None, econ_status_cache=None,
                        paper_dd_health=None, app_state_health=None,
+                       limit_fill_hold_source=None,
                        archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
@@ -2394,6 +2397,9 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                   "health": {"latched": health_latch.is_latched(),
                              "failures": len(health_latch.summary())},
                   "data": {**data_guidance, "state": card_state}, "setup": setup}
+        hold_reason = limit_fill_hold_source() if limit_fill_hold_source is not None else None
+        if hold_reason and any(r["status"] == "pending_fill" for r in active):
+            status["limit_fill_hold_reason"] = hold_reason
         if references:
             status["references"] = references
         if archive_usage:  # 起動時の集計 (稼働中は数え直さない)

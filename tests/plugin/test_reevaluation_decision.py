@@ -66,7 +66,7 @@ class Case:
             "candidate_path": f"plugins/.versions/{NAME}/{self.artifact}",
             "in_sample": {}, "holdout": {}, "run_ids": {},
             "history_epoch": switch.history_epoch(self.conn),
-            "replay_rules": 3,
+            "replay_rules": 4,
             "eval_now": at(30).isoformat(),
             "reevaluates_approval_id": self.basis_id,
             "basis_decision_id": self.basis_id,
@@ -667,7 +667,7 @@ def test_an_ordinary_candidate_submitted_before_the_approval_deploys_after_it(
     assert not (case.root / "_staging" / "1" / NAME).exists()
 
 
-@pytest.mark.parametrize("rules", [None, 1])
+@pytest.mark.parametrize("rules", [None, 1, 3])
 def test_approve_of_a_request_from_another_replay_rule_stays_pending(tmp_path, rules):
     case = Case(tmp_path)
     payload = case.payload()

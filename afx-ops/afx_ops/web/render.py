@@ -327,6 +327,9 @@ def _status_overview(data: Mapping[str, object], tz: str) -> str:
         rows_data["kill_switch"] = {key: value for key, value in kill.items()
                                     if key != "state_error" or known is not None}
     parts = [cards]
+    hold_reason = data.get("limit_fill_hold_reason")
+    if isinstance(hold_reason, str) and hold_reason:
+        parts.append(f"<p>日次損失で指値の約定を停止中: {html.escape(hold_reason)}</p>")
     for title, keys in STATUS_GROUPS:
         rows = _pairs(rows_data, STATUS_FIELDS, nested_allowed=NESTED_FIELDS, emphasis=_EMPHASIS,
                       tz=tz, order=[key for key in keys if key not in covered])

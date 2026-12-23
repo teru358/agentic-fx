@@ -22,7 +22,7 @@ def held(order, bars, *, deadline=D, width=M, spread=0.0, **kw):
     return plan_open(order, bars, width=width, spread=spread, deadline=deadline, **kw)
 
 
-def waiting(order, bars, *, expires_at=None, width=M, spread=0.0, may_fill=lambda _b: True, **kw):
+def waiting(order, bars, *, expires_at=None, width=M, spread=0.0, may_fill=lambda _b, _price: True, **kw):
     return plan_pending(order, bars, width=width, spread=spread, expires_at=expires_at,
                         may_fill=may_fill, **kw)
 
@@ -152,13 +152,13 @@ def test_a_reached_limit_fills_at_the_first_allowed_bar(order, reach, price):
 def test_a_bar_that_may_not_fill_is_consumed_and_only_reached_bars_are_asked():
     asked = []
 
-    def may_fill(b):
-        asked.append(b.ts)
+    def may_fill(b, price):
+        asked.append((b.ts, price))
         return b.ts >= D + M
-    bars = [bar(D - M, 101), bar(D, 100), bar(D + M, 100)]
+    bars = [bar(D - M, 101), bar(D, 99.5), bar(D + M, 100)]
     plan = waiting(LONG, bars, may_fill=may_fill)
     assert plan.action.bar.ts == D + M and plan.applied_through == D
-    assert asked == [D, D + M]
+    assert asked == [(D, 99.5), (D + M, 100.0)]
 
 
 def test_the_bar_ending_at_the_expiry_can_fill_and_the_next_cannot():

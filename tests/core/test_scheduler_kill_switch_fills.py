@@ -41,7 +41,8 @@ def _state_bytes(env):
 
 
 def _with_threshold(env, pct):
-    risk = SETTINGS.risk.model_copy(update={"drawdown_kill_pct": pct})
+    risk = SETTINGS.risk.model_copy(update={
+        "drawdown_kill_pct": pct, "daily_loss_limit_pct": 100, "risk_per_trade_pct": 1})
     env.sched.settings = SETTINGS.model_copy(update={"risk": risk})
 
 
@@ -514,6 +515,7 @@ def _rebased_env(tmp_path):
 
 def test_rebased_snapshot_with_the_same_timestamp_gives_zero_drawdown(tmp_path):
     env = _rebased_env(tmp_path)
+    _with_threshold(env, SETTINGS.risk.drawdown_kill_pct)
     oid = env.pending
     env.bars["USDJPY"] = _bar(WED + timedelta(minutes=2))
     env.sched.tick(WED + timedelta(minutes=3))

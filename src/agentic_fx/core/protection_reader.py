@@ -139,7 +139,7 @@ class ProtectionReader:
         return fill_bar, first, deadline
 
     def pending(self, row: dict, now: datetime, *, expires_at: datetime | None,
-                may_fill: Callable[[Bar], bool]) -> Look:
+                may_fill: Callable[[Bar, float], bool]) -> Look:
         """約定待ちの指値。発注の後に始まる足から見る。"""
         mark = order_protection.get(self._conn, row["id"]) or {}
         applied = mark.get("applied_through")
