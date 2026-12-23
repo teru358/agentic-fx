@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 108 件。完了分は closed/。
+未完了: 109 件。完了分は closed/。
 
 ## 実装中 (9)
 
@@ -67,9 +67,9 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (90)
+## 設計待ち (91)
 
-### 不具合 (45)
+### 不具合 (46)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -93,6 +93,7 @@
 | [bot-exits-on-transient-api-rejection](open/bot-exits-on-transient-api-rejection.md) | 中 | 2026-12-07 | daemon API の一時的な非 200 で bot が終了し再起動されない |
 | [init-on-broken-state-leaves-setup-marker](open/init-on-broken-state-leaves-setup-marker.md) | 中 | 2026-12-12 | 壊れた状態ファイルで afx init を打つと起動できなくなる |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
+| [close-retry-failure-skips-protection](open/close-retry-failure-skips-protection.md) | 中 | 2026-12-23 | 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | runner.trade の backend の検証文言が受け付け方と食い違う |

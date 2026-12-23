@@ -366,6 +366,8 @@ class Scheduler:
             if not self.settle_residual(now):
                 return pending
             self._resolve_unknowns(now)
+            if not self.settle_residual(now):
+                return pending
             # 既存建玉の保護を時価評価より先に行う。過去の足で決済されるはずの建玉を
             # 最新の価格で評価し、DD の作動を記録しないため。
             caught_up = self._protect_held(now)
@@ -1534,16 +1536,11 @@ class Scheduler:
 
     def _expire_limit(self, row: dict, now: datetime) -> None:
         """期限を過ぎた指値 1 件を取り消す。例外は出さない。"""
-        # broker が結論
-        # (br.status) を返した**後**の失敗と、broker に結論を出させる
-        # 前の失敗を区別するフラグ。前者で無条件に CANCEL_UNKNOWN へ
-        # 落とすと、broker が "rejected" (= 既に約定済み/保護済み) と
-        # 教えてくれた注文が、こちら側の DB 書き込み失敗のせいで
-        # reconcile 経由 (not_found) で黙って cancelled になり得る
-        # (資金保護のハザード — Phase 1 の PaperBroker は "ok" しか
-        # 返さないため未到達だが、Phase 3 の MT5 で "rejected"/
-        # "unknown" が現実になる)。_retry_close が CLOSE_UNKNOWN を
-        # 「broker 未接触/結果不明」専用にしているのと同じ規律に揃える。
+        # broker が結論 (br.status) を返した後の失敗か、その前の失敗か。後なら
+        # CANCELLING に残し、次の tick の `_recover_stranded` に任せる。照合は
+        # 「注文なし」を取消済みとみなすので、約定済みでも取消を "rejected" で返し
+        # 得る broker では、照合が約定を区別して答える必要がある (PaperBroker は
+        # "ok" しか返さない)。
         broker_answered = False
         try:
             transitions.transition(self.conn, row["id"], S.CANCELLING, now)

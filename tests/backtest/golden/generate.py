@@ -63,7 +63,7 @@ def _intent(bar):
 def _json_safe(value: Any) -> Any:
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise ValueError("golden-v4 must not contain non-finite floats")
+            raise ValueError(f"{_GOLDEN_PATH.stem} must not contain non-finite floats")
         return value
     if isinstance(value, dict):
         return {key: _json_safe(item) for key, item in value.items()}

@@ -334,5 +334,39 @@ def test_an_uncleanable_reconcile_write_starts_no_close_retry(tmp_path, monkeypa
     assert closes == []
 
 
+def test_a_reconcile_write_cleaned_up_on_retry_does_not_skip_protection(tmp_path, monkeypatch):
+    system = System(tmp_path)
+    system.open(system.mission())
+    held = system.row()
+    oid = orders.insert(system.conn, pair="EURUSD", direction="long", entry_type="market",
+                        horizon="day", status="submit_unknown", now=NOW, quantity=0.1,
+                        requested_price=1.1, stop_loss=1.095)
+    real_commit, real_rollback = CrashConnection.commit, CrashConnection.rollback
+    failures = {"commit": 1, "rollback": 1}
+
+    def commit(self):
+        row = orders.get(self, oid)
+        if failures["commit"] and row["status"] == "rejected":
+            failures["commit"] = 0
+            raise sqlite3.OperationalError("disk I/O error")
+        real_commit(self)
+
+    def rollback(self):
+        if failures["rollback"] and not failures["commit"]:
+            failures["rollback"] = 0
+            raise sqlite3.OperationalError("disk I/O error")
+        real_rollback(self)
+    ts = NOW + timedelta(minutes=1)
+    system.bars["EURUSD"] = Bar("EURUSD", "1m", ts, 1.1000, 1.1001, 1.0900, 1.0920, 0.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(CrashConnection, "commit", commit)
+        patch.setattr(CrashConnection, "rollback", rollback)
+        system.tick(ts + timedelta(seconds=90))
+
+    assert failures == {"commit": 0, "rollback": 0}
+    assert system.row(held["id"])["status"] == "closed"
+    assert system.row(oid)["status"] == "submit_unknown"
+
+
 def test_submitted_may_move_to_submit_unknown():
     assert S.SUBMIT_UNKNOWN in transitions.ALLOWED[S.SUBMITTED]

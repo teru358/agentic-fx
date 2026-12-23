@@ -1,0 +1,27 @@
+---
+id: close-retry-failure-skips-protection
+title: 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ
+status: 設計待ち
+priority: 中
+kind: 不具合
+opened: 2026-12-23
+closed: null
+related: [submitted-order-left-unprotected]
+---
+# [close-retry-failure-skips-protection] 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ
+
+**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+
+## 現象
+
+決済の途中の注文 (CLOSING) の再試行で、broker の決済の後の仕様の取得か DB の書込みが失敗すると、例外が tick を抜け、同じ tick の他の建玉の SL/TP が判定されない (core/scheduler.py の _retry_close)。原因が続く間は毎 tick 同じになる。黙って進めないための既存の契約 (test_closing_retry_db_failure_is_not_swallowed) があるので、失敗を記録して見せたうえで保護を続ける形にするかを決める。以前からある。
+
+## 原因
+
+## 処置案・裁定
+
+## 修正内容
+
+## 経緯
+
+- 2026-12-23: 起票。
