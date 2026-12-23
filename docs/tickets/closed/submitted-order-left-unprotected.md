@@ -1,16 +1,16 @@
 ---
 id: submitted-order-left-unprotected
 title: 送信済みのまま落ちた成行が保護も回収もされない
-status: 実装中
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-12-16
-closed: null
+closed: 2026-12-23
 related: []
 ---
 # [submitted-order-left-unprotected] 送信済みのまま落ちた成行が保護も回収もされない
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -22,8 +22,11 @@ related: []
 
 ## 修正内容
 
+- 2026-12-23: 発注結果を 1 つの transaction で確定し、途中で落ちた注文を tick で回収して照合へ渡す。12-23 に配備し、取引判断の完了と建玉の保護の水位の前進を実機で確認。設計は 2026-12-23-stranded-orders-and-close-rate-design.md
+
 ## 経緯
 
 - 2026-12-16: 起票。
 - 2026-12-23: 状態: 実装中 — 設計を利用者が承認。docs/superpowers/specs/2026-12-23-stranded-orders-and-close-rate-design.md
 - 2026-12-23: 状態: 実装中 — 実装・レビュー・全体の判定が完了。残る赤は以前からの 2 件だけ (opencode の子プロセス回収、bridge 不達の初期化は単独で緑)。残り: 本番への配備
+- 2026-12-23: 是正内容 — 発注結果を 1 つの transaction で確定し、途中で落ちた注文を tick で回収して照合へ渡す。12-23 に配備し、取引判断の完了と建玉の保護の水位の前進を実機で確認。設計は 2026-12-23-stranded-orders-and-close-rate-design.md

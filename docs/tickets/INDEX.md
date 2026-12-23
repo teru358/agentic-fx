@@ -1,17 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 109 件。完了分は closed/。
+未完了: 107 件。完了分は closed/。
 
-## 実装中 (8)
+## 実装中 (6)
 
-### 不具合 (3)
+### 不具合 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [signal-mission-max-turns-failures](open/signal-mission-max-turns-failures.md) | 高 | 2026-11-21 | signal で起動する取引判断の 4 割が手数の上限で判断を出せずに終わる |
-| [close-without-rate-drops-pnl-from-equity](open/close-without-rate-drops-pnl-from-equity.md) | 中 | 2026-12-16 | 換算レートが無い決済の損益が equity から漏れる |
-| [submitted-order-left-unprotected](open/submitted-order-left-unprotected.md) | 中 | 2026-12-16 | 送信済みのまま落ちた成行が保護も回収もされない |
 
 ### 機能 (3)
 
