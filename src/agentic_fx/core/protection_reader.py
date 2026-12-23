@@ -33,6 +33,7 @@ class Look:
     applied_through: datetime | None
     deadline: datetime | None
     progress: dict
+    late_unread: bool = False    # 後着足を読めなかった (届いている足だけの判定)
 
 
 def _floor(at: datetime, width: timedelta) -> datetime:
@@ -79,8 +80,15 @@ class ProtectionReader:
         mark = order_protection.get(self._conn, row["id"]) or {}
         fill_bar, first, deadline = self._held_times(row, mark, now)
         applied = mark.get("applied_through")
-        if self._late is not None and applied is not None:
-            close = plan_late(row, self._late(row["pair"]), width=self.width,
+        late: Sequence[Bar] = ()
+        late_unread = False
+        if self._late is not None:
+            try:
+                late = self._late(row["pair"])
+            except Exception:  # noqa: BLE001 — 読めない間も、届いている足による保護は続ける
+                late_unread = True
+        if late and applied is not None:
+            close = plan_late(row, late, width=self.width,
                               spread=self._spread(row["pair"]), first=first,
                               applied_through=applied, deadline=deadline,
                               fill_bar_time=fill_bar)
@@ -95,7 +103,7 @@ class ProtectionReader:
         if plan.missing_bars:
             progress["missing_bars"] = (mark.get("missing_bars") or 0) + plan.missing_bars
             progress["missing_from"] = mark.get("missing_from") or plan.missing_from
-        return Look(plan, more, plan.applied_through or applied, deadline, progress)
+        return Look(plan, more, plan.applied_through or applied, deadline, progress, late_unread)
 
     def late_differences(self, row: dict, now: datetime) -> list[Difference]:
         """この注文の確定した処理と、未消費の後着足との食い違い。"""

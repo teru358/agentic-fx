@@ -1923,12 +1923,12 @@ class Scheduler:
         return grouped
 
     def _late_for(self, pair: str) -> Sequence[Bar]:
-        """読めない間も、届いている足による保護は続ける (後着足は消費せずに残る)。"""
+        """読めなければ記録して送出する。保護を続けるか決済を断るかは呼び出し側が決める。"""
         try:
             return self._late_bars().get(pair, ())
         except Exception as exc:  # noqa: BLE001
             self._late_error("*", exc)
-            return ()
+            raise
 
     def _late_error(self, pair: str, exc: Exception) -> None:
         text = safe_error_text(exc)
@@ -2039,6 +2039,7 @@ class Scheduler:
                 _log.warning("exit check failed #%s: %s", row["id"], text)
         if not protected:
             self.executor.protection_behind = True
+            self._bars_unapplied = True
         return protected
 
     def _apply_protection(self, row: dict, now: datetime) -> bool:
@@ -2051,7 +2052,7 @@ class Scheduler:
         if look.more:
             return False
         self._close_at_quote_if_due(row, look, now)
-        return True
+        return not look.late_unread
 
     def _close_by_rule(self, row: dict, look: Look, close: Close, now: datetime) -> S:
         """規則で決まった価格で決済する。証拠は決済の開始と同時に確定する。"""

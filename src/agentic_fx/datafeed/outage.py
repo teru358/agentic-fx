@@ -260,16 +260,12 @@ class OutageStateMachine:
                            for key in gate_keys)
                    and all(attempt_ok.get(key) is not False
                            for key in self.hard_keys - gate_keys))
-        prior_activities = prior_notices = ()
+        prior_activities = ()
         if self._observe_failure_at is not None:
             # 保存できなかった停止も、回復後の安定時間からは除く。
             row, previous = outage_transition.outage_transition(row, outage_transition.Facts(
                 now=self._observe_failure_at, flat=flat, keys=(), healthy=False, read_error=True))
             prior_activities = previous.activities
-            if (healthy and notice_rules.stop_after_open_minutes(row["entered_degraded_at"], now, flat=flat)
-                    and not self._notice_recorded(row["epoch"], ("stopped",), normal_key=True)):
-                # 保存できない間に通知の時間を過ぎ、この観測で復帰する。後からでも停止を知らせる。
-                prior_notices = (("stopped", ""),)
         epoch = row["epoch"]
         noticed = self._notice_recorded(epoch, ("stopped", "awaiting_resume"))
         resumed = self._notice_recorded(epoch, ("resumed",))
@@ -280,6 +276,8 @@ class OutageStateMachine:
             protection_behind=self._first_observe or self.protection_behind())
         next_row, effects = outage_transition.outage_transition(row, facts)
         self._save_state(updated_at=_iso(now), **next_row)
+        if effects.recovered and effects.notices:
+            self._insert_notices_with_recovery(next_row["epoch"], now, effects.notices)
         if not read_error:
             for pair, interval in self.hard_keys:
                 key = (pair, interval)
@@ -297,7 +295,7 @@ class OutageStateMachine:
                 problems.append({"pair": key[0], "interval": key[1],
                                  "reason": previous_reasons.get(key, "failed")})
         return _Outcome(next_row["state"], next_row["epoch"], prior_activities + effects.activities,
-                        attempt_ok, problems, prior_notices + effects.notices, read_error)
+                        attempt_ok, problems, effects.notices, read_error)
 
     def _notice_recorded(self, epoch: int, kinds: tuple[str, ...], *, normal_key=False) -> bool:
         try:
@@ -406,17 +404,31 @@ class OutageStateMachine:
                 self._pending_notices.append((epoch, now, fresh))
                 self._trim_pending_notices()
 
+    def _insert_notices(self, epoch: int, now: datetime, entries) -> None:
+        for notice_state, request_key in entries:
+            self.conn.execute(
+                "INSERT INTO datafeed_outage_notices "
+                "(epoch, notice_state, request_key, occurred_at, event_id) "
+                "VALUES (?, ?, ?, ?, NULL) "
+                "ON CONFLICT (epoch, notice_state, request_key) DO NOTHING",
+                (epoch, notice_state, request_key, _iso(now)))
+
+    def _insert_notices_with_recovery(self, epoch: int, now: datetime, entries) -> None:
+        """復帰と同じ transaction で書く。ready を確定した後に落ちると、停止の長さから
+        作り直せないため。失敗しても復帰は止めず、commit の後の `_record_notices` に任せる。"""
+        self.conn.execute("SAVEPOINT recovery_notice")
+        try:
+            self._insert_notices(epoch, now, entries)
+        except Exception:  # noqa: BLE001
+            log.warning("datafeed_notice_deferred")
+            self.conn.execute("ROLLBACK TO recovery_notice")
+        self.conn.execute("RELEASE recovery_notice")
+
     def _write_notices(self, epoch: int, now: datetime,
                        entries: list[tuple[str, str]]) -> bool:
         try:
             with self.conn:
-                for notice_state, request_key in entries:
-                    self.conn.execute(
-                        "INSERT INTO datafeed_outage_notices "
-                        "(epoch, notice_state, request_key, occurred_at, event_id) "
-                        "VALUES (?, ?, ?, ?, NULL) "
-                        "ON CONFLICT (epoch, notice_state, request_key) DO NOTHING",
-                        (epoch, notice_state, request_key, _iso(now)))
+                self._insert_notices(epoch, now, entries)
             return True
         except Exception:  # noqa: BLE001 - 通知の記録の失敗で状態更新を止めない
             log.warning("datafeed_notice_deferred")

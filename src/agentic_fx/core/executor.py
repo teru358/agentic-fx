@@ -583,6 +583,8 @@ class Executor:
                     "次の tick が規則の価格で決済する")
         if look.more:
             return f"{REASON_PROTECTION_UNKNOWN}: 未判定の足が残っている"
+        if look.late_unread:
+            return f"{REASON_PROTECTION_UNKNOWN}: 後から届いた足を読めない"
         return None
 
     def _reject_close_if_held(self, row: dict, iid: int, now: datetime) -> dict | None:

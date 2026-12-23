@@ -256,3 +256,51 @@ def test_an_old_restricted_row_starts_at_its_own_time_not_at_an_older_stop(tmp_p
     assert notices(conn) == []
     machine.observe(began + timedelta(minutes=10), _report(ok=(), failed=(KEY,)))
     assert notices(conn) == [(5, "stopped", "")]
+
+
+@pytest.mark.parametrize("exposure, minutes", [(True, 10), (False, 30)])
+@pytest.mark.parametrize("early", [True, False])
+def test_a_stop_that_recovers_at_the_threshold_is_noticed(tmp_path, exposure, minutes, early):
+    conn, machine = _rig(tmp_path)
+    if exposure:
+        _open_position(conn, NOW - timedelta(hours=1))
+    machine.observe(NOW, _report(ok=(), failed=(KEY,)))
+    at = NOW + timedelta(minutes=minutes) - timedelta(seconds=1 if early else 0)
+    _fresh(conn, at)
+    assert machine.observe(at, _report()) == "ready"
+    assert notices(conn) == ([] if early else [(1, "stopped", "")])
+
+
+def test_the_notice_of_a_recovered_stop_survives_a_crash_right_after_the_commit(tmp_path, monkeypatch):
+    conn, machine = _rig(tmp_path)
+    _open_position(conn, NOW - timedelta(hours=1))
+    machine.observe(NOW, _report(ok=(), failed=(KEY,)))
+
+    class Crash(BaseException):
+        pass
+
+    def crash(*_a):
+        raise Crash
+
+    monkeypatch.setattr(machine, "_record_notices", crash)
+    at = NOW + timedelta(minutes=10)
+    _fresh(conn, at)
+    with pytest.raises(Crash):
+        machine.observe(at, _report())
+    assert machine.status()["state"] == "ready"
+    assert notices(conn) == [(1, "stopped", "")]
+
+
+def test_a_failed_notice_does_not_block_the_recovery_and_is_written_later(tmp_path, monkeypatch):
+    conn, machine = _rig(tmp_path)
+    _open_position(conn, NOW - timedelta(hours=1))
+    machine.observe(NOW, _report(ok=(), failed=(KEY,)))
+    with monkeypatch.context() as m:
+        m.setattr(machine, "_insert_notices", lambda *_a: (_ for _ in ()).throw(RuntimeError()))
+        at = NOW + timedelta(minutes=10)
+        _fresh(conn, at)
+        assert machine.observe(at, _report()) == "ready"
+    assert notices(conn) == [] and not conn.in_transaction
+    _fresh(conn, at + timedelta(minutes=1))
+    machine.observe(at + timedelta(minutes=1), _report())
+    assert notices(conn) == [(1, "stopped", "")]

@@ -83,8 +83,9 @@ def outage_transition(row: dict, f: Facts) -> tuple[dict, Effects]:
         ready_since = stamp
         recovered = True
         activities.append(display_time.datafeed_recovered(epoch, entered)[1:])
-    if state == "stopped" and not f.stopped_recorded and notice_rules.stop_after_open_minutes(
-            entered, now, flat=f.flat):
+    # この tick に復帰しても、そこまでの停止が通知の時間に届いていれば知らせる
+    if ((state == "stopped" or recovered) and not f.stopped_recorded
+            and notice_rules.stop_after_open_minutes(entered, now, flat=f.flat)):
         notices.append(("stopped", ""))
     if (state == "ready" and not recovered and f.noticed and not f.resumed_recorded
             and not f.protection_behind

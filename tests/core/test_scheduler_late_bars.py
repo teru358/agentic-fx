@@ -357,3 +357,21 @@ def test_a_difference_without_a_stored_result_is_not_written_as_a_close(tmp_path
     w.sched._settle_late_bars(T + 6 * M)
     line = next(line for line in w.log().splitlines() if "late_bar_uncertain" in line)
     assert "保存済みの決済は無い" in line and "None" not in line
+
+
+def test_a_discretionary_close_waits_while_the_late_bars_cannot_be_read(tmp_path):
+    w = LateWorld(tmp_path)
+    oid = w.missing()
+    w.now = T + 5 * M
+    w.arrive(bar())
+
+    def broken():
+        raise RuntimeError("late bars unavailable")
+
+    w.sched._late_bars_fn = broken
+    out = w.llm_close(oid)
+    assert out["result"] == "rejected" and "protection_unknown" in out["reasons"][0]
+    assert w.row(oid)["status"] == "open"
+    w.sched._late_bars_fn = w.late
+    w.tick(T + 6 * M)
+    assert closed(w.row(oid)) == ("closed", "sl", pytest.approx(147.0 - HALF))

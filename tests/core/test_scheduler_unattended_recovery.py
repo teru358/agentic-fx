@@ -91,3 +91,25 @@ def test_decisions_resume_when_the_bars_are_applied_even_if_the_account_cannot_b
     w.tick(T + 6 * M)
     assert w.trade_calls == 1
     assert w.executor.account_hold_reason() == "protection_behind"         # 新規は口座の記録を待つ
+
+
+def test_a_failed_protection_right_after_a_fill_holds_the_decision_of_that_tick(tmp_path, monkeypatch):
+    from tests.core.test_scheduler_protection import World, T, M
+    w = World(tmp_path, seed_cron_bar=False)
+    pending = w.place_limit()
+    w.tick(T)
+    w.sched.signal_due_fn = lambda _now: True
+    calls = w.trade_calls
+    held = w.sched.protection.held
+
+    def broken(*_a):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(w.sched.protection, "held", broken)
+    w.add(T + M, 148.2, low=148.1)
+    w.tick(T + 2 * M)
+    assert w.row(pending)["status"] == "open"
+    assert w.trade_calls == calls
+    monkeypatch.setattr(w.sched.protection, "held", held)
+    w.tick(T + 3 * M)
+    assert w.trade_calls == calls + 1
