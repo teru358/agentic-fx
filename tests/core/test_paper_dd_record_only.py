@@ -207,6 +207,9 @@ def test_nonpositive_equity_is_not_a_trip(tmp_path):
 
 def test_limit_fills_continue_at_drawdown_and_legacy_latch_is_ignored(tmp_path):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
+    # 同じ日の下落は日次損失と 1 取引の損失上限にも当たる。DD だけの扱いを見る
+    env.sched.settings = SETTINGS.model_copy(update={"risk": SETTINGS.risk.model_copy(
+        update={"daily_loss_limit_pct": 100, "risk_per_trade_pct": 1})})
     oid = env.place_limit(price=148.20)
     env.state.update(kill_switch_latched=True)
     _set_equity(env, _dd_equity(THRESHOLD + 1))

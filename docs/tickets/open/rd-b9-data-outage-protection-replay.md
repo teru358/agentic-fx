@@ -52,3 +52,4 @@ related: [rd-b8-paper-dd-record-only]
 - 2026-12-05: 起票。
 - 2026-12-16: 状態: 実装中 — 第 1 段 (注文ごとの永続水位と時刻順、A02・C07) の設計を利用者が承認。設計は docs/superpowers/specs/2026-12-16-order-protection-watermark-design.md。日次決済の足が 3 分待っても無いときは実際の気配で決済する。残り: 第 2 段 (後着・欠測・uncertain、C08)、第 3 段 (三状態・data resume 廃止、C06・D02・C01)、C03
 - 2026-12-23: 状態: 実装中 — 第 2 段 (後着・欠測・uncertain、C08) と第 3 段 (状態の統合・data resume 廃止、C06・D02・C01) を実装。設計は docs/superpowers/specs/2026-12-23-late-bars-and-unattended-recovery-design.md。残り: C03 (指値約定直前の Risk Gate の再検査) を単独で設計する
+- 2026-12-23: 状態: 実装中 — C03 (指値約定直前の資金制約の再検査) を実装。設計は docs/superpowers/specs/2026-12-23-limit-fill-recheck-design.md。残り: 本番への配備

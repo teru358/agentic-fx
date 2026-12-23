@@ -574,7 +574,7 @@ indicator は収益観測の対象外であり、indicator gate と §9.5 の棚
 | PF | pair ごとに1.0以上 |
 | 平均 R | pair ごとに正を要求する |
 | DD・頻度 | 既存の床を全期間に適用し、使用した閾値を保存する |
-| DD kill switch | backtest の再生も paper と同じ記録専用規則 (止めない)。結果に再生の規則の版 `replay_rules` (現在 3。2 = DD を記録のみに、3 = 足を時刻の順に判定する保護) と作動回数 `dd_trips` を残す。作動地点の表示は holdout の廃止後 (回数まで実装済み) |
+| DD kill switch | backtest の再生も paper と同じ記録専用規則 (止めない)。結果に再生の規則の版 `replay_rules` (現在 4。2 = DD を記録のみに、3 = 足を時刻の順に判定する保護、4 = 指値約定の直前の資金制約の再検査) と作動回数 `dd_trips` を残す。作動地点の表示は holdout の廃止後 (回数まで実装済み) |
 | 履歴品質 | 鮮度・充足・出所・修復世代を検査する |
 
 zero-trade の pair を黙って除外しない。
