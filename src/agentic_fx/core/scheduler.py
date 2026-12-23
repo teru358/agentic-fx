@@ -191,8 +191,10 @@ class Scheduler:
         executor.protection = self.protection
         # 指値の約定を許し始めた tick。これ以後に始まる足だけが約定できる
         self._fills_open_since: datetime | None = None
-        self._filled_this_tick = False
-        self.limit_fill_hold_reason: str | None = None
+        # 指値が約定した tick。口座の記録がそれを含むまで、残りの指値は約定させない
+        self._unsettled_fill_at: datetime | None = None
+        self._daily_held = False
+        self.limit_fill_hold_reason: str | None = None    # 表示用。判定できない tick では消す
         self._fill_skip_notices: set[tuple[int, str]] = set()
         self._rate_held_pairs: set[str] = set()     # 換算できず約定を止めている pair
         self._snapshot_at: datetime | None = None
@@ -315,7 +317,6 @@ class Scheduler:
         pending: list[Callable[[], None]] = []
         # 約定を許すと確かめ終えるまでは、許していない扱いにする。未確定の transaction・閉場・
         # 時計の逆行・途中の失敗で tick を抜けたときも、次に許した時刻から数え直すため。
-        self._filled_this_tick = False
         fills_open_since, self._fills_open_since = self._fills_open_since, None
         # 状態ファイルの観測は何より先に 1 回 (開場・閉場とも)。lock は待たず、
         # 例外も出さないので、これより後の保護の処理を止めない。
@@ -335,6 +336,7 @@ class Scheduler:
             open_now = market_hours.is_market_open(now)
             in_order = self._clock_in_order(now)
             if not open_now:
+                self.limit_fill_hold_reason = None
                 # 到着済みの足による既存建玉の保護は、閉場中も行う
                 if in_order:
                     self._protect_held(now)
@@ -390,10 +392,16 @@ class Scheduler:
             account_error = False
             try:
                 account = accounting.current_account(self.conn, now)
-            except Exception:
+            except Exception as e:  # noqa: BLE001 — 約定だけを止め、保護と期限の処理は続ける
+                _log.warning("account snapshot unreadable: %s", safe_error_text(e))
                 account, account_error = None, True
-            if account is not None and self._daily_fill_hold(now, account[0]):
+            if account is None or account[0] <= 0:
+                self.limit_fill_hold_reason = None
+            elif self._daily_fill_hold(now, account[0]):
                 fills_allowed = False
+            if (self._unsettled_fill_at is not None and self._snapshot_at is not None
+                    and self._snapshot_at > self._unsettled_fill_at):
+                self._unsettled_fill_at = None
             fills_allowed = (fills_allowed and account is not None
                              and account[0] > 0)
             if (self.dd_policy is DDPolicy.LATCH and account is not None
@@ -2140,8 +2148,7 @@ class Scheduler:
         try:
             look = self.protection.pending(
                 row, now, expires_at=expires,
-                may_fill=lambda bar, price: (not self._filled_this_tick
-                    and since is not None and bar.ts >= since
+                may_fill=lambda bar, price: (since is not None and bar.ts >= since
                     and not self._suppress_fill(row, bar, now)
                     and self._may_fill_rechecked(row, bar, price, now)))
         except Exception:
@@ -2170,8 +2177,7 @@ class Scheduler:
                                      "filled_at": now.isoformat()}),
              (S.OPEN, {})], now,
             record={**look.progress, **self.protection.limit_fill(fill.bar)})
-        # 次の時価評価までは、この約定を口座の記録が含まない。
-        self._filled_this_tick = True
+        self._unsettled_fill_at = now
         self.activity.write(Category.TRADE, "limit_filled", f"{row['pair']} @{fill.price}",
                             ref_id=str(row["id"]))
         if not self._protect(filled, now):
@@ -2188,11 +2194,12 @@ class Scheduler:
             reasons = ["daily start equity unavailable (fail closed)"]
         pending = orders.list_by_status(self.conn, S.PENDING_FILL)
         reason = "; ".join(reasons) if reasons and pending else None
-        if pending and bool(reason) != bool(self.limit_fill_hold_reason):
+        if pending and bool(reason) != self._daily_held:
             self.activity.write(
                 Category.TRADE, "limit_fill_held" if reason else "limit_fill_released",
                 f"{reason} — 指値の約定を止める (注文は残す)" if reason
                 else "日次損失による指値の約定の停止を解除")
+        self._daily_held = reason is not None
         self.limit_fill_hold_reason = reason
         return bool(reasons)
 
@@ -2212,6 +2219,8 @@ class Scheduler:
     def _fill_reject_reasons(self, row: dict, filled_at: datetime, price: float,
                              now: datetime) -> list[str]:
         risk, horizon = self.settings.risk, Horizon(row["horizon"])
+        if self._unsettled_fill_at is not None:
+            return ["another limit filled and the account snapshot does not include it yet"]
         if has_unresolved_unknown(self.conn):
             return ["unresolved unknown orders exist"]
         if risk_gate.friday_cutoff(horizon, filled_at, risk):
@@ -2241,10 +2250,10 @@ class Scheduler:
                      if reason.startswith(prefix)), reason)
         key = (row["id"], rule)
         if key not in self._fill_skip_notices:
-            self._fill_skip_notices.add(key)
             self.activity.write(Category.TRADE, "limit_fill_skipped",
                                 f"#{row['id']} {row['pair']}: {reason} — 約定を見送り (注文は残す)",
                                 ref_id=str(row["id"]))
+            self._fill_skip_notices.add(key)
 
     def _suppress_fill(self, row: dict, bar: Bar, now: datetime) -> bool:
         """足 `[bar.ts, bar.ts + 1m]` が指標回避帯と交差するなら、約定させない。
@@ -2309,6 +2318,7 @@ class Scheduler:
             self._fill_skip_notices = {k for k in self._fill_skip_notices if k[0] in live}
             if not live:
                 self.limit_fill_hold_reason = None
+                self._daily_held = False
             self.suppressed_limit_count = self._prune_limit_suppress()
         except Exception as e:  # noqa: BLE001 — 観測の更新で資金保護を止めない
             _log.warning("limit suppress state refresh failed: %s", safe_error_text(e))

@@ -413,3 +413,67 @@ def test_a_missing_account_snapshot_refuses_the_fill(tmp_path, monkeypatch):
     w.sched._advance_pending(w.row(oid), T + M)
     assert w.row(oid)["status"] == "pending_fill"
     assert "no fresh account snapshot" in w.log()
+
+
+def test_the_next_fill_waits_until_a_snapshot_includes_the_previous_one(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    first, second = pending(w), pending(w)
+    w.add(T, 148.1)
+    w.tick(T + M)
+    assert w.row(first)["status"] == "open"
+    assert "account snapshot does not include it yet" in w.log()
+    with monkeypatch.context() as m:
+        m.setattr(w.sched, "_mark_to_market", lambda now: True)    # 記録できずに続けた tick
+        w.add(T + M, 148.1)
+        w.tick(T + 2 * M)
+        assert w.row(second)["status"] == "pending_fill"
+    w.add(T + 2 * M, 148.1)
+    w.tick(T + 3 * M)
+    assert w.row(second)["status"] == "open"
+
+
+def test_the_shown_hold_reason_is_dropped_when_it_can_no_longer_be_judged(tmp_path, monkeypatch):
+    from agentic_fx.core import market_hours
+    w = World(tmp_path)
+    pending(w)
+    monkeypatch.setattr(accounting, "daily_start_equity", lambda *a: None)
+    w.tick(T + M)
+    assert w.sched.limit_fill_hold_reason
+    with monkeypatch.context() as m:
+        m.setattr(market_hours, "is_market_open", lambda now: False)
+        w.tick(T + 2 * M)
+        assert w.sched.limit_fill_hold_reason is None
+    w.tick(T + 3 * M)
+    assert w.sched.limit_fill_hold_reason
+    with monkeypatch.context() as m:
+        m.setattr(accounting, "current_account", broken)
+        w.tick(T + 4 * M)
+        assert w.sched.limit_fill_hold_reason is None
+    w.tick(T + 5 * M)
+    assert w.log().count("limit_fill_held") == 1
+
+
+def test_a_non_positive_equity_is_only_recorded_as_the_cancel(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    oid = pending(w)
+    monkeypatch.setattr(accounting, "current_account", lambda *a: (-1.0, 1_000_000.0))
+    w.tick(T + M)
+    assert w.row(oid)["status"] == "cancelled"
+    assert "limit_fill_held" not in w.log()
+
+
+def test_a_skip_notice_that_failed_to_write_is_written_on_the_retry(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    oid = pending(w)
+    w.add(T, 147.81)
+    real = w.sched.activity.write
+    with monkeypatch.context() as m:
+        def write(category, event, *a, **k):
+            if event == "limit_fill_skipped":
+                raise OSError("disk")
+            return real(category, event, *a, **k)
+        m.setattr(w.sched.activity, "write", write)
+        w.tick(T + M)
+    w.tick(T + 2 * M)
+    assert w.row(oid)["status"] == "pending_fill"
+    assert w.log().count("limit_fill_skipped") == 1
