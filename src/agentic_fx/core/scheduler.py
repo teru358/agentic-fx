@@ -24,6 +24,7 @@ from agentic_fx.core import display_time
 from agentic_fx.core.display_time import bar_label
 from agentic_fx.core.app_state_health import AppStateHealth
 from agentic_fx.core.contracts import Bar, ConversionRate, OrderStatus as S
+from agentic_fx.core.late_bars import KIND_LIMIT
 from agentic_fx.core.executor import Executor, open_risk_and_notional
 from agentic_fx.core.econ_window import WindowSettings
 from agentic_fx.core.order_protection import (
@@ -181,6 +182,7 @@ class Scheduler:
         self._in_tick = False
         self._late_errors: dict[str, tuple[type, str]] = {}
         self._late_held_back: set[str] = set()
+        self._bars_unapplied = False    # この tick の保護で、判定していない足が残った
         self.protection = ProtectionReader(
             conn=conn, bars_from_fn=bars_from_fn or self._latest_bar_only,
             spread_fn=lambda pair: self._spread_for(pair), width=bar_width,
@@ -354,6 +356,7 @@ class Scheduler:
             # 既存建玉の保護を時価評価より先に行う。過去の足で決済されるはずの建玉を
             # 最新の価格で評価し、DD の作動を記録しないため。
             caught_up = self._protect_held(now)
+            self._bars_unapplied = not caught_up
             if not self.settle_residual(now):
                 return pending
             if caught_up:
@@ -759,10 +762,12 @@ class Scheduler:
         tick は殺さない) — 判定失敗が資金保護より後段の Mission 起動判断
         1 件を諦めるだけで済むようにする。
 
-        停止・保護の遅れの間は cursor に触れず、追いついた tick で最新の判断足に合流する。
+        停止中と、判定していない足が残る tick は cursor に触れず、追いついた tick で最新の
+        判断足に合流する。口座の記録を待つ `executor.protection_behind` は新規だけを止め、
+        決済もできる判断の起動は止めない。
         """
         self._due_cron_watermarks = {}
-        if self.state_fn() != "ready" or self.executor.protection_behind:
+        if self.state_fn() != "ready" or self._bars_unapplied:
             return None
         # [decision-timeframe-b2] I3: 毎 tick、受理判定 (L/W 比較・hold 判定)
         # の前に永続 L を読み直し、メモリ L と max で合流する。稼働中に別
@@ -1975,13 +1980,18 @@ class Scheduler:
             self._late_errors.pop(pair, None)
             for difference in differences:
                 kind = order_uncertainties.KIND_TEXT[difference.kind]
-                at = (bar_label(difference.decided_at)
-                      if difference.decided_at is not None else "不明")
+                decided = "約定" if difference.kind == KIND_LIMIT else "決済"
+                if difference.decided_price is None and difference.decided_at is None:
+                    recorded = f"保存済みの{decided}は無い"
+                else:
+                    at = (bar_label(difference.decided_at)
+                          if difference.decided_at is not None else "不明")
+                    recorded = f"保存済みの{decided} 価格 {difference.decided_price}、時刻 {at}"
                 try:
                     self.activity.write(
                         Category.TRADE, "late_bar_uncertain",
                         f"#{difference.order_id} {pair}: 足 {bar_label(difference.bar.ts)} "
-                        f"{kind} — 保存済みの決済 価格 {difference.decided_price}、時刻 {at}",
+                        f"{kind} — {recorded}",
                         ref_id=str(difference.order_id))
                 except Exception as exc:
                     _log.warning("late bar activity failed #%s: %s",
@@ -2015,7 +2025,7 @@ class Scheduler:
             self._failure_reports.recovered(failure)
         except Exception as e:  # noqa: BLE001 — 他注文の保護を止めない
             protected = False
-            if self._failure_reports.due(failure, now):
+            if self._failure_reports.due(failure, now, type(e).__name__):
                 text = safe_error_text(e)
                 # 注入された activity が例外を投げても、残りの注文の保護は止めない
                 try:

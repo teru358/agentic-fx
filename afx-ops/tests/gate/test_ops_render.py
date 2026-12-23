@@ -308,8 +308,8 @@ def test_late_bar_notice_describes_the_unchanged_result_without_requesting_actio
     rendered = render_event(_event("guard_state_changed", {
         "guard_kind": "late_bar", "state": "uncertain", "generation": generation}))
     assert rendered.content == (
-        f"{label}: 決済・期限切れの後に届いた足が、既に確定した処理と食い違いました。"
-        "記録は変えていません。操作は不要です。")
+        f"{label}: 後から届いた足が注文の記録と食い違うか、照合できませんでした。"
+        "注文の記録は変えていません。この通知への操作は不要です。")
 
 
 @pytest.mark.parametrize("generation", [-2, True])

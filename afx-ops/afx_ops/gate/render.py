@@ -511,8 +511,8 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
         if guard == "late_bar" and state == "uncertain":
             generation = payload.get("generation")
             label = f"注文 #{generation}" if type(generation) is int and generation > 0 else "注文"
-            return (f"{label}: 決済・期限切れの後に届いた足が、既に確定した処理と食い違いました。"
-                    "記録は変えていません。操作は不要です。")
+            return (f"{label}: 後から届いた足が注文の記録と食い違うか、照合できませんでした。"
+                    "注文の記録は変えていません。この通知への操作は不要です。")
         if guard == "data_feed":
             text = _data_feed_event_text(state, payload.get("generation"))
             if text is not None: return text

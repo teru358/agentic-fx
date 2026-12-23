@@ -52,7 +52,8 @@ def outage_transition(row: dict, f: Facts) -> tuple[dict, Effects]:
     stamp = now.isoformat()
     state = "ready" if row.get("state") == "ready" else "stopped"
     epoch = row.get("epoch", 0)
-    entered = row.get("entered_degraded_at") or row.get("restricted_since")
+    entered = notice_rules.stop_origin(
+        row.get("state"), row.get("entered_degraded_at"), row.get("restricted_since"))
     ready_since = row.get("ready_since")
     activities = []
     notices = []

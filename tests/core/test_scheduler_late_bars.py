@@ -118,6 +118,7 @@ def test_failed_record_rolls_back_with_bars_and_retry_records_once(tmp_path, mon
     assert [(r["order_id"], r["kind"], r["decided_price"]) for r in differences] == [(oid, "sl", 148.5)]
     assert order_uncertainties.pending_notices(w.conn) == [oid]
     assert w.log().count("late_bar_uncertain") == 1
+    assert "保存済みの決済 価格 148.5" in w.log()
 
 
 def test_one_failed_pair_does_not_hold_the_other_pair(tmp_path, monkeypatch):
@@ -345,3 +346,14 @@ def test_unreadable_late_bars_stop_new_risk_but_not_the_protection(tmp_path):
     w.sched._late_bars_fn = w.late
     w.tick(T + 8 * M)
     assert w.late() == [] and w.executor.protection_behind is False
+
+
+def test_a_difference_without_a_stored_result_is_not_written_as_a_close(tmp_path):
+    w = LateWorld(tmp_path)
+    oid = w.missing()
+    w.conn.execute("UPDATE orders SET status='close_unknown' WHERE id=?", (oid,))
+    w.conn.commit()
+    w.arrive(bar())
+    w.sched._settle_late_bars(T + 6 * M)
+    line = next(line for line in w.log().splitlines() if "late_bar_uncertain" in line)
+    assert "保存済みの決済は無い" in line and "None" not in line

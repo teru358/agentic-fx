@@ -11,7 +11,7 @@ from agentic_fx.core.contracts import OrderStatus
 from agentic_fx.core.executor import _EXPOSURE
 from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx.core.timeutil import as_utc
-from agentic_fx.datafeed import outage_transition
+from agentic_fx.datafeed import notice_rules, outage_transition
 from agentic_fx.store import ohlcv, orders, outage_facts
 
 DATA_STATES = ("ready", "stopped")
@@ -138,8 +138,7 @@ class OutageStateMachine:
         return {"state": state, "epoch": row["epoch"], "phase": phase,
                 "next_action": "none" if phase == "ready" else "wait_recovery",
                 "observe_failed": self._observe_failed, "problems": list(self._problems),
-                "stopped_since": (None if row["state"] == "ready" else
-                                  row.get("entered_degraded_at") or row.get("restricted_since")),
+                "stopped_since": (None if row["state"] == "ready" else row.get("entered_degraded_at")),
                 "source": self.storage_source}
 
     def observe(self, now: datetime, report: IngestTickReport) -> str:
@@ -261,12 +260,16 @@ class OutageStateMachine:
                            for key in gate_keys)
                    and all(attempt_ok.get(key) is not False
                            for key in self.hard_keys - gate_keys))
-        prior_activities = ()
+        prior_activities = prior_notices = ()
         if self._observe_failure_at is not None:
             # 保存できなかった停止も、回復後の安定時間からは除く。
             row, previous = outage_transition.outage_transition(row, outage_transition.Facts(
                 now=self._observe_failure_at, flat=flat, keys=(), healthy=False, read_error=True))
             prior_activities = previous.activities
+            if (healthy and notice_rules.stop_after_open_minutes(row["entered_degraded_at"], now, flat=flat)
+                    and not self._notice_recorded(row["epoch"], ("stopped",), normal_key=True)):
+                # 保存できない間に通知の時間を過ぎ、この観測で復帰する。後からでも停止を知らせる。
+                prior_notices = (("stopped", ""),)
         epoch = row["epoch"]
         noticed = self._notice_recorded(epoch, ("stopped", "awaiting_resume"))
         resumed = self._notice_recorded(epoch, ("resumed",))
@@ -294,7 +297,7 @@ class OutageStateMachine:
                 problems.append({"pair": key[0], "interval": key[1],
                                  "reason": previous_reasons.get(key, "failed")})
         return _Outcome(next_row["state"], next_row["epoch"], prior_activities + effects.activities,
-                        attempt_ok, problems, effects.notices, read_error)
+                        attempt_ok, problems, prior_notices + effects.notices, read_error)
 
     def _notice_recorded(self, epoch: int, kinds: tuple[str, ...], *, normal_key=False) -> bool:
         try:
@@ -343,7 +346,10 @@ class OutageStateMachine:
         row = c.execute(
             "SELECT * FROM datafeed_outage_state WHERE id=1").fetchone()
         values = dict(row) if row is not None else {"state": "ready", "epoch": 0}
-        values["state"] = "ready" if values.get("state") == "ready" else "stopped"
+        if values["state"] != "ready":
+            values["entered_degraded_at"] = notice_rules.stop_origin(
+                values["state"], values.get("entered_degraded_at"), values.get("restricted_since"))
+            values["state"] = "stopped"
         return values
 
     def _save_state(self, *, state: str, epoch: int, entered_degraded_at: str | None,

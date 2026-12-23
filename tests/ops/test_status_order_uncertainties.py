@@ -37,3 +37,16 @@ def test_api_status_counts_recent_uncertainties_and_delayed_closes_once(tmp_path
         assert "結果が不確実な注文 2 件" in format_status(status)
     finally:
         app.close()
+
+
+def test_the_shell_status_shows_the_same_count(tmp_path):
+    from tests.test_commands import NOW as SHELL_NOW, _commands
+    conn, _, _, cmds = _commands(tmp_path)
+    assert "結果が不確実な注文" not in cmds.dispatch("status")
+    oid = orders.insert(conn, pair="USDJPY", direction="long", entry_type="market", horizon="day",
+                        status="closed", now=SHELL_NOW, closed_at=SHELL_NOW.isoformat())
+    b = Bar("USDJPY", "1m", SHELL_NOW, 100, 101, 98, 99, 1)
+    order_uncertainties.add(conn, [Difference(oid, "USDJPY", b, "sl", 101, SHELL_NOW)], "mt5-live",
+                            detected_at=SHELL_NOW)
+    conn.commit()
+    assert "結果が不確実な注文 1 件" in cmds.dispatch("status")

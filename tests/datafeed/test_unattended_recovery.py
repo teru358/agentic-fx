@@ -217,3 +217,42 @@ def test_an_order_of_unknown_status_counts_as_exposure(tmp_path, status, minutes
         _fresh(conn, now)
         machine.observe(now, _report(ok=(), failed=(KEY,)))
     assert notices(conn) == [(1, "stopped", "")]
+
+
+@pytest.mark.parametrize("minutes, expected", [(9, []), (10, [(1, "stopped", "")])])
+def test_a_long_stop_that_could_not_be_saved_is_noticed_on_recovery(tmp_path, monkeypatch, minutes, expected):
+    conn, machine = _rig(tmp_path)
+    _open_position(conn, NOW - timedelta(hours=1))
+    _fresh(conn, NOW)
+    machine.observe(NOW, _report())
+    first_failure = NOW + timedelta(minutes=10)
+    with monkeypatch.context() as m:
+        m.setattr(machine, "_save_state", lambda **kw: (_ for _ in ()).throw(RuntimeError()))
+        for minute in range(minutes):
+            with pytest.raises(RuntimeError):
+                machine.observe(first_failure + timedelta(minutes=minute), _report())
+    at = first_failure + timedelta(minutes=minutes)
+    _fresh(conn, at)
+    assert machine.observe(at, _report()) == "ready"
+    assert notices(conn) == expected
+    for minute in range(1, 7):
+        _fresh(conn, at + timedelta(minutes=minute))
+        machine.observe(at + timedelta(minutes=minute), _report())
+    assert notices(conn) == expected + ([(1, "resumed", "")] if expected else [])
+
+
+def test_an_old_restricted_row_starts_at_its_own_time_not_at_an_older_stop(tmp_path):
+    from agentic_fx.ops import datafeed_notices
+    conn, machine = _rig(tmp_path)
+    machine._ensure_row(NOW)
+    began = NOW - timedelta(minutes=2)
+    conn.execute("UPDATE datafeed_outage_state SET state='restricted', epoch=5, restricted_since=?, "
+                 "entered_degraded_at=?", (began.isoformat(), (NOW - timedelta(days=5)).isoformat()))
+    conn.commit()
+    _open_position(conn, NOW - timedelta(hours=1))
+    assert machine.guidance_snapshot(NOW)["stopped_since"] == began.isoformat()
+    assert datafeed_notices.snapshot_target(conn, NOW) is None
+    machine.observe(NOW, _report(ok=(), failed=(KEY,)))
+    assert notices(conn) == []
+    machine.observe(began + timedelta(minutes=10), _report(ok=(), failed=(KEY,)))
+    assert notices(conn) == [(5, "stopped", "")]

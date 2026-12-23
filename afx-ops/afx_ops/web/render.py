@@ -124,7 +124,7 @@ _EMPHASIS = {"kill_switch": "danger"}
 
 # server DTO の新 field を表示面へ自動的に広げないための allowlist。
 STATUS_FIELDS = frozenset({"kill_switch", "equity", "balance", "orders",
-                           "mission", "health", "data", "paper_dd"})
+                           "mission", "health", "data", "paper_dd", "uncertain_orders"})
 # 承認待ちの表の列。表示してよい項目の唯一の定義 (列の並びがそのまま表の並び)
 _APPROVAL_COLUMNS = ("id", "kind", "name", "created_at", "content_hash")
 APPROVAL_FIELDS = frozenset(_APPROVAL_COLUMNS)
@@ -236,7 +236,7 @@ def _page(title: str, body: str, tz: str | None = None, *, current: str | None =
 STATUS_GROUPS = (
     ("安全", ("kill_switch", "paper_dd", "health")),
     ("資金", ("equity", "balance")),
-    ("稼働", ("mission", "data", "orders")),
+    ("稼働", ("mission", "data", "orders", "uncertain_orders")),
 )
 
 

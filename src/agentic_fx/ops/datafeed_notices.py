@@ -171,7 +171,8 @@ def snapshot_target(conn, now: datetime) -> tuple[int, str] | None:
     flat = not orders.list_by_status(conn, *_EXPOSURE) and conn.execute(
         f"SELECT 1 FROM orders WHERE status NOT IN ({marks}) LIMIT 1", statuses).fetchone() is None
     if notice_rules.stop_after_open_minutes(
-            row["entered_degraded_at"] or row["restricted_since"], now, flat=flat):
+            notice_rules.stop_origin(row["state"], row["entered_degraded_at"], row["restricted_since"]),
+            now, flat=flat):
         return epoch, "stopped"
     return None
 

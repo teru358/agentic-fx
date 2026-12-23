@@ -2624,7 +2624,7 @@ def _all_hard_keys_failed(app: App, exc: Exception) -> IngestTickReport:
 
 
 def _report_tick_failure(app, now: datetime, event: str, exc: Exception) -> None:
-    if not app.failure_reports.due(event, now):
+    if not app.failure_reports.due(event, now, type(exc).__name__):
         return
     text = safe_error_text(exc)
     _log.warning("%s: %s", event, text)

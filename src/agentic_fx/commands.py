@@ -5,7 +5,7 @@ import json
 import math
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from agentic_fx._safe_error import one_line_error, safe_error_text
@@ -27,7 +27,7 @@ from agentic_fx.datafeed.guidance_text import guidance_lines
 from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.store import (backlog, candidate_archives,
-                              missions, orders, reflection_attempts,
+                              missions, order_uncertainties, orders, reflection_attempts,
                               reflections)
 from agentic_fx.store.state import StateStore
 from agentic_fx.loops import econ_signal_report
@@ -410,6 +410,9 @@ class Commands:
                 f"残高: {balance:,.0f} / エクイティ: {equity:,.0f}\n"
                 f"アクティブ orders: {len(active)}\n"
                 f"直近 mission: {last}")
+        uncertain = order_uncertainties.count_since(self.conn, self.clock.now() - timedelta(days=7))
+        if uncertain > 0:
+            result += f"\n結果が不確実な注文 {uncertain} 件"
         marker = failure is None and self.state.reconcile_marker() is not None
         if failure is not None:
             for line in state_error_view.detail_lines(failure):

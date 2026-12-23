@@ -6,14 +6,14 @@ from tests.core.test_scheduler import Env, WED, _seed_decision_bar
 
 
 @pytest.mark.parametrize("signal", [False, True])
-def test_protection_behind_holds_mission_cursor_until_caught_up(tmp_path, signal):
+def test_unapplied_bars_hold_mission_cursor_until_caught_up(tmp_path, signal):
     env = Env(tmp_path, seed_cron_bar=not signal)
     env.sched.signal_due_fn = lambda now: signal
     cursor = dict(env.sched._cron_watermarks)
-    env.executor.protection_behind = True
+    env.sched._bars_unapplied = True
     assert env.sched._trade_mission_due(WED) is None
     assert env.sched._cron_watermarks == cursor
-    env.executor.protection_behind = False
+    env.sched._bars_unapplied = False
     assert env.sched._trade_mission_due(WED) == ("signal" if signal else "cron")
 
 
@@ -73,3 +73,21 @@ def test_protection_retries_every_tick_and_reports_per_order_then_resets(tmp_pat
     monkeypatch.setattr(w.sched.protection, "held", broken)
     w.tick(T + 10 * M)
     assert w.log().count("exit_check_error") == 10
+
+
+def test_decisions_resume_when_the_bars_are_applied_even_if_the_account_cannot_be_recorded(
+        tmp_path, monkeypatch):
+    from agentic_fx.core import protection_reader
+    from tests.core.test_scheduler_protection import World, T, M
+    w = World(tmp_path, seed_cron_bar=False)
+    w.held(at=T)
+    w.add(T, *[148.2] * 4)
+    _seed_decision_bar(w, T - timedelta(hours=1))
+    monkeypatch.setattr(protection_reader, "BAR_LIMIT", 2)
+    monkeypatch.setattr(w.sched, "_mark_to_market", lambda _now: True)     # snapshot は書かれない
+    w.tick(T + 4 * M)
+    assert w.trade_calls == 0
+    w.tick(T + 5 * M)
+    w.tick(T + 6 * M)
+    assert w.trade_calls == 1
+    assert w.executor.account_hold_reason() == "protection_behind"         # 新規は口座の記録を待つ

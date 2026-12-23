@@ -18,6 +18,11 @@ def open_elapsed(start: str | None, now: datetime) -> timedelta | None:
         return None
 
 
+def stop_origin(state: str, entered: str | None, restricted_since: str | None) -> str | None:
+    """停止の起点。旧い `restricted` の行の `entered` は、前の別の停止の時刻を残している。"""
+    return (restricted_since or entered) if state == "restricted" else (entered or restricted_since)
+
+
 def stop_after_open_minutes(start: str | None, now: datetime, *, flat: bool) -> bool:
     elapsed = open_elapsed(start, now)
     return elapsed is not None and elapsed >= timedelta(minutes=30 if flat else 10)

@@ -149,7 +149,7 @@ def test_every_state_the_outage_machine_produces_is_in_the_vocabulary():
 def test_a_new_outage_state_on_any_producing_path_is_caught():
     for source, needle, mutated in (
             (_outage_source(), 'return "stopped"', 'return "paused"'),
-            (_outage_source(), 'values["state"] = "ready" if', 'values["state"] = "idle" if'),
+            (_outage_source(), 'values["state"] = "stopped"', 'values["state"] = "idle"'),
             (_transition_source(), 'state = "stopped"', 'state = "paused"'),
             (_transition_source(), 'state = "ready"', 'state = "idle"'),
             (_outage_source(), 'state = "stopped" if', 'state = "paused" if')):

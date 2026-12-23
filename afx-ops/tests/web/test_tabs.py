@@ -12,7 +12,7 @@ from afx_ops.web.request import Request, handle_request
 STATUS = {
     "kill_switch": {"latched": False},
     "health": "ok", "equity": 100, "balance": 90, "data": {"state": "ok"},
-    "orders": 3, "mission": {"state": "idle"},
+    "orders": 3, "uncertain_orders": 2, "mission": {"state": "idle"},
     "bot_health": {"state": "healthy", "alternate_push": "configured"},
     "window": {"freshness": "fresh", "in_window": False},
     "econ_signal": {"slice_worker": "alive", "reaction": {"floor": 20, "bundles": []}},
@@ -87,7 +87,7 @@ def test_the_status_overview_orders_rows_by_group_not_alphabetically():
     keys = re.findall(r"<dt[^>]*>([a-z_]+)</dt>", page)
     top = [key for key in keys if key in render.STATUS_FIELDS]
     # 平常のカードが写す equity・balance の行は出ない。健全と読めない値の行は残る
-    assert top == ["kill_switch", "health", "mission", "data", "orders"]
+    assert top == ["kill_switch", "health", "mission", "data", "orders", "uncertain_orders"]
 
 
 def test_the_group_table_and_the_allowlist_hold_the_same_keys():
