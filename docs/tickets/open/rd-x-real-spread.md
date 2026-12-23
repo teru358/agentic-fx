@@ -6,7 +6,7 @@ priority: 中
 kind: 保守
 opened: 2026-12-05
 closed: null
-related: []
+related: [rd-b9-data-outage-protection-replay]
 ---
 # [rd-x-real-spread] 実 spread の保持と risk gate / plugin への供給
 
@@ -38,3 +38,4 @@ related: []
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-23: 関連: [rd-b9-data-outage-protection-replay] — 順序の裁定 (利用者): 先に実 spread を記録し、設定値を超える頻度を見てから、新規 open と指値の約定前の両方へ同時に入れる。それまで RR は大きく、損失額・総リスクは小さく見積もられ得る
