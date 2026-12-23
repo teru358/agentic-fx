@@ -31,10 +31,20 @@ def _landlock_abi_now() -> int:
         return 0
 
 
+def _bridge_observed(conn: sqlite3.Connection | None) -> bool | None:
+    if conn is None:
+        return None
+    try:
+        return bool(conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM datafeed_outage_key_facts "
+            "WHERE source='mt5-live' AND interval='1m' AND observed_through IS NOT NULL)").fetchone()[0])
+    except sqlite3.Error:
+        return None
+
+
 def collect_pending_facts(root, settings: Settings | None, conn: sqlite3.Connection | None, *, deployed_plugins,
-                          outage, clock, landlock_available: object = _COMPUTE,
+                          clock, landlock_available: object = _COMPUTE,
                           landlock_abi: object = _COMPUTE,
-                          data_state: str | None = None,
                           service_active: bool | None = True) -> PendingFacts:
     """Read the shared setup observations without probing external services."""
     setup_read = read_setup_record(root)
@@ -73,7 +83,6 @@ def collect_pending_facts(root, settings: Settings | None, conn: sqlite3.Connect
         approval_ids=approval_ids, landlock_available=(_landlock_now() if landlock_available is _COMPUTE
                             else landlock_available),  # type: ignore[arg-type]
         landlock_abi=(_landlock_abi_now() if landlock_abi is _COMPUTE else int(landlock_abi)),
-        data_state=(data_state if data_state is not None
-                    else (outage.state if outage is not None else None)),
+        bridge_observed=_bridge_observed(conn),
         service_active=service_active, now=clock.now(), failing_news_sources=failing_news,
     )

@@ -159,16 +159,10 @@ def _init(tmp_path):
         run_init(tmp_path)
 
 
-def test_build_app_ignores_retired_outage_settings_and_wires_protection(tmp_path):
+def test_build_app_wires_outage_recovery_and_protection(tmp_path):
     from agentic_fx.datafeed.outage import IngestTickReport
     _init(tmp_path)
     settings_path = tmp_path / "config" / "settings.yaml"
-    settings = settings_path.read_text(encoding="utf-8")
-    for key, old, new in (("flat_stall_max_sec", "1800", "90"),
-                          ("ready_confirm_ticks", "3", "5"),
-                          ("auto_resume_when_flat", "true", "false")):
-        settings = re.sub(rf"(\n\s+{key}: ){old}\b", rf"\g<1>{new}", settings, count=1)
-    settings_path.write_text(settings, encoding="utf-8")
     app = build_app(tmp_path, settings=_build_app_settings(settings_path), runner=FakeRunner([]),
                     clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     try:
@@ -638,7 +632,7 @@ def _ok_setup_data(**updates):
 
 
 @contextmanager
-def _satisfied_app(tmp_path, monkeypatch, *, record=None, env=True, history=True, degraded=False,
+def _satisfied_app(tmp_path, monkeypatch, *, record=None, env=True, history=True, stopped=False,
                    landlock=True):
     """Every setup condition satisfied unless one is turned off by an argument."""
     from agentic_fx.store.setup_record import SetupRecord, write_setup_record
@@ -663,7 +657,7 @@ def _satisfied_app(tmp_path, monkeypatch, *, record=None, env=True, history=True
             app.conn_shell.commit()
         write_setup_record(tmp_path, SetupRecord(record if record is not None else _ok_setup_data()))
         monkeypatch.setattr(type(app.outage), "state",
-                            property(lambda _self: "degraded" if degraded else "ready"))
+                            property(lambda _self: "stopped" if stopped else "ready"))
         monkeypatch.setattr("agentic_fx.core.landlock.is_available", lambda: landlock)
         yield app
     finally:
@@ -689,11 +683,22 @@ def test_splash_reports_zero_history(tmp_path, monkeypatch):
         assert "履歴がありません (USDJPY)" in splash
 
 
-def test_splash_reports_degraded_price_data(tmp_path, monkeypatch):
-    with _satisfied_app(tmp_path, monkeypatch, degraded=True) as app:
+def test_splash_does_not_count_a_data_stop_as_a_missing_bridge(tmp_path, monkeypatch):
+    with _satisfied_app(tmp_path, monkeypatch, stopped=True) as app:
+        assert "未完の手順" not in build_splash(app)
+
+
+def test_splash_reports_a_planned_bridge_until_a_one_minute_bar_is_observed(tmp_path, monkeypatch):
+    from agentic_fx.store import outage_facts
+    with _satisfied_app(tmp_path, monkeypatch, record=_ok_setup_data(bridge_plan="planned"),
+                        stopped=True) as app:
         splash = build_splash(app)
         assert "未完の手順 (1 件)" in splash
         assert "MT5 bridge はまだつながっていません" in splash
+        with app.conn_shell:
+            outage_facts.save_key_facts(app.conn_shell, "USDJPY", "1m", "mt5-live", observed_through=NOW,
+                                        stall_start=None, last_attempt_ok=True, now=NOW)
+        assert "未完の手順" not in build_splash(app)
 
 
 def test_splash_reports_missing_landlock(tmp_path, monkeypatch):

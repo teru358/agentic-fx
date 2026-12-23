@@ -32,7 +32,8 @@ class PendingFacts:
     landlock_available: bool | None = None
     landlock_abi: int = 0
     service_active: bool | None = None
-    data_state: str | None = None
+    # bridge から 1m の必須系列を一度でも観測したか。読めないときは None
+    bridge_observed: bool | None = None
     extra_steps: list[PendingStep] = field(default_factory=list)
     failing_news_sources: tuple[str, ...] = ()
 
@@ -124,8 +125,7 @@ def pending_steps(facts: PendingFacts, *, for_status: bool = False) -> list[Pend
         verified = _get(facts.settings, "improve", "llama_swap_verified", default=True)
     if improve_backend == "opencode" and verified is False:
         steps.append(_step(facts, "opencode_unverified", "action"))
-    if ((_record_value(record, "bridge_plan") == "planned" and facts.data_state != "ready")
-            or facts.data_state == "degraded"):
+    if _record_value(record, "bridge_plan") == "planned" and facts.bridge_observed is False:
         steps.append(_step(facts, "bridge_not_connected", "action"))
     for key in facts.required_env_keys:
         if key not in facts.env_present_keys:

@@ -91,27 +91,12 @@ def test_schema_version_defaults_to_zero_for_existing_settings():
     assert Settings.model_validate(raw).schema_version == 0
 
 
-def test_datafeed_outage_defaults_and_example_are_validated():
-    raw = _base_raw_datafeed(pytest.MonkeyPatch())
-    del raw["datafeed"]["outage"]
-    defaults = Settings.model_validate(raw).datafeed.outage
-    assert defaults.flat_stall_max_sec == 1800
-    assert defaults.ready_confirm_ticks == 3
-    assert defaults.auto_resume_when_flat is True
-    assert load_settings(EXAMPLE).datafeed.outage.auto_resume_when_flat is True
-
-
-def test_datafeed_outage_rejects_zero_ready_confirm_ticks(monkeypatch):
+@pytest.mark.parametrize("outage", [{}, {"flat_stall_max_sec": 1800},
+                                    {"ready_confirm_ticks": 3}, {"auto_resume_when_flat": True}])
+def test_datafeed_outage_settings_are_no_longer_accepted(monkeypatch, outage):
     raw = _base_raw_datafeed(monkeypatch)
-    raw["datafeed"]["outage"] = {"ready_confirm_ticks": 0}
-    with pytest.raises(ValidationError, match="ready_confirm_ticks"):
-        Settings.model_validate(raw)
-
-
-def test_datafeed_outage_rejects_negative_flat_stall_max_sec(monkeypatch):
-    raw = _base_raw_datafeed(monkeypatch)
-    raw["datafeed"]["outage"] = {"flat_stall_max_sec": -1}
-    with pytest.raises(ValidationError, match="flat_stall_max_sec"):
+    raw["datafeed"]["outage"] = outage
+    with pytest.raises(ValidationError, match="outage"):
         Settings.model_validate(raw)
 
 
@@ -1287,10 +1272,10 @@ def test_econ_section_is_optional_and_defaults_to_the_window_rule():
     assert s.econ.signal_capacity_daily_max == 5
 
 
-def test_example_states_the_econ_window_defaults_and_the_schema_is_v8():
+def test_example_states_the_econ_window_defaults_and_the_schema_is_v9():
     import yaml
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 8
+    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 9
     assert raw["econ"] == {"window": {"importance_min": 3, "before_min": 30,
                                       "after_min": 15}}
     s = load_settings(EXAMPLE)

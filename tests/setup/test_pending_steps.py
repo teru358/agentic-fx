@@ -55,7 +55,7 @@ def test_all_pending_conditions_are_derived_from_injected_facts():
         isolation={"admitted": "no", "reason_code": "landlock_abi_too_old"},
         linger={"state": "declined"}, start={"result": "pending"},
     )
-    facts = PendingFacts(record_state="ok", record=record, now=NOW,
+    facts = PendingFacts(record_state="ok", record=record, now=NOW, bridge_observed=False,
                          settings={"improve_backend": "opencode", "llama_swap_verified": False,
                                    "eval_source": "none", "price_source": "yfinance"},
                          env_present_keys=frozenset(), required_env_keys=("DISCORD_WEBHOOK_URL",),
@@ -71,10 +71,12 @@ def test_all_pending_conditions_are_derived_from_injected_facts():
     ]
 
 
-@pytest.mark.parametrize("data_state,expected", [("ready", False), ("degraded", True)])
-def test_a_planned_bridge_is_not_pending_when_the_daemon_is_ready(data_state, expected):
-    steps = pending_steps(PendingFacts(record_state="ok", record=_record(bridge_plan="planned"),
-                                       now=NOW, data_state=data_state))
+@pytest.mark.parametrize("plan,observed,expected", [
+    ("planned", False, True), ("planned", True, False), ("planned", None, False),
+    ("connected", False, False), ("connected", None, False)])
+def test_the_bridge_step_needs_a_plan_and_a_confirmed_absence_of_observations(plan, observed, expected):
+    steps = pending_steps(PendingFacts(record_state="ok", record=_record(bridge_plan=plan),
+                                       now=NOW, bridge_observed=observed))
     assert ("bridge_not_connected" in [step.code for step in steps]) is expected
 
 

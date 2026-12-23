@@ -1201,8 +1201,8 @@ def _stage3_without_bridge(sess: _Session, a: Answers) -> None:
             return
         a.source = "yfinance"
         break
-    sess.say("yfinance は週明けの開場直後に足が来ないことがあり、毎週しばらく取引判断を止めます "
-             "(degraded)。既知の問題です。")
+    sess.say("yfinance は週明けの開場直後に足が来ないことがあり、毎週しばらく取引判断を止めます。"
+             "既知の問題です。")
     if not sess.yesno(f"yfinance に {a.pairs[0]} の価格を 1 回問い合わせて確認します。実行しますか", True):
         a.price = _plain_record("unverified", now_iso, "user_declined_probe")
         return
@@ -2599,9 +2599,8 @@ def _stage14(sess: _Session, settings: Settings) -> None:
         return
     try:
         deployed = sess.deps.deployed_plugins(root, conn, settings)
-        facts = collect_pending_facts(root, settings, conn, deployed_plugins=deployed, outage=None,
-                                      clock=_Clock(sess.now), landlock_available=sess.landlock_ok,
-                                      data_state=None)
+        facts = collect_pending_facts(root, settings, conn, deployed_plugins=deployed,
+                                      clock=_Clock(sess.now), landlock_available=sess.landlock_ok)
         record = read_setup_record(root)
         started = (record.state == "ok" and record.record is not None
                    and record.record.data.get("start", {}).get("result") == "started")

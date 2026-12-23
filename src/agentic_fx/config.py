@@ -224,14 +224,6 @@ class Mt5Settings(SourceToggle):
         return None if url is None else url.get_secret_value()
 
 
-class OutageSettings(_Strict):
-    """価格源の停滞・不通の猶予と自動復帰。建玉があるときの猶予 (600 秒) は設定を持たない。"""
-
-    flat_stall_max_sec: int = Field(default=1800, ge=0)
-    ready_confirm_ticks: int = Field(default=3, ge=1)
-    auto_resume_when_flat: bool = True
-
-
 class DatafeedSettings(_Strict):
     yfinance: SourceToggle
     mt5: Mt5Settings
@@ -246,7 +238,6 @@ class DatafeedSettings(_Strict):
     freshness_max_min: float = Field(gt=0)
     # ソース時刻の遅延・境界丸めを吸収するための暫定猶予秒。
     closed_bar_grace_sec: int = Field(default=30, ge=0)
-    outage: OutageSettings = Field(default_factory=OutageSettings)
     # 換算レート (ConversionRate) の skew 許容 (設計書 §5): ①各脚の鮮度は
     # freshness_max_min で検証済みなのでここでは見ない。②クロス2脚間の
     # 時刻差 ③判断内スナップショット全体 (reference_ts) との時刻差、の

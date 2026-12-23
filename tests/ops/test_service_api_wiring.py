@@ -245,8 +245,7 @@ def test_status_setup_collection_uses_its_readonly_connection(tmp_path, monkeypa
     original_shell = app.conn_shell
     seen = {}
     try:
-        def collect(root, settings, conn, *, deployed_plugins, outage, clock, landlock_available,
-                    data_state):
+        def collect(root, settings, conn, *, deployed_plugins, clock, landlock_available):
             seen["root"] = root
             seen["settings"] = settings
             seen["deployed_plugins"] = deployed_plugins

@@ -203,3 +203,17 @@ def test_retired_tables_flags_and_requests_do_not_block_or_change_recovery(tmp_p
     assert row["resume_requested_at"] == NOW.isoformat()
     assert row["resume_last_result"] is None
     assert row["pending_human_confirmation"] == row["migration_confirmation_pending"] == row["ready_streak"] == 0
+
+
+@pytest.mark.parametrize("status, minutes", [("open", 10), ("not_a_known_status", 10), ("closed", 30)])
+def test_an_order_of_unknown_status_counts_as_exposure(tmp_path, status, minutes):
+    conn, machine = _rig(tmp_path)
+    _open_position(conn, NOW - timedelta(hours=1))
+    conn.execute("UPDATE orders SET status=?", (status,))
+    conn.commit()
+    for minute in range(minutes + 1):
+        assert notices(conn) == []
+        now = NOW + timedelta(minutes=minute)
+        _fresh(conn, now)
+        machine.observe(now, _report(ok=(), failed=(KEY,)))
+    assert notices(conn) == [(1, "stopped", "")]

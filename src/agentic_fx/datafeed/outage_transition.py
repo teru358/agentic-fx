@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from agentic_fx.core import display_time
 from agentic_fx.core.timeutil import as_utc
 from agentic_fx.datafeed import notice_rules
 
@@ -60,8 +61,7 @@ def outage_transition(row: dict, f: Facts) -> tuple[dict, Effects]:
         entered = stamp
     if f.read_error or any(k.problem for k in f.keys):
         if state == "ready":
-            continued = notice_rules.same_stop(ready_since, now)
-            if not continued:
+            if not notice_rules.same_stop(ready_since, now):
                 epoch += 1
                 entered = stamp
                 opened = True
@@ -74,14 +74,14 @@ def outage_transition(row: dict, f: Facts) -> tuple[dict, Effects]:
                                   (k.stalled if reason == "stalled" else k.status == reason))
                     details.append(f"{label}_{reason}={keys}")
             activities.append(("datafeed_stopped",
-                               f"epoch={epoch} continued={continued} " + " ".join(details)))
+                               f"epoch={epoch} continued={not opened} " + " ".join(details)))
         state = "stopped"
         ready_since = None
     elif state == "stopped" and f.healthy:
         state = "ready"
         ready_since = stamp
         recovered = True
-        activities.append(("datafeed_recovered", f"epoch={epoch} stopped_since={entered}"))
+        activities.append(display_time.datafeed_recovered(epoch, entered)[1:])
     if state == "stopped" and not f.stopped_recorded and notice_rules.stop_after_open_minutes(
             entered, now, flat=f.flat):
         notices.append(("stopped", ""))

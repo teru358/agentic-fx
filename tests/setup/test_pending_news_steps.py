@@ -147,7 +147,7 @@ def _db(tmp_path, specs):
 
 def _failing(conn, root=None):
     facts = collect_pending_facts(root or Path("/nonexistent-root"), None, conn, deployed_plugins=(),
-                                  outage=None, clock=Clock(), landlock_available=True, landlock_abi=8)
+                                  clock=Clock(), landlock_available=True, landlock_abi=8)
     return facts.failing_news_sources
 
 
@@ -175,7 +175,7 @@ def test_unreadable_database_gives_no_news_facts_and_keeps_the_rest(tmp_path):
     assert _failing(None) == ()
     conn.execute("DROP TABLE news_sources")
     conn.commit()
-    facts = collect_pending_facts(tmp_path, None, conn, deployed_plugins=(), outage=None, clock=Clock(),
+    facts = collect_pending_facts(tmp_path, None, conn, deployed_plugins=(), clock=Clock(),
                                   landlock_available=True, landlock_abi=8)
     assert facts.failing_news_sources == ()
     assert facts.record_state in {"missing", "ok", "corrupt"}
@@ -222,7 +222,7 @@ def test_offline_status_and_ctl_status_report_the_same_failing_sources(tmp_path)
     ro = connect_observer_readonly(root / "data" / "agentic.db")
     try:
         offline, bad = status_module._pending(root, "free", None, ro)
-        facts = collect_pending_facts(root, None, ro, deployed_plugins=(), outage=None, clock=Clock(),
+        facts = collect_pending_facts(root, None, ro, deployed_plugins=(), clock=Clock(),
                                       landlock_available=True, landlock_abi=8)
     finally:
         ro.close()

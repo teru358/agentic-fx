@@ -357,7 +357,7 @@ config/settings.yaml を読めません (通常ファイルで UTF-8 のもの�
   価格源 [既定: 1]: 
   ```
 
-  `1` を選ぶと「yfinance は週明けの開場直後に足が来ないことがあり、毎週しばらく取引判断を止めます (degraded)。既知の問題です。」と表示され、`yfinance に USDJPY の価格を 1 回問い合わせて確認します。実行しますか [Y/n] ` を尋ねます。`y` で成功なら `yfinance OK`、失敗なら「yfinance の確認に失敗しました (…)。後で再確認できます。」で、どちらでも先へ進みます。`n` で断ると未確認 (`user_declined_probe`) で記録します。`2` (Twelve Data) は `.env` と環境のどちらにも `TWELVEDATA_API_KEY` が無いと選び直しになります (値はここでは入力しません)。
+  `1` を選ぶと「yfinance は週明けの開場直後に足が来ないことがあり、毎週しばらく取引判断を止めます。既知の問題です。」と表示され、`yfinance に USDJPY の価格を 1 回問い合わせて確認します。実行しますか [Y/n] ` を尋ねます。`y` で成功なら `yfinance OK`、失敗なら「yfinance の確認に失敗しました (…)。後で再確認できます。」で、どちらでも先へ進みます。`n` で断ると未確認 (`user_declined_probe`) で記録します。`2` (Twelve Data) は `.env` と環境のどちらにも `TWELVEDATA_API_KEY` が無いと選び直しになります (値はここでは入力しません)。
 - **1 (bridge は動いている)** を選ぶと `bridge の URL [http://localhost:8812]: `、`bridge 側で API キーを設定しましたか (1 はい / 2 いいえ / 3 分からない) [既定: 3]: ` の順に尋ね、成功なら `MT5 bridge OK: USDJPY (bridge の時刻 <時刻>)`。失敗すると理由を表示し、`[r] 再試行 / [2] 『使う予定・未準備』として進む / [u] URL を入れ直す: ` を尋ねます。
 - **2 (使う予定)** は bridge の配置手順 (7 項目) を表示し、`bridge の URL …` を尋ねて、今接続を試すかを尋ねます (既定: 試さない)。
 
@@ -852,7 +852,7 @@ Claude CLI を PATH から外した状態 (`bin_not_found`)、またはログイ
 - 完了後の期待:
   - `data/state/setup.json` に `llm_trade` / `llm_improve` の `reason_code` として `bin_not_found` または `credentials_missing` が残る。
   - 段 13 で `afx check の warning (unit は置きます): …` が出て、unit は置かれる (warning だけなら起動を妨げない)。
-  - 起動後は取引判断が止まった degraded で、段 14 の `未完の手順:` に「取引判断の LLM の LLM は未確認です (<理由>)」のような行が出る。同じ内容が `afx ctl status` の末尾にも出る。
+  - 起動後は取引判断が止まった状態で、段 14 の `未完の手順:` に「取引判断の LLM の LLM は未確認です (<理由>)」のような行が出る。同じ内容が `afx ctl status` の末尾にも出る。
   - 未完の手順を解消するには、「2. 前提: CLI の導入」を済ませてから `uv run afx init` を再実行する。
 - 台本: `tests/acceptance/scripts/cli-missing.json`。
 

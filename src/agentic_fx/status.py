@@ -427,7 +427,7 @@ def _pending(root: Path, instance: str, settings: Any | None,
         if settings is not None and conn is not None and plugins_dir.is_dir():
             deployed = tuple(plugin_loader.approved_plugins(
                 conn, plugins_dir, settings=settings).inventory.metas)
-        facts = collect_pending_facts(root, settings, conn, deployed_plugins=deployed, outage=None,
+        facts = collect_pending_facts(root, settings, conn, deployed_plugins=deployed,
                                       clock=SystemClock(), service_active=False if instance == "free" else None)
         return tuple(render_pending_step(step) for step in pending_steps(facts, for_status=True)), False
     except Exception:  # noqa: BLE001 - optional facts must not suppress status

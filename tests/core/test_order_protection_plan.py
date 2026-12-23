@@ -115,6 +115,17 @@ def test_late_plan_excludes_bar_ending_after_deadline():
                      deadline=D, fill_bar_time=None) == Close("sl", 99, D - M, "bar")
 
 
+def test_late_plan_never_uses_the_bar_that_crosses_the_deadline():
+    assert plan_late(LONG, [bar(D, 100, 100, 98)], width=M, spread=0, first=D - M,
+                     applied_through=D, deadline=D, fill_bar_time=None) is None
+
+
+def test_late_plan_takes_the_earliest_bar_whatever_the_order_of_arrival():
+    bars = [bar(D + M, 104, 104, 100), bar(D, 100, 100, 98)]
+    assert plan_late(LONG, bars, width=M, spread=0, first=D, applied_through=D + M,
+                     deadline=None, fill_bar_time=None) == Close("sl", 99.0, D, "bar")
+
+
 @pytest.mark.parametrize("at, expected", [(D - M, None), (D, "tp"), (D + M, None)])
 def test_late_plan_has_inclusive_first_and_watermark_edges(at, expected):
     bars = [bar(at, 104, 104, 100)]

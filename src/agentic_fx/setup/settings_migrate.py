@@ -11,8 +11,8 @@ from agentic_fx.config import find_duplicate_keys, load_settings_text
 from agentic_fx.setup.settings_edit import EditResult
 
 
-CURRENT_SCHEMA_VERSION = 8
-_SCHEMA_LINE = "schema_version: 8  # [init] settings の版。`afx init` が移行する\n"
+CURRENT_SCHEMA_VERSION = 9
+_SCHEMA_LINE = "schema_version: 9  # [init] settings の版。`afx init` が移行する\n"
 _V1_SCHEMA_LINE = "schema_version: 1  # settings の版。`afx init` が移行する\n"
 
 
@@ -56,7 +56,10 @@ _RETIRED_V7_PATHS = (
     ("improve", "indicator_duplicate_mode"), ("improve", "baseline_gate"),
 )
 _RETIRED_V8_PATHS = (("improve", "archive_max_missions"),)
-_ALL_RETIRED_PATHS = _RETIRED_V7_PATHS + _RETIRED_V8_PATHS
+_OUTAGE_PATH = ("datafeed", "outage")
+_RETIRED_V9_PATHS = tuple(_OUTAGE_PATH + (name,) for name in
+                          ("flat_stall_max_sec", "ready_confirm_ticks", "auto_resume_when_flat"))
+_ALL_RETIRED_PATHS = _RETIRED_V7_PATHS + _RETIRED_V8_PATHS + _RETIRED_V9_PATHS
 
 
 def _map_entry(node: yaml.Node | None, name: str):
@@ -137,6 +140,15 @@ def _entry_edit(text: str, parent: yaml.MappingNode, key: yaml.Node, value: yaml
     return head_start, end
 
 
+def _empties_outage(raw: dict, paths: tuple) -> bool:
+    """``paths`` を消すと ``datafeed.outage`` が空になるか。model は空の ``outage`` も受け付けないので
+    見出しごと消す。"""
+    datafeed = raw.get("datafeed")
+    outage = datafeed.get("outage") if isinstance(datafeed, dict) else None
+    retired = {path[-1] for path in paths if path[:-1] == _OUTAGE_PATH}
+    return bool(retired) and isinstance(outage, dict) and set(outage) <= retired
+
+
 def _expected_projection(raw: dict, paths: tuple = _RETIRED_V7_PATHS) -> dict:
     """Apply the retired-path removal to parsed data; the meaning the text edit must keep."""
     out = copy.deepcopy(raw)
@@ -148,6 +160,8 @@ def _expected_projection(raw: dict, paths: tuple = _RETIRED_V7_PATHS) -> dict:
             node.pop(path[-1], None)
     if out.get("news") == {} and isinstance(raw.get("news"), dict) and raw["news"]:
         del out["news"]
+    if _empties_outage(raw, paths):
+        del out["datafeed"]["outage"]
     return out
 
 
@@ -181,7 +195,34 @@ def _remove_retired_paths(text: str, paths: tuple = _RETIRED_V7_PATHS) -> EditRe
         return _failure("news.cleanup_hours を削除できません。他の news 設定があるため手で編集してください。")
     # (parent mapping, key, value, children deleted) per entry to delete.
     targets: list[tuple[yaml.MappingNode, yaml.Node, yaml.Node]] = []
-    for path in paths:
+    edits: list[tuple[int, int, str]] = []
+    emptied: set[int] = set()
+    leaf_paths = paths
+    dropped_headings: list[yaml.Node] = []
+    if _empties_outage(raw, paths):
+        datafeed_node = _map_entry(root, "datafeed")[1]
+        key, value = _map_entry(datafeed_node, "outage")
+        if value.flow_style and value.start_mark.line != value.end_mark.line:
+            return _failure("outage が複数行の flow 形 ({ ... }) のため削除できません。手で編集してください。")
+        if value.flow_style or not value.value:
+            targets.append((datafeed_node, key, value))
+            leaf_paths = tuple(path for path in paths if path[:-1] != _OUTAGE_PATH)
+        else:
+            # 子の行は 1 つずつ消し、見出しは別に消す (中の利用者のコメント行を残すため)。
+            colon = text.index(":", key.end_mark.index)
+            line_end = _line_end(text, colon)
+            head_start = _line_start(text, key.start_mark.index)
+            rest = text[colon + 1:line_end].strip()
+            if text[head_start:key.start_mark.index].strip(" \t") or (rest and not rest.startswith("#")):
+                return _failure("outage の削除範囲を安全に特定できません。手で編集してください。")
+            if rest:
+                after = colon + 1 + len(text[colon + 1:line_end]) - len(text[colon + 1:line_end].lstrip(" \t"))
+                edits.append((key.start_mark.index, after, ""))
+            else:
+                edits.append((head_start, line_end, ""))
+            emptied.add(id(value))
+            dropped_headings.append(datafeed_node)
+    for path in leaf_paths:
         parent = root
         for part in path[:-1]:
             entry = _map_entry(parent, part)
@@ -194,7 +235,6 @@ def _remove_retired_paths(text: str, paths: tuple = _RETIRED_V7_PATHS) -> EditRe
             targets.append((root, top[0], top[1]))
         else:
             targets.append((parent, entry[0], entry[1]))
-    edits: list[tuple[int, int, str]] = []
     removed: dict[int, int] = {}
     for parent, key, value in targets:
         if parent.flow_style and parent.start_mark.line != parent.end_mark.line:
@@ -205,6 +245,8 @@ def _remove_retired_paths(text: str, paths: tuple = _RETIRED_V7_PATHS) -> EditRe
             return _failure(f"{key.value} の削除範囲を安全に特定できません。手で編集してください。")
         edits.append((span[0], span[1], ""))
         removed[id(parent)] = removed.get(id(parent), 0) + 1
+    for parent in dropped_headings:
+        removed[id(parent)] = removed.get(id(parent), 0) + 1
     # A block section left with no entry stays as an empty mapping, not null.
     owners = {id(value): (k, value) for _, k, value in _all_entries(root)}
     for parent, count in removed.items():
@@ -212,7 +254,7 @@ def _remove_retired_paths(text: str, paths: tuple = _RETIRED_V7_PATHS) -> EditRe
         node = owner[1] if owner else None
         if node is None or node.flow_style or count != len(node.value):
             continue
-        if id(node) in {id(v) for _, _, v in targets}:
+        if id(node) in emptied or id(node) in {id(v) for _, _, v in targets}:
             continue
         colon = text.find(":", owner[0].end_mark.index)
         edits.append((colon + 1, colon + 1, " {}"))
@@ -516,10 +558,31 @@ def _migrate_seven_to_eight(text: str, validate: Callable[[str], object] = load_
     expected["schema_version"] = 8
     if yaml.safe_load(updated) != expected:
         return _failure("移行で廃止キー以外の値が変わるため中止しました。手で編集してください。")
-    try:
-        validate(updated)
-    except Exception as error:
-        return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
+    # 版 8 の文書は、次の段が廃止キーを外す前の現行 model では検証できない。
+    return EditResult(ok=True, text=updated)
+
+
+_VERSION_EIGHT_LINE = re.compile(r"(schema_version:[ \t]*)8(([ \t]+#.*)?\r?\n?)")
+
+
+def _migrate_eight_to_nine(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
+    """``datafeed.outage`` を消して版 9 にする (停止からの再開に設定が要らなくなった)。
+    変えるのは消す行・空になった見出し・版の行だけ。"""
+    projected = _remove_retired_paths(text, _RETIRED_V9_PATHS)
+    if not projected.ok or projected.text is None:
+        return projected
+    lines = projected.text.splitlines(keepends=True)
+    marker = next((i for i, line in enumerate(lines) if _VERSION_EIGHT_LINE.fullmatch(line)), None)
+    if marker is None:
+        return _failure("schema_version: 8 の行を見つけられません。手で編集してください。")
+    lines[marker], count = _VERSION_EIGHT_LINE.subn(r"\g<1>9\g<2>", lines[marker], count=1)
+    if count != 1:
+        return _failure("schema_version: 8 の行を書き換えられませんでした。手で編集してください。")
+    updated = "".join(lines)
+    expected = _expected_projection(yaml.safe_load(text) or {}, _RETIRED_V9_PATHS)
+    expected["schema_version"] = 9
+    if yaml.safe_load(updated) != expected:
+        return _failure("移行で廃止キー以外の値が変わるため中止しました。手で編集してください。")
     return EditResult(ok=True, text=updated)
 
 
@@ -555,6 +618,8 @@ def migrate(text: str, validate: Callable[[str], object] = load_settings_text) -
             result = _migrate_six_to_seven(text, validate)
         elif version == 7:
             result = _migrate_seven_to_eight(text, validate)
+        elif version == 8:
+            result = _migrate_eight_to_nine(text, validate)
         else:
             return _failure("この settings の移行経路がありません。手で編集してください。")
         if not result.ok or result.text is None:

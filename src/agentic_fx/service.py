@@ -2370,8 +2370,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                     conn, plugins_dir, settings=settings).inventory.metas
                 facts = collect_pending_facts(
                     root, settings, conn, deployed_plugins=deployed,
-                    outage=outage, clock=clock, landlock_available=landlock_ok,
-                    data_state=data_state)
+                    clock=clock, landlock_available=landlock_ok)
                 setup = _serialize_status_setup(facts)
             except Exception as exc:  # noqa: BLE001 — optional setup guidance must not break status
                 _log.warning("status setup facts unavailable: %s", type(exc).__name__)
@@ -2548,7 +2547,7 @@ def _splash_setup_section(app: App) -> str:
     try:
         setup_steps = pending_steps(collect_pending_facts(
             app.root, app.settings, app.conn_shell,
-            deployed_plugins=app.approved_plugins, outage=app.outage, clock=app.clock))
+            deployed_plugins=app.approved_plugins, clock=app.clock))
         if not setup_steps:
             return ""
         shown = "\n".join(f"- {render_pending_step(step)}" for step in setup_steps[:3])

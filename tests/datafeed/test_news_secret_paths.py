@@ -150,7 +150,7 @@ def world(tmp_path, monkeypatch):
 
 
 def _status_text(conn):
-    facts = collect_pending_facts(Path("/nonexistent-root"), None, conn, deployed_plugins=(), outage=None, clock=SystemClock(),
+    facts = collect_pending_facts(Path("/nonexistent-root"), None, conn, deployed_plugins=(), clock=SystemClock(),
                                   landlock_available=True, landlock_abi=8, service_active=True)
     facts = dataclasses.replace(facts, record_state="ok", record=None)
     steps = pending_steps(facts, for_status=True)

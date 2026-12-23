@@ -84,8 +84,8 @@ def test_entry_init_migrates_v6_settings_only_without_running_setup(tmp_path, mo
     monkeypatch.setattr(Settings, "model_validate", classmethod(capture))
     assert entry.main(["init"]) == 0, io.text
     io.assert_consumed()
-    assert seen_versions and set(seen_versions) == {8}
-    assert yaml.safe_load(settings_path.read_text())["schema_version"] == 8
+    assert seen_versions and set(seen_versions) == {9}
+    assert yaml.safe_load(settings_path.read_text())["schema_version"] == 9
     assert list((root / "config").glob("settings.yaml.bak-*"))
     assert not (root / "data/agentic.db").exists()
     assert not setup_marker_present(root)

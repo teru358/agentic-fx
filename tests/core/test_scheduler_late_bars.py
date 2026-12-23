@@ -151,6 +151,37 @@ def test_pair_with_more_bars_keeps_its_late_bars(tmp_path, monkeypatch):
     assert w.late() == []
 
 
+def test_a_fill_that_could_not_be_recovered_keeps_the_late_bars_of_its_pair(tmp_path, monkeypatch):
+    from agentic_fx.core import transitions
+    w = LateWorld(tmp_path)
+    oid = w.missing()
+    w.conn.execute("UPDATE orders SET status='protection_pending' WHERE id=?", (oid,))
+    w.conn.commit()
+    w.arrive(bar())
+
+    def broken(*_a, **_kw):
+        raise RuntimeError("transition failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(transitions, "transition", broken)
+        w.tick(T + 6 * M)
+    assert w.late() and w.executor.protection_behind
+    assert order_uncertainties.list_since(w.conn, T) == []
+    w.tick(T + 7 * M)
+    assert closed(w.row(oid)) == ("closed", "sl", pytest.approx(147.0 - HALF))
+    assert w.late() == []
+
+
+def test_a_close_without_a_known_result_keeps_the_late_bars_and_stops_new_risk(tmp_path, monkeypatch):
+    from agentic_fx.core.contracts import OrderStatus
+    w = LateWorld(tmp_path)
+    w.missing()
+    w.arrive(bar())
+    monkeypatch.setattr(w.executor, "close_order", lambda *_a, **_kw: OrderStatus.CLOSE_UNKNOWN)
+    w.tick(T + 6 * M)
+    assert w.late() and w.executor.protection_behind
+
+
 def test_late_bars_are_consumed_while_market_is_closed(tmp_path):
     from datetime import datetime, timezone
     friday = datetime(2026, 12, 4, 21, 55, tzinfo=timezone.utc)

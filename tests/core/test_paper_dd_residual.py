@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentic_fx.core import accounting, paper_dd
+from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx.core.paper_dd import (
     DDPolicy, HEALTH_FAILED, HEALTH_OK, REASON_TRANSACTION_RESIDUAL)
 from agentic_fx.service import _scheduler_tick_body
@@ -170,7 +171,7 @@ def _service_app(env, clock_now):
         clock=SimpleNamespace(now=lambda: clock_now[0]), outage=None,
         ingest=_FakeIngest(env.conn), core_lock=env.lock,
         executor=env.executor, scheduler=env.sched, activity=env.sched.activity,
-        conn_core=env.conn)
+        conn_core=env.conn, failure_reports=FailureBackoff())
 
 
 def test_residual_stops_service_ingest_commit_before_the_scheduler_tick(

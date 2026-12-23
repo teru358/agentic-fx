@@ -92,7 +92,7 @@ def test_recovery_sets_ready_since_without_announcing_immediately():
                                 facts(flat=False, noticed=True))
     assert nxt["ready_since"] == NOW.isoformat()
     assert eff.notices == ()
-    assert eff.activities == (("datafeed_recovered", f"epoch=5 stopped_since={NOW.isoformat()}"),)
+    assert eff.activities == (("datafeed_recovered", f"epoch=5 stopped_since={NOW:%Y-%m-%dT%H:%M:%SZ}"),)
 
 
 def test_stop_activity_separates_one_minute_and_upper_reasons():

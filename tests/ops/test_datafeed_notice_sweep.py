@@ -539,6 +539,15 @@ def test_uncertainty_notices_have_a_per_sweep_limit(rig, monkeypatch):
     assert len(_events(rig.conn, "late_bar")) == 4
 
 
+def test_an_uncertainty_already_noticed_when_the_write_begins_is_not_repeated(rig, monkeypatch):
+    from agentic_fx.store import order_uncertainties
+    _uncertain(rig.conn, 17)
+    _sweep(rig)
+    monkeypatch.setattr(order_uncertainties, "pending_notices", lambda _conn: [17])   # 一覧は書込みの前に読んだ値
+    _sweep(rig)
+    assert _events(rig.conn, "late_bar") == [("uncertain", 17)]
+
+
 def test_datafeed_notice_failure_does_not_skip_uncertainty_notices(rig, monkeypatch):
     _uncertain(rig.conn, 23)
 

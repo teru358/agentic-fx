@@ -1,5 +1,5 @@
 from agentic_fx.setup.pending_facts import collect_pending_facts
-from agentic_fx.store import plugin_switch_journal
+from agentic_fx.store import outage_facts, plugin_switch_journal
 from agentic_fx.store.db import connect_readonly
 from tests.test_service_app import NOW, _init
 from tests.ops.test_service_api_wiring import _app
@@ -10,7 +10,7 @@ def test_collection_accepts_none_settings_and_connection_without_sql(tmp_path):
         def now(self):
             return NOW
 
-    facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), outage=None, clock=Clock(),
+    facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), clock=Clock(),
                                   service_active=None)
     assert facts.settings is None
     assert facts.history_counts == {}
@@ -26,7 +26,7 @@ def test_collection_preserves_explicit_service_active_values(tmp_path):
             return NOW
 
     for value in (True, False, None):
-        facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), outage=None, clock=Clock(),
+        facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), clock=Clock(),
                                       service_active=value)
         assert facts.service_active is value
 
@@ -51,7 +51,7 @@ def test_collection_limits_history_pairs_and_journal_ids(tmp_path, caplog, monke
         try:
             facts = collect_pending_facts(
                 tmp_path, app.settings, conn, deployed_plugins=app.approved_plugins,
-                outage=app.outage, clock=app.clock)
+                clock=app.clock)
         finally:
             conn.close()
         history_queries = [sql for sql in statements if "ohlcv_history" in sql]
@@ -74,7 +74,7 @@ def test_supplied_landlock_availability_is_used_without_probing(tmp_path, monkey
         try:
             facts = collect_pending_facts(
                 tmp_path, app.settings, conn, deployed_plugins=app.approved_plugins,
-                outage=app.outage, clock=app.clock, landlock_available=False)
+                clock=app.clock, landlock_available=False)
         finally:
             conn.close()
         assert facts.landlock_available is False
@@ -93,7 +93,7 @@ def test_a_failing_landlock_probe_is_unknown_not_unavailable(tmp_path, monkeypat
         conn = connect_readonly(tmp_path / "data" / "agentic.db")
         try:
             facts = collect_pending_facts(tmp_path, app.settings, conn, deployed_plugins=(),
-                                          outage=app.outage, clock=app.clock)
+                                          clock=app.clock)
         finally:
             conn.close()
         assert facts.landlock_available is None
@@ -111,7 +111,7 @@ def test_env_key_presence_combines_dotenv_and_process_environment(tmp_path, monk
         conn = connect_readonly(tmp_path / "data" / "agentic.db")
         try:
             facts = collect_pending_facts(tmp_path, app.settings, conn, deployed_plugins=(),
-                                          outage=app.outage, clock=app.clock)
+                                          clock=app.clock)
         finally:
             conn.close()
         assert facts.env_present_keys == frozenset({"MT5_BRIDGE_API_KEY"})
@@ -120,7 +120,7 @@ def test_env_key_presence_combines_dotenv_and_process_environment(tmp_path, monk
         conn = connect_readonly(tmp_path / "data" / "agentic.db")
         try:
             facts = collect_pending_facts(tmp_path, app.settings, conn, deployed_plugins=(),
-                                          outage=app.outage, clock=app.clock)
+                                          clock=app.clock)
         finally:
             conn.close()
         assert facts.env_present_keys == frozenset()
@@ -129,9 +129,47 @@ def test_env_key_presence_combines_dotenv_and_process_environment(tmp_path, monk
         conn = connect_readonly(tmp_path / "data" / "agentic.db")
         try:
             facts = collect_pending_facts(tmp_path, app.settings, conn, deployed_plugins=(),
-                                          outage=app.outage, clock=app.clock)
+                                          clock=app.clock)
         finally:
             conn.close()
         assert facts.env_present_keys == frozenset({"MT5_BRIDGE_API_KEY"})
     finally:
         app.close()
+
+
+class _Clock:
+    def now(self):
+        return NOW
+
+
+def _observed(tmp_path, conn):
+    return collect_pending_facts(tmp_path, None, conn, deployed_plugins=(), clock=_Clock()).bridge_observed
+
+
+def test_bridge_observation_is_read_from_the_one_minute_watermarks(tmp_path):
+    _init(tmp_path)
+    app = _app(tmp_path)
+    try:
+        conn = app.conn_shell
+        assert _observed(tmp_path, conn) is False
+
+        def save(interval, mark, source="mt5-live"):
+            with conn:
+                outage_facts.save_key_facts(conn, "USDJPY", interval, source, observed_through=mark,
+                                            stall_start=None, last_attempt_ok=False, now=NOW)
+
+        save("1m", None)
+        save("1h", NOW)
+        save("1m", NOW, "yfinance")   # 切り替える前の取得元の観測
+        assert _observed(tmp_path, conn) is False
+        save("1m", NOW)
+        assert _observed(tmp_path, conn) is True
+        with conn:
+            conn.execute("DROP TABLE datafeed_outage_key_facts")
+        assert _observed(tmp_path, conn) is None
+    finally:
+        app.close()
+
+
+def test_bridge_observation_without_a_connection_is_unknown(tmp_path):
+    assert _observed(tmp_path, None) is None

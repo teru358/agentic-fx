@@ -10,7 +10,7 @@ from agentic_fx.store.setup_record import (
 
 BASE = {
     "version": 1, "completed_at": "2026-12-12T00:00:00+00:00", "mode": "interactive",
-    "settings_schema_version": 8,
+    "settings_schema_version": 9,
     "price": {"result": "ok"}, "llm_trade": {"result": "ok"}, "llm_improve": {"result": "ok"},
     "bridge_plan": "unused", "history": {"source": "yfinance"}, "indicators": {"installed": 0},
     "api": {"enabled": True, "result": "unchecked"}, "ops": {},

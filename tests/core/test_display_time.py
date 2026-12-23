@@ -466,6 +466,8 @@ SAMPLES = {
     ("NEWS", "econ_fetch_skipped"): lambda: BUILDERS[("NEWS", "econ_fetch_skipped")](T0),
     ("NEWS", "news_source_skipped"):
         lambda: BUILDERS[("NEWS", "news_source_skipped")]("src: 先方の指示により ", T0),
+    ("SYSTEM", "datafeed_recovered"):
+        lambda: BUILDERS[("SYSTEM", "datafeed_recovered")](3, T0.isoformat()),
     ("SYSTEM", "datafeed_restricted"):
         lambda: BUILDERS[("SYSTEM", "datafeed_restricted")](3, {"EURUSD"}, T0, T0 + timedelta(hours=2)),
     ("SYSTEM", "late_bar_protection_contact"):
@@ -483,6 +485,7 @@ def test_builder_table_is_exactly_the_documented_set():
     assert set(BUILDERS) == {
         ("NEWS", "news_fetch_skipped"), ("NEWS", "econ_fetch_skipped"),
         ("NEWS", "news_source_skipped"), ("SYSTEM", "datafeed_restricted"),
+        ("SYSTEM", "datafeed_recovered"),
         ("SYSTEM", "late_bar_protection_contact"), ("SYSTEM", "late_bar_contact_unknown"),
         ("SYSTEM", "time_rule_cutover"), ("SYSTEM", "kill_switch_reset")}
     assert set(SAMPLES) == set(BUILDERS)
@@ -508,6 +511,8 @@ def test_builder_bodies():
         "前回の取得から間もないので次回は 2026-11-06T10:30:00Z"
     assert SAMPLES[("NEWS", "news_source_skipped")]()[2] == \
         "src: 先方の指示により 2026-11-06T10:30:00Z まで待つ"
+    assert SAMPLES[("SYSTEM", "datafeed_recovered")]()[2] == \
+        "epoch=3 stopped_since=2026-11-06T10:30:00Z"
     assert SAMPLES[("SYSTEM", "datafeed_restricted")]()[2] == \
         "epoch=3 stalled=['EURUSD'] expected=2026-11-06T10:30:00Z deadline=2026-11-06T12:30:00Z"
     assert SAMPLES[("SYSTEM", "late_bar_protection_contact")]()[2] == \

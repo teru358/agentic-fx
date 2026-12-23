@@ -180,6 +180,13 @@ def test_an_unresolved_order_has_no_end():
     assert found(order("close_unknown"), bar(T - M)) == []
 
 
+@pytest.mark.parametrize("at, seen", [
+    (T - M, False), (T - M / 2, True), (CLOSE - M, True), (CLOSE, False)])
+def test_an_unjudgeable_order_counts_only_the_bars_of_its_lifetime(at, seen):
+    row = order(direction="sideways", closed_at=CLOSE.isoformat())
+    assert found(row, bar(at)) == ([("unknown", at)] if seen else [])
+
+
 def test_a_reversed_lifetime_is_unknown_rather_than_out_of_range():
     row = order("closed", closed_at=(T - 5 * M).isoformat())
     assert found(row, bar(T + 90 * M)) == [("unknown", T + 90 * M)]

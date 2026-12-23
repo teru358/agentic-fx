@@ -357,7 +357,7 @@ def _write_pending_setup(root):
 @pytest.mark.parametrize("value,present", [(True, False), (False, True), (None, True)])
 def test_start_pending_depends_on_service_active(tmp_path, value, present):
     _write_pending_setup(tmp_path)
-    facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), outage=None, clock=_Clock(),
+    facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), clock=_Clock(),
                                   service_active=value)
     assert facts.service_active is value
     steps = pending_steps(facts, for_status=True)
@@ -369,7 +369,7 @@ def test_start_pending_depends_on_service_active(tmp_path, value, present):
 
 def test_service_active_defaults_to_true_when_omitted(tmp_path):
     _write_pending_setup(tmp_path)
-    facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), outage=None, clock=_Clock())
+    facts = collect_pending_facts(tmp_path, None, None, deployed_plugins=(), clock=_Clock())
     assert facts.service_active is True
     assert not [s for s in pending_steps(facts, for_status=True) if s.code == "start_pending"]
 
@@ -393,7 +393,7 @@ def test_settings_none_drops_history_and_env_facts_even_with_a_connection(tmp_pa
     statements = []
     conn.set_trace_callback(statements.append)
     try:
-        facts = collect_pending_facts(tmp_path, None, conn, deployed_plugins=(), outage=None, clock=_Clock())
+        facts = collect_pending_facts(tmp_path, None, conn, deployed_plugins=(), clock=_Clock())
     finally:
         conn.close()
     assert facts.settings is None
@@ -408,7 +408,7 @@ def test_conn_none_drops_history_and_approvals_with_settings_present(tmp_path):
     from tests.status_support import REPO
 
     settings = load_settings_text((REPO / "config" / "settings.yaml.example").read_text(encoding="utf-8"))
-    facts = collect_pending_facts(tmp_path, settings, None, deployed_plugins=(), outage=None, clock=_Clock())
+    facts = collect_pending_facts(tmp_path, settings, None, deployed_plugins=(), clock=_Clock())
     assert facts.settings is settings
     assert facts.history_counts == {}
     assert facts.approval_ids == ()

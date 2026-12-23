@@ -358,6 +358,13 @@ def news_source_skipped(prefix: str, until: object) -> Built:
                   lambda: f"{prefix}{utc_token(until)} まで待つ")
 
 
+def datafeed_recovered(epoch: object, stopped_since: object) -> Built:
+    return _build(
+        "SYSTEM", "datafeed_recovered",
+        lambda: f"epoch={epoch} stopped_since={utc_token(stopped_since)}")
+
+
+# 次の 3 つを書く側はもう無い。保存済みの行の時刻を換算するために残す。
 def datafeed_restricted(epoch: object, stalled: Iterable[object],
                         expected: object, deadline: object) -> Built:
     return _build(
@@ -401,6 +408,7 @@ BUILDERS: dict[tuple[str, str], Callable[..., Built]] = {
     ("NEWS", "news_fetch_skipped"): news_fetch_skipped,
     ("NEWS", "econ_fetch_skipped"): econ_fetch_skipped,
     ("NEWS", "news_source_skipped"): news_source_skipped,
+    ("SYSTEM", "datafeed_recovered"): datafeed_recovered,
     ("SYSTEM", "datafeed_restricted"): datafeed_restricted,
     ("SYSTEM", "late_bar_protection_contact"): late_bar_protection_contact,
     ("SYSTEM", "late_bar_contact_unknown"): late_bar_contact_unknown,
