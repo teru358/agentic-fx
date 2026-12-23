@@ -298,3 +298,30 @@ def test_the_callers_uncommitted_writes_are_neither_committed_nor_rolled_back_by
     assert machine._own_transaction_left_open is False
     conn.rollback()
     assert _count_caller_rows(conn) == 0
+
+
+def test_a_failed_rollback_blocks_commits_by_the_other_users_of_the_connection(tmp_path, monkeypatch):
+    from agentic_fx.store.db import connect, init_db
+    from tests.core.test_paper_dd_residual import FailingRollbackConn
+    path = tmp_path / "guarded.db"
+    init_db(connect(path))
+    conn = sqlite3.connect(path, factory=FailingRollbackConn)
+    conn.row_factory = sqlite3.Row
+    _, machine = _rig(tmp_path)
+    machine.conn = conn
+    _fresh(conn, NOW)
+
+    def broken(*_a, **_kw):
+        conn.execute("UPDATE datafeed_outage_state SET epoch=epoch+1")
+        raise RuntimeError("write failed")
+
+    conn.fail_rollback = True
+    monkeypatch.setattr(machine, "_save_state", broken)
+    with pytest.raises(RuntimeError, match="write failed"):
+        machine.observe(NOW, _report())
+    assert conn.in_transaction and conn.commit_blocked
+    with pytest.raises(sqlite3.OperationalError):
+        conn.commit()
+    conn.fail_rollback = False
+    conn.rollback()
+    conn.close()

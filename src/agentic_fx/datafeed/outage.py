@@ -13,6 +13,7 @@ from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx.core.timeutil import as_utc
 from agentic_fx.datafeed import notice_rules, outage_transition
 from agentic_fx.store import ohlcv, orders, outage_facts
+from agentic_fx.store.db import rollback_or_block
 
 DATA_STATES = ("ready", "stopped")
 NOTICE_STATES = ("stopped", "resumed")
@@ -181,6 +182,9 @@ class OutageStateMachine:
             # rollback が失敗すれば例外で抜ける (印は残り、次の tick でまた試す)。
             if self.conn.in_transaction:
                 self.conn.rollback()
+                unblock = getattr(self.conn, "unblock_commit", None)
+                if unblock is not None:
+                    unblock()
             self._own_transaction_left_open = False
         if self.conn.in_transaction:
             raise RuntimeError(
@@ -196,11 +200,9 @@ class OutageStateMachine:
                 result = self._observe_open(now, report, self._load_row())
             self.conn.commit()
         except BaseException:
-            if self.conn.in_transaction:
-                try:
-                    self.conn.rollback()
-                except Exception:
-                    self._own_transaction_left_open = True
+            # 戻せなければ接続に commit を拒否させ、同じ接続の後続の処理に途中の観測を確定させない
+            rollback_or_block(self.conn)
+            self._own_transaction_left_open = self.conn.in_transaction
             raise
         return result
 
@@ -432,11 +434,7 @@ class OutageStateMachine:
             return True
         except Exception:  # noqa: BLE001 - 通知の記録の失敗で状態更新を止めない
             log.warning("datafeed_notice_deferred")
-            try:
-                if self.conn.in_transaction:
-                    self.conn.rollback()
-            except Exception:  # noqa: BLE001
-                log.warning("datafeed_notice_deferred")
+            rollback_or_block(self.conn)
             return False
 
     def _retry_pending_notices(self) -> None:
