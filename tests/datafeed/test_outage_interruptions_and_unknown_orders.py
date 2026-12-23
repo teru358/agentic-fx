@@ -24,7 +24,7 @@ def _restart(conn, **kw):
 
 # ---- 観測の中断: 保存した停滞の起点が無い ready ----------------------------------
 
-def test_a_ready_stop_of_forty_minutes_with_a_position_is_checked_and_stops_on_the_bulk_arrival(
+def test_a_ready_interruption_with_a_position_stops_on_elapsed_time_without_contacts(
         tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "ready", observed=_at(10, 0), updated=_at(10, 1), epoch=3)
@@ -33,7 +33,7 @@ def test_a_ready_stop_of_forty_minutes_with_a_position_is_checked_and_stops_on_t
     restarted = _restart(conn)
     assert restarted.observe(_at(10, 42), _ok()) == "degraded"
     assert _row(conn)["epoch"] == 4
-    assert [c[1] for c in _contacts(conn)] == [oid]
+    assert _contacts(conn) == []
 
 
 def test_a_flat_ready_stop_past_the_configured_limit_stops_without_a_human_wait(tmp_path):
@@ -71,16 +71,17 @@ def test_flat_interruption_boundary_evaluates_the_old_stall(tmp_path, seconds, o
 
 # ---- 読めない注文は SQL の絞込みで落とさない ------------------------------------
 
-def test_an_unknown_status_order_with_an_old_update_time_is_still_checked(tmp_path):
+def test_an_unknown_status_order_keeps_the_stop_without_contact_checks(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", observed=_at(10, 0), updated=_at(10, 41))
-    oid = _order(conn, status="some_new_status", created=_at(10, 0) - timedelta(days=10))
+    _order(conn, status="some_new_status", created=_at(10, 0) - timedelta(days=10))
     _bars(conn, _at(10, 1), _at(10, 40))
     machine.observe(_at(10, 42), _ok())
-    assert {(c[1], c[3]) for c in _contacts(conn)} == {(oid, "unknown")}
+    assert _contacts(conn) == []
+    assert machine.state == "degraded"
 
 
-def test_an_order_with_an_unreadable_time_is_still_checked(tmp_path):
+def test_an_order_with_an_unreadable_time_adds_no_contact_reference(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", observed=_at(10, 0), updated=_at(10, 41))
     oid = _order(conn, status="closed", created=_at(10, 0) - timedelta(days=10),
@@ -89,7 +90,8 @@ def test_an_order_with_an_unreadable_time_is_still_checked(tmp_path):
     conn.commit()
     _bars(conn, _at(10, 1), _at(10, 40))
     machine.observe(_at(10, 42), _ok())
-    assert {(c[1], c[3]) for c in _contacts(conn)} == {(oid, "unknown")}
+    assert _contacts(conn) == []
+    assert machine.state == "degraded"
 
 
 # ---- Q と期限超過の同時成立 -------------------------------------------------------

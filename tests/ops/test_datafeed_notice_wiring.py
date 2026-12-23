@@ -21,3 +21,19 @@ def test_the_per_tick_sweep_reaches_the_datafeed_sweep(tmp_path):
     app.ops.emit_pending_notices = MagicMock()
     service_mod._sweep_improve_notices(app)
     app.ops.emit_pending_notices.assert_called_once()
+
+
+def test_scheduler_reads_unconsumed_late_bars_from_the_outage_source(tmp_path):
+    from datetime import timedelta
+    from agentic_fx.core.contracts import Bar
+    from agentic_fx.store import outage_facts
+    from tests.test_service_app import NOW
+    _init(tmp_path)
+    app = _app(tmp_path)
+    try:
+        late = Bar("USDJPY", "1m", NOW - timedelta(minutes=3), 100, 100, 98, 99, 1)
+        outage_facts.add_late_bars(app.conn_core, [late], app.outage.storage_source, detected_at=NOW)
+        app.conn_core.commit()
+        assert list(app.scheduler.protection._late("USDJPY")) == [late]
+    finally:
+        app.close()

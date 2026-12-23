@@ -10,10 +10,7 @@
 停止で、復旧は自動 (flat・自動復帰が有効・接触待ちなしで、水位が進む健全 tick が続いたとき) か、人間が
 明示コマンドで要求してその要求が次の観測 tick で判定・消費される。
 
-停止中 (non-ready) に届いた足と、穴への後着足は、生存期間が重なる注文の保護価格・指値に触れたかを
-検査する (接触の真偽だけで、約定・決済・損益は書き換えない)。接触・不明は人の確認待ちにし、
-確認 (ack) があるまで自動では戻さない。`backfilling` への自動復旧・SL/TP replay は別モジュールで扱う
-対象で、ここには含まない。
+後着足の判定・消費は scheduler の注文保護が行う。
 """
 from __future__ import annotations
 
@@ -28,7 +25,7 @@ from agentic_fx.core.contracts import OrderStatus
 from agentic_fx.core.executor import _EXPOSURE
 from agentic_fx.core import market_hours
 from agentic_fx.core.timeutil import as_utc
-from agentic_fx.datafeed import notice_rules, outage_inspect, outage_transition
+from agentic_fx.datafeed import notice_rules, outage_transition
 from agentic_fx.datafeed.guidance_text import UNKNOWN_COUNT
 from agentic_fx.store import ohlcv, orders, outage_facts
 
@@ -46,10 +43,6 @@ log = logging.getLogger(__name__)
 _PENDING_NOTICE_LIMIT = 64
 # 前回の observe からの開場時間がこれを超えたら観測が途切れたとみなす (scheduler の 2 tick 分)
 _INTERRUPTION_SEC = 120
-
-
-def _no_spread(pair: str) -> float:
-    return 0.0
 
 
 _KNOWN_STATUSES = tuple(status.value for status in OrderStatus)
@@ -218,8 +211,7 @@ class OutageStateMachine:
                  ready_confirm_ticks: int = 3,
                  auto_resume_when_flat: bool = True,
                  flat_stall_max_sec: int = 1800,
-                 startup_recovery: bool = False,
-                 spread_fn=None) -> None:
+                 startup_recovery: bool = False) -> None:
         self.conn = conn
         self.hard_keys = frozenset(hard_keys)
         self.interval_widths = dict(interval_widths)
@@ -229,8 +221,6 @@ class OutageStateMachine:
         self.ready_confirm_ticks = ready_confirm_ticks
         self.auto_resume_when_flat = auto_resume_when_flat
         self.flat_stall_max_sec = flat_stall_max_sec
-        # 接触検査の spread (価格単位)。構築後に scheduler の値へ差し替えられる
-        self.spread_fn = spread_fn if spread_fn is not None else _no_spread
         # ingest と組んで動く構成だけ真。最初の開場 observe が commit するまで、新規リスク・
         # 指値約定・自動復帰・要求の消費を待たせ、保存済みの停止は保存した水位の後から検査する
         self._startup_recovery = startup_recovery
@@ -628,24 +618,6 @@ class OutageStateMachine:
                 elif gap_break and kf.observed_through is not None:
                     # 観測が規定を超えて途切れた間の停滞は、保存した水位の次の確認時刻から数える
                     old_starts.append(self._expected(key[1], kf.observed_through))
-        late_found: list = []
-        late_keys: list = []
-        n_first: list = []
-        n_latest: list = []
-        if not read_error:
-            try:
-                late_found, late_keys = outage_inspect.late_bar_findings(
-                    self.conn, self.storage_source, self.spread_fn)
-                if row["state"] != "ready" or interrupted:
-                    ranges = {key[0]: (key_facts[key].observed_through, watermarks[key])
-                              for key in self.hard_keys
-                              if key[1] == "1m" and key in key_facts
-                              and watermarks.get(key) is not None}
-                    n_first, n_latest = outage_inspect.new_bar_findings(
-                        self.conn, self.storage_source, ranges, self.spread_fn, now)
-            except Exception:  # noqa: BLE001 — 検査できなかった足は消費せず、gate を閉じる
-                log.warning("datafeed_contact_check_unreadable")
-                read_error, late_found, late_keys, n_first, n_latest = True, [], [], [], []
         migration_pending = bool(row.get("migration_confirmation_pending"))
         if (not read_error and self._startup_recovery and self._first_observe
                 and row["state"] != "ready"
@@ -663,8 +635,8 @@ class OutageStateMachine:
             now=now, flat=flat, keys=tuple(views), healthy=healthy, advanced=advanced,
             old_stall_starts=tuple(old_starts), read_error=read_error,
             contact_wait=bool(contacts_now), migration_pending=migration_pending,
-            late_contacts=tuple(late_found), n_contacts=tuple(n_first),
-            n_latest_contacts=tuple(n_latest), noticed=noticed,
+            late_contacts=(), n_contacts=(),
+            n_latest_contacts=(), noticed=noticed,
             auto_resume=self.auto_resume_when_flat,
             ready_confirm_ticks=self.ready_confirm_ticks,
             flat_stall_max_sec=self.flat_stall_max_sec, problem_streak=problem_streak)
@@ -680,12 +652,6 @@ class OutageStateMachine:
         self.conn.execute(
             "UPDATE datafeed_outage_state SET migration_confirmation_pending=? WHERE id=1",
             (int(migration_pending),))
-        for item in effects.new_contacts:
-            outage_facts.add_contact(
-                self.conn, epoch=epoch, order_id=item.order_id, pair=item.pair,
-                bar_time=item.bar_time, kind=item.kind, detected_at=now)
-        if late_keys:
-            outage_facts.delete_late_bars(self.conn, self.storage_source, late_keys)
         self._save_facts(now, watermarks, stall_starts, attempt_ok,
                          auto_healthy=healthy, manual_healthy=not unconfirmed,
                          keep_watermarks=read_error)

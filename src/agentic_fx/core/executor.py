@@ -1098,12 +1098,11 @@ class Executor:
         now = self.clock.now()
         spec = self.spec_fn(row["pair"])
         if record is None:
-            transitions.transition(self.conn, row["id"], S.CLOSING, now,
-                                   close_reason=reason)
-        else:
-            transitions.transition_with_record(
-                self.conn, row["id"], [(S.CLOSING, {"close_reason": reason})], now,
-                record=record)
+            record = {"close_price": price, "close_price_at": now,
+                      "close_reason": reason, "close_basis": None}
+        transitions.transition_with_record(
+            self.conn, row["id"], [(S.CLOSING, {"close_reason": reason})], now,
+            record=record)
         try:
             br = self.broker.close(row, price, reason)
         except Exception as e:  # noqa: BLE001 — 結果不明として扱う (codex 2)
@@ -1170,8 +1169,10 @@ class Executor:
                 f"pair={snapshot.pair!r}) does not match row "
                 f"(id={row['id']}, pair={row['pair']!r})")
         now = self.clock.now()
-        transitions.transition(self.conn, row["id"], S.CLOSING, now,
-                               close_reason=reason)
+        transitions.transition_with_record(
+            self.conn, row["id"], [(S.CLOSING, {"close_reason": reason})], now,
+            record={"close_price": snapshot.price, "close_price_at": snapshot.captured_at or now,
+                    "close_reason": reason, "close_basis": None})
         try:
             br = self.broker.close(row, snapshot.price, reason)
         except Exception as e:  # noqa: BLE001

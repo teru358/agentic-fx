@@ -487,3 +487,73 @@ def test_permanently_failing_records_at_the_head_never_block_the_later_ones_acro
     rig.env.wall.advance(hours=2)                        # 再試行の時刻が来ればまた試す
     _sweep(rig)
     assert sorted(_events(rig.conn)) == [("stopped", g) for g in (1, 2, 3, 4)]
+
+
+def _uncertain(conn, oid):
+    from agentic_fx.core.contracts import Bar
+    from agentic_fx.core.late_bars import Difference
+    from agentic_fx.store import orders, order_uncertainties
+    created = orders.insert(conn, pair="USDJPY", direction="long", entry_type="market", horizon="swing",
+                            status="closed", now=FLOOR)
+    conn.execute("UPDATE orders SET id=? WHERE id=?", (oid, created))
+    b = Bar("USDJPY", "1m", FLOOR, 100, 101, 98, 99, 1)
+    order_uncertainties.add(conn, [Difference(oid, "USDJPY", b, "sl", 101, FLOOR)],
+                            "mt5-live", detected_at=FLOOR)
+    conn.commit()
+
+
+@pytest.mark.parametrize("where", ["event", "link", "after_commit"])
+def test_uncertainty_notice_restarts_without_duplicates(rig, monkeypatch, where):
+    from agentic_fx.store import order_uncertainties
+    _uncertain(rig.conn, 17)
+    service = rig.service
+    original_insert = service.events.insert
+    original_mark = order_uncertainties.mark_noticed
+
+    def broken_insert(code, ref, fields, **kw):
+        event_id = original_insert(code, ref, fields, **kw)
+        if fields.get("guard_kind") == "late_bar":
+            raise RuntimeError("event insert interrupted")
+        return event_id
+
+    def broken_mark(conn, *args):
+        original_mark(conn, *args)
+        if where == "after_commit":
+            conn.commit()
+        raise RuntimeError("notice link interrupted")
+
+    with monkeypatch.context() as m:
+        if where == "event":
+            m.setattr(service.events, "insert", broken_insert)
+        else:
+            m.setattr(order_uncertainties, "mark_noticed", broken_mark)
+        _sweep(rig)
+    assert len(_events(rig.conn, "late_bar")) == (1 if where == "after_commit" else 0)
+    assert order_uncertainties.pending_notices(rig.conn) == ([] if where == "after_commit" else [17])
+    again = rig.env.service(datafeed_notices=True)
+    again.emit_pending_notices(improve_enabled=False)
+    again.emit_pending_notices(improve_enabled=False)
+    assert _events(rig.conn, "late_bar") == [("uncertain", 17)]
+    assert order_uncertainties.pending_notices(rig.conn) == []
+
+
+def test_uncertainty_notices_have_a_per_sweep_limit(rig, monkeypatch):
+    from agentic_fx.ops import order_uncertainty_notices
+    for oid in range(1, 5):
+        _uncertain(rig.conn, oid)
+    monkeypatch.setattr(order_uncertainty_notices, "BATCH_LIMIT", 2)
+    _sweep(rig)
+    assert len(_events(rig.conn, "late_bar")) == 2
+    _sweep(rig)
+    assert len(_events(rig.conn, "late_bar")) == 4
+
+
+def test_datafeed_notice_failure_does_not_skip_uncertainty_notices(rig, monkeypatch):
+    _uncertain(rig.conn, 23)
+
+    def broken():
+        raise RuntimeError("datafeed notices failed")
+
+    monkeypatch.setattr(rig.service, "_datafeed_notices_in_lane", broken)
+    _sweep(rig)
+    assert _events(rig.conn, "late_bar") == [("uncertain", 23)]

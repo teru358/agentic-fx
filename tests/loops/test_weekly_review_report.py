@@ -223,3 +223,29 @@ def test_a_symlinked_report_dir_is_refused(conn, tmp_path):
         rep.ensure_report(conn, "2027-01-29", reports_dir=base / "weekly-review",
                           anchor=tmp_path)
     assert list(target.iterdir()) == []
+
+
+def test_uncertain_orders_in_the_week_are_listed_and_an_empty_week_has_no_section(conn):
+    from agentic_fx.core.contracts import Bar
+    from agentic_fx.core.late_bars import Difference
+    from agentic_fx.store import order_protection, order_uncertainties, orders
+    store.commit_week(conn, week(), [], [])
+    assert "結果が不確実な注文" not in rep.render_report(conn, "2027-01-29")
+    at = END - timedelta(days=2)
+    oid = orders.insert(conn, pair="USDJPY", direction="long", entry_type="market",
+                        horizon="swing", status="closed", now=at, closed_at=at.isoformat())
+    other = orders.insert(conn, pair="GBPJPY", direction="long", entry_type="market",
+                          horizon="day", status="closed", now=at, closed_at=at.isoformat())
+    b = Bar("USDJPY", "1m", at - timedelta(days=10), 100, 101, 98, 99, 1)
+    order_uncertainties.add(conn, [Difference(oid, "USDJPY", b, "sl", 101, at)],
+                            "mt5-live", detected_at=at)
+    order_uncertainties.add(conn, [Difference(other, "GBPJPY", b, "tp", 101, END)],
+                            "mt5-live", detected_at=END)
+    conn.commit()
+    order_protection.advance(conn, other, now=at, close_price_at=at, close_basis="live_quote",
+                             close_reason="day_rollover")
+    text = rep.render_report(conn, "2027-01-29")
+    assert "結果が不確実な注文" in text
+    assert f"#{oid} USDJPY" in text and b.ts.isoformat() in text and "損切り" in text
+    assert f"#{other} GBPJPY" in text and at.isoformat() in text and "期限の決済価格" in text
+    assert "利確" not in text

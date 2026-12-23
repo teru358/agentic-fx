@@ -187,3 +187,41 @@ def test_late_fn_none_keeps_the_existing_watermark_read(w):
                               rollover_fn=lambda at, _now: market_hours.next_rollover(at),
                               late_fn=None)
     assert reader.held(row, D) == old
+
+
+@pytest.mark.parametrize("status,basis,price_at,expected", [
+    ("closed", "bar", D - 2 * M, ["sl"]),
+    ("closing", None, D - 2 * M, ["sl"]),
+    ("closed", "bar", D - 3 * M, []),
+    ("closed", None, D - 3 * M, []),
+    ("closed", "live_quote", D + 2 * M, ["deadline"]),
+    ("closed", "late_bar", D + 2 * M, ["deadline"]),
+])
+def test_late_differences_reads_the_persisted_fill_and_close(w, status, basis, price_at, expected):
+    row = w.order(at=D - 5 * M)
+    w.conn.execute("UPDATE orders SET status=?,closed_at=?,close_price=101 WHERE id=?",
+                   (status, (D + 5 * M).isoformat(), row["id"]))
+    order_protection.advance(w.conn, row["id"], now=D + 5 * M,
+                             filled_effective_at=D - 5 * M, applied_through=D - M,
+                             close_price_at=price_at, close_price=101,
+                             close_reason="day_rollover", close_basis=basis)
+    at = D if basis in ("late_bar", "live_quote") else D - 3 * M
+    late = Bar("USDJPY", "1m", at, 100, 100, 98, 99, 1)
+    w.reader._late = lambda pair: [late]
+    differences = w.reader.late_differences(orders.get(w.conn, row["id"]), D + 6 * M)
+    assert [d.kind for d in differences] == expected
+    if differences:
+        assert (differences[0].decided_price, differences[0].decided_at) == (101, price_at)
+
+
+def test_late_differences_uses_persisted_limit_fill_and_expiry(w):
+    row = w.order(at=D - 10 * M, entry_type="limit", status="pending_fill")
+    w.conn.execute("UPDATE orders SET expires_at=? WHERE id=?", ((D - 3 * M).isoformat(), row["id"]))
+    order_protection.advance(w.conn, row["id"], now=D, applied_through=D - 2 * M)
+    late = Bar("USDJPY", "1m", D - 4 * M, 100, 101, 99.5, 100, 1)
+    w.reader._late = lambda pair: [late]
+    assert [d.kind for d in w.reader.late_differences(orders.get(w.conn, row["id"]), D)] == ["limit"]
+    w.conn.execute("UPDATE orders SET status='open',filled_at=? WHERE id=?", (D.isoformat(), row["id"]))
+    order_protection.advance(w.conn, row["id"], now=D, filled_effective_at=D - 4 * M,
+                             fill_bar_time=D - 5 * M)
+    assert w.reader.late_differences(orders.get(w.conn, row["id"]), D) == []

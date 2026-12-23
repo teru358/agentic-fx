@@ -63,7 +63,7 @@ _RESUME_NO_ACK_NEEDED = ("未処理の足がある建玉は現在ありません
                          + RESUME + ")。判定は次の開場中の tick です")
 
 
-# 接触・不明の種別の表示語 (core.protection_contact の KINDS と同じ集合)
+# 過去の接触・不明の記録を表示する語。
 _CONTACT_KIND_TEXT = {
     "sl": "損切り価格に接触",
     "tp": "利確価格に接触",

@@ -1,4 +1,4 @@
-"""最新の 1 本だけを読む形にした読取り (`db_latest_1m_bar`・`db_healthcheck`・停止中の足の接触検査) が、
+"""最新の 1 本だけを読む形にした読取り (`db_latest_1m_bar`・`db_healthcheck`) が、
 全件を読んで最後を使う従来の形と同じ結果を返すことを、同じ入力で比べる。"""
 from __future__ import annotations
 
@@ -9,11 +9,9 @@ import pytest
 
 from agentic_fx.config import load_settings as _build_app_settings
 from agentic_fx.core.contracts import Bar
-from agentic_fx.datafeed import outage_inspect
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.service import build_app
 from agentic_fx.store import ohlcv
-from tests.datafeed.test_outage_observe_inspect import PAIR, SRC, _at, _bar, _bars, _order, _rig
 from tests.test_service_app import _init, _settle_startup
 
 UTC = timezone.utc
@@ -122,47 +120,3 @@ def test_the_newest_hourly_bar_decides_when_older_ones_are_stale(app):
     _put(app, [_bar_at(NOW - timedelta(days=5), "1h"), _bar_at(NOW - timedelta(hours=2), "1h"),
                _bar_at(NOW - timedelta(days=3), "1h")])
     assert _healthy(app) is True is _old_healthy(app.conn_core, "yfinance", NOW)
-
-
-# ---- 停止中の足の接触検査 ------------------------------------------------------
-
-
-def _findings(conn, lower, upper, *, old):
-    real = ohlcv.load_cache_bars
-    if old:
-        def without_floor(c, pair, interval, *, source, since=None, until=None):
-            return real(c, pair, interval, source=source, until=until)
-        ohlcv.load_cache_bars = without_floor
-    try:
-        first, latest = outage_inspect.new_bar_findings(
-            conn, SRC, {PAIR: (lower, upper)}, lambda _pair: 0.0, _at(10, 30))
-    finally:
-        ohlcv.load_cache_bars = real
-    key = lambda f: (f.order_id, f.bar_time, f.kind)  # noqa: E731
-    return sorted(map(key, first)), sorted(map(key, latest))
-
-
-@pytest.mark.parametrize("touch,lower", [
-    (_at(9, 55), _at(9, 50)),       # 水位の後の足
-    (_at(9, 50), _at(9, 50)),       # 水位ちょうどの足は除く
-    (_at(9, 40), _at(9, 50)),       # 水位より前の足は読まない
-    (_at(9, 55), None),             # 水位なし
-])
-def test_the_contact_inspection_reads_the_same_bars_with_a_floor(tmp_path, touch, lower):
-    conn, _machine = _rig(tmp_path)
-    _order(conn, status="open", stop_loss=100.0, created=_at(9, 0))
-    _bars(conn, _at(9, 30), _at(10, 10), touch=touch)
-    ohlcv.upsert_cache_bars(conn, [Bar(PAIR, "1m", touch, 50.0, 60.0, 40.0, 55.0, 1)],
-                            source="twelvedata")
-    conn.commit()
-    new = _findings(conn, lower, _at(10, 10), old=False)
-    assert new == _findings(conn, lower, _at(10, 10), old=True)
-    if lower is not None and touch <= lower:
-        assert new == ([], [])
-    else:
-        assert new != ([], [])
-
-
-def test_the_contact_inspection_without_bars_is_empty(tmp_path):
-    conn, _machine = _rig(tmp_path)
-    assert _findings(conn, _at(9, 50), _at(10, 10), old=False) == ([], [])

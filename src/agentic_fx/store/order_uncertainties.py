@@ -8,6 +8,10 @@ from typing import Sequence
 from agentic_fx.core.late_bars import Difference
 
 
+KIND_TEXT = {"sl": "損切り", "tp": "利確", "both": "損切り・利確の両方",
+             "deadline": "期限の決済価格", "limit": "指値の約定の可能性", "unknown": "判定不能"}
+
+
 def _iso(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("times must be timezone-aware")
@@ -47,3 +51,33 @@ def pending_notices(conn: sqlite3.Connection) -> list[int]:
 def mark_noticed(conn: sqlite3.Connection, order_id: int, event_id: int) -> None:
     conn.execute("UPDATE order_uncertainty_notices SET event_id=? WHERE order_id=?",
                  (event_id, order_id))
+
+
+def _results_query(since: datetime, until: datetime | None) -> tuple[str, list[str]]:
+    lower = _iso(since)
+    uncertainty_period = "u.detected_at>=?"
+    close_period = "o.closed_at>=?"
+    values = [lower]
+    if until is not None:
+        uncertainty_period += " AND u.detected_at<?"
+        close_period += " AND o.closed_at<?"
+        values.append(_iso(until))
+    query = (
+        "SELECT u.order_id,o.pair,u.bar_time,u.kind FROM order_uncertainties u "
+        "JOIN orders o ON o.id=u.order_id WHERE " + uncertainty_period +
+        " UNION SELECT o.id AS order_id,o.pair,p.close_price_at AS bar_time,"
+        "CASE WHEN p.close_reason IN ('sl','tp') THEN p.close_reason ELSE 'deadline' END AS kind "
+        "FROM orders o JOIN order_protection p ON p.order_id=o.id "
+        "WHERE o.status='closed' AND p.close_basis IN ('late_bar','live_quote') AND " + close_period)
+    return query, values * 2
+
+
+def count_since(conn: sqlite3.Connection, since: datetime) -> int:
+    query, values = _results_query(since, None)
+    return conn.execute("SELECT COUNT(DISTINCT order_id) FROM (" + query + ")", values).fetchone()[0]
+
+
+def results_between(conn: sqlite3.Connection, since: datetime, until: datetime) -> list[dict]:
+    query, values = _results_query(since, until)
+    return [dict(row) for row in conn.execute(
+        query + " ORDER BY order_id,bar_time,kind", values).fetchall()]

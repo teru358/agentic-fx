@@ -69,7 +69,7 @@ class Env:
                  econ_fn=None, rate_fn=None, seed_cron_bar=True,
                  state_fn=None, signal_due_fn=None, on_signal_maintenance=None,
                  dd_policy=DDPolicy.LATCH, health_verified=True,
-                 conn_factory=None):
+                 conn_factory=None, late_bars_fn=None):
         from agentic_fx.core.notifier import Notifier
         self.conn = (connect(tmp_path / "t.db") if conn_factory is None
                      else connect(tmp_path / "t.db", factory=conn_factory))
@@ -116,7 +116,7 @@ class Env:
             paper_dd_health=self.health,
             conn=self.conn, executor=self.executor, settings=SETTINGS,
             state_store=self.state, activity=ActivityLog(tmp_path / "a.log"),
-            bars_fn=lambda p: self.bars.get(p),
+            bars_fn=lambda p: self.bars.get(p), late_bars_fn=late_bars_fn,
             on_trade_mission=self._trade, on_news_cycle=self._news,
             on_econ_cycle=self._econ,
             **sched_kwargs)

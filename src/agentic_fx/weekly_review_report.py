@@ -6,10 +6,12 @@ from __future__ import annotations
 import re
 import sqlite3
 from pathlib import Path
+from datetime import datetime, timedelta
 
 from agentic_fx.loops import econ_signal_report as econ
 from agentic_fx.plugin.loader import is_canonical_plugin_name
 from agentic_fx.store import weekly_review as store
+from agentic_fx.store import order_uncertainties
 
 REPORT_DIR_NAME = "weekly-review"
 _PART_NAME = re.compile(r"\.weekly-review-.+\.part\Z")
@@ -137,6 +139,13 @@ def render_report(conn: sqlite3.Connection, label: str) -> str | None:
              f"- 評価時刻: {week['evaluated_at'] or '–'}",
              f"- 確定状態: {_STATUS[week['status']]}",
              f"- 評価状態: {_EVALUATION[week['evaluation']]}", "", _NOTE]
+    end = datetime.fromisoformat(week["window_end"])
+    uncertain = order_uncertainties.results_between(conn, end - timedelta(days=7), end)
+    if uncertain:
+        lines += ["", "## 結果が不確実な注文"]
+        for row in uncertain:
+            kind = order_uncertainties.KIND_TEXT[row["kind"]]
+            lines.append(f"- #{row['order_id']} {row['pair']}: 足 {row['bar_time'] or '不明'} / {kind}")
     if week["status"] == store.STATUS_ABORTED:
         lines += ["", "確定できないまま集計の期間 (窓終端から 14 日) を過ぎたため打切りにしました "
                   "(期間超過)。この週の集計・判定・棚卸しはありません。"]

@@ -469,3 +469,36 @@ def test_a_discretionary_close_passes_when_nothing_is_due_or_while_waiting_for_t
     w.now = D + M
     assert w.llm_close(oid)["result"] == "closed"
     assert closed(w.row(oid)) == ("closed", "llm_close", 148.4)
+
+
+@pytest.mark.parametrize("how", ["snapshot", "direct", "snapshot_without_time"])
+def test_discretionary_close_interrupted_in_closing_retries_the_stored_price(w, how):
+    from dataclasses import replace
+    oid = w.held()
+    w.now = T + M
+    snapshot = w.executor.gather_close_snapshot(w.row(oid))
+    if how == "snapshot_without_time":
+        snapshot = replace(snapshot, captured_at=None)
+    w.now = T + 2 * M
+
+    class Crash(BaseException):
+        pass
+
+    def crash(*_a):
+        raise Crash
+
+    real = w.executor.broker.close
+    w.executor.broker.close = crash
+    with pytest.raises(Crash):
+        if how == "direct":
+            w.executor.close_order(w.row(oid), 148.49, "kill_switch")
+        else:
+            w.executor.close_order_from_snapshot(w.row(oid), snapshot, "llm_close")
+    mark = w.mark(oid)
+    assert mark is not None
+    assert (mark["close_price"], mark["close_price_at"], mark["close_basis"]) == (
+        148.49, T + M if how == "snapshot" else T + 2 * M, None)
+    w.executor.broker.close = real
+    w.executor.quote_fn = lambda p: Quote(p, 145, 146, T + 3 * M, "t")
+    w.tick(T + 3 * M)
+    assert closed(w.row(oid)) == ("closed", "kill_switch" if how == "direct" else "llm_close", 148.49)

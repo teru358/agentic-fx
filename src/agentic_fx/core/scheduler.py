@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from agentic_fx.activity import ActivityLog, Category
@@ -32,8 +32,9 @@ from agentic_fx.core.protection_reader import BarsFrom, Look, ProtectionReader
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
 from agentic_fx.store import (
-    alert_state, cron_cursor, econ_events, fetch_attempts, ohlcv, order_protection, orders)
-from agentic_fx.store.db import cumulative_cut_warning, read_cut_totals
+    alert_state, cron_cursor, econ_events, fetch_attempts, ohlcv, order_protection,
+    order_uncertainties, orders, outage_facts)
+from agentic_fx.store.db import cumulative_cut_warning, read_cut_totals, rollback_or_block
 from agentic_fx.store.state import StateStore
 
 _log = logging.getLogger("agentic_fx.scheduler")
@@ -104,6 +105,7 @@ class Scheduler:
                  stop_event: threading.Event | None = None,
                  bar_freshness: timedelta = _BAR_FRESHNESS,
                  bars_from_fn: BarsFrom | None = None,
+                 late_bars_fn: Callable[[], Sequence[Bar]] | None = None,
                  bar_width: timedelta = _ONE_MINUTE,
                  live_quote_close: bool = True,
                  state_fn: Callable[[], str] = _always_ready,
@@ -172,10 +174,17 @@ class Scheduler:
         # 期限の足が届かないとき、実際の気配で決済するか (気配の無い再生では False)
         self.live_quote_close = live_quote_close
         # 範囲で足を読めない構成 (最新の 1 本だけを返す provider) では、取り逃しは戻らない
+        self._late_bars_fn = late_bars_fn
+        self._late_snapshot: dict[str, list[Bar]] | None = None
+        self._late_read_error: Exception | None = None
+        self._in_tick = False
+        self._late_errors: dict[str, tuple[type, str]] = {}
+        self._late_held_back: set[str] = set()
         self.protection = ProtectionReader(
             conn=conn, bars_from_fn=bars_from_fn or self._latest_bar_only,
             spread_fn=lambda pair: self._spread_for(pair), width=bar_width,
-            rollover_fn=self._day_close_rollover)
+            rollover_fn=self._day_close_rollover,
+            late_fn=self._late_for if late_bars_fn is not None else None)
         executor.protection = self.protection
         # 指値の約定を許し始めた tick。これ以後に始まる足だけが約定できる
         self._fills_open_since: datetime | None = None
@@ -285,7 +294,15 @@ class Scheduler:
         例外経路の保護により、未捕捉例外で tick が抜ける場合でも hooks は
         確実に実行される (プラン 8 レビュー修正 F1)。
         """
-        return self._tick_body(now)
+        self._in_tick = True
+        self._late_snapshot = None
+        self._late_read_error = None
+        try:
+            return self._tick_body(now)
+        finally:
+            self._in_tick = False
+            self._late_snapshot = None
+            self._late_read_error = None
 
     def _tick_body(self, now: datetime) -> list[Callable[[], None]]:
         pending: list[Callable[[], None]] = []
@@ -1407,7 +1424,7 @@ class Scheduler:
             self._retry_close(row, now)
 
     def _retry_price(self, row: dict) -> float:
-        """決済の開始と同時に保存した価格。無ければ (裁量の決済) いまの気配。"""
+        """決済の開始と同時に保存した価格。旧い記録に無ければ、いまの気配。"""
         mark = order_protection.get(self.conn, row["id"])
         if mark is not None and mark["close_price"] is not None:
             return mark["close_price"]
@@ -1870,12 +1887,113 @@ class Scheduler:
         口座 snapshot の有無・data の停止・約定の可否に関わらず必ず行う (資金保護)。
         追いつかない注文が残れば、新規のリスクを止める印を立てる。
         """
+        if self._residual():
+            self.executor.protection_behind = True
+            return False
         caught_up = self._recover_fills(now)
+        self._late_held_back = {
+            row["pair"] for row in orders.list_by_status(self.conn, S.PROTECTION_PENDING)
+            if row["filled_at"]}
         for row in orders.list_by_status(self.conn, S.OPEN):
-            caught_up = self._protect(row, now) and caught_up
+            protected = self._protect(row, now)
+            if not protected:
+                self._late_held_back.add(row["pair"])
+            caught_up = protected and caught_up
             if self._residual():
                 break
+        if not self._settle_late_bars(now):
+            self.executor.protection_behind = True
+            return False
         return caught_up
+
+    def _late_bars(self) -> dict[str, list[Bar]]:
+        if self._in_tick and self._late_snapshot is not None:
+            return self._late_snapshot
+        if self._in_tick and self._late_read_error is not None:
+            raise self._late_read_error
+        grouped: dict[str, list[Bar]] = {}
+        try:
+            for bar in self._late_bars_fn() if self._late_bars_fn is not None else ():
+                if bar.interval == "1m":
+                    grouped.setdefault(bar.symbol, []).append(bar)
+        except Exception as exc:
+            if self._in_tick:
+                self._late_read_error = exc
+            raise
+        if self._in_tick:
+            self._late_snapshot = grouped
+        return grouped
+
+    def _late_for(self, pair: str) -> Sequence[Bar]:
+        """読めない間も、届いている足による保護は続ける (後着足は消費せずに残る)。"""
+        try:
+            return self._late_bars().get(pair, ())
+        except Exception as exc:  # noqa: BLE001
+            self._late_error("*", exc)
+            return ()
+
+    def _late_error(self, pair: str, exc: Exception) -> None:
+        text = safe_error_text(exc)
+        failure = (type(exc), text)
+        if self._late_errors.get(pair) == failure:
+            return
+        self._late_errors[pair] = failure
+        try:
+            self.activity.write(Category.TRADE, "late_bar_settle_error",
+                                f"{pair}: {text} — 後着足を残して次 tick 再試行", ref_id=pair)
+        except Exception:
+            _log.warning("late bar settle error activity failed: %s", pair)
+
+    def _settle_late_bars(self, now: datetime) -> bool:
+        """食い違いを記録して後着足を消費する。後着足を読めなければ False。"""
+        if self._residual() or self._late_bars_fn is None:
+            return True
+        try:
+            grouped = self._late_bars()
+        except Exception as exc:
+            self._late_error("*", exc)
+            return False
+        self._late_errors = {pair: error for pair, error in self._late_errors.items()
+                             if pair in grouped}
+        source = self._storage_source()
+        for pair, bars in grouped.items():
+            if self._residual():
+                return True
+            if pair in self._late_held_back:
+                continue
+            try:
+                overlapping = orders.list_overlapping(
+                    self.conn, [pair], min(b.ts for b in bars),
+                    max(b.ts for b in bars) + self.protection.width)
+                differences = [d for row in overlapping
+                               for d in self.protection.late_differences(row, now)]
+                try:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                    order_uncertainties.add(self.conn, differences, source, detected_at=now)
+                    outage_facts.delete_late_bars(
+                        self.conn, source, [(b.symbol, b.interval, b.ts) for b in bars])
+                    self.conn.commit()
+                except BaseException:
+                    rollback_or_block(self.conn)
+                    raise
+            except Exception as exc:
+                self._late_error(pair, exc)
+                continue
+            self._late_errors.pop(pair, None)
+            for difference in differences:
+                kind = order_uncertainties.KIND_TEXT[difference.kind]
+                at = (bar_label(difference.decided_at)
+                      if difference.decided_at is not None else "不明")
+                try:
+                    self.activity.write(
+                        Category.TRADE, "late_bar_uncertain",
+                        f"#{difference.order_id} {pair}: 足 {bar_label(difference.bar.ts)} "
+                        f"{kind} — 保存済みの決済 価格 {difference.decided_price}、時刻 {at}",
+                        ref_id=str(difference.order_id))
+                except Exception as exc:
+                    _log.warning("late bar activity failed #%s: %s",
+                                 difference.order_id, safe_error_text(exc))
+        return True
 
     def _recover_fills(self, now: datetime) -> bool:
         """約定の途中で落ちた注文を保有中に進める。約定は済んでいるので、保護に載せる。"""
@@ -1901,8 +2019,11 @@ class Scheduler:
         try:
             look = self.protection.held(row, now)
             if look.plan.action is not None:
-                self._close_by_rule(row, look, look.plan.action, now)
-                return True
+                status = self._close_by_rule(row, look, look.plan.action, now)
+                if status is S.CLOSED:
+                    return True
+                self.executor.protection_behind = True
+                return False
             if look.progress:
                 order_protection.advance(self.conn, row["id"], now=now, **look.progress)
             if not look.more:
@@ -1923,7 +2044,7 @@ class Scheduler:
         self.executor.protection_behind = True
         return False
 
-    def _close_by_rule(self, row: dict, look: Look, close: Close, now: datetime) -> None:
+    def _close_by_rule(self, row: dict, look: Look, close: Close, now: datetime) -> S:
         """規則で決まった価格で決済する。証拠は決済の開始と同時に確定する。"""
         status = self.executor.close_order(row, close.price, reason=close.reason, record={
             **look.progress, "deadline_at": look.deadline, "close_price_at": close.price_at,
@@ -1937,7 +2058,7 @@ class Scheduler:
         elif delay >= self.protection.width + _LATE_CLOSE:
             note = "過ぎた足の判定で決済した"
         else:
-            return
+            return status
         if status is not S.CLOSED:
             note += " (決済の結果は未確定)"
         self.activity.write(
@@ -1945,6 +2066,7 @@ class Scheduler:
             f"#{row['id']} {row['pair']} {close.reason}: {note} "
             f"(価格の時刻 {bar_label(close.price_at)}、処理 {bar_label(now)}、"
             f"遅れ {int(delay.total_seconds() // 60)} 分)", ref_id=str(row["id"]))
+        return status
 
     def _close_at_quote_if_due(self, row: dict, look: Look, now: datetime) -> None:
         """期限を過ぎても期限以後の足が 1 本も届かない day の建玉を、実際の気配で決済する。

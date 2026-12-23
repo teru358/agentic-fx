@@ -302,3 +302,22 @@ def test_an_unknown_app_state_health_word_keeps_the_generic_sentence():
     rendered = render_event(_event("service_health_changed", {
         "component_code": "app_state", "health_code": "weird"})).content
     assert rendered == r"app\_state の健全性が weird になりました。"
+
+
+@pytest.mark.parametrize("generation,label", [(17, "注文 #17"), (0, "注文"),
+                                               ("17", "注文"), (None, "注文")])
+def test_late_bar_notice_describes_the_unchanged_result_without_requesting_action(generation, label):
+    rendered = render_event(_event("guard_state_changed", {
+        "guard_kind": "late_bar", "state": "uncertain", "generation": generation}))
+    assert rendered.content == (
+        f"{label}: 決済・期限切れの後に届いた足が、既に確定した処理と食い違いました。"
+        "記録は変えていません。操作は不要です。")
+
+
+@pytest.mark.parametrize("generation", [-2, True])
+def test_invalid_generation_has_no_order_number_in_late_bar_text(generation):
+    from afx_ops.gate.render import _event_text_for_code
+    text = _event_text_for_code({"code": "guard_state_changed", "guard_kind": "late_bar",
+                                 "state": "uncertain", "generation": generation}, None, None)
+    assert text.startswith("注文: ")
+    assert "#" not in text

@@ -512,6 +512,11 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
             if trip is not None and not 0 < int(trip) <= _SQLITE_ID_MAX: trip = None
             return PAPER_DD_TRIPPED_TEXT.format(
                 label=f"作動 #{trip}" if trip is not None else "作動")
+        if guard == "late_bar" and state == "uncertain":
+            generation = payload.get("generation")
+            label = f"注文 #{generation}" if type(generation) is int and generation > 0 else "注文"
+            return (f"{label}: 決済・期限切れの後に届いた足が、既に確定した処理と食い違いました。"
+                    "記録は変えていません。操作は不要です。")
         if guard == "data_feed":
             text = _data_feed_event_text(state, payload.get("generation"))
             if text is not None: return text

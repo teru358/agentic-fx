@@ -94,7 +94,8 @@ from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend
                                      check_llama_swap, cli_candidate, is_executable_file)
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
 from agentic_fx.setup.settings_edit import atomic_write_settings
-from agentic_fx.store import approvals, missions, orders, signals, ohlcv, ohlcv_slices
+from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
+                             outage_facts, order_uncertainties)
 from agentic_fx.store.db import connect, connect_readonly, init_db
 from agentic_fx.store.enroll_marker import (
     ENROLL_IN_PROGRESS, EXIT_ENROLL_IN_PROGRESS, EnrollInProgress, enroll_marker_present,
@@ -1980,6 +1981,9 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               paper_dd_health=paper_dd_health,
                               bars_fn=bars_fn if supplied_provider else db_latest_1m_bar,
                               bars_from_fn=None if supplied_provider else db_bars_from,
+                              late_bars_fn=lambda: [
+                                  bar for bar, _at in outage_facts.list_late_bars(
+                                      conn_core, outage.storage_source)],
                               on_trade_mission=on_trade_mission,
                               on_news_cycle=collector.collect,
                               on_econ_cycle=econ.refresh,
@@ -1996,8 +2000,6 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               writer_admission=writer_admission)
         scheduler.unlocked_state_fn = app_state_health.gate(
             lambda: outage.state_from(app.conn_signal))
-        # 接触検査は通常保護と同じ spread (scheduler の想定値) で評価する
-        outage.spread_fn = scheduler._spread_for
 
         # 起動時の補完: 対象 event × pair の set 台帳を保存済みの event に揃える。
         # 失敗しても取引は止めない。
@@ -2349,6 +2351,8 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                 active = orders.list_by_status(conn, "open", "pending_fill",
                                                "protection_pending")
                 recent = missions.recent(conn, 1)
+                uncertain_orders = order_uncertainties.count_since(
+                    conn, clock.now() - timedelta(days=7))
                 data_state = str(outage.state_from(conn))
                 data_guidance = _data_guidance(outage, conn, clock.now())
                 # カードの state も案内と同じ 1 回の読取りから作る。読めなければ自分の読みに戻す
@@ -2387,6 +2391,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        "started_at": recent[0]["started_at"]}
         status = {"balance": balance, "equity": equity,
                   "orders": {"active": len(active)}, "mission": mission,
+                  "uncertain_orders": uncertain_orders,
                   "health": {"latched": health_latch.is_latched(),
                              "failures": len(health_latch.summary())},
                   "data": {**data_guidance, "state": card_state}, "setup": setup}

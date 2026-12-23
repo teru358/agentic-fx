@@ -824,6 +824,9 @@ def format_status(data: dict) -> str:
              f"残高: {_num(data.get('balance'))} / エクイティ: {_num(data.get('equity'))}",
              f"アクティブ orders: {_num(orders.get('active'))}",
              f"直近 mission: {last}"]
+    uncertain = data.get("uncertain_orders")
+    if type(uncertain) is int and uncertain > 0:
+        lines.append(f"結果が不確実な注文 {uncertain} 件")
     if unknown:
         lines.extend(state_error_view.detail_lines(kill.get("state_error")))
     elif record_only:

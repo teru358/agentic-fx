@@ -45,6 +45,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
 
 from . import base_view, evaluated_until_view, redactor
 from . import datafeed_notices as notice_sweep
+from . import order_uncertainty_notices
 from .activity import SuppressedActivity
 from .audit import AcceptedRequest, AuditStore, IdempotencyReplay
 from .contracts import (ACTOR_PRINCIPALS, IMPROVE_RUNS_DEFAULT_LIMIT,
@@ -767,6 +768,7 @@ class OpsService:
         self._datafeed_snapshot: tuple[int, str] | None = None
         self._datafeed_built_at: datetime | None = None
         self._datafeed_retries = notice_sweep.Retries()
+        self._order_uncertainty_retries = notice_sweep.Retries()
         if self._datafeed_notices:
             # 有効化の時刻は構築時に置く。ops lane が塞がっていても、その後の記録が下限より前にならない。
             # 保存に失敗したら構築時刻を持ち続け、保存できるまで同じ値で再試行する
@@ -2085,7 +2087,16 @@ class OpsService:
                     except Exception:  # noqa: BLE001
                         _log.warning("guard_notice_deferred")
                 if self._datafeed_notices:
-                    self._datafeed_notices_in_lane()
+                    try:
+                        self._datafeed_notices_in_lane()
+                    except Exception:
+                        _log.warning("datafeed_notice_deferred")
+                try:
+                    order_uncertainty_notices.sweep(
+                        self._conn, self.events, _aware(self._wall_clock()),
+                        retries=self._order_uncertainty_retries)
+                except Exception:
+                    _log.warning("order_uncertainty_notice_deferred")
                 for step in (self._paper_dd_trip_notices_in_lane,
                              self._paper_dd_health_notices_in_lane):
                     try:

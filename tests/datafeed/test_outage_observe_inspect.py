@@ -1,9 +1,4 @@
-"""observe が足の接触検査・起動待ち・移行確認・観測の途切れを、保存した facts から決める。
-
-遷移の規則そのもの (純関数) は test_outage_transition_table.py。ここは DB・注文・足を実際に置いた
-observe の配線を、日付と価格を決めた実時刻の例で確かめる (水曜の取引時間中)。損切り・指値は足の価格
-(100 付近) から離して置く。
-"""
+"""observe は接触で止めず、後着足を scheduler に残す。状態と水位の保存も実 DB で確かめる。"""
 from __future__ import annotations
 
 import sqlite3
@@ -118,27 +113,21 @@ def _tick(conn, machine, now, report=None, *, bar=True):
     return machine.observe(now, report or _ok())
 
 
-# ---- N: non-ready の間に届いた足の検査 (一括到着) ---------------------------------
+# ---- 停止中の一括到着 ---------------------------------------------------------
 
-def test_a_bulk_arrival_after_a_long_outage_is_checked_and_a_touch_stops_the_recovery(tmp_path):
+def test_a_bulk_arrival_touch_adds_no_human_wait_and_flat_recovers(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", observed=_at(10, 0), confirmed=1,
            pending_human_confirmation=1, updated=_at(10, 41))
-    oid = _order(conn)
+    _order(conn)
     _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 20))
-
     assert machine.observe(_at(10, 42), _ok()) == "degraded"
-
-    assert _contacts(conn) == [(3, oid, _at(10, 20).isoformat(), "sl")]
-    assert ("stopped", "contact") in [(s, k) for _e, s, k in _notices(conn)]
-    row = _row(conn)
-    assert row["pending_human_confirmation"] == 1 and row["ready_streak"] == 0
-    # 建玉が消えて flat になっても、接触の確認 (ack) が済むまで自動では戻らない
+    assert _contacts(conn) == []
     conn.execute("UPDATE orders SET status='closed', closed_at=?", (_at(10, 43).isoformat(),))
     conn.commit()
-    for minute in (43, 44, 45, 46):
-        assert _tick(conn, machine, _at(10, minute)) == "degraded"
-    assert _row(conn)["ready_streak"] == 0
+    assert [_tick(conn, machine, _at(10, minute)) for minute in (43, 44, 45)] == [
+        "degraded", "degraded", "ready"]
+    assert _row(conn)["pending_human_confirmation"] == 0
 
 
 def test_without_a_touch_the_same_bulk_arrival_recovers_under_the_ordinary_flat_rule(tmp_path):
@@ -153,7 +142,6 @@ def test_without_a_touch_the_same_bulk_arrival_recovers_under_the_ordinary_flat_
     states = [_tick(conn, machine, _at(10, minute)) for minute in (43, 44)]
     assert states == ["degraded", "ready"]                 # 健全 3 tick 目 (10:42 を含む)
     assert _row(conn)["pending_human_confirmation"] == 0
-
 
 
 def _expired_limit(conn, *, expires, cancelled):
@@ -178,52 +166,15 @@ def test_a_limit_reached_only_after_its_expiry_does_not_stop_the_recovery(tmp_pa
     assert states == ["degraded", "ready"]
 
 
-def test_a_limit_reached_before_its_expiry_still_stops_the_recovery(tmp_path):
+def test_a_cancelled_limit_reached_before_expiry_does_not_stop_recovery(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", observed=_at(10, 0), confirmed=1,
            pending_human_confirmation=1, updated=_at(10, 41))
-    oid = _expired_limit(conn, expires=_at(10, 10), cancelled=_at(10, 41))
+    _expired_limit(conn, expires=_at(10, 10), cancelled=_at(10, 41))
     _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 9))
-
     assert machine.observe(_at(10, 42), _ok()) == "degraded"
-    assert _contacts(conn) == [(3, oid, _at(10, 9).isoformat(), "limit")]
-
-def test_an_acknowledge_is_required_even_when_flat_and_it_clears_the_contact(tmp_path):
-    conn, machine = _rig(tmp_path)
-    _state(conn, machine, "degraded", observed=_at(10, 0), updated=_at(10, 41))
-    oid = _order(conn, status="closed", closed_at=_at(10, 30))   # 接触時すでに flat
-    _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 20))
-    assert machine.observe(_at(10, 42), _ok()) == "degraded"
-    assert _contacts(conn)[0][1] == oid
-
-    machine.request_resume(_at(10, 42, 10), acknowledge=False)
-    assert _tick(conn, machine, _at(10, 43)) == "degraded"
-    assert _row(conn)["resume_last_result"] == "rejected_unprocessed"
-    machine.request_resume(_at(10, 43, 10), acknowledge=True)
-    assert _tick(conn, machine, _at(10, 44)) == "ready"
     assert _contacts(conn) == []
-    assert _row(conn)["resume_last_result"] == "accepted"
-
-
-def test_a_contact_makes_one_stop_notice_per_epoch_and_extra_contacts_only_add_references(
-        tmp_path):
-    conn, machine = _rig(tmp_path)
-    _state(conn, machine, "degraded", observed=_at(10, 0), recovered_notified_epoch=3,
-           confirmed=1, resume_requested_at=_at(10, 41).isoformat(), updated=_at(10, 41))
-    first = _order(conn)
-    second = _order(conn, direction="short", stop_loss=102.0, created=_at(9, 31))
-    _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 20))
-    # 既存の待ち印・要求中でも、初回の接触は停止の通知を抑止しない
-    machine.observe(_at(10, 42), _ok())
-    assert [n for n in _notices(conn) if n[1] == "stopped"] == [(3, "stopped", "contact")]
-    refs = {c[1] for c in _contacts(conn)}
-    assert first in refs and second in refs
-    # 追加の接触 (次の tick) は参照が増えるだけで、停止の通知は増えない
-    _bar(conn, _at(10, 41), low=98.0, high=104.0)
-    _bar(conn, _at(10, 42))
-    machine.observe(_at(10, 44), _ok())
-    assert [n for n in _notices(conn) if n[1] == "stopped"] == [(3, "stopped", "contact")]
-    assert len(_contacts(conn)) > len(refs)
+    assert [_tick(conn, machine, _at(10, minute)) for minute in (43, 44)] == ["degraded", "ready"]
 
 
 # ---- 最新・鮮度内の足と未約定指値 -------------------------------------------------
@@ -238,10 +189,10 @@ def _pending_reach_rig(tmp_path, state):
     return conn, machine, oid
 
 
-def test_the_latest_bar_limit_reach_stops_when_the_epoch_stays_non_ready(tmp_path):
+def test_the_latest_bar_limit_reach_adds_no_stop_when_the_epoch_stays_non_ready(tmp_path):
     conn, machine, oid = _pending_reach_rig(tmp_path, "restricted")
-    assert machine.observe(_at(10, 5), _failed()) == "degraded"
-    assert _contacts(conn) == [(3, oid, _at(10, 3).isoformat(), "limit")]
+    assert machine.observe(_at(10, 5), _failed()) == "restricted"
+    assert _contacts(conn) == []
     assert orders.get(conn, oid)["status"] == "pending_fill"     # 仮約定はしない
 
 
@@ -253,16 +204,16 @@ def test_the_latest_bar_limit_reach_is_left_to_the_normal_fill_when_the_tick_rec
     assert orders.get(conn, oid)["status"] == "pending_fill"
 
 
-def test_a_stale_latest_bar_is_checked_like_any_other_bar(tmp_path):
+def test_a_stale_latest_bar_adds_no_contact_stop(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "restricted", observed=_at(10, 0), since=_at(9, 58),
            updated=_at(10, 9, 30))
-    oid = _order(conn, status="pending_fill", stop_loss=None, requested_price=100.0,
-                 created=_at(9, 55))
+    _order(conn, status="pending_fill", stop_loss=None, requested_price=100.0,
+           created=_at(9, 55))
     _bars(conn, _at(10, 1), _at(10, 3), touch=_at(10, 3))
-    # 10:03 の足は最新だが 10:10 には 7 分前で鮮度切れ (通常保護は評価しない)
-    assert machine.observe(_at(10, 10), _ok()) == "degraded"
-    assert [(c[1], c[3]) for c in _contacts(conn)] == [(oid, "limit")]
+    # 足の価格には触れず、停滞だけで判定する。
+    assert machine.observe(_at(10, 10), _ok()) == "restricted"
+    assert _contacts(conn) == []
 
 
 def test_an_open_orders_latest_bar_is_left_to_the_normal_protection(tmp_path):
@@ -286,7 +237,7 @@ def test_a_bar_the_normal_protection_already_closed_on_is_not_checked_again(tmp_
     conn.execute("UPDATE orders SET status='closed', closed_at=?, close_reason='sl' "
                  "WHERE id=?", (_at(10, 5, 5).isoformat(), oid))
     conn.commit()
-    # tick t+1: X は古い足になるが、observe 済みの水位以下なので検査しない。新しい足だけを検査する
+    # 決済した次の tick でも、observe は接触を作らない。
     assert _tick(conn, machine, _at(10, 6)) == "degraded"
     assert _contacts(conn) == []
     restarted = OutageStateMachine(conn, hard_keys=frozenset({KEY}), interval_widths=WIDTHS,
@@ -297,7 +248,7 @@ def test_a_bar_the_normal_protection_already_closed_on_is_not_checked_again(tmp_
 
 # ---- 週末・鮮度切れ・生存窓 -------------------------------------------------------
 
-def test_a_bulk_arrival_across_the_weekend_is_checked_and_the_closed_hours_are_not_counted(
+def test_a_bulk_arrival_across_the_weekend_adds_no_contact_stop(
         tmp_path):
     conn, machine = _rig(tmp_path)
     friday = datetime(2026, 11, 20, 21, 50, tzinfo=UTC)          # 冬時間: 22:00Z に閉場
@@ -308,10 +259,9 @@ def test_a_bulk_arrival_across_the_weekend_is_checked_and_the_closed_hours_are_n
     _bar(conn, friday + timedelta(minutes=5), low=99.0)          # 金曜の末尾の足
     _bar(conn, sunday_open, low=101.0)
     _bar(conn, sunday_open + timedelta(minutes=1))
-    # 日曜の開場後の最初の tick。restricted の連続は開場分 (金曜 8 分 + 日曜 2 分) で 30 分未満
+    # 閉場は数えないが、旧い停滞は建玉ありの猶予を超えている。
     assert machine.observe(sunday_open + timedelta(minutes=3), _ok()) == "degraded"
-    assert [(c[1], c[2]) for c in _contacts(conn)] == [
-        (oid, (friday + timedelta(minutes=5)).isoformat())]
+    assert _contacts(conn) == []
 
 
 def test_orders_outside_the_bars_live_window_are_not_flagged(tmp_path):
@@ -324,21 +274,6 @@ def test_orders_outside_the_bars_live_window_are_not_flagged(tmp_path):
     assert _contacts(conn) == []
 
 
-@pytest.mark.parametrize("kwargs,kind", [
-    (dict(stop_loss=100.0), "sl"),
-    (dict(stop_loss=90.0, take_profit=105.0), "tp"),
-    (dict(stop_loss=100.0, take_profit=105.0), "both"),
-    (dict(stop_loss=None), "unknown"),
-])
-def test_the_contact_kind_reaches_the_reference(tmp_path, kwargs, kind):
-    conn, machine = _rig(tmp_path)
-    _state(conn, machine, "degraded", observed=_at(10, 0), updated=_at(10, 41))
-    _order(conn, **kwargs)
-    _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 20))
-    machine.observe(_at(10, 42), _ok())
-    assert {c[3] for c in _contacts(conn)} == {kind}
-
-
 # ---- 後着足 ------------------------------------------------------------------
 
 def _late_bar(conn, at, *, low):
@@ -347,28 +282,17 @@ def _late_bar(conn, at, *, low):
     conn.commit()
 
 
-def test_a_late_bar_touch_in_a_ready_epoch_opens_an_epoch_and_stops(tmp_path):
+@pytest.mark.parametrize("low", [99.0, 101.0])
+def test_observe_leaves_late_bars_for_scheduler_without_stopping(tmp_path, low):
     conn, machine = _rig(tmp_path)
     _bars(conn, _at(10, 0), _at(10, 3))
     assert machine.observe(_at(10, 5), _ok()) == "ready"
-    oid = _order(conn)
-    _late_bar(conn, _at(10, 2, 0), low=99.0)
-    assert _tick(conn, machine, _at(10, 6)) == "degraded"
-    row = _row(conn)
-    assert row["epoch"] == 1 and row["pending_human_confirmation"] == 1
-    assert _contacts(conn) == [(1, oid, _at(10, 2).isoformat(), "sl")]
-    assert outage_facts.list_late_bars(conn, SRC) == []           # 検査した行は消費する
-
-
-def test_a_late_bar_without_a_touch_is_consumed_and_changes_nothing(tmp_path):
-    conn, machine = _rig(tmp_path)
-    _bars(conn, _at(10, 0), _at(10, 3))
-    machine.observe(_at(10, 5), _ok())
     _order(conn)
-    _late_bar(conn, _at(10, 2, 0), low=101.0)
+    _late_bar(conn, _at(10, 2), low=low)
     assert _tick(conn, machine, _at(10, 6)) == "ready"
-    assert outage_facts.list_late_bars(conn, SRC) == []
-    assert _contacts(conn) == [] and _row(conn)["epoch"] == 0
+    assert _row(conn)["epoch"] == 0 and _row(conn)["pending_human_confirmation"] == 0
+    assert _contacts(conn) == []
+    assert len(outage_facts.list_late_bars(conn, SRC)) == 1
 
 
 def test_a_failed_save_keeps_the_late_bar_and_leaves_no_contact_or_state(tmp_path, monkeypatch):
@@ -388,33 +312,10 @@ def test_a_failed_save_keeps_the_late_bar_and_leaves_no_contact_or_state(tmp_pat
     assert len(outage_facts.list_late_bars(conn, SRC)) == 1
     assert _contacts(conn) == [] and _row(conn)["state"] == "ready"
     monkeypatch.setattr(machine, "_save_facts", original)
-    assert _tick(conn, machine, _at(10, 7)) == "degraded"
-    assert outage_facts.list_late_bars(conn, SRC) == []
-    assert len(_contacts(conn)) == 1
-    assert [n for n in _notices(conn) if n[1] == "stopped"] == [(1, "stopped", "contact")]
-    machine.observe(_at(10, 8), _ok())
-    assert [n for n in _notices(conn) if n[1] == "stopped"] == [(1, "stopped", "contact")]
-
-
-def test_an_unreadable_late_bar_check_closes_the_gate_and_keeps_the_rows(tmp_path, monkeypatch):
-    conn, machine = _rig(tmp_path)
-    _bars(conn, _at(10, 0), _at(10, 3))
-    machine.observe(_at(10, 5), _ok())
-    _late_bar(conn, _at(10, 2, 0), low=99.0)
-    from agentic_fx.datafeed import outage_inspect
-
-    def unreadable(*args, **kwargs):
-        raise sqlite3.OperationalError("orders unreadable")
-
-    monkeypatch.setattr(outage_inspect, "late_bar_findings", unreadable)
-    machine.request_resume(_at(10, 5, 30), acknowledge=True)
-    assert _tick(conn, machine, _at(10, 6)) == "degraded"
+    assert _tick(conn, machine, _at(10, 7)) == "ready"
     assert len(outage_facts.list_late_bars(conn, SRC)) == 1
-    row = _row(conn)
-    assert row["state"] == "degraded" and row["resume_requested_at"] is not None  # 要求は次の tick へ
-    # 観測済みの水位は進めない (次の tick が同じ範囲を検査し直す)
-    kf = outage_facts.load_key_facts(conn, SRC)[KEY]
-    assert kf.observed_through == _at(10, 3)
+    assert _contacts(conn) == []
+    assert [n for n in _notices(conn) if n[1] == "stopped"] == []
 
 
 def test_an_unreadable_key_facts_read_is_a_gate_closing_failure(tmp_path, monkeypatch):
@@ -434,20 +335,20 @@ def test_an_unreadable_key_facts_read_is_a_gate_closing_failure(tmp_path, monkey
     assert machine.state == "ready"
 
 
-# ---- crash: 保存前は差分を再検査、保存後は同じ足を回収しない ---------------------
+# ---- 観測の保存と再起動 -------------------------------------------------------
 
-def test_a_crash_after_the_cache_commit_leaves_the_bars_to_the_next_start(tmp_path):
+def test_a_restart_preserves_watermark_observation_without_contacts(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", observed=_at(10, 0), updated=_at(10, 41))
-    oid = _order(conn)
+    _order(conn)
     _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 20))
-    # observe の前に落ちた: observe 済みの水位は 10:00 のまま。新しいプロセスの最初の observe が回収する
+    # observe の前に落ちたときも、保存した水位から観測を続ける。
     restarted = OutageStateMachine(conn, hard_keys=frozenset({KEY}), interval_widths=WIDTHS,
                                    grace=GRACE, storage_source=SRC, startup_recovery=True)
     assert restarted.state == "degraded"                          # 最初の開場 observe まで待つ
     assert restarted.observe(_at(10, 42), _ok()) == "degraded"
-    assert [c[1] for c in _contacts(conn)] == [oid]
-    # 保存後は同じ足を回収しない: 次の tick の差分は空で、参照も通知も増えない
+    assert _contacts(conn) == []
+    # 同じ水位を再観測しても接触の参照は作らない。
     count = len(_contacts(conn))
     restarted.observe(_at(10, 43), _ok())
     assert len(_contacts(conn)) == count
@@ -457,7 +358,7 @@ def test_a_crash_after_the_cache_commit_leaves_the_bars_to_the_next_start(tmp_pa
 def test_a_failed_save_does_not_advance_the_observed_watermark(tmp_path, monkeypatch):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", observed=_at(10, 0), updated=_at(10, 41))
-    oid = _order(conn)
+    _order(conn)
     _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 20))
     original = machine._save_facts
 
@@ -472,19 +373,20 @@ def test_a_failed_save_does_not_advance_the_observed_watermark(tmp_path, monkeyp
     assert _contacts(conn) == []
     monkeypatch.setattr(machine, "_save_facts", original)
     assert machine.observe(_at(10, 43), _ok()) == "degraded"
-    assert [c[1] for c in _contacts(conn)] == [oid]
+    assert _contacts(conn) == []
 
 
-def test_an_explicit_null_watermark_is_checked_from_the_first_bar(tmp_path):
+def test_an_explicit_null_watermark_advances_without_contact_checks(tmp_path):
     conn, machine = _rig(tmp_path)
     _state(conn, machine, "degraded", updated=_at(10, 41))
     outage_facts.save_key_facts(conn, PAIR, "1m", SRC, observed_through=None, stall_start=None,
                                 last_attempt_ok=None, now=_at(10, 41))
     conn.commit()
-    oid = _order(conn)
+    _order(conn)
     _bars(conn, _at(10, 1), _at(10, 40), touch=_at(10, 1))
     machine.observe(_at(10, 42), _ok())
-    assert [(c[1], c[2]) for c in _contacts(conn)] == [(oid, _at(10, 1).isoformat())]
+    assert _contacts(conn) == []
+    assert outage_facts.load_key_facts(conn, SRC)[KEY].observed_through == _at(10, 40)
 
 
 # ---- 起動待ち・移行確認 -------------------------------------------------------
@@ -550,11 +452,11 @@ def test_an_old_stall_past_the_exposure_limit_stops_even_when_the_bulk_arrival_i
     conn, machine = _rig(tmp_path, startup_recovery=True)
     _state(conn, machine, "restricted", observed=_at(10, 0), stall=_at(10, 0),
            since=_at(10, 0), updated=_at(10, 8))
-    oid = _order(conn)
+    _order(conn)
     _bars(conn, _at(10, 1), _at(10, 10), touch=_at(10, 5))
     # 再起動後の最初の tick は 10:11:01 (旧 S から 661 秒)。一括到着の足は健全だが F
     assert machine.observe(_at(10, 11, 1), _ok()) == "degraded"
-    assert [c[1] for c in _contacts(conn)] == [oid]               # 接触の検査も先に済ませる
+    assert _contacts(conn) == []
     assert _row(conn)["epoch"] == 3                                 # 同じ epoch
 
 
