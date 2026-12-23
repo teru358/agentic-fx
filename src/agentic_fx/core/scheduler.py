@@ -1445,10 +1445,15 @@ class Scheduler:
             # 残っているのに DB を終端にしてしまう。
             if br.status == "ok" and br.message == "not_found":
                 to = resolution[row["status"]]
-                transitions.transition(self.conn, row["id"], to, now)
-                self.activity.write(Category.TRADE, "unknown_resolved",
-                                    f"#{row['id']} -> {to.value}",
-                                    ref_id=str(row["id"]))
+                try:
+                    transitions.transition_with_record(
+                        self.conn, row["id"], [(to, {})], now, record=None)
+                    self.activity.write(Category.TRADE, "unknown_resolved",
+                                        f"#{row['id']} -> {to.value}",
+                                        ref_id=str(row["id"]))
+                except Exception as e:  # noqa: BLE001 — 他の注文と建玉の保護を止めない
+                    _log.warning("unknown resolution failed #%s: %s", row["id"],
+                                 safe_error_text(e))
             else:
                 # codex C-I3 (5 箇所の列挙に無かった同型の経路): br.message は
                 # **broker が返す外部由来のテキスト**。Phase 3 の MT5 bridge
@@ -1463,6 +1468,8 @@ class Scheduler:
         # quote 障害等で滞留しているものも含む) を毎 tick 再走査し、quote が
         # 復旧次第クローズを完結させる。executor._UNKNOWN 側にも CLOSING を
         # 含めているため、解決するまでは gate が新規発注を止め続ける。
+        if self._residual():
+            return    # 片付かない書込みが残る接続では、決済の再試行を始めない
         for row in orders.list_by_status(self.conn, S.CLOSING):
             self._retry_close(row, now)
 

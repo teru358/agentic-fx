@@ -37,7 +37,10 @@ _EXPOSURE = (S.OPEN, S.PENDING_FILL, S.PROTECTION_PENDING, S.SUBMITTING,
 # DB 未確定」の状態であり、quote 障害等で滞留しうる。これを「未解決」扱いから
 # 除外すると gate が新規発注を許可し続けてしまうため、SUBMIT/CANCEL/CLOSE の
 # unknown と同じ扱いにする (has_unresolved_unknown に含める)。
-_UNKNOWN = (S.SUBMIT_UNKNOWN, S.CANCEL_UNKNOWN, S.CLOSE_UNKNOWN, S.CLOSING)
+# 発注・取消は core_lock の中で終わるので、外から見える SUBMITTING・SUBMITTED・CANCELLING は
+# 落ちたか書込みに失敗した注文。照合へ移せていない間も新規を止める。
+_UNKNOWN = (S.SUBMIT_UNKNOWN, S.CANCEL_UNKNOWN, S.CLOSE_UNKNOWN, S.CLOSING,
+            S.SUBMITTING, S.SUBMITTED, S.CANCELLING)
 
 
 def _always_ready() -> str:

@@ -249,6 +249,54 @@ def test_one_failed_recovery_stops_neither_the_others_nor_protection(
     assert statuses[ids[0]] == ("submitting" if failing == "transition" else "rejected")
 
 
+@pytest.mark.parametrize("status", ["submitting", "submitted", "cancelling"])
+def test_a_stranded_order_blocks_new_opens_even_before_it_is_recovered(tmp_path, status):
+    system = System(tmp_path)
+    oid = orders.insert(system.conn, pair="EURUSD", direction="long", entry_type="market",
+                        horizon="day", status=status, now=NOW, quantity=0.1,
+                        requested_price=1.1, stop_loss=1.095)
+
+    blocked = system.open(system.mission())
+
+    assert blocked["result"] == "rejected"
+    assert any("unknown" in reason for reason in blocked["reasons"])
+    system.tick(LATER)
+    assert system.row(oid)["status"] in ("rejected", "cancelled")
+    system.bars["EURUSD"] = Bar("EURUSD", "1m", LATER, 1.1000, 1.1001, 1.0999, 1.1000, 0.0)
+    assert system.open(system.mission())["result"] == "opened"
+
+
+@pytest.mark.parametrize("status", ["submit_unknown", "cancel_unknown", "submitting"])
+def test_a_failed_reconcile_write_stops_neither_the_others_nor_protection(
+        tmp_path, monkeypatch, status):
+    system = System(tmp_path)
+    system.open(system.mission())
+    held = system.row()
+    ids = [orders.insert(system.conn, pair="EURUSD", direction="long", entry_type="market",
+                         horizon="day", status=each, now=NOW, quantity=0.1,
+                         requested_price=1.1, stop_loss=1.095)
+           for each in (status, "submit_unknown")]
+    real = orders.write_fields
+
+    def broken(conn, order_id, **fields):
+        real(conn, order_id, **fields)
+        if order_id == ids[0] and str(fields.get("status")) in ("rejected", "cancelled"):
+            raise sqlite3.OperationalError("disk I/O error")
+    ts = NOW + timedelta(minutes=1)
+    system.bars["EURUSD"] = Bar("EURUSD", "1m", ts, 1.1000, 1.1001, 1.0900, 1.0920, 0.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(orders, "write_fields", broken)
+        system.tick(ts + timedelta(seconds=90))
+
+    assert system.row(held["id"])["status"] == "closed"
+    assert system.row(ids[1])["status"] == "rejected"
+    assert system.row(ids[0])["status"] in ("submit_unknown", "cancel_unknown")
+    assert not system.conn.in_transaction
+
+    system.tick(ts + timedelta(seconds=150))
+    assert system.row(ids[0])["status"] in ("rejected", "cancelled")
+
+
 def test_an_uncleanable_recovery_write_stops_the_tick_without_committing_it(tmp_path, monkeypatch):
     system = System(tmp_path)
     orders.insert(system.conn, pair="EURUSD", direction="long", entry_type="market",
@@ -265,6 +313,25 @@ def test_an_uncleanable_recovery_write_stops_the_tick_without_committing_it(tmp_
     assert system.conn.commit_blocked
     system.close_process()
     assert _restart(tmp_path).row()["status"] == "rejected"
+
+
+def test_an_uncleanable_reconcile_write_starts_no_close_retry(tmp_path, monkeypatch):
+    system = System(tmp_path)
+    for status in ("submit_unknown", "closing"):
+        orders.insert(system.conn, pair="EURUSD", direction="long", entry_type="market",
+                      horizon="day", status=status, now=NOW, quantity=0.1,
+                      requested_price=1.1, stop_loss=1.095, avg_fill_price=1.1)
+    closes = []
+    monkeypatch.setattr(system.broker, "close", lambda *args: closes.append(args))
+
+    def fail(self):
+        raise sqlite3.OperationalError("disk I/O error")
+    with monkeypatch.context() as patch:
+        patch.setattr(CrashConnection, "commit", fail)
+        patch.setattr(CrashConnection, "rollback", fail)
+        system.tick(LATER)
+
+    assert closes == []
 
 
 def test_submitted_may_move_to_submit_unknown():
