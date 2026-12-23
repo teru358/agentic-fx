@@ -1,7 +1,7 @@
 ---
 id: submitted-order-left-unprotected
 title: 送信済みのまま落ちた成行が保護も回収もされない
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 不具合
 opened: 2026-12-16
@@ -10,7 +10,7 @@ related: []
 ---
 # [submitted-order-left-unprotected] 送信済みのまま落ちた成行が保護も回収もされない
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: []
 ## 経緯
 
 - 2026-12-16: 起票。
+- 2026-12-23: 状態: 実装中 — 設計を利用者が承認。docs/superpowers/specs/2026-12-23-stranded-orders-and-close-rate-design.md
