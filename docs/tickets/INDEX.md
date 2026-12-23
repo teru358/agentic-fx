@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 107 件。完了分は closed/。
+未完了: 108 件。完了分は closed/。
 
 ## 実装中 (7)
 
@@ -65,9 +65,9 @@
 |---|---|---|---|
 | [legacy-2026-08-23-e-11-m3-m7](open/legacy-2026-08-23-e-11-m3-m7.md) | 低 | 2026-08-23 | apply_decision のキー方向と crash point A の縮退が未裁定 |
 
-## 設計待ち (91)
+## 設計待ち (92)
 
-### 不具合 (46)
+### 不具合 (47)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -112,6 +112,7 @@
 | [history-sync-tail-short-session](open/history-sync-tail-short-session.md) | 低 | 2026-12-15 | 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない |
 | [test-fetchers-leaks-fake-httpx-get](open/test-fetchers-leaks-fake-httpx-get.md) | 低 | 2026-12-20 | test_fetchers.py の後に、偽の httpx.get が残る |
 | [worker-runner-cleanup-tests-fail-in-long-batch](open/worker-runner-cleanup-tests-fail-in-long-batch.md) | 低 | 2026-12-22 | 改善 worker の後片付けの test が長い束の中でだけ落ちる |
+| [improve-e2e-canary-matches-clock](open/improve-e2e-canary-matches-clock.md) | 低 | 2026-12-23 | 改善の e2e test が時刻の "40" に一致すると落ちる |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | backtest 内部 Scheduler の `maintain_reservations failed: no c… |
 | [graceful-stop-waits-mission](open/graceful-stop-waits-mission.md) | 低 |  | graceful stop が走行中 improve mission の timeout (最大 60 分) を待つ … |
 | [legacy-oc-websearch-ssl](open/legacy-oc-websearch-ssl.md) | 低 |  | web 検索が間欠的に SSL 検証失敗する |
