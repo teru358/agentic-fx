@@ -13,11 +13,13 @@ _OPTIONAL = {
     "requested_price", "close_price", "stop_loss", "take_profit",
     "fees_swap", "realized_pnl", "close_reason", "broker_order_id",
     "broker_position_id", "broker_synced_at", "expires_at",
-    "filled_at", "closed_at",
+    "filled_at", "closed_at", "entry_quote_rate",
 }
 # 発注の保護条件 (価格・SL・TP) は insert で決まり、その後は変えない。direction は
-# insert の集合に無いので update も受けない。停止中の接触検査はこの不変を前提にする
-_IMMUTABLE_AFTER_INSERT = {"requested_price", "stop_loss", "take_profit"}
+# insert の集合に無いので update も受けない。停止中の接触検査はこの不変を前提にする。
+# 発注時の換算レートも insert で決まる
+_IMMUTABLE_AFTER_INSERT = {"requested_price", "stop_loss", "take_profit",
+                           "entry_quote_rate"}
 _UPDATABLE = _OPTIONAL - _IMMUTABLE_AFTER_INSERT
 
 

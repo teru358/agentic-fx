@@ -14,7 +14,7 @@ from agentic_fx.store import ohlcv
 from tests.backtest.factories import SETTINGS, WED, _conn, _row_at, DATASET_1M
 
 
-_GOLDEN_PATH = Path(__file__).with_name("golden-v6.json")
+_GOLDEN_PATH = Path(__file__).with_name("golden-v7.json")
 _DAY = timedelta(days=1)
 
 

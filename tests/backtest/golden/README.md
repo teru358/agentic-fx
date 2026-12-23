@@ -74,7 +74,13 @@ v1〜v4 は残す。v5 は保護を足の時刻順に判定する再生規則 (`
 ## golden-v5 → golden-v6 差分分類
 
 v1〜v5 は保持する。v6 は指値約定直前に資金制約を再検査する規則 (`replay_rules: 4`)。
-上記の生成手順は現行の `golden-v6.json` を作る。
 この fixture は成行注文 3 件だけなので、注文・口座記録 3,362 件・資金曲線・成績値の変更は 0 件。
 変わるのは `metrics.replay_rules` の 3 → 4 の 1 項目だけ。
 `tests/backtest/test_golden_diff_v5_v6.py` が、それ以外の差分が無いことを検証する。
+
+## golden-v6 → golden-v7 差分分類
+
+v1〜v6 は保持する。上記の生成手順は現行の `golden-v7.json` を作る。
+注文に発注時の換算レート (`entry_quote_rate`) の列が増えただけで、再生規則は版 4 のまま。
+この fixture は決済通貨と口座通貨が同じなので、値はすべて 1.0。
+`tests/backtest/test_golden_diff_v6_v7.py` が、この列を除くと v6 と一致することを検証する。

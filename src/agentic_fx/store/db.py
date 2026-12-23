@@ -685,7 +685,8 @@ CREATE TABLE IF NOT EXISTS orders (
   broker_order_id TEXT, broker_position_id TEXT, broker_synced_at TEXT,
   expires_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  filled_at TEXT, closed_at TEXT
+  filled_at TEXT, closed_at TEXT,
+  entry_quote_rate REAL          -- 発注の検査に使った決済通貨→口座通貨のレート
 );
 CREATE TABLE IF NOT EXISTS order_protection (
   order_id INTEGER PRIMARY KEY REFERENCES orders(id),
@@ -2683,6 +2684,7 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
         _migrate_ohlcv_split(conn)      # v2 → ohlcv_cache/ohlcv_history (新設)
     _migrate_ohlcv_cache_purge_pre_closed_v1(conn)
     _ensure_column(conn, "missions", "trigger", "trigger TEXT")
+    _ensure_column(conn, "orders", "entry_quote_rate", "entry_quote_rate REAL")
     _ensure_column(conn, "history_conflicts", "bridge_verified_run_id",
                    "bridge_verified_run_id TEXT")
     _ensure_column(conn, "econ_events", "superseded_by",

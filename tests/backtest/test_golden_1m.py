@@ -1,4 +1,4 @@
-"""golden-v6 は、保護を足の時刻順に判定する規則の 1m replay を逐語固定する。"""
+"""golden-v7 は、保護を足の時刻順に判定する規則の 1m replay を逐語固定する。"""
 from __future__ import annotations
 
 import difflib
@@ -8,7 +8,7 @@ from pathlib import Path
 from tests.backtest.golden.generate import build_golden
 
 
-GOLDEN_PATH = Path(__file__).parent / "golden" / "golden-v6.json"
+GOLDEN_PATH = Path(__file__).parent / "golden" / "golden-v7.json"
 
 # generate.py の main() が golden-v1.json を書く際の canonical serialization
 # (段階 1 レビュー是正 6b): sort_keys / 固定 separators (indent=2 の既定
@@ -32,8 +32,8 @@ def test_golden_v3_replay_observations_are_verbatim():
     if actual_text != expected_text:
         diff = "\n".join(difflib.unified_diff(
             expected_text.splitlines(), actual_text.splitlines(),
-            fromfile="golden-v6.json", tofile="actual", lineterm=""))
-        raise AssertionError(f"golden-v6 mismatch:\n{diff}")
+            fromfile="golden-v7.json", tofile="actual", lineterm=""))
+        raise AssertionError(f"golden-v7 mismatch:\n{diff}")
 
     close_reasons = [row["close_reason"] for row in actual["orders"]]
     assert "sl" in close_reasons

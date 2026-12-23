@@ -1,6 +1,7 @@
 """Executor — intent の全件記録・origin 検証・gate・発注経路 (設計書 §5)。"""
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -189,8 +190,8 @@ class RateFn(Protocol):
     Protocol にする (束B レビュー: codex 静的読解の指摘)。3 引数の実装を
     配線すると gather で `TypeError` になり、OPEN は健全でも
     `"execution snapshot unavailable: ..."` の gate 拒否、CLOSE は
-    `resolve_close_rate` の広い `except` に吸収されて `rate=None` の
-    degraded (realized_pnl が未確定のまま残る) になる。
+    `resolve_close_rate` の広い `except` に吸収されて degraded
+    (最後の健全レートか発注時のレート) になる。
 
     構造的部分型なので実装側の継承・import は不要 (kwarg を受ければ適合)。
     **本リポジトリは静的型検査器を使っていない (CI は pytest のみ) ため、
@@ -203,6 +204,21 @@ class RateFn(Protocol):
     def __call__(self, ccy: str, account_ccy: str, now: datetime, *,
                  deadline_check: Callable[[str], None] | None = None
                  ) -> ConversionRate: ...
+
+# 決済の換算に使ったレートの出所 (activity に書く)
+RATE_CURRENT = "current"
+RATE_LAST_GOOD = "last_good"
+RATE_ENTRY = "entry"
+_DEGRADED_RATE_TEXT = {
+    RATE_LAST_GOOD: "最後の健全レートで計算",
+    RATE_ENTRY: "発注時に保存したレートで計算",
+    None: "使えるレートが無く realized_pnl は未確定",
+}
+
+
+def _usable_rate(value: object) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+
 
 REASON_PROTECTION_BEHIND = "protection_behind"
 REASON_PROTECTION_DUE = "protection_due"
@@ -256,7 +272,7 @@ class Executor:
         # 「最後に健全性検証を通ったレート」キャッシュ (クローズ経路専用 —
         # 設計書 §5: クローズはレート欠損でも妨げない。**予約再検証・
         # mark-to-market・gate 評価には使わない** — それらは判断の精度が
-        # 目的であり、恒久的な会計精度は定期同期が担う (設計書 §5)。
+        # 目的 (設計書 §5)。
         # このキャッシュは tick/判断をまたいで永続する意図的な例外。
         self._last_good_rate: dict[tuple[str, str], ConversionRate] = {}
         # commit-core 相 (core_lock 保持中) の通知を溜める先。None のとき
@@ -435,8 +451,8 @@ class Executor:
         クローズはレート欠損でも妨げない)。戻り値は
         (rate, degraded, degraded_reason)。
         rate が None なのは、一度も健全なレートを観測できていない場合のみ
-        (プロセス起動直後の初回クローズ等) — この場合 realized_pnl は
-        未確定のまま残し、次回の定期同期で解消する。
+        (プロセス起動直後の初回クローズ等) — この場合は `_finish_close` が
+        注文に保存した発注時のレートを使う。
 
         `deadline_check` (Task 7, プラン9 束B): `cycle_rate_fn` と同じ
         転送規約 — `None` (既定) なら `rate_fn` を 3 引数のまま呼ぶ。
@@ -764,7 +780,8 @@ class Executor:
             requested_price=result.entry_price,
             stop_loss=intent.stop_loss, take_profit=intent.take_profit,
             expires_at=(now + timedelta(hours=intent.expires_in_h)).isoformat()
-            if intent.expires_in_h else None)
+            if intent.expires_in_h else None,
+            entry_quote_rate=ctx.quote_to_account.value)
         row = orders.get(self.conn, oid)
         rejected = self._reject_if_data_not_ready(iid, order_id=oid, now=now)
         if rejected is not None:
@@ -789,26 +806,28 @@ class Executor:
             self._notify(f"[agentic-fx] 送信結果不明 #{oid} — "
                                "解決まで新規発注停止")
             return {"result": "unknown", "order_id": oid, "reasons": []}
-        transitions.transition(self.conn, oid, S.SUBMITTED, now,
-                               broker_order_id=br.broker_order_id,
-                               broker_position_id=br.broker_position_id)
+        steps = [(S.SUBMITTED, {"broker_order_id": br.broker_order_id,
+                                "broker_position_id": br.broker_position_id})]
+        record = None
         if is_market:
             record = ({"filled_effective_at": now} if self.protection is None
                       else self.protection.market_fill(now))
-            # paper: 保護は常に成功。途中の状態を残さないよう 1 回で確定する
-            transitions.transition_with_record(
-                self.conn, oid,
-                [(S.PROTECTION_PENDING, {"avg_fill_price": result.entry_price,
-                                         "filled_quantity": result.size.quantity,
-                                         "remaining_quantity": 0.0,
-                                         "filled_at": now.isoformat()}),
-                 (S.OPEN, {})], now, record=record)
+            # paper: 保護は常に成功
+            steps += [(S.PROTECTION_PENDING, {"avg_fill_price": result.entry_price,
+                                              "filled_quantity": result.size.quantity,
+                                              "remaining_quantity": 0.0,
+                                              "filled_at": now.isoformat()}),
+                      (S.OPEN, {})]
+        else:
+            steps.append((S.PENDING_FILL, {}))
+        # 発注の結果は 1 回で確定する。途中で落ちたら SUBMITTING に残り、次の tick が回収する
+        transitions.transition_with_record(self.conn, oid, steps, now, record=record)
+        if is_market:
             self.activity.write(Category.TRADE, "order_opened",
                                 f"{intent.pair} {intent.direction.value} "
                                 f"{result.size.quantity}lot @{result.entry_price}",
                                 ref_id=str(oid))
             return {"result": "opened", "order_id": oid, "reasons": []}
-        transitions.transition(self.conn, oid, S.PENDING_FILL, now)
         self.activity.write(Category.TRADE, "limit_placed",
                             f"{intent.pair} {intent.direction.value} "
                             f"{result.size.quantity}lot @{result.entry_price}",
@@ -1027,33 +1046,40 @@ class Executor:
                       rate: ConversionRate | None, degraded: bool,
                       reason: str, now: datetime,
                       degraded_reason: str | None = None) -> S:
-        """close_order/close_order_from_snapshot 共有 (broker 成功後の
-        pnl 計算・DB 遷移・activity 記録 — 既存 close_order の当該部分を
-        **逐語**移動しただけで判定ロジックは 1 文字も変えない)。
-        2026-08-14 束 B 2 周目: activity 文言に cause 接尾辞を追加 —
-        判定ロジックは引き続き不変。
+        """broker が決済を受けた後の損益の計算・DB 遷移・activity 記録。
+        決済と CLOSING の再試行が共有する。
+
+        換算レートは今のレート → 最後の健全レート → 注文に保存した発注時の
+        レートの順に使う (前の 2 つは `resolve_close_rate` が選ぶ)。どれも
+        無ければ realized_pnl は NULL。
 
         `degraded_reason` は `resolve_close_rate` が吸収した例外の要旨
         (`safe_error_text` 済み)。degraded activity にだけ載せる —
         通知 (`_notify`) は汎用文言のまま (外部由来テキストを Discord に
         流さない既存規律)。"""
+        if rate is not None:
+            value = rate.value
+            source = RATE_LAST_GOOD if degraded else RATE_CURRENT
+        elif _usable_rate(row.get("entry_quote_rate")):
+            value, source = row["entry_quote_rate"], RATE_ENTRY
+        else:
+            value = source = None
         pnl = compute_pnl(
             row, price, contract_size=contract_size,
             commission_per_lot=self.settings.risk.commission_per_lot,
-            quote_to_account_rate=rate.value) if rate is not None else None
+            quote_to_account_rate=value) if value is not None else None
         transitions.transition(self.conn, row["id"], S.CLOSED, now,
                                close_price=price, realized_pnl=pnl,
                                closed_at=now.isoformat())
         pnl_text = f"{pnl:.0f}" if pnl is not None else "degraded(unresolved)"
         self.activity.write(Category.TRADE, "order_closed",
-                            f"{row['pair']} pnl={pnl_text} reason={reason}",
+                            f"{row['pair']} pnl={pnl_text} reason={reason} "
+                            f"rate={source or 'none'}",
                             ref_id=str(row["id"]))
-        if degraded:
+        if source != RATE_CURRENT:
             self.activity.write(
                 Category.TRADE, "close_pnl_rate_degraded",
-                f"{row['pair']}: 換算レート取得不能 — " + (
-                    "最後の健全レートで計算 (次回同期で吸収)" if pnl is not None
-                    else "realized_pnl 未確定 (次回同期で解消)")
+                f"{row['pair']}: 換算レート取得不能 — {_DEGRADED_RATE_TEXT[source]}"
                 + (f" [cause: {degraded_reason}]"
                    if degraded_reason else ""),
                 ref_id=str(row["id"]))

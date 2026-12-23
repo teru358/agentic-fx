@@ -46,6 +46,10 @@ def _always_ready() -> str:
     return "ready"
 
 
+# 途中の状態と、照合へ回す先。発注と取消は core_lock の中で終わるので、tick が見るこれらは
+# 落ちたか書込みに失敗した注文
+_STRANDED = {S.SUBMITTING: S.SUBMIT_UNKNOWN, S.SUBMITTED: S.SUBMIT_UNKNOWN,
+             S.CANCELLING: S.CANCEL_UNKNOWN}
 _NEWS_INTERVAL = timedelta(minutes=30)
 # 経済指標カレンダーは **週次** の JSON なので 30 分ごとに取り直しても無駄。
 # ただし当日の forecast/previous は更新されうるので 1 日 1 回よりは細かく。
@@ -357,6 +361,9 @@ class Scheduler:
             # 時計が最新の snapshot より前へ戻っている間は、どの時刻の判定も信用できない
             # ので、この tick は全体を見送る。
             if not in_order:
+                return pending
+            self._recover_stranded(now)
+            if not self.settle_residual(now):
                 return pending
             self._resolve_unknowns(now)
             # 既存建玉の保護を時価評価より先に行う。過去の足で決済されるはずの建玉を
@@ -1387,6 +1394,23 @@ class Scheduler:
                 * rate.value
         return balance, unrealized, stale
 
+    def _recover_stranded(self, now: datetime) -> None:
+        """途中の状態に残った注文を結果不明へ移す。先は照合が進める。
+
+        置き去りの成行を後から約定したことにはしない (約定の記録が無い)。"""
+        for row in orders.list_by_status(self.conn, *_STRANDED):
+            try:
+                to = _STRANDED[S(row["status"])]
+                transitions.transition_with_record(
+                    self.conn, row["id"], [(to, {})], now, record=None)
+                self.activity.write(
+                    Category.TRADE, "stranded_order_recovered",
+                    f"#{row['id']} {row['pair']}: {row['status']} -> {to.value}",
+                    ref_id=str(row["id"]))
+            except Exception as e:  # noqa: BLE001 — 他の注文の回収と建玉の保護を止めない
+                _log.warning("stranded order recovery failed #%s: %s", row["id"],
+                             safe_error_text(e))
+
     def _resolve_unknowns(self, now: datetime) -> None:
         resolution = {
             S.SUBMIT_UNKNOWN.value: S.REJECTED,   # 注文なし → 発注されていない
@@ -1491,36 +1515,13 @@ class Scheduler:
             return
         if br2.status == "ok":
             # broker 側は成功済み — 以降の DB 確定処理の失敗は握りつぶさない
-            from agentic_fx.core.paper_broker import compute_pnl
             spec = self.executor.spec_fn(row["pair"])
-            # 設計書 §5: クローズはレート欠損でも妨げない (close_order と
-            # 同じ degraded フォールバック規律)。
+            # 設計書 §5: クローズはレート欠損でも妨げない
             rate, degraded, degraded_reason = self.executor.resolve_close_rate(
                 spec.quote_currency, now)
-            pnl = compute_pnl(
-                fresh, price, contract_size=spec.contract_size,
-                commission_per_lot=self.settings.risk.commission_per_lot,
-                quote_to_account_rate=rate.value) if rate is not None else None
-            transitions.transition(
-                self.conn, row["id"], S.CLOSED, now,
-                close_price=price, realized_pnl=pnl, closed_at=now.isoformat())
-            if degraded:
-                self.activity.write(
-                    Category.TRADE, "close_pnl_rate_degraded",
-                    f"{row['pair']}: 換算レート取得不能 — " + (
-                        "最後の健全レートで計算 (次回同期で吸収)"
-                        if pnl is not None
-                        else "realized_pnl 未確定 (次回同期で解消)")
-                    # 観測性 (/code-review 2 周目): executor._finish_close と
-                    # 同じ形で吸収原因を載せる。producer によって同じ
-                    # activity 種別の行が無音で食い違わないようにする。
-                    # ここは deadline_check を渡さない経路なので原因は
-                    # 常にベンダ障害側だが、種別の識別には要る。
-                    + (f" [cause: {degraded_reason}]"
-                       if degraded_reason else ""),
-                    ref_id=str(row["id"]))
-                self.executor._notify(
-                    f"[agentic-fx] クローズ換算レート degraded #{row['id']}")
+            self.executor._finish_close(
+                fresh, price, spec.contract_size, rate, degraded,
+                fresh["close_reason"] or "retry", now, degraded_reason)
         else:
             transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
 
@@ -1561,10 +1562,9 @@ class Scheduler:
             # 算入されリスク枠を恒久占有する — 実測)。CANCEL_UNKNOWN へ
             # 遷移させ _resolve_unknowns の走査に乗せる。
             #
-            # ただし broker_answered が True (= broker が結論を返した
-            # 後の失敗) の場合はこの遷移を試みない — 上のコメント参照。
-            # broker が返した結論を無視して CANCELLING に留めておく方が、
-            # 誤って cancelled にするより安全側。
+            # broker_answered が True (= broker が結論を返した後の失敗) の
+            # 場合はここでは遷移しない。CANCELLING に残った行は次の tick の
+            # `_recover_stranded` が CANCEL_UNKNOWN へ移し、照合が決める。
             #
             # 遷移の罠: 例外源が CANCELLING 遷移そのものだった場合、
             # 行はまだ PENDING_FILL のままで ALLOWED[PENDING_FILL] に
@@ -1573,7 +1573,7 @@ class Scheduler:
             # 読み直し、CANCEL_UNKNOWN へ遷移可能な場合のみ試みる。
             # 遷移呼び出し自体も独自の try で包み、どんな失敗でも
             # この隔離を破らない。
-            note = "reconcile 未実施 — 手動確認が必要な場合あり"
+            note = "次の tick で照合または再処理"
             if not broker_answered:
                 # 以前はこの復旧処理の
                 # うち transitions.transition だけを内側 try で
