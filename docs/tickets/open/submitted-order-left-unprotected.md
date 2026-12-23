@@ -26,3 +26,4 @@ related: []
 
 - 2026-12-16: 起票。
 - 2026-12-23: 状態: 実装中 — 設計を利用者が承認。docs/superpowers/specs/2026-12-23-stranded-orders-and-close-rate-design.md
+- 2026-12-23: 状態: 実装中 — 実装・レビュー・全体の判定が完了。残る赤は以前からの 2 件だけ (opencode の子プロセス回収、bridge 不達の初期化は単独で緑)。残り: 本番への配備
