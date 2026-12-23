@@ -91,6 +91,7 @@ def test_table_names_include_candidate_archives():
 
     assert TABLE_NAMES == frozenset({
         "order_protection", "ohlcv_cache", "ohlcv_history", "history_conflicts", "history_sync_runs",
+        "order_uncertainties", "order_uncertainty_notices",
     "history_sync_series", "history_sync_series_state", "history_sync_gaps", "history_sync_resume", "history_sync_daily",
     "history_revisions", "data_migrations", "missions", "trade_intents", "orders",
         "reflections", "account_snapshots", "improvement_backlog",

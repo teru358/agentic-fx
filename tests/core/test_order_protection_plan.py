@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agentic_fx.core.contracts import Bar
-from agentic_fx.core.order_protection import (Close, Expire, Fill, plan_open, plan_pending)
+from agentic_fx.core.order_protection import (Close, Expire, Fill, plan_late, plan_open, plan_pending)
 
 UTC = timezone.utc
 M = timedelta(minutes=1)
@@ -99,6 +99,33 @@ def test_a_bar_crossing_the_deadline_is_not_judged():
 
 def test_without_a_deadline_the_position_is_held_past_the_boundary():
     assert held(LONG, [bar(D, 100), bar(D + M, 100)], deadline=None).applied_through == D + M
+
+
+@pytest.mark.parametrize("applied, expected", [(D + M, Close("sl", 99.0, D, "bar")),
+                                                (D - M, None), (None, None)])
+def test_late_plan_uses_only_the_inclusive_watermark_window(applied, expected):
+    bars = [bar(D - M, 100, 100, 98), bar(D, 100, 100, 98), bar(D + M, 100, 100, 98)]
+    assert plan_late(LONG, bars, width=M, spread=0, first=D, applied_through=applied,
+                     deadline=None, fill_bar_time=None) == expected
+
+
+def test_late_plan_excludes_bar_ending_after_deadline():
+    assert plan_late(LONG, [bar(D - M, 100, 100, 98), bar(D, 100, 100, 98)],
+                     width=M, spread=0, first=D - M, applied_through=D,
+                     deadline=D, fill_bar_time=None) == Close("sl", 99, D - M, "bar")
+
+
+@pytest.mark.parametrize("at, expected", [(D - M, None), (D, "tp"), (D + M, None)])
+def test_late_plan_has_inclusive_first_and_watermark_edges(at, expected):
+    bars = [bar(at, 104, 104, 100)]
+    close = plan_late(LONG, bars, width=M, spread=0, first=D,
+                      applied_through=D, deadline=None, fill_bar_time=None)
+    assert (close.reason if close else None) == expected
+
+
+def test_late_plan_does_not_close_on_fill_bar_for_take_profit_only():
+    assert plan_late(LONG, [bar(D, 104)], width=M, spread=0, first=D,
+                     applied_through=D, deadline=None, fill_bar_time=D) is None
 
 
 # ---- 約定待ち ----------------------------------------------------------------

@@ -97,7 +97,7 @@ def plan_open(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: flo
     for bar in bars:
         progress.enter(bar)
         if deadline is not None and bar.ts >= deadline:
-            return progress.plan(_close_at_open(order, bar, spread, deadline, width))
+            return progress.plan(close_at_open(order, bar, spread, deadline, width))
         if deadline is None or bar.ts + width <= deadline:
             hit = check_exit(order, bar, spread, entry_same_bar=bar.ts == fill_bar_time)
             if hit is not None:
@@ -106,8 +106,25 @@ def plan_open(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: flo
     return progress.plan(None)
 
 
-def _close_at_open(order: dict, bar: Bar, spread: float, deadline: datetime,
-                   width: timedelta) -> Close:
+def plan_late(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: float,
+              first: datetime, applied_through: datetime | None,
+              deadline: datetime | None, fill_bar_time: datetime | None) -> Close | None:
+    """保有中の注文に、水位が通り過ぎた後に届いた足を当てる。水位より新しい足は `plan_open` が見る。"""
+    if applied_through is None or applied_through < first:
+        return None
+    for bar in sorted(bars, key=lambda item: item.ts):
+        if not first <= bar.ts <= applied_through:
+            continue
+        if deadline is not None and bar.ts + width > deadline:
+            continue
+        hit = check_exit(order, bar, spread, entry_same_bar=bar.ts == fill_bar_time)
+        if hit is not None:
+            return Close(*hit, bar.ts, BASIS_BAR)
+    return None
+
+
+def close_at_open(order: dict, bar: Bar, spread: float, deadline: datetime,
+                  width: timedelta) -> Close:
     """期限以後の最初の足の open で決済する。open が SL/TP を越えていれば理由だけが変わる。"""
     long = order["direction"] == "long"
     price = bar.open - spread / 2 if long else bar.open + spread / 2

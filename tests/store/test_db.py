@@ -27,6 +27,7 @@ EXPECTED = {
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
     "datafeed_outage_key_facts", "datafeed_late_bars", "datafeed_outage_contacts",
     "order_protection",
+    "order_uncertainties", "order_uncertainty_notices",
 }
 
 

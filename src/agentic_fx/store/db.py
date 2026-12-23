@@ -702,6 +702,18 @@ CREATE TABLE IF NOT EXISTS order_protection (
     ('bar', 'deadline_bar', 'late_bar', 'live_quote')),
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS order_uncertainties (
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  source TEXT NOT NULL, bar_time TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('sl','tp','both','limit','deadline','unknown')),
+  open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL,
+  decided_price REAL, decided_at TEXT, detected_at TEXT NOT NULL,
+  PRIMARY KEY (order_id, source, bar_time)
+);
+CREATE TABLE IF NOT EXISTS order_uncertainty_notices (
+  order_id INTEGER PRIMARY KEY REFERENCES orders(id),
+  created_at TEXT NOT NULL, event_id INTEGER
+);
 CREATE TABLE IF NOT EXISTS reflections (
   order_id INTEGER PRIMARY KEY REFERENCES orders(id),
   content TEXT NOT NULL, created_at TEXT NOT NULL
@@ -1097,6 +1109,7 @@ BEFORE DELETE ON plugin_inventory_weekly BEGIN
 
 TABLE_NAMES = frozenset({
     "order_protection",
+    "order_uncertainties", "order_uncertainty_notices",
     "ohlcv_cache", "ohlcv_history", "history_conflicts", "history_sync_runs",
     "history_sync_series", "history_sync_series_state", "history_sync_gaps",
     "history_sync_resume", "history_sync_daily", "history_revisions", "data_migrations", "missions", "trade_intents", "orders",

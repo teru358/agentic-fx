@@ -158,3 +158,32 @@ def test_nothing_is_covered_before_the_first_bar(w):
     row = w.order(at=D - 60 * M, entry_type="limit", status="pending_fill")
     look = w.reader.pending(row, D, expires_at=D, may_fill=lambda _b: True)
     assert w.reader.covers(look, D) is False
+
+
+def test_held_checks_late_bars_before_reading_after_the_watermark(w):
+    row = w.order(at=D - 5 * M, horizon="swing")
+    order_protection.advance(w.conn, row["id"], now=D, applied_through=D - 2 * M,
+                             filled_effective_at=D - 5 * M)
+    late = Bar("USDJPY", "1m", D - 3 * M, 100, 100, 98, 99, 1)
+    reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
+                              spread_fn=lambda _p: 0.0, width=M,
+                              rollover_fn=lambda at, _now: market_hours.next_rollover(at),
+                              late_fn=lambda pair: [late])
+    look = reader.held(row, D)
+    assert look.plan.action == Close("sl", 99, D - 3 * M, "bar")
+    assert look.progress == {}
+    assert (look.more, look.applied_through) == (False, D - 2 * M)
+    assert w.asked == []
+
+
+def test_late_fn_none_keeps_the_existing_watermark_read(w):
+    row = w.order(at=D - 5 * M, horizon="swing")
+    order_protection.advance(w.conn, row["id"], now=D, applied_through=D - 2 * M,
+                             filled_effective_at=D - 5 * M)
+    w.add(D - M, 100, low=98)
+    old = w.reader.held(row, D)
+    reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
+                              spread_fn=lambda _p: 0.0, width=M,
+                              rollover_fn=lambda at, _now: market_hours.next_rollover(at),
+                              late_fn=None)
+    assert reader.held(row, D) == old
