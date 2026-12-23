@@ -46,15 +46,11 @@ _UNKNOWN: Verdict = (UNKNOWN, UNKNOWN_WORD)
 # --- 語 → level の割当表。語の集合は語彙の写し (render・plugin_text など) と test が突き合わせる ---
 
 # data (daemon の datafeed outage の state。定義は agentic_fx.datafeed.outage.DATA_STATES の写し)
-DATA_STATES = {"ready": OK, "degraded": WARN, "restricted": WARN}
+DATA_STATES = {"ready": OK, "stopped": WARN}
 # data の案内の phase (定義は agentic_fx.datafeed.guidance_text.PHASES の写し)。停止・制限・待ちは
 # DATA_STATES と同じく warn、読めないものは不明 (正常には倒さない)
-DATA_PHASES = {"ready": OK, "resume_requested": WARN, "resume_rejected": WARN,
-               "awaiting_resume": WARN, "stopped": WARN, "restricted": WARN,
-               "recovering": WARN, "starting": WARN, "unknown": UNKNOWN}
-DATA_PHASE_TEXT = {"ready": "停止なし", "resume_requested": "再開要求の判定待ち",
-                   "resume_rejected": "再開要求が拒否", "awaiting_resume": "再開操作待ち",
-                   "stopped": "停止中", "restricted": "制限中", "recovering": "自動解除の確認中", "starting": "起動待ち",
+DATA_PHASES = {"ready": OK, "stopped": WARN, "starting": WARN, "unknown": UNKNOWN}
+DATA_PHASE_TEXT = {"ready": "停止なし", "stopped": "停止中", "starting": "起動待ち",
                    "unknown": UNKNOWN_WORD}
 # bot の gateway health・calendar・worker・容量の語彙は、この表のキーが唯一の定義 (render が写さず導く)
 BOT_HEALTH = {"healthy": OK, "unhealthy": DANGER, "stalled": DANGER, "stale": WARN, "unknown": WARN,
@@ -197,7 +193,10 @@ def classify_health(raw: object) -> Verdict:
 
 
 def classify_data(raw: object) -> Verdict:
-    return classify_word(DATA_STATES, raw.get("state") if type(raw) is dict else None)
+    state = raw.get("state") if type(raw) is dict else None
+    if type(state) is str and state in ("degraded", "restricted"):
+        return WARN, state
+    return classify_word(DATA_STATES, state)
 
 
 def classify_data_phase(raw: object) -> Verdict:

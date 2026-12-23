@@ -67,7 +67,6 @@ def _drive_all_mutations(env, service):
     env.state.update(kill_switch_latched=True)
     generation = env.state.load().kill_switch_generation
     run("ask", lambda: service.ask(OPERATOR, "k-ask", QUESTION))
-    run("data_resume", lambda: service.resume_data(APPROVER, acknowledge=True))
     run("approve", lambda: service.approve(APPROVER, approve_id, digest_of(env, approve_id)))
     run("reject", lambda: service.reject(APPROVER, reject_id, REASON))
     run("retry", lambda: service.retry(APPROVER, retry_id, digest_of(env, retry_id)))
@@ -91,11 +90,10 @@ def test_ac36_every_mutating_endpoint_leaves_accepted_and_one_terminal(ops_env):
     future = concurrent.futures.Future()
     future.set_result("answer")
     service = ops_env.service(ask_submitter=lambda q: future,
-                              data_resume=lambda ack: {"gap": 0},
                               improve_supervisor=_Improve())
     called = _drive_all_mutations(ops_env, service)
     mutating = sorted(code for code, e in ENDPOINTS.items() if e.mutating)
-    assert sorted(called) == mutating and len(mutating) == 16
+    assert sorted(called) == mutating and len(mutating) == 15
     rows = ops_env.ops_rows()
     accepted = {r["id"]: r for r in rows if r["phase"] == "accepted"}
     terminals = [r for r in rows if r["phase"] != "accepted"]
@@ -122,7 +120,6 @@ def test_ac36_free_text_appears_only_where_the_spec_allows(ops_env):
     future = concurrent.futures.Future()
     future.set_result("answer")
     service = ops_env.service(ask_submitter=lambda q: future,
-                              data_resume=lambda ack: {"gap": 0},
                               improve_supervisor=_Improve())
     _drive_all_mutations(ops_env, service)
     projections = {
@@ -394,12 +391,8 @@ def _seamed_call(env, monkeypatch, code):
             seams("improve")
             return 1
 
-    def data_resume(_ack):
-        seams("data_resume")
-        return {"ok": 1}
-
     service = env.service(ask_submitter=ask_submitter, improve_supervisor=_Improve(),
-                          data_resume=data_resume, state_store=_SeamState(env.state, seams))
+                          state_store=_SeamState(env.state, seams))
     # 決定は approve / retry が approve_candidate、reject が reject_candidate を通る。
     for name, seam in (("approve_candidate", None), ("reject_candidate", "reject")):
         original = getattr(switch, name)
@@ -439,7 +432,6 @@ def _seamed_call(env, monkeypatch, code):
     calls = {
         "ask": lambda: service.ask(OPERATOR, "k", "q"),
         "improve": lambda: service.improve(OPERATOR, "k"),
-        "data_resume": lambda: service.resume_data(APPROVER, acknowledge=True),
         "approve": lambda: service.approve(APPROVER, approval_id, digest_of(env, approval_id)),
         "retry": lambda: service.retry(APPROVER, approval_id, digest_of(env, approval_id)),
         "reject": lambda: service.reject(APPROVER, approval_id, "x"),

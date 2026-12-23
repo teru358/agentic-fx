@@ -55,8 +55,6 @@ def test_a_healthy_tick_records_the_observed_watermark_and_health(tmp_path):
     facts = outage_facts.load_key_facts(conn, SRC)
     assert facts[K1M] == outage_facts.KeyFacts(_at(9, 59), None, True, _at(10, 1))
     assert facts[K1H] == outage_facts.KeyFacts(_at(9, 0), None, True, _at(10, 1))
-    assert outage_facts.load_health(conn) == outage_facts.Health(
-        True, _at(10, 1), True, _at(10, 1))
 
 
 def test_a_stalled_key_records_its_stall_start_and_unknown_results_stay_null(tmp_path):
@@ -73,8 +71,6 @@ def test_a_stalled_key_records_its_stall_start_and_unknown_results_stay_null(tmp
         watermark, WIDTHS["1m"], GRACE)
     assert facts[K1M].last_attempt_ok is None
     assert facts[K1H].stall_start is None and facts[K1H].last_attempt_ok is True
-    health = outage_facts.load_health(conn)
-    assert health.auto_healthy is False and health.manual_healthy is False
 
 
 def test_a_failed_key_records_false_and_a_key_without_bars_records_a_null_watermark(tmp_path):
@@ -115,25 +111,10 @@ def test_a_closed_market_observation_writes_no_facts(tmp_path):
     assert outage_facts.load_key_facts(conn, SRC) == {}
 
 
-def test_opening_an_epoch_stores_the_source_and_a_null_start_for_a_key_without_a_watermark(
-        tmp_path):
+def test_retired_gap_table_is_not_read(tmp_path):
     conn = _db(tmp_path)
     m = _machine(conn)
-    now = _at(10, 1)
-    assert m.observe(now, _report(failed=[(K1M, "ConnectError")], succeeded=[K1H])) == "restricted"
-    rows = {(r["pair"], r["interval"]): r for r in conn.execute(
-        "SELECT * FROM datafeed_outage_gap")}
-    assert {r["source"] for r in rows.values()} == {SRC}
-    # 水位のない key の起点は NULL (観測時刻で代用しない)
-    assert rows[K1M]["gap_start"] is None
-
-
-def test_a_closed_state_machine_row_keeps_working_with_a_null_gap_start(tmp_path):
-    conn = _db(tmp_path)
-    m = _machine(conn)
-    m.observe(_at(10, 1), _report(failed=[(K1M, "ConnectError")], succeeded=[K1H]))
-    conn.execute("UPDATE datafeed_outage_gap SET gap_start=NULL")
+    conn.execute("DROP TABLE datafeed_outage_gap")
     conn.commit()
-    summary = m.gap_summary(_at(10, 2))
-    assert summary["gap_starts"] == {}
-    assert summary["unprocessed_positions"] == 0
+    assert m.observe(_at(10, 1), _report(failed=[(K1M, "ConnectError")], succeeded=[K1H])) == "stopped"
+    assert m.guidance_snapshot(_at(10, 2))["state"] == "stopped"

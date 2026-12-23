@@ -171,6 +171,13 @@ class EventStore:
             {"guard_kind": "data_feed", "state": state, "generation": generation},
             not_before=not_before)
 
+    def insert_late_bar_guard(self, order_id: int, *, not_before: datetime) -> int:
+        """後着足と食い違った注文の event を commit せずに INSERT する。"""
+        return self.insert(
+            "guard_state_changed", "instance",
+            {"guard_kind": "late_bar", "state": "uncertain", "generation": order_id},
+            not_before=not_before)
+
     def emit(self, code: str, ref: str, fields: dict, *,
              not_before: datetime | None = None) -> int:
         """1 件を永続化する。schema 違反は呼び出し側の誤りなので例外にする。"""

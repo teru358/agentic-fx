@@ -156,7 +156,7 @@ def test_an_unreachable_daemon_is_returned_as_it_is(tmp_path):
     assert api.sent == [("GET", "/v1/status", None)]
 
 
-@pytest.mark.parametrize("argv", [["data", "resume"], ["approve", "1"], ["reject", "1"],
+@pytest.mark.parametrize("argv", [["approve", "1"], ["reject", "1"],
                                   ["approval", "retry", "1"]])
 def test_other_approver_operations_still_refuse_an_operator_without_connecting(tmp_path, argv):
     api, _, runner = _runner(tmp_path, [RECORD_ONLY])
@@ -187,7 +187,7 @@ def test_the_mapping_does_not_leak_into_other_operations_or_codes(tmp_path):
     api, _, runner = _runner(tmp_path, [client.Reply(409, None, "invalid_state", "record_only")],
                              Principal.APPROVER)
     with pytest.raises(client.ClientError) as caught:
-        runner._op_data_resume(False, terminal=_Typed("y"))
+        runner._op_job_cancel("job", terminal=_Typed("y"))
     assert caught.value.message == client.error_text("invalid_state")
     api, _, runner = _runner(tmp_path, [LATCHED, client.Reply(409, None, "generation_mismatch",
                                                               "record_only")], Principal.APPROVER)

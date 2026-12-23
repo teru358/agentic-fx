@@ -56,6 +56,7 @@ def test_rollback_failure_discards_connection_and_uses_replacement(
     broken.rollback.side_effect = RuntimeError("rollback failed")
     replacement = MagicMock(in_transaction=False)
     app.conn_signal = broken
+    app.scheduler.unlocked_state_fn = lambda: "ready"   # 偽の接続からは状態を読めない
     received = []
     try:
         monkeypatch.setattr("agentic_fx.service.connect", lambda _path: replacement)
@@ -204,6 +205,7 @@ def test_exit_rollback_failure_replaces_connection_without_reuse(
     old = MagicMock(in_transaction=False)
     replacement = MagicMock(in_transaction=False)
     app.conn_signal = old
+    app.scheduler.unlocked_state_fn = lambda: "ready"   # 偽の接続からは状態を読めない
     connect_mock = MagicMock(return_value=replacement)
 
     def leave_transaction_open(**_kwargs):
@@ -238,6 +240,7 @@ def test_exit_connect_failure_leaves_none_and_next_tick_retries(
     app = _app(tmp_path)
     old = MagicMock(in_transaction=False)
     app.conn_signal = old
+    app.scheduler.unlocked_state_fn = lambda: "ready"   # 偽の接続からは状態を読めない
     replacement = MagicMock(in_transaction=False)
     connect_mock = MagicMock(side_effect=[OSError("down"), replacement])
 

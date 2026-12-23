@@ -41,26 +41,6 @@ class KeyFacts:
     updated_at: datetime
 
 
-@dataclass(frozen=True, slots=True)
-class Health:
-    """observe が計算した自動復帰・手動再開の健全の真偽と、その観測時刻 (未観測は None)。"""
-
-    auto_healthy: bool | None
-    auto_healthy_at: datetime | None
-    manual_healthy: bool | None
-    manual_healthy_at: datetime | None
-
-
-@dataclass(frozen=True, slots=True)
-class Contact:
-    epoch: int
-    order_id: int
-    pair: str
-    bar_time: datetime
-    kind: str
-    detected_at: datetime
-
-
 def save_key_facts(conn: sqlite3.Connection, pair: str, interval: str, source: str, *,
                    observed_through: datetime | None, stall_start: datetime | None,
                    last_attempt_ok: bool | None, now: datetime) -> None:
@@ -84,26 +64,6 @@ def load_key_facts(conn: sqlite3.Connection, source: str) -> dict[tuple[str, str
     return {(r["pair"], r["interval"]): KeyFacts(
         _parse(r["observed_through"]), _parse(r["stall_start"]),
         _flag(r["last_attempt_ok"]), _parse(r["updated_at"])) for r in rows}
-
-
-def save_health(conn: sqlite3.Connection, *, auto_healthy: bool, manual_healthy: bool,
-                now: datetime) -> None:
-    """state の行 (id=1) が先にあること。無ければ何も書かない。"""
-    stamp = _iso(now)
-    conn.execute(
-        "UPDATE datafeed_outage_state SET auto_healthy=?, auto_healthy_at=?, "
-        "manual_healthy=?, manual_healthy_at=? WHERE id=1",
-        (int(bool(auto_healthy)), stamp, int(bool(manual_healthy)), stamp))
-
-
-def load_health(conn: sqlite3.Connection) -> Health:
-    row = conn.execute(
-        "SELECT auto_healthy, auto_healthy_at, manual_healthy, manual_healthy_at "
-        "FROM datafeed_outage_state WHERE id=1").fetchone()
-    if row is None:
-        return Health(None, None, None, None)
-    return Health(_flag(row["auto_healthy"]), _parse(row["auto_healthy_at"]),
-                  _flag(row["manual_healthy"]), _parse(row["manual_healthy_at"]))
 
 
 def add_late_bars(conn: sqlite3.Connection, bars: Iterable[Bar], source: str, *,
@@ -133,22 +93,3 @@ def delete_late_bars(conn: sqlite3.Connection, source: str,
     conn.executemany(
         "DELETE FROM datafeed_late_bars WHERE source=? AND pair=? AND interval=? "
         "AND bar_time=?", [(source, p, i, _iso(t)) for p, i, t in keys])
-
-
-def add_contact(conn: sqlite3.Connection, *, epoch: int, order_id: int, pair: str,
-                bar_time: datetime, kind: str, detected_at: datetime) -> None:
-    """接触待ちの参照 (注文・足時刻・種別)。同じ組は最初の記録を残す。"""
-    conn.execute(
-        "INSERT INTO datafeed_outage_contacts (epoch, order_id, bar_time, pair, kind, "
-        "detected_at) VALUES (?,?,?,?,?,?) "
-        "ON CONFLICT(epoch, order_id, bar_time) DO NOTHING",
-        (epoch, order_id, _iso(bar_time), pair, kind, _iso(detected_at)))
-
-
-def list_contacts(conn: sqlite3.Connection, *, epoch: int) -> list[Contact]:
-    rows = conn.execute(
-        "SELECT * FROM datafeed_outage_contacts WHERE epoch=? "
-        "ORDER BY bar_time, order_id", (epoch,)).fetchall()
-    return [Contact(r["epoch"], r["order_id"], r["pair"],
-                    datetime.fromisoformat(r["bar_time"]), r["kind"],
-                    datetime.fromisoformat(r["detected_at"])) for r in rows]

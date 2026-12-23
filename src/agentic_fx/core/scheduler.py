@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx._safe_error import safe_error_text, safe_text
 from agentic_fx.config import Settings
@@ -197,6 +198,7 @@ class Scheduler:
         # 同じ流儀の注入点) — 既定は常に "ready" (既存呼び出し元・テストは
         # 無改変で動く)。"ready" 以外の間、新規判断 mission (cron/signal)・
         # signal maintenance・新規ペーパー約定を止める。
+        self._failure_reports = FailureBackoff()
         self.state_fn = state_fn
         # core_lock の外 (signal maintenance) で読むための口。service が、scheduler の
         # 接続に触れない読み方へ差し替える。
@@ -757,19 +759,10 @@ class Scheduler:
         tick は殺さない) — 判定失敗が資金保護より後段の Mission 起動判断
         1 件を諦めるだけで済むようにする。
 
-        **[outage-stop-and-backfill]**: 最前段で
-        `state_fn() != "ready"` なら cron/signal のどちらも起動しない。
-        `_latest_cron_watermarks` 自体を呼ばない (呼ぶだけなら副作用は
-        無いが、下の cursor 前進判定に一切触れないことを明示するため) —
-        `_cron_watermarks` (受理時だけ前進する cursor) は
-        `_advance_cron_watermarks` 経由でしか書き換わらないので、ここで
-        `return None` するだけで cursor は自動的に停止する。`ready` に
-        戻った同一 tick では、それまで停止していた cursor に対し進んだ
-        watermark が一度に見えるため、B-1 の coalesce (最新の確定足 1 本)
-        がそのまま働く。
+        停止・保護の遅れの間は cursor に触れず、追いついた tick で最新の判断足に合流する。
         """
         self._due_cron_watermarks = {}
-        if self.state_fn() != "ready":
+        if self.state_fn() != "ready" or self.executor.protection_behind:
             return None
         # [decision-timeframe-b2] I3: 毎 tick、受理判定 (L/W 比較・hold 判定)
         # の前に永続 L を読み直し、メモリ L と max で合流する。稼働中に別
@@ -2016,33 +2009,39 @@ class Scheduler:
     def _protect(self, row: dict, now: datetime) -> bool:
         """注文 1 件の保護。失敗しても他の注文を止めず、水位を進めないので次の tick に
         同じ足から判定し直す。架空の価格では決済しない。"""
+        failure = ("exit_check_error", row["id"])
         try:
-            look = self.protection.held(row, now)
-            if look.plan.action is not None:
-                status = self._close_by_rule(row, look, look.plan.action, now)
-                if status is S.CLOSED:
-                    return True
-                self.executor.protection_behind = True
-                return False
-            if look.progress:
-                order_protection.advance(self.conn, row["id"], now=now, **look.progress)
-            if not look.more:
-                self._close_at_quote_if_due(row, look, now)
-                return True
+            protected = self._apply_protection(row, now)
+            self._failure_reports.recovered(failure)
         except Exception as e:  # noqa: BLE001 — 他注文の保護を止めない
-            text = safe_error_text(e)
-            # 注入された activity が例外を投げても、残りの注文の保護は止めない
-            try:
-                self.activity.write(
-                    Category.TRADE, "exit_check_error",
-                    f"#{row['id']} {row['pair']}: {text} — 次 tick 再試行",
-                    ref_id=str(row["id"]))
-            except Exception as write_err:  # noqa: BLE001
-                _log.warning("activity write failed (exit_check_error) #%s: %s",
-                             row["id"], safe_error_text(write_err))
-            _log.warning("exit check failed #%s: %s", row["id"], text)
-        self.executor.protection_behind = True
-        return False
+            protected = False
+            if self._failure_reports.due(failure, now):
+                text = safe_error_text(e)
+                # 注入された activity が例外を投げても、残りの注文の保護は止めない
+                try:
+                    self.activity.write(
+                        Category.TRADE, "exit_check_error",
+                        f"#{row['id']} {row['pair']}: {text} — 次 tick 再試行",
+                        ref_id=str(row["id"]))
+                except Exception as write_err:  # noqa: BLE001
+                    _log.warning("activity write failed (exit_check_error) #%s: %s",
+                                 row["id"], safe_error_text(write_err))
+                _log.warning("exit check failed #%s: %s", row["id"], text)
+        if not protected:
+            self.executor.protection_behind = True
+        return protected
+
+    def _apply_protection(self, row: dict, now: datetime) -> bool:
+        """到着済みの足に追いついたか。"""
+        look = self.protection.held(row, now)
+        if look.plan.action is not None:
+            return self._close_by_rule(row, look, look.plan.action, now) is S.CLOSED
+        if look.progress:
+            order_protection.advance(self.conn, row["id"], now=now, **look.progress)
+        if look.more:
+            return False
+        self._close_at_quote_if_due(row, look, now)
+        return True
 
     def _close_by_rule(self, row: dict, look: Look, close: Close, now: datetime) -> S:
         """規則で決まった価格で決済する。証拠は決済の開始と同時に確定する。"""

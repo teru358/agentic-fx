@@ -311,7 +311,7 @@ def test_data_feed_guard_events_are_posted_with_fixed_sentences_beside_kill_swit
     try:
         asyncio.run(_deliver(adapter))
         assert len(channel.sent) == 5
-        assert channel.sent[0].startswith("監視対象の価格系列でデータの欠落を検知しました。")
+        assert channel.sent[0].startswith("データの取得が止まり、新しい取引を止めています。")
         assert channel.sent[1] == "kill switch が作動しました (世代 3)。"
         assert channel.sent[2] == "データ取得の再開を要求しました。"
         assert channel.sent[3] == "再開要求を記録しました。次の開場中の判定で結果を通知します。"

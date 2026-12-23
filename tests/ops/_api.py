@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-import pytest
 
 from agentic_fx.ops import keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer
@@ -83,8 +82,7 @@ def make_api(ops_env, *, limits: ApiLimits = ApiLimits(), start: bool = True,
     directory = keys.key_dir(ops_env.root)
     keys.ensure_initialized(directory, root=ops_env.root)
     improve = FakeImprove()
-    kwargs = dict(ask_submitter=answered_ask, improve_supervisor=improve,
-                  data_resume=lambda ack: {"requested": True, "acknowledge": ack})
+    kwargs = dict(ask_submitter=answered_ask, improve_supervisor=improve)
     kwargs.update(service_kwargs or {})
     service = ops_env.service(**kwargs)
     notifier = FakeNotifier()

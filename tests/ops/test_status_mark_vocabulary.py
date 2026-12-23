@@ -80,6 +80,9 @@ def _state_words(source: str) -> set[str]:
               and isinstance(node.args[0], ast.Constant) and node.args[0].value == "state"):
             if len(node.args) == 2:
                 take(node.args[1])
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and ast.unparse(node.func.value) == "self" and node.func.attr in _STATE_FUNCTIONS):
+            pass  # その関数の return が別に検査される
         elif isinstance(node, ast.IfExp):
             take(node.body)
             take(node.orelse)
@@ -88,7 +91,10 @@ def _state_words(source: str) -> set[str]:
 
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id == "state" and isinstance(node.ctx, ast.Store):
+        if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+                and isinstance(node.slice, ast.Constant) and node.slice.value == "state"):
+            take(getattr(parents[node], "value", None))
+        elif isinstance(node, ast.Name) and node.id == "state" and isinstance(node.ctx, ast.Store):
             # state を束縛する形は構文を問わず全部拾い、Assign・値のある AnnAssign だけ値を検査する
             parent = parents[node]
             if isinstance(parent, ast.Assign) and node in parent.targets:
@@ -142,12 +148,11 @@ def test_every_state_the_outage_machine_produces_is_in_the_vocabulary():
 
 def test_a_new_outage_state_on_any_producing_path_is_caught():
     for source, needle, mutated in (
-            (_outage_source(), 'return self._load_row().get("state", "ready")',
-             'return "new_state"\n        return self._load_row().get("state", "ready")'),
-            (_transition_source(), 'state = "restricted"', 'state = "paused"'),
+            (_outage_source(), 'return "stopped"', 'return "paused"'),
+            (_outage_source(), 'values["state"] = "ready" if', 'values["state"] = "idle" if'),
+            (_transition_source(), 'state = "stopped"', 'state = "paused"'),
             (_transition_source(), 'state = "ready"', 'state = "idle"'),
-            (_outage_source(), '"state": row.get("state", "ready")',
-             '"state": row.get("state", "idle")')):
+            (_outage_source(), 'state = "stopped" if', 'state = "paused" if')):
         assert needle in source, needle
         assert not _state_words(source.replace(needle, mutated, 1)) <= set(outage.DATA_STATES), needle
 
@@ -177,11 +182,14 @@ def test_every_way_of_binding_state_other_than_a_plain_literal_assignment_is_cau
             "def f(x):\n    try:\n        pass\n    except Exception as state:\n        pass\n    return state\n",
             "def f(x):\n    state, e = x, 1\n    return state\n",
             "def f(x):\n    state, e = x.state, 1, 2\n    return state\n",
-            "def f(x):\n    state = other = compute(x)\n    return state\n"):
+            "def f(x):\n    state = other = compute(x)\n    return state\n",
+            "def f(x):\n    x['state'] = 'paused'\n",
+            "def f(x):\n    x['state'] = compute(x)\n",
+            "class A:\n    def state(self):\n        return self.other()\n"):
         assert not _state_words(source) <= vocabulary, source
     for source in ("def f(o):\n    state, epoch = o.state, o.epoch\n    return state\n",
                    "def f():\n    state = 'ready'\n    return state\n",
-                   "def f():\n    state: str = 'degraded'\n    return state\n"):
+                   "def f():\n    state: str = 'stopped'\n    return state\n"):
         assert _state_words(source) <= vocabulary, source
 
 

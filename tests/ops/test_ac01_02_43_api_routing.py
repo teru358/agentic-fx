@@ -53,7 +53,6 @@ def _calls(api, env):
         ("ask", "POST", "/v1/asks", {"question": "q"}, key, 202),
         ("job_get", "GET", "/v1/jobs/{ask_job}", None, {}, 200),
         ("job_cancel", "POST", "/v1/jobs/{ask_job}/cancel", {}, {}, 200),
-        ("data_resume", "POST", "/v1/data/resume", {"acknowledge": True}, {}, 200),
         ("approve", "POST", f"/v1/approvals/{a1}/approve",
          {"payload_sha256": digest_of(env, a1)}, {}, 202),
         ("reject", "POST", f"/v1/approvals/{a2}/reject", {"reason": "no"}, {}, 202),
@@ -99,7 +98,7 @@ def test_ac1_all_endpoints_over_real_uds(api):
             _wait_job(client, ask_job)
         if expected == 202:
             jobs.append(payload["data"]["job_id"])
-    assert len(ROUTES) == 33 and seen == set(ROUTES)
+    assert len(ROUTES) == 32 and seen == set(ROUTES)
     for job_id in jobs:
         assert _wait_job(client, job_id)["state"] in ("done", "failed")
     code = client.post("/v1/killswitch/reset",
@@ -111,19 +110,21 @@ def test_ac1_all_endpoints_over_real_uds(api):
 def test_ac1_unknown_path_and_method_are_404(api):
     client = api.client(Principal.APPROVER)
     assert client.get("/v1/nothing").status_code == 404
+    assert client.post("/v1/data/resume", json={"acknowledge": True}).status_code == 404
     assert client.get("/v1/policy/1").status_code == 404
     assert client.post("/v1/status", json={}).status_code == 404
     assert client.get("/v1/approvals/abc").status_code == 400
 
 
-@pytest.mark.parametrize("path", ["/v1/data/resume", "/v1/killswitch/reset"])
+@pytest.mark.parametrize("path", ["/v1/killswitch/reset"])
 def test_ac1_local_guard_routes_do_not_match_tcp(path):
     assert _match("POST", path, "tcp") is None
     assert _match("POST", path, "uds") is not None
 
 
 def test_ac1_the_retired_rebase_routes_match_on_no_transport():
-    for method, path in (("GET", "/v1/killswitch/rebase-preview"),
+    for method, path in (("POST", "/v1/data/resume"),
+                         ("GET", "/v1/killswitch/rebase-preview"),
                          ("POST", "/v1/killswitch/rebase")):
         assert _match(method, path, "tcp") is None
         assert _match(method, path, "uds") is None
@@ -152,8 +153,7 @@ def test_ac2_operator_cannot_decide_or_guard_and_approver_can(api):
     for path, body in ((f"/v1/approvals/{approval}/approve", digest),
                        (f"/v1/approvals/{approval}/reject", {}),
                        (f"/v1/approvals/{approval}/retry", digest),
-                       ("/v1/killswitch/reset", {"expected_generation": 0}),
-                       ("/v1/data/resume", {"acknowledge": True})):
+                       ("/v1/killswitch/reset", {"expected_generation": 0})):
         response = operator.post(path, json=body)
         assert response.status_code == 403, path
         assert response.json()["error"]["code"] == "forbidden"
@@ -162,7 +162,6 @@ def test_ac2_operator_cannot_decide_or_guard_and_approver_can(api):
     assert reply.status_code == 202
     _wait_job(approver, reply.json()["data"]["job_id"])
     assert env.approval(approval)["decided_by"] == "api:approver"
-    assert approver.post("/v1/data/resume", json={"acknowledge": True}).status_code == 200
 
 
 # ---------------------------------------------------------------- AC-43
@@ -281,7 +280,6 @@ _EXPECTED_TABLE = {
     "job_get": ("GET", "/v1/jobs/{id}", Scope.JOBS_OWN),
     "events": ("GET", "/v1/events", Scope.EVENTS_READ),
     "ask": ("POST", "/v1/asks", Scope.OPERATE),
-    "data_resume": ("POST", "/v1/data/resume", Scope.LOCAL_GUARD),
     "approve": ("POST", "/v1/approvals/{id}/approve", Scope.DECIDE),
     "reject": ("POST", "/v1/approvals/{id}/reject", Scope.DECIDE),
     "retry": ("POST", "/v1/approvals/{id}/retry", Scope.DECIDE),
@@ -303,7 +301,7 @@ _EXPECTED_TABLE = {
 
 def test_ac1_routes_and_endpoints_match_the_independent_table_exactly():
     from agentic_fx.ops.service import ENDPOINTS
-    assert len(_EXPECTED_TABLE) == 33
+    assert len(_EXPECTED_TABLE) == 32
     assert {code: (e.route.split(" ", 1)[0], e.route.split(" ", 1)[1], e.scope)
             for code, e in ENDPOINTS.items()} == _EXPECTED_TABLE
     assert {r.handler: (r.method, r.scope) for r in ROUTES} == {

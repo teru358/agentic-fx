@@ -74,17 +74,8 @@ def test_a_broken_row_does_not_hide_the_readable_ones():
     assert [item.target for item in home.items] == [7] and home.unknown == ("承認待ち",)
 
 
-def test_numbers_cover_the_resume_and_the_five_oldest_approvals():
-    home = _home(_status(data=WAITING),
-                 {"approvals": [_row(n) for n in range(1, 7)], "open_journals": []})
-    assert [item.op for item in home.items] == ["home_resume"] + ["home_approval"] * 5
-    assert [item.target for item in home.items[1:]] == [1, 2, 3, 4, 5]
-    assert any("続き" in text for text in home.notices)
-    assert "  2. 候補の承認待ち  #1 indicator n1" in ctl_home.lines(home, "T")
-
-
 @pytest.mark.parametrize("status, text", [
-    (_status(data={**READY, "phase": "stopped", "next_action": "restore_source"}), "停止理由"),
+    (_status(data={**READY, "phase": "stopped", "next_action": "wait_recovery"}), "停止理由"),
     (_status(kill_switch={"state_error": "unreadable"}), "状態ファイル"),
     (_status(kill_switch={"latched": True}), "kill switch が作動"),
     (_status(plugin_deploy_ops={"unavailable": True, "reason": "database_error"}), "配備操作"),
@@ -157,46 +148,10 @@ class _Daemon:
                 if method == "POST"]
 
 
-def test_number_resumes_with_a_separate_approver_client(tmp_path, monkeypatch):
-    waiting = _status(data=WAITING)
-    daemon = _Daemon(monkeypatch, status=[waiting, waiting, waiting, _status()], answers=["y"])
-    out, _ = daemon.run(tmp_path, "1\n")
-    assert daemon.posts == [(Principal.APPROVER, "/v1/data/resume", {"acknowledge": True})]
-    assert "2 件を確認済みとして" in daemon.terminal.asked[0]
-    assert ctl_home.NOTHING in out
-    assert daemon.sent[-1][0] is Principal.OPERATOR
-
-
 def test_a_latch_left_while_only_recording_is_not_listed():
     home = ctl_home.classify(_status(kill_switch={"latched": True, "record_only": True}),
                              NONE_PENDING, kill_known=True, deploy_lines=lambda _d: [])
     assert home.notices == () and home.unknown == ()
-
-
-@pytest.mark.parametrize("seen, answers, text", [
-    ([WAITING, READY], [], ctl_home.ALREADY_DONE),
-    ([WAITING, {**WAITING, "unprocessed_positions": 3}], [], ctl_home.CHANGED),
-    ([WAITING, WAITING, {**WAITING, "unprocessed_positions": 3}], ["y"], ctl_home.CHANGED),
-    ([WAITING, WAITING, READY], ["y"], ctl_home.ALREADY_DONE),
-    ([WAITING, {"phase": "future"}], [], ctl_home.CHANGED),
-    ([WAITING, {**WAITING, "contacts": [{"kind": []}]}], [], ctl_home.CHANGED),
-    ([WAITING, WAITING], ["n"], ""),
-])
-def test_resume_sends_nothing_when_declined_or_changed(tmp_path, monkeypatch, seen, answers, text):
-    daemon = _Daemon(monkeypatch, status=[_status(data=feed) for feed in seen], answers=answers)
-    out, _ = daemon.run(tmp_path, "1\n")
-    assert daemon.posts == [] and text in out and daemon.terminal.answers == []
-
-
-def test_resume_shows_contact_times_in_the_display_zone(tmp_path, monkeypatch):
-    feed = {**WAITING, "unprocessed_positions": 0, "contacts": [
-        {"order_id": 3, "bar_time": "2026-12-14T23:00:00+00:00", "kind": "sl"}]}
-    daemon = _Daemon(monkeypatch, status=[_status(data=feed, display_timezone="Asia/Tokyo")],
-                     answers=["y"])
-    out, _ = daemon.run(tmp_path, "1\n")
-    assert "注文 #3 / 足 2026-12-15 08:00:00 +09:00" in out
-    assert "確認済み" not in daemon.terminal.asked[0]
-    assert daemon.posts[0][2] == {"acknowledge": False}
 
 
 def _detail(**over):
@@ -243,7 +198,7 @@ def test_a_number_outside_the_list_runs_nothing(tmp_path, monkeypatch):
 
 def test_typed_approver_commands_still_need_the_approver_principal(tmp_path, monkeypatch):
     daemon = _Daemon(monkeypatch, status=[_status(data=WAITING)], answers=["n"])
-    _, err = daemon.run(tmp_path, "1\ndata resume\n")
+    _, err = daemon.run(tmp_path, "1\napprove 9\n")
     assert client.MESSAGES["need_approver"] in err and daemon.posts == []
 
 

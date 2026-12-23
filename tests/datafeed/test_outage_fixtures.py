@@ -135,25 +135,19 @@ def test_rollover_day_makes_three_restricted_episodes_that_each_recover(tmp_path
     trace = _replay(conn, ingest, machine, _at(29, 20, 52), _at(29, 21, 40))
     states = _states(trace)
 
-    restricted_ticks = [t for t, s in states.items() if s == "restricted"]
+    restricted_ticks = [t for t, s in states.items() if s == "stopped"]
     assert restricted_ticks == _ticks(29, ROLLOVER_RESTRICTED)
-    assert "degraded" not in states.values()
     # 復帰は後続の足が届いた最初の tick で、追加の健全 tick を待たない
     for t in _ticks(29, ROLLOVER_READY_AFTER):
         assert states[t] == "ready"
     assert states[_at(29, 20, 52)] == "ready"
     assert states[_at(29, 21, 40)] == "ready"
     # 起点 = 欠けた足の次の足の確認時刻、期限 = 起点 + 1800 秒
-    assert trace[_at(29, 21, 17)][1]["restricted_since"] == "2026-09-29T21:16:30+00:00"
-    assert trace[_at(29, 21, 17)][1]["restricted_deadline_at"] == "2026-09-29T21:46:30+00:00"
-    assert trace[_at(29, 21, 21)][1]["restricted_deadline_at"] == "2026-09-29T21:50:30+00:00"
-    assert trace[_at(29, 21, 28)][1]["restricted_deadline_at"] == "2026-09-29T21:57:30+00:00"
     assert [trace[_at(29, 21, m)][1]["epoch"] for m in (17, 18, 21, 23, 28, 30)] == [
-        1, 1, 2, 2, 3, 3]
-    assert trace[_at(29, 21, 18)][1]["restricted_deadline_at"] is None
+        1, 1, 1, 1, 1, 1]
     events = _events(log)
-    assert events.count("datafeed_restricted") == 3
-    assert events.count("datafeed_recovered_auto") == 3
+    assert events.count("datafeed_stopped") == 3
+    assert events.count("datafeed_recovered") == 3
     assert "datafeed_degraded" not in events
 
 
@@ -169,15 +163,15 @@ def test_rollover_day_with_an_open_position_is_restricted_and_recovers_in_the_sa
     states = _states(trace)
 
     assert states[_at(29, 21, 16)] == "ready"
-    # 建玉があっても猶予 (10 分) 内の停滞は restricted。人の確認 (pending) は立てない
-    assert states[_at(29, 21, 17)] == "restricted"
+
+    assert states[_at(29, 21, 17)] == "stopped"
     assert trace[_at(29, 21, 17)][1]["pending_human_confirmation"] == 0
     assert trace[_at(29, 21, 17)][1]["epoch"] == 1
     # 後続の足が届いた tick で、建玉ありでも同じ tick で ready に戻る
     assert states[_at(29, 21, 18)] == "ready"
     assert states[_at(29, 21, 24)] == "ready"
     events = _events(log)
-    assert events.count("datafeed_restricted") == 2
+    assert events.count("datafeed_stopped") == 2
     assert "datafeed_degraded" not in events
 
 
@@ -188,18 +182,14 @@ def test_sunday_open_day_makes_restricted_episodes_that_each_recover(tmp_path):
     trace = _replay(conn, ingest, machine, _at(13, 21, 2), _at(13, 21, 55))
     states = _states(trace)
 
-    restricted_ticks = [t for t, s in states.items() if s == "restricted"]
+    restricted_ticks = [t for t, s in states.items() if s == "stopped"]
     assert restricted_ticks == _ticks(13, SUNDAY_RESTRICTED)
-    assert "degraded" not in states.values()
     assert states[_at(13, 21, 2)] == "ready"
     for t in _ticks(13, SUNDAY_READY_AFTER + [(21, 55)]):
         assert states[t] == "ready"
-    assert trace[_at(13, 21, 3)][1]["restricted_deadline_at"] == "2026-09-13T21:32:30+00:00"
-    assert trace[_at(13, 21, 24)][1]["restricted_deadline_at"] == "2026-09-13T21:53:30+00:00"
-    assert trace[_at(13, 21, 43)][1]["restricted_deadline_at"] == "2026-09-13T22:12:30+00:00"
     events = _events(log)
-    assert events.count("datafeed_restricted") == 5
-    assert events.count("datafeed_recovered_auto") == 5
+    assert events.count("datafeed_stopped") == 5
+    assert events.count("datafeed_recovered") == 5
 
 
 def test_sunday_open_with_an_open_position_degrades_when_the_stall_passes_ten_open_minutes(
@@ -212,13 +202,13 @@ def test_sunday_open_with_an_open_position_degrades_when_the_stall_passes_ten_op
     trace.update(_replay(conn, ingest, machine, _at(13, 21, 3), _at(13, 21, 14)))
     states = _states(trace)
 
-    # 起点 S=21:02:30 から 21:12:00 は 570 秒で猶予内、21:13:00 は 630 秒で超過
-    assert states[_at(13, 21, 3)] == "restricted"
-    assert states[_at(13, 21, 12)] == "restricted"
-    assert states[_at(13, 21, 13)] == "degraded"
-    assert trace[_at(13, 21, 13)][1]["pending_human_confirmation"] == 1
+
+    assert states[_at(13, 21, 3)] == "stopped"
+    assert states[_at(13, 21, 12)] == "stopped"
+    assert states[_at(13, 21, 13)] == "stopped"
+    assert trace[_at(13, 21, 13)][1]["pending_human_confirmation"] == 0
     assert trace[_at(13, 21, 13)][1]["epoch"] == 1
-    assert states[_at(13, 21, 14)] == "degraded"
+    assert states[_at(13, 21, 14)] == "stopped"
 
 
 def test_contiguous_day_has_no_state_transition_or_activity(tmp_path):
@@ -237,8 +227,7 @@ def test_real_config_with_a_15m_hard_key_recovers_at_the_same_times_as_1m_alone(
     conn, ingest, machine = _rig(tmp_path, bars, with_15m=True)
     states = _states(_replay_with_15m(conn, ingest, machine, _at(29, 20, 52), _at(29, 21, 40)))
 
-    restricted_ticks = [t for t, s in states.items() if s == "restricted"]
+    restricted_ticks = [t for t, s in states.items() if s == "stopped"]
     assert restricted_ticks == _ticks(29, ROLLOVER_RESTRICTED)
-    assert "degraded" not in states.values()
     for t in _ticks(29, ROLLOVER_READY_AFTER + [(21, 40)]):
         assert states[t] == "ready"

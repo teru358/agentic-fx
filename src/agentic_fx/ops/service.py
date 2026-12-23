@@ -176,7 +176,6 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("job_get", "GET /v1/jobs/{id}", Scope.JOBS_OWN, False),
     Endpoint("events", "GET /v1/events", Scope.EVENTS_READ, False),
     Endpoint("ask", "POST /v1/asks", Scope.OPERATE, True, idempotent=True),
-    Endpoint("data_resume", "POST /v1/data/resume", Scope.LOCAL_GUARD, True),
     Endpoint("approve", "POST /v1/approvals/{id}/approve", Scope.DECIDE, True),
     Endpoint("reject", "POST /v1/approvals/{id}/reject", Scope.DECIDE, True),
     Endpoint("retry", "POST /v1/approvals/{id}/retry", Scope.DECIDE, True),
@@ -727,7 +726,6 @@ class OpsService:
                  policy_path: Path | None = None, state_store=None,
                  status_provider: Callable[[], dict] | None = None,
                  log_path: Path | None = None, activity_path: Path | None = None,
-                 data_resume: Callable[[bool], dict] | None = None,
                  ask_submitter: Callable[[str], object] | None = None,
                  improve_supervisor=None, plugins_root: Path | None = None,
                  settings=None, activity_log=None,
@@ -760,9 +758,7 @@ class OpsService:
         self._status_provider = status_provider
         self._log_path = log_path
         self._activity_path = activity_path
-        self._data_resume = data_resume
-        # データの停止・再開待ちの通知を作る構成か。真のとき sweep・起動補完が回り、
-        # 再開要求の受付は記録時の epoch を generation に持つ。偽なら従来の受付 (generation なし) だけ
+        # 停止・復帰の記録を ops event に回収する構成。
         self._datafeed_notices = datafeed_notices is True
         self._datafeed_supplemented = False
         self._datafeed_snapshot: tuple[int, str] | None = None
@@ -1806,32 +1802,6 @@ class OpsService:
             {"order_id": order_id, "expected_attempts": expected_attempts,
              "expected_last_attempt_at": expected_last_attempt_at},
             f"reflection:{order_id}", action, key=idempotency_key, deadline=deadline)
-
-    def resume_data(self, principal: Caller, *, acknowledge: bool,
-                    deadline: float | None = None) -> dict:
-        _authorize(principal, "data_resume")
-        if type(acknowledge) is not bool:
-            raise OpsError(ErrorCode.INVALID_ARGUMENT)
-
-        def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
-            if self._data_resume is None:
-                raise OpsError(ErrorCode.INVALID_STATE)
-            response = self._data_resume(acknowledge)
-            # 受付は新規に記録したときだけ残す。照会・ack の置換は応答と操作監査だけ
-            if response.get("request_outcome", "new") == "new":
-                self._guard_event("data_feed", "resume_requested",
-                                  self._receipt_generation(response))
-            return response
-
-        return self._mutate(principal, ENDPOINTS["data_resume"],
-                            {"acknowledge": acknowledge}, "data", action, deadline=deadline)
-
-    def _receipt_generation(self, response: dict) -> int | None:
-        """受付 event の generation。通知を作る構成は記録時の epoch (非負整数だけ)、そうでなければ None。"""
-        if not self._datafeed_notices:
-            return None
-        epoch = response.get("epoch")
-        return epoch if type(epoch) is int and epoch >= 0 else None
 
     def reset_kill_switch(self, principal: Caller, expected_generation: int, *,
                           deadline: float | None = None) -> dict:

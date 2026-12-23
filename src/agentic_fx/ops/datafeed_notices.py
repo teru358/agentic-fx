@@ -1,8 +1,6 @@
-"""データの停止・再開待ちの通知記録 (datafeed_outage_notices) を EventStore 経由で運用 event として出す。
+"""停止・復帰の記録を ops event にする。
 
-呼び出しは ops lane の中だけ。event の INSERT と記録への event_id 保存は同じ transaction で
-確定し、途中で失敗すれば両方戻す。重複は記録の event_id (終端結果は要求キーごと) と、通常遷移は
-code・ref・guard_kind・generation・state の照合で抑える。
+event と event_id は同じ transaction で確定し、途中で失敗すれば両方戻す。
 """
 from __future__ import annotations
 
@@ -11,24 +9,17 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from agentic_fx.datafeed import notice_rules
-from agentic_fx.store import alert_state
+from agentic_fx.store import alert_state, orders
+from agentic_fx.core.executor import _EXPOSURE
+from agentic_fx.core.contracts import OrderStatus
 
 from .events import EventSchemaError, EventStore, MAX_POLL_LIMIT, data_feed_guard_event_id
 
 _log = logging.getLogger(__name__)
 
 PRODUCER_KEY = alert_state.DATAFEED_NOTICE_PRODUCER_KEY
-# 接触・不明の停止通知の記録は通常の停止と同じ notice_state で、request_key だけが異なる。
-# event では別の語にして、同じ epoch に通常の停止があっても抑止・重複排除されないようにする
-CONTACT_NOTICE_KEY = "contact"
-CONTACT_EVENT_STATE = "contact_stopped"
-# 1 回の回収で扱う記録の上限。残りは次の tick へ送る
 BATCH_LIMIT = min(50, MAX_POLL_LIMIT)
-
-# 同時刻の記録の並び: 停止 → 待ち → 終端結果 → 復帰
-_RANK = {"stopped": 0, "awaiting_resume": 1, "resume_accepted": 2, "resume_rejected": 2,
-         "resume_already_ready": 2, "resumed": 3}
-_TERMINAL = frozenset({"resume_accepted", "resume_rejected", "resume_already_ready"})
+_RANK = {"stopped": 0, "resumed": 1}
 _SKIP_LOG_LIMIT = 256
 _skip_logged: set[tuple] = set()
 # 1 回の回収で許す失敗の件数 (DB 全体の障害で同じ回に無駄打ちしない)
@@ -115,7 +106,7 @@ def sweep(conn, events: EventStore, now: datetime, *, retries: Retries | None = 
     due = []
     for row in conn.execute(
             "SELECT epoch, notice_state, request_key, occurred_at FROM datafeed_outage_notices "
-            "WHERE event_id IS NULL").fetchall():
+            "WHERE event_id IS NULL AND notice_state IN ('stopped', 'resumed') AND request_key=''").fetchall():
         epoch, state, key = row["epoch"], row["notice_state"], row["request_key"]
         occurred = _parse_utc(row["occurred_at"])
         if (occurred is None or type(epoch) is not int or epoch < 0
@@ -131,13 +122,10 @@ def sweep(conn, events: EventStore, now: datetime, *, retries: Retries | None = 
             break
         if not retries.due((epoch, state, key), now):
             continue
-        event_state = CONTACT_EVENT_STATE if (
-            state == "stopped" and key == CONTACT_NOTICE_KEY) else state
         try:
-            event_id = None if state in _TERMINAL else data_feed_guard_event_id(
-                conn, generation=epoch, state=event_state)
+            event_id = data_feed_guard_event_id(conn, generation=epoch, state=state)
             if event_id is None:
-                event_id = events.insert_data_feed_guard(event_state, epoch, not_before=occurred)
+                event_id = events.insert_data_feed_guard(state, epoch, not_before=occurred)
             cur = conn.execute(
                 "UPDATE datafeed_outage_notices SET event_id=? "
                 "WHERE epoch=? AND notice_state=? AND request_key=? AND event_id IS NULL",
@@ -170,26 +158,20 @@ def _rollback(conn) -> None:
 
 
 def snapshot_target(conn, now: datetime) -> tuple[int, str] | None:
-    """いま補完の対象になる記録 (epoch, 状態)。優先順: 要求あり = なし / 待ちの印あり = 待ち /
-    confirmed または開場時間の停止条件 = 停止 / それ以外 (ready・restricted・条件未到達) = なし。
-    読むだけ。"""
     row = conn.execute(
-        "SELECT state, epoch, confirmed, entered_degraded_at, resume_requested_at, "
-        "resume_last_result_at, recovered_notified_epoch FROM datafeed_outage_state WHERE id=1").fetchone()
-    if row is None or row["state"] != "degraded" or row["resume_requested_at"] is not None:
+        "SELECT state, epoch, entered_degraded_at, restricted_since "
+        "FROM datafeed_outage_state WHERE id=1").fetchone()
+    if row is None or row["state"] == "ready":
         return None
     epoch = row["epoch"]
     if type(epoch) is not int or epoch < 0:
         return None
-    if row["recovered_notified_epoch"] == epoch:
-        return epoch, "awaiting_resume"
-    if row["confirmed"] or notice_rules.stop_after_open_minutes(
-            notice_rules.timer_start(row["entered_degraded_at"], row["resume_last_result_at"]),
-            now.astimezone(timezone.utc)):
-        if conn.execute(
-                "SELECT 1 FROM datafeed_outage_notices WHERE epoch=? "
-                "AND notice_state='awaiting_resume'", (epoch,)).fetchone() is not None:
-            return None
+    statuses = tuple(status.value for status in OrderStatus)
+    marks = ",".join("?" for _ in statuses)
+    flat = not orders.list_by_status(conn, *_EXPOSURE) and conn.execute(
+        f"SELECT 1 FROM orders WHERE status NOT IN ({marks}) LIMIT 1", statuses).fetchone() is None
+    if notice_rules.stop_after_open_minutes(
+            row["entered_degraded_at"] or row["restricted_since"], now, flat=flat):
         return epoch, "stopped"
     return None
 

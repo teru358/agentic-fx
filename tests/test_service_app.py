@@ -19,7 +19,6 @@ from agentic_fx.core.contracts import (
     Action, ConversionRate, Direction, EntryType, FixedClock, Horizon,
     InstrumentSpec, Origin, Quote, TradeIntent,
 )
-from agentic_fx.ops.contracts import Principal
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.runners.base import MissionResult
@@ -160,24 +159,28 @@ def _init(tmp_path):
         run_init(tmp_path)
 
 
-def test_build_app_wires_outage_auto_resume_settings(tmp_path):
+def test_build_app_ignores_retired_outage_settings_and_wires_protection(tmp_path):
+    from agentic_fx.datafeed.outage import IngestTickReport
     _init(tmp_path)
     settings_path = tmp_path / "config" / "settings.yaml"
     settings = settings_path.read_text(encoding="utf-8")
     for key, old, new in (("flat_stall_max_sec", "1800", "90"),
                           ("ready_confirm_ticks", "3", "5"),
                           ("auto_resume_when_flat", "true", "false")):
-        pattern = rf"(\n\s+{key}: ){old}\b"
-        assert re.search(pattern, settings)
-        settings = re.sub(pattern, rf"\g<1>{new}", settings, count=1)
+        settings = re.sub(rf"(\n\s+{key}: ){old}\b", rf"\g<1>{new}", settings, count=1)
     settings_path.write_text(settings, encoding="utf-8")
-
-    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
-                    embedding_fn=FakeEmbedding())
+    app = build_app(tmp_path, settings=_build_app_settings(settings_path), runner=FakeRunner([]),
+                    clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     try:
-        assert app.outage.ready_confirm_ticks == 5
-        assert app.outage.auto_resume_when_flat is False
-        assert app.outage.flat_stall_max_sec == 90
+        keys = app.outage.hard_keys
+        failed = IngestTickReport(keys, frozenset(), frozenset((k, "offline") for k in keys), frozenset(), frozenset())
+        good = IngestTickReport(keys, keys, frozenset(), frozenset(), frozenset())
+        assert app.outage.observe(NOW, failed) == "stopped"
+        assert app.outage.observe(NOW, good) == "ready"
+        app.executor.protection_behind = True
+        assert app.outage.protection_behind() is True
+        app.executor.protection_behind = False
+        assert app.outage.protection_behind() is False
     finally:
         app.close()
 
@@ -191,7 +194,6 @@ def test_init_healthcheck_is_readonly(tmp_path):
         provider.return_value.healthcheck.return_value = "yfinance"
         run_init(tmp_path)
     assert provider.call_args.kwargs["readonly"] is True
-
 
 
 def _settle_startup(app):
@@ -3725,7 +3727,7 @@ def test_scheduler_tick_runs_when_ingest_prepare_raises(tmp_path, caplog):
     assert seen == [app.clock.now()]
     assert app.activity.write.call_count == 2
     # 全 hard key の取得失敗として観測する。flat なので猶予内の restricted (新規リスクは止まる)
-    assert app.outage.state == "restricted"
+    assert app.outage.state == "stopped"
 
 
 def _observe_that_cannot_save(app, monkeypatch):
@@ -3787,7 +3789,7 @@ def test_a_tick_whose_observe_failed_stops_new_risk_but_keeps_protection(
 
     _scheduler_tick_once(app)
 
-    assert app.outage.state == "degraded"
+    assert app.outage.state == "stopped"
     assert calls == {"mission": 0, "fills": 1, "exits": 1, "maintenance": 1}
     assert app.scheduler._fills_open_since is None      # 水位を進めるだけで、約定は許さない
     events = [c.args[1] for c in app.activity.write.call_args_list]
@@ -3804,6 +3806,10 @@ def test_the_next_tick_whose_observe_succeeds_returns_to_the_normal_decision(
     _scheduler_tick_once(app)
     assert calls["mission"] == 0
 
+    from agentic_fx.datafeed.outage import IngestTickReport
+    keys = app.outage.hard_keys
+    app.ingest.prepare.return_value = (1, IngestTickReport(
+        keys, keys, frozenset(), frozenset(), frozenset()))
     broken["broken"] = False
     _scheduler_tick_once(app)
 
@@ -5702,9 +5708,9 @@ def test_db_healthcheck_raises_while_the_data_state_is_restricted(tmp_path):
 
         app.outage._ensure_row(clock.now())
         app.conn_core.execute(
-            "UPDATE datafeed_outage_state SET state='restricted' WHERE id=1")
+            "UPDATE datafeed_outage_state SET state='stopped' WHERE id=1")
         app.conn_core.commit()
-        with pytest.raises(DataUnhealthy, match="data state restricted for USDJPY"):
+        with pytest.raises(DataUnhealthy, match="data state stopped for USDJPY"):
             app.trade_loop.provider.healthcheck("USDJPY")
     finally:
         app.close()
@@ -5724,7 +5730,7 @@ def test_scheduler_tick_observes_a_failed_report_when_ingest_commit_raises(tmp_p
 
     _scheduler_tick_once(app)
 
-    assert app.outage.state == "restricted"
+    assert app.outage.state == "stopped"
     assert seen == [app.clock.now()]
     events = [call.args[1] for call in app.activity.write.call_args_list]
     assert events.count("ingest_commit_failed") == 1
@@ -5737,7 +5743,7 @@ def test_an_app_without_an_ingest_has_no_startup_wait(tmp_path):
     app = _seam_app(tmp_path, FakeRunner([]))
     try:
         app.ingest = None
-        assert app.outage.state == "degraded"          # 構築直後は待つ
+        assert app.outage.state == "stopped"          # 構築直後は待つ
         app.scheduler.tick = lambda now: []
         _scheduler_tick_once(app)
         assert app.outage.state == "ready"
@@ -5779,14 +5785,7 @@ class _OutageClock:
         return self.current
 
 
-def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path):
-    """10:00 最初の観測で ready → 10:01 取得失敗 (建玉ありの猶予 10 分内なので restricted) →
-    10:12 失敗が 10 分を超えて degraded →
-    cron 停止・新規約定なし・既存 OPEN の保護は継続 →
-    復旧しても自動では ready に戻らず `datafeed_recovered_awaiting_resume` を
-    観測 → `data resume` は未処理建玉があると拒否 →
-    手動クローズ後の `data resume` は次 tick で受理され `ready`、cron が
-    最新確定足で 1 回発火する。"""
+def test_outage_lifecycle_stop_gate_and_unattended_recovery(tmp_path):
     from agentic_fx.core.contracts import Bar
     from agentic_fx.datafeed import sources as ds
     from agentic_fx.store import missions as missions_store
@@ -5798,8 +5797,6 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                     embedding_fn=FakeEmbedding())
     try:
-        # 手動復帰の経路を固定する (建玉なしの自動復帰は別テスト)
-        app.outage.auto_resume_when_flat = False
         _outage_seed_bar(app.conn_core, "USDJPY", "1m",
                       t0 - timedelta(minutes=1))       # 09:59
         _outage_seed_bar(app.conn_core, "USDJPY", "1h",
@@ -5836,7 +5833,7 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
         from agentic_fx.service import _scheduler_tick_once
 
         # 起動直後は最初の開場中の観測が済むまで待つ。10:00 の観測 (何も取りに行かない) で ready になる
-        assert app.outage.state == "degraded"
+        assert app.outage.state == "stopped"
         _settle_startup(app)
         assert app.outage.state == "ready"
 
@@ -5844,7 +5841,7 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
         fail["v"] = True
         clock.current = t0 + timedelta(minutes=1)
         _scheduler_tick_once(app)
-        assert app.outage.state == "restricted"
+        assert app.outage.state == "stopped"
         assert app.outage.status()["epoch"] == 1
         assert app.outage.status()["confirmed"] == 0
 
@@ -5852,9 +5849,9 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
         # 問題観測が 2 tick 連続しているので confirmed=1 (通知専用、gate は変わらない)
         clock.current = t0 + timedelta(minutes=12)
         _scheduler_tick_once(app)
-        assert app.outage.state == "degraded"
+        assert app.outage.state == "stopped"
         assert app.outage.status()["epoch"] == 1
-        assert app.outage.status()["confirmed"] == 1
+        assert app.outage.status()["confirmed"] == 0
 
         # 停止中は新規 trade mission が一切走っていない (cron/signal とも)
         assert [m for m in missions_store.recent(app.conn_core, 10)
@@ -5862,35 +5859,11 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
         # 既存 OPEN 建玉は保護対象のまま残っている (壊れていない・喪失していない)
         assert orders_store.get(app.conn_core, oid)["status"] == "open"
 
-        # 10:13 復旧 (fetch 成功)。自動では ready に戻らない。
         fail["v"] = False
         clock.current = t0 + timedelta(minutes=13)
         _scheduler_tick_once(app)
-        assert app.outage.state == "degraded"
-        activity_text = (tmp_path / "logs" / "activity.log").read_text(
-            encoding="utf-8")
-        assert activity_text.count("datafeed_recovered_awaiting_resume") == 1
-
-        # `data resume` — OPEN 1 件・未処理の足あり → 次 tick で拒否
-        reply = app.ops.resume_data(Principal.APPROVER, acknowledge=False)
-        assert reply["unprocessed_positions"] == 1
-        clock.current = t0 + timedelta(minutes=14)
-        _scheduler_tick_once(app)
-        assert app.outage.state == "degraded"
-        assert "data_resume_rejected" in activity_text or "data_resume_rejected" in (
-            tmp_path / "logs" / "activity.log").read_text(encoding="utf-8")
-
-        # OPEN を手動でクローズ (人間の運用操作を模す) してから再度 resume
-        orders_store.update_fields(
-            app.conn_core, oid, now=clock.current, status="closed",
-            closed_at=clock.current.isoformat())
-        reply = app.ops.resume_data(Principal.APPROVER, acknowledge=False)
-        assert reply["unprocessed_positions"] == 0
-
-        # 11:01 (1h 足 10:00 が確定する時刻を過ぎる) の tick で ready へ遷移し、
-        # cron が最新確定足 (10:00) で 1 回発火する。実際の Mission
-        # 実行は supervisor の非同期 worker 経由 (別スレッド完了待ちに依存
-        # させない) — `on_trade_mission` 呼び出し自体を直接検証する。
+        assert app.outage.state == "ready"
+        assert orders_store.get(app.conn_core, oid)["status"] == "open"
         mission_calls = []
         app.scheduler.on_trade_mission = (
             lambda reason, **_: mission_calls.append(reason) or SubmitResult.accepted_with(None, checked_at=0.0))
@@ -5899,7 +5872,7 @@ def test_outage_lifecycle_stop_gate_awaiting_resume_and_manual_recovery(tmp_path
         assert app.outage.state == "ready"
         final_activity = (tmp_path / "logs" / "activity.log").read_text(
             encoding="utf-8")
-        assert "data_resume_accepted" in final_activity
+        assert "datafeed_recovered" in final_activity
         assert mission_calls == ["cron"]
     finally:
         app.close()
@@ -5922,9 +5895,8 @@ def test_outage_state_and_gate_survive_process_restart(tmp_path):
             attempted=frozenset({("USDJPY", "1m")}), succeeded=frozenset(),
             failed=frozenset({(("USDJPY", "1m"), "ConnectError")}),
             deferred=frozenset(), empty=frozenset())
-        app.outage.flat_stall_max_sec = 0   # 猶予なし: 最初の失敗 tick で停止する
         state = app.outage.observe(t0, report)
-        assert state == "degraded"
+        assert state == "stopped"
         epoch_before = app.outage.status()["epoch"]
         gap_before = app.outage.status()["entered_degraded_at"]
     finally:
@@ -5936,7 +5908,7 @@ def test_outage_state_and_gate_survive_process_restart(tmp_path):
     try:
         # 新しい OutageStateMachine インスタンス・新しい Ingest/Scheduler
         # インスタンスでも DB から state を読み直すだけで degraded を保持する。
-        assert app2.outage.state == "degraded"
+        assert app2.outage.state == "stopped"
         assert app2.outage.status()["epoch"] == epoch_before
         assert app2.outage.status()["entered_degraded_at"] == gap_before
         # gate も新インスタンスで効いている (state_fn のクロージャが同じ
@@ -5966,12 +5938,11 @@ def test_db_healthcheck_fails_closed_when_outage_degraded(tmp_path):
             attempted=frozenset({("USDJPY", "1m")}), succeeded=frozenset(),
             failed=frozenset({(("USDJPY", "1m"), "ConnectError")}),
             deferred=frozenset(), empty=frozenset())
-        app.outage.flat_stall_max_sec = 0   # 猶予なし: 最初の失敗 tick で停止する
-        assert app.outage.observe(t0, report) == "degraded"
-        with pytest.raises(DataUnhealthy, match="degraded"):
+        assert app.outage.observe(t0, report) == "stopped"
+        with pytest.raises(DataUnhealthy, match="stopped"):
             app.trade_loop.provider.healthcheck("USDJPY", now=t0)
         # 単一 arg 呼び出し (既存互換) でも同様に不健全になる。
-        with pytest.raises(DataUnhealthy, match="degraded"):
+        with pytest.raises(DataUnhealthy, match="stopped"):
             app.trade_loop.provider.healthcheck("USDJPY")
     finally:
         app.close()

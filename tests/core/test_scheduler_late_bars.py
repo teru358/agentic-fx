@@ -206,7 +206,7 @@ def test_december_20_cancelled_overdue_limit_and_bulk_late_bars_need_no_human(tm
         if i == 0:
             assert len(w.late()) == 2197
         w.tick(at)
-    assert states == ["degraded", "degraded", "ready"]
+    assert states == ["ready", "ready", "ready"]
     assert w.row(oid)["status"] == "cancelled" and w.late() == []
     assert w.conn.execute("SELECT COUNT(*) FROM datafeed_outage_contacts").fetchone()[0] == 0
     assert [(r["order_id"], r["kind"]) for r in order_uncertainties.list_since(w.conn, start)] == [

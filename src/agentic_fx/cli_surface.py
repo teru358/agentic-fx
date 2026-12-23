@@ -160,10 +160,10 @@ SHELL_LIFECYCLE = ShellLifecycle(deprecated_since="0.2.0", remove_in="1.0.0")
 _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.SETUP, Lane.LOCAL, "init", "afx init [--non-interactive] [--config FILE]",
             Label.CHANGE, "初期設定 (対話。`--non-interactive` で従来の非対話)", "entry.py", shell_usage=None, exposed=True,
-            daily_help=DailyHelp(9, "afx init")),
+            daily_help=DailyHelp(8, "afx init")),
     _record(Group.SETUP, Lane.LOCAL, "check", "afx check [--json] [--unit-env]", Label.READ,
             "設定と実行環境の検査 (`backend` は非隔離・課金ありの接続確認)", "entry.py", exposed=True,
-            daily_help=DailyHelp(9, "afx check")),
+            daily_help=DailyHelp(8, "afx check")),
     _record(Group.SETUP, Lane.LOCAL, "check backend",
             "afx check backend --backend <local|claude|codex|opencode> [--provider chatgpt]",
             Label.CHANGE, "backend への接続を検査する", "backtest/cli.py", exposed=True),
@@ -371,11 +371,6 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             "ops/client.py",
             ctl_text="killswitch reset <世代>", ctl_note=KILL_SWITCH_CTL_NOTE, confirm=True,
             approver=True, scope="local_guard", endpoint_code="killswitch_reset", daemon_required=True, exposed=True),
-    _record(Group.RECOVERY, Lane.CTL, "ctl data resume", "afx ctl data resume [--acknowledge]",
-            Label.CHANGE, "価格源の手動復帰を要求する", "ops/client.py",
-            overview_term="data resume", confirm=True, approver=True,
-            scope="local_guard", endpoint_code="data_resume", daemon_required=True, exposed=True,
-            daily_help=DailyHelp(8, "afx ctl --as approver data resume")),
 )
 
 
@@ -406,7 +401,7 @@ DAILY_HELP_TITLE = "agentic-fx: 日常と通知の後に使う入口"
 # 保護の回復は、操作が不要になるまで通常 help に残す。
 DAILY_HELP_PURPOSES: tuple[str, ...] = (
     "状態を見る", "候補を読む", "承認・却下", "改善を頼む", "方針を足す", "問い合わせ",
-    "job", "保護の回復", "導入・検査")
+    "job", "導入・検査")
 DAILY_HELP_LAST = ("全部: afx help all / サービスの停止・起動: systemctl --user "
                    "(停止中は paper の保護も止まる)")
 CTL_FULL_HELP_HINT = "全部は `afx ctl help all`"
@@ -484,7 +479,6 @@ def _validate_ctl_lines(records: tuple[CommandRecord, ...]) -> None:
             raise ValueError(f"ctl help fold has no line to join: {record.usage}")
         if _labels(first) != _labels(record):
             raise ValueError(f"ctl help fold changes the label: {record.usage}")
-
 
 
 @dataclass(frozen=True, slots=True)

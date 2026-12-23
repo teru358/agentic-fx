@@ -66,7 +66,7 @@ def test_ac20_approve_with_wrong_id_is_not_sent(ctl_api):
 
 
 @pytest.mark.parametrize("argv", [
-    ["reject", "{id}"], ["approval", "retry", "{id}"], ["data", "resume"],
+    ["reject", "{id}"], ["approval", "retry", "{id}"],
     ["killswitch", "reset", "1"],
     ["jobs", "cancel", "0" * 32]])
 def test_ac20_confirmed_operations_refuse_non_terminal_stdin(ctl_api, argv):

@@ -27,7 +27,7 @@ def latest_closed_bar(pair, interval, end):
     return Bar(pair, interval, boundary, 1, 1, 1, 1, 1)
 
 
-def test_a_root_finished_without_a_bridge_restricts_then_recovers_when_the_bridge_answers(tmp_path):
+def test_a_root_finished_without_a_bridge_stops_then_recovers_when_the_bridge_answers(tmp_path):
     root = make_root(tmp_path)
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder(("価格源", "2")))
@@ -49,16 +49,12 @@ def test_a_root_finished_without_a_bridge_restricts_then_recovers_when_the_bridg
         conn, hard_keys=hard_keys,
         interval_widths={interval: timedelta(minutes=sources.INTERVAL_MIN[interval]) for _, interval in hard_keys},
         grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
-        storage_source=ingest.storage_source, activity=ActivityLog(tmp_path / "activity.log"),
-        ready_confirm_ticks=settings.datafeed.outage.ready_confirm_ticks,
-        auto_resume_when_flat=settings.datafeed.outage.auto_resume_when_flat,
-        flat_stall_max_sec=settings.datafeed.outage.flat_stall_max_sec)
+        storage_source=ingest.storage_source, activity=ActivityLog(tmp_path / "activity.log"))
 
     now = TUESDAY
     _, report = ingest.prepare(now, conn)
     ingest.commit(conn)
-    # flat の取得失敗は猶予内の restricted (新規リスクだけ止める)。停止にはしない
-    assert outage.observe(now, report) == "restricted"
+    assert outage.observe(now, report) == "stopped"
 
     bridge_up["value"] = True
     states = []
@@ -69,6 +65,5 @@ def test_a_root_finished_without_a_bridge_restricts_then_recovers_when_the_bridg
         states.append(outage.observe(now, report))
     # 橋が答えれば、追加の健全 tick を待たず、足が届いた tick で復帰する
     assert states[-1] == "ready"
-    assert "degraded" not in states
     assert states.index("ready") <= 2
     conn.close()

@@ -130,7 +130,6 @@ EXPECTED = (
     ('ctl approval retry', G.PLUGIN, "CTL", 'afx ctl approval retry <id>', None, "CHANGE", True, True, 'decide', 'retry', True, None),
     ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset', None, "READ", False, False, 'status.read', 'status', True, None),
     ('ctl killswitch reset', G.RECOVERY, "CTL", 'afx ctl killswitch reset <generation>', None, "CHANGE", True, True, 'local_guard', 'killswitch_reset', True, None),
-    ('ctl data resume', G.RECOVERY, "CTL", 'afx ctl data resume [--acknowledge]', None, "CHANGE", True, True, 'local_guard', 'data_resume', True, None),
 )
 
 
@@ -225,7 +224,7 @@ def test_every_node_with_children_has_parser_help():
             words = path.split(" ")
             nodes.update(" ".join(words[:size]) for size in range(1, len(words)))
     assert {"ctl jobs", "ctl backlog", "ctl policy", "ctl approval", "ctl killswitch",
-            "ctl data", "ctl reflect", "ops web"} <= nodes
+            "ctl reflect", "ops web"} <= nodes
     for node in sorted(nodes):
         assert r.parser_help(node), node
         if node.startswith("ops ") and node.count(" ") == 1:

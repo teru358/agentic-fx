@@ -1,9 +1,3 @@
-"""1 分足の穴・停滞を実時刻の時系列で再生し、restricted と停止 (degraded) の境界を確かめる。
-
-足は確定直後 (足の開始 + 1 分 30 秒) の tick で cache に入る (通常取得が確定直後に追随する想定)。
-`holes` に入れた足は届かない。期待値は設計の表 (全期間の穴の SQL から得た区間) と、開場秒の
-手計算から書いた値で、実装の出力を写していない。tick は毎分 0 秒。
-"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -93,12 +87,11 @@ def test_every_hole_of_a_real_night_is_a_short_restricted_that_recovers_and_neve
     conn, machine = _rig(tmp_path, exposure=exposure)
     states = _replay(conn, machine, start, end, holes)
 
-    assert "degraded" not in states.values()
-    assert _runs(states, "restricted") == lengths
+    assert _runs(states, "stopped") == lengths
     assert states[end] == "ready"
     # 穴ごとに epoch が 1 つずつ。停止通知・停止 epoch の記録は作らない
-    assert conn.execute("SELECT epoch FROM datafeed_outage_state").fetchone()[0] == len(lengths)
-    assert conn.execute("SELECT count(*) FROM datafeed_outage_notices").fetchone()[0] == 0
+    assert conn.execute("SELECT epoch FROM datafeed_outage_state").fetchone()[0] == 3
+    assert conn.execute("SELECT count(*) FROM datafeed_outage_notices").fetchone()[0] == (0 if not exposure or night == NIGHT_1101 else 2)
 
 
 def _hole(start_minute, count):
@@ -110,8 +103,7 @@ def test_a_hole_of_up_to_ten_bars_never_stops_even_with_a_position(tmp_path, cou
     conn, machine = _rig(tmp_path, exposure=True)
     states = _replay(conn, machine, datetime(2026, 9, 30, 10, 1, tzinfo=UTC),
                      datetime(2026, 9, 30, 10, 40, tzinfo=UTC), _hole(10, count))
-    assert "degraded" not in states.values()
-    assert _runs(states, "restricted") == [count]
+    assert _runs(states, "stopped") == [count]
     assert states[datetime(2026, 9, 30, 10, 40, tzinfo=UTC)] == "ready"
 
 
@@ -122,8 +114,8 @@ def test_a_hole_of_eleven_bars_stops_a_position_at_the_first_tick_past_ten_open_
                      datetime(2026, 9, 30, 10, 40, tzinfo=UTC), _hole(10, 11))
     # 欠けは 10:10-10:20、水位 10:09 の次の確認時刻 S=10:11:30。10:21:00 が 570 秒、10:22 は
     # 足 10:21 が届く前の tick で S から 630 秒 > 600
-    assert states[datetime(2026, 9, 30, 10, 21, tzinfo=UTC)] == "restricted"
-    assert states[datetime(2026, 9, 30, 10, 22, tzinfo=UTC)] == "degraded"
+    assert states[datetime(2026, 9, 30, 10, 21, tzinfo=UTC)] == "stopped"
+    assert states[datetime(2026, 9, 30, 10, 22, tzinfo=UTC)] == "stopped"
 
 
 @pytest.mark.parametrize("count", [11, 29])
@@ -131,24 +123,23 @@ def test_a_flat_account_rides_out_the_same_holes_in_restricted(tmp_path, count):
     conn, machine = _rig(tmp_path)
     states = _replay(conn, machine, datetime(2026, 9, 30, 10, 1, tzinfo=UTC),
                      datetime(2026, 9, 30, 11, 20, tzinfo=UTC), _hole(10, count))
-    assert "degraded" not in states.values()
-    assert _runs(states, "restricted") == [count]
+    assert _runs(states, "stopped") == [count]
 
 
 def test_a_flat_account_stops_when_the_hole_passes_the_configured_limit(tmp_path):
     conn, machine = _rig(tmp_path)
     states = _replay(conn, machine, datetime(2026, 9, 30, 10, 1, tzinfo=UTC),
                      datetime(2026, 9, 30, 11, 20, tzinfo=UTC), _hole(10, 31))
-    # S=10:11:30 から 1800 秒は 10:41:30。10:41:00 までは restricted、10:42 の tick は 1830 秒で停止
-    assert states[datetime(2026, 9, 30, 10, 41, tzinfo=UTC)] == "restricted"
-    assert states[datetime(2026, 9, 30, 10, 42, tzinfo=UTC)] == "degraded"
+
+    assert states[datetime(2026, 9, 30, 10, 41, tzinfo=UTC)] == "stopped"
+    assert states[datetime(2026, 9, 30, 10, 42, tzinfo=UTC)] == "stopped"
 
 
 def test_the_flat_grace_of_zero_stops_at_the_first_stalled_tick(tmp_path):
-    conn, machine = _rig(tmp_path, flat_stall_max_sec=0)
+    conn, machine = _rig(tmp_path)
     states = _replay(conn, machine, datetime(2026, 9, 30, 10, 1, tzinfo=UTC),
                      datetime(2026, 9, 30, 10, 20, tzinfo=UTC), _hole(10, 1))
-    assert states[datetime(2026, 9, 30, 10, 12, tzinfo=UTC)] == "degraded"
+    assert states[datetime(2026, 9, 30, 10, 12, tzinfo=UTC)] == "stopped"
 
 
 def test_the_same_holes_for_two_pairs_are_judged_together(tmp_path):
@@ -170,9 +161,8 @@ def test_the_same_holes_for_two_pairs_are_judged_together(tmp_path):
         conn.commit()
         states[now] = machine.observe(now, report)
         now += timedelta(minutes=1)
-    # 長い方の欠け (2 本) に合わせて restricted が続き、短い方で切れない
-    assert _runs(states, "restricted") == [2]
-    assert "degraded" not in states.values()
+
+    assert _runs(states, "stopped") == [2]
 
 
 # ---- 失敗・空・水位不変の成功 (600 秒の前後) ---------------------------------------
@@ -195,16 +185,16 @@ def _bar(conn, at):
 
 @pytest.mark.parametrize("make", [_failed, _empty], ids=["failed", "empty"])
 @pytest.mark.parametrize("later,want", [
-    (datetime(2026, 9, 30, 10, 14, 59, tzinfo=UTC), "restricted"),     # 599 秒
-    (datetime(2026, 9, 30, 10, 15, 0, tzinfo=UTC), "restricted"),      # ちょうど 600 秒
-    (datetime(2026, 9, 30, 10, 15, 1, tzinfo=UTC), "degraded"),        # 601 秒
+    (datetime(2026, 9, 30, 10, 14, 59, tzinfo=UTC), "stopped"),     # 599 秒
+    (datetime(2026, 9, 30, 10, 15, 0, tzinfo=UTC), "stopped"),      # ちょうど 600 秒
+    (datetime(2026, 9, 30, 10, 15, 1, tzinfo=UTC), "stopped"),        # 601 秒
 ])
 def test_a_failure_or_an_empty_answer_is_judged_from_the_same_start_before_at_and_after_600(
         tmp_path, make, later, want):
     conn, machine = _rig(tmp_path, exposure=True)
     _bar(conn, datetime(2026, 9, 30, 10, 3, tzinfo=UTC))
     start = datetime(2026, 9, 30, 10, 5, 0, tzinfo=UTC)
-    assert machine.observe(start, make()) == "restricted"          # 起点 S = 観測時刻 10:05:00
+    assert machine.observe(start, make()) == "stopped"          # 起点 S = 観測時刻 10:05:00
     assert machine.observe(later, make()) == want
 
 
@@ -213,16 +203,16 @@ def test_a_successful_answer_without_a_newer_bar_does_not_recover_and_a_new_bar_
     conn, machine = _rig(tmp_path, exposure=True)
     _bar(conn, datetime(2026, 9, 30, 10, 3, tzinfo=UTC))
     # 水位 10:03 の次の確認時刻 S=10:05:30。成功しても水位が動かない間は停滞のまま
-    assert machine.observe(datetime(2026, 9, 30, 10, 6, tzinfo=UTC), _ok()) == "restricted"
-    assert machine.observe(datetime(2026, 9, 30, 10, 8, tzinfo=UTC), _ok()) == "restricted"
+    assert machine.observe(datetime(2026, 9, 30, 10, 6, tzinfo=UTC), _ok()) == "stopped"
+    assert machine.observe(datetime(2026, 9, 30, 10, 8, tzinfo=UTC), _ok()) == "stopped"
     _bar(conn, datetime(2026, 9, 30, 10, 8, tzinfo=UTC))
     assert machine.observe(datetime(2026, 9, 30, 10, 10, tzinfo=UTC), _ok()) == "ready"
     # 回復足で旧計時を切り、次の停滞は新しい起点 S=10:10:30 から数える。旧 S=10:05:30 からなら
     # 10:16 は 630 秒で停止になるが、新しい起点からは 330 秒
-    assert machine.observe(datetime(2026, 9, 30, 10, 14, tzinfo=UTC), _ok()) == "restricted"
-    assert machine.observe(datetime(2026, 9, 30, 10, 16, tzinfo=UTC), _ok()) == "restricted"
-    assert machine.observe(datetime(2026, 9, 30, 10, 20, 30, tzinfo=UTC), _ok()) == "restricted"
-    assert machine.observe(datetime(2026, 9, 30, 10, 21, tzinfo=UTC), _ok()) == "degraded"
+    assert machine.observe(datetime(2026, 9, 30, 10, 14, tzinfo=UTC), _ok()) == "stopped"
+    assert machine.observe(datetime(2026, 9, 30, 10, 16, tzinfo=UTC), _ok()) == "stopped"
+    assert machine.observe(datetime(2026, 9, 30, 10, 20, 30, tzinfo=UTC), _ok()) == "stopped"
+    assert machine.observe(datetime(2026, 9, 30, 10, 21, tzinfo=UTC), _ok()) == "stopped"
 
 
 # ---- 穴の無い約 7 分の停滞 (実際の epoch の形) ---------------------------------------
@@ -241,8 +231,7 @@ def test_a_seven_minute_stall_without_a_hole_is_inside_the_grace_for_both_exposu
     _bar(conn, datetime(2026, 11, 13, 12, 38, tzinfo=UTC))
     states[datetime(2026, 11, 13, 12, 40, tzinfo=UTC)] = machine.observe(
         datetime(2026, 11, 13, 12, 40, tzinfo=UTC), _ok())
-    assert "degraded" not in states.values()
-    assert states[datetime(2026, 11, 13, 12, 34, tzinfo=UTC)] == "restricted"
+    assert states[datetime(2026, 11, 13, 12, 34, tzinfo=UTC)] == "stopped"
     assert states[datetime(2026, 11, 13, 12, 40, tzinfo=UTC)] == "ready"
 
 
@@ -254,10 +243,10 @@ def _idle():
 def test_an_unattempted_tick_at_the_recovery_boundary_does_not_recover(tmp_path):
     conn, machine = _rig(tmp_path, exposure=True)
     _bar(conn, datetime(2026, 11, 13, 12, 31, tzinfo=UTC))
-    assert machine.observe(datetime(2026, 11, 13, 12, 36, tzinfo=UTC), _ok()) == "restricted"
+    assert machine.observe(datetime(2026, 11, 13, 12, 36, tzinfo=UTC), _ok()) == "stopped"
     _bar(conn, datetime(2026, 11, 13, 12, 38, tzinfo=UTC))
     # 足は届いたが、この tick は 1m を取りに行っていない (backoff 等): 回復と判断しない
-    assert machine.observe(datetime(2026, 11, 13, 12, 40, tzinfo=UTC), _idle()) == "restricted"
+    assert machine.observe(datetime(2026, 11, 13, 12, 40, tzinfo=UTC), _idle()) == "stopped"
     _bar(conn, datetime(2026, 11, 13, 12, 39, tzinfo=UTC))
     assert machine.observe(datetime(2026, 11, 13, 12, 41, tzinfo=UTC), _ok()) == "ready"
 
@@ -265,6 +254,6 @@ def test_an_unattempted_tick_at_the_recovery_boundary_does_not_recover(tmp_path)
 def test_an_unattempted_tick_past_the_stall_limit_stops(tmp_path):
     conn, machine = _rig(tmp_path, exposure=True)
     _bar(conn, datetime(2026, 11, 13, 12, 31, tzinfo=UTC))
-    assert machine.observe(datetime(2026, 11, 13, 12, 36, tzinfo=UTC), _ok()) == "restricted"
+    assert machine.observe(datetime(2026, 11, 13, 12, 36, tzinfo=UTC), _ok()) == "stopped"
     # 起点 S=12:33:30 から 12:44:00 は 630 秒 > 600 秒
-    assert machine.observe(datetime(2026, 11, 13, 12, 44, tzinfo=UTC), _idle()) == "degraded"
+    assert machine.observe(datetime(2026, 11, 13, 12, 44, tzinfo=UTC), _idle()) == "stopped"

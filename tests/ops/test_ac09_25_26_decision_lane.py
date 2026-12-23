@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
 import time
 from pathlib import Path
 
@@ -311,7 +310,7 @@ def test_the_shell_cannot_reach_the_decision_lane_or_the_guard_functions(ops_env
     """ops を注入した shell でも、決定と保護の回復の語は help を返すだけで、
     ops の監査・承認行・journal・状態・activity は変わらない。"""
     from agentic_fx.cli_surface import render_shell_help
-    service = ops_env.service(data_resume=lambda ack: {})
+    service = ops_env.service()
     shell = _shell(ops_env, service)
     approval_id = ops_env.make_plugin_approval()
     ops_env.state.update(kill_switch_latched=True)

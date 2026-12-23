@@ -298,14 +298,13 @@ def test_ac12_request_waiting_for_the_ops_lane_is_refused_after_shutdown(ops_env
 def test_requests_are_accepted_while_the_kill_switch_is_latched(ops_env):
     improve = _Improve()
     improve.release.set()
-    service = ops_env.service(improve_supervisor=improve, data_resume=lambda ack: {"ok": 1})
+    service = ops_env.service(improve_supervisor=improve)
     approval_id = ops_env.make_plugin_approval()
     ops_env.state.update(kill_switch_latched=True)
     generation = ops_env.state.load().kill_switch_generation
     shell = ShellCaller.SHELL
     service.add_backlog(shell, "k-bl", "idea")
     service.add_policy(shell, "k-pol", "方針")
-    service.resume_data(APPROVER, acknowledge=True)
     service.reset_kill_switch(APPROVER, generation)
     reply = service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
     assert wait_job(service, reply["job_id"])["state"] == "done"
@@ -315,10 +314,10 @@ def test_requests_are_accepted_while_the_kill_switch_is_latched(ops_env):
     deadline = time.monotonic() + 5
     while True:
         codes = [r["result_code"] for r in ops_env.ops_rows() if r["phase"] != "accepted"]
-        if len(codes) == 6 or time.monotonic() > deadline:
+        if len(codes) == 5 or time.monotonic() > deadline:
             break
         time.sleep(0.01)
-    assert codes == ["ok"] * 6
+    assert codes == ["ok"] * 5
 
 
 def test_ac11_finished_ask_frees_the_slot_for_the_next_one(ops_env):

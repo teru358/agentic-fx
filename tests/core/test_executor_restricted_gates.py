@@ -15,7 +15,7 @@ from tests.core.test_executor_snapshot import (
 )
 
 
-@pytest.mark.parametrize("data_state", ["degraded", "restricted"])
+@pytest.mark.parametrize("data_state", ["stopped", "degraded", "restricted"])
 def test_open_from_snapshot_is_rejected_at_the_entry_when_not_ready(tmp_path, data_state):
     ex = _make_executor(tmp_path)
     intent = _open_intent(pair="USDJPY")
@@ -37,7 +37,7 @@ def test_open_from_snapshot_is_rejected_at_the_entry_when_not_ready(tmp_path, da
 
 def test_close_intent_is_executed_when_restricted(tmp_path):
     ex = _make_executor(tmp_path)
-    ex.state_fn = lambda: "restricted"
+    ex.state_fn = lambda: "stopped"
     mid = _start_trade_mission(ex.conn)
     oid = _insert_open_order(ex.conn, "USDJPY")["id"]
 
@@ -49,7 +49,7 @@ def test_close_intent_is_executed_when_restricted(tmp_path):
 
 def test_cancel_intent_is_executed_when_restricted(tmp_path):
     ex = _make_executor(tmp_path)
-    ex.state_fn = lambda: "restricted"
+    ex.state_fn = lambda: "stopped"
     mid = _start_trade_mission(ex.conn)
     oid = orders.insert(
         ex.conn, pair="USDJPY", direction="long", entry_type="limit", horizon="day",
@@ -92,7 +92,7 @@ def test_while_an_observe_failure_is_marked_open_is_rejected_and_close_is_execut
     snapshot = ex.gather_open_snapshot(intent, exposure_pairs=[])
     out = ex.open_from_snapshot(intent, iid, snapshot, max_snapshot_age_sec=999.0)
     assert out["result"] == "rejected"
-    assert out["reasons"] == ["data state degraded (fail closed)"]
+    assert out["reasons"] == ["data state stopped (fail closed)"]
 
     oid = _insert_open_order(ex.conn, "USDJPY")["id"]
     assert ex.handle_intent(_close_intent(oid), mid)["result"] == "closed"

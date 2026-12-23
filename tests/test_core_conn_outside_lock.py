@@ -87,11 +87,12 @@ def test_a_write_still_waits_for_another_writer_when_the_unlocked_path_runs_in_b
 def test_the_unlocked_gate_follows_the_data_state_and_the_state_file(app):
     """別の接続で読んでも、止める条件は lock の中の判定と同じ。"""
     scheduler = app.scheduler
-    for state in ("ready", "restricted", "degraded"):
+    for state in ("ready", "stopped", "degraded"):
         with app.core_lock:
             app.conn_core.execute("UPDATE datafeed_outage_state SET state=?", (state,))
             app.conn_core.commit()
-            assert scheduler.unlocked_state_fn() == scheduler.state_fn() == state
+            assert scheduler.unlocked_state_fn() == scheduler.state_fn() == (
+                "ready" if state == "ready" else "stopped")
     scheduler.app_state_health._value = "missing"
     with app.core_lock:
         assert scheduler.unlocked_state_fn() == scheduler.state_fn() != "ready"

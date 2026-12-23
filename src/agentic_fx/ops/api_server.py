@@ -272,14 +272,14 @@ def _route(method: str, path: str, scope: Scope, handler: str, accepted: int = 2
 
 
 _ACCEPTED_202 = frozenset({"ask", "approve", "reject", "retry", "improve"})
-_ENDPOINT_COUNT = 33
+_ENDPOINT_COUNT = 32
 
 
 def build_routes(endpoints: dict) -> tuple[Route, ...]:
     """Endpoint 表から route を作る。表と route が別々に変わらないよう、
     route の定義は表だけに置き、形が崩れていれば起動時に fail closed で止める。"""
     if len(endpoints) != _ENDPOINT_COUNT:
-        raise RuntimeError("endpoint table must hold exactly 33 entries")
+        raise RuntimeError("endpoint table must hold exactly 32 entries")
     routes = []
     for code, endpoint in endpoints.items():
         method, _, path = endpoint.route.partition(" ")
@@ -381,9 +381,6 @@ def _call(ops, route: Route, params: dict, request: Request, principal: Principa
     body = _body(request)
     if name == "ask":
         return ops.ask(principal, key, body.get("question"), deadline=deadline)
-    if name == "data_resume":
-        return ops.resume_data(principal, acknowledge=body.get("acknowledge"),
-                               deadline=deadline)
     if name in ("approve", "retry"):
         method = ops.approve if name == "approve" else ops.retry
         return method(principal, _int(params["id"]), body.get("payload_sha256"),

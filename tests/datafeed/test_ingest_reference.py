@@ -331,8 +331,7 @@ def test_soft_failures_never_move_the_outage_state_or_hard_report_sets(tmp_path)
             conn, hard_keys=hard,
             interval_widths={i: timedelta(minutes=sources.INTERVAL_MIN[i]) for _, i in hard},
             grace=timedelta(seconds=0), storage_source=ingest.storage_source,
-            activity=activity, ready_confirm_ticks=3, auto_resume_when_flat=True,
-            flat_stall_max_sec=3600)
+            activity=activity)
         states, reports = [], []
         for minute in range(6):
             now = NOW + timedelta(minutes=minute)
@@ -371,8 +370,7 @@ def test_a_failing_watch_symbol_with_a_healthy_pair_raises_no_outage_or_unhealth
         conn, hard_keys=hard,
         interval_widths={i: timedelta(minutes=sources.INTERVAL_MIN[i]) for _, i in hard},
         grace=timedelta(seconds=0), storage_source=ingest.storage_source,
-        activity=activity, ready_confirm_ticks=3, auto_resume_when_flat=True,
-        flat_stall_max_sec=3600)
+        activity=activity)
     soft_failed_ticks = 0
     for minute in range(8):
         now = NOW + timedelta(minutes=minute)
@@ -578,7 +576,6 @@ def test_status_uses_the_tightest_max_age_of_the_indicators_reading_the_key(tmp_
     [row] = _status_rows(tmp_path, fetch=_fetch_returning(4),
                          strategies=[_strategy(loose, tight)])
     assert row["state"] == "stale"
-
 
 
 def test_status_lists_a_referenced_trading_pair_but_not_the_core_pair_keys(tmp_path):

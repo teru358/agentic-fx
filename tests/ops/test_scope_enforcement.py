@@ -16,14 +16,13 @@ from .conftest import OPERATOR
 
 
 def test_operator_cannot_decide_or_use_local_guard(ops_env):
-    service = ops_env.service(data_resume=lambda ack: {})
+    service = ops_env.service()
     approval_id = ops_env.raw_approval()
     calls = [
         lambda: service.approve(OPERATOR, approval_id, "0" * 64),
         lambda: service.reject(OPERATOR, approval_id),
         lambda: service.retry(OPERATOR, approval_id, "0" * 64),
         lambda: service.reset_kill_switch(OPERATOR, 1),
-        lambda: service.resume_data(OPERATOR, acknowledge=True),
     ]
     for call in calls:
         with pytest.raises(OpsError) as raised:
@@ -127,7 +126,6 @@ def _every_endpoint(service):
         "job_get": lambda p: service.get_job(p, "missing"),
         "events": lambda p: service.events_after(p, after=0, limit=1),
         "ask": lambda p: service.ask(p, f"k-ask-{p}", "質問"),
-        "data_resume": lambda p: service.resume_data(p, acknowledge=True),
         "approve": lambda p: service.approve(p, 9999, "0" * 64),
         "reject": lambda p: service.reject(p, 9999),
         "retry": lambda p: service.retry(p, 9999, "0" * 64),
@@ -146,7 +144,6 @@ def _every_endpoint(service):
         "policy_reconcile": lambda p: service.reconcile_policy(p, f"k-pol-rec-{p}"),
         "job_cancel": lambda p: service.cancel_job(p, "missing"),
     }
-
 
 
 def test_every_endpoint_admits_exactly_the_principals_holding_its_scope(ops_env):
@@ -177,7 +174,7 @@ def test_the_shell_holds_exactly_three_scopes():
 
 
 def test_every_endpoint_admits_the_shell_only_for_its_three_scopes(ops_env):
-    service = ops_env.service(data_resume=lambda ack: {})
+    service = ops_env.service()
     calls = _every_endpoint(service)
     assert set(calls) == set(ENDPOINTS)
     for code, call in calls.items():
@@ -194,7 +191,7 @@ def test_every_endpoint_admits_the_shell_only_for_its_three_scopes(ops_env):
 
 def test_the_shell_cannot_decide_or_use_local_guard_and_nothing_changes(ops_env):
     """決定 3 つと保護の回復 2 つは shell から拒否される。拒否は監査行を作る前で、状態も台帳も変わらない。"""
-    service = ops_env.service(data_resume=lambda ack: {})
+    service = ops_env.service()
     approval_id = ops_env.raw_approval()
     ops_env.state.update(kill_switch_latched=True)
     before_state = ops_env.state.load()
@@ -204,7 +201,6 @@ def test_the_shell_cannot_decide_or_use_local_guard_and_nothing_changes(ops_env)
         lambda: service.reject(ShellCaller.SHELL, approval_id),
         lambda: service.retry(ShellCaller.SHELL, approval_id, "0" * 64),
         lambda: service.reset_kill_switch(ShellCaller.SHELL, before_state.kill_switch_generation),
-        lambda: service.resume_data(ShellCaller.SHELL, acknowledge=True),
     ]
     for call in calls:
         with pytest.raises(OpsError) as raised:

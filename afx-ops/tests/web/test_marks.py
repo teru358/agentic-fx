@@ -88,7 +88,7 @@ def test_health_levels(raw, expected):
 
 
 @pytest.mark.parametrize(("table", "levels"), [
-    (marks.DATA_STATES, {"ready": "ok", "degraded": "warn", "restricted": "warn"}),
+    (marks.DATA_STATES, {"ready": "ok", "stopped": "warn"}),
     (marks.BOT_HEALTH, {"healthy": "ok", "stale": "warn", "unknown": "warn", "unhealthy": "danger",
                         "stalled": "danger", "permanent-failure": "danger",
                         "not_configured": "neutral"}),

@@ -30,10 +30,8 @@ def sweep(conn, events: EventStore, now: datetime, *, retries: Retries) -> int:
             if row is None or row["event_id"] is not None:
                 conn.rollback()
                 continue
-            event_id = events.insert(
-                "guard_state_changed", "instance",
-                {"guard_kind": "late_bar", "state": "uncertain", "generation": order_id},
-                not_before=datetime.fromisoformat(row["created_at"]))
+            event_id = events.insert_late_bar_guard(
+                order_id, not_before=datetime.fromisoformat(row["created_at"]))
             order_uncertainties.mark_noticed(conn, order_id, event_id)
             conn.commit()
         except BaseException as exc:

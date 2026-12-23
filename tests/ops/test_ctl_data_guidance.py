@@ -8,9 +8,9 @@ from agentic_fx.ops import client
 
 
 def _feed(**extra):
-    base = {"state": "degraded", "phase": "stopped", "next_action": "restore_source",
-            "unprocessed_positions": 0, "resume_last_result": None,
-            "resume_last_result_at": None}
+    base = {"state": "stopped", "phase": "stopped", "next_action": "wait_recovery", "epoch": 3,
+            "observe_failed": False, "stopped_since": None, "source": "mt5-live",
+            "problems": [{"pair": "USDJPY", "interval": "1m", "reason": "failed"}]}
     return {**base, **extra}
 
 
@@ -20,14 +20,27 @@ def _lines(data):
 
 def test_ctl_shows_the_state_line_then_the_reason_and_the_next_step():
     lines = _lines(_feed())
-    i = lines.index("data: degraded")
+    i = lines.index("data: stopped")
     assert lines[i + 1].startswith("停止理由: ") and lines[i + 2].startswith("次の操作: ")
     assert lines[i + 1:i + 3] == list(guidance_text.guidance_lines(_feed()))
 
 
-def test_ctl_wait_tick_always_names_the_next_open_tick():
-    text = "\n".join(_lines(_feed(phase="resume_requested", next_action="wait_tick")))
-    assert "次の開場中の tick の判定待ち" in text
+def test_a_stop_names_the_series_and_asks_for_no_operation():
+    text = "\n".join(_lines(_feed()))
+    assert "USDJPY/1m: 取得に失敗" in text
+    assert "回復すると自動で再開します。操作は不要です" in text and "MT5 と bridge" in text
+    assert "afx ctl" not in text
+    assert "MT5" not in "\n".join(_lines(_feed(source="yfinance")))
+
+
+@pytest.mark.parametrize("phase, action", [
+    ("awaiting_resume", "resume_with_ack"), ("resume_rejected", "resume"),
+    ("restricted", "wait_tick"), ("stopped", "restore_source")])
+def test_the_guidance_of_an_older_daemon_is_shown_as_unknown(phase, action):
+    text = "\n".join(_lines(_feed(state="degraded", phase=phase, next_action=action,
+                                  unprocessed_positions=1, contacts=[{"order_id": 1}])))
+    assert "data: degraded" in text and "停止理由: 状態を確認できません" in text
+    assert "data resume" not in text
 
 
 @pytest.mark.parametrize("old", [{"state": "ready"}, {"state": "degraded"}, {"state": "mystery"}])
@@ -51,29 +64,3 @@ def test_the_second_line_for_every_pair_is_present_in_ctl():
         lines = _lines(_feed(phase=phase, next_action=action))
         assert any(line.startswith("停止理由: ") for line in lines), (phase, action)
         assert any(line.startswith("次の操作: ") for line in lines), (phase, action)
-
-
-@pytest.mark.parametrize("count", [None, "unknown", -1, True, "0"])
-def test_ctl_never_says_no_acknowledge_is_needed_for_a_count_that_is_not_the_integer_zero(count):
-    feed = _feed(phase="resume_rejected", next_action="resume",
-                 resume_last_result="rejected_unprocessed")
-    if count is None:
-        del feed["unprocessed_positions"]
-    else:
-        feed["unprocessed_positions"] = count
-    text = "\n".join(_lines(feed))
-    assert "なしで再要求" not in text and "停止理由: 状態を確認できません" in text
-    zero = "\n".join(_lines(_feed(phase="resume_rejected", next_action="resume",
-                                  resume_last_result="rejected_unprocessed",
-                                  unprocessed_positions=0)))
-    assert "なしで再要求" in zero
-    positive = "\n".join(_lines(_feed(phase="resume_rejected", next_action="resume",
-                                      resume_last_result="rejected_unprocessed",
-                                      unprocessed_positions=4)))
-    assert "なしで再要求" not in positive and "--acknowledge" in positive
-
-
-def test_ctl_asks_to_recheck_the_feed_after_a_rejection():
-    text = "\n".join(_lines(_feed(phase="resume_rejected", next_action="restore_source",
-                                  resume_last_result="rejected_watermark")))
-    assert "取得状態を再確認してください" in text

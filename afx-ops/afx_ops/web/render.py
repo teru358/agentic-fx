@@ -278,30 +278,17 @@ def _status_cards(data: Mapping[str, object]) -> tuple[str, set[str]]:
     return marks.cards(items), covered
 
 
-_DATA_OPERATION_NOTE = "操作は SSH の端末から行ってください。この画面からは実行できません。"
-_COMMAND_ACTIONS = ("resume", "resume_with_ack")
-
-
 def _data_guidance(data: Mapping[str, object], tz: str | None = None) -> str:
-    """data の行を含む群の直後に置く固定案内 (停止理由と次の操作)。常時出す。
-
-    SSH の端末から操作する旨の注記は、次の操作が実行するコマンドのときだけ添える。
-    旧 daemon の応答 (案内の key が無い) では何も足さず、既存の state の印だけにする。
-    実行のボタンは持たない。"""
     feed = data.get("data")
     lines = guidance_text.guidance_lines(feed)
     if lines is None:
         return ""
-    phase, action = guidance_text.checked_pair(feed)
+    phase, _action = guidance_text.checked_pair(feed)
     verdict = marks.classify_data_phase({"phase": phase})
-    note = "<p>" + _DATA_OPERATION_NOTE + "</p>" if action in _COMMAND_ACTIONS else ""
-    convert = (lambda value: value) if tz is None else (
-        lambda value: display_time.convert_or_raw(value, tz, display_time.PRECISION_SECOND))
-    lines = [*lines, *guidance_text.contact_lines(feed, convert)]
     return ("<section><h2>データの案内</h2>"
             + "<p>" + marks.render_verdict(verdict) + "</p>"
             + "".join("<p>" + html.escape(line, quote=True) + "</p>" for line in lines)
-            + note + "</section>")
+            + "</section>")
 
 
 _CAUSE_WORDS = {"residual": "この故障の間に未確定の書込みが接続に残ったことがある (その間は exits・強制決済も止まっていた可能性)"}

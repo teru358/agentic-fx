@@ -7,7 +7,6 @@ from __future__ import annotations
 from agentic_fx.config import load_settings as _build_app_settings
 
 import json
-import os
 import threading
 import time
 from pathlib import Path
@@ -400,8 +399,6 @@ def _is_closed(conn) -> bool:
     return False
 
 
-
-
 def test_build_app_failure_after_the_ops_service_closes_its_connections(tmp_path, monkeypatch):
     from agentic_fx.commands import Commands
     from agentic_fx.core.contracts import FixedClock
@@ -450,100 +447,6 @@ def test_build_app_failure_before_the_ops_service_closes_conn_ops(tmp_path, monk
 
 
 # ------------------------------------------------------------ data resume の busy
-
-def _hold_exclusive(root: Path):
-    import sqlite3
-    holder = sqlite3.connect(root / "data" / "agentic.db", isolation_level=None,
-                             check_same_thread=False)
-    holder.execute("BEGIN EXCLUSIVE")
-    return holder
-
-
-def _busy_after_accept(app, root: Path, holders: list, *, after=None) -> None:
-    """accepted を書いた後 (= callback に入った時点) から DB を占有する。"""
-    original = app.ops._data_resume
-
-    def wrapped(acknowledge):
-        holders.append(_hold_exclusive(root))
-        if after is not None:
-            after()
-        return original(acknowledge)
-
-    app.ops._data_resume = wrapped
-
-
-def _release(holders: list) -> None:
-    for holder in holders:
-        holder.execute("ROLLBACK")
-        holder.close()
-
-
-def test_ac24_data_resume_busy_is_database_busy_within_the_request_deadline(tmp_path):
-    from agentic_fx.ops import ErrorCode, OpsError
-    _init(tmp_path)
-    app = _app(tmp_path)
-    holders: list = []
-    _busy_after_accept(app, tmp_path, holders)
-    try:
-        started = time.monotonic()
-        with pytest.raises(OpsError) as raised:
-            app.ops.resume_data(Principal.APPROVER, acknowledge=True,
-                                deadline=time.monotonic() + 0.5)
-        elapsed = time.monotonic() - started
-    finally:
-        _release(holders)
-    assert raised.value.code is ErrorCode.DATABASE_BUSY
-    # 要求 deadline (0.5 s) の後に、終端を書く独立の予算 (既定 2 s) だけ待つ。
-    assert elapsed <= 4.0, elapsed
-
-
-def test_ac24_data_resume_stop_during_busy_is_unavailable_quickly(tmp_path):
-    from agentic_fx.ops import ErrorCode, OpsError
-    _init(tmp_path)
-    app = _app(tmp_path)
-    holders: list = []
-    stopped_at = {}
-
-    def stop_soon():
-        stopped_at["t"] = time.monotonic()
-        app.ops.stop_event.set()
-
-    _busy_after_accept(app, tmp_path, holders, after=stop_soon)
-    try:
-        with pytest.raises(OpsError) as raised:
-            app.ops.resume_data(Principal.APPROVER, acknowledge=True,
-                                deadline=time.monotonic() + 20.0)
-        after_stop = time.monotonic() - stopped_at["t"]
-    finally:
-        _release(holders)
-    assert raised.value.code is ErrorCode.UNAVAILABLE
-    assert after_stop <= 0.5, after_stop
-
-
-def test_ac24_data_resume_short_busy_is_waited_out(tmp_path):
-    _init(tmp_path)
-    app = _app(tmp_path)
-    holders: list = []
-    _busy_after_accept(app, tmp_path, holders,
-                       after=lambda: threading.Timer(0.4, lambda: _release(holders)).start())
-    reply = app.ops.resume_data(Principal.APPROVER, acknowledge=True,
-                                deadline=time.monotonic() + 5.0)
-    assert reply["requested"] is True
-
-
-def test_ac24_data_resume_and_core_writes_do_not_hit_sqlite_busy(tmp_path):
-    from .test_ac24_34_contention_and_tail import _spawn
-    _init(tmp_path)
-    app = _app(tmp_path)
-    out = tmp_path / "core-writer"
-    child = _spawn("core_writer", tmp_path / "data" / "agentic.db", 40, 0.1, out)
-    for _ in range(20):
-        reply = app.ops.resume_data(Principal.APPROVER, acknowledge=True)
-        assert reply["requested"] is True
-        time.sleep(0.05)
-    assert child.wait(60) == 0
-    busy, worst = out.read_text().split()
-    assert int(busy) == 0 and float(worst) <= 1.0
 
 
 # ------------------------------------------------------------ AC-15 / AC-5 / AC-27
@@ -748,13 +651,3 @@ def test_startup_rebuilds_the_policy_file_from_its_records(tmp_path):
     path.write_text("# hand written\n", encoding="utf-8")
     assert _run(tmp_path, _app(tmp_path)) == 0
     assert path.read_text(encoding="utf-8").splitlines().count("- risk small") == 1
-
-
-def test_data_resume_response_tells_new_inquiry_and_replacement_apart(tmp_path):
-    _init(tmp_path)
-    app = _app(tmp_path)
-    outcomes = [app.ops.resume_data(Principal.APPROVER, acknowledge=ack)
-                for ack in (False, False, True, False)]
-    assert [r["request_outcome"] for r in outcomes] == ["new", "existing", "replaced", "existing"]
-    assert [r["acknowledge"] for r in outcomes] == [False, False, True, True]
-    assert all(isinstance(r["epoch"], int) for r in outcomes)

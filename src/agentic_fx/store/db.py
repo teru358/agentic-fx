@@ -882,7 +882,8 @@ CREATE TABLE IF NOT EXISTS datafeed_outage_state (
   auto_healthy_at TEXT,
   manual_healthy INTEGER,
   manual_healthy_at TEXT,
-  migration_confirmation_pending INTEGER NOT NULL DEFAULT 0
+  migration_confirmation_pending INTEGER NOT NULL DEFAULT 0,
+  ready_since TEXT
 );
 -- 停止・再開待ち・要求の終端結果・復帰の発生記録。event 化の対応は event_id に持つ。
 -- request_key は終端結果の三種類では消費した要求の時刻、それ以外は空文字
@@ -2757,6 +2758,7 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
         _ensure_column(conn, "datafeed_outage_state", column, f"{column} {kind}")
     _ensure_column(conn, "datafeed_outage_state", "migration_confirmation_pending",
                    "migration_confirmation_pending INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "datafeed_outage_state", "ready_since", "ready_since TEXT")
     _rebuild_datafeed_outage_gap(conn)
     conn.commit()
 

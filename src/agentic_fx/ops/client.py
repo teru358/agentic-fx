@@ -34,7 +34,6 @@ import httpx
 
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.datafeed import guidance_text
-from agentic_fx.datafeed.resume_reply import OUTCOMES, resume_reply
 from agentic_fx.core.kill_switch_words import KILL_SWITCH_RESET_WARNING
 from agentic_fx.core.display_time import (
     PRECISION_SECOND, TIME_FIELDS, convert_activity_line,
@@ -844,8 +843,8 @@ def format_status(data: dict) -> str:
     if feed is not None:
         lines.append(f"data: {display_text(feed.get('state'))}")
         lines.extend(guidance_text.guidance_lines(feed) or ())
-        lines.extend(display_text(line) for line in guidance_text.contact_lines(
-            feed, lambda value: convert_or_raw(value, tz)))
+        if feed.get("stopped_since"):
+            lines.append("停止の起点: " + _when(feed["stopped_since"], tz))
     references = _references_line(data.get("references"))
     if references is not None:
         lines.append(references)
@@ -1187,11 +1186,10 @@ def _save_cursor(path: Path, position: int, high_watermark: int = 0) -> None:
         raise
 
 
-_APPROVER_OPS = frozenset({"approve", "reject", "retry", "killswitch_reset",
-                           "data_resume"})
+_APPROVER_OPS = frozenset({"approve", "reject", "retry", "killswitch_reset"})
 _CONFIRM_OPS = _APPROVER_OPS | {"job_cancel"}
 # 番号からだけ呼ぶ操作。approver の client と端末の確認が要るのは、打ち込む操作と同じ。
-_HOME_OPS = frozenset({"home_approval", "home_resume"})
+_HOME_OPS = frozenset({"home_approval"})
 # approver・端末の検査の前に status を読み、paper (記録のみ) なら何も送らずに案内する操作。
 _KILLSWITCH_PREFLIGHT_OPS = frozenset({"killswitch_show", "killswitch_reset"})
 # approve job が done で返す outcome のうち、承認されて版が切り替わったもの。
@@ -1279,8 +1277,6 @@ def parse(tokens: list[str]) -> Op:
             return Op("killswitch_show", [])
         if n == 2:
             return Op("killswitch_reset", [_int_arg(args[1])])
-    if cmd == "data" and args in (["resume"], ["resume", "--acknowledge"]):
-        return Op("data_resume", [n == 2])
     if cmd == "jobs" and n == 2 and args[0] in ("get", "cancel"):
         if _JOB_ID.fullmatch(args[1]) is None:
             raise ClientError(RC_USAGE, _usage())
@@ -1929,24 +1925,6 @@ class Runner:
         self.say(KILL_SWITCH_RESET_WARNING)
         return RC_OK
 
-    def _op_data_resume(self, acknowledge: bool, *, terminal: Terminal) -> int:
-        if not terminal.yes("価格源の手動復帰を要求しますか"
-                            + (" (--acknowledge)" if acknowledge else "")):
-            raise ClientError(RC_FAILED, MESSAGES["cancelled"])
-        return self._send_data_resume(acknowledge)
-
-    def _send_data_resume(self, acknowledge: bool) -> int:
-        reply = self._post("/v1/data/resume", {"acknowledge": acknowledge})
-        if reply.data is None:
-            raise _fail(reply)
-        unprocessed = reply.data.get("unprocessed_positions")
-        outcome = reply.data.get("request_outcome")
-        effective = reply.data.get("acknowledge") is True if outcome else acknowledge
-        self.say(resume_reply(outcome if outcome in OUTCOMES else "new", effective)
-                 + (f"未処理の足がある建玉 {_num(unprocessed)} 件" if unprocessed is not None
-                    else ""))
-        return RC_OK
-
     # ---- 対応が要る項目の番号から呼ぶ操作 (parse からは作られない)
     def _op_home_approval(self, approval_id: int, *, terminal: Terminal) -> int:
         detail = self._get_object(f"/v1/approvals/{approval_id}")
@@ -1963,28 +1941,6 @@ class Runner:
         if answer == "r":
             return self._confirm_reject(approval_id, detail, None, terminal)
         raise ClientError(RC_FAILED, MESSAGES["cancelled"])
-
-    def _op_home_resume(self, shown: ctl_home.Resume, *, terminal: Terminal) -> int:
-        if not self._resume_is_unchanged(shown):
-            return RC_OK
-        for line in guidance_text.contact_lines(
-                shown.feed, lambda value: convert_or_raw(value, shown.tz)):
-            self.say(display_text(line))
-        accepted = (f"未処理の足がある建玉 {shown.count} 件を確認済みとして、"
-                    if shown.acknowledge else "")
-        if not terminal.yes(f"{accepted}価格データの再開を要求しますか"):
-            raise ClientError(RC_FAILED, MESSAGES["cancelled"])
-        # 確認を待つ間に停止の状態が変わっていれば、見せていない状態への再開を送らない。
-        if not self._resume_is_unchanged(shown):
-            return RC_OK
-        return self._send_data_resume(shown.acknowledge)
-
-    def _resume_is_unchanged(self, shown: ctl_home.Resume) -> bool:
-        status = self._get_object("/v1/status")
-        if ctl_home.resume_of(status) == shown:
-            return True
-        self.say(ctl_home.why_not_sent(status.get("data")))
-        return False
 
     def _op_job_cancel(self, job_id: str, *, terminal: Terminal) -> int:
         if not terminal.yes(f"job {job_id} を取り消しますか"):

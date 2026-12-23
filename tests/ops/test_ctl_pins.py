@@ -331,8 +331,7 @@ def test_business_refusal_code_is_rc1(tmp_path):
 # ---------------------------------------------------------------- operator の事前検査
 
 @pytest.mark.parametrize("argv", [
-    ["approve", "{id}"], ["reject", "{id}"], ["approval", "retry", "{id}"],
-    ["data", "resume"]])
+    ["approve", "{id}"], ["reject", "{id}"], ["approval", "retry", "{id}"]])
 def test_operator_is_refused_every_approver_operation_without_connecting(ctl_api, argv):
     env = ctl_api.env
     approval_id = env.raw_approval()
@@ -395,8 +394,7 @@ def test_confirmed_operation_without_terminal_does_not_connect(ops_env, tmp_path
         server.stop()
 
 
-@pytest.mark.parametrize("argv", [["--as", "approver", "data", "resume"],
-                                  ["--as", "approver", "approval", "retry", "{id}"],
+@pytest.mark.parametrize("argv", [["--as", "approver", "approval", "retry", "{id}"],
                                   ["jobs", "cancel", "0" * 32]])
 def test_declining_on_the_terminal_sends_nothing(ctl_api, argv):
     env = ctl_api.env
@@ -780,41 +778,8 @@ def test_socket_missing_from_an_existing_dir_is_reported_as_no_socket(ops_env):
 
 # ---------------------------------------------------------------- 端末で確認した後の送信
 
-def test_data_resume_confirmed_on_the_terminal_is_sent(tmp_path):
-    api = _StubApi(tmp_path, [_ok({"unprocessed_positions": 0})], principal=Principal.APPROVER)
-    runner = client.Runner(api, stdin=io.StringIO(""), stdout=io.StringIO())
-    assert runner._op_data_resume(True, terminal=_Yes()) == 0
-    assert [(m, p, b) for m, p, b, _ in api.sent] == [
-        ("POST", "/v1/data/resume", {"acknowledge": True})]
-
 
 _WAIT = "次の開場中の tick の判定待ちです。"
-
-
-@pytest.mark.parametrize("data,expected", [
-    ({"request_outcome": "new", "acknowledge": False, "unprocessed_positions": 1},
-     f"resume 要求を記録しました。{_WAIT}未処理の足がある建玉 1 件"),
-    ({"request_outcome": "new", "acknowledge": True, "unprocessed_positions": 2},
-     f"resume 要求を記録しました。{_WAIT} (--acknowledge 指定あり) 未処理の足がある建玉 2 件"),
-    ({"request_outcome": "existing", "acknowledge": True, "unprocessed_positions": 0},
-     "resume 要求は既に記録済みです。要求時刻はそのままで、--acknowledge 指定ありを維持しています。"
-     f"{_WAIT}未処理の足がある建玉 0 件"),
-    ({"request_outcome": "existing", "acknowledge": False, "unprocessed_positions": 3},
-     "resume 要求は既に記録済みです。要求時刻はそのままで、--acknowledge 指定なしを維持しています。"
-     f"{_WAIT}未処理の足がある建玉 3 件"),
-    ({"request_outcome": "replaced", "acknowledge": True, "unprocessed_positions": 1},
-     f"先の要求を --acknowledge 付き要求に置き換えました。{_WAIT}未処理の足がある建玉 1 件"),
-    ({"request_outcome": "new", "acknowledge": False},
-     f"resume 要求を記録しました。{_WAIT}"),
-], ids=["new", "new_acknowledged", "existing_kept_ack", "existing_kept_no_ack", "replaced",
-        "no_unprocessed_count"])
-def test_data_resume_prints_the_outcome_sentence_then_the_unprocessed_count(tmp_path, data,
-                                                                            expected):
-    api = _StubApi(tmp_path, [_ok(data)], principal=Principal.APPROVER)
-    out = io.StringIO()
-    runner = client.Runner(api, stdin=io.StringIO(""), stdout=out)
-    assert runner._op_data_resume(data["acknowledge"], terminal=_Yes()) == 0
-    assert out.getvalue().strip() == expected
 
 
 @pytest.mark.parametrize("generation", ["-1", "１", "1.5", "abc", "1 2", "99999999999999999999"])
@@ -897,9 +862,6 @@ def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(
     ([_latched_status(), client.Reply(409, None, "generation_mismatch")],
      lambda runner: runner._op_killswitch_reset(3, terminal=_Typed("reset")),
      "ラッチが更新されたので"),
-    ([client.Reply(409, None, "invalid_state")],
-     lambda runner: runner._op_data_resume(False, terminal=_Typed("y")),
-     "現在の状態では"),
     ([client.Reply(409, None, "job_running")],
      lambda runner: runner._op_job_cancel(JOB, terminal=_Typed("y")),
      "取り消せません"),
@@ -907,7 +869,7 @@ def test_killswitch_reset_success_prints_the_fixed_warning_once_without_numbers(
       client.Reply(409, None, "attempt_changed")],
      lambda runner: runner._op_reflection_retry(9, terminal=None),
      "試行記録が更新された"),
-], ids=["killswitch_reset", "data_resume", "job_cancel", "reflect_retry"])
+], ids=["killswitch_reset", "job_cancel", "reflect_retry"])
 def test_refused_change_is_rc1_and_not_reported_as_done(tmp_path, replies, call, text):
     api = _StubApi(tmp_path, replies, principal=Principal.APPROVER)
     out = io.StringIO()
@@ -1398,3 +1360,8 @@ def test_every_command_the_pending_causes_name_exists_in_the_command_table():
     text = client._STILL_PENDING_TEXT["reevaluation_retry_unsupported"][1]
     assert "afx ctl --as approver approve {id}" in text
     assert "afx plugin reevaluate {name}" in text
+
+@pytest.mark.parametrize("args", [["data", "resume"], ["data", "resume", "--acknowledge"]])
+def test_retired_data_resume_is_not_parsed(args):
+    with pytest.raises(client.ClientError):
+        client.parse(args)

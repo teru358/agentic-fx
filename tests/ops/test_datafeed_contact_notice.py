@@ -56,46 +56,10 @@ def _enabled(rig):
     assert alert_state.get(rig.conn, datafeed_notices.PRODUCER_KEY) is not None
 
 
-def test_a_contact_stop_after_an_ordinary_stop_of_the_same_epoch_is_its_own_event(rig):
+def test_old_contact_notices_are_left_unemitted(rig):
     _enabled(rig)
-    _notice(rig.conn, 5, "stopped", at=FLOOR + timedelta(hours=1))
-    _notice(rig.conn, 5, "stopped", at=FLOOR + timedelta(hours=2), key="contact")
+    _notice(rig.conn, 4, "stopped", key="contact", at=FLOOR + timedelta(minutes=1))
+    _notice(rig.conn, 4, "stopped", at=FLOOR + timedelta(minutes=1))
     _sweep(rig)
-    assert _events(rig.conn) == [("stopped", 5), ("contact_stopped", 5)]
-    assert _link(rig.conn, 5, "stopped", "") != _link(rig.conn, 5, "stopped", "contact")
-
-
-def test_a_contact_stop_alone_is_one_event_and_a_second_sweep_adds_none(rig):
-    _enabled(rig)
-    _notice(rig.conn, 7, "stopped", at=FLOOR + timedelta(hours=1), key="contact")
-    _sweep(rig)
-    _sweep(rig)
-    assert _events(rig.conn) == [("contact_stopped", 7)]
-
-
-def test_an_ordinary_stop_after_a_contact_stop_is_not_swallowed_by_it(rig):
-    _enabled(rig)
-    _notice(rig.conn, 8, "stopped", at=FLOOR + timedelta(hours=1), key="contact")
-    _notice(rig.conn, 8, "stopped", at=FLOOR + timedelta(hours=2))
-    _sweep(rig)
-    assert sorted(_events(rig.conn)) == [("contact_stopped", 8), ("stopped", 8)]
-
-
-def test_the_contact_stop_comes_before_the_awaiting_resume_of_the_same_moment(rig):
-    _enabled(rig)
-    at = FLOOR + timedelta(hours=1)
-    _notice(rig.conn, 9, "awaiting_resume", at=at)
-    _notice(rig.conn, 9, "stopped", at=at, key="contact")
-    _sweep(rig)
-    assert _events(rig.conn) == [("contact_stopped", 9), ("awaiting_resume", 9)]
-
-
-def test_a_contact_event_carries_no_values_beyond_the_fixed_words(rig):
-    _enabled(rig)
-    _notice(rig.conn, 10, "stopped", at=FLOOR + timedelta(hours=1), key="contact")
-    _sweep(rig)
-    row = rig.conn.execute("SELECT code, ref, fields_json FROM ops_events ORDER BY id DESC "
-                           "LIMIT 1").fetchone()
-    assert row["code"] == "guard_state_changed" and row["ref"] == "instance"
-    assert json.loads(row["fields_json"]) == {
-        "guard_kind": "data_feed", "state": "contact_stopped", "generation": 10}
+    assert _events(rig.conn) == [("stopped", 4)]
+    assert _link(rig.conn, 4, "stopped", "contact") is None

@@ -4,7 +4,6 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timezone
 
-import pytest
 
 from agentic_fx.core.contracts import Bar
 from agentic_fx.store import outage_facts
@@ -131,7 +130,6 @@ def test_old_state_table_gains_the_health_columns_without_touching_the_row(tmp_p
     for col in ("auto_healthy", "auto_healthy_at", "manual_healthy", "manual_healthy_at"):
         assert row[col] is None
     assert row["migration_confirmation_pending"] == 0
-    assert outage_facts.load_health(conn) == outage_facts.Health(None, None, None, None)
 
 
 def test_key_facts_distinguish_an_absent_row_from_an_explicit_null_watermark(tmp_path):
@@ -168,15 +166,6 @@ def test_key_facts_rollback_with_the_surrounding_transaction(tmp_path):
     assert outage_facts.load_key_facts(conn, SRC) == {}
 
 
-def test_health_round_trip(tmp_path):
-    conn = _db(tmp_path)
-    conn.execute("INSERT INTO datafeed_outage_state (id, state, updated_at) "
-                 "VALUES (1, 'ready', '2026-11-18T00:00:00+00:00')")
-    outage_facts.save_health(conn, auto_healthy=True, manual_healthy=False, now=T0)
-    conn.commit()
-    assert outage_facts.load_health(conn) == outage_facts.Health(True, T0, False, T0)
-
-
 def test_late_bars_are_stored_once_and_keep_their_first_detection_time(tmp_path):
     conn = _db(tmp_path)
     late = Bar("USDJPY", "1m", T0, 150.0, 150.2, 149.9, 150.1, 12.0)
@@ -190,24 +179,6 @@ def test_late_bars_are_stored_once_and_keep_their_first_detection_time(tmp_path)
     outage_facts.delete_late_bars(conn, SRC, [("USDJPY", "1m", T0)])
     conn.commit()
     assert outage_facts.list_late_bars(conn, SRC) == []
-
-
-def test_contact_references_are_listed_per_epoch_and_deduplicated(tmp_path):
-    conn = _db(tmp_path)
-    outage_facts.add_contact(conn, epoch=5, order_id=7, pair="USDJPY", bar_time=T0,
-                             kind="sl", detected_at=T1)
-    outage_facts.add_contact(conn, epoch=5, order_id=7, pair="USDJPY", bar_time=T0,
-                             kind="both", detected_at=T1)
-    outage_facts.add_contact(conn, epoch=5, order_id=8, pair="USDJPY", bar_time=T1,
-                             kind="unknown", detected_at=T1)
-    outage_facts.add_contact(conn, epoch=6, order_id=9, pair="USDJPY", bar_time=T1,
-                             kind="limit", detected_at=T1)
-    conn.commit()
-    got = [(c.order_id, c.bar_time, c.kind) for c in outage_facts.list_contacts(conn, epoch=5)]
-    assert got == [(7, T0, "sl"), (8, T1, "unknown")]
-    with pytest.raises(sqlite3.IntegrityError):
-        outage_facts.add_contact(conn, epoch=5, order_id=1, pair="USDJPY", bar_time=T0,
-                                 kind="bogus", detected_at=T1)
 
 
 def test_upsert_cache_bars_can_leave_the_commit_to_the_caller(tmp_path):

@@ -28,7 +28,7 @@ def rig(ops_env):
 
 def _state(conn, **cols):
     base = {"id": 1, "state": "degraded", "epoch": 66, "confirmed": 0,
-            "entered_degraded_at": (FLOOR - timedelta(minutes=2)).isoformat(),
+            "entered_degraded_at": (FLOOR - timedelta(minutes=31)).isoformat(),
             "pending_human_confirmation": 0, "resume_requested_at": None,
             "resume_acknowledge": 0, "recovered_notified_epoch": None,
             "updated_at": FLOOR.isoformat()}
@@ -54,19 +54,17 @@ def _start(rig):
     rig.service.emit_pending_notices(improve_enabled=False)
 
 
-def test_a_pending_request_supplements_nothing(rig):
+def test_old_pending_request_does_not_suppress_stop_supplement(rig):
     _state(rig.conn, confirmed=1, recovered_notified_epoch=66,
            resume_requested_at="2026-10-07T09:00:00+00:00")
     _start(rig)
-    assert _records(rig.conn) == [] and _events(rig.conn) == []
+    assert _events(rig.conn) == [("stopped", 66)]
 
 
-def test_the_present_snapshot_with_a_request_supplements_nothing(rig):
-    """導入時点の本番の形: degraded・epoch 66・confirmed・pending・待ちの印・ack 付きの要求。"""
+def test_legacy_wait_and_ack_do_not_override_time_condition(rig):
     _state(rig.conn, confirmed=1, pending_human_confirmation=1, recovered_notified_epoch=66,
-           resume_requested_at="2026-11-20T23:24:09.461457+00:00", resume_acknowledge=1,
-           entered_degraded_at="2026-11-19T22:40:00+00:00")
-    _start(rig)
+           resume_requested_at=FLOOR.isoformat(), resume_acknowledge=1,
+           entered_degraded_at=(FLOOR - timedelta(minutes=29)).isoformat())
     _start(rig)
     assert _records(rig.conn) == [] and _events(rig.conn) == []
 
@@ -74,8 +72,8 @@ def test_the_present_snapshot_with_a_request_supplements_nothing(rig):
 def test_a_wait_mark_without_a_request_supplements_the_wait_only(rig):
     _state(rig.conn, confirmed=1, recovered_notified_epoch=66)
     _start(rig)
-    assert [(r[0], r[1], r[2]) for r in _records(rig.conn)] == [(66, "awaiting_resume", "")]
-    assert _events(rig.conn) == [("awaiting_resume", 66)]
+    assert [(r[0], r[1], r[2]) for r in _records(rig.conn)] == [(66, "stopped", "")]
+    assert _events(rig.conn) == [("stopped", 66)]
 
 
 def test_the_supplement_takes_the_enabled_time_as_its_occurrence_time(rig):
@@ -92,18 +90,18 @@ def test_a_confirmed_stop_without_a_mark_supplements_the_stop_only(rig):
 
 
 def test_an_unconfirmed_stop_past_ten_open_minutes_supplements_the_stop(rig):
-    _state(rig.conn, entered_degraded_at=(FLOOR - timedelta(minutes=10)).isoformat())
+    _state(rig.conn, entered_degraded_at=(FLOOR - timedelta(minutes=30)).isoformat())
     _start(rig)
     assert _events(rig.conn) == [("stopped", 66)]
 
 
 def test_an_unconfirmed_stop_short_of_ten_open_minutes_supplements_nothing(rig):
-    _state(rig.conn, entered_degraded_at=(FLOOR - timedelta(minutes=9)).isoformat())
+    _state(rig.conn, entered_degraded_at=(FLOOR - timedelta(minutes=29)).isoformat())
     _start(rig)
     assert _records(rig.conn) == [] and _events(rig.conn) == []
 
 
-@pytest.mark.parametrize("state", ["ready", "restricted"])
+@pytest.mark.parametrize("state", ["ready"])
 def test_ready_and_restricted_supplement_nothing(rig, state):
     _state(rig.conn, state=state, confirmed=1, recovered_notified_epoch=66)
     _start(rig)
@@ -200,14 +198,14 @@ def test_a_later_restart_supplements_with_the_time_it_was_made_not_the_enabled_t
     rig.conn.execute("INSERT INTO datafeed_outage_notices VALUES (66,'resume_rejected','k',?,NULL)",
                      (other.isoformat(),))
     rig.conn.commit()
-    later = FLOOR + timedelta(minutes=12)
+    later = FLOOR + timedelta(minutes=32)
     rig.env.wall.now = later
     rig.env.service(datafeed_notices=True).emit_pending_notices(improve_enabled=False)
     stopped = [r for r in _records(rig.conn) if r[1] == "stopped"]
     assert len(stopped) == 1 and stopped[0][3] == later.isoformat()
     order = [(json.loads(r["fields_json"])["state"]) for r in
              rig.conn.execute("SELECT fields_json FROM ops_events ORDER BY id")]
-    assert order == ["resume_rejected", "stopped"]
+    assert order == ["stopped"]
 
 
 def _fast_service(env):
@@ -238,7 +236,7 @@ def _lane_held(service):
 def test_a_stop_that_became_true_after_the_snapshot_is_dated_when_it_was_made(ops_env):
     """導入時は条件未到達で、最初の補完が lane の混雑で遅れる間に停止が成り立つ。"""
     ops_env.wall.now = FLOOR
-    _state(ops_env.conn, entered_degraded_at=(FLOOR - timedelta(minutes=2)).isoformat())
+    _state(ops_env.conn, entered_degraded_at=(FLOOR - timedelta(minutes=20)).isoformat())
     service = _fast_service(ops_env)
     with _lane_held(service):
         service.emit_pending_notices(improve_enabled=False)
@@ -250,7 +248,7 @@ def test_a_stop_that_became_true_after_the_snapshot_is_dated_when_it_was_made(op
     service.emit_pending_notices(improve_enabled=False)
     stopped = [r for r in _records(ops_env.conn) if r[1] == "stopped"]
     assert [r[3] for r in stopped] == [later.isoformat()]
-    assert _events(ops_env.conn) == [("resume_rejected", 66), ("stopped", 66)]
+    assert _events(ops_env.conn) == [("stopped", 66)]
 
 
 def test_a_stop_that_was_true_at_the_snapshot_keeps_the_enabled_time_when_the_lane_was_busy(ops_env):

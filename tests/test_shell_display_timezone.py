@@ -27,22 +27,24 @@ def test_status_without_settings_names_utc(tmp_path):
     assert cmds.dispatch("status").splitlines()[0] == "表示 tz: UTC (+00:00)"
 
 
-def test_status_converts_the_latch_time_and_the_data_gap_times(tmp_path):
+def test_status_converts_the_latch_time_and_the_stop_origin(tmp_path):
     conn, state, _, cmds, outage = _commands_with_outage(tmp_path, _LatchBroker)
     _tokyo(cmds)
-    assert _stall(conn, outage, NOW)[0] == "restricted"
+    assert _stall(conn, outage, NOW)[0] == "stopped"
     state.update(kill_switch_latched=True)
     state.update(kill_switch_latched_at="2026-07-22T03:04:05+00:00")
     out = cmds.dispatch("status")
     assert "since=2026-07-22 12:04:05 +09:00" in out
-    assert "since 2026-07-22 20:52:30 +09:00, deadline 2026-07-22 21:22:30 +09:00" in out
-    assert "gap: USDJPY/1m since 2026-07-22 20:50:00 +09:00" in out
+    assert "data: stopped (epoch 1) since 2026-07-22 21:00:00 +09:00" in out
 
 
-def test_restricted_activity_body_carries_utc_tokens_that_the_display_converts(tmp_path):
-    conn, _, activity, cmds, outage = _commands_with_outage(tmp_path)
+def test_an_old_restricted_activity_body_carries_utc_tokens_that_the_display_converts(tmp_path):
+    _, _, activity, cmds, _ = _commands_with_outage(tmp_path)
     _tokyo(cmds)
-    _stall(conn, outage, NOW)
+    expected = NOW - timedelta(minutes=7, seconds=30)
+    _, event, body = display_time.datafeed_restricted(
+        1, [("USDJPY", "1m")], expected, expected + timedelta(minutes=30))
+    activity.write(Category.SYSTEM, event, body)
     stored = [line for line in activity.tail(20) if "datafeed_restricted" in line]
     assert len(stored) == 1
     assert ("expected=2026-07-22T11:52:30Z deadline=2026-07-22T12:22:30Z") in stored[0]

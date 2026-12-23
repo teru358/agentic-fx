@@ -23,7 +23,7 @@ from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, dd_policy_for
 from agentic_fx.cli_surface import render_shell_help
-from agentic_fx.datafeed.outage import format_unprocessed_positions
+from agentic_fx.datafeed.guidance_text import guidance_lines
 from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.store import (backlog, candidate_archives,
@@ -76,7 +76,6 @@ def add_backlog_idea(conn: sqlite3.Connection, activity: ActivityLog, text: str,
     bid = backlog.add(conn, idea=text, source="user", now=now)
     activity.write(Category.IMPROVE, "backlog_added", f"#{bid} via {via}", ref_id=str(bid))
     return bid
-
 
 
 class Commands:
@@ -448,46 +447,11 @@ class Commands:
         return "".join("\n" + line for line in lines)
 
     def _data_state_line(self) -> str:
-        """`status` 表示に足す 1 行: state / epoch / gap / 未処理建玉数 /
-        resume 要求の有無。"""
-        now = self.clock.now()
-        info = self.outage.gap_summary(now, conn=self.conn)
-        state = info["state"]
-        # 状態の保存に失敗した直後は DB の行 (ready 等) が古い。実際は新規リスクが
-        # 止まっているので、行の値だけを見せて安心させない。
-        failed_note = (" [状態の保存に失敗中: 新規リスクは停止、資金保護は継続]"
-                       if info.get("observe_failed") else "")
-        if state == "ready" and info["resume_requested_at"] is None:
-            return f"data: ready (epoch {info['epoch']}){failed_note}"
-        gap_texts = [f"{pair}/{interval} since {self._when(gs)}"
-                    for (pair, interval), gs in sorted(info["gap_starts"].items())]
-        gap_text = "; ".join(gap_texts) if gap_texts else "-"
-        resume_text = (f" — resume 要求あり (acknowledge="
-                      f"{bool(info['resume_acknowledge'])})"
-                      if info["resume_requested_at"] is not None else "")
-        detail = format_unprocessed_positions(info.get("unprocessed_by_pair", {}))
-        unprocessed_text = f"未処理建玉 {info['unprocessed_positions']} 件"
-        if detail:
-            unprocessed_text += f" ({detail})"
-        contacts = info.get("contacts") or []
-        if contacts:
-            unprocessed_text += " / 接触・不明: " + ", ".join(
-                f"注文 #{order_id} 足 {self._when(bar_time.isoformat())} {kind}"
-                for order_id, bar_time, kind in contacts[:5])
-            if len(contacts) > 5:
-                unprocessed_text += f" ほか {len(contacts) - 5} 件"
-        if info.get("migration_confirmation_pending"):
-            unprocessed_text += " / 移行確認待ち"
-        if state == "restricted":
-            since_text = (f"since {self._when(info['restricted_since'])}, "
-                          f"deadline {self._when(info['restricted_deadline_at'])}")
-        else:
-            since_text = f"since {self._when(info['entered_degraded_at'])}"
-            if info["restricted_since"] is not None:
-                since_text += f", restricted from {self._when(info['restricted_since'])}"
-        return (f"data: {state.upper()} (epoch {info['epoch']}, "
-                f"{since_text}, gap: {gap_text}) — "
-                f"{unprocessed_text}{resume_text}{failed_note}")
+        info = self.outage.guidance_snapshot(self.clock.now(), conn=self.conn)
+        text = f"data: {info['state']} (epoch {info['epoch']})" if "state" in info else "data: unknown"
+        if info.get("stopped_since"):
+            text += f" since {self._when(info['stopped_since'])}"
+        return text + "".join("\n" + line for line in guidance_lines(info) or ())
 
     @staticmethod
     def _metrics_line(prefix: str, metrics: dict | None) -> str:

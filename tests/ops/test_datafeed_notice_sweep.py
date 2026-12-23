@@ -123,19 +123,18 @@ def test_the_floor_compares_instants_not_strings(rig):
 
 def test_a_transition_becomes_one_fixed_guard_event_and_the_record_keeps_its_id(rig):
     _first_sweep(rig)
-    _notice(rig.conn, 66, "awaiting_resume", at=FLOOR + timedelta(minutes=3))
+    _notice(rig.conn, 66, "stopped", at=FLOOR + timedelta(minutes=3))
     _sweep(rig)
     row = _event_rows(rig.conn)[0]
     assert (row["code"], row["ref"]) == ("guard_state_changed", "instance")
     assert json.loads(row["fields_json"]) == {
-        "guard_kind": "data_feed", "state": "awaiting_resume", "generation": 66}
-    assert _link(rig.conn, 66, "awaiting_resume") == row["id"]
+        "guard_kind": "data_feed", "state": "stopped", "generation": 66}
+    assert _link(rig.conn, 66, "stopped") == row["id"]
 
 
 def test_every_notice_state_maps_to_the_event_state_of_the_same_name(rig):
     _first_sweep(rig)
-    names = ("stopped", "awaiting_resume", "resume_accepted", "resume_rejected",
-             "resume_already_ready", "resumed")
+    names = ("stopped", "resumed")
     for index, name in enumerate(names):
         _notice(rig.conn, 1, name, at=FLOOR + timedelta(minutes=index),
                 key="k" if name.startswith("resume_") and name != "resumed" else "")
@@ -190,24 +189,17 @@ def test_the_same_state_of_another_generation_is_a_different_transition(rig):
     assert _events(rig.conn) == [("stopped", 65), ("stopped", 66)]
 
 
-def test_terminal_results_of_one_epoch_match_by_request_key_not_by_state(rig):
-    """同じ epoch の拒否が 2 件あれば、state の一致だけで既出とせず要求ごとに 1 件ずつ出す。"""
+def test_legacy_records_are_not_emitted_and_do_not_block_new_notices(rig):
     _first_sweep(rig)
-    _seed_existing_event(rig.conn, "resume_rejected", 66)
-    seeded = _event_rows(rig.conn)[0]["id"]
-    _notice(rig.conn, 66, "resume_rejected", key="k1", at=FLOOR + timedelta(minutes=1),
-            event_id=seeded)
-    _notice(rig.conn, 66, "resume_rejected", key="k2", at=FLOOR + timedelta(minutes=2))
-    _notice(rig.conn, 66, "resume_accepted", key="k3", at=FLOOR + timedelta(minutes=3))
+    for state in ("awaiting_resume", "resume_accepted", "resume_rejected", "resume_already_ready"):
+        _notice(rig.conn, 66, state, key="k", at=FLOOR + timedelta(minutes=1))
+    _notice(rig.conn, 66, "stopped", key="contact", at=FLOOR + timedelta(minutes=1))
+    _notice(rig.conn, 66, "stopped", at=FLOOR + timedelta(minutes=1))
+    _notice(rig.conn, 66, "resumed", at=FLOOR + timedelta(minutes=6))
     _sweep(rig)
-    assert _events(rig.conn) == [("resume_rejected", 66), ("resume_rejected", 66),
-                                 ("resume_accepted", 66)]
-    ids = {_link(rig.conn, 66, s, k) for s, k in (("resume_rejected", "k1"),
-                                                    ("resume_rejected", "k2"),
-                                                    ("resume_accepted", "k3"))}
-    assert len(ids) == 3 and seeded in ids
-    _sweep(rig)
-    assert len(_event_rows(rig.conn)) == 3
+    assert _events(rig.conn) == [("stopped", 66), ("resumed", 66)]
+    assert _link(rig.conn, 66, "resume_rejected", "k") is None
+    assert _link(rig.conn, 66, "stopped", "contact") is None
 
 
 # ---- 順序と有限 batch -----------------------------------------------------
@@ -223,8 +215,7 @@ def test_records_go_out_by_time_then_epoch_then_stop_wait_result_resumed(rig):
     _notice(rig.conn, 70, "stopped", at=FLOOR + timedelta(minutes=1))
     _sweep(rig)
     assert _events(rig.conn) == [
-        ("stopped", 70), ("resumed", 65), ("stopped", 66), ("awaiting_resume", 66),
-        ("resume_accepted", 66), ("resumed", 66)]
+        ("stopped", 70), ("resumed", 65), ("stopped", 66), ("resumed", 66)]
 
 
 def test_an_older_time_in_a_later_epoch_still_goes_first(rig):
@@ -414,10 +405,10 @@ def test_a_record_made_while_the_lane_was_busy_at_startup_is_sent_later(ops_env)
     with hold_lane(service):
         service.emit_pending_notices(improve_enabled=False)         # 起動の回収は lane を取れない
     assert _events(ops_env.conn) == []
-    _notice(ops_env.conn, 66, "resume_rejected", key="k", at=FLOOR + timedelta(minutes=2))
+    _notice(ops_env.conn, 66, "stopped", at=FLOOR + timedelta(minutes=2))
     ops_env.wall.advance(hours=1)
     service.emit_pending_notices(improve_enabled=False)
-    assert _events(ops_env.conn) == [("resume_rejected", 66)]
+    assert _events(ops_env.conn) == [("stopped", 66)]
 
 
 def test_the_enabled_time_survives_a_failed_save_at_build_and_is_not_replaced_later(ops_env):
@@ -426,13 +417,13 @@ def test_the_enabled_time_survives_a_failed_save_at_build_and_is_not_replaced_la
     ops_env.conn.commit()
     service = ops_env.service(datafeed_notices=True)         # 構築時の保存は失敗する
     assert alert_state.get(ops_env.conn, datafeed_notices.PRODUCER_KEY) is None
-    _notice(ops_env.conn, 66, "resume_rejected", key="k", at=FLOOR + timedelta(minutes=2))
+    _notice(ops_env.conn, 66, "stopped", at=FLOOR + timedelta(minutes=2))
     ops_env.conn.execute("DROP TRIGGER block_alert")
     ops_env.conn.commit()
     ops_env.wall.advance(hours=1)                             # DB が戻ったのは構築の 1 時間後
     service.emit_pending_notices(improve_enabled=False)
     assert alert_state.get(ops_env.conn, datafeed_notices.PRODUCER_KEY) == FLOOR.isoformat()
-    assert _events(ops_env.conn) == [("resume_rejected", 66)]
+    assert _events(ops_env.conn) == [("stopped", 66)]
 
 
 # ---- 1 件の失敗が後続を止めない ------------------------------------------

@@ -70,17 +70,13 @@ def main(root: Path, endpoint: str, point: str) -> None:
             _effect(root, "improve")
             return 5
 
-    def data_resume(acknowledge):
-        _effect(root, "data_resume")
-        return {"gap": 0}
-
     service = OpsService(
         conn, wall_clock=lambda: datetime.now(timezone.utc),
         policy_path=root / "policy" / "directives.md", state_store=state,
         plugins_root=root / "plugins",
         settings=load_settings(REPO / "config" / "settings.yaml.example"),
         activity_log=ActivityLog(root / "logs" / "activity.log"),
-        ask_submitter=ask_submitter, improve_supervisor=Improve(), data_resume=data_resume)
+        ask_submitter=ask_submitter, improve_supervisor=Improve())
 
     if point == "before_accept":
         AuditStore.accept = lambda self, **kw: _crash()
@@ -149,8 +145,6 @@ def main(root: Path, endpoint: str, point: str) -> None:
         service.transition_backlog(op, args["backlog_id"], "note")
     elif endpoint == "killswitch_reset":
         service.reset_kill_switch(ap, args["generation"])
-    elif endpoint == "data_resume":
-        service.resume_data(ap, acknowledge=True)
     elif endpoint == "approve":
         reply = service.approve(ap, args["approval_id"], args["digest"])
         service.wait_for_job(reply["job_id"], timeout=20)

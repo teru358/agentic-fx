@@ -430,17 +430,13 @@ def _reevaluation_event_text(state: str | None, phase: str | None, name: str | N
 _STATUS_HINT = "SSH の端末から `afx ctl status` を確認してください。"
 # 価格系列の停止・再開待ちの固定本文。金額・件数・経過時間・内部識別子は載せない
 DATA_FEED_EVENT_TEXTS = {
-    "stopped": "監視対象の価格系列でデータの欠落を検知しました。SSH の端末から `afx ctl status` で取得状態を確認してください。復旧後も同画面で再開操作の要否を確認してください。",
+    "stopped": "データの取得が止まり、新しい取引を止めています。既存の保護は続けています。回復すると自動で再開します",
     "contact_stopped": ("監視対象の価格系列で、停止中に届いた足が建玉の保護価格または指値に触れた可能性を検知した、または触れたかどうかを判定できなかったため、"
-                        "停止しました。" + _STATUS_HINT + "対象の注文と足を確認し、再開を承認するときだけ "
-                        "`afx ctl --as approver data resume --acknowledge` を実行してください。"),
-    "awaiting_resume": ("監視対象の価格系列でデータ取得の回復を確認しました。人の再開操作を待っています。" + _STATUS_HINT
-                        + "案内が通常の再開なら `afx ctl --as approver data resume` を実行してください。"
-                        "未処理の足がある建玉の確認が必要と出た場合は、建玉を確認し、再開を承認するときだけ"
-                        " `afx ctl --as approver data resume --acknowledge` を実行してください。"),
+                        "停止しました。" + _STATUS_HINT + "対象の注文と足を確認してください。"),
+    "awaiting_resume": "監視対象の価格系列でデータ取得の回復を確認しました。人の再開操作を待っていた記録です。" + _STATUS_HINT,
     "resume_accepted": "再開要求を受理しました。" + _STATUS_HINT,
     "resume_already_ready": "既に停止は解除されています。" + _STATUS_HINT,
-    "resume_rejected": "再開要求は受理されませんでした。SSH の端末から `afx ctl status` で理由を確認し、必要なら再要求してください。",
+    "resume_rejected": "再開要求は受理されませんでした。SSH の端末から `afx ctl status` で理由を確認してください。",
     "resumed": "監視対象の価格系列のデータ停止から復帰し、データによる停止を解除しました。" + _STATUS_HINT + "他の停止条件は同画面で確認できます。",
 }
 DATA_FEED_REQUEST_TEXT = "再開要求を記録しました。次の開場中の判定で結果を通知します。"

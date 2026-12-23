@@ -1297,7 +1297,8 @@ def test_exit_monitoring_continues_when_one_orders_bar_lookup_raises(tmp_path):
     row_b = orders.get(env.conn, b)
     assert row_b["status"] == "closed"                   # B の保護は生きている
     assert row_b["close_reason"] == "sl"
-    assert env.trade_calls == 1        # マーキング走査でも tick は死なない
+    assert env.trade_calls == 0
+    assert env.executor.protection_behind
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
     _assert_no_url(log)
 
@@ -1536,7 +1537,8 @@ def test_exit_check_activity_write_failure_does_not_stop_remaining_orders(
     assert row_a["status"] == "open"     # A は隔離されてスキップされるだけ
     assert row_b["status"] == "closed"   # B の保護は生きている (第二層で保証)
     assert row_b["close_reason"] == "sl"
-    assert env.trade_calls == 1          # tick は _protect_held の後まで完走
+    assert env.trade_calls == 0
+    assert env.executor.protection_behind
     _assert_no_url(caplog.text)          # 第二層の safe_error_text(write_err)
     # M-b: 第二層の except 本体が `pass` に変異しても上のアサーションは
     # 全部通ってしまう (B の保護と tick 完走は第二層以前の一次修正だけで
@@ -2306,7 +2308,8 @@ def test_protect_held_close_order_failure_isolated_per_position(
     assert row_a["status"] == "open"     # A は隔離されただけ (close 未実施)
     assert row_b["status"] == "closed"   # B の SL 監視は生きている
     assert row_b["close_reason"] == "sl"
-    assert env.trade_calls == 1
+    assert env.trade_calls == 0
+    assert env.executor.protection_behind
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
     assert "exit_check_error" in _event_names(log)
     _assert_no_url(log)
@@ -2347,7 +2350,8 @@ def test_protect_held_invalid_filled_at_isolated_per_position(tmp_path):
     assert row_a["status"] == "open"     # 不正な filled_at はスキップされるだけ
     assert row_b["status"] == "closed"
     assert row_b["close_reason"] == "sl"
-    assert env.trade_calls == 1
+    assert env.trade_calls == 0
+    assert env.executor.protection_behind
 
 
 # --- fix round 4 (独立レビュー再判定 — fix diff の主張の未検証部分) --------

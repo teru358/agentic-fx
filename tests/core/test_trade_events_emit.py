@@ -562,6 +562,6 @@ def test_orders_status_is_written_only_by_transition_at_pinned_call_sites():
                 writers.append(rel)
         if re.search(r"UPDATE\s+orders\b", text, re.IGNORECASE):
             writers.append(rel + ":sql")
-    assert calls == {"core/executor.py": 15, "core/scheduler.py": 11}
+    assert calls == {"core/executor.py": 14, "core/scheduler.py": 11}
     assert sorted(writers) == ["core/transitions.py", "core/transitions.py",
                                "store/orders.py", "store/orders.py:sql"]

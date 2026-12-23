@@ -26,6 +26,7 @@ from pathlib import Path
 
 import jsonschema
 
+from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.commands import Commands
@@ -780,6 +781,7 @@ class App:
     fatal_reason: str | None = None
     ingest: object | None = None
     outage: object | None = None
+    failure_reports: FailureBackoff = field(default_factory=FailureBackoff)
     # 操作 API と対話シェルが共有する ops 層 (conn_ops は ops レーン専用の接続)。
     ops: object | None = None
     conn_ops: object | None = None
@@ -1916,9 +1918,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             interval_widths=outage_interval_widths,
             grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
             storage_source=ingest.storage_source, activity=activity,
-            ready_confirm_ticks=settings.datafeed.outage.ready_confirm_ticks,
-            auto_resume_when_flat=settings.datafeed.outage.auto_resume_when_flat,
-            flat_stall_max_sec=settings.datafeed.outage.flat_stall_max_sec,
+            protection_behind=lambda: executor.protection_behind,
             # ingest と組んで動く構成だけ、最初の開場 observe の commit まで新規リスクを待たせる
             startup_recovery=True)
 
@@ -2422,34 +2422,16 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         submitted = supervisor.try_submit("ask", question=question)
         return submitted.future if submitted.accepted else None
 
-    holder: list[OpsService] = []
-
-    def data_resume(acknowledge: bool) -> dict:
-        # ops レーンの中 (ops lock 保持中) で呼ばれる。生の接続でなく、要求 deadline と
-        # 停止合図に従うレーンの接続で書く (SQLite busy を待ち切らない)。
-        lane = holder[0].lane_connection
-        now = clock.now()
-        info = outage.gap_summary(now, conn=lane)
-        recorded = outage.request_resume(now, acknowledge=acknowledge, conn=lane)
-        gaps = [{"pair": pair, "interval": interval,
-                 "since": since.isoformat() if hasattr(since, "isoformat") else str(since)}
-                for (pair, interval), since in sorted(info["gap_starts"].items())]
-        return {"requested": True, "acknowledge": recorded["acknowledge"],
-                "request_outcome": recorded["outcome"], "epoch": recorded["epoch"],
-                "state": info["state"],
-                "unprocessed_positions": info["unprocessed_positions"], "gaps": gaps}
-
     service = OpsService(
         conn_ops, wall_clock=clock.now, limits=_ops_limits(settings),
         policy_path=directives_path(root), state_store=state,
         status_provider=status_provider, log_path=root / "logs" / "agentic.log",
-        activity_path=root / "logs" / "activity.log", data_resume=data_resume,
+        activity_path=root / "logs" / "activity.log",
         datafeed_notices=True, paper_dd_health=paper_dd_health,
         app_state_health=app_state_health,
         ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
         improve_reports_dir=root / "data" / "improve_reports")
-    holder.append(service)
     return service
 
 
@@ -2642,6 +2624,17 @@ def _all_hard_keys_failed(app: App, exc: Exception) -> IngestTickReport:
         deferred=frozenset(), empty=frozenset())
 
 
+def _report_tick_failure(app, now: datetime, event: str, exc: Exception) -> None:
+    if not app.failure_reports.due(event, now):
+        return
+    text = safe_error_text(exc)
+    _log.warning("%s: %s", event, text)
+    try:
+        app.activity.write(Category.SYSTEM, event, text)
+    except Exception:
+        _log.exception("failed to record %s", event)
+
+
 def _scheduler_tick_once(app: App) -> None:
     """`_scheduler_tick_body` を tick の観測印で覆う (単体テスト用シーム)。
 
@@ -2694,28 +2687,18 @@ def _scheduler_tick_body(app: App) -> None:
         try:
             _, report = app.ingest.prepare(now)
             ingest_result = report
+            app.failure_reports.recovered("ingest_prepare_failed")
         except Exception as exc:  # noqa: BLE001 -- protection must still tick
             prepare_failed = True
-            _log.warning("ingest prepare failed: %s", safe_error_text(exc))
             if app.outage is not None:
                 ingest_result = _all_hard_keys_failed(app, exc)
-            try:
-                app.activity.write(Category.SYSTEM, "ingest_prepare_failed",
-                                   safe_error_text(exc))
-            except Exception:  # noqa: BLE001 -- activity cannot stop protection
-                _log.exception("failed to record ingest prepare failure")
+            _report_tick_failure(app, now, "ingest_prepare_failed", exc)
     pending = []
     deferred: list = []
     tick_error: Exception | None = None
     try:
         with app.core_lock:
-            # commit → observe (resume 要求の判定を含む) → scheduler.tick()
-            # を 1 つの lock 区間にまとめる — `data resume` が書いた要求は、
-            # 必ずこの tick の commit 直後の watermark を使って判定される。
-            # ingest 側の例外はここでも握って activity に書き、
-            # scheduler.tick() は資金保護のため必ず走らせる。
-            # 接続に未確定の書込みが残っていれば、ingest の commit・outage の観測の
-            # 前に片付ける。片付かない間はそれらをこの接続で走らせない。
+            # 未確定の書込みが残っていれば、観測より先に片付ける。
             settle = getattr(app.scheduler, "settle_residual", None)
             connection_clean = settle is None or settle(now)
             if (connection_clean and app.ingest is not None
@@ -2728,25 +2711,17 @@ def _scheduler_tick_body(app: App) -> None:
                     if not prepare_failed:
                         with _writer_scope(app):
                             app.ingest.commit(app.conn_core)
+                        app.failure_reports.recovered("ingest_commit_failed")
                 except Exception as exc:  # noqa: BLE001 -- protection must still tick
-                    _log.warning("ingest commit failed: %s", safe_error_text(exc))
                     if app.outage is not None:
                         ingest_result = _all_hard_keys_failed(app, exc)
-                    try:
-                        app.activity.write(Category.SYSTEM, "ingest_commit_failed",
-                                           safe_error_text(exc))
-                    except Exception:  # noqa: BLE001 -- activity cannot stop protection
-                        _log.exception("failed to record ingest commit failure")
+                    _report_tick_failure(app, now, "ingest_commit_failed", exc)
                 try:
                     if app.outage is not None:
                         app.outage.observe(now, ingest_result)
+                        app.failure_reports.recovered("outage_observe_failed")
                 except Exception as exc:  # noqa: BLE001 -- protection must still tick
-                    _log.warning("outage observe failed: %s", safe_error_text(exc))
-                    try:
-                        app.activity.write(Category.SYSTEM, "outage_observe_failed",
-                                           safe_error_text(exc))
-                    except Exception:  # noqa: BLE001 -- activity cannot stop protection
-                        _log.exception("failed to record outage observe failure")
+                    _report_tick_failure(app, now, "outage_observe_failed", exc)
             with app.executor.defer_notifications() as deferred:
                 pending = app.scheduler.tick(now)
     except Exception as exc:  # noqa: BLE001 — maintenance を走らせた後で再送出する

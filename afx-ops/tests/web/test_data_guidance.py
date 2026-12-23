@@ -10,7 +10,7 @@ from afx_ops.web.request import Request, handle_request
 
 
 def _feed(**extra):
-    base = {"state": "degraded", "phase": "stopped", "next_action": "restore_source",
+    base = {"state": "stopped", "phase": "stopped", "next_action": "wait_recovery",
             "unprocessed_positions": 0, "resume_last_result": None,
             "resume_last_result_at": None}
     return {**base, **extra}
@@ -51,7 +51,8 @@ def test_the_page_has_no_button_or_form_for_the_operation():
     page = _page(_feed(phase="awaiting_resume", next_action="resume_with_ack",
                        unprocessed_positions=2))
     assert "<form" not in page and "<button" not in page and "<input" not in page
-    assert "afx ctl --as approver data resume --acknowledge" in page
+    assert "状態を確認" in page
+    assert "data resume" not in page
 
 
 def test_an_old_api_response_keeps_the_existing_state_card_without_guidance():
@@ -96,50 +97,6 @@ def test_the_phase_assignment_table_covers_the_vocabulary_exactly():
     assert set(marks.DATA_PHASE_TEXT) == set(guidance_text.PHASES)
 
 
-def test_the_count_is_shown_in_the_reason_and_an_unreadable_one_is_unknown_guidance():
-    assert "未処理の足がある建玉 2 件" in _page(_feed(
-        phase="awaiting_resume", next_action="resume_with_ack", unprocessed_positions=2))
-    page = _page(_feed(phase="awaiting_resume", next_action="resume_with_ack",
-                       unprocessed_positions="unknown"))
-    assert "停止理由: 状態を確認できません" in page and "不要です" not in page
-
-
-@pytest.mark.parametrize("count", [None, "unknown", -1, True, "0"])
-def test_the_no_acknowledge_text_is_never_shown_for_a_count_that_is_not_the_integer_zero(count):
-    feed = _feed(phase="resume_rejected", next_action="resume",
-                 resume_last_result="rejected_unprocessed")
-    if count is None:
-        del feed["unprocessed_positions"]
-    else:
-        feed["unprocessed_positions"] = count
-    page = _page(feed)
-    assert "なしで再要求" not in page and "停止理由: 状態を確認できません" in page
-    ok = _page(_feed(phase="resume_rejected", next_action="resume",
-                     resume_last_result="rejected_unprocessed", unprocessed_positions=0))
-    assert "なしで再要求" in ok
-    positive = _page(_feed(phase="resume_rejected", next_action="resume",
-                           resume_last_result="rejected_unprocessed", unprocessed_positions=4))
-    assert "なしで再要求" not in positive and "--acknowledge" in positive
-
-
-def test_a_rejection_after_the_awaiting_mark_still_asks_to_recheck_the_feed():
-    page = _page(_feed(phase="resume_rejected", next_action="resume_with_ack",
-                       resume_last_result="rejected_unprocessed", unprocessed_positions=2))
-    assert "取得状態を再確認してください" in page
-
-
-@pytest.mark.parametrize(("phase", "action", "shown"), [
-    ("ready", "none", False), ("unknown", "check_status", False),
-    ("resume_requested", "wait_tick", False), ("restricted", "wait_tick", False),
-    ("stopped", "restore_source", False),
-    ("awaiting_resume", "resume", True), ("awaiting_resume", "resume_with_ack", True),
-    ("resume_rejected", "resume", True), ("resume_rejected", "resume_with_ack", True)])
-def test_the_ssh_note_is_shown_only_when_the_next_action_is_a_command(phase, action, shown):
-    page = _page(_feed(phase=phase, next_action=action, unprocessed_positions=0,
-                       resume_last_result="rejected_unprocessed"))
-    assert ("操作は SSH の端末から行ってください" in page) is shown
-
-
 def test_the_guidance_section_follows_the_section_that_holds_the_data_row():
     page = _page(_feed())
     assert page.index("<dt>data</dt>") < page.index("データの案内")
@@ -149,23 +106,21 @@ def test_the_guidance_section_follows_the_section_that_holds_the_data_row():
     assert before.rfind("<h2>稼働</h2>") > before.rfind("<h2>資金</h2>")
 
 
-def test_the_contact_references_are_shown_with_the_order_the_bar_and_the_kind():
-    feed = _feed(phase="awaiting_resume", next_action="resume_with_ack", unprocessed_positions=1,
-                 contacts=[{"order_id": 7, "bar_time": "2026-09-30T10:20:00+00:00", "kind": "sl"},
-                           {"order_id": 8, "bar_time": "2026-09-30T10:21:00+00:00",
-                            "kind": "unknown"}])
-    page = _page(feed)
-    assert "接触・不明: 注文 #7" in page and "損切り価格に接触" in page
-    assert "接触・不明: 注文 #8" in page and "接触の有無を判定できません" in page
-    assert "<form" not in page and "<button" not in page
-
-
 def test_a_malformed_contact_list_shows_nothing_extra():
     page = _page(_feed(contacts=[{"order_id": "x"}, None]))
     assert "接触・不明" not in page
 
 
-def test_the_recovering_phase_shows_the_fixed_sentence_without_a_command_note():
-    page = _page(_feed(phase="recovering", next_action="wait_tick"))
-    assert "健全な足の確認を続けています。条件が揃えば自動解除します" in page
-    assert "操作は SSH の端末から行ってください" not in page
+@pytest.mark.parametrize("phase,action", [("awaiting_resume", "resume"), ("restricted", "wait_tick"),
+    ("recovering", "wait_tick"), ("resume_rejected", "resume_with_ack")])
+def test_old_daemon_guidance_and_contacts_are_safe(phase, action):
+    page = _page(_feed(phase=phase, next_action=action, contacts=[{"kind": []}]))
+    assert "状態を確認" in page
+    assert "data resume" not in page
+
+
+def test_current_stop_shows_problems_and_automatic_recovery():
+    page = _page(_feed(source="mt5-live", problems=[{"pair": "USDJPY", "interval": "1m", "reason": "failed"}]))
+    assert "USDJPY/1m: 取得に失敗" in page
+    assert "回復すると自動で再開します。操作は不要です" in page
+    assert "MT5 と bridge" in page

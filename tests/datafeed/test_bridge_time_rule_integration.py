@@ -220,7 +220,7 @@ def test_sunday_open_while_flat_defers_then_restricts_once_and_recovers(
 
     states = _run_sunday(rig)
 
-    assert [s for _t, s in states[:2]] == ["ready", "restricted"]      # 22:01:30, 22:02:30
+    assert [s for _t, s in states[:2]] == ["ready", "stopped"]      # 22:01:30, 22:02:30
     assert states[-1] == ("22:10:30", "ready")
     assert [(t.strftime("%H:%M:%S"), code) for t, code in rig.statuses[:3]] == [
         ("22:01:30", 503), ("22:02:30", 503), ("22:03:30", 200)]
@@ -230,7 +230,7 @@ def test_sunday_open_while_flat_defers_then_restricts_once_and_recovers(
         assert KEY not in report.succeeded
         assert KEY not in dict(report.failed)
     assert KEY not in rig.ingest.last_errors
-    assert rig.events("datafeed_") == ["datafeed_restricted", "datafeed_recovered_auto"]
+    assert rig.events("datafeed_") == ["datafeed_stopped", "datafeed_recovered"]
     assert rig.events("datafeed_degraded") == []
     assert len(rig.events("datafeed_")) <= 2
     # 日曜の足は真の UTC のラベルで入る (21:03 ではない)
@@ -251,10 +251,10 @@ def test_sunday_open_with_a_swing_position_is_restricted_and_recovers_when_the_b
     states = _run_sunday(rig)
 
     # 建玉があっても猶予 (10 分) 内の停滞は restricted で、足が届けば同じ tick で ready に戻る
-    assert [s for _t, s in states[:2]] == ["ready", "restricted"]
+    assert [s for _t, s in states[:2]] == ["ready", "stopped"]
     assert states[-1] == ("22:10:30", "ready")
     assert [code for _t, code in rig.statuses[:3]] == [503, 503, 200]
-    assert rig.events("datafeed_") == ["datafeed_restricted", "datafeed_recovered_auto"]
+    assert rig.events("datafeed_") == ["datafeed_stopped", "datafeed_recovered"]
     assert rig.events("datafeed_degraded") == []
     assert _bridge_state_lines(caplog) == ["MT5 time rule state: ok"]
     rig.conn.close()
@@ -273,17 +273,17 @@ def test_mismatch_restricts_in_one_tick_and_a_flat_account_recovers_by_itself(
     second = rig.tick(_at(2026, 11, 4, 12, 1, second=30))               # tick が動いて確定
 
     # flat の失敗は猶予内の restricted (新規リスクだけ止める)
-    assert second == "restricted"
+    assert second == "stopped"
     assert rig.ingest.last_errors[KEY] == FIXED_MISMATCH_TEXT
     assert dict(rig.reports[-1].failed)[KEY] == FIXED_MISMATCH_TEXT
-    assert rig.events("datafeed_restricted") == ["datafeed_restricted"]
+    assert rig.events("datafeed_stopped") == ["datafeed_stopped"]
 
     rig.mt5.offset = 7200                                              # broker の時計が規則に戻る
     states = [rig.tick(_at(2026, 11, 4, 12, minute, second=30)) for minute in range(2, 11)]
 
     assert states[-1] == "ready"
     assert rig.events("datafeed_degraded") == []
-    assert rig.events("datafeed_recovered_auto") == ["datafeed_recovered_auto"]
+    assert rig.events("datafeed_recovered") == ["datafeed_recovered"]
     assert _bridge_state_lines(caplog) == ["MT5 time rule state: mismatch",
                                            "MT5 time rule state: ok"]
     rig.conn.close()
@@ -431,18 +431,18 @@ def test_sunday_open_with_a_position_never_latches_the_kill_switch_and_recovers_
         calls[minute] = rig.env.trade_calls
 
     # 建玉があっても猶予 (10 分) 内の停滞は restricted。足が届けば同じ tick で ready に戻る
-    assert [s for m, s in states if m in (1, 2)] == ["ready", "restricted"]
+    assert [s for m, s in states if m in (1, 2)] == ["ready", "stopped"]
     assert states[-1][1] == "ready"
     assert set(rig.kill_switch_seen) == {(False, 0)}            # latch も世代の更新も無い
     assert rig.sink.events == [] and rig.sink.drops == []       # 注文の状態遷移の通知は 0 件
     assert rig.notifier.messages == []                          # 運用通知も 0 件
-    restricted_minutes = [m for m, s in states if s == "restricted"]
+    restricted_minutes = [m for m, s in states if s == "stopped"]
     assert restricted_minutes and restricted_minutes[0] == 2
     assert orders.list_by_status(rig.env.conn, "open")          # 建玉は触られない
     # restricted の間は新規判断を起こさない
     assert all(calls[m] == calls[m - 1] for m in restricted_minutes)
     assert rig.scheduler_events().count("day_close_deferred") == 0
-    assert rig.rig.events("datafeed_") == ["datafeed_restricted", "datafeed_recovered_auto"]
+    assert rig.rig.events("datafeed_") == ["datafeed_stopped", "datafeed_recovered"]
     assert set(rig.kill_switch_seen) == {(False, 0)}
     assert rig.sink.events == [] and rig.notifier.messages == []
 

@@ -54,7 +54,7 @@ options:
 調査・評価する           backtest / analyze         —
 問い合わせ・改善運用     —                          ctl ask / improve / backlog / policy / reflect
 Plugin を採否・配備する  plugin                     ctl approval / approve / reject
-保護状態を回復する       —                          ctl killswitch / data resume
+保護状態を回復する       —                          ctl killswitch
 
 ラベル: [読取] 状態を変えない  [変更] 状態を変える  [確認] 端末確認  [approver] approver 権限
 詳しい操作: afx <sub> --help / afx ctl help all
@@ -69,7 +69,6 @@ DAILY_HELP = """agentic-fx: 日常と通知の後に使う入口
   方針を足す  afx ctl policy add
   問い合わせ  afx ctl ask
   job         afx ctl jobs get <id> / jobs cancel <id>
-  保護の回復  afx ctl --as approver data resume
   導入・検査  afx init / afx check
   全部: afx help all / サービスの停止・起動: systemctl --user (停止中は paper の保護も止まる)
 """
@@ -177,7 +176,6 @@ Plugin を採否・配備する:
       paper 以外の broker のみ。paper は記録のみで操作不要
   [変更] [確認] [approver] killswitch reset <世代>
       paper 以外の broker のみ。paper は記録のみで操作不要
-  [変更] [確認] [approver] data resume [--acknowledge]
 
 互換名: improve add <idea> / approvals list / approvals show / approval <id> / retry <id>
 API に発注・SL 変更・クローズ・サービス停止は無い。
@@ -260,8 +258,7 @@ def test_surface_publication_and_shell_help():
     assert "  improve add <idea>  旧名 (backlog add <idea>)" in shell_help
     lines = shell_help.splitlines()
     assert not any(line.strip().startswith("stop ") for line in lines)
-    for removed in ("approve <id>", "reject <id>", "approval retry <id>", "killswitch reset",
-                    "data resume"):
+    for removed in ("approve <id>", "reject <id>", "approval retry <id>", "killswitch reset"):
         assert not any(line.strip().startswith(removed) for line in lines), removed
     assert lines[-2] == cli_surface.SHELL_DECISION_NOTE
     assert shell_help.endswith(
@@ -603,7 +600,6 @@ _CTL_GRAMMAR = {
     "afx ctl approval retry <id>": (["approval", "retry", "5"], "retry"),
     "afx ctl killswitch reset": (["killswitch", "reset"], "killswitch_show"),
     "afx ctl killswitch reset <generation>": (["killswitch", "reset", "7"], "killswitch_reset"),
-    "afx ctl data resume [--acknowledge]": (["data", "resume"], "data_resume"),
 }
 
 

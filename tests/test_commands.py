@@ -65,7 +65,6 @@ def _commands_with_outage(tmp_path, broker_cls=PaperBroker):
 
 def _degrade(outage, now):
     # 猶予なし (最初の失敗 tick で停止) にして、停止中の表示を確かめる
-    outage.flat_stall_max_sec = 0
     report = IngestTickReport(
         attempted=frozenset({("USDJPY", "1m")}), succeeded=frozenset(),
         failed=frozenset({(("USDJPY", "1m"), "ConnectError")}),
@@ -73,7 +72,7 @@ def _degrade(outage, now):
     return outage.observe(now, report)
 
 
-# --- [outage-stop-and-backfill]: `data resume` + status ---
+# --- 価格データの状態 ---
 
 def test_status_shows_ready_data_line_by_default(tmp_path):
     _, _, _, cmds, _ = _commands_with_outage(tmp_path)
@@ -83,11 +82,11 @@ def test_status_shows_ready_data_line_by_default(tmp_path):
 
 def test_status_shows_degraded_data_line(tmp_path):
     _, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    assert _degrade(outage, NOW) == "degraded"
+    assert _degrade(outage, NOW) == "stopped"
     out = cmds.dispatch("status")
-    assert "data: DEGRADED" in out
+    assert "data: stopped" in out
     assert "epoch 1" in out
-    assert "未処理建玉" in out
+    assert "回復すると自動で再開します。操作は不要です" in out
 
 
 def test_status_says_when_the_state_could_not_be_saved_and_new_risk_is_stopped(
@@ -103,9 +102,8 @@ def test_status_says_when_the_state_could_not_be_saved_and_new_risk_is_stopped(
         _degrade(outage, NOW)
 
     out = cmds.dispatch("status")
-    assert "data: ready (epoch 0)" in out
-    assert "状態の保存に失敗中" in out
-    assert "新規リスクは停止" in out
+    assert "data: stopped (epoch 0)" in out
+    assert "状態を保存できないため止めています。保護は続けています" in out
 
 
 def _stall(conn, outage, now):
@@ -123,11 +121,10 @@ def _stall(conn, outage, now):
 
 def test_status_shows_restricted_origin_and_deadline(tmp_path):
     conn, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    assert _stall(conn, outage, NOW)[0] == "restricted"
+    assert _stall(conn, outage, NOW)[0] == "stopped"
     out = cmds.dispatch("status")
-    assert "data: RESTRICTED" in out
-    assert "since 2026-07-22 11:52:30 +00:00" in out
-    assert "deadline 2026-07-22 12:22:30 +00:00" in out
+    assert "data: stopped" in out
+    assert "since 2026-07-22 12:00:00 +00:00" in out
     assert "since None" not in out
 
 
@@ -135,45 +132,26 @@ def test_status_shows_where_a_degraded_state_came_from_when_it_rose_from_restric
     conn, _, _, cmds, outage = _commands_with_outage(tmp_path)
     _, report = _stall(conn, outage, NOW)
     later = NOW + timedelta(minutes=31)
-    assert outage.observe(later, report) == "degraded"
+    assert outage.observe(later, report) == "stopped"
     out = cmds.dispatch("status")
-    assert "data: DEGRADED" in out
-    assert "since 2026-07-22 12:31:00 +00:00" in out
-    assert "restricted from 2026-07-22 11:52:30 +00:00" in out
+    assert "data: stopped" in out
+    assert "since 2026-07-22 12:00:00 +00:00" in out
+    assert "回復すると自動で再開します" in out
 
 
 def test_status_shows_no_restricted_origin_for_a_degraded_state_that_never_was_restricted(
         tmp_path):
     _, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    assert _degrade(outage, NOW) == "degraded"
+    assert _degrade(outage, NOW) == "stopped"
     assert "restricted from" not in cmds.dispatch("status")
 
 
-def test_status_shows_unprocessed_breakdown_by_pair(tmp_path):
-    from agentic_fx.core.contracts import Bar
-    from agentic_fx.store import orders
-    from agentic_fx.store.ohlcv import upsert_cache_bars
-
+def test_status_shows_problem_series_and_reason(tmp_path):
     conn, _, _, cmds, outage = _commands_with_outage(tmp_path)
-    upsert_cache_bars(conn, [Bar("USDJPY", "1m",
-                                 datetime(2026, 7, 22, 11, 57, tzinfo=timezone.utc),
-                                 1, 1, 1, 1, 1)], source="mt5-live")
-    assert _degrade(outage, NOW) == "degraded"  # gap_start = watermark = 11:57
-    orders.insert(
-        conn, pair="USDJPY", direction="long", entry_type="market",
-        horizon="day", status="open",
-        now=datetime(2026, 7, 22, 11, 30, tzinfo=timezone.utc),
-        quantity=0.1, avg_fill_price=148.0,
-        filled_at=datetime(2026, 7, 22, 11, 30, tzinfo=timezone.utc).isoformat())
-    upsert_cache_bars(conn, [Bar("USDJPY", "1m",
-                                 datetime(2026, 7, 22, 12, 2, tzinfo=timezone.utc),
-                                 1, 1, 1, 1, 1)], source="mt5-live")
-    cmds.clock = FixedClock(datetime(2026, 7, 22, 12, 5, tzinfo=timezone.utc))
+    _stall(conn, outage, NOW)
     out = cmds.dispatch("status")
-    # lower_bound = next_expected_trading_time(11:57) = 11:58、
-    # latest_confirmed = 12:02 (cutoff = 12:05 - 1min - 30s = 12:03:30) →
-    # bars = (12:02-11:58)/1min + 1 = 5。
-    assert "USDJPY: 1 positions / ~5 bars" in out
+    assert "USDJPY/1m: 足の到着が停滞" in out
+    assert "未処理" not in out
 
 
 def test_status(tmp_path):
@@ -310,7 +288,7 @@ def test_the_removed_words_return_only_the_help_and_change_nothing(tmp_path, for
     approval_id = _pending_plugin_approval(conn)
     state.update(kill_switch_latched=True)
     gen = state.load().kill_switch_generation
-    assert _degrade(outage, NOW) == "degraded"
+    assert _degrade(outage, NOW) == "stopped"
     before = _unchanged_snapshot(conn, state, activity, outage, tmp_path)
 
     out = cmds.dispatch(form.format(aid=approval_id, gen=gen))
@@ -1149,3 +1127,14 @@ def test_status_survives_an_econ_source_that_fails(tmp_path):
 
     cmds.use_econ_status_source(broken)
     assert "econ signal" not in cmds.dispatch("status")
+
+
+def test_status_still_answers_when_the_data_state_cannot_be_read(tmp_path, monkeypatch):
+    _, _, _, cmds, outage = _commands_with_outage(tmp_path)
+
+    def broken(**_kw):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(outage, "_load_row", broken)
+    out = cmds.dispatch("status")
+    assert "data: unknown\n停止理由: 状態を確認できません" in out
