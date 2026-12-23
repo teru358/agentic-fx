@@ -381,3 +381,35 @@ def test_daily_loss_boundaries_exact_equity():
     risk = SETTINGS.risk.model_copy(update={"daily_loss_limit_pct": 3})
     assert risk_gate.daily_loss_reasons(100, 97, risk) == ["daily loss 3.00% >= 3%"]
     assert risk_gate.daily_loss_reasons(100, 97.001, risk) == []
+
+
+def _over(equity, *, account_currency="JPY"):
+    from agentic_fx.core.contracts import ConversionRate, Horizon
+    from tests.core.test_scheduler import SETTINGS, SPEC
+    risk = SETTINGS.risk
+    per_lot = ((.4 + risk.pair_rules["USDJPY"].assumed_spread_pips * SPEC.pip_size)
+               * SPEC.contract_size + risk.commission_per_lot)
+    return sizing.exceeds_trade_risk(
+        quantity=1, equity=(per_lot + equity) / (risk.risk_per_trade_pct / 100), entry_price=148.2,
+        stop_loss=147.8, horizon=Horizon.DAY, pair="USDJPY", spec=SPEC, risk=risk,
+        account_currency=account_currency, quote_to_account=ConversionRate(1.0, "JPY", "JPY", (T,)))
+
+
+def test_rounding_noise_is_not_an_excess_but_a_real_one_is():
+    assert _over(-5e-7) is False
+    assert _over(-1e-3) is True
+
+
+def test_a_rate_to_another_currency_is_refused():
+    with pytest.raises(sizing.SizingError):
+        _over(0, account_currency="USD")
+
+
+def test_a_missing_account_snapshot_refuses_the_fill(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    oid = pending(w)
+    w.add(T, 148.1)
+    monkeypatch.setattr(accounting, "current_account", lambda *a: None)
+    w.sched._advance_pending(w.row(oid), T + M)
+    assert w.row(oid)["status"] == "pending_fill"
+    assert "no fresh account snapshot" in w.log()
