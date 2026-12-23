@@ -477,3 +477,21 @@ def test_a_skip_notice_that_failed_to_write_is_written_on_the_retry(tmp_path, mo
     w.tick(T + 2 * M)
     assert w.row(oid)["status"] == "pending_fill"
     assert w.log().count("limit_fill_skipped") == 1
+
+
+def test_an_order_left_unread_does_not_fill_later_on_the_bar_that_filled_another(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    first, second = pending(w), pending(w)
+    w.add(T, 148.1)
+    real = w.sched.protection.pending
+    with monkeypatch.context() as m:
+        m.setattr(w.sched.protection, "pending",
+                  lambda row, *a, **k: broken() if row["id"] == second else real(row, *a, **k))
+        w.tick(T + M)
+    assert w.row(first)["status"] == "open"
+    w.add(T + M, 148.4)
+    w.tick(T + 2 * M)
+    assert w.row(second)["status"] == "pending_fill"
+    w.add(T + 2 * M, 148.1)
+    w.tick(T + 3 * M)
+    assert w.row(second)["status"] == "open"

@@ -191,8 +191,8 @@ class Scheduler:
         executor.protection = self.protection
         # 指値の約定を許し始めた tick。これ以後に始まる足だけが約定できる
         self._fills_open_since: datetime | None = None
-        # 指値が約定した tick。口座の記録がそれを含むまで、残りの指値は約定させない
-        self._unsettled_fill_at: datetime | None = None
+        # 指値が約定した (tick, 足の終わり)。口座の記録がそれを含むまで、残りの指値は約定させない
+        self._unsettled_fill: tuple[datetime, datetime] | None = None
         self._daily_held = False
         self.limit_fill_hold_reason: str | None = None    # 表示用。判定できない tick では消す
         self._fill_skip_notices: set[tuple[int, str]] = set()
@@ -399,9 +399,12 @@ class Scheduler:
                 self.limit_fill_hold_reason = None
             elif self._daily_fill_hold(now, account[0]):
                 fills_allowed = False
-            if (self._unsettled_fill_at is not None and self._snapshot_at is not None
-                    and self._snapshot_at > self._unsettled_fill_at):
-                self._unsettled_fill_at = None
+            if (self._unsettled_fill is not None and self._snapshot_at is not None
+                    and self._snapshot_at > self._unsettled_fill[0]):
+                if fills_open_since is not None:
+                    # 読取に失敗して残った注文も、約定した足以前では約定させない
+                    fills_open_since = max(fills_open_since, self._unsettled_fill[1])
+                self._unsettled_fill = None
             fills_allowed = (fills_allowed and account is not None
                              and account[0] > 0)
             if (self.dd_policy is DDPolicy.LATCH and account is not None
@@ -2177,7 +2180,7 @@ class Scheduler:
                                      "filled_at": now.isoformat()}),
              (S.OPEN, {})], now,
             record={**look.progress, **self.protection.limit_fill(fill.bar)})
-        self._unsettled_fill_at = now
+        self._unsettled_fill = (now, fill.bar.ts + self.protection.width)
         self.activity.write(Category.TRADE, "limit_filled", f"{row['pair']} @{fill.price}",
                             ref_id=str(row["id"]))
         if not self._protect(filled, now):
@@ -2219,7 +2222,7 @@ class Scheduler:
     def _fill_reject_reasons(self, row: dict, filled_at: datetime, price: float,
                              now: datetime) -> list[str]:
         risk, horizon = self.settings.risk, Horizon(row["horizon"])
-        if self._unsettled_fill_at is not None:
+        if self._unsettled_fill is not None:
             return ["another limit filled and the account snapshot does not include it yet"]
         if has_unresolved_unknown(self.conn):
             return ["unresolved unknown orders exist"]
