@@ -2815,7 +2815,8 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
 
 def process_expired_approvals(conn: sqlite3.Connection, *, plugins_root: Path,
                               now: datetime,
-                              activity: "ActivityLog | None" = None) -> None:
+                              activity: "ActivityLog | None" = None,
+                              wait: bool = True) -> None:
     """裁定 1 (統合裁定 R-i8) の意味論を実装する (プラン10 Task11g、11f の
     service.py 起動時 reconcile 配線が本関数の存在に依存するため実装を前倒し
     — 最終報告の「逸脱」に明記):
@@ -2827,6 +2828,8 @@ def process_expired_approvals(conn: sqlite3.Connection, *, plugins_root: Path,
       `apply_decision(status="expired")` を呼ぶ。未完ジャーナルがある行は
       スキップし、次回の呼び出し (または起動時 reconcile 後の再試行) に
       委ねる。
+    - ``wait=False`` は lock を待たず、取れない行を次の回に残す。評価は lock を
+      何分も持つので、資金保護と同じ thread から呼ぶときに使う。
     """
     # ① 非 plugin kind は従来どおり一括で直接 expired 化 (flock 不要)
     approvals_store.expire_due(conn, now=now, exclude_kinds=("plugin",))
@@ -2861,25 +2864,29 @@ def process_expired_approvals(conn: sqlite3.Connection, *, plugins_root: Path,
                     f"approval_id={row['id']}: plugin payload の name が "
                     "不正で、配備操作なしに expired にした")
             continue
-        with _plugin_lock(plugins_root, name):
-            if journal_store.get_open_by_name(conn, name) is not None:  # B-2: 現物名
-                # 未完ジャーナルあり → 今回はスキップ、次回再試行
-                continue
-            # 他プロセスが flock 待ちの間に既に決定済みかもしれない
-            # (二重呼び出し・並行 approve など) — 再確認してから決定する
-            current = conn.execute(
-                "SELECT status, expires_at FROM approval_requests WHERE id=?",
-                (row["id"],)).fetchone()
-            if current is None or current["status"] != "pending":
-                continue
-            if current["expires_at"] is None or current["expires_at"] >= now.isoformat():
-                continue  # 期限が (並行更新等で) もはや到来していない
-            approvals_store.apply_decision(
-                conn, row["id"], status="expired", decided_by="system",
-                now=now, reason="expired", commit=True)
-            # I1 是正: 終端決定 (expired) の tx 直後に staging 候補を
-            # 削除する (§5.1 手順 3)。
-            _drop_staging_candidate(plugins_root, payload, activity=activity)
+        try:
+            with _plugin_lock(plugins_root, name,
+                              deadline=None if wait else time.monotonic()):
+                if journal_store.get_open_by_name(conn, name) is not None:  # B-2: 現物名
+                    # 未完ジャーナルあり → 今回はスキップ、次回再試行
+                    continue
+                # 他プロセスが flock 待ちの間に既に決定済みかもしれない
+                # (二重呼び出し・並行 approve など) — 再確認してから決定する
+                current = conn.execute(
+                    "SELECT status, expires_at FROM approval_requests WHERE id=?",
+                    (row["id"],)).fetchone()
+                if current is None or current["status"] != "pending":
+                    continue
+                if current["expires_at"] is None or current["expires_at"] >= now.isoformat():
+                    continue  # 期限が (並行更新等で) もはや到来していない
+                approvals_store.apply_decision(
+                    conn, row["id"], status="expired", decided_by="system",
+                    now=now, reason="expired", commit=True)
+                # I1 是正: 終端決定 (expired) の tx 直後に staging 候補を
+                # 削除する (§5.1 手順 3)。
+                _drop_staging_candidate(plugins_root, payload, activity=activity)
+        except PluginBusyError:
+            continue
 
 
 def _live_state(plugins_root: Path, name: str) -> tuple:

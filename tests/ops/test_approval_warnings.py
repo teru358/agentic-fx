@@ -64,16 +64,14 @@ def test_the_floor_detail_is_cleaned_and_cut():
     assert len(text) < 400
 
 
-def test_a_reevaluation_reports_the_period_and_the_rules():
+def test_a_reevaluation_warns_about_the_rules_but_not_the_period():
+    # 期間は日をまたいだ再評価なら必ず違うので、詳細の表示だけにする
     payload = {"candidate_origin": "reevaluation"}
-    for period in (None, "same", "unknown"):
+    for period in (None, "same", "unknown", "differs"):
         view = {**VIEW, "reevaluation": {"rules_differ": False, "period": period}}
         assert warnings.build(payload, view) == []
-    other = {**VIEW, "reevaluation": {"rules_differ": False, "period": "differs"}}
-    assert _codes(warnings.build(payload, other)) == ["period_differs"]
-    differs = {**VIEW, "reevaluation": {"rules_differ": True, "period": "differs"}}
-    assert _codes(warnings.build(payload, differs)) == ["replay_rules_differ",
-                                                       "period_differs"]
+        view["reevaluation"]["rules_differ"] = True
+        assert _codes(warnings.build(payload, view)) == ["replay_rules_differ"]
 
 
 @pytest.mark.parametrize("reevaluation", [{}, {"reevaluation": None}])

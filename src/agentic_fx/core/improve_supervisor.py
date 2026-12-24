@@ -231,7 +231,7 @@ class ImproveSupervisor:
         try:
             switch.process_expired_approvals(
                 expire_conn, plugins_root=self._root / "plugins", now=now,
-                activity=self._activity)
+                activity=self._activity, wait=False)
         finally:
             expire_conn.close()
         s = self._settings.schedule

@@ -10,7 +10,6 @@ from agentic_fx.ops import reevaluation_view
 
 FLOOR_FAILED = "floor_failed"
 REPLAY_RULES_DIFFER = "replay_rules_differ"
-PERIOD_DIFFERS = "period_differs"
 INDICATOR_GATE = "indicator_gate"
 UNREADABLE = "warnings_unreadable"
 _INDICATOR_KEYS = ("gate_warnings", "similar_to", "scale_columns")
@@ -19,7 +18,6 @@ DETAIL_LIMIT = 300
 
 FLOOR_TEXT = "警告: 収益性の床を満たしていません"
 RULES_TEXT = "警告: " + reevaluation_view.RULES_NOTE
-PERIOD_TEXT = "警告: 前回とは評価の期間が違う比較です"
 UNREADABLE_TEXT = "警告: 警告を読めません。内容を確かめるまで承認しないでください"
 
 
@@ -46,9 +44,7 @@ def build(payload: dict, reevaluation: dict) -> list[dict]:
             else:
                 if view.get("rules_differ") is True:
                     found.append(_item(REPLAY_RULES_DIFFER, RULES_TEXT))
-                # 比べられないときは詳細の表示だけにする (いつも出る警告にしない)
-                if view.get("period") == reevaluation_view.PERIOD_DIFFERS:
-                    found.append(_item(PERIOD_DIFFERS, PERIOD_TEXT))
+                # 期間の違いは日をまたげば必ず出るので、警告にせず詳細の表示だけにする
         gate = {key: payload[key] for key in _INDICATOR_KEYS if key in payload}
         if gate:
             if approval_facts.gate_fields(gate).get("gate_unreadable"):

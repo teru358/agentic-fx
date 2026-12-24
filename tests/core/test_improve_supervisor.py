@@ -57,7 +57,8 @@ def test_improve_supervisor_tick_calls_process_expired_approvals(monkeypatch, tm
     calls = []
     monkeypatch.setattr(
         switch, "process_expired_approvals",
-        lambda conn, *, plugins_root, now, activity=None: calls.append((plugins_root, now)))
+        lambda conn, *, plugins_root, now, activity=None, wait=True: calls.append(
+            (plugins_root, now, wait)))
 
     db_path = tmp_path / "agentic.db"
     conn = db_mod.connect(db_path)
@@ -72,7 +73,8 @@ def test_improve_supervisor_tick_calls_process_expired_approvals(monkeypatch, tm
     sup.tick(NOW)
 
     assert len(calls) == 1
-    assert calls[0] == (tmp_path / "plugins", NOW)
+    # scheduler thread で走るので、lock を待たせない
+    assert calls[0] == (tmp_path / "plugins", NOW, False)
 
 
 def test_improve_supervisor_tick_threads_activity_into_process_expired_approvals(
@@ -117,7 +119,7 @@ def test_improve_supervisor_tick_skips_process_expired_approvals_when_stopped(
     calls = []
     monkeypatch.setattr(
         switch, "process_expired_approvals",
-        lambda conn, *, plugins_root, now, activity=None: calls.append((plugins_root, now)))
+        lambda conn, *, plugins_root, now, activity=None, wait=True: calls.append((plugins_root, now)))
 
     db_path = tmp_path / "agentic.db"
     conn = db_mod.connect(db_path)
