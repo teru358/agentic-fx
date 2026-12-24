@@ -148,6 +148,17 @@ def test_stopped_daemon_is_a_fixed_answer(tmp_path):
     assert str(root) not in json.dumps(result)
 
 
+@pytest.mark.parametrize("name", TOOLS)
+def test_broken_settings_are_a_fixed_answer(tmp_path, name):
+    root = tmp_path / "root"
+    _enroll(root)
+    (root / "config").mkdir()
+    (root / "config" / "settings.yaml").write_text("schema_version: [", encoding="utf-8")
+    result = _call(root, name)
+    assert result["reason"] == "daemon_unreachable"
+    assert str(root) not in json.dumps(result)
+
+
 @pytest.mark.parametrize("failure,reason", [
     (ClientError(3, MESSAGES["unauthenticated"]), "rejected_key"),
     (ClientError(3, MESSAGES["forbidden"]), "forbidden"),
@@ -186,6 +197,13 @@ def test_missing_approval_is_not_called_an_old_daemon(tmp_path, api_data):
 
 
 # ------------------------------------------------------------ content
+
+def test_the_approval_listing_does_not_show_the_digest_field(tmp_path, api_data):
+    api_data["/v1/approvals"] = {"approvals": [
+        {"id": 3, "kind": "plugin", "name": "sma", "payload_sha256": "a" * 64}],
+        "total": 1, "open_journals": []}
+    result = _call(tmp_path, "afx_approvals")
+    assert result["approvals"] == [{"id": 3, "kind": "plugin", "name": "sma"}]
 
 DETAIL = {
     "id": 3, "kind": "plugin", "status": "pending", "payload_sha256": "a" * 64,

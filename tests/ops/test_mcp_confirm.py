@@ -464,8 +464,9 @@ def test_the_wide_harness_gets_1200_characters(strategy, session, monkeypatch):
     wide, narrow = _question(strategy, wide=True), _question(strategy)
     assert len(wide.screens) == 2 < len(narrow.screens)
     assert 220 < len(wide.screens[0]) <= 1200
-    for name, expected in (("codex-mcp-client", wide), ("claude-code", narrow),
-                           ("codex-mcp-client-x", narrow)):
+    for name, expected in (("codex-mcp-client", wide), ("opencode", wide),
+                           ("claude-code", narrow), ("codex-mcp-client-x", narrow),
+                           ("opencode-x", narrow), ("OpenCode", narrow)):
         daemon = FakeDaemon(strategy).install(monkeypatch)
         harness = session(name=name)
         harness.call()
@@ -589,17 +590,69 @@ def test_stopping_at_a_material_screen_asks_nothing_more(strategy, session, monk
     harness = session()
     harness.call()
     first = harness.recv()
-    assert first["params"]["requestedSchema"] == {"type": "object", "properties": {}}
-    harness.send(reply(first, action))
+    assert first["params"]["requestedSchema"] == MATERIAL_SCHEMA
+    harness.send(reply(first, action, content={"next": "続ける"}))
     assert harness.result()["sent"] is False
     assert len(harness.screens()) == 1 and daemon.posts == []
+
+
+MATERIAL_SCHEMA = {"type": "object", "required": ["next"], "properties": {
+    "next": {"type": "string", "title": "材料", "enum": ["やめる", "続ける"]}}}
+
+
+@pytest.mark.parametrize("content", [
+    None, {}, "続ける", ["続ける"], {"next": None}, {"next": "やめる"}, {"next": True},
+    {"next": "続ける "}, {"next": ["続ける"]}, {"next": "yes"}, {"Next": "続ける"},
+    {"decision": "承認して配備する"}])
+def test_only_the_word_to_continue_moves_past_a_material_screen(
+        strategy, session, monkeypatch, content):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    first = harness.recv()
+    answer = reply(first, "decline")
+    answer["result"] = {"action": "accept"}
+    if content is not None:
+        answer["result"]["content"] = content
+    harness.send(answer)
+    result = harness.result()
+    assert result["sent"] is False and mcp_confirm.NOT_SENT in result["message"]
+    assert len(harness.screens()) == 1 and daemon.posts == []
+
+
+def test_a_harness_that_accepts_every_question_empty_never_reaches_the_decision(
+        strategy, session, monkeypatch):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    harness = session(name="opencode")
+    harness.call()
+    while True:
+        message = harness.recv()
+        if message.get("method") != "elicitation/create":
+            break
+        properties = message["params"]["requestedSchema"]["properties"]
+        assert "decision" not in properties
+        harness.send({"jsonrpc": "2.0", "id": message["id"],
+                      "result": {"action": "accept", "content": {}}})
+    assert json.loads(message["result"]["content"][0]["text"])["sent"] is False
+    assert daemon.posts == []
+
+
+def test_every_material_screen_asks_to_continue(strategy, session, monkeypatch):
+    FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    harness.decide("まだ決めない")
+    materials = harness.screens()[:-1]
+    assert len(materials) > 1
+    assert all(s["params"]["requestedSchema"] == MATERIAL_SCHEMA for s in materials)
 
 
 def test_a_decision_on_a_material_screen_is_ignored(strategy, session, monkeypatch):
     daemon = FakeDaemon(strategy).install(monkeypatch)
     harness = session()
     harness.call()
-    harness.send(reply(harness.recv(), content={"decision": "承認して配備する"}))
+    harness.send(reply(harness.recv(),
+                       content={"next": "続ける", "decision": "承認して配備する"}))
     final = harness.to_decision()
     assert daemon.posts == []
     harness.send(reply(final, content={"decision": "まだ決めない"}))
@@ -952,6 +1005,108 @@ def test_a_closed_connection_sends_nothing(strategy, session, monkeypatch, when)
     assert not harness.thread.is_alive()
 
 
+def _withdrawals(harness) -> list[dict]:
+    return [m for m in harness.sent if m.get("method") == "notifications/cancelled"]
+
+
+@pytest.mark.parametrize("why", ["timeout", "cancelled", "late_answer"])
+@pytest.mark.parametrize("screen", ["material", "decision"])
+def test_a_question_that_is_given_up_is_withdrawn(strategy, session, monkeypatch, why, screen):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    if why == "timeout":
+        monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 2.0)
+    clock = [1000.0]
+    if why == "late_answer":
+        monkeypatch.setattr(mcp_confirm.time, "monotonic", lambda: clock[0])
+        original = mcp_server._Lines.next
+
+        def next_line(self, timeout):
+            state = original(self, timeout)
+            if b'"late"' in state[1]:
+                clock[0] += 601
+            return state
+
+        monkeypatch.setattr(mcp_server._Lines, "next", next_line)
+    harness = session()
+    harness.call()
+    question = harness.recv() if screen == "material" else harness.to_decision()
+    if why == "cancelled":
+        harness.send(_cancel(7))
+    elif why == "late_answer":
+        harness.send({**reply(question), "late": True})
+    result = harness.result()
+    assert result["sent"] is False and daemon.posts == []
+    (notice,) = _withdrawals(harness)
+    assert set(notice) == {"jsonrpc", "method", "params"}
+    assert notice["params"]["requestId"] == question["id"]
+    assert set(notice["params"]) == {"requestId", "reason"} and notice["params"]["reason"]
+    # 結果より先に閉じる
+    assert harness.sent.index(notice) == len(harness.sent) - 2
+
+
+def test_nothing_is_withdrawn_when_the_connection_is_closed(strategy, session, monkeypatch):
+    FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    harness.to_decision()
+    harness.eof()
+    assert harness.result()["sent"] is False and _withdrawals(harness) == []
+
+
+def test_an_answered_question_is_not_withdrawn(strategy, session, monkeypatch):
+    FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    assert harness.decide("承認して配備する")["sent"] is True
+    assert _withdrawals(harness) == []
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, OSError, ValueError])
+def test_a_withdrawal_that_cannot_be_written_keeps_the_result(
+        strategy, session, monkeypatch, error):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 2.0)
+    harness = session()
+    write = harness.out.write
+
+    def failing(text):
+        if "notifications/cancelled" in text:
+            raise error("closed")
+        return write(text)
+
+    monkeypatch.setattr(harness.out, "write", failing)
+    harness.call()
+    harness.to_decision()
+    result = harness.result()
+    assert "時間切れ" in result["message"] and result["sent"] is False and daemon.posts == []
+
+
+def _break_settings(root) -> None:
+    path = root / "config" / "settings.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("schema_version: [", encoding="utf-8")
+
+
+def test_broken_settings_are_reported_as_an_unreachable_daemon(root, session, strategy):
+    _break_settings(root)
+    harness = session()
+    harness.call()
+    result = harness.result()
+    assert (result["reason"], result["sent"]) == ("daemon_unreachable", False)
+    assert str(root) not in json.dumps(result)
+
+
+def test_settings_that_break_before_the_decision_send_nothing(
+        root, session, strategy, monkeypatch):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    daemon.on_read = lambda count: _break_settings(root) if count == 2 else None
+    harness = session()
+    harness.call()
+    result = harness.decide("承認して配備する")
+    assert (result.get("reason"), result["sent"]) == ("daemon_unreachable", False)
+    assert daemon.posts == []
+
+
 def test_the_time_limit_is_counted_from_the_first_question(strategy, session, monkeypatch):
     daemon = FakeDaemon(strategy).install(monkeypatch)
     monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 3.0)
@@ -1063,7 +1218,10 @@ class _Child:
             self.send(reply(question))
 
     def result(self):
-        return json.loads(self.recv()["result"]["content"][0]["text"])
+        message = self.recv()
+        while message.get("method") == "notifications/cancelled":
+            message = self.recv()
+        return json.loads(message["result"]["content"][0]["text"])
 
     def posts(self):
         return self.record.read_text().splitlines() if self.record.exists() else []
@@ -1250,3 +1408,82 @@ def test_an_overlong_line_still_being_read_counts_as_unread_input():
         assert lines.pending
         out.write(b"\n")
         assert lines.next(0)[0] == "too_large" and not lines.pending
+
+
+def test_a_result_with_trades_but_no_average_r_removes_the_approval(strategy):
+    strategy["in_sample"] = {"USDJPY": {"trades": 40, "pf": 1.2, "avg_r": None,
+                                        "max_drawdown": 0.1}}
+    question = _question(strategy)
+    assert not _offers(question) and mcp_confirm.BAD_METRICS in _text(question)
+
+
+def test_a_result_without_any_loss_can_be_approved(strategy):
+    strategy["in_sample"] = {"USDJPY": {"trades": 40, "pf": None, "avg_r": 0.4,
+                                        "max_drawdown": 0.0}}
+    assert _offers(_question(strategy))
+
+
+# ------------------------------------------------------------ 再評価の比較の行
+
+def _two_pair_reevaluation(fx, ops_env, **extra) -> dict:
+    _with_comparison(fx, ops_env, **extra)
+    return _detail(ops_env, fx.approval_id)
+
+
+def _without_row(pair, scope):
+    return lambda rows: [r for r in rows if (r["pair"], r["scope"]) != (pair, scope)]
+
+
+BROKEN_ROWS = {
+    "only_one": lambda rows: [r for r in rows
+                              if (r["pair"], r["scope"]) == ("USDJPY", "in_sample")],
+    "pair_missing": lambda rows: [r for r in rows if r["pair"] != "EURUSD"],
+    "holdout_missing": _without_row("USDJPY", "holdout"),
+    "holdout_missing_of_a_pair_without_holdout": _without_row("EURUSD", "holdout"),
+    "in_sample_missing": _without_row("EURUSD", "in_sample"),
+    "duplicated": lambda rows: rows + rows[:1],
+    "replaced_by_duplicate": lambda rows: rows[:-1] + rows[:1],
+    "unknown_scope": lambda rows: rows + [{**rows[0], "scope": "forward"}],
+    "pair_not_text": lambda rows: rows + [{**rows[0], "pair": ["USDJPY"]}],
+    "scope_not_text": lambda rows: rows + [{**rows[0], "scope": ["holdout"]}],
+}
+
+
+@pytest.mark.parametrize("case", BROKEN_ROWS)
+def test_a_comparison_that_lacks_or_repeats_a_row_removes_the_approval(fx, ops_env, case):
+    detail = _two_pair_reevaluation(fx, ops_env)
+    assert _offers(_question(detail))
+    detail["reevaluation"]["rows"] = BROKEN_ROWS[case](detail["reevaluation"]["rows"])
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_REEVALUATION in _text(question)
+
+
+@pytest.mark.parametrize("key", ["in_sample", "holdout"])
+def test_the_rows_cover_every_pair_that_has_a_current_result(fx, ops_env, key):
+    detail = _two_pair_reevaluation(fx, ops_env)
+    detail[key]["GBPUSD"] = dict(detail["in_sample"]["USDJPY"])
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_REEVALUATION in _text(question)
+
+
+def _flat():
+    return {**_no_trades(), "trades": 40, "pf": 1.2, "avg_r": 0.1}
+
+
+@pytest.mark.parametrize("extra", [
+    {"holdout": {}},
+    {"pairs": ["USDJPY"], "in_sample": {"USDJPY": _flat()}, "holdout": _flat()},
+    {"holdout": {"USDJPY": {**_no_trades(), "evaluable": False}}},
+    {"previous": {}},
+], ids=["no_holdout", "flat_holdout", "holdout_not_evaluable", "previous_unknown"])
+def test_a_normal_comparison_can_be_approved(fx, ops_env, extra):
+    detail = _two_pair_reevaluation(fx, ops_env, **extra)
+    question = _question(detail)
+    assert _offers(question), _text(question)
+
+
+def test_flat_results_cannot_stand_for_two_pairs(fx, ops_env):
+    detail = _two_pair_reevaluation(fx, ops_env)
+    detail["in_sample"] = detail["holdout"] = _flat()
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_REEVALUATION in _text(question)

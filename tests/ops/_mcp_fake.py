@@ -154,6 +154,10 @@ def confirm_call(approval_id=3, rpc_id=7) -> dict:
 
 def reply(question: dict, action: str = "accept", content: dict | None = None) -> dict:
     result: dict = {"action": action}
+    # 材料の画面は、指定が無ければ「続ける」で答える
+    if (content is None and action == "accept"
+            and "next" in question["params"]["requestedSchema"]["properties"]):
+        content = {"next": "続ける"}
     if content is not None:
         result["content"] = content
     return {"jsonrpc": "2.0", "id": question["id"], "result": result}

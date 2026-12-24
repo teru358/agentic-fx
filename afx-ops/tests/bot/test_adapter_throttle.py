@@ -108,7 +108,7 @@ class _DecisionClient:
         self.reply = Reply(status, None, "rate", retry_after)
         self.detail_calls = 0
 
-    def approval(self, approval_id: int) -> Reply:
+    def approval(self, approval_id: int, *, timeout=None) -> Reply:
         self.detail_calls += 1
         return Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None)
 

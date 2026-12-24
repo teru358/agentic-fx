@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -112,7 +113,7 @@ class _Client:
     def __init__(self, listed=(7,)) -> None:
         self.listed = listed
 
-    def approval(self, approval_id: int) -> Reply:
+    def approval(self, approval_id: int, *, timeout=None) -> Reply:
         return Reply(200, {"status": "pending", "payload_sha256": DIGEST}, None)
 
     def approvals(self, *, limit: int) -> Reply:
@@ -131,9 +132,12 @@ def harness(tmp_path):
     clock = [1000.0]
     made = []
 
-    def build(record, channel=None):
+    def build(record, channel=None, *, others=()):
         channel = _Channel() if channel is None else channel
-        gate = GateService(BotState.empty().with_record(record), guild_id=GUILD, channel_id=CHANNEL,
+        state = BotState.empty().with_record(record)
+        for other in others:
+            state = state.with_record(other)
+        gate = GateService(state, guild_id=GUILD, channel_id=CHANNEL,
                            allowlist_user_ids=(), client=_Client(), state_dir_fd=fd)
         adapter = BotAdapter(gate=gate, client=gate.client, dir_fd=fd, settings=SETTINGS,
                              discord_client=_Discord(channel), now=lambda: clock[0])
@@ -416,7 +420,7 @@ def test_a_429_seen_by_the_decision_precheck_defers_the_next_poll(harness):
     adapter.gate.allowlist_user_ids = (12345678901234569,)
 
     class Throttled(_Client):
-        def approval(self, approval_id):
+        def approval(self, approval_id, *, timeout=None):
             return Reply(429, None, "rate", 30)
 
     adapter.gate.client = Throttled()
@@ -470,7 +474,7 @@ def test_an_approval_post_never_pings_the_configured_role_or_users_even_with_the
         "summary": f"<@&{ROLE}> <@{USER}> @everyone"}}
 
     class Client(_Client):
-        def approval(self, approval_id):
+        def approval(self, approval_id, *, timeout=None):
             return Reply(200, hostile, None)
     adapter.client = Client()
     channel.edit_outcomes[101] = ["gone"]
@@ -487,7 +491,7 @@ class _DecidedClient(_Client):
         super().__init__()
         self.reply, self.error, self.calls = reply, error, []
 
-    def approval(self, approval_id: int) -> Reply:
+    def approval(self, approval_id: int, *, timeout=None) -> Reply:
         self.calls.append(approval_id)
         if self.error is not None:
             raise self.error
@@ -576,7 +580,7 @@ class _CanaryClient(_Client):
         super().__init__()
         self.detail = detail
 
-    def approval(self, approval_id: int) -> Reply:
+    def approval(self, approval_id: int, *, timeout=None) -> Reply:
         return Reply(200, self.detail, None)
 
 
@@ -665,7 +669,7 @@ class _SequenceClient(_DecidedClient):
         super().__init__()
         self.replies = list(replies)
 
-    def approval(self, approval_id: int) -> Reply:
+    def approval(self, approval_id: int, *, timeout=None) -> Reply:
         self.calls.append(approval_id)
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(reply, Exception):
@@ -839,7 +843,7 @@ class _Changed(_Client):
         self.fail_reads = fail_reads
         self.findings = list(findings)
 
-    def approval(self, approval_id: int) -> Reply:
+    def approval(self, approval_id: int, *, timeout=None) -> Reply:
         if self.fail_reads:
             self.fail_reads -= 1
             return Reply(503, None, None)
@@ -1022,3 +1026,252 @@ def test_a_reused_post_takes_clicks_even_if_the_listed_change_is_gone(harness):
 
     asyncio.run(go())
     assert 901 in adapter._routes and channel.sent == []
+
+
+# ------------------------------------------------------------------ 1 枚のカードが周回を占有しない
+
+NEW_DIGEST = "b" * 64
+
+
+class _Many(_Changed):
+    """内容が変わった承認が何件か並ぶ daemon。"""
+
+    def __init__(self, ids=(7,)) -> None:
+        super().__init__()
+        self.ids = ids
+        self.calls: list[tuple[int, float | None]] = []
+
+    def approval(self, approval_id, *, timeout=None):
+        self.calls.append((approval_id, timeout))
+        return super().approval(approval_id)
+
+    def approvals(self, *, limit):
+        return Reply(200, {"approvals": [{"id": i, "payload_sha256": NEW_DIGEST}
+                                         for i in self.ids]}, None)
+
+
+def _within(coroutine):
+    """周回が止まる実装で test が固まらないようにする。"""
+    async def go():
+        return await asyncio.wait_for(coroutine, 3)
+    return asyncio.run(go())
+
+
+def _pending_body(harness, *extra):
+    adapter, channel, clock = harness(
+        _record(payload_sha256=NEW_DIGEST, content_pending=True, edit_pending=True), others=extra)
+    adapter._response_deadline = 0.05
+    return adapter, channel, clock
+
+
+def test_a_body_rewrite_waits_until_the_time_the_daemon_asked_for(harness):
+    adapter, channel, clock = _pending_body(harness)
+
+    class Throttled(_Many):
+        def approval(self, approval_id, *, timeout=None):
+            self.calls.append((approval_id, timeout))
+            return Reply(429, None, "rate", 300)
+
+    adapter.client = adapter.gate.client = Throttled()
+    adapter._edit_retry[7] = ((1, "fresh"), 8, 0.0)
+
+    async def go():
+        await adapter._sync_views()
+        for _ in range(4):
+            clock[0] += 61
+            await adapter._sync_views()
+
+    _within(go())
+    assert len(adapter.client.calls) == 1 and adapter._edit_retry[7][1] == 9
+    clock[0] += 61
+    _within(adapter._sync_views())
+    assert len(adapter.client.calls) == 2
+
+
+def test_an_edit_that_never_returns_leaves_the_card_for_later_and_moves_on(harness, monkeypatch):
+    other = _record(approval_id=8, message_id=102, payload_sha256=NEW_DIGEST,
+                    content_pending=True, edit_pending=True)
+    adapter, channel, clock = _pending_body(harness, other)
+    adapter.client = adapter.gate.client = _Many(ids=(7, 8))
+    original = _Partial.edit
+
+    async def edit(partial, **kwargs):
+        if partial._id == 101:
+            await asyncio.Event().wait()
+        await original(partial, **kwargs)
+
+    monkeypatch.setattr(_Partial, "edit", edit)
+    _within(adapter._sync_views())
+    assert adapter.gate.state.record(7).content_pending
+    assert not adapter.gate.state.record(8).content_pending
+    assert adapter.client.calls[0] == (7, 0.05)
+    monkeypatch.setattr(_Partial, "edit", original)
+    clock[0] += 3600
+    _within(adapter._sync_views())
+    assert not adapter.gate.state.record(7).content_pending
+
+
+def test_the_time_limit_of_a_rewrite_covers_the_read_of_the_detail(harness):
+    adapter, channel, _ = _pending_body(harness)
+
+    class Slow(_Many):
+        def approval(self, approval_id, *, timeout=None):
+            time.sleep(0.1)
+            return super().approval(approval_id, timeout=timeout)
+
+    adapter.client = adapter.gate.client = Slow()
+    _within(adapter._sync_views())
+    assert channel.edits == [] and adapter.gate.state.record(7).content_pending
+    assert adapter._edit_retry[7][1] == 1
+
+
+def test_a_send_that_never_returns_does_not_hold_a_repost(harness):
+    adapter, channel, _ = harness(_record())
+    adapter._response_deadline = 0.05
+
+    async def send(content=None, **kwargs):
+        await asyncio.Event().wait()
+
+    channel.send = send
+    assert _within(adapter._repost(adapter.gate.state.record(7))) is False
+    record = adapter.gate.state.record(7)
+    assert record.message_id == 101 and record.repost_generation == 2 and record.edit_pending
+
+
+# ------------------------------------------------------------------ 出し直しの回収
+
+def _scripted_history(channel, mode):
+    calls = []
+
+    async def history(limit=None):
+        calls.append(limit)
+        if mode[0] == "fail":
+            raise OSError("down")
+        if mode[0] == "hang":
+            await asyncio.Event().wait()
+        for item in channel.history_items[:limit]:
+            yield item
+
+    channel.history = history
+    return calls
+
+
+@pytest.mark.parametrize("state", ["fail", "hang"])
+def test_an_unreadable_history_does_not_stop_the_other_cards(harness, state):
+    lost = _record(repost_generation=2, edit_pending=True)
+    other = _record(approval_id=8, message_id=102)
+    adapter, channel, clock = harness(lost, others=(other,))
+    adapter._response_deadline = 0.05
+    adapter.client = adapter.gate.client = _Many(ids=(7, 8, 9))
+    channel.edit_outcomes[101] = ["gone"] * 100
+    mode = [state]
+    calls = _scripted_history(channel, mode)
+
+    async def cycle():
+        await adapter.sync_pending()
+        await adapter._sync_views()
+
+    _within(cycle())
+    record = adapter.gate.state.record(7)
+    assert (record.payload_sha256, record.display_generation, record.repost_generation,
+            record.message_id) == (DIGEST, 1, 2, 101)
+    assert adapter.gate.state.record(8).payload_sha256 == NEW_DIGEST
+    # 新しいカードは、同じ投稿が無いと分かるまで出さない (出し直しの回収と別に読む)
+    assert adapter.gate.state.record(9) is None and channel.sent == []
+    assert len(calls) == 2
+    # 間隔を空けずには読み直さず、間隔は広げる
+    _within(cycle())
+    assert len(calls) == 2
+    clock[0] += 3
+    _within(cycle())
+    assert len(calls) == 4
+    clock[0] += 3
+    _within(cycle())
+    assert len(calls) == 4
+    mode[0] = "ok"
+    channel.history_items = [_delivered(950, DIGEST, 2)]
+    clock[0] += 3600
+    _within(cycle())
+    record = adapter.gate.state.record(7)
+    assert (record.message_id, record.payload_sha256, record.repost_generation) == (
+        950, NEW_DIGEST, None)
+    assert adapter.gate.state.record(9) is not None and len(channel.sent) == 1
+
+
+def test_a_history_refusal_during_a_recovery_is_permanent(harness):
+    adapter, channel, _ = harness(_record(repost_generation=2))
+
+    async def history(limit=None):
+        raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"),
+                                {"code": 50013, "message": "Missing Permissions"})
+        yield
+
+    channel.history = history
+    with pytest.raises(BotFailure) as info:
+        _within(adapter._repost(adapter.gate.state.record(7)))
+    assert info.value.reason == "discord_rejected" and channel.sent == []
+
+
+def test_an_unresolved_repost_keeps_being_retried_past_the_edit_limit(harness):
+    adapter, channel, clock = harness(_record(repost_generation=2))
+    adapter.client = adapter.gate.client = _Client()
+    channel.edit_outcomes[101] = ["gone"] * 100
+    mode = ["fail"]
+    calls = _scripted_history(channel, mode)
+
+    async def go():
+        # 起動時の出し直しが回収できなくても、表示の更新で続ける
+        assert await adapter._repost(adapter.gate.state.record(7)) is False
+        for _ in range(adapter_module.EDIT_RETRY_LIMIT + 3):
+            clock[0] += 61
+            await adapter._sync_views()
+
+    _within(go())
+    assert len(calls) == adapter_module.EDIT_RETRY_LIMIT + 4 and channel.sent == []
+    mode[0] = "ok"
+    channel.history_items = [_delivered(901, DIGEST, 2)]
+    clock[0] += 61
+    _within(adapter._sync_views())
+    assert adapter.gate.state.record(7).message_id == 901 and channel.sent == []
+
+
+def test_the_search_and_the_hash_change_share_one_hold_of_the_display_lock(harness):
+    adapter, channel, _ = harness(_record(repost_generation=2))
+    adapter.client = adapter.gate.client = _Many()
+    channel.history_items = [_delivered(901, DIGEST, 2)]
+    takes = []
+
+    class Counting(asyncio.Lock):
+        async def acquire(self):
+            takes.append(1)
+            return await super().acquire()
+
+    lock = adapter._display_locks[7] = Counting()
+    held = []
+    original = adapter._renew_record
+
+    def renew_record(approval_id, detail):
+        held.append((lock.locked(), len(takes)))
+        return original(approval_id, detail)
+
+    adapter._renew_record = renew_record
+    _within(adapter.sync_pending())
+    assert held == [(True, 1)]
+    # 表示の更新は lock を放してから取り直す
+    assert len(takes) == 2
+    assert adapter.gate.state.record(7).payload_sha256 == NEW_DIGEST
+
+
+def test_a_recovered_post_of_a_card_with_an_old_body_stays_unwritten(harness):
+    adapter, channel, _ = harness(_record(payload_sha256=NEW_DIGEST, repost_generation=2,
+                                          content_pending=True, edit_pending=True))
+    adapter.client = adapter.gate.client = _Many()
+    channel.history_items = [_delivered(901, NEW_DIGEST, 2)]
+    assert _within(adapter._repost(adapter.gate.state.record(7))) is True
+    record = adapter.gate.state.record(7)
+    assert record.message_id == 901 and record.repost_generation is None
+    assert record.content_pending and record.edit_pending
+    _within(adapter._sync_views())
+    assert not adapter.gate.state.record(7).content_pending
+    message_id, kwargs = channel.edits[-1]
+    assert message_id == 901 and "content" in kwargs
