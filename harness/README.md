@@ -1,0 +1,59 @@
+# ハーネスから afx を読む
+
+claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と手順書 (`skills/`) を足す。
+道具は読むだけで、承認・操作はできない。**成績と金額は、使うハーネスの提供元へ送られる。**
+
+## 準備 (一度だけ)
+
+1. daemon を止める。
+2. `afx keys enroll supervisor` を実行する。
+3. daemon を起動する。
+
+`afx` はハーネスから実行できる場所 (PATH) に置く。以下の `<root>` は `config/settings.yaml` のある作業 root。
+
+旧い版の afx へ戻す前は、下の「旧い版へ戻すとき」を先に行う。
+
+## claude (plugin)
+
+`harness/` が plugin の root である。
+
+```sh
+AFX_ROOT=<root> claude --plugin-dir <repository>/harness
+```
+
+plugin の MCP は `afx mcp` を起動する。作業 root は `AFX_ROOT`、無ければ起動した場所から上に探す。
+
+## codex
+
+```sh
+codex mcp add afx -- afx --root <root> mcp
+```
+
+手順書は `skills/afx-check`・`skills/afx-review` を `$CODEX_HOME/skills/` (既定 `~/.codex/skills/`) へ
+directory ごと複写する。
+
+## opencode
+
+```sh
+opencode mcp add --global afx -- afx --root <root> mcp
+```
+
+手順書の置き場は **未確認**。`~/.claude/skills/` を読む可能性があるが、確かめていない。
+
+## 確かめた範囲
+
+| 項目 | 確かめ方 |
+|---|---|
+| claude の `--plugin-dir` | `claude --help` |
+| claude の plugin manifest | `claude plugin validate` |
+| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、手順書 2 本)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
+| claude の `.mcp.json` の起動、道具の呼び出し | 未確認 (`mcp list` は folder の信用前は起動を確かめない) |
+| `codex mcp add` の書式 | `codex mcp add --help` |
+| codex の手順書の置き場 | 同梱 binary 内の文字列のみ。読み込みは未確認 |
+| `opencode mcp add` の書式 | `opencode mcp add --help` |
+| opencode の手順書の置き場と接続 | 未確認 |
+
+## 旧い版へ戻すとき
+
+`supervisor` を知らない版は、鍵の manifest にこの名前があると (失効済みでも) 操作 API を開かない。
+`afx keys revoke supervisor` だけでは足りない。手順は `docs/operations/ops-api-2026-10-09.md` の 2.6 節。

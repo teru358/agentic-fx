@@ -210,3 +210,15 @@ def test_a_well_formed_entry_of_a_newer_principal_is_ignored(tmp_path):
     directory = build_key_dir(tmp_path / "keys")
     _unknown_principal(directory)
     assert _read(directory, "ops-web") == token_for("ops-web")
+
+
+@pytest.mark.parametrize("state", ["active", "revoked"])
+def test_a_supervisor_entry_in_the_manifest_does_not_block_reading(tmp_path, state):
+    """本体の supervisor は読まない principal。manifest に載っても自分の鍵は読める。"""
+    directory = build_key_dir(tmp_path / "keys")
+    ready = json.loads((directory / ".ready").read_text())["principals"]
+    ready["supervisor"] = {"generation": 1, "state": state,
+                           "sha256": digest("x") if state == "active" else None}
+    write_ready(directory, ready)
+    assert digest(_read(directory, "ops-bot")) == digest(token_for("ops-bot"))
+    assert _fails_with(directory, "supervisor").code == "key_path_mismatch"

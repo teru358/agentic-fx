@@ -82,8 +82,10 @@ def test_actor_rules_agree_across_packages_for_every_principal():
 
 def test_principal_lists_agree_across_packages():
     other = _other_package_view()
-    assert set(other["known"]) == {p.value for p in Principal}
-    assert set(other["ops"]) == {p.value for p in Principal
+    # supervisor の鍵は afx-ops が読むものではない (知らない名前として読み飛ばす)
+    ours = set(Principal) - {Principal.SUPERVISOR}
+    assert set(other["known"]) == {p.value for p in ours}
+    assert set(other["ops"]) == {p.value for p in ours
                                  if p not in contracts.INITIAL_PRINCIPALS}
 
 
