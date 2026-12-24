@@ -1,4 +1,4 @@
-"""``afx mcp``: 道具 4 個の stdio server。"""
+"""``afx mcp``: 読取の道具 4 個と stdio server。確認画面は test_mcp_confirm.py。"""
 from __future__ import annotations
 
 import io
@@ -75,10 +75,10 @@ def test_initialize_answers_an_unknown_version_with_the_latest(tmp_path):
     assert responses[0]["error"]["code"] == -32600
 
 
-def test_tools_list_has_the_four_read_tools(tmp_path):
+def test_tools_list_has_the_four_read_tools_and_the_confirm(tmp_path):
     responses, _ = _talk(tmp_path, _rpc("tools/list"))
     tools = responses[0]["result"]["tools"]
-    assert [t["name"] for t in tools] == TOOLS
+    assert [t["name"] for t in tools] == TOOLS + ["afx_confirm"]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
 
 

@@ -1,0 +1,510 @@
+"""``afx_confirm``: 確認画面に出す質問と、答えに応じた決定の送信。
+
+質問の文は承認の詳細だけから afx が作り、ハーネスや LLM の文は混ぜない。
+確認画面との通信は呼び出し元が ``channel`` で渡す。
+"""
+from __future__ import annotations
+
+import io
+import logging
+import re
+import time
+import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from agentic_fx.cli_surface import _display_width
+from agentic_fx.commands import Commands
+from agentic_fx.loops import approval_facts
+from agentic_fx.loops.approval_facts import display_text
+from agentic_fx.plugin import base_identity, history_reasons, loader
+
+from . import (approval_warnings, base_view, change_limits, client, redactor,
+               reevaluation_view)
+
+_log = logging.getLogger(__name__)
+
+# 最初の質問から数える期限
+CONFIRM_TIMEOUT_SEC = 600.0
+# 1 画面の上限。全部が見えると分かっているハーネスだけ文字数で広く取る
+NARROW_COLUMNS = 220
+WIDE_CLIENT = "codex-mcp-client"
+WIDE_CHARS = 1200
+MAX_MATERIAL_SCREENS = 8
+
+HOLD, REJECT, APPROVE = "まだ決めない", "却下する", "承認して配備する"
+NOT_SENT = "この呼出しからは決定を送っていません"
+UNKNOWN_RESULT = "結果不明です。`afx_approvals` で確かめてください"
+NO_SCREEN = ("このハーネスは確認画面に対応していません。Discord か端末 (`afx ctl`) で"
+             "決めるよう利用者に伝えてください。" + NOT_SENT)
+UPDATE_NEEDED = "afx の更新と再起動が要ります"
+MATERIALS_CHANGED = ("承認の直前の再判定で新しい重複が見つかったため、配備せず待ちに戻しました。"
+                     "もう一度呼ぶと、内容を見直して決められます")
+
+OLD_DAEMON = "daemon が承認の材料を返しません (" + UPDATE_NEEDED + ")"
+BAD_WARNINGS = "警告を読めません"
+BAD_REJUDGE = "再判定の結果を読めません"
+BAD_CHANGE = "変更内容を読めません"
+OMITTED_CHANGE = "設定の差に省略があります"
+BAD_BASE = "土台を読めません"
+STALE_BASE = "土台が配備中の版と合わず、このままでは配備できません"
+STALE_EVIDENCE = "評価の証跡が古く、このままでは配備できません"
+BAD_METRICS = "成績を読めません"
+BAD_REEVALUATION = "再評価の比較を読めません"
+SHORTENED = "表示で縮めた項目があります"
+TOO_LONG = f"材料が {MAX_MATERIAL_SCREENS} 画面を超えます"
+
+_KIND_WORDS = {"duplicate": "完全な重複", "monotone": "単調変換", "unjudged": "判定できない"}
+_BASE_STATES = frozenset({
+    base_identity.STATE_MATCH, base_identity.STATE_MISMATCH, base_identity.STATE_NONE_BUT_LIVE,
+    base_identity.STATE_UNREADABLE, base_identity.STATE_LEGACY, base_identity.STATE_UNCHECKED})
+_REFRESH_REASONS = frozenset({history_reasons.EVIDENCE_REFRESH_REQUIRED,
+                              history_reasons.REPLAY_RULES_REFRESH_REQUIRED})
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+# 改行として扱われうる文字は空白にする
+_BREAKS = str.maketrans({ch: " " for ch in "\n\r\t\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"})
+# 区切りの「／」に見える文字
+_SLASHES = str.maketrans({ch: "/" for ch in "\uff0f\u2044\u2215\u2571\u29f8"})
+# 幅の無い文字の category と、category では分からない空白状の文字
+_INVISIBLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me"})
+_FILLERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+_SEPARATOR = " ／ "
+_PREFIX_ROOM = len("999/999 ")
+_CLAIM_HEAD = "agent の申告 (未検証)"
+_CLAIM_CAPS = (1000, 500, 200, 80, 0)
+
+
+# ------------------------------------------------------------ text
+
+def _safe(value: str, redact: Callable[[str], str] = redactor.redact_identifier) -> str:
+    """1 項目の中身。見えない文字は伏せ字の検出の前に除く (後で除くと秘密が繋がる)。"""
+    text = unicodedata.normalize("NFC", value.translate(_BREAKS))
+    text = "".join(ch for ch in text
+                   if ch not in _FILLERS and unicodedata.category(ch) not in _INVISIBLE)
+    return " ".join(redact(text).translate(_SLASHES).split())
+
+
+def _oversize(value: str) -> bool:
+    """伏せ字の部品が全文を伏せる長さ。"""
+    return len(value.encode("utf-8", "replace")) > change_limits.MAX_REDACT_VALUE_BYTES
+
+
+# ------------------------------------------------------------ materials
+
+class _Material:
+    def __init__(self) -> None:
+        self.items: list[tuple[str, bool]] = []  # (本文, 申告か)
+        self.blockers: list[str] = []
+
+    def add(self, line: str, redact=redactor.redact_identifier) -> None:
+        if _oversize(line):
+            self.block(SHORTENED)
+        self.items.append((_safe(line, redact), False))
+
+    def block(self, reason: str) -> None:
+        if reason not in self.blockers:
+            self.blockers.append(reason)
+
+
+def _warnings(material: _Material, detail: dict) -> None:
+    before = len(material.items)
+    if "warnings" not in detail:
+        material.block(OLD_DAEMON)
+    else:
+        view = detail["warnings"]
+        if not isinstance(view, list):
+            material.block(BAD_WARNINGS)
+        for item in view if isinstance(view, list) else []:
+            text = item.get("text") if isinstance(item, dict) else None
+            if (not isinstance(text, str) or not text
+                    or item.get("code") == approval_warnings.UNREADABLE):
+                material.block(BAD_WARNINGS)
+            elif (text.endswith(approval_facts.TRUNCATION_SUFFIX)
+                  or len(display_text(text, 1 << 20)) > approval_warnings.DETAIL_LIMIT + 100):
+                material.block(SHORTENED)
+        for line in approval_warnings.lines(view):
+            material.add(line)
+    _rejudge(material, detail)
+    _gate(material, detail)
+    for line in base_view.lines(detail.get("base_check")):
+        material.add(line)
+    base = detail.get("base_check")
+    state = base.get("state") if isinstance(base, dict) else None
+    if state not in _BASE_STATES:
+        material.block(BAD_BASE)
+    elif state in base_view.WARNING_STATES:
+        material.block(STALE_BASE)
+    reason = detail.get("reason")
+    if isinstance(reason, str) and reason:
+        known = history_reasons.text_for(reason)
+        if known is None:
+            material.add("履歴の理由: " + reason, redactor.redact_strict)
+        else:
+            material.add("履歴の理由: " + known)
+        if reason in _REFRESH_REASONS:
+            material.block(STALE_EVIDENCE)
+    if len(material.items) == before and not material.blockers:
+        material.add("警告: なし")
+
+
+def _rejudge(material: _Material, detail: dict) -> None:
+    if "rejudge_findings" not in detail:
+        material.block(OLD_DAEMON)
+        return
+    findings = detail["rejudge_findings"]
+    if not isinstance(findings, list):
+        material.block(BAD_REJUDGE)
+        material.add("警告: " + BAD_REJUDGE)
+        return
+    for found in findings:
+        name, kind = (found.get("name"), found.get("kind")) if isinstance(found, dict) else (0, 0)
+        named = isinstance(name, str) and bool(
+            approval_facts.GATE_NAME_PATTERN.match(name)
+            or approval_facts.GATE_PENDING_PATTERN.match(name))
+        if not (isinstance(kind, str) and kind in _KIND_WORDS
+                and (named or name is None and kind == "unjudged")):
+            material.block(BAD_REJUDGE)
+            material.add("警告: " + BAD_REJUDGE)
+            continue
+        target = f"相手 {name}" if named else "候補の出力"
+        material.add(f"警告: 承認前の再判定 {target}: {_KIND_WORDS[kind]}")
+
+
+def _gate(material: _Material, detail: dict) -> None:
+    """`warnings` に無い重複・照合の行。"""
+    if detail.get("gate_unreadable"):
+        material.block(BAD_WARNINGS)
+    omitted = detail.get("quality_matches_omitted")
+    if omitted:
+        material.block(SHORTENED)
+    lines = detail.get("gate_lines", [])
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+        material.block(BAD_WARNINGS)
+        return
+    shown = {item.get("text") for item in detail.get("warnings") or []
+             if isinstance(item, dict) and isinstance(item.get("text"), str)} if isinstance(
+                 detail.get("warnings"), list) else set()
+    for line in lines:
+        if line not in shown:
+            material.add(line)
+
+
+def _change(material: _Material, change: object, tz: str) -> None:
+    if not isinstance(change, dict) or not client._change_is_well_formed(change):
+        material.block(BAD_CHANGE)
+        material.add("設定の差: " + BAD_CHANGE)
+        return
+    cls = change.get("classification")
+    if change.get("reason") is not None or cls not in (
+            change_limits.CLASS_NEW, change_limits.CLASS_UPDATED, change_limits.CLASS_SAME):
+        material.block(BAD_CHANGE)
+    params = change.get("params")
+    items = params.get("items") if isinstance(params, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        material.block(BAD_CHANGE)
+        items = []
+    else:
+        if (any(type(params.get(key)) is not int or params[key] != 0
+                for key in ("omitted", "invalid_keys", "flatten_omitted"))
+                or params.get("reason") is not None
+                or len(items) > change_limits.PARAMS_DIFF_MAX):
+            material.block(OMITTED_CHANGE)
+        for item in items:
+            for value in (item.get("key"), item.get("old"), item.get("new")):
+                if isinstance(value, str) and (
+                        _oversize(value) or len(display_text(redactor.redact_value(value), 1 << 20))
+                        > change_limits.PARAM_VALUE_CHARS):
+                    material.block(SHORTENED)
+    # 見出し・対象・計算時刻の 3 行は使わない (計算時刻は読み直すたびに変わる)
+    lines = [line.strip() for line in client.format_change_lines(change, tz)[3:]
+             if line != "params の差分:"]
+    if cls == change_limits.CLASS_NEW:
+        material.add("設定の差: 前版なし")
+    elif not lines:
+        material.add("設定の差: なし")
+    for line in lines:
+        material.add("設定 " + line)
+
+
+def _metrics_readable(value: object) -> bool:
+    if not isinstance(value, dict) or not value:
+        return False
+    rows = [value] if Commands._is_single_metrics(value) else list(value.values())
+    return all(isinstance(row, dict) and type(row.get("trades")) is int for row in rows)
+
+
+def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
+    if kind in ("indicator", "signal"):
+        material.add("成績: 対象外 (取引の成績はありません)")
+        return
+    value = detail.get("in_sample")
+    lines = Commands._metrics_lines("in_sample", value)
+    if not _metrics_readable(value) or any(
+            approval_facts.INVALID_FORMAT_TEXT in line for line in lines):
+        material.block(BAD_METRICS)
+    for line in lines:
+        material.add("成績 " + line)
+    if detail.get("candidate_origin") == reevaluation_view.ORIGIN:
+        view = detail.get("reevaluation")
+        rows = view.get("rows") if isinstance(view, dict) else None
+        if not (isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows)):
+            material.block(BAD_REEVALUATION)
+        for line in reevaluation_view.lines(view, lambda v: client._when(v, tz)):
+            material.add(line)
+
+
+def _claims(detail: dict) -> list[str]:
+    """agent の書いた文の行。既存の整形が付ける見出しで選ぶ。"""
+    lines = detail.get("facts_lines")
+    return [line.strip() for line in lines
+            if isinstance(line, str) and line.startswith(("  自己申告", "  引用"))
+            ] if isinstance(lines, list) else []
+
+
+def _materials(approval_id: int, detail: dict) -> tuple[_Material, str, str]:
+    material = _Material()
+    tz = client._tz_of(detail)
+    change = detail.get("change")
+    change = change if isinstance(change, dict) else {}
+    name = change.get("name")
+    if not (isinstance(name, str) and loader.is_canonical_plugin_name(name)):
+        material.block(BAD_CHANGE)
+        name = "-"
+    else:
+        name = redactor.redact_identifier(name)
+    kind = change.get("kind")
+    if kind not in change_limits.PLUGIN_KINDS:
+        material.block(BAD_CHANGE)
+        kind = None
+    cls = change.get("classification")
+    label = change_limits.CLASS_LABELS.get(cls) if isinstance(cls, str) else None
+    material.items.append((f"承認依頼 #{approval_id} {kind or '種類不明'} {name} "
+                           f"({label or '分類不明'})", False))
+    if detail.get("candidate_origin") == reevaluation_view.ORIGIN:
+        material.items.append(("再評価の依頼です。" + reevaluation_view.reject_warning(name), False))
+    _warnings(material, detail)
+    _change(material, detail.get("change"), tz)
+    _results(material, detail, kind, tz)
+    expires = detail.get("expires_at")
+    material.add("期限: " + (client._when(expires, tz) if isinstance(expires, str) else "なし"))
+    return material, name, tz
+
+
+# ------------------------------------------------------------ screens
+
+def paginate(items: list[tuple[str, bool]], limit: int,
+             measure: Callable[[str], int]) -> list[str]:
+    """項目を画面に詰める。1 画面を超える項目だけを分け、続きには続きと分かる頭を付ける。"""
+    budget = limit - _PREFIX_ROOM
+    pages: list[str] = []
+    current = ""
+    for text, claim in items:
+        if current and measure(current + _SEPARATOR + text) <= budget:
+            current += _SEPARATOR + text
+            continue
+        if current:
+            pages.append(current)
+        head = f"{_CLAIM_HEAD}の続き: " if claim else "(続き) "
+        while measure(text) > budget:
+            cut, used = 0, 0
+            while used + measure(text[cut]) <= budget:
+                used += measure(text[cut])
+                cut += 1
+            pages.append(text[:cut])
+            text = head + text[cut:]
+        current = text
+    if current:
+        pages.append(current)
+    return pages
+
+
+def _claim_items(claims: list[str], cap: int | None) -> list[tuple[str, bool]]:
+    out = []
+    for line in claims:
+        text = _safe(line, redactor.redact_strict)
+        if cap is not None and len(text) > cap:
+            text = text[:cap] + "…(省略)"
+        out.append((f"{_CLAIM_HEAD} {text}", True))
+    return out
+
+
+@dataclass(frozen=True)
+class Question:
+    screens: tuple[str, ...]  # 材料の画面の後に、決定の画面が 1 つ
+    choices: tuple[str, ...]
+    name: str
+
+
+def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
+    material, name, _tz = _materials(approval_id, detail)
+    limit, measure = (WIDE_CHARS, len) if wide else (NARROW_COLUMNS, _display_width)
+    claims = _claims(detail)
+    full = f"全文: afx ctl approval show {approval_id}"
+
+    def pages(cap: int | None) -> list[str]:
+        items = list(material.items)
+        if material.blockers:
+            items.insert(1, ("承認は選べません: " + "、".join(material.blockers), False))
+        return paginate(items + _claim_items(claims, cap) + [(full, False)], limit, measure)
+
+    screens = pages(None)
+    if len(screens) > MAX_MATERIAL_SCREENS:
+        for cap in _CLAIM_CAPS:
+            shorter = pages(cap)
+            if len(shorter) <= MAX_MATERIAL_SCREENS:
+                screens = shorter
+                break
+        else:
+            material.block(TOO_LONG)
+            screens = pages(None)
+    total = len(screens) + 1
+    last = f"承認依頼 #{approval_id} {name} をどうしますか"
+    if material.blockers:
+        last += " (承認は選べません)"
+    choices = (HOLD, REJECT) if material.blockers else (HOLD, REJECT, APPROVE)
+    return Question(tuple(f"{n}/{total} {text}" for n, text in enumerate(screens + [last], 1)),
+                    choices, name)
+
+
+# ------------------------------------------------------------ decision
+
+_DECIDE_PATH = re.compile(r"/v1/approvals/[0-9]+/(approve|reject)")
+
+
+class _Decision(client.Runner):
+    """`afx ctl` と同じ送信・待ち・結果の文を使う。POST できるのは承認と却下だけ。"""
+
+    def approve(self, approval_id: int, digest: str, name: str) -> int:
+        return self._decide("approve", approval_id, {"payload_sha256": digest}, name=name)
+
+    def reject(self, approval_id: int, digest: str, name: str) -> int:
+        return self._decide("reject", approval_id, {"payload_sha256": digest}, name=name)
+
+    def __init__(self, api: client.ApiClient) -> None:
+        self.out = io.StringIO()
+        super().__init__(api, stdin=io.StringIO(), stdout=self.out, stderr=io.StringIO())
+        self.reply: client.Reply | None = None
+        self.job: dict | None = None
+
+    def _post(self, path: str, body: dict | None = None, *, idempotent: bool = False):
+        if _DECIDE_PATH.fullmatch(path) is None:
+            raise ValueError("not a decision path")
+        # 応答を失っても送り直さない
+        self.reply = self.api.request("POST", path, body=body, idempotent=False)
+        return self.reply
+
+    def _poll(self, accepted: dict, kind: str) -> dict | None:
+        self.job = super()._poll(accepted, kind)
+        return self.job
+
+
+def send_decision(api: client.ApiClient, kind: str, approval_id: int, digest: str,
+                  name: str) -> tuple[bool | None, str]:
+    """決定を送って結果を待つ。戻り値の 1 つ目は、受け付けられた (True)・
+    受け付けられていない (False)・分からない (None)。"""
+    runner = None
+    try:
+        runner = _Decision(api)
+        send = runner.approve if kind == "approve" else runner.reject
+        rc = send(approval_id, digest, name)
+    except client.ClientError as exc:
+        return _failed(runner, exc)
+    except Exception:  # noqa: BLE001 - 送った後かもしれないので「送っていない」と言わない
+        _log.warning("decision failed", exc_info=True)
+        return None, UNKNOWN_RESULT
+    if rc != client.RC_OK:  # 待ちの期限切れ
+        return None, UNKNOWN_RESULT
+    lines = [line for line in runner.out.getvalue().splitlines()
+             if not line.endswith("を受理しました")]
+    return True, "\n".join(lines)
+
+
+def _failed(runner: _Decision | None, exc: client.ClientError) -> tuple[bool | None, str]:
+    reply = None if runner is None else runner.reply
+    if runner is not None and runner.job is not None:
+        if runner.job.get("result_code") == "internal":
+            return None, UNKNOWN_RESULT
+        result = runner.job.get("result")
+        if isinstance(result, dict) and result.get("reason") == "materials_changed":
+            return True, MATERIALS_CHANGED
+        return True, exc.message
+    if reply is not None:
+        if reply.data is None and reply.code != "outcome_unknown":
+            return False, exc.message
+        return None, UNKNOWN_RESULT
+    # POST の応答が無い。403 と接続の失敗は受け付けられていない
+    if exc.message == client.MESSAGES["forbidden"]:
+        return False, "この鍵には決定の権限がありません。" + UPDATE_NEEDED
+    if exc.rc == client.RC_UNREACHABLE and exc.message != client.MESSAGES["lost"]:
+        return False, "daemon に送れませんでした"
+    return None, UNKNOWN_RESULT
+
+
+
+# ------------------------------------------------------------ flow
+
+def confirm(approval_id: int, *, read: Callable[[], dict], api: Callable[[], client.ApiClient],
+            channel) -> dict:
+    """``read`` は承認の詳細を読む。``channel`` は確認画面との通信。
+    戻り値の ``sent`` は ``send_decision`` の 1 つ目と同じ 3 値。"""
+    def out(message: str, sent: bool | None = False, **extra) -> dict:
+        return {"id": approval_id, "sent": sent, "message": message, **extra}
+
+    def not_sent(why: str, **extra) -> dict:
+        return out(f"{why}。{NOT_SENT}", **extra)
+
+    detail = read()
+    status = detail.get("status")
+    if status != "pending":
+        return not_sent("この依頼は待ちではありません (決定済みなど)",
+                        status=display_text(status))
+    if detail.get("kind") != "plugin":
+        return not_sent("plugin の承認ではありません", status=status)
+    if not channel.elicits:
+        return out(NO_SCREEN, status=status)
+    digest = detail.get("payload_sha256")
+    if not (isinstance(digest, str) and _HEX64.fullmatch(digest)):
+        return not_sent(OLD_DAEMON)
+    question = build_question(approval_id, detail, wide=channel.wide)
+    if channel.interrupted():
+        return not_sent("呼出しが取り消されたか、接続が切れました")
+
+    deadline = time.monotonic() + CONFIRM_TIMEOUT_SEC
+    for index, message in enumerate(question.screens):
+        final = index == len(question.screens) - 1
+        schema = {"type": "object", "properties": {}}
+        if final:
+            schema = {"type": "object", "required": ["decision"], "properties": {
+                "decision": {"type": "string", "title": "決定", "enum": list(question.choices)}}}
+        state, answer = channel.ask(message, schema, deadline)
+        if state != "answer":
+            return not_sent({"timeout": "時間切れです", "cancelled": "呼出しが取り消されました",
+                             "eof": "接続が切れました"}[state])
+        if not isinstance(answer, dict) or answer.get("action") != "accept":
+            return not_sent("確認画面が取り消されたか、辞退されました")
+    content = answer.get("content")
+    decision = content.get("decision") if isinstance(content, dict) else None
+    if decision not in question.choices or decision == HOLD:
+        return not_sent("承認も却下も選ばれていません")
+
+    again = read()
+    if again.get("status") != "pending":
+        return not_sent("先に決定済みになりました", status=display_text(again.get("status")))
+    if (again.get("payload_sha256") != digest
+            or build_question(approval_id, again, wide=channel.wide) != question):
+        return not_sent("見せた後に内容が変わりました")
+    if channel.interrupted():
+        return not_sent("呼出しが取り消されたか、接続が切れました")
+
+    kind = "approve" if decision == APPROVE else "reject"
+    sent, message = send_decision(api(), kind, approval_id, digest, question.name)
+    if sent is not None:
+        return out(message if sent else f"{message}。{NOT_SENT}", sent)
+    try:
+        current = read().get("status")
+    except Exception:  # noqa: BLE001 - 状態も読めなければ結果不明のまま返す
+        current = None
+    if current is not None and current != "pending":
+        return out("送信の結果は受け取れませんでしたが、依頼は待ちではなくなっています", None,
+                   status=display_text(current))
+    return out(UNKNOWN_RESULT, None)
