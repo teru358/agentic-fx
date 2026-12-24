@@ -585,11 +585,18 @@ class Terminal:
         while view:
             view = view[os.write(self._fd, view):]
 
-    def ask(self, prompt: str, *, exact: bool = False) -> str | None:
-        """1 行を読む。exact なら末尾の改行だけを除き、空白・タブはそのまま返す。"""
+    def ask(self, prompt: str, *, exact: bool = False,
+            timeout: float | None = None) -> str | None:
+        """1 行を読む。exact なら末尾の改行だけを除き、空白・タブはそのまま返す。
+        `timeout` 秒で 1 行が揃わなければ None (入力なしと同じ扱い)。"""
         os.write(self._fd, prompt.encode())
+        deadline = None if timeout is None else time.monotonic() + timeout
         data = b""
         while not data.endswith(b"\n"):
+            if deadline is not None:
+                left = max(0.0, deadline - time.monotonic())
+                if not select.select([self._fd], [], [], left)[0]:
+                    return None
             chunk = os.read(self._fd, 1)
             if not chunk:
                 return None

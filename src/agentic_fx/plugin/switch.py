@@ -2885,6 +2885,7 @@ def bless_candidate(
     settings, now: datetime, decided_by: str,
     on_floor_warning: "Callable[[str, str], None] | None" = None,
     activity: "ActivityLog | None" = None,
+    confirm: "Callable[[], bool] | None" = None,
 ) -> int:
     """P3 (bless --from _human) の入口。live の形で二分:
     absent/symlink なら 1 tx で pending+証跡+preparing ジャーナル → 版/git/
@@ -2898,7 +2899,11 @@ def bless_candidate(
     通る、pin F6-7)。警告は `on_floor_warning(label, detail)` コールバック
     (`None` なら何もしない) と `activity` (`bless_floor_warning`) の
     2 経路 + payload の `floor_warning`/`floor_detail`/
-    `profitability_floor` (永続側) で伝える。"""
+    `profitability_floor` (永続側) で伝える。
+
+    `confirm` は評価と警告の後、書き込みの前に 1 回呼ぶ。偽なら何も書かずに
+    `ValueError("not_confirmed")`。確認を待つ間に候補が変われば `candidate_changed`。
+    None (初期設定の導線) なら確認しない。"""
     plugins_root = human_dir.parent.parent  # human_dir = plugins/_human/<name>
 
     approvals_store.expire_due(conn, now, commit=True)  # 0a
@@ -2931,13 +2936,19 @@ def bless_candidate(
             conn, human_dir, name=name, settings=settings, now=now,
             floor_mode="warn", plugins_root=plugins_root)
 
-        if outcome.floor_warning:
-            if on_floor_warning is not None:
-                on_floor_warning(outcome.floor_warning, outcome.floor_detail)
-            if activity is not None:
-                activity.write(
-                    Category.APPROVAL, "bless_floor_warning",
-                    f"name={name} unprofitable")
+        if outcome.floor_warning and on_floor_warning is not None:
+            on_floor_warning(outcome.floor_warning, outcome.floor_detail)
+
+        if confirm is not None:
+            if not confirm():
+                raise ValueError("not_confirmed")
+            if loader.content_hash(human_dir) != content_hash:
+                raise ValueError("candidate_changed")
+
+        if outcome.floor_warning and activity is not None:
+            activity.write(
+                Category.APPROVAL, "bless_floor_warning",
+                f"name={name} unprofitable")
 
         live = plugins_root / name
         if live.is_symlink():

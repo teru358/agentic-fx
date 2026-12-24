@@ -15,6 +15,9 @@ from agentic_fx.plugin import approval, strategy_gate, switch
 from agentic_fx.plugin.strategy_gate import StrategyGateVerdict
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import db as db_store
+from tests.fixtures.bless_terminal import bless_terminal  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("bless_terminal")
 
 NOW = datetime(2026, 8, 20, 3, 0, tzinfo=timezone.utc)
 
@@ -444,7 +447,7 @@ def test_f6_4_cli_plugin_bless_floor_warning_exits_zero_and_warns_stderr(
 
     def _fake_bless_candidate(conn_arg, *, name, human_dir, settings,
                               now, decided_by, on_floor_warning=None,
-                              activity=None):
+                              activity=None, confirm=None):
         if on_floor_warning is not None:
             on_floor_warning("unprofitable", "in_sample: USDJPY: pf=0.5")
         return 42
@@ -723,7 +726,7 @@ def test_cr1_cli_warn_message_includes_holdout_condition_when_enabled(
 
     def _fake_bless_candidate(conn_arg, *, name, human_dir, settings,
                               now, decided_by, on_floor_warning=None,
-                              activity=None):
+                              activity=None, confirm=None):
         if on_floor_warning is not None:
             on_floor_warning("unprofitable", "in_sample: USDJPY: pf=0.5")
         return 42

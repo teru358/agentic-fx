@@ -22,6 +22,9 @@ from agentic_fx.plugin import switch as plugin_switch
 from agentic_fx.store import db as db_store
 from agentic_fx.store import plugin_switch_journal as journal_store
 from agentic_fx.store.state import StateStore
+from tests.fixtures.bless_terminal import bless_terminal  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("bless_terminal")
 
 _REPO = Path(__file__).resolve().parents[2]
 EXAMPLES = _REPO / "docs" / "examples" / "plugins"

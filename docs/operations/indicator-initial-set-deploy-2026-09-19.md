@@ -47,6 +47,9 @@ cd ~/project/agentic-fx
 uv run afx plugin bless <名前> --from _human
 ```
 
+端末から実行する。評価の後に `<名前>` の再入力を求め、一致しなければ何も書かずに rc=1 で終わる
+(入力を 300 秒待っても揃わないときも同じ)。収益性フロア未達の警告は、確認の前に表示する。
+
 以下、本書の `afx plugin ...` はすべて `uv run afx plugin ...` の意味である
 (承認の操作は、別の端末で `uv run afx ctl --as approver ...` を打つ。対話 shell には承認・却下・再試行がない)。
 

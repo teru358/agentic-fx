@@ -41,6 +41,9 @@ from agentic_fx.store import plugin_switch_journal as journal_store
 from agentic_fx.store.state import StateStore
 from agentic_fx.tools import plugin_loader
 from tests.fixtures.wiring_envs import SETTINGS_FIXTURE as SETTINGS
+from tests.fixtures.bless_terminal import bless_terminal  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("bless_terminal")
 
 _REPO = Path(__file__).resolve().parents[2]
 EXAMPLES = _REPO / "docs" / "examples" / "plugins"

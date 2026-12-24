@@ -113,7 +113,7 @@ EXPECTED = (
     ('ctl policy reconcile', G.GUIDANCE, "CTL", 'afx ctl policy reconcile', None, "CHANGE", False, False, 'operate', 'policy_reconcile', True, None),
     ('ctl reflect retry', G.GUIDANCE, "CTL", 'afx ctl reflect retry <order_id>', 'reflect retry <order_id>', "CHANGE", False, False, 'operate', 'reflection_retry', True, None),
     ('plugin submit', G.PLUGIN, "LOCAL", 'afx plugin submit <name> --from _human', None, "CHANGE", False, False, None, None, False, None),
-    ('plugin bless', G.PLUGIN, "LOCAL", 'afx plugin bless <name> --from _human', None, "CHANGE", False, False, None, None, False, None),
+    ('plugin bless', G.PLUGIN, "LOCAL", 'afx plugin bless <name> --from _human', None, "CHANGE", True, False, None, None, False, None),
     ('plugin materialize', G.PLUGIN, "LOCAL", 'afx plugin materialize <name>', None, "CHANGE", False, False, None, None, False, None),
     ('plugin lock', G.PLUGIN, "LOCAL", 'afx plugin lock <name> --from _human', None, "CHANGE", False, False, None, None, False, None),
     ('plugin retire', G.PLUGIN, "LOCAL", 'afx plugin retire <name> …', None, "CHANGE", True, False, None, None, False, '運用時間外'),
