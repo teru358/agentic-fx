@@ -1,9 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 88 件。完了分は closed/。
+未完了: 89 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (5)
+
+### 不具合 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [econ-calendar-fetch-half-day](open/econ-calendar-fetch-half-day.md) | 中 | 2026-12-24 | 経済指標カレンダーの取得を 12 時間おきにし、古いという知らせを正す |
 
 ### 機能 (2)
 

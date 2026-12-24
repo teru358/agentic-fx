@@ -195,7 +195,7 @@ def test_ctl_status_shows_the_calendar_state(freshness, word):
 
 
 def test_calendar_states_follow_the_attempt_record(tmp_path):
-    """初回成功なし / 成功直後 / 直近 failure / 12h 超 / 回復 を実際の鮮度判定で通す。"""
+    """初回成功なし / 成功直後 / 直近 failure / 24h 超 / 回復 を実際の鮮度判定で通す。"""
     from datetime import datetime, timedelta, timezone
 
     from agentic_fx.store import fetch_attempts
@@ -218,10 +218,10 @@ def test_calendar_states_follow_the_attempt_record(tmp_path):
     now = t0 + timedelta(hours=1)
     assert word() == "fresh"
     fetch_attempts.record_outcome(conn, key, now, ok=False)
-    assert word() == "stale"
+    assert word() == "fresh"
     fetch_attempts.record_outcome(conn, key, now, ok=True)
     assert word() == "fresh"
-    now = t0 + timedelta(hours=1 + 12, minutes=1)
+    now = t0 + timedelta(hours=1 + 24, minutes=1)
     assert word() == "stale"
     fetch_attempts.record_outcome(conn, key, now, ok=True)
     assert word() == "fresh"

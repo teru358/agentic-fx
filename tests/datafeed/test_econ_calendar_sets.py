@@ -547,24 +547,25 @@ def test_freshness_is_fresh_after_a_success_and_a_later_attempt_does_not_hide_it
     assert cal.freshness() == "fresh"                 # 試行の記録は成功を消さない
 
 
-def test_a_failure_after_a_success_is_stale_and_a_later_success_recovers(tmp_path):
+def test_failures_turn_stale_only_after_a_day_and_a_later_success_recovers(tmp_path):
     cal, clock = make(tmp_path)
     refresh(cal, [ff("A", "USD", T1)])
-    clock.at = NOW + timedelta(hours=6)
-    with patch("httpx.get", side_effect=OSError("down")):
-        cal.refresh()
-    assert cal.freshness() == "stale"
-    clock.at = NOW + timedelta(hours=12)
+    for hours, state in ((12, "fresh"), (18, "fresh"), (24, "fresh"), (30, "stale")):
+        clock.at = NOW + timedelta(hours=hours)
+        with patch("httpx.get", side_effect=OSError("down")):
+            cal.refresh()
+        assert cal.freshness() == state
+    clock.at = NOW + timedelta(hours=36)
     refresh(cal, [ff("A", "USD", T1)])
     assert cal.freshness() == "fresh"
 
 
-def test_twelve_hours_exactly_is_fresh_and_one_microsecond_more_is_stale(tmp_path):
+def test_a_day_exactly_is_fresh_and_one_microsecond_more_is_stale(tmp_path):
     cal, clock = make(tmp_path)
     refresh(cal, [ff("A", "USD", T1)])
-    assert cal.freshness(NOW + timedelta(hours=12)) == "fresh"
-    assert cal.freshness(NOW + timedelta(hours=12) + US) == "stale"
-    clock.at = NOW + timedelta(hours=12) + US
+    assert cal.freshness(NOW + timedelta(hours=24)) == "fresh"
+    assert cal.freshness(NOW + timedelta(hours=24) + US) == "stale"
+    clock.at = NOW + timedelta(hours=24) + US
     assert cal.freshness() == "stale"
 
 
@@ -582,7 +583,7 @@ def test_a_partial_store_failure_counts_as_a_failure(tmp_path):
     with patch("agentic_fx.datafeed.econ_calendar.econ_events.upsert",
                side_effect=sqlite_error()):
         assert refresh(cal, [ff("A", "USD", T1)]) == 0
-    assert cal.freshness() == "stale"
+    assert fetch_attempts.econ_interval(cal.conn) == timedelta(hours=6)
 
 
 def test_a_429_after_a_success_keeps_the_outcome_and_the_retry_after(tmp_path):
@@ -595,7 +596,7 @@ def test_a_429_after_a_success_keeps_the_outcome_and_the_retry_after(tmp_path):
                                 request=httpx.Request("GET", "https://x.invalid/")))
     with patch("httpx.get", side_effect=err):
         cal.refresh()
-    assert cal.freshness() == "stale"
+    assert cal.freshness() == "fresh"
     loaded = fetch_attempts.load(cal.conn, fetch_attempts.ECON_KEY)
     assert loaded[1] == timedelta(hours=2)
     raw = json.loads(cal.conn.execute(
@@ -613,9 +614,9 @@ def test_freshness_that_cannot_be_read_is_unknown_and_never_raises(tmp_path):
     assert cal.freshness() == "unknown"
 
 
-def test_the_refresh_interval_default_matches_the_scheduler():
-    from agentic_fx.core import scheduler
-    assert fetch_attempts.ECON_REFRESH_INTERVAL == scheduler._ECON_INTERVAL
+def test_the_refresh_interval_default_is_the_shared_one(tmp_path):
+    cal, _ = make(tmp_path)
+    assert cal.refresh_interval == fetch_attempts.ECON_REFRESH_INTERVAL
 
 
 def test_rows_stored_before_a_mid_refresh_failure_still_supersede(tmp_path):

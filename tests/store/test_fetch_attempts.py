@@ -116,14 +116,18 @@ def test_a_new_attempt_or_retry_after_keeps_the_recorded_outcome(conn):
     assert fa.freshness(conn, fa.ECON_KEY, NOW + HOUR) == "fresh"
 
 
-def test_failure_keeps_the_last_success_time_and_turns_stale(conn):
+def test_failure_keeps_the_last_success_time_and_does_not_turn_stale_by_itself(conn):
     fa.record_outcome(conn, fa.ECON_KEY, NOW, ok=True)
     fa.record_outcome(conn, fa.ECON_KEY, NOW + HOUR, ok=False)
     raw = _raw(conn)
     assert raw["last_success_at"] == NOW.isoformat()
     assert raw["last_outcome"] == "failure"
     assert raw["last_outcome_at"] == (NOW + HOUR).isoformat()
-    assert fa.freshness(conn, fa.ECON_KEY, NOW + HOUR) == "stale"
+    # 1 回の失敗では古いとしない。経過だけで決める
+    assert fa.freshness(conn, fa.ECON_KEY, NOW + HOUR) == "fresh"
+    assert fa.freshness(conn, fa.ECON_KEY, NOW + 24 * HOUR) == "fresh"
+    assert fa.freshness(conn, fa.ECON_KEY,
+                        NOW + 24 * HOUR + timedelta(microseconds=1)) == "stale"
     fa.record_outcome(conn, fa.ECON_KEY, NOW + 2 * HOUR, ok=True)
     assert fa.freshness(conn, fa.ECON_KEY, NOW + 2 * HOUR) == "fresh"
 
@@ -143,7 +147,8 @@ def test_freshness_threshold_is_twice_the_interval_and_inclusive(conn):
                         refresh_interval=interval) == "stale"
     assert fa.freshness(conn, fa.ECON_KEY, NOW + timedelta(hours=12),
                         refresh_interval=timedelta(hours=1)) == "stale"
-    assert fa.ECON_REFRESH_INTERVAL == interval
+    assert fa.ECON_REFRESH_INTERVAL == timedelta(hours=12)
+    assert fa.ECON_RETRY_INTERVAL == timedelta(hours=6)
 
 
 @pytest.mark.parametrize("value", [
@@ -211,5 +216,5 @@ def test_a_success_in_the_future_is_unknown(conn):
 def test_the_interval_has_a_single_source_in_the_scheduler():
     import inspect
     from agentic_fx.core import scheduler
-    assert scheduler._ECON_INTERVAL is fa.ECON_REFRESH_INTERVAL
-    assert "fetch_attempts.ECON_REFRESH_INTERVAL" in inspect.getsource(scheduler)
+    assert "fetch_attempts.econ_interval(" in inspect.getsource(scheduler)
+    assert not hasattr(scheduler, "_ECON_INTERVAL")

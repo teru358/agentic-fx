@@ -82,6 +82,74 @@ def test_restart_fetches_econ_exactly_at_six_hours(tmp_path):
     assert env.econ_calls == 2
 
 
+def _econ(tmp_path, outcomes):
+    """取得のたびに、outcomes の次の結果 (True / False) を本物と同じ形で残す。"""
+    left = list(outcomes)
+    box = {}
+
+    def cycle():
+        env = box["env"]
+        fetch_attempts.record_outcome(env.conn, fetch_attempts.ECON_KEY, box["now"],
+                                      ok=left.pop(0))
+    env = box["env"] = Env(tmp_path, base=T_1038, econ_fn=cycle)
+
+    def tick(sched, now):
+        box["now"] = now
+        sched.tick(now)
+    return env, tick
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("ok, hours", [(True, 12), (False, 6)])
+def test_econ_waits_twelve_hours_after_a_success_and_six_after_a_failure(
+        tmp_path, restart, ok, hours):
+    env, tick = _econ(tmp_path, [ok, True])
+    tick(env.sched, T_1038)
+
+    def sched():
+        return _restart(env) if restart else env.sched
+    tick(sched(), T_1038 + timedelta(hours=hours) - timedelta(seconds=1))
+    assert env.econ_calls == 1
+    tick(sched(), T_1038 + timedelta(hours=hours))
+    assert env.econ_calls == 2
+
+
+def test_a_success_after_a_failure_returns_to_twelve_hours(tmp_path):
+    env, tick = _econ(tmp_path, [False, True, True])
+    tick(env.sched, T_1038)
+    tick(env.sched, T_1038 + timedelta(hours=6))
+    tick(env.sched, T_1038 + timedelta(hours=12))
+    assert env.econ_calls == 2
+    tick(env.sched, T_1038 + timedelta(hours=18))
+    assert env.econ_calls == 3
+
+
+def test_an_attempt_that_never_finished_is_retried_after_six_hours(tmp_path):
+    env = Env(tmp_path, base=T_1038)
+    key = fetch_attempts.ECON_KEY
+    fetch_attempts.record_attempt(env.conn, key, T_1038 - timedelta(hours=12))
+    fetch_attempts.record_outcome(env.conn, key, T_1038 - timedelta(hours=12), ok=True)
+    fetch_attempts.record_attempt(env.conn, key, T_1038)      # 結果を残す前に落ちた
+    _restart(env).tick(T_1038 + timedelta(hours=6) - timedelta(seconds=1))
+    assert env.econ_calls == 0
+    _restart(env).tick(T_1038 + timedelta(hours=6))
+    assert env.econ_calls == 1
+
+
+def test_retry_after_longer_than_six_hours_is_kept_after_a_failure(tmp_path):
+    def too_many():
+        key = fetch_attempts.ECON_KEY
+        fetch_attempts.record_retry_after(env.conn, key, T_1038, timedelta(hours=9))
+        fetch_attempts.record_outcome(env.conn, key, T_1038, ok=False)
+    env = Env(tmp_path, base=T_1038, econ_fn=too_many)
+    env.sched.tick(T_1038)
+    for sched in (env.sched, _restart(env)):
+        sched.tick(T_1038 + timedelta(hours=9) - timedelta(seconds=1))
+        assert env.econ_calls == 1
+    _restart(env).tick(T_1038 + timedelta(hours=9))
+    assert env.econ_calls == 2
+
+
 def test_failed_fetch_is_not_retried_by_restart(tmp_path):
     def boom():
         raise RuntimeError("429")

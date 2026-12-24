@@ -8,7 +8,7 @@
 | 順 | 状態 | 内容 | チケット |
 |---|---|---|---|
 | 1 | 済み (2026-12-24) | 段 1 の配備: 承認の警告、停止と停滞の検出、読む道具の MCP | 閉じた |
-| 2 | 進行中 | 資金保護の不具合 | `close-retry-failure-skips-protection` `account-snapshot-future-ts-treated-fresh` `history-sync-tail-short-session` |
+| 2 | 進行中 | 資金保護の不具合 | `close-retry-failure-skips-protection` `account-snapshot-future-ts-treated-fresh` `history-sync-tail-short-session` `econ-calendar-fetch-half-day` |
 | 3 | 未着手 | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 未着手 | 隔離・秘密・資源の不具合 | `gate-pytest-dev-writable-and-ldso-exec` `improve-handler-unexpected-exception-text-reaches-agent` `rd-x-secret-redaction` `backtest-rpc-timeout-does-not-stop-parent-work` `backtest-tmp-state-leaks-and-tmp-quota` |
 | 5 | 未着手 | 改善の引き継ぎ (窓口の設計 §8.2) | `improve-empty-backlog-crashes-slot` `seed-priority` `legacy-e2e-diag` `rd-x-improve-tool-responses` (`rd-b5-improve-material-opening` の C11 の一部) |

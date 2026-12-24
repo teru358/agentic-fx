@@ -515,11 +515,15 @@ def test_the_real_freshness_drives_stale_and_recovery(conn, tmp_path):
             conn, fetch_attempts.ECON_KEY, now))
     fetch_attempts.record_outcome(conn, fetch_attempts.ECON_KEY, NOW, ok=True)
     assert notice.observe(NOW + timedelta(hours=1)) is None            # fresh
-    assert notice.observe(NOW + timedelta(hours=12)) is None           # ちょうど 12h は fresh
-    assert notice.observe(NOW + timedelta(hours=12, seconds=1)) == "econ_calendar_stale"
     fetch_attempts.record_outcome(conn, fetch_attempts.ECON_KEY,
-                                  NOW + timedelta(hours=13), ok=True)
-    assert notice.observe(NOW + timedelta(hours=13)) == "econ_calendar_fresh"
+                                  NOW + timedelta(hours=12), ok=False)
+    assert notice.observe(NOW + timedelta(hours=12)) is None           # 1 回の失敗では知らせない
+    assert notice.observe(NOW + timedelta(hours=24)) is None           # ちょうどは fresh
+    assert notice.observe(NOW + timedelta(hours=24, seconds=1)) == "econ_calendar_stale"
+    assert "24 時間を超えて更新されていません" in _lines(log, "econ_calendar_stale")[0]
+    fetch_attempts.record_outcome(conn, fetch_attempts.ECON_KEY,
+                                  NOW + timedelta(hours=25), ok=True)
+    assert notice.observe(NOW + timedelta(hours=25)) == "econ_calendar_fresh"
 
 
 # --- build_app の配線 -------------------------------------------------------

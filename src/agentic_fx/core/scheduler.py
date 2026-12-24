@@ -52,9 +52,6 @@ def _always_ready() -> str:
 _STRANDED = {S.SUBMITTING: S.SUBMIT_UNKNOWN, S.SUBMITTED: S.SUBMIT_UNKNOWN,
              S.CANCELLING: S.CANCEL_UNKNOWN}
 _NEWS_INTERVAL = timedelta(minutes=30)
-# 経済指標カレンダーは **週次** の JSON なので 30 分ごとに取り直しても無駄。
-# ただし当日の forecast/previous は更新されうるので 1 日 1 回よりは細かく。
-_ECON_INTERVAL = fetch_attempts.ECON_REFRESH_INTERVAL
 _BAR_FRESHNESS = timedelta(minutes=5)
 _ONE_MINUTE = timedelta(minutes=1)
 # 期限の足を待つ長さ。取得の周期 1 分 + 足幅 1 分 + 確定の猶予 30 秒に余裕を足した値
@@ -281,6 +278,7 @@ class Scheduler:
         self._cron_deferred_logged: set[tuple[str, str, datetime]] = set()
         self._last_news: datetime | None = None
         self._last_econ: datetime | None = None
+        self._econ_interval = fetch_attempts.ECON_RETRY_INTERVAL
         # 永続した前回の試行時刻で _last_* を初期化したか (プロセスで 1 回だけ)
         self._fetch_anchors_loaded = False
         self._closed_bar_unavailable_pairs: set[str] = set()
@@ -590,12 +588,13 @@ class Scheduler:
             self._run_data_hook("news", self.on_news_cycle)
             self._last_news = self._reload_anchor(
                 fetch_attempts.NEWS_KEY, now, _NEWS_INTERVAL)
-        if self._last_econ is None or now - self._last_econ >= _ECON_INTERVAL:
+        if self._last_econ is None or now - self._last_econ >= self._econ_interval:
             self._last_econ = now
             self._record_fetch_attempt(fetch_attempts.ECON_KEY, now)
             self._run_data_hook("econ", self.on_econ_cycle)
+            self._econ_interval = self._read_econ_interval()
             self._last_econ = self._reload_anchor(
-                fetch_attempts.ECON_KEY, now, _ECON_INTERVAL)
+                fetch_attempts.ECON_KEY, now, self._econ_interval)
         # signal maintenance (producer 評価 = signal 生成) だけを outage
         # gate する。news/econ/cache maintenance は継続 (価格源不通と無関係)。
         if self.on_signal_maintenance is not None:
@@ -1048,9 +1047,10 @@ class Scheduler:
         if self._fetch_anchors_loaded:
             return
         self._fetch_anchors_loaded = True
+        self._econ_interval = self._read_econ_interval()
         for kind, key, interval in (
                 ("news", fetch_attempts.NEWS_KEY, _NEWS_INTERVAL),
-                ("econ", fetch_attempts.ECON_KEY, _ECON_INTERVAL)):
+                ("econ", fetch_attempts.ECON_KEY, self._econ_interval)):
             try:
                 anchor = fetch_attempts.due_anchor(
                     self.conn, key, now=now, interval=interval)
@@ -1077,6 +1077,14 @@ class Scheduler:
         except Exception as e:  # noqa: BLE001 — 記録できなくても取得は続ける
             _log.warning("fetch attempt record failed (%s): %s", key,
                          safe_error_text(e))
+
+    def _read_econ_interval(self) -> timedelta:
+        """直前の取得の結果で決まる間隔。読めなければ短い方で待つ。"""
+        try:
+            return fetch_attempts.econ_interval(self.conn)
+        except Exception as e:  # noqa: BLE001 — 取得の間隔管理で tick を止めない
+            _log.warning("econ interval read failed: %s", safe_error_text(e))
+            return fetch_attempts.ECON_RETRY_INTERVAL
 
     def _reload_anchor(self, key: str, now: datetime,
                        interval: timedelta) -> datetime:

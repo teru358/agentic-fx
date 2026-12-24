@@ -55,6 +55,7 @@ STATE_ACTIVE = "active"
 
 WARNING_EVENT = "signal_wait_budget_warning"
 CALENDAR_STALE_EVENT = "econ_calendar_stale"
+CALENDAR_STALE_HOURS = fetch_attempts.ECON_REFRESH_INTERVAL * 2 // timedelta(hours=1)
 CALENDAR_FRESH_EVENT = "econ_calendar_fresh"
 
 
@@ -661,7 +662,7 @@ class CalendarFreshnessNotice:
         if state == econ_window.FRESHNESS_STALE:
             self._activity.write(
                 Category.NEWS, CALENDAR_STALE_EVENT,
-                "経済指標カレンダーが 12 時間を超えて更新されていません (保存済みの "
+                f"経済指標カレンダーが {CALENDAR_STALE_HOURS} 時間を超えて更新されていません (保存済みの "
                 "event では帯を作り、未取得の event は仮定しません)")
             return CALENDAR_STALE_EVENT
         if last == econ_window.FRESHNESS_STALE:

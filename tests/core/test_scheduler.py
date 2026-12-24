@@ -405,11 +405,8 @@ def test_news_interval_is_consistent_across_market_boundary(tmp_path):
     assert env.news_calls == 2
 
 
-def test_econ_interval_is_six_hours_and_consistent_across_boundary(tmp_path):
-    """_ECON_INTERVAL (6 時間) が開場・閉場をまたいで一貫すること。
-
-    6 時間: ForexFactory は**週次**の JSON を返すので 30 分ごとは無駄だが、
-    当日の forecast/previous は更新されうるので 1 日 1 回よりは細かくする。"""
+def test_econ_retry_interval_is_consistent_across_boundary(tmp_path):
+    """結果を残さなかった取得の後の間隔 (6 時間) が、開場・閉場をまたいで一貫すること。"""
     t_closed = datetime(2026, 7, 26, 18, 0, tzinfo=timezone.utc)   # 日 閉場
     t_open = t_closed + timedelta(hours=3, minutes=10)             # 開場後
     t_later = t_closed + timedelta(hours=6, minutes=10)

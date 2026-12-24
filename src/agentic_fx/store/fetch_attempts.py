@@ -25,9 +25,10 @@ ECON_KEY = "fetch_attempt.econ"
 NEWS_KEY = "fetch_attempt.news"
 NEWS_SOURCE_KEY_PREFIX = "fetch_attempt.news."
 
-# 経済指標カレンダーの取得周期。scheduler の取得間隔と同じ値で、鮮度の閾値
-# (周期 × 2) の基になる。
-ECON_REFRESH_INTERVAL = timedelta(hours=6)
+# 経済指標カレンダーの取得の間隔。直前の取得が成功していれば REFRESH、それ以外は RETRY。
+# 鮮度の閾値 (REFRESH × 2) の基にもなる。
+ECON_REFRESH_INTERVAL = timedelta(hours=12)
+ECON_RETRY_INTERVAL = timedelta(hours=6)
 _OUTCOME_FIELDS = ("last_outcome", "last_outcome_at", "last_success_at")
 OUTCOME_SUCCESS = "success"
 OUTCOME_FAILURE = "failure"
@@ -186,13 +187,33 @@ def record_outcome(conn: sqlite3.Connection, key: str, now: datetime, *,
     _write(conn, key, attempted, retry, now=now, outcome=outcome)
 
 
+def econ_interval(conn: sqlite3.Connection) -> timedelta:
+    """経済指標カレンダーの直前の試行から、次の取得までの間隔。
+
+    直前の試行の成功が記録されているときだけ `ECON_REFRESH_INTERVAL`。失敗・結果を残す前の
+    中断・読めない値は `ECON_RETRY_INTERVAL`。
+    """
+    row = conn.execute(
+        "SELECT value FROM alert_state WHERE key=?", (ECON_KEY,)).fetchone()
+    if row is None:
+        return ECON_RETRY_INTERVAL
+    try:
+        data = json.loads(row[0])
+        succeeded = (data["last_outcome"] == OUTCOME_SUCCESS
+                     and _utc(datetime.fromisoformat(data["last_outcome_at"]))
+                     >= _utc(datetime.fromisoformat(data["attempted_at"])))
+    except (ValueError, KeyError, TypeError):
+        return ECON_RETRY_INTERVAL
+    return ECON_REFRESH_INTERVAL if succeeded else ECON_RETRY_INTERVAL
+
+
 def freshness(conn: sqlite3.Connection, key: str, now: datetime, *,
               refresh_interval: timedelta = ECON_REFRESH_INTERVAL) -> str:
     """取得結果の鮮度: unknown / fresh / stale。
 
-    成功が一度も記録されていなければ unknown。直近の取得が失敗、または最後の
-    成功から `refresh_interval` の 2 倍を超えていれば stale (ちょうどは fresh)。
-    それ以外は fresh。値が読めないとき、結果の種別が success / failure でないとき、
+    成功が一度も記録されていなければ unknown。最後の成功から `refresh_interval` の
+    2 倍を超えていれば stale (ちょうどは fresh)、それ以外は fresh。直近の失敗だけでは
+    stale にしない。値が読めないとき、結果の種別が success / failure でないとき、
     最後の成功が `now` より未来のときも unknown (新しいとは言えない)。
     """
     now = _utc(now)
@@ -211,6 +232,6 @@ def freshness(conn: sqlite3.Connection, key: str, now: datetime, *,
         return FRESHNESS_UNKNOWN
     if outcome not in (OUTCOME_SUCCESS, OUTCOME_FAILURE) or success > now:
         return FRESHNESS_UNKNOWN
-    if outcome == OUTCOME_FAILURE or now - success > refresh_interval * 2:
+    if now - success > refresh_interval * 2:
         return FRESHNESS_STALE
     return FRESHNESS_FRESH
