@@ -11,6 +11,8 @@ from agentic_fx.ops import reevaluation_view
 FLOOR_FAILED = "floor_failed"
 REPLAY_RULES_DIFFER = "replay_rules_differ"
 INDICATOR_GATE = "indicator_gate"
+# 承認カードは、この code の行が 1 件でも出し切れないと承認のボタンを外す
+REJUDGE_FINDING = "rejudge_finding"
 UNREADABLE = "warnings_unreadable"
 _INDICATOR_KEYS = ("gate_warnings", "similar_to", "scale_columns")
 # floor_detail の上限。web の 1 項目の上限 (512 字) に文全体が収まる長さにする
@@ -30,6 +32,13 @@ def build(payload: dict, reevaluation: dict) -> list[dict]:
     found: list[dict] = []
     broken = False
     try:
+        # 長さの上限で後ろから落ちる表示があるので、止めた相手を先に並べる
+        rejudged = approval_facts.rejudge_findings(payload)
+        if rejudged is None:
+            broken = True
+        else:
+            found += [_item(REJUDGE_FINDING, approval_facts.rejudge_line(row))
+                      for row in rejudged]
         label, detail = payload.get("floor_warning"), payload.get("floor_detail")
         if any(value is not None and not isinstance(value, str) for value in (label, detail)):
             broken = True

@@ -932,3 +932,15 @@ def test_warning_codes_never_become_notice_reason_codes():
     assert not (codes.INDICATOR_GATE_WARNING_CODES & reasons)
     assert ("submitted", "scale_dependent") not in codes.ALLOWED_PAIRS
     assert not hasattr(codes, "INDICATOR_WARNING_NOTICES")
+
+
+def test_duplicates_are_listed_in_full_while_the_listed_partners_are_cut():
+    index = pd.date_range("2026-01-01", periods=80, freq="h", tz="UTC")
+    values = pd.Series(np.sin(np.arange(80) / 3.0) + np.arange(80) * 0.01, index=index)
+    deployed = {f"twin_{n}": {"v": values.copy()} for n in range(5)}
+    deployed["mono"] = {"v": values * 2 + 1}
+    result = gate.compare_outputs({"v": values}, deployed, mode="warn")
+    assert len(result.similar_to) == 3
+    assert set(result.duplicates) == {(f"twin_{n}", "duplicate") for n in range(5)} | {
+        ("mono", "monotone")}
+    assert len(result.duplicates) == 6

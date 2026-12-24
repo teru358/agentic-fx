@@ -1080,6 +1080,10 @@ _STILL_PENDING_TEXT = {
     "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
                                        "`afx ctl --as approver approve {id}` で承認するか、"
                                        "`afx plugin reevaluate {name}` で再評価し直してください"),
+    "materials_changed": ("承認の直前の再判定で、まだ見せていない重複か、判定できない相手が"
+                          "見つかりました",
+                          "`afx ctl approval {id}` で警告を確かめてから、"
+                          "`afx ctl --as approver approve {id}` で承認し直してください"),
     "unresolved_journal": ("同じ plugin に未終端の切替があります",
                            "`afx ctl approval list` の「未終端の切替ジャーナル」で対象の "
                            "approval を確かめ、`afx ctl --as approver approval retry "

@@ -703,6 +703,13 @@ def _approval_plugin_kind(conn: sqlite3.Connection, approval_id: int) -> str | N
     return kind if kind in {"strategy", "indicator"} else None
 
 
+def _in_sample_of(payload: dict) -> object:
+    """人が直接申請した strategy は in-sample の成績を `metrics` に持つ。"""
+    if "in_sample" not in payload and payload.get("kind") == "strategy":
+        return payload.get("metrics")
+    return payload.get("in_sample")
+
+
 def _authorize(caller: Caller, endpoint_code: str) -> None:
     """endpoint の認可は表の scope だけを参照する (§3.1)。"""
     assert_authorized(caller, ENDPOINTS[endpoint_code].scope)
@@ -1413,7 +1420,8 @@ class OpsService:
                 "parent_facts": payload.get("parent_facts"),
                 "agent_claims": payload.get("agent_claims"),
                 "facts_lines": approval_facts.render_facts_lines(payload),
-                "in_sample": payload.get("in_sample"), "holdout": payload.get("holdout"),
+                "in_sample": _in_sample_of(payload), "holdout": payload.get("holdout"),
+                "rejudge_findings": approval_facts.rejudge_findings(payload),
                 "baseline": payload.get("baseline"),
                 "baseline_hash_warning": _baseline_hash_warning(payload, self._plugins_root,
                                                               row["status"]),

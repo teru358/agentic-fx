@@ -311,13 +311,42 @@ def _submit_then_deploy_a_twin(env):
     return approval_id, settings
 
 
-def test_approve_does_not_refuse_a_twin_deployed_after_submission(env):
-    approval_id, settings = _submit_then_deploy_a_twin(env)
-    switch.approve_candidate(
+def _raw_payload(conn, approval_id):
+    return conn.execute("SELECT payload_json FROM approval_requests WHERE id=?",
+                        (approval_id,)).fetchone()["payload_json"]
+
+
+def _approve_shown(env, approval_id, settings=None):
+    """今の内容の hash を付けて承認する (見せ直した後の承認と同じ形)。"""
+    return switch.approve_candidate(
         env.conn, approval_id, decided_by="alice", now=NOW,
-        plugins_root=env.plugins, settings=settings)
-    assert _row_status(env, approval_id) == "approved"
-    assert "duplicate_at_approve" in _payload(env.conn, approval_id)["gate_warnings"]
+        plugins_root=env.plugins, settings=settings or env.settings,
+        expected_payload_sha256=switch.payload_sha256(_raw_payload(env.conn, approval_id)))
+
+
+def _assert_stopped(env, outcome, approval_id):
+    assert (outcome.outcome, outcome.status, outcome.reason) == (
+        "still_pending", "pending", "materials_changed")
+    assert _row_status(env, approval_id) == "pending"
+    assert not (env.plugins / "cand").exists()
+
+
+@pytest.mark.parametrize("twin,kind", [(fakes.ratio, "duplicate"),
+                                       (fakes.affine_of_ratio, "monotone")])
+def test_a_twin_deployed_after_submission_stops_once_then_deploys(env, twin, kind):
+    env.install({"cand": fakes.ratio, "twin": twin})
+    approval_id = env.submit("cand")
+    env.deploy("twin", "b")
+    env.install({"cand": fakes.ratio, "twin": twin})
+    first = _approve_shown(env, approval_id)
+    _assert_stopped(env, first, approval_id)
+    payload = _payload(env.conn, approval_id)
+    assert payload["rejudge_findings"] == [{"name": "twin", "kind": kind}]
+    assert "duplicate_at_approve" in payload["gate_warnings"]
+    shown = _raw_payload(env.conn, approval_id)
+    assert _approve_shown(env, approval_id).outcome == "deployed"
+    assert _raw_payload(env.conn, approval_id) == shown
+    assert (env.plugins / "cand").is_symlink()
 
 
 def test_approve_warn_updates_the_warning_instead_of_refusing(env):
@@ -342,13 +371,21 @@ def test_approve_does_not_rejudge_a_payload_without_probe_output(env):
         plugins_root=env.plugins) == payload
 
 
-def test_approve_does_not_rejudge_when_the_probe_output_is_gone(env):
+def test_a_missing_probe_output_is_recorded_as_one_fixed_pair(env):
     approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
     payload["content_hash"] = "0" * 64
+    updated = switch._rejudge_indicator_at_approval(
+        env.conn, approval_id, payload, settings=settings, plugins_root=env.plugins)
+    assert updated["rejudge_findings"] == [{"name": None, "kind": "unjudged"}]
+    assert updated["gate_warnings"] == payload["gate_warnings"]
+    assert updated["similar_to"] == payload["similar_to"]
+    # 同じ組は二度と数えない
+    before = env.conn.total_changes
     assert switch._rejudge_indicator_at_approval(
-        env.conn, approval_id, payload, settings=settings,
-        plugins_root=env.plugins) == payload
+        env.conn, approval_id, updated, settings=settings,
+        plugins_root=env.plugins) is updated
+    assert env.conn.total_changes == before
 
 
 def test_approve_rejudge_ignores_the_candidates_own_deployed_version(env):
@@ -587,14 +624,83 @@ def test_approve_rejudges_an_indicator_before_anything_is_deployed(env, monkeypa
     assert calls["rejudge"] == [approval_id]
 
 
-def test_approve_does_not_rejudge_when_it_resumes_its_own_journal(env, monkeypatch):
+_STAGES = ("preparing", "versioned", "recorded", "switching", "switched", "foreign")
+
+
+class _Crash(Exception):
+    pass
+
+
+def _crash_at(env, monkeypatch, approval_id, stage):
+    """承認を指定の段で落とし、自分の未完の記録を残す。"""
+    real_advance, real_switch = switch.advance_switch_journal, switch.switch_live
+
+    def boom(*a, **k):
+        raise _Crash
+
+    with monkeypatch.context() as m:
+        if stage == "preparing":
+            m.setattr(switch.version_store, "create_version_dir", boom)
+        elif stage == "versioned":
+            m.setattr(switch.history_git, "record_version", boom)
+        elif stage == "recorded":
+            def advance(conn, op_id, *, phase, **kw):
+                if phase == "switched":
+                    raise _Crash
+                return real_advance(conn, op_id, phase=phase, **kw)
+            m.setattr(switch, "advance_switch_journal", advance)
+        elif stage == "switching":
+            m.setattr(switch, "switch_live", boom)
+        else:
+            def switch_then_crash(*a, **k):
+                real_switch(*a, **k)
+                raise _Crash
+            m.setattr(switch, "switch_live", switch_then_crash)
+        with pytest.raises(_Crash):
+            _approve(env, approval_id)
+    if stage == "foreign":
+        live = env.plugins / "cand"
+        live.unlink()
+        live.symlink_to(".versions/cand/elsewhere")
+
+
+def _journal_phases(env):
+    return [r["phase"] for r in env.conn.execute(
+        "SELECT phase FROM plugin_switch_journal ORDER BY op_id")]
+
+
+@pytest.mark.parametrize("stage", _STAGES)
+def test_resuming_an_unfinished_journal_judges_only_before_the_switch(
+        env, monkeypatch, stage):
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    approval_id = env.submit("cand")
+    _crash_at(env, monkeypatch, approval_id, stage)
+    env.deploy("twin", "b")
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    stored = _raw_payload(env.conn, approval_id)
+    outcome = _approve_shown(env, approval_id)
+    if stage == "switched":
+        assert outcome.outcome == "deployed"
+        assert _raw_payload(env.conn, approval_id) == stored
+    elif stage == "foreign":
+        assert outcome.outcome == "foreign_waiting"
+        assert _raw_payload(env.conn, approval_id) == stored
+        assert _journal_phases(env) == ["switched"]
+    else:
+        _assert_stopped(env, outcome, approval_id)
+        assert _journal_phases(env) == ["reverted"]
+        assert outcome.rolled_back_op_id == outcome.op_id is not None
+        assert _approve_shown(env, approval_id).outcome == "deployed"
+
+
+def test_another_approvals_unfinished_journal_still_blocks_without_judging(
+        env, monkeypatch):
     env.install({"cand": fakes.ratio})
     approval_id = env.submit("cand")
-    journal = {"approval_id": approval_id, "op_id": 7, "phase": "recorded",
-               "switch_required": 1, "old_kind": "absent", "old_target": None,
-               "new_target": "x"}
-    calls = _reach_after_the_rejudge(env, monkeypatch, journal=journal)
-    with pytest.raises(_Reached):
+    calls = _reach_after_the_rejudge(env, monkeypatch, journal={
+        "approval_id": approval_id + 1, "op_id": 7, "phase": "recorded", "name": "cand",
+        "switch_required": 1, "old_kind": "absent", "old_target": None, "new_target": "x"})
+    with pytest.raises(switch.UnresolvedJournalError):
         _approve(env, approval_id)
     assert calls["rejudge"] == []
 
@@ -717,21 +823,81 @@ def test_the_rewritten_payload_only_lands_on_a_pending_row(env):
     assert _payload(env.conn, approval_id) == payload
 
 
-def test_approve_does_not_refuse_a_monotone_twin_either(env):
-    env.install({"cand": fakes.ratio, "twin": fakes.affine_of_ratio})
-    settings = env.settings
-    approval_id = env.submit("cand", settings=settings)
+def test_a_known_pair_from_the_submission_does_not_stop(env):
     env.deploy("twin", "b")
-    env.install({"cand": fakes.ratio, "twin": fakes.affine_of_ratio})
-    switch.approve_candidate(
-        env.conn, approval_id, decided_by="alice", now=NOW,
-        plugins_root=env.plugins, settings=settings)
-    assert _row_status(env, approval_id) == "approved"
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    approval_id = env.submit("cand")
+    assert _payload(env.conn, approval_id)["similar_to"][0]["kind"] == "duplicate"
+    assert _approve_shown(env, approval_id).outcome == "deployed"
+    assert "rejudge_findings" not in _payload(env.conn, approval_id)
+
+
+def test_every_partner_is_recorded_beyond_the_three_that_are_listed(env):
+    names = ["twin_a", "twin_b", "twin_c", "twin_d", "twin_e"]
+    outputs = {"cand": fakes.ratio, **{name: fakes.ratio for name in names}}
+    env.install(outputs)
+    approval_id = env.submit("cand")
+    for index, name in enumerate(names):
+        env.deploy(name, "bcdef"[index])
+    env.install(outputs)
+    _assert_stopped(env, _approve_shown(env, approval_id), approval_id)
+    payload = _payload(env.conn, approval_id)
+    assert sorted(row["name"] for row in payload["rejudge_findings"]) == names
+    assert len(payload["similar_to"]) == 3
+    assert _approve_shown(env, approval_id).outcome == "deployed"
+
+
+def test_a_similar_partner_that_becomes_a_duplicate_stops(env):
+    env.deploy("twin", "b")
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    approval_id = env.submit("cand")
+    payload = _payload(env.conn, approval_id)
+    payload["similar_to"] = [{"name": "twin", "column": "value", "kind": "similar"}]
+    env.conn.execute("UPDATE approval_requests SET payload_json=? WHERE id=?",
+                     (json.dumps(payload), approval_id))
+    env.conn.commit()
+    _assert_stopped(env, _approve_shown(env, approval_id), approval_id)
+
+
+def test_a_change_of_the_unjudged_partner_stops_again_and_keeps_the_old_pairs(env):
+    env.install({"cand": fakes.ratio, "one": fakes.sparse, "two": fakes.sparse})
+    approval_id = env.submit("cand")
+    env.deploy("one", "b")
+    env.install({"cand": fakes.ratio, "one": fakes.sparse}, fail_names=frozenset({"one"}))
+    _assert_stopped(env, _approve_shown(env, approval_id), approval_id)
+    env.deployed.clear()
+    env.deploy("two", "c")
+    env.install({"cand": fakes.ratio, "two": fakes.sparse}, fail_names=frozenset({"two"}))
+    _assert_stopped(env, _approve_shown(env, approval_id), approval_id)
+    assert _payload(env.conn, approval_id)["rejudge_findings"] == [
+        {"name": "one", "kind": "unjudged"}, {"name": "two", "kind": "unjudged"}]
+    assert _approve_shown(env, approval_id).outcome == "deployed"
+
+
+def test_an_unjudged_partner_that_turns_out_to_be_a_duplicate_stops(env):
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    approval_id = env.submit("cand")
+    env.deploy("twin", "b")
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio}, fail_names=frozenset({"twin"}))
+    _assert_stopped(env, _approve_shown(env, approval_id), approval_id)
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    _assert_stopped(env, _approve_shown(env, approval_id), approval_id)
+    assert _payload(env.conn, approval_id)["rejudge_findings"] == [
+        {"name": "twin", "kind": "unjudged"}, {"name": "twin", "kind": "duplicate"}]
+    assert _approve_shown(env, approval_id).outcome == "deployed"
+
+
+def test_the_retry_entrance_stops_the_same_way(env):
+    approval_id, settings = _submit_then_deploy_a_twin(env)
+    outcome = switch.retry_approval(
+        env.conn, approval_id, decided_by="alice", now=NOW, plugins_root=env.plugins,
+        settings=settings)
+    _assert_stopped(env, outcome, approval_id)
 
 
 # --- approve 再判定: 世代違い・由来・書込みの確認 ---------------------------------------
 
-def test_approve_does_not_rejudge_a_payload_of_another_fixture_generation(
+def test_a_payload_of_another_fixture_generation_is_an_unjudged_candidate(
         env, monkeypatch):
     approval_id, settings = _submit_then_deploy_a_twin(env)
     payload = _payload(env.conn, approval_id)
@@ -753,11 +919,10 @@ def test_approve_does_not_rejudge_a_payload_of_another_fixture_generation(
         return real(*a, **k)
 
     monkeypatch.setattr(indicator_pipeline.cache, "get_or_build", spy)
-    before = env.conn.total_changes
-    assert switch._rejudge_indicator_at_approval(
-        env.conn, approval_id, payload, settings=settings,
-        plugins_root=env.plugins) == payload
-    assert built == [] and env.conn.total_changes == before
+    updated = switch._rejudge_indicator_at_approval(
+        env.conn, approval_id, payload, settings=settings, plugins_root=env.plugins)
+    assert updated["rejudge_findings"] == [{"name": None, "kind": "unjudged"}]
+    assert built == []
 
 
 def test_approve_of_a_blessed_candidate_warns_and_never_refuses(env):

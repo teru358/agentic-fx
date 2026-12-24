@@ -605,9 +605,14 @@ def test_rejudge_ignores_a_payload_missing_a_reference(tmp_path, monkeypatch):
     assert _rejudge(tmp_path, payload, deployed, mode="enforce") is None
 
 
+def _assert_candidate_unjudged(result):
+    assert result.findings == ({"name": None, "kind": "unjudged"},)
+    assert (result.warnings, result.similar_to, result.changed) == ((), (), False)
+
+
 @pytest.mark.parametrize("exc", [cache.IndicatorCacheError("e"), OSError("o"),
                                  ValueError("v")])
-def test_rejudge_ignores_a_candidate_whose_cache_cannot_be_read(
+def test_rejudge_reports_an_unjudged_candidate_whose_cache_cannot_be_read(
         tmp_path, monkeypatch, exc):
     payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.ratio)
 
@@ -615,11 +620,11 @@ def test_rejudge_ignores_a_candidate_whose_cache_cannot_be_read(
         raise exc
 
     monkeypatch.setattr(pipeline.cache, "read", broken)
-    assert _rejudge(tmp_path, payload, deployed, mode="enforce") is None
+    _assert_candidate_unjudged(_rejudge(tmp_path, payload, deployed, mode="enforce"))
 
 
 @pytest.mark.parametrize("exc", [ValueError("v"), KeyError("k")])
-def test_rejudge_ignores_a_payload_whose_fixture_cannot_be_rebuilt(
+def test_rejudge_reports_an_unjudged_candidate_whose_fixture_cannot_be_rebuilt(
         tmp_path, monkeypatch, exc):
     payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.ratio)
 
@@ -627,7 +632,7 @@ def test_rejudge_ignores_a_payload_whose_fixture_cannot_be_rebuilt(
         raise exc
 
     monkeypatch.setattr(pipeline, "canonical_bars", broken)
-    assert _rejudge(tmp_path, payload, deployed, mode="enforce") is None
+    _assert_candidate_unjudged(_rejudge(tmp_path, payload, deployed, mode="enforce"))
 
 
 @pytest.mark.parametrize("mode", ["warn", "enforce"])
@@ -839,7 +844,7 @@ def test_an_environment_failure_of_a_deployed_indicator_is_a_warning_in_the_loop
     assert report.ok and report.warnings == ("duplicate_unavailable",)
 
 
-def test_rejudge_skips_a_payload_of_another_fixture_generation(tmp_path, monkeypatch):
+def test_rejudge_reports_an_unjudged_candidate_of_another_fixture_generation(tmp_path, monkeypatch):
     payload, deployed = _twin_setup(tmp_path, monkeypatch, fakes.ratio)
     old_key = cache.CacheKey("c" * 64, payload["fixture_data_hash"], "1h")
     entry = cache.read(tmp_path / "data", old_key)
@@ -855,7 +860,7 @@ def test_rejudge_skips_a_payload_of_another_fixture_generation(tmp_path, monkeyp
         return real(*a, **k)
 
     monkeypatch.setattr(pipeline.cache, "get_or_build", spy)
-    assert _rejudge(tmp_path, payload, deployed, mode="enforce") is None
+    _assert_candidate_unjudged(_rejudge(tmp_path, payload, deployed, mode="enforce"))
     assert built == []
 
 
