@@ -285,6 +285,8 @@ class GateOutcome:
     history_guard: "dict | None" = None
     # 履歴検査が決めた評価時点 (実時刻とは別)。検査に到達する前の結果は None。
     eval_now: "datetime | None" = None
+    # 評価が履歴を読む間に固定した世代。履歴を読まない経路は None。
+    history_epoch: str | None = None
 
 
 # precheck 2026-08-22 wave2: T11-B-11d
@@ -390,7 +392,8 @@ def run_kind_gate(conn: sqlite3.Connection, meta: PluginMeta, *,
                     reason if verdict_kind == "reference_history_missing" else ""),
                 gate_rows=rows,
                 resolved=resolved, cpu_samples=cpu_samples,
-                eval_now=verdict.eval_now if verdict is not None else None)
+                eval_now=verdict.eval_now if verdict is not None else None,
+                history_epoch=verdict.history_epoch if verdict is not None else None)
         if verdict.floor_reason:
             return GateOutcome(
                 metrics=verdict.candidate_metrics or {}, evaluable=True,
@@ -398,12 +401,13 @@ def run_kind_gate(conn: sqlite3.Connection, meta: PluginMeta, *,
                 floor_warning=verdict.floor_reason,
                 floor_detail=verdict.floor_detail, gate_rows=rows,
                 resolved=resolved, cpu_samples=cpu_samples,
-                history_guard=verdict.history_guard, eval_now=verdict.eval_now)
+                history_guard=verdict.history_guard, eval_now=verdict.eval_now,
+                history_epoch=verdict.history_epoch)
         return GateOutcome(
             metrics=verdict.candidate_metrics or {}, evaluable=verdict.evaluable,
             verdict_kind="ok", gate_rows=rows, resolved=resolved,
             cpu_samples=cpu_samples, history_guard=verdict.history_guard,
-            eval_now=verdict.eval_now)
+            eval_now=verdict.eval_now, history_epoch=verdict.history_epoch)
     metrics, evaluable = _validate_kind(
         conn, meta, settings=settings, now=now, sandbox_run=sandbox_run,
         run_in_sample_fn=run_in_sample_fn,

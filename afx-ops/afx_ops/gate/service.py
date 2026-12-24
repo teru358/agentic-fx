@@ -257,6 +257,14 @@ class GateService:
             self._replace(state, claimed)
             return GateResult("Confirm this decision.", confirm_view=confirm_view(claimed))
 
+    def release_claim(self, approval_id: int) -> None:
+        """確認を出せなかった claim を解き、すぐに押し直せるようにする。"""
+        with self._lock:
+            state = self._read_state()
+            record = state.record(approval_id)
+            if record is not None and record.state == "claimed" and record.confirm_message_id is None:
+                self._replace(state, record.fresh())
+
     def settle(self, approval_id: int) -> bool:
         """daemon が pending でないと答えた承認の record を終端にする (in_flight は再照合に任せる)。"""
         with self._lock:

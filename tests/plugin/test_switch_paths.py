@@ -21,6 +21,9 @@ from agentic_fx.store import plugin_switch_journal as journal_store
 from tests.fixtures.wiring_envs import (
     SETTINGS_FIXTURE as SETTINGS, switch_env as _switch_env,
 )
+from tests.fixtures.bless_terminal import bless_terminal  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("bless_terminal")
 
 NOW = datetime(2026, 8, 20, 3, 0, tzinfo=timezone.utc)
 

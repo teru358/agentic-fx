@@ -619,3 +619,28 @@ def test_a_first_page_without_unreadable_events_logs_nothing(fresh_dir):
     rc, err = _run(fresh_dir, FakeClient([{"events": [_event(1), _event(2)], "high_watermark": 2}]),
                    FakeSend())
     assert (rc, err) == (0, "")
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+def test_a_transient_refusal_of_the_events_is_read_again(state_dir, status):
+    client = FakeClient([Reply(status, None, "busy"),
+                         {"events": [_event(1)], "high_watermark": 1}])
+    send, sleeps = FakeSend(), []
+    rc, err = _run(state_dir, client, send, sleeps=sleeps)
+    assert rc == 0 and send.ids == [1] and sleeps == [retry_delays()[0]]
+    assert "events_unavailable" in err
+
+
+def test_the_events_wait_honours_retry_after_and_gives_up(state_dir):
+    client = FakeClient([Reply(503, None, "busy", 30)] * MAX_ATTEMPTS)
+    send, sleeps = FakeSend(), []
+    rc, err = _run(state_dir, client, send, sleeps=sleeps)
+    assert rc == runtime.RC_NOTIFY_FAILED and "afx-ops: retry_exhausted" in err
+    assert len(client.calls) == MAX_ATTEMPTS and sleeps[0] == 30 and send.ids == []
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 302])
+def test_a_permanent_refusal_of_the_events_stops_at_once(state_dir, status):
+    client = FakeClient([Reply(status, None, "no")])
+    rc, err = _run(state_dir, client, FakeSend())
+    assert rc == runtime.RC_NOTIFY_FAILED and "events_invalid" in err and len(client.calls) == 1

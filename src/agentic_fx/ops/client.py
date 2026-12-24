@@ -17,6 +17,7 @@ import errno
 import os
 import re
 import select
+import termios
 import shlex
 import socket
 import stat
@@ -43,7 +44,7 @@ from agentic_fx.core.econ_window import FRESHNESS_UNKNOWN, FRESHNESS_VALUES
 from agentic_fx.datafeed.reference_status import REFERENCE_STATES
 from agentic_fx.loops.econ_signal_report import format_econ_lines
 from agentic_fx.loops import approval_facts
-from agentic_fx.ops import evaluated_until_view, reevaluation_view
+from agentic_fx.ops import approval_warnings, evaluated_until_view, reevaluation_view
 from agentic_fx.plugin import base_identity, history_reasons
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.cli_surface import CTL_BANNER_HINT, render_ctl_help, render_ctl_usage_error, render_daily_help
@@ -585,11 +586,22 @@ class Terminal:
         while view:
             view = view[os.write(self._fd, view):]
 
-    def ask(self, prompt: str, *, exact: bool = False) -> str | None:
-        """1 行を読む。exact なら末尾の改行だけを除き、空白・タブはそのまま返す。"""
+    def discard_input(self) -> None:
+        """問いを出す前に打たれた入力を捨てる。"""
+        termios.tcflush(self._fd, termios.TCIFLUSH)
+
+    def ask(self, prompt: str, *, exact: bool = False,
+            timeout: float | None = None) -> str | None:
+        """1 行を読む。exact なら末尾の改行だけを除き、空白・タブはそのまま返す。
+        `timeout` 秒で 1 行が揃わなければ None (入力なしと同じ扱い)。"""
         os.write(self._fd, prompt.encode())
+        deadline = None if timeout is None else time.monotonic() + timeout
         data = b""
         while not data.endswith(b"\n"):
+            if deadline is not None:
+                left = max(0.0, deadline - time.monotonic())
+                if not select.select([self._fd], [], [], left)[0]:
+                    return None
             chunk = os.read(self._fd, 1)
             if not chunk:
                 return None
@@ -1096,6 +1108,8 @@ def format_approval_detail(data: dict) -> str:
     from agentic_fx.commands import Commands
     lines = [f"approval #{_ident(data.get('id'))} kind={display_text(data.get('kind'))} "
              f"status={display_text(data.get('status'))}"]
+    warnings = approval_warnings.lines(data.get("warnings", []))
+    lines += warnings
     lines += reevaluation_view.lines(data.get("reevaluation"), lambda value: _when(value, tz))
     lines += evaluated_until_view.lines(data.get("evaluated_until"), lambda value: _when(value, tz))
     lines += Commands._metrics_lines("in_sample", data.get("in_sample"))
@@ -1104,6 +1118,9 @@ def format_approval_detail(data: dict) -> str:
                                                  data.get("baseline_hash_warning"))
     lines += base_view.lines(data.get("base_check"))
     gate = data.get("gate_lines")
+    if isinstance(gate, list):
+        # 警告として上に出した行は繰り返さない
+        gate = [line for line in gate if line not in warnings]
     if isinstance(gate, list):
         lines += [_safe_text(line, approval_facts.CLAIM_DISPLAY_LIMIT)
                   for line in gate if isinstance(line, str)]

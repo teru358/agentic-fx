@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from agentic_fx._safe_error import safe_error_text
+from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.activity import ActivityLog
 from agentic_fx.backtest.analysis import coverage_report, corr_matrix
 from agentic_fx.backtest.dataset import UNCONFIGURED_SOURCE, HistoryDataset
@@ -59,6 +60,7 @@ from agentic_fx.plugin.resolve import (
 )
 from agentic_fx.service import ensure_initialized
 from agentic_fx.store import backtest_runs, history_import, ohlcv
+from agentic_fx.ops import approval_warnings
 from agentic_fx.store.db import connect, connect_existing_rw, connect_observer_readonly, init_db
 from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
 from agentic_fx.tools import plugin_loader as tools_plugin_loader
@@ -931,6 +933,21 @@ def _plugin_submit(conn, settings, args: argparse.Namespace, root: Path) -> int:
     return 1
 
 
+# 確認の入力を待つ上限。待つ間は plugin の lock を持つので、置き去りの端末で止め続けない
+_BLESS_CONFIRM_TIMEOUT_SEC = 300.0
+
+
+def _open_terminal():
+    """stdin と /dev/tty の両方が端末のときだけ確認口を返す。"""
+    from agentic_fx.ops.client import Terminal
+    return Terminal.open(sys.stdin)
+
+
+_BLESS_NO_TERMINAL = (
+    "エラー: afx plugin bless は端末からの確認が要ります。stdin と /dev/tty の両方が"
+    "端末のときだけ実行できます (承認も配備もしていません)")
+
+
 def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
     # 裁定3: --from _human 無しは常に拒否 (materialize を案内)。
     # 検収 m9 是正: 他の全エラーと同じく stderr へ (旧稿は stdout へ print
@@ -941,6 +958,12 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
     plugins_dir = root / "plugins"
     human_dir = plugins_dir / "_human" / args.name
     activity = ActivityLog(root / "logs" / "activity.log")
+    # 端末が無ければ評価を回さずに止める (確認を省く指定は無い)
+    terminal = _open_terminal()
+    if terminal is None:
+        print(_BLESS_NO_TERMINAL, file=sys.stderr)
+        return 1
+    floor: list[str] = []
 
     # [profitability-floor] T1 Step 1-5 (2026-09-13、codex I5):
     # `bless_candidate` は収益性フロア不合格でも `int` を返す (警告のみ)。
@@ -953,16 +976,28 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
         # holdout 条件も文言に含める (CR1: 人間は遮断 8 の対象外)。
         g = settings.improve.gate
         condition = strategy_gate.floor_rule_text(g, audience="human")
-        print(
-            f"警告: この候補は収益性フロア ({condition}) "
-            "を満たしません。人間裁定で承認申請を作成しました。詳細は "
-            "`afx ctl approval show <id>`", file=sys.stderr)
+        floor.append(f"警告: この候補は収益性フロア ({condition}) を満たしません: "
+                     f"{display_text(detail, 300)}\n")
+
+    def _confirm(warnings: list) -> bool:
+        for text in floor:
+            terminal.show(text)
+        # 床の警告は条件つきの文を上で出すので、ここではほかの警告を出す
+        for text in approval_warnings.lines(
+                [w for w in warnings if w["code"] != approval_warnings.FLOOR_FAILED]):
+            terminal.show(text + "\n")
+        # 評価を待つ間に打たれた入力は、警告を見た後の答えではない
+        terminal.discard_input()
+        answer = terminal.ask(
+            f"承認して配備するには plugin 名 ({args.name}) をもう一度入力してください: ",
+            exact=True, timeout=_BLESS_CONFIRM_TIMEOUT_SEC)
+        return answer == args.name
 
     try:
         approval_id = plugin_switch.bless_candidate(
             conn, name=args.name, human_dir=human_dir, settings=settings,
             now=datetime.now(timezone.utc), decided_by="human_cli",
-            on_floor_warning=_warn, activity=activity)
+            on_floor_warning=_warn, activity=activity, confirm=_confirm)
     except plugin_switch.OpenDeployOpError as e:
         print(f"エラー: {e}\n{_OPEN_DEPLOY_OP_RECOVERY_HINT}", file=sys.stderr)
         return 1
@@ -983,8 +1018,22 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
         print(f"エラー: {e}\n{_HASH_MISMATCH_RECOVERY_HINT}", file=sys.stderr)
         return 1
     except (ValueError, plugin_sandbox.SandboxError) as e:
-        print(f"エラー: {e}", file=sys.stderr)
+        if str(e) == "not_confirmed":
+            print("取り消しました (承認も配備もしていません)", file=sys.stderr)
+        elif str(e) == "candidate_changed":
+            print("エラー: candidate_changed: 評価の後に候補・依存・配備・評価の条件が変わりました。"
+                  "承認も配備もしていません。もう一度実行してください", file=sys.stderr)
+        else:
+            print(f"エラー: {e}", file=sys.stderr)
         return 1
+    finally:
+        terminal.close()
+    if floor:
+        condition = strategy_gate.floor_rule_text(settings.improve.gate, audience="human")
+        print(
+            f"警告: この候補は収益性フロア ({condition}) "
+            "を満たしません。人間裁定で承認申請を作成しました。詳細は "
+            "`afx ctl approval show <id>`", file=sys.stderr)
     print(f"approval id={approval_id}")
     return 0
 
@@ -1156,6 +1205,14 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
             settings = None
         return plugin_deploy_cli.plugin_list(
             root, kind=args.kind, settings=settings, unused=args.unused)
+    if (args.command == "plugin" and args.plugin_command == "bless"
+            and getattr(args, "from_kind", None) == "_human"):
+        # 端末が無ければ、DB の初期化を含めて何もせずに止める
+        probe = _open_terminal()
+        if probe is None:
+            print(_BLESS_NO_TERMINAL, file=sys.stderr)
+            return 1
+        probe.close()
     if not read_only_view:
         ensure_initialized(root)
     # 設定の検証は環境を変えないので、.env はこの CLI の入口で明示的に読む。

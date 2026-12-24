@@ -14,7 +14,7 @@ import sqlite3
 import stat
 import time
 from dataclasses import dataclass, replace as dataclass_replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -1644,6 +1644,7 @@ def submit_candidate(
     with _plugin_locks(plugins_root, _dependency_names(candidate_dir, name)):
         # 土台は提出時の live。読めない形なら gate に進まず拒否する。
         base = base_identity.base_of_live(plugins_root, name)
+        epoch_before = history_epoch(conn)
         meta, content_hash, artifact_hash, outcome = _run_full_gate(
             conn, candidate_dir, name=name, settings=settings, now=now,
             floor_mode="enforce", plugins_root=plugins_root, activity=activity)
@@ -1662,7 +1663,8 @@ def submit_candidate(
                               if meta.kind == "strategy" else None),
             "eval_timeframe": (strategy_gate._eval_timeframe(meta.timeframe)
                               if meta.kind == "strategy" else None),
-            **({"history_epoch": history_epoch(conn)} if meta.kind == "strategy" else {}),
+            **({"history_epoch": outcome.history_epoch or epoch_before}
+               if meta.kind == "strategy" else {}),
             **({"replay_rules": REPLAY_RULES} if meta.kind == "strategy" else {}),
             **({"history_guard": outcome.history_guard} if meta.kind == "strategy" else {}),
             "live_source": settings.datafeed.primary,
@@ -2813,7 +2815,8 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
 
 def process_expired_approvals(conn: sqlite3.Connection, *, plugins_root: Path,
                               now: datetime,
-                              activity: "ActivityLog | None" = None) -> None:
+                              activity: "ActivityLog | None" = None,
+                              wait: bool = True) -> None:
     """裁定 1 (統合裁定 R-i8) の意味論を実装する (プラン10 Task11g、11f の
     service.py 起動時 reconcile 配線が本関数の存在に依存するため実装を前倒し
     — 最終報告の「逸脱」に明記):
@@ -2825,6 +2828,8 @@ def process_expired_approvals(conn: sqlite3.Connection, *, plugins_root: Path,
       `apply_decision(status="expired")` を呼ぶ。未完ジャーナルがある行は
       スキップし、次回の呼び出し (または起動時 reconcile 後の再試行) に
       委ねる。
+    - ``wait=False`` は lock を待たず、取れない行を次の回に残す。評価は lock を
+      何分も持つので、資金保護と同じ thread から呼ぶときに使う。
     """
     # ① 非 plugin kind は従来どおり一括で直接 expired 化 (flock 不要)
     approvals_store.expire_due(conn, now=now, exclude_kinds=("plugin",))
@@ -2859,25 +2864,62 @@ def process_expired_approvals(conn: sqlite3.Connection, *, plugins_root: Path,
                     f"approval_id={row['id']}: plugin payload の name が "
                     "不正で、配備操作なしに expired にした")
             continue
-        with _plugin_lock(plugins_root, name):
-            if journal_store.get_open_by_name(conn, name) is not None:  # B-2: 現物名
-                # 未完ジャーナルあり → 今回はスキップ、次回再試行
-                continue
-            # 他プロセスが flock 待ちの間に既に決定済みかもしれない
-            # (二重呼び出し・並行 approve など) — 再確認してから決定する
-            current = conn.execute(
-                "SELECT status, expires_at FROM approval_requests WHERE id=?",
-                (row["id"],)).fetchone()
-            if current is None or current["status"] != "pending":
-                continue
-            if current["expires_at"] is None or current["expires_at"] >= now.isoformat():
-                continue  # 期限が (並行更新等で) もはや到来していない
-            approvals_store.apply_decision(
-                conn, row["id"], status="expired", decided_by="system",
-                now=now, reason="expired", commit=True)
-            # I1 是正: 終端決定 (expired) の tx 直後に staging 候補を
-            # 削除する (§5.1 手順 3)。
-            _drop_staging_candidate(plugins_root, payload, activity=activity)
+        try:
+            with _plugin_lock(plugins_root, name,
+                              deadline=None if wait else time.monotonic()):
+                if journal_store.get_open_by_name(conn, name) is not None:  # B-2: 現物名
+                    # 未完ジャーナルあり → 今回はスキップ、次回再試行
+                    continue
+                # 他プロセスが flock 待ちの間に既に決定済みかもしれない
+                # (二重呼び出し・並行 approve など) — 再確認してから決定する
+                current = conn.execute(
+                    "SELECT status, expires_at FROM approval_requests WHERE id=?",
+                    (row["id"],)).fetchone()
+                if current is None or current["status"] != "pending":
+                    continue
+                if current["expires_at"] is None or current["expires_at"] >= now.isoformat():
+                    continue  # 期限が (並行更新等で) もはや到来していない
+                approvals_store.apply_decision(
+                    conn, row["id"], status="expired", decided_by="system",
+                    now=now, reason="expired", commit=True)
+                # I1 是正: 終端決定 (expired) の tx 直後に staging 候補を
+                # 削除する (§5.1 手順 3)。
+                _drop_staging_candidate(plugins_root, payload, activity=activity)
+        except PluginBusyError:
+            continue
+
+
+def _live_state(plugins_root: Path, name: str) -> tuple:
+    live = plugins_root / name
+    try:
+        if live.is_symlink():
+            return ("symlink", os.readlink(live), loader.content_hash(live))
+        if live.exists():
+            return ("plain", None, loader.content_hash(live))
+    except OSError:
+        return ("unreadable", None, None)
+    return ("absent", None, None)
+
+
+def _bless_state(conn: sqlite3.Connection, plugins_root: Path, human_dir: Path,
+                 name: str, lock_names: list[str]) -> tuple:
+    """評価の前提になる候補・依存・配備の今の形 (lock の内側で呼ぶ)。"""
+    deployed = []
+    for dep in lock_names:
+        live = _live_state(plugins_root, dep)
+        decision = (approvals_store.latest_decision_for_identity(conn, dep, live[2])
+                    if live[2] is not None else None)
+        deployed.append((
+            dep, live, tuple(deploy_generation(conn, dep)),
+            None if decision is None else (decision["id"], decision["status"])))
+    return (loader.content_hash(human_dir), hashes_of(human_dir)[1],
+            tuple(sorted(set(_dependency_names(human_dir, name)))), tuple(deployed))
+
+
+def _all_deploy_generation(conn: sqlite3.Connection) -> tuple:
+    """指標の検査は配備済みの指標の全部と比べるので、どの plugin の配備が動いても古くなる。"""
+    return tuple(conn.execute(f"SELECT MAX(op_id) FROM {table}").fetchone()[0]  # noqa: S608
+                 for table in ("plugin_switch_journal", "plugin_deploy_ops"))
 
 
 def bless_candidate(
@@ -2885,6 +2927,7 @@ def bless_candidate(
     settings, now: datetime, decided_by: str,
     on_floor_warning: "Callable[[str, str], None] | None" = None,
     activity: "ActivityLog | None" = None,
+    confirm: "Callable[[list[dict]], bool] | None" = None,
 ) -> int:
     """P3 (bless --from _human) の入口。live の形で二分:
     absent/symlink なら 1 tx で pending+証跡+preparing ジャーナル → 版/git/
@@ -2898,7 +2941,13 @@ def bless_candidate(
     通る、pin F6-7)。警告は `on_floor_warning(label, detail)` コールバック
     (`None` なら何もしない) と `activity` (`bless_floor_warning`) の
     2 経路 + payload の `floor_warning`/`floor_detail`/
-    `profitability_floor` (永続側) で伝える。"""
+    `profitability_floor` (永続側) で伝える。
+
+    `confirm` は評価の後、承認の警告の一覧を受けて 1 回呼ぶ。呼ぶ間は lock も
+    transaction も持たない。偽なら承認も配備もせず `ValueError("not_confirmed")`。
+    待つ間に候補・依存・配備・評価の条件が変われば、書き込みの transaction の中の
+    照合で `candidate_changed`。None (初期設定の導線) なら確認せず、lock を持ったまま
+    書き込む。"""
     plugins_root = human_dir.parent.parent  # human_dir = plugins/_human/<name>
 
     approvals_store.expire_due(conn, now, commit=True)  # 0a
@@ -2927,26 +2976,18 @@ def bless_candidate(
                 f"bless — resolve it first (reconcile or approval retry)")
         _reject_open_deploy_ops(conn, set(pre_deps), operation="bless")
 
+        generation_before = _all_deploy_generation(conn)
+        epoch_before = history_epoch(conn)
+
         meta, content_hash, artifact_hash, outcome = _run_full_gate(
             conn, human_dir, name=name, settings=settings, now=now,
             floor_mode="warn", plugins_root=plugins_root)
 
-        if outcome.floor_warning:
-            if on_floor_warning is not None:
-                on_floor_warning(outcome.floor_warning, outcome.floor_detail)
-            if activity is not None:
-                activity.write(
-                    Category.APPROVAL, "bless_floor_warning",
-                    f"name={name} unprofitable")
-
-        live = plugins_root / name
-        if live.is_symlink():
-            old_kind, old_target = "symlink", os.readlink(live)
-        elif live.exists():
-            old_kind, old_target = "plain", None
-        else:
-            old_kind, old_target = "absent", None
-
+        # 候補が揃っていることは gate が確かめる。名前の lock は持ったままなので配備は動かない
+        before = _bless_state(conn, plugins_root, human_dir, name, pre_deps)
+        if before[:2] != (content_hash, artifact_hash):
+            raise ValueError("candidate_changed")
+        epoch = outcome.history_epoch or epoch_before
         g = settings.improve.gate
         payload = {
             "name": name, "kind": meta.kind,
@@ -2961,7 +3002,7 @@ def bless_candidate(
                               if meta.kind == "strategy" else None),
             "eval_timeframe": (strategy_gate._eval_timeframe(meta.timeframe)
                               if meta.kind == "strategy" else None),
-            **({"history_epoch": history_epoch(conn)} if meta.kind == "strategy" else {}),
+            **({"history_epoch": epoch} if meta.kind == "strategy" else {}),
             **({"replay_rules": REPLAY_RULES} if meta.kind == "strategy" else {}),
             **({"history_guard": outcome.history_guard} if meta.kind == "strategy" else {}),
             "live_source": settings.datafeed.primary,
@@ -2977,66 +3018,134 @@ def bless_candidate(
         if meta.kind == "indicator":
             payload["gate_lane"] = "bless"
 
-        if old_kind == "plain":
-            # 3-B: ジャーナル無し、pending+証跡のみの 1 tx
+        def _conditions() -> tuple:
+            evidence = None
+            if meta.kind == "strategy":
+                check = _approval_evidence_check(payload, plugins_root)
+                evidence = (history_epoch(conn), check.ok, check.status)
+            return (evidence, _all_deploy_generation(conn)
+                    if meta.kind == "indicator" else None)
+
+        evidence, generation = _conditions()
+        # 世代は評価が固定した値と比べる (評価の後、ここまでの置換も拾う)
+        if evidence is not None:
+            evidence = (epoch, *evidence[1:])
+        if meta.kind == "indicator":
+            generation = generation_before
+        expected = (evidence, generation)
+
+        def _verify_unchanged() -> None:
+            """書き込みの transaction の中で呼ぶ。"""
+            journal = journal_store.get_open_by_name(conn, name)
+            if journal is not None:
+                raise UnresolvedJournalError(
+                    f"plugin {name!r}: an unresolved switch journal "
+                    f"(op_id={journal['op_id']}) blocks bless — resolve it first "
+                    "(reconcile or approval retry)")
+            _reject_open_deploy_ops(conn, set(pre_deps), operation="bless")
+            if (_bless_state(conn, plugins_root, human_dir, name, pre_deps) != before
+                    or _conditions() != expected):
+                raise ValueError("candidate_changed")
+
+        def _record_floor_warning() -> None:
+            if outcome.floor_warning and activity is not None:
+                activity.write(
+                    Category.APPROVAL, "bless_floor_warning",
+                    f"name={name} unprofitable")
+
+        def _write(written_at: datetime) -> int:
+            live = plugins_root / name
+            if live.is_symlink():
+                old_kind, old_target = "symlink", os.readlink(live)
+            elif live.exists():
+                old_kind, old_target = "plain", None
+            else:
+                old_kind, old_target = "absent", None
+
+            if old_kind == "plain":
+                # 3-B: ジャーナル無し、pending+証跡のみの 1 tx
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    _verify_unchanged()
+                    approval_id = approvals_store.create(
+                        conn, kind="plugin", payload=payload, now=written_at, commit=False)
+                    _write_gate_rows(conn, outcome.gate_rows, mission_outcome="approval")
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+                _record_floor_warning()
+                version_dir = version_store.create_version_dir(
+                    plugins_root, name, artifact_hash,
+                    plugin_py=(human_dir / "plugin.py").read_bytes(),
+                    config_yaml=(human_dir / "config.yaml").read_bytes(),
+                    test_plugin=(human_dir / "test_plugin.py").read_bytes(),
+                    op_identity=f"approval-{approval_id}")
+                history_git.record_version(
+                    plugins_root / ".history.git", name=name, artifact_hash=artifact_hash,
+                    content_hash=content_hash, approval_id=approval_id,
+                    version_dir=version_dir)
+                approvals_store.set_reason(
+                    conn, approval_id, "legacy_plain_present", commit=True)
+                return approval_id
+
+            # 3-A: absent/symlink — pending+証跡+preparing ジャーナルを 1 tx で
+            new_target = f".versions/{name}/{artifact_hash}"
+            switch_required = not (old_kind == "symlink" and old_target == new_target)
+
             conn.execute("BEGIN IMMEDIATE")
             try:
+                _verify_unchanged()
                 approval_id = approvals_store.create(
-                    conn, kind="plugin", payload=payload, now=now, commit=False)
+                    conn, kind="plugin", payload=payload, now=written_at, commit=False)
                 _write_gate_rows(conn, outcome.gate_rows, mission_outcome="approval")
+                op_id = begin_switch_journal(
+                    conn, kind="bless", approval_id=approval_id, name=name,
+                    old_kind=old_kind, old_target=old_target, new_target=new_target,
+                    switch_required=switch_required, actor=decided_by, now=written_at,
+                    commit=False)
                 conn.commit()
             except BaseException:
                 conn.rollback()
                 raise
-            version_dir = version_store.create_version_dir(
-                plugins_root, name, artifact_hash,
-                plugin_py=(human_dir / "plugin.py").read_bytes(),
-                config_yaml=(human_dir / "config.yaml").read_bytes(),
-                test_plugin=(human_dir / "test_plugin.py").read_bytes(),
-                op_identity=f"approval-{approval_id}")
-            history_git.record_version(
-                plugins_root / ".history.git", name=name, artifact_hash=artifact_hash,
-                content_hash=content_hash, approval_id=approval_id,
-                version_dir=version_dir)
-            approvals_store.set_reason(
-                conn, approval_id, "legacy_plain_present", commit=True)
+            _record_floor_warning()
+
+            if not _advance_to_decided(
+                    conn, approval_id, op_id=op_id, name=name, plugins_root=plugins_root,
+                    candidate_dir=human_dir, content_hash=content_hash,
+                    artifact_hash=artifact_hash, switch_required=switch_required,
+                    decided_by=decided_by, now=written_at):
+                # [switch-ops-hardening] T13 (設計書 §3.7.3): bless は自分の
+                # 未完行を閉じない (設計どおりの残余 — `_revert_one` の呼び出し
+                # 元を 6 箇所目に増やさない選択、§5 残余 5)。
+                # この分岐は switch_required=0 (recorded 止まり) の枝でのみ
+                # `_advance_to_decided` が False を返す — switch_live は呼ばれて
+                # いないので、文言に "after switch" (切替後) を含めない。
+                raise VersionHashMismatchError(
+                    f"plugin {name!r}: 版 dir の content_hash mismatch "
+                    f"(expected content_hash={content_hash} "
+                    f"artifact_hash={artifact_hash})")
             return approval_id
 
-        # 3-A: absent/symlink — pending+証跡+preparing ジャーナルを 1 tx で
-        new_target = f".versions/{name}/{artifact_hash}"
-        switch_required = not (old_kind == "symlink" and old_target == new_target)
+        def _show_floor_warning() -> None:
+            if outcome.floor_warning and on_floor_warning is not None:
+                on_floor_warning(outcome.floor_warning, outcome.floor_detail)
 
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            approval_id = approvals_store.create(
-                conn, kind="plugin", payload=payload, now=now, commit=False)
-            _write_gate_rows(conn, outcome.gate_rows, mission_outcome="approval")
-            op_id = begin_switch_journal(
-                conn, kind="bless", approval_id=approval_id, name=name,
-                old_kind=old_kind, old_target=old_target, new_target=new_target,
-                switch_required=switch_required, actor=decided_by, now=now,
-                commit=False)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
+        if confirm is None:
+            _show_floor_warning()
+            return _write(now)
 
-        if not _advance_to_decided(
-                conn, approval_id, op_id=op_id, name=name, plugins_root=plugins_root,
-                candidate_dir=human_dir, content_hash=content_hash,
-                artifact_hash=artifact_hash, switch_required=switch_required,
-                decided_by=decided_by, now=now):
-            # [switch-ops-hardening] T13 (設計書 §3.7.3): bless は自分の
-            # 未完行を閉じない (設計どおりの残余 — `_revert_one` の呼び出し
-            # 元を 6 箇所目に増やさない選択、§5 残余 5)。
-            # この分岐は switch_required=0 (recorded 止まり) の枝でのみ
-            # `_advance_to_decided` が False を返す — switch_live は呼ばれて
-            # いないので、文言に "after switch" (切替後) を含めない。
-            raise VersionHashMismatchError(
-                f"plugin {name!r}: 版 dir の content_hash mismatch "
-                f"(expected content_hash={content_hash} "
-                f"artifact_hash={artifact_hash})")
-        return approval_id
+    # ops は switch を読み込むので、ここで読み込む
+    from agentic_fx.ops import approval_warnings
+
+    # 確認の入力は人の速さなので、lock を放して待つ
+    _show_floor_warning()
+    waited_from = time.monotonic()
+    if not confirm(approval_warnings.build(payload, {})):
+        raise ValueError("not_confirmed")
+    with _plugin_locks(plugins_root, pre_deps):
+        # 決定の時刻は、書き込む時点にする
+        return _write(now + timedelta(seconds=time.monotonic() - waited_from))
 
 
 # ============================================================

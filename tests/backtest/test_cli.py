@@ -30,6 +30,9 @@ from agentic_fx.entry import main
 from agentic_fx.store import backtest_runs as backtest_runs_real
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
+from tests.fixtures.bless_terminal import bless_terminal  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("bless_terminal")
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 

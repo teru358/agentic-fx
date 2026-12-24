@@ -18,6 +18,7 @@
    "daemon_unreachable",
    "delivery_stalled",
    "discord_unavailable",
+   "events_unavailable",
    "gateway_failed",
    "gateway_unhealthy",
    "poller_stalled"

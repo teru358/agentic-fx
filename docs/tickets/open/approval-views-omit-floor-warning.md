@@ -1,7 +1,7 @@
 ---
 id: approval-views-omit-floor-warning
 title: 床を割った評価の警告が承認の画面に出ない
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 不具合
 opened: 2026-12-23
@@ -10,7 +10,7 @@ related: [harness-operations]
 ---
 # [approval-views-omit-floor-warning] 床を割った評価の警告が承認の画面に出ない
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [harness-operations]
 
 - 2026-12-23: 起票。
 - 2026-12-24: 優先: 高、関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 承認の材料から警告が落ちる。ハーネスの推奨も同じ材料を読むので最初に直す
+- 2026-12-24: 状態: 実装中 — 承認詳細に warnings を足し、ctl・web・承認カードに出す

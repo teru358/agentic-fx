@@ -1,7 +1,7 @@
 ---
 id: bot-exits-on-transient-api-rejection
 title: daemon API の一時的な非 200 で bot が終了し再起動されない
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 不具合
 opened: 2026-12-07
@@ -10,7 +10,7 @@ related: [harness-operations]
 ---
 # [bot-exits-on-transient-api-rejection] daemon API の一時的な非 200 で bot が終了し再起動されない
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [harness-operations]
 
 - 2026-12-07: 起票。
 - 2026-12-24: 優先: 高、関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 呼ばれていない間の異常は通知だけが頼り。bot が止まったままになるのを先に直す
+- 2026-12-24: 状態: 実装中 — /events の一時的な非 200 は待って読み直し、続くときは events_unavailable (79) で終える

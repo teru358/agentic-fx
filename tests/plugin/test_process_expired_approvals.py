@@ -117,6 +117,33 @@ def test_process_expired_approvals_takes_plugin_flock_and_blocks_until_released(
     assert row["status"] == "expired"
 
 
+@pytest.mark.parametrize("held", ["sma.lock", ".deploy-population.guard"])
+def test_without_waiting_a_held_lock_only_defers_its_own_row(env, held):
+    """評価が lock を長く持っていても待たず、取れない行だけを次の回に残す。"""
+    import fcntl
+    _tmp, plugins_dir, conn = env
+    ids = {name: approvals_store.create(
+        conn, kind="plugin",
+        payload={"name": name, "content_hash": "h", "artifact_hash": "a",
+                 "candidate_origin": "staging", "candidate_path": f"plugins/_staging/1/{name}"},
+        now=PAST, expires_at=PAST) for name in ("sma", "rsi")}
+
+    def statuses():
+        return {name: conn.execute("SELECT status FROM approval_requests WHERE id=?",
+                                   (i,)).fetchone()["status"] for name, i in ids.items()}
+
+    path = plugins_dir / ".locks" / held
+    path.parent.mkdir(exist_ok=True)
+    with open(path, "a+") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        switch.process_expired_approvals(conn, plugins_root=plugins_dir, now=NOW, wait=False)
+        assert statuses() == {"sma": "pending",
+                              "rsi": "expired" if held == "sma.lock" else "pending"}
+
+    switch.process_expired_approvals(conn, plugins_root=plugins_dir, now=NOW, wait=False)
+    assert statuses() == {"sma": "expired", "rsi": "expired"}
+
+
 def test_expired_plugin_approval_deletes_staging_candidate_immediately(env):
     """codex 1 周目是正 I1 (verified-codex-round1.md): staging 候補は
     expired 化の tx 直後に削除される (§5.1 手順 3 の掃除所有表)。"""

@@ -10,6 +10,7 @@ from datetime import datetime
 from afx_ops import base_text, display_time, history_text, reevaluation_text
 from afx_ops.display_zone import zone_of
 from afx_ops.notify.payload import encode_event
+from afx_ops.warning_text import WARNINGS_UNREADABLE
 
 from afx_ops.metric_words import metric_items
 
@@ -57,6 +58,10 @@ REASON_TEXT = {
 }
 STATUS_LABELS = {"approved": "承認済み", "rejected": "却下", "expired": "失効", "invalidated": "無効"}
 OMITTED_NOTE = "…(一部省略)"
+# 承認の警告は落とさない段落。1 件の上限と合計の上限で、本文の上限に必ず収まる大きさにする
+WARNING_CHARS = 400
+WARNING_TOTAL_CHARS = 1300
+WARNINGS_MORE = "警告: ほかに {count} 件あります。web か `afx ctl` で確かめてから承認してください"
 
 _REMOVED = frozenset({"Cc", "Cf", "Cs"})
 # Discord の markdown と記法を無効化する単位。@ は後ろに空白を足し (mention 記法を成立させない)、
@@ -291,8 +296,30 @@ def _detail_parts(detail: object) -> tuple[dict | None, str | None]:
     return detail, None
 
 
-def _fallback(approval_id: int, code: str) -> str:
-    return f"承認 #{approval_id}\n{REASON_TEXT[code]}"
+def warning_lines(data: object) -> list[str]:
+    """daemon が作った `warnings` の表示行。壊れた形は「読めない」を出し、警告なしに見せない。"""
+    if type(data) is not dict or "warnings" not in data:
+        return []
+    view = data["warnings"]
+    if type(view) is not list:
+        return [escape_discord(WARNINGS_UNREADABLE)]
+    lines: list[str] = []
+    used = 0
+    for item in view:
+        text = item.get("text") if type(item) is dict else None
+        line = (cut_escaped(text, WARNING_CHARS)
+                if type(text) is str and text else escape_discord(WARNINGS_UNREADABLE))
+        used += len(line) + 1
+        if used > WARNING_TOTAL_CHARS:
+            break
+        lines.append(line)
+    if len(view) > len(lines):
+        lines.append(escape_discord(WARNINGS_MORE.format(count=len(view) - len(lines))))
+    return lines
+
+
+def _fallback(approval_id: int, code: str, data: object = None) -> str:
+    return "\n".join([f"承認 #{approval_id}", *warning_lines(data), REASON_TEXT[code]])
 
 
 def render_approval(record: ApprovalRecord, detail: object | None = None) -> str:
@@ -303,17 +330,20 @@ def render_approval(record: ApprovalRecord, detail: object | None = None) -> str
     """
     data, code = _detail_parts(detail)
     if code is not None:
-        return _fallback(record.approval_id, code)
+        return _fallback(record.approval_id, code, data)
     change = data["change"]
     reason = change.get("reason")
     if reason is not None and type(reason) is not str:
-        return _fallback(record.approval_id, "legacy_payload")
+        return _fallback(record.approval_id, "legacy_payload", data)
     if any(type(change.get(key)) is not str for key in ("kind", "classification")
            if change.get(key) is not None):
-        return _fallback(record.approval_id, "legacy_payload")
+        return _fallback(record.approval_id, "legacy_payload", data)
     expires = _moment(data.get("expires_at"), zone_of(data))
     reeval = reevaluation_text.is_reevaluation(data)
     parts = [(_heading(record.approval_id, change, reeval), 0)]
+    warnings = warning_lines(data)
+    if warnings:
+        parts.append(("\n".join(warnings), 0))
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))
@@ -474,15 +504,49 @@ def _data_feed_event_text(state: str, generation: object) -> str | None:
     return DATA_FEED_EVENT_TEXTS.get(state)
 
 
+# 決定の経路。`decided_by` は daemon が認証済みの主体から作った値
+_DECISION_ROUTES = {"api:ops-bot": "Discord", "api:ops-web-write": "web",
+                    "api:approver": "afx ctl", "shell": "対話シェル",
+                    "human_cli": "この機械の afx plugin の命令", "system_reconcile": "自動の収束"}
+_DEPLOY_ACTIONS = {"disabled": "の配備を停止しました", "rolled_back": "を前の版に戻しました",
+                   "retired": "の旧式の配置を退避しました"}
+
+
+def _route_suffix(event: dict) -> str:
+    """決定の通知にだけ足す経路。`decided_by` は webhook へ出さない payload には無いので event から読む。"""
+    fields = event["fields"]
+    if event["code"] == "approval_state_changed":
+        if fields.get("state") not in ("approved", "rejected"):
+            return ""
+    elif event["code"] != "plugin_deploy_changed":
+        return ""
+    decided_by = fields.get("decided_by")
+    route = _DECISION_ROUTES.get(decided_by) if type(decided_by) is str else None
+    return f" (経路: {route or '不明'})"
+
+
 def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
                          approval_id: int | None, *, integer_limit: int = 18) -> str:
     code = payload["code"]
+    if code == "plugin_deploy_changed":
+        action = _DEPLOY_ACTIONS.get(_event_value(payload.get("action")))
+        name = plugin_name_or_none(payload.get("plugin"))
+        if action is None or name is None:
+            return _generic_event(payload)
+        text = f"plugin {escape_discord(name)} {action}"
+        if payload.get("revoked") == 1:
+            text += " (版も失効)"
+        if _event_value(payload.get("state")) != "done":
+            text += "。操作は未完です。`afx plugin versions` で確かめてください"
+        return text + "。"
     if code == "approval_state_changed":
         approval, state = payload["ref"].split(":", 1)[1], _event_value(payload.get("state"))
         name = plugin_name_or_none(plugin_name)
         kind = {"strategy": "戦略", "indicator": "指標"}.get(
             _event_value(payload.get("plugin_kind")), "plugin")
         subject = f"承認 #{approval}" + (f" ({kind} {escape_discord(name)})" if name else "")
+        if _event_value(payload.get("decision_code")) == "revoke":
+            return f"{subject} の承認が取り消されました (版の失効)。"
         if _event_value(payload.get("candidate_origin")) == reevaluation_text.ORIGIN:
             text = _reevaluation_event_text(state, _event_value(payload.get("deploy_phase")), name,
                                             _event_value(payload.get("decision_code")))
@@ -532,6 +596,7 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
 
 OPS_EVENT_SPECS = {
     "approval_state_changed": (True, _event_text_for_code),
+    "plugin_deploy_changed": (True, _event_text_for_code),
     "job_state_changed": (lambda payload: payload.get("state") in {"failed", "cancelled", "shutdown"}, _event_text_for_code),
     "guard_state_changed": (True, _event_text_for_code),
     "service_health_changed": (True, _event_text_for_code),
@@ -606,6 +671,7 @@ def render_event(event: object, *, mention_role_id: int | None = None,
     text = _event_text(payload, plugin_name, approval_id)
     if len(text) > BODY_CHARS:
         text = _generic_event(payload)
+    text += _route_suffix(event)
     mentions: list[str] = []
     if type(mention_role_id) is int:
         mentions.append(f"<@&{mention_role_id}>")

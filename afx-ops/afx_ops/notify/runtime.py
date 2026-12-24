@@ -24,7 +24,7 @@ from typing import TextIO
 
 from afx_ops import improve_events
 from afx_ops.event_outcome import Post, SkipKnown, decide, is_improve, is_trade
-from afx_ops.events_page import parse_page, unreadable_notice
+from afx_ops.events_page import is_transient_refusal, parse_page, unreadable_notice
 from afx_ops.api_client import RC_UNREACHABLE, ApiError, NotifyClient, with_detail
 from afx_ops.isolation.startup import client_for
 from afx_ops.notify import transport
@@ -135,7 +135,7 @@ class _Loop:
             raise _Failure("notify_state_invalid") from None
 
     def _poll_once(self, client, target, dir_fd, state):
-        reply = client.events(after=state.cursor, limit=EVENTS_LIMIT)
+        reply = self._fetch(client, state.cursor)
         events, high, unreadable = _page(reply)
         saved_high = state.high_watermark
         # 保存済みの最大 watermark (cursor 以上) より後退した値は DB の巻き戻り等の異常。何も確定しない
@@ -183,6 +183,21 @@ class _Loop:
         if not (delivered or skipped) and state.high_watermark != saved_high:
             state = self._save(dir_fd, state)
         return state, len(events), delivered
+
+    def _fetch(self, client, cursor):
+        """一時的な拒否は配送と同じ規則で待って読み直す。"""
+        def attempt():
+            reply = client.events(after=cursor, limit=EVENTS_LIMIT)
+            if is_transient_refusal(reply):
+                raise RetryError("events_unavailable", retryable=True,
+                                 retry_after=getattr(reply, "retry_after", None))
+            return reply
+
+        try:
+            return retry(attempt, sleep=self._sleep, warning=self._warn,
+                         monotonic=self._monotonic, throttle=self._throttle)
+        except RetryError as exc:
+            raise _Failure(exc.reason) from None
 
     def _wants(self, payload: dict) -> bool:
         if is_improve(payload):

@@ -37,7 +37,7 @@ REASON_ROWS = [
     ("discord_rejected", 78),
     ("bot_state_unavailable", 79), ("discord_unavailable", 79), ("gateway_failed", 79),
     ("gateway_unhealthy", 79), ("delivery_stalled", 79), ("poller_stalled", 79),
-    ("bot_internal_error", 79),
+    ("bot_internal_error", 79), ("events_unavailable", 79),
 ]
 
 

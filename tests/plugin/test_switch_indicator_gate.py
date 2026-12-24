@@ -820,3 +820,34 @@ def test_approve_goes_on_when_a_deployed_indicator_itself_fails(env):
         settings=settings, plugins_root=env.plugins)
     assert "duplicate_unavailable" in updated["gate_warnings"]
     assert _payload(env.conn, approval_id) == updated
+
+
+@pytest.mark.parametrize("deployed_meanwhile", [False, True])
+def test_bless_of_an_indicator_rechecks_every_deployment_after_the_wait(env, deployed_meanwhile):
+    """指標は配備済みの全部と比べるので、依存でない plugin の配備でも古くなる。"""
+    env.install({"cand": fakes.ratio})
+    human = env.plugins / "_human" / "cand"
+    _write(human)
+
+    def confirm(warnings):
+        if deployed_meanwhile:
+            env.conn.execute(
+                "INSERT INTO plugin_deploy_ops(op_kind,name,from_kind,to_kind,from_target,"
+                "subject_content_hash,subject_artifact_hash,revoke,force,phase,"
+                "notify_attempted,actor,created_at,updated_at) VALUES ('disable_symlink',"
+                "'other','symlink','absent','x','h','a',0,0,'done',0,'human_cli',?,?)",
+                (NOW.isoformat(), NOW.isoformat()))
+            env.conn.commit()
+        return True
+
+    def bless():
+        return switch.bless_candidate(
+            env.conn, name="cand", human_dir=human, settings=env.settings, now=NOW,
+            decided_by="alice", confirm=confirm)
+
+    if deployed_meanwhile:
+        with pytest.raises(ValueError, match="candidate_changed"):
+            bless()
+        assert env.conn.execute("SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 0
+    else:
+        assert _payload(env.conn, bless())["kind"] == "indicator"

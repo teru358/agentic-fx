@@ -34,16 +34,18 @@ import discord
 
 from afx_ops import base_text, improve_events, reevaluation_text
 from afx_ops.event_outcome import SkipKnown, is_improve
-from afx_ops.events_page import parse_page, unreadable_notice
+from afx_ops.events_page import is_transient_refusal, parse_page, unreadable_notice
 from afx_ops.gate import reconcile as gate_reconcile
 from afx_ops.gate import state as gate_state
 from afx_ops.gate.reconcile import MessageMetadata
 from afx_ops.api_client import ApiError
 from afx_ops.gate.improve_render import mission_id_of, validate_improve_run
 from afx_ops.gate.render import footer as gate_footer
-from afx_ops.gate.render import plugin_name_or_none, primary_view, render_approval, render_terminal
+from afx_ops.gate.render import (plugin_name_or_none, primary_view, render_approval,
+                                  render_terminal, warning_lines)
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, StateError
+from afx_ops.warning_text import WARNINGS_NOT_FETCHED, unreadable as warnings_unreadable
 from afx_ops.notify.payload import PayloadError
 from afx_ops.gate.types import CustomIdError, GateResult, Interaction, SideEffect, decode_custom_id
 from afx_ops.bot.progress import ProgressTracker
@@ -67,6 +69,10 @@ REST_RETRY_MAX_SECONDS = 60.0
 THROTTLE_DEFAULT_SECONDS = 10.0
 THROTTLE_MAX_SECONDS = 300.0
 NAME_LOOKUP_TIMEOUT_SECONDS = 3.0
+# /events の一時的な拒否の読み直し。倍々の待ちで、合計が監視窓 (10 分) に届く前に一時の失敗で終える
+EVENTS_BACKOFF_SECONDS = 2.0
+EVENTS_BACKOFF_MAX_SECONDS = 60.0
+EVENTS_RETRY_LIMIT = 9
 # 利用者の操作一回に対する応答 (defer / followup) と、単発の後始末 edit の await の打切り
 RESPONSE_DEADLINE_SECONDS = 10.0
 # 改善通知の詳細取得は、接続から本文の読込までの合計をこの秒数で打ち切る
@@ -210,6 +216,9 @@ class BotAdapter:
         self._terminal_text: dict[int, str] = {}
         # approval_id → 次に正本へ問合せてよい時刻。429 / 503 の後だけ載る
         self._next_poll_at: dict[int, float] = {}
+        # /events が続けて拒否された回数と、次に読んでよい時刻
+        self._events_refused = 0
+        self._events_retry_at = 0.0
         # approval_id → 表示更新と出し直しを排他する lock (footer の世代と record の世代を揃える)
         self._display_locks: dict[int, asyncio.Lock] = {}
         self.failure: BotFailure | None = None
@@ -593,31 +602,36 @@ class BotAdapter:
                 self._absorb_throttle(result.decision.approval_id)
 
     def _with_base_warning(self, request: Interaction, result: GateResult) -> GateResult:
-        """Approve / Retry の確認文に、土台の警告を 1 行添える。
+        """Approve / Retry の確認文に、承認の警告と土台の警告を添える。
 
-        lock の外で詳細を取り直す。先送り中・取得失敗・形が不正・警告が要らない状態では
-        gate の確認文のまま (承認の安全は承認時の照合が持つ)。"""
+        lock の外で詳細を取り直す。警告を取れない (先送り中・取得失敗・形が不正・読めない) ときは
+        確認を出さず、claim を解いてやり直しを案内する。"""
         try:
             action, approval_id = decode_custom_id(request.custom_id)
         except CustomIdError:
             return result
         if action not in {"claim", "approve", "retry"} or result.confirm_view is None:
             return result
-        if not self._poll_due(approval_id):
-            return result
-        try:
-            reply = self.client.approval(approval_id)
-        except Exception:  # noqa: BLE001 — 確認文の補足が取れないときは何も足さない
-            return result
-        self._observe(approval_id, reply)
-        data = getattr(reply, "data", None)
-        status = getattr(reply, "status", 0)
-        if not (200 <= status < 300 and type(data) is dict):
-            return result
+        data, status = None, 0
+        if self._poll_due(approval_id):
+            try:
+                reply = self.client.approval(approval_id)
+            except Exception:  # noqa: BLE001 — 下で確認を出さない扱いにする
+                pass
+            else:
+                self._observe(approval_id, reply)
+                data = getattr(reply, "data", None)
+                status = getattr(reply, "status", 0)
+        if not (200 <= status < 300 and type(data) is dict) or warnings_unreadable(data):
+            self.gate.release_claim(approval_id)
+            return GateResult(WARNINGS_NOT_FETCHED)
+        lines = warning_lines(data)
         line = base_text.warning_line(data.get("base_check"))
-        if line is None:
+        if line is not None:
+            lines.append(line)
+        if not lines:
             return result
-        return GateResult(f"{result.text}\n{line}", result.effects, result.confirm_view,
+        return GateResult("\n".join([result.text, *lines]), result.effects, result.confirm_view,
                           result.decision)
 
     def _with_reject_warning(self, request: Interaction, result: GateResult) -> GateResult:
@@ -806,9 +820,26 @@ class BotAdapter:
         await self._run(lambda: self.gate.expire_due(int(self._now())))
         await self._sync_views()
 
+    def _events_refusal(self, reply) -> None:
+        self._events_refused += 1
+        if self._events_refused >= EVENTS_RETRY_LIMIT:
+            raise BotFailure("events_unavailable")
+        wait = EVENTS_BACKOFF_SECONDS * 2 ** (self._events_refused - 1)
+        retry_after = getattr(reply, "retry_after", None)
+        if retry_after is not None:
+            wait = max(wait, float(retry_after))
+        self._events_retry_at = self._now() + min(wait, EVENTS_BACKOFF_MAX_SECONDS)
+
     async def deliver_events(self) -> None:
+        if self._now() < self._events_retry_at:
+            return
         reply = await self._run(lambda: self.client.events(after=self.gate.state.cursor,
                                                            limit=EVENTS_LIMIT))
+        # 一時的でない非 200 は形の誤りと同じ扱い
+        if is_transient_refusal(reply):
+            self._events_refusal(reply)
+            return
+        self._events_refused = 0
         events, high, unreadable = _page(reply)
         self._regression_guard(high)
         if not self.gate.state.event_cursor_initialized:

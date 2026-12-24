@@ -496,3 +496,13 @@ def test_no_performance_verdict_card_is_shown_beside_the_decision_forms():
 def test_the_other_tabs_have_no_cards():
     for tab in ("change", "claims", "result"):
         assert 'class="kpi"' not in text_of(Client(detail=full_detail()), tab)
+
+
+@pytest.mark.parametrize("warnings,approvable", [
+    ([], True), ([{"code": "floor_failed", "text": "警告"}], True), (None, False), ("x", False),
+    ([{"code": "warnings_unreadable", "text": "警告"}], False)])
+def test_unreadable_warnings_leave_only_the_reject_form(warnings, approvable):
+    detail = dict(LONG, change=make_change(), warnings=warnings)
+    page = _page(_rig(detail=detail))
+    assert ('action="/approvals/7/approve"' in page) is approvable
+    assert 'action="/approvals/7/reject"' in page

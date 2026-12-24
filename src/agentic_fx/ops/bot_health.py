@@ -31,7 +31,8 @@ PERMANENT_CODES = frozenset({
     "events_invalid", "high_watermark_regressed", "discord_rejected"})
 TRANSIENT_CODES = frozenset({
     "bot_state_unavailable", "discord_unavailable", "gateway_failed", "gateway_unhealthy",
-    "delivery_stalled", "poller_stalled", "bot_internal_error", "daemon_unreachable"})
+    "delivery_stalled", "poller_stalled", "bot_internal_error", "daemon_unreachable",
+    "events_unavailable"})
 TERMINAL_CODES = PERMANENT_CODES | TRANSIENT_CODES
 
 FIELDS = ("version", "observed_at", "gateway_state", "gateway_unhealthy_since", "last_ready_at",

@@ -3,7 +3,14 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 89 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (6)
+
+### 不具合 (2)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [bot-exits-on-transient-api-rejection](open/bot-exits-on-transient-api-rejection.md) | 高 | 2026-12-07 | daemon API の一時的な非 200 で bot が終了し再起動されない |
+| [approval-views-omit-floor-warning](open/approval-views-omit-floor-warning.md) | 高 | 2026-12-23 | 床を割った評価の警告が承認の画面に出ない |
 
 ### 機能 (2)
 
@@ -49,9 +56,9 @@
 | [seed-priority](open/seed-priority.md) | 高 |  | ユーザーの種まきより古い observation が選ばれ指示が無視された |
 | [escape-probe-manual-measurement](open/escape-probe-manual-measurement.md) | 中 | 2026-10-04 | 改善 agent の檻からの脱出可否を人手で実測する |
 
-## 設計待ち (79)
+## 設計待ち (77)
 
-### 不具合 (37)
+### 不具合 (35)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -61,9 +68,7 @@
 | [gate-pytest-dev-writable-and-ldso-exec](open/gate-pytest-dev-writable-and-ldso-exec.md) | 高 | 2026-10-03 | gate の pytest は /dev 全体が書き込み可で ld.so 経由で任意の ELF を起動できる |
 | [backtest-tmp-state-leaks-and-tmp-quota](open/backtest-tmp-state-leaks-and-tmp-quota.md) | 高 | 2026-10-25 | backtest の一時 state が /tmp に残り続け、/tmp の枯渇で改善 mission が落ちる |
 | [account-snapshot-future-ts-treated-fresh](open/account-snapshot-future-ts-treated-fresh.md) | 高 | 2026-11-19 | 時計が戻ると未来時刻の口座 snapshot が新鮮と扱われ続ける |
-| [bot-exits-on-transient-api-rejection](open/bot-exits-on-transient-api-rejection.md) | 高 | 2026-12-07 | daemon API の一時的な非 200 で bot が終了し再起動されない |
 | [history-sync-tail-short-session](open/history-sync-tail-short-session.md) | 高 | 2026-12-15 | 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない |
-| [approval-views-omit-floor-warning](open/approval-views-omit-floor-warning.md) | 高 | 2026-12-23 | 床を割った評価の警告が承認の画面に出ない |
 | [close-retry-failure-skips-protection](open/close-retry-failure-skips-protection.md) | 高 | 2026-12-23 | 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ |
 | [backtest-worker-cpu-budget-shrinks-with-timeframe](open/backtest-worker-cpu-budget-shrinks-with-timeframe.md) | 中 | 2026-09-20 | strategy の backtest は plugin worker 1 プロセスを再生全体で使い回すので、`plu… |
 | [tracked-files-contain-author-home-path](open/tracked-files-contain-author-home-path.md) | 中 | 2026-10-02 | 追跡ファイルに作者のホームの絶対パスが残る |

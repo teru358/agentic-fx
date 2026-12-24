@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import pytest
 
 from agentic_fx.core.timeutil import to_display
+from agentic_fx.ops import approval_warnings, reevaluation_view
 from agentic_fx.plugin import loader, switch
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import backtest_runs as backtest_runs_store
@@ -150,6 +151,86 @@ def test_a_floor_warning_is_carried_into_the_request(dep):
     payload = dep.payload(result.approval_id)
     assert (result.status, payload["floor_warning"], payload["floor_detail"]) == (
         "created", "unprofitable", "detail")
+
+
+def _basis_runs(dep, period=None, scopes=("in_sample", "holdout_gate")):
+    """前回の承認の gate の行。`period` が None なら今回と違う期間。"""
+    created = dep.conn.execute("SELECT created_at FROM approval_requests WHERE id=?",
+                               (dep.basis_id,)).fetchone()[0]
+    for scope in scopes:
+        run_id = _approval_run(dep, scope=scope, created_at=created)
+        if period is not None:
+            dep.conn.execute(
+                "UPDATE backtest_runs SET period_start=?, period_end=? WHERE id=?",
+                (*period[scope], run_id))
+    dep.conn.commit()
+
+
+def _periods_of(dep, payload, *, shift=""):
+    """今回の行の期間を写した前回の期間。端の時刻だけをずらす。"""
+    out = {}
+    for scope, key in (("in_sample", "in_sample"), ("holdout_gate", "holdout")):
+        row = dep.conn.execute(
+            "SELECT period_start, period_end FROM backtest_runs WHERE id=?",
+            (payload["run_ids"][key]["USDJPY"],)).fetchone()
+        out[scope] = tuple(value[:10] + shift if shift else value for value in row)
+    return out
+
+
+def _period_of(dep, payload):
+    view = reevaluation_view.build_view(dep.conn, payload)
+    return view["period"], reevaluation_view.lines(view, str)
+
+
+def test_the_period_is_compared_with_the_rows_of_the_previous_approval(dep):
+    payload = dep.payload(dep.reevaluate(FakeGate()).approval_id)
+
+    period, shown = _period_of(dep, payload)
+    assert period == "unknown"
+    assert any("期間は比べられません" in line for line in shown)
+
+    _basis_runs(dep)
+    period, shown = _period_of(dep, payload)
+    assert period == "differs"
+    assert any("期間が違う比較です" in line for line in shown)
+
+
+def test_the_same_dates_are_the_same_period(dep):
+    payload = dep.payload(dep.reevaluate(FakeGate()).approval_id)
+    _basis_runs(dep, _periods_of(dep, payload, shift="T23:59:00+00:00"))
+
+    period, shown = _period_of(dep, payload)
+    assert period == "same"
+    assert not any("期間" in line and "比" in line for line in shown)
+
+
+def test_one_comparable_scope_that_is_the_same_is_not_enough(dep):
+    payload = dep.payload(dep.reevaluate(FakeGate()).approval_id)
+    _basis_runs(dep, _periods_of(dep, payload), scopes=("in_sample",))
+
+    assert _period_of(dep, payload)[0] == "unknown"
+
+
+def test_a_previous_reevaluation_is_compared_through_its_run_ids(dep):
+    first = dep.reevaluate(FakeGate())
+    payload = dep.payload(first.approval_id)
+    _set_basis_payload(dep, run_ids=payload["run_ids"])
+    again = {**payload, "previous": {"approval_id": dep.basis_id}}
+
+    assert _period_of(dep, again)[0] == "same"
+
+
+def test_the_detail_of_a_real_request_lists_its_warnings(dep):
+    result = dep.reevaluate(FakeGate(floor="unprofitable"))
+    _basis_runs(dep)
+    payload = dep.payload(result.approval_id)
+    view = reevaluation_view.build_view(dep.conn, payload)
+
+    found = approval_warnings.build(
+        payload, {"candidate_origin": "reevaluation", "reevaluation": view})
+
+    assert [item["code"] for item in found] == ["floor_failed"]
+    assert payload["floor_detail"] in found[0]["text"]
 
 
 def test_the_evaluation_time_is_the_shared_now_cut_to_the_base_grid(dep):

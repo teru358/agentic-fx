@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl
 
 from afx_ops.api_client import ApiError, with_detail
+from afx_ops.warning_text import unreadable as warnings_unreadable
 from afx_ops.web import (auth, improve_pages, perf_pages, plugin_pages, render, tabs, write,
                          write_pages)
 from afx_ops.web.headers import response_headers
@@ -567,7 +568,10 @@ def _approval_body(view: render.ApprovalView, data: dict, writable: bool) -> byt
             or data.get("kind") != "plugin" or type(digest) is not str
             or write.DIGEST.fullmatch(digest) is None or type(approval_id) is not int):
         return view.page
-    return write_pages.inject_forms(view.page, write_pages.approval_forms(approval_id, digest, view.block))
+    # 警告を読めないときは承認の form を出さない (却下は止めない)
+    forms = write_pages.approval_forms(approval_id, digest, view.block,
+                                       approvable=not warnings_unreadable(data))
+    return write_pages.inject_forms(view.page, forms)
 
 
 def _host_values(request: Request) -> list[str]:

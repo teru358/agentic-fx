@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from afx_ops import display_time, display_zone
+from afx_ops import display_time, display_zone, reevaluation_text
 from afx_ops.api_client import Reply
 from afx_ops.bot.adapter import BotAdapter
 from afx_ops.gate.render import _event_text_for_code, render_approval, render_terminal
@@ -23,6 +23,7 @@ CHANGE = {"name": "sma_cross", "kind": "strategy", "classification": "same",
 METRICS = {"pf": 1.25, "trades": 40, "avg_r": 0.12, "max_drawdown": 0.08}
 VIEW = {"name": "sma_cross", "reevaluates_approval_id": 3,
         "previous_at": "2026-10-01T00:00:00+00:00", "eval_now": "2026-11-08T03:17:00+00:00",
+        "period": "differs",
         "rows": [
             {"pair": "USDJPY", "scope": "in_sample",
              "previous": {"metrics": {"pf": 1.5, "trades": 30, "avg_r": 0.2, "max_drawdown": 0.05},
@@ -244,3 +245,13 @@ def test_a_huge_integer_cell_is_cut_instead_of_raising():
     cell = reevaluation_text._cells({"trades": 10 ** 309})
 
     assert cell.startswith("pf=- trades=1000") and cell.endswith("…(省略) avg_r=- max_drawdown=-")
+
+
+@pytest.mark.parametrize("period,expected", [("differs", "期間が違う比較です"),
+                                             ("unknown", "期間は比べられません"),
+                                             ("same", None), (None, None), (["x"], None)])
+def test_the_period_note_follows_the_comparison(period, expected):
+    detail = {"candidate_origin": "reevaluation", "reevaluation": {**VIEW, "period": period}}
+    text = "\n".join(reevaluation_text.describe(detail, lambda value: value).notes)
+    for note in ("期間が違う比較です", "期間は比べられません"):
+        assert (note in text) == (note == expected)

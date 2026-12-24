@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from afx_ops import (base_text, display_time, evaluated_until_text, guidance_text, history_text,
                      plugin_text, reevaluation_text)
 from afx_ops.display_zone import zone_of
+from afx_ops.warning_text import WARNINGS_UNREADABLE
 from afx_ops.metric_words import metric_items
 from afx_ops.web import marks
 from afx_ops.web import tabs as tab_table
@@ -975,6 +976,24 @@ def _approval_cards(data: Mapping[str, object], name: str | None = None,
     return marks.cards(items)
 
 
+
+
+def _warnings_block(data: Mapping[str, object]) -> str:
+    """daemon が作った `warnings`。概要の節に含め、節ごと省く追加節には入れない。
+
+    文は切らずに出す。大きすぎれば画面全体が「Output clipped」になり、form も出ない。"""
+    if "warnings" not in data:
+        return ""
+    view = data["warnings"]
+    items = view if type(view) is list else [None]
+    rows = []
+    for item in items:
+        text = item.get("text") if type(item) is dict else None
+        text = text if type(text) is str and text else WARNINGS_UNREADABLE
+        rows.append("<li><strong>" + html.escape(text, quote=True) + "</strong></li>")
+    return "<ul>" + "".join(rows) + "</ul>" if rows else ""
+
+
 def _overview_section(data: Mapping[str, object], change: Mapping[str, object], parent: bool,
                       tz: str = "UTC") -> str:
     name = change.get("name")
@@ -991,7 +1010,7 @@ def _overview_section(data: Mapping[str, object], change: Mapping[str, object], 
     reason = change.get("reason")
     if reason is not None:
         target += "<p>" + REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]) + "</p>"
-    head = _approval_cards(data, name, label)
+    head = _approval_cards(data, name, label) + _warnings_block(data)
     until = evaluated_until_text.line(data.get("evaluated_until"),
                                       lambda value: _time_text(value, tz))
     if until is not None:
@@ -1349,7 +1368,8 @@ def _unchanged_virtual(data: Mapping[str, object], message: str,
                        extra_sections: Sequence[tuple[str, str]], at: str) -> ApprovalPage:
     """変更内容の無い承認詳細。概要に dl と固定文、追加節は通常と同じタブ、変更と申告は「なし」。"""
     tz = zone_of(data)
-    overview = ("<section><h2>概要</h2>" + _approval_cards(data) + _approval_groups(data, tz)
+    overview = ("<section><h2>概要</h2>" + _approval_cards(data) + _warnings_block(data)
+                + _approval_groups(data, tz)
                 + "</section>"
                 "<section><h2>変更内容</h2><p>" + message + "</p></section>")
     skeleton = _approval_skeleton(tz, at)

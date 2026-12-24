@@ -74,6 +74,8 @@ deliver_trade_events = false
 
 ## 3. 配備
 
+版の入れ替えと戻しは [ops-api §9.1](ops-api-2026-10-09.md) に従います (afx と afx-ops を止めてから同じ版で起こす)。以下の 3 章と 4 章は、取引通知を初めて有効にするときと止めるときの順序です。
+
 この手順は systemd user unit `afx`、`afx-ops@bot`、`afx-ops@notify` を前提にします。コマンドは daemon を動かしている repository root で実行します。
 
 1. 初回 cursor の初期化、allowlist、数値検証、renderer、filter、設定 reader を含む afx-ops を先に配る。この段階では daemon が新 event を出さない状態にします。
