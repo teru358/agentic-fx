@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 89 件。完了分は closed/。
+未完了: 90 件。完了分は closed/。
 
 ## 実装中 (6)
 
@@ -56,9 +56,9 @@
 | [seed-priority](open/seed-priority.md) | 高 |  | ユーザーの種まきより古い observation が選ばれ指示が無視された |
 | [escape-probe-manual-measurement](open/escape-probe-manual-measurement.md) | 中 | 2026-10-04 | 改善 agent の檻からの脱出可否を人手で実測する |
 
-## 設計待ち (77)
+## 設計待ち (78)
 
-### 不具合 (35)
+### 不具合 (36)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -76,6 +76,7 @@
 | [ohlcv-cache-retention-cutoff-fixed-at-start](open/ohlcv-cache-retention-cutoff-fixed-at-start.md) | 中 | 2026-11-03 | cache の保持期間 cutoff が起動時刻で固定され再起動まで進まない |
 | [reference-daily-session-completeness](open/reference-daily-session-completeness.md) | 中 | 2026-11-14 | 非24時間銘柄の1d参照を取引セッションに沿って確定する |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
+| [improve-empty-backlog-crashes-slot](open/improve-empty-backlog-crashes-slot.md) | 中 | 2026-12-24 | 課題が 1 件も無いと定期改善が内部の例外で落ちる |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | 凍結: データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | 凍結: runner.trade の backend の検証文言が受け付け方と食い違う |
