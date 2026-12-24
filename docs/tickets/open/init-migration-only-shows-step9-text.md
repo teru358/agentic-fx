@@ -1,6 +1,6 @@
 ---
 id: init-migration-only-shows-step9-text
-title: 移行だけの afx init で使わない段 9 の案内文が先に出る
+title: 凍結: 移行だけの afx init で使わない段 9 の案内文が先に出る
 status: 設計待ち
 priority: 低
 kind: 不具合
@@ -25,3 +25,4 @@ related: []
 ## 経緯
 
 - 2026-12-07: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: 移行だけの afx init で使わない段 9 の案内文が先に出る — 凍結 (設計 2026-12-23-harness-operations-design.md): 初期設定

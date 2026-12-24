@@ -1,6 +1,6 @@
 ---
 id: web-approval-detail-budget-review
-title: 承認詳細で日本語の長い申告があると params の差分と申告が切られる
+title: 凍結: 承認詳細で日本語の長い申告があると params の差分と申告が切られる
 status: 設計待ち
 priority: 低
 kind: 不具合
@@ -25,3 +25,4 @@ related: [web-css-design, web-layout-tabs]
 ## 経緯
 
 - 2026-11-18: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: 承認詳細で日本語の長い申告があると params の差分と申告が切られる — 凍結 (設計 2026-12-23-harness-operations-design.md): web

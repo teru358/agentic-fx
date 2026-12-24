@@ -1,16 +1,16 @@
 ---
 id: test-fetchers-leaks-fake-httpx-get
 title: test_fetchers.py の後に、偽の httpx.get が残る
-status: 設計待ち
+status: 見送り
 priority: 低
 kind: 不具合
 opened: 2026-12-20
-closed: null
+closed: 2026-12-24
 related: []
 ---
 # [test-fetchers-leaks-fake-httpx-get] test_fetchers.py の後に、偽の httpx.get が残る
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 見送り / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ tests/datafeed/test_fetchers.py の後に tests/test_init_and_guard.py::test_ini
 ## 経緯
 
 - 2026-12-20: 起票。
+- 2026-12-24: 見送り理由 — rd-x-test-infra に統合。直すまで残る

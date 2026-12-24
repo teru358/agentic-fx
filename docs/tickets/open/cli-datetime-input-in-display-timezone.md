@@ -1,6 +1,6 @@
 ---
 id: cli-datetime-input-in-display-timezone
-title: CLI の日時入力 (--from / --to) を表示 tz で解釈する
+title: 凍結: CLI の日時入力 (--from / --to) を表示 tz で解釈する
 status: 設計待ち
 priority: 低
 kind: 機能
@@ -25,3 +25,4 @@ afx history の --from / --to は UTC として解釈し、明示した offset �
 ## 経緯
 
 - 2026-11-06: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: CLI の日時入力 (--from / --to) を表示 tz で解釈する — 凍結 (設計 2026-12-23-harness-operations-design.md): CLI の使い勝手

@@ -6,7 +6,7 @@ priority: 中
 kind: 機能
 opened: 2026-11-08
 closed: null
-related: [web-plugin-improve-hub, improve-run-summary-for-humans]
+related: [web-plugin-improve-hub, improve-run-summary-for-humans, harness-operations]
 ---
 # [improve-runner-choice] 改善の実行ごとに backend / model の候補を選べるようにする
 
@@ -25,3 +25,4 @@ related: [web-plugin-improve-hub, improve-run-summary-for-humans]
 ## 経緯
 
 - 2026-11-08: 起票。
+- 2026-12-24: 関連: [web-plugin-improve-hub, improve-run-summary-for-humans, harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 指示の中で backend / model を選ぶ口として入れる

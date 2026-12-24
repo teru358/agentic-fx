@@ -1,6 +1,6 @@
 ---
 id: mt5-import-window-before-data-start
-title: --from がデータ開始より前だと importer が停止する
+title: 凍結: --from がデータ開始より前だと importer が停止する
 status: 裁定待ち
 priority: 低
 opened: null
@@ -25,3 +25,4 @@ kind: 不具合
 - 2026-10-25: 種別: 不具合 — 種別を付与
 - 2026-12-05: 見送り理由 — 束 rd-b10-history-auto-sync に統合して閉じる
 - 2026-12-15: 状態: 裁定待ち — rd-b10 の実装では扱わなかったので、個別のチケットに戻す (2026-12-15)
+- 2026-12-24: 優先: 低、題名: 凍結: --from がデータ開始より前だと importer が停止する — 凍結 (設計 2026-12-23-harness-operations-design.md): 初回取込

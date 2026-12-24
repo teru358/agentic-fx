@@ -2,15 +2,15 @@
 id: rd-x-secret-redaction
 title: 秘密・URL の伏せ字の抜け
 status: 設計待ち
-priority: 中
+priority: 高
 kind: 保守
 opened: 2026-12-05
 closed: null
-related: []
+related: [harness-operations]
 ---
 # [rd-x-secret-redaction] 秘密・URL の伏せ字の抜け
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -38,3 +38,4 @@ related: []
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-24: 優先: 高、関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 秘密。ハーネスへ渡す読取の伏せ字にも効く

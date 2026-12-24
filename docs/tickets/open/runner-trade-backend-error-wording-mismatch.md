@@ -1,6 +1,6 @@
 ---
 id: runner-trade-backend-error-wording-mismatch
-title: runner.trade の backend の検証文言が受け付け方と食い違う
+title: 凍結: runner.trade の backend の検証文言が受け付け方と食い違う
 status: 設計待ち
 priority: 低
 opened: 2026-10-02
@@ -28,3 +28,4 @@ config.py:115 のパターンは 4 種を受けてから 2 種を拒否する。
 
 - 2026-10-02: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+- 2026-12-24: 優先: 低、題名: 凍結: runner.trade の backend の検証文言が受け付け方と食い違う — 凍結 (設計 2026-12-23-harness-operations-design.md): 文言

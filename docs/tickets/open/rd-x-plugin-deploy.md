@@ -6,7 +6,7 @@ priority: 中
 kind: 保守
 opened: 2026-12-05
 closed: null
-related: []
+related: [harness-operations]
 ---
 # [rd-x-plugin-deploy] plugin 配備まわり (再ロック・命名・切替の整理)
 
@@ -44,3 +44,4 @@ related: []
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-24: 関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 指標の更新後の再ロックなどは、専用の画面でなく手順書で扱う。収束の不具合だけコードで直す

@@ -5,13 +5,13 @@ status: 設計待ち
 priority: 低
 opened: 2026-09-12
 closed: null
-related: []
+related: [harness-operations]
 backfilled: true
 source_section: 未完了
 ---
 # [pine-script-to-plugin]
 
-**状態**: 設計待ち / **優先**: 低
+**状態**: 設計待ち / **優先**: 低 / **種別**: 機能
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
@@ -21,3 +21,4 @@ source_section: 未完了
 
 - 2026-09-29: `.superpowers/sdd/plan10-plan/tickets.md` から機械移行 (backfilled)。状態は移行時の判定。
 - 2026-10-02: 状態: 設計待ち、優先: 低、題名: Pine script を plugin に変換する手段が無い — 仕分け (2026-10-02、現物で成立を確認): 意味論の写像と突合検証方法が設計課題、指標供給経路の 1 つ。 根拠: Pine script 変換の仕組みは src に無く commit も無い。
+- 2026-12-24: 関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 変換はハーネスが行い、人の候補置き場へ置く手順で足りる見込み。変換器は作らない

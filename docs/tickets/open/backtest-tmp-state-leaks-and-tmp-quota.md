@@ -2,15 +2,15 @@
 id: backtest-tmp-state-leaks-and-tmp-quota
 title: backtest の一時 state が /tmp に残り続け、/tmp の枯渇で改善 mission が落ちる
 status: 設計待ち
-priority: 中
+priority: 高
 kind: 不具合
 opened: 2026-10-25
 closed: null
-related: []
+related: [harness-operations]
 ---
 # [backtest-tmp-state-leaks-and-tmp-quota] backtest の一時 state が /tmp に残り続け、/tmp の枯渇で改善 mission が落ちる
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -29,3 +29,4 @@ backtest の replay state を /tmp (共有・quota 付き tmpfs) に置き、削
 ## 経緯
 
 - 2026-10-25: 起票。
+- 2026-12-24: 優先: 高、関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: /tmp の枯渇で改善と本番が止まる

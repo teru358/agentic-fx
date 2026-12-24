@@ -1,16 +1,16 @@
 ---
 id: scheduler-tick-watchdog-health-check-test-fails
 title: scheduler tick が watchdog の健全性チェックを呼ぶ test が main で落ちる
-status: 設計待ち
+status: 見送り
 priority: 中
 opened: 2026-10-24
-closed: null
+closed: 2026-12-24
 related: [e2e-phase1-reflection-not-generated]
 kind: 不具合
 ---
 # [scheduler-tick-watchdog-health-check-test-fails] scheduler tick が watchdog の健全性チェックを呼ぶ test が main で落ちる
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 見送り / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -27,3 +27,4 @@ tests/test_service_app.py::test_scheduler_tick_actually_invokes_the_watchdog_hea
 - 2026-10-24: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
 - 2026-10-29: 関連: [e2e-phase1-reflection-not-generated] — 2026-10-29 棚卸し: 関連を束ねる先に張る
+- 2026-12-24: 見送り理由 — rd-x-test-infra に統合。直すまで残る

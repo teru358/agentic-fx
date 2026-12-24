@@ -1,16 +1,16 @@
 ---
 id: plugin-inherited-filter-test-hits-fingerprint-selftest-first
 title: 継承 seccomp filter の拒否 test が fingerprint 自己試験の失敗を先に返す
-status: 設計待ち
+status: 見送り
 priority: 中
 kind: 不具合
 opened: 2026-11-07
-closed: null
+closed: 2026-12-24
 related: []
 ---
 # [plugin-inherited-filter-test-hits-fingerprint-selftest-first] 継承 seccomp filter の拒否 test が fingerprint 自己試験の失敗を先に返す
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 見送り / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ tests/plugin/test_plugin_worker_protocol.py::test_parent_with_a_real_inherited_f
 ## 経緯
 
 - 2026-11-07: 起票。
+- 2026-12-24: 見送り理由 — rd-x-test-infra に統合。直すまで残る

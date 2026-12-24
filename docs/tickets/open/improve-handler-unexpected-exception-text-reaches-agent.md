@@ -2,15 +2,15 @@
 id: improve-handler-unexpected-exception-text-reaches-agent
 title: 改善 mission の handler で想定外例外の文面が agent に届く
 status: 設計待ち
-priority: 中
+priority: 高
 opened: 2026-10-02
 closed: null
-related: []
+related: [harness-operations]
 kind: 不具合
 ---
 # [improve-handler-unexpected-exception-text-reaches-agent] 改善 mission の handler で想定外例外の文面が agent に届く
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -30,3 +30,4 @@ handler 全体で、想定外例外は固定の error と hint に写し、原�
 
 - 2026-10-02: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+- 2026-12-24: 優先: 高、関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 秘密。想定外の例外の文面が agent に届く

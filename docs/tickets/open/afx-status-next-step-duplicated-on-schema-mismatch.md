@@ -1,6 +1,6 @@
 ---
 id: afx-status-next-step-duplicated-on-schema-mismatch
-title: 設定の版が合わないとき afx status の次の操作が 2 か所に重なって出る
+title: 凍結: 設定の版が合わないとき afx status の次の操作が 2 か所に重なって出る
 status: 設計待ち
 priority: 低
 kind: 不具合
@@ -25,3 +25,4 @@ settings の schema_version が古い / 新しいとき、afx status が版の�
 ## 経緯
 
 - 2026-12-07: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: 設定の版が合わないとき afx status の次の操作が 2 か所に重なって出る — 凍結 (設計 2026-12-23-harness-operations-design.md): CLI の使い勝手

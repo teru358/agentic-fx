@@ -1,6 +1,6 @@
 ---
 id: bridge-expose-margin-mode
-title: bridge の /account に margin_mode (netting / hedging) を出す
+title: 凍結: bridge の /account に margin_mode (netting / hedging) を出す
 status: 設計待ち
 priority: 低
 opened: 2026-10-16
@@ -9,7 +9,7 @@ related: [per-strategy-virtual-books]
 ---
 # [bridge-expose-margin-mode] bridge の /account に margin_mode (netting / hedging) を出す
 
-**状態**: 設計待ち / **優先**: 低
+**状態**: 設計待ち / **優先**: 低 / **種別**: 機能
 
 ## 現象
 
@@ -24,3 +24,4 @@ mt5_bridge の /account は currency / leverage / trade_mode を返すが MT5 �
 ## 経緯
 
 - 2026-10-16: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: bridge の /account に margin_mode (netting / hedging) を出す — 凍結 (設計 2026-12-23-harness-operations-design.md): live 向け

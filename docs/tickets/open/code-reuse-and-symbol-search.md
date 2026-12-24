@@ -1,6 +1,6 @@
 ---
 id: code-reuse-and-symbol-search
-title: コードの重複防止と source 検索の軽量化の方式を決める
+title: 凍結: コードの重複防止と source 検索の軽量化の方式を決める
 status: 設計待ち
 priority: 低
 kind: 保守
@@ -25,3 +25,4 @@ related: [code-impact-map]
 ## 経緯
 
 - 2026-11-17: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: コードの重複防止と source 検索の軽量化の方式を決める — 凍結 (設計 2026-12-23-harness-operations-design.md): 開発の道具

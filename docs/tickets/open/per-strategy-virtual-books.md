@@ -1,6 +1,6 @@
 ---
 id: per-strategy-virtual-books
-title: 戦略ごとの実帳簿 (同一口座内の仮想分割、両建ては戦略間のみ)
+title: 凍結: 戦略ごとの実帳簿 (同一口座内の仮想分割、両建ては戦略間のみ)
 status: 設計待ち
 priority: 低
 opened: 2026-10-16
@@ -9,7 +9,7 @@ related: [strategy-attribution-and-shadow-evaluation, bridge-expose-margin-mode]
 ---
 # [per-strategy-virtual-books] 戦略ごとの実帳簿 (同一口座内の仮想分割、両建ては戦略間のみ)
 
-**状態**: 設計待ち / **優先**: 低
+**状態**: 設計待ち / **優先**: 低 / **種別**: 機能
 
 ## 現象
 
@@ -24,3 +24,4 @@ related: [strategy-attribution-and-shadow-evaluation, bridge-expose-margin-mode]
 ## 経緯
 
 - 2026-10-16: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: 戦略ごとの実帳簿 (同一口座内の仮想分割、両建ては戦略間のみ) — 凍結 (設計 2026-12-23-harness-operations-design.md): 大きな機能追加

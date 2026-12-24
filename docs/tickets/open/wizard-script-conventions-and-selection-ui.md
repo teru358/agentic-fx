@@ -1,6 +1,6 @@
 ---
 id: wizard-script-conventions-and-selection-ui
-title: ウィザード台本の表記規約と選択 UI (矢印選択・色) の整備
+title: 凍結: ウィザード台本の表記規約と選択 UI (矢印選択・色) の整備
 status: 設計待ち
 priority: 低
 opened: 2026-10-16
@@ -9,7 +9,7 @@ related: [wizard-stage4-menu-per-role, trade-backend-opencode-single-local-path,
 ---
 # [wizard-script-conventions-and-selection-ui] ウィザード台本の表記規約と選択 UI (矢印選択・色) の整備
 
-**状態**: 設計待ち / **優先**: 低
+**状態**: 設計待ち / **優先**: 低 / **種別**: 機能
 
 ## 現象
 
@@ -29,3 +29,4 @@ afx init の対話の見た目が揃っていない (2026-10-16 ユーザー要�
 
 - 2026-10-16: 起票。
 - 2026-10-17 22:49: ユーザー裁定 — 道筋 5 番目 (pdo → 承認の中身 → 改善の質 → CLI 整理 → 本件)。
+- 2026-12-24: 優先: 低、題名: 凍結: ウィザード台本の表記規約と選択 UI (矢印選択・色) の整備 — 凍結 (設計 2026-12-23-harness-operations-design.md): 初期設定

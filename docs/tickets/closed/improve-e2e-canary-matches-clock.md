@@ -1,16 +1,16 @@
 ---
 id: improve-e2e-canary-matches-clock
 title: 改善の e2e test が時刻の "40" に一致すると落ちる
-status: 設計待ち
+status: 見送り
 priority: 低
 kind: 不具合
 opened: 2026-12-23
-closed: null
+closed: 2026-12-24
 related: []
 ---
 # [improve-e2e-canary-matches-clock] 改善の e2e test が時刻の "40" に一致すると落ちる
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 見送り / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ tests/loops/test_improve_e2e.py の収益性フロアの test は、伏せるべ
 ## 経緯
 
 - 2026-12-23: 起票。
+- 2026-12-24: 見送り理由 — rd-x-test-infra に統合。直すまで残る

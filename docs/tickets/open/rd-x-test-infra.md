@@ -6,7 +6,7 @@ priority: 中
 kind: 保守
 opened: 2026-12-05
 closed: null
-related: [mission-worker-improve-rpc-frame-test-fails, first-run-acceptance-doc-quotes-drift, plugin-inherited-filter-test-hits-fingerprint-selftest-first, opencode-subreaper-real-cli-test-red]
+related: [mission-worker-improve-rpc-frame-test-fails, first-run-acceptance-doc-quotes-drift, plugin-inherited-filter-test-hits-fingerprint-selftest-first, opencode-subreaper-real-cli-test-red, harness-operations]
 ---
 # [rd-x-test-infra] テスト基盤 (flake・順序依存・資源漏れ)
 
@@ -60,3 +60,4 @@ related: [mission-worker-improve-rpc-frame-test-fails, first-run-acceptance-doc-
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-24: 関連: [mission-worker-improve-rpc-frame-test-fails, first-run-acceptance-doc-quotes-drift, plugin-inherited-filter-test-hits-fingerprint-selftest-first, opencode-subreaper-real-cli-test-red, harness-operations] — 統合した test: scheduler-tick-watchdog-health-check-test-fails (scheduler tick が watchdog の健全性チェックを呼ぶ test が main で落ちる) / plugin-inherited-filter-test-hits-fingerprint-selftest-first (継承 seccomp filter の拒否 test が fingerprint 自己試験の失敗を先に返す) / mission-worker-improve-rpc-frame-test-fails (mission_worker の improve RPC frame test が main で落ちる) / opencode-subreaper-real-cli-test-red (実 opencode CLI の subreaper test が main で赤) / worker-runner-cleanup-tests-fail-in-long-batch (改善 worker の後片付けの test が長い束の中でだけ落ちる) / test-fetchers-leaks-fake-httpx-get (test_fetchers.py の後に、偽の httpx.get が残る) / improve-e2e-canary-matches-clock (改善の e2e test が時刻の "40" に一致すると落ちる) / first-run-acceptance-doc-quotes-drift (初回受入手順書の逐語引用 test 3 件が main で落ちる)

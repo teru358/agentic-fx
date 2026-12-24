@@ -1,8 +1,8 @@
 ---
 id: init-on-broken-state-leaves-setup-marker
-title: 壊れた状態ファイルで afx init を打つと起動できなくなる
+title: 凍結: 壊れた状態ファイルで afx init を打つと起動できなくなる
 status: 設計待ち
-priority: 中
+priority: 低
 kind: 不具合
 opened: 2026-12-12
 closed: null
@@ -10,7 +10,7 @@ related: [rd-b8-paper-dd-record-only]
 ---
 # [init-on-broken-state-leaves-setup-marker] 壊れた状態ファイルで afx init を打つと起動できなくなる
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -26,3 +26,4 @@ data/state/app_state.json が壊れたまま afx init を実行すると、導�
 
 - 2026-12-12: 起票。
 - 2026-12-12: 状態: 設計待ち — 該当: setup/wizard.py の導入中の印の書込みと最後の store.update(initialized=True)、service.py の非対話の導入の同じ 2 か所。当面は復旧の文書で「壊れたファイルのまま afx init を打たない」と案内している。直すときは、印を書く前に状態ファイルを読めることを確かめる案と、失敗時に自分が書いた印を戻す案を比べる。
+- 2026-12-24: 優先: 低、題名: 凍結: 壊れた状態ファイルで afx init を打つと起動できなくなる — 凍結 (設計 2026-12-23-harness-operations-design.md): 初期設定

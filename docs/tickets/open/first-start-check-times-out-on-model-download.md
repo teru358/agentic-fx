@@ -1,8 +1,8 @@
 ---
 id: first-start-check-times-out-on-model-download
-title: 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる
+title: 凍結: 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる
 status: 設計待ち
-priority: 中
+priority: 低
 opened: 2026-10-17
 closed: null
 related: [first-run-setup]
@@ -10,7 +10,7 @@ kind: 不具合
 ---
 # [first-start-check-times-out-on-model-download] 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -30,3 +30,4 @@ kind: 不具合
 
 - 2026-10-17: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+- 2026-12-24: 優先: 低、題名: 凍結: 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる — 凍結 (設計 2026-12-23-harness-operations-design.md): 初期設定

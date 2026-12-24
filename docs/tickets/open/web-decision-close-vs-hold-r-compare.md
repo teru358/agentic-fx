@@ -1,6 +1,6 @@
 ---
 id: web-decision-close-vs-hold-r-compare
-title: 判断による決済と SL/TP まで持った場合の R の比較を見せる
+title: 凍結: 判断による決済と SL/TP まで持った場合の R の比較を見せる
 status: 設計待ち
 priority: 低
 kind: 機能
@@ -25,3 +25,4 @@ related: [web-ui-charts-equity-indicators]
 ## 経緯
 
 - 2026-11-19: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: 判断による決済と SL/TP まで持った場合の R の比較を見せる — 凍結 (設計 2026-12-23-harness-operations-design.md): web。必要なら比較の道具で返す

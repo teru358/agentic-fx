@@ -1,6 +1,6 @@
 ---
 id: seccomp-chmod-eperm-breaks-codex-rollout
-title: seccomp の chmod/fchmod EPERM で codex の rollout 書込みが失敗する
+title: 凍結: seccomp の chmod/fchmod EPERM で codex の rollout 書込みが失敗する
 status: 設計待ち
 priority: 低
 opened: 2026-10-11
@@ -26,3 +26,4 @@ kind: 不具合
 
 - 2026-10-11: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+- 2026-12-24: 優先: 低、題名: 凍結: seccomp の chmod/fchmod EPERM で codex の rollout 書込みが失敗する — 凍結 (設計 2026-12-23-harness-operations-design.md): codex の記録の書込みだけ

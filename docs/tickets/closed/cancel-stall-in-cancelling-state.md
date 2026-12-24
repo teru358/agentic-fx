@@ -1,16 +1,16 @@
 ---
 id: cancel-stall-in-cancelling-state
 title: 取消の途中で DB 遷移に失敗した注文が CANCELLING に残り予約を占有する
-status: 設計待ち
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-11-16
-closed: null
+closed: 2026-12-24
 related: [killswitch-latch-pending-limit-fills]
 ---
 # [cancel-stall-in-cancelling-state] 取消の途中で DB 遷移に失敗した注文が CANCELLING に残り予約を占有する
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -22,6 +22,9 @@ Executor.cancel_order は broker 取消が ok の後に CANCELLED へ遷移す�
 
 ## 修正内容
 
+- 2026-12-24: 2026-12-23 の配備で、CANCELLING に残った注文を tick で CANCEL_UNKNOWN へ移し照合で片付けるようにした
+
 ## 経緯
 
 - 2026-11-16: 起票。
+- 2026-12-24: 是正内容 — 2026-12-23 の配備で、CANCELLING に残った注文を tick で CANCEL_UNKNOWN へ移し照合で片付けるようにした

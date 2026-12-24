@@ -1,8 +1,8 @@
 ---
 id: rd-x-decision-watermark
-title: 判断水位駆動の signal producer
+title: 凍結: 判断水位駆動の signal producer
 status: 設計待ち
-priority: 中
+priority: 低
 kind: 保守
 opened: 2026-12-05
 closed: null
@@ -10,7 +10,7 @@ related: []
 ---
 # [rd-x-decision-watermark] 判断水位駆動の signal producer
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+**状態**: 設計待ち / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -38,3 +38,4 @@ related: []
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: 判断水位駆動の signal producer — 凍結 (設計 2026-12-23-harness-operations-design.md): signal の起動の作り替え

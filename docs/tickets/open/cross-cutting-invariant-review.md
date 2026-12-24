@@ -6,7 +6,7 @@ priority: 高
 kind: 保守
 opened: 2026-11-14
 closed: null
-related: [code-impact-map, killswitch-reset-hwm-rebase]
+related: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations]
 ---
 # [cross-cutting-invariant-review] 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合)
 
@@ -25,3 +25,4 @@ related: [code-impact-map, killswitch-reset-hwm-rebase]
 ## 経緯
 
 - 2026-11-14: 起票。
+- 2026-12-24: 優先: 高、関連: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 資金・隔離・秘密・状態の横断の確認

@@ -1,6 +1,6 @@
 ---
 id: pair-rules-vs-data-availability
-title: データの無い通貨ペアを agent に見せてしまう余地がある
+title: 凍結: データの無い通貨ペアを agent に見せてしまう余地がある
 status: 設計待ち
 priority: 低
 opened: 2026-09-03
@@ -24,3 +24,4 @@ kind: 不具合
 - 2026-10-02: 状態: 設計待ち、優先: 低、題名: データの無い通貨ペアを agent に見せてしまう余地がある — 仕分け (2026-10-02、現物で成立を確認): MT5 import と eval_source 統合は完了済み。pair_rules とデータ実在の突合のみ残る。 根拠: config.py:700 の検査は pairs と pair_rules の対応だけで、データ実在との突合は無い。
 - 2026-10-25: 種別: 不具合 — 種別を付与
 - 2026-10-29: 関連: [dukascopy-likely-blacklisted, executor-pair-membership-guard] — 2026-10-29 棚卸し: 関連を束ねる先に張る
+- 2026-12-24: 優先: 低、題名: 凍結: データの無い通貨ペアを agent に見せてしまう余地がある — 凍結 (設計 2026-12-23-harness-operations-design.md): 複数ペアに広げるとき

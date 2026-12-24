@@ -1,6 +1,6 @@
 ---
 id: old-afx-unit-restarts-on-exit-78
-title: 古い生成の afx unit は終了コード 78 でも再起動を繰り返す
+title: 凍結: 古い生成の afx unit は終了コード 78 でも再起動を繰り返す
 status: 設計待ち
 priority: 低
 kind: 不具合
@@ -25,3 +25,4 @@ related: []
 ## 経緯
 
 - 2026-12-07: 起票。
+- 2026-12-24: 優先: 低、題名: 凍結: 古い生成の afx unit は終了コード 78 でも再起動を繰り返す — 凍結 (設計 2026-12-23-harness-operations-design.md): 初期設定。本番の unit が該当しないことだけ先に確かめる

@@ -1,6 +1,6 @@
 ---
 id: improve-admission-hashes-cli-every-mission
-title: 改善 mission の admission が毎回 CLI binary を hash し fingerprint を再計算する
+title: 凍結: 改善の受付が毎回 CLI の実行 file を hash する
 status: 設計待ち
 priority: 低
 opened: 2026-10-11
@@ -26,3 +26,5 @@ admit() は mission のたびに inspect_artifact で数十〜数百 MB の CLI 
 
 - 2026-10-11: 起票。
 - 2026-10-25: 種別: 保守 — 種別を付与
+- 2026-12-24: 優先: 低 — 凍結 (設計 2026-12-23-harness-operations-design.md): 性能。困っていない
+- 2026-12-24: 題名: 凍結: 改善の受付が毎回 CLI の実行 file を hash する — 一覧で見分けるため題名に印を付けた

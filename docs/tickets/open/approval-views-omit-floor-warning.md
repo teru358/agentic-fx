@@ -6,7 +6,7 @@ priority: 高
 kind: 不具合
 opened: 2026-12-23
 closed: null
-related: []
+related: [harness-operations]
 ---
 # [approval-views-omit-floor-warning] 床を割った評価の警告が承認の画面に出ない
 
@@ -25,3 +25,4 @@ related: []
 ## 経緯
 
 - 2026-12-23: 起票。
+- 2026-12-24: 優先: 高、関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 承認の材料から警告が落ちる。ハーネスの推奨も同じ材料を読むので最初に直す

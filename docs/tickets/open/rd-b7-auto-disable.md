@@ -6,7 +6,7 @@ priority: 低
 kind: 保守
 opened: 2026-12-05
 closed: null
-related: [rd-b6-v2-identity-weekly-judgment, rd-b9-data-outage-protection-replay]
+related: [rd-b6-v2-identity-weekly-judgment, rd-b9-data-outage-protection-replay, harness-operations]
 ---
 # [rd-b7-auto-disable] 不合格版の自動 disable
 
@@ -39,3 +39,4 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b9-data-outage-protection-replay
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-24: 関連: [rd-b6-v2-identity-weekly-judgment, rd-b9-data-outage-protection-replay, harness-operations] — 利用者の裁定 (2026-12-24): 自動では止めず、停止を提案して承認を待つ。返事が無ければ週次で出し直す。live にするときは決め直す

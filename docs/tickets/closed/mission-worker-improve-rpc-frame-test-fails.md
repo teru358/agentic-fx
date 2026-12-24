@@ -1,16 +1,16 @@
 ---
 id: mission-worker-improve-rpc-frame-test-fails
 title: mission_worker の improve RPC frame test が main で落ちる
-status: 設計待ち
+status: 見送り
 priority: 低
 kind: 不具合
 opened: 2026-11-03
-closed: null
+closed: 2026-12-24
 related: []
 ---
 # [mission-worker-improve-rpc-frame-test-fails] mission_worker の improve RPC frame test が main で落ちる
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 見送り / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ tests/test_mission_worker.py::test_every_improve_rpc_crosses_child_frame_and_par
 ## 経緯
 
 - 2026-11-03: 起票。
+- 2026-12-24: 見送り理由 — rd-x-test-infra に統合。直すまで残る
