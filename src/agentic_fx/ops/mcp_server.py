@@ -11,6 +11,7 @@ import logging
 import re
 import signal
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
@@ -53,8 +54,8 @@ _FAILURES = {
                        "少し待ってから呼び直してください。続くなら利用者に知らせてください"),
 }
 _CODE = re.compile(r"[a-z_]{1,40}")
-# 伏せ字にかけない固定語 (下線でつないだ英小文字の語)
-_WORD = re.compile(r"[a-z]+(?:_[a-z]+)+")
+# server が列挙した値を載せる欄。高エントロピーの判定だけを掛けない
+_IDENTIFIER_KEYS = frozenset({"event"})
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
 # 承認の材料のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける。
@@ -77,10 +78,10 @@ class _Failed(Exception):
 # ------------------------------------------------------------ redaction
 
 def clean(value: object, key: str | None = None, *, trusted: bool = True) -> object:
-    """文字列を伏せ字に通す。``trusted`` の欄だけ、固定語と plugin 名はそのまま残す。"""
+    """文字列を伏せ字に通す。``trusted`` の欄の欄名と識別子は、高エントロピーの判定を掛けない。"""
     if isinstance(value, dict):
-        return {redactor.redact_value(k) if not _WORD.fullmatch(k) else k:
-                clean(v, k, trusted=trusted) for k, v in value.items()}
+        redact = redactor.redact_identifier if trusted else redactor.redact_strict
+        return {redact(k): clean(v, k, trusted=trusted) for k, v in value.items()}
     if isinstance(value, list):
         return [clean(v, key, trusted=trusted) for v in value]
     if not isinstance(value, str):
@@ -89,12 +90,10 @@ def clean(value: object, key: str | None = None, *, trusted: bool = True) -> obj
         return redactor.REDACTED
     if key is not None and "hash" in key and _HEX64.fullmatch(value):
         return value[:12]
-    if trusted:
-        if _WORD.fullmatch(value):
-            return value
-        if key == "name" and loader.is_canonical_plugin_name(value):
-            return value
-    return redactor.redact_value(value)
+    if trusted and (key in _IDENTIFIER_KEYS
+                    or key == "name" and loader.is_canonical_plugin_name(value)):
+        return redactor.redact_identifier(value)
+    return redactor.redact_strict(value)
 
 
 def approval_view(data: dict) -> dict:
@@ -116,13 +115,12 @@ def approval_view(data: dict) -> dict:
         elif key in _TRUSTED_APPROVAL_KEYS:
             out[key] = clean(value, key)
         else:
-            untrusted[redactor.redact_value(key) if not _WORD.fullmatch(key) else key] = (
-                clean(value, key, trusted=False))
+            untrusted[redactor.redact_strict(key)] = clean(value, key, trusted=False)
     change = data.get("change")
     if isinstance(change, dict):
         name = change.get("name")
         if isinstance(name, str) and loader.is_canonical_plugin_name(name):
-            out["name"] = name
+            out["name"] = redactor.redact_identifier(name)
     if "warnings" not in data:
         out["warnings_field"] = NO_WARNINGS_FIELD
     if untrusted:
@@ -145,16 +143,35 @@ def _container(payload: dict, path: str) -> list | None:
     return node if isinstance(node, list) else None
 
 
-def fit(payload: dict, lists: tuple[str, ...], narrow: str) -> dict:
-    """上限を超える応答は、一覧の末尾の項目か大きい欄を丸ごと外して、外したことを返す。"""
+def _count(payload: dict, found: dict, totals: dict, narrow: str) -> None:
+    """一覧の総数・表示数・省略の印を付ける。"""
+    payload["total_items"] = totals
+    payload["shown_items"] = {path: len(items) for path, items in found.items()}
+    payload["truncated"] = any(
+        totals[path] is None or len(items) < totals[path] for path, items in found.items())
+    if payload["truncated"]:
+        payload["narrow_by"] = narrow
+
+
+def fit(payload: dict, lists: tuple[str, ...], narrow: str,
+        totals: dict[str, object] | None = None) -> dict:
+    """上限を超える応答は、一覧の末尾の項目か大きい欄を丸ごと外して、外したことを返す。
+
+    ``totals`` を渡した一覧には、大きさに関係なく総数・表示数・省略の印を付ける。
+    """
+    if totals is not None:
+        found = {path: items for path in totals
+                 if (items := _container(payload, path)) is not None}
+        if found:
+            totals = {path: totals[path] for path in found}
+            _count(payload, found, totals, narrow)
     if _size(payload) <= MAX_RESPONSE_BYTES:
         return payload
     payload = json.loads(json.dumps(payload, ensure_ascii=False, default=str))
     found = {path: items for path in lists
              if (items := _container(payload, path)) is not None}
-    payload["truncated"] = True
-    payload["narrow_by"] = narrow
-    payload["total_items"] = {path: len(items) for path, items in found.items()}
+    totals = payload.get("total_items") or {path: len(items) for path, items in found.items()}
+    payload.update(truncated=True, narrow_by=narrow, total_items=totals)
     while _size(payload) > MAX_RESPONSE_BYTES and any(found.values()):
         max(found.values(), key=lambda items: len(json.dumps(items, ensure_ascii=False))).pop()
     payload["shown_items"] = {path: len(items) for path, items in found.items()}
@@ -211,7 +228,8 @@ class Reader:
 
 def _failure(exc: _Failed) -> dict:
     happened, next_step = _FAILURES[exc.reason]
-    out = {"value": UNKNOWN, "reason": exc.reason, "message": happened, "next": next_step}
+    out = {"value": UNKNOWN, "reason": exc.reason, "message": happened, "next": next_step,
+           "fetched_at": _now()}
     if exc.detail is not None:
         out["code"] = exc.detail
     return out
@@ -227,6 +245,10 @@ def _supervise(reader: Reader, path: str, params: dict | None = None) -> dict:
 
 # ------------------------------------------------------------ tools
 
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 def build_registry(reader: Reader) -> ToolRegistry:
     def health(hours: int = 24) -> dict:
         data = clean(_supervise(reader, "/v1/supervise/health", {"hours": hours}))
@@ -234,25 +256,27 @@ def build_registry(reader: Reader) -> ToolRegistry:
                    "afx_health の hours を小さくしてください")
 
     def positions(pair: str | None = None) -> dict:
-        data = clean(_supervise(reader, "/v1/supervise/positions"))
-        if pair is not None and isinstance(data.get("positions"), list):
-            data["positions"] = [r for r in data["positions"] if r.get("pair") == pair]
-            data["filtered"] = len(data["positions"])
-        return fit(data, ("positions",), "afx_positions の pair を指定してください")
+        data = clean(_supervise(reader, "/v1/supervise/positions",
+                                None if pair is None else {"pair": pair}))
+        return fit(data, ("positions",), "afx_positions の pair を指定してください",
+                   {"positions": data.get("total")})
 
     def strategies(name: str | None = None) -> dict:
-        data = clean(_supervise(reader, "/v1/supervise/strategies"))
-        if name is not None and isinstance(data.get("strategies"), list):
-            data["strategies"] = [r for r in data["strategies"] if r.get("name") == name]
-            data["filtered"] = len(data["strategies"])
-        return fit(data, ("strategies",), "afx_strategies の name を指定してください")
+        data = clean(_supervise(reader, "/v1/supervise/strategies",
+                                None if name is None else {"name": name}))
+        return fit(data, ("strategies",), "afx_strategies の name を指定してください",
+                   {"strategies": data.get("total")})
 
     def approvals(id: int | None = None) -> dict:  # noqa: A002 - 道具の引数名
         if id is None:
+            fetched_at = _now()
             data = clean(reader.get("/v1/approvals", {"limit": 200}))
-            return fit(data, ("approvals", "open_journals"),
-                       "afx_approvals に id を指定してください")
-        return fit(approval_view(reader.get(f"/v1/approvals/{id}")), (),
+            return fit({"fetched_at": fetched_at, **data}, ("approvals", "open_journals"),
+                       "afx_approvals に id を指定してください",
+                       {"approvals": data.get("total")})
+        fetched_at = _now()
+        view = approval_view(reader.get(f"/v1/approvals/{id}"))
+        return fit({"fetched_at": fetched_at, **view}, (),
                    f"全文は利用者の端末の `afx ctl approval show {id}` で確認してください")
 
     def guarded(func):
@@ -303,6 +327,8 @@ def handle(line: bytes, dispatcher: McpShimDispatcher) -> dict | None:
     method = request.get("method")
     if method is None and ("result" in request or "error" in request):
         return None
+    if request.get("jsonrpc") != "2.0":
+        return _error(None, -32600, "invalid request")
     if isinstance(rpc_id, bool) or not isinstance(rpc_id, (str, int, type(None))) or (
             len(str(rpc_id)) > _MAX_ID_CHARS):
         return _error(None, -32600, "invalid request")

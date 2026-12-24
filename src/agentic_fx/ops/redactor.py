@@ -171,7 +171,7 @@ def _non_ascii_residue(text: str) -> bool:
                for match in _KEY_TOKEN.finditer(text))
 
 
-def _scan(text: str) -> str:
+def _scan(text: str, entropy: bool) -> str:
     text = _URL.sub(REDACTED, text)
     text = _BEARER.sub(REDACTED, text)
     text = _CRED.sub(lambda m: m.group(1) + REDACTED, text)
@@ -183,7 +183,8 @@ def _scan(text: str) -> str:
     text = _WIN_PATH.sub(REDACTED, text)
     text = _HOME_PATH.sub(REDACTED, text)
     text = _UNIX_PATH.sub(REDACTED, text)
-    text = _TOKEN.sub(_token_sub, text)
+    if entropy:
+        text = _TOKEN.sub(_token_sub, text)
     return _outside_dates(text, _scan_digits)
 
 
@@ -273,14 +274,14 @@ def _segments(text: str, spans) -> list[tuple[str, bool]]:
     return segments or [("", True)]
 
 
-def _scan_segments(segments: list[tuple[str, bool]]) -> str | None:
+def _scan_segments(segments: list[tuple[str, bool]], entropy: bool) -> str | None:
     """検出して伏せた文字列。値全体を伏せるべきなら None。"""
     text = "".join(part for part, _ in segments)
     mask = None
     if not all(zone for _, zone in segments):
         mask = bytearray(b"".join((b"\x01" if zone else b"\x00") * len(part)
                                   for part, zone in segments))
-    out = _scan(_hosts(text, mask))
+    out = _scan(_hosts(text, mask), entropy)
     return None if _non_ascii_residue(out) else out
 
 
@@ -288,13 +289,13 @@ def _has_percent(segments: list[tuple[str, bool]]) -> bool:
     return any(zone and _PERCENT.search(part) is not None for part, zone in segments)
 
 
-def redact(text: str, spans=None) -> str:
+def redact(text: str, spans=None, *, entropy: bool = True) -> str:
     """制御文字の除去と NFKC 正規化をした上で、検出した部分を ``[redacted]`` に置き換える。
     ``%XX`` を decode した複製 (固定点まで、上限 3 回) か、ASCII 外の残留で検出されたら
     値全体を伏せる。``spans`` は Python ソースの 1 行のうち文字列・コメントの桁範囲で、
     指定すると裸の hostname の検出はその範囲だけに掛ける。"""
     segments = [(_normalize(part), zone) for part, zone in _segments(text, spans)]
-    out = _scan_segments(segments)
+    out = _scan_segments(segments, entropy)
     if out is None:
         return REDACTED
     for _ in range(_MAX_DECODE_ROUNDS):
@@ -302,7 +303,7 @@ def redact(text: str, spans=None) -> str:
             return out
         segments = [(_normalize(urllib.parse.unquote(part, errors="replace")) if zone else part,
                      zone) for part, zone in segments]
-        scanned = _scan_segments(segments)
+        scanned = _scan_segments(segments, entropy)
         if scanned is None or scanned != "".join(part for part, _ in segments):
             return REDACTED
     return REDACTED if _has_percent(segments) else out
@@ -349,7 +350,7 @@ def python_text_spans(source: str) -> list[list[tuple[int, int]]] | None:
     return spans
 
 
-def redact_value(value: object, spans=None) -> str:
+def redact_value(value: object, spans=None, *, entropy: bool = True) -> str:
     """1 値の redaction。文字列でない値・対象上限 (8 KiB) を超える値・処理に失敗した値は
     切らずに全文を伏せる。``spans`` は ``redact`` と同じ。"""
     if type(value) is not str:
@@ -357,9 +358,23 @@ def redact_value(value: object, spans=None) -> str:
     try:
         if len(value.encode("utf-8", "surrogatepass")) > MAX_REDACT_VALUE_BYTES:
             return REDACTED
-        return redact(value, spans)
+        return redact(value, spans, entropy=entropy)
     except Exception:  # noqa: BLE001 — 検出に失敗した値は伏せる側に倒す
         return REDACTED
+
+
+# 識別子は ``_`` で語をつなぐので、接頭辞つきの token は語の区切りを英数字だけで見る
+_EMBEDDED_TOKEN = re.compile(r"(?<![A-Za-z0-9])" + _PREFIXED_TOKEN.pattern.removeprefix(r"\b"))
+
+
+def redact_strict(value: object, *, entropy: bool = True) -> str:
+    """``redact_value`` に加えて、``_`` でつないだ語の中の接頭辞つき token も伏せる。"""
+    return _EMBEDDED_TOKEN.sub(REDACTED, redact_value(value, entropy=entropy))
+
+
+def redact_identifier(value: object) -> str:
+    """名前・識別子の redaction。形の決まった秘密は伏せ、高エントロピーの判定だけを掛けない。"""
+    return redact_strict(value, entropy=False)
 
 
 def decode_or_none(data: bytes) -> str | None:

@@ -383,9 +383,9 @@ def _call(ops, route: Route, params: dict, request: Request, principal: Principa
         return ops.supervise_health(principal, hours=_int(q.get("hours"), default=DEFAULT_HOURS),
                                     deadline=deadline)
     if name == "supervise_positions":
-        return ops.supervise_positions(principal, deadline=deadline)
+        return ops.supervise_positions(principal, pair=q.get("pair"), deadline=deadline)
     if name == "supervise_strategies":
-        return ops.supervise_strategies(principal, deadline=deadline)
+        return ops.supervise_strategies(principal, name=q.get("name"), deadline=deadline)
     body = _body(request)
     if name == "ask":
         return ops.ask(principal, key, body.get("question"), deadline=deadline)

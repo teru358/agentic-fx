@@ -6,10 +6,12 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
 import yaml
 
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.ops import client
+from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import build_app
 from tests.store.test_rag import FakeEmbedding
@@ -68,6 +70,55 @@ def test_status_provider_does_not_take_the_core_lock(tmp_path):
             assert not worker.is_alive()
         assert "status" in result
     finally:
+        app.close()
+
+
+def test_a_failed_reference_read_is_told_apart_from_no_target(tmp_path, monkeypatch):
+    import agentic_fx.service as service_mod
+
+    _init(tmp_path)
+    app = _app(tmp_path)
+    try:
+        assert "references_unavailable" not in app.ops._status_provider()
+
+        def broken(*args, **kwargs):
+            raise ValueError("bad bar_time")
+
+        monkeypatch.setattr(service_mod, "reference_rows", broken)
+        status = app.ops._status_provider()
+        assert status["references_unavailable"] is True and "references" not in status
+    finally:
+        app.close()
+
+
+def test_a_bounded_status_read_gives_up_on_the_lock(tmp_path, monkeypatch):
+    import agentic_fx.service as service_mod
+
+    _init(tmp_path)
+    app = _app(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    real = service_mod.order_uncertainties.count_since
+
+    def slow(conn, since):
+        if not entered.is_set():
+            entered.set()
+            release.wait(10)
+        return real(conn, since)
+
+    monkeypatch.setattr(service_mod.order_uncertainties, "count_since", slow)
+    holder = threading.Thread(target=app.ops._status_provider)
+    try:
+        holder.start()
+        assert entered.wait(5)
+        with pytest.raises(OpsError) as err:
+            app.ops._status_provider(wait_seconds=0.05)
+        assert err.value.code is ErrorCode.REQUEST_TIMEOUT
+        release.set()
+        holder.join(10)
+        assert app.ops._status_provider(wait_seconds=5)["balance"]  # lock は返っている
+    finally:
+        release.set()
+        holder.join(10)
         app.close()
 
 

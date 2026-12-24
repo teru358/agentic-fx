@@ -71,6 +71,7 @@ from agentic_fx.ops import bot_health, paper_dd_view, state_error_view
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
+from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
 from agentic_fx import weekly_review, weekly_review_report
@@ -2344,12 +2345,18 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
 
     guard_notice_probe = _GuardNoticeProbe()
 
-    def status_provider() -> dict:
+    def status_provider(wait_seconds: float | None = None) -> dict:
         # API thread から呼ばれる。core_lock も scheduler / ops の接続も使わず、
         # 読み取り専用の短命な接続だけで読む (outage の状態もその接続で読む)。
         conn = connect_readonly(db_path)
         try:
-            with status_lock:
+            # ``wait_seconds`` を渡す呼び出しは、DB の busy と lock の待ちをその時間で打ち切る
+            if wait_seconds is not None:
+                conn.execute(f"PRAGMA busy_timeout={int(wait_seconds * 1000)}")
+            if not status_lock.acquire(
+                    timeout=-1 if wait_seconds is None else wait_seconds):
+                raise OpsError(ErrorCode.REQUEST_TIMEOUT)
+            try:
                 balance, equity = PaperBroker(conn, settings, clock).equity()
                 active = orders.list_by_status(conn, "open", "pending_fill",
                                                "protection_pending")
@@ -2365,6 +2372,8 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                     if ingest is not None else None)
                 admission_status = (admission.status(conn, clock.now())
                                     if admission is not None else None)
+            finally:
+                status_lock.release()
             guard_notice = guard_notice_probe(conn, state)
             try:
                 landlock_ok = landlock_state()
@@ -2402,6 +2411,8 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
             status["limit_fill_hold_reason"] = hold_reason
         if references:
             status["references"] = references
+        if ingest is not None and references is None:
+            status["references_unavailable"] = True  # 対象なし (空) とは別
         if archive_usage:  # 起動時の集計 (稼働中は数え直さない)
             measured = archive_usage[0]
             status["archive"] = {

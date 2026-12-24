@@ -210,6 +210,8 @@ RETIRED_ROUTE_CODES: dict[str, str] = {
 }
 
 POLICY_SHOW_LIMIT = 200
+# 監理の読取を同時に受ける数。API の接続枠 (既定 4) より小さくして、他の要求の枠を残す。
+SUPERVISE_CONCURRENCY = 2
 
 _DECISION_KINDS = ("approve", "reject", "retry")
 _BACKLOG_TRANSITIONS = {
@@ -800,6 +802,7 @@ class OpsService:
         self._operation_threads: set[threading.Thread] = set()
         self._threads_lock = threading.Lock()
         self._accepting = True
+        self._supervise_slots = threading.BoundedSemaphore(SUPERVISE_CONCURRENCY)
         self._rejections = SuppressedActivity(wall_clock=wall_clock,
                                               write=self._write_suppressed)
 
@@ -1026,10 +1029,16 @@ class OpsService:
         return {"authenticated_principal": principal.value, "asserted_actor": actor,
                 "scopes": sorted(scope.value for scope in PRINCIPAL_SCOPES[principal])}
 
-    def status(self, principal: Caller, *, deadline: float | None = None) -> dict:
+    def status(self, principal: Caller, *, deadline: float | None = None,
+               bounded: bool = False) -> dict:
+        """``bounded`` なら、provider の中の待ちも要求の残り時間で打ち切る。"""
         _authorize(principal, "status")
         deadline = self._deadline(deadline)
-        data = dict(self._status_provider() if self._status_provider is not None else {})
+        data = {}
+        if self._status_provider is not None:
+            data = dict(self._status_provider(
+                wait_seconds=max(0.0, deadline - self._monotonic()))
+                if bounded else self._status_provider())
         if "econ_signal" in data:
             view = econ_signal_view(data["econ_signal"])
             if view is None:
@@ -1162,45 +1171,80 @@ class OpsService:
             return None
         return interrupt
 
+    @contextlib.contextmanager
+    def _supervise_slot(self):
+        """監理の読取は同時に少数だけ受ける。待たせると API の接続枠を占め、承認などが入れない。"""
+        if not self._supervise_slots.acquire(blocking=False):
+            raise OpsError(ErrorCode.UNAVAILABLE)
+        try:
+            yield
+        finally:
+            self._supervise_slots.release()
+
     def supervise_health(self, principal: Caller, *, hours: int = supervise_view.DEFAULT_HOURS,
                          deadline: float | None = None) -> dict:
         _authorize(principal, "supervise_health")
         if type(hours) is not int or not 1 <= hours <= supervise_view.MAX_HOURS:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         deadline = self._deadline(deadline)
+        with self._supervise_slot():
+            return self._supervise_health(principal, hours, deadline)
+
+    def _supervise_health(self, principal: Caller, hours: int, deadline: float) -> dict:
         fetched_at = self._wall_clock()
         try:
-            status = self.status(principal, deadline=deadline)
+            status = self.status(principal, deadline=deadline, bounded=True)
         except OpsError:
             raise
         except Exception as exc:  # noqa: BLE001 - 読めない欄は「不明」で返す
             _log.warning("supervise status unavailable: %s", type(exc).__name__)
             status = None
-        decision = supervise_view.read(self._db_path, self._interrupt_at(deadline),
-                                       supervise_view.last_trade_decision)
+        interrupt = self._interrupt_at(deadline)
+
+        def check() -> None:
+            error = interrupt()
+            if error is not None:
+                raise error
+
+        def build(conn, check):
+            return {"last_trade": supervise_view.last_trade_decision(conn, check),
+                    "snapshot": supervise_view.account_snapshot(conn, fetched_at)}
+
+        stored = supervise_view.read(self._db_path, interrupt, build)
+        last_trade = stored.get("last_trade", stored)
+        sections = supervise_view.status_sections(status, stored.get("snapshot", stored))
+        if "reason" in stored:
+            sections["current_faults"].append({"code": "database_unreadable"})
         return {"fetched_at": fetched_at.isoformat(),
                 "service": {"state": "running", "version": supervise_view.version()},
-                **supervise_view.status_sections(status),
-                "last_trade": decision,
+                **sections, "last_trade": last_trade,
                 "anomalies": supervise_view.anomalies(self._activity_path, now=fetched_at,
-                                                      hours=hours)}
+                                                      hours=hours, check=check)}
 
-    def supervise_positions(self, principal: Caller, *, deadline: float | None = None) -> dict:
+    def supervise_positions(self, principal: Caller, *, pair: str | None = None,
+                            deadline: float | None = None) -> dict:
         _authorize(principal, "supervise_positions")
+        if pair is not None and not 0 < len(pair) <= 16:
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
         deadline = self._deadline(deadline)
         fetched_at = self._wall_clock().isoformat()
-        return {"fetched_at": fetched_at,
-                **supervise_view.read(self._db_path, self._interrupt_at(deadline),
-                                      supervise_view.positions)}
+        build = functools.partial(supervise_view.positions, pair=pair)
+        with self._supervise_slot():
+            return {"fetched_at": fetched_at,
+                    **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
 
-    def supervise_strategies(self, principal: Caller, *, deadline: float | None = None) -> dict:
+    def supervise_strategies(self, principal: Caller, *, name: str | None = None,
+                             deadline: float | None = None) -> dict:
         _authorize(principal, "supervise_strategies")
+        if name is not None and not 0 < len(name) <= 64:
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
         deadline = self._deadline(deadline)
         now = self._wall_clock()
         build = functools.partial(supervise_view.strategies,
-                                  plugins_root=self._plugins_root, now=now)
-        return {"fetched_at": now.isoformat(),
-                **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
+                                  plugins_root=self._plugins_root, now=now, name=name)
+        with self._supervise_slot():
+            return {"fetched_at": now.isoformat(),
+                    **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
 
     def _deploy_ops_status(self, deadline: float) -> dict | None:
         """Blocking deploy ops and ops needing attention, or an ``unavailable`` marker."""
@@ -1271,6 +1315,8 @@ class OpsService:
             rows = self._conn.execute(
                 "SELECT id,kind,payload_json,created_at FROM approval_requests "
                 "WHERE status='pending' ORDER BY id LIMIT ?", (limit,)).fetchall()
+            total = self._conn.execute(
+                "SELECT COUNT(*) FROM approval_requests WHERE status='pending'").fetchone()[0]
             journals = self._conn.execute(
                 "SELECT approval_id,name,phase FROM plugin_switch_journal "
                 "WHERE phase NOT IN ('decided','reverted') ORDER BY op_id").fetchall()
@@ -1287,7 +1333,7 @@ class OpsService:
                               "name": display_text(payload.get("name")),
                               "content_hash": display_text(payload.get("content_hash")),
                               "created_at": row["created_at"]})
-        return {"approvals": approvals,
+        return {"approvals": approvals, "total": total,
                 "open_journals": [{"approval_id": j["approval_id"],
                                    "name": display_text(j["name"]), "phase": j["phase"]}
                                   for j in journals]}

@@ -17,7 +17,7 @@ description: 承認待ちの plugin の材料を読み、推奨を準備する�
 
 ## 読む順番
 
-1. `afx_approvals` (引数なし) で一覧。`open_journals` があれば、切替が途中の依頼として示す。
+1. `afx_approvals` (引数なし) で一覧。`total_items` と `shown_items` を確かめ、`truncated` が true なら見ていない依頼があると明記する。`open_journals` があれば、切替が途中の依頼として示す。
 2. `afx_approvals` に `id` を渡して 1 件ずつ読む。
 3. `warnings`。最初に読み、推奨の冒頭に書く。`warnings_field` が「警告の欄が無い」なら、床割れなどの警告を確かめられていないと明記する。「警告は無い」と書かない。
 4. `gate_lines`・`similar_to`・`quality_matches` (重複や規則の注意)。

@@ -1048,7 +1048,7 @@ def _raise_if_not_local(exc: Exception, check: Callable[[], None] | None) -> Non
 
 
 def _forward_section(conn: sqlite3.Connection, plugins_root: Path | None, now: datetime,
-                     check: Callable[[], None] | None) -> dict:
+                     check: Callable[[], None] | None, *, name: str | None = None) -> dict:
     """配備中の戦略ごとの機械採点。期間 (range) とは別に、現世代内・最大 12 週で集計する。
 
     対象を読めなければ節ごと `unavailable` (実取引の応答は変えない)。世代の開始時刻が
@@ -1064,6 +1064,9 @@ def _forward_section(conn: sqlite3.Connection, plugins_root: Path | None, now: d
         return {"state": "unavailable", "strategies": [], "omitted": 0, "unreadable_entries": 0}
     except Exception:  # noqa: BLE001 - 読めない面は「不明」にし、実取引の応答は返す
         return {"state": "unavailable", "strategies": [], "omitted": 0, "unreadable_entries": 0}
+    unreadable = getattr(targets, "unreadable_entries", 0)
+    if name is not None:  # 表示の上限より前に絞る
+        targets = [target for target in targets if target.name == name]
     shown = targets[:MAX_FORWARD_ROWS]
     out = []
     for target in shown:
@@ -1072,7 +1075,7 @@ def _forward_section(conn: sqlite3.Connection, plugins_root: Path | None, now: d
         out.append(signal_forward.summary_or_failed(
             conn, target, now=now, on_error=lambda exc: _raise_if_not_local(exc, check)))
     return {"state": "ok", "strategies": out, "omitted": len(targets) - len(shown),
-            "unreadable_entries": getattr(targets, "unreadable_entries", 0)}
+            "unreadable_entries": unreadable}
 
 
 # --- 入口 -----------------------------------------------------------------------------

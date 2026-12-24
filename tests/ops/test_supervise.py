@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,7 +12,7 @@ from agentic_fx.ops import keys, supervise_view
 from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, ErrorCode, OpsError, Principal, Scope,
                                       validate_principal_scopes)
 from agentic_fx.ops.service import ENDPOINTS
-from agentic_fx.store import order_protection, weekly_review
+from agentic_fx.store import order_protection, snapshots, weekly_review
 
 ROUTES = ("/v1/supervise/health", "/v1/supervise/positions", "/v1/supervise/strategies")
 
@@ -120,8 +122,15 @@ def _activity(ops_env, *rows):
         f"SYSTEM\t{event}\t{summary}\t-\n" for age, event, summary in rows))
 
 
+def _snapshot(ops_env, *, age_min=1, balance=1000.0, equity=990.0, hwm=1100.0):
+    snapshots.add(ops_env.conn, ts=ops_env.wall() - timedelta(minutes=age_min),
+                  balance=balance, equity=equity, hwm=hwm)
+
+
 def _health(ops_env, status=None, **kwargs):
-    service = ops_env.service(status_provider=lambda: dict(status or STATUS))
+    if snapshots.latest(ops_env.conn) is None:
+        _snapshot(ops_env)
+    service = ops_env.service(status_provider=lambda **_: dict(status or STATUS))
     return service.supervise_health(Principal.SUPERVISOR, **kwargs)
 
 
@@ -185,13 +194,14 @@ def test_kill_switch_faults(kill_switch, codes):
 
 
 def test_health_reports_unreadable_status_and_missing_activity_as_unknown(ops_env):
-    def broken():
+    def broken(**_):
         raise RuntimeError("boom")
 
     service = ops_env.service(status_provider=broken, activity_path=None)
     data = service.supervise_health(Principal.SUPERVISOR)
-    assert data["account"] == {"value": "不明", "reason": "status_unreadable"}
-    assert data["current_faults"]["value"] == "不明"
+    assert data["account"]["balance"] == {"value": "不明", "reason": "no_snapshot"}
+    assert [f["code"] for f in data["current_faults"]] == [
+        "status_unreadable", "account_snapshot_unreadable"]
     assert data["anomalies"]["value"] == "不明"
     assert "items" not in data["anomalies"]
 
@@ -257,7 +267,7 @@ def test_positions_show_protection_and_uncertainty(ops_env):
     assert rows[protected]["uncertainty"] == {"result_unknown": False, "uncertain_bars": 1}
     assert rows[bare]["applied_through"] == {"value": "不明", "reason": "no_protection_record"}
     assert rows[bare]["missing_bars"]["value"] == "不明"
-    assert rows[bare]["stop_loss"] is None
+    assert rows[bare]["stop_loss"] == {"value": "不明", "reason": "missing_value"}
     assert rows[bare]["uncertainty"]["result_unknown"] is True
 
 
@@ -310,7 +320,7 @@ def _week(ops_env, label, rows):
 def forward(monkeypatch):
     rows = [_forward_row("alpha", "a" * 64, 7)]
 
-    def section(conn, plugins_root, now, check):
+    def section(conn, plugins_root, now, check, *, name=None):
         return {"state": "ok", "strategies": list(rows), "omitted": 0, "unreadable_entries": 0}
 
     monkeypatch.setattr(supervise_view.performance_view, "_forward_section", section)
@@ -395,8 +405,258 @@ def test_strategies_with_real_forward_section(ops_env):
     ("history_promote_mismatch", True), ("output_invalid", True),
     ("improve_slot_thread_crashed", True), ("cli_stderr_fatal", True),
     ("market_tool_daily_budget_exceeded", True), ("broker_rejected", True),
+    ("datafeed_state_unreadable", True), ("day_close_window_unreadable", True),
+    ("snapshot_out_of_order", True), ("reference_stale", True),
+    ("plugin_deploy_op_needs_retry", True), ("plugin_deploy_op_foreign", True),
+    ("reevaluation_unevaluable", True), ("paper_dd_cumulative_cut_warning", True),
+    ("close_pnl_rate_degraded", True),
     ("gate_rejected", False), ("order_opened", False), ("service_started", False),
 ])
 def test_which_events_count_as_anomalies(ops_env, event, counted):
     _activity(ops_env, (1, event, "x"))
-    assert bool(_health(ops_env)["anomalies"]["items"]) is counted
+    anomalies = _health(ops_env)["anomalies"]
+    assert bool(anomalies["items"]) is counted
+    assert anomalies["unclassified"] == {"count": 0}
+
+
+def test_unknown_events_are_counted_without_their_names(ops_env):
+    # 名前の形からは推測しない。知らない名前は応答に出さない
+    name = "something_new_" + "failed"
+    _activity(ops_env, (1, name, "x"), (2, "brand_new", "x"), (30, "too_old", "x"))
+    anomalies = _health(ops_env)["anomalies"]
+    assert anomalies["items"] == [] and anomalies["unclassified"] == {"count": 2}
+    assert name not in json.dumps(anomalies)
+
+
+def test_the_activity_scan_stops_at_the_deadline(ops_env):
+    _activity(ops_env, (1, "mission_failed", "x"))
+
+    def check():
+        raise OpsError(ErrorCode.REQUEST_TIMEOUT)
+
+    with pytest.raises(OpsError) as err:
+        supervise_view.anomalies(ops_env.activity_path, now=ops_env.wall(), hours=24,
+                                 check=check)
+    assert err.value.code is ErrorCode.REQUEST_TIMEOUT
+
+
+# ------------------------------------------------------------ concurrency
+
+def test_many_health_calls_leave_api_slots_for_other_requests(api):
+    release, entered = threading.Event(), threading.Semaphore(0)
+
+    def stuck(wait_seconds=None):
+        if wait_seconds is not None:  # 監理の読取だけが詰まる
+            entered.release()
+            release.wait(10)
+        return dict(STATUS)
+
+    api.service._status_provider = stuck
+    statuses: list[int] = []
+
+    def health():
+        statuses.append(api.client(Principal.OPERATOR).get("/v1/supervise/health").status_code)
+
+    held = [threading.Thread(target=health) for _ in range(2)]
+    try:
+        for thread in held:
+            thread.start()
+        assert entered.acquire(timeout=5) and entered.acquire(timeout=5)
+        for _ in range(6):
+            health()  # 枠を待たずに断られる
+        assert statuses == [503] * 6
+        for path in ("/v1/approvals", "/v1/status", "/v1/approvals"):
+            assert api.client(Principal.OPERATOR).get(path).status_code == 200
+    finally:
+        release.set()
+        for thread in held:
+            thread.join(10)
+    assert statuses[6:] == [200, 200]
+    health()  # 枠は返っている
+    assert statuses[-1] == 200
+
+
+# ------------------------------------------------------------ account
+
+def test_account_comes_from_the_snapshot_the_protection_uses(ops_env):
+    _snapshot(ops_env, age_min=3, balance=1000.0, equity=880.0, hwm=1100.0)
+    account = _health(ops_env)["account"]
+    assert (account["balance"], account["equity"], account["hwm"]) == (1000.0, 880.0, 1100.0)
+    assert account["drawdown_pct"] == pytest.approx(20.0)
+    assert account["freshness"] == "fresh" and account["age_seconds"] == 180
+    assert account["recorded_at"] == (ops_env.wall() - timedelta(minutes=3)).isoformat()
+
+
+@pytest.mark.parametrize("age_min,freshness,codes", [
+    (10, "fresh", []), (11, "stale", ["account_snapshot_stale"])])
+def test_account_snapshot_staleness_follows_the_risk_gate(ops_env, age_min, freshness, codes):
+    _snapshot(ops_env, age_min=age_min)
+    data = _health(ops_env)
+    assert data["account"]["freshness"] == freshness
+    assert [f["code"] for f in data["current_faults"]] == codes
+
+
+@pytest.mark.parametrize("sql,reason", [
+    ("DELETE FROM account_snapshots", "no_snapshot"),
+    ("UPDATE account_snapshots SET equity='x'", "invalid_snapshot"),
+    ("UPDATE account_snapshots SET hwm=9e999", "invalid_snapshot"),
+    ("UPDATE account_snapshots SET ts='x'", "invalid_snapshot"),
+])
+def test_missing_or_broken_account_snapshot_is_a_fault(ops_env, sql, reason):
+    _snapshot(ops_env)
+    ops_env.conn.execute(sql)
+    ops_env.conn.commit()
+    data = ops_env.service(status_provider=lambda **_: dict(STATUS)).supervise_health(
+        Principal.SUPERVISOR)
+    assert data["account"]["equity"] == {"value": "不明", "reason": reason}
+    assert {"code": "account_snapshot_unreadable", "reason": reason} in data["current_faults"]
+
+
+def test_unreadable_database_is_a_current_fault(ops_env):
+    ops_env.conn.execute("ALTER TABLE missions RENAME TO moved")
+    ops_env.conn.commit()
+    data = _health(ops_env)
+    assert data["last_trade"]["reason"] == "database_unreadable"
+    assert "database_unreadable" in [f["code"] for f in data["current_faults"]]
+
+
+@pytest.mark.parametrize("paper_dd,value,codes", [
+    ({"cumulative": {"warning": True, "rate_sum": 61.0}}, True,
+     ["paper_dd_cumulative_cut_warning"]),
+    ({"cumulative": {"warning": False, "rate_sum": 1.0}}, False, []),
+    ({"cuts_unavailable": True}, None, ["paper_dd_cuts_unreadable"]),
+])
+def test_cumulative_cut_warning_is_shown(ops_env, paper_dd, value, codes):
+    record = {"state": "ok", "since": None}
+    data = _health(ops_env, {**STATUS, "paper_dd": {"account_record": record, **paper_dd}})
+    cuts = data["account"]["cumulative_cuts"]
+    if value is None:
+        assert cuts == {"value": "不明", "reason": "cuts_unreadable"}
+    else:
+        assert cuts["warning"] is value
+    assert [f["code"] for f in data["current_faults"]] == codes
+
+
+def test_references_tell_no_target_from_read_failure(ops_env):
+    data = _health(ops_env)
+    assert data["references"] == [] and data["current_faults"] == []
+    failed = _health(ops_env, {**STATUS, "references_unavailable": True})
+    assert failed["references"] == {"value": "不明", "reason": "read_failed"}
+    assert [f["code"] for f in failed["current_faults"]] == ["reference_unreadable"]
+
+
+def test_expected_fields_that_are_missing_are_shown_as_unknown(ops_env):
+    status = {**STATUS, "data": {"state": "ready"}}
+    del status["uncertain_orders"]
+    data = _health(ops_env, status)
+    missing = {"value": "不明", "reason": "missing_field"}
+    assert data["data"]["observe_failed"] == missing
+    assert data["data"]["stopped_since"] == missing
+    assert data["account"]["uncertain_results_last_7_days"] == missing
+    assert data["account"]["kill_switch"]["latched"] is False
+    assert "state_error" not in data["account"]["kill_switch"]
+
+
+# ------------------------------------------------------------ positions: filters and checks
+
+def _filled(ops_env, **fields):
+    values = {"quantity": 1000.0, "filled_quantity": 1000.0, "avg_fill_price": 1.2,
+              "stop_loss": 1.1, "filled_at": ops_env.wall().isoformat(), **fields}
+    return _order(ops_env, "open", **values)
+
+
+def _only_position(ops_env, **kwargs):
+    return ops_env.service().supervise_positions(Principal.SUPERVISOR, **kwargs)["positions"][0]
+
+
+def test_a_sound_position_has_no_unknown_value(ops_env):
+    order_protection.write(ops_env.conn, _filled(ops_env), now=ops_env.wall(),
+                           applied_through=ops_env.wall())
+    ops_env.conn.commit()
+    assert "不明" not in json.dumps(_only_position(ops_env), ensure_ascii=False)
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("quantity", -1.0, "invalid_value"), ("quantity", None, "missing_value"),
+    ("quantity", 0.0, "invalid_value"), ("quantity", "x", "invalid_value"),
+    ("filled_quantity", 2000.0, "invalid_value"), ("filled_quantity", 0.0, "invalid_value"),
+    ("avg_fill_price", None, "missing_value"), ("avg_fill_price", -1.0, "invalid_value"),
+    ("stop_loss", None, "missing_value"), ("stop_loss", 0.0, "invalid_value"),
+    ("take_profit", -1.0, "invalid_value"), ("requested_price", -1.0, "invalid_value"),
+    ("direction", "up", "invalid_value"), ("entry_type", "stop", "invalid_value"),
+    ("created_at", "yesterday", "invalid_value"),
+    ("filled_at", "2026-01-01T00:00:00", "invalid_value"), ("filled_at", None, "missing_value"),
+    ("expires_at", "soon", "invalid_value"), ("pair", "x" * 17, "invalid_value"),
+])
+def test_broken_order_values_are_unknown(ops_env, field, value, reason):
+    order_id = _filled(ops_env)
+    ops_env.conn.execute(f"UPDATE orders SET {field}=? WHERE id=?", (value, order_id))
+    ops_env.conn.commit()
+    assert _only_position(ops_env)[field] == {"value": "不明", "reason": reason}
+
+
+@pytest.mark.parametrize("field,value", [
+    ("applied_through", "later"), ("deadline_at", "x"), ("missing_from", "x"),
+    ("missing_bars", "x")])
+def test_broken_protection_values_are_unknown(ops_env, field, value):
+    order_id = _filled(ops_env)
+    order_protection.write(ops_env.conn, order_id, now=ops_env.wall(),
+                           applied_through=ops_env.wall())
+    ops_env.conn.execute(f"UPDATE order_protection SET {field}=? WHERE order_id=?",
+                         (value, order_id))
+    ops_env.conn.commit()
+    assert _only_position(ops_env)[field] == {"value": "不明", "reason": "invalid_value"}
+
+
+def test_unfilled_and_limit_orders_require_only_their_values(ops_env):
+    _order(ops_env, "pending_fill", quantity=1.0, filled_quantity=0.0, stop_loss=1.1,
+           entry_type="limit")
+    row = _only_position(ops_env)
+    assert row["requested_price"] == {"value": "不明", "reason": "missing_value"}
+    for key in ("avg_fill_price", "filled_at", "take_profit", "expires_at"):
+        assert row[key] is None
+    assert row["filled_quantity"] == 0.0
+
+
+def test_positions_are_filtered_before_the_limit(ops_env, monkeypatch):
+    monkeypatch.setattr(supervise_view, "MAX_POSITIONS", 2)
+    for pair in ("EURUSD", "EURUSD", "GBPUSD"):
+        _filled(ops_env, pair=pair)
+    service = ops_env.service()
+    data = service.supervise_positions(Principal.SUPERVISOR)
+    assert data["total"] == 3 and len(data["positions"]) == 2
+    data = service.supervise_positions(Principal.SUPERVISOR, pair="GBPUSD")
+    assert data["total"] == 1 and [r["pair"] for r in data["positions"]] == ["GBPUSD"]
+
+
+def test_strategies_are_filtered_before_the_limit(ops_env, monkeypatch):
+    from agentic_fx.plugin import read_model_inputs
+    from agentic_fx.store import signal_forward
+    targets = [SimpleNamespace(name=n) for n in ("alpha", "beta", "gamma")]
+    monkeypatch.setattr(read_model_inputs, "forward_targets_reader",
+                        lambda root: lambda conn: list(targets))
+    monkeypatch.setattr(signal_forward, "summary_or_failed",
+                        lambda conn, target, **_: _forward_row(target.name, "a" * 64, 7))
+    monkeypatch.setattr(supervise_view.performance_view, "MAX_FORWARD_ROWS", 2)
+    service = ops_env.service()
+    data = service.supervise_strategies(Principal.SUPERVISOR)
+    assert data["total"] == 3 and data["omitted"] == 1
+    data = service.supervise_strategies(Principal.SUPERVISOR, name="gamma")
+    assert data["total"] == 1 and data["omitted"] == 0
+    assert [r["name"] for r in data["strategies"]] == ["gamma"]
+
+
+def test_filters_reach_the_routes(api):
+    client = api.client(Principal.OPERATOR)
+    assert client.get("/v1/supervise/positions?pair=" + "x" * 17).status_code == 400
+    assert client.get("/v1/supervise/strategies?name=" + "x" * 65).status_code == 400
+    _filled(api.env, pair="EURUSD")
+    assert client.get("/v1/supervise/positions?pair=GBPUSD").json()["data"]["total"] == 0
+    assert client.get("/v1/supervise/positions?pair=EURUSD").json()["data"]["total"] == 1
+
+
+def test_approval_list_tells_its_total(ops_env):
+    for index in range(3):
+        ops_env.raw_approval(payload={"name": f"p{index}"})
+    data = ops_env.service().approval_list(Principal.SUPERVISOR, limit=2)
+    assert data["total"] == 3 and len(data["approvals"]) == 2

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import datetime
 import os
 import signal
 import subprocess
@@ -90,14 +91,14 @@ def test_ping_notifications_replies_and_eof(tmp_path):
 
 @pytest.mark.parametrize("line,code", [
     (b"{not json\n", -32700), (b"\xff\xfe\n", -32700), (b"[" * 5000 + b"\n", -32700),
-    (b"[1]\n", -32600), (b'{"id": 1}\n', -32600), (b'{"id": {}, "method": "ping"}\n', -32600),
-    (b'{"id": true, "method": "ping"}\n', -32600),
-    (b'{"id": "' + b"i" * 200 + b'", "method": "ping"}\n', -32600),
-    (b'{"id": 1, "method": "tools/call", "params": [1]}\n', -32602),
-    (b'{"id": 1, "method": "nope"}\n', -32601),
-    (b'{"id": 1, "method": "tools/call", "params": {"name": "afx_approve"}}\n', -32601),
-    (b'{"id": 1, "method": "ping", "params": {"x": "' + b"y" * 70000 + b'"}}\n', -32600),
-    (b'{"id": 1, "method": "tools/call", "params": {"name": "' + b"n" * 40000 + b'"}}\n',
+    (b"[1]\n", -32600), (b'{"jsonrpc": "2.0", "id": 1}\n', -32600), (b'{"jsonrpc": "2.0", "id": {}, "method": "ping"}\n', -32600),
+    (b'{"jsonrpc": "2.0", "id": true, "method": "ping"}\n', -32600),
+    (b'{"jsonrpc": "2.0", "id": "' + b"i" * 200 + b'", "method": "ping"}\n', -32600),
+    (b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": [1]}\n', -32602),
+    (b'{"jsonrpc": "2.0", "id": 1, "method": "nope"}\n', -32601),
+    (b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "afx_approve"}}\n', -32601),
+    (b'{"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"x": "' + b"y" * 70000 + b'"}}\n', -32600),
+    (b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "' + b"n" * 40000 + b'"}}\n',
      -32603),
 ])
 def test_bad_requests_get_errors_and_the_server_continues(tmp_path, line, code):
@@ -248,16 +249,84 @@ def test_health_keeps_words_and_times(tmp_path, api_data):
     assert _call(tmp_path, "afx_health") == api_data["/v1/supervise/health"]
 
 
-def test_filters(tmp_path, api_data):
-    api_data["/v1/supervise/positions"] = {"total": 2, "positions": [
-        {"id": 1, "pair": "EURUSD"}, {"id": 2, "pair": "GBPUSD"}]}
-    result = _call(tmp_path, "afx_positions", {"pair": "GBPUSD"})
-    assert [r["id"] for r in result["positions"]] == [2] and result["total"] == 2
-    api_data["/v1/supervise/strategies"] = {"total": 2, "strategies": [
-        {"name": "a_one"}, {"name": "b_two"}]}
-    result = _call(tmp_path, "afx_strategies", {"name": "b_two"})
-    assert result["strategies"] == [{"name": "b_two"}] and result["filtered"] == 1
+def test_filters(tmp_path, monkeypatch):
+    seen = []
+    answers = {"/v1/supervise/positions": {"total": 1, "positions": [{"id": 2}]},
+               "/v1/supervise/strategies": {"total": 1, "strategies": [{"name": "b_two"}]}}
 
+    def get(self, path, params=None):
+        seen.append((path, params))
+        return dict(answers[path])
+
+    monkeypatch.setattr(mcp_server.Reader, "get", get)
+    result = _call(tmp_path, "afx_positions", {"pair": "GBPUSD"})
+    assert result["total_items"] == {"positions": 1} and result["truncated"] is False
+    _call(tmp_path, "afx_strategies", {"name": "b_two"})
+    assert seen == [("/v1/supervise/positions", {"pair": "GBPUSD"}),
+                    ("/v1/supervise/strategies", {"name": "b_two"})]
+
+
+@pytest.mark.parametrize("tool,path,key", [
+    ("afx_positions", "/v1/supervise/positions", "positions"),
+    ("afx_strategies", "/v1/supervise/strategies", "strategies"),
+    ("afx_approvals", "/v1/approvals", "approvals")])
+def test_lists_always_tell_total_and_shown(tmp_path, api_data, tool, path, key):
+    api_data[path] = {"total": 1, key: [{"id": 1}]}
+    result = _call(tmp_path, tool)
+    assert result["total_items"] == {key: 1} and result["shown_items"] == {key: 1}
+    assert result["truncated"] is False and "narrow_by" not in result
+    api_data[path] = {"total": 5, key: [{"id": 1}]}
+    result = _call(tmp_path, tool)
+    assert result["total_items"] == {key: 5} and result["truncated"] is True
+    assert result["narrow_by"]
+    api_data[path] = {key: [{"id": 1}]}
+    assert _call(tmp_path, tool)["truncated"] is True  # 総数が分からなければ全部とは言わない
+
+
+def test_approvals_and_failures_carry_the_fetch_time(tmp_path, api_data):
+    api_data["/v1/approvals"] = {"total": 0, "approvals": []}
+    api_data["/v1/approvals/3"] = dict(DETAIL)
+    api_data["/v1/approvals/4"] = mcp_server._Failed("not_found")
+    for arguments in ({}, {"id": 3}, {"id": 4}):
+        fetched = _call(tmp_path, "afx_approvals", arguments)["fetched_at"]
+        assert datetime.fromisoformat(fetched).tzinfo is not None
+    api_data["/v1/supervise/health"] = mcp_server._Failed("busy")
+    assert _call(tmp_path, "afx_health")["fetched_at"]
+
+
+@pytest.mark.parametrize("version", [None, "1.0", 2.0])
+def test_other_json_rpc_versions_are_rejected(tmp_path, version):
+    request = {"id": 1, "method": "ping"}
+    if version is not None:
+        request["jsonrpc"] = version
+    responses, _ = _talk(tmp_path, json.dumps(request).encode() + b"\n")
+    assert responses[0]["error"]["code"] == -32600
+
+
+def _secret_names():
+    return ["ghp_" + "abcdefgh" * 4, "my_ghp_" + "abcdefgh" * 4,
+            "https://" + "discord.com/api/webhooks/1/" + "abc", "sk-" + "abcd" * 6,
+            "token" + "=" + "plainword"]
+
+
+@pytest.mark.parametrize("secret", _secret_names())
+def test_secrets_in_names_and_identifiers_are_redacted(tmp_path, api_data, secret):
+    leaked = secret.split("=")[-1]
+    api_data["/v1/approvals/3"] = {
+        **DETAIL, "change": {"name": secret}, "name": secret, "similar_to": [secret],
+        "agent_claims": {secret: "v", "event": secret, "name": secret},
+        "parent_facts": None}
+    assert leaked not in json.dumps(_call(tmp_path, "afx_approvals", {"id": 3}))
+    api_data["/v1/supervise/strategies"] = {
+        "total": 1, "strategies": [{"name": secret, "event": secret, secret: "v"}]}
+    assert leaked not in json.dumps(_call(tmp_path, "afx_strategies"))
+
+
+def test_names_are_exempt_only_from_the_entropy_check(tmp_path, api_data):
+    name = "usdjpy_q7x2m9k4z1w8r5t3y6u0p4s7d1f9g2h5"
+    api_data["/v1/approvals/3"] = {**DETAIL, "change": {"name": name}, "gate_lines": [name]}
+    result = _call(tmp_path, "afx_approvals", {"id": 3})
+    assert result["name"] == name and name not in result["gate_lines"][0]
 
 def test_long_lists_are_cut_by_whole_items_and_say_so(tmp_path, api_data):
     rows = [{"id": i, "pair": "EURUSD", "note": "あ" * 100} for i in range(400)]

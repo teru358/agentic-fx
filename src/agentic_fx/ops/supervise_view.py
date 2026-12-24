@@ -7,20 +7,20 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from importlib import metadata
 from pathlib import Path
 
-from agentic_fx.core.contracts import NON_TERMINAL_STATUSES
+from agentic_fx.core import accounting
+from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, Direction, EntryType
 from agentic_fx.plugin import loader
-from agentic_fx.store import signal_forward, weekly_review
+from agentic_fx.store import signal_forward, snapshots, weekly_review
 from agentic_fx.store.db import connect_readonly
 from agentic_fx.weekly_review import Judgement
 
-from . import performance_view
+from . import activity_events, performance_view
 from .contracts import ErrorCode, OpsError
 from .tail import tail_lines
 
@@ -28,18 +28,6 @@ UNKNOWN = "不明"
 DEFAULT_HOURS = 24
 MAX_HOURS = 168
 MAX_POSITIONS = 200
-_ANOMALY_SUFFIX = re.compile(
-    r"^[a-z][a-z0-9_]{0,60}_(error|failed|unavailable|unknown|breach|conflict|timeout|corrupt"
-    r"|mismatch|invalid|crashed|fatal|exceeded)$")
-# 語尾では拾えない異常
-_ANOMALY_EXTRA = frozenset({
-    "broker_rejected", "close_retry_deferred", "data_unhealthy", "datafeed_stopped", "fatal_thread_death",
-    "kill_switch_latched", "late_bar_uncertain", "limit_fill_held", "paper_dd_trip",
-    "price_source_fallback", "protection_close_late", "snapshot_protection_behind_skip",
-    "snapshot_stale_bar_skip", "snapshot_stale_rate_skip", "stranded_order_recovered",
-})
-
-
 def unknown(reason: str) -> dict:
     return {"value": UNKNOWN, "reason": reason}
 
@@ -100,31 +88,78 @@ def version() -> object:
         return unknown("not_installed")
 
 
-def _pick(source: object, keys: tuple[str, ...]) -> dict:
+def _pick(source: object, keys: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    """``keys`` は在るはずの欄で、欠けていれば不明にする。``optional`` は在れば写す。"""
     if not isinstance(source, dict):
         return unknown("status_unreadable")
-    return {key: source[key] for key in keys if key in source}
+    return {**{key: source.get(key, unknown("missing_field")) for key in keys},
+            **{key: source[key] for key in optional if key in source}}
 
 
-def status_sections(status: dict | None) -> dict:
-    """status の応答から、監理に要る欄だけを写す。"""
+_SNAPSHOT_KEYS = ("recorded_at", "age_seconds", "freshness", "balance", "equity", "hwm",
+                  "drawdown_pct")
+
+
+def account_snapshot(conn: sqlite3.Connection, now: datetime) -> dict:
+    """資金保護が使う最新の口座 snapshot。鮮度の規則も Risk Gate と同じものを使う。"""
+    row = snapshots.latest(conn)
+    if row is None:
+        return unknown("no_snapshot")
+    recorded = _time(row["ts"])
+    values = [row[key] for key in ("balance", "equity", "hwm")]
+    if recorded is None or any(
+            type(v) not in (int, float) or not math.isfinite(v) for v in values):
+        return unknown("invalid_snapshot")
+    balance, equity, hwm = values
+    return {"recorded_at": row["ts"], "age_seconds": int((now - recorded).total_seconds()),
+            "freshness": "stale" if accounting.is_stale(recorded, now) else "fresh",
+            "balance": balance, "equity": equity, "hwm": hwm,
+            "drawdown_pct": accounting.drawdown_pct(equity, hwm)}
+
+
+def account_faults(snapshot: dict) -> list[dict]:
+    if "reason" in snapshot:
+        return [{"code": "account_snapshot_unreadable", "reason": snapshot["reason"]}]
+    if snapshot["freshness"] != "fresh":
+        return [{"code": "account_snapshot_stale", "since": snapshot["recorded_at"]}]
+    return []
+
+
+def _cumulative_cuts(paper_dd: object) -> object:
+    if not isinstance(paper_dd, dict):
+        return unknown("not_recorded_in_this_mode")
+    if paper_dd.get("cuts_unavailable") or not isinstance(paper_dd.get("cumulative"), dict):
+        return unknown("cuts_unreadable")
+    return paper_dd["cumulative"]
+
+
+def status_sections(status: dict | None, snapshot: dict) -> dict:
+    """status の応答と口座 snapshot から、監理に要る欄だけを写す。"""
+    money = {key: snapshot.get(key, unknown(snapshot.get("reason", "missing_field")))
+             for key in _SNAPSHOT_KEYS}
     if status is None:
-        return {"data": unknown("status_unreadable"), "account": unknown("status_unreadable"),
-                "current_faults": unknown("status_unreadable")}
+        return {"data": unknown("status_unreadable"), "account": money,
+                "current_faults": [{"code": "status_unreadable"}, *account_faults(snapshot)]}
     data = _pick(status.get("data"), ("state", "phase", "next_action", "stopped_since",
                                       "observe_failed", "problems", "source"))
     paper_dd = status.get("paper_dd")
     record = paper_dd.get("account_record") if isinstance(paper_dd, dict) else None
+    kill = status.get("kill_switch")
+    kill_keys = ("latched", "latched_at", "reconcile_required")
+    broken = isinstance(kill, dict) and "state_error" in kill
     account = {
-        "balance": _number(status.get("balance")), "equity": _number(status.get("equity")),
+        **money,
         "account_record": (_pick(record, ("state", "since")) if record
                            else unknown("not_recorded_in_this_mode")),
-        "kill_switch": _pick(status.get("kill_switch"), (
-            "latched", "latched_at", "reconcile_required", "record_only", "state_error")),
+        "cumulative_cuts": _cumulative_cuts(paper_dd),
+        "kill_switch": _pick(kill, () if broken else kill_keys, ("record_only", "state_error")),
         "uncertain_results_last_7_days": status.get("uncertain_orders",
-                                                    unknown("status_unreadable")),
+                                                    unknown("missing_field")),
     }
-    return {"data": data, "account": account, "current_faults": current_faults(status),
+    references = (unknown("read_failed") if status.get("references_unavailable")
+                  else status.get("references", []))
+    return {"data": data, "account": account, "references": references,
+            "current_faults": current_faults(status) + account_faults(snapshot),
             "bot": _pick(status.get("bot_health"), ("state", "interaction"))}
 
 
@@ -148,6 +183,8 @@ def current_faults(status: dict) -> list[dict]:
             add("data_stopped", since=data.get("stopped_since"))
         if data.get("observe_failed"):
             add("data_observe_failed")
+    if status.get("references_unavailable"):
+        add("reference_unreadable")
     for row in status.get("references") or ():
         if isinstance(row, dict) and row.get("state") != "ok":
             add("reference_not_ok", symbol=row.get("symbol"), state=row.get("state"))
@@ -165,6 +202,11 @@ def current_faults(status: dict) -> list[dict]:
         state = record.get("state") if isinstance(record, dict) else None
         if state != "ok":
             add("account_record_not_ok", state=state or UNKNOWN)
+        cumulative = paper_dd.get("cumulative")
+        if paper_dd.get("cuts_unavailable"):
+            add("paper_dd_cuts_unreadable")
+        elif isinstance(cumulative, dict) and cumulative.get("warning"):
+            add("paper_dd_cumulative_cut_warning")
     bot = status.get("bot_health")
     state = bot.get("state") if isinstance(bot, dict) else None
     if state not in ("healthy", "not_configured"):
@@ -196,8 +238,12 @@ def last_trade_decision(conn: sqlite3.Connection, check) -> dict:
             "result_unknown_orders": result_unknown}
 
 
-def anomalies(path: Path | None, *, now: datetime, hours: int) -> dict:
-    """activity の時間内の異常を event 名ごとに数える。summary の文は読み捨てる。"""
+def anomalies(path: Path | None, *, now: datetime, hours: int,
+              check: Callable[[], None]) -> dict:
+    """activity の時間内の異常を event 名ごとに数える。summary の文は読み捨てる。
+
+    分類表に無い名前は、名前を返さず件数だけを数える。
+    """
     since = now - timedelta(hours=hours)
     base = {"hours": hours, "since": since.astimezone(timezone.utc).isoformat()}
     if path is None or not Path(path).is_file():
@@ -205,8 +251,10 @@ def anomalies(path: Path | None, *, now: datetime, hours: int) -> dict:
     found: dict[str, dict] = {}
     oldest: list[datetime] = []
     skipped = [0]
+    unclassified = [0]
 
     def keep(line: str) -> bool:
+        check()
         fields = line.split("\t")
         try:
             ts = datetime.fromisoformat(fields[0])
@@ -217,7 +265,10 @@ def anomalies(path: Path | None, *, now: datetime, hours: int) -> dict:
             skipped[0] += 1
             return False
         oldest[:] = [min([ts, *oldest])]
-        if ts >= since and (event in _ANOMALY_EXTRA or _ANOMALY_SUFFIX.fullmatch(event)):
+        if ts >= since and event not in activity_events.NORMAL:
+            if event not in activity_events.ANOMALY:
+                unclassified[0] += 1
+                return False
             row = found.setdefault(event, {"event": event, "count": 0,
                                            "first_at": ts, "last_at": ts})
             row["count"] += 1
@@ -237,15 +288,81 @@ def anomalies(path: Path | None, *, now: datetime, hours: int) -> dict:
                                reverse=True)]
     state = "partial" if partial or skipped[0] else "ok"
     return {**base, "state": state, "unreadable_lines": skipped[0],
-            "partial_reason": "scan_limit" if partial else None, "items": items}
+            "partial_reason": "scan_limit" if partial else None,
+            "unclassified": {"count": unclassified[0]}, "items": items}
 
 
 # ------------------------------------------------------------ positions
 
-def positions(conn: sqlite3.Connection, check) -> dict:
-    marks = ",".join("?" * len(NON_TERMINAL_STATUSES))
-    total = conn.execute(f"SELECT COUNT(*) FROM orders WHERE status IN ({marks})",
-                         NON_TERMINAL_STATUSES).fetchone()[0]
+# 約定しているはずの状態。約定の値が無ければ欠落にする。
+_FILLED = ("open", "protection_pending", "closing", "close_unknown")
+
+
+def _time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _positive(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def _checked(value: object, valid: Callable[[object], bool], *, required: bool) -> object:
+    if value is None:
+        return unknown("missing_value") if required else None
+    return value if valid(value) else unknown("invalid_value")
+
+
+def _order_item(row: sqlite3.Row) -> dict:
+    """注文 1 件。状態ごとの必須の値・範囲・列挙値・時刻を確かめ、外れた欄は不明にする。"""
+    filled = row["status"] in _FILLED
+    quantity = row["quantity"]
+
+    def time(value):
+        return _time(value) is not None
+
+    def part(value):
+        # 約定数量は発注数量を超えない
+        return (_positive(value) if filled else value == 0 or _positive(value)) and (
+            not _positive(quantity) or value <= quantity)
+
+    rules = {
+        "pair": (lambda v: isinstance(v, str) and 0 < len(v) <= 16, True),
+        "direction": (lambda v: v in set(Direction), True),
+        "entry_type": (lambda v: v in set(EntryType), True),
+        "expires_at": (time, False), "created_at": (time, True), "filled_at": (time, filled),
+        "quantity": (_positive, True), "filled_quantity": (part, filled),
+        "avg_fill_price": (_positive, filled),
+        "requested_price": (_positive, row["entry_type"] == EntryType.LIMIT),
+        "stop_loss": (_positive, True), "take_profit": (_positive, False),
+    }
+    item = {"id": row["id"], "status": row["status"]}
+    for key, (valid, required) in rules.items():
+        item[key] = _checked(row[key], valid, required=required)
+    protected = row["protected"] is not None
+    for key, valid, required in (
+            ("applied_through", time, False), ("deadline_at", time, False),
+            ("missing_bars", lambda v: type(v) is int and v >= 0, True),
+            ("missing_from", time, False)):
+        item[key] = (_checked(row[key], valid, required=required) if protected
+                     else unknown("no_protection_record"))
+    item["uncertainty"] = {
+        "result_unknown": row["status"].endswith("_unknown"),
+        "uncertain_bars": row["uncertainties"]}
+    return item
+
+
+def positions(conn: sqlite3.Connection, check, *, pair: str | None = None) -> dict:
+    where = f"o.status IN ({','.join('?' * len(NON_TERMINAL_STATUSES))})"
+    args: tuple = NON_TERMINAL_STATUSES
+    if pair is not None:
+        where, args = f"{where} AND o.pair=?", (*args, pair)
+    total = conn.execute(f"SELECT COUNT(*) FROM orders o WHERE {where}", args).fetchone()[0]
     rows = conn.execute(
         "SELECT o.id,o.pair,o.direction,o.entry_type,o.status,o.quantity,o.filled_quantity,"
         "o.avg_fill_price,o.requested_price,o.stop_loss,o.take_profit,o.expires_at,"
@@ -253,24 +370,11 @@ def positions(conn: sqlite3.Connection, check) -> dict:
         "p.missing_bars,p.missing_from,"
         "(SELECT COUNT(*) FROM order_uncertainties u WHERE u.order_id=o.id) AS uncertainties "
         "FROM orders o LEFT JOIN order_protection p ON p.order_id=o.id "
-        f"WHERE o.status IN ({marks}) ORDER BY o.id LIMIT ?",
-        (*NON_TERMINAL_STATUSES, MAX_POSITIONS)).fetchall()
+        f"WHERE {where} ORDER BY o.id LIMIT ?", (*args, MAX_POSITIONS)).fetchall()
     out = []
     for row in rows:
         check()
-        item = {key: row[key] for key in (
-            "id", "pair", "direction", "entry_type", "status", "expires_at", "created_at",
-            "filled_at")}
-        for key in ("quantity", "filled_quantity", "avg_fill_price", "requested_price",
-                    "stop_loss", "take_profit"):
-            item[key] = _number(row[key])
-        protected = row["protected"] is not None
-        for key in ("applied_through", "deadline_at", "missing_bars", "missing_from"):
-            item[key] = row[key] if protected else unknown("no_protection_record")
-        item["uncertainty"] = {
-            "result_unknown": row["status"].endswith("_unknown"),
-            "uncertain_bars": row["uncertainties"]}
-        out.append(item)
+        out.append(_order_item(row))
     return {"total": total, "positions": out}
 
 
@@ -335,8 +439,8 @@ def _reevaluation(conn: sqlite3.Connection, name: str, deployed_hash: str) -> di
 
 
 def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
-               now: datetime) -> dict:
-    section = performance_view._forward_section(conn, plugins_root, now, check)
+               now: datetime, name: str | None = None) -> dict:
+    section = performance_view._forward_section(conn, plugins_root, now, check, name=name)
     if section["state"] != "ok":
         return unknown("plugins_unreadable")
     week = weekly_review.latest_week(conn)
