@@ -619,3 +619,120 @@ def test_setup_record_accepts_each_unit_value(tmp_path):
         (root / "data").mkdir(parents=True)
         write_setup_record(root, record(unit=value))
         assert read_setup_record(root).state == "ok", value
+
+
+# --- 止まったときの知らせ ---
+
+def test_unit_stops_in_failed_state_only_when_restarts_end(tmp_path):
+    root = make_repo(tmp_path)
+    text = render_unit(root, root / ".venv" / "bin" / "python", ["/usr/bin"], "C.UTF-8", False)
+    unit_section, service_section = text.split("[Service]")
+    for line in ("StartLimitIntervalSec=1800", "StartLimitBurst=20", "OnFailure=afx-alert.service"):
+        assert line in unit_section.splitlines()
+    assert "RestartMode=direct" in service_section.splitlines()
+
+
+def test_alert_unit_runs_the_script_alone(tmp_path):
+    root = make_repo(tmp_path)
+    python = root / ".venv" / "bin" / "python"
+    lines = unit_mod.render_alert_unit(root, python).splitlines()
+    assert "Type=oneshot" in lines and "TimeoutStartSec=90" in lines
+    assert f"ExecStart={python} -I {root}/src/agentic_fx/alert.py {root}" in lines
+    assert (REPO / "src" / "agentic_fx" / "alert.py").is_file()
+
+
+def test_place_unit_places_the_alert_unit_with_the_service(tmp_path, settings):
+    root, units = make_repo(tmp_path), tmp_path / "units"
+    result = place_unit(root, settings, unit_dir=units, confirm=lambda _d: True, run=Calls(),
+                        check_run=Calls(), which=lambda n: "/usr/bin/" + n, env={})
+    assert result.state == "installed"
+    assert "Type=oneshot" in (units / "afx-alert.service").read_text(encoding="utf-8")
+
+
+def test_missing_alert_unit_is_added_when_the_service_is_unchanged(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "afx.service").write_text("same\n", encoding="utf-8")
+    calls = Calls()
+
+    def never(_diff):
+        raise AssertionError("差分が無いのに確認した")
+    result = install_unit(units, "same\n", confirm=never, run=calls, alert_content="alert\n")
+    assert result.state == "installed" and result.backup is None
+    assert (units / "afx-alert.service").read_text(encoding="utf-8") == "alert\n"
+    assert ["systemctl", "--user", "daemon-reload"] in calls.calls
+    again = install_unit(units, "same\n", confirm=never, run=calls, alert_content="alert\n")
+    assert again.state == "unchanged"
+
+
+def test_old_alert_unit_is_backed_up(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "afx-alert.service").write_text("old\n", encoding="utf-8")
+    result = install_unit(units, "new\n", confirm=lambda _d: True, run=Calls(),
+                          now=lambda: "T", alert_content="alert\n")
+    assert result.state == "installed"
+    assert (units / "afx-alert.service.bak-T").read_text(encoding="utf-8") == "old\n"
+
+
+def test_declined_update_places_nothing(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "afx.service").write_text("old\n", encoding="utf-8")
+    result = install_unit(units, "new\n", confirm=lambda _d: False, run=Calls(),
+                          alert_content="alert\n")
+    assert result.state == "declined"
+    assert not (units / "afx-alert.service").exists()
+
+
+def test_alert_write_failure_leaves_the_service_untouched(tmp_path):
+    units = tmp_path / "units"
+    (units / "afx-alert.service").mkdir(parents=True)
+    (units / "afx.service").write_text("old\n", encoding="utf-8")
+    result = install_unit(units, "new\n", confirm=lambda _d: True, run=Calls(),
+                          alert_content="alert\n")
+    assert (result.state, result.reason_code) == ("failed", "read_failed")
+    assert (units / "afx.service").read_text(encoding="utf-8") == "old\n"
+
+
+@pytest.mark.parametrize("edited", ["afx.service", "afx-alert.service"])
+def test_a_difference_in_either_unit_asks_once_with_both_and_no_places_nothing(tmp_path, edited):
+    units = tmp_path / "units"
+    units.mkdir()
+    current = {"afx.service": "afx\n", "afx-alert.service": "alert\n"}
+    current[edited] = "hand edited\n"
+    for name, text in current.items():
+        (units / name).write_text(text, encoding="utf-8")
+    seen: list[str] = []
+    run = Calls()
+    result = install_unit(units, "afx\n", confirm=lambda diff: seen.append(diff) or False,
+                          run=run, alert_content="alert\n")
+    assert result.state == "declined" and run.calls == []
+    assert len(seen) == 1 and "-hand edited\n" in seen[0] and f"{edited} (新)" in seen[0]
+    assert {p.name: p.read_text(encoding="utf-8") for p in units.iterdir()} == current
+
+
+def test_both_differences_are_shown_together(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "afx.service").write_text("old afx\n", encoding="utf-8")
+    (units / "afx-alert.service").write_text("old alert\n", encoding="utf-8")
+    seen: list[str] = []
+    result = install_unit(units, "afx\n", confirm=lambda diff: seen.append(diff) or True,
+                          run=Calls(), now=lambda: "T", alert_content="alert\n")
+    assert result.state == "installed" and len(seen) == 1
+    for line in ("-old afx\n", "+afx\n", "-old alert\n", "+alert\n"):
+        assert line in seen[0]
+    assert (units / "afx-alert.service.bak-T").read_text(encoding="utf-8") == "old alert\n"
+
+
+def test_a_missing_service_is_shown_with_the_edited_alert(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "afx-alert.service").write_text("old alert\n", encoding="utf-8")
+    seen: list[str] = []
+    result = install_unit(units, "afx\n", confirm=lambda diff: seen.append(diff) or False,
+                          run=Calls(), alert_content="alert\n")
+    assert result.state == "declined"
+    assert "+afx\n" in seen[0] and "-old alert\n" in seen[0]
+    assert not (units / "afx.service").exists()

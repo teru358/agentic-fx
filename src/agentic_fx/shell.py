@@ -145,7 +145,8 @@ def _blocking_readline_fallback(prompt: str, stream, *, prompt_fn) -> str:
 def run_shell(commands: Commands, stop_event: threading.Event, *,
               input_fn=input, print_fn=print, prompt_fn=_default_prompt_fn,
               stdin_stream=None, poll_interval: float = 0.5,
-              chunk_size: int = 4096) -> None:
+              chunk_size: int = 4096) -> bool:
+    """利用者の操作 (EOF・Ctrl-C) で終わったら True。外で停止が立ったら False。"""
     use_interruptible = input_fn is input
     stream = stdin_stream if stdin_stream is not None else sys.stdin
     reader = _InterruptibleLineReader(stream, chunk_size=chunk_size) \
@@ -173,7 +174,7 @@ def run_shell(commands: Commands, stop_event: threading.Event, *,
                 prompt_fn("afx> ")
                 raw = reader.readline(stop_event, poll_interval=poll_interval)
                 if raw is None:
-                    return  # stop_event がポーリング中に立った (中断)
+                    return False  # stop_event がポーリング中に立った (中断)
                 line = raw.strip()
             elif fallback_stream is not None:
                 line = _blocking_readline_fallback(
@@ -182,13 +183,14 @@ def run_shell(commands: Commands, stop_event: threading.Event, *,
                 line = input_fn("afx> ").strip()
         except (EOFError, KeyboardInterrupt):
             stop_event.set()
-            return
+            return True
         if stop_event.is_set():
-            return
+            return False
         if not line:
             continue
         try:
             print_fn(commands.dispatch(line))
         except KeyboardInterrupt:
             stop_event.set()
-            return
+            return True
+    return False

@@ -17,7 +17,7 @@ def _run(lines):
         except StopIteration:
             raise EOFError
 
-    run_shell(cmds, stop, input_fn=fake_input, print_fn=outputs.append)
+    assert run_shell(cmds, stop, input_fn=fake_input, print_fn=outputs.append) is True
     return cmds, stop, outputs
 
 
@@ -55,7 +55,7 @@ def test_dispatch_keyboard_interrupt_sets_event():
     def fake_input(prompt=""):
         return "ask something"
 
-    run_shell(cmds, stop, input_fn=fake_input, print_fn=outputs.append)
+    assert run_shell(cmds, stop, input_fn=fake_input, print_fn=outputs.append) is True
     assert stop.is_set()
     cmds.dispatch.assert_called_once_with("ask something")
 
@@ -77,7 +77,7 @@ def test_external_stop_event_prevents_dispatch():
         return "second"  # raise しない — 再チェックが無ければ dispatch("second") される
         # 3 回目以降は呼ばれない (while 条件で抜ける) が念のため
 
-    run_shell(cmds, stop, input_fn=fake_input, print_fn=outputs.append)
+    assert run_shell(cmds, stop, input_fn=fake_input, print_fn=outputs.append) is False
     assert stop.is_set()
     # dispatch は 1 回だけ呼ばれるべき (2 番目の input の直後に stop が効く)
     cmds.dispatch.assert_called_once_with("first")

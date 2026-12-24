@@ -103,6 +103,8 @@ class SignalProducer:
         # (symbol, native interval) -> ingest が最後に観測した取得の状態
         # (source_unavailable / fetch_failed / budget_deferred / ok)。
         self.reference_state = reference_state
+        # 評価 1 本・session の後始末 1 本が終わるたびに呼ぶ (停滞の見張り用)。
+        self.progress: Callable[[], None] = lambda: None
         # Membership of readable symbols is invariant per settings object.
         self._readable: frozenset[str] = frozenset()
         self._readable_for = None
@@ -228,6 +230,7 @@ class SignalProducer:
                     session.close()
                 except Exception:  # noqa: BLE001
                     _log.warning("plugin session close failed", exc_info=True)
+                self.progress()
         return inserted
 
     def _evaluate_one(self, conn: "sqlite3.Connection", meta: PluginMeta,
@@ -298,6 +301,8 @@ class SignalProducer:
             except Exception as e:  # noqa: BLE001 — plugin 単位で fail-open
                 self._report_failure(meta, pair, b, e, activity)
                 break
+            finally:
+                self.progress()
             self._cursor[key] = b
             self._source_notices.pop(key, None)
             # 成功したら、この plugin × pair の失敗の間引き状態は解除する。
