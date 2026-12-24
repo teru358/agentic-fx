@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+
+from agentic_fx.commands import Commands
 
 from agentic_fx.loops import approval_facts
 from agentic_fx.ops import approval_warnings as warnings
@@ -201,3 +204,18 @@ def test_detail_reads_the_metrics_of_a_directly_submitted_strategy(ops_env, payl
 def test_detail_carries_the_rejudge_pairs(ops_env, stored, expected):
     approval_id = ops_env.raw_approval(payload={"name": "x", "rejudge_findings": stored})
     assert ops_env.service().approval_detail(Principal.APPROVER, approval_id)["rejudge_findings"] == expected
+
+
+def test_the_terminal_and_the_shell_show_every_one_of_many_pairs(ops_env):
+    """カードは出し切れないと端末へ案内するので、端末の側は件数で切らない。"""
+    names = [f"twin_{n:03d}" for n in range(120)]
+    approval_id = ops_env.raw_approval(payload={
+        "name": "x", "kind": "indicator",
+        "rejudge_findings": [{"name": name, "kind": "duplicate"} for name in names]})
+    service = ops_env.service()
+    detail = service.approval_detail(Principal.APPROVER, approval_id)
+    assert [w["code"] for w in detail["warnings"]].count("rejudge_finding") == len(names)
+    shell = Commands(conn=ops_env.conn, state_store=None, broker=None, trade_loop=None,
+                     activity=None, log_dir=Path("."), clock=None)._approval_detail(approval_id)
+    for text in (client.format_approval_detail(detail), shell):
+        assert [name for name in names if f"`{name}`" not in text] == []
