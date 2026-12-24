@@ -24,32 +24,43 @@ claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と
 
 旧い版の afx へ戻す前は、下の「旧い版へ戻すとき」を先に行う。
 
-## claude (plugin)
+## 登録
 
-`harness/` が plugin の root である。
+登録は使うハーネスごとに一度だけ行う。その後は、どの folder で起動しても使える。登録の前に開いていた session には出ない。
+
+| | 道具の登録 | 登録の確認 | 解除 |
+|---|---|---|---|
+| Claude Code | `claude mcp add --scope user afx -- afx --root <root> mcp` | `claude mcp get afx` | `claude mcp remove afx -s user` |
+| Codex | `codex mcp add afx -- afx --root <root> mcp` | `codex mcp get afx` | `codex mcp remove afx` |
+| opencode | `opencode mcp add --global afx -- afx --root <root> mcp` | `opencode mcp list` | 設定 file (`~/.config/opencode/`) の `afx` の項を消す |
+
+afx が取引判断や改善のために起動するハーネスは、この登録を読まない。
+
+### 手順書
+
+道具の登録では手順書 (`skills/afx-check`・`skills/afx-review`) は入らない。symlink にすると afx の更新に追従する。
+
+```sh
+# Claude Code (Codex は ~/.claude/skills を ~/.codex/skills に替える)
+mkdir -p ~/.claude/skills
+ln -s <repository>/harness/skills/afx-check ~/.claude/skills/afx-check
+ln -s <repository>/harness/skills/afx-review ~/.claude/skills/afx-review
+```
+
+外すときは symlink だけを消す。opencode の置き場は未確認。
+
+### 使い方
+
+- 「afx は正常に動いている？」と聞く → 状態・建玉・異常を読んで答える。
+- 「承認待ちを見て」と頼む → 材料を読んで推奨を書く。「決める」と言うと確認画面が出て、自分で選ぶ。
+
+### 登録せずに試す (Claude Code)
 
 ```sh
 AFX_ROOT=<root> claude --plugin-dir <repository>/harness
 ```
 
-plugin の MCP は `afx mcp` を起動する。作業 root は `AFX_ROOT`、無ければ起動した場所から上に探す。
-
-## codex
-
-```sh
-codex mcp add afx -- afx --root <root> mcp
-```
-
-手順書は `skills/afx-check`・`skills/afx-review` を `$CODEX_HOME/skills/` (既定 `~/.codex/skills/`) へ
-directory ごと複写する。
-
-## opencode
-
-```sh
-opencode mcp add --global afx -- afx --root <root> mcp
-```
-
-手順書の置き場は **未確認**。`~/.claude/skills/` を読む可能性があるが、確かめていない。
+道具と手順書の両方が、その session だけに入る。登録と併用しない (同じ道具が 2 組出る)。
 
 ## 確かめた範囲
 
@@ -59,10 +70,12 @@ opencode mcp add --global afx -- afx --root <root> mcp
 | claude の plugin manifest | `claude plugin validate` |
 | claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、手順書 2 本)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
 | claude の `.mcp.json` の起動、道具の呼び出し | 未確認 (`mcp list` は folder の信用前は起動を確かめない) |
-| `codex mcp add` の書式 | `codex mcp add --help` |
+| claude の `--scope user` の登録と symlink の手順書 | 新しい session で状態を聞き、`afx_health`・`afx_positions` の応答と手順書 2 本の認識を確かめた |
+| 3 つのハーネスの確認画面 (`afx_confirm`) | 隔離した環境で承認・却下・取消しを確かめた。手順書は入れていない |
+| `codex mcp add`・`get`・`remove` の書式 | `codex mcp --help`。登録は未実施 |
 | codex の手順書の置き場 | 同梱 binary 内の文字列のみ。読み込みは未確認 |
-| `opencode mcp add` の書式 | `opencode mcp add --help` |
-| opencode の手順書の置き場と接続 | 未確認 |
+| `opencode mcp add`・`list` の書式 | `opencode mcp --help`。登録は未実施 |
+| opencode の手順書の置き場 | 未確認 |
 
 ## 旧い版へ戻すとき
 
