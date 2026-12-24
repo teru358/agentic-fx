@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 88 件。完了分は closed/。
+未完了: 87 件。完了分は closed/。
 
 ## 実装中 (4)
 
@@ -34,13 +34,12 @@
 |---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 
-## 裁定待ち (4)
+## 裁定待ち (3)
 
-### 不具合 (2)
+### 不具合 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [position-filled-ahead-of-clock-unprotected](open/position-filled-ahead-of-clock-unprotected.md) | 低 | 2026-12-24 | 時計が先へ誤っていた間に建てた建玉が、時計を直した後に守られない |
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
 ### 機能 (2)

@@ -1,16 +1,16 @@
 ---
 id: position-filled-ahead-of-clock-unprotected
 title: 時計が先へ誤っていた間に建てた建玉が、時計を直した後に守られない
-status: 裁定待ち
+status: 見送り
 priority: 低
 kind: 不具合
 opened: 2026-12-24
-closed: null
+closed: 2026-12-24
 related: [account-snapshot-future-ts-treated-fresh]
 ---
 # [position-filled-ahead-of-clock-unprotected] 時計が先へ誤っていた間に建てた建玉が、時計を直した後に守られない
 
-**状態**: 裁定待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 見送り / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [account-snapshot-future-ts-treated-fresh]
 
 - 2026-12-24: 起票。
 - 2026-12-24: 状態: 裁定待ち、優先: 低 — 実測で、ずれが 151 秒以上なら新規が止まり、判定の開始が余分に遅れるのは約 2 分半以内 (発注が時計の跳びや休場の境と重なる例外でも 20 分ほど)。直すと、時計が後ろへ誤ったときに誤決済の経路ができるため、見送りを提案。設計 = docs/superpowers/specs/2026-12-24-future-fill-protection-design.md (C2)
+- 2026-12-24: 見送り理由 — 利用者の裁定 (2026-12-24)。影響は開始の遅れが約 2 分半まで (例外でも 20 分ほど) で、直すと時計が後ろへ誤ったときに誤決済の経路ができる。実 broker の前に、証券会社側の SL と約定時刻の取得を前提にする
