@@ -297,7 +297,12 @@ def build_registry(reader: Reader) -> ToolRegistry:
     def approvals(id: int | None = None) -> dict:  # noqa: A002 - 道具の引数名
         if id is None:
             fetched_at = _now()
-            data = clean(reader.get("/v1/approvals", {"limit": 200}))
+            data = dict(reader.get("/v1/approvals", {"limit": 200}))
+            if isinstance(data.get("approvals"), list):
+                data["approvals"] = [
+                    {k: v for k, v in row.items() if k not in _DROPPED_APPROVAL_KEYS}
+                    if isinstance(row, dict) else row for row in data["approvals"]]
+            data = clean(data)
             return fit({"fetched_at": fetched_at, **data}, ("approvals", "open_journals"),
                        "afx_approvals に id を指定してください",
                        {"approvals": data.get("total")})
@@ -361,7 +366,8 @@ class _Client:
         self.elicits = isinstance(elicitation, dict) and (
             not elicitation or "form" in elicitation)
         info = params.get("clientInfo")
-        self.wide = isinstance(info, dict) and info.get("name") == mcp_confirm.WIDE_CLIENT
+        name = info.get("name") if isinstance(info, dict) else None
+        self.wide = isinstance(name, str) and name in mcp_confirm.WIDE_CLIENTS
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と
 選んだときだけ決定を送る。ほかの操作はできない。
 
 - 確認画面 (MCP の elicitation) に対応したハーネスだけで使える。非対応なら Discord か端末で決める。
-- 材料は数画面に分かれる。Claude Code では材料の画面ごとに Accept を選ぶ。
+- 材料は数画面に分かれ、画面ごとに「続ける」を選ぶ。Claude Code では → で開いて「続ける」を選び、Accept を押す。
 - 端末の幅は 80 桁以上にする。狭いと文が切れる。
 - **自動応答 (Elicitation の hook など) を設定しない。** afx は人の答えと区別できない。
 - 同じ利用者の権限で鍵を読める process は、確認画面を通さずに決定を送れる。決定は Discord の知らせと `afx_health` で確かめる。

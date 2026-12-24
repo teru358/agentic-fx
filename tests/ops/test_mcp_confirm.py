@@ -464,8 +464,9 @@ def test_the_wide_harness_gets_1200_characters(strategy, session, monkeypatch):
     wide, narrow = _question(strategy, wide=True), _question(strategy)
     assert len(wide.screens) == 2 < len(narrow.screens)
     assert 220 < len(wide.screens[0]) <= 1200
-    for name, expected in (("codex-mcp-client", wide), ("claude-code", narrow),
-                           ("codex-mcp-client-x", narrow)):
+    for name, expected in (("codex-mcp-client", wide), ("opencode", wide),
+                           ("claude-code", narrow), ("codex-mcp-client-x", narrow),
+                           ("opencode-x", narrow), ("OpenCode", narrow)):
         daemon = FakeDaemon(strategy).install(monkeypatch)
         harness = session(name=name)
         harness.call()
@@ -589,17 +590,69 @@ def test_stopping_at_a_material_screen_asks_nothing_more(strategy, session, monk
     harness = session()
     harness.call()
     first = harness.recv()
-    assert first["params"]["requestedSchema"] == {"type": "object", "properties": {}}
-    harness.send(reply(first, action))
+    assert first["params"]["requestedSchema"] == MATERIAL_SCHEMA
+    harness.send(reply(first, action, content={"next": "続ける"}))
     assert harness.result()["sent"] is False
     assert len(harness.screens()) == 1 and daemon.posts == []
+
+
+MATERIAL_SCHEMA = {"type": "object", "required": ["next"], "properties": {
+    "next": {"type": "string", "title": "材料", "enum": ["やめる", "続ける"]}}}
+
+
+@pytest.mark.parametrize("content", [
+    None, {}, "続ける", ["続ける"], {"next": None}, {"next": "やめる"}, {"next": True},
+    {"next": "続ける "}, {"next": ["続ける"]}, {"next": "yes"}, {"Next": "続ける"},
+    {"decision": "承認して配備する"}])
+def test_only_the_word_to_continue_moves_past_a_material_screen(
+        strategy, session, monkeypatch, content):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    first = harness.recv()
+    answer = reply(first, "decline")
+    answer["result"] = {"action": "accept"}
+    if content is not None:
+        answer["result"]["content"] = content
+    harness.send(answer)
+    result = harness.result()
+    assert result["sent"] is False and mcp_confirm.NOT_SENT in result["message"]
+    assert len(harness.screens()) == 1 and daemon.posts == []
+
+
+def test_a_harness_that_accepts_every_question_empty_never_reaches_the_decision(
+        strategy, session, monkeypatch):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    harness = session(name="opencode")
+    harness.call()
+    while True:
+        message = harness.recv()
+        if message.get("method") != "elicitation/create":
+            break
+        properties = message["params"]["requestedSchema"]["properties"]
+        assert "decision" not in properties
+        harness.send({"jsonrpc": "2.0", "id": message["id"],
+                      "result": {"action": "accept", "content": {}}})
+    assert json.loads(message["result"]["content"][0]["text"])["sent"] is False
+    assert daemon.posts == []
+
+
+def test_every_material_screen_asks_to_continue(strategy, session, monkeypatch):
+    FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    harness.decide("まだ決めない")
+    materials = harness.screens()[:-1]
+    assert len(materials) > 1
+    assert all(s["params"]["requestedSchema"] == MATERIAL_SCHEMA for s in materials)
 
 
 def test_a_decision_on_a_material_screen_is_ignored(strategy, session, monkeypatch):
     daemon = FakeDaemon(strategy).install(monkeypatch)
     harness = session()
     harness.call()
-    harness.send(reply(harness.recv(), content={"decision": "承認して配備する"}))
+    harness.send(reply(harness.recv(),
+                       content={"next": "続ける", "decision": "承認して配備する"}))
     final = harness.to_decision()
     assert daemon.posts == []
     harness.send(reply(final, content={"decision": "まだ決めない"}))

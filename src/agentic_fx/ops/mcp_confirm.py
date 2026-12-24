@@ -28,9 +28,13 @@ _log = logging.getLogger(__name__)
 CONFIRM_TIMEOUT_SEC = 600.0
 # 1 画面の上限。全部が見えると分かっているハーネスだけ文字数で広く取る
 NARROW_COLUMNS = 220
-WIDE_CLIENT = "codex-mcp-client"
+WIDE_CLIENTS = frozenset({"codex-mcp-client", "opencode"})
 WIDE_CHARS = 1200
 MAX_MATERIAL_SCREENS = 8
+# 材料の画面にも必須の選択肢を持たせる (欄の無い質問を画面に出さず accept するハーネスがある)
+STOP, NEXT = "やめる", "続ける"
+_MATERIAL_SCHEMA = {"type": "object", "required": ["next"], "properties": {
+    "next": {"type": "string", "title": "材料", "enum": [STOP, NEXT]}}}
 
 HOLD, REJECT, APPROVE = "まだ決めない", "却下する", "承認して配備する"
 NOT_SENT = "この呼出しからは決定を送っていません"
@@ -544,7 +548,7 @@ def confirm(approval_id: int, *, read: Callable[[], dict],
     deadline = time.monotonic() + CONFIRM_TIMEOUT_SEC
     for index, message in enumerate(question.screens):
         final = index == len(question.screens) - 1
-        schema = {"type": "object", "properties": {}}
+        schema = _MATERIAL_SCHEMA
         if final:
             schema = {"type": "object", "required": ["decision"], "properties": {
                 "decision": {"type": "string", "title": "決定", "enum": list(question.choices)}}}
@@ -554,6 +558,9 @@ def confirm(approval_id: int, *, read: Callable[[], dict],
                              "eof": "接続が切れました"}[state])
         if not isinstance(answer, dict) or answer.get("action") != "accept":
             return not_sent("確認画面が取り消されたか、辞退されました")
+        content = answer.get("content")
+        if not final and not (isinstance(content, dict) and content.get("next") == NEXT):
+            return not_sent(f"材料の画面で「{NEXT}」が選ばれませんでした")
     content = answer.get("content")
     decision = content.get("decision") if isinstance(content, dict) else None
     if decision not in question.choices or decision == HOLD:
