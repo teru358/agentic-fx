@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from afx_ops import (base_text, display_time, evaluated_until_text, guidance_text, history_text,
                      plugin_text, reevaluation_text)
 from afx_ops.display_zone import zone_of
+from afx_ops.warning_text import WARNINGS_UNREADABLE
 from afx_ops.metric_words import metric_items
 from afx_ops.web import marks
 from afx_ops.web import tabs as tab_table
@@ -975,7 +976,6 @@ def _approval_cards(data: Mapping[str, object], name: str | None = None,
     return marks.cards(items)
 
 
-WARNINGS_UNREADABLE = "警告: 警告を読めません。内容を確かめるまで承認しないでください"
 
 
 def _warnings_block(data: Mapping[str, object]) -> str:

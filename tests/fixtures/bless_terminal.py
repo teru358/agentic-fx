@@ -17,6 +17,9 @@ class FakeTerminal:
     def show(self, text: str) -> None:
         self.shown.append(text)
 
+    def discard_input(self) -> None:
+        pass
+
     def ask(self, prompt: str, *, exact: bool = False, timeout=None):
         self.prompts.append(prompt)
         if callable(self.answer):

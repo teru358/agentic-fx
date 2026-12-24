@@ -110,3 +110,14 @@ def test_a_failure_while_building_does_not_drop_the_detail(monkeypatch):
     monkeypatch.setattr(warnings, "display_text",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
     assert _codes(warnings.build({"floor_detail": "x"}, {})) == ["warnings_unreadable"]
+
+
+def test_the_unreadable_wording_in_afx_ops_matches_the_daemon_side():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "afx-ops" / "afx_ops" / "warning_text.py"
+    spec = importlib.util.spec_from_file_location("afx_ops_warning_text", path)
+    other = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(other)
+    assert other.WARNINGS_UNREADABLE == warnings.UNREADABLE_TEXT

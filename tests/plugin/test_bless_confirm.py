@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import pty
+import select
 
 import pytest
 
@@ -123,3 +124,27 @@ def test_the_terminal_gives_up_after_the_timeout_and_reads_a_whole_line():
     finally:
         os.close(master)
         os.close(slave)
+
+
+def test_input_typed_before_the_question_is_not_an_answer():
+    master, slave = pty.openpty()
+    try:
+        terminal = Terminal(slave)
+        os.write(master, b"st\n")
+        assert select.select([slave], [], [], 5)[0]
+        terminal.discard_input()
+        assert terminal.ask("? ", exact=True, timeout=0.05) is None
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_the_input_is_discarded_after_the_warning_and_before_the_question(env, monkeypatch):
+    calls = []
+    terminal = FakeTerminal()
+    real_ask = terminal.ask
+    terminal.show = lambda text: calls.append("show")
+    terminal.discard_input = lambda: calls.append("discard")
+    terminal.ask = lambda prompt, **kw: calls.append("ask") or real_ask(prompt, **kw)
+    assert _bless(env, monkeypatch, terminal)[0] == 0
+    assert calls == ["show", "discard", "ask"]

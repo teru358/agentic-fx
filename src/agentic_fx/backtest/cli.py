@@ -977,6 +977,8 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
     def _confirm() -> bool:
         for text in floor:
             terminal.show(text)
+        # 評価を待つ間に打たれた入力は、警告を見た後の答えではない
+        terminal.discard_input()
         answer = terminal.ask(
             f"承認して配備するには plugin 名 ({args.name}) をもう一度入力してください: ",
             exact=True, timeout=_BLESS_CONFIRM_TIMEOUT_SEC)

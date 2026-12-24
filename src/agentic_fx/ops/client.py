@@ -17,6 +17,7 @@ import errno
 import os
 import re
 import select
+import termios
 import shlex
 import socket
 import stat
@@ -584,6 +585,10 @@ class Terminal:
         view = memoryview(text.encode())
         while view:
             view = view[os.write(self._fd, view):]
+
+    def discard_input(self) -> None:
+        """問いを出す前に打たれた入力を捨てる。"""
+        termios.tcflush(self._fd, termios.TCIFLUSH)
 
     def ask(self, prompt: str, *, exact: bool = False,
             timeout: float | None = None) -> str | None:

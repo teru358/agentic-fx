@@ -36,6 +36,7 @@ from agentic_fx.plugin import switch as plugin_switch
 from agentic_fx.plugin.loader import discover, discover_one_with_reason
 from agentic_fx.plugin.resolve import lock_config, resolve_indicator_deps
 from agentic_fx.plugin.sandbox import PluginSession
+from tests.fixtures.fs_tree import tree_snapshot
 from agentic_fx.store import db as db_store
 from agentic_fx.store import plugin_switch_journal as journal_store
 from agentic_fx.store.state import StateStore
@@ -914,6 +915,35 @@ def _cli_env(tmp_path: Path) -> Path:
     db_store.init_db(conn)
     conn.close()
     return tmp_path
+
+
+@pytest.mark.slow
+def test_runbook_cli_bless_without_the_name_writes_nothing(
+        tmp_path, monkeypatch, bless_terminal, capsys):
+    """実物の gate を通した指標でも、確認が揃わなければ DB も plugins/ も変わらない。"""
+    root = _cli_env(tmp_path)
+    monkeypatch.chdir(root)
+    shutil.copytree(EXAMPLES / "sma", root / "plugins" / "_human" / "sma")
+    bless_terminal.answer = ""
+
+    def state():
+        conn = db_store.connect(root / "data" / "agentic.db")
+        try:
+            rows = {name: [tuple(r) for r in conn.execute(f"SELECT * FROM {name}")]  # noqa: S608
+                    for (name,) in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' "
+                        "AND name NOT LIKE 'sqlite_%'")}
+        finally:
+            conn.close()
+        # lock の file と Python の cache は書込みに数えない
+        files = {k: v for k, v in tree_snapshot(root / "plugins").items()
+                 if ".locks" not in k and "__pycache__" not in k}
+        return rows, files
+
+    before = state()
+    assert main(["plugin", "bless", "sma", "--from", "_human"]) == 1
+    assert bless_terminal.prompts and "取り消しました" in capsys.readouterr().err
+    assert state() == before
 
 
 @pytest.mark.slow

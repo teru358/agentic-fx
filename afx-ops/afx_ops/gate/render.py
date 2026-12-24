@@ -10,6 +10,7 @@ from datetime import datetime
 from afx_ops import base_text, display_time, history_text, reevaluation_text
 from afx_ops.display_zone import zone_of
 from afx_ops.notify.payload import encode_event
+from afx_ops.warning_text import WARNINGS_UNREADABLE
 
 from afx_ops.metric_words import metric_items
 
@@ -60,7 +61,6 @@ OMITTED_NOTE = "…(一部省略)"
 # 承認の警告は落とさない段落。1 件の上限と件数の上限で、本文の上限に必ず収まる大きさにする
 WARNING_CHARS = 400
 WARNING_ROWS = 3
-WARNINGS_UNREADABLE = "警告: 警告を読めません。内容を確かめるまで承認しないでください"
 WARNINGS_MORE = "警告: ほかに {count} 件あります。web か `afx ctl` で確かめてから承認してください"
 
 _REMOVED = frozenset({"Cc", "Cf", "Cs"})
