@@ -8,7 +8,7 @@
 | 順 | 状態 | 内容 | チケット |
 |---|---|---|---|
 | 1 | 済み (2026-12-24) | 段 1 の配備: 承認の警告、停止と停滞の検出、読む道具の MCP | 閉じた |
-| 2 | 配備待ち | 資金保護の不具合とカレンダーの取得間隔 | 閉じた |
+| 2 | 済み (2026-12-24) | 資金保護の不具合とカレンダーの取得間隔 | 閉じた |
 | 2b | 未着手 | 実装中に見つかった資金保護の残り | `position-filled-ahead-of-clock-unprotected` |
 | 3 | 未着手 | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 未着手 | 隔離・秘密・資源の不具合 | `gate-pytest-dev-writable-and-ldso-exec` `improve-handler-unexpected-exception-text-reaches-agent` `rd-x-secret-redaction` `backtest-rpc-timeout-does-not-stop-parent-work` `backtest-tmp-state-leaks-and-tmp-quota` |
