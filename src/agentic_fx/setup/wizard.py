@@ -52,7 +52,7 @@ from agentic_fx.display_tz import is_region_name
 from agentic_fx.store import news_sources
 from agentic_fx.logging_setup import setup_technical_logging
 from agentic_fx.ops_setup.interactive import EnableResult, interactive_enable
-from agentic_fx.ops_setup.stages import InvalidState, check_write_recovery_idle
+from agentic_fx.ops_setup.stages import InvalidState, check_write_switch_idle
 from agentic_fx.ops_setup.setup_lease import (
     SetupLease, SetupLeaseBusy, SetupLeaseUnsafe, acquire_setup_lease,
 )
@@ -687,7 +687,7 @@ def _stage0(sess: _Session) -> _Start:
                  "権限を直してから再実行してください。設定・DB は変更していません。")
         raise _Exit(RC_STOPPED) from None
     try:
-        check_write_recovery_idle(root)
+        check_write_switch_idle(root)
     except InvalidState as error:
         sess.say(f"{error.reason}: {error.detail}")
         raise _Exit(RC_STOPPED) from None
@@ -1876,7 +1876,7 @@ def _stage7(sess: _Session, st: _Start, a: Answers) -> None:
 def _stage8(sess: _Session, st: _Start, a: Answers) -> None:
     sess.say("")
     sess.say("[段 8 常駐サービスと .env]")
-    sess.say("常駐なら `afx ctl` と bot / web / notify で操作し、承認もそこから行います。")
+    sess.say("常駐なら `afx ctl` と bot で操作し、承認もそこから行います (web は閲覧、notify は通知)。")
     sess.say("手動起動なら、その端末の対話シェルで状態を見て、承認と保護の回復は別の端末の "
              "`afx ctl --as approver` で行います。")
     a.daemon = sess.yesno("afx を常駐サービス (systemd user unit) として動かしますか", a.daemon)

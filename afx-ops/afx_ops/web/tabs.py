@@ -28,7 +28,6 @@ class Tab:
     name: str
     label: str
     link: Link
-    write_only: bool = False
 
 
 ACTIVITY_CATEGORIES = ("NEWS", "TECH", "AGGREGATE", "TRADE", "IMPROVE", "APPROVAL", "SYSTEM")
@@ -59,7 +58,6 @@ TABS: dict[str, tuple[Tab, ...]] = {
     ),
     "/improve": (
         Tab("runs", "履歴", Link(TAB, "runs")),
-        Tab("run", "実行", Link(TAB, "run"), write_only=True),
     ),
     IMPROVE_DETAIL: (
         Tab("overview", "概要", Link(TAB, "overview")),
@@ -82,10 +80,9 @@ TABS: dict[str, tuple[Tab, ...]] = {
 }
 
 
-def tab_names(path: str, *, writable: bool = False) -> tuple[str, ...]:
-    """`?tab=` に書ける値。link 先が tab の項目だけで、書込み専用は書込みが使えるときだけ。"""
-    return tuple(item.name for item in TABS.get(path, ())
-                 if item.link.kind == TAB and (writable or not item.write_only))
+def tab_names(path: str) -> tuple[str, ...]:
+    """`?tab=` に書ける値。link 先が tab の項目だけ。"""
+    return tuple(item.name for item in TABS.get(path, ()) if item.link.kind == TAB)
 
 
 def default_tab(path: str) -> str:
@@ -114,12 +111,12 @@ def _href(path: str, item: Tab, carry: Mapping[str, int | str],
 
 
 def bar(path: str, current: str, *, carry: Mapping[str, int | str] | None = None,
-        writable: bool = False, at: str | None = None, omit_default: bool = False) -> str:
+        at: str | None = None, omit_default: bool = False) -> str:
     """h1 の下に置く帯。href は path・固定表の値・検査済みの整数だけで組む。
 
     `path` は表の key。表の key と実際の path が違う route (名前を含む path) は `at` に実際の path を渡す。
     """
-    items = [item for item in TABS.get(path, ()) if writable or not item.write_only]
+    items = TABS.get(path, ())
     if not items:
         return ""
     links = []

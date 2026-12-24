@@ -256,35 +256,48 @@ def test_the_route_of_each_upstream_line_is_the_matched_client_method(capsys):
     assert capsys.readouterr().err == "afx-ops: web_upstream error=OSError route=log\n"
 
 
-@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"])
-@pytest.mark.parametrize("path", ["/approvals/7/approve", "/approvals/7/reject", "/improve",
-                                  "/improve/runs", "/confirm", "/confirm/check",
-                                  "/jobs/" + "0123456789abcdef" * 2,
-                                  "/jobs/" + "0123456789abcdef" * 2 + "/cancel"])
-def test_with_write_on_a_method_outside_the_route_is_405_without_daemon_call(method, path):
-    from _write_support import Rig
-    rig = Rig()
-    response = rig.send(rig.request(method, path, {}))
-    assert response.status == 405
-    assert rig.client.calls == []
+class _Untouched:
+    """呼ばれたら記録する client。書込みの要求は daemon へ届かない。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.calls.append(name)
+            raise AssertionError(name)
+        return call
 
 
-@pytest.mark.parametrize("path", ["/", "/approvals", "/approvals/7", "/logs", "/activity",
-                                  "/plugins", "/plugins/x", "/performance"])
-def test_with_write_on_a_read_route_still_refuses_every_change_method(path):
-    from _write_support import Rig
-    rig = Rig()
-    for method in ("POST", "PUT", "PATCH", "DELETE"):
-        response = rig.send(rig.request(method, path, {"x": "1"}))
-        assert response.status == 405 and response.headers["Allow"] == "GET, HEAD", (method, path)
-    assert rig.client.calls == []
+JOB = "0123456789abcdef" * 2
 
 
-@pytest.mark.parametrize("path", ["/decide", "/jobs", "/events", "/approvals/7/retry",
-                                  "/approvals/7/cancel", "/jobs/abc/cancel", "/jobs/abc", "/improve/jobs"])
-def test_with_write_on_an_out_of_scope_path_is_404_for_every_method(path):
-    from _write_support import Rig
-    rig = Rig()
-    for method in ("GET", "POST", "PUT", "DELETE"):
-        assert rig.send(rig.request(method, path, {})).status == 404, (method, path)
-    assert rig.client.calls == []
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE",
+                                    "CONNECT"])
+@pytest.mark.parametrize("path", [
+    "/", "/approvals", "/approvals/7", "/approvals/7/approve", "/approvals/7/reject", "/logs",
+    "/activity", "/plugins", "/plugins/x", "/performance", "/improve", "/improve/runs",
+    "/confirm", "/confirm/check", f"/jobs/{JOB}", f"/jobs/{JOB}/cancel", "/decide", "/nowhere"])
+def test_a_method_that_could_change_something_is_405_on_every_path(method, path):
+    client = _Untouched()
+    response = handle_request(Request(method, path, {}), client)
+    assert response.status == 405 and response.headers["Allow"] == "GET, HEAD"
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("path", ["/approvals/7/approve", "/approvals/7/reject", "/improve/runs",
+                                  "/confirm", "/confirm/check", f"/jobs/{JOB}",
+                                  f"/jobs/{JOB}/cancel"])
+def test_the_removed_write_paths_are_404_for_reading(path):
+    client = _Untouched()
+    for method in ("GET", "HEAD"):
+        assert handle_request(Request(method, path, {}), client).status == 404, (method, path)
+    assert client.calls == []
+
+
+def test_the_read_clients_have_no_method_that_changes_anything():
+    from afx_ops.api_client import NotifyClient, WebClient
+    for cls in (WebClient, NotifyClient):
+        for name in ("approve", "reject", "improve_run", "cancel_job"):
+            assert not hasattr(cls, name), (cls.__name__, name)
+    assert WebClient.principal == "ops-web" and NotifyClient.principal == "ops-notify"

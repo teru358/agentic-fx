@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from afx_ops.api_client import Reply, WebClient, WebWriteClient
+from afx_ops.api_client import Reply, WebClient
 from afx_ops.web import marks, perf_pages, render, tabs
 from afx_ops.web.headers import SECURITY_HEADERS
 from afx_ops.web.request import Request, handle_request
@@ -602,7 +602,7 @@ def _client(cls=WebClient):
     return client, calls
 
 
-@pytest.mark.parametrize("cls", [WebClient, WebWriteClient])
+@pytest.mark.parametrize("cls", [WebClient])
 def test_the_client_reads_the_performance_endpoint_with_the_range_only(cls):
     client, calls = _client(cls)
     assert client.performance() == "reply" and client.performance(range="all") == "reply"
@@ -893,7 +893,7 @@ def test_the_embedded_css_keeps_the_frame_the_current_mark_and_drops_the_unused_
     assert '\na[aria-current="page"] { color: var(--fg); }' in style
     assert "nav a[aria-current" not in style
     assert "text.cr{" not in style and ".ax{" not in style
-    assert len(style.encode("utf-8")) == 3967
+    assert len(style.encode("utf-8")) == 3846
 
 
 def test_trip_marks_and_other_marks_are_cut_by_separate_limits_in_the_table_and_the_figure():

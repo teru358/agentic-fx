@@ -229,14 +229,14 @@ MUTATIONS = {
     "delete_detail": (b"DELETE /approvals/7 HTTP/1.1\r\nHost: x\r\n\r\n", 405),
     "options_logs": (b"OPTIONS /logs HTTP/1.1\r\nHost: x\r\n\r\n", 405),
     "post_activity": (b"POST /activity HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n", 405),
-    "post_decide": (b"POST /decide HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}", 404),
+    "post_decide": (b"POST /decide HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}", 405),
     "get_decide": (b"GET /decide HTTP/1.1\r\nHost: x\r\n\r\n", 404),
     "post_detail_decide": (b"POST /approvals/7/decide HTTP/1.1\r\nHost: x\r\n"
-                           b"Content-Length: 0\r\n\r\n", 404),
+                           b"Content-Length: 0\r\n\r\n", 405),
     "post_approve_api": (b"POST /v1/approvals/7/approve HTTP/1.1\r\nHost: x\r\n"
-                         b"Content-Length: 0\r\n\r\n", 404),
+                         b"Content-Length: 0\r\n\r\n", 405),
     "get_jobs": (b"GET /jobs HTTP/1.1\r\nHost: x\r\n\r\n", 404),
-    "post_jobs": (b"POST /jobs HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n", 404),
+    "post_jobs": (b"POST /jobs HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n", 405),
     "get_events": (b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n", 404),
     "form_query": (b"GET /approvals/7?action=approve&payload_sha256=ab HTTP/1.1\r\nHost: x\r\n\r\n",
                    400),

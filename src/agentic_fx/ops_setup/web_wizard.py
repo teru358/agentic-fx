@@ -17,7 +17,6 @@ from agentic_fx.ops_setup.feature_config import (DEFAULT_USER, UNRESTRICTED, USE
                                                  InterfaceLookupFailed, is_loopback, validate)
 from agentic_fx.ops_setup.interfaces import Candidate, display_name
 from agentic_fx.ops_setup.web_setup import (
-    WRITE_KEPT_GUIDANCE,
     SecretPlan,
     WebSetupError,
     apply_target,
@@ -25,7 +24,6 @@ from agentic_fx.ops_setup.web_setup import (
     check_password,
     generate_password,
     web_secret_state,
-    write_problem,
 )
 
 DEFAULT_PORT = 8788
@@ -90,8 +88,6 @@ class Session:
     token_bytes: Callable[[int], bytes] = secrets.token_bytes
     before_probe: Callable[[], None] | None = None
     echo_each: bool = True
-    # 保持する書込みの有効 (reconfigure だけが真にする)。目標に `write` を載せ、許されない構成は書く前に止める
-    write: bool = False
     probes: int = field(default=0, init=False)
 
     # --- 質問 -----------------------------------------------------------------------------
@@ -201,13 +197,10 @@ class Session:
         return None
 
     def _ask_local_auth(self, cur: dict[str, Any], live: str) -> SecretPlan:
-        """自機のみの認証。書込みが有効な間は Basic に固定し、なしを出さない。"""
+        """自機のみの認証。"""
         while True:
-            if self.write:
-                basic = True
-            else:
-                default = 2 if auth_of(cur) == "basic" else 1
-                basic = self._choose(LOCAL_AUTH_LABEL, LOCAL_AUTH_OPTIONS, default) == 2
+            default = 2 if auth_of(cur) == "basic" else 1
+            basic = self._choose(LOCAL_AUTH_LABEL, LOCAL_AUTH_OPTIONS, default) == 2
             if basic:
                 plan = self._ask_keep(live)
                 if plan is None:
@@ -317,11 +310,6 @@ class Session:
         再質問は変わった項目だけ (a) / (b) をやり直す。反映済みの password や削除は再実行しない。
         """
         while True:
-            if self.write:
-                problem = write_problem(values)
-                if problem is not None:
-                    raise WebSetupError(problem, 1, WRITE_KEPT_GUIDANCE)
-                values = {**values, "write": True}
             apply_target(self.root, values, plan, hook=self.hook, show_password=show_password, clean=False)
             if self.before_probe is not None:
                 self.before_probe()

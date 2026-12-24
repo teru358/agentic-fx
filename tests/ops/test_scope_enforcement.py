@@ -38,9 +38,7 @@ def test_scope_table_matches_the_spec():
         Scope.LOGS_READ, Scope.JOBS_OWN, Scope.OPERATE, Scope.GUIDANCE_READ,
         Scope.IMPROVE_RUN, Scope.SUPERVISE_READ})
     assert PRINCIPAL_SCOPES[Principal.APPROVER] == frozenset(Scope)
-    assert PRINCIPAL_SCOPES[Principal.OPS_WEB_WRITE] == frozenset({
-        Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST, Scope.APPROVALS_DETAIL,
-        Scope.LOGS_READ, Scope.DECIDE, Scope.IMPROVE_RUN, Scope.JOBS_OWN})
+    assert PRINCIPAL_SCOPES[Principal.OPS_WEB_WRITE] == frozenset()
     validate_principal_scopes()
     with pytest.raises(ValueError):
         validate_principal_scopes({Principal.OPERATOR: frozenset({Scope.LOCAL_GUARD}),
@@ -60,18 +58,19 @@ def test_operate_is_refused_in_any_row_other_than_operator_and_approver(principa
         validate_principal_scopes(scopes)
 
 
-@pytest.mark.parametrize("principal", [Principal.OPS_BOT, Principal.OPS_WEB, Principal.OPS_NOTIFY])
-def test_improve_run_is_refused_outside_operator_approver_and_web_write(principal):
+@pytest.mark.parametrize("principal", [Principal.OPS_BOT, Principal.OPS_WEB,
+                                       Principal.OPS_WEB_WRITE, Principal.OPS_NOTIFY])
+def test_improve_run_is_refused_outside_operator_and_approver(principal):
     scopes = dict(PRINCIPAL_SCOPES)
     scopes[principal] = PRINCIPAL_SCOPES[principal] | {Scope.IMPROVE_RUN}
     with pytest.raises(ValueError, match="improve.run is"):
         validate_principal_scopes(scopes)
 
 
-def test_ops_web_write_cannot_hold_local_guard_or_guidance_read():
+def test_the_retired_principal_cannot_be_given_local_guard_or_guidance_read():
     for scope in (Scope.LOCAL_GUARD, Scope.GUIDANCE_READ):
         scopes = dict(PRINCIPAL_SCOPES)
-        scopes[Principal.OPS_WEB_WRITE] = PRINCIPAL_SCOPES[Principal.OPS_WEB_WRITE] | {scope}
+        scopes[Principal.OPS_WEB_WRITE] = frozenset({scope})
         with pytest.raises(ValueError):
             validate_principal_scopes(scopes)
 

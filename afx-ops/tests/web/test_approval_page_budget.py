@@ -416,7 +416,6 @@ def test_a_page_where_only_the_params_shrink_says_how_many_were_left_out():
     left_out = int(re.search(r"…\((\d+) 件省略\)", tab_text(built, "change", detail)).group(1))
     assert 0 < left_out and shown + left_out == 64
     assert "<pre>" + "x" * 2000 + "</pre>" in tab_text(built, "claims", detail)
-    assert "params の差分 64 件" in built.scale and "申告: あり" in built.block
     assert render.REFRESH_SECONDS and b'http-equiv="refresh"' in tab_page(built, "overview", detail)
 
 
@@ -424,11 +423,11 @@ def test_a_page_whose_claims_shrink_marks_each_cut_claim_and_a_dropped_claim():
     built, detail = _shrink_case(claim="あ" * 2000)
     claims = tab_text(built, "claims", detail)
     assert re.findall(r"<pre>(あ+)…</pre>", claims) and "…(省略)" not in claims
-    assert "…(" in tab_text(built, "change", detail) and "申告: あり" in built.block
+    assert "…(" in tab_text(built, "change", detail)
     built, detail = _shrink_case(claim="あ" * 2000, parent_items=18)
     claims = tab_text(built, "claims", detail)
     assert "<p>…(省略)</p>" in claims and "<pre>" not in claims
-    assert "申告: あり" in built.block and "<dt>parent_facts</dt>" in tab_text(built, "overview", detail)
+    assert "<dt>parent_facts</dt>" in tab_text(built, "overview", detail)
 
 
 def test_the_parent_record_is_the_last_thing_a_shrinking_page_gives_up():
@@ -436,7 +435,6 @@ def test_the_parent_record_is_the_last_thing_a_shrinking_page_gives_up():
     assert built.other_bytes <= render.OTHER_BUDGET_BYTES
     assert "<dt>parent_facts</dt>" not in tab_text(built, "overview", detail)
     assert "<p>…(省略)</p>" in tab_text(built, "claims", detail)
-    assert "申告: あり" in built.block and "params の差分 64 件" in built.scale
 
 
 def test_when_extra_sections_do_not_fit_the_owning_tab_says_so_and_other_tabs_do_not():

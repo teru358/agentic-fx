@@ -23,6 +23,11 @@ from afx_ops.isolation.startup import (
 )
 
 REASON_CONFIG_INVALID = "config_invalid"
+# 廃止した `write = true` が残る web の設定。黙って読取専用で起動せず、直し方を出して止める
+REASON_WRITE_REMOVED = "write_removed"
+WRITE_REMOVED_GUIDANCE = ("web の書込みは廃止した。web の ops.toml の write の行を消し、afx を止めて、閲覧用の鍵 "
+                          "(ops-web) を afx keys enroll / rotate ops-web で確かめ、書込み用の鍵を "
+                          "afx keys revoke ops-web-write で失効させる")
 
 _COMMON_KEYS = ("instance_root", "key_dir")
 _FEATURE_KEYS = MappingProxyType({
@@ -87,8 +92,6 @@ class OpsConfig:
     allow: tuple[ipaddress.IPv4Network, ...] | None = None
     auth: str = "none"
     user: str = WEB_USER_DEFAULT
-    # web が承認・却下・改善の開始を受けてよいか (既定は読取専用)
-    write: bool = False
 
     def without_config_dir_fd(self) -> "OpsConfig":
         """config dir の fd の所有を手放した写し (fd は閉じない)。"""
@@ -381,6 +384,9 @@ def read_config(feature: str, *, preserve_config_dir_error: bool = False) -> Ops
         validate_key_dir(key_dir, config_dir=dirs.config, state_dir=dirs.state,
                          secret_dir=dirs.secret)
         if feature == "web":
+            # 廃止した key。false は無視し、true は起動を止める (真偽値でなければ config_invalid)
+            if _boolean(parsed, "write", False):
+                raise ConfigError("write", REASON_WRITE_REMOVED)
             port = _integer(parsed["port"], "port")
             if not 1 <= port <= 65535:
                 raise ConfigError("port")
@@ -390,8 +396,7 @@ def read_config(feature: str, *, preserve_config_dir_error: bool = False) -> Ops
                 bind=_web_bind(parsed["bind"]) if "bind" in parsed else None,
                 allow=_web_allow(parsed["allow"]) if "allow" in parsed else None,
                 auth=_web_auth(parsed["auth"]) if "auth" in parsed else "none",
-                user=_web_user(parsed["user"]) if "user" in parsed else WEB_USER_DEFAULT,
-                write=_boolean(parsed, "write", False))
+                user=_web_user(parsed["user"]) if "user" in parsed else WEB_USER_DEFAULT)
         if feature == "bot":
             return OpsConfig(instance_root=instance_root, key_dir=key_dir,
                              config_dir_fd=config_dir_fd,

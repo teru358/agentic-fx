@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 87 件。完了分は closed/。
+未完了: 86 件。完了分は closed/。
 
 ## 実装中 (4)
 
@@ -49,7 +49,7 @@
 | [seed-priority](open/seed-priority.md) | 高 |  | ユーザーの種まきより古い observation が選ばれ指示が無視された |
 | [escape-probe-manual-measurement](open/escape-probe-manual-measurement.md) | 中 | 2026-10-04 | 改善 agent の檻からの脱出可否を人手で実測する |
 
-## 設計待ち (77)
+## 設計待ち (76)
 
 ### 不具合 (35)
 
@@ -91,7 +91,7 @@
 | [graceful-stop-waits-mission](open/graceful-stop-waits-mission.md) | 低 |  | graceful stop が走行中 improve mission の timeout (最大 60 分) を待つ … |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (20)
+### 機能 (19)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -110,7 +110,6 @@
 | [wizard-script-conventions-and-selection-ui](open/wizard-script-conventions-and-selection-ui.md) | 低 | 2026-10-16 | 凍結: ウィザード台本の表記規約と選択 UI (矢印選択・色) の整備 |
 | [init-news-source-remove-on-revisit](open/init-news-source-remove-on-revisit.md) | 低 | 2026-10-25 | 凍結: afx init 段 3 の再入時に入力済みのニュース源を取り消せない |
 | [cli-datetime-input-in-display-timezone](open/cli-datetime-input-in-display-timezone.md) | 低 | 2026-11-06 | 凍結: CLI の日時入力 (--from / --to) を表示 tz で解釈する |
-| [web-https-for-writes](open/web-https-for-writes.md) | 低 | 2026-11-08 | 凍結: 同梱 web を HTTPS で動かし LAN から書込めるようにする |
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 凍結: 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 凍結: 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [rd-x-config-reload](open/rd-x-config-reload.md) | 低 | 2026-12-06 | 凍結: 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) |
