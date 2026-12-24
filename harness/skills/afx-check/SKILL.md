@@ -30,7 +30,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 
 - 応答に `不明` が無い。
 - `current_faults` が空で、`data.state` が `ready`。
-- `account.freshness` が `fresh`。`market_open` が false の間の `stale` は正常 (閉場中は記録を更新しない)。`account.cumulative_cuts` があれば `warning` が false。
+- `account.freshness` が `fresh`。閉場中と開いた直後の `stale` は正常 (閉場中は記録を更新しない)。異常な古さは `current_faults` の `account_snapshot_stale` に出る。`account.cumulative_cuts` があれば `warning` が false。
 - `account.uncertain_results_last_7_days` が 0。
 - `anomalies.state` が `ok` で、`anomalies.unclassified.count` が 0。`partial` なら件数は下限で、期間の全部は見ていない。
 - `last_trade.result_unknown_orders` が 0。

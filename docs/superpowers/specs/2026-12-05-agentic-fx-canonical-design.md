@@ -87,7 +87,7 @@ daemon は MT5 bridge の発注 endpoint を呼ばず、bridge の `DRY_RUN` は
 | 発注・SL・クローズは決定論コード | LLM・plugin の提案を直接適用しない |
 | 資金保護は決定論コード | Risk Gate と会計値を LLM が上書きしない |
 | DD kill switch | live では無効化不可、paper では記録のみ（止めずに通知・記録） |
-| 人の承認は代行不可 | LLM が承認者として操作しない。運用を代行する session (§13.2 の `supervisor`) は開発の session と分け、決定の権限を持たない |
+| 人の承認は代行不可 | LLM が承認者として操作しない。運用を代行するハーネスの principal (§13.2 の `supervisor`) は決定の権限を持たない |
 | 保護回復の端末境界 | TTY・approver 鍵・UDS・接続元検証を維持する |
 | 改善の隔離 | Landlock・seccomp・egress 制限を維持する |
 | 秘密の保存先 | `.env` と `~/.config/agentic-fx/` のみ |
