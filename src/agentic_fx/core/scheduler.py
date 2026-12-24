@@ -391,7 +391,7 @@ class Scheduler:
             # 時計が最新の snapshot より前へ戻っている間は、今の時計で終わったと分かる足による
             # 建玉の保護だけを行い、残りは見送る。
             if not in_order:
-                self._bars_unapplied = not self._protect_held(now)
+                self._protect_held(now)
                 self.settle_residual(now)
                 return pending
             self._recover_stranded(now)
