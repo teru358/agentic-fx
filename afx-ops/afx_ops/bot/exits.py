@@ -20,7 +20,7 @@ PERMANENT_REASONS = frozenset({
 })
 TRANSIENT_REASONS = frozenset({
     "bot_state_unavailable", "discord_unavailable", "gateway_failed", "gateway_unhealthy",
-    "delivery_stalled", "poller_stalled", "bot_internal_error",
+    "delivery_stalled", "poller_stalled", "bot_internal_error", "events_unavailable",
 })
 REASONS = tuple(sorted(PERMANENT_REASONS | TRANSIENT_REASONS))
 

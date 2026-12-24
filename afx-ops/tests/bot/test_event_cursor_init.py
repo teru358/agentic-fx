@@ -169,7 +169,11 @@ def test_ac25_a_failed_first_poll_leaves_the_flag_false_and_posts_nothing(proces
     client = _Events(failure)
     proc = process(client)
     proc.start()
-    with pytest.raises((ApiError, BotFailure)):
+    # 届かないときは例外で終わる。一時的な拒否は待って読み直す
+    if isinstance(failure, ApiError):
+        with pytest.raises(ApiError):
+            proc.poll()
+    else:
         proc.poll()
     assert proc.channel.sent == []
     assert proc.snapshot()["event_cursor_initialized"] is False

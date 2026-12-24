@@ -67,6 +67,10 @@ REST_RETRY_MAX_SECONDS = 60.0
 THROTTLE_DEFAULT_SECONDS = 10.0
 THROTTLE_MAX_SECONDS = 300.0
 NAME_LOOKUP_TIMEOUT_SECONDS = 3.0
+# /events の一時的な拒否の読み直し。倍々の待ちで、合計が監視窓 (10 分) に届く前に一時の失敗で終える
+EVENTS_BACKOFF_SECONDS = 2.0
+EVENTS_BACKOFF_MAX_SECONDS = 60.0
+EVENTS_RETRY_LIMIT = 9
 # 利用者の操作一回に対する応答 (defer / followup) と、単発の後始末 edit の await の打切り
 RESPONSE_DEADLINE_SECONDS = 10.0
 # 改善通知の詳細取得は、接続から本文の読込までの合計をこの秒数で打ち切る
@@ -210,6 +214,9 @@ class BotAdapter:
         self._terminal_text: dict[int, str] = {}
         # approval_id → 次に正本へ問合せてよい時刻。429 / 503 の後だけ載る
         self._next_poll_at: dict[int, float] = {}
+        # /events が続けて拒否された回数と、次に読んでよい時刻
+        self._events_refused = 0
+        self._events_retry_at = 0.0
         # approval_id → 表示更新と出し直しを排他する lock (footer の世代と record の世代を揃える)
         self._display_locks: dict[int, asyncio.Lock] = {}
         self.failure: BotFailure | None = None
@@ -806,9 +813,27 @@ class BotAdapter:
         await self._run(lambda: self.gate.expire_due(int(self._now())))
         await self._sync_views()
 
+    def _events_refusal(self, reply) -> None:
+        self._events_refused += 1
+        if self._events_refused >= EVENTS_RETRY_LIMIT:
+            raise BotFailure("events_unavailable")
+        wait = EVENTS_BACKOFF_SECONDS * 2 ** (self._events_refused - 1)
+        retry_after = getattr(reply, "retry_after", None)
+        if retry_after is not None:
+            wait = max(wait, float(retry_after))
+        self._events_retry_at = self._now() + min(wait, EVENTS_BACKOFF_MAX_SECONDS)
+
     async def deliver_events(self) -> None:
+        if self._now() < self._events_retry_at:
+            return
         reply = await self._run(lambda: self.client.events(after=self.gate.state.cursor,
                                                            limit=EVENTS_LIMIT))
+        # 混雑・期限切れ・daemon 側の失敗は待てば直る。それ以外の非 200 は形の誤りと同じ扱い
+        status = getattr(reply, "status", None)
+        if type(status) is int and (status in (408, 429) or 500 <= status < 600):
+            self._events_refusal(reply)
+            return
+        self._events_refused = 0
         events, high, unreadable = _page(reply)
         self._regression_guard(high)
         if not self.gate.state.event_cursor_initialized:
