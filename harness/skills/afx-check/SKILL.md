@@ -30,7 +30,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 
 - 応答に `不明` が無い。
 - `current_faults` が空で、`data.state` が `ready`。
-- `account.freshness` が `fresh`。`account.cumulative_cuts` があれば `warning` が false。
+- `account.freshness` が `fresh`。`market_open` が false の間の `stale` は正常 (閉場中は記録を更新しない)。`account.cumulative_cuts` があれば `warning` が false。
 - `account.uncertain_results_last_7_days` が 0。
 - `anomalies.state` が `ok` で、`anomalies.unclassified.count` が 0。`partial` なら件数は下限で、期間の全部は見ていない。
 - `last_trade.result_unknown_orders` が 0。
@@ -47,7 +47,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 | `data_stopped`・`data_observe_failed`・`reference_not_ok` | `data.problems` と `stopped_since` を示す。週末・休場かを先に確かめる |
 | `data_state_unknown`・`health_unknown` | 読めていない。少し置いて呼び直し、続くなら利用者に知らせる |
 | `kill_switch_latched`・`kill_switch_release_unfinished`・`kill_switch_state_unreadable` | 利用者に戻す。解除はしない |
-| `account_record_not_ok`・`account_snapshot_stale`・`account_snapshot_unreadable` | 口座の記録が確かでない。残高と DD を今の値として断定しない。週末・休場かを先に確かめ、相場が開いていれば利用者に知らせる |
+| `account_record_not_ok`・`account_snapshot_stale`・`account_snapshot_unreadable` | 口座の記録が確かでない。残高と DD を今の値として断定せず、利用者に知らせる。`account_snapshot_stale` は、閉場中と開いた直後には出ない |
 | `paper_dd_cumulative_cut_warning`・`paper_dd_cuts_unreadable` | 累積の損失を利用者に知らせる。取引は止まっていない |
 | `reference_unreadable`・`database_unreadable`・`status_unreadable` | 読めていない。少し置いて呼び直し、続くなら利用者に知らせる |
 | `failure_latched_since_start` | 起動してから一度は失敗があった。`anomalies` で何かを確かめて示す |

@@ -393,6 +393,8 @@ def test_plain_directory_already_deployed_is_not_reported_as_adopted(tmp_path, m
     real = db_store.connect(tmp_path / "agentic.db")
     db_store.init_db(real)
     settings = load_settings(Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
+    # 評価可能な verdict は、履歴源が決まっていないと出ない
+    settings.backtest.eval_source = "dukascopy"
     monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
     monkeypatch.setattr("agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate", _floor_fail_gate)
 

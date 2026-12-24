@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx import service as service_mod
 from agentic_fx.ops import keys, supervise_view
 from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, ErrorCode, OpsError, Principal, Scope,
                                       validate_principal_scopes)
-from agentic_fx.ops.service import ENDPOINTS
+from agentic_fx.ops.service import ENDPOINTS, OpsLimits
 from agentic_fx.store import order_protection, snapshots, weekly_review
 
 ROUTES = ("/v1/supervise/health", "/v1/supervise/positions", "/v1/supervise/strategies")
@@ -413,6 +414,7 @@ def test_strategies_with_real_forward_section(ops_env):
     ("origin_rejected", True), ("mission_rejected", True), ("bless_floor_warning", True),
     ("signal_abandoned_invalid_timeframe", True), ("staging_drop_skipped", True),
     ("quality_row_skipped", True), ("limit_fill_skipped", False),
+    ("app_state_health_changed", True),
     ("gate_rejected", False), ("order_opened", False), ("service_started", False),
 ])
 def test_which_events_count_as_anomalies(ops_env, event, counted):
@@ -663,3 +665,61 @@ def test_approval_list_tells_its_total(ops_env):
         ops_env.raw_approval(payload={"name": f"p{index}"})
     data = ops_env.service().approval_list(Principal.SUPERVISOR, limit=2)
     assert data["total"] == 3 and len(data["approvals"]) == 2
+
+
+# ------------------------------------------------------------ 監理の枠
+
+@pytest.mark.parametrize("connections,slots", [(1, 1), (2, 1), (3, 1), (4, 2), (64, 2)])
+def test_supervise_slots_follow_the_connection_limit(ops_env, connections, slots):
+    service = ops_env.service(limits=OpsLimits(max_connections=connections))
+    taken = []
+    try:
+        for _ in range(3):
+            slot = service._supervise_slot()
+            try:
+                slot.__enter__()
+            except OpsError:
+                break
+            taken.append(slot)
+    finally:
+        for slot in taken:
+            slot.__exit__(None, None, None)
+    assert len(taken) == slots
+
+
+def test_the_configured_connection_limit_reaches_the_service(ops_env):
+    ops_env.settings.api.max_connections = 2
+    assert service_mod._ops_limits(ops_env.settings).max_connections == 2
+
+
+# ------------------------------------------------------------ 閉場
+
+def _account_at(ops_env, now, recorded):
+    ops_env.wall.now = now
+    ops_env.conn.execute("DELETE FROM account_snapshots")
+    snapshots.add(ops_env.conn, ts=recorded, balance=1000.0, equity=990.0, hwm=1100.0)
+    found = _health(ops_env)
+    return found["market_open"], [f["code"] for f in found["current_faults"]]
+
+
+# 2026-10-09 は金曜。閉場は 21:00 UTC、再開は日曜 21:00 UTC
+_CLOSE = datetime(2026, 10, 9, 21, 0, tzinfo=timezone.utc)
+_REOPEN = datetime(2026, 10, 11, 21, 0, tzinfo=timezone.utc)
+_STALE = ["account_snapshot_stale"]
+
+
+@pytest.mark.parametrize("now,recorded,open_now,codes", [
+    (_CLOSE + timedelta(days=1), _CLOSE - timedelta(minutes=1), False, []),
+    # 閉場の前から止まっていても、閉場中は数えない
+    (_CLOSE + timedelta(days=1), _CLOSE - timedelta(hours=3), False, []),
+    # 開いた直後は、開場している時間が上限を超えるまで数えない
+    (_REOPEN + timedelta(minutes=9), _CLOSE - timedelta(minutes=1), True, []),
+    (_REOPEN + timedelta(minutes=10), _CLOSE - timedelta(minutes=1), True, _STALE),
+    # 閉場の前から止まっていた記録は、開いた時点で数える
+    (_REOPEN, _CLOSE - timedelta(hours=3), True, _STALE),
+    # 休場日
+    (datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc),
+     datetime(2026, 12, 24, 21, 0, tzinfo=timezone.utc), False, []),
+])
+def test_an_old_snapshot_counts_only_against_open_time(ops_env, now, recorded, open_now, codes):
+    assert _account_at(ops_env, now, recorded) == (open_now, codes)

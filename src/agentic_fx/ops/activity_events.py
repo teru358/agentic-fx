@@ -5,7 +5,8 @@
 """
 
 ANOMALY = frozenset("""
-account_unknown_cancel_pending api_start_failed approval_history_evidence_invalidated
+account_unknown_cancel_pending api_start_failed app_state_health_changed
+approval_history_evidence_invalidated
 archive_failed archive_index_failed archive_measure_failed archive_orphan_final
 archive_over_threshold archive_skipped_late authentication_failed backlog_limit_exceeded
 backlog_note_failed best_candidate_lookup_failed bless_floor_warning broker_rejected
@@ -60,7 +61,7 @@ time_rule_cutover_refused tool_budget_abort_recovered tx2_compensation_failed
 """.split())
 
 NORMAL = frozenset("""
-api_disabled api_started app_state_health_changed approval_base_changed
+api_disabled api_started approval_base_changed
 approval_requested ask_answered backlog_added backlog_noted backlog_rejected
 backlog_reopened backtest_cpu baseline_compare collected
 cron_cursor_future_watermark_resolved cron_mission_coalesced cron_mission_deferred

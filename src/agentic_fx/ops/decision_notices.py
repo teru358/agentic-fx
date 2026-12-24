@@ -75,6 +75,7 @@ def _approval_events(conn: sqlite3.Connection, since: str, floor: datetime, now:
         if decided is None or decided < floor or not isinstance(decided_by, str):
             continue
         if decided_by.startswith(_API_PREFIXES) and now - decided < API_GRACE:
+            yield (decided, 0, row["id"]), None, None, None
             continue
         payload = _payload(row["payload_json"])
         if row["reason"] == "revoked_by_operator":
@@ -125,6 +126,8 @@ def sweep(conn: sqlite3.Connection, events: EventStore, now: datetime) -> int:
                     *_deploy_events(conn, since, floor)], key=lambda item: item[0])
     emitted = 0
     for _order, code, ref, fields in found[:BATCH_LIMIT]:
+        if code is None:
+            break  # 後の決定を先に出すと順が逆になるので、次の回に回す
         try:
             emitted += events.emit_best_effort(code, ref, fields) is not None
         except EventSchemaError:

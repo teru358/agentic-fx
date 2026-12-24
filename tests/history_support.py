@@ -108,3 +108,9 @@ def write_no_bars(root: Path, *, source: str, symbol: str, day, interval: str = 
         "    approved_by: tester\n    approved_at: \"2026-01-01T00:00:00+00:00\"\n",
         encoding="utf-8")
     return path
+
+
+def gate_evidence(settings, now: datetime) -> dict:
+    """採用ゲートの fake が verdict に載せる証跡 (本物の評価可能な verdict は必ず持つ)。"""
+    dataset = settings.backtest.dataset()
+    return ready_evidence(source=dataset.source, base_interval=dataset.base_interval, now=now)

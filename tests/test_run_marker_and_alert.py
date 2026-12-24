@@ -449,3 +449,11 @@ def test_malformed_url_is_a_failure_without_text(capsys):
     token = "-".join(("canary", "not", "a", "url"))
     assert alert.send(token, sleep=lambda _s: None) is False
     assert token not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("settings", ["discord: {}\n", "discord:\n", "pairs: []\n"])
+def test_a_missing_enabled_is_the_default_off(tmp_path, sink, settings):
+    root = _root(tmp_path, settings, f"DISCORD_WEBHOOK_URL={sink.url}\n")
+    result = _alert(root)
+    assert (result.returncode, result.stderr) == (0, "afx-alert: webhook_disabled\n")
+    assert sink.bodies() == []

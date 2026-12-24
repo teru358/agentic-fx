@@ -933,7 +933,7 @@ def _plugin_submit(conn, settings, args: argparse.Namespace, root: Path) -> int:
     return 1
 
 
-# 確認の入力を待つ上限。待つ間は plugin の lock を持つので、置き去りの端末で止め続けない
+# 確認の入力を待つ上限。置き去りの端末でいつまでも待たない
 _BLESS_CONFIRM_TIMEOUT_SEC = 300.0
 
 

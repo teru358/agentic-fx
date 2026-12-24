@@ -341,8 +341,21 @@ def test_an_operation_left_open_while_waiting_stops_the_write(env, monkeypatch, 
 
 
 def test_the_decision_is_dated_when_it_is_written(env, monkeypatch):
-    clock = iter([100.0, 400.0])
-    monkeypatch.setattr(switch.time, "monotonic", lambda: next(clock, 400.0))
+    """評価に 200 秒、確認の答えに 300 秒かかれば、決定の時刻は 500 秒後になる。"""
+    clock = [100.0]
+    monkeypatch.setattr(switch.time, "monotonic", lambda: clock[0])
+    real_gate = switch._run_full_gate
+
+    def slow_gate(*args, **kwargs):
+        result = real_gate(*args, **kwargs)
+        clock[0] += 200
+        return result
+
+    def answer():
+        clock[0] += 300
+        return "st"
+
+    monkeypatch.setattr(switch, "_run_full_gate", slow_gate)
     start = []
     real = switch.bless_candidate
 
@@ -351,9 +364,35 @@ def test_the_decision_is_dated_when_it_is_written(env, monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(switch, "bless_candidate", spy)
-    assert _bless(env, monkeypatch, FakeTerminal())[0] == 0
+    assert _bless(env, monkeypatch, FakeTerminal(answer))[0] == 0
     decided = env[2].execute("SELECT decided_at FROM approval_requests").fetchone()[0]
-    assert datetime.fromisoformat(decided) - start[0] == timedelta(seconds=300)
+    assert datetime.fromisoformat(decided) - start[0] == timedelta(seconds=500)
+
+
+@pytest.mark.parametrize("status", ["invalid", "unavailable"])
+def test_evidence_that_does_not_check_out_is_not_approved_even_if_unchanged(
+        env, monkeypatch, capsys, status):
+    """確認の前後で同じ失敗でも、承認の条件にはしない。"""
+    monkeypatch.setattr(switch, "_approval_evidence_check", lambda *_a: argparse.Namespace(
+        ok=False, status=status))
+    terminal = FakeTerminal()
+    rc, _before, _after = _bless(env, monkeypatch, terminal)
+    assert rc == 1 and "candidate_changed" in capsys.readouterr().err
+    assert terminal.prompts == []
+    _nothing_written(env[2], env[1])
+
+
+def test_evidence_that_stops_checking_out_while_waiting_stops_the_write(env, monkeypatch, capsys):
+    real = switch._approval_evidence_check
+
+    def wait():
+        monkeypatch.setattr(switch, "_approval_evidence_check", lambda *a: argparse.Namespace(
+            ok=False, status=real(*a).status))
+        return "st"
+
+    rc, _before, _after = _bless(env, monkeypatch, FakeTerminal(wait))
+    assert rc == 1 and "candidate_changed" in capsys.readouterr().err
+    _nothing_written(env[2], env[1])
 
 
 def test_a_history_replaced_during_the_evaluation_is_not_stamped_as_new(env, monkeypatch, capsys):

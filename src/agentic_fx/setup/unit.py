@@ -17,7 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from agentic_fx.ops_setup.units import _syntax_problem, atomic_write
+from agentic_fx.ops_setup.systemd import Systemd, SystemdError
+from agentic_fx.ops_setup.units import BOT_MIN_SYSTEMD_VERSION, _syntax_problem, atomic_write
 from agentic_fx.setup.checks import cli_candidate
 from agentic_fx.setup.preflight import CheckReport
 
@@ -100,8 +101,13 @@ def default_unit_dir(env: Mapping[str, str] | None = None) -> Path:
 
 
 def render_unit(root: Path, python: Path, path_dirs: tuple[str, ...] | list[str], lang: str,
-                bridge_unit_present: bool) -> str:
-    return _TEMPLATE.format(
+                bridge_unit_present: bool, *, stop_notice: bool = True) -> str:
+    template = _TEMPLATE
+    if not stop_notice:
+        # 古い systemd は RestartMode=direct を無視し、自動の再起動のたびに失敗の知らせが走る
+        template = template.replace("OnFailure=afx-alert.service\n", "").replace(
+            "RestartMode=direct\n", "")
+    return template.format(
         bridge_after=" mt5-bridge.service" if bridge_unit_present else "",
         bridge_wants=" mt5-bridge.service" if bridge_unit_present else "",
         repo_root=str(root), python=str(python), lang=lang,
@@ -341,6 +347,14 @@ def _read_report(text: str) -> CheckReport | None:
     return CheckReport(list(fatal), list(warning))
 
 
+def _supports_restart_direct(run: Callable[..., Any]) -> bool:
+    """RestartMode=direct が効くか。版を読めなければ効かないとみなす。"""
+    try:
+        return Systemd(run).version() >= BOT_MIN_SYSTEMD_VERSION
+    except (SystemdError, subprocess.SubprocessError):
+        return False
+
+
 @dataclass(frozen=True)
 class PlacementResult:
     state: str  # installed | unchanged | declined | placed_not_reloaded | blocked | check_failed | no_systemd | failed
@@ -383,11 +397,16 @@ def place_unit(root: Path, settings: Any, *, unit_dir: Path, confirm: Callable[[
             return PlacementResult("no_systemd", "user_session_missing",
                                    _MISSING_USER_SESSION_GUIDE.format(user=_login_name(active_env)), report)
         return PlacementResult("no_systemd", "systemd_unavailable", MANUAL_START_GUIDE, report)
+    stop_notice = _supports_restart_direct(run)
     content = render_unit(values.root, values.python, values.path_dirs, values.lang,
-                          values.bridge_unit_present)
+                          values.bridge_unit_present, stop_notice=stop_notice)
     result = install_unit(unit_dir, content, confirm=confirm, run=run,
-                          alert_content=render_alert_unit(values.root, values.python))
+                          alert_content=(render_alert_unit(values.root, values.python)
+                                         if stop_notice else None))
     notes = result.notes
+    if not stop_notice:
+        notes += (f"systemd が {BOT_MIN_SYSTEMD_VERSION} 未満か版を確認できないので、"
+                  "afx が止まったときの知らせは設定していません",)
     if "nvm_path" in values.attributes:
         notes += ("node を更新したら afx init を再実行して unit を作り直してください",)
     return PlacementResult(result.state, result.reason_code, result.hint or "", report, result, notes)

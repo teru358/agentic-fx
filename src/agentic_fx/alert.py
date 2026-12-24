@@ -41,8 +41,9 @@ def discord_enabled(root: Path) -> bool | None:
         return None
     try:
         import yaml
-        section = yaml.safe_load(text)["discord"]
-        return section["enabled"] is True
+        # 節や欄が無ければ、本体の設定と同じ既定の無効
+        section = yaml.safe_load(text).get("discord") or {}
+        return section.get("enabled", False) is True
     except Exception:  # noqa: BLE001 — 壊れた設定でも、有効と書いてあれば送る
         return True if _ENABLED_LINE.search(text + "\n") else None
 

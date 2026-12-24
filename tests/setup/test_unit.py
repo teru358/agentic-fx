@@ -49,6 +49,8 @@ class Calls:
         if isinstance(rc, Exception):
             raise rc
         default = CLEAN_REPORT if key == "env -i" else ""
+        if list(argv[2:]) == ["show", "--property=Version"]:
+            key, default = "version", "Version=254.1\n"
         return SimpleNamespace(returncode=rc, stdout=self.stdout.get(key, default), stderr="")
 
     def systemctl_calls(self):
@@ -240,7 +242,9 @@ def test_warning_only_check_still_installs_the_unit(tmp_path, settings, warning)
     assert result.state == "installed" and result.report.warning == [warning]
     assert (units / "afx.service").is_file()
     assert [c[:3] for c in run.systemctl_calls()] == [
-        ["systemctl", "--user", "show-environment"], ["systemctl", "--user", "daemon-reload"]]
+        ["systemctl", "--user", "show-environment"],
+        ["systemctl", "--user", "show"],
+        ["systemctl", "--user", "daemon-reload"]]
 
 
 def test_unit_is_not_enabled_or_started(tmp_path, settings):
@@ -249,7 +253,7 @@ def test_unit_is_not_enabled_or_started(tmp_path, settings):
     place_unit(root, settings, unit_dir=tmp_path / "u", confirm=lambda d: True, run=run,
                check_run=Calls(), env={"HOME": str(tmp_path)})
     verbs = {c[2] for c in run.systemctl_calls()}
-    assert verbs <= {"show-environment", "daemon-reload"}
+    assert verbs <= {"show-environment", "show", "daemon-reload"}
 
 
 def test_check_runs_in_the_unit_environment(tmp_path):
@@ -736,3 +740,27 @@ def test_a_missing_service_is_shown_with_the_edited_alert(tmp_path):
     assert result.state == "declined"
     assert "+afx\n" in seen[0] and "-old alert\n" in seen[0]
     assert not (units / "afx.service").exists()
+
+
+@pytest.mark.parametrize("answer", ["Version=253\n", "", "Version=unknown\n"])
+def test_an_old_or_unreadable_systemd_gets_no_stop_notice(tmp_path, settings, answer):
+    """RestartMode=direct が効かない版では、自動の再起動のたびに知らせが走ってしまう。"""
+    root, units = make_repo(tmp_path), tmp_path / "units"
+    result = place_unit(root, settings, unit_dir=units, confirm=lambda _d: True,
+                        run=Calls(stdout={"version": answer}), check_run=Calls(),
+                        which=lambda n: "/usr/bin/" + n, env={})
+    assert result.state == "installed"
+    text = (units / "afx.service").read_text(encoding="utf-8")
+    assert "RestartMode" not in text and "OnFailure" not in text
+    assert "Restart=on-failure" in text.splitlines()
+    assert not (units / "afx-alert.service").exists()
+    assert any("254" in note and "知らせ" in note for note in result.notes)
+
+
+def test_a_new_systemd_gets_the_stop_notice(tmp_path, settings):
+    root, units = make_repo(tmp_path), tmp_path / "units"
+    result = place_unit(root, settings, unit_dir=units, confirm=lambda _d: True, run=Calls(),
+                        check_run=Calls(), which=lambda n: "/usr/bin/" + n, env={})
+    text = (units / "afx.service").read_text(encoding="utf-8")
+    assert "RestartMode=direct" in text and "OnFailure=afx-alert.service" in text
+    assert not any("知らせ" in note for note in result.notes)

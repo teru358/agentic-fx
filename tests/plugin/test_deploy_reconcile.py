@@ -503,7 +503,8 @@ def test_the_new_modules_are_not_reachable_from_tools_or_ops():
     hits = []
     for package in ("tools", "ops"):
         for path in (src / package).rglob("*.py"):
-            text = path.read_text()
+            # 異常の集計の表が持つ event の名前は、module の参照ではない
+            text = path.read_text().replace("plugin_deploy_reconcile_failed", "")
             if "deploy_rollback" in text or "deploy_reconcile" in text:
                 hits.append(str(path))
     assert hits == []

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from importlib import metadata
 from pathlib import Path
 
-from agentic_fx.core import accounting
+from agentic_fx.core import accounting, market_hours
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, Direction, EntryType
 from agentic_fx.plugin import loader
 from agentic_fx.store import signal_forward, snapshots, weekly_review
@@ -117,10 +117,13 @@ def account_snapshot(conn: sqlite3.Connection, now: datetime) -> dict:
             "drawdown_pct": accounting.drawdown_pct(equity, hwm)}
 
 
-def account_faults(snapshot: dict) -> list[dict]:
+def account_faults(snapshot: dict, now: datetime) -> list[dict]:
     if "reason" in snapshot:
         return [{"code": "account_snapshot_unreadable", "reason": snapshot["reason"]}]
-    if snapshot["freshness"] != "fresh":
+    # 閉場中は記録を更新しないので古くて正常。開いた後は、開場している時間だけで古さを数える
+    if (market_hours.is_market_open(now)
+            and market_hours.open_time_between(_time(snapshot["recorded_at"]), now)
+            > timedelta(minutes=accounting.SNAPSHOT_MAX_AGE_MIN)):
         return [{"code": "account_snapshot_stale", "since": snapshot["recorded_at"]}]
     return []
 
@@ -133,13 +136,14 @@ def _cumulative_cuts(paper_dd: object) -> object:
     return paper_dd["cumulative"]
 
 
-def status_sections(status: dict | None, snapshot: dict) -> dict:
+def status_sections(status: dict | None, snapshot: dict, now: datetime) -> dict:
     """status の応答と口座 snapshot から、監理に要る欄だけを写す。"""
     money = {key: snapshot.get(key, unknown(snapshot.get("reason", "missing_field")))
              for key in _SNAPSHOT_KEYS}
     if status is None:
         return {"data": unknown("status_unreadable"), "account": money,
-                "current_faults": [{"code": "status_unreadable"}, *account_faults(snapshot)]}
+                "current_faults": [{"code": "status_unreadable"},
+                                   *account_faults(snapshot, now)]}
     data = _pick(status.get("data"), ("state", "phase", "next_action", "stopped_since",
                                       "observe_failed", "problems", "source"))
     paper_dd = status.get("paper_dd")
@@ -159,7 +163,7 @@ def status_sections(status: dict | None, snapshot: dict) -> dict:
     references = (unknown("read_failed") if status.get("references_unavailable")
                   else status.get("references", []))
     return {"data": data, "account": account, "references": references,
-            "current_faults": current_faults(status) + account_faults(snapshot),
+            "current_faults": current_faults(status) + account_faults(snapshot, now),
             "bot": _pick(status.get("bot_health"), ("state", "interaction"))}
 
 

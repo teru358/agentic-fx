@@ -34,6 +34,7 @@ from typing import Callable
 from agentic_fx.core.app_state_health import (
     MISSING, OK as APP_STATE_OK, UNOBSERVED, UNREADABLE, classify_state_failure)
 from agentic_fx.core import improve_repeat as ir
+from agentic_fx.core import market_hours
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
 from agentic_fx.plugin import base_identity, history_reasons
@@ -80,6 +81,7 @@ class OpsLimits:
     # 副作用の後に終端を書く待ち。要求 deadline が尽きていても終端を落とさないための独立の予算。
     terminal_write_seconds: float = 2.0
     poll_interval_seconds: float = 0.01
+    max_connections: int = 4  # API が同時に受ける接続の数
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,7 +214,7 @@ RETIRED_ROUTE_CODES: dict[str, str] = {
 }
 
 POLICY_SHOW_LIMIT = 200
-# 監理の読取を同時に受ける数。API の接続枠 (既定 4) より小さくして、他の要求の枠を残す。
+# 監理の読取を同時に受ける数の上限。API の接続の枠が少なければさらに絞り、他の要求の枠を残す。
 SUPERVISE_CONCURRENCY = 2
 
 _DECISION_KINDS = ("approve", "reject", "retry")
@@ -804,7 +806,8 @@ class OpsService:
         self._operation_threads: set[threading.Thread] = set()
         self._threads_lock = threading.Lock()
         self._accepting = True
-        self._supervise_slots = threading.BoundedSemaphore(SUPERVISE_CONCURRENCY)
+        self._supervise_slots = threading.BoundedSemaphore(
+            min(SUPERVISE_CONCURRENCY, max(1, limits.max_connections - 2)))
         self._rejections = SuppressedActivity(wall_clock=wall_clock,
                                               write=self._write_suppressed)
 
@@ -1064,7 +1067,8 @@ class OpsService:
                 if self.record_only:
                     kill_switch["record_only"] = True
             data["kill_switch"] = kill_switch
-        paper_dd = self.paper_dd_status()
+        paper_dd = (self.paper_dd_status(wait_seconds=max(0.0, deadline - self._monotonic()))
+                    if bounded else self.paper_dd_status())
         if paper_dd is not None:
             data["paper_dd"] = paper_dd
         deploy_ops = self._deploy_ops_status(deadline)
@@ -1080,7 +1084,7 @@ class OpsService:
         """paper の DD 記録専用 (RECORD_ONLY) か。health の注入は RECORD_ONLY のときだけ。"""
         return self._paper_dd_health is not None
 
-    def paper_dd_status(self) -> dict | None:
+    def paper_dd_status(self, *, wait_seconds: float | None = None) -> dict | None:
         """paper の DD 記録専用 (RECORD_ONLY) の表示用の写し。live (LATCH) では None。
 
         口座記録の故障 (DD 記録を含む) の状態と、累積 cut (自動の作動・手動の付け直しを別枠で)。
@@ -1093,6 +1097,8 @@ class OpsService:
             if self._db_path is not None:
                 from agentic_fx.store.db import connect_readonly
                 conn = connect_readonly(self._db_path)
+                if wait_seconds is not None:
+                    conn.execute(f"PRAGMA busy_timeout={int(wait_seconds * 1000)}")
             return paper_dd_view.status_block(
                 conn, float(self._settings.risk.drawdown_kill_pct), health.snapshot())
         except Exception:  # noqa: BLE001 -- 補助表示は status を止めない
@@ -1214,10 +1220,12 @@ class OpsService:
 
         stored = supervise_view.read(self._db_path, interrupt, build)
         last_trade = stored.get("last_trade", stored)
-        sections = supervise_view.status_sections(status, stored.get("snapshot", stored))
+        sections = supervise_view.status_sections(status, stored.get("snapshot", stored),
+                                                  fetched_at)
         if "reason" in stored:
             sections["current_faults"].append({"code": "database_unreadable"})
         return {"fetched_at": fetched_at.isoformat(),
+                "market_open": market_hours.is_market_open(fetched_at),
                 "service": {"state": "running", "version": supervise_view.version()},
                 **sections, "last_trade": last_trade,
                 "anomalies": supervise_view.anomalies(self._activity_path, now=fetched_at,

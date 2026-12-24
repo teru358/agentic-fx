@@ -13,6 +13,7 @@ import pytest
 
 from agentic_fx.ops import keys, mcp_server
 from agentic_fx.ops.client import ApiClient, ClientError, MESSAGES, Reply
+from agentic_fx.ops import redactor
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.tools.mcp_shim import McpShimDispatcher
 
@@ -243,7 +244,7 @@ def test_strings_go_through_the_redactor(tmp_path, api_data):
 
 def test_health_keeps_words_and_times(tmp_path, api_data):
     api_data["/v1/supervise/health"] = {
-        "fetched_at": "2026-12-24T01:02:03+00:00",
+        "fetched_at": "2026-12-24T01:02:03+00:00", "market_open": False,
         "current_faults": [{"code": "kill_switch_fill_guard_unavailable"}],
         "anomalies": {"items": [{"event": "switch_reverify_version_mismatch", "count": 1}]}}
     assert _call(tmp_path, "afx_health") == api_data["/v1/supervise/health"]
@@ -426,3 +427,12 @@ def test_print_during_a_tool_does_not_reach_stdout(tmp_path, monkeypatch, capsys
     captured = capsys.readouterr()
     assert [json.loads(x)["id"] for x in captured.out.splitlines()] == [1]
     assert "noise from a library" in captured.err
+
+
+@pytest.mark.parametrize("percent", ["%67", "%2567"])
+def test_an_encoded_token_inside_a_joined_word_is_redacted_whole(percent):
+    # 秘密の形は実行時に組み立てる。小文字だけなので高エントロピーの判定には掛からない
+    body = "".join(chr(ord("a") + i % 26) for i in range(36))
+    value = "x_" + percent + "h" + "p_" + body
+    assert redactor.redact_strict(value) == redactor.REDACTED
+    assert redactor.redact_identifier(value) == redactor.REDACTED

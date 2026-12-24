@@ -31,6 +31,7 @@ from agentic_fx.plugin.gate_pytest import GateResult
 from agentic_fx.plugin.loader import PluginMeta, content_hash as real_content_hash
 from agentic_fx.plugin.strategy_gate import StrategyGateVerdict
 from agentic_fx.store.db import connect, init_db
+from tests.history_support import gate_evidence
 from tests.fixtures.wiring_envs import (
     SETTINGS_FIXTURE,
     install_gate_double as _install_gate_double,
@@ -106,6 +107,7 @@ def _fake_pytest_ok(plugin_dir, *, settings):
 def _fake_evaluable_gate(conn, meta, *, settings, now, record_fn=None,
                          floor_mode="enforce", **_unused_kwargs):
     return StrategyGateVerdict(
+        history_guard=gate_evidence(settings, now),
         evaluable=True, baseline_variant="no_strategy",
         baseline_row={"plugin_ref": f"no_strategy:{meta.name}",
                      "variant": "no_strategy"},

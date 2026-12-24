@@ -31,7 +31,7 @@ description: 承認待ちの plugin の材料を読み、推奨を準備する�
 
 - 床: 床に届いていない警告が無いか。欄が無い版では確かめられない。
 - 取引数: 成績を言える数があるか。少ないときは数値の良し悪しを結論にしない。判断に使う基準は、応答が返す警告と `level` に従い、自分で決めた数値を使わない。
-- 条件の違い: 前回・基準と、期間・足・価格源・再生の規則が同じか。`reevaluation.rules_differ`、`baseline_hash_warning`、`base_check` を見る。違うなら並べて優劣を言わない。
+- 条件の違い: 前回・基準と、期間・足・価格源・再生の規則が同じか。`reevaluation.period`、`reevaluation.rules_differ`、`baseline_hash_warning`、`base_check` を見る。期間の違いは警告 (`warnings`) に出ないので `reevaluation.period` で確かめる (`same` = 同じ、`differs` = 違う、`unknown` = 比べられない)。違うか比べられないなら並べて優劣を言わない。
 - 土台: 依頼の後に配備中の版が変わっていないか。
 - 前方成績: 配備中の版の `forward.state` が `ok` でなければ、比較の材料にしない。
 - `holdout` を読んだ後に、次に何を探索するかを提案しない。

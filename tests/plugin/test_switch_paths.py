@@ -18,6 +18,7 @@ from agentic_fx.plugin import switch as plugin_switch
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import db as db_store
 from agentic_fx.store import plugin_switch_journal as journal_store
+from tests.history_support import gate_evidence
 from tests.fixtures.wiring_envs import (
     SETTINGS_FIXTURE as SETTINGS, switch_env as _switch_env,
 )
@@ -52,6 +53,8 @@ def env(tmp_path):
     conn = db_store.connect(root / "agentic.db")
     db_store.init_db(conn)
     settings = load_settings(Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
+    # 評価可能な verdict は、履歴源が決まっていないと出ない
+    settings.backtest.eval_source = "dukascopy"
     return root, plugins_dir, conn, settings
 
 
@@ -1508,6 +1511,7 @@ def _fake_evaluable_gate(conn, meta, *, settings, now, record_fn=None, floor_mod
     """`evaluate_strategy_adoption_gate` のフェイク (evaluable=True)。"""
     from agentic_fx.plugin.strategy_gate import StrategyGateVerdict
     return StrategyGateVerdict(
+        history_guard=gate_evidence(settings, now),
         evaluable=True, baseline_variant="no_strategy",
         baseline_row={"plugin_ref": f"no_strategy:{meta.name}",
                      "variant": "no_strategy"},

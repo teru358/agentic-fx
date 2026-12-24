@@ -15,6 +15,7 @@ from agentic_fx.plugin import approval, strategy_gate, switch
 from agentic_fx.plugin.strategy_gate import StrategyGateVerdict
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import db as db_store
+from tests.history_support import gate_evidence
 from tests.fixtures.bless_terminal import bless_terminal  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("bless_terminal")
@@ -44,6 +45,8 @@ def env(tmp_path):
     db_store.init_db(conn)
     settings = load_settings(
         Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
+    # 評価可能な verdict は、履歴源が決まっていないと出ない
+    settings.backtest.eval_source = "dukascopy"
     return root, plugins_dir, conn, settings
 
 
@@ -85,6 +88,7 @@ def _floor_fail_gate(conn, *, meta, settings, now, floor_mode="enforce",
             "settings_hash": "sh1", "core_commit": "cc1",
             "initial_balance": 10000.0, "now": now, "variant": "candidate"})
     return StrategyGateVerdict(
+        history_guard=gate_evidence(settings, now),
         evaluable=True, baseline_variant="no_strategy",
         baseline_row={"plugin_ref": f"no_strategy:{meta.name}",
                      "variant": "no_strategy"},
@@ -121,6 +125,7 @@ def _insufficient_trades_gate(conn, *, meta, settings, now, floor_mode="enforce"
 def _ok_gate(conn, *, meta, settings, now, floor_mode="enforce", record_fn=None,
             **_unused_kwargs):
     return StrategyGateVerdict(
+        history_guard=gate_evidence(settings, now),
         evaluable=True, baseline_variant="no_strategy",
         baseline_row={"plugin_ref": f"no_strategy:{meta.name}",
                      "variant": "no_strategy"},
@@ -806,6 +811,7 @@ def _dd_only_fail_gate(conn, *, meta, settings, now, floor_mode="enforce",
         metrics, settings=settings, scope="in_sample")
     assert label == "unprofitable"
     return StrategyGateVerdict(
+        history_guard=gate_evidence(settings, now),
         evaluable=True, baseline_variant="no_strategy",
         baseline_row={"plugin_ref": f"no_strategy:{meta.name}",
                       "variant": "no_strategy"},

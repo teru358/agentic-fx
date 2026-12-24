@@ -204,3 +204,17 @@ def test_a_recovered_reevaluation_rejection_carries_the_stop(conn, events, phase
     _op(conn, op_id=1, at=at, actor="api:ops-bot", phase=phase)
     (_code, _ref, fields), = _sweep(conn, events)
     assert fields["deploy_phase"] == expected and fields["candidate_origin"] == "reevaluation"
+
+
+def test_a_later_decision_waits_behind_one_still_in_its_grace(conn, events):
+    """API の承認が event を出せなかった直後に CLI で停止しても、順は入れ替わらない。"""
+    _enable(conn, events)
+    approved = T0 + timedelta(seconds=10)
+    first = _approval(conn, at=T0 + timedelta(seconds=5))
+    second = _approval(conn, decided_by="api:ops-bot", at=approved)
+    _op(conn, op_id=1, at=approved + timedelta(seconds=5))
+    early = _sweep(conn, events, now=approved + timedelta(seconds=30))
+    assert [ref for _c, ref, _f in early] == [f"approval:{first}"]
+    later = _sweep(conn, events, now=approved + decision_notices.API_GRACE)
+    assert [ref for _c, ref, _f in later] == [
+        f"approval:{first}", f"approval:{second}", "deploy:1"]

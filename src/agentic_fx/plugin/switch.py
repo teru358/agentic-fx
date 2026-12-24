@@ -2958,6 +2958,7 @@ def bless_candidate(
     # 全解放して固定文言 `candidate_changed` で失敗する (retry しない)。
     pre_hash = loader.content_hash(human_dir)
     pre_deps = sorted(set(_dependency_names(human_dir, name)))
+    entered = time.monotonic()
 
     with _plugin_locks(plugins_root, pre_deps):  # 0b
         if (loader.content_hash(human_dir) != pre_hash
@@ -3022,7 +3023,10 @@ def bless_candidate(
             evidence = None
             if meta.kind == "strategy":
                 check = _approval_evidence_check(payload, plugins_root)
-                evidence = (history_epoch(conn), check.ok, check.status)
+                # 照合の失敗は、前後で同じ失敗でも承認の条件にしない
+                if not check.ok:
+                    raise ValueError("candidate_changed")
+                evidence = (history_epoch(conn), check.status)
             return (evidence, _all_deploy_generation(conn)
                     if meta.kind == "indicator" else None)
 
@@ -3053,7 +3057,9 @@ def bless_candidate(
                     Category.APPROVAL, "bless_floor_warning",
                     f"name={name} unprofitable")
 
-        def _write(written_at: datetime) -> int:
+        def _write() -> int:
+            # 決定の時刻は書き込む時点にする (評価・lock・確認を待った分を足す)
+            written_at = now + timedelta(seconds=time.monotonic() - entered)
             live = plugins_root / name
             if live.is_symlink():
                 old_kind, old_target = "symlink", os.readlink(live)
@@ -3133,19 +3139,17 @@ def bless_candidate(
 
         if confirm is None:
             _show_floor_warning()
-            return _write(now)
+            return _write()
 
     # ops は switch を読み込むので、ここで読み込む
     from agentic_fx.ops import approval_warnings
 
     # 確認の入力は人の速さなので、lock を放して待つ
     _show_floor_warning()
-    waited_from = time.monotonic()
     if not confirm(approval_warnings.build(payload, {})):
         raise ValueError("not_confirmed")
     with _plugin_locks(plugins_root, pre_deps):
-        # 決定の時刻は、書き込む時点にする
-        return _write(now + timedelta(seconds=time.monotonic() - waited_from))
+        return _write()
 
 
 # ============================================================

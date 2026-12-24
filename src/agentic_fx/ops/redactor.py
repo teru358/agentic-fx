@@ -171,7 +171,7 @@ def _non_ascii_residue(text: str) -> bool:
                for match in _KEY_TOKEN.finditer(text))
 
 
-def _scan(text: str, entropy: bool) -> str:
+def _scan(text: str, entropy: bool, embedded: bool) -> str:
     text = _URL.sub(REDACTED, text)
     text = _BEARER.sub(REDACTED, text)
     text = _CRED.sub(lambda m: m.group(1) + REDACTED, text)
@@ -185,7 +185,8 @@ def _scan(text: str, entropy: bool) -> str:
     text = _UNIX_PATH.sub(REDACTED, text)
     if entropy:
         text = _TOKEN.sub(_token_sub, text)
-    return _outside_dates(text, _scan_digits)
+    text = _outside_dates(text, _scan_digits)
+    return _EMBEDDED_TOKEN.sub(REDACTED, text) if embedded else text
 
 
 def _scan_digits(text: str) -> str:
@@ -274,14 +275,15 @@ def _segments(text: str, spans) -> list[tuple[str, bool]]:
     return segments or [("", True)]
 
 
-def _scan_segments(segments: list[tuple[str, bool]], entropy: bool) -> str | None:
+def _scan_segments(segments: list[tuple[str, bool]], entropy: bool,
+                   embedded: bool) -> str | None:
     """検出して伏せた文字列。値全体を伏せるべきなら None。"""
     text = "".join(part for part, _ in segments)
     mask = None
     if not all(zone for _, zone in segments):
         mask = bytearray(b"".join((b"\x01" if zone else b"\x00") * len(part)
                                   for part, zone in segments))
-    out = _scan(_hosts(text, mask), entropy)
+    out = _scan(_hosts(text, mask), entropy, embedded)
     return None if _non_ascii_residue(out) else out
 
 
@@ -289,13 +291,14 @@ def _has_percent(segments: list[tuple[str, bool]]) -> bool:
     return any(zone and _PERCENT.search(part) is not None for part, zone in segments)
 
 
-def redact(text: str, spans=None, *, entropy: bool = True) -> str:
+def redact(text: str, spans=None, *, entropy: bool = True, embedded: bool = False) -> str:
     """制御文字の除去と NFKC 正規化をした上で、検出した部分を ``[redacted]`` に置き換える。
     ``%XX`` を decode した複製 (固定点まで、上限 3 回) か、ASCII 外の残留で検出されたら
     値全体を伏せる。``spans`` は Python ソースの 1 行のうち文字列・コメントの桁範囲で、
-    指定すると裸の hostname の検出はその範囲だけに掛ける。"""
+    指定すると裸の hostname の検出はその範囲だけに掛ける。``embedded`` は語の中の接頭辞つき
+    token の検出を足す。"""
     segments = [(_normalize(part), zone) for part, zone in _segments(text, spans)]
-    out = _scan_segments(segments, entropy)
+    out = _scan_segments(segments, entropy, embedded)
     if out is None:
         return REDACTED
     for _ in range(_MAX_DECODE_ROUNDS):
@@ -303,7 +306,7 @@ def redact(text: str, spans=None, *, entropy: bool = True) -> str:
             return out
         segments = [(_normalize(urllib.parse.unquote(part, errors="replace")) if zone else part,
                      zone) for part, zone in segments]
-        scanned = _scan_segments(segments, entropy)
+        scanned = _scan_segments(segments, entropy, embedded)
         if scanned is None or scanned != "".join(part for part, _ in segments):
             return REDACTED
     return REDACTED if _has_percent(segments) else out
@@ -350,7 +353,8 @@ def python_text_spans(source: str) -> list[list[tuple[int, int]]] | None:
     return spans
 
 
-def redact_value(value: object, spans=None, *, entropy: bool = True) -> str:
+def redact_value(value: object, spans=None, *, entropy: bool = True,
+                 embedded: bool = False) -> str:
     """1 値の redaction。文字列でない値・対象上限 (8 KiB) を超える値・処理に失敗した値は
     切らずに全文を伏せる。``spans`` は ``redact`` と同じ。"""
     if type(value) is not str:
@@ -358,7 +362,7 @@ def redact_value(value: object, spans=None, *, entropy: bool = True) -> str:
     try:
         if len(value.encode("utf-8", "surrogatepass")) > MAX_REDACT_VALUE_BYTES:
             return REDACTED
-        return redact(value, spans, entropy=entropy)
+        return redact(value, spans, entropy=entropy, embedded=embedded)
     except Exception:  # noqa: BLE001 — 検出に失敗した値は伏せる側に倒す
         return REDACTED
 
@@ -369,7 +373,7 @@ _EMBEDDED_TOKEN = re.compile(r"(?<![A-Za-z0-9])" + _PREFIXED_TOKEN.pattern.remov
 
 def redact_strict(value: object, *, entropy: bool = True) -> str:
     """``redact_value`` に加えて、``_`` でつないだ語の中の接頭辞つき token も伏せる。"""
-    return _EMBEDDED_TOKEN.sub(REDACTED, redact_value(value, entropy=entropy))
+    return redact_value(value, entropy=entropy, embedded=True)
 
 
 def redact_identifier(value: object) -> str:

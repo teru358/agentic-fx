@@ -184,3 +184,44 @@ def test_the_signal_producer_reads_the_ingest_fetch_state_snapshot(tmp_path, mon
         assert producer.reference_state(("US500", "1h")) is None
     finally:
         app.close()
+
+
+def _recording_connect(real, statements):
+    class Recording:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *args):
+            statements.append(sql)
+            return self._conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    return lambda path: Recording(real(path))
+
+
+@pytest.mark.parametrize("waited,busy", [(3.0, 2000), (5.0, None)])
+def test_busy_wait_uses_what_is_left_after_the_lock(tmp_path, monkeypatch, waited, busy):
+    from types import SimpleNamespace
+
+    import agentic_fx.service as service_mod
+
+    _init(tmp_path)
+    app = _app(tmp_path)
+    try:
+        statements: list[str] = []
+        monkeypatch.setattr(service_mod, "connect_readonly",
+                            _recording_connect(service_mod.connect_readonly, statements))
+        ticks = iter([100.0, 100.0 + waited])
+        monkeypatch.setattr(service_mod, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+        if busy is None:
+            with pytest.raises(OpsError) as err:
+                app.ops._status_provider(wait_seconds=5)
+            assert err.value.code is ErrorCode.REQUEST_TIMEOUT
+        else:
+            app.ops._status_provider(wait_seconds=5)
+            assert [s for s in statements if "busy_timeout" in s] == [
+                f"PRAGMA busy_timeout={busy}"]
+    finally:
+        app.close()

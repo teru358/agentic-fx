@@ -2228,7 +2228,8 @@ def _ops_limits(settings) -> OpsLimits:
                      plugin_lock_wait_seconds=api.plugin_lock_wait_sec,
                      ask_deadline_seconds=api.ask_deadline_sec,
                      improve_start_deadline_seconds=api.improve_start_deadline_sec,
-                     shutdown_join_seconds=api.shutdown_join_sec)
+                     shutdown_join_seconds=api.shutdown_join_sec,
+                     max_connections=api.max_connections)
 
 
 def _api_limits(settings) -> ApiLimits:
@@ -2359,15 +2360,20 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
     def status_provider(wait_seconds: float | None = None) -> dict:
         # API thread から呼ばれる。core_lock も scheduler / ops の接続も使わず、
         # 読み取り専用の短命な接続だけで読む (outage の状態もその接続で読む)。
+        # ``wait_seconds`` を渡す呼び出しは、DB の busy と lock の待ちをその時間で打ち切る
+        until = None if wait_seconds is None else time.monotonic() + wait_seconds
         conn = connect_readonly(db_path)
         try:
-            # ``wait_seconds`` を渡す呼び出しは、DB の busy と lock の待ちをその時間で打ち切る
-            if wait_seconds is not None:
-                conn.execute(f"PRAGMA busy_timeout={int(wait_seconds * 1000)}")
             if not status_lock.acquire(
                     timeout=-1 if wait_seconds is None else wait_seconds):
                 raise OpsError(ErrorCode.REQUEST_TIMEOUT)
             try:
+                if until is not None:
+                    # lock を待った分を引いた残りで busy を区切る
+                    left = until - time.monotonic()
+                    if left <= 0:
+                        raise OpsError(ErrorCode.REQUEST_TIMEOUT)
+                    conn.execute(f"PRAGMA busy_timeout={int(left * 1000)}")
                 balance, equity = PaperBroker(conn, settings, clock).equity()
                 active = orders.list_by_status(conn, "open", "pending_fill",
                                                "protection_pending")

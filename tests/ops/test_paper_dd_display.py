@@ -386,3 +386,30 @@ def test_the_peak_drawdown_after_a_withdrawal_carries_the_peak_down_by_the_withd
     assert read(ops_env)["stats"]["equity_dd_max"] == pytest.approx(0.0)
     snap(conn, at(-30), 450.0, 500.0)
     assert read(ops_env)["stats"]["equity_dd_max"] == pytest.approx(10.0)
+
+
+def test_a_bounded_status_read_limits_the_drawdown_connection_too(record_only, monkeypatch):
+    from agentic_fx.store import db as db_mod
+
+    statements: list[str] = []
+    real = db_mod.connect_readonly
+
+    class Recording:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *args):
+            statements.append(sql)
+            return self._conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    monkeypatch.setattr(db_mod, "connect_readonly", lambda path: Recording(real(path)))
+    env = record_only.env
+    record_only.service.status(Principal.OPERATOR, deadline=env.mono() + 2, bounded=True)
+    busy = [int(s.split("=")[1]) for s in statements if "busy_timeout" in s]
+    assert len(busy) == 1 and 0 < busy[0] <= 2000
+    del statements[:]
+    record_only.service.status(Principal.OPERATOR)
+    assert not [s for s in statements if "busy_timeout" in s]
