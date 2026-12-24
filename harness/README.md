@@ -46,7 +46,8 @@ opencode mcp add --global afx -- afx --root <root> mcp
 |---|---|
 | claude の `--plugin-dir` | `claude --help` |
 | claude の plugin manifest | `claude plugin validate` |
-| claude の `.mcp.json` の起動、plugin の実読込み | 未確認 |
+| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、手順書 2 本)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
+| claude の `.mcp.json` の起動、道具の呼び出し | 未確認 (`mcp list` は folder の信用前は起動を確かめない) |
 | `codex mcp add` の書式 | `codex mcp add --help` |
 | codex の手順書の置き場 | 同梱 binary 内の文字列のみ。読み込みは未確認 |
 | `opencode mcp add` の書式 | `opencode mcp add --help` |

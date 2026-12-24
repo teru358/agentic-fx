@@ -654,12 +654,21 @@ def test_startup_rebuilds_the_policy_file_from_its_records(tmp_path):
 
 def test_supervise_health_reads_the_real_status_material(tmp_path):
     """実 build_app の status と口座・データの欄がつながっていること。"""
+    from agentic_fx.store import snapshots
+
     _init(tmp_path)
     app = _app(tmp_path)
     try:
+        # 口座の値は資金保護の snapshot から。1 本も無ければ不明で、今の障害に入る
+        empty = app.ops.supervise_health(Principal.SUPERVISOR)
+        assert empty["account"]["balance"] == {"value": "不明", "reason": "no_snapshot"}
+        assert "account_snapshot_unreadable" in [f["code"] for f in empty["current_faults"]]
+        snapshots.add(app.scheduler.conn, ts=NOW, balance=1000.0,
+                      equity=900.0, hwm=1000.0)
         data = app.ops.supervise_health(Principal.SUPERVISOR)
         status = app.ops.status(Principal.SUPERVISOR)
-        assert data["account"]["balance"] == status["balance"]
+        assert (data["account"]["balance"], data["account"]["equity"]) == (1000.0, 900.0)
+        assert data["account"]["freshness"] == "fresh"
         assert data["account"]["account_record"]["state"] == (
             status["paper_dd"]["account_record"]["state"])
         assert data["account"]["kill_switch"]["record_only"] is True
