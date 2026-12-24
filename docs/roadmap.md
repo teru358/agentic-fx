@@ -10,7 +10,7 @@
 | 1 | 済み (2026-12-24) | 段 1 の配備: 承認の警告、停止と停滞の検出、読む道具の MCP | 閉じた |
 | 2 | 済み (2026-12-24) | 資金保護の不具合とカレンダーの取得間隔 | 閉じた |
 | 2b | 見送り (2026-12-24) | 実装中に見つかった資金保護の残り | 閉じた |
-| 3 | 設計済み (実装の了承待ち) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
+| 3 | 実装中 | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 未着手 | 隔離・秘密・資源の不具合 | `gate-pytest-dev-writable-and-ldso-exec` `improve-handler-unexpected-exception-text-reaches-agent` `rd-x-secret-redaction` `backtest-rpc-timeout-does-not-stop-parent-work` `backtest-tmp-state-leaks-and-tmp-quota` |
 | 5 | 未着手 | 改善の引き継ぎ (窓口の設計 §8.2) | `improve-empty-backlog-crashes-slot` `seed-priority` `legacy-e2e-diag` `rd-x-improve-tool-responses` (`rd-b5-improve-material-opening` の C11 の一部) |
 | 6 | 未着手 | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `trade-timeout-on-startup` `rd-b12-auto-recovery-of-routine-failures` `improve-runner-choice` `weekly-plugin-inventory-notice` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` |
