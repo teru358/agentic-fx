@@ -28,7 +28,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import discord
 
@@ -426,12 +426,7 @@ class BotAdapter:
         if record is None:
             return None
         recovering = record.repost_generation is not None
-        if not recovering:
-            self.gate.state = gate_reconcile.mark_repost_intent(self.gate.state, approval_id)
-        record = self.gate.state.record(approval_id)
-        # 出し直しが済まなければ、表示の更新で続ける
-        if not record.edit_pending:
-            self.gate.state = self.gate.state.replace_record(replace(record, edit_pending=True))
+        self.gate.state = gate_reconcile.mark_repost_intent(self.gate.state, approval_id)
         self._save()
         return self.gate.state.record(approval_id), recovering
 

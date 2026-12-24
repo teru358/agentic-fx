@@ -25,13 +25,15 @@ class ReconcilePlan:
 
 
 def mark_repost_intent(state: BotState, approval_id: int) -> BotState:
-    """投稿を出し直す意図 (次の世代) を、送信の前に確定する。既にあれば変えない。"""
+    """投稿を出し直す意図 (次の世代) を、送信の前に確定する。既にある世代は変えない。
+    出し直しが済まなければ続けられるように、表示の更新も求める。"""
     record = state.record(approval_id)
     if record is None:
         raise ValueError("repost metadata")
-    if record.repost_generation is not None:
-        return state
-    return state.replace_record(replace(record, repost_generation=record.display_generation + 1))
+    generation = record.repost_generation
+    return state.replace_record(replace(
+        record, edit_pending=True,
+        repost_generation=record.display_generation + 1 if generation is None else generation))
 
 
 def record_reposted(state: BotState, approval_id: int, message_id: int, *,
