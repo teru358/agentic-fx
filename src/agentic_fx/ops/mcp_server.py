@@ -224,12 +224,10 @@ class Reader:
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
 
-    def client(self) -> ApiClient:
-        return _client(self._root)
-
     def get(self, path: str, params: dict | None = None) -> dict:
+        client = _client(self._root)
         try:
-            reply = self.client().request(
+            reply = client.request(
                 "GET", path, params=params)
         except ClientError as err:
             # client の文面は socket や鍵の場所を含むので、理由語に置き換える
@@ -244,6 +242,11 @@ class Reader:
                 raise _Failed("not_found")
             raise _Failed("request_failed", code)
         return reply.data
+
+    def decide(self, kind: str, approval_id: int, digest: str,
+               name: str) -> tuple[bool | None, str]:
+        """承認か却下を送る。書く口はこの 2 つだけ。"""
+        return mcp_confirm.send_decision(_client(self._root), kind, approval_id, digest, name)
 
 
 def _failure(exc: _Failed) -> dict:
@@ -525,7 +528,7 @@ class _Session:
         try:
             result = mcp_confirm.confirm(
                 approval_id, read=lambda: self._reader.get(f"/v1/approvals/{approval_id}"),
-                api=self._reader.client, channel=self)
+                decide=self._reader.decide, channel=self)
         except _Failed as exc:
             result = {**_failure(exc), "sent": False, "note": mcp_confirm.NOT_SENT}
         except BrokenPipeError:

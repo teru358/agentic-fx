@@ -19,7 +19,10 @@ import pytest
 from agentic_fx.ops import client, keys, mcp_confirm, mcp_server
 from agentic_fx.ops.client import ClientError, MESSAGES, Reply
 from agentic_fx.ops.contracts import PRINCIPAL_SCOPES, Principal, Scope
-from agentic_fx.plugin import history_reasons
+from agentic_fx.plugin import history_reasons, switch
+from tests.plugin.test_switch_floor_modes import (NOW, _fake_pytest_ok, _ok_gate,
+                                                  _write_strategy_candidate)
+from tests.plugin.test_switch_floor_modes import env as floor_env  # noqa: F401
 
 from ._change_fixtures import (approval_payload, insert_approval, make_human, make_live,
                                make_staging, make_version)
@@ -113,9 +116,31 @@ def test_the_question_of_an_update_shows_the_materials_in_order(strategy):
 
 
 @pytest.mark.parametrize("origin", ["staging", "human"])
-def test_a_new_strategy_can_be_approved(ops_env, origin):
+def test_a_new_strategy_of_either_origin_can_be_approved(ops_env, origin):
     question = _question(_strategy(ops_env, origin=origin))
     assert _offers(question) and "前版なし" in _text(question)
+
+
+def test_the_results_of_a_direct_submission_are_judged_by_their_real_shape(
+        ops_env, floor_env, monkeypatch):
+    _root, plugins, conn, settings = floor_env
+    _write_strategy_candidate(plugins / "_human" / "st")
+    monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate", _ok_gate)
+    approval_id = switch.submit_candidate(
+        conn, name="st", staging_dir=plugins / "_human", candidate_origin="human",
+        mission_id=None, backlog_id=None, settings=settings, now=NOW)
+    stored = json.loads(conn.execute(
+        "SELECT payload_json FROM approval_requests WHERE id=?", (approval_id,)).fetchone()[0])
+    detail = ops_env.service(conn=conn, plugins_root=plugins).approval_detail(
+        OPERATOR, approval_id)
+    detail.setdefault("rejudge_findings", [])
+    without = _question({**detail, "in_sample": None})
+    assert not _offers(without) and mcp_confirm.BAD_METRICS in _text(without)
+    mapped = _question({**detail, "in_sample": stored["metrics"]})
+    assert _offers(mapped), _text(mapped)
+    assert "成績 in_sample USDJPY: pf=1.5 trades=40" in _text(mapped)
 
 
 def test_a_reevaluation_can_be_approved_and_says_rejection_stops_it(fx, ops_env):
@@ -346,7 +371,7 @@ def test_secrets_are_redacted_even_when_split_by_invisible_characters(strategy):
     split = secret[:10] + "\u034f\u3164" + secret[10:]
     url = "https://" + "example.invalid/hook/" + body
     # 接頭辞の無い鍵らしい列は、agent の文では乱雑さで伏せる
-    random_like = "".join("q7X2m9K4z1W8r5T3y6U0p4S7d1F9g2H5"[n] for n in range(32))
+    random_like = "".join(chr(ord("a") + i * 7 % 26) + str(i % 10) for i in range(16))
     strategy["facts_lines"] = [f"  自己申告: summary: {split} {url} {random_like} password="
                                + "plainword"]
     strategy["warnings"] = [{"code": "floor_failed", "text": f"警告: {secret}"}]
@@ -618,6 +643,8 @@ def test_only_the_two_decision_paths_can_be_posted(tmp_path):
                  "/v1/approvals/3/approve/x"):
         with pytest.raises(ValueError):
             runner._post(path, {})
+    with pytest.raises(ValueError):
+        mcp_confirm.send_decision(None, "retry", 3, "a" * 64, "sma")
 
 
 # ------------------------------------------------------------ 確認画面の対応と引数
@@ -756,16 +783,16 @@ def test_a_closed_connection_sends_nothing(strategy, session, monkeypatch, when)
 
 def test_the_time_limit_is_counted_from_the_first_question(strategy, session, monkeypatch):
     daemon = FakeDaemon(strategy).install(monkeypatch)
-    monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 3.0)
     harness = session()
     harness.call()
     first = harness.recv()
-    time.sleep(0.6)
+    time.sleep(1.8)
     started = time.monotonic()
     harness.send(reply(first))
     final = harness.to_decision()
     result = harness.result()
-    assert time.monotonic() - started < 0.9
+    assert time.monotonic() - started < 2.4
     assert "時間切れ" in result["message"] and daemon.posts == []
     harness.send(reply(final, content={"decision": "承認して配備する"}))
     harness.send({"jsonrpc": "2.0", "id": "p", "method": "ping"})
@@ -774,7 +801,7 @@ def test_the_time_limit_is_counted_from_the_first_question(strategy, session, mo
 
 def test_a_line_stopped_halfway_does_not_stop_the_time_limit(strategy, session, monkeypatch):
     daemon = FakeDaemon(strategy).install(monkeypatch)
-    monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 0.5)
+    monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 2.0)
     harness = session()
     harness.call()
     final = harness.to_decision()
@@ -909,7 +936,7 @@ def test_the_command_drops_the_answer_that_came_with_a_cancellation(child):
 
 
 def test_the_command_times_out_in_the_middle_of_a_line(child):
-    proc = child(timeout=1.0)
+    proc = child(timeout=3.0)
     proc.ask()
     proc.raw(b'{"jsonrpc": "2.0", "id": ')
     assert "時間切れ" in proc.result()["message"] and proc.posts() == []

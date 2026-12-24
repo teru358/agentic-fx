@@ -402,6 +402,8 @@ def send_decision(api: client.ApiClient, kind: str, approval_id: int, digest: st
                   name: str) -> tuple[bool | None, str]:
     """決定を送って結果を待つ。戻り値の 1 つ目は、受け付けられた (True)・
     受け付けられていない (False)・分からない (None)。"""
+    if kind not in ("approve", "reject"):
+        raise ValueError("not a decision")
     runner = None
     try:
         runner = _Decision(api)
@@ -443,10 +445,10 @@ def _failed(runner: _Decision | None, exc: client.ClientError) -> tuple[bool | N
 
 # ------------------------------------------------------------ flow
 
-def confirm(approval_id: int, *, read: Callable[[], dict], api: Callable[[], client.ApiClient],
-            channel) -> dict:
-    """``read`` は承認の詳細を読む。``channel`` は確認画面との通信。
-    戻り値の ``sent`` は ``send_decision`` の 1 つ目と同じ 3 値。"""
+def confirm(approval_id: int, *, read: Callable[[], dict],
+            decide: Callable[[str, int, str, str], tuple[bool | None, str]], channel) -> dict:
+    """``read`` は承認の詳細を読み、``decide`` は ``send_decision`` の形で決定を送る。
+    ``channel`` は確認画面との通信。戻り値の ``sent`` は ``decide`` の 1 つ目と同じ 3 値。"""
     def out(message: str, sent: bool | None = False, **extra) -> dict:
         return {"id": approval_id, "sent": sent, "message": message, **extra}
 
@@ -497,7 +499,7 @@ def confirm(approval_id: int, *, read: Callable[[], dict], api: Callable[[], cli
         return not_sent("呼出しが取り消されたか、接続が切れました")
 
     kind = "approve" if decision == APPROVE else "reject"
-    sent, message = send_decision(api(), kind, approval_id, digest, question.name)
+    sent, message = decide(kind, approval_id, digest, question.name)
     if sent is not None:
         return out(message if sent else f"{message}。{NOT_SENT}", sent)
     try:
