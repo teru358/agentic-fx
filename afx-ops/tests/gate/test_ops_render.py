@@ -19,11 +19,11 @@ def _event(code: str, fields: dict, *, ref: str = "instance") -> dict:
 
 
 @pytest.mark.parametrize(("state", "name", "plugin_kind", "expected"), [
-    ("approved", "sma_cross", "strategy", r"承認 #25 (戦略 sma\_cross) が承認・配備されました。"),
-    ("approved", "rsi", "indicator", "承認 #25 (指標 rsi) が承認・配備されました。"),
-    ("approved", "unknown", "signal", "承認 #25 (plugin unknown) が承認・配備されました。"),
-    ("approved", None, None, "承認 #25 が承認・配備されました。"),
-    ("rejected", "sma_cross", "strategy", r"承認 #25 (戦略 sma\_cross) が却下されました。"),
+    ("approved", "sma_cross", "strategy", r"承認 #25 (戦略 sma\_cross) が承認・配備されました。 (経路: Discord)"),
+    ("approved", "rsi", "indicator", "承認 #25 (指標 rsi) が承認・配備されました。 (経路: Discord)"),
+    ("approved", "unknown", "signal", "承認 #25 (plugin unknown) が承認・配備されました。 (経路: Discord)"),
+    ("approved", None, None, "承認 #25 が承認・配備されました。 (経路: Discord)"),
+    ("rejected", "sma_cross", "strategy", r"承認 #25 (戦略 sma\_cross) が却下されました。 (経路: Discord)"),
     ("expired", "sma_cross", "strategy", r"承認 #25 (戦略 sma\_cross) は期限切れになりました。"),
     ("expired", None, None, "承認 #25 は期限切れになりました。"),
 ])
@@ -160,7 +160,7 @@ def test_approval_state_outside_the_known_pair_is_escaped_in_the_fallback_senten
 def test_a_plugin_name_outside_the_name_grammar_is_never_written(name):
     rendered = render_event(_event("approval_state_changed", {
         "state": "approved", "decision_code": "approve"}), plugin_name=name)
-    assert rendered.content == "承認 #25 が承認・配備されました。"
+    assert rendered.content == "承認 #25 が承認・配備されました。 (経路: 不明)"
 
 
 @pytest.mark.parametrize(("state", "result_code", "expected"), [

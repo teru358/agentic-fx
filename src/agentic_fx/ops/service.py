@@ -45,6 +45,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
 
 from . import base_view, evaluated_until_view, redactor
 from . import approval_warnings
+from . import decision_notices
 from . import datafeed_notices as notice_sweep
 from . import order_uncertainty_notices
 from .activity import SuppressedActivity
@@ -2045,6 +2046,12 @@ class OpsService:
                         _log.error("improve_notice_skipped reason=outbox_failed")
                         with contextlib.suppress(Exception):
                             self._conn.rollback()
+                try:
+                    decision_notices.sweep(self._conn, self.events, _aware(self._wall_clock()))
+                except Exception:  # noqa: BLE001
+                    _log.warning("decision_notice_deferred")
+                    with contextlib.suppress(Exception):
+                        self._conn.rollback()
                 try:
                     self._app_state_notices_in_lane()
                 except Exception:  # noqa: BLE001

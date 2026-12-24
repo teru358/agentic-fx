@@ -499,15 +499,49 @@ def _data_feed_event_text(state: str, generation: object) -> str | None:
     return DATA_FEED_EVENT_TEXTS.get(state)
 
 
+# 決定の経路。`decided_by` は daemon が認証済みの主体から作った値
+_DECISION_ROUTES = {"api:ops-bot": "Discord", "api:ops-web-write": "web",
+                    "api:approver": "afx ctl", "shell": "対話シェル",
+                    "human_cli": "この機械の afx plugin の命令", "system_reconcile": "自動の収束"}
+_DEPLOY_ACTIONS = {"disabled": "の配備を停止しました", "rolled_back": "を前の版に戻しました",
+                   "retired": "の旧式の配置を退避しました"}
+
+
+def _route_suffix(event: dict) -> str:
+    """決定の通知にだけ足す経路。`decided_by` は webhook へ出さない payload には無いので event から読む。"""
+    fields = event["fields"]
+    if event["code"] == "approval_state_changed":
+        if fields.get("state") not in ("approved", "rejected"):
+            return ""
+    elif event["code"] != "plugin_deploy_changed":
+        return ""
+    decided_by = fields.get("decided_by")
+    route = _DECISION_ROUTES.get(decided_by) if type(decided_by) is str else None
+    return f" (経路: {route or '不明'})"
+
+
 def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
                          approval_id: int | None, *, integer_limit: int = 18) -> str:
     code = payload["code"]
+    if code == "plugin_deploy_changed":
+        action = _DEPLOY_ACTIONS.get(_event_value(payload.get("action")))
+        name = plugin_name_or_none(payload.get("plugin"))
+        if action is None or name is None:
+            return _generic_event(payload)
+        text = f"plugin {escape_discord(name)} {action}"
+        if payload.get("revoked") == 1:
+            text += " (版も失効)"
+        if _event_value(payload.get("state")) != "done":
+            text += "。操作は未完です。`afx plugin versions` で確かめてください"
+        return text + "。"
     if code == "approval_state_changed":
         approval, state = payload["ref"].split(":", 1)[1], _event_value(payload.get("state"))
         name = plugin_name_or_none(plugin_name)
         kind = {"strategy": "戦略", "indicator": "指標"}.get(
             _event_value(payload.get("plugin_kind")), "plugin")
         subject = f"承認 #{approval}" + (f" ({kind} {escape_discord(name)})" if name else "")
+        if _event_value(payload.get("decision_code")) == "revoke":
+            return f"{subject} の承認が取り消されました (版の失効)。"
         if _event_value(payload.get("candidate_origin")) == reevaluation_text.ORIGIN:
             text = _reevaluation_event_text(state, _event_value(payload.get("deploy_phase")), name,
                                             _event_value(payload.get("decision_code")))
@@ -557,6 +591,7 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
 
 OPS_EVENT_SPECS = {
     "approval_state_changed": (True, _event_text_for_code),
+    "plugin_deploy_changed": (True, _event_text_for_code),
     "job_state_changed": (lambda payload: payload.get("state") in {"failed", "cancelled", "shutdown"}, _event_text_for_code),
     "guard_state_changed": (True, _event_text_for_code),
     "service_health_changed": (True, _event_text_for_code),
@@ -631,6 +666,7 @@ def render_event(event: object, *, mention_role_id: int | None = None,
     text = _event_text(payload, plugin_name, approval_id)
     if len(text) > BODY_CHARS:
         text = _generic_event(payload)
+    text += _route_suffix(event)
     mentions: list[str] = []
     if type(mention_role_id) is int:
         mentions.append(f"<@&{mention_role_id}>")

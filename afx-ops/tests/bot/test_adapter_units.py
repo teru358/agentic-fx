@@ -151,7 +151,7 @@ def test_event_name_timeout_posts_without_a_name_and_uses_the_short_deadline(tmp
     try:
         asyncio.run(adapter.deliver_events())
         assert client.timeouts == [3.0]
-        assert sent == ["承認 #7 が承認・配備されました。"]
+        assert sent == ["承認 #7 が承認・配備されました。 (経路: 不明)"]
     finally:
         adapter.close()
         os.close(fd)

@@ -366,7 +366,7 @@ def test_an_invalid_improve_event_does_not_hold_back_an_approval_event_after_it(
 
     bot.poll()
 
-    assert bot.texts == ["承認 #7 が承認・配備されました。"]
+    assert bot.texts == ["承認 #7 が承認・配備されました。 (経路: 不明)"]
     assert bot.state().cursor == 3
 
 

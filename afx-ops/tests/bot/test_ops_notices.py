@@ -92,7 +92,7 @@ def test_ac17_bad_or_legacy_name_detail_posts_without_a_name(tmp_path, detail):
     adapter, channel, fd = _adapter(tmp_path, client)
     try:
         asyncio.run(_deliver(adapter))
-        assert channel.sent == ["承認 #8 が承認・配備されました。"]
+        assert channel.sent == ["承認 #8 が承認・配備されました。 (経路: Discord)"]
     finally:
         adapter.close(); os.close(fd)
 
@@ -140,7 +140,7 @@ def test_the_posted_approval_sentence_carries_the_escaped_strategy_name(tmp_path
     adapter, channel, fd = _adapter(tmp_path, client)
     try:
         asyncio.run(_deliver(adapter))
-        assert channel.sent == [r"承認 #8 (戦略 sma\_cross) が承認・配備されました。"]
+        assert channel.sent == [r"承認 #8 (戦略 sma\_cross) が承認・配備されました。 (経路: Discord)"]
         assert client.approval_calls == 1
         assert client.approval_timeouts == [3.0]
     finally:
@@ -158,7 +158,7 @@ def test_a_failing_name_lookup_still_posts_the_sentence_without_a_name(tmp_path,
     adapter, channel, fd = _adapter(tmp_path, client)
     try:
         asyncio.run(_deliver(adapter))
-        assert channel.sent == ["承認 #8 が承認・配備されました。"]
+        assert channel.sent == ["承認 #8 が承認・配備されました。 (経路: Discord)"]
         assert (load(fd).cursor, load(fd).high_watermark) == (1, 1)
     finally:
         adapter.close(); os.close(fd)
@@ -198,7 +198,7 @@ def test_an_approval_event_is_settled_after_its_post_without_an_unknown_detail(t
     try:
         asyncio.run(_deliver(adapter))
         assert [(approval_id, sent) for approval_id, sent, _ in settled] == [
-            (8, ["承認 #8 (戦略 sma\\_cross) が承認・配備されました。"])]
+            (8, ["承認 #8 (戦略 sma\\_cross) が承認・配備されました。 (経路: Discord)"])]
         assert settled[0][2] is None
         assert client.approval_calls == 1
     finally:
@@ -268,7 +268,7 @@ def test_only_the_failure_of_an_in_flight_approvals_own_job_names_the_approval(
 def test_plan_event_hands_the_strategy_name_to_the_sentence():
     gate = GateService(initialize_event_cursor(BotState.empty(), 0), guild_id=1, channel_id=2)
     plan = gate.plan_event(_approved(), plugin_name="sma_cross")
-    assert plan.content == r"承認 #8 (戦略 sma\_cross) が承認・配備されました。"
+    assert plan.content == r"承認 #8 (戦略 sma\_cross) が承認・配備されました。 (経路: Discord)"
 
 
 @pytest.mark.parametrize("state", ["failed", "cancelled", "shutdown"])
