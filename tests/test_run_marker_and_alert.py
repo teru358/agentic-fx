@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -30,37 +31,45 @@ def conn(tmp_path):
     c.close()
 
 
+def _start(conn, now, run_id="r"):
+    return run_marker.mark_started(conn, now, run_id)
+
+
+def _clean(conn, now, run_id="r"):
+    run_marker.mark_clean(conn, now, run_id)
+
+
 def _state(conn):
     return json.loads(alert_state.get(conn, alert_state.SERVICE_RUN_KEY))
 
 
 def test_first_start_and_start_after_a_clean_stop_say_nothing(conn):
-    assert run_marker.mark_started(conn, NOW) is None
-    run_marker.mark_clean(conn, NOW)
-    assert run_marker.mark_started(conn, NOW + timedelta(minutes=1)) is None
+    assert _start(conn, NOW) is None
+    _clean(conn, NOW)
+    assert _start(conn, NOW + timedelta(minutes=1)) is None
 
 
 def test_abnormal_end_is_told_once_an_hour_with_the_count_in_between(conn):
-    run_marker.mark_started(conn, NOW)
-    assert run_marker.mark_started(conn, NOW + timedelta(minutes=1)) == 0
-    assert run_marker.mark_started(conn, NOW + timedelta(minutes=2)) is None
-    assert run_marker.mark_started(conn, NOW + timedelta(minutes=60)) is None
-    assert run_marker.mark_started(conn, NOW + timedelta(minutes=61)) == 2
+    _start(conn, NOW)
+    assert _start(conn, NOW + timedelta(minutes=1)) == 0
+    assert _start(conn, NOW + timedelta(minutes=2)) is None
+    assert _start(conn, NOW + timedelta(minutes=60)) is None
+    assert _start(conn, NOW + timedelta(minutes=61)) == 2
     assert _state(conn)["suppressed"] == 0
 
 
 def test_clean_stop_keeps_the_hourly_limit(conn):
-    run_marker.mark_started(conn, NOW)
-    assert run_marker.mark_started(conn, NOW) == 0
-    run_marker.mark_clean(conn, NOW)
-    run_marker.mark_started(conn, NOW + timedelta(minutes=5))
-    assert run_marker.mark_started(conn, NOW + timedelta(minutes=6)) is None
+    _start(conn, NOW)
+    assert _start(conn, NOW) == 0
+    _clean(conn, NOW)
+    _start(conn, NOW + timedelta(minutes=5))
+    assert _start(conn, NOW + timedelta(minutes=6)) is None
 
 
 def test_clock_set_back_does_not_silence_the_notice(conn):
-    run_marker.mark_started(conn, NOW)
-    assert run_marker.mark_started(conn, NOW) == 0
-    assert run_marker.mark_started(conn, NOW - timedelta(days=1)) == 0
+    _start(conn, NOW)
+    assert _start(conn, NOW) == 0
+    assert _start(conn, NOW - timedelta(days=1)) == 0
 
 
 @pytest.mark.parametrize("raw", [
@@ -68,8 +77,18 @@ def test_clock_set_back_does_not_silence_the_notice(conn):
     '{"running": true, "notified_at": "2026-01-01T00:00:00", "suppressed": -3}'])
 def test_broken_marker_never_raises(conn, raw):
     alert_state.set(conn, alert_state.SERVICE_RUN_KEY, raw, now=NOW)
-    assert run_marker.mark_started(conn, NOW) in (None, 0)
+    assert _start(conn, NOW) in (None, 0)
     assert _state(conn)["running"] is True
+
+
+def test_only_the_run_that_wrote_the_marker_can_clear_it(conn):
+    _start(conn, NOW, "old")
+    _start(conn, NOW, "new")
+    _clean(conn, NOW, "old")
+    assert _state(conn)["running"] is True
+    _clean(conn, NOW, "new")
+    assert _state(conn)["running"] is False
+
 
 
 # ---- run_service の配線 ----------------------------------------------
@@ -135,6 +154,111 @@ def test_marker_failure_does_not_stop_the_start(tmp_path):
          patch.object(run_marker, "mark_clean", side_effect=RuntimeError("db broken")):
         code, notices = _run(tmp_path, app)
     assert (code, notices) == (0, [])
+
+
+def test_the_marker_is_cleared_while_the_instance_lock_is_still_held(tmp_path):
+    app = _seam_app(tmp_path, FakeRunner([]))
+    order: list[str] = []
+    close, clear = app.instance_lock.close, run_marker.mark_clean
+    app.instance_lock.close = lambda: (order.append("unlock"), close())[1]
+    with patch.object(run_marker, "mark_clean",
+                      side_effect=lambda *a: (order.append("clean"), clear(*a))[1]):
+        code, _ = _run(tmp_path, app)
+    assert code == 0 and order == ["clean", "unlock"]
+
+
+def _run_with_stuck_scheduler(tmp_path, how):
+    """停止の待ちが時間切れになる run。`how` は停止を起こしたもの。"""
+    app = _seam_app(tmp_path, FakeRunner([]))
+    release, stop_event = threading.Event(), threading.Event()
+    handlers: dict = {}
+
+    def stuck(_app):
+        if how == "signal":
+            handlers[service_mod.signal.SIGTERM]()
+        elif how == "internal":
+            stop_event.set()
+        elif how == "signal_and_fatal":
+            app.fatal_reason = "boom"
+            handlers[service_mod.signal.SIGINT]()
+        release.wait(60)
+    try:
+        with _no_real_network(), \
+             patch.object(service_mod, "build_app", return_value=app), \
+             patch.object(service_mod.signal, "signal",
+                          side_effect=lambda num, fn: handlers.__setitem__(num, fn)), \
+             patch.object(service_mod, "_SCHEDULER_JOIN_TIMEOUT_SEC", 0.2), \
+             patch.object(service_mod, "_scheduler_tick_once", lambda _app: None), \
+             patch.object(service_mod, "_sweep_improve_notices", stuck):
+            return service_mod.run_service(tmp_path, daemon=True, _stop_event=stop_event)
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("how, running", [
+    ("signal", False), ("internal", True), ("signal_and_fatal", True)])
+def test_only_a_requested_stop_clears_the_marker_after_a_timeout(tmp_path, how, running):
+    assert _run_with_stuck_scheduler(tmp_path, how) == 1
+    assert _marker(tmp_path)["running"] is running
+
+
+def test_keyboard_interrupt_in_the_daemon_wait_is_a_requested_stop(tmp_path):
+    app = _seam_app(tmp_path, FakeRunner([]))
+    release = threading.Event()
+
+    class _Interrupted(threading.Event):
+        raised = False
+
+        def wait(self, timeout=None):
+            if threading.current_thread() is threading.main_thread() and not self.raised:
+                self.raised = True
+                assert entered.wait(30)
+                raise KeyboardInterrupt
+            return super().wait(timeout)
+    entered = threading.Event()
+
+    def stuck(_app):
+        entered.set()
+        release.wait(60)
+    try:
+        with _no_real_network(), \
+             patch.object(service_mod, "build_app", return_value=app), \
+             patch.object(service_mod.signal, "signal"), \
+             patch.object(service_mod, "_SCHEDULER_JOIN_TIMEOUT_SEC", 0.2), \
+             patch.object(service_mod, "_scheduler_tick_once", lambda _app: None), \
+             patch.object(service_mod, "_sweep_improve_notices", stuck):
+            code = service_mod.run_service(tmp_path, daemon=True, _stop_event=_Interrupted())
+    finally:
+        release.set()
+    assert code == 1 and _marker(tmp_path)["running"] is False
+
+
+@pytest.mark.parametrize("by_user, running", [(True, False), (False, True)])
+def test_interactive_quit_is_a_requested_stop(tmp_path, by_user, running):
+    app = _seam_app(tmp_path, FakeRunner([]))
+    release, entered = threading.Event(), threading.Event()
+
+    def stuck(_app):
+        entered.set()
+        release.wait(60)
+
+    def shell(_commands, stop_event):
+        assert entered.wait(30)
+        stop_event.set()
+        return by_user
+    try:
+        with _no_real_network(), \
+             patch.object(service_mod, "build_app", return_value=app), \
+             patch.object(service_mod.signal, "signal"), \
+             patch.object(service_mod, "_SCHEDULER_JOIN_TIMEOUT_SEC", 0.2), \
+             patch.object(service_mod, "_scheduler_tick_once", lambda _app: None), \
+             patch.object(service_mod, "_sweep_improve_notices", stuck), \
+             patch("agentic_fx.shell.run_shell", shell):
+            code = service_mod.run_service(tmp_path, daemon=False,
+                                           _stop_event=threading.Event())
+    finally:
+        release.set()
+    assert code == 1 and _marker(tmp_path)["running"] is running
 
 
 # ---- afx-alert -------------------------------------------------------
@@ -264,6 +388,61 @@ def test_retry_succeeds_and_waits_between_attempts(tmp_path):
         assert waits == [alert._RETRY_WAIT_SEC] and len(flaky.bodies()) == 2
     finally:
         flaky.close()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_redirect_is_a_failure_and_is_not_followed(tmp_path, status):
+    followed: list[str] = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            followed.append(self.command)
+            self.send_response(200)
+            self.end_headers()
+        do_POST = do_GET
+
+        def log_message(self, *_a):
+            pass
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirect(Target):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/page")
+            self.end_headers()
+    front = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    for server in (target, front):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        token = "-".join(("canary", "redirect", str(front.server_port)))
+        url = f"http://127.0.0.1:{front.server_port}/api/{token}"
+        root = _root(tmp_path, ON, f"DISCORD_WEBHOOK_URL={url}\n")
+        result = _alert(root)
+        assert (result.returncode, result.stderr) == (1, "afx-alert: send_failed\n")
+        assert followed == []
+    finally:
+        for server in (target, front):
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.parametrize("environ, dotenv", [
+    ({"HOOK_BASE": "http://env.invalid"},
+     "HOOK_BASE=http://file.invalid\nDISCORD_WEBHOOK_URL=${HOOK_BASE}/hook\n"),
+    ({}, "HOOK_BASE=http://file.invalid\nDISCORD_WEBHOOK_URL=${HOOK_BASE}/hook\n"),
+    ({"PYTHON_DOTENV_DISABLED": "1"}, "DISCORD_WEBHOOK_URL=http://file.invalid/hook\n"),
+    ({"DISCORD_WEBHOOK_URL": ""}, "DISCORD_WEBHOOK_URL=http://file.invalid/hook\n"),
+])
+def test_dotenv_is_read_by_the_same_rule_as_the_daemon(tmp_path, environ, dotenv):
+    from agentic_fx.config import load_env_file
+    (tmp_path / ".env").write_text(dotenv, encoding="utf-8")
+    with patch.dict(os.environ, environ, clear=True):
+        load_env_file(tmp_path / ".env")
+        expected = os.environ.get("DISCORD_WEBHOOK_URL") or None
+    with patch.dict(os.environ, environ, clear=True):
+        assert alert.webhook_url(tmp_path) == expected
+        assert dict(os.environ) == environ
 
 
 def test_malformed_url_is_a_failure_without_text(capsys):

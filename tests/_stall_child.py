@@ -1,6 +1,7 @@
 """scheduler が固まる daemon (実 run_service・実 thread・実 instance lock)。
 
 usage: _stall_child.py <root> <core_lock|main_blocked> <stall_sec> <exit_deadline_sec>
+                        [no-dump-timer]
 
 tick の中 (core_lock 保持中) のニュース取得を返らなくする。main_blocked はさらに
 core_lock を待つ Mission を 1 本入れ、main の join が自分では終われない形にする。
@@ -35,6 +36,10 @@ def main() -> int:
     service_mod._WATCHDOG_INTERVAL_SEC = 0.2
     service_mod._scheduler_stall_limit_sec = lambda _settings: float(sys.argv[3])
     service_mod._STALL_EXIT_DEADLINE_SEC = float(sys.argv[4])
+    if sys.argv[5:] == ["no-dump-timer"]:
+        def unavailable(*_args, **_kwargs):
+            raise ValueError("dump timer unavailable")
+        service_mod.faulthandler.dump_traceback_later = unavailable
     original_build = service_mod.build_app
 
     def build_app(root_, *, settings, stop_event=None, **_kwargs):

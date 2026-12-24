@@ -5,7 +5,7 @@ from datetime import datetime
 GATE_REJECT_STREAK_KEY = "gate_reject.last_notified_streak_id"
 # 抑止中の limit の通知済み成分: `limit_suppress.<order_id>` (JSON)
 LIMIT_SUPPRESS_PREFIX = "limit_suppress."
-# service の実行中の印と、異常終了の知らせの間引き: JSON {"running", "notified_at", "suppressed"}
+# service の実行中の印と、異常終了の知らせの間引き: JSON {"running", "run_id", "notified_at", "suppressed"}
 SERVICE_RUN_KEY = "service_run.state"
 # 親 report hook の最後に起動した取引日: JSON {"day", "done"}
 DAILY_REPORT_KEY = "daily_report.state"

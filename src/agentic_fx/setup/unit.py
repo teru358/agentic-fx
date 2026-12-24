@@ -201,32 +201,36 @@ def install_unit(unit_dir: Path, content: str, *, confirm: Callable[[str], bool]
                  alert_content: str | None = None) -> InstallResult:
     """afx.service を置く。`alert_content` があれば失敗時の知らせの unit も置く。
 
-    確認は afx.service の差分で尋ね、知らせの unit は afx.service と一緒に置く
-    (無いと `OnFailure=` の先が欠ける)。中身の違う古い物は退避する。"""
+    知らせの unit は afx.service と一緒に置く (無いと `OnFailure=` の先が欠ける)。
+    どちらかの既存の内容と差があれば、変わる unit の差分をまとめて 1 回確認する。
+    断れば何も置かない。中身の違う古い物は退避する。"""
     target = Path(unit_dir) / UNIT_NAME
     backup: Path | None = None
     notes: tuple[str, ...] = ()
-    try:
-        existing = target.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        existing = None
-    except (OSError, UnicodeDecodeError):
-        return InstallResult("failed", target, None, "read_failed", _JOURNAL_HINT, notes)
-    if existing is not None:
-        if existing == content:
-            problem = _place_alert(target.parent, alert_content, now)
-            if problem == "unchanged":
-                return _reload(target, None, notes, "unchanged", run)
-            if problem is not None:
-                return InstallResult("failed", target, None, problem, _JOURNAL_HINT, notes)
-            return _reload(target, None, notes, "installed", run)
-        diff = "".join(difflib.unified_diff(
-            existing.splitlines(keepends=True), content.splitlines(keepends=True),
-            fromfile=f"{UNIT_NAME} (現在)", tofile=f"{UNIT_NAME} (新)"))
-        if "afx-start" in existing:
+    wanted = [(target, content)]
+    if alert_content is not None:
+        wanted.append((target.parent / ALERT_UNIT_NAME, alert_content))
+    current: dict[str, str | None] = {}
+    for path, _new in wanted:
+        try:
+            current[path.name] = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            current[path.name] = None
+        except (OSError, UnicodeDecodeError):
+            return InstallResult("failed", target, None, "read_failed", _JOURNAL_HINT, notes)
+    existing = current[UNIT_NAME]
+    if any(current[path.name] not in (None, new) for path, new in wanted):
+        diff = "".join(
+            "".join(difflib.unified_diff(
+                (current[path.name] or "").splitlines(keepends=True),
+                new.splitlines(keepends=True),
+                fromfile=f"{path.name} (現在)", tofile=f"{path.name} (新)"))
+            for path, new in wanted)
+        if existing not in (None, content) and "afx-start" in existing:
             notes = ("対話シェル (screen -r afx) はなくなり、操作は afx ctl になります",)
         if not confirm(diff):
             return InstallResult("declined", target, notes=notes)
+    if existing not in (None, content):
         backup = _free_backup_name(target, now())
         try:
             atomic_write(backup, existing.encode("utf-8"), 0o644)
@@ -235,6 +239,9 @@ def install_unit(unit_dir: Path, content: str, *, confirm: Callable[[str], bool]
     problem = _place_alert(target.parent, alert_content, now)
     if problem not in (None, "unchanged"):
         return InstallResult("failed", target, backup, problem, _JOURNAL_HINT, notes)
+    if existing == content:
+        return _reload(target, None, notes,
+                       "unchanged" if problem == "unchanged" else "installed", run)
     try:
         atomic_write(target, content.encode("utf-8"), 0o644)
     except OSError:

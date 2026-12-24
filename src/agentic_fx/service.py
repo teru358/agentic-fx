@@ -17,6 +17,7 @@ import stat
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import wait as futures_wait
 from contextlib import nullcontext
@@ -2900,24 +2901,39 @@ def _default_dispatch_ceiling_sec(app: App) -> float:
 def _scheduler_stall_limit_sec(settings) -> float:
     """scheduler が進まないと判断する秒数。
 
-    1 段の上限が設定で伸びる処理 (plugin の呼び出し・tick 内の network) は、その
-    設定に合わせて閾値も伸ばす。
+    1 段の正当な待ちが設定で伸びる処理は、その設定に合わせて閾値も伸ばす。
     """
-    # plugin: 起動 30 秒 + 呼び出し・close の待ち 3 回分。余裕を足す
-    plugin = 180.0 + 3 * settings.plugin.sandbox_timeout_sec
-    network = 2 * (settings.worker.data_hook_timeout_sec
-                   + settings.datafeed.ingest_budget_sec)
-    return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network)
+    worker = settings.worker
+    # plugin: 起動 30 秒 + 呼び出し・close の待ち 3 回分 + name lock。余裕を足す
+    plugin = (180.0 + 3 * settings.plugin.sandbox_timeout_sec
+              + worker.plugin_lock_timeout_sec)
+    network = 2 * (worker.data_hook_timeout_sec + settings.datafeed.ingest_budget_sec)
+    # RAG の lock 待ち (記事の保存の束・掃除) と、期限切れ承認の処理の name lock
+    rag = 180.0 + 2 * worker.rpc_timeout_sec
+    approvals = 180.0 + 2 * worker.reconcile_lock_timeout_sec
+    return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network, rag, approvals)
 
 
 def _arm_stall_exit() -> None:
     """固まった thread や lock を main が待ち続けても、期限で非 0 終了させる。
 
     C の thread が終了させるので、GIL を握ったまま固まっていても働く。stderr には
-    全 thread の stack が出る。
+    全 thread の stack が出る。仕掛けられなければ Python の thread で代える。
     """
-    faulthandler.dump_traceback_later(_STALL_EXIT_DEADLINE_SEC, exit=True,
-                                      file=sys.__stderr__)
+    try:
+        faulthandler.dump_traceback_later(_STALL_EXIT_DEADLINE_SEC, exit=True,
+                                          file=sys.__stderr__)
+    except Exception:  # noqa: BLE001 — log や lock が固まっていても終われるようにする
+        try:
+            threading.Thread(target=_exit_after, args=(_STALL_EXIT_DEADLINE_SEC,),
+                             daemon=True, name="stall-exit").start()
+        except Exception:  # noqa: BLE001 — 期限を置けないなら今すぐ終わる
+            os._exit(1)
+
+
+def _exit_after(seconds: float) -> None:
+    time.sleep(seconds)
+    os._exit(1)
 
 
 def _watchdog_check(app: App, scheduler_thread_obj: threading.Thread,
@@ -3128,12 +3144,12 @@ STOPPING_NOTICE = ("停止しています (実行中の処理を片付けてい�
                    "待てないときは Ctrl-\\。後始末を飛ばします)")
 
 
-def _mark_run_started(app: App, root: Path) -> int | None:
+def _mark_run_started(app: App, root: Path, run_id: str) -> int | None:
     """実行中の印を書く。異常終了の知らせを出すなら間の回数。失敗は起動を止めない。"""
     try:
         conn = connect(root / "data" / "agentic.db")
         try:
-            return run_marker.mark_started(conn, app.clock.now())
+            return run_marker.mark_started(conn, app.clock.now(), run_id)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001
@@ -3141,11 +3157,11 @@ def _mark_run_started(app: App, root: Path) -> int | None:
         return None
 
 
-def _mark_run_clean(app: App, root: Path) -> None:
+def _mark_run_clean(app: App, root: Path, run_id: str) -> None:
     try:
         conn = connect(root / "data" / "agentic.db")
         try:
-            run_marker.mark_clean(conn, app.clock.now())
+            run_marker.mark_clean(conn, app.clock.now(), run_id)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001
@@ -3227,8 +3243,15 @@ def run_service(root: Path, *, daemon: bool = False,
     # 登録する。後ろにあると、その間に届いた SIGTERM は即時終了、SIGINT は KeyboardInterrupt
     # になり、停止処理 (停止・join・close・記録) を飛ばしてしまう。SIGINT は daemon でも
     # 対話でも同じく停止要求で、停止処理の途中の 2 回目は無視して後始末を最後まで行う。
-    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
-    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
+    # 利用者が止めたか。内部の故障でも stop_event は立つので、別に持つ。
+    requested = threading.Event()
+
+    def request_stop(*_args) -> None:
+        requested.set()
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
 
     warning = Policy(directives_path(root)).size_warning()
     if warning:
@@ -3313,7 +3336,10 @@ def run_service(root: Path, *, daemon: bool = False,
                 _log.exception("watchdog tick failed")
             stop_event.wait(_WATCHDOG_INTERVAL_SEC)
 
-    resumed = _mark_run_started(app, root)
+    run_id = uuid.uuid4().hex
+    resumed = _mark_run_started(app, root, run_id)
+    # 待ちが例外なく終わったか (例外で抜ける停止は、印を戻さない)
+    waited = False
     app.supervisor.start()
     # **起動順に依存しない。** 監視側は `_thread_has_died` (ident で
     # 起動前/死亡後を区別) を使うため、どちらを先に起動しても
@@ -3373,13 +3399,15 @@ def run_service(root: Path, *, daemon: bool = False,
                     # 飛ばして例外がそのまま伝播していた。ここで捕捉して
                     # stop_event を立てるだけにし、後続の finally に処理を
                     # 委ねる。
-                    stop_event.set()
+                    request_stop()
         else:
             from agentic_fx.shell import run_shell
-            run_shell(app.commands, stop_event)
+            if run_shell(app.commands, stop_event):
+                requested.set()
             if stop_event.is_set() and app.fatal_reason is not None:
                 print("警告: システムスレッドの異常を検出したため停止します。")
             print(STOPPING_NOTICE, flush=True)
+        waited = True
     finally:
         # F2: 待機部で想定外の例外 (KeyboardInterrupt 含む) が起きても、
         # shutdown 手順 (stop・join・close・記録) は必ず実行する。ここでは
@@ -3491,6 +3519,14 @@ def run_service(root: Path, *, daemon: bool = False,
         # (以前は join 成功時のみ close していた「上書き 7」の判断を、
         # leak 防止を優先する形に変更する)。close 自体の失敗で shutdown
         # シーケンスを止めない。
+        # 終了コードと印は instance lock を放す前に決める。放した後は次の起動が印を書く。
+        exit_code = _exit_code(app, th.is_alive(), app.supervisor.is_alive(),
+                               app.improve_supervisor.is_alive(), report_still_busy,
+                               econ_still_busy)
+        # 利用者が止めて致命的エラーが無ければ、待ちの時間切れは異常終了と知らせない
+        if waited and (exit_code == 0
+                       or (requested.is_set() and app.fatal_reason is None)):
+            _mark_run_clean(app, root, run_id)
         skipped = app.close(busy_resources=_busy_resources_after_join(
             scheduler_still_busy, supervisor_still_busy,
             improve_still_busy, report_still_busy, econ_still_busy))
@@ -3509,11 +3545,8 @@ def run_service(root: Path, *, daemon: bool = False,
         else:
             app.activity.write(Category.SYSTEM, "service_stopped", "graceful")
 
-    if _exit_code(app, th.is_alive(), app.supervisor.is_alive(),
-                  app.improve_supervisor.is_alive(), report_still_busy,
-                  econ_still_busy):
+    if exit_code:
         print("警告: 停止タイムアウト。実行中の処理が残っている可能性があります。")
         return 1
-    _mark_run_clean(app, root)
     print("停止しました。")
     return 0

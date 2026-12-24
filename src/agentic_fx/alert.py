@@ -16,7 +16,9 @@ from pathlib import Path
 
 #: 知らせの本文の共通部分
 ALERT_ASK_TEXT = "ハーネスで「afx の状態を見て」と頼んでください"
-MESSAGE = f"[agentic-fx] afx が停止し、自動では再起動しません。{ALERT_ASK_TEXT}"
+# 手で止めて後始末が時間内に終わらなかったときにも走るので、その場合も読める文にする
+MESSAGE = ("[agentic-fx] afx が失敗として停止しました (手で止めた場合は、後始末が時間内に"
+           f"終わっていません)。自動では再起動しません。{ALERT_ASK_TEXT}")
 
 _TIMEOUT_SEC = 10.0
 _ATTEMPTS = 3
@@ -46,17 +48,32 @@ def discord_enabled(root: Path) -> bool | None:
 
 
 def webhook_url(root: Path) -> str | None:
-    """daemon と同じ順: 環境変数、無ければ `<root>/.env` の DISCORD_WEBHOOK_URL。"""
-    if "DISCORD_WEBHOOK_URL" in os.environ:
-        return os.environ["DISCORD_WEBHOOK_URL"] or None
+    """daemon と同じ規則: `<root>/.env` を上書きせずに読み、環境の DISCORD_WEBHOOK_URL。
+
+    展開と無効化の条件を揃えるため同じ `load_dotenv` で読み、足した分は戻す。
+    """
+    before = set(os.environ)
     try:
-        from dotenv import dotenv_values
-        return dotenv_values(root / ".env").get("DISCORD_WEBHOOK_URL") or None
-    except Exception:  # noqa: BLE001
+        try:
+            from dotenv import load_dotenv
+            load_dotenv(dotenv_path=root / ".env", override=False)
+        except Exception:  # noqa: BLE001 — 読めなければ環境変数だけで決める
+            pass
+        return os.environ.get("DISCORD_WEBHOOK_URL") or None
+    finally:
+        for key in set(os.environ) - before:
+            del os.environ[key]
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """redirect は追わない。追うと POST が GET になり、本文が届かないまま成功に見える。"""
+
+    def redirect_request(self, *_args, **_kwargs):
         return None
 
 
 def send(url: str, *, sleep=time.sleep) -> bool:
+    opener = urllib.request.build_opener(_NoRedirect)
     for attempt in range(_ATTEMPTS):
         if attempt:
             sleep(_RETRY_WAIT_SEC)
@@ -64,7 +81,7 @@ def send(url: str, *, sleep=time.sleep) -> bool:
             request = urllib.request.Request(
                 url, data=json.dumps({"content": MESSAGE}).encode(),
                 headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=_TIMEOUT_SEC):
+            with opener.open(request, timeout=_TIMEOUT_SEC):
                 return True
         except Exception:  # noqa: BLE001
             pass

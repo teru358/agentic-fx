@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest.mock import patch
 
+from agentic_fx.datafeed.fetchers import Article
 from agentic_fx.plugin.signal_producer import SignalProducer
 from agentic_fx.store import news_sources, orders
 from tests.core.test_scheduler import WED, Env
@@ -74,7 +75,53 @@ def test_each_news_source_is_recorded(tmp_path):
         return []
     with patch("agentic_fx.datafeed.news_collector.fetch_feed", fetch):
         collector.collect()
-    assert seen == ["mark", "a", "mark", "b"]
+    assert seen == ["mark", "a", "mark", "mark", "b", "mark"]
+
+
+def _articles(count, source="a"):
+    return [Article(url=f"https://ex.com/{source}/{i}", title=f"t{i}", body="b",
+                    published=None, source_name=source) for i in range(count)]
+
+
+def test_news_is_stored_in_small_batches_with_a_record_after_each(tmp_path):
+    conn, rag, collector = _env(tmp_path)
+    news_sources.add(conn, name="a", fetcher="feed", url="https://ex.com/a",
+                     added_by="user", now=NOW, enabled=True)
+    seen: list = []
+    collector.progress = lambda: seen.append("mark")
+    real = rag.add_news
+
+    def add(articles, now):
+        seen.append(len(articles))
+        return real(articles, now)
+    rag.add_news = add
+    articles = _articles(40)
+    # 同じ id は後の 1 件だけを残す (束をまたいでも数は増えない)
+    articles.append(articles[0])
+    with patch("agentic_fx.datafeed.news_collector.fetch_feed", return_value=articles):
+        total = collector.collect()
+    assert total == 40 and rag.count_news() == 40
+    # 源に入る / 取得の後 / 束ごと
+    assert seen == ["mark", "mark", 16, "mark", 16, "mark", 8, "mark"]
+
+
+def test_a_failed_batch_fails_the_source_store(tmp_path):
+    conn, rag, collector = _env(tmp_path)
+    news_sources.add(conn, name="a", fetcher="feed", url="https://ex.com/a",
+                     added_by="user", now=NOW, enabled=True)
+    real, calls = rag.add_news, []
+
+    def add(articles, now):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("busy")
+        return real(articles, now)
+    rag.add_news = add
+    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+               return_value=_articles(40)):
+        assert collector.collect() == 0
+    assert len(calls) == 2
+    assert "news_store_failed" in (tmp_path / "a.log").read_text(encoding="utf-8")
 
 
 def test_each_signal_bucket_is_recorded_including_a_failed_one(tmp_path):

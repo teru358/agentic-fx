@@ -693,3 +693,46 @@ def test_alert_write_failure_leaves_the_service_untouched(tmp_path):
                           alert_content="alert\n")
     assert (result.state, result.reason_code) == ("failed", "read_failed")
     assert (units / "afx.service").read_text(encoding="utf-8") == "old\n"
+
+
+@pytest.mark.parametrize("edited", ["afx.service", "afx-alert.service"])
+def test_a_difference_in_either_unit_asks_once_with_both_and_no_places_nothing(tmp_path, edited):
+    units = tmp_path / "units"
+    units.mkdir()
+    current = {"afx.service": "afx\n", "afx-alert.service": "alert\n"}
+    current[edited] = "hand edited\n"
+    for name, text in current.items():
+        (units / name).write_text(text, encoding="utf-8")
+    seen: list[str] = []
+    run = Calls()
+    result = install_unit(units, "afx\n", confirm=lambda diff: seen.append(diff) or False,
+                          run=run, alert_content="alert\n")
+    assert result.state == "declined" and run.calls == []
+    assert len(seen) == 1 and "-hand edited\n" in seen[0] and f"{edited} (新)" in seen[0]
+    assert {p.name: p.read_text(encoding="utf-8") for p in units.iterdir()} == current
+
+
+def test_both_differences_are_shown_together(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "afx.service").write_text("old afx\n", encoding="utf-8")
+    (units / "afx-alert.service").write_text("old alert\n", encoding="utf-8")
+    seen: list[str] = []
+    result = install_unit(units, "afx\n", confirm=lambda diff: seen.append(diff) or True,
+                          run=Calls(), now=lambda: "T", alert_content="alert\n")
+    assert result.state == "installed" and len(seen) == 1
+    for line in ("-old afx\n", "+afx\n", "-old alert\n", "+alert\n"):
+        assert line in seen[0]
+    assert (units / "afx-alert.service.bak-T").read_text(encoding="utf-8") == "old alert\n"
+
+
+def test_a_missing_service_is_shown_with_the_edited_alert(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "afx-alert.service").write_text("old alert\n", encoding="utf-8")
+    seen: list[str] = []
+    result = install_unit(units, "afx\n", confirm=lambda diff: seen.append(diff) or False,
+                          run=Calls(), alert_content="alert\n")
+    assert result.state == "declined"
+    assert "+afx\n" in seen[0] and "-old alert\n" in seen[0]
+    assert not (units / "afx.service").exists()

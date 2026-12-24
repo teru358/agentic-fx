@@ -111,17 +111,23 @@ def test_deadline_is_armed_before_the_record_and_its_failure_does_not_block_the_
     assert order == ["arm", "record"]
 
 
-def _settings(sandbox=10.0, hook=30.0, ingest=10.0):
-    return SimpleNamespace(plugin=SimpleNamespace(sandbox_timeout_sec=sandbox),
-                           worker=SimpleNamespace(data_hook_timeout_sec=hook),
-                           datafeed=SimpleNamespace(ingest_budget_sec=ingest))
+def _settings(sandbox=10.0, hook=30.0, ingest=10.0, rpc=15.0, name_lock=2.0, reconcile=30.0):
+    return SimpleNamespace(
+        plugin=SimpleNamespace(sandbox_timeout_sec=sandbox),
+        worker=SimpleNamespace(data_hook_timeout_sec=hook, rpc_timeout_sec=rpc,
+                               plugin_lock_timeout_sec=name_lock,
+                               reconcile_lock_timeout_sec=reconcile),
+        datafeed=SimpleNamespace(ingest_budget_sec=ingest))
 
 
 def test_stall_limit_is_ten_minutes_and_grows_with_the_configured_stage_limits():
     assert _scheduler_stall_limit_sec(_settings()) == 600
-    assert _scheduler_stall_limit_sec(_settings(sandbox=300)) == 1080
+    assert _scheduler_stall_limit_sec(_settings(sandbox=300)) == 1082
     assert _scheduler_stall_limit_sec(_settings(hook=400)) == 820
     assert _scheduler_stall_limit_sec(_settings(ingest=500)) == 1060
+    assert _scheduler_stall_limit_sec(_settings(rpc=400)) == 980
+    assert _scheduler_stall_limit_sec(_settings(name_lock=500)) == 710
+    assert _scheduler_stall_limit_sec(_settings(reconcile=400)) == 980
 
 
 # ---- 進みの記録の場所 ------------------------------------------------
@@ -173,28 +179,76 @@ def test_tick_marks_after_fetch_commit_and_each_deferred_stage(tmp_path):
         app.close()
 
 
-def test_run_service_stops_a_stalled_scheduler_as_fatal_and_keeps_the_run_marker(tmp_path):
-    """閾値は実 thread の進みで見る。tick が例外を繰り返すだけなら停滞ではない。"""
+def test_a_tick_that_keeps_raising_is_not_a_stall(tmp_path):
+    """時計は tick の中でだけ進める。合計が閾値を超えても、例外の後に記録が残れば停滞でない。"""
     app = _seam_app(tmp_path, FakeRunner([]))
-    calls = []
+    clock = _Clock()
+    app.progress = SchedulerProgress(clock)
+    stop_event, looked = threading.Event(), threading.Event()
+    calls: list[int] = []
+    original_check = service_mod._watchdog_check
+
+    def check(*args, **kwargs):
+        seen = len(calls)
+        original_check(*args, **kwargs)
+        if seen >= 3:
+            looked.set()
 
     def failing_tick(_app):
         calls.append(1)
+        if len(calls) > 3:
+            assert looked.wait(30)
+            stop_event.set()
+            return
+        clock.now += 400
         raise RuntimeError("tick keeps failing")
 
-    stop_event = threading.Event()
-    threading.Timer(2.5, stop_event.set).start()
     with _no_real_network(), \
          patch.object(service_mod, "build_app", return_value=app), \
          patch.object(service_mod.signal, "signal"), \
-         patch.object(service_mod, "TICK_INTERVAL_SEC", 0.1), \
-         patch.object(service_mod, "_WATCHDOG_INTERVAL_SEC", 0.05), \
-         patch.object(service_mod, "_scheduler_stall_limit_sec", return_value=1.9), \
+         patch.object(service_mod, "TICK_INTERVAL_SEC", 0.0), \
+         patch.object(service_mod, "_WATCHDOG_INTERVAL_SEC", 0.01), \
+         patch.object(service_mod, "_watchdog_check", check), \
          patch.object(service_mod, "_arm_stall_exit") as arm, \
          patch.object(service_mod, "_scheduler_tick_once", failing_tick):
         code = service_mod.run_service(tmp_path, daemon=True, _stop_event=stop_event)
-    assert code == 0 and app.fatal_reason is None and len(calls) >= 2
+    assert (code, app.fatal_reason) == (0, None) and len(calls) == 4
     arm.assert_not_called()
+
+
+def test_exit_fallback_runs_when_the_dump_timer_cannot_be_installed():
+    exited = threading.Event()
+    codes: list[int] = []
+    with patch.object(service_mod.faulthandler, "dump_traceback_later",
+                      side_effect=ValueError("stderr is closed")), \
+         patch.object(service_mod, "_STALL_EXIT_DEADLINE_SEC", 0.05), \
+         patch.object(service_mod.os, "_exit",
+                      side_effect=lambda code: (codes.append(code), exited.set())):
+        service_mod._arm_stall_exit()
+        assert codes == []
+        assert exited.wait(10)
+    assert codes == [1]
+
+
+def test_exit_is_immediate_when_not_even_the_fallback_thread_starts():
+    codes: list[int] = []
+    with patch.object(service_mod.faulthandler, "dump_traceback_later",
+                      side_effect=ValueError("stderr is closed")), \
+         patch.object(service_mod.threading, "Thread", side_effect=RuntimeError("no thread")), \
+         patch.object(service_mod.os, "_exit", side_effect=codes.append):
+        service_mod._arm_stall_exit()
+    assert codes == [1]
+
+
+def test_stuck_process_exits_even_without_the_dump_timer(tmp_path):
+    _seam_app(tmp_path, FakeRunner([])).close()
+    result = subprocess.run(
+        [sys.executable, str(CHILD), str(tmp_path), "main_blocked", "3", "4", "no-dump-timer"],
+        capture_output=True, text=True, timeout=100, stdin=subprocess.DEVNULL)
+    assert "HANGING" in result.stdout, result.stderr
+    assert result.returncode == 1, result.stderr
+    assert "Timeout (" not in result.stderr
+    acquire_instance_lock(tmp_path / "data").close()
 
 
 @pytest.mark.parametrize("mode, deadline", [("core_lock", 90), ("main_blocked", 4)])

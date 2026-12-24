@@ -26,6 +26,9 @@ _log = logging.getLogger("agentic_fx.news")
 
 UNKNOWN_FETCHER_REASON = "未知の取得方式"
 
+# 保存 (埋め込み) を 1 回で行う記事の数。束ごとに進みを記録し、RAG の lock を一度放す。
+STORE_BATCH = 16
+
 __all__ = ["NewsCollector"]
 
 
@@ -43,7 +46,7 @@ class NewsCollector:
         self.activity = activity
         self.clock = clock
         self.timeout_sec = timeout_sec
-        # 源 1 つの処理に入るたびに呼ぶ (停滞の見張り用)。源の数は利用者が増やせる。
+        # 源に入る・取得・保存の束が終わるたびに呼ぶ (停滞の見張り用)。源と記事の数に上限が無い。
         self.progress: Callable[[], None] = lambda: None
         self._skip_reported: dict[str, datetime] = {}
         # 書込に失敗した源の (新しい記録, 取得前に読んだ DB の原文)。DB の原文が
@@ -85,6 +88,7 @@ class NewsCollector:
             self._remember_attempt(key, now)
             try:
                 articles = fetch(src["url"], src["name"], timeout_sec=self.timeout_sec)
+                self.progress()
             except Exception as e:  # noqa: BLE001 — 1 ソース障害で止めない
                 failure = classify_failure(e, now)
                 self._remember_retry_after(key, failure, now)
@@ -93,11 +97,7 @@ class NewsCollector:
                 self._record_failure(name, failure.reason)
                 continue
             try:
-                total += self.rag.add_news(
-                    [{"url": a.url, "title": a.title, "body": a.body,
-                      "source_name": a.source_name, "published": a.published,
-                      **({"rag_id": a.rag_id} if a.rag_id else {})}
-                     for a in articles], now)
+                total += self._store(articles, now)
             except Exception as e:  # noqa: BLE001 — 保存側の障害は源の失敗に数えない
                 _log.warning("news source %s store failed (%s)", name, type(e).__name__)
                 self.activity.write(Category.NEWS, "news_store_failed", name)
@@ -107,6 +107,19 @@ class NewsCollector:
         self.activity.write(Category.NEWS, "collected",
                             f"{total} articles ({removed} cleaned)")
         return total
+
+    def _store(self, articles, now: datetime) -> int:
+        """束に分けて保存し、保存件数を返す。同じ ID は束をまたがないよう先に後勝ちで畳む。"""
+        by_id = {a.rag_id or a.url: {
+            "url": a.url, "title": a.title, "body": a.body,
+            "source_name": a.source_name, "published": a.published,
+            **({"rag_id": a.rag_id} if a.rag_id else {})} for a in articles}
+        rows = list(by_id.values())
+        stored = 0
+        for start in range(0, len(rows), STORE_BATCH):
+            stored += self.rag.add_news(rows[start:start + STORE_BATCH], now)
+            self.progress()
+        return stored
 
     def _gate(self, name: str, key: str, now: datetime):
         """(取得前の原文, 現在の記録, 実効待機) を返す。読めなければ None (見送り)。"""

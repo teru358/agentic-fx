@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx.ops_setup.units import UnitPaths, install_units
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.setup.unit import render_alert_unit, render_unit
 from tests.core._disposable_unit import environment_skip_reason
@@ -259,3 +260,122 @@ def test_ops_unit_that_dies_while_afx_is_restarting_comes_back(units):
     units.wait(lambda: units.count_runs() == 2 and units.show(afx, "ActiveState") == "active")
     units.wait(lambda: units.show(ops_name, "ActiveState") == "active", timeout=15)
     assert units.show(ops_name, "InvocationID") != first
+
+
+# afx と ops の代役。afx は UDS を開き、合図で非 0 終了する (socket の file は残る)。
+# ops は起動時に daemon を待って駄目なら 3 で終わる。bot・notify は読めなくなったら 3 で
+# 終わり、web は動き続ける (終了コードと動きは afx-ops の起動口と各機能の本体と同じ)。
+_STANDIN = """
+import os, socket, sys, time
+def alive(path):
+    with socket.socket(socket.AF_UNIX) as s:
+        try:
+            s.connect(path)
+        except OSError:
+            return False
+        return True
+role, path = sys.argv[1], sys.argv[2]
+if role == "afx":
+    if os.path.exists(path):
+        os.unlink(path)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(64)
+    server.settimeout(0.05)
+    while not os.path.exists(sys.argv[3]):
+        try:
+            server.accept()[0].close()
+        except TimeoutError:
+            pass
+    os.unlink(sys.argv[3])
+    sys.exit(int(sys.argv[4]))
+end = time.monotonic() + float(sys.argv[4])
+while not alive(path):
+    if time.monotonic() > end:
+        sys.exit(3)
+    time.sleep(0.05)
+notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+notify.connect(os.environ["NOTIFY_SOCKET"])
+notify.send(b"READY=1")
+notify.close()
+while True:
+    time.sleep(0.2)
+    if sys.argv[3] != "web" and not alive(path):
+        sys.exit(3)
+"""
+# 本番の秒数に掛ける倍率 (開始の上限の回数と、秒数どうしの比は保つ)
+_SCALE = 0.1
+_FEATURES = ("bot", "notify", "web")
+
+
+@pytest.fixture
+def real_ops(units):
+    """本物の template・Wants と bot の drop-in を置く (起動コマンドと秒数だけ差し替える)。"""
+    standin = units.tmp / "standin.py"
+    standin.write_text(_STANDIN)
+    sock, trigger = units.tmp / "api.sock", units.tmp / "crash"
+    launcher = units.tmp / "ops.sh"
+    launcher.write_text(f'#!/bin/sh\nexec {sys.executable} {standin} ops {sock} "$1" '
+                        f"{30 * _SCALE}\n")
+    launcher.chmod(0o755)
+    afx = units.name("afx")
+    paths = UnitPaths(units.dir, afx_unit=afx, ops_prefix=f"afxtest-{units.nonce}-ops",
+                      ops_exec=str(launcher))
+    ops = {feature: paths.feature_unit(feature) for feature in _FEATURES}
+
+    def place(rc: int) -> str:
+        units.afx(f"{sys.executable} {standin} afx {sock} {trigger} {rc}", units.alert(),
+                  restart_sec=f"{30 * _SCALE}s")
+        install_units(paths, set(_FEATURES))
+        units.names.extend(ops.values())
+        for path, key, value in (
+                (paths.template_path, "RestartSec", 5 * _SCALE),
+                (paths.template_path, "StartLimitIntervalSec", 60 * _SCALE),
+                (paths.bot_dropin_path, "RestartSec", 30 * _SCALE),
+                (paths.bot_dropin_path, "RestartMaxDelaySec", 600 * _SCALE)):
+            path.write_text(_sub(path.read_text(), key, f"{value}s"))
+        units.start(afx)
+        units.wait(lambda: all(units.show(name, "ActiveState") == "active"
+                               for name in ops.values()))
+        return afx
+
+    try:
+        yield place, ops, trigger
+    finally:
+        for name in [afx, *ops.values()]:
+            _run("systemctl", "--user", "stop", "--", name, timeout=90)
+        for path in (paths.template_path, paths.dropin_path, paths.bot_dropin_path):
+            path.unlink(missing_ok=True)
+        for path in (paths.dropin_path.parent, paths.bot_dropin_path.parent):
+            if path.is_dir():
+                path.rmdir()
+
+
+def test_real_ops_units_come_back_after_repeated_afx_crashes(units, real_ops):
+    """開始の上限 (3 回 / 60 秒) に当たらず、毎回 3 つとも動いている状態へ戻る。"""
+    place, ops, trigger = real_ops
+    afx = place(1)
+    web = units.show(ops["web"], "InvocationID")
+    for count in range(1, 4):
+        before = {name: units.show(ops[name], "InvocationID") for name in ("bot", "notify")}
+        trigger.touch()
+        units.wait(lambda: units.show(afx, "NRestarts") == str(count)
+                   and all(units.show(name, "ActiveState") == "active" for name in ops.values())
+                   and all(units.show(ops[name], "InvocationID") != old
+                           for name, old in before.items()), timeout=60)
+    assert units.show(ops["web"], "InvocationID") == web
+
+
+def test_real_ops_units_come_back_when_afx_is_started_by_hand_after_a_permanent_exit(
+        units, real_ops):
+    place, ops, trigger = real_ops
+    afx = place(78)
+    trigger.touch()
+    units.wait(lambda: units.show(afx, "ActiveState") == "failed")
+    # ops の再起動の試行が依存の失敗で終わるまで置く
+    time.sleep(2 * 30 * _SCALE)
+    assert units.show(ops["bot"], "ActiveState") != "active"
+    assert units.show(ops["notify"], "ActiveState") != "active"
+    _run("systemctl", "--user", "reset-failed", "--", afx)
+    units.start(afx)
+    units.wait(lambda: all(units.show(name, "ActiveState") == "active" for name in ops.values()))
