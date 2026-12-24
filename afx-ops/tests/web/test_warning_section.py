@@ -20,6 +20,10 @@ def test_the_warning_is_in_the_overview_above_the_values(change):
     assert page.index(TEXT) < page.index("<h3>")
 
 
+def test_a_null_value_is_shown_as_unreadable():
+    assert render.WARNINGS_UNREADABLE in _page({**_data(), "warnings": None})
+
+
 @pytest.mark.parametrize("view", ["x", {}, [None], [{"text": 3}]])
 def test_a_broken_list_is_shown_as_unreadable(view):
     assert render.WARNINGS_UNREADABLE in _page(_data(warnings=view))

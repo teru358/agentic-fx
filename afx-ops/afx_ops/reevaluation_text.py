@@ -21,7 +21,7 @@ HEADING = "再評価"
 NO_CODE_CHANGE = "コード変更なし。承認すると承認の根拠だけを差し替え、配備は変わりません"
 UNKNOWN_REJECT_WARNING = "Reject で配備を止める可能性があります"
 STOP_HINT = "配備を止めるなら `afx plugin disable {name}`"
-PERIOD_NOTE = "(期間が違う比較です)"
+PERIOD_NOTES = {"differs": "(期間が違う比較です)", "unknown": "(期間は比べられません)"}
 RULES_NOTE = "規則が違う比較です (前回は今と違う再生の規則で評価)"
 STALE_TEXT = ("依頼が古いため無効にしました。配備は変えていません。"
               "再評価をやり直してください")
@@ -47,6 +47,10 @@ def reject_text(name: str, phase: object) -> str | None:
 
 def is_reevaluation(detail: object) -> bool:
     return type(detail) is dict and detail.get("candidate_origin") == ORIGIN
+
+
+def _word(value: object) -> str | None:
+    return value if type(value) is str else None
 
 
 def safe_name(value: object) -> str | None:
@@ -114,7 +118,7 @@ def describe(detail: object, when: Callable[[str], str]) -> Description | None:
     previous_at, eval_now = view.get("previous_at"), view.get("eval_now")
     notes.append("評価時点: 前回 " + (when(previous_at) if type(previous_at) is str else "-")
                  + " / 今回 " + (when(eval_now) if type(eval_now) is str else "-")
-                 + " " + PERIOD_NOTE)
+                 + (" " + note if (note := PERIOD_NOTES.get(_word(view.get("period")))) else ""))
     if view.get("rules_differ") is True:
         notes.append(RULES_NOTE)
     rows = []

@@ -19,15 +19,16 @@ def _page(title: str, body: str) -> bytes:
     return render._document(title, body, refresh=False)
 
 
-def approval_forms(approval_id: int, digest: str, block: str = "") -> str:
+def approval_forms(approval_id: int, digest: str, block: str = "", *,
+                   approvable: bool = True) -> str:
     """承認詳細の概要に足す決定の節。``block`` (決定のブロックの本文) の後に「承認」「却下」の form を置く。
     押しても確認画面が出るだけで、実行は 2 回目。"""
     hidden = f'<input type="hidden" name="payload_sha256" value="{escape(digest)}">'
     base = f"/approvals/{int(approval_id)}"
-    return ("<section><h2>決定</h2>" + block
-            + f'<form method="post" action="{base}/approve">{hidden}'
-            '<button type="submit">承認</button></form>'
-            f'<form method="post" action="{base}/reject">{hidden}'
+    approve = (f'<form method="post" action="{base}/approve">{hidden}'
+               '<button type="submit">承認</button></form>') if approvable else ""
+    return ("<section><h2>決定</h2>" + block + approve
+            + f'<form method="post" action="{base}/reject">{hidden}'
             '<label>却下の理由 <input type="text" name="reason" maxlength="500"></label> '
             '<button type="submit">却下</button></form></section>')
 

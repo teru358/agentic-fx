@@ -982,9 +982,9 @@ def _warnings_block(data: Mapping[str, object]) -> str:
     """daemon が作った `warnings`。概要の節に含め、節ごと省く追加節には入れない。
 
     文は切らずに出す。大きすぎれば画面全体が「Output clipped」になり、form も出ない。"""
-    view = data.get("warnings")
-    if view is None:
+    if "warnings" not in data:
         return ""
+    view = data["warnings"]
     items = view if type(view) is list else [None]
     rows = []
     for item in items:

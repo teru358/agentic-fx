@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from agentic_fx.loops import approval_facts
 from agentic_fx.ops import approval_warnings as warnings
 from agentic_fx.ops import client
 from agentic_fx.ops.contracts import Principal
@@ -65,8 +66,12 @@ def test_the_floor_detail_is_cleaned_and_cut():
 
 def test_a_reevaluation_reports_the_period_and_the_rules():
     payload = {"candidate_origin": "reevaluation"}
-    assert _codes(warnings.build(payload, VIEW)) == ["period_differs"]
-    differs = {**VIEW, "reevaluation": {"rules_differ": True}}
+    for period in (None, "same", "unknown"):
+        view = {**VIEW, "reevaluation": {"rules_differ": False, "period": period}}
+        assert warnings.build(payload, view) == []
+    other = {**VIEW, "reevaluation": {"rules_differ": False, "period": "differs"}}
+    assert _codes(warnings.build(payload, other)) == ["period_differs"]
+    differs = {**VIEW, "reevaluation": {"rules_differ": True, "period": "differs"}}
     assert _codes(warnings.build(payload, differs)) == ["replay_rules_differ",
                                                        "period_differs"]
 
@@ -121,3 +126,36 @@ def test_the_unreadable_wording_in_afx_ops_matches_the_daemon_side():
     other = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(other)
     assert other.WARNINGS_UNREADABLE == warnings.UNREADABLE_TEXT
+    assert other._UNREADABLE_CODE == warnings.UNREADABLE
+
+
+def test_ctl_tells_a_missing_key_from_a_null_value():
+    base = {"id": 7, "kind": "plugin", "status": "pending"}
+    assert warnings.UNREADABLE_TEXT not in client.format_approval_detail(base)
+    assert warnings.UNREADABLE_TEXT in client.format_approval_detail({**base, "warnings": None})
+
+
+def test_the_indicator_warnings_use_the_closed_vocabulary():
+    payload = {"gate_warnings": ["sparse_output", "scale_dependent"], "scale_columns": ["value"],
+               "similar_to": [{"name": "sma", "kind": "similar", "column": "value"}]}
+    found = warnings.build(payload, {})
+    assert set(_codes(found)) == {"indicator_gate"} and len(found) == 3
+    assert [item["text"] for item in found] == approval_facts.gate_lines(payload)
+
+
+def test_an_unknown_indicator_word_is_unreadable_and_not_copied():
+    found = warnings.build({"gate_warnings": ["rm -rf /"]}, {})
+    assert _codes(found)[0] == "warnings_unreadable"
+    assert not any("rm -rf" in item["text"] for item in found)
+
+
+def test_an_indicator_without_findings_has_no_warning():
+    assert warnings.build({"gate_warnings": [], "similar_to": [], "scale_columns": []}, {}) == []
+
+
+def test_ctl_does_not_repeat_the_indicator_lines(ops_env):
+    payload = {"name": "ind", "gate_warnings": ["sparse_output"]}
+    detail = ops_env.service().approval_detail(
+        Principal.OPERATOR, ops_env.raw_approval(payload=payload))
+    text = client.format_approval_detail(detail)
+    assert text.count(detail["warnings"][0]["text"]) == 1

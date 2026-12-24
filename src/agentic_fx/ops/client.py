@@ -1108,7 +1108,8 @@ def format_approval_detail(data: dict) -> str:
     from agentic_fx.commands import Commands
     lines = [f"approval #{_ident(data.get('id'))} kind={display_text(data.get('kind'))} "
              f"status={display_text(data.get('status'))}"]
-    lines += approval_warnings.lines(data.get("warnings"))
+    warnings = approval_warnings.lines(data.get("warnings", []))
+    lines += warnings
     lines += reevaluation_view.lines(data.get("reevaluation"), lambda value: _when(value, tz))
     lines += evaluated_until_view.lines(data.get("evaluated_until"), lambda value: _when(value, tz))
     lines += Commands._metrics_lines("in_sample", data.get("in_sample"))
@@ -1117,6 +1118,9 @@ def format_approval_detail(data: dict) -> str:
                                                  data.get("baseline_hash_warning"))
     lines += base_view.lines(data.get("base_check"))
     gate = data.get("gate_lines")
+    if isinstance(gate, list):
+        # 警告として上に出した行は繰り返さない
+        gate = [line for line in gate if line not in warnings]
     if isinstance(gate, list):
         lines += [_safe_text(line, approval_facts.CLAIM_DISPLAY_LIMIT)
                   for line in gate if isinstance(line, str)]

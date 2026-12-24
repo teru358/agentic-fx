@@ -4,6 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable
 
 
+def is_transient_refusal(reply) -> bool:
+    """混雑・期限切れ・daemon 側の失敗は待てば直る。"""
+    status = getattr(reply, "status", None)
+    return type(status) is int and (status in (408, 429) or 500 <= status < 600)
+
+
 def parse_page(reply, failure: Callable[[str], Exception]) -> tuple[list[dict], int, int]:
     """(id 順の読める event、有効な high watermark、id が読めない event 以降の件数) を返す。
 

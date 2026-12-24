@@ -34,7 +34,7 @@ import discord
 
 from afx_ops import base_text, improve_events, reevaluation_text
 from afx_ops.event_outcome import SkipKnown, is_improve
-from afx_ops.events_page import parse_page, unreadable_notice
+from afx_ops.events_page import is_transient_refusal, parse_page, unreadable_notice
 from afx_ops.gate import reconcile as gate_reconcile
 from afx_ops.gate import state as gate_state
 from afx_ops.gate.reconcile import MessageMetadata
@@ -45,6 +45,7 @@ from afx_ops.gate.render import (plugin_name_or_none, primary_view, render_appro
                                   render_terminal, warning_lines)
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, StateError
+from afx_ops.warning_text import WARNINGS_NOT_FETCHED, unreadable as warnings_unreadable
 from afx_ops.notify.payload import PayloadError
 from afx_ops.gate.types import CustomIdError, GateResult, Interaction, SideEffect, decode_custom_id
 from afx_ops.bot.progress import ProgressTracker
@@ -603,25 +604,27 @@ class BotAdapter:
     def _with_base_warning(self, request: Interaction, result: GateResult) -> GateResult:
         """Approve / Retry の確認文に、承認の警告と土台の警告を添える。
 
-        lock の外で詳細を取り直す。先送り中・取得失敗・形が不正・警告が要らない状態では
-        gate の確認文のまま (承認の安全は承認時の照合が持つ)。"""
+        lock の外で詳細を取り直す。警告を取れない (先送り中・取得失敗・形が不正・読めない) ときは
+        確認を出さず、claim を解いてやり直しを案内する。"""
         try:
             action, approval_id = decode_custom_id(request.custom_id)
         except CustomIdError:
             return result
         if action not in {"claim", "approve", "retry"} or result.confirm_view is None:
             return result
-        if not self._poll_due(approval_id):
-            return result
-        try:
-            reply = self.client.approval(approval_id)
-        except Exception:  # noqa: BLE001 — 確認文の補足が取れないときは何も足さない
-            return result
-        self._observe(approval_id, reply)
-        data = getattr(reply, "data", None)
-        status = getattr(reply, "status", 0)
-        if not (200 <= status < 300 and type(data) is dict):
-            return result
+        data, status = None, 0
+        if self._poll_due(approval_id):
+            try:
+                reply = self.client.approval(approval_id)
+            except Exception:  # noqa: BLE001 — 下で確認を出さない扱いにする
+                pass
+            else:
+                self._observe(approval_id, reply)
+                data = getattr(reply, "data", None)
+                status = getattr(reply, "status", 0)
+        if not (200 <= status < 300 and type(data) is dict) or warnings_unreadable(data):
+            self.gate.release_claim(approval_id)
+            return GateResult(WARNINGS_NOT_FETCHED)
         lines = warning_lines(data)
         line = base_text.warning_line(data.get("base_check"))
         if line is not None:
@@ -832,9 +835,8 @@ class BotAdapter:
             return
         reply = await self._run(lambda: self.client.events(after=self.gate.state.cursor,
                                                            limit=EVENTS_LIMIT))
-        # 混雑・期限切れ・daemon 側の失敗は待てば直る。それ以外の非 200 は形の誤りと同じ扱い
-        status = getattr(reply, "status", None)
-        if type(status) is int and (status in (408, 429) or 500 <= status < 600):
+        # 一時的でない非 200 は形の誤りと同じ扱い
+        if is_transient_refusal(reply):
             self._events_refusal(reply)
             return
         self._events_refused = 0

@@ -186,6 +186,7 @@ from afx_ops.api_client import Reply
 from afx_ops.bot.adapter import BotAdapter
 from afx_ops.gate.render import ViewModel
 from afx_ops.gate.types import GateResult, Interaction, encode_custom_id
+from afx_ops.warning_text import WARNINGS_NOT_FETCHED
 
 CONFIRM = GateResult("Confirm this decision.", confirm_view=ViewModel(()))
 
@@ -201,8 +202,17 @@ class _Client:
         return self.reply
 
 
+class _Gate:
+    def __init__(self):
+        self.released = []
+
+    def release_claim(self, approval_id):
+        self.released.append(approval_id)
+
+
 def _adapter(client):
     adapter = BotAdapter.__new__(BotAdapter)
+    adapter.gate = _Gate()
     adapter.client = client
     adapter._next_poll_at = {}
     adapter._now = lambda: 100.0
@@ -233,9 +243,20 @@ def test_the_confirmation_stays_plain_without_a_warning_state(base_check):
 
 @pytest.mark.parametrize("reply", [RuntimeError("down"), Reply(500, None, None),
                                    Reply(404, None, None), Reply(429, None, 30),
-                                   Reply(200, "not-a-dict", None)])
-def test_the_confirmation_stays_plain_when_the_detail_cannot_be_read(reply):
-    assert _adapter(_Client(reply))._with_base_warning(_request("claim"), CONFIRM) is CONFIRM
+                                   Reply(200, "not-a-dict", None),
+                                   Reply(503, {"status": "pending"}, "busy"),
+                                   Reply(200, {"warnings": None}, None),
+                                   Reply(200, {"warnings": "x"}, None),
+                                   Reply(200, {"warnings": [None]}, None),
+                                   Reply(200, {"warnings": [{"text": ""}]}, None),
+                                   Reply(200, {"warnings": [{"code": "warnings_unreadable",
+                                                             "text": "x"}]}, None)])
+@pytest.mark.parametrize("action", ["claim", "approve", "retry"])
+def test_no_confirmation_is_offered_when_the_warnings_cannot_be_read(action, reply):
+    adapter = _adapter(_Client(reply))
+    result = adapter._with_base_warning(_request(action), CONFIRM)
+    assert result.confirm_view is None and result.text == WARNINGS_NOT_FETCHED
+    assert adapter.gate.released == [7]
 
 
 def test_a_reject_confirmation_never_asks_for_the_base():
@@ -248,7 +269,7 @@ def test_a_throttled_detail_defers_the_next_warning_question():
     client = _Client(Reply(429, None, 30))
     adapter = _adapter(client)
     adapter._with_base_warning(_request("claim"), CONFIRM)
-    assert adapter._with_base_warning(_request("claim"), CONFIRM) is CONFIRM
+    assert adapter._with_base_warning(_request("claim"), CONFIRM).confirm_view is None
     assert client.asked == [7]
 
 
@@ -274,5 +295,44 @@ def test_a_pressed_approve_returns_the_warning_through_the_real_gate(tmp_path):
             user_id=user, message_id=101, display_generation=1))
         assert result.text == "Confirm this decision.\n" + base_text.warning_line(MISMATCH)
         assert gate.state.record(7).state == "claimed"
+    finally:
+        os.close(fd)
+
+
+def test_a_press_without_warnings_leaves_no_confirmation_behind(tmp_path):
+    """確認を出せなかった claim は解き、古い確認からは決定できず、押し直せて、却下も使える。"""
+    import os
+    from afx_ops.gate.service import GateService
+    from afx_ops.gate.state import BotState
+    guild, channel, user = 12345678901234567, 12345678901234568, 12345678901234569
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    client = _Client(Reply(503, None, None))
+    gate = GateService(BotState.empty().with_record(RECORD), guild_id=guild, channel_id=channel,
+                       allowlist_user_ids=(user,), client=client, state_dir_fd=fd,
+                       nonce_factory=lambda: "n" * 32)
+    adapter = BotAdapter.__new__(BotAdapter)
+    adapter.gate, adapter.client = gate, client
+    adapter._next_poll_at = {}
+    adapter._now = lambda: 1000.0
+    adapter._reconcile_in_flight = lambda *_: None
+
+    def press(action, message_id=101):
+        return adapter._decide(Interaction(
+            custom_id=encode_custom_id(action, 7), guild_id=guild, channel_id=channel,
+            user_id=user, message_id=message_id, display_generation=1))
+
+    try:
+        refused = press("claim")
+        assert refused.confirm_view is None and refused.text == WARNINGS_NOT_FETCHED
+        assert gate.state.record(7).state == "fresh"
+        late = press("confirm", message_id=300)
+        assert late.decision is None
+        client.reply = Reply(200, _detail(), None)
+        adapter._next_poll_at = {}
+        assert press("claim").confirm_view is not None
+        press("cancel", message_id=300)
+        client.reply = Reply(503, None, None)
+        gate._replace(gate.state, RECORD)
+        assert press("reject").confirm_view is not None
     finally:
         os.close(fd)

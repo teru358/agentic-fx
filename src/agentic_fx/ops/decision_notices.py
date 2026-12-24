@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 from agentic_fx.store import alert_state
 
+from . import reevaluation_view
+
 from .events import EventSchemaError, EventStore
 
 _log = logging.getLogger(__name__)
@@ -57,6 +59,7 @@ def _payload(text: object) -> dict:
 
 
 def _approval_events(conn: sqlite3.Connection, since: str, floor: datetime, now: datetime):
+    # 期限切れと自動の置き換え (expired / invalidated) は人の決定ではないので知らせない。
     # disable / rollback の --revoke が足す却下の行は、配備操作の通知が伝える
     rows = conn.execute(
         "SELECT a.id,a.status,a.decided_by,a.decided_at,a.reason,a.payload_json "
@@ -81,9 +84,14 @@ def _approval_events(conn: sqlite3.Connection, since: str, floor: datetime, now:
         kind = payload.get("kind")
         fields = {"state": row["status"], "decision_code": decision, "decided_by": decided_by,
                   "plugin_kind": kind if kind in ("strategy", "indicator") else None}
-        if payload.get("candidate_origin") == "reevaluation":
-            fields["candidate_origin"] = "reevaluation"
-        yield "approval_state_changed", f"approval:{row['id']}", fields
+        if payload.get("candidate_origin") == reevaluation_view.ORIGIN:
+            fields["candidate_origin"] = reevaluation_view.ORIGIN
+            if row["status"] == "rejected":
+                phase = reevaluation_view.deploy_phase(conn, payload, row["decided_at"])
+                if phase is not None:
+                    # 途中で落ちた停止は、人が完了させる必要のある状態と同じ
+                    fields["deploy_phase"] = "needs_retry" if phase == "intent" else phase
+        yield (decided, 0, row["id"]), "approval_state_changed", f"approval:{row['id']}", fields
 
 
 def _deploy_events(conn: sqlite3.Connection, since: str, floor: datetime):
@@ -101,7 +109,7 @@ def _deploy_events(conn: sqlite3.Connection, since: str, floor: datetime):
                 "SELECT 1 FROM ops_events WHERE code='plugin_deploy_changed' AND ref=? "
                 "AND json_extract(fields_json,'$.state')=?", (ref, state)).fetchone():
             continue
-        yield "plugin_deploy_changed", ref, {
+        yield (created, 1, row["op_id"]), "plugin_deploy_changed", ref, {
             "action": _ACTIONS[row["op_kind"]], "state": state, "plugin": row["name"],
             "revoked": int(row["revoke"]), "decided_by": row["actor"]}
 
@@ -112,9 +120,11 @@ def sweep(conn: sqlite3.Connection, events: EventStore, now: datetime) -> int:
     floor = _enabled_at(conn, now)
     # 文字列の比較は秒までの粗い絞り込み。正確な比較は時刻に直して行う
     since = floor.strftime("%Y-%m-%dT%H:%M:%S")
-    found = [*_approval_events(conn, since, floor, now), *_deploy_events(conn, since, floor)]
+    # 通知の順が実際の操作の順と逆にならないよう、2 つの系列を時刻で並べる
+    found = sorted([*_approval_events(conn, since, floor, now),
+                    *_deploy_events(conn, since, floor)], key=lambda item: item[0])
     emitted = 0
-    for code, ref, fields in found[:BATCH_LIMIT]:
+    for _order, code, ref, fields in found[:BATCH_LIMIT]:
         try:
             emitted += events.emit_best_effort(code, ref, fields) is not None
         except EventSchemaError:

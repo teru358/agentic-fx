@@ -60,6 +60,7 @@ from agentic_fx.plugin.resolve import (
 )
 from agentic_fx.service import ensure_initialized
 from agentic_fx.store import backtest_runs, history_import, ohlcv
+from agentic_fx.ops import approval_warnings
 from agentic_fx.store.db import connect, connect_existing_rw, connect_observer_readonly, init_db
 from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
 from agentic_fx.tools import plugin_loader as tools_plugin_loader
@@ -942,6 +943,11 @@ def _open_terminal():
     return Terminal.open(sys.stdin)
 
 
+_BLESS_NO_TERMINAL = (
+    "エラー: afx plugin bless は端末からの確認が要ります。stdin と /dev/tty の両方が"
+    "端末のときだけ実行できます (承認も配備もしていません)")
+
+
 def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
     # 裁定3: --from _human 無しは常に拒否 (materialize を案内)。
     # 検収 m9 是正: 他の全エラーと同じく stderr へ (旧稿は stdout へ print
@@ -955,8 +961,7 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
     # 端末が無ければ評価を回さずに止める (確認を省く指定は無い)
     terminal = _open_terminal()
     if terminal is None:
-        print("エラー: afx plugin bless は端末からの確認が要ります。stdin と /dev/tty の両方が"
-              "端末のときだけ実行できます (何も書いていません)", file=sys.stderr)
+        print(_BLESS_NO_TERMINAL, file=sys.stderr)
         return 1
     floor: list[str] = []
 
@@ -974,9 +979,13 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
         floor.append(f"警告: この候補は収益性フロア ({condition}) を満たしません: "
                      f"{display_text(detail, 300)}\n")
 
-    def _confirm() -> bool:
+    def _confirm(warnings: list) -> bool:
         for text in floor:
             terminal.show(text)
+        # 床の警告は条件つきの文を上で出すので、ここではほかの警告を出す
+        for text in approval_warnings.lines(
+                [w for w in warnings if w["code"] != approval_warnings.FLOOR_FAILED]):
+            terminal.show(text + "\n")
         # 評価を待つ間に打たれた入力は、警告を見た後の答えではない
         terminal.discard_input()
         answer = terminal.ask(
@@ -1010,7 +1019,10 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
         return 1
     except (ValueError, plugin_sandbox.SandboxError) as e:
         if str(e) == "not_confirmed":
-            print("取り消しました (何も書いていません)", file=sys.stderr)
+            print("取り消しました (承認も配備もしていません)", file=sys.stderr)
+        elif str(e) == "candidate_changed":
+            print("エラー: candidate_changed: 評価の後に候補・依存・配備・評価の条件が変わりました。"
+                  "承認も配備もしていません。もう一度実行してください", file=sys.stderr)
         else:
             print(f"エラー: {e}", file=sys.stderr)
         return 1
@@ -1193,6 +1205,14 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
             settings = None
         return plugin_deploy_cli.plugin_list(
             root, kind=args.kind, settings=settings, unused=args.unused)
+    if (args.command == "plugin" and args.plugin_command == "bless"
+            and getattr(args, "from_kind", None) == "_human"):
+        # 端末が無ければ、DB の初期化を含めて何もせずに止める
+        probe = _open_terminal()
+        if probe is None:
+            print(_BLESS_NO_TERMINAL, file=sys.stderr)
+            return 1
+        probe.close()
     if not read_only_view:
         ensure_initialized(root)
     # 設定の検証は環境を変えないので、.env はこの CLI の入口で明示的に読む。

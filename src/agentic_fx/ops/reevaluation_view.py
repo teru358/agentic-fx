@@ -6,6 +6,7 @@ view は数値だけの構造で、文字列は持たない。表示の文言 (�
 """
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
 from collections.abc import Callable
@@ -32,12 +33,29 @@ STOP_HINT = "配備を止めるなら `afx plugin disable {name}`"
 STALE_STOP_TEXT = STALE_TEXT + "。" + STOP_HINT
 EPOCH_STOP_TEXT = EPOCH_TEXT + "。" + STOP_HINT
 RULES_NOTE = "規則が違う比較です (前回は今と違う再生の規則で評価)"
+PERIOD_SAME, PERIOD_DIFFERS, PERIOD_UNKNOWN = "same", "differs", "unknown"
+PERIOD_NOTE = {PERIOD_DIFFERS: "(期間が違う比較です)", PERIOD_UNKNOWN: "(期間は比べられません)"}
+_DB_SCOPES = {"in_sample": "in_sample", "holdout": "holdout_gate"}
 _SOURCE_TEXT = {"payload": "承認時の記録", "unknown": "不明"}
 
 
 def reject_warning(name: str, verb: str = "却下") -> str:
     """再評価の依頼を却下する前に見せる文。"""
     return f"{verb}すると strategy {name} の配備を停止します (position は保護を続けます)"
+
+
+def deploy_phase(conn: sqlite3.Connection, payload: dict, decided_at: str | None) -> str | None:
+    """却下が作った配備停止の op の今の段階 (intent / done / needs_retry / foreign)。
+    op は却下と同じ tx・同じ時刻で作られるので、決定時刻と作成時刻の一致で結ぶ。"""
+    if decided_at is None:
+        return None
+    row = conn.execute(
+        "SELECT phase FROM plugin_deploy_ops WHERE op_kind='disable_symlink' AND name=? "
+        "AND subject_content_hash=? AND subject_artifact_hash=? AND approval_id IS ? "
+        "AND created_at=? ORDER BY op_id DESC LIMIT 1",
+        (payload.get("name"), payload.get("content_hash"), payload.get("artifact_hash"),
+         payload.get("reevaluates_approval_id"), decided_at)).fetchone()
+    return None if row is None else row[0]
 
 
 def reject_text(name: str, deploy_phase: str | None) -> str | None:
@@ -64,6 +82,56 @@ def _pair_metrics(value: object, pair: str, pair_count: int) -> object:
     return value.get(pair)
 
 
+def _run_period(conn: sqlite3.Connection, run_id: object) -> tuple | None:
+    """記録された評価期間。端は評価時刻とともに分単位で動くので、UTC の日付で比べる。"""
+    if type(run_id) is not int:
+        return None
+    row = conn.execute("SELECT period_start, period_end FROM backtest_runs WHERE id=?",
+                       (run_id,)).fetchone()
+    return None if row is None else (str(row[0])[:10], str(row[1])[:10])
+
+
+def _previous_run_id(conn: sqlite3.Connection, payload: dict, approval, pair: str,
+                     scope: str) -> object:
+    """前回の承認が根拠にした行の id。前回が再評価なら payload の記録、通常の承認なら
+    承認時の gate の行のうち、依頼より前に書かれた最後の 1 行。"""
+    if approval is None:
+        return None
+    try:
+        before = json.loads(approval["payload_json"])
+        if "run_ids" in before:
+            return before["run_ids"][scope][pair]
+        row = conn.execute(
+            "SELECT id FROM backtest_runs WHERE scope=? AND variant='candidate' "
+            "AND mission_outcome='approval' AND issued_by='harness' AND content_hash=? "
+            "AND pair=? AND source=? AND base_interval=? "
+            "AND julianday(created_at)<=julianday(?) ORDER BY id DESC LIMIT 1",
+            (_DB_SCOPES[scope], before.get("content_hash"), pair,
+             before.get("eval_source") or payload.get("eval_source"),
+             before.get("base_interval") or payload.get("base_interval"),
+             approval["created_at"])).fetchone()
+    except (TypeError, ValueError, KeyError):
+        return None
+    return None if row is None else row[0]
+
+
+def _compare_periods(conn: sqlite3.Connection, payload: dict, approval, pairs: list) -> str:
+    """どれか 1 つでも違えば違う。全部を比べられて同じときだけ同じ。"""
+    run_ids = payload.get("run_ids")
+    found = []
+    for pair in pairs:
+        for scope in SCOPES:
+            try:
+                current = _run_period(conn, run_ids[scope][pair])
+            except (TypeError, KeyError):
+                current = None
+            before = _run_period(conn, _previous_run_id(conn, payload, approval, pair, scope))
+            found.append(None if current is None or before is None else current != before)
+    if any(found):
+        return PERIOD_DIFFERS
+    return PERIOD_SAME if found and None not in found else PERIOD_UNKNOWN
+
+
 def build_view(conn: sqlite3.Connection, payload: dict) -> dict | None:
     """再評価の依頼の payload から、表示の材料を作る。再評価でなければ None。"""
     if payload.get("candidate_origin") != ORIGIN:
@@ -77,9 +145,11 @@ def build_view(conn: sqlite3.Connection, payload: dict) -> dict | None:
         previous_id = payload.get("reevaluates_approval_id")
     previous_id = previous_id if type(previous_id) is int else None
     previous_at = None
+    row = None
     if previous_id is not None:
-        row = conn.execute("SELECT decided_at, created_at FROM approval_requests WHERE id=?",
-                           (previous_id,)).fetchone()
+        row = conn.execute(
+            "SELECT decided_at, created_at, payload_json FROM approval_requests WHERE id=?",
+            (previous_id,)).fetchone()
         if row is not None:
             previous_at = row["decided_at"] or row["created_at"]
     rows = []
@@ -110,6 +180,7 @@ def build_view(conn: sqlite3.Connection, payload: dict) -> dict | None:
         "eval_now": eval_now if isinstance(eval_now, str) else None,
         # 前回の指標の再生の規則 (印なしは旧規則) が今回と違うか
         "rules_differ": bool(previous_rules - {payload.get("replay_rules")}),
+        "period": _compare_periods(conn, payload, row, pairs),
         "rows": rows}
 
 
@@ -160,7 +231,7 @@ def lines(view: object, when: Callable[[str], str]) -> list[str]:
     out.append("評価時点: 前回 "
                + (when(previous_at) if isinstance(previous_at, str) else "-")
                + " / 今回 " + (when(eval_now) if isinstance(eval_now, str) else "-")
-               + " (期間が違う比較です)")
+               + (" " + note if (note := PERIOD_NOTE.get(view.get("period"))) else ""))
     if view.get("rules_differ") is True:
         out.append(RULES_NOTE)
     for row in view.get("rows") or []:

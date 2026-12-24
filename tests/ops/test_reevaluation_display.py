@@ -211,7 +211,8 @@ def test_the_shell_detail_lists_previous_and_current_with_the_evaluation_time_in
     assert (f"却下すると strategy {NAME} の配備を停止します (position は保護を続けます)"
             in lines)
     evaluated = next(line for line in lines if line.startswith("評価時点"))
-    assert "今回 2026-11-08 12:17:00 +09:00" in evaluated and "期間が違う比較です" in evaluated
+    # 前回の評価期間の記録が無い依頼は、違うとは言わない
+    assert "今回 2026-11-08 12:17:00 +09:00" in evaluated and "期間は比べられません" in evaluated
     assert ("USDJPY holdout: 前回 pf=1.5 trades=30 avg_r=0.2 max_drawdown=0.05 (run #55) → "
             "今回 pf=1.25 trades=40 avg_r=0.12 max_drawdown=0.08") in lines
     assert "EURUSD holdout: 前回 不明 → 今回 -" in lines
@@ -410,7 +411,7 @@ def test_the_wording_in_afx_ops_matches_the_daemon_side():
     daemon_lines = "\n".join(reevaluation_view.lines(
         {"reevaluates_approval_id": 1}, lambda v: v))
     assert daemon_lines.startswith(other.HEADING)
-    assert other.PERIOD_NOTE.strip("()") in daemon_lines
+    assert other.PERIOD_NOTES == reevaluation_view.PERIOD_NOTE
     assert other.RULES_NOTE == reevaluation_view.RULES_NOTE
     for metrics in ({"pf": 1.0165433487012487, "trades": 40, "avg_r": float("inf"),
                      "max_drawdown": 0.14966326623788673},

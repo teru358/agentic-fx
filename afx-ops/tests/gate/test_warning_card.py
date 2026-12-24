@@ -30,8 +30,22 @@ def test_a_broken_list_is_shown_as_unreadable(view):
 
 
 def test_extra_items_are_counted():
-    content = _plain(render_approval(RECORD, _detail(warnings=[FLOOR] * 5)))
-    assert content.count(FLOOR["text"]) == 3 and "ほかに 2 件" in content
+    long = {"code": "x", "text": "警告: " + "あ" * 396}
+    content = _plain(render_approval(RECORD, _detail(warnings=[long] * 5)))
+    assert content.count("警告: ああ") == 3 and "ほかに 2 件" in content
+
+
+def test_short_warnings_are_all_shown():
+    warnings = [{"code": "x", "text": f"警告: 指標の検査 {i}"} for i in range(9)]
+    content = _plain(render_approval(RECORD, _detail(warnings=warnings)))
+    assert all(item["text"] in content for item in warnings) and "ほかに" not in content
+
+
+@pytest.mark.parametrize("view", [None])
+def test_a_null_value_is_unreadable_and_a_missing_key_is_not(view):
+    detail = {**_detail(), "warnings": view}
+    assert render.WARNINGS_UNREADABLE in _plain(render_approval(RECORD, detail))
+    assert render.WARNINGS_UNREADABLE not in _plain(render_approval(RECORD, _detail()))
 
 
 def test_every_warning_survives_the_largest_card():

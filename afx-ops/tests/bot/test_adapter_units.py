@@ -600,7 +600,7 @@ def test_approve_then_cancel_three_times_leaves_no_confirm_route(tmp_path):
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     gate = GateService(BotState.empty().with_record(_record()), guild_id=SETTINGS.guild_id,
                        channel_id=SETTINGS.channel_id, allowlist_user_ids=(USER,))
-    adapter = _live_adapter(gate, _Client(), fd)
+    adapter = _live_adapter(gate, _Client(Reply(200, {"status": "pending"}, None)), fd)
     adapter._now = lambda: 0
     followups = _Followups()
 

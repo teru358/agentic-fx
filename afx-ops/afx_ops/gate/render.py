@@ -58,9 +58,9 @@ REASON_TEXT = {
 }
 STATUS_LABELS = {"approved": "承認済み", "rejected": "却下", "expired": "失効", "invalidated": "無効"}
 OMITTED_NOTE = "…(一部省略)"
-# 承認の警告は落とさない段落。1 件の上限と件数の上限で、本文の上限に必ず収まる大きさにする
+# 承認の警告は落とさない段落。1 件の上限と合計の上限で、本文の上限に必ず収まる大きさにする
 WARNING_CHARS = 400
-WARNING_ROWS = 3
+WARNING_TOTAL_CHARS = 1300
 WARNINGS_MORE = "警告: ほかに {count} 件あります。web か `afx ctl` で確かめてから承認してください"
 
 _REMOVED = frozenset({"Cc", "Cf", "Cs"})
@@ -298,18 +298,23 @@ def _detail_parts(detail: object) -> tuple[dict | None, str | None]:
 
 def warning_lines(data: object) -> list[str]:
     """daemon が作った `warnings` の表示行。壊れた形は「読めない」を出し、警告なしに見せない。"""
-    view = data.get("warnings") if type(data) is dict else None
-    if view is None:
+    if type(data) is not dict or "warnings" not in data:
         return []
+    view = data["warnings"]
     if type(view) is not list:
         return [escape_discord(WARNINGS_UNREADABLE)]
-    lines = []
-    for item in view[:WARNING_ROWS]:
+    lines: list[str] = []
+    used = 0
+    for item in view:
         text = item.get("text") if type(item) is dict else None
-        lines.append(cut_escaped(text, WARNING_CHARS)
-                     if type(text) is str and text else escape_discord(WARNINGS_UNREADABLE))
-    if len(view) > WARNING_ROWS:
-        lines.append(escape_discord(WARNINGS_MORE.format(count=len(view) - WARNING_ROWS)))
+        line = (cut_escaped(text, WARNING_CHARS)
+                if type(text) is str and text else escape_discord(WARNINGS_UNREADABLE))
+        used += len(line) + 1
+        if used > WARNING_TOTAL_CHARS:
+            break
+        lines.append(line)
+    if len(view) > len(lines):
+        lines.append(escape_discord(WARNINGS_MORE.format(count=len(view) - len(lines))))
     return lines
 
 

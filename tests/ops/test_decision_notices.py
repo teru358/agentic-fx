@@ -174,3 +174,33 @@ def test_the_tick_entry_runs_the_sweep(ops_env):
     refs = [r[0] for r in ops_env.conn.execute(
         "SELECT ref FROM ops_events WHERE code='approval_state_changed'")]
     assert refs == [f"approval:{approval_id}"]
+
+
+def test_the_notices_follow_the_order_of_the_operations(conn, events):
+    _enable(conn, events)
+    later = _approval(conn, at=T0 + timedelta(seconds=30))
+    _op(conn, op_id=1, at=T0 + timedelta(seconds=10))
+    earlier = _approval(conn, at=T0 + timedelta(seconds=5))
+    assert [ref for _c, ref, _f in _sweep(conn, events)] == [
+        f"approval:{earlier}", "deploy:1", f"approval:{later}"]
+
+
+def test_the_batch_limit_keeps_the_oldest(conn, events, monkeypatch):
+    monkeypatch.setattr(decision_notices, "BATCH_LIMIT", 1)
+    _enable(conn, events)
+    _approval(conn, at=T0 + timedelta(seconds=30))
+    _op(conn, op_id=1, at=T0 + timedelta(seconds=10))
+    assert [ref for _c, ref, _f in _sweep(conn, events)] == ["deploy:1"]
+
+
+@pytest.mark.parametrize("phase,expected", [("done", "done"), ("needs_retry", "needs_retry"),
+                                            ("foreign", "foreign"), ("intent", "needs_retry")])
+def test_a_recovered_reevaluation_rejection_carries_the_stop(conn, events, phase, expected):
+    _enable(conn, events)
+    at = T0 + timedelta(seconds=1)
+    _approval(conn, status="rejected", decided_by="api:ops-bot", at=at, payload=(
+        '{"kind": "strategy", "candidate_origin": "reevaluation", "name": "st", '
+        '"content_hash": "h", "artifact_hash": "a", "reevaluates_approval_id": null}'))
+    _op(conn, op_id=1, at=at, actor="api:ops-bot", phase=phase)
+    (_code, _ref, fields), = _sweep(conn, events)
+    assert fields["deploy_phase"] == expected and fields["candidate_origin"] == "reevaluation"

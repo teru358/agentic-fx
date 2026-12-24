@@ -1336,18 +1336,10 @@ class OpsService:
         return detail
 
     def _reevaluation_deploy_phase(self, payload: dict, decided_at: str | None) -> str | None:
-        """却下が作った配備停止の op の今の段階 (done / needs_retry / foreign)。
-        op は却下と同じ tx・同じ時刻で作られるので、決定時刻と作成時刻の一致で結ぶ。"""
-        if decided_at is None:
-            return None
-        row = self._conn.execute(
-            "SELECT phase FROM plugin_deploy_ops WHERE op_kind='disable_symlink' AND name=? "
-            "AND subject_content_hash=? AND subject_artifact_hash=? AND approval_id IS ? "
-            "AND created_at=? ORDER BY op_id DESC LIMIT 1",
-            (payload.get("name"), payload.get("content_hash"), payload.get("artifact_hash"),
-             payload.get("reevaluates_approval_id"), decided_at)).fetchone()
-        return row["phase"] if row is not None and row["phase"] in (
-            "done", "needs_retry", "foreign") else None
+        """表示する停止の段階。途中 (intent) の op は段階を示さない。"""
+        from . import reevaluation_view
+        phase = reevaluation_view.deploy_phase(self._conn, payload, decided_at)
+        return phase if phase in ("done", "needs_retry", "foreign") else None
 
     def _decided_journals(self, approval_id: int) -> list[dict]:
         return [dict(r) for r in self._conn.execute(
