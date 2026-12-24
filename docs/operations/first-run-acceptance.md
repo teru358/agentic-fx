@@ -566,7 +566,7 @@ improve.llama_swap_verified はここでは true にしません。`afx check ba
 
 ```
 [段 8 常駐サービスと .env]
-常駐なら `afx ctl` と bot / web / notify で操作し、承認もそこから行います。
+常駐なら `afx ctl` と bot で操作し、承認もそこから行います (web は閲覧、notify は通知)。
 手動起動なら、その端末の対話シェルで状態を見て、承認と保護の回復は別の端末の `afx ctl --as approver` で行います。
 afx を常駐サービス (systemd user unit) として動かしますか [Y/n]
 .env に必要なキーはありません。

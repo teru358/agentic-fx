@@ -299,3 +299,34 @@ def test_disabling_a_never_enabled_web_is_still_refused_while_a_switch_is_left(t
     with pytest.raises(InvalidState) as caught:
         bundle.setup.disable("web")
     assert caught.value.reason == "write_switch_pending" and world(bundle) == before
+
+
+@pytest.mark.parametrize("shape", ["switch-stopped", "switch-configured", "recovery-never-enabled",
+                                   "recovery-disabled"])
+def test_a_switch_that_also_left_its_marker_is_refused_and_reported(tmp_path, monkeypatch, capsys, shape):
+    # 旧い版の切替は、途中の記録を書いてから afx を止める marker を置き、marker を消してから記録を消す
+    if shape == "recovery-never-enabled":
+        bundle = make_bundle(tmp_path, monkeypatch, enable_web=False, web_values=BASIC)
+    else:
+        bundle = make(tmp_path, monkeypatch)
+    if shape == "recovery-disabled":
+        assert bundle.setup.disable("web").stage == "disabled"
+    if shape.startswith("recovery"):
+        put_recovery_file(bundle)
+    else:
+        put_stage_leftover(bundle, shape.removeprefix("switch-"))
+    bundle.setup._place_marker("web")
+    bundle.systemd.calls.clear()
+    before = world(bundle)
+    for call in (lambda: bundle.setup.enable("web"), lambda: bundle.setup.disable("web"),
+                 lambda: bundle.setup.enable("bot")):
+        with pytest.raises(InvalidState) as caught:
+            call()
+        assert caught.value.reason == "write_switch_pending"
+    assert enable(bundle).rc == 1
+    assert reconf(bundle, WebOptions())[0] == 1
+    assert world(bundle) == before and bundle.systemd.calls == []
+    capsys.readouterr()
+    monkeypatch.setattr("agentic_fx.ops_setup.stages.OpsSetup", lambda _root: bundle.setup)
+    assert run_ops_command(bundle.root, "status", "web") == 0
+    assert " write_switch=leftover" in capsys.readouterr().out

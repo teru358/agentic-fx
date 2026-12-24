@@ -1876,7 +1876,7 @@ def _stage7(sess: _Session, st: _Start, a: Answers) -> None:
 def _stage8(sess: _Session, st: _Start, a: Answers) -> None:
     sess.say("")
     sess.say("[段 8 常駐サービスと .env]")
-    sess.say("常駐なら `afx ctl` と bot / web / notify で操作し、承認もそこから行います。")
+    sess.say("常駐なら `afx ctl` と bot で操作し、承認もそこから行います (web は閲覧、notify は通知)。")
     sess.say("手動起動なら、その端末の対話シェルで状態を見て、承認と保護の回復は別の端末の "
              "`afx ctl --as approver` で行います。")
     a.daemon = sess.yesno("afx を常駐サービス (systemd user unit) として動かしますか", a.daemon)
