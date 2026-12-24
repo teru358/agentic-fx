@@ -77,7 +77,7 @@ EXPECTED = (
     ('ctl whoami', G.SETUP, "CTL", 'afx ctl whoami', None, "READ", False, False, 'status.read', 'whoami', True, None),
     ('ctl help', G.SETUP, "CTL", 'afx ctl help [all]', None, "READ", False, False, None, None, False, None),
     ('status', G.OBSERVE, "LOCAL", 'afx status', None, "READ", False, False, None, None, False, None),
-    ('mcp', G.OBSERVE, "LOCAL", 'afx mcp', None, "READ", False, False, None, None, False, None),
+    ('mcp', G.OBSERVE, "LOCAL", 'afx mcp', None, "PER_OPERATION", False, False, None, None, False, None),
     ('ctl status', G.OBSERVE, "CTL", 'afx ctl status', 'status', "READ", False, False, 'status.read', 'status', True, None),
     ('ctl log', G.OBSERVE, "CTL", 'afx ctl log [n]', 'log [n]', "READ", False, False, 'logs.read', 'log', True, None),
     ('ctl activity', G.OBSERVE, "CTL", 'afx ctl activity [n] [category]', 'activity [n] [category]', "READ", False, False, 'logs.read', 'activity', True, None),

@@ -31,7 +31,7 @@ positional arguments:
     completion          [読取] シェル補完スクリプトの出力
     ctl                 稼働中の daemon を操作 API で操作する (afx ctl help all)
     status              [読取] オフライン状態を書き込まずに表示する
-    mcp                 [読取] ハーネス向けの読取専用 MCP server を stdio で動かす
+    mcp                 [下位操作ごと] ハーネス向けの MCP server を stdio で動かす (読取と、確認画面での承認・却下)
     help                [読取] 通常の help を表示する (`all` で全件)
     history             [下位操作ごと] 履歴データ操作
     news                [下位操作ごと] 市場ニュース源を扱う
