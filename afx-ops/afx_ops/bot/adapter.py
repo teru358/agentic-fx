@@ -28,7 +28,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import discord
 
@@ -219,6 +219,8 @@ class BotAdapter:
         # /events が続けて拒否された回数と、次に読んでよい時刻
         self._events_refused = 0
         self._events_retry_at = 0.0
+        # approval_id → 出し直しの回収で履歴を読めなかった回数と、次に読んでよい時刻
+        self._search_retry: dict[int, tuple[int, float]] = {}
         # approval_id → 表示更新と出し直しを排他する lock (footer の世代と record の世代を揃える)
         self._display_locks: dict[int, asyncio.Lock] = {}
         self.failure: BotFailure | None = None
@@ -379,10 +381,13 @@ class BotAdapter:
             return False
         current, recovering = marked
         message_id = None
-        content_current = True
+        # 回収した投稿の本文は、書き直しを待っていた record では未更新のまま扱う
+        content_current = not current.content_pending
         if recovering:
-            message_id = await self._find_posted(current, _post_generation(current),
-                                                 exclude=current.message_id)
+            searched, message_id = await self._search_repost(current, _post_generation(current))
+            if not searched:
+                # 届いたかもしれないので送らない
+                return False
         if message_id is None:
             detail = await self._run(self.client.approval, record.approval_id)
             self._observe(record.approval_id, detail)
@@ -391,7 +396,8 @@ class BotAdapter:
                 return False
             content_current = (not current.content_pending
                                or _detail_digest(detail) == current.payload_sha256)
-            message = await self._send_approval(current, _post_effect(current, detail))
+            message = await self._send_approval(current, _post_effect(current, detail),
+                                                deadline=self._response_deadline)
             if message is None:
                 return False
             message_id = message.id
@@ -420,7 +426,11 @@ class BotAdapter:
         recovering = record.repost_generation is not None
         if not recovering:
             self.gate.state = gate_reconcile.mark_repost_intent(self.gate.state, approval_id)
-            self._save()
+        record = self.gate.state.record(approval_id)
+        # 出し直しが済まなければ、表示の更新で続ける
+        if not record.edit_pending:
+            self.gate.state = self.gate.state.replace_record(replace(record, edit_pending=True))
+        self._save()
         return self.gate.state.record(approval_id), recovering
 
     # ------------------------------------------------------------------ Discord REST
@@ -480,14 +490,17 @@ class BotAdapter:
         return "ok"
 
     async def _send_approval(self, record: ApprovalRecord, effect: SideEffect,
-                             prefix: str | None = None) -> discord.Message | None:
+                             prefix: str | None = None,
+                             deadline: float | None = None) -> discord.Message | None:
         view = GateView(effect.view,
                         self._click_handler(record.approval_id, record.display_generation))
         content = effect.content if prefix is None else f"{prefix}\n{effect.content}"
         try:
-            return await self._channel.send(
+            request = self._channel.send(
                 content, embed=discord.Embed().set_footer(text=effect.footer), view=view,
                 allowed_mentions=discord.AllowedMentions.none())
+            return await (request if deadline is None
+                          else asyncio.wait_for(request, deadline))
         except REST_ERRORS as exc:
             view.stop()
             if classify(exc) == PERMANENT:
@@ -724,9 +737,14 @@ class BotAdapter:
         seen, failures, not_before = self._edit_retry.get(record.approval_id, (target, 0, 0.0))
         if seen != target:
             failures, not_before = 0, 0.0
-        # 本文を直せないカードは操作できないので、決まる前は上限なしで直し続ける
-        keep_trying = record.content_pending and record.state not in _TERMINAL
+        # 本文を直せないカードと、出し直しが届いたか分からないカードは、決まる前は上限なしで続ける
+        keep_trying = ((record.content_pending or record.repost_generation is not None)
+                       and record.state not in _TERMINAL)
         if (failures >= EDIT_RETRY_LIMIT and not keep_trying) or now < not_before:
+            return
+        if (record.content_pending and record.state not in _TERMINAL
+                and not self._poll_due(record.approval_id)):
+            # daemon が指定した時刻までは詳細を読まない (失敗には数えない)
             return
         read_failed = False
         if record.state in _TERMINAL:
@@ -786,9 +804,13 @@ class BotAdapter:
 
     async def _rewrite(self, record: ApprovalRecord) -> str:
         """本文・footer の hash・View を 1 回の edit で新しい内容にする。record の hash と同じ
-        内容を読めなければ何も変えない (次の周回でやり直す)。"""
+        内容を読めなければ何も変えない (次の周回でやり直す)。詳細の取得と edit の待ちを合わせて
+        期限を超えたら打ち切り、他のカードに周回を譲る。"""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + self._response_deadline
         try:
-            detail = await self._run(self.client.approval, record.approval_id)
+            detail = await self._run(lambda: self.client.approval(
+                record.approval_id, timeout=self._response_deadline))
         except Exception:  # noqa: BLE001 — 取得の失敗は再試行に回す
             return "failed"
         self._observe(record.approval_id, detail)
@@ -797,8 +819,9 @@ class BotAdapter:
             return "failed"
         embed = discord.Embed().set_footer(text=gate_footer(
             record.approval_id, record.payload_sha256, record.display_generation))
+        view = self._register(record)
         return await self._edit(record.message_id, content=render_approval(record, detail.data),
-                                embed=embed, view=self._register(record))
+                                embed=embed, view=view, deadline=until - loop.time())
 
     async def _terminal_content(self, record: ApprovalRecord) -> str | None:
         """終端の投稿に残す文面。決定結果を正本から読み直して要約と状態を残す。
@@ -1093,26 +1116,54 @@ class BotAdapter:
             return
         detail = await self._run(self.client.approval, approval_id)
         self._observe(approval_id, detail)
-        if _detail_status(detail) == "pending" and _detail_digest(detail) is not None:
-            await self._adopt_lost_repost(approval_id)
-        if await self._run(self._renew_record, approval_id, detail):
+        if _detail_status(detail) != "pending" or _detail_digest(detail) is None:
+            return
+        # 回収と付け替えの間に、別の出し直しが始まらないようにする
+        async with self._display_lock(approval_id):
+            if not await self._adopt_lost_repost(approval_id):
+                return
+            renewed = await self._run(self._renew_record, approval_id, detail)
+        if renewed:
             await self._update_display(self.gate.state.record(approval_id))
 
-    async def _adopt_lost_repost(self, approval_id: int) -> None:
-        """出し直しが届いたか分からないままの投稿があれば、今のカードにする。
+    async def _adopt_lost_repost(self, approval_id: int) -> bool:
+        """出し直しが届いたか分からないままの投稿があれば、今のカードにする。表示の lock の中で呼ぶ。
 
-        投稿は今の hash で探すので、hash を付け替える前に済ませる。
+        投稿は今の hash で探すので、hash を付け替える前に済ませる。False は、届いたかを確かめられず
+        付け替えてはいけないこと。
         """
-        async with self._display_lock(approval_id):
-            record = self.gate.state.record(approval_id)
-            if record is None or record.repost_generation is None:
-                return
-            generation = record.repost_generation
-            message_id = await self._find_posted(record, generation, exclude=record.message_id)
-            if message_id is None:
-                return
+        record = self.gate.state.record(approval_id)
+        if record is None or record.repost_generation is None:
+            return True
+        generation = record.repost_generation
+        searched, message_id = await self._search_repost(record, generation)
+        if message_id is not None:
             # View の登録は本文の出し直しに任せる
             await self._run(self._commit_repost, approval_id, message_id, generation, False)
+        return searched
+
+    async def _search_repost(self, record: ApprovalRecord,
+                             generation: int) -> tuple[bool, int | None]:
+        """出し直した投稿を履歴から 1 回だけ探す。戻り値は (読めたか, 見つけた投稿)。
+
+        読めなければ他のカードを先に進め、間隔を広げて後で読み直す。
+        """
+        failures, not_before = self._search_retry.get(record.approval_id, (0, 0.0))
+        if self._now() < not_before:
+            return False, None
+        try:
+            found = await asyncio.wait_for(
+                self._scan_history(record, generation, record.message_id),
+                self._response_deadline)
+        except REST_ERRORS as exc:
+            if classify(exc) == PERMANENT:
+                raise BotFailure("discord_rejected") from None
+            delay = min(REST_RETRY_SECONDS * 2 ** min(failures, EDIT_RETRY_LIMIT),
+                        REST_RETRY_MAX_SECONDS)
+            self._search_retry[record.approval_id] = (failures + 1, self._now() + delay)
+            return False, None
+        self._search_retry.pop(record.approval_id, None)
+        return True, found
 
     def _commit_repost(self, approval_id: int, message_id: int, generation: int,
                        content_current: bool) -> ApprovalRecord | None:
@@ -1182,21 +1233,11 @@ class BotAdapter:
 
     async def _find_posted(self, draft: ApprovalRecord, generation: int,
                            exclude: int | None = None) -> int | None:
-        """投稿後・保存前に止まった承認の投稿を、固定識別子 (footer) と bot author で探す。
-
-        新規の投稿と出し直しの回収の共通の経路。generation はその投稿を出したときの世代で、過去世代の投稿は採用しない。
-        exclude は record が今指している (消えた) 投稿。
-        """
-        expected = gate_footer(draft.approval_id, draft.payload_sha256, generation)
+        """新規の投稿の前に、同じ投稿が既にあるかを探す。読めるまで待つ。"""
         delay = REST_RETRY_SECONDS
         while True:
             try:
-                async for message in self._channel.history(limit=100):
-                    meta = self._metadata(message)
-                    if (meta.message_id != exclude and meta.author_is_bot
-                            and meta.guild_id == draft.guild_id
-                            and meta.channel_id == draft.channel_id and meta.footer == expected):
-                        return meta.message_id
+                return await self._scan_history(draft, generation, exclude)
             except REST_ERRORS as exc:
                 # 権限の拒否も一時の失敗も、履歴が空だったとは読み替えない (重複して投稿しない)。
                 # 一時の失敗は履歴の読み直しを保留して再試行する
@@ -1204,8 +1245,22 @@ class BotAdapter:
                     raise BotFailure("discord_rejected") from None
                 await self._sleep(delay)
                 delay = min(delay * 2, REST_RETRY_MAX_SECONDS)
-                continue
-            return None
+
+    async def _scan_history(self, draft: ApprovalRecord, generation: int,
+                            exclude: int | None) -> int | None:
+        """投稿後・保存前に止まった承認の投稿を、固定識別子 (footer) と bot author で探す。
+
+        generation はその投稿を出したときの世代で、過去世代の投稿は採用しない。
+        exclude は record が今指している (消えた) 投稿。
+        """
+        expected = gate_footer(draft.approval_id, draft.payload_sha256, generation)
+        async for message in self._channel.history(limit=100):
+            meta = self._metadata(message)
+            if (meta.message_id != exclude and meta.author_is_bot
+                    and meta.guild_id == draft.guild_id
+                    and meta.channel_id == draft.channel_id and meta.footer == expected):
+                return meta.message_id
+        return None
 
 
 def _page(reply) -> tuple[list[dict], int, int]:
