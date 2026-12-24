@@ -280,7 +280,7 @@ def test_record_only_skips_the_tick_only_for_a_time_regression(tmp_path,
     assert "snapshot_out_of_order" not in _events(env)
 
 
-def test_time_regression_without_a_residual_skips_the_whole_tick(
+def test_time_regression_without_a_residual_still_protects_positions(
         tmp_path, monkeypatch):
     env = Env(tmp_path, dd_policy=DDPolicy.RECORD_ONLY)
     accounting.record_snapshot(env.conn, now=WED + timedelta(hours=1),
@@ -297,7 +297,7 @@ def test_time_regression_without_a_residual_skips_the_whole_tick(
     assert env.health.snapshot()["state"] == before
     assert not env.conn.in_transaction
     _tick(env, 1)
-    assert ran == []
+    assert ran == ["exits"]
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(1)])

@@ -35,6 +35,10 @@ UNVERIFIED_ALERT_AFTER = timedelta(seconds=300)
 UNVERIFIED_ERROR_TEXT = "bridge time rule unverified while market open"
 
 
+# これ以内の時計の戻りは揺れとみなし、次に取得する時刻をそのまま使う
+CLOCK_JITTER = timedelta(minutes=1)
+
+
 def soft_backoff_delay(attempt: int, width_sec: float) -> float:
     """Capped exponential delay after the ``attempt``-th consecutive miss (1-based)."""
     return min(width_sec, SOFT_BACKOFF_BASE_SEC * 2 ** (attempt - 1))
@@ -183,11 +187,14 @@ class Ingest:
             return 0, EMPTY_REPORT
         started = self.monotonic()
         budget = self.settings.datafeed.ingest_budget_sec
-        if self._last_now is not None and now < self._last_now:
-            # 時計が戻った。先の時刻で決めた次の取得を待つと、建玉の保護に足が届かない
+        if self._last_now is not None and self._last_now - now > CLOCK_JITTER:
+            # 時計が戻った。先の時刻で決めた次の取得を待つと、建玉の保護に足が届かない。
+            # 小さな揺れでは消さない (消すと tick ごとに要求が飛ぶ)
             self.next_probe_at.clear()
             self._backoff.clear()
-        self._last_now = now
+            self._unverified_since.clear()
+            self._last_now = now
+        self._last_now = now if self._last_now is None else max(self._last_now, now)
         grace = timedelta(seconds=self.settings.datafeed.closed_bar_grace_sec)
         deferred = []
         attempted: set[tuple[str, str]] = set()

@@ -210,6 +210,28 @@ def test_bars_are_fetched_again_as_soon_as_the_clock_is_set_back(tmp_path):
     conn.close()
 
 
+def test_a_jittering_clock_does_not_ask_the_source_every_tick(tmp_path):
+    """時計が小刻みに戻っても、決めた待ち時間を守る。"""
+    conn = connect(tmp_path / "bars.db")
+    init_db(conn)
+    asked = []
+
+    def fetch(pair, interval, start, end, *, timeout):
+        asked.append(interval)
+        return [Bar(pair, "1m", end - timedelta(minutes=2), 1, 1, 1, 1, 1)]
+    ingest = Ingest(_settings(), fetch=fetch)
+    now = datetime(2026, 9, 17, 10, 22, tzinfo=timezone.utc)
+    ingest.prepare(now, conn)
+    asked.clear()
+    for step in range(1, 7):
+        ingest.prepare(now - timedelta(seconds=10 * step), conn)
+    assert asked == []
+    # 少しずつでも、合わせて 1 分を超えて戻れば取り直す
+    ingest.prepare(now - timedelta(seconds=70), conn)
+    assert "1m" in asked
+    conn.close()
+
+
 def test_next_probe_skips_weekend_to_next_bar_confirmation(tmp_path):
     conn = connect(tmp_path / "bars.db")
     init_db(conn)
