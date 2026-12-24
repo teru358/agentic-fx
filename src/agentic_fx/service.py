@@ -6,6 +6,7 @@ graceful shutdown を担う (Phase 1 プラン 5)。
 """
 from __future__ import annotations
 
+import faulthandler
 import logging
 import hashlib
 import os
@@ -28,6 +29,7 @@ import jsonschema
 
 from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx._safe_error import safe_error_text
+from agentic_fx.alert import ALERT_ASK_TEXT
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.commands import Commands
 from agentic_fx.config import (
@@ -48,7 +50,7 @@ from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, dd_policy_for
-from agentic_fx.core.scheduler import TICK_INTERVAL_SEC, Scheduler
+from agentic_fx.core.scheduler import TICK_INTERVAL_SEC, Scheduler, SchedulerProgress
 from agentic_fx.core.history_promote import (
     HistoryPromoteTick, eligible as history_promote_eligible, reconcile_interval)
 from agentic_fx.core.history_reference import (
@@ -95,6 +97,7 @@ from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend
                                      check_llama_swap, cli_candidate, is_executable_file)
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
 from agentic_fx.setup.settings_edit import atomic_write_settings
+from agentic_fx.store import run_marker
 from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
                              outage_facts, order_uncertainties)
 from agentic_fx.store.db import connect, connect_readonly, init_db
@@ -776,6 +779,7 @@ class App:
     improve_supervisor: object
     conn_supervisor: object
     stop_event: threading.Event = field(default_factory=threading.Event)
+    progress: SchedulerProgress = field(default_factory=SchedulerProgress)
     health_latch: HealthLatch = field(default_factory=HealthLatch)
     watchdog_heartbeat: float = field(default_factory=time.monotonic)
     fatal_reason: str | None = None
@@ -1975,6 +1979,9 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             # eligible な pending が鮮度内にあり rate 内なら、建玉の有無によらず起動する
             return signal_due(conn_core, settings, now)
 
+        progress = SchedulerProgress()
+        collector.progress = progress.mark
+        signal_producer.progress = progress.mark
         scheduler = Scheduler(conn=conn_core, executor=executor,
                               settings=settings, state_store=state,
                               activity=activity, dd_policy=dd_policy,
@@ -1997,7 +2004,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               app_state_health=app_state_health,
                               econ_window=econ_window_settings,
                               pair_currencies=pair_currencies,
-                              writer_admission=writer_admission)
+                              writer_admission=writer_admission,
+                              progress=progress)
         scheduler.unlocked_state_fn = app_state_health.gate(
             lambda: outage.state_from(app.conn_signal))
 
@@ -2135,6 +2143,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                    instance_lock=instance_lock, supervisor=supervisor,
                    improve_supervisor=improve_supervisor,
                    conn_supervisor=conn_supervisor, stop_event=stop_event,
+                   progress=progress,
                    health_latch=health_latch,
                    watchdog_heartbeat=watchdog_heartbeat,
                    fatal_reason=None, ingest=ingest, outage=outage,
@@ -2698,6 +2707,7 @@ def _scheduler_tick_body(app: App) -> None:
             if app.outage is not None:
                 ingest_result = _all_hard_keys_failed(app, exc)
             _report_tick_failure(app, now, "ingest_prepare_failed", exc)
+        _mark_progress(app)
     pending = []
     deferred: list = []
     tick_error: Exception | None = None
@@ -2721,6 +2731,7 @@ def _scheduler_tick_body(app: App) -> None:
                     if app.outage is not None:
                         ingest_result = _all_hard_keys_failed(app, exc)
                     _report_tick_failure(app, now, "ingest_commit_failed", exc)
+                _mark_progress(app)
                 try:
                     if app.outage is not None:
                         app.outage.observe(now, ingest_result)
@@ -2737,6 +2748,7 @@ def _scheduler_tick_body(app: App) -> None:
                 app.executor.notifier.send(text)
             except Exception:  # noqa: BLE001 — 通知失敗で tick/hook を止めない
                 _log.exception("deferred scheduler notification failed")
+            _mark_progress(app)
     if tick_error is not None:
         # tick が例外で抜けると遅延 callable は失われる。signal の接続修復を
         # 含む maintenance は core_lock 解放後にここで 1 回だけ実行する。
@@ -2744,6 +2756,13 @@ def _scheduler_tick_body(app: App) -> None:
         raise tick_error
     for hook in pending:
         hook()
+        _mark_progress(app)
+
+
+def _mark_progress(app: App) -> None:
+    progress = getattr(app, "progress", None)
+    if progress is not None:
+        progress.mark()
 
 
 def _sweep_improve_notices(app: App) -> None:
@@ -2866,14 +2885,48 @@ def _record_fatal(app: App, stop_event: threading.Event, reason: str) -> None:
     stop_event.set()
 
 
+_WATCHDOG_INTERVAL_SEC = 30.0
+_SCHEDULER_JOIN_TIMEOUT_SEC = 30.0
+#: scheduler の処理がこの秒数進まなければ固まったとみなす (下限)
+_SCHEDULER_STALL_LIMIT_SEC = 600.0
+#: 停滞を見つけてから process を必ず終わらせるまでの秒数。停止処理の通常の待ちより長い
+_STALL_EXIT_DEADLINE_SEC = 120.0
+
+
 def _default_dispatch_ceiling_sec(app: App) -> float:
     return mission_ceiling.watchdog_ceiling_sec(app.settings)
+
+
+def _scheduler_stall_limit_sec(settings) -> float:
+    """scheduler が進まないと判断する秒数。
+
+    1 段の上限が設定で伸びる処理 (plugin の呼び出し・tick 内の network) は、その
+    設定に合わせて閾値も伸ばす。
+    """
+    # plugin: 起動 30 秒 + 呼び出し・close の待ち 3 回分。余裕を足す
+    plugin = 180.0 + 3 * settings.plugin.sandbox_timeout_sec
+    network = 2 * (settings.worker.data_hook_timeout_sec
+                   + settings.datafeed.ingest_budget_sec)
+    return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network)
+
+
+def _arm_stall_exit() -> None:
+    """固まった thread や lock を main が待ち続けても、期限で非 0 終了させる。
+
+    C の thread が終了させるので、GIL を握ったまま固まっていても働く。stderr には
+    全 thread の stack が出る。
+    """
+    faulthandler.dump_traceback_later(_STALL_EXIT_DEADLINE_SEC, exit=True,
+                                      file=sys.__stderr__)
 
 
 def _watchdog_check(app: App, scheduler_thread_obj: threading.Thread,
                     stop_event: threading.Event, *,
                     heartbeat_grace_sec: float = 30.0,
-                    dispatch_ceiling_sec: float | None = None) -> None:
+                    dispatch_ceiling_sec: float | None = None,
+                    progress: SchedulerProgress | None = None,
+                    stall_limit_sec: float | None = None,
+                    on_stall: Callable[[], None] | None = None) -> None:
     # レビュー1周目 I-3 に伴う追加: **停止シーケンスが始まっていたら何も
     # 判定しない。** 停止中は main が supervisor を shutdown しスレッドが
     # 順に終了していくため、その終了を「死亡」と誤認して fatal をラッチ
@@ -2884,6 +2937,17 @@ def _watchdog_check(app: App, scheduler_thread_obj: threading.Thread,
         return
     if _thread_has_died(scheduler_thread_obj):
         _record_fatal(app, stop_event, "scheduler thread is dead")
+        return
+    idle = None if progress is None else progress.idle_sec()
+    limit = _SCHEDULER_STALL_LIMIT_SEC if stall_limit_sec is None else stall_limit_sec
+    if idle is not None and idle > limit:
+        # 記録や通知が固まっても終われるように、先に期限を仕掛ける
+        if on_stall is not None:
+            try:
+                on_stall()
+            except Exception:  # noqa: BLE001 — 期限を仕掛けられなくても停止へ進む
+                _log.exception("failed to arm stall exit deadline")
+        _record_fatal(app, stop_event, "scheduler thread is stalled")
         return
     if not app.supervisor.is_alive():
         _record_fatal(app, stop_event, "supervisor thread is dead")
@@ -3064,6 +3128,41 @@ STOPPING_NOTICE = ("停止しています (実行中の処理を片付けてい�
                    "待てないときは Ctrl-\\。後始末を飛ばします)")
 
 
+def _mark_run_started(app: App, root: Path) -> int | None:
+    """実行中の印を書く。異常終了の知らせを出すなら間の回数。失敗は起動を止めない。"""
+    try:
+        conn = connect(root / "data" / "agentic.db")
+        try:
+            return run_marker.mark_started(conn, app.clock.now())
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("service run marker not written: %s", safe_error_text(exc))
+        return None
+
+
+def _mark_run_clean(app: App, root: Path) -> None:
+    try:
+        conn = connect(root / "data" / "agentic.db")
+        try:
+            run_marker.mark_clean(conn, app.clock.now())
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("service run marker not cleared: %s", safe_error_text(exc))
+
+
+def _notify_resumed(app: App, suppressed: int) -> None:
+    extra = f" (前の知らせの後にも {suppressed} 回)" if suppressed else ""
+    text = f"[agentic-fx] 異常終了の後に再開しました{extra}。{ALERT_ASK_TEXT}"
+    try:
+        app.activity.write(Category.SYSTEM, "resumed_after_abnormal_exit",
+                           f"suppressed={suppressed}")
+        app.notifier.send(text)
+    except Exception:  # noqa: BLE001
+        _log.warning("resume notice failed")
+
+
 def run_service(root: Path, *, daemon: bool = False,
                _stop_event: threading.Event | None = None) -> int:
     """`_stop_event` はテスト用のシーム (fix round 1 F4)。省略時は内部で
@@ -3160,27 +3259,27 @@ def run_service(root: Path, *, daemon: bool = False,
                        "(UTC 日, プロセス内) "
                        "プロセス再起動で当日カウンタは 0 に戻る")
 
-    scheduler_busy = threading.Event()
-
     def scheduler_thread() -> None:
         last = 0.0
+        app.progress.bind()
         while not stop_event.is_set():
+            app.progress.mark()
             if time.monotonic() - last >= TICK_INTERVAL_SEC:
                 last = time.monotonic()
                 if stop_event.is_set():
                     break  # 停止フェーズ: 新しい tick を開始しない
-                scheduler_busy.set()
                 try:
                     _scheduler_tick_once(app)
                 except Exception:  # noqa: BLE001
                     _log.exception("tick failed")
                 finally:
-                    scheduler_busy.clear()
                     writer = getattr(app, "writer_admission", None)
                     if writer is not None:
                         writer.note_next_tick(last + TICK_INTERVAL_SEC)
+                app.progress.mark()
                 if not stop_event.is_set():
                     _sweep_improve_notices(app)
+                app.progress.mark()
                 if not stop_event.is_set():
                     try:
                         _check_watchdog_health(app, wd, stop_event)
@@ -3196,6 +3295,7 @@ def run_service(root: Path, *, daemon: bool = False,
     # `busy_since` 軸が構造的に到達不能になり `fatal_reason` がその経路で
     # 永久にラッチしない** (裁定 B の決め手)。
     dispatch_ceiling_sec = _default_dispatch_ceiling_sec(app)
+    stall_limit_sec = _scheduler_stall_limit_sec(settings)
 
     def watchdog_thread() -> None:
         # レビュー1周目 I-3: **チェックを待ちより先に行う。** 以前は
@@ -3205,11 +3305,15 @@ def run_service(root: Path, *, daemon: bool = False,
             app.watchdog_heartbeat = time.monotonic()
             try:
                 _watchdog_check(app, th, stop_event,
-                                dispatch_ceiling_sec=dispatch_ceiling_sec)
+                                dispatch_ceiling_sec=dispatch_ceiling_sec,
+                                progress=app.progress,
+                                stall_limit_sec=stall_limit_sec,
+                                on_stall=_arm_stall_exit)
             except Exception:  # noqa: BLE001 — スレッドを殺さない
                 _log.exception("watchdog tick failed")
-            stop_event.wait(30)
+            stop_event.wait(_WATCHDOG_INTERVAL_SEC)
 
+    resumed = _mark_run_started(app, root)
     app.supervisor.start()
     # **起動順に依存しない。** 監視側は `_thread_has_died` (ident で
     # 起動前/死亡後を区別) を使うため、どちらを先に起動しても
@@ -3222,6 +3326,9 @@ def run_service(root: Path, *, daemon: bool = False,
     wd = threading.Thread(target=watchdog_thread, daemon=True, name="watchdog")
     th.start()
     wd.start()
+    # 送信は最大 10 秒待つので、資金保護を起こした後に出す
+    if resumed is not None:
+        _notify_resumed(app, resumed)
     # 資金保護の scheduler と watchdog の後に起こす (worker の起動時補完は資金保護を
     # 待たせない)。起動時回復と schema の初期化は build_app で済んでいる。
     econ_thread: threading.Thread | None = None
@@ -3322,8 +3429,9 @@ def run_service(root: Path, *, daemon: bool = False,
         # _SANDBOX_DIAG_JOIN_TIMEOUT_SEC で打ち切る (daemon なので process 終了で片付く)
         diag_thread.join(timeout=_SANDBOX_DIAG_JOIN_TIMEOUT_SEC)
         isolation_thread.join(timeout=_SANDBOX_DIAG_JOIN_TIMEOUT_SEC)
-        th.join(timeout=30)
-        scheduler_still_busy = scheduler_busy.is_set() and th.is_alive()
+        th.join(timeout=_SCHEDULER_JOIN_TIMEOUT_SEC)
+        # tick の外 (通知の回収など) で固まっていても、接続は閉じない
+        scheduler_still_busy = th.is_alive()
         # 停止時の supervisor の join の上限は、`_default_dispatch_ceiling_sec`
         # (trade 1 回 + reflection 最大 3 件の連鎖を含む) から導出し、
         # watchdog の dispatch ceiling と **同じローカル変数を共有する**。join budget がそれより小さいと
@@ -3406,5 +3514,6 @@ def run_service(root: Path, *, daemon: bool = False,
                   econ_still_busy):
         print("警告: 停止タイムアウト。実行中の処理が残っている可能性があります。")
         return 1
+    _mark_run_clean(app, root)
     print("停止しました。")
     return 0

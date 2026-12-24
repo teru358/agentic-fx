@@ -22,6 +22,7 @@ from agentic_fx.setup.checks import cli_candidate
 from agentic_fx.setup.preflight import CheckReport
 
 UNIT_NAME = "afx.service"
+ALERT_UNIT_NAME = "afx-alert.service"
 _BASE_PATH = ("/usr/local/bin", "/usr/bin", "/bin")
 _LANG_RE = re.compile(r"[A-Za-z0-9_.@-]{1,64}")
 _JOURNAL_HINT = "journalctl --user -u afx.service -n 50 で理由を確認してください"
@@ -32,6 +33,9 @@ _TEMPLATE = """[Unit]
 Description=agentic-fx paper trader (daemon)
 After=network-online.target{bridge_after}
 Wants=network-online.target{bridge_wants}
+StartLimitIntervalSec=1800
+StartLimitBurst=20
+OnFailure=afx-alert.service
 
 [Service]
 Type=exec
@@ -45,6 +49,7 @@ TimeoutStopFailureMode=terminate
 TimeoutStopSec=630
 KillMode=control-group
 Restart=on-failure
+RestartMode=direct
 RestartSec=30
 RestartPreventExitStatus=75 76 78
 StandardOutput=journal
@@ -55,6 +60,19 @@ Environment=PATH={path}
 
 [Install]
 WantedBy=default.target
+"""
+
+
+# 再起動しない終了と開始の上限で afx.service が止まったときに 1 回走る
+_ALERT_TEMPLATE = """[Unit]
+Description=agentic-fx stop notification
+
+[Service]
+Type=oneshot
+ExecStart={python} -I {repo_root}/src/agentic_fx/alert.py {repo_root}
+TimeoutStartSec=90
+StandardOutput=journal
+StandardError=journal
 """
 
 
@@ -88,6 +106,10 @@ def render_unit(root: Path, python: Path, path_dirs: tuple[str, ...] | list[str]
         bridge_wants=" mt5-bridge.service" if bridge_unit_present else "",
         repo_root=str(root), python=str(python), lang=lang,
         path=":".join(path_dirs))
+
+
+def render_alert_unit(root: Path, python: Path) -> str:
+    return _ALERT_TEMPLATE.format(repo_root=str(root), python=str(python))
 
 
 def _backend_bins(settings: Any) -> list[str]:
@@ -165,17 +187,22 @@ def _utc_stamp() -> str:
 
 def _free_backup_name(target: Path, stamp: str) -> Path:
     """同じ名前の退避が既にあれば連番を足し、前の退避を上書きしない。"""
-    candidate = target.with_name(f"{UNIT_NAME}.bak-{stamp}")
+    candidate = target.with_name(f"{target.name}.bak-{stamp}")
     number = 1
     while candidate.exists():
         number += 1
-        candidate = target.with_name(f"{UNIT_NAME}.bak-{stamp}-{number}")
+        candidate = target.with_name(f"{target.name}.bak-{stamp}-{number}")
     return candidate
 
 
 def install_unit(unit_dir: Path, content: str, *, confirm: Callable[[str], bool],
                  run: Callable[..., Any] = subprocess.run,
-                 now: Callable[[], str] = _utc_stamp) -> InstallResult:
+                 now: Callable[[], str] = _utc_stamp,
+                 alert_content: str | None = None) -> InstallResult:
+    """afx.service を置く。`alert_content` があれば失敗時の知らせの unit も置く。
+
+    確認は afx.service の差分で尋ね、知らせの unit は afx.service と一緒に置く
+    (無いと `OnFailure=` の先が欠ける)。中身の違う古い物は退避する。"""
     target = Path(unit_dir) / UNIT_NAME
     backup: Path | None = None
     notes: tuple[str, ...] = ()
@@ -187,7 +214,12 @@ def install_unit(unit_dir: Path, content: str, *, confirm: Callable[[str], bool]
         return InstallResult("failed", target, None, "read_failed", _JOURNAL_HINT, notes)
     if existing is not None:
         if existing == content:
-            return _reload(target, None, notes, "unchanged", run)
+            problem = _place_alert(target.parent, alert_content, now)
+            if problem == "unchanged":
+                return _reload(target, None, notes, "unchanged", run)
+            if problem is not None:
+                return InstallResult("failed", target, None, problem, _JOURNAL_HINT, notes)
+            return _reload(target, None, notes, "installed", run)
         diff = "".join(difflib.unified_diff(
             existing.splitlines(keepends=True), content.splitlines(keepends=True),
             fromfile=f"{UNIT_NAME} (現在)", tofile=f"{UNIT_NAME} (新)"))
@@ -200,11 +232,39 @@ def install_unit(unit_dir: Path, content: str, *, confirm: Callable[[str], bool]
             atomic_write(backup, existing.encode("utf-8"), 0o644)
         except OSError:
             return InstallResult("failed", target, None, "backup_failed", _JOURNAL_HINT, notes)
+    problem = _place_alert(target.parent, alert_content, now)
+    if problem not in (None, "unchanged"):
+        return InstallResult("failed", target, backup, problem, _JOURNAL_HINT, notes)
     try:
         atomic_write(target, content.encode("utf-8"), 0o644)
     except OSError:
         return InstallResult("failed", target, backup, "write_failed", _JOURNAL_HINT, notes)
     return _reload(target, backup, notes, "installed", run)
+
+
+def _place_alert(unit_dir: Path, content: str | None, now: Callable[[], str]) -> str | None:
+    """知らせの unit を置く。書いたら None、置くものが無ければ "unchanged"、失敗は理由。"""
+    if content is None:
+        return "unchanged"
+    target = unit_dir / ALERT_UNIT_NAME
+    try:
+        existing = target.read_bytes()
+    except FileNotFoundError:
+        existing = None
+    except OSError:
+        return "read_failed"
+    if existing == content.encode("utf-8"):
+        return "unchanged"
+    if existing is not None:
+        try:
+            atomic_write(_free_backup_name(target, now()), existing, 0o644)
+        except OSError:
+            return "backup_failed"
+    try:
+        atomic_write(target, content.encode("utf-8"), 0o644)
+    except OSError:
+        return "write_failed"
+    return None
 
 
 def _reload(target: Path, backup: Path | None, notes: tuple[str, ...], state: str,
@@ -318,7 +378,8 @@ def place_unit(root: Path, settings: Any, *, unit_dir: Path, confirm: Callable[[
         return PlacementResult("no_systemd", "systemd_unavailable", MANUAL_START_GUIDE, report)
     content = render_unit(values.root, values.python, values.path_dirs, values.lang,
                           values.bridge_unit_present)
-    result = install_unit(unit_dir, content, confirm=confirm, run=run)
+    result = install_unit(unit_dir, content, confirm=confirm, run=run,
+                          alert_content=render_alert_unit(values.root, values.python))
     notes = result.notes
     if "nvm_path" in values.attributes:
         notes += ("node を更新したら afx init を再実行して unit を作り直してください",)

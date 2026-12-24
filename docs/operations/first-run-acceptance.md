@@ -696,7 +696,7 @@ unit (afx.service) を設置しました。
 
 - 段 8 で常駐を選ばないと、段 13 は unit 設置・linger・enable・起動を尋ねず「手動起動: `uv run afx`。常駐に切り替えるときは `afx init` を再実行してください。」で終えます。操作 API は手動起動でも有効です (確認記録 `setup.json` の `daemon` に常駐の選択が残り、再実行の既定値と途中再開が読みます)。手動起動では、操作は別の端末で `afx ctl` (操作 API が動いているとき)、終了は Ctrl-C です。
 - unit の設置前に、unit と同じ環境で `afx check` を走らせます。fatal があると unit を置きません (理由を表示)。warning だけ (LLM 未検証など) なら `afx check の warning (unit は置きます): <コード>` と表示して置きます。
-- 設置済みの unit と内容が違うと差分を表示して `この内容で unit を置きますか [y/N] ` を尋ね、旧 unit は `afx.service.bak-<時刻>` に退避します。同じなら「unit は設置済みです (内容は同じです)。」
+- 設置済みの unit と内容が違うと差分を表示して `この内容で unit を置きますか [y/N] ` を尋ね、旧 unit は `afx.service.bak-<時刻>` に退避します。同じなら「unit は設置済みです (内容は同じです)。」止まったときの知らせ用の `afx-alert.service` も同じ操作で置きます (中身の違う古い物は `afx-alert.service.bak-<時刻>` に退避します)。
 - web を選ぶと、web の質問 (port・自機のみ / LAN・自機のみのときの認証 (なし / Basic)・待受 address・アクセス制限・許可する IPv4 / CIDR・Basic 認証のユーザー名とパスワード) が `afx ops web enable` から端末に直接出ます。待受 address の問いには `この PC のどの IP アドレスで待ち受けるかを選んでください（他の PC はこのアドレスにアクセスします）。` の説明が付き、候補は `192.168.1.30 (enp6s0)` のように interface 名つきです。初期値は自機のみ (`127.0.0.1`) で認証はありません (自機のみでも `認証` で Basic を選べます。web の書込みを有効にするには Basic が要ります)。角括弧の中が空 Enter で採られる値です。LAN に出す場合の選択肢と注意は [操作 API と `afx ctl` の運用](ops-api-2026-10-09.md) の 10 節にあります。
 - **`afx init` を再実行したとき**: web が未設定、又は disable 済みで、設定が揃っていれば、候補の質問は出ず、要約 1 行 (`web: 待受 <bind>:<port> / 公開 <範囲> / 認証 none` 又は `web: 待受 <bind>:<port> / 公開 <範囲> / 認証 basic (<user>)`、stderr) と `この設定で有効化します。[1] このまま [2] 変更する` の 1 問だけが出ます (空回答は「このまま」)。「変更する」は全項目を既存値つきで尋ねます。有効化済みの web には何も尋ねません。
 - unit を置けない環境は次の 3 つに分かれます。いずれも unit は置かずに進みます (`su` は使いません)。
@@ -886,7 +886,7 @@ Claude CLI を PATH から外した状態 (`bin_not_found`)、またはログイ
 
 | 項目 | 期待 |
 |---|---|
-| 1. 実効の unit | 設置した本文と一致。`Type=exec`、`NotifyAccess=none`、`KillMode=control-group`、`DelegateControllers` に `pids` と `memory`、`MainPID` が `python main.py --daemon`、`TimeoutStopUSec=10min 30s`、`RestartPreventExitStatus=75 76 78` |
+| 1. 実効の unit | 設置した本文と一致。`Type=exec`、`NotifyAccess=none`、`KillMode=control-group`、`DelegateControllers` に `pids` と `memory`、`MainPID` が `python main.py --daemon`、`TimeoutStopUSec=10min 30s`、`RestartPreventExitStatus=75 76 78`、`RestartMode=direct`、`StartLimitIntervalUSec=30min`、`StartLimitBurst=20`、`OnFailure=afx-alert.service` |
 | 2. cgroup の形 | afx が unit root から `supervisor/` へ自己移動した位置にあり、mission ごとの cgroup が作られる |
 | 3. linger とログアウト後の存続 | `Linger=yes` なら存続。`no` ならログアウトで止まり、ウィザードが案内を出していたこと |
 | 4. 今回の起動の journal | 今回の起動の admission 行が読め、前回の起動の行と区別できる。`admitted=yes`。field が契約と違えば契約の field 名を直す |
@@ -901,7 +901,8 @@ Claude CLI を PATH から外した状態 (`bin_not_found`)、またはログイ
 
 ```
 systemctl --user cat afx.service
-systemctl --user show afx.service -p Type -p NotifyAccess -p KillMode -p DelegateControllers -p MainPID -p TimeoutStopUSec -p SendSIGKILL -p FinalKillSignal -p TimeoutStopFailureMode -p RestartPreventExitStatus -p Restart -p RestartUSec
+systemctl --user show afx.service -p Type -p NotifyAccess -p KillMode -p DelegateControllers -p MainPID -p TimeoutStopUSec -p SendSIGKILL -p FinalKillSignal -p TimeoutStopFailureMode -p RestartPreventExitStatus -p Restart -p RestartUSec -p RestartMode -p StartLimitIntervalUSec -p StartLimitBurst -p OnFailure
+systemctl --user cat afx-alert.service
 ps -o args= -p "$(systemctl --user show afx.service -p MainPID --value)"
 ```
 

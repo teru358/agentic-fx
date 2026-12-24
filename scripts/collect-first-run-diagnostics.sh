@@ -123,12 +123,13 @@ capture_state() {
 
 note() { printf '%s\n\n' "$2" >> "$work/$1.txt"; }
 
-unit_props='-p Type -p NotifyAccess -p KillMode -p DelegateControllers -p MainPID -p TimeoutStopUSec -p SendSIGKILL -p FinalKillSignal -p TimeoutStopFailureMode -p RestartPreventExitStatus -p Restart -p RestartUSec -p ControlGroup'
+unit_props='-p Type -p NotifyAccess -p KillMode -p DelegateControllers -p MainPID -p TimeoutStopUSec -p SendSIGKILL -p FinalKillSignal -p TimeoutStopFailureMode -p RestartPreventExitStatus -p Restart -p RestartUSec -p RestartMode -p StartLimitIntervalUSec -p StartLimitBurst -p OnFailure -p ControlGroup'
 
 # ---- 01 実効の unit
 capture 01-effective-unit systemctl --user cat afx.service
 # shellcheck disable=SC2086
 capture 01-effective-unit systemctl --user show afx.service $unit_props
+capture 01-effective-unit systemctl --user cat afx-alert.service
 
 # ---- 02 cgroup の形
 cgroup_shape() {

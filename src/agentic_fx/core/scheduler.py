@@ -7,6 +7,7 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -64,6 +65,32 @@ _LATE_CLOSE = timedelta(minutes=2)
 TICK_INTERVAL_SEC = 60
 
 
+class SchedulerProgress:
+    """scheduler thread が最後に処理を進めた時刻 (単調時計)。
+
+    市場の値ではなく処理の進みを数えるので、閉場中も止まらない。同じ処理は別の
+    thread でも走る (日次 report など) ので、`bind` した thread の記録だけを受ける。
+    """
+
+    def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
+        self._monotonic = monotonic
+        self._owner: int | None = None
+        self._at: float | None = None
+
+    def bind(self) -> None:
+        self._owner = threading.get_ident()
+        self._at = self._monotonic()
+
+    def mark(self) -> None:
+        if threading.get_ident() == self._owner:
+            self._at = self._monotonic()
+
+    def idle_sec(self) -> float | None:
+        """最後の記録からの秒数。`bind` の前は None。"""
+        at = self._at
+        return None if at is None else self._monotonic() - at
+
+
 class _FlagHold:
     """書込み要求フラグを途中で下ろせるようにする覆い。`down` は何度呼んでもよい。"""
 
@@ -117,6 +144,7 @@ class Scheduler:
                  state_fn: Callable[[], str] = _always_ready,
                  econ_window: WindowSettings | None = None,
                  pair_currencies: Mapping[str, tuple[str, str]] | None = None,
+                 progress: SchedulerProgress | None = None,
                  writer_admission: WriterAdmission | None = None,
                  paper_dd_health: PaperDDHealth | None = None,
                  app_state_health: AppStateHealth | None = None) -> None:
@@ -132,6 +160,8 @@ class Scheduler:
             raise ValueError(
                 "Scheduler と Executor の paper_dd_health は同一インスタンス")
         self.paper_dd_health = paper_dd_health
+        # 処理の 1 段が終わるたびに呼ぶ。停滞の見張りが読む。
+        self._progress = (lambda: None) if progress is None else progress.mark
         # 渡されたときだけ、tick ごとに状態ファイルを読めているか観測する。
         # 渡さない構成 (replay・既存 test) は state を読まない。
         self.app_state_health = app_state_health
@@ -1089,8 +1119,10 @@ class Scheduler:
         """
         try:
             fn()
+            self._progress()
             return True
         except Exception as e:  # noqa: BLE001 — 資金保護を止めない (fail-open)
+            self._progress()
             text = safe_error_text(e)
             _log.warning("%s cycle failed: %s", kind, text)
             # fix round 1 F5 (codex): activity.write 自体が故障 (ディスク
@@ -1369,6 +1401,7 @@ class Scheduler:
         stale = False
         cycle_rate = self.executor.cycle_rate_fn(now)
         for row in orders.list_by_status(self.conn, S.OPEN):
+            self._progress()
             bar = self.bars_fn(row["pair"])
             if bar is None or now - bar.ts > self.bar_freshness:
                 stale = True
@@ -1421,6 +1454,7 @@ class Scheduler:
         }
         for row in orders.list_by_status(self.conn, S.SUBMIT_UNKNOWN,
                                          S.CANCEL_UNKNOWN, S.CLOSE_UNKNOWN):
+            self._progress()
             # 修正ラウンド 2: scheduler が直接呼ぶ broker.reconcile が例外を
             # 投げても、その注文だけスキップして次の注文の処理・tick 全体は
             # 継続する (executor 側は codex 2 で保護済みだが、scheduler が
@@ -1474,6 +1508,7 @@ class Scheduler:
             return    # 片付かない書込みが残る接続では、決済の再試行を始めない
         for row in orders.list_by_status(self.conn, S.CLOSING):
             self._retry_close(row, now)
+            self._progress()
 
     def _retry_price(self, row: dict) -> float:
         """決済の開始と同時に保存した価格。旧い記録に無ければ、いまの気配。"""
@@ -2068,6 +2103,7 @@ class Scheduler:
         if not protected:
             self.executor.protection_behind = True
             self._bars_unapplied = True
+        self._progress()
         return protected
 
     def _apply_protection(self, row: dict, now: datetime) -> bool:
@@ -2143,6 +2179,7 @@ class Scheduler:
                                     f"#{row['id']} {row['pair']}: {text} "
                                     "— 次 tick 再試行", ref_id=str(row["id"]))
                 _log.warning("limit fill failed #%s: %s", row["id"], text)
+            self._progress()
             if self._residual():
                 return
 

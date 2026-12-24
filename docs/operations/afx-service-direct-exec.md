@@ -17,4 +17,28 @@ afx ctl status
 
 起動ガードは、ops の有効化が途中なら rc 75、初期設定の確定途中なら rc 76 でサービスを停止します。marker を残した操作を同じ入口から再実行して収束させてください。
 
+## 止まったときの知らせ
+
+`afx init` は `afx.service` と一緒に `~/.config/systemd/user/afx-alert.service` を置きます。
+
+- 異常終了は `RestartMode=direct` で自動的に再起動し、途中では知らせません。再起動しない終了 (75・76・78) と、30 分に 20 回を超えて起動を繰り返して止まったときだけ、`OnFailure=` が Discord の webhook へ 1 行送ります。`systemctl --user stop` では送りません。
+- 送り先は daemon の通知と同じで、`config/settings.yaml` の `discord.enabled` と `DISCORD_WEBHOOK_URL` (環境変数、無ければ `.env`) です。結果は `journalctl --user -u afx-alert` に固定語 (`sent` / `send_failed` / `webhook_disabled` / `webhook_not_set` / `config_unreadable`) で残ります。
+- scheduler の処理が 10 分以上進まないと、daemon は自分で異常終了して再起動します。異常終了の後の起動では「異常終了の後に再開しました」と通知します (1 時間に 1 回まで)。
+- 起動の回数が上限に達した後に手で起動するには、先に `systemctl --user reset-failed afx` を実行します。
+- webhook へ送れないときと、機械の電源断は知らせられません。
+
+## 設置済みの unit の更新
+
+以前の版で設置した unit には知らせの設定がありません。更新は次の手順です。
+
+```bash
+systemctl --user stop afx
+uv run afx init        # afx.service の差分が出たら y。旧 unit は afx.service.bak-<時刻> に退避されます
+systemctl --user start afx
+systemctl --user show afx.service -p OnFailure -p RestartMode -p StartLimitIntervalUSec -p StartLimitBurst
+systemctl --user cat afx-alert.service
+```
+
+`RestartMode=` は systemd 254 以降で有効です。古い版はこの行を無視します。
+
 停止または再設置するときは `systemctl --user stop afx` の後に `afx init` を再実行します。初回設定を作り直すには `scripts/first-run-reset.sh` を使います。

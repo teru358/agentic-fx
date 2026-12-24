@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from datetime import datetime, timezone
+from typing import Callable
 
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.core.contracts import Clock
@@ -42,6 +43,8 @@ class NewsCollector:
         self.activity = activity
         self.clock = clock
         self.timeout_sec = timeout_sec
+        # 源 1 つの処理に入るたびに呼ぶ (停滞の見張り用)。源の数は利用者が増やせる。
+        self.progress: Callable[[], None] = lambda: None
         self._skip_reported: dict[str, datetime] = {}
         # 書込に失敗した源の (新しい記録, 取得前に読んだ DB の原文)。DB の原文が
         # 組の原文と文字列として一致する間だけ、現在の記録として使う。
@@ -57,6 +60,7 @@ class NewsCollector:
         now = self.clock.now()
         total = 0
         for src in news_sources.list_enabled(self.conn):
+            self.progress()
             name = src["name"]
             key = fetch_attempts.news_source_key(name)
             gate = self._gate(name, key, now)
