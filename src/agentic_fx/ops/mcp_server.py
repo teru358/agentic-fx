@@ -1,4 +1,5 @@
-"""``afx mcp``: 運用 API を読むだけの stdio MCP server。
+"""``afx mcp``: 運用 API を読む stdio MCP server。書くのは ``afx_confirm`` の承認と却下だけで、
+確認画面で利用者が選んだときに限る。
 
 supervisor の鍵と ``ApiClient`` だけを使い、DB・設定・``plugins/`` は自分では開かない。
 道具の失敗は固定の文を道具の応答にして返し、server は終わらない。stdout には
@@ -8,19 +9,26 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import secrets
+import select
 import signal
 import sys
+import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, TextIO
+
+import jsonschema
 
 from agentic_fx.loops import approval_facts
 from agentic_fx.plugin import loader
 from agentic_fx.tools.mcp_shim import _SUPPORTED_PROTOCOL_VERSIONS, McpShimDispatcher
 from agentic_fx.tools.registry import ToolDef, ToolRegistry
 
-from . import keys, redactor
+from . import keys, mcp_confirm, redactor
 from .client import MESSAGES, ApiClient, ClientError
 from .contracts import Principal
 
@@ -32,6 +40,11 @@ _MAX_ID_CHARS = 128
 _log = logging.getLogger(__name__)
 
 UNKNOWN = "不明"
+CONFIRM_TOOL = "afx_confirm"
+CONFIRM_BUSY = "確認の途中です。確認画面が終わってから呼び直してください"
+_CONFIRM_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["id"],
+    "properties": {"id": {"type": "integer", "minimum": 1, "maximum": 2 ** 63 - 1}}}
 NO_WARNINGS_FIELD = "警告の欄が無い"
 
 # 失敗の固定文: (何が起きているか, 次にすること)
@@ -63,7 +76,7 @@ _TRUSTED_APPROVAL_KEYS = frozenset({
     "id", "kind", "status", "decided_by", "decided_at", "expires_at", "warnings",
     "gate_warnings", "gate_lines", "gate_unreadable", "similar_to", "scale_columns",
     "quality_matches", "quality_matches_omitted", "candidate_origin", "reevaluation",
-    "deploy_phase", "evaluated_until", "in_sample", "holdout", "baseline",
+    "deploy_phase", "evaluated_until", "in_sample", "holdout", "baseline", "rejudge_findings",
     "baseline_hash_warning", "base_check", "display_timezone",
 })
 _DROPPED_APPROVAL_KEYS = frozenset({"payload_sha256", "asserted_actor"})
@@ -197,6 +210,14 @@ def fit(payload: dict, lists: tuple[str, ...], narrow: str,
 
 # ------------------------------------------------------------ API
 
+def _client(root: Path) -> ApiClient:
+    try:
+        keys.read_token(keys.key_dir(root), Principal.SUPERVISOR)
+    except (keys.KeySetError, OSError, ValueError):
+        raise _Failed("no_key") from None
+    return ApiClient(root, Principal.SUPERVISOR)
+
+
 class Reader:
     """supervisor の鍵で運用 API を読む。失敗は固定の理由語にする。"""
 
@@ -204,12 +225,9 @@ class Reader:
         self._root = Path(root)
 
     def get(self, path: str, params: dict | None = None) -> dict:
+        client = _client(self._root)
         try:
-            keys.read_token(keys.key_dir(self._root), Principal.SUPERVISOR)
-        except (keys.KeySetError, OSError, ValueError):
-            raise _Failed("no_key") from None
-        try:
-            reply = ApiClient(self._root, Principal.SUPERVISOR).request(
+            reply = client.request(
                 "GET", path, params=params)
         except ClientError as err:
             # client の文面は socket や鍵の場所を含むので、理由語に置き換える
@@ -224,6 +242,11 @@ class Reader:
                 raise _Failed("not_found")
             raise _Failed("request_failed", code)
         return reply.data
+
+    def decide(self, kind: str, approval_id: int, digest: str,
+               name: str) -> tuple[bool | None, str]:
+        """承認か却下を送る。書く口はこの 2 つだけ。"""
+        return mcp_confirm.send_decision(_client(self._root), kind, approval_id, digest, name)
 
 
 def _failure(exc: _Failed) -> dict:
@@ -252,7 +275,7 @@ def _now() -> str:
 def build_registry(reader: Reader) -> ToolRegistry:
     def health(hours: int = 24) -> dict:
         data = clean(_supervise(reader, "/v1/supervise/health", {"hours": hours}))
-        return fit(data, ("anomalies.items", "current_faults"),
+        return fit(data, ("anomalies.items", "current_faults", "recent_decisions.items"),
                    "afx_health の hours を小さくしてください")
 
     def positions(pair: str | None = None) -> dict:
@@ -295,7 +318,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
 
     registry = ToolRegistry()
     registry.register_all([
-        ToolDef("afx_health", "afx の稼働・データ・口座記録・直近の取引判断・今の障害・時間内の異常の集計",
+        ToolDef("afx_health",
+                "afx の稼働・データ・口座記録・直近の取引判断・今の障害・時間内の異常の集計・直近の決定",
                 schema(hours={"type": "integer", "minimum": 1, "maximum": 168}), guarded(health)),
         ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP と保護の進み具合",
                 schema(pair={"type": "string", "maxLength": 16}), guarded(positions)),
@@ -305,6 +329,11 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "引数なしは承認待ちの一覧、id を指定すると 1 件の材料 (読むだけ。決定はできない)",
                 schema(id={"type": "integer", "minimum": 1, "maximum": 2 ** 63 - 1}),
                 guarded(approvals)),
+        # 呼出しは serve が受ける (答えを待つ間、共通の処理の lock を持たないため)
+        ToolDef(CONFIRM_TOOL,
+                "承認待ち 1 件を確認画面に出し、利用者が選んだ承認か却下を送る。"
+                "利用者が自分で決めると言ったときだけ呼ぶ。答えを渡す引数は無い",
+                _CONFIRM_SCHEMA, lambda **_arguments: None),
     ])
     return registry
 
@@ -315,8 +344,37 @@ def _error(rpc_id: object, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": code, "message": message}}
 
 
-def handle(line: bytes, dispatcher: McpShimDispatcher) -> dict | None:
-    """要求 1 行の応答。通知と、こちらへの応答には None。"""
+class _Client:
+    """``initialize`` で相手が名乗った内容。"""
+
+    elicits = False
+    wide = False
+
+    def read(self, params: dict) -> None:
+        capabilities = params.get("capabilities")
+        elicitation = capabilities.get("elicitation") if isinstance(capabilities, dict) else None
+        # 旧い版は空の object、新しい版は対応する方式を列挙する
+        self.elicits = isinstance(elicitation, dict) and (
+            not elicitation or "form" in elicitation)
+        info = params.get("clientInfo")
+        self.wide = isinstance(info, dict) and info.get("name") == mcp_confirm.WIDE_CLIENT
+
+
+@dataclass(frozen=True)
+class _ConfirmCall:
+    rpc_id: object
+    arguments: object
+
+
+def _tool_result(rpc_id: object, payload: dict) -> dict:
+    text = json.dumps(payload, ensure_ascii=False, default=str)
+    return {"jsonrpc": "2.0", "id": rpc_id,
+            "result": {"content": [{"type": "text", "text": text}]}}
+
+
+def handle(line: bytes, dispatcher: McpShimDispatcher, client: _Client | None = None, *,
+           busy: bool = False) -> dict | _ConfirmCall | None:
+    """要求 1 行の応答。通知と、こちらへの応答には None。``busy`` は確認の途中。"""
     try:
         request = json.loads(line.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -347,38 +405,208 @@ def handle(line: bytes, dispatcher: McpShimDispatcher) -> dict | None:
             # 知らない版には、こちらが対応する最新の版を返して相手に選ばせる
             request = {**request, "params": {**params,
                                              "protocolVersion": _SUPPORTED_PROTOCOL_VERSIONS[-1]}}
+    if method == "tools/call":
+        if busy:
+            return _tool_result(rpc_id, {"sent": False, "message": CONFIRM_BUSY})
+        if (params or {}).get("name") == CONFIRM_TOOL:
+            return _ConfirmCall(rpc_id, params.get("arguments") or {})
     answers: list[dict] = []
     try:
         dispatcher.respond(request, answers.append)
     except Exception:  # noqa: BLE001 - 1 件の失敗で server を落とさない
         _log.warning("mcp request failed", exc_info=True)
         return _error(rpc_id, -32603, "internal error")
+    if method == "initialize" and client is not None and "result" in answers[0]:
+        client.read(params or {})
     return answers[0]
 
 
-def serve(root: Path, stdin: BinaryIO, stdout: TextIO) -> None:
-    registry = build_registry(Reader(root))
-    dispatcher = McpShimDispatcher(registry=registry, allowed=registry.names())
-    while True:
-        line = stdin.readline(MAX_REQUEST_BYTES + 1)
-        if not line:
-            return
-        if len(line) > MAX_REQUEST_BYTES and not line.endswith(b"\n"):
-            while line and not line.endswith(b"\n"):
-                line = stdin.readline(MAX_REQUEST_BYTES)
-            response: dict | None = _error(None, -32600, "request too large")
-        elif not line.strip():
-            continue
+class _Lines:
+    """1 つの受信バッファで読む行の列。待ち時間は行の途中でも守る。"""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream = stream
+        try:
+            self._fd: int | None = stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            self._fd = None
+        self._buffer = bytearray()
+        self._discarding = self._eof = False
+
+    def next(self, timeout: float | None) -> tuple[str, bytes]:
+        """("line"・"too_large"・"eof"・"timeout", 行)。``timeout`` が 0 なら今読める分だけ。"""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            end = self._buffer.find(b"\n")
+            if end >= 0:
+                line = bytes(self._buffer[:end + 1])
+                del self._buffer[:end + 1]
+                return self._complete(line, len(line) > MAX_REQUEST_BYTES + 1)
+            if len(self._buffer) > MAX_REQUEST_BYTES:
+                self._discarding = True
+                self._buffer.clear()
+            if self._eof:
+                if self._buffer or self._discarding:
+                    line = bytes(self._buffer)
+                    self._buffer.clear()
+                    return self._complete(line, False)
+                return "eof", b""
+            if not self._fill(deadline):
+                return "timeout", b""
+
+    def _complete(self, line: bytes, too_large: bool) -> tuple[str, bytes]:
+        if self._discarding or too_large:
+            self._discarding = False
+            return "too_large", b""
+        return "line", line
+
+    def _fill(self, deadline: float | None) -> bool:
+        if self._fd is None:
+            chunk = self._stream.read(65536)
         else:
-            response = handle(line, dispatcher)
-        if response is None:
-            continue
-        text = json.dumps(response, ensure_ascii=False)
+            if deadline is not None:
+                # select は fd が大きいと使えないので poll で待つ
+                poller = select.poll()
+                poller.register(self._fd, select.POLLIN)
+                if not poller.poll(max(0.0, deadline - time.monotonic()) * 1000):
+                    return False
+            chunk = os.read(self._fd, 65536)
+        if chunk:
+            self._buffer += chunk
+        else:
+            self._eof = True
+        return True
+
+
+class _Session:
+    def __init__(self, root: Path, stdin: BinaryIO, stdout: TextIO) -> None:
+        self._reader = Reader(root)
+        registry = build_registry(self._reader)
+        self._dispatcher = McpShimDispatcher(registry=registry, allowed=registry.names())
+        self._lines = _Lines(stdin)
+        self._stdout = stdout
+        self._client = _Client()
+        self._calling: object = None
+        self._cancelled = self._closed = False
+
+    def run(self) -> None:
+        while True:
+            state, line = self._lines.next(None)
+            if state == "eof":
+                return
+            response = self._answer(state, line, busy=False)
+            if isinstance(response, _ConfirmCall):
+                response = self._confirm(response)
+            self._write(response)
+
+    def _answer(self, state: str, line: bytes, *, busy: bool):
+        if state == "too_large":
+            return _error(None, -32600, "request too large")
+        if not line.strip():
+            return None
+        return handle(line, self._dispatcher, self._client, busy=busy)
+
+    def _write(self, message: dict | None) -> None:
+        if message is None:
+            return
+        text = json.dumps(message, ensure_ascii=False)
         if len(text.encode("utf-8", "replace")) > MAX_RESPONSE_BYTES:
-            text = json.dumps(_error(response.get("id"), -32603, "response too large"))
+            text = json.dumps(_error(message.get("id"), -32603, "response too large"))
         # 孤立した surrogate は書けないので置き換える
-        stdout.write(text.encode("utf-8", "replace").decode("utf-8") + "\n")
-        stdout.flush()
+        self._stdout.write(text.encode("utf-8", "replace").decode("utf-8") + "\n")
+        self._stdout.flush()
+
+    # ---- 確認の途中
+
+    def _confirm(self, call: _ConfirmCall) -> dict:
+        try:
+            jsonschema.validate(call.arguments, _CONFIRM_SCHEMA)
+        except jsonschema.ValidationError:
+            return _tool_result(call.rpc_id, {"error": "invalid arguments"})
+        approval_id = int(call.arguments["id"])
+        self._calling, self._cancelled = call.rpc_id, False
+        try:
+            result = mcp_confirm.confirm(
+                approval_id, read=lambda: self._reader.get(f"/v1/approvals/{approval_id}"),
+                decide=self._reader.decide, channel=self)
+        except _Failed as exc:
+            result = {**_failure(exc), "sent": False, "note": mcp_confirm.NOT_SENT}
+        except BrokenPipeError:
+            raise
+        except Exception:  # noqa: BLE001 - 送信の後の失敗は confirm の中で受ける
+            _log.warning("mcp confirm failed", exc_info=True)
+            result = {**_failure(_Failed("request_failed")), "sent": False,
+                      "note": mcp_confirm.NOT_SENT}
+        return _tool_result(call.rpc_id, {"fetched_at": _now(), **result})
+
+    @property
+    def elicits(self) -> bool:
+        return self._client.elicits
+
+    @property
+    def wide(self) -> bool:
+        return self._client.wide
+
+    def ask(self, message: str, schema: dict, deadline: float) -> tuple[str, object]:
+        """質問を 1 つ出して答えを待つ。("answer"・"cancelled"・"eof"・"timeout", result)。"""
+        question_id = "afx-confirm-" + secrets.token_hex(8)
+        self._write({"jsonrpc": "2.0", "id": question_id, "method": "elicitation/create",
+                     "params": {"message": message, "requestedSchema": schema}})
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "timeout", None
+            state, line = self._lines.next(remaining)
+            reply = self._during(state, line, question_id)
+            if self._cancelled:
+                return "cancelled", None
+            if self._closed:
+                return "eof", None
+            if reply is not None:
+                if time.monotonic() >= deadline:
+                    return "timeout", None
+                return "answer", reply.get("result")
+
+    def interrupted(self) -> bool:
+        """届いている行を読み切り、取消しか切断があったかを返す。"""
+        for _ in range(1000):
+            state, line = self._lines.next(0)
+            if state == "timeout":
+                break
+            self._during(state, line, None)
+            if self._closed:
+                break
+        return self._cancelled or self._closed
+
+    def _during(self, state: str, line: bytes, question_id: str | None) -> dict | None:
+        """確認の途中に届いた 1 件を処理する。出した質問への応答だけを返す。"""
+        if state == "eof":
+            self._closed = True
+            return None
+        if state == "timeout":
+            return None
+        try:
+            message = json.loads(line.decode("utf-8")) if state == "line" else None
+        except (ValueError, RecursionError):
+            message = None
+        if isinstance(message, dict):
+            method = message.get("method")
+            if method is None and ("result" in message or "error" in message):
+                return message if (question_id is not None
+                                   and message.get("id") == question_id) else None
+            if method == "notifications/cancelled" and "id" not in message:
+                params = message.get("params")
+                target = params.get("requestId") if isinstance(params, dict) else None
+                # 1 と "1" と true は別の番号
+                if type(target) is type(self._calling) and target == self._calling:
+                    self._cancelled = True
+                return None
+        self._write(self._answer(state, line, busy=True))
+        return None
+
+
+def serve(root: Path, stdin: BinaryIO, stdout: TextIO) -> None:
+    _Session(root, stdin, stdout).run()
 
 
 def main(root: Path) -> int:
