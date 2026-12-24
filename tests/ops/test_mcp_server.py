@@ -323,7 +323,7 @@ def test_secrets_in_names_and_identifiers_are_redacted(tmp_path, api_data, secre
 
 
 def test_names_are_exempt_only_from_the_entropy_check(tmp_path, api_data):
-    name = "usdjpy_q7x2m9k4z1w8r5t3y6u0p4s7d1f9g2h5"
+    name = "usdjpy_" + "q7x2m9k4z1w8r5t3y6u0" + "p4s7d1f9g2h5"
     api_data["/v1/approvals/3"] = {**DETAIL, "change": {"name": name}, "gate_lines": [name]}
     result = _call(tmp_path, "afx_approvals", {"id": 3})
     assert result["name"] == name and name not in result["gate_lines"][0]

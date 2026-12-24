@@ -409,7 +409,10 @@ def test_strategies_with_real_forward_section(ops_env):
     ("snapshot_out_of_order", True), ("reference_stale", True),
     ("plugin_deploy_op_needs_retry", True), ("plugin_deploy_op_foreign", True),
     ("reevaluation_unevaluable", True), ("paper_dd_cumulative_cut_warning", True),
-    ("close_pnl_rate_degraded", True),
+    ("close_pnl_rate_degraded", True), ("time_rule_cutover_refused", True),
+    ("origin_rejected", True), ("mission_rejected", True), ("bless_floor_warning", True),
+    ("signal_abandoned_invalid_timeframe", True), ("staging_drop_skipped", True),
+    ("quality_row_skipped", True), ("limit_fill_skipped", False),
     ("gate_rejected", False), ("order_opened", False), ("service_started", False),
 ])
 def test_which_events_count_as_anomalies(ops_env, event, counted):

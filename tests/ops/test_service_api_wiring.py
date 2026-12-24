@@ -669,6 +669,8 @@ def test_supervise_health_reads_the_real_status_material(tmp_path):
         status = app.ops.status(Principal.SUPERVISOR)
         assert (data["account"]["balance"], data["account"]["equity"]) == (1000.0, 900.0)
         assert data["account"]["freshness"] == "fresh"
+        # 実 provider の形では、在るはずの欄がすべて揃う
+        assert "不明" not in json.dumps(data, ensure_ascii=False)
         assert data["account"]["account_record"]["state"] == (
             status["paper_dd"]["account_record"]["state"])
         assert data["account"]["kill_switch"]["record_only"] is True
