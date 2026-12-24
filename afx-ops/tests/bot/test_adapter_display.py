@@ -1335,21 +1335,46 @@ def test_an_outdated_card_does_not_disturb_a_decision_under_way(harness, state):
     assert adapter.gate.state.record(7) == before
 
 
-def test_one_post_keeps_one_nonce_so_a_late_arrival_is_not_a_second_card(harness):
+def test_a_late_arrival_of_an_abandoned_repost_cannot_decide(harness):
+    """期限で打ち切った 1 回目が送り直しの後に届いても、record が指さないカードは操作できない。"""
     adapter, channel, _ = harness(_record(repost_generation=2))
-    record = adapter.gate.state.record(7)
-    detail = adapter.client.approval(7)
+    adapter.gate.allowlist_user_ids = (12345678901234569,)
+    late_views: list[object] = []
+    real_send = channel.send
 
-    async def send(current):
-        await adapter._send_approval(current, adapter_module._post_effect(current, detail))
+    async def send(content=None, **kwargs):
+        if not late_views:
+            late_views.append(kwargs["view"])
+            await asyncio.sleep(3600)
+        return await real_send(content, **kwargs)
+    channel.send = send
+    adapter._response_deadline = 0.01
+    replies: list[str] = []
+
+    async def respond(interaction, result) -> None:
+        replies.append(result.text)
+    adapter._respond = respond
+
+    async def defer(**_kwargs) -> None:
+        return None
 
     async def go():
-        await send(record)
-        await send(record)
-        await send(replace(record, repost_generation=3))
-        await send(replace(record, payload_sha256=OTHER_DIGEST))
+        assert await adapter._repost(adapter.gate.state.record(7)) is False
+        adapter._response_deadline = 5.0
+        assert await adapter._repost(adapter.gate.state.record(7)) is True
+        button = late_views[0].children[0]
+        late = _shown(DIGEST, 2)
+        late.id = 777
+        click = SimpleNamespace(message=late, data={"custom_id": button.custom_id},
+                                user=SimpleNamespace(id=12345678901234569), guild_id=GUILD,
+                                channel_id=CHANNEL, response=SimpleNamespace(defer=defer))
+        await button.callback(click)
+        current = _shown(DIGEST, 2)
+        current.id = 901
+        click.message = current
+        await adapter._routes[901].view.children[0].callback(click)
 
     asyncio.run(go())
-    first, again, newer, other = [sent["nonce"] for sent in channel.sent]
-    assert first == again and len({first, newer, other}) == 3
-    assert all(0 < len(nonce) <= 25 for nonce in (first, newer, other))
+    assert replies == ["This confirmation is no longer valid.", "Confirm this decision."]
+    record = adapter.gate.state.record(7)
+    assert (record.message_id, record.state) == (901, "claimed")
