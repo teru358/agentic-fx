@@ -171,21 +171,12 @@ def c_rows() -> list[dict]:
     return rows
 
 
-def w_expected(bind: str, auth: str) -> str | None:
-    """書込み (`write = true`) の W1〜W3。allow・interface・secret の検査より先に判定する。"""
-    if auth == "none":
-        return "write_requires_auth"                                     # W1
-    if bind != "loopback":
-        return "write_requires_loopback"                                 # W2
-    return None                                                          # W3
-
-
 def w_rows() -> list[dict]:
-    """`write = true` の bind × auth。secret は auth に合わせる (basic は安全な password)。"""
+    """`write = true` の bind × auth。どの組も設定を読む段で止まる (allow・interface・secret は見ない)。"""
     rows = []
     for bind, auth in itertools.product(BINDS, AUTHS):
         text = _c_text(bind, "omitted" if bind == "loopback" else "limited", auth)
-        rows.append(_row(f"W-{bind}-{auth}", "W", w_expected(bind, auth),
+        rows.append(_row(f"W-{bind}-{auth}", "W", "write_removed",
                          text=text + "write = true\n", bind=bind, allow="limited", auth=auth,
                          secret="safe" if auth == "basic" else "none", afx_ops_only=True,
                          interfaces="na"))

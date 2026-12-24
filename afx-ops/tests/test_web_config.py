@@ -270,10 +270,21 @@ def test_the_user_is_validated_even_when_auth_is_none(monkeypatch, tmp_path):
 
 # --- write ---------------------------------------------------------------------------------
 
-@pytest.mark.parametrize(("extra", "expected"), [
-    ("", False), ("write = false\n", False), ("write = true\n", True)])
-def test_write_defaults_to_false_and_reads_a_boolean(monkeypatch, tmp_path, extra, expected):
-    assert _read(monkeypatch, tmp_path, "port = 8080\n" + extra).write is expected
+@pytest.mark.parametrize("extra", ["", "write = false\n"])
+def test_a_missing_or_false_write_is_ignored(monkeypatch, tmp_path, extra):
+    config = _read(monkeypatch, tmp_path, "port = 8080\n" + extra)
+    assert config.port == 8080 and not hasattr(config, "write")
+
+
+def test_a_true_write_stops_the_start_and_the_cli_says_how_to_fix(monkeypatch, tmp_path, capsys):
+    from afx_ops import cli
+    from afx_ops.config import WRITE_REMOVED_GUIDANCE
+    assert _reason(monkeypatch, tmp_path, "port = 8080\nwrite = true\n") == "write_removed"
+    assert cli.main(["web"]) != 0
+    assert capsys.readouterr().err.splitlines() == [
+        "afx-ops: write_removed", f"afx-ops: {WRITE_REMOVED_GUIDANCE}"]
+    for needed in ("write の行を消し", "ops-web)", "afx keys revoke ops-web-write"):
+        assert needed in WRITE_REMOVED_GUIDANCE
 
 
 @pytest.mark.parametrize("value", ['"true"', "1", "0", '["true"]', '""'])

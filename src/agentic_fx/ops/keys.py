@@ -37,6 +37,8 @@ _LEGACY_READY_VERSION = 1
 _KEY_OPS = ("enroll", "rotate", "revoke")
 _TOMBSTONE = b"revoked\n"
 _TOKEN_HEX_LEN = 64
+# 失効だけを許す principal。登録と交換は断る (使い道が無くなった鍵を増やさない)。
+RETIRED_PRINCIPALS = frozenset({Principal.OPS_WEB_WRITE})
 
 Hook = Callable[[str], None]
 
@@ -484,6 +486,8 @@ _ALREADY_DONE = {"enroll": "active", "revoke": "revoked"}
 
 def _begin(directory: Path, principal: Principal, op: str,
            hook: Hook) -> tuple[int, dict, int] | None:
+    if principal in RETIRED_PRINCIPALS and op != "revoke":
+        raise KeySetError("principal_retired")
     dir_fd = _open_dir(Path(directory))
     try:
         ready = _read_ready(dir_fd)
@@ -610,6 +614,10 @@ def run_keys_command(root: Path, action: str, principal: str | None = None) -> i
             return 2
         return 0
     except KeySetError as err:
+        if err.code == "principal_retired":
+            print(f"afx keys: {principal} は廃止した鍵です (principal_retired)。失効 "
+                  f"(`afx keys revoke {principal}`) だけできます", file=sys.stderr)
+            return 1
         if err.code == "not_enrolled":
             print(f"afx keys: {principal} は未登録です (not_enrolled)。"
                   f"先に `afx keys enroll {principal}` を実行してください", file=sys.stderr)

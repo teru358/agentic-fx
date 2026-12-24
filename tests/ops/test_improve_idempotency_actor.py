@@ -12,9 +12,7 @@ from agentic_fx.ops.contracts import Principal
 
 from ._improve_repeat_fake import FakeSupervisor
 
-WEB = Principal.OPS_WEB_WRITE
 BOT = Principal.OPS_BOT
-ALICE, BOB = "web:alice", "web:bob"
 D1, D2 = "discord:" + "1" * 18, "discord:" + "2" * 18
 
 
@@ -46,49 +44,6 @@ def _code(call):
     return raised.value.code
 
 
-CASES = [(WEB, ALICE, BOB)]
-
-
-@pytest.mark.parametrize("principal,first,second", CASES)
-def test_another_actor_cannot_replay_a_running_start(ops_env, gate, principal, first, second):
-    svc = _svc(ops_env, gate)
-    started = svc.improve(principal, "k", max_runs=2, asserted_actor=first)
-    again = svc.improve(principal, "k", max_runs=2, asserted_actor=first)
-    assert again["job_id"] == started["job_id"]
-    assert _code(lambda: svc.improve(principal, "k", max_runs=2,
-                                     asserted_actor=second)) is ErrorCode.FORBIDDEN
-    # 本文が違っても、先に所有で断る (本文の不一致を教えない)。
-    assert _code(lambda: svc.improve(principal, "k", max_runs=3,
-                                     asserted_actor=second)) is ErrorCode.FORBIDDEN
-
-
-@pytest.mark.parametrize("principal,first,second", CASES)
-def test_another_actor_cannot_replay_a_finished_start(ops_env, gate, principal, first, second):
-    svc = _svc(ops_env, gate)
-    started = svc.improve(principal, "k", asserted_actor=first)
-    _wait_terminal(svc, started["job_id"])
-    assert svc.improve(principal, "k", asserted_actor=first)["job_id"] == started["job_id"]
-    assert _code(lambda: svc.improve(principal, "k", asserted_actor=second)) is ErrorCode.FORBIDDEN
-
-
-@pytest.mark.parametrize("principal,first,second", CASES)
-def test_ownership_survives_a_restart(ops_env, gate, principal, first, second):
-    svc = _svc(ops_env, gate)
-    started = svc.improve(principal, "k", asserted_actor=first)
-    _wait_terminal(svc, started["job_id"])
-    fresh = _svc(ops_env, gate)
-    assert _code(lambda: fresh.improve(principal, "k", asserted_actor=second)) is ErrorCode.FORBIDDEN
-    assert fresh.improve(principal, "k", asserted_actor=first)["job_id"] == started["job_id"]
-
-
-def test_the_same_actor_with_a_different_body_is_a_mismatch(ops_env, gate):
-    svc = _svc(ops_env, gate)
-    svc.improve(WEB, "k", max_runs=2, asserted_actor=ALICE)
-    for kwargs in ({"max_runs": 3}, {"duration_sec": 600}, {}):
-        assert _code(lambda: svc.improve(WEB, "k", asserted_actor=ALICE,
-                                         **kwargs)) is ErrorCode.IDEMPOTENCY_MISMATCH
-
-
 def test_the_audit_store_checks_the_actor_for_the_bot_too(ops_env):
     audit = _svc(ops_env, threading.Event()).audit
     route = "POST /v1/improve/runs"
@@ -108,7 +63,7 @@ def test_the_audit_store_checks_the_actor_for_the_bot_too(ops_env):
 def test_a_refused_replay_clears_the_comment(ops_env, gate, monkeypatch):
     import agentic_fx.core.improve_repeat as ir
     svc = _svc(ops_env, gate)
-    svc.improve(WEB, "k", max_runs=2, asserted_actor=ALICE)
+    svc.improve(Principal.OPERATOR, "k", max_runs=2)
     created = []
     real = ir.CommentHolder
 
@@ -118,6 +73,16 @@ def test_a_refused_replay_clears_the_comment(ops_env, gate, monkeypatch):
             created.append(self)
 
     monkeypatch.setattr(ir, "CommentHolder", Spy)
-    assert _code(lambda: svc.improve(WEB, "k", max_runs=2, comment="secret note",
-                                     asserted_actor=BOB)) is ErrorCode.FORBIDDEN
+    assert _code(lambda: svc.improve(Principal.OPERATOR, "k", max_runs=2,
+                                     comment="secret note")) is ErrorCode.IDEMPOTENCY_MISMATCH
     assert created and all(h.get() is None for h in created)
+
+
+@pytest.mark.parametrize("principal", [Principal.OPERATOR, Principal.APPROVER])
+def test_the_remaining_principals_replay_their_own_start(ops_env, gate, principal):
+    svc = _svc(ops_env, gate)
+    started = svc.improve(principal, "k", max_runs=2)
+    assert svc.improve(principal, "k", max_runs=2)["job_id"] == started["job_id"]
+    _wait_terminal(svc, started["job_id"])
+    fresh = _svc(ops_env, gate)
+    assert fresh.improve(principal, "k", max_runs=2)["job_id"] == started["job_id"]

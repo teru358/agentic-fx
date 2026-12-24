@@ -1027,7 +1027,7 @@ def test_the_service_reads_through_the_status_scope_and_writes_no_audit_row(ops_
     service = ops_env.service()
     before = len(ops_env.ops_rows())
     for principal in (Principal.OPERATOR, Principal.APPROVER, Principal.OPS_BOT,
-                      Principal.OPS_WEB, Principal.OPS_WEB_WRITE):
+                      Principal.OPS_WEB):
         data = service.performance(principal, "7d")
         assert set(data) == TOP_KEYS and data["account_currency"] == "JPY"
         assert data["current"]["kill_pct"] == float(ops_env.settings.risk.drawdown_kill_pct)

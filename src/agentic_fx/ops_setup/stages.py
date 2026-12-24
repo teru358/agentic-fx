@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import sys
 import time
 from collections.abc import Callable
@@ -20,16 +19,19 @@ from agentic_fx.store.enroll_marker import ENROLL_IN_PROGRESS, EXIT_ENROLL_IN_PR
 from agentic_fx.store.instance_lock import InstanceAlreadyRunning, acquire_instance_lock
 
 from . import interfaces as interface_listing
-from .feature_config import InterfaceLookupFailed, collect, web_access_reason
+from .feature_config import (WRITE_REMOVED_GUIDANCE, InterfaceLookupFailed, collect, web_access_reason,
+                             web_write_requested)
 from .probe import run_probe
-from .systemd import AFX_RUNNING, AFX_STOPPED, Systemd, SystemdError
-from .write_key import KEY_MISMATCH_CODES, Inconsistent, check_write_key_consistency, stage_mode
+from .systemd import AFX_RUNNING, Systemd, SystemdError
 from .units import (OpsExecNotFound, UnitPaths, atomic_write, bot_dropin_exact, bot_systemd_problem, install_units,
                     remove_durably, resolve_ops_exec, uninstall_feature, units_match)
 from .web_setup import access_line
 
 
-WRITE_SWITCH_GUIDANCE = "afx ops web enable --write (又は --no-write) を再実行して書込みの切替を完了させる"
+# 旧い版の書込みの切替が残した記録。この版では終えられないので、残っていれば何もせず止まる。
+WRITE_SWITCH_GUIDANCE = ("旧い版の web の書込みの切替が途中のまま残っている。旧い版へ戻し、"
+                         "afx ops web enable --no-write を最後まで実行してから、新しい版を入れ直す")
+_WRITE_LEFTOVER_FIELDS = ("write_target", "write_principal", "write_step")
 _FEATURE_PRINCIPALS = {
     "bot": Principal.OPS_BOT,
     "web": Principal.OPS_WEB,
@@ -41,7 +43,8 @@ _ENABLE_ORDER = ("staged", "stopped", "enrolled", "installed", "started", "check
 _DISABLE_ORDER = (_ENABLE_TERMINAL, "stopping-ops", "uninstalled", _DISABLE_TERMINAL)
 _STAGES = {"enable": _ENABLE_ORDER, "disable": _DISABLE_ORDER}
 Hook = Callable[[str], None]
-_KEY_MISMATCH_CODES = KEY_MISMATCH_CODES
+# manifest は active なのに鍵 file が使えない・一致しない。
+_KEY_MISMATCH_CODES = frozenset({"key_missing", "key_file_invalid", "digest_mismatch"})
 # enable 前に afx がこの状態だったときだけ、enable の最後に afx を起こす。
 _AFX_RUNNING = AFX_RUNNING
 
@@ -103,15 +106,8 @@ _BOT_DROPIN_WARN_TEXT = ("bot の recovery drop-in が期待の内容と一致�
 _STAGE_FIELD_TYPES: dict[str, type] = {
     "principal": str, "registered": bool, "ops_active": bool, "committed": bool,
     "afx_before_stop": str, "failure": str, "failure_detail": str, "warn": str,
-    "write_target": bool, "write_principal": str, "write_step": str,
 }
 _STAGE_LIST_FIELDS = ("artifacts", "wants")
-# 書込みの切替の途中状態。3 つは揃って在るか、揃って無い。
-WRITE_STEPS = ("staged", "stopped", "keyed", "configured")
-_WRITE_PRINCIPALS = {True: Principal.OPS_WEB_WRITE.value, False: Principal.OPS_WEB.value}
-_WRITE_FIELDS = ("write_target", "write_principal", "write_step")
-
-
 def _stage_problem(data: object, feature: str) -> str:
     """stage file の形の崩れを 1 つ短く返す。問題が無ければ空文字。"""
     if not isinstance(data, dict):
@@ -131,11 +127,6 @@ def _stage_problem(data: object, feature: str) -> str:
         if key in data and (not isinstance(data[key], list)
                             or not all(isinstance(item, str) for item in data[key])):
             return f"{key} が文字列の list でない"
-    if any(key in data for key in _WRITE_FIELDS):
-        if feature != "web" or not all(key in data for key in _WRITE_FIELDS):
-            return "write の切替の key が揃っていない"
-        if data["write_step"] not in WRITE_STEPS or data["write_principal"] != _WRITE_PRINCIPALS[data["write_target"]]:
-            return "write の切替の key の値が不正"
     return ""
 
 
@@ -190,103 +181,28 @@ def _config_complete(root: Path, feature: str) -> bool:
     return collect(root, feature).complete
 
 
-_RECOVERY_MAX_BYTES = 4096
-_RECOVERY_STATES = AFX_STOPPED | AFX_RUNNING
-_RECOVERY_KEYS = frozenset({"version", "afx_before_stop"})
-
-
 def write_recovery_path(root: Path) -> Path:
     return root / "data" / "ops" / "web.write-recovery.json"
 
 
-def _recovery_invalid(root: Path, why: str) -> InvalidState:
-    path = write_recovery_path(root)
-    return InvalidState("write_recovery_invalid",
-                        f"path={path} {why}。回復: afx を止め、file の原本を確かめる。壊れているだけなら"
-                        "削除して afx ops web enable --write (又は --no-write) を再実行する")
-
-
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate key")
-        result[key] = value
-    return result
-
-
-def read_write_recovery(root: Path) -> dict[str, Any] | None:
-    """idle の write 回復の記録を厳密に読む。無ければ None、読めない・形が違えば write_recovery_invalid。"""
-    path = write_recovery_path(root)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise _recovery_invalid(root, f"開けない ({type(error).__name__})") from None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
-            raise _recovery_invalid(root, "自分の uid の 0600 の通常 file でない")
-        chunks: list[bytes] = []
-        size = 0
-        while size <= _RECOVERY_MAX_BYTES:
-            chunk = os.read(fd, _RECOVERY_MAX_BYTES + 1 - size)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-        raw = b"".join(chunks)
-    except OSError as error:
-        raise _recovery_invalid(root, f"読めない ({type(error).__name__})") from None
-    finally:
-        os.close(fd)
-    if len(raw) > _RECOVERY_MAX_BYTES:
-        raise _recovery_invalid(root, f"{_RECOVERY_MAX_BYTES} byte を超えている")
-    try:
-        data = json.loads(raw, object_pairs_hook=_unique_pairs)
-    except (ValueError, RecursionError):
-        raise _recovery_invalid(root, "JSON として読めない (重複 key を含む)") from None
-    if not isinstance(data, dict) or set(data) != _RECOVERY_KEYS:
-        raise _recovery_invalid(root, "項目が version と afx_before_stop だけの object でない")
-    if type(data["version"]) is not int or data["version"] != 1:
-        raise _recovery_invalid(root, "version が 1 でない")
-    if not isinstance(data["afx_before_stop"], str) or data["afx_before_stop"] not in _RECOVERY_STATES:
-        raise _recovery_invalid(root, "afx_before_stop が停止 (inactive / failed) か稼働 (active / activating / reloading) でない")
-    return data
-
-
-def write_write_recovery(root: Path, afx_before_stop: str) -> None:
-    raw = (json.dumps({"version": 1, "afx_before_stop": afx_before_stop}, sort_keys=True) + "\n").encode()
-    try:
-        atomic_write(write_recovery_path(root), raw, 0o600)
-    except OSError as error:
-        raise SystemdError("material_write_failed", _describe(error)) from error
-
-
-def remove_write_recovery(root: Path) -> None:
-    try:
-        remove_durably(write_recovery_path(root))
-    except OSError as error:
-        raise SystemdError("material_write_failed", _describe(error)) from error
-
-
-def check_write_recovery_idle(root: Path) -> None:
-    """idle の write 回復が途中なら write_switch_pending、記録が読めなければ write_recovery_invalid で拒否する。
-
-    記録を読むだけで何も書かない。
-    """
-    if read_write_recovery(root) is not None:
-        raise InvalidState("write_switch_pending", WRITE_SWITCH_GUIDANCE)
+def write_switch_leftover(root: Path) -> bool:
+    """旧い版の書込みの切替の記録 (回復の記録の file か、stage file の切替の key) が残っているか。読むだけ。"""
+    if os.path.lexists(write_recovery_path(root)):
+        return True
+    saved = read_stage(root, "web", missing_ok=True)
+    return saved is not None and any(key in saved for key in _WRITE_LEFTOVER_FIELDS)
 
 
 def check_write_switch_idle(root: Path) -> None:
-    """書込みの切替が途中なら write_switch_pending で拒否する。stage file と回復の記録を読むだけで何も書かない。"""
-    check_write_recovery_idle(root)
-    for feature in _FEATURE_PRINCIPALS:
-        saved = read_stage(root, feature, missing_ok=True)
-        if saved is not None and "write_target" in saved:
-            raise InvalidState("write_switch_pending", WRITE_SWITCH_GUIDANCE)
+    """書込みの切替が途中のまま残っていれば write_switch_pending で拒否する。何も書かない。"""
+    if write_switch_leftover(root):
+        raise InvalidState("write_switch_pending", WRITE_SWITCH_GUIDANCE)
+
+
+def check_web_write_removed(root: Path) -> None:
+    """ops.toml に `write = true` が残る web は起動できないので、enable を成功にしない。"""
+    if web_write_requested(root):
+        raise InvalidState("write_removed", WRITE_REMOVED_GUIDANCE)
 
 
 class OpsSetup:
@@ -309,8 +225,6 @@ class OpsSetup:
         # 記録済みの OSError を持つ。
         self._current: dict[str, Any] | None = None
         self._recorded: BaseException | None = None
-        # 直近の enable が保持する write (書込みの鍵 ops-web-write を使う web か)。
-        self._write_on = False
         # 成功した操作が利用者へ伝える警告 (1 行ずつ)。
         self.notices: list[str] = []
 
@@ -354,16 +268,12 @@ class OpsSetup:
     def _unit_name(self, feature: str) -> str:
         return self.paths.feature_unit(feature)
 
-    def _unfinished(self, feature: str, operation: str, *, switching_write: bool = False) -> None:
-        if not switching_write:
-            check_write_recovery_idle(self.root)
+    def _unfinished(self, feature: str, operation: str) -> None:
+        check_write_switch_idle(self.root)
         for other in _FEATURE_PRINCIPALS:
             saved = read_stage(self.root, other, missing_ok=True)
             if saved is None:
                 continue
-            if "write_target" in saved and not (switching_write and other == feature):
-                # write の切替が途中の間は、その記録と起動の阻止 (marker) を他の操作に壊させない。
-                raise InvalidState("write_switch_pending", WRITE_SWITCH_GUIDANCE)
             terminal = _ENABLE_TERMINAL if saved["operation"] == "enable" else _DISABLE_TERMINAL
             if saved["stage"] != terminal and (other != feature or saved["operation"] != operation):
                 raise InvalidState("invalid_state")
@@ -482,13 +392,13 @@ class OpsSetup:
         # afx keys と同じ検査を、afx を止める前に通す。鍵 dir が使えないなら外部変更をしない。
         check_key_dir_usable(key_dir(self.root), root=self.root)
 
-    def _principal_active(self, feature: str, state: dict[str, Any], *, enrolling: bool = False) -> bool:
+    def _principal_active(self, feature: str, state: dict[str, Any]) -> bool:
         """principal が active で鍵 file が manifest と一致するか。
 
         active なのに鍵が一致しなければ、enroll は無変更で成功してしまうので止める。
         鍵は再 enroll も revoke もせず、利用者に回復手順を示す。
         """
-        principal = Principal.OPS_WEB_WRITE if feature == "web" and self._write_on and not enrolling else _FEATURE_PRINCIPALS[feature]
+        principal = _FEATURE_PRINCIPALS[feature]
         try:
             return enrolled_key_matches(key_dir(self.root), principal)
         except KeySetError as error:
@@ -640,39 +550,12 @@ class OpsSetup:
             raise ValueError("unknown_feature")
         return self._guarded(lambda: self._enable(feature))
 
-    def _check_web_write(self, feature: str, saved: dict[str, Any] | None) -> None:
-        """web の write と書込みの鍵が整合していなければ、stage にも何にも書かずに拒否する。"""
-        self._write_on = False
-        if feature != "web":
-            return
-        verdict = check_write_key_consistency(self.root, mode=stage_mode(saved))
-        if isinstance(verdict, Inconsistent):
-            raise InvalidState(verdict.reason, verdict.guidance)
-        self._write_on = verdict.write
-
-    def _warn_web_write(self, feature: str, saved: dict[str, Any] | None) -> None:
-        """disable は止める側の操作なので、write と鍵の食い違いでは拒否せず警告を `notices` に残す。
-
-        止めても権限は広がらず、食い違いは次の enable の判定が止める。
-        """
-        if feature != "web":
-            return
-        try:
-            verdict = check_write_key_consistency(self.root, mode=stage_mode(saved))
-        except (KeySetError, OSError):
-            verdict = Inconsistent("invalid_state")
-        if isinstance(verdict, Inconsistent):
-            self.notices.append(f"warning: web の write と書込みの鍵が整合していない ({verdict.reason})。"
-                                "web は止めた。次の afx ops web enable は整合を確かめて止まる"
-                                + (f" ({verdict.guidance})" if verdict.guidance else ""))
-
     def _enable(self, feature: str) -> StageResult:
         saved = read_stage(self.root, feature, missing_ok=True)
         self._unfinished(feature, "enable")
         self._check_marker_owner(feature)
-        if saved is not None and "write_target" in saved:
-            raise InvalidState("write_switch_pending", WRITE_SWITCH_GUIDANCE)
-        self._check_web_write(feature, saved)
+        if feature == "web":
+            check_web_write_removed(self.root)
         fresh = saved is None or saved["stage"] == _DISABLE_TERMINAL
         state = self._new_state(feature, "enable", "staged") if fresh else saved
         self._current = state
@@ -700,7 +583,7 @@ class OpsSetup:
             if state["stage"] == "staged":
                 lock = self._quiesce_afx(state)
                 self._set_stage(state, "stopped")
-            elif state["stage"] == "stopped" and not self._principal_active(feature, state, enrolling=True):
+            elif state["stage"] == "stopped" and not self._principal_active(feature, state):
                 # enroll 前に落ちた。flock は process と共に外れているので、止めて取り直す。
                 lock = self._quiesce_afx(state)
                 self._set_stage(state, "stopped")
@@ -796,7 +679,6 @@ class OpsSetup:
         saved = read_stage(self.root, feature, missing_ok=True)
         if saved is not None and saved["operation"] == "enable" and saved["stage"] != _ENABLE_TERMINAL:
             raise InvalidState("invalid_state")
-        self._warn_web_write(feature, saved)
         if saved is None:
             # 一度も enable していない。照合する記録が無い。
             return StageResult(feature, "disable", _DISABLE_TERMINAL)
@@ -917,8 +799,8 @@ class OpsSetup:
             waiting = f" afx_before_enable={saved.get('afx_before_stop') or 'unknown'} ops=starts_with_afx"
         warn = f" warn={saved['warn']}" if saved and saved.get("warn") else ""
         switch = ""
-        if saved and "write_target" in saved:
-            switch = f" write_switch={saved['write_step']} target={'on' if saved['write_target'] else 'off'}"
+        if feature == "web" and write_switch_leftover(self.root):
+            switch = " write_switch=leftover"
         return f"{feature}: {result.operation} {result.stage}{failure} {observed}{waiting}{warn}{switch}{left}"
 
     def web_access_line(self) -> str:

@@ -111,11 +111,9 @@ PRINCIPAL_SCOPES: dict[Principal, frozenset[Scope]] = {
     Principal.OPS_WEB: frozenset({
         Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST,
         Scope.APPROVALS_DETAIL, Scope.LOGS_READ}),
-    # 書込みが有効な web。読取は ops-web と同じで、決定・改善の開始・自分の job の追跡だけを足す。
-    Principal.OPS_WEB_WRITE: frozenset({
-        Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST,
-        Scope.APPROVALS_DETAIL, Scope.LOGS_READ, Scope.DECIDE, Scope.IMPROVE_RUN,
-        Scope.JOBS_OWN}),
+    # 廃止した web の書込みの鍵。名前を消すと、失効の記録がある鍵の一覧全体が読めなくなるので
+    # 名前だけを残し、権限は持たせない (登録と交換は keys が断る)。
+    Principal.OPS_WEB_WRITE: frozenset(),
     Principal.OPS_NOTIFY: frozenset({Scope.EVENTS_READ}),
     # 外から呼ぶ監理役。読取だけで、決定・操作・改善の開始・生の log は持たない。
     Principal.SUPERVISOR: frozenset({
@@ -131,10 +129,9 @@ class ActorRule:
 
 
 # 外部主体を申告できる principal と、その値の形式。表に無い principal は申告できない。
-# ops-bot は Discord user ID、ops-web-write は web のユーザー名 (afx-ops の WEB_USER_PATTERN)。
+# ops-bot は Discord user ID。
 ACTOR_RULES: dict[Principal, ActorRule] = {
     Principal.OPS_BOT: ActorRule(re.compile(r"discord:[0-9]{17,20}"), 28),
-    Principal.OPS_WEB_WRITE: ActorRule(re.compile(r"web:[a-z][a-z0-9_-]{0,31}"), 36),
 }
 ACTOR_PRINCIPALS: frozenset[Principal] = frozenset(ACTOR_RULES)
 
@@ -144,7 +141,7 @@ IMPROVE_RUNS_MAX_LIMIT = 100
 
 
 _SUPERVISE_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER, Principal.SUPERVISOR)
-_IMPROVE_RUN_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER, Principal.OPS_WEB_WRITE)
+_IMPROVE_RUN_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER)
 
 
 def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIPAL_SCOPES) -> None:
@@ -160,7 +157,7 @@ def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIP
         if Scope.OPERATE in scopes and principal not in (Principal.OPERATOR, Principal.APPROVER):
             raise ValueError("operate is operator/approver-only")
         if Scope.IMPROVE_RUN in scopes and principal not in _IMPROVE_RUN_PRINCIPALS:
-            raise ValueError("improve.run is operator/approver/ops-web-write-only")
+            raise ValueError("improve.run is operator/approver-only")
         if Scope.SUPERVISE_READ in scopes and principal not in _SUPERVISE_PRINCIPALS:
             raise ValueError("supervise.read is operator/approver/supervisor-only")
 

@@ -172,7 +172,7 @@ def test_the_section_stays_within_its_own_budget_with_the_worst_rows():
 
 def test_the_style_was_not_touched_so_the_hash_is_unchanged():
     from afx_ops.web import headers
-    assert headers.STYLE_HASH == "sha256-G94HANarBHakVDo8Aw12kuCvlDOZ/Yt4Lipfz1zN8Xg="
+    assert headers.STYLE_HASH == "sha256-xK069+W5tWWMGffrILE51c5wqYxsJRCVxjhth1mT7nw="
 
 
 def test_the_real_trade_table_is_unchanged_by_the_new_section():

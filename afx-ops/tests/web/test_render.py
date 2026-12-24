@@ -72,7 +72,7 @@ from afx_ops.web import headers, render  # noqa: E402
 from afx_ops.web.routes import ROUTE_TABLE  # noqa: E402
 
 # CSS を変えたらこの値も変える (CSP の hash と埋め込む CSS の取り違えを防ぐ)
-PINNED_STYLE_HASH = "sha256-G94HANarBHakVDo8Aw12kuCvlDOZ/Yt4Lipfz1zN8Xg="
+PINNED_STYLE_HASH = "sha256-xK069+W5tWWMGffrILE51c5wqYxsJRCVxjhth1mT7nw="
 
 
 class ReadClient:
@@ -273,13 +273,6 @@ def test_tables_are_dense_striped_and_digits_are_tabular():
 def test_a_section_is_framed_and_scrolls_a_wide_table_inside_itself():
     section = _rule("section")
     assert "border: 1px solid var(--line)" in section and "overflow-x: auto" in section
-
-
-def test_stacked_forms_are_spaced_and_buttons_carry_no_state_color():
-    assert "margin-top: 1.5rem" in _rule("form + form")
-    controls = _rule("button, input")
-    assert "font: inherit" in controls
-    assert "color" not in controls and "background" not in controls
 
 
 def test_the_css_has_the_mark_and_card_rules_and_the_full_style_fits_the_budget():

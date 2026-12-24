@@ -237,7 +237,7 @@ def api5(ops_env):
     from ._api import make_api
     directory = keys.key_dir(ops_env.root)
     keys.initialize(directory, root=ops_env.root)
-    for principal in (Principal.OPS_BOT, Principal.OPS_WEB, Principal.OPS_WEB_WRITE,
+    for principal in (Principal.OPS_BOT, Principal.OPS_WEB,
                       Principal.OPS_NOTIFY, Principal.SUPERVISOR):
         keys.enroll(directory, principal)
     api_env = make_api(ops_env)

@@ -1,7 +1,6 @@
 """有界 HTTP 入力を DTO 表示へ写す transport 非依存 adapter。
 
-既定は読取り専用。書込みが有効なとき (`write_context` を渡されたとき) だけ、承認・却下・改善の
-開始の 2 段の POST を受ける。
+読取り専用で、GET / HEAD 以外は全部 405。
 """
 from __future__ import annotations
 
@@ -13,9 +12,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl
 
 from afx_ops.api_client import ApiError, with_detail
-from afx_ops.warning_text import unreadable as warnings_unreadable
-from afx_ops.web import (auth, improve_pages, perf_pages, plugin_pages, render, tabs, write,
-                         write_pages)
+from afx_ops.web import auth, improve_pages, perf_pages, plugin_pages, render, tabs
 from afx_ops.web.headers import response_headers
 from afx_ops.web.routes import RouteMatch, resolve_route
 
@@ -286,8 +283,7 @@ def _report_bad_reply(reply: object, report: _Reporter) -> None:
     report(detail)
 
 
-def _invoke(match: RouteMatch, query: dict[str, str], client, report: _Reporter,
-            writable: bool = False):
+def _invoke(match: RouteMatch, query: dict[str, str], client, report: _Reporter):
     method = match.route.client_method
     if method == "status":
         if set(query) - {"tab"}:
@@ -356,7 +352,7 @@ def _invoke(match: RouteMatch, query: dict[str, str], client, report: _Reporter,
         return (_call(report, client.performance, range=range_key),
                 functools.partial(perf_pages.render_performance, tab=tab, range_key=range_key))
     if method == "improve_list":
-        return _improve_list(query, client, report, writable)
+        return _improve_list(query, client, report)
     if method == "improve_detail":
         if set(query) - {"tab"}:
             raise _Reject(400)
@@ -369,17 +365,11 @@ def _invoke(match: RouteMatch, query: dict[str, str], client, report: _Reporter,
     raise _Reject(404)
 
 
-def _improve_list(query: dict[str, str], client, report: _Reporter, writable: bool):
-    """/improve の query の検査 (key → 値と組合せ → 書込み専用タブ) と、タブごとの振り分け。
-
-    実行タブは form だけを描くので、daemon を呼ばない (reply は None)。
-    """
+def _improve_list(query: dict[str, str], client, report: _Reporter):
+    """/improve の query の検査 (key → 値)。"""
     if set(query) - {"tab", "limit", "sort", "dir"}:
         raise _Reject(400)
-    tab = query.get("tab", tabs.default_tab("/improve"))
-    if tab not in tabs.tab_names("/improve", writable=True):
-        raise _Reject(400)
-    if tab == "run" and set(query) & {"limit", "sort", "dir"}:
+    if query.get("tab", tabs.default_tab("/improve")) not in tabs.tab_names("/improve"):
         raise _Reject(400)
     limit = _positive({key: value for key, value in query.items() if key == "limit"}, "limit",
                       maximum=improve_pages.MAX_LIMIT, default=improve_pages.DEFAULT_LIMIT)
@@ -387,14 +377,9 @@ def _improve_list(query: dict[str, str], client, report: _Reporter, writable: bo
     if (sort is not None and sort not in improve_pages.SORT_COLUMNS) or (
             direction is not None and (sort is None or direction not in improve_pages.DIRECTIONS)):
         raise _Reject(400)
-    if tab not in tabs.tab_names("/improve", writable=writable):
-        raise _Reject(404)
-    if tab == "run":
-        return None, functools.partial(improve_pages.render_improve_run,
-                                       write_pages.improve_form_section())
     return (_call(report, client.improve_list, limit=limit),
             functools.partial(improve_pages.render_improve_list, limit=limit, sort=sort,
-                              direction=direction, writable=writable))
+                              direction=direction))
 
 
 def _validate_request(request: Request) -> None:
@@ -425,16 +410,14 @@ def _validate_request(request: Request) -> None:
         raise _Reject(413)
 
 
-def _response(status: int, body: bytes, *, head: bool = False, extra: dict[str, str] | None = None,
-              writable: bool = False) -> Response:
-    return Response(status, response_headers(length=len(body), extra=extra, writable=writable),
+def _response(status: int, body: bytes, *, head: bool = False,
+              extra: dict[str, str] | None = None) -> Response:
+    return Response(status, response_headers(length=len(body), extra=extra),
                     b"" if head else body)
 
 
-def _error(status: int, *, head: bool = False, extra: dict[str, str] | None = None,
-           writable: bool = False) -> Response:
-    return _response(status, render.render_error(status), head=head, extra=extra,
-                     writable=writable)
+def _error(status: int, *, head: bool = False, extra: dict[str, str] | None = None) -> Response:
+    return _response(status, render.render_error(status), head=head, extra=extra)
 
 
 def wire_authorization_values(head: bytes) -> list[str]:
@@ -463,11 +446,10 @@ def handle_request(request: Request | bytes, client, *,
                    authenticator: auth.BasicAuthenticator | None = None,
                    peer: str | None = None,
                    authorization: list[str] | None = None,
-                   report_upstream: Callable[[], bool] | None = None,
-                   write_context: write.WriteContext | None = None) -> Response:
+                   report_upstream: Callable[[], bool] | None = None) -> Response:
     """入力から response を作る唯一の adapter。client は read-only fake でもよい。
 
-    拒否の順は 有界 parse → Host → 認証 → route → daemon。daemon との通信の失敗と期待
+    拒否の順は 有界 parse → Host → 認証 → method → route → daemon。daemon との通信の失敗と期待
     schema でない reply は 502、この adapter 自身の想定外の例外は 500。`host_policy` が None
     なら Host の値は検査しない (試験の部品。production の runtime は必ず渡す)。
 
@@ -475,18 +457,8 @@ def handle_request(request: Request | bytes, client, *,
     `authorization` は OWS の正規化前の field-value で、transport が wire から取った値を渡す。
     省略すると bytes 入力はその header block から、組み立て済みの Request は header から取る。
     `report_upstream` は 502 の理由行を出す直前に呼ぶ。False を返すと行を出さない (省略は常に出す)。
-
-    `write_context` を渡したときだけ書込みの route が生き、GET / HEAD 以外が 405 でなくなる。
-    渡すには Host の照合と Basic 認証が要る (無ければ `ValueError`)。省略 (既定) は今までどおりの
-    読取り専用で、POST は 405。書込みは確認の 2 段で、拒否の順は 有界 parse → Host → 認証 →
-    route → method → 経路 → Origin → Content-Type・body → (2 回目) token → daemon。
     """
-    if write_context is not None and (host_policy is None or authenticator is None):
-        raise ValueError("write requires host and auth")
     head = _is_head(request)
-    writable = write_context is not None
-    # 書込み専用のタブを出せるのは、書込みが有効で、経路が書込みを許すときだけ
-    writable_tabs = writable and write_context.transport_ok
     try:
         if isinstance(request, bytes):
             if authorization is None:
@@ -505,140 +477,40 @@ def handle_request(request: Request | bytes, client, *,
                 value for name, value in request.headers if name.lower() == "authorization"]
             decision = authenticator.authenticate(values, peer)
             if decision.outcome == auth.UNAUTHORIZED:
-                return _error(401, head=head, extra={"WWW-Authenticate": auth.REALM_HEADER},
-                              writable=writable)
+                return _error(401, head=head, extra={"WWW-Authenticate": auth.REALM_HEADER})
             if decision.outcome == auth.LIMITED:
-                return _error(429, head=head, extra={"Retry-After": str(decision.retry_after)},
-                              writable=writable)
+                return _error(429, head=head, extra={"Retry-After": str(decision.retry_after)})
         if any(name.lower() == "x-afx-asserted-actor" for name, _value in request.headers):
             raise _Reject(400)
-        match = resolve_route(request.path)
-        if write_context is not None and match is None:
-            write_match = write.resolve_write_route(request.path)
-            if write_match is not None:
-                return _write_response(write_context, write_match, request, head, report_upstream)
-        if match is None:
-            return _error(404, head=head, writable=writable)
+        # この web に状態を変える口は無い。path に依らず読取り以外を断る
         if request.method not in {"GET", "HEAD"}:
-            return _error(405, head=head, extra={"Allow": "GET, HEAD"}, writable=writable)
+            return _error(405, head=head, extra={"Allow": "GET, HEAD"})
+        match = resolve_route(request.path)
+        if match is None:
+            return _error(404, head=head)
         if request.body:
             raise _Reject(400)
         report = _Reporter(match.route.client_method, report_upstream)
+        reply, renderer = _invoke(match, request.query, client, report)
+        if (match.route.client_method in _NOT_FOUND_METHODS and getattr(reply, "status", None) == 404
+                and getattr(reply, "code", None) == "not_found"):
+            return _error(404, head=head)
+        if getattr(reply, "status", None) != 200 or getattr(reply, "code", None) is not None or type(getattr(reply, "data", None)) is not dict:
+            _report_bad_reply(reply, report)
+            raise _Upstream
         try:
-            reply, renderer = _invoke(match, request.query, client, report, writable_tabs)
-            if reply is None:
-                return _response(200, renderer(), head=head, writable=writable)
-            if (match.route.client_method in _NOT_FOUND_METHODS and getattr(reply, "status", None) == 404
-                    and getattr(reply, "code", None) == "not_found"):
-                return _error(404, head=head, writable=writable)
-            if getattr(reply, "status", None) != 200 or getattr(reply, "code", None) is not None or type(getattr(reply, "data", None)) is not dict:
-                _report_bad_reply(reply, report)
-                raise _Upstream
-            try:
-                _check_reply_shape(match.route.client_method, reply.data)
-            except _Upstream:
-                report("shape=invalid")
-                raise
+            _check_reply_shape(match.route.client_method, reply.data)
         except _Upstream:
-            if writable_tabs and match.route.client_method == "improve_list":
-                return _response(502, improve_pages.render_improve_unavailable(), head=head,
-                                 writable=writable)
+            report("shape=invalid")
             raise
         if match.route.client_method == "approval":
-            body = _approval_body(renderer(reply.data), reply.data, writable_tabs)
+            body = renderer(reply.data).page
         else:
             body = renderer(reply.data)
-        return _response(200, body, head=head, writable=writable)
+        return _response(200, body, head=head)
     except _Reject as reject:
-        return _error(reject.status, head=head, writable=writable)
+        return _error(reject.status, head=head)
     except _Upstream:
-        return _error(502, head=head, writable=writable)
+        return _error(502, head=head)
     except Exception:
-        return _error(500, head=head, writable=writable)
-
-
-def _approval_body(view: render.ApprovalView, data: dict, writable: bool) -> bytes:
-    """承認詳細が決定待ちの plugin の概要のときだけ、決定のブロックと承認・却下の form を足す。
-
-    書込みが使え (有効かつ経路が許される)、ページが clip されていないことも条件。
-    """
-    digest = data.get("payload_sha256")
-    approval_id = data.get("id")
-    if (not writable or view.tab != "overview" or view.clipped or data.get("status") != "pending"
-            or data.get("kind") != "plugin" or type(digest) is not str
-            or write.DIGEST.fullmatch(digest) is None or type(approval_id) is not int):
-        return view.page
-    # 警告を読めないときは承認の form を出さない (却下は止めない)
-    forms = write_pages.approval_forms(approval_id, digest, view.block,
-                                       approvable=not warnings_unreadable(data))
-    return write_pages.inject_forms(view.page, forms)
-
-
-def _host_values(request: Request) -> list[str]:
-    return [value for name, value in request.headers if name.lower() == "host"]
-
-
-def _write_response(context: write.WriteContext, match: write.WriteMatch, request: Request,
-                    head: bool, report_upstream: Callable[[], bool] | None = None) -> Response:
-    """書込みの route 1 本。拒否は `WriteReject` の 4xx で、daemon を 1 回も呼ばずに返す。"""
-    if request.method not in match.methods:
-        return _error(405, head=head, extra={"Allow": ", ".join(match.methods)}, writable=True)
-    try:
-        if match.kind == "job_view":
-            if not context.transport_ok:
-                raise write.WriteReject(403)
-            if request.query or request.body:
-                raise write.WriteReject(400)
-            status, body = _job_view(context, match.job_id, report_upstream)
-            return _response(status, body, head=head, writable=True)
-        status, body = _post(context, match, request)
-    except write.WriteReject as reject:
-        return _error(reject.status, head=head, writable=True)
-    return _response(status, body, head=head, writable=True)
-
-
-def _job_view(context: write.WriteContext, job_id: str,
-              report_upstream: Callable[[], bool] | None = None) -> tuple[int, bytes]:
-    """job の状態。actor は設定のユーザーから作り、daemon が job の持ち主と照合する。"""
-    report = _Reporter("job", report_upstream)
-    reply = _call(report, context.client.job, context.actor, job_id)
-    refused = write_pages.job_refused_status(reply)
-    if refused is not None:
-        return refused, write_pages.job_refused_page(reply)
-    data = getattr(reply, "data", None)
-    page = None
-    if getattr(reply, "status", None) == 200 and getattr(reply, "code", None) is None \
-            and type(data) is dict:
-        page = write_pages.job_page(job_id, data)
-        if page is None:
-            report("shape=invalid")
-    else:
-        _report_bad_reply(reply, report)
-    if page is None:
-        raise _Upstream
-    return 200, page
-
-
-def _post(context: write.WriteContext, match: write.WriteMatch,
-          request: Request) -> tuple[int, bytes]:
-    if not context.transport_ok:
-        raise write.WriteReject(403)
-    write.check_origin(context, request.headers, _host_values(request))
-    form = write.parse_form(request.headers, request.body, write.FORM_FIELDS[match.kind])
-    if match.kind in (write.APPROVE, write.REJECT):
-        intent = write.decision_intent(match.kind, match.approval_id, form)
-        return 200, write_pages.confirm_page(intent, context.store.create(context.user, intent))
-    if match.kind == write.IMPROVE:
-        intent = write.improve_intent(form)
-        return 200, write_pages.confirm_page(intent, context.store.create(context.user, intent))
-    if match.kind == write.CANCEL:
-        intent = write.cancel_intent(match.job_id)
-        return 200, write_pages.confirm_page(intent, context.store.create(context.user, intent))
-    token = form["token"]
-    if match.kind == "confirm":
-        snapshot = write.execute(context, context.store.consume(token, context.user), token)
-    else:
-        snapshot = context.store.check(token, context.user)
-        if snapshot.state == write.UNKNOWN and snapshot.intent.action == write.IMPROVE:
-            snapshot = write.execute(context, snapshot, token)
-    return write_pages.result_status(snapshot), write_pages.result_page(snapshot, token)
+        return _error(500, head=head)

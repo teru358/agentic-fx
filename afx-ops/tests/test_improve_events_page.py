@@ -45,25 +45,5 @@ def test_the_web_package_never_reads_events_or_an_improve_run():
         strings = [n.value for n in ast.walk(tree)
                    if isinstance(n, ast.Constant) and isinstance(n.value, str)]
         assert not [text for text in strings if "/v1/improve" in text], name
-        if name != "write.py":
-            assert "improve_run" not in _names(tree), name
+        assert "improve_run" not in _names(tree), name
     assert not hasattr(WebClient, "events") and not hasattr(WebClient, "improve_run")
-
-
-def test_the_only_improve_call_in_web_is_the_write_clients_idempotent_start():
-    """改善に触れてよいのは書込みの client の開始 (`improve_run(actor, body, idempotency_key=)`) だけ。"""
-    trees = dict(_web_trees())
-    tree = trees["write.py"]
-    protocol = next(n for n in ast.walk(tree)
-                    if isinstance(n, ast.ClassDef) and n.name == "WriteClient")
-    declared = [f for f in protocol.body if isinstance(f, ast.FunctionDef)
-                and f.name == "improve_run"]
-    assert len(declared) == 1
-    assert [a.arg for a in declared[0].args.args] == ["self", "actor", "body"]
-    assert [a.arg for a in declared[0].args.kwonlyargs] == ["idempotency_key"]
-    uses = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "improve_run"]
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-             and isinstance(n.func, ast.Attribute) and n.func.attr == "improve_run"]
-    assert len(uses) == len(calls) >= 1
-    assert all([k.arg for k in call.keywords] == ["idempotency_key"] for call in calls)
-    assert not hasattr(NotifyClient, "improve_run")

@@ -20,7 +20,6 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 from afx_ops import api_client, keys
 from afx_ops.api_client import ApiError
-from afx_ops.web import write as web_write
 case = json.load(sys.stdin)
 def accepts(principal, value):
     try:
@@ -33,8 +32,6 @@ print(json.dumps({
   "verdicts": {p: [accepts(p, v) for v in case["values"]] for p in case["principals"]},
   "known": sorted(keys.KNOWN_PRINCIPALS),
   "ops": sorted(keys.OPS_PRINCIPALS),
-  "codes": sorted(web_write.KNOWN_DAEMON_CODES),
-  "unrecognized": web_write.UNRECOGNIZED_CODE,
 }))
 """
 
@@ -73,23 +70,15 @@ def test_actor_rules_agree_across_packages_for_every_principal():
     for principal in Principal:
         mine = [_daemon_accepts(principal, value) for value in VALUES]
         assert other["verdicts"][principal.value] == mine, principal.value
-    # 取り違えが起きない: どの候補も 2 つの principal の両方には通らない。
-    bot = other["verdicts"]["ops-bot"]
-    web = other["verdicts"]["ops-web-write"]
-    assert not any(a and b for a, b in zip(bot, web))
-    assert any(bot) and any(web)
+    # 廃止した書込みの鍵の actor はどちらの側も通さない。
+    assert not any(other["verdicts"]["ops-web-write"])
+    assert any(other["verdicts"]["ops-bot"])
 
 
 def test_principal_lists_agree_across_packages():
     other = _other_package_view()
-    # supervisor の鍵は afx-ops が読むものではない (知らない名前として読み飛ばす)
-    ours = set(Principal) - {Principal.SUPERVISOR}
+    # supervisor と廃止した書込みの鍵は afx-ops が読むものではない (知らない名前として読み飛ばす)
+    ours = set(Principal) - {Principal.SUPERVISOR, Principal.OPS_WEB_WRITE}
     assert set(other["known"]) == {p.value for p in ours}
     assert set(other["ops"]) == {p.value for p in ours
                                  if p not in contracts.INITIAL_PRINCIPALS}
-
-
-def test_result_codes_the_web_may_show_are_exactly_the_daemon_error_codes():
-    other = _other_package_view()
-    assert other["codes"] == sorted(code.value for code in contracts.ErrorCode)
-    assert other["unrecognized"] not in other["codes"]

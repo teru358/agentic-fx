@@ -166,8 +166,6 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
     assert _bag(found) == _bag({
         ("src/agentic_fx/service.py", "run_init", ("initialized",), 0),
         ("src/agentic_fx/ops_setup/stages.py", "OpsSetup._set_stage", (), 1),
-        ("src/agentic_fx/ops_setup/web_write.py", "_switch",
-         ("write_principal", "write_step", "write_target"), 0),
         ("src/agentic_fx/setup/wizard.py", "_commit", ("initialized",), 0),
         ("src/agentic_fx/core/executor.py", "Executor._evaluate_and_execute_open",
          ("kill_switch_latched",), 0),

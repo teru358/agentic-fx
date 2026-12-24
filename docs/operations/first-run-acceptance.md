@@ -1035,7 +1035,7 @@ systemctl --user show afx -p ActiveEnterTimestampMonotonic   # reconfigure の�
 
 期待:
 
-- `web-access: bind=<bind>:<port> allow=<restricted|unrestricted|loopback-default> auth=none write=off` 又は `web-access: bind=<bind>:<port> allow=<restricted|unrestricted|loopback-default> auth=basic user=<user> write=off` が出る (ユーザー名は Basic のときだけ。秘密ではない。末尾の write は書込みの有無で on にもなる)。許可 IP の個別の値と password は出ない。設定を読めないときは `web-access: unavailable reason=<固定 reason>`。
+- `web-access: bind=<bind>:<port> allow=<restricted|unrestricted|loopback-default> auth=none` 又は `web-access: bind=<bind>:<port> allow=<restricted|unrestricted|loopback-default> auth=basic user=<user>` が出る (ユーザー名は Basic のときだけ。秘密ではない)。許可 IP の個別の値と password は出ない。設定を読めないときは `web-access: unavailable reason=<固定 reason>`。
 - 「到達できる全 IPv4」を選ぶと「LAN、VPN、port-forward 等を含め、このアドレスへ到達できる全 IPv4 source が戦略の diff を読めます」と表示され、`yes` と入力しない限り何も書かれない。
 - 許可されていない端末からの接続は応答なしで切られる。`auth = "basic"` なら認証なしの要求は 401。
 - 生成した password は有効化の画面に `ユーザー名: <user>` を添えて 1 回だけ出て、再実行・`status`・ログには出ない。password は 8〜32 文字で、手入力は `もう一度:` で確認される。ユーザー名・パスワードの文法違反と不一致の合計が 3 回目になると `setup_aborted` で何も書かれない。

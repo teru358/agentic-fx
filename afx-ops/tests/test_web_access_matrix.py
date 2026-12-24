@@ -182,15 +182,10 @@ def test_the_user_and_password_boundary_rows_follow_the_spec_table():
         assert by_id[f"S-password-{size}-basic"]["secret_bytes"] == size
 
 
-def test_the_write_rows_follow_the_write_table():
+def test_every_write_row_stops_because_writes_were_removed():
     w = [row for row in ROWS if row["group"] == "W"]
     assert len(w) == len(matrix.BINDS) * len(matrix.AUTHS)
-    by_id = {row["id"]: row["expected"] for row in w}
-    for bind in matrix.BINDS:
-        assert by_id[f"W-{bind}-none"] == "write_requires_auth"
-    assert by_id["W-loopback-basic"] is None
-    for bind in ("local", "absent", "failed"):
-        assert by_id[f"W-{bind}-basic"] == "write_requires_loopback"
+    assert {row["expected"] for row in w} == {"write_removed"}
     assert all(row["text"].endswith("write = true\n") and row["afx_ops_only"] for row in w)
     assert all(row["interfaces"] == "na" for row in w)
 

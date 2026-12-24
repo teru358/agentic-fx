@@ -37,6 +37,7 @@ from agentic_fx.ops_setup.feature_config import (
     web_access_check,
     web_secret_state,
     write_web_config,
+    WRITE_REMOVED_GUIDANCE,
 )
 
 PASSWORD_NAME = "web.password"
@@ -70,8 +71,6 @@ class WebOptions:
     password_file: str | None = None
     secret_action: str | None = None
     duplicated: bool = False
-    # `--write` は True、`--no-write` は False、どちらも無ければ None。書込みの切替だけを行う
-    write: bool | None = None
 
     @property
     def flagless(self) -> bool:
@@ -82,11 +81,6 @@ def options_problem(options: WebOptions, *, reconfigure: bool) -> str | None:
     """表外の組み合わせなら固定 reason `setup_input_required`、許されるなら None。"""
     if options.duplicated:
         return "setup_input_required"
-    if options.write is not None:
-        if reconfigure or options.ask or options.non_interactive or (
-                options.config_file, options.password_file, options.secret_action) != (None, None, None):
-            return "setup_input_required"
-        return None
     if options.ask and (reconfigure or options.non_interactive or options.config_file is not None
                         or options.password_file is not None or options.secret_action is not None):
         return "setup_input_required"
@@ -176,7 +170,12 @@ def read_password_file(path: str, *, after_open: Hook | None = None) -> str:
 
 
 def target_from_config_file(parsed: dict[str, Any]) -> dict[str, Any]:
-    """目標の web 5 key (port・bind・allow・auth・user) を検査して返す。共通 key・未知 key・文法違反・allow の欠落は `setup_input_invalid`。"""
+    """目標の web 5 key (port・bind・allow・auth・user) を検査して返す。共通 key・未知 key・文法違反・allow の欠落は `setup_input_invalid`。
+    廃止した `write` は、false なら無視し、true は `write_removed`。"""
+    if parsed.get("write") is True:
+        raise WebSetupError("write_removed", 2, WRITE_REMOVED_GUIDANCE)
+    if parsed.get("write") is False:
+        parsed = {name: value for name, value in parsed.items() if name != "write"}
     if any(name not in ("port", "bind", "allow", "auth", "user") for name in parsed):
         raise WebSetupError("setup_input_invalid", 2)
     try:
@@ -186,21 +185,6 @@ def target_from_config_file(parsed: dict[str, Any]) -> dict[str, Any]:
     if not is_loopback(values) and "allow" not in values:
         raise WebSetupError("setup_input_invalid", 2)
     return values
-
-
-WRITE_KEPT_GUIDANCE = ("書込みが有効な間は、loopback の bind と Basic 認証にしか変えられない "
-                       "(対話では公開範囲に自機のみを選び、認証に Basic 認証を選ぶ。--non-interactive --config-file でも指定できる)。"
-                       "書込みを無効にするなら afx ops web enable --no-write")
-WRITE_CHANGE_GUIDANCE = "書込みの有効化・無効化は afx ops web enable --write / --no-write を使う"
-
-
-def write_problem(values: dict[str, Any]) -> str | None:
-    """書込みが有効な web の目標として許されない構成の固定 reason。起動時の検査と同じ順。"""
-    if auth_of(values) != "basic":
-        return "write_requires_auth"
-    if not is_loopback(values):
-        return "write_requires_loopback"
-    return None
 
 
 # --- 目標と secret の計画 ----------------------------------------------------------------------
@@ -409,9 +393,7 @@ def access_line(root: Path, saved_stage: dict[str, Any] | None, *,
         kind = "restricted"
     auth = auth_of(values)
     shown = f"basic user={values.get('user', DEFAULT_USER)}" if auth == "basic" else auth
-    write = "on" if values.get("write", False) else "off"
-    return (f"web-access: bind={values.get('bind', '127.0.0.1')}:{values['port']} allow={kind} auth={shown}"
-            f" write={write}")
+    return f"web-access: bind={values.get('bind', '127.0.0.1')}:{values['port']} allow={kind} auth={shown}"
 
 
 __all__ = [

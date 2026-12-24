@@ -20,14 +20,14 @@ _SECRET_NAME = {"bot": "discord.token", "notify": "webhook.url"}
 _FIELDS = {"bot": ("guild_id", "channel_id", "allowlist_user_ids", "mention_user_ids", "token"), "web": ("port",), "notify": ("webhook_url",)}
 _COMMON = ("instance_root", "key_dir")
 # web の公開範囲の key。port と違って省略でき、省略は「自機のみ・allow 無し・認証無し・ユーザー名 afx・読取専用」を表す
-_WEB_ACCESS = ("bind", "allow", "auth", "user", "write")
+_WEB_ACCESS = ("bind", "allow", "auth", "user")
 DEFAULT_USER = "afx"
 USER_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # web.password の size (byte)。起動側の検査と同じ範囲
 PASSWORD_MIN, PASSWORD_MAX = 8, 32
 _OPTIONAL = {"bot": ("mention_role_id", "trade_notices", "trade_amounts", "ops_notices",
                      "improve_notices"),
-             "web": _WEB_ACCESS, "notify": ("deliver_trade_events", "deliver_improve_events")}
+             "web": (*_WEB_ACCESS, "write"), "notify": ("deliver_trade_events", "deliver_improve_events")}
 UNRESTRICTED = "0.0.0.0/0"
 LOOPBACK = ipaddress.IPv4Network("127.0.0.0/8")
 
@@ -48,6 +48,13 @@ _BOOLEAN_KEYS = frozenset({"deliver_trade_events", "deliver_improve_events"})
 _DIR_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 class InputError(ValueError): pass
+
+
+CONFIG_PATH = ("$XDG_CONFIG_HOME/agentic-fx/ops/web/config/ops.toml "
+               "(XDG_CONFIG_HOME が無ければ ~/.config/agentic-fx/ops/web/config/ops.toml)")
+WRITE_REMOVED_GUIDANCE = (f"web の書込みは廃止した。{CONFIG_PATH} の write の行を消し、afx を止めて、閲覧用の鍵 "
+                          "(ops-web) を afx keys enroll / rotate ops-web で確かめ、書込み用の鍵を "
+                          "afx keys revoke ops-web-write で失効させる")
 
 
 class UnsafeConfigError(OSError):
@@ -141,7 +148,7 @@ def _web_write(value: object) -> bool:
 
 
 def _web_values(values: dict[str, Any]) -> dict[str, Any]:
-    """web の 6 key (port・bind・allow・auth・user・write) の単独の文法。port 以外は省略できる。"""
+    """web の key (port・bind・allow・auth・user と、廃止した write) の単独の文法。port 以外は省略できる。"""
     if any(name in values for name in _COMMON): raise InputError("common_key")
     port = values.get("port")
     if type(port) is not int or not 1 <= port <= 65535: raise InputError("port")
@@ -153,11 +160,9 @@ def _web_values(values: dict[str, Any]) -> dict[str, Any]:
 
 
 def web_written_values(values: dict[str, Any]) -> dict[str, Any]:
-    """writer が ops.toml に書く web の key。user は auth が basic のときだけ書き、値が既定でも省略しない。
-    write は真のときだけ書く (偽は省略と同じ)。"""
+    """writer が ops.toml に書く web の key。user は auth が basic のときだけ書き、値が既定でも省略しない。"""
     result = {name: values[name] for name in ("port", "bind", "allow", "auth") if name in values}
     if values.get("auth") == "basic": result["user"] = values.get("user", DEFAULT_USER)
-    if values.get("write") is True: result["write"] = True
     return result
 
 
@@ -371,10 +376,11 @@ def _web_parsed(root: Path, config_fd: int) -> dict[str, Any] | str:
     try: parsed = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeError, tomllib.TOMLDecodeError): return "config_invalid"
     required = (*_COMMON, "port")
-    if any(name not in parsed for name in required) or any(name not in {*required, *_WEB_ACCESS} for name in parsed): return "config_invalid"
+    if any(name not in parsed for name in required) or any(name not in {*required, *_WEB_ACCESS, "write"} for name in parsed): return "config_invalid"
     if parsed["instance_root"] != str(Path(root).resolve()) or parsed["key_dir"] != str(key_dir(root)): return "config_invalid"
-    try: _web_values({name: parsed[name] for name in ("port", *_WEB_ACCESS) if name in parsed})
+    try: _web_values({name: parsed[name] for name in ("port", *_WEB_ACCESS, "write") if name in parsed})
     except InputError: return "config_invalid"
+    if parsed.get("write") is True: return "write_removed"
     return parsed
 
 
@@ -406,9 +412,6 @@ def web_access_check(root: Path, *, interfaces: Callable[[], Iterable[str]] | No
         if isinstance(parsed, str): return WebAccess(parsed, {})
         bind = ipaddress.IPv4Address(parsed.get("bind", "127.0.0.1"))
         loopback, allow, auth = is_loopback(parsed), parsed.get("allow"), parsed.get("auth", "none")
-        if parsed.get("write", False):
-            if auth != "basic": return WebAccess("write_requires_auth", {})
-            if not loopback: return WebAccess("write_requires_loopback", {})
         if not loopback and allow is None: return WebAccess("allow_required", {})
         if not loopback:
             try: found = {str(address) for address in interfaces()} if interfaces is not None else None
@@ -443,29 +446,22 @@ def web_live_config(root: Path) -> dict[str, Any] | str:
     finally: os.close(base_fd)
 
 
-def web_retained_write(root: Path) -> bool | str | None:
-    """live の ops.toml が持つ `write` を、設定全体の検査と切り離して読む (reconfigure が保持すべき write)。
-
-    TOML として読めて `write` が真偽値ならその値、key が無ければ False。TOML として読めない・`write` が
-    真偽値でない・file が無いときは None (決められない)。config dir や file の安全性の違反は最終 reason (str)。
-    他の key の文法は見ない。
+def web_write_requested(root: Path) -> bool:
+    """live の ops.toml に `write = true` があるか。他の key の不正には影響されない。読めなければ False
+    (読めない設定は、設定を読む側の検査がそれぞれの reason で止める)。
     """
     try: base_fd = open_feature("web")
-    except FileNotFoundError: return "config_dir_missing"
-    except OSError: return "config_dir_invalid"
+    except OSError: return False
     try:
         try: config_fd = open_child(base_fd, "config", readable=True, component="config_dir")
-        except FileNotFoundError: return "config_dir_missing"
-        except OSError: return "config_dir_invalid"
+        except OSError: return False
         try: raw = _read_regular(config_fd, "ops.toml")
-        except FileNotFoundError: return None
-        except OSError: return "config_dir_invalid"
+        except OSError: return False
         finally: os.close(config_fd)
     finally: os.close(base_fd)
     try: parsed = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeError, tomllib.TOMLDecodeError): return None
-    value = parsed.get("write", False)
-    return value if isinstance(value, bool) else None
+    except (UnicodeError, tomllib.TOMLDecodeError): return False
+    return parsed.get("write") is True
 
 
 def web_access_reason(root: Path, *, interfaces: Callable[[], Iterable[str]] | None = None) -> str | None:

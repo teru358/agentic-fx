@@ -185,15 +185,16 @@ def test_a_pending_web_write_recovery_stops_the_whole_wizard_right_after_the_lea
     only_locks_added(before, snapshot(root))
 
 
-def test_a_broken_web_write_recovery_stops_the_wizard_with_its_reason_and_repair_guidance(tmp_path):
+def test_a_broken_web_write_recovery_file_still_stops_the_wizard(tmp_path):
+    from agentic_fx.ops_setup.stages import WRITE_SWITCH_GUIDANCE
     root = make_root(tmp_path)
     _put_write_recovery(root, b"{not json")
     deps, *_ = make_deps(tmp_path)
     io = ScriptedWizardIO(responder=fresh_responder())
     before = snapshot(root)
     assert run_wizard(root, io, deps) == 1
-    assert "write_recovery_invalid" in io.text and "web.write-recovery.json" in io.text
-    assert "回復" in io.text and not (root / "config" / "settings.yaml").exists()
+    assert f"write_switch_pending: {WRITE_SWITCH_GUIDANCE}" in io.text
+    assert not (root / "config" / "settings.yaml").exists()
     only_locks_added(before, snapshot(root))
 
 

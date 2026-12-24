@@ -50,9 +50,8 @@ def full_detail() -> dict:
 
 # ---------------------------------------------------------------- 帯
 
-def test_the_improve_tab_table_names_the_tabs_and_marks_the_run_tab_write_only():
+def test_the_improve_tab_table_names_the_tabs():
     assert tabs.tab_names("/improve") == ("runs",)
-    assert tabs.tab_names("/improve", writable=True) == ("runs", "run")
     assert tabs.default_tab("/improve") == "runs"
     assert tabs.tab_names(tabs.IMPROVE_DETAIL) == ("overview", "agent", "result", "handoff")
     assert tabs.default_tab(tabs.IMPROVE_DETAIL) == "overview"
@@ -166,10 +165,10 @@ def test_a_query_outside_the_table_is_400_and_never_reaches_the_daemon(path, que
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
-def test_the_run_tab_is_404_without_write_and_never_reaches_the_daemon(method):
+def test_the_removed_run_tab_is_400_and_never_reaches_the_daemon(method):
     client = Client()
     response, _ = get("/improve", {"tab": "run"}, client, method)
-    assert response.status == 404 and client.calls == []
+    assert response.status == 400 and client.calls == []
 
 
 def test_good_queries_reach_the_daemon_once_and_head_matches_get():
@@ -385,16 +384,15 @@ def test_a_list_packed_to_the_budget_never_overflows_and_is_never_clipped(count,
     for has_more in (False, True):
         body = improve_pages.render_improve_list(
             {"runs": wide_runs(count), "has_more": has_more}, limit=100, sort=sort,
-            direction=direction, writable=True)
+            direction=direction)
         assert len(body) <= render.MAX_RESPONSE_BYTES and b"Output clipped" not in body
-        assert b'class="scroll"' in body and "実行".encode() in body
+        assert b'class="scroll"' in body and b"<tbody>" in body
 
 
 def test_the_frame_wraps_the_table_and_the_bar_is_counted_in_the_budget():
     runs = wide_runs(improve_pages.ROW_LIMIT)
     plain = improve_pages.render_improve_list({"runs": runs, "has_more": False})
-    with_run = improve_pages.render_improve_list({"runs": runs, "has_more": False}, writable=True)
     rows = lambda body: body.decode().split("<tbody>", 1)[1].split("</tbody>", 1)[0].count("<tr>")
-    assert rows(plain) >= rows(with_run) > 0
+    assert rows(plain) > 0
     page = plain.decode()
     assert re.search(r'<div class="scroll"><table>.*</table>(<p>[^<]*</p>)?</div>', page)

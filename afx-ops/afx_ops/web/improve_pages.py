@@ -284,8 +284,7 @@ def _intro(fetched: int, sort: str | None, direction: str | None) -> str:
 
 
 def render_improve_list(data: Mapping[str, object], limit: int = DEFAULT_LIMIT,
-                        sort: str | None = None, direction: str | None = None,
-                        writable: bool = False) -> bytes:
+                        sort: str | None = None, direction: str | None = None) -> bytes:
     tz = zone_of(data)
     listing = pick(data, LIST_FIELDS)
     runs = listing.get("runs")
@@ -294,7 +293,7 @@ def render_improve_list(data: Mapping[str, object], limit: int = DEFAULT_LIMIT,
     has_more = listing.get("has_more") is True
     intro = _intro(len(rows), sort, direction)
     note = _more_note(len(rows), len(rows), has_more, limit, sort, direction)
-    bar = tabs.bar("/improve", "runs", writable=writable)
+    bar = tabs.bar("/improve", "runs")
     carry = (("limit", str(limit)),) if limit != DEFAULT_LIMIT else ()
     # 枠・帯・説明・注記を引いた残りが table の予算。1024 byte の余白を残す
     frame = '<div class="scroll"></div>'
@@ -310,18 +309,6 @@ def render_improve_list(data: Mapping[str, object], limit: int = DEFAULT_LIMIT,
     else:
         table = "<p>終了した改善 mission はありません</p>"
     return render._page("Improve", intro + table + note, tz, current="/improve", tabs=bar)
-
-
-def render_improve_run(form: str) -> bytes:
-    """実行タブ。form だけを描き、daemon の値は使わない (tz の行も再読込も無い)。"""
-    bar = tabs.bar("/improve", "run", writable=True)
-    return render._document("Improve", form, refresh=False, current="/improve", tabs=bar)
-
-
-def render_improve_unavailable() -> bytes:
-    """書込みが使えるときの、一覧を取得できなかったページ。帯から実行タブへ辿れる。"""
-    bar = tabs.bar("/improve", "runs", writable=True)
-    return render._document("Improve", "<p>一覧を取得できません</p>", current="/improve", tabs=bar)
 
 
 # ---------------------------------------------------------------- 詳細

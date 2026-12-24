@@ -1,4 +1,4 @@
-"""ops-bot / ops-web / ops-web-write / ops-notify の scope と ``X-Afx-Asserted-Actor`` の wire 契約。
+"""ops-bot / ops-web / ops-notify の scope と ``X-Afx-Asserted-Actor`` の wire 契約。
 
 実 UDS + 実 server thread。期待する scope 集合は spec §3.1 の表をここに書き写したもので、
 実装の認可表から作らない (表そのものの誤りを検出するため)。
@@ -17,7 +17,6 @@ from .conftest import digest_of, hold_plugin_lock
 
 OPERATOR, APPROVER = Principal.OPERATOR, Principal.APPROVER
 OPS_BOT, OPS_WEB, OPS_NOTIFY = Principal.OPS_BOT, Principal.OPS_WEB, Principal.OPS_NOTIFY
-OPS_WEB_WRITE = Principal.OPS_WEB_WRITE
 
 SPEC_SCOPES = {
     "operator": {"status.read", "events.read", "approvals.list", "approvals.detail",
@@ -30,16 +29,14 @@ SPEC_SCOPES = {
                 "jobs.own", "decide"},
     "ops-web": {"status.read", "events.read", "approvals.list", "approvals.detail",
                 "logs.read"},
-    "ops-web-write": {"status.read", "events.read", "approvals.list", "approvals.detail",
-                      "logs.read", "decide", "improve.run", "jobs.own"},
+    "ops-web-write": set(),
     "ops-notify": {"events.read"},
     "supervisor": {"status.read", "events.read", "approvals.list", "approvals.detail",
                    "supervise.read"},
 }
 
 ACTOR = "discord:123456789012345678"
-WEB_ACTOR = "web:alice"
-ACTORS = {Principal.OPS_BOT: ACTOR, Principal.OPS_WEB_WRITE: WEB_ACTOR}
+ACTORS = {Principal.OPS_BOT: ACTOR}
 OTHER_ACTOR = "discord:876543210987654321"
 H = "X-Afx-Asserted-Actor"
 
@@ -82,7 +79,7 @@ def test_ac56_authorization_table_matches_the_spec_for_every_principal():
     assert {p.value for p in Principal} == set(SPEC_SCOPES)
 
 
-@pytest.mark.parametrize("principal", [OPS_BOT, OPS_WEB, OPS_WEB_WRITE, OPS_NOTIFY])
+@pytest.mark.parametrize("principal", [OPS_BOT, OPS_WEB, OPS_NOTIFY])
 def test_ac56_every_route_is_allowed_only_by_the_spec_scope(api5, principal):
     env = api5.env
     client = api5.client(principal)
@@ -110,12 +107,11 @@ def test_ac56_every_route_is_allowed_only_by_the_spec_scope(api5, principal):
     rows = env.conn.execute(
         "SELECT authenticated_principal,endpoint FROM ops_requests "
         "WHERE authenticated_principal NOT IN ('operator','approver')").fetchall()
-    # 変更の受理まで進めるのは bot・web-write の決定・自分の job の取消と web-write の改善の開始だけ
-    assert all(r["authenticated_principal"] in ("ops-bot", "ops-web-write") for r in rows)
+    # 変更の受理まで進めるのは bot の決定と自分の job の取消だけ
+    assert all(r["authenticated_principal"] == "ops-bot" for r in rows)
     assert {r["endpoint"] for r in rows} <= {
         "POST /v1/approvals/{id}/approve", "POST /v1/approvals/{id}/reject",
-        "POST /v1/approvals/{id}/retry", "POST /v1/jobs/{id}/cancel",
-        "POST /v1/improve/runs"}
+        "POST /v1/approvals/{id}/retry", "POST /v1/jobs/{id}/cancel"}
 
 
 def test_ac56_bot_cannot_operate_or_guard_and_web_notify_cannot_change(api5):
@@ -173,7 +169,7 @@ def test_policy_endpoints_follow_their_scopes(api5, principal, allowed):
         assert (response.status_code != 403) is allowed, (principal, path)
 
 
-@pytest.mark.parametrize("principal", list(Principal))
+@pytest.mark.parametrize("principal", [p for p in Principal if p is not Principal.OPS_WEB_WRITE])
 def test_ac56_autopilot_on_orders_and_stop_stay_unreachable(api5, principal):
     client = api5.client(principal)
     headers = {H: ACTORS[principal]} if principal in ACTORS else {}

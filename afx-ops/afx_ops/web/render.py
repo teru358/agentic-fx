@@ -101,9 +101,6 @@ text.rb{fill:var(--warn);stroke:none;}
 text.rl{fill:var(--mut);stroke:none;}
 text.cf{fill:var(--c2);stroke:none;}
 .num td:not(:first-child),.num th:not(:first-child){text-align:right;}
-form { margin: 0.5rem 0; }
-form + form { margin-top: 1.5rem; }
-button, input { font: inherit; padding: 0.25rem 0.6rem; }
 """
 
 # nav に出す静的な route (表示順)。/approvals は /plugins から辿り、詳細は一覧の各項目から辿る
@@ -804,15 +801,14 @@ def _extra_sections(data: Mapping[str, object]) -> list[str]:
 
 
 class ApprovalView:
-    """承認詳細 1 タブの描画結果。``block`` は概要で form の前に足す決定のブロック (足さないなら空)。"""
+    """承認詳細 1 タブの描画結果。"""
 
-    __slots__ = ("page", "tab", "clipped", "block")
+    __slots__ = ("page", "tab", "clipped")
 
-    def __init__(self, page: bytes, tab: str, clipped: bool, block: str) -> None:
+    def __init__(self, page: bytes, tab: str, clipped: bool) -> None:
         self.page = page
         self.tab = tab
         self.clipped = clipped
-        self.block = block
 
 
 def _approval_at(data: Mapping[str, object], approval_id: int | None) -> str:
@@ -965,7 +961,7 @@ def _approval_groups(data: Mapping[str, object], tz: str, *, parent: bool = True
 
 def _approval_cards(data: Mapping[str, object], name: str | None = None,
                     classification: str | None = None) -> str:
-    """承認詳細の概要の先頭のカード。成績の判定は出さない (承認・却下の form と同じタブなので)。"""
+    """承認詳細の概要の先頭のカード。成績の判定は出さない (決定の材料の先頭に良し悪しを置かない)。"""
     level, word = marks.classify_word(marks.APPROVAL_STATUS, data.get("status"))
     items = [("status", marks.mark(level, plugin_text.APPROVAL_STATUS[word]
                                    if level != marks.UNKNOWN else word))]
@@ -981,7 +977,7 @@ def _approval_cards(data: Mapping[str, object], name: str | None = None,
 def _warnings_block(data: Mapping[str, object]) -> str:
     """daemon が作った `warnings`。概要の節に含め、節ごと省く追加節には入れない。
 
-    文は切らずに出す。大きすぎれば画面全体が「Output clipped」になり、form も出ない。"""
+    文は切らずに出す。大きすぎれば画面全体が「Output clipped」になる。"""
     if "warnings" not in data:
         return ""
     view = data["warnings"]
@@ -992,6 +988,16 @@ def _warnings_block(data: Mapping[str, object]) -> str:
         text = text if type(text) is str and text else WARNINGS_UNREADABLE
         rows.append("<li><strong>" + html.escape(text, quote=True) + "</strong></li>")
     return "<ul>" + "".join(rows) + "</ul>" if rows else ""
+
+
+# この画面は読むだけなので、決定待ちには決められる場所を書く
+DECIDE_WHERE_TEXT = "決めるのは Discord か、ハーネスの確認画面か、端末"
+
+
+def _decide_where(data: Mapping[str, object]) -> str:
+    if data.get("status") != "pending" or data.get("kind") != "plugin":
+        return ""
+    return "<p>" + DECIDE_WHERE_TEXT + "</p>"
 
 
 def _overview_section(data: Mapping[str, object], change: Mapping[str, object], parent: bool,
@@ -1010,7 +1016,7 @@ def _overview_section(data: Mapping[str, object], change: Mapping[str, object], 
     reason = change.get("reason")
     if reason is not None:
         target += "<p>" + REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]) + "</p>"
-    head = _approval_cards(data, name, label) + _warnings_block(data)
+    head = _approval_cards(data, name, label) + _decide_where(data) + _warnings_block(data)
     until = evaluated_until_text.line(data.get("evaluated_until"),
                                       lambda value: _time_text(value, tz))
     if until is not None:
@@ -1203,10 +1209,6 @@ def _diff_section(diff: object) -> tuple[str, int, list[FilePlan]]:
 EXTRA_OMITTED_SECTION = "<section><p>省略: 一部の節は表示容量の都合で省きました</p></section>"
 # 再読込を残すタブ。長い diff や申告を読んでいる間に読み直さないよう、変更と申告は外す
 REFRESH_TABS = frozenset({"overview", "result"})
-UNCHANGED_BLOCK_TEXT = "変更内容を取得できないため、比較と規模は出せません"
-DECISION_BASIS_TEXT = ("承認が結び付くのは承認の内容 (payload_sha256。候補の artifact・成績・申告・gate の警告を含む) で、"
-                       "比較対象は含まない。差分は表示した時点の配備中の版との比較で、配備中の版が変わると変わる。")
-
 
 def _fit_extra_sections(used: int, extra_sections: Sequence[str]) -> list[str]:
     """``used`` バイトの上に extra 節を足して 15 KiB に収める。収まらないときは先頭から節単位で
@@ -1231,74 +1233,6 @@ def _fit_tagged_extras(used: int, tagged: Sequence[tuple[str, str]]) -> tuple[li
     return list(tagged[dropped:]), frozenset(tab for tab, _section in tagged[:dropped])
 
 
-def _scale_params(change: Mapping[str, object], total: int) -> str:
-    params = change.get("params")
-    if type(params) is not dict:
-        return "params の差分: 取得できない"
-    if params.get("reason") == "redacted":
-        return "params の差分: 非表示"
-    notes = []
-    for label, key in (("ほか", "omitted"), ("形に合わない key", "invalid_keys"),
-                       ("比較していない key", "flatten_omitted")):
-        count = params.get(key)
-        if type(count) is int and count > 0:
-            notes.append(f"{label} {count} 件")
-    if total == 0 and not notes:
-        if change.get("classification") == "updated":
-            return "params の差分 0 件"
-        if change.get("classification") == "new":
-            return "params の差分: 前版なし"
-        return "params の差分: 取得できない"
-    return f"params の差分 {total} 件" + (" (" + "、".join(notes) + ")" if notes else "")
-
-
-def _scale_diff(change_data: Mapping[str, object] | None, plans: Sequence[FilePlan]) -> str:
-    if change_data is None or type(change_data.get("diff")) is not dict:
-        return "diff: 取得できない"
-    hidden = sum(1 for plan in plans if plan.kind == "redacted")
-    seen = [plan for plan in plans if plan.kind != "redacted"]
-    parts = []
-    if seen or not hidden:
-        parts.append(f"表示 {sum(plan.shown for plan in seen if plan.kind == 'pre')} 行・省略 "
-                     f"{sum(plan.omitted for plan in seen if plan.kind == 'pre')} 行")
-    if hidden:
-        parts.append(f"非表示 {hidden} ファイル")
-    return "diff " + "・".join(parts)
-
-
-def _scale_claims(change_data: Mapping[str, object] | None, summary: object, rationale: object) -> str:
-    if change_data is None:
-        return "申告: 取得できない"
-    given = any(type(value) is str and value for value in (summary, rationale))
-    return "申告: " + ("あり" if given else "なし")
-
-
-def _decision_block(data: Mapping[str, object], at: str, *, change: Mapping[str, object] | None = None,
-                    scale: Sequence[str] = (), tz: str = "UTC") -> str:
-    """概要の末尾に form と一緒に足す決定のブロック。変更内容が無いときは比較と規模の代わりに固定文。"""
-    digest = data.get("payload_sha256")
-    rows = [("承認の内容 (payload_sha256)", _hash12(digest))]
-    body = ""
-    if change is not None:
-        label = CLASS_LABELS.get(change.get("classification"), CLASS_LABELS["unknown"])
-        rows += [("候補 (artifact)", _hash12(change.get("candidate_hash"))),
-                 ("比較対象", _hash12(change.get("baseline_hash"))), ("分類", label),
-                 ("計算時刻", _computed_at(change.get("computed_at"), tz))]
-    body += _rows(rows)
-    if change is None:
-        body += "<p>" + UNCHANGED_BLOCK_TEXT + "</p>"
-    else:
-        reason = change.get("reason")
-        if reason is not None:
-            body += "<p>" + REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]) + "</p>"
-        body += ("<h3>見ていないタブの規模</h3><ul>"
-                 + "".join(f"<li>{html.escape(text, quote=True)}</li>" for text in scale) + "</ul>"
-                 + "<p>" + " / ".join(f'<a href="{html.escape(at, quote=True)}?tab={name}">{label}</a>'
-                                      for name, label in (("result", "成績"), ("change", "変更"),
-                                                          ("claims", "申告"))) + "</p>")
-    return body + "<p>" + DECISION_BASIS_TEXT + "</p>"
-
-
 class ApprovalPage:
     """承認詳細の仮想の 1 ページ (全タブの節を並べたもの) の計算結果。各タブはこの結果から自分の節を出す。
 
@@ -1306,11 +1240,11 @@ class ApprovalPage:
     """
 
     __slots__ = ("sections", "extras", "omitted_tabs", "total_bytes", "diff_bytes", "other_bytes",
-                 "plans", "params_total", "scale", "block")
+                 "plans", "params_total")
 
     def __init__(self, sections: Mapping[str, str], extras: Sequence[tuple[str, str]],
                  omitted_tabs: frozenset[str], total_bytes: int, diff_bytes: int, other_bytes: int,
-                 plans: list[FilePlan], params_total: int, scale: Sequence[str], block: str) -> None:
+                 plans: list[FilePlan], params_total: int) -> None:
         self.sections = dict(sections)
         self.extras = list(extras)
         self.omitted_tabs = omitted_tabs
@@ -1319,8 +1253,6 @@ class ApprovalPage:
         self.other_bytes = other_bytes
         self.plans = plans
         self.params_total = params_total
-        self.scale = tuple(scale)
-        self.block = block
 
     @property
     def clipped(self) -> bool:
@@ -1338,9 +1270,9 @@ class ApprovalPage:
         if self.clipped:
             page = _document("Approval", "<p>Output clipped</p>", tz, refresh=refresh,
                              current="/plugins", tabs=bar)
-            return ApprovalView(page, tab, True, "")
+            return ApprovalView(page, tab, True)
         page = _document("Approval", self.body(tab), tz, refresh=refresh, current="/plugins", tabs=bar)
-        return ApprovalView(page, tab, False, self.block if tab == "overview" else "")
+        return ApprovalView(page, tab, False)
 
 
 def _approval_skeleton(tz: str | None, at: str) -> int:
@@ -1351,7 +1283,6 @@ def _approval_skeleton(tz: str | None, at: str) -> int:
 
 def _virtual_page(data: Mapping[str, object], at: str, sections: Mapping[str, str], extras_fit,
                   *, diff_bytes: int = 0, plans: Sequence[FilePlan] = (), params_total: int = 0,
-                  scale: Sequence[str] = (), block_change: Mapping[str, object] | None = None,
                   tz: str = "UTC") -> ApprovalPage:
     kept, omitted_tabs = extras_fit
     extra_bytes = sum(_bytes(section) for _tab, section in kept)
@@ -1359,16 +1290,15 @@ def _virtual_page(data: Mapping[str, object], at: str, sections: Mapping[str, st
         extra_bytes += _bytes(EXTRA_OMITTED_SECTION)
     skeleton = _approval_skeleton(tz, at)
     total = skeleton + sum(_bytes(section) for section in sections.values()) + extra_bytes
-    block = _decision_block(data, at, change=block_change, scale=scale, tz=tz)
     return ApprovalPage(sections, kept, omitted_tabs, total, diff_bytes, total - diff_bytes,
-                        list(plans), params_total, scale, block)
+                        list(plans), params_total)
 
 
 def _unchanged_virtual(data: Mapping[str, object], message: str,
                        extra_sections: Sequence[tuple[str, str]], at: str) -> ApprovalPage:
     """変更内容の無い承認詳細。概要に dl と固定文、追加節は通常と同じタブ、変更と申告は「なし」。"""
     tz = zone_of(data)
-    overview = ("<section><h2>概要</h2>" + _approval_cards(data) + _warnings_block(data)
+    overview = ("<section><h2>概要</h2>" + _approval_cards(data) + _decide_where(data) + _warnings_block(data)
                 + _approval_groups(data, tz)
                 + "</section>"
                 "<section><h2>変更内容</h2><p>" + message + "</p></section>")
@@ -1421,10 +1351,8 @@ def compose_approval_page(data: Mapping[str, object], change: Mapping[str, objec
             break
     fit = _fit_tagged_extras(fixed + sum(_bytes(section) for section in others.values()), extra_sections)
     others["change"] += diff_html if diff_body else ""
-    scale = (_scale_params(change, params_total), _scale_diff(change_data, plans),
-             _scale_claims(change_data, summary, rationale))
     return _virtual_page(data, at, others, fit, diff_bytes=diff_bytes, plans=plans,
-                         params_total=params_total, scale=scale, block_change=change, tz=tz)
+                         params_total=params_total, tz=tz)
 
 
 def render_log(data: Mapping[str, object]) -> bytes:
@@ -1450,8 +1378,7 @@ def render_activity(data: Mapping[str, object], category: str | None = None,
 
 
 def render_error(status: int) -> bytes:
-    labels = {400: "Bad request", 401: "Authentication required", 403: "Forbidden",
-              404: "Not found", 405: "Method not allowed", 409: "Already used",
-              410: "Expired", 413: "Request too large", 415: "Unsupported media type",
-              429: "Too many attempts", 502: "Service unavailable"}
+    labels = {400: "Bad request", 401: "Authentication required", 404: "Not found",
+              405: "Method not allowed", 413: "Request too large", 429: "Too many attempts",
+              502: "Service unavailable"}
     return _page(labels.get(status, "Error"), "")

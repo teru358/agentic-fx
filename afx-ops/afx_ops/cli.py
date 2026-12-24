@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 
 from afx_ops import bot as bot_runtime
-from afx_ops.config import ConfigError, read_config
+from afx_ops.config import (REASON_WRITE_REMOVED, WRITE_REMOVED_GUIDANCE, ConfigError, read_config)
 from afx_ops.isolation import startup
 from afx_ops.notify import runtime as notify_runtime
 from afx_ops.web import runtime as web_runtime
@@ -150,6 +150,8 @@ def _start(feature: str) -> int:
         # web の reason は固定語だけを返し、設定の key 名も後ろに付けない
         suffix = "" if args[0] == "web" else f" ({exc.detail})"
         print(f"afx-ops: {exc.reason}{suffix}", file=sys.stderr, flush=True)
+        if exc.reason == REASON_WRITE_REMOVED:
+            print(f"afx-ops: {WRITE_REMOVED_GUIDANCE}", file=sys.stderr, flush=True)
         return startup.RC_ISOLATION_FAILED
     except Exception:  # plan の組立て (HOME の解決等) の失敗も traceback にしない
         _close_unstarted_config(config)

@@ -92,6 +92,7 @@ MALFORMED = {
     "trailing_newline": "discord:12345678901234567\n",
     "empty": "",
     "other_prefix": "slack:12345678901234567",
+    "web_prefix": "web:alice",
 }
 
 

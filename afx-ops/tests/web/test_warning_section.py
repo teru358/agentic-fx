@@ -39,8 +39,8 @@ def test_the_text_is_escaped_and_never_cut():
     assert "<b>x" not in page and "xEND" in page
 
 
-def test_a_warning_that_cannot_fit_clips_the_page_and_drops_the_form():
+def test_a_warning_that_cannot_fit_clips_the_page():
     data = _data(warnings=[{"code": "c", "text": "x" * (70 * 1024)}])
     view = render_approval_view(data)
-    assert view.clipped and view.block == ""
+    assert view.clipped
     assert b"Output clipped" in render_approval(data)
