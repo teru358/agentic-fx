@@ -380,7 +380,7 @@ def test_a_view_keeps_the_generation_it_was_made_for(harness):
     async def go():
         old = adapter._register(adapter.gate.state.record(7))
         adapter._register(_record(display_generation=2))
-        click = SimpleNamespace(message=SimpleNamespace(id=101))
+        click = SimpleNamespace(message=_posted())
         await old.children[0].callback(click)
         new = adapter._routes[101].view
         await new.children[0].callback(click)
@@ -1275,3 +1275,81 @@ def test_a_recovered_post_of_a_card_with_an_old_body_stays_unwritten(harness):
     assert not adapter.gate.state.record(7).content_pending
     message_id, kwargs = channel.edits[-1]
     assert message_id == 901 and "content" in kwargs
+
+
+OTHER_DIGEST = "b" * 64
+
+
+def _shown(digest, generation=1, embeds=None):
+    text = footer(7, digest, generation)
+    return SimpleNamespace(id=101, embeds=[SimpleNamespace(footer=SimpleNamespace(text=text))]
+                           if embeds is None else embeds)
+
+
+@pytest.mark.parametrize("message", [_shown(OTHER_DIGEST), _shown(DIGEST, embeds=[])],
+                         ids=["another content", "no footer"])
+def test_a_card_that_does_not_show_the_current_content_takes_no_decision_and_is_rewritten(
+        harness, message):
+    adapter, channel, _ = harness(_record())
+    generations: list[int | None] = []
+
+    async def on_component(interaction, *, message_id, generation) -> None:
+        generations.append(generation)
+    adapter.on_component = on_component
+
+    async def go():
+        view = adapter._register(adapter.gate.state.record(7))
+        await view.children[0].callback(SimpleNamespace(message=message))
+
+    asyncio.run(go())
+    assert generations == [None]
+    [(message_id, edit)] = channel.edits
+    assert message_id == 101 and edit["embed"].footer.text == footer(7, DIGEST, 1)
+    record = adapter.gate.state.record(7)
+    assert (record.content_pending, record.edit_pending) == (False, False)
+
+
+def test_a_card_of_the_same_content_from_an_older_generation_can_be_used(harness):
+    adapter, channel, _ = harness(_record(display_generation=3))
+    generations: list[int | None] = []
+
+    async def on_component(interaction, *, message_id, generation) -> None:
+        generations.append(generation)
+    adapter.on_component = on_component
+
+    async def go():
+        view = adapter._register(adapter.gate.state.record(7))
+        await view.children[0].callback(SimpleNamespace(message=_shown(DIGEST, 1)))
+
+    asyncio.run(go())
+    assert generations == [3] and channel.edits == []
+
+
+@pytest.mark.parametrize("state", ["claimed", "in_flight", "done"])
+def test_an_outdated_card_does_not_disturb_a_decision_under_way(harness, state):
+    changes = {} if state == "done" else dict(actor="discord:12345678901234569",
+                                              action="approve", nonce="n", expiry=5000)
+    adapter, _, _ = harness(_record(state=state, **changes))
+    before = adapter.gate.state.record(7)
+    assert adapter.gate.require_rewrite(7) is False
+    assert adapter.gate.state.record(7) == before
+
+
+def test_one_post_keeps_one_nonce_so_a_late_arrival_is_not_a_second_card(harness):
+    adapter, channel, _ = harness(_record(repost_generation=2))
+    record = adapter.gate.state.record(7)
+    detail = adapter.client.approval(7)
+
+    async def send(current):
+        await adapter._send_approval(current, adapter_module._post_effect(current, detail))
+
+    async def go():
+        await send(record)
+        await send(record)
+        await send(replace(record, repost_generation=3))
+        await send(replace(record, payload_sha256=OTHER_DIGEST))
+
+    asyncio.run(go())
+    first, again, newer, other = [sent["nonce"] for sent in channel.sent]
+    assert first == again and len({first, newer, other}) == 3
+    assert all(0 < len(nonce) <= 25 for nonce in (first, newer, other))

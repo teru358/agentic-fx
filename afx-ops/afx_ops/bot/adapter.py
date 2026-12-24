@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hashlib
 import os
 import re
 import sys
@@ -41,8 +42,9 @@ from afx_ops.gate.reconcile import MessageMetadata
 from afx_ops.api_client import ApiError
 from afx_ops.gate.improve_render import mission_id_of, validate_improve_run
 from afx_ops.gate.render import footer as gate_footer
-from afx_ops.gate.render import (FINDINGS_HIDDEN_NOTE, findings_hidden, plugin_name_or_none,
-                                  primary_view, render_approval, render_terminal, warning_lines)
+from afx_ops.gate.render import (FINDINGS_HIDDEN_NOTE, findings_hidden, footer_identity,
+                                 plugin_name_or_none, primary_view, render_approval,
+                                 render_terminal, warning_lines)
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, StateError
 from afx_ops.warning_text import WARNINGS_NOT_FETCHED, unreadable as warnings_unreadable
@@ -453,9 +455,6 @@ class BotAdapter:
             return self._metadata(message)
 
     def _metadata(self, message: discord.Message) -> MessageMetadata:
-        text = None
-        if message.embeds and message.embeds[0].footer and message.embeds[0].footer.text:
-            text = message.embeds[0].footer.text
         # REST の message は guild_id を持たない。channel は guild を跨いで一意なので、設定の
         # channel の投稿だけを設定の guild の投稿とみなす
         channel_id = message.channel.id
@@ -463,7 +462,7 @@ class BotAdapter:
             message_id=message.id,
             author_is_bot=self.discord.user is not None and message.author.id == self.discord.user.id,
             guild_id=self.settings.guild_id if channel_id == self.settings.channel_id else 0,
-            channel_id=channel_id, footer=text)
+            channel_id=channel_id, footer=_footer_text(message))
 
     async def _edit(self, message_id: int, *, cleanup: bool = False,
                     deadline: float | None = None, **kwargs) -> str:
@@ -499,6 +498,7 @@ class BotAdapter:
         try:
             request = self._channel.send(
                 content, embed=discord.Embed().set_footer(text=effect.footer), view=view,
+                nonce=_post_nonce(effect.footer),
                 allowed_mentions=discord.AllowedMentions.none())
             return await (request if deadline is None
                           else asyncio.wait_for(request, deadline))
@@ -535,8 +535,31 @@ class BotAdapter:
             if message is None or message.id not in self._routes:
                 await self.on_component(interaction, message_id=None, generation=None)
                 return
-            await self.on_component(interaction, message_id=message.id, generation=generation)
+            record = self.gate.state.record(approval_id)
+            outdated = (record is not None and message.id == record.message_id
+                        and not self._shows(message, record))
+            # 期限で打ち切った edit が後から届くと、投稿だけが古い内容に戻る。見た内容への決定に
+            # ならないので受けない
+            await self.on_component(interaction, message_id=message.id,
+                                    generation=None if outdated else generation)
+            if outdated:
+                await self._restore_content(approval_id)
         return clicked
+
+    @staticmethod
+    def _shows(message: discord.Message, record: ApprovalRecord) -> bool:
+        """投稿の実物が record の内容を見せているか。世代は View だけの更新では変わらないので見ない。"""
+        shown = _footer_text(message)
+        return shown is not None and shown.startswith(
+            footer_identity(record.approval_id, record.payload_sha256))
+
+    async def _restore_content(self, approval_id: int) -> None:
+        try:
+            if await self._run(self.gate.require_rewrite, approval_id):
+                await self._sync_views()
+        except BotFailure as failure:
+            # interaction の callback の例外は discord.py が握るので、bot の停止として記録する
+            self._fail(failure)
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         """View の dispatch 表に載らない component interaction (旧投稿・改変 custom_id 等)。
@@ -1253,6 +1276,16 @@ class BotAdapter:
                     and meta.channel_id == draft.channel_id and meta.footer == expected):
                 return meta.message_id
         return None
+
+
+def _footer_text(message: discord.Message) -> str | None:
+    embeds = message.embeds
+    return (embeds[0].footer.text or None) if embeds and embeds[0].footer else None
+
+
+def _post_nonce(identity: str) -> str:
+    """同じ投稿の送り直しに同じ値を付け、遅れて届いた 1 回目と Discord に重複排除させる (上限 25 字)。"""
+    return hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
 def _page(reply) -> tuple[list[dict], int, int]:
