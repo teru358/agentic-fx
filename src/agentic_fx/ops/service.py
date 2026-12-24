@@ -1216,7 +1216,8 @@ class OpsService:
 
         def build(conn, check):
             return {"last_trade": supervise_view.last_trade_decision(conn, check),
-                    "snapshot": supervise_view.account_snapshot(conn, fetched_at)}
+                    "snapshot": supervise_view.account_snapshot(conn, fetched_at),
+                    "recent_decisions": supervise_view.recent_decisions(conn, fetched_at)}
 
         stored = supervise_view.read(self._db_path, interrupt, build)
         last_trade = stored.get("last_trade", stored)
@@ -1228,6 +1229,7 @@ class OpsService:
                 "market_open": market_hours.is_market_open(fetched_at),
                 "service": {"state": "running", "version": supervise_view.version()},
                 **sections, "last_trade": last_trade,
+                "recent_decisions": stored.get("recent_decisions", stored),
                 "anomalies": supervise_view.anomalies(self._activity_path, now=fetched_at,
                                                       hours=hours, check=check)}
 

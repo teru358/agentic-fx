@@ -34,7 +34,7 @@ SPEC_SCOPES = {
                       "logs.read", "decide", "improve.run", "jobs.own"},
     "ops-notify": {"events.read"},
     "supervisor": {"status.read", "events.read", "approvals.list", "approvals.detail",
-                   "supervise.read"},
+                   "supervise.read", "decide", "jobs.own"},
 }
 
 ACTOR = "discord:123456789012345678"

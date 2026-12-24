@@ -506,7 +506,7 @@ def _data_feed_event_text(state: str, generation: object) -> str | None:
 
 # 決定の経路。`decided_by` は daemon が認証済みの主体から作った値
 _DECISION_ROUTES = {"api:ops-bot": "Discord", "api:ops-web-write": "web",
-                    "api:approver": "afx ctl", "shell": "対話シェル",
+                    "api:supervisor": "MCP", "api:approver": "afx ctl", "shell": "対話シェル",
                     "human_cli": "この機械の afx plugin の命令", "system_reconcile": "自動の収束"}
 _DEPLOY_ACTIONS = {"disabled": "の配備を停止しました", "rolled_back": "を前の版に戻しました",
                    "retired": "の旧式の配置を退避しました"}
