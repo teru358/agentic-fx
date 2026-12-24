@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import hashlib
 import os
 import re
 import sys
@@ -498,7 +497,6 @@ class BotAdapter:
         try:
             request = self._channel.send(
                 content, embed=discord.Embed().set_footer(text=effect.footer), view=view,
-                nonce=_post_nonce(effect.footer),
                 allowed_mentions=discord.AllowedMentions.none())
             return await (request if deadline is None
                           else asyncio.wait_for(request, deadline))
@@ -1281,11 +1279,6 @@ class BotAdapter:
 def _footer_text(message: discord.Message) -> str | None:
     embeds = message.embeds
     return (embeds[0].footer.text or None) if embeds and embeds[0].footer else None
-
-
-def _post_nonce(identity: str) -> str:
-    """同じ投稿の送り直しに同じ値を付け、遅れて届いた 1 回目と Discord に重複排除させる (上限 25 字)。"""
-    return hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
 def _page(reply) -> tuple[list[dict], int, int]:
