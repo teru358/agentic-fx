@@ -1,16 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 90 件。完了分は closed/。
+未完了: 88 件。完了分は closed/。
 
-## 実装中 (6)
-
-### 不具合 (2)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [bot-exits-on-transient-api-rejection](open/bot-exits-on-transient-api-rejection.md) | 高 | 2026-12-07 | daemon API の一時的な非 200 で bot が終了し再起動されない |
-| [approval-views-omit-floor-warning](open/approval-views-omit-floor-warning.md) | 高 | 2026-12-23 | 床を割った評価の警告が承認の画面に出ない |
+## 実装中 (4)
 
 ### 機能 (2)
 
