@@ -292,6 +292,16 @@ class GateService:
                 approve_blocked=approve_blocked, content_pending=True, edit_pending=True))
             return True
 
+    def require_rewrite(self, approval_id: int) -> bool:
+        """投稿が古い内容に戻っていた承認に、本文の書き直しを求める。確認中と決定中は触らない。"""
+        with self._lock:
+            state = self._read_state()
+            record = state.record(approval_id)
+            if record is None or record.state != "fresh":
+                return False
+            self._replace(state, replace(record, content_pending=True, edit_pending=True))
+            return True
+
     def settle(self, approval_id: int) -> bool:
         """daemon が pending でないと答えた承認の record を終端にする (in_flight は再照合に任せる)。"""
         with self._lock:
