@@ -264,8 +264,7 @@ def _change(material: _Material, change: object, tz: str) -> None:
 
 
 def _is_metrics_row(row: object) -> bool:
-    """画面に出す指標が全部ある行。pf と avg_r は取引 0 件などで null になる。
-    数値かどうかは行の整形が確かめる。"""
+    """画面に出す指標が全部ある行。pf と avg_r は取引 0 件などで null になる。"""
     return (isinstance(row, dict) and {"pf", "avg_r"} <= row.keys()
             and type(row.get("trades")) is int and row["trades"] >= 0
             and row.get("max_drawdown") is not None)
@@ -275,7 +274,9 @@ def _metrics_readable(value: object) -> bool:
     if not isinstance(value, dict) or not value:
         return False
     rows = [value] if Commands._is_single_metrics(value) else list(value.values())
-    return all(map(_is_metrics_row, rows))
+    return all(map(_is_metrics_row, rows)) and not any(
+        approval_facts.INVALID_FORMAT_TEXT in line
+        for line in Commands._metrics_lines("", value))
 
 
 def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
@@ -284,11 +285,9 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
         return
     reevaluation = detail.get("candidate_origin") == reevaluation_view.ORIGIN
     value = detail.get("in_sample")
-    lines = Commands._metrics_lines("in_sample", value)
-    if not _metrics_readable(value) or any(
-            approval_facts.INVALID_FORMAT_TEXT in line for line in lines):
+    if not _metrics_readable(value):
         material.block(BAD_METRICS)
-    for line in lines:
+    for line in Commands._metrics_lines("in_sample", value):
         material.add("成績 " + line)
     if reevaluation:
         # 比較は holdout の数値も出す

@@ -28,7 +28,7 @@ from tests.plugin.test_switch_floor_modes import (NOW, _fake_pytest_ok, _ok_gate
 from tests.plugin.test_switch_floor_modes import env as floor_env  # noqa: F401
 
 from ._change_fixtures import (approval_payload, insert_approval, make_human, make_live,
-                               make_staging, make_version)
+                               make_staging, make_version, reevaluation_real_payloads)
 from ._ctl import ctl_api  # noqa: F401 - fixture
 from ._mcp_fake import JOB_ID, FakeDaemon, Harness, confirm_call, enroll, reply
 from .conftest import OPERATOR
@@ -1220,3 +1220,33 @@ def test_findings_are_a_machine_record_in_the_listing_tool(tmp_path, monkeypatch
     result = _call(tmp_path, "afx_approvals", {"id": 3})
     assert result["rejudge_findings"] == []
     assert "rejudge_findings" not in result.get("untrusted_text", {})
+
+
+@pytest.mark.parametrize("approval_id", [21, 24, 25])
+def test_the_stored_results_of_real_reevaluations_are_readable(fx, ops_env, approval_id):
+    stored = reevaluation_real_payloads()[approval_id]
+    results = {key: stored[key] for key in ("in_sample", "holdout")}
+    _with_comparison(fx, ops_env, pairs=["USDJPY"], **results)
+    question = _question(_detail(ops_env, fx.approval_id))
+    assert mcp_confirm.BAD_METRICS not in _text(question), _text(question)
+    assert _offers(question), _text(question)
+
+
+def test_a_holdout_value_that_is_not_a_number_removes_the_approval(fx, ops_env):
+    _with_comparison(fx, ops_env)
+    detail = _detail(ops_env, fx.approval_id)
+    detail["holdout"]["USDJPY"]["pf"] = "high"
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_METRICS in _text(question)
+
+
+def test_an_overlong_line_still_being_read_counts_as_unread_input():
+    read_end, write_end = os.pipe()
+    with open(read_end, "rb", buffering=0) as stream, open(write_end, "wb", buffering=0) as out:
+        lines = mcp_server._Lines(stream)
+        for _ in range(17):
+            out.write(b"x" * 4096)
+            assert lines.next(0)[0] == "timeout"
+        assert lines.pending
+        out.write(b"\n")
+        assert lines.next(0)[0] == "too_large" and not lines.pending
