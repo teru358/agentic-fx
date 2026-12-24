@@ -15,7 +15,7 @@ from afx_ops.bot.adapter import BotAdapter, BotFailure, BotSettings
 from afx_ops.gate.render import footer
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, BotState
-from afx_ops.gate.types import DecisionPlan, GateResult
+from afx_ops.gate.types import DecisionPlan, GateResult, encode_custom_id
 
 GUILD = 12345678901234567
 CHANNEL = 12345678901234568
@@ -829,3 +829,99 @@ def test_the_repost_summary_comes_from_the_fetched_detail_not_from_the_record(ha
     asyncio.run(adapter.reconcile_startup())
     content = channel.sent[0]["content"]
     assert "params.period: 14 → 10" not in content and "期限: 2026-10-26" not in content
+
+
+class _Changed(_Client):
+    """出した後に内容が変わった daemon。"""
+
+    def __init__(self, *, fail_reads: int = 0, findings=()) -> None:
+        super().__init__()
+        self.fail_reads = fail_reads
+        self.findings = list(findings)
+
+    def approval(self, approval_id: int) -> Reply:
+        if self.fail_reads:
+            self.fail_reads -= 1
+            return Reply(503, None, None)
+        return Reply(200, {
+            "status": "pending", "payload_sha256": "b" * 64,
+            "change": {"name": "cand", "kind": "indicator", "classification": "new"},
+            "rejudge_findings": [{"name": n, "kind": "duplicate"} for n in self.findings],
+            "warnings": [{"code": "rejudge_finding", "text": f"警告: {n} " + "x" * 450}
+                         for n in self.findings]}, None)
+
+    def approvals(self, *, limit: int) -> Reply:
+        return Reply(200, {"approvals": [{"id": 7, "payload_sha256": "b" * 64}]}, None)
+
+
+def _labels(view):
+    return [item.label for item in view.children]
+
+
+@pytest.mark.parametrize("findings,labels", [((), ["Approve", "Reject", "Retry"]),
+                                             (("twin",), ["Reject"])])
+def test_a_changed_approval_is_rewritten_with_its_body_hash_and_buttons_at_once(
+        harness, findings, labels):
+    adapter, channel, _ = harness(_record())
+    adapter.client = adapter.gate.client = _Changed(findings=findings)
+    asyncio.run(adapter.sync_pending())
+    ((message_id, kwargs),) = channel.edits
+    assert message_id == 101 and "cand" in kwargs["content"]
+    assert kwargs["embed"].footer.text == footer(7, "b" * 64, 2)
+    assert _labels(kwargs["view"]) == labels
+    record = adapter.gate.state.record(7)
+    assert (record.payload_sha256, record.display_generation) == ("b" * 64, 2)
+    assert not record.content_pending and not record.edit_pending
+    assert record.approve_blocked is bool(findings)
+    asyncio.run(adapter.sync_pending())
+    assert len(channel.edits) == 1 and channel.sent == []
+
+
+def test_a_rewrite_that_failed_is_retried_with_the_body(harness):
+    adapter, channel, clock = harness(_record())
+    adapter.client = adapter.gate.client = _Changed()
+    channel.edit_outcomes[101] = ["fail"]
+    asyncio.run(adapter.sync_pending())
+    record = adapter.gate.state.record(7)
+    assert record.content_pending and record.edit_pending
+    clock[0] += 3600
+    asyncio.run(adapter._sync_views())
+    assert len(channel.edits) == 2 and "content" in channel.edits[1][1]
+    assert not adapter.gate.state.record(7).content_pending
+
+
+def test_a_deleted_post_of_a_changed_approval_is_reposted_with_the_new_content(harness):
+    adapter, channel, _ = harness(_record())
+    adapter.client = adapter.gate.client = _Changed()
+    channel.edit_outcomes[101] = ["gone"]
+    asyncio.run(adapter.sync_pending())
+    (sent,) = channel.sent
+    record = adapter.gate.state.record(7)
+    assert sent["embed"].footer.text == footer(7, "b" * 64, record.display_generation)
+    assert "cand" in sent["content"]
+    assert record.message_id == 901 and not record.content_pending
+
+
+def test_a_new_card_of_an_approval_with_hidden_findings_has_no_approve_button(harness):
+    adapter, channel, _ = harness(_record(approval_id=8, message_id=102))
+    adapter.client = adapter.gate.client = _Changed(findings=("twin",))
+    asyncio.run(adapter._post_pending(7))
+    (sent,) = channel.sent
+    assert _labels(sent["view"]) == ["Reject"]
+    assert adapter.gate.state.record(7).approve_blocked
+
+
+def test_a_confirmation_is_withdrawn_when_the_findings_do_not_fit(harness):
+    adapter, _, _ = harness(_record(payload_sha256="b" * 64))
+    adapter.client = adapter.gate.client = _Changed(findings=("twin",))
+    released = []
+    adapter.gate.release_claim = released.append
+    result = adapter._with_base_warning(
+        SimpleNamespace(custom_id=encode_custom_id("approve", 7)),
+        GateResult("Confirm this decision.", confirm_view=object()))
+    assert result.confirm_view is None and released == [7]
+    assert "afx ctl" in result.text
+    kept = adapter._with_base_warning(
+        SimpleNamespace(custom_id=encode_custom_id("reject", 7)),
+        GateResult("Confirm this decision.", confirm_view=object()))
+    assert kept.confirm_view is not None

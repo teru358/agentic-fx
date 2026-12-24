@@ -35,7 +35,7 @@ def mark_repost_intent(state: BotState, approval_id: int) -> BotState:
 
 
 def record_reposted(state: BotState, approval_id: int, message_id: int, *,
-                    generation: int) -> BotState | None:
+                    generation: int, content_current: bool = True) -> BotState | None:
     """Discord の投稿が確かめられた後、対応と新しい View 世代を commit する。
 
     generation は送信時に footer へ書いた世代で、record の出し直しの意図と一致するときだけ採用する
@@ -50,16 +50,22 @@ def record_reposted(state: BotState, approval_id: int, message_id: int, *,
     if record.state == "done":
         return state.replace_record(replace(record, message_id=message_id, edit_pending=True,
                                             repost_generation=None))
+    # 本文を新しい内容にできなかった投稿は、後の表示更新で本文を書き直す
     return state.replace_record(replace(record, message_id=message_id,
                                         display_generation=generation,
-                                        edit_pending=False, repost_generation=None))
+                                        edit_pending=not content_current,
+                                        content_pending=not content_current,
+                                        repost_generation=None))
 
 
 def _matches(record: ApprovalRecord, message: MessageMetadata) -> bool:
+    # 本文の出し直しが済んでいない投稿の footer は古い hash なので、承認の番号だけで照合する
+    identity = (f"afx-approval:{record.approval_id}:" if record.content_pending
+                else footer_identity(record.approval_id, record.payload_sha256))
     return (message.author_is_bot and message.guild_id == record.guild_id
             and message.channel_id == record.channel_id
             and type(message.footer) is str
-            and message.footer.startswith(footer_identity(record.approval_id, record.payload_sha256)))
+            and message.footer.startswith(identity))
 
 
 def invalidate_restart(state: BotState) -> BotState:

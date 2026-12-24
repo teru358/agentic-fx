@@ -1340,6 +1340,7 @@ class OpsService:
                 "SELECT approval_id,name,phase FROM plugin_switch_journal "
                 "WHERE phase NOT IN ('decided','reverted') ORDER BY op_id").fetchall()
         from agentic_fx.loops.approval_facts import display_text
+        from agentic_fx.plugin.switch import payload_sha256
         approvals = []
         for row in rows:
             try:
@@ -1351,6 +1352,8 @@ class OpsService:
             approvals.append({"id": row["id"], "kind": display_text(row["kind"]),
                               "name": display_text(payload.get("name")),
                               "content_hash": display_text(payload.get("content_hash")),
+                              # 承認カードが、出した後の内容の変化に気付くための hash
+                              "payload_sha256": payload_sha256(row["payload_json"]),
                               "created_at": row["created_at"]})
         return {"approvals": approvals, "total": total,
                 "open_journals": [{"approval_id": j["approval_id"],

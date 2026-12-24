@@ -24,6 +24,7 @@ from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops import approval_facts
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.ops import service as service_module
 from agentic_fx.loops.improve_loop import ImproveLoop
 from agentic_fx.ops import approval_warnings
 from agentic_fx.plugin import approval, switch
@@ -404,3 +405,17 @@ def test_no_route_writes_the_approval_time_findings(tmp_path, monkeypatch, kind)
     for payload in payloads:
         assert "rejudge_findings" not in payload
         assert approval_facts.rejudge_findings(payload) == []
+
+
+def test_every_route_shows_its_in_sample_result_in_the_detail(tmp_path, monkeypatch):
+    """詳細の `in_sample` は、直接申請の `metrics` も含めて、どの経路の strategy でも読める。"""
+    for payload in (_payload_from_switch_submit(tmp_path, "strategy", monkeypatch),
+                    _payload_from_switch_bless(tmp_path, "strategy", monkeypatch)):
+        shown = service_module._in_sample_of(payload)
+        assert shown is not None
+        assert shown == (payload["in_sample"] if "in_sample" in payload
+                         else payload["metrics"])
+    # 改善の経路は欄を必ず持つので、その値がそのまま出る
+    improved = {**_payload_from_improve_loop(tmp_path, "strategy")}
+    assert "in_sample" in improved
+    assert service_module._in_sample_of(improved) == improved["in_sample"]

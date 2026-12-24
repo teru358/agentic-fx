@@ -32,3 +32,21 @@ def test_the_job_result_says_the_materials_changed(ops_env, monkeypatch, kind):
     detail = service.approval_detail(APPROVER, approval_id)
     assert detail["rejudge_findings"] == [{"name": "twin", "kind": "duplicate"}]
     assert detail["payload_sha256"] == digest_of(ops_env, approval_id)
+
+
+def test_the_listed_digest_is_the_one_the_detail_shows_and_follows_the_content(ops_env):
+    approval_id = ops_env.make_plugin_approval()
+    service = ops_env.service()
+
+    def listed():
+        (item,) = service.approval_list(APPROVER)["approvals"]
+        return item["payload_sha256"]
+
+    before = listed()
+    assert before == service.approval_detail(APPROVER, approval_id)["payload_sha256"]
+    ops_env.conn.execute(
+        "UPDATE approval_requests SET payload_json=json_set(payload_json,'$.note','x') "
+        "WHERE id=?", (approval_id,))
+    ops_env.conn.commit()
+    assert listed() != before
+    assert listed() == service.approval_detail(APPROVER, approval_id)["payload_sha256"]
