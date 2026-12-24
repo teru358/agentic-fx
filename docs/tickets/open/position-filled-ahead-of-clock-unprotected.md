@@ -1,8 +1,8 @@
 ---
 id: position-filled-ahead-of-clock-unprotected
 title: 時計が先へ誤っていた間に建てた建玉が、時計を直した後に守られない
-status: 設計待ち
-priority: 高
+status: 裁定待ち
+priority: 低
 kind: 不具合
 opened: 2026-12-24
 closed: null
@@ -10,7 +10,7 @@ related: [account-snapshot-future-ts-treated-fresh]
 ---
 # [position-filled-ahead-of-clock-unprotected] 時計が先へ誤っていた間に建てた建玉が、時計を直した後に守られない
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 裁定待ち / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [account-snapshot-future-ts-treated-fresh]
 ## 経緯
 
 - 2026-12-24: 起票。
+- 2026-12-24: 状態: 裁定待ち、優先: 低 — 実測で、ずれが 151 秒以上なら新規が止まり、判定の開始が余分に遅れるのは約 2 分半以内 (発注が時計の跳びや休場の境と重なる例外でも 20 分ほど)。直すと、時計が後ろへ誤ったときに誤決済の経路ができるため、見送りを提案。設計 = docs/superpowers/specs/2026-12-24-future-fill-protection-design.md (C2)
