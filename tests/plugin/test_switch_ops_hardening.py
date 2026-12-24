@@ -1165,12 +1165,12 @@ def test_ac16c5_resume_rollback_is_committed_inside_the_lock(tmp_path, monkeypat
 
     assert seen == ["reverted"], \
         f"lock 解放直前の観測が reverted になっていない (観測={seen})"
-    # 静的確認 (Step 11-e): `_revert_one` の呼び出し元は 5 箇所のまま
-    # (定義行 `def _revert_one(` 自身は除く — 設計書 §3.3.2 の全数表と同じ数え方)。
+    # `_revert_one` の呼び出し元の全数 (定義行は除く)。増やすときは plugin の lock の内側で
+    # commit まで終えることを、その呼び出し元の test で確かめる。
     src_lines = Path(plugin_switch.__file__).read_text(encoding="utf-8").splitlines()
     call_sites = [l for l in src_lines
                  if "_revert_one(" in l and not l.lstrip().startswith("def ")]
-    assert len(call_sites) == 5, call_sites
+    assert len(call_sites) == 6, call_sites
 
 
 @pytest.mark.slow

@@ -5,7 +5,9 @@ exact の重複だけ reject、approve は配備の直前に exact と単調変�
 fixture 実行は差し替え、分類・比較・cache は本物を通す。"""
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -707,6 +709,34 @@ def test_resuming_an_unfinished_journal_judges_only_before_the_switch(
         assert _journal_phases(env) == ["reverted"]
         assert outcome.rolled_back_op_id == outcome.op_id is not None
         assert _approve_shown(env, approval_id).outcome == "deployed"
+
+
+def test_the_journal_closed_by_a_new_finding_is_committed_inside_the_lock(env, monkeypatch):
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    approval_id = env.submit("cand")
+    _crash_at(env, monkeypatch, approval_id, "recorded")
+    env.deploy("twin", "b")
+    env.install({"cand": fakes.ratio, "twin": fakes.ratio})
+    path = env.conn.execute("PRAGMA database_list").fetchone()["file"]
+    real_locks, seen = switch._plugin_locks, []
+
+    @contextlib.contextmanager
+    def spy(*args, **kwargs):
+        with real_locks(*args, **kwargs):
+            try:
+                yield
+            finally:
+                # lock を放す前に、別の接続から読む
+                other = sqlite3.connect(path)
+                try:
+                    seen.append([r[0] for r in other.execute(
+                        "SELECT phase FROM plugin_switch_journal")])
+                finally:
+                    other.close()
+
+    monkeypatch.setattr(switch, "_plugin_locks", spy)
+    _assert_stopped(env, _approve_shown(env, approval_id), approval_id)
+    assert seen == [["reverted"]]
 
 
 def test_another_approvals_unfinished_journal_still_blocks_without_judging(
