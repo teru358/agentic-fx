@@ -469,6 +469,8 @@ def test_build_app_rpc_leak_callback_latches_health_and_sets_stop(tmp_path):
         assert stop_event.is_set() is False
 
         app.runner._on_rpc_leak()
+        # 理由が残らないと終了コード 0 になり、再起動も知らせも無く止まる
+        assert app.fatal_reason == "RAG RPC dispatcher leaked past rpc_timeout_sec"
 
         assert app.health_latch.is_latched() is True
         assert stop_event.is_set() is True, (

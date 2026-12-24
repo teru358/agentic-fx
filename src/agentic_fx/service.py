@@ -1669,9 +1669,10 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
 
         owns_runner = runner is None
         def _on_rpc_leak() -> None:
-            health_latch.record_failure(
-                "RAG RPC dispatcher leaked past rpc_timeout_sec")
-            stop_event.set()
+            reason = "RAG RPC dispatcher leaked past rpc_timeout_sec"
+            health_latch.record_failure(reason)
+            # 非 0 で終わらないと、systemd が再起動せず建玉の保護が止まったままになる
+            _record_fatal(app, stop_event, reason)
         if runner is None:
             runner = WorkerRunner(root=root, settings=settings, clock=clock,
                                   rag=rag, worker_profile="trade",
