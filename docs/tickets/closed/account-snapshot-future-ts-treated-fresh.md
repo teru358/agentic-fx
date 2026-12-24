@@ -1,16 +1,16 @@
 ---
 id: account-snapshot-future-ts-treated-fresh
 title: 時計が戻ると未来時刻の口座 snapshot が新鮮と扱われ続ける
-status: 設計待ち
+status: 是正済
 priority: 高
 kind: 不具合
 opened: 2026-11-19
-closed: null
+closed: 2026-12-24
 related: [web-ui-charts-equity-indicators, harness-operations]
 ---
 # [account-snapshot-future-ts-treated-fresh] 時計が戻ると未来時刻の口座 snapshot が新鮮と扱われ続ける
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -22,7 +22,10 @@ related: [web-ui-charts-equity-indicators, harness-operations]
 
 ## 修正内容
 
+- 2026-12-24: 1 分を超えて未来の口座記録を古いと扱う。時計が戻っても建玉の保護を続け、始まりと終わりを知らせ、価格などの取得予定を数え直す。関係する test はすべて成功
+
 ## 経緯
 
 - 2026-11-19: 起票。
 - 2026-12-24: 優先: 高、関連: [web-ui-charts-equity-indicators, harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 資金保護。時計が戻ると古い口座値を新鮮と扱う
+- 2026-12-24: 是正内容 — 1 分を超えて未来の口座記録を古いと扱う。時計が戻っても建玉の保護を続け、始まりと終わりを知らせ、価格などの取得予定を数え直す。関係する test はすべて成功

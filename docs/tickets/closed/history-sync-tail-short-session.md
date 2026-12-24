@@ -1,16 +1,16 @@
 ---
 id: history-sync-tail-short-session
 title: 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない
-status: 設計待ち
+status: 是正済
 priority: 高
 kind: 不具合
 opened: 2026-12-15
-closed: null
+closed: 2026-12-24
 related: [rd-b10-history-auto-sync, harness-operations]
 ---
 # [history-sync-tail-short-session] 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -22,8 +22,11 @@ related: [rd-b10-history-auto-sync, harness-operations]
 
 ## 修正内容
 
+- 2026-12-24: 照合に使う直前の足を最大 5 暦日前まで探し、同期の終わりの時刻を実際の経過で記録する。決着済みの食い違いが残る件は history-sync-settled-conflict-still-listed へ分けた。関係する test はすべて成功
+
 ## 経緯
 
 - 2026-12-15: 起票。
 - 2026-12-15: 状態: 設計待ち — status の「既にある足と違う」の行は自動取得が数えた本数を出すため、衝突を記録・決着した後も消えず、--day での取り直しを勧め続ける (2026-12-15 に 14 件を決着した後も残ることを確認)
 - 2026-12-24: 優先: 高、関連: [rd-b10-history-auto-sync, harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 年末年始の短縮取引でも起こりうる
+- 2026-12-24: 是正内容 — 照合に使う直前の足を最大 5 暦日前まで探し、同期の終わりの時刻を実際の経過で記録する。決着済みの食い違いが残る件は history-sync-settled-conflict-still-listed へ分けた。関係する test はすべて成功

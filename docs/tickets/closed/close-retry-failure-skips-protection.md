@@ -1,16 +1,16 @@
 ---
 id: close-retry-failure-skips-protection
 title: 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ
-status: 設計待ち
+status: 是正済
 priority: 高
 kind: 不具合
 opened: 2026-12-23
-closed: null
+closed: 2026-12-24
 related: [submitted-order-left-unprotected, harness-operations]
 ---
 # [close-retry-failure-skips-protection] 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -22,7 +22,10 @@ related: [submitted-order-left-unprotected, harness-operations]
 
 ## 修正内容
 
+- 2026-12-24: 再試行の失敗を記録と通知に変え、他の建玉の保護を続ける。broker に送った後の失敗は送り直さず、結果不明として照合に渡す。関係する test はすべて成功
+
 ## 経緯
 
 - 2026-12-23: 起票。
 - 2026-12-24: 優先: 高、関連: [submitted-order-left-unprotected, harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 資金保護。同じ tick の建玉の保護が飛ぶ
+- 2026-12-24: 是正内容 — 再試行の失敗を記録と通知に変え、他の建玉の保護を続ける。broker に送った後の失敗は送り直さず、結果不明として照合に渡す。関係する test はすべて成功

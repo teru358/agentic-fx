@@ -1,15 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 90 件。完了分は closed/。
+未完了: 87 件。完了分は closed/。
 
-## 実装中 (5)
-
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [econ-calendar-fetch-half-day](open/econ-calendar-fetch-half-day.md) | 中 | 2026-12-24 | 経済指標カレンダーの取得を 12 時間おきにし、古いという知らせを正す |
+## 実装中 (4)
 
 ### 機能 (2)
 
@@ -55,9 +49,9 @@
 | [seed-priority](open/seed-priority.md) | 高 |  | ユーザーの種まきより古い observation が選ばれ指示が無視された |
 | [escape-probe-manual-measurement](open/escape-probe-manual-measurement.md) | 中 | 2026-10-04 | 改善 agent の檻からの脱出可否を人手で実測する |
 
-## 設計待ち (79)
+## 設計待ち (77)
 
-### 不具合 (37)
+### 不具合 (35)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -66,9 +60,6 @@
 | [improve-handler-unexpected-exception-text-reaches-agent](open/improve-handler-unexpected-exception-text-reaches-agent.md) | 高 | 2026-10-02 | 改善 mission の handler で想定外例外の文面が agent に届く |
 | [gate-pytest-dev-writable-and-ldso-exec](open/gate-pytest-dev-writable-and-ldso-exec.md) | 高 | 2026-10-03 | gate の pytest は /dev 全体が書き込み可で ld.so 経由で任意の ELF を起動できる |
 | [backtest-tmp-state-leaks-and-tmp-quota](open/backtest-tmp-state-leaks-and-tmp-quota.md) | 高 | 2026-10-25 | backtest の一時 state が /tmp に残り続け、/tmp の枯渇で改善 mission が落ちる |
-| [account-snapshot-future-ts-treated-fresh](open/account-snapshot-future-ts-treated-fresh.md) | 高 | 2026-11-19 | 時計が戻ると未来時刻の口座 snapshot が新鮮と扱われ続ける |
-| [history-sync-tail-short-session](open/history-sync-tail-short-session.md) | 高 | 2026-12-15 | 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない |
-| [close-retry-failure-skips-protection](open/close-retry-failure-skips-protection.md) | 高 | 2026-12-23 | 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ |
 | [position-filled-ahead-of-clock-unprotected](open/position-filled-ahead-of-clock-unprotected.md) | 高 | 2026-12-24 | 時計が先へ誤っていた間に建てた建玉が、時計を直した後に守られない |
 | [backtest-worker-cpu-budget-shrinks-with-timeframe](open/backtest-worker-cpu-budget-shrinks-with-timeframe.md) | 中 | 2026-09-20 | strategy の backtest は plugin worker 1 プロセスを再生全体で使い回すので、`plu… |
 | [tracked-files-contain-author-home-path](open/tracked-files-contain-author-home-path.md) | 中 | 2026-10-02 | 追跡ファイルに作者のホームの絶対パスが残る |
@@ -76,6 +67,7 @@
 | [ohlcv-cache-retention-cutoff-fixed-at-start](open/ohlcv-cache-retention-cutoff-fixed-at-start.md) | 中 | 2026-11-03 | cache の保持期間 cutoff が起動時刻で固定され再起動まで進まない |
 | [reference-daily-session-completeness](open/reference-daily-session-completeness.md) | 中 | 2026-11-14 | 非24時間銘柄の1d参照を取引セッションに沿って確定する |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
+| [history-sync-settled-conflict-still-listed](open/history-sync-settled-conflict-still-listed.md) | 中 | 2026-12-24 | 決着した足の食い違いが、同期の状態に残り続ける |
 | [improve-empty-backlog-crashes-slot](open/improve-empty-backlog-crashes-slot.md) | 中 | 2026-12-24 | 課題が 1 件も無いと定期改善が内部の例外で落ちる |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | 凍結: データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
