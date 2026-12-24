@@ -1322,3 +1322,10 @@ def test_a_normal_comparison_can_be_approved(fx, ops_env, extra):
     detail = _two_pair_reevaluation(fx, ops_env, **extra)
     question = _question(detail)
     assert _offers(question), _text(question)
+
+
+def test_flat_results_cannot_stand_for_two_pairs(fx, ops_env):
+    detail = _two_pair_reevaluation(fx, ops_env)
+    detail["in_sample"] = detail["holdout"] = _flat()
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_REEVALUATION in _text(question)
