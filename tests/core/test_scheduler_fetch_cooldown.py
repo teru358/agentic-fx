@@ -118,6 +118,7 @@ def test_fetching_resumes_one_interval_after_the_clock_was_set_back(tmp_path):
     ahead = T_1038 + timedelta(days=2)
     env = Env(tmp_path, base=ahead)
     env.sched.tick(ahead)
+    fetch_attempts.record_outcome(env.conn, fetch_attempts.ECON_KEY, ahead, ok=True)
     assert (env.news_calls, env.econ_calls) == (1, 1)
     env.sched.tick(T_1038)
     env.sched.tick(T_1038 + timedelta(minutes=30))

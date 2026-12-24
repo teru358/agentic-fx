@@ -197,6 +197,7 @@ def test_a_close_interrupted_after_it_began_is_finished_at_the_stored_price(w):
         w.tick(T + M)
     assert w.row(oid)["status"] == "closing"
     w.executor.broker.close = real
+    w.executor.close_sent.clear()                       # 落ちた process の記憶は残らない
     w.executor.quote_fn = None                          # 気配は使わない
     w.tick(T + 2 * M)
     assert closed(w.row(oid)) == ("closed", "sl", pytest.approx(147.5 - HALF))
@@ -504,6 +505,7 @@ def test_discretionary_close_interrupted_in_closing_retries_the_stored_price(w, 
     assert (mark["close_price"], mark["close_price_at"], mark["close_basis"]) == (
         148.49, T + M if how == "snapshot" else T + 2 * M, None)
     w.executor.broker.close = real
+    w.executor.close_sent.clear()                       # 落ちた process の記憶は残らない
     w.executor.quote_fn = lambda p: Quote(p, 145, 146, T + 3 * M, "t")
     w.tick(T + 3 * M)
     assert closed(w.row(oid)) == ("closed", "kill_switch" if how == "direct" else "llm_close", 148.49)

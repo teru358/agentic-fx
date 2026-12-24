@@ -860,7 +860,7 @@ def test_a_close_already_committed_is_left_closed_when_its_record_fails(tmp_path
     env.sched.tick(WED + timedelta(minutes=1))
     assert orders.get(env.conn, closing)["status"] == "closed"
     assert orders.get(env.conn, held)["status"] == "closed"
-    assert env.sched._close_sent == set()
+    assert env.executor.close_sent == set()
 
 
 def test_no_other_close_is_sent_while_a_half_written_one_cannot_be_rolled_back(
@@ -898,6 +898,37 @@ def test_a_half_written_close_is_rolled_back_before_the_connection_is_used_again
     row = orders.get(env.conn, closing)
     assert row["status"] == "close_unknown" and row["close_price"] != 999
     assert orders.get(env.conn, held)["status"] == "closed"
+
+
+def test_a_first_close_that_was_sent_but_not_recorded_is_reconciled_before_it_is_sent_again(
+        tmp_path, monkeypatch):
+    env = Env(tmp_path)
+    held = _held_at_stop(env, WED)
+    sent, broker_close = [], env.executor.broker.close
+
+    def close(row, price, reason):
+        sent.append(row["id"])
+        return broker_close(row, price, reason)
+    env.executor.broker.close = close
+    with monkeypatch.context() as m:
+        _fail_transition(m, to={"closed"}, only=held)
+        env.sched.tick(WED + timedelta(minutes=1))
+    assert orders.get(env.conn, held)["status"] == "closing" and sent == [held]
+    env.sched.tick(WED + timedelta(minutes=2))
+    assert orders.get(env.conn, held)["status"] == "close_unknown" and sent == [held]
+    env.sched.tick(WED + timedelta(minutes=3))
+    assert orders.get(env.conn, held)["status"] == "closed"
+    assert env.executor.close_sent == set()
+
+
+def test_a_close_is_not_sent_while_the_instrument_cannot_be_read(tmp_path):
+    env, closing, _ = _closing_and_a_position_at_its_stop(tmp_path)
+
+    def down(_pair):
+        raise RuntimeError("spec down")
+    env.executor.spec_fn = down
+    env.sched.tick(WED + timedelta(minutes=1))
+    assert env.closes == [] and orders.get(env.conn, closing)["status"] == "closing"
 
 
 def test_a_repeated_close_failure_is_not_reported_every_tick(tmp_path, monkeypatch):

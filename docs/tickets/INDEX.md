@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 89 件。完了分は closed/。
+未完了: 90 件。完了分は closed/。
 
 ## 実装中 (5)
 
@@ -55,9 +55,9 @@
 | [seed-priority](open/seed-priority.md) | 高 |  | ユーザーの種まきより古い observation が選ばれ指示が無視された |
 | [escape-probe-manual-measurement](open/escape-probe-manual-measurement.md) | 中 | 2026-10-04 | 改善 agent の檻からの脱出可否を人手で実測する |
 
-## 設計待ち (78)
+## 設計待ち (79)
 
-### 不具合 (36)
+### 不具合 (37)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -69,6 +69,7 @@
 | [account-snapshot-future-ts-treated-fresh](open/account-snapshot-future-ts-treated-fresh.md) | 高 | 2026-11-19 | 時計が戻ると未来時刻の口座 snapshot が新鮮と扱われ続ける |
 | [history-sync-tail-short-session](open/history-sync-tail-short-session.md) | 高 | 2026-12-15 | 短縮取引の翌日は履歴の照合が保留のままになり、案内も効かない |
 | [close-retry-failure-skips-protection](open/close-retry-failure-skips-protection.md) | 高 | 2026-12-23 | 決済の再試行の書込み失敗で、同じ tick の建玉の保護が飛ぶ |
+| [position-filled-ahead-of-clock-unprotected](open/position-filled-ahead-of-clock-unprotected.md) | 高 | 2026-12-24 | 時計が先へ誤っていた間に建てた建玉が、時計を直した後に守られない |
 | [backtest-worker-cpu-budget-shrinks-with-timeframe](open/backtest-worker-cpu-budget-shrinks-with-timeframe.md) | 中 | 2026-09-20 | strategy の backtest は plugin worker 1 プロセスを再生全体で使い回すので、`plu… |
 | [tracked-files-contain-author-home-path](open/tracked-files-contain-author-home-path.md) | 中 | 2026-10-02 | 追跡ファイルに作者のホームの絶対パスが残る |
 | [improve-new-candidate-metric-reference-set-freeze](open/improve-new-candidate-metric-reference-set-freeze.md) | 中 | 2026-10-22 | 方向性指標の「新規候補」の参照集合を観測開始時点で凍結する |

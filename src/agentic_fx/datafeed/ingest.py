@@ -68,6 +68,7 @@ class Ingest:
         self.read_conn = read_conn
         self.next_probe_at: dict[tuple[str, str], datetime] = {}
         self._backoff: dict[tuple[str, str], int] = {}
+        self._last_now: datetime | None = None
         self._pending: dict[tuple[str, str], list] = {}
         self._late: list = []
         self._late_detected_at: datetime | None = None
@@ -182,6 +183,11 @@ class Ingest:
             return 0, EMPTY_REPORT
         started = self.monotonic()
         budget = self.settings.datafeed.ingest_budget_sec
+        if self._last_now is not None and now < self._last_now:
+            # 時計が戻った。先の時刻で決めた次の取得を待つと、建玉の保護に足が届かない
+            self.next_probe_at.clear()
+            self._backoff.clear()
+        self._last_now = now
         grace = timedelta(seconds=self.settings.datafeed.closed_bar_grace_sec)
         deferred = []
         attempted: set[tuple[str, str]] = set()

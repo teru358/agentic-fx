@@ -583,7 +583,7 @@ def test_a_partial_store_failure_counts_as_a_failure(tmp_path):
     with patch("agentic_fx.datafeed.econ_calendar.econ_events.upsert",
                side_effect=sqlite_error()):
         assert refresh(cal, [ff("A", "USD", T1)]) == 0
-    assert fetch_attempts.econ_interval(cal.conn) == timedelta(hours=6)
+    assert fetch_attempts.econ_interval(cal.conn, NOW) == timedelta(hours=6)
 
 
 def test_a_429_after_a_success_keeps_the_outcome_and_the_retry_after(tmp_path):

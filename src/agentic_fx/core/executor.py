@@ -252,6 +252,8 @@ class Executor:
         self.protection: ProtectionReader | None = None
         # 未判定の足に追いつけていない建玉があり、口座の値を信用できない
         self.protection_behind = False
+        # 決済を broker に送ったが、結果をまだ DB に確定できていない注文。照合より先に送り直さない
+        self.close_sent: set[int] = set()
         self.settings = settings
         self.state = state_store
         self.activity = activity
@@ -1039,6 +1041,7 @@ class Executor:
         """close_order/close_order_from_snapshot 共有 (broker 応答が
         'ok' でない場合の後処理)。"""
         transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
+        self.close_sent.discard(row["id"])
         self.activity.write(Category.TRADE, "close_unknown",
                             f"{row['pair']} — reconcile 待ち",
                             ref_id=str(row["id"]))
@@ -1074,6 +1077,7 @@ class Executor:
         transitions.transition(self.conn, row["id"], S.CLOSED, now,
                                close_price=price, realized_pnl=pnl,
                                closed_at=now.isoformat())
+        self.close_sent.discard(row["id"])
         pnl_text = f"{pnl:.0f}" if pnl is not None else "degraded(unresolved)"
         self.activity.write(Category.TRADE, "order_closed",
                             f"{row['pair']} pnl={pnl_text} reason={reason} "
@@ -1134,6 +1138,7 @@ class Executor:
         transitions.transition_with_record(
             self.conn, row["id"], [(S.CLOSING, {"close_reason": reason})], now,
             record=record)
+        self.close_sent.add(row["id"])
         try:
             br = self.broker.close(row, price, reason)
         except Exception as e:  # noqa: BLE001 — 結果不明として扱う (codex 2)
@@ -1204,6 +1209,7 @@ class Executor:
             self.conn, row["id"], [(S.CLOSING, {"close_reason": reason})], now,
             record={"close_price": snapshot.price, "close_price_at": snapshot.captured_at or now,
                     "close_reason": reason, "close_basis": None})
+        self.close_sent.add(row["id"])
         try:
             br = self.broker.close(row, snapshot.price, reason)
         except Exception as e:  # noqa: BLE001

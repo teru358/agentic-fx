@@ -237,8 +237,6 @@ class Scheduler:
         # 無改変で動く)。"ready" 以外の間、新規判断 mission (cron/signal)・
         # signal maintenance・新規ペーパー約定を止める。
         self._failure_reports = FailureBackoff()
-        # 決済を broker に送ったが、結果をまだ DB に確定できていない注文
-        self._close_sent: set[int] = set()
         self._clock_went_back = False
         self.state_fn = state_fn
         # core_lock の外 (signal maintenance) で読むための口。service が、scheduler の
@@ -596,7 +594,7 @@ class Scheduler:
             self._last_econ = now
             self._record_fetch_attempt(fetch_attempts.ECON_KEY, now)
             self._run_data_hook("econ", self.on_econ_cycle)
-            self._econ_interval = self._read_econ_interval()
+            self._econ_interval = self._read_econ_interval(now)
             self._last_econ = self._reload_anchor(
                 fetch_attempts.ECON_KEY, now, self._econ_interval)
         # signal maintenance (producer 評価 = signal 生成) だけを outage
@@ -1051,7 +1049,7 @@ class Scheduler:
         if self._fetch_anchors_loaded:
             return
         self._fetch_anchors_loaded = True
-        self._econ_interval = self._read_econ_interval()
+        self._econ_interval = self._read_econ_interval(now)
         for kind, key, interval in (
                 ("news", fetch_attempts.NEWS_KEY, _NEWS_INTERVAL),
                 ("econ", fetch_attempts.ECON_KEY, self._econ_interval)):
@@ -1082,10 +1080,10 @@ class Scheduler:
             _log.warning("fetch attempt record failed (%s): %s", key,
                          safe_error_text(e))
 
-    def _read_econ_interval(self) -> timedelta:
+    def _read_econ_interval(self, now: datetime) -> timedelta:
         """直前の取得の結果で決まる間隔。読めなければ短い方で待つ。"""
         try:
-            return fetch_attempts.econ_interval(self.conn)
+            return fetch_attempts.econ_interval(self.conn, now)
         except Exception as e:  # noqa: BLE001 — 取得の間隔管理で tick を止めない
             _log.warning("econ interval read failed: %s", safe_error_text(e))
             return fetch_attempts.ECON_RETRY_INTERVAL
@@ -1173,8 +1171,8 @@ class Scheduler:
                 text = safe_error_text(e)
                 _log.warning("only protection runs (clock regression?): %s", text)
                 self._note_clock("snapshot_out_of_order", text,
-                                 "時計が口座の最新の記録より前へ戻った — 追いつくまで新規を止め、"
-                                 "建玉の保護だけを続ける")
+                                 "時計が口座の最新の記録より前へ戻った — 追いつくまで、新しい判断と"
+                                 "指値の約定を止め、建玉の保護だけを続ける")
             return False
         except Exception as e:  # noqa: BLE001 — 観測の失敗で保護を止めない
             _log.warning("clock order check failed: %s", safe_error_text(e))
@@ -1565,7 +1563,7 @@ class Scheduler:
         except Exception as e:  # noqa: BLE001 — 他の注文と建玉の保護を止めない
             text = safe_error_text(e)
             # 接続に残った書きかけの始末を、次に使う前に行う
-            if self._attempt_clear_residual() and row["id"] in self._close_sent:
+            if self._attempt_clear_residual() and row["id"] in self.executor.close_sent:
                 self._leave_close_to_reconcile(row, now)
             if not self._failure_reports.due(failure, now, type(e).__name__):
                 return
@@ -1581,13 +1579,13 @@ class Scheduler:
                              safe_error_text(report_err))
 
     def _leave_close_to_reconcile(self, row: dict, now: datetime) -> None:
-        """送信済みの決済を結果不明に進める。書けなければ `_close_sent` に残し、次の tick で
+        """送信済みの決済を結果不明に進める。書けなければ `executor.close_sent` に残し、次の tick で
         送るより先にもう一度試す。"""
         try:
             fresh = orders.get(self.conn, row["id"])
             if fresh is not None and fresh["status"] == S.CLOSING.value:
                 transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
-            self._close_sent.discard(row["id"])
+            self.executor.close_sent.discard(row["id"])
         except Exception as e:  # noqa: BLE001 — 保護を止めない
             self._attempt_clear_residual()
             _log.warning("close -> close_unknown failed #%s: %s", row["id"],
@@ -1595,7 +1593,7 @@ class Scheduler:
 
     def _send_close(self, row: dict, now: datetime) -> bool:
         """決済を 1 回送って確定する。確定まで済めば True。"""
-        if row["id"] in self._close_sent:
+        if row["id"] in self.executor.close_sent:
             self._leave_close_to_reconcile(row, now)
             return False
         try:
@@ -1607,14 +1605,15 @@ class Scheduler:
             _log.warning("close retry deferred (quote) #%s: %s", row["id"],
                          text)
             return False
+        spec = self.executor.spec_fn(row["pair"])    # 送った後に失敗させない
         fresh = orders.get(self.conn, row["id"])
-        self._close_sent.add(row["id"])
+        self.executor.close_sent.add(row["id"])
         try:
             br2 = self.executor.broker.close(fresh, price, "retry")
         except Exception as e:  # noqa: BLE001 — broker 側は成功済みかもしれない
             text = safe_error_text(e)
             transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
-            self._close_sent.discard(row["id"])
+            self.executor.close_sent.discard(row["id"])
             self.activity.write(Category.TRADE, "close_unknown",
                                 f"{row['pair']} — reconcile 待ち "
                                 f"(broker error: {text})", ref_id=str(row["id"]))
@@ -1625,16 +1624,14 @@ class Scheduler:
             return False
         if br2.status != "ok":
             transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
-            self._close_sent.discard(row["id"])
+            self.executor.close_sent.discard(row["id"])
             return False
-        spec = self.executor.spec_fn(row["pair"])
         # 設計書 §5: クローズはレート欠損でも妨げない
         rate, degraded, degraded_reason = self.executor.resolve_close_rate(
             spec.quote_currency, now)
         self.executor._finish_close(
             fresh, price, spec.contract_size, rate, degraded,
             fresh["close_reason"] or "retry", now, degraded_reason)
-        self._close_sent.discard(row["id"])
         return True
 
     def _expire_limit(self, row: dict, now: datetime) -> None:

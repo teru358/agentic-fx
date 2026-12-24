@@ -187,11 +187,11 @@ def record_outcome(conn: sqlite3.Connection, key: str, now: datetime, *,
     _write(conn, key, attempted, retry, now=now, outcome=outcome)
 
 
-def econ_interval(conn: sqlite3.Connection) -> timedelta:
+def econ_interval(conn: sqlite3.Connection, now: datetime) -> timedelta:
     """経済指標カレンダーの直前の試行から、次の取得までの間隔。
 
     直前の試行の成功が記録されているときだけ `ECON_REFRESH_INTERVAL`。失敗・結果を残す前の
-    中断・読めない値は `ECON_RETRY_INTERVAL`。
+    中断・読めない値・`now` より先の結果 (時計が戻った) は `ECON_RETRY_INTERVAL`。
     """
     row = conn.execute(
         "SELECT value FROM alert_state WHERE key=?", (ECON_KEY,)).fetchone()
@@ -200,8 +200,8 @@ def econ_interval(conn: sqlite3.Connection) -> timedelta:
     try:
         data = json.loads(row[0])
         succeeded = (data["last_outcome"] == OUTCOME_SUCCESS
-                     and _utc(datetime.fromisoformat(data["last_outcome_at"]))
-                     >= _utc(datetime.fromisoformat(data["attempted_at"])))
+                     and _utc(datetime.fromisoformat(data["attempted_at"]))
+                     <= _utc(datetime.fromisoformat(data["last_outcome_at"])) <= _utc(now))
     except (ValueError, KeyError, TypeError):
         return ECON_RETRY_INTERVAL
     return ECON_REFRESH_INTERVAL if succeeded else ECON_RETRY_INTERVAL

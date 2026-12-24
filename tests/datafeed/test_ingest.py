@@ -189,6 +189,27 @@ def test_next_probe_is_the_next_bar_close_not_fetch_time_plus_interval(tmp_path)
     conn.close()
 
 
+def test_bars_are_fetched_again_as_soon_as_the_clock_is_set_back(tmp_path):
+    """先へ誤っていた時計が戻っても、保護に要る足の取得を待たせない。"""
+    conn = connect(tmp_path / "bars.db")
+    init_db(conn)
+    asked = []
+
+    def fetch(pair, interval, start, end, *, timeout):
+        asked.append((interval, end))
+        return [Bar(pair, "1m", end - timedelta(minutes=2), 1, 1, 1, 1, 1)]
+    ingest = Ingest(_settings(), fetch=fetch)
+    ahead = datetime(2026, 9, 17, 10, 22, tzinfo=timezone.utc)
+    ingest.prepare(ahead, conn)
+    asked.clear()
+    ingest.prepare(ahead + timedelta(seconds=1), conn)
+    assert asked == []
+    back = ahead - timedelta(days=1)
+    ingest.prepare(back, conn)
+    assert ("1m", back) in asked
+    conn.close()
+
+
 def test_next_probe_skips_weekend_to_next_bar_confirmation(tmp_path):
     conn = connect(tmp_path / "bars.db")
     init_db(conn)

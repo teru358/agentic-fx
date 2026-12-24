@@ -10,7 +10,7 @@ import pytest
 
 import agentic_fx.store.state as state_module
 from agentic_fx.core import accounting
-from agentic_fx.core.contracts import Bar, BrokerResult, OrderStatus as S
+from agentic_fx.core.contracts import Bar, BrokerResult, FixedClock, OrderStatus as S
 from agentic_fx.store import orders, snapshots
 from agentic_fx.store.state import StateLockTimeout, StateStore
 from tests.core.test_scheduler import SETTINGS, SAT, WED, Env
@@ -358,6 +358,7 @@ def test_unavailable_activity_is_recorded_once_per_outage_and_recovers(tmp_path)
     _tick(env, 4)
     assert _status(env, oid) == "open"
     assert _events(env).count("kill_switch_fill_guard_unavailable") == 1
+    env.executor.clock = FixedClock(WED + timedelta(minutes=4))
     second = env.place_limit(price=148.10)
     fd = _contend(env)
     try:
