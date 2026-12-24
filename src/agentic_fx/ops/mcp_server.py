@@ -568,9 +568,7 @@ class _Session:
             state, line = self._lines.next(remaining)
             reply = self._during(state, line, question_id)
             if self._cancelled:
-                if not self._closed:
-                    return self._withdraw(question_id, "cancelled")
-                return "cancelled", None
+                return self._withdraw(question_id, "cancelled")
             if self._closed:
                 return "eof", None
             if reply is not None:
