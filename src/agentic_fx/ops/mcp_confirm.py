@@ -264,9 +264,10 @@ def _change(material: _Material, change: object, tz: str) -> None:
 
 
 def _is_metrics_row(row: object) -> bool:
-    """画面に出す指標が全部ある行。pf と avg_r は取引 0 件などで null になる。"""
+    """画面に出す指標が全部ある行。null になるのは、取引 0 件の pf と avg_r、損失が無いときの pf。"""
     return (isinstance(row, dict) and {"pf", "avg_r"} <= row.keys()
             and type(row.get("trades")) is int and row["trades"] >= 0
+            and (row["trades"] == 0 or row["avg_r"] is not None)
             and row.get("max_drawdown") is not None)
 
 
@@ -277,6 +278,25 @@ def _metrics_readable(value: object) -> bool:
     return all(map(_is_metrics_row, rows)) and not any(
         approval_facts.INVALID_FORMAT_TEXT in line
         for line in Commands._metrics_lines("", value))
+
+
+def _covers_every_row(rows: list[dict], results: tuple[object, ...]) -> bool:
+    """今回の成績に出る pair と区間の組が全部、重複なく比較の行にあるか。"""
+    scopes = reevaluation_view.SCOPES
+    keys = [(row.get("pair"), row.get("scope")) for row in rows]
+    if not all(isinstance(pair, str) and isinstance(scope, str) and scope in scopes
+               for pair, scope in keys):
+        return False
+    # 1 pair だけの平らな成績は pair の名前を持たないので、行の側の 1 pair を対象にする
+    pairs = {pair for value in results
+             if isinstance(value, dict) and value and not Commands._is_single_metrics(value)
+             for pair in value}
+    if not pairs:
+        pairs = {pair for pair, _scope in keys}
+        if len(pairs) != 1:
+            return False
+    return (len(set(keys)) == len(keys)
+            and {(pair, scope) for pair in pairs for scope in scopes} <= set(keys))
 
 
 def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
@@ -296,7 +316,8 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
             material.block(BAD_METRICS)
         view = detail.get("reevaluation")
         rows = view.get("rows") if isinstance(view, dict) else None
-        if not (isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows)):
+        if not (isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows)
+                and _covers_every_row(rows, (value, holdout))):
             material.block(BAD_REEVALUATION)
         for line in reevaluation_view.lines(view, lambda v: client._when(v, tz)):
             material.add(line)

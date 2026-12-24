@@ -1250,3 +1250,75 @@ def test_an_overlong_line_still_being_read_counts_as_unread_input():
         assert lines.pending
         out.write(b"\n")
         assert lines.next(0)[0] == "too_large" and not lines.pending
+
+
+def test_a_result_with_trades_but_no_average_r_removes_the_approval(strategy):
+    strategy["in_sample"] = {"USDJPY": {"trades": 40, "pf": 1.2, "avg_r": None,
+                                        "max_drawdown": 0.1}}
+    question = _question(strategy)
+    assert not _offers(question) and mcp_confirm.BAD_METRICS in _text(question)
+
+
+def test_a_result_without_any_loss_can_be_approved(strategy):
+    strategy["in_sample"] = {"USDJPY": {"trades": 40, "pf": None, "avg_r": 0.4,
+                                        "max_drawdown": 0.0}}
+    assert _offers(_question(strategy))
+
+
+# ------------------------------------------------------------ 再評価の比較の行
+
+def _two_pair_reevaluation(fx, ops_env, **extra) -> dict:
+    _with_comparison(fx, ops_env, **extra)
+    return _detail(ops_env, fx.approval_id)
+
+
+def _without_row(pair, scope):
+    return lambda rows: [r for r in rows if (r["pair"], r["scope"]) != (pair, scope)]
+
+
+BROKEN_ROWS = {
+    "only_one": lambda rows: [r for r in rows
+                              if (r["pair"], r["scope"]) == ("USDJPY", "in_sample")],
+    "pair_missing": lambda rows: [r for r in rows if r["pair"] != "EURUSD"],
+    "holdout_missing": _without_row("USDJPY", "holdout"),
+    "holdout_missing_of_a_pair_without_holdout": _without_row("EURUSD", "holdout"),
+    "in_sample_missing": _without_row("EURUSD", "in_sample"),
+    "duplicated": lambda rows: rows + rows[:1],
+    "replaced_by_duplicate": lambda rows: rows[:-1] + rows[:1],
+    "unknown_scope": lambda rows: rows + [{**rows[0], "scope": "forward"}],
+    "pair_not_text": lambda rows: rows + [{**rows[0], "pair": ["USDJPY"]}],
+    "scope_not_text": lambda rows: rows + [{**rows[0], "scope": ["holdout"]}],
+}
+
+
+@pytest.mark.parametrize("case", BROKEN_ROWS)
+def test_a_comparison_that_lacks_or_repeats_a_row_removes_the_approval(fx, ops_env, case):
+    detail = _two_pair_reevaluation(fx, ops_env)
+    assert _offers(_question(detail))
+    detail["reevaluation"]["rows"] = BROKEN_ROWS[case](detail["reevaluation"]["rows"])
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_REEVALUATION in _text(question)
+
+
+@pytest.mark.parametrize("key", ["in_sample", "holdout"])
+def test_the_rows_cover_every_pair_that_has_a_current_result(fx, ops_env, key):
+    detail = _two_pair_reevaluation(fx, ops_env)
+    detail[key]["GBPUSD"] = dict(detail["in_sample"]["USDJPY"])
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_REEVALUATION in _text(question)
+
+
+def _flat():
+    return {**_no_trades(), "trades": 40, "pf": 1.2, "avg_r": 0.1}
+
+
+@pytest.mark.parametrize("extra", [
+    {"holdout": {}},
+    {"pairs": ["USDJPY"], "in_sample": {"USDJPY": _flat()}, "holdout": _flat()},
+    {"holdout": {"USDJPY": {**_no_trades(), "evaluable": False}}},
+    {"previous": {}},
+], ids=["no_holdout", "flat_holdout", "holdout_not_evaluable", "previous_unknown"])
+def test_a_normal_comparison_can_be_approved(fx, ops_env, extra):
+    detail = _two_pair_reevaluation(fx, ops_env, **extra)
+    question = _question(detail)
+    assert _offers(question), _text(question)
