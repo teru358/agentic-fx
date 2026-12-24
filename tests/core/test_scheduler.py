@@ -860,6 +860,26 @@ def test_a_close_already_committed_is_left_closed_when_its_record_fails(tmp_path
     env.sched.tick(WED + timedelta(minutes=1))
     assert orders.get(env.conn, closing)["status"] == "closed"
     assert orders.get(env.conn, held)["status"] == "closed"
+    assert env.sched._close_sent == set()
+
+
+def test_no_other_close_is_sent_while_a_half_written_one_cannot_be_rolled_back(
+        tmp_path, monkeypatch):
+    env, closing, held = _closing_and_a_position_at_its_stop(tmp_path)
+    second = orders.insert(env.conn, pair="USDJPY", direction="long",
+                           entry_type="limit", horizon="day", status="closing", now=WED,
+                           quantity=0.1, requested_price=148.2, stop_loss=147.8,
+                           avg_fill_price=148.2)
+
+    def stuck():
+        env.sched._dirty_txn = True
+        return False
+    monkeypatch.setattr(env.sched, "_attempt_clear_residual", stuck)
+    _fail_transition(monkeypatch, to={"closed"}, only=closing)
+    env.sched.tick(WED + timedelta(minutes=1))
+    assert [i for i, _ in env.closes] == [closing]
+    assert orders.get(env.conn, second)["status"] == "closing"
+    assert orders.get(env.conn, held)["status"] == "open"     # 汚れた接続では書かない
 
 
 def test_a_half_written_close_is_rolled_back_before_the_connection_is_used_again(
@@ -1378,6 +1398,25 @@ def test_a_clock_that_went_back_keeps_protecting_and_skips_the_rest(tmp_path, ba
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
     assert "snapshot_out_of_order" in log and "SnapshotOutOfOrder" in log
     assert "mark_to_market_error" not in log
+
+
+def test_a_clock_that_went_back_keeps_protecting_while_the_market_is_closed(tmp_path):
+    env = Env(tmp_path, base=SAT)
+    held = _held_at_stop(env, SAT - timedelta(minutes=7))
+    env.sched.tick(SAT - timedelta(minutes=5))
+    assert orders.get(env.conn, held)["close_reason"] == "sl"
+
+
+def test_a_position_that_could_not_be_judged_after_the_clock_went_back_is_remembered(tmp_path):
+    env = Env(tmp_path)
+    _held_at_stop(env, WED - timedelta(minutes=7))
+    env.sched._bars_unapplied = False
+
+    def unreadable(*_args):
+        raise RuntimeError("bars down")
+    env.sched.protection._bars_from = unreadable
+    env.sched.tick(WED - timedelta(minutes=5))
+    assert env.sched._bars_unapplied is True and env.executor.protection_behind is True
 
 
 def test_a_clock_that_went_back_is_reported_once_at_each_end(tmp_path):
