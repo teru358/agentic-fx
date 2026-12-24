@@ -155,7 +155,8 @@ def test_the_lane_turns_each_switch_outcome_into_one_job_result(ops_env, monkeyp
 
 
 _STILL_PENDING_REASONS = ("candidate_missing", "hash_mismatch", "snapshot_invalid",
-                          "reverify_failed", "reevaluation_retry_unsupported")
+                          "reverify_failed", "reevaluation_retry_unsupported",
+                          "materials_changed")
 
 
 @pytest.mark.parametrize("kind", ["approve", "retry"])
@@ -236,7 +237,7 @@ def test_a_decision_stopped_by_an_open_operation_is_invalid_state_with_a_fixed_r
     approval_id = ops_env.make_plugin_approval()
     _blocked(monkeypatch, kind, error_name)
 
-    reply = (service.reject(APPROVER, approval_id, "x") if kind == "reject"
+    reply = (service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id)) if kind == "reject"
              else getattr(service, kind)(APPROVER, approval_id, digest_of(ops_env, approval_id)))
     job = wait_job(service, reply["job_id"])
 
@@ -279,7 +280,7 @@ def test_an_unexpected_error_in_a_decision_fails_the_job_and_leaves_the_request_
     service = ops_env.service()
     approval_id = ops_env.make_plugin_approval()
     reply = (service.approve(APPROVER, approval_id, digest_of(ops_env, approval_id))
-             if kind == "approve" else service.reject(APPROVER, approval_id, "x"))
+             if kind == "approve" else service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id)))
 
     job = wait_job(service, reply["job_id"])
 
@@ -294,7 +295,7 @@ def test_a_service_without_the_plugin_wiring_fails_the_decision_and_changes_noth
     approval_id = ops_env.make_plugin_approval()
     digest = digest_of(ops_env, approval_id)
 
-    reply = (service.reject(APPROVER, approval_id, "x") if kind == "reject"
+    reply = (service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id)) if kind == "reject"
              else getattr(service, kind)(APPROVER, approval_id, digest))
     job = wait_job(service, reply["job_id"])
 
@@ -338,15 +339,15 @@ def test_ac25_sync_failures_create_no_job(ops_env):
     with pytest.raises(OpsError) as raised:
         service.approve(APPROVER, 9999, "f" * 64)
     assert raised.value.code is ErrorCode.NOT_FOUND
-    for missing in (lambda: service.reject(APPROVER, 9999, "理由"),
+    for missing in (lambda: service.reject(APPROVER, 9999, "理由", payload_sha256="0" * 64),
                     lambda: service.retry(APPROVER, 9999, "f" * 64)):
         with pytest.raises(OpsError) as raised:
             missing()
         assert raised.value.code is ErrorCode.NOT_FOUND
-    reply = service.reject(APPROVER, approval_id)
+    reply = service.reject(APPROVER, approval_id, payload_sha256=digest_of(ops_env, approval_id))
     wait_job(service, reply["job_id"])
     with pytest.raises(OpsError) as raised:
-        service.reject(APPROVER, approval_id)
+        service.reject(APPROVER, approval_id, payload_sha256=digest_of(ops_env, approval_id))
     assert raised.value.code is ErrorCode.ALREADY_DECIDED
     # 受理された 1 件以外に job は作られていない。
     assert [j.id for j in service.jobs._jobs.values()] == [reply["job_id"]]
@@ -357,9 +358,9 @@ def test_ac25_job_completes_without_polling_and_duplicate_is_in_progress(ops_env
     approval_id = ops_env.make_plugin_approval()
     release = hold_plugin_lock(ops_env.plugins_root, "sma")
     try:
-        reply = service.reject(APPROVER, approval_id, "no")
+        reply = service.reject(APPROVER, approval_id, "no", payload_sha256=digest_of(ops_env, approval_id))
         with pytest.raises(OpsError) as raised:
-            service.reject(APPROVER, approval_id, "no")
+            service.reject(APPROVER, approval_id, "no", payload_sha256=digest_of(ops_env, approval_id))
         assert raised.value.code is ErrorCode.DECISION_IN_PROGRESS
     finally:
         release()
@@ -393,15 +394,15 @@ def test_ac26_ninth_queued_decision_is_unavailable_and_eight_run_fifo(ops_env):
     service._decision_action = recording
     release = hold_plugin_lock(ops_env.plugins_root, "aaa")
     try:
-        running = service.reject(APPROVER, blocker)
+        running = service.reject(APPROVER, blocker, payload_sha256=digest_of(ops_env, blocker))
         for _ in range(500):
             if service.jobs.lookup(running["job_id"]).state.value == "running":
                 break
             time.sleep(0.01)
-        queued = [service.reject(APPROVER, approval_id)
+        queued = [service.reject(APPROVER, approval_id, payload_sha256=digest_of(ops_env, approval_id))
                   for approval_id in ids[:DECISION_QUEUE_CAPACITY]]
         with pytest.raises(OpsError) as raised:
-            service.reject(APPROVER, ids[DECISION_QUEUE_CAPACITY])
+            service.reject(APPROVER, ids[DECISION_QUEUE_CAPACITY], payload_sha256=digest_of(ops_env, ids[DECISION_QUEUE_CAPACITY]))
         assert raised.value.code is ErrorCode.UNAVAILABLE
     finally:
         release()

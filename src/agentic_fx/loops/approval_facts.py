@@ -519,6 +519,39 @@ def _quality_match_line(row: dict[str, str]) -> str:
     return text
 
 
+REJUDGE_KEY = "rejudge_findings"
+REJUDGE_KINDS = ("duplicate", "monotone", "unjudged")
+
+
+def rejudge_findings(source: Any) -> list[dict] | None:
+    """承認の直前の再判定で待ちへ戻したときの組の全部。欄が無ければ空、読めなければ None。
+    名前が None なのは「候補の側が判定できない」の 1 組だけ。"""
+    from agentic_fx.plugin.loader import is_canonical_plugin_name
+    if type(source) is not dict or REJUDGE_KEY not in source:
+        return []
+    rows = source[REJUDGE_KEY]
+    if type(rows) is not list:
+        return None
+    for row in rows:
+        if type(row) is not dict or set(row) != {"name", "kind"} or row["kind"] not in REJUDGE_KINDS:
+            return None
+        name = row["name"]
+        if name is None:
+            if row["kind"] != "unjudged":
+                return None
+        elif not (type(name) is str and is_canonical_plugin_name(name)):
+            return None
+    return [dict(row) for row in rows]
+
+
+def rejudge_line(row: dict) -> str:
+    if row["name"] is None:
+        return _notices.REJUDGE_CANDIDATE_TEXT
+    relation = (_notices.REJUDGE_UNJUDGED_RELATION if row["kind"] == "unjudged"
+                else _notices.INDICATOR_RELATION_TEXT[row["kind"]])
+    return _notices.REJUDGE_PARTNER_TEXT.format(name=row["name"], relation=relation)
+
+
 def gate_fields(source: Any) -> dict[str, Any]:
     """承認依頼 payload の `gate_warnings` / `similar_to` / `scale_columns` /
     `quality_matches` のうち、

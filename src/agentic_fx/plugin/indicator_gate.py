@@ -82,6 +82,8 @@ class CompareResult(Verdict):
     similar_to: tuple[dict[str, str], ...] = ()
     # `similar_to` と同じ並びの、親専有レポート用の数値文 (agent 面には出さない)。
     measures: tuple[str, ...] = ()
+    # 重複・単調変換の相手を (名前, 種類) で全部 (`similar_to` の切り詰めの前)
+    duplicates: tuple[tuple[str, str], ...] = ()
 
 
 def _tokens(value: str) -> list[str]:
@@ -438,4 +440,8 @@ def compare_outputs(candidate: dict[str, Any], deployed: dict[str, dict[str, Any
                                              (OUTPUT_OVERLAP, "overlap"),
                                              (INDICATOR_SIMILAR, "similar"))
                      if kind in kinds)
-    return CompareResult(warnings=warnings, similar_to=similar_to, measures=measures)
+    # 承認の直前の再判定は、表示用に切る前の相手を全部見る
+    duplicates = tuple(dict.fromkeys(
+        (name, kind) for name, _, kind, _, _ in relations if kind in ("duplicate", "monotone")))
+    return CompareResult(warnings=warnings, similar_to=similar_to, measures=measures,
+                         duplicates=duplicates)

@@ -239,6 +239,10 @@ INDICATOR_RELATION_TEXT = {
 INDICATOR_DEPLOYED_PARTNER_TEXT = "警告: 配備済み `{name}` {relation}"
 INDICATOR_PENDING_PARTNER_TEXT = "警告: 承認待ち #{id} {relation}"
 INDICATOR_COLUMN_TEXT = " (列: {columns})"
+# 承認の直前の再判定で待ちへ戻したときの組 (payload の rejudge_findings)。
+REJUDGE_PARTNER_TEXT = "警告: 承認直前の再判定: `{name}` {relation}"
+REJUDGE_UNJUDGED_RELATION = "とは比較できませんでした"
+REJUDGE_CANDIDATE_TEXT = "警告: 承認直前の再判定: 候補の出力を使えず、重複を判定できませんでした"
 # 承認依頼 payload の gate_warnings / similar_to / scale_columns / quality_matches
 # の上限。警告の語は固定語彙なので、重複を除いた語彙の全件が入る数にする。
 INDICATOR_MAX_WARNINGS = len(INDICATOR_PAYLOAD_WARNING_CODES)

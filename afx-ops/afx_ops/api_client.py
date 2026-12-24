@@ -501,9 +501,12 @@ class BotClient(_Client):
     def approve(self, actor: Actor, approval_id: int, *, payload_sha256: str) -> "Decision":
         return self._decide(actor, "approve", approval_id, {"payload_sha256": payload_sha256})
 
-    def reject(self, actor: Actor, approval_id: int, *, reason: str | None = None) -> "Decision":
-        return self._decide(actor, "reject", approval_id,
-                            {} if reason is None else {"reason": reason})
+    def reject(self, actor: Actor, approval_id: int, *, payload_sha256: str,
+               reason: str | None = None) -> "Decision":
+        body = {"payload_sha256": payload_sha256}
+        if reason is not None:
+            body["reason"] = reason
+        return self._decide(actor, "reject", approval_id, body)
 
     def retry(self, actor: Actor, approval_id: int, *, payload_sha256: str) -> "Decision":
         return self._decide(actor, "retry", approval_id, {"payload_sha256": payload_sha256})

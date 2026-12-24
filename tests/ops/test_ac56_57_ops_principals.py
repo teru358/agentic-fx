@@ -34,7 +34,7 @@ SPEC_SCOPES = {
                       "logs.read", "decide", "improve.run", "jobs.own"},
     "ops-notify": {"events.read"},
     "supervisor": {"status.read", "events.read", "approvals.list", "approvals.detail",
-                   "supervise.read"},
+                   "supervise.read", "decide", "jobs.own"},
 }
 
 ACTOR = "discord:123456789012345678"
@@ -317,14 +317,15 @@ def test_ac57_bot_queued_cancel_requires_the_same_actor(api5):
     bot = api5.client(OPS_BOT)
     release = hold_plugin_lock(env.plugins_root, "sma")
     try:
-        running = bot.post(f"/v1/approvals/{blocker}/reject", json={},
+        running = bot.post(f"/v1/approvals/{blocker}/reject", json={"payload_sha256": digest_of(env, blocker)},
                            headers={H: ACTOR}).json()["data"]
         for _ in range(500):
             job = api5.service.jobs.lookup(running["job_id"])
             if job.state.value == "running":
                 break
             time.sleep(0.01)
-        queued = bot.post(f"/v1/approvals/{queued_approval}/reject", json={},
+        queued = bot.post(f"/v1/approvals/{queued_approval}/reject",
+                          json={"payload_sha256": digest_of(env, queued_approval)},
                           headers={H: ACTOR}).json()["data"]
         assert queued["state"] == "queued"
         refused = bot.post(f"/v1/jobs/{queued['job_id']}/cancel", headers={H: OTHER_ACTOR})
@@ -347,7 +348,8 @@ def test_ac57_cli_principals_record_null_actor(api5):
     env = api5.env
     approval = env.make_plugin_approval("p1", 1.0)
     approver = api5.client(APPROVER)
-    reply = approver.post(f"/v1/approvals/{approval}/reject", json={})
+    reply = approver.post(f"/v1/approvals/{approval}/reject",
+                          json={"payload_sha256": digest_of(env, approval)})
     assert reply.status_code == 202
     assert _wait_job(approver, reply.json()["data"]["job_id"])["state"] == "done"
     rows = env.conn.execute("SELECT asserted_actor FROM ops_requests").fetchall()
@@ -359,7 +361,8 @@ def test_ac57_terminal_row_carries_the_same_actor_as_the_accepted_row(api5):
     env = api5.env
     approval = env.make_plugin_approval("p1", 1.0)
     bot = api5.client(OPS_BOT)
-    reply = bot.post(f"/v1/approvals/{approval}/reject", json={}, headers={H: ACTOR})
+    reply = bot.post(f"/v1/approvals/{approval}/reject",
+                     json={"payload_sha256": digest_of(env, approval)}, headers={H: ACTOR})
     assert reply.status_code == 202
     assert _wait_job(bot, reply.json()["data"]["job_id"], headers={H: ACTOR})["state"] == "done"
     rows = env.conn.execute(

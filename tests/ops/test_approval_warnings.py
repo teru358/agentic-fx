@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+
+from agentic_fx.commands import Commands
 
 from agentic_fx.loops import approval_facts
 from agentic_fx.ops import approval_warnings as warnings
@@ -157,3 +160,62 @@ def test_ctl_does_not_repeat_the_indicator_lines(ops_env):
         Principal.OPERATOR, ops_env.raw_approval(payload=payload))
     text = client.format_approval_detail(detail)
     assert text.count(detail["warnings"][0]["text"]) == 1
+
+
+def test_every_rejudge_pair_is_a_warning_ahead_of_the_others():
+    pairs = [{"name": f"twin_{n}", "kind": "duplicate"} for n in range(6)]
+    pairs += [{"name": "mono", "kind": "monotone"}, {"name": "lost", "kind": "unjudged"},
+              {"name": None, "kind": "unjudged"}]
+    found = warnings.build(
+        {"rejudge_findings": pairs, "floor_warning": "x"}, {})
+    assert [item["code"] for item in found] == ["rejudge_finding"] * 9 + ["floor_failed"]
+    texts = [item["text"] for item in found[:9]]
+    assert "`twin_5` と同等" in texts[5]
+    assert "`mono` の単調変換" in texts[6]
+    assert "`lost` とは比較できませんでした" in texts[7]
+    assert "候補の出力を使えず" in texts[8]
+
+
+@pytest.mark.parametrize("value", [
+    "x", [1], [{"name": "a"}], [{"name": "a", "kind": "similar"}],
+    [{"name": None, "kind": "duplicate"}], [{"name": "A b", "kind": "duplicate"}],
+    [{"name": "ok", "kind": "duplicate", "extra": 1}]])
+def test_unreadable_rejudge_pairs_are_not_shown_as_no_warning(value):
+    payload = {"rejudge_findings": value}
+    assert approval_facts.rejudge_findings(payload) is None
+    assert [item["code"] for item in warnings.build(payload, {})] == [
+        "warnings_unreadable"]
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ({"kind": "strategy", "metrics": {"USDJPY": {"trades": 3}}}, {"USDJPY": {"trades": 3}}),
+    ({"kind": "strategy", "in_sample": {}, "metrics": {"a": 1}}, {}),
+    ({"kind": "signal", "metrics": {"a": 1}}, None),
+    ({"kind": "indicator", "metrics": {}}, None)])
+def test_detail_reads_the_metrics_of_a_directly_submitted_strategy(ops_env, payload, expected):
+    approval_id = ops_env.raw_approval(payload={"name": "x", **payload})
+    detail = ops_env.service().approval_detail(Principal.APPROVER, approval_id)
+    assert detail["in_sample"] == expected
+    assert detail["rejudge_findings"] == []
+
+
+@pytest.mark.parametrize("stored,expected", [("broken", None), (
+    [{"name": "twin", "kind": "monotone"}], [{"name": "twin", "kind": "monotone"}])])
+def test_detail_carries_the_rejudge_pairs(ops_env, stored, expected):
+    approval_id = ops_env.raw_approval(payload={"name": "x", "rejudge_findings": stored})
+    assert ops_env.service().approval_detail(Principal.APPROVER, approval_id)["rejudge_findings"] == expected
+
+
+def test_the_terminal_and_the_shell_show_every_one_of_many_pairs(ops_env):
+    """カードは出し切れないと端末へ案内するので、端末の側は件数で切らない。"""
+    names = [f"twin_{n:03d}" for n in range(120)]
+    approval_id = ops_env.raw_approval(payload={
+        "name": "x", "kind": "indicator",
+        "rejudge_findings": [{"name": name, "kind": "duplicate"} for name in names]})
+    service = ops_env.service()
+    detail = service.approval_detail(Principal.APPROVER, approval_id)
+    assert [w["code"] for w in detail["warnings"]].count("rejudge_finding") == len(names)
+    shell = Commands(conn=ops_env.conn, state_store=None, broker=None, trade_loop=None,
+                     activity=None, log_dir=Path("."), clock=None)._approval_detail(approval_id)
+    for text in (client.format_approval_detail(detail), shell):
+        assert [name for name in names if f"`{name}`" not in text] == []

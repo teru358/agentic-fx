@@ -296,13 +296,35 @@ def _detail_parts(detail: object) -> tuple[dict | None, str | None]:
     return detail, None
 
 
-def warning_lines(data: object) -> list[str]:
-    """daemon が作った `warnings` の表示行。壊れた形は「読めない」を出し、警告なしに見せない。"""
-    if type(data) is not dict or "warnings" not in data:
-        return []
-    view = data["warnings"]
+# daemon の `warnings` のうち、承認の直前の再判定で止めた相手の行の code
+REJUDGE_FINDING = "rejudge_finding"
+FINDINGS_HIDDEN_NOTE = ("再判定で止めた相手をこのカードに全部出せないため、承認のボタンを外しています。"
+                        "端末の `afx ctl approval {id}` で全件を確かめ、承認は "
+                        "`afx ctl --as approver approve {id}` で行ってください")
+
+
+def findings_hidden(data: object) -> bool:
+    """再判定で止めた相手のうち、カードの警告に全文が出ないものが 1 件でもあるか。
+    欄を読めないときも、見せたとは数えない。欄の無い応答は対象外。"""
+    if type(data) is not dict or "rejudge_findings" not in data:
+        return False
+    found = data["rejudge_findings"]
+    if type(found) is not list:
+        return True
+    if not found:
+        return False
+    view = data.get("warnings")
     if type(view) is not list:
-        return [escape_discord(WARNINGS_UNREADABLE)]
+        return True
+    full = sum(1 for item in view[:len(_fitting_warnings(view))]
+               if type(item) is dict and item.get("code") == REJUDGE_FINDING
+               and type(item.get("text")) is str and item["text"]
+               and len(escape_discord(item["text"])) <= WARNING_CHARS)
+    return full < len(found)
+
+
+def _fitting_warnings(view: list) -> list[str]:
+    """カードに出す警告の行 (先頭から合計の上限まで)。"""
     lines: list[str] = []
     used = 0
     for item in view:
@@ -313,6 +335,17 @@ def warning_lines(data: object) -> list[str]:
         if used > WARNING_TOTAL_CHARS:
             break
         lines.append(line)
+    return lines
+
+
+def warning_lines(data: object) -> list[str]:
+    """daemon が作った `warnings` の表示行。壊れた形は「読めない」を出し、警告なしに見せない。"""
+    if type(data) is not dict or "warnings" not in data:
+        return []
+    view = data["warnings"]
+    if type(view) is not list:
+        return [escape_discord(WARNINGS_UNREADABLE)]
+    lines = _fitting_warnings(view)
     if len(view) > len(lines):
         lines.append(escape_discord(WARNINGS_MORE.format(count=len(view) - len(lines))))
     return lines
@@ -344,6 +377,8 @@ def render_approval(record: ApprovalRecord, detail: object | None = None) -> str
     warnings = warning_lines(data)
     if warnings:
         parts.append(("\n".join(warnings), 0))
+    if findings_hidden(data):
+        parts.append((FINDINGS_HIDDEN_NOTE.format(id=record.approval_id), 0))
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))
@@ -419,9 +454,14 @@ def render_terminal(record: ApprovalRecord, detail: object | None) -> str | None
 
 
 def primary_view(record: ApprovalRecord) -> ViewModel:
+    reject = ViewComponent(encode_custom_id("reject", record.approval_id), "Reject",
+                           "destructive")
+    if record.approve_blocked:
+        # Retry も同じ配備に進むので、承認と一緒に外す
+        return ViewModel((reject,))
     return ViewModel((
         ViewComponent(encode_custom_id("approve", record.approval_id), "Approve", "positive"),
-        ViewComponent(encode_custom_id("reject", record.approval_id), "Reject", "destructive"),
+        reject,
         ViewComponent(encode_custom_id("retry", record.approval_id), "Retry"),
     ))
 
@@ -506,7 +546,7 @@ def _data_feed_event_text(state: str, generation: object) -> str | None:
 
 # 決定の経路。`decided_by` は daemon が認証済みの主体から作った値
 _DECISION_ROUTES = {"api:ops-bot": "Discord", "api:ops-web-write": "web",
-                    "api:approver": "afx ctl", "shell": "対話シェル",
+                    "api:supervisor": "MCP", "api:approver": "afx ctl", "shell": "対話シェル",
                     "human_cli": "この機械の afx plugin の命令", "system_reconcile": "自動の収束"}
 _DEPLOY_ACTIONS = {"disabled": "の配備を停止しました", "rolled_back": "を前の版に戻しました",
                    "retired": "の旧式の配置を退避しました"}

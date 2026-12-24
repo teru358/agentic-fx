@@ -13,7 +13,7 @@ from afx_ops.event_outcome import SkipKnown, decide, is_improve
 from afx_ops.trade_events import NOTICE_KINDS, notice_kind
 
 from .improve_render import render_improve_finish, render_improve_start
-from .render import confirm_view, render_event, wants_ops_event
+from .render import (FINDINGS_HIDDEN_NOTE, confirm_view, render_event, wants_ops_event)
 from .trade_render import render_trade
 from .state import (ApprovalRecord, BotState, advance_event, initialize_event_cursor, load,
                     observe_high, save)
@@ -30,6 +30,12 @@ DETAIL_NOT_FETCHED = object()
 CLAIM_SECONDS = 10 * 60
 JOB_POLL_LIMIT = 3
 JOB_POLL_INTERVAL_SECONDS = 0.05
+# job の結果の固定の理由 -> 決定した人へ返す文
+STILL_PENDING_TEXT = {
+    "materials_changed": ("承認の直前の再判定で、まだ見せていない重複か、判定できない相手が"
+                          "見つかったため、配備していません。出し直すカードの警告を確かめてから、"
+                          "もう一度決めてください。"),
+}
 _LOCKS: dict[tuple[int, int], threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 
@@ -251,6 +257,11 @@ class GateService:
                                   else "This approval is awaiting confirmation.")
             # ここに来る record は fresh だけ (done・in_flight・claimed は上で返している)
             action = "approve" if custom_action == "claim" else custom_action
+            if record.content_pending:
+                # 投稿がまだ古い内容なので、見た内容への決定にならない
+                return GateResult("This confirmation is no longer valid.")
+            if record.approve_blocked and action != "reject":
+                return GateResult(FINDINGS_HIDDEN_NOTE.format(id=record.approval_id))
             claimed = replace(record, state="claimed", actor=actor, action=action,
                               nonce=self._nonce_factory(), expiry=now + CLAIM_SECONDS,
                               confirm_message_id=None, nonce_used=False, job_id=None)
@@ -264,6 +275,22 @@ class GateService:
             record = state.record(approval_id)
             if record is not None and record.state == "claimed" and record.confirm_message_id is None:
                 self._replace(state, record.fresh())
+
+    def renew(self, approval_id: int, payload_sha256: str, *, approve_blocked: bool) -> bool:
+        """内容の hash が変わった承認の record を付け替える。新しい hash、古い確認の無効化、
+        世代、本文の出し直しの要求を、1 回の保存で確定する。決定中 (in_flight) と終端は触らない。"""
+        with self._lock:
+            state = self._read_state()
+            record = state.record(approval_id)
+            if (record is None or record.state not in {"fresh", "claimed"}
+                    or record.payload_sha256 == payload_sha256):
+                return False
+            generation = max(record.display_generation, record.repost_generation or 0) + 1
+            self._replace(state, replace(
+                record.fresh(), payload_sha256=payload_sha256, display_generation=generation,
+                repost_generation=None if record.repost_generation is None else generation,
+                approve_blocked=approve_blocked, content_pending=True, edit_pending=True))
+            return True
 
     def settle(self, approval_id: int) -> bool:
         """daemon が pending でないと答えた承認の record を終端にする (in_flight は再照合に任せる)。"""
@@ -290,7 +317,7 @@ class GateService:
             if record.state == "done":
                 self._update_state(current.without(approval_id))
             else:
-                self._replace(current, replace(record, edit_pending=False))
+                self._replace(current, replace(record, edit_pending=False, content_pending=False))
             return True
 
     def abandon_edit(self, approval_id: int, *, generation: int) -> bool:
@@ -350,7 +377,8 @@ class GateService:
             if plan.action == "approve":
                 decision = self.client.approve(actor, plan.approval_id, payload_sha256=plan.payload_sha256)
             elif plan.action == "reject":
-                decision = self.client.reject(actor, plan.approval_id, reason=None)
+                decision = self.client.reject(actor, plan.approval_id,
+                                              payload_sha256=plan.payload_sha256, reason=None)
             else:
                 decision = self.client.retry(actor, plan.approval_id, payload_sha256=plan.payload_sha256)
         except Exception:
@@ -480,7 +508,10 @@ class GateService:
                     if current is not None and current.state == "in_flight":
                         # job は終わったが決定は通っていない。正本が pending なら押し直せる形に戻す
                         self._replace(current_state, _refreshed(current))
-                return GateResult("The decision did not complete.")
+                result = reply.data.get("result")
+                reason = result.get("reason") if type(result) is dict else None
+                return GateResult(STILL_PENDING_TEXT.get(reason, "The decision did not complete.")
+                                  if type(reason) is str else "The decision did not complete.")
             if state not in {"queued", "running"}:
                 return GateResult("The authoritative result must be checked again.")
             if attempt + 1 < JOB_POLL_LIMIT:

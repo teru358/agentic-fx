@@ -60,6 +60,10 @@ class ApprovalRecord:
     # 投稿を出し直す意図 (出し直した投稿が持つ世代)。送信の前に確定し、投稿が届いたことを確かめた
     # 後の付け替えで消す。残っていれば、送信後・保存前に止まったかもしれない
     repost_generation: int | None = None
+    # 承認の直前の再判定で止めた相手をカードに出し切れないので、承認のボタンを付けない
+    approve_blocked: bool = False
+    # 内容の hash は付け替えたが、投稿の本文と footer はまだ古い。反映するまで決定を受けない
+    content_pending: bool = False
 
     def __post_init__(self) -> None:
         for value in (self.approval_id, self.message_id, self.guild_id, self.channel_id):
@@ -67,6 +71,7 @@ class ApprovalRecord:
         if (type(self.payload_sha256) is not str or _DIGEST.fullmatch(self.payload_sha256) is None
                 or type(self.display_generation) is not int or self.display_generation < 0
                 or self.state not in _STATES or type(self.edit_pending) is not bool
+                or type(self.approve_blocked) is not bool or type(self.content_pending) is not bool
                 or (self.repost_generation is not None
                     and (type(self.repost_generation) is not int or self.repost_generation <= 0))):
             raise StateError()
@@ -172,8 +177,13 @@ def initialize_event_cursor(state: BotState, high_watermark: int) -> BotState:
                    event_cursor_initialized=True)
 
 
+# 立っているときだけ書く欄。無い snapshot はそのまま読める
+_OPTIONAL_KEYS = ("approve_blocked", "content_pending")
+
+
 def _record_object(record: ApprovalRecord) -> dict[str, object]:
-    return {"approval_id": record.approval_id, "message_id": record.message_id,
+    return {**{key: True for key in _OPTIONAL_KEYS if getattr(record, key)},
+            "approval_id": record.approval_id, "message_id": record.message_id,
             "guild_id": record.guild_id, "channel_id": record.channel_id,
             "payload_sha256": record.payload_sha256, "display_generation": record.display_generation,
             "state": record.state, "actor": record.actor, "action": record.action,
@@ -213,7 +223,8 @@ def _from_object(obj: object) -> BotState:
             "display_generation", "state", "actor", "action", "nonce", "expiry",
             "confirm_message_id", "nonce_used", "job_id", "edit_pending", "repost_generation"}
     try:
-        records = tuple(ApprovalRecord(**item) if type(item) is dict and set(item) == keys
+        records = tuple(ApprovalRecord(**item)
+                        if type(item) is dict and set(item) - set(_OPTIONAL_KEYS) == keys
                         else (_ for _ in ()).throw(StateError()) for item in obj["approvals"])
         return BotState(cursor=obj["cursor"], high_watermark=obj["high_watermark"], approvals=records,
                         event_cursor_initialized=obj["event_cursor_initialized"])

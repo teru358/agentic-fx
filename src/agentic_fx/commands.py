@@ -31,7 +31,8 @@ from agentic_fx.store import (backlog, candidate_archives,
                               reflections)
 from agentic_fx.store.state import StateStore
 from agentic_fx.loops import econ_signal_report
-from agentic_fx.ops import base_view, evaluated_until_view, reevaluation_view
+from agentic_fx.ops import (approval_warnings, base_view, evaluated_until_view,
+                             reevaluation_view)
 from agentic_fx.ops.contracts import ErrorCode, OpsError, ShellCaller
 from agentic_fx.policy_projection import (
     POLICY_TEXT_LIMIT, MigrationRecordUnknown, ProjectionReconcileBlocked, insert_policy,
@@ -703,6 +704,9 @@ class Commands:
         lines += base_view.lines(
             base_view.detail(payload, self.plugins_root, row["status"]))
         lines += approval_facts.gate_lines(payload)
+        rejudged = approval_facts.rejudge_findings(payload)
+        lines += ([approval_warnings.UNREADABLE_TEXT] if rejudged is None
+                  else [approval_facts.rejudge_line(row) for row in rejudged])
         lines += approval_facts.render_facts_lines(payload)
         # [reject-reason-leak] T0 (2026-09-12): 人間の却下理由の唯一の
         # 読み出し導線。`approval_requests.reason` は backlog の

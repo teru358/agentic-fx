@@ -395,6 +395,7 @@ def _call(ops, route: Route, params: dict, request: Request, principal: Principa
                       deadline=deadline, asserted_actor=actor)
     if name == "reject":
         return ops.reject(principal, _int(params["id"]), body.get("reason"),
+                          payload_sha256=body.get("payload_sha256"),
                           deadline=deadline, asserted_actor=actor)
     if name == "killswitch_reset":
         return ops.reset_kill_switch(principal, body.get("expected_generation"),

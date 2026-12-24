@@ -22,7 +22,9 @@ from agentic_fx.activity import ActivityLog
 from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
+from agentic_fx.loops import approval_facts
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.ops import service as service_module
 from agentic_fx.loops.improve_loop import ImproveLoop
 from agentic_fx.ops import approval_warnings
 from agentic_fx.plugin import approval, switch
@@ -390,3 +392,30 @@ def test_payload_indicator_deps_comes_from_the_gate_outcome_not_a_re_resolve(
         candidate_origin="human", mission_id=None, backlog_id=None,
         settings=SETTINGS_FIXTURE, now=fx.NOW)
     assert calls == ["require"]     # 候補ごとに 1 回だけ
+
+
+@pytest.mark.parametrize("kind", ["strategy", "indicator"])
+def test_no_route_writes_the_approval_time_findings(tmp_path, monkeypatch, kind):
+    """`rejudge_findings` は承認の直前にだけ足す欄。どの経路の依頼も「無し」と読める。"""
+    payloads = [_payload_from_switch_submit(tmp_path, kind, monkeypatch),
+                _payload_from_switch_bless(tmp_path, kind, monkeypatch),
+                _payload_from_improve_loop(tmp_path, kind)]
+    if kind != "strategy":
+        payloads.append(_payload_from_submit_plugin(tmp_path, kind))
+    for payload in payloads:
+        assert "rejudge_findings" not in payload
+        assert approval_facts.rejudge_findings(payload) == []
+
+
+def test_every_route_shows_its_in_sample_result_in_the_detail(tmp_path, monkeypatch):
+    """詳細の `in_sample` は、直接申請の `metrics` も含めて、どの経路の strategy でも読める。"""
+    for payload in (_payload_from_switch_submit(tmp_path, "strategy", monkeypatch),
+                    _payload_from_switch_bless(tmp_path, "strategy", monkeypatch)):
+        shown = service_module._in_sample_of(payload)
+        assert shown is not None
+        assert shown == (payload["in_sample"] if "in_sample" in payload
+                         else payload["metrics"])
+    # 改善の経路は欄を必ず持つので、その値がそのまま出る
+    improved = {**_payload_from_improve_loop(tmp_path, "strategy")}
+    assert "in_sample" in improved
+    assert service_module._in_sample_of(improved) == improved["in_sample"]

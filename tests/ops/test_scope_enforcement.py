@@ -12,7 +12,7 @@ from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, SHELL_SCOPES, Principal,
 from agentic_fx.ops.jobs import JobRegistry
 from agentic_fx.ops.service import ENDPOINTS
 
-from .conftest import OPERATOR
+from .conftest import OPERATOR, digest_of
 
 
 def test_operator_cannot_decide_or_use_local_guard(ops_env):
@@ -20,7 +20,7 @@ def test_operator_cannot_decide_or_use_local_guard(ops_env):
     approval_id = ops_env.raw_approval()
     calls = [
         lambda: service.approve(OPERATOR, approval_id, "0" * 64),
-        lambda: service.reject(OPERATOR, approval_id),
+        lambda: service.reject(OPERATOR, approval_id, payload_sha256=digest_of(ops_env, approval_id)),
         lambda: service.retry(OPERATOR, approval_id, "0" * 64),
         lambda: service.reset_kill_switch(OPERATOR, 1),
     ]
@@ -127,7 +127,7 @@ def _every_endpoint(service):
         "events": lambda p: service.events_after(p, after=0, limit=1),
         "ask": lambda p: service.ask(p, f"k-ask-{p}", "質問"),
         "approve": lambda p: service.approve(p, 9999, "0" * 64),
-        "reject": lambda p: service.reject(p, 9999),
+        "reject": lambda p: service.reject(p, 9999, payload_sha256="0" * 64),
         "retry": lambda p: service.retry(p, 9999, "0" * 64),
         "killswitch_reset": lambda p: service.reset_kill_switch(p, 0),
         "reflection_retry": lambda p: service.retry_reflection(
@@ -201,7 +201,7 @@ def test_the_shell_cannot_decide_or_use_local_guard_and_nothing_changes(ops_env)
     before_approval = tuple(ops_env.approval(approval_id))
     calls = [
         lambda: service.approve(ShellCaller.SHELL, approval_id, "0" * 64),
-        lambda: service.reject(ShellCaller.SHELL, approval_id),
+        lambda: service.reject(ShellCaller.SHELL, approval_id, payload_sha256=digest_of(ops_env, approval_id)),
         lambda: service.retry(ShellCaller.SHELL, approval_id, "0" * 64),
         lambda: service.reset_kill_switch(ShellCaller.SHELL, before_state.kill_switch_generation),
     ]

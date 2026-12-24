@@ -117,10 +117,11 @@ PRINCIPAL_SCOPES: dict[Principal, frozenset[Scope]] = {
         Scope.APPROVALS_DETAIL, Scope.LOGS_READ, Scope.DECIDE, Scope.IMPROVE_RUN,
         Scope.JOBS_OWN}),
     Principal.OPS_NOTIFY: frozenset({Scope.EVENTS_READ}),
-    # 外から呼ぶ監理役。読取だけで、決定・操作・改善の開始・生の log は持たない。
+    # 外から呼ぶ監理役。読取と、人の答えを送る決定・その job の追跡だけ。
+    # 操作・改善の開始・保護の回復・生の log は持たない。
     Principal.SUPERVISOR: frozenset({
         Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST,
-        Scope.APPROVALS_DETAIL, Scope.SUPERVISE_READ}),
+        Scope.APPROVALS_DETAIL, Scope.SUPERVISE_READ, Scope.DECIDE, Scope.JOBS_OWN}),
 }
 
 @dataclass(frozen=True, slots=True)

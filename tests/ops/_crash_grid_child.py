@@ -187,7 +187,7 @@ def main(root: Path, endpoint: str, point: str) -> None:
         reply = call(ap, args["approval_id"], args["digest"])
         service.wait_for_job(reply["job_id"], timeout=30)
     elif endpoint == "reject":
-        reply = service.reject(ap, args["approval_id"], "not now")
+        reply = service.reject(ap, args["approval_id"], "not now", payload_sha256=args["digest"])
         service.wait_for_job(reply["job_id"], timeout=30)
     elif endpoint == "killswitch_reset":
         service.reset_kill_switch(ap, args["generation"])
@@ -196,7 +196,7 @@ def main(root: Path, endpoint: str, point: str) -> None:
     elif endpoint == "job_cancel":
         # 決定 worker を起こさず、取り消す対象の job を queued のまま置く。
         service.start_decision_worker = lambda: None
-        queued = service.reject(ap, args["approval_id"], "queued")
+        queued = service.reject(ap, args["approval_id"], "queued", payload_sha256=args["digest"])
         service.cancel_job(ap, queued["job_id"])
     else:
         raise SystemExit(f"unknown endpoint {endpoint}")

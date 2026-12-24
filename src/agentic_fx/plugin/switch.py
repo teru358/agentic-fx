@@ -63,7 +63,7 @@ APPROVAL_OUTCOMES = frozenset({
 # (自由文を外へ出さない)。ApprovalOutcome(outcome="still_pending") の reason と一致させる。
 STILL_PENDING_REASONS = frozenset({
     "candidate_missing", "hash_mismatch", "snapshot_invalid", "reverify_failed",
-    "reevaluation_retry_unsupported",
+    "reevaluation_retry_unsupported", "materials_changed",
 })
 
 REEVALUATION_ORIGIN = "reevaluation"
@@ -1701,8 +1701,9 @@ def _rejudge_indicator_at_approval(conn: sqlite3.Connection, approval_id: int,
                                    payload: dict, *, settings,
                                    plugins_root: Path) -> dict:
     """配備の直前に、候補の probe 出力を今の配備済みに対して exact と単調変換だけ
-    再判定する。承認画面の warning を更新するだけで、拒否はしない。probe 出力の
-    参照が無い旧 payload は判定しない。"""
+    再判定し、依頼の警告を更新する。申請のときの similar_to にも前に書いた欄にも無い
+    「相手と種類」の組があれば、今の組を欄へ足す (呼び手は欄が増えたことで承認を止める)。
+    probe 出力の参照が無い旧 payload は判定しない。"""
     mode = "warn"
     inventory = tools_plugin_loader.approved_plugins(
         conn, plugins_root, settings=settings)
@@ -1712,15 +1713,27 @@ def _rejudge_indicator_at_approval(conn: sqlite3.Connection, approval_id: int,
                         if m.kind == "indicator"], mode=mode)
     if result is None:
         return payload
-    if not result.changed:
+    seen = [row for key in ("similar_to", "rejudge_findings")
+            if isinstance(payload.get(key), list)
+            for row in payload[key] if isinstance(row, dict)]
+    known = {(row.get("name"), row.get("kind")) for row in seen}
+    unseen = any((row["name"], row["kind"]) not in known for row in result.findings)
+    if not result.changed and not unseen:
         return payload
     updated = dict(payload)
-    updated["gate_warnings"] = indicator_pipeline.merge_warnings(
-        payload.get("gate_warnings"), result.warnings)
-    if "scale_columns" in updated and "scale_dependent" not in updated["gate_warnings"]:
-        updated["scale_columns"] = []
-    updated["similar_to"] = indicator_pipeline.merge_similar(
-        payload.get("similar_to"), result.similar_to)
+    if unseen:
+        # 前に見せた組は残し、足すだけにする (同じ組で二度と止めない)
+        stored = payload.get("rejudge_findings")
+        stored = list(stored) if isinstance(stored, list) else []
+        updated["rejudge_findings"] = stored + [
+            row for row in result.findings if row not in stored]
+    if result.changed:
+        updated["gate_warnings"] = indicator_pipeline.merge_warnings(
+            payload.get("gate_warnings"), result.warnings)
+        if "scale_columns" in updated and "scale_dependent" not in updated["gate_warnings"]:
+            updated["scale_columns"] = []
+        updated["similar_to"] = indicator_pipeline.merge_similar(
+            payload.get("similar_to"), result.similar_to)
     conn.execute("BEGIN IMMEDIATE")
     try:
         cursor = conn.execute(
@@ -2281,6 +2294,15 @@ def _refuse_reevaluation_retry(conn: sqlite3.Connection, approval_id: int, *,
                            reason="reevaluation_retry_unsupported")
 
 
+def _journal_is_live(plugins_root: Path, row: dict) -> bool:
+    """自分の未完の記録の切替が、実際の配備の向き先で見て済んでいるか。第三者が触った
+    (foreign) ときは記録に手を付けないので、済んだ側に数える。"""
+    if row["phase"] == "switched" and row["switch_required"]:
+        return classify_live(plugins_root, row) != "not_switched"
+    live = plugins_root / row["name"]
+    return live.is_symlink() and live.readlink().as_posix() == row["new_target"]
+
+
 def approve_candidate(
     conn: sqlite3.Connection, approval_id: int, *,
     decided_by: str, now: datetime, plugins_root: Path, settings,
@@ -2399,10 +2421,25 @@ def approve_candidate(
                 activity=activity)
             if held is not None:
                 return held
-        if payload.get("kind") == "indicator" and existing_journal is None:
-            payload = _rejudge_indicator_at_approval(
+        if payload.get("kind") == "indicator" and (
+                existing_journal is None
+                or (existing_journal["approval_id"] == approval_id
+                    and not _journal_is_live(plugins_root, existing_journal))):
+            judged = _rejudge_indicator_at_approval(
                 conn, approval_id, payload, settings=settings,
                 plugins_root=plugins_root)
+            if judged.get("rejudge_findings") != payload.get("rejudge_findings"):
+                # 見せていない相手がある。配備せずに待ちへ戻し、自分の未完の記録は閉じる
+                closed = None
+                if existing_journal is not None:
+                    _revert_one(conn, existing_journal, plugins_root=plugins_root,
+                                now=now, activity=activity)
+                    conn.commit()
+                    closed = existing_journal["op_id"]
+                return ApprovalOutcome(
+                    outcome="still_pending", name=name, status="pending",
+                    op_id=closed, rolled_back_op_id=closed, reason="materials_changed")
+            payload = judged
         op_id = None
         rolled_back_op_id = None  # [switch-ops-hardening] T3 (§3.5)
         if existing_journal is not None and existing_journal["approval_id"] == approval_id:
@@ -2750,7 +2787,9 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
                      plugins_root: Path,
                      activity: "ActivityLog | None" = None,
                      deadline: float | None = None, stop_event=None,
-                     require_plugin_kind: bool = False) -> "bool | ApprovalOutcome":
+                     require_plugin_kind: bool = False,
+                     expected_payload_sha256: str | None = None,
+                     ) -> "bool | ApprovalOutcome":
     """§8.1-32: 全 terminal decision (approve/reject/expire/reconcile) が
     同じ plugin flock を通る。本 task (11g) が新規命名 (骨格 Interfaces 節
     に無い — submit/approve/bless の 3 関数しか列挙されていないが、reject
@@ -2786,14 +2825,14 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
             conn, approval_id, "reject", decided_by=decided_by, reason=reason, now=now,
             plugins_root=plugins_root, activity=activity, deadline=deadline,
             stop_event=stop_event, require_plugin_kind=require_plugin_kind,
-            expected_payload_sha256=None)
+            expected_payload_sha256=expected_payload_sha256)
 
     with _plugin_lock(plugins_root, name, **_bounded_lock_kwargs(deadline, stop_event)):
         locked_row = conn.execute(
             "SELECT * FROM approval_requests WHERE id=?", (approval_id,)).fetchone()
         if locked_row is not None:
             _check_in_lock(locked_row, require_plugin_kind=require_plugin_kind,
-                           expected_payload_sha256=None)
+                           expected_payload_sha256=expected_payload_sha256)
         # 未完ジャーナル収束: この approval 自身の未完ジャーナルが残って
         # いれば (preparing 等で中断した再試行分) reject 前に巻き戻す
         # (§5.1-1 の収束規則と同じ精神 — reject は「この承認を成立させ

@@ -703,6 +703,13 @@ def _approval_plugin_kind(conn: sqlite3.Connection, approval_id: int) -> str | N
     return kind if kind in {"strategy", "indicator"} else None
 
 
+def _in_sample_of(payload: dict) -> object:
+    """人が直接申請した strategy は in-sample の成績を `metrics` に持つ。"""
+    if "in_sample" not in payload and payload.get("kind") == "strategy":
+        return payload.get("metrics")
+    return payload.get("in_sample")
+
+
 def _authorize(caller: Caller, endpoint_code: str) -> None:
     """endpoint の認可は表の scope だけを参照する (§3.1)。"""
     assert_authorized(caller, ENDPOINTS[endpoint_code].scope)
@@ -1216,7 +1223,8 @@ class OpsService:
 
         def build(conn, check):
             return {"last_trade": supervise_view.last_trade_decision(conn, check),
-                    "snapshot": supervise_view.account_snapshot(conn, fetched_at)}
+                    "snapshot": supervise_view.account_snapshot(conn, fetched_at),
+                    "recent_decisions": supervise_view.recent_decisions(conn, fetched_at)}
 
         stored = supervise_view.read(self._db_path, interrupt, build)
         last_trade = stored.get("last_trade", stored)
@@ -1228,6 +1236,7 @@ class OpsService:
                 "market_open": market_hours.is_market_open(fetched_at),
                 "service": {"state": "running", "version": supervise_view.version()},
                 **sections, "last_trade": last_trade,
+                "recent_decisions": stored.get("recent_decisions", stored),
                 "anomalies": supervise_view.anomalies(self._activity_path, now=fetched_at,
                                                       hours=hours, check=check)}
 
@@ -1331,6 +1340,7 @@ class OpsService:
                 "SELECT approval_id,name,phase FROM plugin_switch_journal "
                 "WHERE phase NOT IN ('decided','reverted') ORDER BY op_id").fetchall()
         from agentic_fx.loops.approval_facts import display_text
+        from agentic_fx.plugin.switch import payload_sha256
         approvals = []
         for row in rows:
             try:
@@ -1342,6 +1352,8 @@ class OpsService:
             approvals.append({"id": row["id"], "kind": display_text(row["kind"]),
                               "name": display_text(payload.get("name")),
                               "content_hash": display_text(payload.get("content_hash")),
+                              # 承認カードが、出した後の内容の変化に気付くための hash
+                              "payload_sha256": payload_sha256(row["payload_json"]),
                               "created_at": row["created_at"]})
         return {"approvals": approvals, "total": total,
                 "open_journals": [{"approval_id": j["approval_id"],
@@ -1411,7 +1423,8 @@ class OpsService:
                 "parent_facts": payload.get("parent_facts"),
                 "agent_claims": payload.get("agent_claims"),
                 "facts_lines": approval_facts.render_facts_lines(payload),
-                "in_sample": payload.get("in_sample"), "holdout": payload.get("holdout"),
+                "in_sample": _in_sample_of(payload), "holdout": payload.get("holdout"),
+                "rejudge_findings": approval_facts.rejudge_findings(payload),
                 "baseline": payload.get("baseline"),
                 "baseline_hash_warning": _baseline_hash_warning(payload, self._plugins_root,
                                                               row["status"]),
@@ -2496,9 +2509,11 @@ class OpsService:
                                      None, deadline, asserted_actor)
 
     def reject(self, principal: Caller, approval_id: int, reason: str | None = None, *,
-               deadline: float | None = None, asserted_actor: str | None = None) -> dict:
-        return self._submit_decision(principal, "reject", approval_id, None, reason, deadline,
-                                     asserted_actor)
+               payload_sha256: str | None = None, deadline: float | None = None,
+               asserted_actor: str | None = None) -> dict:
+        # 省略は受けない (下で invalid_argument)。見た内容への却下だけを受ける
+        return self._submit_decision(principal, "reject", approval_id, payload_sha256, reason,
+                                     deadline, asserted_actor)
 
     def retry(self, principal: Caller, approval_id: int, payload_sha256: str, *,
               deadline: float | None = None, asserted_actor: str | None = None) -> dict:
@@ -2515,7 +2530,7 @@ class OpsService:
         actor = _actor(caller, asserted_actor, required=True)
         if type(approval_id) is not int:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
-        if kind != "reject" and (not isinstance(digest, str) or len(digest) != 64):
+        if not isinstance(digest, str) or len(digest) != 64:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         if reason is not None and (not isinstance(reason, str) or len(reason) > 2000):
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
@@ -2524,9 +2539,7 @@ class OpsService:
         deadline = self._deadline(deadline)
         job_id = new_job_id()
         # reject reason は approval_requests.reason だけに残す。監査本文には入れない。
-        body = {"approval_id": approval_id}
-        if digest is not None:
-            body["payload_sha256"] = digest
+        body = {"approval_id": approval_id, "payload_sha256": digest}
         with self._ops_lane(deadline):
             self._ensure_accepting()
             accepted = self._accept(caller, endpoint, body, f"approval:{approval_id}",
@@ -2561,7 +2574,7 @@ class OpsService:
             raise OpsError(ErrorCode.UNSUPPORTED_KIND)
         if row["status"] != "pending":
             raise OpsError(ErrorCode.ALREADY_DECIDED)
-        if kind != "reject" and payload_sha256(row["payload_json"]) != digest:
+        if payload_sha256(row["payload_json"]) != digest:
             raise OpsError(ErrorCode.PAYLOAD_CHANGED)
 
     def _decision_action(self, kind: str, approval_id: int, digest: str | None,
@@ -2583,7 +2596,7 @@ class OpsService:
                         reason=reason or "", now=self._wall_clock(),
                         plugins_root=self._plugins_root, activity=self._activity_log,
                         deadline=self._foreign(flock_deadline), stop_event=self.stop_event,
-                        require_plugin_kind=True)
+                        require_plugin_kind=True, expected_payload_sha256=digest)
                     if isinstance(decided, switch.ApprovalOutcome):
                         outcome = decided
                         result = {"approval_id": approval_id, "outcome": outcome.outcome,

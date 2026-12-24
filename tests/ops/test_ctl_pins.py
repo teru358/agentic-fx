@@ -965,7 +965,7 @@ def test_reject_shows_the_approval_before_asking(tmp_path):
     assert client.format_approval_detail(detail) in out.getvalue()
     assert [(m, p) for m, p, _, _ in api.sent[:2]] == [
         ("GET", "/v1/approvals/7"), ("POST", "/v1/approvals/7/reject")]
-    assert api.sent[1][2] == {"reason": "理由"}
+    assert api.sent[1][2] == {"payload_sha256": "ab" * 32, "reason": "理由"}
 
 
 def test_retry_that_did_not_finish_says_the_retry_did_not_complete(tmp_path):
@@ -1043,6 +1043,10 @@ _PENDING_CAUSES = {
     "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
                                        "`afx ctl --as approver approve 7` で承認するか、"
                                        "`afx plugin reevaluate sma_cross` で再評価し直してください"),
+    "materials_changed": ("承認の直前の再判定で、まだ見せていない重複か、判定できない相手が"
+                          "見つかりました",
+                          "`afx ctl approval 7` で警告を確かめてから、"
+                          "`afx ctl --as approver approve 7` で承認し直してください"),
 }
 
 

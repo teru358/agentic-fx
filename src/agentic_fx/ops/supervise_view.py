@@ -28,6 +28,13 @@ UNKNOWN = "不明"
 DEFAULT_HOURS = 24
 MAX_HOURS = 168
 MAX_POSITIONS = 200
+MAX_DECISIONS = 10
+DECISION_HOURS = 24
+# `decided_by` の生の値は出さない。認証済みの主体から作った値だけを経路の固定語に写す
+_DECISION_ROUTES = {"api:ops-bot": "Discord", "api:supervisor": "MCP",
+                    "api:approver": "afx ctl", "api:ops-web-write": "web",
+                    "shell": "対話シェル", "human_cli": "この機械の afx plugin の命令",
+                    "system_reconcile": "自動の収束"}
 def unknown(reason: str) -> dict:
     return {"value": UNKNOWN, "reason": reason}
 
@@ -115,6 +122,31 @@ def account_snapshot(conn: sqlite3.Connection, now: datetime) -> dict:
             "freshness": "stale" if accounting.is_stale(recorded, now) else "fresh",
             "balance": balance, "equity": equity, "hwm": hwm,
             "drawdown_pct": accounting.drawdown_pct(equity, hwm)}
+
+
+def recent_decisions(conn: sqlite3.Connection, now: datetime) -> dict:
+    """直近の承認・却下 (新しい順)。Discord が使えない間も決定に気づけるようにする。"""
+    since = now - timedelta(hours=DECISION_HOURS)
+    where = ("FROM approval_requests WHERE kind='plugin' "
+             "AND status IN ('approved','rejected') AND decided_at>=?")
+    bound = (since.astimezone(timezone.utc).isoformat(),)
+    total = conn.execute(f"SELECT COUNT(*) {where}", bound).fetchone()[0]
+    rows = conn.execute(
+        f"SELECT id,status,payload_json,decided_by,decided_at {where} "
+        "ORDER BY decided_at DESC, id DESC LIMIT ?", (*bound, MAX_DECISIONS)).fetchall()
+    items = []
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError, RecursionError):
+            payload = None
+        name = payload.get("name") if isinstance(payload, dict) else None
+        decided = _time(row["decided_at"])
+        items.append({
+            "id": row["id"], "name": _name(name), "status": row["status"],
+            "route": _DECISION_ROUTES.get(row["decided_by"], UNKNOWN),
+            "decided_at": row["decided_at"] if decided else unknown("invalid_time")})
+    return {"items": items, "total": total}
 
 
 def account_faults(snapshot: dict, now: datetime) -> list[dict]:

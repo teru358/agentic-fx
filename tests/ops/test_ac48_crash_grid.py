@@ -202,7 +202,9 @@ def _check_current_state(api, env, endpoint: str, args: dict) -> None:
         assert (detail["status"], detail["decided_by"]) == (row["status"], row["decided_by"])
         if row["status"] != "pending":
             # 決定済みの再決定は既存 CAS が 409 で拒否する (二重決定にならない)
-            again = approver.post(f"/v1/approvals/{args['approval_id']}/reject", json={})
+            again = approver.post(
+                f"/v1/approvals/{args['approval_id']}/reject",
+                json={"payload_sha256": digest_of(env, args["approval_id"])})
             assert again.status_code == 409
             assert again.json()["error"]["code"] == "already_decided"
         return

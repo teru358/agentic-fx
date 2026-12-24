@@ -419,6 +419,12 @@ class Rejudgement:
     warnings: tuple[str, ...] = ()
     similar_to: tuple[dict[str, str], ...] = ()
     changed: bool = False
+    # 今の時点の「相手の名前と種類」の全部。候補の側が判定できないときは名前が None
+    findings: tuple[dict[str, str | None], ...] = ()
+
+
+# 保存した候補の出力を使えないときの 1 つの決まった組
+CANDIDATE_UNJUDGED = {"name": None, "kind": "unjudged"}
 
 
 def rejudge_at_approval(
@@ -426,30 +432,32 @@ def rejudge_at_approval(
         deployed_metas: Sequence["PluginMeta"], mode: str) -> Rejudgement | None:
     """Exact and monotone duplicates against the inventory as it is now.
 
-    ``None`` when the payload carries no probe output reference (an older payload) or
-    its cache entry is gone: nothing is judged."""
+    ``None`` when the payload carries no probe output reference (an older payload):
+    nothing is judged.  A candidate whose stored output cannot be used (cache gone or
+    unreadable, fixture generation changed) is the finding ``CANDIDATE_UNJUDGED``."""
     data_hash = payload.get("fixture_data_hash")
     timeframe = payload.get("fixture_timeframe")
     content_hash = payload.get("content_hash")
     name = payload.get("name")
     if not all(isinstance(v, str) for v in (data_hash, timeframe, content_hash, name)):
         return None
+    unjudged = Rejudgement(changed=False, findings=(dict(CANDIDATE_UNJUDGED),))
     try:
         entry = cache.read(data_dir, cache.CacheKey(content_hash, data_hash, timeframe))
     except (cache.IndicatorCacheError, OSError, ValueError):
-        return None
+        return unjudged
     if entry is None:
-        return None
+        return unjudged
     try:
         bars, current_hash = canonical_bars(timeframe)
     except (ValueError, KeyError):
-        return None
+        return unjudged
     if current_hash != data_hash:
-        return None    # the payload's probe output is of an older fixture generation
+        return unjudged    # the payload's probe output is of an older fixture generation
     wall_clock = settings.improve.indicator_fixture_wall_clock_max_sec
     counter = [0]
     others: dict[str, dict[str, Any]] = {}
-    dropped = False
+    unavailable: list[str] = []
     for other in _indicator_metas(deployed_metas, name):
         try:
             others[other.name] = _entry_for(
@@ -457,7 +465,7 @@ def rejudge_at_approval(
                 lambda other=other: _probe_entry(other, settings, bars, wall_clock),
                 counter).outputs
         except _BuildFailed as exc:
-            dropped = True    # the partner could not be run or cached: leave it out
+            unavailable.append(other.name)    # could not be run or cached: leave it out
             _log.warning("indicator approval re-judgement left out %s: %s",
                          other.name, exc)
     result = gate.compare_outputs(
@@ -473,7 +481,7 @@ def rejudge_at_approval(
     # a partner the submission already matched is not a new finding at approval
     fresh = [row for row in keep if (row["name"], row["kind"]) not in known]
     warnings: list[str] = []
-    if dropped:
+    if unavailable:
         warnings.append(DUPLICATE_UNAVAILABLE)
     if fresh:
         warnings.append(DUPLICATE_AT_APPROVE)
@@ -481,4 +489,7 @@ def rejudge_at_approval(
         warnings.append(gate.MONOTONE_DUPLICATE)
     return Rejudgement(warnings=_clean_warnings(warnings),
                        similar_to=tuple(keep[:MAX_SIMILAR]),
-                       changed=bool(keep) or dropped)
+                       changed=bool(keep) or bool(unavailable),
+                       findings=tuple(
+                           [{"name": name, "kind": kind} for name, kind in result.duplicates]
+                           + [{"name": name, "kind": "unjudged"} for name in unavailable]))

@@ -68,7 +68,7 @@ def _drive_all_mutations(env, service):
     generation = env.state.load().kill_switch_generation
     run("ask", lambda: service.ask(OPERATOR, "k-ask", QUESTION))
     run("approve", lambda: service.approve(APPROVER, approve_id, digest_of(env, approve_id)))
-    run("reject", lambda: service.reject(APPROVER, reject_id, REASON))
+    run("reject", lambda: service.reject(APPROVER, reject_id, REASON, payload_sha256=digest_of(env, reject_id)))
     run("retry", lambda: service.retry(APPROVER, retry_id, digest_of(env, retry_id)))
     run("killswitch_reset", lambda: service.reset_kill_switch(APPROVER, generation))
     run("reflection_retry", lambda: service.retry_reflection(
@@ -434,7 +434,7 @@ def _seamed_call(env, monkeypatch, code):
         "improve": lambda: service.improve(OPERATOR, "k"),
         "approve": lambda: service.approve(APPROVER, approval_id, digest_of(env, approval_id)),
         "retry": lambda: service.retry(APPROVER, approval_id, digest_of(env, approval_id)),
-        "reject": lambda: service.reject(APPROVER, approval_id, "x"),
+        "reject": lambda: service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(env, approval_id)),
         "killswitch_reset": lambda: service.reset_kill_switch(APPROVER, generation),
         "reflection_retry": lambda: service.retry_reflection(
             OPERATOR, "k", order_id, expected_attempts=1,
@@ -507,7 +507,7 @@ def test_terminal_row_exists_before_the_job_is_seen_terminal(ops_env, kind):
             def failing(_job):
                 raise OpsError(ErrorCode.INVALID_STATE)
             service._execute_decision = failing
-        reply = service.reject(APPROVER, approval, REASON)
+        reply = service.reject(APPROVER, approval, REASON, payload_sha256=digest_of(ops_env, approval))
     job = wait_job(service, reply["job_id"])
     failed = kind.endswith("_failed")
     expected = "failed" if failed else "succeeded"
@@ -559,7 +559,7 @@ def test_job_whose_terminal_audit_cannot_be_written_is_not_done(ops_env, monkeyp
         reply = service.ask(OPERATOR, "k-audit", QUESTION)
     else:
         approval = ops_env.make_plugin_approval(name="p1", mission_id=1)
-        reply = service.reject(APPROVER, approval, REASON)
+        reply = service.reject(APPROVER, approval, REASON, payload_sha256=digest_of(ops_env, approval))
     job = wait_job(service, reply["job_id"])
     assert (job["state"], job["result_code"]) == ("failed", "audit_write_failed")
     audit_id = service.jobs.lookup(reply["job_id"]).audit_id

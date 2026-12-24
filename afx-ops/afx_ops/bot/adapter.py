@@ -41,8 +41,8 @@ from afx_ops.gate.reconcile import MessageMetadata
 from afx_ops.api_client import ApiError
 from afx_ops.gate.improve_render import mission_id_of, validate_improve_run
 from afx_ops.gate.render import footer as gate_footer
-from afx_ops.gate.render import (plugin_name_or_none, primary_view, render_approval,
-                                  render_terminal, warning_lines)
+from afx_ops.gate.render import (FINDINGS_HIDDEN_NOTE, findings_hidden, plugin_name_or_none,
+                                  primary_view, render_approval, render_terminal, warning_lines)
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, StateError
 from afx_ops.warning_text import WARNINGS_NOT_FETCHED, unreadable as warnings_unreadable
@@ -379,12 +379,18 @@ class BotAdapter:
             return False
         current, recovering = marked
         message_id = None
+        content_current = True
         if recovering:
             message_id = await self._find_posted(current, _post_generation(current),
                                                  exclude=current.message_id)
         if message_id is None:
             detail = await self._run(self.client.approval, record.approval_id)
             self._observe(record.approval_id, detail)
+            if await self._run(self._renew_record, record.approval_id, detail):
+                # 本文と footer の hash を揃えるため、付け替えた record で次の周回に出し直す
+                return False
+            content_current = (not current.content_pending
+                               or _detail_digest(detail) == current.payload_sha256)
             message = await self._send_approval(current, _post_effect(current, detail))
             if message is None:
                 return False
@@ -394,7 +400,8 @@ class BotAdapter:
 
         def commit() -> ApprovalRecord | None:
             adopted = gate_reconcile.record_reposted(
-                self.gate.state, record.approval_id, message_id, generation=posted_generation)
+                self.gate.state, record.approval_id, message_id, generation=posted_generation,
+                content_current=content_current)
             if adopted is None:
                 return None
             self.gate.state = adopted
@@ -625,6 +632,9 @@ class BotAdapter:
         if not (200 <= status < 300 and type(data) is dict) or warnings_unreadable(data):
             self.gate.release_claim(approval_id)
             return GateResult(WARNINGS_NOT_FETCHED)
+        if action != "reject" and findings_hidden(data):
+            self.gate.release_claim(approval_id)
+            return GateResult(FINDINGS_HIDDEN_NOTE.format(id=approval_id))
         lines = warning_lines(data)
         line = base_text.warning_line(data.get("base_check"))
         if line is not None:
@@ -740,8 +750,11 @@ class BotAdapter:
                 # 外す View を載せた表示が既に無い
                 outcome = "ok"
         else:
-            # dispatch は edit の成否に関わらず新しい世代へ移す (Discord 側の component は同じ)
-            outcome = await self._edit(record.message_id, view=self._register(record))
+            if record.content_pending:
+                outcome = await self._rewrite(record)
+            else:
+                # dispatch は edit の成否に関わらず新しい世代へ移す (Discord 側の component は同じ)
+                outcome = await self._edit(record.message_id, view=self._register(record))
             if outcome == "gone":
                 # daemon ではまだ pending なので、操作できる投稿を出し直す (record も付け替わる)
                 if await self._repost_locked(record):
@@ -777,6 +790,22 @@ class BotAdapter:
                 if route.approval_id == record.approval_id:
                     self._unregister(message_id)
         await self._run(self._edit_done, record)
+
+    async def _rewrite(self, record: ApprovalRecord) -> str:
+        """本文・footer の hash・View を 1 回の edit で新しい内容にする。record の hash と同じ
+        内容を読めなければ何も変えない (次の周回でやり直す)。"""
+        try:
+            detail = await self._run(self.client.approval, record.approval_id)
+        except Exception:  # noqa: BLE001 — 取得の失敗は再試行に回す
+            return "failed"
+        self._observe(record.approval_id, detail)
+        if (_detail_status(detail) != "pending"
+                or _detail_digest(detail) != record.payload_sha256):
+            return "failed"
+        embed = discord.Embed().set_footer(text=gate_footer(
+            record.approval_id, record.payload_sha256, record.display_generation))
+        return await self._edit(record.message_id, content=render_approval(record, detail.data),
+                                embed=embed, view=self._register(record))
 
     async def _terminal_content(self, record: ApprovalRecord) -> str | None:
         """終端の投稿に残す文面。決定結果を正本から読み直して要約と状態を残す。
@@ -1047,15 +1076,42 @@ class BotAdapter:
         rows = data.get("approvals") if getattr(reply, "status", None) == 200 and type(data) is dict else None
         if type(rows) is not list:
             return
-        pending = [row["id"] for row in rows
-                   if type(row) is dict and type(row.get("id")) is int and row["id"] > 0]
+        listed = {row["id"]: row.get("payload_sha256") for row in rows
+                  if type(row) is dict and type(row.get("id")) is int and row["id"] > 0}
+        pending = list(listed)
         for approval_id in pending:
-            if self.gate.state.record(approval_id) is None:
+            record = self.gate.state.record(approval_id)
+            if record is None:
                 await self._post_pending(approval_id)
+            elif (type(listed[approval_id]) is str
+                    and listed[approval_id] != record.payload_sha256):
+                await self._renew(approval_id)
         if len(rows) < APPROVALS_LIMIT:
             for record in self.gate.state.approvals:
                 if record.state not in _TERMINAL and record.approval_id not in pending:
                     await self._settle(record.approval_id)
+
+    async def _renew(self, approval_id: int) -> None:
+        """出した後に内容が変わった承認のカードを、新しい内容と hash で出し直す。"""
+        record = self.gate.state.record(approval_id)
+        if record is None or record.state not in {"fresh", "claimed"}:
+            return
+        if not self._poll_due(approval_id):
+            return
+        detail = await self._run(self.client.approval, approval_id)
+        self._observe(approval_id, detail)
+        if await self._run(self._renew_record, approval_id, detail):
+            await self._update_display(self.gate.state.record(approval_id))
+
+    def _renew_record(self, approval_id: int, detail) -> bool:
+        digest = _detail_digest(detail)
+        if _detail_status(detail) != "pending" or digest is None:
+            return False
+        try:
+            return self.gate.renew(approval_id, digest,
+                                   approve_blocked=findings_hidden(detail.data))
+        except StateError as exc:
+            raise BotFailure(exc.reason) from None
 
     async def _post_pending(self, approval_id: int) -> None:
         if not self._poll_due(approval_id):
@@ -1068,7 +1124,8 @@ class BotAdapter:
         draft = ApprovalRecord(approval_id=approval_id, message_id=1,
                                guild_id=self.settings.guild_id,
                                channel_id=self.settings.channel_id, payload_sha256=digest,
-                               display_generation=0, state="fresh")
+                               display_generation=0, state="fresh",
+                               approve_blocked=findings_hidden(detail.data))
         adopted = await self._find_posted(draft, draft.display_generation)
         if adopted is None:
             message = await self._send_approval(draft, _post_effect(draft, detail))
@@ -1078,7 +1135,8 @@ class BotAdapter:
         else:
             message_id = adopted
 
-        record = await self._run(self._commit_new_record, approval_id, message_id, digest)
+        record = await self._run(self._commit_new_record, approval_id, message_id, digest,
+                                 draft.approve_blocked)
         if record is None:
             return
         if adopted is None:
@@ -1086,15 +1144,16 @@ class BotAdapter:
         else:
             await self._update_display(record)
 
-    def _commit_new_record(self, approval_id: int, message_id: int,
-                           digest: str) -> ApprovalRecord | None:
+    def _commit_new_record(self, approval_id: int, message_id: int, digest: str,
+                           approve_blocked: bool) -> ApprovalRecord | None:
         """投稿 (又は adopt) が済んだ後に、承認と投稿の対応を 1 回の置換で確定する。"""
         if self.gate.state.record(approval_id) is not None:
             return None
         record = ApprovalRecord(approval_id=approval_id, message_id=message_id,
                                 guild_id=self.settings.guild_id,
                                 channel_id=self.settings.channel_id, payload_sha256=digest,
-                                display_generation=0, state="fresh")
+                                display_generation=0, state="fresh",
+                                approve_blocked=approve_blocked)
         self.gate.state = self.gate.state.with_record(record)
         self._save()
         return record
