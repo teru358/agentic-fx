@@ -952,6 +952,108 @@ def test_a_closed_connection_sends_nothing(strategy, session, monkeypatch, when)
     assert not harness.thread.is_alive()
 
 
+def _withdrawals(harness) -> list[dict]:
+    return [m for m in harness.sent if m.get("method") == "notifications/cancelled"]
+
+
+@pytest.mark.parametrize("why", ["timeout", "cancelled", "late_answer"])
+@pytest.mark.parametrize("screen", ["material", "decision"])
+def test_a_question_that_is_given_up_is_withdrawn(strategy, session, monkeypatch, why, screen):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    if why == "timeout":
+        monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 2.0)
+    clock = [1000.0]
+    if why == "late_answer":
+        monkeypatch.setattr(mcp_confirm.time, "monotonic", lambda: clock[0])
+        original = mcp_server._Lines.next
+
+        def next_line(self, timeout):
+            state = original(self, timeout)
+            if b'"late"' in state[1]:
+                clock[0] += 601
+            return state
+
+        monkeypatch.setattr(mcp_server._Lines, "next", next_line)
+    harness = session()
+    harness.call()
+    question = harness.recv() if screen == "material" else harness.to_decision()
+    if why == "cancelled":
+        harness.send(_cancel(7))
+    elif why == "late_answer":
+        harness.send({**reply(question), "late": True})
+    result = harness.result()
+    assert result["sent"] is False and daemon.posts == []
+    (notice,) = _withdrawals(harness)
+    assert set(notice) == {"jsonrpc", "method", "params"}
+    assert notice["params"]["requestId"] == question["id"]
+    assert set(notice["params"]) == {"requestId", "reason"} and notice["params"]["reason"]
+    # 結果より先に閉じる
+    assert harness.sent.index(notice) == len(harness.sent) - 2
+
+
+def test_nothing_is_withdrawn_when_the_connection_is_closed(strategy, session, monkeypatch):
+    FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    harness.to_decision()
+    harness.eof()
+    assert harness.result()["sent"] is False and _withdrawals(harness) == []
+
+
+def test_an_answered_question_is_not_withdrawn(strategy, session, monkeypatch):
+    FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    assert harness.decide("承認して配備する")["sent"] is True
+    assert _withdrawals(harness) == []
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, OSError, ValueError])
+def test_a_withdrawal_that_cannot_be_written_keeps_the_result(
+        strategy, session, monkeypatch, error):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 2.0)
+    harness = session()
+    write = harness.out.write
+
+    def failing(text):
+        if "notifications/cancelled" in text:
+            raise error("closed")
+        return write(text)
+
+    monkeypatch.setattr(harness.out, "write", failing)
+    harness.call()
+    harness.to_decision()
+    result = harness.result()
+    assert "時間切れ" in result["message"] and result["sent"] is False and daemon.posts == []
+
+
+def _break_settings(root) -> None:
+    path = root / "config" / "settings.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("schema_version: [", encoding="utf-8")
+
+
+def test_broken_settings_are_reported_as_an_unreachable_daemon(root, session, strategy):
+    _break_settings(root)
+    harness = session()
+    harness.call()
+    result = harness.result()
+    assert (result["reason"], result["sent"]) == ("daemon_unreachable", False)
+    assert str(root) not in json.dumps(result)
+
+
+def test_settings_that_break_before_the_decision_send_nothing(
+        root, session, strategy, monkeypatch):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    daemon.on_read = lambda count: _break_settings(root) if count == 2 else None
+    harness = session()
+    harness.call()
+    result = harness.decide("承認して配備する")
+    assert (result.get("reason"), result["sent"]) == ("daemon_unreachable", False)
+    assert daemon.posts == []
+
+
 def test_the_time_limit_is_counted_from_the_first_question(strategy, session, monkeypatch):
     daemon = FakeDaemon(strategy).install(monkeypatch)
     monkeypatch.setattr(mcp_confirm, "CONFIRM_TIMEOUT_SEC", 3.0)
@@ -1063,7 +1165,10 @@ class _Child:
             self.send(reply(question))
 
     def result(self):
-        return json.loads(self.recv()["result"]["content"][0]["text"])
+        message = self.recv()
+        while message.get("method") == "notifications/cancelled":
+            message = self.recv()
+        return json.loads(message["result"]["content"][0]["text"])
 
     def posts(self):
         return self.record.read_text().splitlines() if self.record.exists() else []

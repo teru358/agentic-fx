@@ -148,6 +148,17 @@ def test_stopped_daemon_is_a_fixed_answer(tmp_path):
     assert str(root) not in json.dumps(result)
 
 
+@pytest.mark.parametrize("name", TOOLS)
+def test_broken_settings_are_a_fixed_answer(tmp_path, name):
+    root = tmp_path / "root"
+    _enroll(root)
+    (root / "config").mkdir()
+    (root / "config" / "settings.yaml").write_text("schema_version: [", encoding="utf-8")
+    result = _call(root, name)
+    assert result["reason"] == "daemon_unreachable"
+    assert str(root) not in json.dumps(result)
+
+
 @pytest.mark.parametrize("failure,reason", [
     (ClientError(3, MESSAGES["unauthenticated"]), "rejected_key"),
     (ClientError(3, MESSAGES["forbidden"]), "forbidden"),

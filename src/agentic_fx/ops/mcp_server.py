@@ -215,7 +215,11 @@ def _client(root: Path) -> ApiClient:
         keys.read_token(keys.key_dir(root), Principal.SUPERVISOR)
     except (keys.KeySetError, OSError, ValueError):
         raise _Failed("no_key") from None
-    return ApiClient(root, Principal.SUPERVISOR)
+    try:
+        return ApiClient(root, Principal.SUPERVISOR)
+    except ClientError:
+        # 設定 file が壊れていると接続先が決まらない。文面は file の場所を含むので渡さない
+        raise _Failed("daemon_unreachable") from None
 
 
 class Reader:
@@ -560,20 +564,32 @@ class _Session:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return "timeout", None
+                return self._withdraw(question_id, "timeout")
             state, line = self._lines.next(remaining)
             reply = self._during(state, line, question_id)
             if self._cancelled:
+                if not self._closed:
+                    return self._withdraw(question_id, "cancelled")
                 return "cancelled", None
             if self._closed:
                 return "eof", None
             if reply is not None:
                 if time.monotonic() >= deadline:
-                    return "timeout", None
+                    return self._withdraw(question_id, "timeout")
                 # 外枠が壊れた応答は、答えとして読まない
                 if reply.get("jsonrpc") != "2.0" or ("result" in reply and "error" in reply):
                     return "answer", None
                 return "answer", reply.get("result")
+
+    def _withdraw(self, question_id: str, state: str) -> tuple[str, None]:
+        """待つのをやめた質問を知らせて、ハーネスの画面を閉じられるようにする。"""
+        reason = "時間切れです" if state == "timeout" else "呼出しが取り消されました"
+        try:
+            self._write({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                         "params": {"requestId": question_id, "reason": reason}})
+        except (OSError, ValueError):
+            _log.warning("mcp confirm: the question could not be withdrawn")
+        return state, None
 
     def interrupted(self) -> bool:
         """届いている行を読み、取消しか切断があったか、読み切れない入力が残るかを返す。"""
