@@ -624,6 +624,22 @@ def test_approve_rejudges_an_indicator_before_anything_is_deployed(env, monkeypa
     assert calls["rejudge"] == [approval_id]
 
 
+@pytest.mark.parametrize("target,judged", [("x", False), ("elsewhere", True)])
+def test_a_journal_that_needs_no_switch_is_judged_only_if_the_target_is_not_live(
+        env, monkeypatch, target, judged):
+    """切替の要らない記録は段を `switched` にしなくても、向き先が合えば配備済み。"""
+    env.install({"cand": fakes.ratio})
+    approval_id = env.submit("cand")
+    env.plugins.mkdir(exist_ok=True)
+    (env.plugins / "cand").symlink_to(target)
+    calls = _reach_after_the_rejudge(env, monkeypatch, journal={
+        "approval_id": approval_id, "op_id": 7, "phase": "recorded", "name": "cand",
+        "switch_required": 0, "old_kind": "absent", "old_target": None, "new_target": "x"})
+    with pytest.raises(Exception):
+        _approve(env, approval_id)
+    assert calls["rejudge"] == ([approval_id] if judged else [])
+
+
 _STAGES = ("preparing", "versioned", "recorded", "switching", "switched", "foreign")
 
 
