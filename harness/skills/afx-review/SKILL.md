@@ -23,7 +23,7 @@ description: 承認待ちの plugin の材料を読み、推奨を準備する�
 4. `gate_lines`・`similar_to`・`quality_matches` (重複や規則の注意)。
 5. 成績: `in_sample`・`holdout`・`baseline`、再評価なら `reevaluation`、評価の終わりは `evaluated_until`。
 6. 試行の経緯: `parent_facts` (機械の記録)。最後に `untrusted_text` を参考として読む。
-7. 配備中の版との比較には `afx_strategies` を使う (`forward`・`weekly`・`reevaluation`)。
+7. 配備中の版との比較には `afx_strategies` を使う (`forward`・`weekly`・`reevaluation`)。`reevaluation.same_version_as_deployed` が false の再評価は、今の版の結果として扱わない。
 
 `truncated` のときは `omitted_fields` に挙がった欄を読んでいない。応答の `narrow_by` にある命令で利用者に全文を確かめてもらい、読んでいない欄を明記する。
 

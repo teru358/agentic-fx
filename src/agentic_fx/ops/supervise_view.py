@@ -18,6 +18,7 @@ from agentic_fx.core.contracts import NON_TERMINAL_STATUSES
 from agentic_fx.plugin import loader
 from agentic_fx.store import signal_forward, weekly_review
 from agentic_fx.store.db import connect_readonly
+from agentic_fx.weekly_review import Judgement
 
 from . import performance_view
 from .contracts import ErrorCode, OpsError
@@ -28,10 +29,11 @@ DEFAULT_HOURS = 24
 MAX_HOURS = 168
 MAX_POSITIONS = 200
 _ANOMALY_SUFFIX = re.compile(
-    r"^[a-z][a-z0-9_]{0,60}_(error|failed|unavailable|unknown|breach|conflict|timeout|corrupt)$")
+    r"^[a-z][a-z0-9_]{0,60}_(error|failed|unavailable|unknown|breach|conflict|timeout|corrupt"
+    r"|mismatch|invalid|crashed|fatal|exceeded)$")
 # 語尾では拾えない異常
 _ANOMALY_EXTRA = frozenset({
-    "close_retry_deferred", "data_unhealthy", "datafeed_stopped", "fatal_thread_death",
+    "broker_rejected", "close_retry_deferred", "data_unhealthy", "datafeed_stopped", "fatal_thread_death",
     "kill_switch_latched", "late_bar_uncertain", "limit_fill_held", "paper_dd_trip",
     "price_source_fallback", "protection_close_late", "snapshot_protection_behind_skip",
     "snapshot_stale_bar_skip", "snapshot_stale_rate_skip", "stranded_order_recovered",
@@ -304,12 +306,14 @@ def _weekly(week: dict | None, rows: dict, forward: dict) -> dict:
                     _GENERATION_NUMBERS.get(generation["source"]), generation["op_id"]))
     if row is None:
         return {**head, **unknown("not_in_latest_week")}
-    return {**head, "evaluation": week["evaluation"], "label": row["sign"],
+    # 利用者が週次の報告で読む判定と同じ導出にする
+    label = Judgement(row["sign"], row["reasons"]).display
+    return {**head, "evaluation": week["evaluation"], "label": label, "sign": row["sign"],
             "state": row["state"], "state_reason": row["state_reason"],
             "reasons": row["reasons"], "n": row["n"]}
 
 
-def _reevaluation(conn: sqlite3.Connection, name: str) -> dict:
+def _reevaluation(conn: sqlite3.Connection, name: str, deployed_hash: str) -> dict:
     row = conn.execute(
         "SELECT id,status,created_at,decided_at,payload_json FROM approval_requests "
         "WHERE kind='plugin' AND CASE WHEN json_valid(payload_json) THEN "
@@ -326,6 +330,7 @@ def _reevaluation(conn: sqlite3.Connection, name: str) -> dict:
     content = payload.get("content_hash")
     return {"approval_id": row["id"], "status": row["status"], "created_at": row["created_at"],
             "decided_at": row["decided_at"], "version": _short_hash(content),
+            "same_version_as_deployed": bool(deployed_hash) and content == deployed_hash,
             "warnings": [floor] if isinstance(floor, str) and floor else []}
 
 
@@ -350,7 +355,7 @@ def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
                             else unknown("generation_unknown")),
             "forward": _forward(forward),
             "weekly": _weekly(week, rows, forward),
-            "reevaluation": _reevaluation(conn, forward["name"]),
+            "reevaluation": _reevaluation(conn, forward["name"], forward["content_hash"]),
         })
     return {"total": len(out) + section["omitted"], "omitted": section["omitted"],
             "unreadable_entries": section["unreadable_entries"], "strategies": out}

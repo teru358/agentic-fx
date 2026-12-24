@@ -31,7 +31,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 - 応答に `不明` が無い。
 - `current_faults` が空で、`data.state` が `ready`。
 - `anomalies.state` が `ok`。`partial` なら件数は下限で、期間の全部は見ていない。
-- `last_trade.result_unknown_orders` が無く、建玉の `uncertainty.result_unknown` がどれも false。
+- `last_trade.result_unknown_orders` が 0 で、建玉の `uncertainty.result_unknown` がどれも false。
 - 建玉の `stop_loss` があり、`applied_through` が相場の開いている間に進んでいる。止まって見えるときは、少し置いて呼び直して比べる。
 
 ## 障害の種類ごとの次の一手

@@ -149,6 +149,7 @@ def test_health_separates_past_anomalies_from_current_faults(ops_env):
     assert data["anomalies"]["items"]
     assert data["account"]["balance"] == 1000.0
     assert data["service"]["state"] == "running"
+    assert isinstance(data["service"]["version"], str)
 
 
 @pytest.mark.parametrize("override,code", [
@@ -354,6 +355,19 @@ def test_weekly_label_and_latest_reevaluation(ops_env, forward):
     assert row["reevaluation"]["approval_id"] == 2
     assert row["reevaluation"]["warnings"] == ["unprofitable"]
     assert row["reevaluation"]["version"] == "c" * 12
+    assert row["reevaluation"]["same_version_as_deployed"] is False
+
+
+@pytest.mark.parametrize("sign,label", [("near_zero", "needs_review"),
+                                        ("above_floor", "needs_review"),
+                                        ("stop_candidate", "stop_candidate")])
+def test_weekly_label_is_the_displayed_judgement(ops_env, forward, sign, label):
+    _week(ops_env, "2026-W40", [_weekly_row("alpha", "a" * 64, 7, sign)])
+    ops_env.raw_approval(payload={"name": "alpha", "candidate_origin": "reevaluation",
+                                  "content_hash": "a" * 64})
+    row = _strategies(ops_env)["strategies"][0]
+    assert (row["weekly"]["label"], row["weekly"]["sign"]) == (label, sign)
+    assert row["reevaluation"]["same_version_as_deployed"] is True
 
 
 def test_aborted_week_is_unknown(ops_env, forward):
@@ -375,3 +389,14 @@ def test_strategies_with_real_forward_section(ops_env):
     assert _strategies(ops_env)["strategies"] == []
     assert ops_env.service(plugins_root=None).supervise_strategies(
         Principal.SUPERVISOR)["reason"] == "plugins_unreadable"
+
+
+@pytest.mark.parametrize("event,counted", [
+    ("history_promote_mismatch", True), ("output_invalid", True),
+    ("improve_slot_thread_crashed", True), ("cli_stderr_fatal", True),
+    ("market_tool_daily_budget_exceeded", True), ("broker_rejected", True),
+    ("gate_rejected", False), ("order_opened", False), ("service_started", False),
+])
+def test_which_events_count_as_anomalies(ops_env, event, counted):
+    _activity(ops_env, (1, event, "x"))
+    assert bool(_health(ops_env)["anomalies"]["items"]) is counted
