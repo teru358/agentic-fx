@@ -153,7 +153,7 @@ def test_service_layer_requires_the_actor_for_ops_bot(api5):
     approval = env.make_plugin_approval("p1", 1.0)
     calls = [
         lambda: service.approve(OPS_BOT, approval, digest_of(env, approval)),
-        lambda: service.reject(OPS_BOT, approval),
+        lambda: service.reject(OPS_BOT, approval, payload_sha256=digest_of(env, approval)),
         lambda: service.retry(OPS_BOT, approval, digest_of(env, approval)),
         lambda: service.get_job(OPS_BOT, "0" * 32),
         lambda: service.cancel_job(OPS_BOT, "0" * 32),

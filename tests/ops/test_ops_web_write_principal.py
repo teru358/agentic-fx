@@ -151,7 +151,7 @@ def test_a_missing_actor_is_refused_for_every_actor_required_call(ops_env, call)
         "get_job": lambda: service.get_job(OPS_WEB_WRITE, "0" * 32),
         "cancel_job": lambda: service.cancel_job(OPS_WEB_WRITE, "0" * 32),
         "approve": lambda: service.approve(OPS_WEB_WRITE, approval, digest_of(ops_env, approval)),
-        "reject": lambda: service.reject(OPS_WEB_WRITE, approval),
+        "reject": lambda: service.reject(OPS_WEB_WRITE, approval, payload_sha256=digest_of(ops_env, approval)),
         "improve": lambda: service.improve(OPS_WEB_WRITE, "k"),
     }
     with pytest.raises(OpsError) as raised:

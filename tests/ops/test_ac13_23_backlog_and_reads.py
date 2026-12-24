@@ -12,7 +12,7 @@ from agentic_fx.store import backlog
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.ops import client
 
-from .conftest import APPROVER, OPERATOR, wait_job
+from .conftest import APPROVER, OPERATOR, digest_of, wait_job
 
 
 @pytest.mark.parametrize("action", ["reject", "reopen", "note"])
@@ -60,7 +60,8 @@ def test_ac23_reads_reject_ask_jobs_and_reset_pass_while_latched(ops_env):
     assert service.approval_detail(OPERATOR, approval_id)["status"] == "pending"
     assert service.whoami(OPERATOR)["authenticated_principal"] == "operator"
     assert service.events_after(OPERATOR, after=0, limit=10)["high_watermark"] >= 0
-    reply = service.reject(APPROVER, approval_id, "no")
+    reply = service.reject(APPROVER, approval_id, "no",
+                           payload_sha256=digest_of(ops_env, approval_id))
     assert wait_job(service, reply["job_id"])["state"] == "done"
     asked = service.ask(OPERATOR, "k-ask", "質問")
     assert wait_job(service, asked["job_id"])["state"] == "done"

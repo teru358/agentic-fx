@@ -1836,7 +1836,10 @@ class Runner:
             question = reevaluation_view.reject_warning(name) + "。" + question
         if not terminal.yes(question):
             raise ClientError(RC_FAILED, MESSAGES["cancelled"])
-        body = {} if reason is None else {"reason": reason}
+        # 承認と同じく、表示した内容の hash を送る
+        body = {"payload_sha256": detail.get("payload_sha256")}
+        if reason is not None:
+            body["reason"] = reason
         try:
             return self._decide("reject", approval_id, body, name=name)
         except ClientError as exc:

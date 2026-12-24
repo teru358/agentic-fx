@@ -350,7 +350,8 @@ class GateService:
             if plan.action == "approve":
                 decision = self.client.approve(actor, plan.approval_id, payload_sha256=plan.payload_sha256)
             elif plan.action == "reject":
-                decision = self.client.reject(actor, plan.approval_id, reason=None)
+                decision = self.client.reject(actor, plan.approval_id,
+                                              payload_sha256=plan.payload_sha256, reason=None)
             else:
                 decision = self.client.retry(actor, plan.approval_id, payload_sha256=plan.payload_sha256)
         except Exception:

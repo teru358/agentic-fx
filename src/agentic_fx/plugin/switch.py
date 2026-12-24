@@ -2750,7 +2750,9 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
                      plugins_root: Path,
                      activity: "ActivityLog | None" = None,
                      deadline: float | None = None, stop_event=None,
-                     require_plugin_kind: bool = False) -> "bool | ApprovalOutcome":
+                     require_plugin_kind: bool = False,
+                     expected_payload_sha256: str | None = None,
+                     ) -> "bool | ApprovalOutcome":
     """§8.1-32: 全 terminal decision (approve/reject/expire/reconcile) が
     同じ plugin flock を通る。本 task (11g) が新規命名 (骨格 Interfaces 節
     に無い — submit/approve/bless の 3 関数しか列挙されていないが、reject
@@ -2786,14 +2788,14 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
             conn, approval_id, "reject", decided_by=decided_by, reason=reason, now=now,
             plugins_root=plugins_root, activity=activity, deadline=deadline,
             stop_event=stop_event, require_plugin_kind=require_plugin_kind,
-            expected_payload_sha256=None)
+            expected_payload_sha256=expected_payload_sha256)
 
     with _plugin_lock(plugins_root, name, **_bounded_lock_kwargs(deadline, stop_event)):
         locked_row = conn.execute(
             "SELECT * FROM approval_requests WHERE id=?", (approval_id,)).fetchone()
         if locked_row is not None:
             _check_in_lock(locked_row, require_plugin_kind=require_plugin_kind,
-                           expected_payload_sha256=None)
+                           expected_payload_sha256=expected_payload_sha256)
         # 未完ジャーナル収束: この approval 自身の未完ジャーナルが残って
         # いれば (preparing 等で中断した再試行分) reject 前に巻き戻す
         # (§5.1-1 の収束規則と同じ精神 — reject は「この承認を成立させ

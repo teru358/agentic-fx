@@ -79,7 +79,7 @@ def test_ac24_decisions_and_core_writes_do_not_hit_sqlite_busy(ops_env):
     replies = []
     for approval_id in ids:
         if approval_id % 2:
-            replies.append(service.reject(APPROVER, approval_id, "x"))
+            replies.append(service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id)))
         else:
             replies.append(service.approve(APPROVER, approval_id,
                                            digest_of(ops_env, approval_id)))
@@ -165,7 +165,7 @@ def test_ac24_decision_lane_stops_during_sqlite_busy(ops_env):
     approval_id = ops_env.make_plugin_approval()
     # worker を起動させず、決定 1 件をこのテストの thread で回す。
     service.start_decision_worker = lambda: None
-    reply = service.reject(APPROVER, approval_id, "x")
+    reply = service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id))
     holder = _hold_exclusive(ops_env.db_path)
     done = {}
 

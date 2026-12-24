@@ -24,8 +24,9 @@ class FakeBotClient:
         self.decide_calls.append(("approve", approval_id, actor.value))
         return self._decision()
 
-    def reject(self, actor, approval_id: int, *, reason=None) -> Decision:
+    def reject(self, actor, approval_id: int, *, payload_sha256: str, reason=None) -> Decision:
         self.decide_calls.append(("reject", approval_id, actor.value))
+        self.reject_digests = [*getattr(self, "reject_digests", []), payload_sha256]
         assert reason is None
         return self._decision()
 

@@ -220,7 +220,7 @@ def test_bot_client_rejects_a_fake_actor_before_connecting(tmp_path, value):
     for call in (lambda: client.poll(DecisionJob(job_id, _CrlfActor(value))),
                  lambda: client.cancel(DecisionJob(job_id, _CrlfActor(value))),
                  lambda: client.approve(_CrlfActor(value), 7, payload_sha256="a" * 64),
-                 lambda: client.reject(_CrlfActor(value), 7)):
+                 lambda: client.reject(_CrlfActor(value), 7, payload_sha256="a" * 64)):
         with pytest.raises(ApiError) as info:
             call()
         assert info.value.reason == "invalid_actor"

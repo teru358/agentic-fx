@@ -16,7 +16,7 @@ from agentic_fx.ops.jobs import JobState
 from agentic_fx.ops.service import OpsLimits
 from agentic_fx.store.state import StateStore
 
-from .conftest import APPROVER, OPERATOR, hold_plugin_lock, wait_job
+from .conftest import APPROVER, OPERATOR, hold_plugin_lock, wait_job, digest_of
 
 CHILD = Path(__file__).with_name("_child.py")
 
@@ -285,9 +285,9 @@ def test_ac45_shutdown_order_is_stop_accepting_then_queued_then_running_then_joi
 
     started = threading.Event()
     service._decision_action = observed
-    running = service.reject(APPROVER, first, "x")
+    running = service.reject(APPROVER, first, "x", payload_sha256=digest_of(ops_env, first))
     assert started.wait(5)
-    queued = service.reject(APPROVER, second, "x")
+    queued = service.reject(APPROVER, second, "x", payload_sha256=digest_of(ops_env, second))
     service.shutdown(join_timeout=5)
     trace.append(("joined", service._decision_thread.is_alive()))
     assert trace == [("running_saw_stop", JobState.SHUTDOWN, ErrorCode.UNAVAILABLE),

@@ -110,9 +110,9 @@ def test_ac12_shutdown_stops_intake_ends_queued_and_joins_converged_running(ops_
     release = hold_plugin_lock(ops_env.plugins_root, "sma")
     other = ops_env.make_plugin_approval(name="ema", mission_id=2)
     try:
-        lock_wait = service.reject(APPROVER, approval_id, "x")
+        lock_wait = service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id))
         time.sleep(0.2)
-        queued = service.reject(APPROVER, other, "x")
+        queued = service.reject(APPROVER, other, "x", payload_sha256=digest_of(ops_env, other))
 
         def finish_later():
             time.sleep(0.3)
@@ -172,12 +172,12 @@ def test_queued_decision_can_be_cancelled_and_never_runs(ops_env):
     other = ops_env.make_plugin_approval(name="ema", mission_id=2)
     release = hold_plugin_lock(ops_env.plugins_root, "sma")
     try:
-        running = service.reject(APPROVER, blocker, "x")
+        running = service.reject(APPROVER, blocker, "x", payload_sha256=digest_of(ops_env, blocker))
         for _ in range(500):
             if service.jobs.lookup(running["job_id"]).state is JobState.RUNNING:
                 break
             time.sleep(0.01)
-        queued = service.reject(APPROVER, other, "x")
+        queued = service.reject(APPROVER, other, "x", payload_sha256=digest_of(ops_env, other))
         assert service.cancel_job(APPROVER, queued["job_id"])["state"] == "cancelled"
     finally:
         release()

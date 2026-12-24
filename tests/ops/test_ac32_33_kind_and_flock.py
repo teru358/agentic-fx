@@ -22,7 +22,7 @@ def test_ac32_non_plugin_kind_is_refused_at_acceptance(ops_env, kind):
     digest = digest_of(ops_env, approval_id)
     for call in (lambda: service.approve(APPROVER, approval_id, digest),
                  lambda: service.retry(APPROVER, approval_id, digest),
-                 lambda: service.reject(APPROVER, approval_id, "x")):
+                 lambda: service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id))):
         with pytest.raises(OpsError) as raised:
             call()
         assert raised.value.code is ErrorCode.UNSUPPORTED_KIND
@@ -44,7 +44,7 @@ def test_ac32_kind_changed_after_acceptance_fails_closed_at_execution(ops_env, d
         if decision == "approve":
             reply = service.approve(APPROVER, approval_id, digest)
         else:
-            reply = service.reject(APPROVER, approval_id, "x")
+            reply = service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id))
         time.sleep(0.2)  # worker が lock 待ちに入る
         ops_env.conn.execute("UPDATE approval_requests SET kind='live_trade' WHERE id=?",
                              (approval_id,))
@@ -90,7 +90,7 @@ def test_ac33_job_deadline_shorter_than_setting_bounds_the_wait(ops_env):
     release = hold_plugin_lock(ops_env.plugins_root, "sma")
     try:
         started = time.monotonic()
-        reply = service.reject(APPROVER, approval_id, "x")
+        reply = service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id))
         job = wait_job(service, reply["job_id"])
         elapsed = time.monotonic() - started
     finally:
@@ -105,7 +105,7 @@ def test_ac33_stop_releases_the_wait_within_half_second(ops_env):
     approval_id = ops_env.make_plugin_approval()
     release = hold_plugin_lock(ops_env.plugins_root, "sma")
     try:
-        reply = service.reject(APPROVER, approval_id, "x")
+        reply = service.reject(APPROVER, approval_id, "x", payload_sha256=digest_of(ops_env, approval_id))
         time.sleep(0.2)
         started = time.monotonic()
         service.shutdown(join_timeout=2.0)

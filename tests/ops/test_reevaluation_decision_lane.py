@@ -9,6 +9,7 @@ import pytest
 
 from agentic_fx.commands import Commands
 from agentic_fx.core.contracts import SystemClock
+from agentic_fx.ops import ErrorCode, OpsError
 from agentic_fx.ops import change_limits as L
 from agentic_fx.plugin import deploy_ops, loader, switch
 from agentic_fx.store import approvals as approvals_store
@@ -87,7 +88,7 @@ def fx(ops_env):
 
 def _run(env, service, kind, approval_id, reason=None):
     if kind == "reject":
-        reply = service.reject(APPROVER, approval_id, reason)
+        reply = service.reject(APPROVER, approval_id, reason, payload_sha256=digest_of(env, approval_id))
     else:
         digest = digest_of(env, approval_id)
         reply = getattr(service, kind)(APPROVER, approval_id, digest)
@@ -300,3 +301,21 @@ def test_the_approval_detail_refuses_a_locator_that_is_not_the_canonical_path(fx
 def test_a_restart_leaves_a_pending_reevaluation_request_pending(fx, ops_env):
     db_store.init_db(ops_env.conn)
     assert fx.row()["status"] == "pending"
+
+
+def test_rejecting_a_reevaluation_with_a_stale_digest_stops_nothing(fx, ops_env):
+    service = ops_env.service()
+    with pytest.raises(OpsError) as raised:
+        service.reject(APPROVER, fx.approval_id, "no", payload_sha256="0" * 64)
+    assert raised.value.code is ErrorCode.PAYLOAD_CHANGED
+    assert ops_env.approval(fx.approval_id)["status"] == "pending"
+
+
+def test_the_locked_check_of_a_reevaluation_rejection_refuses_a_stale_digest(fx, ops_env):
+    with pytest.raises(switch.ApprovalPayloadChanged):
+        switch.reject_candidate(
+            ops_env.conn, fx.approval_id, decided_by="api:approver", reason="no",
+            now=ops_env.wall(), plugins_root=ops_env.plugins_root,
+            expected_payload_sha256="0" * 64)
+    assert ops_env.approval(fx.approval_id)["status"] == "pending"
+    assert fx.live() is not None

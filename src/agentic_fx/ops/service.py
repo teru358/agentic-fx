@@ -2498,9 +2498,11 @@ class OpsService:
                                      None, deadline, asserted_actor)
 
     def reject(self, principal: Caller, approval_id: int, reason: str | None = None, *,
-               deadline: float | None = None, asserted_actor: str | None = None) -> dict:
-        return self._submit_decision(principal, "reject", approval_id, None, reason, deadline,
-                                     asserted_actor)
+               payload_sha256: str | None = None, deadline: float | None = None,
+               asserted_actor: str | None = None) -> dict:
+        # 省略は受けない (下で invalid_argument)。見た内容への却下だけを受ける
+        return self._submit_decision(principal, "reject", approval_id, payload_sha256, reason,
+                                     deadline, asserted_actor)
 
     def retry(self, principal: Caller, approval_id: int, payload_sha256: str, *,
               deadline: float | None = None, asserted_actor: str | None = None) -> dict:
@@ -2517,7 +2519,7 @@ class OpsService:
         actor = _actor(caller, asserted_actor, required=True)
         if type(approval_id) is not int:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
-        if kind != "reject" and (not isinstance(digest, str) or len(digest) != 64):
+        if not isinstance(digest, str) or len(digest) != 64:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         if reason is not None and (not isinstance(reason, str) or len(reason) > 2000):
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
@@ -2526,9 +2528,7 @@ class OpsService:
         deadline = self._deadline(deadline)
         job_id = new_job_id()
         # reject reason は approval_requests.reason だけに残す。監査本文には入れない。
-        body = {"approval_id": approval_id}
-        if digest is not None:
-            body["payload_sha256"] = digest
+        body = {"approval_id": approval_id, "payload_sha256": digest}
         with self._ops_lane(deadline):
             self._ensure_accepting()
             accepted = self._accept(caller, endpoint, body, f"approval:{approval_id}",
@@ -2563,7 +2563,7 @@ class OpsService:
             raise OpsError(ErrorCode.UNSUPPORTED_KIND)
         if row["status"] != "pending":
             raise OpsError(ErrorCode.ALREADY_DECIDED)
-        if kind != "reject" and payload_sha256(row["payload_json"]) != digest:
+        if payload_sha256(row["payload_json"]) != digest:
             raise OpsError(ErrorCode.PAYLOAD_CHANGED)
 
     def _decision_action(self, kind: str, approval_id: int, digest: str | None,
@@ -2585,7 +2585,7 @@ class OpsService:
                         reason=reason or "", now=self._wall_clock(),
                         plugins_root=self._plugins_root, activity=self._activity_log,
                         deadline=self._foreign(flock_deadline), stop_event=self.stop_event,
-                        require_plugin_kind=True)
+                        require_plugin_kind=True, expected_payload_sha256=digest)
                     if isinstance(decided, switch.ApprovalOutcome):
                         outcome = decided
                         result = {"approval_id": approval_id, "outcome": outcome.outcome,
