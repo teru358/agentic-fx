@@ -1166,15 +1166,6 @@ def test_an_unreadable_history_does_not_stop_the_other_cards(harness, state):
     channel.edit_outcomes[101] = ["gone"] * 100
     mode = [state]
     calls = _scripted_history(channel, mode)
-    # 新しいカードは投稿の前にも履歴を読むので、そこは読めるものとする
-    original = adapter._find_posted
-
-    async def find_posted(draft, generation, exclude=None):
-        if draft.approval_id == 9:
-            return None
-        return await original(draft, generation, exclude=exclude)
-
-    adapter._find_posted = find_posted
 
     async def cycle():
         await adapter.sync_pending()
@@ -1185,17 +1176,18 @@ def test_an_unreadable_history_does_not_stop_the_other_cards(harness, state):
     assert (record.payload_sha256, record.display_generation, record.repost_generation,
             record.message_id) == (DIGEST, 1, 2, 101)
     assert adapter.gate.state.record(8).payload_sha256 == NEW_DIGEST
-    assert adapter.gate.state.record(9) is not None
-    assert len(channel.sent) == 1 and len(calls) == 1
+    # 新しいカードは、同じ投稿が無いと分かるまで出さない (出し直しの回収と別に読む)
+    assert adapter.gate.state.record(9) is None and channel.sent == []
+    assert len(calls) == 2
     # 間隔を空けずには読み直さず、間隔は広げる
     _within(cycle())
-    assert len(calls) == 1
-    clock[0] += 3
-    _within(cycle())
     assert len(calls) == 2
     clock[0] += 3
     _within(cycle())
-    assert len(calls) == 2
+    assert len(calls) == 4
+    clock[0] += 3
+    _within(cycle())
+    assert len(calls) == 4
     mode[0] = "ok"
     channel.history_items = [_delivered(950, DIGEST, 2)]
     clock[0] += 3600
@@ -1203,7 +1195,7 @@ def test_an_unreadable_history_does_not_stop_the_other_cards(harness, state):
     record = adapter.gate.state.record(7)
     assert (record.message_id, record.payload_sha256, record.repost_generation) == (
         950, NEW_DIGEST, None)
-    assert len(channel.sent) == 1
+    assert adapter.gate.state.record(9) is not None and len(channel.sent) == 1
 
 
 def test_a_history_refusal_during_a_recovery_is_permanent(harness):

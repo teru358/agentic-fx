@@ -219,7 +219,7 @@ class BotAdapter:
         # /events が続けて拒否された回数と、次に読んでよい時刻
         self._events_refused = 0
         self._events_retry_at = 0.0
-        # approval_id → 出し直しの回収で履歴を読めなかった回数と、次に読んでよい時刻
+        # approval_id → 前の投稿を探すときに履歴を読めなかった回数と、次に読んでよい時刻
         self._search_retry: dict[int, tuple[int, float]] = {}
         # approval_id → 表示更新と出し直しを排他する lock (footer の世代と record の世代を揃える)
         self._display_locks: dict[int, asyncio.Lock] = {}
@@ -384,7 +384,8 @@ class BotAdapter:
         # 回収した投稿の本文は、書き直しを待っていた record では未更新のまま扱う
         content_current = not current.content_pending
         if recovering:
-            searched, message_id = await self._search_repost(current, _post_generation(current))
+            searched, message_id = await self._search_history(
+                current, _post_generation(current), current.message_id)
             if not searched:
                 # 届いたかもしれないので送らない
                 return False
@@ -1136,24 +1137,24 @@ class BotAdapter:
         if record is None or record.repost_generation is None:
             return True
         generation = record.repost_generation
-        searched, message_id = await self._search_repost(record, generation)
+        searched, message_id = await self._search_history(record, generation, record.message_id)
         if message_id is not None:
             # View の登録は本文の出し直しに任せる
             await self._run(self._commit_repost, approval_id, message_id, generation, False)
         return searched
 
-    async def _search_repost(self, record: ApprovalRecord,
-                             generation: int) -> tuple[bool, int | None]:
-        """出し直した投稿を履歴から 1 回だけ探す。戻り値は (読めたか, 見つけた投稿)。
+    async def _search_history(self, record: ApprovalRecord, generation: int,
+                              exclude: int | None) -> tuple[bool, int | None]:
+        """前の投稿を履歴から 1 回だけ探す。戻り値は (読めたか, 見つけた投稿)。
 
         読めなければ他のカードを先に進め、間隔を広げて後で読み直す。
         """
-        failures, not_before = self._search_retry.get(record.approval_id, (0, 0.0))
-        if self._now() < not_before:
+        failures = self._search_retry.get(record.approval_id, (0, 0.0))[0]
+        if not self._search_due(record.approval_id):
             return False, None
         try:
             found = await asyncio.wait_for(
-                self._scan_history(record, generation, record.message_id),
+                self._scan_history(record, generation, exclude),
                 self._response_deadline)
         except REST_ERRORS as exc:
             if classify(exc) == PERMANENT:
@@ -1186,8 +1187,11 @@ class BotAdapter:
         except StateError as exc:
             raise BotFailure(exc.reason) from None
 
+    def _search_due(self, approval_id: int) -> bool:
+        return self._now() >= self._search_retry.get(approval_id, (0, 0.0))[1]
+
     async def _post_pending(self, approval_id: int) -> None:
-        if not self._poll_due(approval_id):
+        if not (self._poll_due(approval_id) and self._search_due(approval_id)):
             return
         detail = await self._run(self.client.approval, approval_id)
         self._observe(approval_id, detail)
@@ -1199,7 +1203,10 @@ class BotAdapter:
                                channel_id=self.settings.channel_id, payload_sha256=digest,
                                display_generation=0, state="fresh",
                                approve_blocked=findings_hidden(detail.data))
-        adopted = await self._find_posted(draft, draft.display_generation)
+        searched, adopted = await self._search_history(draft, draft.display_generation, None)
+        if not searched:
+            # 同じ投稿が無いと分かるまで出さない。次の周回で読み直す
+            return
         if adopted is None:
             message = await self._send_approval(draft, _post_effect(draft, detail))
             if message is None:
@@ -1230,21 +1237,6 @@ class BotAdapter:
         self.gate.state = self.gate.state.with_record(record)
         self._save()
         return record
-
-    async def _find_posted(self, draft: ApprovalRecord, generation: int,
-                           exclude: int | None = None) -> int | None:
-        """新規の投稿の前に、同じ投稿が既にあるかを探す。読めるまで待つ。"""
-        delay = REST_RETRY_SECONDS
-        while True:
-            try:
-                return await self._scan_history(draft, generation, exclude)
-            except REST_ERRORS as exc:
-                # 権限の拒否も一時の失敗も、履歴が空だったとは読み替えない (重複して投稿しない)。
-                # 一時の失敗は履歴の読み直しを保留して再試行する
-                if classify(exc) == PERMANENT:
-                    raise BotFailure("discord_rejected") from None
-                await self._sleep(delay)
-                delay = min(delay * 2, REST_RETRY_MAX_SECONDS)
 
     async def _scan_history(self, draft: ApprovalRecord, generation: int,
                             exclude: int | None) -> int | None:

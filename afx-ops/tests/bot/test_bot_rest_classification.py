@@ -388,37 +388,49 @@ class Sleeps:
         self.delays.append(delay)
 
 
+def _cycle_after(built, seconds) -> None:
+    built.clock[0] += seconds
+    asyncio.run(built.adapter.sync_pending())
+
+
 @pytest.mark.parametrize("failure", transient())
 def test_a_history_transient_failure_is_held_and_retried_never_read_as_empty(rig, failure):
-    sleeps = Sleeps()
-    built = _pending_rig(rig, sleep=sleeps)
+    built = _pending_rig(rig)
     built.channel.script["history"] = [failure, failure]
-    built.channel.script["send"] = []
-    sent_at_failure = []
-    original = built.channel._play
-
-    async def play(name):
-        if name == "history":
-            sent_at_failure.append(built.channel.calls["send"])
-        await original(name)
-    built.channel._play = play
-    asyncio.run(built.adapter.sync_pending())
-    # 履歴が読めるまで投稿せず、読めた後に (履歴に無いので) 一度だけ投稿する
-    assert sent_at_failure == [0, 0, 0]
+    for wait, reads in ((0, 1), (1.9, 1), (0.1, 2), (3.9, 2)):
+        _cycle_after(built, wait)
+        assert built.channel.calls["history"] == reads
+        # 履歴が読めるまで投稿しない
+        assert built.channel.calls["send"] == 0 and built.gate.state.record(7) is None
+    _cycle_after(built, 0.1)
+    # 読めた後に (履歴に無いので) 一度だけ投稿する
     assert built.channel.calls["history"] == 3 and built.channel.calls["send"] == 1
-    assert sleeps.delays == [2.0, 4.0]
     assert built.gate.state.record(7) is not None
 
 
 def test_a_history_retry_backs_off_up_to_the_cap_and_a_permanent_failure_ends_it(rig):
-    sleeps = Sleeps()
-    built = _pending_rig(rig, sleep=sleeps)
+    built = _pending_rig(rig)
     built.channel.script["history"] = [http(503)] * 8 + [http(403, 50013)]
+    _cycle_after(built, 0)
+    for reads, delay in enumerate([2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0], start=1):
+        _cycle_after(built, delay - 0.1)
+        assert built.channel.calls["history"] == reads
+        _cycle_after(built, 0.1)
+        assert built.channel.calls["history"] == reads + 1
     with pytest.raises(BotFailure) as info:
-        asyncio.run(built.adapter.sync_pending())
+        _cycle_after(built, 60.0)
     assert info.value.reason == "discord_rejected"
-    assert sleeps.delays == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0]
     assert built.channel.calls["send"] == 0
+
+
+class Sleeps:
+    """adapter の待ちを記録するだけの sleep (実時間は進めない)。"""
+
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+
+    async def __call__(self, delay: float) -> None:
+        self.delays.append(delay)
 
 
 # ------------------------------------------------------------------ fetch
