@@ -155,7 +155,8 @@ def test_the_lane_turns_each_switch_outcome_into_one_job_result(ops_env, monkeyp
 
 
 _STILL_PENDING_REASONS = ("candidate_missing", "hash_mismatch", "snapshot_invalid",
-                          "reverify_failed", "reevaluation_retry_unsupported")
+                          "reverify_failed", "reevaluation_retry_unsupported",
+                          "materials_changed")
 
 
 @pytest.mark.parametrize("kind", ["approve", "retry"])

@@ -1043,6 +1043,10 @@ _PENDING_CAUSES = {
     "reevaluation_retry_unsupported": ("再評価の依頼は再試行できません",
                                        "`afx ctl --as approver approve 7` で承認するか、"
                                        "`afx plugin reevaluate sma_cross` で再評価し直してください"),
+    "materials_changed": ("承認の直前の再判定で、まだ見せていない重複か、判定できない相手が"
+                          "見つかりました",
+                          "`afx ctl approval 7` で警告を確かめてから、"
+                          "`afx ctl --as approver approve 7` で承認し直してください"),
 }
 
 

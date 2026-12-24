@@ -160,7 +160,7 @@ def _detail(**over):
 
 @pytest.mark.parametrize("answers, kind, body", [
     (["a", "7"], "approve", {"payload_sha256": DIGEST}),
-    (["r", "y"], "reject", {}),
+    (["r", "y"], "reject", {"payload_sha256": DIGEST}),
 ])
 def test_approval_is_shown_once_and_decided(tmp_path, monkeypatch, answers, kind, body):
     decided = []
