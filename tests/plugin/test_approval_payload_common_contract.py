@@ -24,6 +24,7 @@ from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.loops.improve_loop import ImproveLoop
+from agentic_fx.ops import approval_warnings
 from agentic_fx.plugin import approval, switch
 from agentic_fx.plugin import switch as plugin_switch
 from agentic_fx.plugin.gate_pytest import GateResult
@@ -232,6 +233,8 @@ def test_four_payload_systems_share_eval_contract(tmp_path, monkeypatch, kind):
             f"{system}: {_CONTRACT_KEYS - payload.keys()} キーが欠落")
         actual = {k: payload[k] for k in _CONTRACT_KEYS}
         assert actual == expected, f"{system}: {actual} != {expected}"
+        # どの経路の通常の payload も、警告の欄が読めない形にならない
+        assert approval_warnings.build(payload, {}) == [], system
         rules = {k: payload[k] for k in _STRATEGY_RULES if k in payload}
         assert rules == (_STRATEGY_RULES if kind == "strategy" else {}), system
 

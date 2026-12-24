@@ -1,0 +1,112 @@
+"""承認詳細の `warnings`。payload は実際の bless の経路で作り、壊れた値は「読めない」になる。"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from agentic_fx.ops import approval_warnings as warnings
+from agentic_fx.ops import client
+from agentic_fx.ops.contracts import Principal
+from agentic_fx.plugin import switch
+from tests.plugin.test_switch_floor_modes import (  # noqa: F401
+    NOW, _fake_pytest_ok, _floor_fail_gate, _ok_gate, _write_strategy_candidate, env)
+
+VIEW = {"candidate_origin": "reevaluation", "reevaluation": {"rules_differ": False}}
+
+
+def _codes(found):
+    return [item["code"] for item in found]
+
+
+def _blessed(env, monkeypatch, gate):
+    _root, plugins_dir, conn, settings = env
+    _write_strategy_candidate(plugins_dir / "_human" / "st")
+    monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate", gate)
+    approval_id = switch.bless_candidate(
+        conn, name="st", human_dir=plugins_dir / "_human" / "st", settings=settings,
+        now=NOW, decided_by="human_cli")
+    row = conn.execute("SELECT payload_json FROM approval_requests WHERE id=?",
+                       (approval_id,)).fetchone()
+    return json.loads(row["payload_json"])
+
+
+def test_a_real_bless_payload_below_the_floor_is_reported(env, monkeypatch):
+    payload = _blessed(env, monkeypatch, _floor_fail_gate)
+    assert warnings.build(payload, {}) == [{
+        "code": "floor_failed",
+        "text": "警告: 収益性の床を満たしていません: in_sample: USDJPY: pf=0.5"}]
+
+
+def test_a_real_payload_above_the_floor_has_no_warning(env, monkeypatch):
+    assert warnings.build(_blessed(env, monkeypatch, _ok_gate), {}) == []
+
+
+def test_each_floor_key_alone_is_enough():
+    assert _codes(warnings.build({"floor_warning": "unprofitable"}, {})) == ["floor_failed"]
+    assert _codes(warnings.build({"floor_detail": "holdout: pf=0.842"}, {})) == ["floor_failed"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"floor_warning": 1}, {"floor_warning": {}}, {"floor_detail": ["x"]},
+    {"floor_warning": "unprofitable", "floor_detail": 0}])
+def test_a_broken_floor_value_is_shown_as_unreadable(payload):
+    found = warnings.build(payload, {})
+    assert found[0] == {"code": "warnings_unreadable", "text": warnings.UNREADABLE_TEXT}
+
+
+def test_the_floor_detail_is_cleaned_and_cut():
+    text = warnings.build({"floor_detail": "a\x1b[31m\n\u202eb" + "x" * 1000}, {})[0]["text"]
+    assert "\x1b" not in text and "\n" not in text and "\u202e" not in text
+    assert len(text) < 400
+
+
+def test_a_reevaluation_reports_the_period_and_the_rules():
+    payload = {"candidate_origin": "reevaluation"}
+    assert _codes(warnings.build(payload, VIEW)) == ["period_differs"]
+    differs = {**VIEW, "reevaluation": {"rules_differ": True}}
+    assert _codes(warnings.build(payload, differs)) == ["replay_rules_differ",
+                                                       "period_differs"]
+
+
+@pytest.mark.parametrize("reevaluation", [{}, {"reevaluation": None}])
+def test_a_reevaluation_without_a_view_is_unreadable(reevaluation):
+    payload = {"candidate_origin": "reevaluation", "floor_warning": "unprofitable"}
+    assert _codes(warnings.build(payload, reevaluation)) == ["warnings_unreadable",
+                                                             "floor_failed"]
+
+
+def test_an_ordinary_request_ignores_the_reevaluation_fields():
+    assert warnings.build({"candidate_origin": "human"}, {}) == []
+
+
+def test_the_detail_carries_the_list_and_ctl_prints_it_before_the_metrics(ops_env):
+    payload = {"name": "st", "floor_warning": "unprofitable",
+               "floor_detail": "holdout: pf=0.842",
+               "in_sample": {"USDJPY": {"pf": 1.2, "trades": 40}}}
+    detail = ops_env.service().approval_detail(
+        Principal.OPERATOR, ops_env.raw_approval(payload=payload))
+    assert _codes(detail["warnings"]) == ["floor_failed"]
+    lines = client.format_approval_detail(detail).split("\n")
+    assert lines[1] == detail["warnings"][0]["text"]
+    assert next(i for i, line in enumerate(lines) if line.startswith("in_sample")) > 1
+
+
+def test_the_detail_without_warnings_has_an_empty_list(ops_env):
+    detail = ops_env.service().approval_detail(
+        Principal.OPERATOR, ops_env.raw_approval(payload={"name": "st"}))
+    assert detail["warnings"] == []
+
+
+@pytest.mark.parametrize("view", ["x", {}, [None], [{"code": "floor_failed"}],
+                                  [{"text": 3}]])
+def test_ctl_never_hides_a_broken_list(view):
+    assert warnings.UNREADABLE_TEXT in warnings.lines(view)
+
+
+def test_a_failure_while_building_does_not_drop_the_detail(monkeypatch):
+    monkeypatch.setattr(warnings, "display_text",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+    assert _codes(warnings.build({"floor_detail": "x"}, {})) == ["warnings_unreadable"]

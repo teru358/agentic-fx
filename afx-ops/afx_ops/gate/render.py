@@ -57,6 +57,11 @@ REASON_TEXT = {
 }
 STATUS_LABELS = {"approved": "承認済み", "rejected": "却下", "expired": "失効", "invalidated": "無効"}
 OMITTED_NOTE = "…(一部省略)"
+# 承認の警告は落とさない段落。1 件の上限と件数の上限で、本文の上限に必ず収まる大きさにする
+WARNING_CHARS = 400
+WARNING_ROWS = 3
+WARNINGS_UNREADABLE = "警告: 警告を読めません。内容を確かめるまで承認しないでください"
+WARNINGS_MORE = "警告: ほかに {count} 件あります。web か `afx ctl` で確かめてから承認してください"
 
 _REMOVED = frozenset({"Cc", "Cf", "Cs"})
 # Discord の markdown と記法を無効化する単位。@ は後ろに空白を足し (mention 記法を成立させない)、
@@ -291,8 +296,25 @@ def _detail_parts(detail: object) -> tuple[dict | None, str | None]:
     return detail, None
 
 
-def _fallback(approval_id: int, code: str) -> str:
-    return f"承認 #{approval_id}\n{REASON_TEXT[code]}"
+def warning_lines(data: object) -> list[str]:
+    """daemon が作った `warnings` の表示行。壊れた形は「読めない」を出し、警告なしに見せない。"""
+    view = data.get("warnings") if type(data) is dict else None
+    if view is None:
+        return []
+    if type(view) is not list:
+        return [escape_discord(WARNINGS_UNREADABLE)]
+    lines = []
+    for item in view[:WARNING_ROWS]:
+        text = item.get("text") if type(item) is dict else None
+        lines.append(cut_escaped(text, WARNING_CHARS)
+                     if type(text) is str and text else escape_discord(WARNINGS_UNREADABLE))
+    if len(view) > WARNING_ROWS:
+        lines.append(escape_discord(WARNINGS_MORE.format(count=len(view) - WARNING_ROWS)))
+    return lines
+
+
+def _fallback(approval_id: int, code: str, data: object = None) -> str:
+    return "\n".join([f"承認 #{approval_id}", *warning_lines(data), REASON_TEXT[code]])
 
 
 def render_approval(record: ApprovalRecord, detail: object | None = None) -> str:
@@ -303,17 +325,20 @@ def render_approval(record: ApprovalRecord, detail: object | None = None) -> str
     """
     data, code = _detail_parts(detail)
     if code is not None:
-        return _fallback(record.approval_id, code)
+        return _fallback(record.approval_id, code, data)
     change = data["change"]
     reason = change.get("reason")
     if reason is not None and type(reason) is not str:
-        return _fallback(record.approval_id, "legacy_payload")
+        return _fallback(record.approval_id, "legacy_payload", data)
     if any(type(change.get(key)) is not str for key in ("kind", "classification")
            if change.get(key) is not None):
-        return _fallback(record.approval_id, "legacy_payload")
+        return _fallback(record.approval_id, "legacy_payload", data)
     expires = _moment(data.get("expires_at"), zone_of(data))
     reeval = reevaluation_text.is_reevaluation(data)
     parts = [(_heading(record.approval_id, change, reeval), 0)]
+    warnings = warning_lines(data)
+    if warnings:
+        parts.append(("\n".join(warnings), 0))
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))

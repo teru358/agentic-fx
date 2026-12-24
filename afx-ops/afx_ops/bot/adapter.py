@@ -41,7 +41,8 @@ from afx_ops.gate.reconcile import MessageMetadata
 from afx_ops.api_client import ApiError
 from afx_ops.gate.improve_render import mission_id_of, validate_improve_run
 from afx_ops.gate.render import footer as gate_footer
-from afx_ops.gate.render import plugin_name_or_none, primary_view, render_approval, render_terminal
+from afx_ops.gate.render import (plugin_name_or_none, primary_view, render_approval,
+                                  render_terminal, warning_lines)
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, StateError
 from afx_ops.notify.payload import PayloadError
@@ -600,7 +601,7 @@ class BotAdapter:
                 self._absorb_throttle(result.decision.approval_id)
 
     def _with_base_warning(self, request: Interaction, result: GateResult) -> GateResult:
-        """Approve / Retry の確認文に、土台の警告を 1 行添える。
+        """Approve / Retry の確認文に、承認の警告と土台の警告を添える。
 
         lock の外で詳細を取り直す。先送り中・取得失敗・形が不正・警告が要らない状態では
         gate の確認文のまま (承認の安全は承認時の照合が持つ)。"""
@@ -621,10 +622,13 @@ class BotAdapter:
         status = getattr(reply, "status", 0)
         if not (200 <= status < 300 and type(data) is dict):
             return result
+        lines = warning_lines(data)
         line = base_text.warning_line(data.get("base_check"))
-        if line is None:
+        if line is not None:
+            lines.append(line)
+        if not lines:
             return result
-        return GateResult(f"{result.text}\n{line}", result.effects, result.confirm_view,
+        return GateResult("\n".join([result.text, *lines]), result.effects, result.confirm_view,
                           result.decision)
 
     def _with_reject_warning(self, request: Interaction, result: GateResult) -> GateResult:

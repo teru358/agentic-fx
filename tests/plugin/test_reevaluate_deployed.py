@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import pytest
 
 from agentic_fx.core.timeutil import to_display
+from agentic_fx.ops import approval_warnings, reevaluation_view
 from agentic_fx.plugin import loader, switch
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import backtest_runs as backtest_runs_store
@@ -150,6 +151,18 @@ def test_a_floor_warning_is_carried_into_the_request(dep):
     payload = dep.payload(result.approval_id)
     assert (result.status, payload["floor_warning"], payload["floor_detail"]) == (
         "created", "unprofitable", "detail")
+
+
+def test_the_detail_of_a_real_request_lists_its_warnings(dep):
+    result = dep.reevaluate(FakeGate(floor="unprofitable"))
+    payload = dep.payload(result.approval_id)
+    view = reevaluation_view.build_view(dep.conn, payload)
+
+    found = approval_warnings.build(
+        payload, {"candidate_origin": "reevaluation", "reevaluation": view})
+
+    assert [item["code"] for item in found] == ["floor_failed", "period_differs"]
+    assert payload["floor_detail"] in found[0]["text"]
 
 
 def test_the_evaluation_time_is_the_shared_now_cut_to_the_base_grid(dep):
