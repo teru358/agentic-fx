@@ -91,11 +91,14 @@ def put_leftover(bundle, kind):
         put_recovery_file(bundle)
     elif kind == "broken-recovery":
         put_recovery_file(bundle, b"{not json")
+    elif kind == "one-key":
+        state = json.loads(bundle.stage_file.read_text())
+        bundle.stage_file.write_text(json.dumps(dict(state, write_target=True)))
     else:
         put_stage_leftover(bundle, kind)
 
 
-LEFTOVERS_OF_A_SWITCH = ["staged", "stopped", "keyed", "configured", "recovery", "broken-recovery"]
+LEFTOVERS_OF_A_SWITCH = ["staged", "stopped", "keyed", "configured", "recovery", "broken-recovery", "one-key"]
 
 
 # ---------------------------------------------------------------- 旧い版の切替が途中の記録
@@ -272,3 +275,27 @@ def test_enable_with_new_settings_is_refused_before_the_file_is_rewritten(
                                 candidates=lambda: CANDIDATES)
     assert (result.rc, result.reason_code) == (1, reason)
     assert world(bundle) == before
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_a_refusal_leaves_the_files_a_death_left_in_place(tmp_path, monkeypatch, capsys, interactive):
+    bundle = make(tmp_path, monkeypatch)
+    add_write_line(bundle)
+    left = bundle.xdg / "secret" / (".web.password." + "a" * 32 + ".tmp")
+    left.write_text("x")
+    left.chmod(0o600)
+    before = world(bundle)
+    if interactive:
+        result = enable(bundle)
+    else:
+        result, _ = reconf(bundle, WebOptions())
+    assert (result.rc if interactive else result) == 1 and left.exists() and world(bundle) == before
+
+
+def test_disabling_a_never_enabled_web_is_still_refused_while_a_switch_is_left(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path, monkeypatch, enable_web=False, web_values=BASIC)
+    put_recovery_file(bundle)
+    before = world(bundle)
+    with pytest.raises(InvalidState) as caught:
+        bundle.setup.disable("web")
+    assert caught.value.reason == "write_switch_pending" and world(bundle) == before

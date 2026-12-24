@@ -11,7 +11,7 @@ from afx_ops.web import render, tabs
 from afx_ops.web.request import Request, handle_request
 from tests.gate.test_reevaluation_display import VIEW as REEVAL_VIEW
 from tests.web.test_approval_change import (
-    Client, DETAIL, make_change, make_change_data,
+    Client, DETAIL, file_entry, make_change, make_change_data,
 )
 
 TABS = tabs.tab_names(tabs.APPROVAL_DETAIL)
@@ -254,3 +254,41 @@ def test_no_performance_verdict_card_is_shown_on_the_overview():
 def test_the_other_tabs_have_no_cards():
     for tab in ("change", "claims", "result"):
         assert 'class="kpi"' not in text_of(Client(detail=full_detail()), tab)
+
+
+def test_a_clipped_virtual_page_clips_every_tab_and_keeps_the_refresh_of_the_table(monkeypatch):
+    monkeypatch.setattr(render, "OTHER_BUDGET_BYTES", 10 ** 6)
+    monkeypatch.setattr(render, "DIFF_BUDGET_BYTES", 10 ** 6)
+    monkeypatch.setattr(render, "FILE_QUOTA_BYTES", 10 ** 6)
+    data = make_change_data(files=[file_entry("plugin.py", ["+" + "a" * 70] * 1000)])
+    assert render.compose_approval_page(dict(DETAIL), data["change"], data).clipped
+    client = Client(change_data=data)
+    for tab in TABS:
+        page = text_of(client, tab)
+        assert "Output clipped" in page and "<h3>plugin.py</h3>" not in page, tab
+        assert (REFRESH in page) is (tab in ("overview", "result")), tab
+
+
+def test_the_omission_note_comes_before_the_remaining_cautions(monkeypatch):
+    big = "<section><h2>大</h2>" + "g" * 20000 + "</section>"
+    small = "<section><h2>残った注意</h2><p>x</p></section>"
+    monkeypatch.setattr(render, "_EXTRA_BUILDERS", (("overview", lambda data: big),
+                                                    ("overview", lambda data: small)))
+    page = text_of(Client(change_data=make_change_data()), "overview")
+    assert "g" * 100 not in page
+    assert page.index(render.EXTRA_OMITTED_SECTION) < page.index("残った注意")
+
+
+@pytest.mark.parametrize("detail", [dict(LONG, status="approved"), dict(LONG, kind="disable"),
+                                    {"id": 7, "kind": "plugin", "status": "pending"}])
+def test_other_approval_pages_keep_the_refresh(detail):
+    assert REFRESH in text_of(Client(detail=detail, change_data=make_change_data()), "overview")
+
+
+@pytest.mark.parametrize("findings", [[], None, [{"name": "other_plugin", "kind": "duplicate"},
+                                                {"name": None, "kind": "unjudged"}]])
+def test_a_detail_with_rejudge_findings_is_still_served_on_every_tab(findings):
+    # daemon が詳細に足す欄を、画面は知らなくても壊れない
+    client = Client(detail=full_detail(rejudge_findings=findings), change_data=make_change_data())
+    for tab in TABS:
+        assert "rejudge_findings" not in text_of(client, tab)

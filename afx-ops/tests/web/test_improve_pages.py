@@ -511,3 +511,14 @@ def test_a_detail_without_a_snapshot_has_no_result_card():
     data["snapshot"] = None
     html = detail_page(data)
     assert "<strong>結果</strong>" not in html and "<strong>起動</strong>" not in html
+
+
+@pytest.mark.parametrize("reply", [Reply(500, None, "internal"), Reply(404, None, "not_found")])
+def test_a_list_error_reply_is_the_plain_error_page(reply):
+    class Failing(Client):
+        def improve_list(self, *, limit):
+            return reply
+
+    response = get("/improve", Failing())
+    assert response.status == 502
+    assert b'class="tabs"' not in response.body and b"Service unavailable" in response.body
