@@ -202,7 +202,7 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             "オフライン状態を書き込まずに表示する", "status.py", implemented=True, exposed=True,
             daily_help=DailyHelp(1, "afx status")),
     _record(Group.OBSERVE, Lane.LOCAL, "mcp", "afx mcp", Label.PER_OPERATION,
-            "ハーネス向けの MCP server を stdio で動かす (読取と、確認画面での承認・却下)", "ops/mcp_server.py",
+            "ハーネス向けの MCP server を動かす (読取と承認の確認)", "ops/mcp_server.py",
             exposed=True),
     _record(Group.OBSERVE, Lane.CTL, "ctl status", "afx ctl status", Label.READ,
             "daemon の状態を表示する", "ops/client.py", shell_usage="status", shell=True,
