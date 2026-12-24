@@ -184,6 +184,12 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
          0),
         ("src/agentic_fx/plugin/history_audit.py", "_build_report",
          ("reason", "result"), 0),
+        ("src/agentic_fx/ops/mcp_server.py", "fit",
+         ("narrow_by", "total_items", "truncated"), 0),
+        ("src/agentic_fx/store/run_marker.py", "mark_started",
+         ("notified_at", "suppressed"), 0),
+        ("src/agentic_fx/store/run_marker.py", "mark_started",
+         ("run_id", "running"), 0),
     })
 
 

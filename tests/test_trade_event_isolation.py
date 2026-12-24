@@ -70,11 +70,13 @@ def test_ac17_improve_registry_has_exactly_the_approved_tools(tmp_path):
 def test_ac17_ops_events_is_touched_only_by_the_event_store_the_sink_and_the_ddl():
     touching = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py")
                 if "ops_events" in p.read_text(encoding="utf-8")}
-    assert touching == {"ops/events.py", "ops/trade_event_sink.py", "store/db.py"}
+    # decision_notices は配備の通知を出したかだけを見る (取引の event は読まない)
+    assert touching == {"ops/events.py", "ops/trade_event_sink.py", "store/db.py",
+                        "ops/decision_notices.py"}
     readers = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py")
                if re.search(r"SELECT[^\"']*FROM\s+ops_events", p.read_text(encoding="utf-8"),
                             re.IGNORECASE | re.DOTALL)}
-    assert readers == {"ops/events.py"}
+    assert readers == {"ops/events.py", "ops/decision_notices.py"}
 
 
 def test_ac17_no_agent_facing_module_imports_the_event_store_or_the_sink():

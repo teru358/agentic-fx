@@ -186,7 +186,10 @@ def test_only_the_cli_entry_runs_the_client_operations():
             if isinstance(node, ast.Import) and any(
                     a.name == "agentic_fx.ops.client" for a in node.names):
                 importers.add((name, ("client",)))
-    assert {name for name, _ in importers} <= {"entry.py", "setup/post_start.py"}
+    assert {name for name, _ in importers} <= {
+        "entry.py", "setup/post_start.py", "backtest/cli.py"}
+    # bless の端末確認だけに使う。API の client は持たない
+    assert dict(importers).get("backtest/cli.py") == ("Terminal",)
     assert dict(importers).get("setup/post_start.py") == ("ApiClient", "ClientError")
 
 

@@ -39,13 +39,14 @@ FEED_XML_PARSED.entries = [
 
 
 @pytest.fixture(autouse=True)
-def _no_network_for_feed_parser_tests():
-    """fetch_feed now obtains bytes before handing them to feedparser."""
-    with patch("agentic_fx.datafeed.fetchers.httpx.get",
-               return_value=httpx.Response(
-                   200, content=b"<rss/>",
-                   request=httpx.Request("GET", "https://feed.test/"))):
-        yield
+def _no_network_for_feed_parser_tests(monkeypatch):
+    """fetch_feed now obtains bytes before handing them to feedparser.
+
+    各 test の monkeypatch と同じものを使う。patch() と重ねると戻す順が入れ替わり、
+    偽の httpx.get が後の test に残る。
+    """
+    monkeypatch.setattr(httpx, "get", MagicMock(return_value=httpx.Response(
+        200, content=b"<rss/>", request=httpx.Request("GET", "https://feed.test/"))))
 
 
 def test_fetch_feed_maps_entries():
