@@ -36,7 +36,7 @@ def test_scope_table_matches_the_spec():
     assert PRINCIPAL_SCOPES[Principal.OPERATOR] == frozenset({
         Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST, Scope.APPROVALS_DETAIL,
         Scope.LOGS_READ, Scope.JOBS_OWN, Scope.OPERATE, Scope.GUIDANCE_READ,
-        Scope.IMPROVE_RUN})
+        Scope.IMPROVE_RUN, Scope.SUPERVISE_READ})
     assert PRINCIPAL_SCOPES[Principal.APPROVER] == frozenset(Scope)
     assert PRINCIPAL_SCOPES[Principal.OPS_WEB_WRITE] == frozenset({
         Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST, Scope.APPROVALS_DETAIL,
@@ -143,6 +143,9 @@ def _every_endpoint(service):
         "policy_remove": lambda p: service.remove_policy(p, f"k-pol-rem-{p}", 9999),
         "policy_reconcile": lambda p: service.reconcile_policy(p, f"k-pol-rec-{p}"),
         "job_cancel": lambda p: service.cancel_job(p, "missing"),
+        "supervise_health": lambda p: service.supervise_health(p),
+        "supervise_positions": lambda p: service.supervise_positions(p),
+        "supervise_strategies": lambda p: service.supervise_strategies(p),
     }
 
 

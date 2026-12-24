@@ -12,7 +12,7 @@ from agentic_fx import service
 from agentic_fx.backtest import cli as backtest_cli
 from agentic_fx.cli_surface import (COMMANDS, HelpFormatter, leaf_help, parser_description,
                                     parser_help, render_daily_help, render_epilog,
-                                    render_top_epilog, top_description)
+                                    render_top_epilog, top_description, wrapped_choices_usage)
 from agentic_fx.ops.contracts import Principal
 
 _BACKTEST_COMMANDS = ("history", "backtest", "analyze", "plugin", "news")
@@ -292,12 +292,16 @@ def _main(args_list: list[str]) -> int:
                    formatter_class=HelpFormatter)
     sub.add_parser("status", help=parser_help("status"), description=parser_description("status"),
                    epilog=render_epilog("status"), formatter_class=HelpFormatter)
+    sub.add_parser("mcp", help=parser_help("mcp"), description=parser_description("mcp"),
+                   epilog=render_epilog("mcp"), formatter_class=HelpFormatter)
     help_parser = sub.add_parser("help", help=parser_help("help"),
                                  description=parser_description("help"),
                                  epilog=render_epilog("help"), formatter_class=HelpFormatter)
     help_parser.add_argument("topic", nargs="?", choices=("all",),
                              help="all で全件の help を出す")
     backtest_cli.register_subparsers(sub)
+    parser.usage = wrapped_choices_usage(parser.prog, list(sub.choices),
+                                         "[-h] [--daemon] [--root DIR]")
     try:
         args = parser.parse_args(args_list)
     except _OpsOptionError as error:
@@ -326,6 +330,10 @@ def _main(args_list: list[str]) -> int:
     except RootError as error:
         print(error, file=sys.stderr)
         return 2
+    if args.command == "mcp":
+        # stdout は JSON-RPC だけにする。.env は読まず、記録先の file も作らない。
+        from agentic_fx.ops import mcp_server
+        return mcp_server.main(root)
     from agentic_fx.datafeed import bridge_observe
     bridge_observe.configure(root, "cli")
     if args.command == "init":

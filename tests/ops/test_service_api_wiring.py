@@ -650,3 +650,24 @@ def test_startup_rebuilds_the_policy_file_from_its_records(tmp_path):
     path.write_text("# hand written\n", encoding="utf-8")
     assert _run(tmp_path, _app(tmp_path)) == 0
     assert path.read_text(encoding="utf-8").splitlines().count("- risk small") == 1
+
+
+def test_supervise_health_reads_the_real_status_material(tmp_path):
+    """実 build_app の status と口座・データの欄がつながっていること。"""
+    _init(tmp_path)
+    app = _app(tmp_path)
+    try:
+        data = app.ops.supervise_health(Principal.SUPERVISOR)
+        status = app.ops.status(Principal.SUPERVISOR)
+        assert data["account"]["balance"] == status["balance"]
+        assert data["account"]["account_record"]["state"] == (
+            status["paper_dd"]["account_record"]["state"])
+        assert data["account"]["kill_switch"]["record_only"] is True
+        assert data["data"]["state"] == status["data"]["state"]
+        assert data["bot"]["state"] == status["bot_health"]["state"]
+        assert data["last_trade"]["decision"] == {"state": "none"}
+        assert data["anomalies"]["state"] in ("ok", "partial")
+        assert app.ops.supervise_positions(Principal.SUPERVISOR)["positions"] == []
+        assert app.ops.supervise_strategies(Principal.SUPERVISOR)["strategies"] == []
+    finally:
+        app.close()

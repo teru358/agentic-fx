@@ -1,0 +1,377 @@
+"""principal ``supervisor``・``supervise.read`` と、監理用の読取 route 3 本。"""
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+import pytest
+
+from agentic_fx.ops import keys, supervise_view
+from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, ErrorCode, OpsError, Principal, Scope,
+                                      validate_principal_scopes)
+from agentic_fx.ops.service import ENDPOINTS
+from agentic_fx.store import order_protection, weekly_review
+
+ROUTES = ("/v1/supervise/health", "/v1/supervise/positions", "/v1/supervise/strategies")
+
+_READ = {Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST, Scope.APPROVALS_DETAIL,
+         Scope.SUPERVISE_READ}
+
+
+def test_supervisor_holds_exactly_the_read_scopes():
+    assert PRINCIPAL_SCOPES[Principal.SUPERVISOR] == _READ
+    for scope in (Scope.DECIDE, Scope.OPERATE, Scope.IMPROVE_RUN, Scope.LOCAL_GUARD,
+                  Scope.LOGS_READ, Scope.GUIDANCE_READ, Scope.JOBS_OWN):
+        assert scope not in PRINCIPAL_SCOPES[Principal.SUPERVISOR]
+
+
+def test_supervise_read_holders_are_fixed():
+    holders = {p for p, scopes in PRINCIPAL_SCOPES.items() if Scope.SUPERVISE_READ in scopes}
+    assert holders == {Principal.OPERATOR, Principal.APPROVER, Principal.SUPERVISOR}
+    for principal in set(Principal) - holders:
+        table = {**PRINCIPAL_SCOPES,
+                 principal: PRINCIPAL_SCOPES[principal] | {Scope.SUPERVISE_READ}}
+        with pytest.raises(ValueError):
+            validate_principal_scopes(table)
+
+
+def test_supervise_endpoints_require_supervise_read():
+    for code in ("supervise_health", "supervise_positions", "supervise_strategies"):
+        assert ENDPOINTS[code].scope is Scope.SUPERVISE_READ
+        assert ENDPOINTS[code].mutating is False
+
+
+def test_init_does_not_create_supervisor_key_and_enroll_does(ops_env):
+    directory = keys.key_dir(ops_env.root)
+    keys.ensure_initialized(directory, root=ops_env.root)
+    assert keys.load_keyset(directory)
+    assert not (directory / "supervisor.token").exists()
+    keys.enroll(directory, Principal.SUPERVISOR)
+    token = keys.read_token(directory, Principal.SUPERVISOR)
+    assert keys.load_keyset(directory).authenticate(token) is Principal.SUPERVISOR
+
+
+def test_revoke_keeps_the_name_in_the_manifest_and_unknown_names_block_loading(ops_env):
+    """旧版へ戻すときの手順の根拠: revoke では名前が残り、知らない名前は state に依らず拒む。"""
+    directory = keys.key_dir(ops_env.root)
+    keys.ensure_initialized(directory, root=ops_env.root)
+    keys.enroll(directory, Principal.SUPERVISOR)
+    keys.revoke(directory, Principal.SUPERVISOR)
+    ready_path = directory / keys.READY_NAME
+    ready = json.loads(ready_path.read_text())
+    assert ready["principals"]["supervisor"]["state"] == "revoked"
+    ready["principals"]["not-known-here"] = ready["principals"]["supervisor"]
+    ready_path.write_text(json.dumps(ready))
+    with pytest.raises(keys.KeySetError) as err:
+        keys.load_keyset(directory)
+    assert err.value.code == "ready_invalid"
+    # 名前を消した manifest は読める
+    del ready["principals"]["not-known-here"], ready["principals"]["supervisor"]
+    ready_path.write_text(json.dumps(ready))
+    keys.load_keyset(directory)
+
+
+@pytest.mark.parametrize("path", ROUTES)
+def test_routes_authorize_by_scope(api, path):
+    keys.enroll(api.key_dir, Principal.SUPERVISOR)
+    keys.enroll(api.key_dir, Principal.OPS_WEB)
+    api.server._keyset = keys.load_keyset(api.key_dir)
+    for principal in (Principal.SUPERVISOR, Principal.OPERATOR, Principal.APPROVER):
+        response = api.client(principal).get(path)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["fetched_at"]
+    assert api.client(Principal.OPS_WEB).get(path).status_code == 403
+    assert api.client().get(path).status_code == 401
+
+
+def test_supervisor_cannot_reach_operations(api):
+    keys.enroll(api.key_dir, Principal.SUPERVISOR)
+    api.server._keyset = keys.load_keyset(api.key_dir)
+    client = api.client(Principal.SUPERVISOR)
+    for method, path in (("GET", "/v1/log"), ("GET", "/v1/activity"), ("GET", "/v1/backlog"),
+                         ("GET", "/v1/policy"), ("GET", "/v1/jobs/x"),
+                         ("POST", "/v1/improve/runs"), ("POST", "/v1/approvals/1/approve"),
+                         ("POST", "/v1/approvals/1/reject"), ("POST", "/v1/policy"),
+                         ("POST", "/v1/asks"), ("POST", "/v1/killswitch/reset")):
+        assert client.request(method, path, content=b"").status_code == 403, path
+
+
+@pytest.mark.parametrize("hours", ["0", "169", "x", "-1"])
+def test_health_hours_are_bounded(api, hours):
+    response = api.client(Principal.OPERATOR).get(f"/v1/supervise/health?hours={hours}")
+    assert response.status_code == 400
+
+
+# ------------------------------------------------------------ health
+
+STATUS = {
+    "balance": 1000.0, "equity": 990.0, "uncertain_orders": 0,
+    "health": {"latched": False, "failures": 0},
+    "data": {"state": "ready", "phase": "ready", "next_action": "none", "observe_failed": False,
+             "problems": [], "stopped_since": None},
+    "bot_health": {"state": "not_configured", "interaction": False},
+}
+
+
+def _activity(ops_env, *rows):
+    ops_env.activity_path.parent.mkdir(parents=True, exist_ok=True)
+    ops_env.activity_path.write_text("".join(
+        f"{(ops_env.wall.now - timedelta(hours=age)).isoformat(timespec='seconds')}\t"
+        f"SYSTEM\t{event}\t{summary}\t-\n" for age, event, summary in rows))
+
+
+def _health(ops_env, status=None, **kwargs):
+    service = ops_env.service(status_provider=lambda: dict(status or STATUS))
+    return service.supervise_health(Principal.SUPERVISOR, **kwargs)
+
+
+def test_health_counts_anomalies_in_the_window_without_their_text(ops_env):
+    marker = "free-" + "text-marker"
+    _activity(ops_env, (30, "mission_failed", marker), (3, "mission_failed", marker),
+              (2, "mission_failed", marker), (1, "order_opened", marker),
+              (1, "datafeed_stopped", marker))
+    anomalies = _health(ops_env)["anomalies"]
+    assert anomalies["state"] == "ok" and anomalies["hours"] == 24
+    rows = {row["event"]: row for row in anomalies["items"]}
+    assert set(rows) == {"mission_failed", "datafeed_stopped"}
+    assert rows["mission_failed"]["count"] == 2
+    assert rows["mission_failed"]["first_at"] < rows["mission_failed"]["last_at"]
+    assert marker not in json.dumps(anomalies)
+    assert _health(ops_env, hours=48)["anomalies"]["items"]
+    assert {r["event"]: r["count"] for r in _health(ops_env, hours=48)["anomalies"]["items"]}[
+        "mission_failed"] == 3
+
+
+def test_health_separates_past_anomalies_from_current_faults(ops_env):
+    _activity(ops_env, (2, "datafeed_stopped", "x"))
+    data = _health(ops_env)
+    assert data["current_faults"] == []
+    assert data["anomalies"]["items"]
+    assert data["account"]["balance"] == 1000.0
+    assert data["service"]["state"] == "running"
+
+
+@pytest.mark.parametrize("override,code", [
+    ({"health": {"latched": True, "failures": 1}}, "failure_latched_since_start"),
+    ({"health": None}, "health_unknown"),
+    ({"data": {"state": "stopped"}}, "data_stopped"),
+    ({"data": {"state": "ready", "observe_failed": True}}, "data_observe_failed"),
+    ({"data": {}}, "data_state_unknown"),
+    ({"references": [{"symbol": "EURUSD", "state": "stale"}]}, "reference_not_ok"),
+    ({"paper_dd": {"account_record": {"state": "failed"}}}, "account_record_not_ok"),
+    ({"paper_dd": {"account_record": {}}}, "account_record_not_ok"),
+    ({"bot_health": {"state": "unhealthy"}}, "bot_not_healthy"),
+    ({"bot_health": None}, "bot_not_healthy"),
+    ({"plugin_deploy_ops": {"unavailable": True}}, "plugin_deploy_state_unreadable"),
+    ({"plugin_deploy_ops": {"attention": [{}]}}, "plugin_deploy_needs_attention"),
+    ({"guard_notice_pending": True}, "guard_notice_pending"),
+])
+def test_current_faults(override, code):
+    status = {**STATUS, "kill_switch": {"latched": False, "record_only": True}, **override}
+    assert [f["code"] for f in supervise_view.current_faults(status)] == [code]
+
+
+@pytest.mark.parametrize("kill_switch,codes", [
+    ({"latched": True, "reconcile_required": False}, ["kill_switch_latched"]),
+    ({"latched": False, "reconcile_required": True}, ["kill_switch_release_unfinished"]),
+    ({"state_error": "unreadable"}, ["kill_switch_state_unreadable"]),
+    (None, ["kill_switch_state_unreadable"]),
+    ({"latched": True, "reconcile_required": True, "record_only": True}, []),
+])
+def test_kill_switch_faults(kill_switch, codes):
+    status = {**STATUS, "kill_switch": kill_switch}
+    assert [f["code"] for f in supervise_view.current_faults(status)] == codes
+
+
+def test_health_reports_unreadable_status_and_missing_activity_as_unknown(ops_env):
+    def broken():
+        raise RuntimeError("boom")
+
+    service = ops_env.service(status_provider=broken, activity_path=None)
+    data = service.supervise_health(Principal.SUPERVISOR)
+    assert data["account"] == {"value": "不明", "reason": "status_unreadable"}
+    assert data["current_faults"]["value"] == "不明"
+    assert data["anomalies"]["value"] == "不明"
+    assert "items" not in data["anomalies"]
+
+
+def test_health_marks_a_window_cut_by_the_scan_limit_as_partial(ops_env, monkeypatch):
+    from agentic_fx.ops import tail
+    _activity(ops_env, *[(1, "mission_failed", "y" * 200) for _ in range(20)])
+    monkeypatch.setattr(supervise_view, "tail_lines",
+                        lambda path, n, keep: tail.tail_lines(path, n, keep=keep, max_scan=1000))
+    anomalies = _health(ops_env)["anomalies"]
+    assert anomalies["state"] == "partial" and anomalies["partial_reason"] == "scan_limit"
+    assert 0 < anomalies["items"][0]["count"] < 20
+
+
+def test_health_shows_the_latest_trade_decision(ops_env):
+    conn, now = ops_env.conn, ops_env.wall().isoformat()
+    assert _health(ops_env)["last_trade"]["decision"] == {"state": "none"}
+    mission = conn.execute(
+        "INSERT INTO missions(loop,runner,model,status,trigger,started_at,finished_at) "
+        "VALUES ('trade','local','m','completed','cron',?,?)", (now, now)).lastrowid
+    conn.execute(
+        "INSERT INTO trade_intents(mission_id,payload_json,action,gate_result,reject_reason,"
+        "reject_category,created_at) VALUES (?,'{}','open','rejected','free text','risk_gate',?)",
+        (mission, now))
+    conn.execute("INSERT INTO missions(loop,runner,model,status,started_at) "
+                 "VALUES ('ask','local','m','running',?)", (now,))
+    conn.commit()
+    decision = _health(ops_env)["last_trade"]["decision"]
+    assert decision["id"] == mission and decision["trigger"] == "cron"
+    assert decision["intents"] == [
+        {"action": "open", "gate_result": "rejected", "reject_category": "risk_gate"}]
+
+
+# ------------------------------------------------------------ positions
+
+def _order(ops_env, status, **fields):
+    now = ops_env.wall().isoformat()
+    values = {"pair": "EURUSD", "direction": "long", "entry_type": "market", "horizon": "day",
+              "status": status, "created_at": now, "updated_at": now, **fields}
+    cur = ops_env.conn.execute(
+        f"INSERT INTO orders({','.join(values)}) VALUES ({','.join('?' * len(values))})",
+        tuple(values.values()))
+    ops_env.conn.commit()
+    return cur.lastrowid
+
+
+def test_positions_show_protection_and_uncertainty(ops_env):
+    protected = _order(ops_env, "open", stop_loss=1.1, take_profit=1.3, quantity=1000.0,
+                       avg_fill_price=1.2)
+    order_protection.write(ops_env.conn, protected, now=ops_env.wall(),
+                           applied_through=ops_env.wall(), missing_bars=2,
+                           missing_from=ops_env.wall())
+    ops_env.conn.execute(
+        "INSERT INTO order_uncertainties(order_id,source,bar_time,kind,open,high,low,close,"
+        "detected_at) VALUES (?,'s','t','sl',1,1,1,1,'t')", (protected,))
+    bare = _order(ops_env, "submit_unknown")
+    _order(ops_env, "closed")
+    data = ops_env.service().supervise_positions(Principal.SUPERVISOR)
+    assert data["total"] == 2
+    rows = {row["id"]: row for row in data["positions"]}
+    assert rows[protected]["stop_loss"] == 1.1 and rows[protected]["missing_bars"] == 2
+    assert rows[protected]["applied_through"] == ops_env.wall().isoformat()
+    assert rows[protected]["uncertainty"] == {"result_unknown": False, "uncertain_bars": 1}
+    assert rows[bare]["applied_through"] == {"value": "不明", "reason": "no_protection_record"}
+    assert rows[bare]["missing_bars"]["value"] == "不明"
+    assert rows[bare]["stop_loss"] is None
+    assert rows[bare]["uncertainty"]["result_unknown"] is True
+
+
+def test_positions_report_unreadable_database_as_unknown(ops_env):
+    ops_env.conn.execute("ALTER TABLE order_protection RENAME TO moved")
+    ops_env.conn.commit()
+    data = ops_env.service().supervise_positions(Principal.SUPERVISOR)
+    assert data["value"] == "不明" and data["reason"] == "database_unreadable"
+    assert "positions" not in data
+
+
+def test_reads_stop_at_the_deadline(ops_env):
+    service = ops_env.service()
+    for call in (service.supervise_positions, service.supervise_strategies):
+        with pytest.raises(OpsError) as err:
+            call(Principal.SUPERVISOR, deadline=ops_env.mono() - 1)
+        assert err.value.code is ErrorCode.REQUEST_TIMEOUT
+
+
+# ------------------------------------------------------------ strategies
+
+def _forward_row(name, content, op_id):
+    return {"name": name, "content_hash": content, "state": "ok", "reason": None,
+            "generation": {"started_at": "2026-09-01T00:00:00+00:00", "source": "journal",
+                           "op_id": op_id},
+            "window": {"start": "a", "end": "b", "weeks": 12},
+            "series": {"all": {key: 1 for key in supervise_view._SERIES_KEYS}},
+            "holes": {"no_fill": 0}}
+
+
+def _weekly_row(name, content, op_id, sign):
+    return weekly_review.StrategyRow(
+        name=name, content_hash=content, generation_source=0, generation_op_id=op_id,
+        generation_started_at=None, state="ok", state_reason=None, first_decided_at=None,
+        n=31, wins=20, losses=11, flats=0, r_profit=2.0, r_loss=1.0, series={}, holes={},
+        decisions={}, concentration={}, short_term={}, approval=None, sign=sign,
+        reasons=["no_recent_decisions"])
+
+
+def _week(ops_env, label, rows):
+    now = ops_env.wall()
+    weekly_review.commit_week(ops_env.conn, weekly_review.WeekRecord(
+        week=label, window_end=now, finalized_at=now, evaluated_at=now,
+        status=weekly_review.STATUS_COMPLETED, evaluation=weekly_review.EVAL_NORMAL,
+        degraded={}, inventory_state=weekly_review.INVENTORY_NORMAL, inventory_reason=None,
+        stopped=[], abort_reason=None), rows, [])
+
+
+@pytest.fixture
+def forward(monkeypatch):
+    rows = [_forward_row("alpha", "a" * 64, 7)]
+
+    def section(conn, plugins_root, now, check):
+        return {"state": "ok", "strategies": list(rows), "omitted": 0, "unreadable_entries": 0}
+
+    monkeypatch.setattr(supervise_view.performance_view, "_forward_section", section)
+    return rows
+
+
+def _strategies(ops_env):
+    return ops_env.service().supervise_strategies(Principal.SUPERVISOR)
+
+
+def test_strategy_without_weekly_or_reevaluation(ops_env, forward):
+    row = _strategies(ops_env)["strategies"][0]
+    assert row["name"] == "alpha" and row["version"] == "a" * 12
+    assert row["deployed_at"] == "2026-09-01T00:00:00+00:00"
+    assert row["forward"]["series"]["all"]["n"] == 1
+    assert row["weekly"] == {"value": "不明", "reason": "no_week_recorded"}
+    assert row["reevaluation"] == {"state": "none"}
+
+
+@pytest.mark.parametrize("content,op_id", [("b" * 64, 7), ("a" * 64, 8)])
+def test_weekly_label_of_another_version_or_generation_is_not_attributed(
+        ops_env, forward, content, op_id):
+    _week(ops_env, "2026-W40", [_weekly_row("alpha", content, op_id, "above_floor")])
+    weekly = _strategies(ops_env)["strategies"][0]["weekly"]
+    assert weekly == {"week": "2026-W40", "value": "不明", "reason": "not_in_latest_week"}
+
+
+def test_weekly_label_and_latest_reevaluation(ops_env, forward):
+    _week(ops_env, "2026-W40", [_weekly_row("alpha", "a" * 64, 7, "stop_candidate")])
+    for payload in ({"name": "alpha", "candidate_origin": "reevaluation"},
+                    {"name": "alpha", "candidate_origin": "reevaluation",
+                     "content_hash": "c" * 64, "floor_warning": "unprofitable"},
+                    {"name": "other", "candidate_origin": "reevaluation"},
+                    {"name": "alpha", "candidate_origin": "staging"}):
+        ops_env.raw_approval(payload=payload)
+    ops_env.conn.execute("INSERT INTO approval_requests(kind,payload_json,created_at) "
+                         "VALUES ('plugin','not json','x')")
+    ops_env.conn.commit()
+    row = _strategies(ops_env)["strategies"][0]
+    assert row["weekly"]["label"] == "stop_candidate"
+    assert row["weekly"]["reasons"] == ["no_recent_decisions"]
+    assert row["reevaluation"]["approval_id"] == 2
+    assert row["reevaluation"]["warnings"] == ["unprofitable"]
+    assert row["reevaluation"]["version"] == "c" * 12
+
+
+def test_aborted_week_is_unknown(ops_env, forward):
+    weekly_review.commit_aborted(ops_env.conn, "2026-W41", window_end=ops_env.wall(),
+                                 finalized_at=ops_env.wall(), reason="expired")
+    weekly = _strategies(ops_env)["strategies"][0]["weekly"]
+    assert weekly == {"week": "2026-W41", "value": "不明", "reason": "week_aborted"}
+
+
+def test_failed_forward_summary_has_no_numbers(ops_env, forward):
+    forward[0] = {"name": "alpha", "content_hash": "a" * 64, "state": "failed",
+                  "reason": "summary_failed"}
+    row = _strategies(ops_env)["strategies"][0]
+    assert row["forward"] == {"state": "failed", "reason": "summary_failed"}
+    assert row["deployed_at"]["value"] == "不明"
+
+
+def test_strategies_with_real_forward_section(ops_env):
+    assert _strategies(ops_env)["strategies"] == []
+    assert ops_env.service(plugins_root=None).supervise_strategies(
+        Principal.SUPERVISOR)["reason"] == "plugins_unreadable"

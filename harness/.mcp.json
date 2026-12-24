@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "afx": {
+      "type": "stdio",
+      "command": "afx",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -54,7 +55,7 @@ from .contracts import (ACTOR_PRINCIPALS, IMPROVE_RUNS_DEFAULT_LIMIT,
                         validate_asserted_actor)
 from . import events as events_mod
 from .events import EventSchemaError, EventStore
-from . import paper_dd_view, performance_view
+from . import paper_dd_view, performance_view, supervise_view
 from .jobs import Job, JobRegistry, JobState, new_job_id
 from .tail import activity_filter, tail_lines
 
@@ -195,6 +196,9 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("policy_reconcile", "POST /v1/policy/reconcile", Scope.OPERATE, True,
              idempotent=True),
     Endpoint("job_cancel", "POST /v1/jobs/{id}/cancel", Scope.JOBS_OWN, True),
+    Endpoint("supervise_health", "GET /v1/supervise/health", Scope.SUPERVISE_READ, False),
+    Endpoint("supervise_positions", "GET /v1/supervise/positions", Scope.SUPERVISE_READ, False),
+    Endpoint("supervise_strategies", "GET /v1/supervise/strategies", Scope.SUPERVISE_READ, False),
 )}
 
 # 撤去した route。過去の監査行の endpoint を code に解決するためだけに持ち、
@@ -1146,6 +1150,57 @@ class OpsService:
             if _is_busy(exc):
                 raise OpsError(ErrorCode.DATABASE_BUSY) from None
             raise OpsError(ErrorCode.INTERNAL) from None
+
+    # ------------------------------------------------------- supervise reads
+
+    def _interrupt_at(self, deadline: float) -> Callable[[], OpsError | None]:
+        def interrupt() -> OpsError | None:
+            if self.stop_event.is_set():
+                return OpsError(ErrorCode.UNAVAILABLE)
+            if self._monotonic() >= deadline:
+                return OpsError(ErrorCode.REQUEST_TIMEOUT)
+            return None
+        return interrupt
+
+    def supervise_health(self, principal: Caller, *, hours: int = supervise_view.DEFAULT_HOURS,
+                         deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_health")
+        if type(hours) is not int or not 1 <= hours <= supervise_view.MAX_HOURS:
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
+        deadline = self._deadline(deadline)
+        fetched_at = self._wall_clock()
+        try:
+            status = self.status(principal, deadline=deadline)
+        except OpsError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 読めない欄は「不明」で返す
+            _log.warning("supervise status unavailable: %s", type(exc).__name__)
+            status = None
+        decision = supervise_view.read(self._db_path, self._interrupt_at(deadline),
+                                       supervise_view.last_trade_decision)
+        return {"fetched_at": fetched_at.isoformat(),
+                "service": {"state": "running", "version": supervise_view.version()},
+                **supervise_view.status_sections(status),
+                "last_trade": decision,
+                "anomalies": supervise_view.anomalies(self._activity_path, now=fetched_at,
+                                                      hours=hours)}
+
+    def supervise_positions(self, principal: Caller, *, deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_positions")
+        deadline = self._deadline(deadline)
+        fetched_at = self._wall_clock().isoformat()
+        return {"fetched_at": fetched_at,
+                **supervise_view.read(self._db_path, self._interrupt_at(deadline),
+                                      supervise_view.positions)}
+
+    def supervise_strategies(self, principal: Caller, *, deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_strategies")
+        deadline = self._deadline(deadline)
+        now = self._wall_clock()
+        build = functools.partial(supervise_view.strategies,
+                                  plugins_root=self._plugins_root, now=now)
+        return {"fetched_at": now.isoformat(),
+                **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
 
     def _deploy_ops_status(self, deadline: float) -> dict | None:
         """Blocking deploy ops and ops needing attention, or an ``unavailable`` marker."""

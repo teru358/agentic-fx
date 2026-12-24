@@ -21,10 +21,11 @@ OPS_WEB_WRITE = Principal.OPS_WEB_WRITE
 
 SPEC_SCOPES = {
     "operator": {"status.read", "events.read", "approvals.list", "approvals.detail",
-                 "logs.read", "jobs.own", "operate", "guidance.read", "improve.run"},
+                 "logs.read", "jobs.own", "operate", "guidance.read", "improve.run",
+                 "supervise.read"},
     "approver": {"status.read", "events.read", "approvals.list", "approvals.detail",
                  "logs.read", "jobs.own", "operate", "decide", "local_guard",
-                 "guidance.read", "improve.run"},
+                 "guidance.read", "improve.run", "supervise.read"},
     "ops-bot": {"status.read", "events.read", "approvals.list", "approvals.detail",
                 "jobs.own", "decide"},
     "ops-web": {"status.read", "events.read", "approvals.list", "approvals.detail",
@@ -32,6 +33,8 @@ SPEC_SCOPES = {
     "ops-web-write": {"status.read", "events.read", "approvals.list", "approvals.detail",
                       "logs.read", "decide", "improve.run", "jobs.own"},
     "ops-notify": {"events.read"},
+    "supervisor": {"status.read", "events.read", "approvals.list", "approvals.detail",
+                   "supervise.read"},
 }
 
 ACTOR = "discord:123456789012345678"

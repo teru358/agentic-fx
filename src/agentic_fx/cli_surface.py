@@ -201,6 +201,9 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.OBSERVE, Lane.LOCAL, "status", "afx status", Label.READ,
             "オフライン状態を書き込まずに表示する", "status.py", implemented=True, exposed=True,
             daily_help=DailyHelp(1, "afx status")),
+    _record(Group.OBSERVE, Lane.LOCAL, "mcp", "afx mcp", Label.READ,
+            "ハーネス向けの読取専用 MCP server を stdio で動かす", "ops/mcp_server.py",
+            exposed=True),
     _record(Group.OBSERVE, Lane.CTL, "ctl status", "afx ctl status", Label.READ,
             "daemon の状態を表示する", "ops/client.py", shell_usage="status", shell=True,
             scope="status.read", endpoint_code="status", daemon_required=True, exposed=True,
@@ -560,11 +563,11 @@ class HelpFormatter(argparse.RawDescriptionHelpFormatter):
         super().__init__(prog, **kwargs)
 
 
-def wrapped_choices_usage(prog: str, choices) -> str:
+def wrapped_choices_usage(prog: str, choices, options: str = "[-h]") -> str:
     """子コマンドの選択肢が prog の下に揃えると幅を超えるグループの usage。`usage: ` に
     続く本文を返す。選択肢の列は 1 つの `{a,b}` のまま、次の行へ 4 桁字下げで置く
     (補完の照合が `{...}` を 1 つの塊として読むため、折り返さない)。"""
-    return f"{prog} [-h]\n    {{{','.join(choices)}}} ..."
+    return f"{prog} {options}\n    {{{','.join(choices)}}} ..."
 
 
 class SurfaceRenderer:

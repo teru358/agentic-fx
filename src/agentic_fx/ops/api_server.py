@@ -36,6 +36,7 @@ from .contracts import (PRINCIPAL_SCOPES, ErrorCode, OpsError, Principal,
                         validate_principal_scopes)
 from .keys import KeySet
 from .service import ENDPOINTS, IMPROVE_RUNS_DEFAULT_LIMIT
+from .supervise_view import DEFAULT_HOURS
 
 _log = logging.getLogger(__name__)
 
@@ -272,14 +273,14 @@ def _route(method: str, path: str, scope: Scope, handler: str, accepted: int = 2
 
 
 _ACCEPTED_202 = frozenset({"ask", "approve", "reject", "retry", "improve"})
-_ENDPOINT_COUNT = 32
+_ENDPOINT_COUNT = 35
 
 
 def build_routes(endpoints: dict) -> tuple[Route, ...]:
     """Endpoint 表から route を作る。表と route が別々に変わらないよう、
     route の定義は表だけに置き、形が崩れていれば起動時に fail closed で止める。"""
     if len(endpoints) != _ENDPOINT_COUNT:
-        raise RuntimeError("endpoint table must hold exactly 32 entries")
+        raise RuntimeError("endpoint table must hold exactly 35 entries")
     routes = []
     for code, endpoint in endpoints.items():
         method, _, path = endpoint.route.partition(" ")
@@ -378,6 +379,13 @@ def _call(ops, route: Route, params: dict, request: Request, principal: Principa
                                 deadline=deadline)
     if name == "policy_show":
         return ops.show_policy(principal, deadline=deadline)
+    if name == "supervise_health":
+        return ops.supervise_health(principal, hours=_int(q.get("hours"), default=DEFAULT_HOURS),
+                                    deadline=deadline)
+    if name == "supervise_positions":
+        return ops.supervise_positions(principal, deadline=deadline)
+    if name == "supervise_strategies":
+        return ops.supervise_strategies(principal, deadline=deadline)
     body = _body(request)
     if name == "ask":
         return ops.ask(principal, key, body.get("question"), deadline=deadline)

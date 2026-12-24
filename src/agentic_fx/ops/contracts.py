@@ -64,6 +64,7 @@ class Scope(StrEnum):
     OPERATE = "operate"
     DECIDE = "decide"
     LOCAL_GUARD = "local_guard"
+    SUPERVISE_READ = "supervise.read"
 
 
 class Principal(StrEnum):
@@ -73,6 +74,7 @@ class Principal(StrEnum):
     OPS_WEB = "ops-web"
     OPS_WEB_WRITE = "ops-web-write"
     OPS_NOTIFY = "ops-notify"
+    SUPERVISOR = "supervisor"
 
 
 # 初回 init が鍵を作る principal (旧形式の固定集合と同じ)。他は enroll で後から登録する。
@@ -100,7 +102,7 @@ PRINCIPAL_SCOPES: dict[Principal, frozenset[Scope]] = {
     Principal.OPERATOR: frozenset({
         Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST,
         Scope.APPROVALS_DETAIL, Scope.LOGS_READ, Scope.JOBS_OWN, Scope.GUIDANCE_READ,
-        Scope.OPERATE, Scope.IMPROVE_RUN}),
+        Scope.OPERATE, Scope.IMPROVE_RUN, Scope.SUPERVISE_READ}),
     Principal.APPROVER: frozenset(Scope),
     # bot は決定と、その job を追う jobs.own だけ。operate / local_guard / logs.read は持たない。
     Principal.OPS_BOT: frozenset({
@@ -115,6 +117,10 @@ PRINCIPAL_SCOPES: dict[Principal, frozenset[Scope]] = {
         Scope.APPROVALS_DETAIL, Scope.LOGS_READ, Scope.DECIDE, Scope.IMPROVE_RUN,
         Scope.JOBS_OWN}),
     Principal.OPS_NOTIFY: frozenset({Scope.EVENTS_READ}),
+    # 外から呼ぶ監理役。読取だけで、決定・操作・改善の開始・生の log は持たない。
+    Principal.SUPERVISOR: frozenset({
+        Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST,
+        Scope.APPROVALS_DETAIL, Scope.SUPERVISE_READ}),
 }
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +143,7 @@ IMPROVE_RUNS_DEFAULT_LIMIT = 50
 IMPROVE_RUNS_MAX_LIMIT = 100
 
 
+_SUPERVISE_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER, Principal.SUPERVISOR)
 _IMPROVE_RUN_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER, Principal.OPS_WEB_WRITE)
 
 
@@ -154,6 +161,8 @@ def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIP
             raise ValueError("operate is operator/approver-only")
         if Scope.IMPROVE_RUN in scopes and principal not in _IMPROVE_RUN_PRINCIPALS:
             raise ValueError("improve.run is operator/approver/ops-web-write-only")
+        if Scope.SUPERVISE_READ in scopes and principal not in _SUPERVISE_PRINCIPALS:
+            raise ValueError("supervise.read is operator/approver/supervisor-only")
 
 
 def assert_authorized(principal: Caller, scope: Scope) -> None:
