@@ -38,6 +38,7 @@ UNKNOWN_RESULT = "結果不明です。`afx_approvals` で確かめてくださ�
 NO_SCREEN = ("このハーネスは確認画面に対応していません。Discord か端末 (`afx ctl`) で"
              "決めるよう利用者に伝えてください。" + NOT_SENT)
 UPDATE_NEEDED = "afx の更新と再起動が要ります"
+INTERRUPTED = "呼出しの取消しか切断があったか、届いた入力を読み切れませんでした"
 MATERIALS_CHANGED = ("承認の直前の再判定で新しい重複が見つかったため、配備せず待ちに戻しました。"
                      "もう一度呼ぶと、内容を見直して決められます")
 
@@ -114,6 +115,9 @@ def _warnings(material: _Material, detail: dict) -> None:
         view = detail["warnings"]
         if not isinstance(view, list):
             material.block(BAD_WARNINGS)
+        # 専用の欄でも出す相手の行は、検査だけして描かない
+        dedicated = _finding_texts(detail)
+        drawn = []
         for item in view if isinstance(view, list) else []:
             text = item.get("text") if isinstance(item, dict) else None
             if (not isinstance(text, str) or not text
@@ -122,7 +126,10 @@ def _warnings(material: _Material, detail: dict) -> None:
             elif (text.endswith(approval_facts.TRUNCATION_SUFFIX)
                   or len(display_text(text, 1 << 20)) > approval_warnings.DETAIL_LIMIT + 100):
                 material.block(SHORTENED)
-        for line in approval_warnings.lines(view):
+            if not (isinstance(item, dict) and item.get("code") == approval_warnings.REJUDGE_FINDING
+                    and isinstance(text, str) and text in dedicated):
+                drawn.append(item)
+        for line in approval_warnings.lines(drawn if isinstance(view, list) else view):
             material.add(line)
     _rejudge(material, detail)
     _gate(material, detail)
@@ -147,6 +154,28 @@ def _warnings(material: _Material, detail: dict) -> None:
         material.add("警告: なし")
 
 
+def _finding(found: object) -> tuple[str | None, str] | None:
+    """再判定の 1 件の (相手の名前, 種類)。形が違えば None。名前が None は候補の側。"""
+    if not isinstance(found, dict) or "name" not in found:
+        return None
+    name, kind = found["name"], found.get("kind")
+    named = isinstance(name, str) and bool(
+        approval_facts.GATE_NAME_PATTERN.match(name)
+        or approval_facts.GATE_PENDING_PATTERN.match(name))
+    if not (isinstance(kind, str) and kind in _KIND_WORDS
+            and (named or name is None and kind == "unjudged")):
+        return None
+    return name, kind
+
+
+def _finding_texts(detail: dict) -> set[str]:
+    findings = detail.get("rejudge_findings")
+    if not isinstance(findings, list):
+        return set()
+    return {approval_facts.rejudge_line({"name": found[0], "kind": found[1]})
+            for found in map(_finding, findings) if found is not None}
+
+
 def _rejudge(material: _Material, detail: dict) -> None:
     if "rejudge_findings" not in detail:
         material.block(OLD_DAEMON)
@@ -156,17 +185,13 @@ def _rejudge(material: _Material, detail: dict) -> None:
         material.block(BAD_REJUDGE)
         material.add("警告: " + BAD_REJUDGE)
         return
-    for found in findings:
-        name, kind = (found.get("name"), found.get("kind")) if isinstance(found, dict) else (0, 0)
-        named = isinstance(name, str) and bool(
-            approval_facts.GATE_NAME_PATTERN.match(name)
-            or approval_facts.GATE_PENDING_PATTERN.match(name))
-        if not (isinstance(kind, str) and kind in _KIND_WORDS
-                and (named or name is None and kind == "unjudged")):
+    for found in map(_finding, findings):
+        if found is None:
             material.block(BAD_REJUDGE)
             material.add("警告: " + BAD_REJUDGE)
             continue
-        target = f"相手 {name}" if named else "候補の出力"
+        name, kind = found
+        target = "候補の出力" if name is None else f"相手 {name}"
         material.add(f"警告: 承認前の再判定 {target}: {_KIND_WORDS[kind]}")
 
 
@@ -189,13 +214,23 @@ def _gate(material: _Material, detail: dict) -> None:
             material.add(line)
 
 
+def _is_diff_row(item: dict) -> bool:
+    """設定の差の 1 行。無い側の値は null で、両側とも無い行は作られない。"""
+    if not {"key", "old", "new"} <= item.keys():
+        return False
+    values = (item["old"], item["new"])
+    return (isinstance(item["key"], str) and bool(item["key"])
+            and all(v is None or isinstance(v, str) for v in values)
+            and values != (None, None))
+
+
 def _change(material: _Material, change: object, tz: str) -> None:
     if not isinstance(change, dict) or not client._change_is_well_formed(change):
         material.block(BAD_CHANGE)
         material.add("設定の差: " + BAD_CHANGE)
         return
     cls = change.get("classification")
-    if change.get("reason") is not None or cls not in (
+    if "reason" not in change or change["reason"] is not None or cls not in (
             change_limits.CLASS_NEW, change_limits.CLASS_UPDATED, change_limits.CLASS_SAME):
         material.block(BAD_CHANGE)
     params = change.get("params")
@@ -206,9 +241,11 @@ def _change(material: _Material, change: object, tz: str) -> None:
     else:
         if (any(type(params.get(key)) is not int or params[key] != 0
                 for key in ("omitted", "invalid_keys", "flatten_omitted"))
-                or params.get("reason") is not None
+                or "reason" not in params or params["reason"] is not None
                 or len(items) > change_limits.PARAMS_DIFF_MAX):
             material.block(OMITTED_CHANGE)
+        if not all(map(_is_diff_row, items)):
+            material.block(BAD_CHANGE)
         for item in items:
             for value in (item.get("key"), item.get("old"), item.get("new")):
                 if isinstance(value, str) and (
@@ -226,25 +263,37 @@ def _change(material: _Material, change: object, tz: str) -> None:
         material.add("設定 " + line)
 
 
+def _is_metrics_row(row: object) -> bool:
+    """画面に出す指標が全部ある行。pf と avg_r は取引 0 件などで null になる。"""
+    return (isinstance(row, dict) and {"pf", "avg_r"} <= row.keys()
+            and type(row.get("trades")) is int and row["trades"] >= 0
+            and row.get("max_drawdown") is not None)
+
+
 def _metrics_readable(value: object) -> bool:
     if not isinstance(value, dict) or not value:
         return False
     rows = [value] if Commands._is_single_metrics(value) else list(value.values())
-    return all(isinstance(row, dict) and type(row.get("trades")) is int for row in rows)
+    return all(map(_is_metrics_row, rows)) and not any(
+        approval_facts.INVALID_FORMAT_TEXT in line
+        for line in Commands._metrics_lines("", value))
 
 
 def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
     if kind in ("indicator", "signal"):
         material.add("成績: 対象外 (取引の成績はありません)")
         return
+    reevaluation = detail.get("candidate_origin") == reevaluation_view.ORIGIN
     value = detail.get("in_sample")
-    lines = Commands._metrics_lines("in_sample", value)
-    if not _metrics_readable(value) or any(
-            approval_facts.INVALID_FORMAT_TEXT in line for line in lines):
+    if not _metrics_readable(value):
         material.block(BAD_METRICS)
-    for line in lines:
+    for line in Commands._metrics_lines("in_sample", value):
         material.add("成績 " + line)
-    if detail.get("candidate_origin") == reevaluation_view.ORIGIN:
+    if reevaluation:
+        # 比較は holdout の数値も出す
+        holdout = detail.get("holdout")
+        if holdout and not _metrics_readable(holdout):
+            material.block(BAD_METRICS)
         view = detail.get("reevaluation")
         rows = view.get("rows") if isinstance(view, dict) else None
         if not (isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows)):
@@ -469,7 +518,7 @@ def confirm(approval_id: int, *, read: Callable[[], dict],
         return not_sent(OLD_DAEMON)
     question = build_question(approval_id, detail, wide=channel.wide)
     if channel.interrupted():
-        return not_sent("呼出しが取り消されたか、接続が切れました")
+        return not_sent(INTERRUPTED)
 
     deadline = time.monotonic() + CONFIRM_TIMEOUT_SEC
     for index, message in enumerate(question.screens):
@@ -496,7 +545,7 @@ def confirm(approval_id: int, *, read: Callable[[], dict],
             or build_question(approval_id, again, wide=channel.wide) != question):
         return not_sent("見せた後に内容が変わりました")
     if channel.interrupted():
-        return not_sent("呼出しが取り消されたか、接続が切れました")
+        return not_sent(INTERRUPTED)
 
     kind = "approve" if decision == APPROVE else "reject"
     sent, message = decide(kind, approval_id, digest, question.name)

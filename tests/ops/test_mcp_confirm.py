@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import os
 import select
@@ -16,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from agentic_fx.backtest.metrics import compute_metrics
+from agentic_fx.backtest.runner import BacktestResult
 from agentic_fx.ops import client, keys, mcp_confirm, mcp_server
 from agentic_fx.ops.client import ClientError, MESSAGES, Reply
 from agentic_fx.ops.contracts import PRINCIPAL_SCOPES, Principal, Scope
@@ -25,7 +28,7 @@ from tests.plugin.test_switch_floor_modes import (NOW, _fake_pytest_ok, _ok_gate
 from tests.plugin.test_switch_floor_modes import env as floor_env  # noqa: F401
 
 from ._change_fixtures import (approval_payload, insert_approval, make_human, make_live,
-                               make_staging, make_version)
+                               make_staging, make_version, reevaluation_real_payloads)
 from ._ctl import ctl_api  # noqa: F401 - fixture
 from ._mcp_fake import JOB_ID, FakeDaemon, Harness, confirm_call, enroll, reply
 from .conftest import OPERATOR
@@ -121,13 +124,73 @@ def test_a_new_strategy_of_either_origin_can_be_approved(ops_env, origin):
     assert _offers(question) and "前版なし" in _text(question)
 
 
+def _no_trades() -> dict:
+    """保存側が取引 0 件の評価で書く成績。"""
+    return compute_metrics(BacktestResult(
+        orders=[], equity_curve=[("2026-10-01T00:00:00+00:00", 1000.0)], start=NOW, end=NOW,
+        source="history", fallback_spread_used=False, eval_bars=10))
+
+
+def _gate_returning(metrics):
+    def gate(*args, **kwargs):
+        return dataclasses.replace(_ok_gate(*args, **kwargs), candidate_metrics=metrics)
+    return gate
+
+
+@pytest.mark.parametrize("route", ["staging", "human", "reevaluation"])
+def test_results_without_any_trade_can_still_be_approved(
+        ops_env, floor_env, fx, monkeypatch, route):
+    zero = _no_trades()
+    assert zero["pf"] is None and zero["avg_r"] is None
+    results = {"USDJPY": zero, "EURUSD": {**zero, "trades": 40, "pf": 1.2, "avg_r": 0.1}}
+    if route == "staging":
+        detail = _strategy(ops_env, old=STRATEGY, in_sample=results)
+    elif route == "reevaluation":
+        _with_comparison(fx, ops_env, in_sample=results, holdout=results)
+        detail = _detail(ops_env, fx.approval_id)
+    else:
+        _root, plugins, conn, settings = floor_env
+        _write_strategy_candidate(plugins / "_human" / "st")
+        monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
+        monkeypatch.setattr("agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate",
+                            _gate_returning(results))
+        approval_id = switch.submit_candidate(
+            conn, name="st", staging_dir=plugins / "_human", candidate_origin="human",
+            mission_id=None, backlog_id=None, settings=settings, now=NOW)
+        detail = ops_env.service(conn=conn, plugins_root=plugins).approval_detail(
+            OPERATOR, approval_id)
+        detail.setdefault("rejudge_findings", [])
+    question = _question(detail)
+    assert _offers(question), _text(question)
+    assert "成績 in_sample USDJPY: pf=- trades=0 avg_r=- max_drawdown=0" in _text(question)
+
+
+def test_an_added_and_a_removed_setting_can_be_approved(ops_env):
+    detail = _strategy(ops_env, old=STRATEGY,
+                       new=STRATEGY.replace("  oversold: 30", "  overbought: 70"))
+    question = _question(detail)
+    assert _offers(question), _text(question)
+    assert "params.oversold: 30 → (なし)" in _text(question)
+    assert "params.overbought: (なし) → 70" in _text(question)
+
+
+def test_the_holdout_of_a_reevaluation_must_be_complete(fx, ops_env):
+    _with_comparison(fx, ops_env)
+    detail = _detail(ops_env, fx.approval_id)
+    assert _offers(_question(detail))
+    del detail["holdout"]["USDJPY"]["pf"]
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_METRICS in _text(question)
+
+
 def test_the_results_of_a_direct_submission_are_judged_by_their_real_shape(
         ops_env, floor_env, monkeypatch):
     _root, plugins, conn, settings = floor_env
     _write_strategy_candidate(plugins / "_human" / "st")
     monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
     monkeypatch.setattr(
-        "agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate", _ok_gate)
+        "agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate",
+        _gate_returning({"USDJPY": {**_no_trades(), "trades": 40, "pf": 1.5, "avg_r": 0.1}}))
     approval_id = switch.submit_candidate(
         conn, name="st", staging_dir=plugins / "_human", candidate_origin="human",
         mission_id=None, backlog_id=None, settings=settings, now=NOW)
@@ -178,6 +241,15 @@ def _set(path, value):
 
 def _drop(key):
     return lambda detail: detail.pop(key)
+
+
+def _without(path, key):
+    def apply(detail):
+        node = detail
+        for part in path:
+            node = node[part]
+        del node[key]
+    return apply
 
 
 def _warning(text, code="floor_failed"):
@@ -233,6 +305,36 @@ BLOCKING = {
     "metrics_null": (_set(["in_sample"], None), mcp_confirm.BAD_METRICS),
     "metrics_empty": (_set(["in_sample"], {"USDJPY": {}}), mcp_confirm.BAD_METRICS),
     "metrics_value": (_set(["in_sample", "USDJPY", "pf"], "high"), mcp_confirm.BAD_METRICS),
+    "metrics_only_trades": (_set(["in_sample", "USDJPY"], {"trades": 40}),
+                            mcp_confirm.BAD_METRICS),
+    **{f"metrics_without_{key}": (_without(["in_sample", "USDJPY"], key),
+                                  mcp_confirm.BAD_METRICS)
+       for key in ("trades", "pf", "avg_r", "max_drawdown")},
+    "metrics_trades_null": (_set(["in_sample", "USDJPY", "trades"], None),
+                            mcp_confirm.BAD_METRICS),
+    "metrics_trades_negative": (_set(["in_sample", "USDJPY", "trades"], -1),
+                                mcp_confirm.BAD_METRICS),
+    "metrics_drawdown_null": (_set(["in_sample", "USDJPY", "max_drawdown"], None),
+                              mcp_confirm.BAD_METRICS),
+    "metrics_second_pair": (_set(["in_sample", "EURUSD"], {"trades": 40}),
+                            mcp_confirm.BAD_METRICS),
+    "change_without_reason": (_without(["change"], "reason"), mcp_confirm.BAD_CHANGE),
+    "params_without_reason": (_without(["change", "params"], "reason"),
+                              mcp_confirm.OMITTED_CHANGE),
+    "row_empty": (_set(["change", "params", "items"], [{}]), mcp_confirm.BAD_CHANGE),
+    **{f"row_without_{key}": (_without(["change", "params", "items", 0], key),
+                              mcp_confirm.BAD_CHANGE)
+       for key in ("key", "old", "new")},
+    "row_key_null": (_set(["change", "params", "items", 0, "key"], None),
+                     mcp_confirm.BAD_CHANGE),
+    "row_key_empty": (_set(["change", "params", "items", 0, "key"], ""), mcp_confirm.BAD_CHANGE),
+    "row_old_number": (_set(["change", "params", "items", 0, "old"], 30),
+                       mcp_confirm.BAD_CHANGE),
+    "row_new_number": (_set(["change", "params", "items", 0, "new"], 25),
+                       mcp_confirm.BAD_CHANGE),
+    "row_both_null": (_set(["change", "params", "items", 0],
+                           {"key": "params.x", "old": None, "new": None}),
+                      mcp_confirm.BAD_CHANGE),
 }
 
 
@@ -280,6 +382,26 @@ def test_every_rejudge_finding_is_shown(strategy):
     assert _offers(question)
     assert all(f"相手 partner_{n}: 完全な重複" in text for n in range(5))
     assert "相手 pending-12: 単調変換" in text and "候補の出力: 判定できない" in text
+
+
+def test_a_finding_listed_in_the_warnings_is_shown_once(ops_env):
+    findings = [{"name": f"partner_{n:02d}", "kind": "duplicate"} for n in range(16)]
+    detail = _strategy(ops_env, old=STRATEGY, rejudge_findings=findings)
+    assert sum(w["code"] == "rejudge_finding" for w in detail["warnings"]) == 16
+    question = _question(detail)
+    text = _text(question)
+    assert all(text.count(f"partner_{n:02d}") == 1 for n in range(16)), text
+    assert _offers(question), text
+
+
+@pytest.mark.parametrize("warning", [
+    {"code": "rejudge_finding", "text": "警告: 欄に無い相手 ghost"},
+    {"code": "floor_failed", "text": "警告: 欄に無い相手 ghost"}])
+def test_a_warning_that_the_findings_do_not_cover_is_still_shown(strategy, warning):
+    strategy["warnings"] = [warning]
+    strategy["rejudge_findings"] = [{"name": "partner", "kind": "duplicate"}]
+    text = _text(_question(strategy))
+    assert "ghost" in text and "相手 partner: 完全な重複" in text
 
 
 def test_findings_beyond_eight_screens_remove_the_approval(strategy):
@@ -745,6 +867,55 @@ def test_a_cancellation_arriving_with_the_answer_wins(strategy, session, monkeyp
     assert harness.result()["sent"] is False and daemon.posts == []
 
 
+@pytest.mark.parametrize("blanks,tail", [
+    (1000, json.dumps(_cancel(7)).encode() + b"\n"),
+    (5000, json.dumps(_cancel(7)).encode() + b"\n"),
+    (1500, b""),
+    (0, json.dumps(_cancel(7)).encode()[:20])])
+def test_input_that_is_left_unread_sends_nothing(strategy, session, monkeypatch, blanks, tail):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    final = harness.to_decision()
+    answer = json.dumps(reply(final, content={"decision": "承認して配備する"})).encode()
+    harness.raw(answer + b"\n" + b"\n" * blanks + tail)
+    assert harness.result()["sent"] is False and daemon.posts == []
+
+
+def test_a_few_empty_lines_do_not_stop_the_decision(strategy, session, monkeypatch):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    final = harness.to_decision()
+    harness.raw(json.dumps(reply(final, content={"decision": "承認して配備する"})).encode()
+                + b"\n" * 500)
+    assert harness.result()["sent"] is True and len(daemon.posts) == 1
+
+
+def _broken(message, case):
+    if case == "no_version":
+        del message["jsonrpc"]
+    elif case == "other_version":
+        message["jsonrpc"] = "1.0"
+    else:
+        message["error"] = {"code": -32800, "message": "cancelled"}
+    return message
+
+
+@pytest.mark.parametrize("screen", ["material", "decision"])
+@pytest.mark.parametrize("case", ["no_version", "other_version", "result_and_error"])
+def test_a_malformed_reply_decides_nothing(strategy, session, monkeypatch, case, screen):
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    harness = session()
+    harness.call()
+    if screen == "material":
+        harness.send(_broken(reply(harness.recv()), case))
+    else:
+        final = harness.to_decision()
+        harness.send(_broken(reply(final, content={"decision": "承認して配備する"}), case))
+    assert harness.result()["sent"] is False and daemon.posts == []
+
+
 @pytest.mark.parametrize("when", [1, 2])
 def test_a_cancellation_while_reading_sends_nothing(strategy, session, monkeypatch, when):
     daemon = FakeDaemon(strategy).install(monkeypatch)
@@ -1049,3 +1220,33 @@ def test_findings_are_a_machine_record_in_the_listing_tool(tmp_path, monkeypatch
     result = _call(tmp_path, "afx_approvals", {"id": 3})
     assert result["rejudge_findings"] == []
     assert "rejudge_findings" not in result.get("untrusted_text", {})
+
+
+@pytest.mark.parametrize("approval_id", [21, 24, 25])
+def test_the_stored_results_of_real_reevaluations_are_readable(fx, ops_env, approval_id):
+    stored = reevaluation_real_payloads()[approval_id]
+    results = {key: stored[key] for key in ("in_sample", "holdout")}
+    _with_comparison(fx, ops_env, pairs=["USDJPY"], **results)
+    question = _question(_detail(ops_env, fx.approval_id))
+    assert mcp_confirm.BAD_METRICS not in _text(question), _text(question)
+    assert _offers(question), _text(question)
+
+
+def test_a_holdout_value_that_is_not_a_number_removes_the_approval(fx, ops_env):
+    _with_comparison(fx, ops_env)
+    detail = _detail(ops_env, fx.approval_id)
+    detail["holdout"]["USDJPY"]["pf"] = "high"
+    question = _question(detail)
+    assert not _offers(question) and mcp_confirm.BAD_METRICS in _text(question)
+
+
+def test_an_overlong_line_still_being_read_counts_as_unread_input():
+    read_end, write_end = os.pipe()
+    with open(read_end, "rb", buffering=0) as stream, open(write_end, "wb", buffering=0) as out:
+        lines = mcp_server._Lines(stream)
+        for _ in range(17):
+            out.write(b"x" * 4096)
+            assert lines.next(0)[0] == "timeout"
+        assert lines.pending
+        out.write(b"\n")
+        assert lines.next(0)[0] == "too_large" and not lines.pending

@@ -396,18 +396,8 @@ class BotAdapter:
                 return False
             message_id = message.id
 
-        posted_generation = _post_generation(current)
-
-        def commit() -> ApprovalRecord | None:
-            adopted = gate_reconcile.record_reposted(
-                self.gate.state, record.approval_id, message_id, generation=posted_generation,
-                content_current=content_current)
-            if adopted is None:
-                return None
-            self.gate.state = adopted
-            self._save()
-            return self.gate.state.record(record.approval_id)
-        committed = await self._run(commit)
+        committed = await self._run(self._commit_repost, record.approval_id, message_id,
+                                    _post_generation(current), content_current)
         if committed is None:
             # footer の世代と record の意図が食い違った: この投稿は採用せず、View を外した表示にする
             await self._edit(message_id, cleanup=True, deadline=self._response_deadline,
@@ -734,7 +724,9 @@ class BotAdapter:
         seen, failures, not_before = self._edit_retry.get(record.approval_id, (target, 0, 0.0))
         if seen != target:
             failures, not_before = 0, 0.0
-        if failures >= EDIT_RETRY_LIMIT or now < not_before:
+        # 本文を直せないカードは操作できないので、決まる前は上限なしで直し続ける
+        keep_trying = record.content_pending and record.state not in _TERMINAL
+        if (failures >= EDIT_RETRY_LIMIT and not keep_trying) or now < not_before:
             return
         read_failed = False
         if record.state in _TERMINAL:
@@ -780,7 +772,8 @@ class BotAdapter:
                         record.approval_id, generation=record.display_generation)):
                     print("afx-ops bot: edit_abandoned", file=sys.stderr)
                 return
-            delay = min(EDIT_BACKOFF_SECONDS * 2 ** (failures - 1), EDIT_BACKOFF_MAX_SECONDS)
+            delay = min(EDIT_BACKOFF_SECONDS * 2 ** min(failures - 1, EDIT_RETRY_LIMIT),
+                        EDIT_BACKOFF_MAX_SECONDS)
             self._edit_retry[record.approval_id] = (target, failures, now + delay)
             return
         self._edit_retry.pop(record.approval_id, None)
@@ -1100,8 +1093,37 @@ class BotAdapter:
             return
         detail = await self._run(self.client.approval, approval_id)
         self._observe(approval_id, detail)
+        if _detail_status(detail) == "pending" and _detail_digest(detail) is not None:
+            await self._adopt_lost_repost(approval_id)
         if await self._run(self._renew_record, approval_id, detail):
             await self._update_display(self.gate.state.record(approval_id))
+
+    async def _adopt_lost_repost(self, approval_id: int) -> None:
+        """出し直しが届いたか分からないままの投稿があれば、今のカードにする。
+
+        投稿は今の hash で探すので、hash を付け替える前に済ませる。
+        """
+        async with self._display_lock(approval_id):
+            record = self.gate.state.record(approval_id)
+            if record is None or record.repost_generation is None:
+                return
+            generation = record.repost_generation
+            message_id = await self._find_posted(record, generation, exclude=record.message_id)
+            if message_id is None:
+                return
+            # View の登録は本文の出し直しに任せる
+            await self._run(self._commit_repost, approval_id, message_id, generation, False)
+
+    def _commit_repost(self, approval_id: int, message_id: int, generation: int,
+                       content_current: bool) -> ApprovalRecord | None:
+        adopted = gate_reconcile.record_reposted(
+            self.gate.state, approval_id, message_id, generation=generation,
+            content_current=content_current)
+        if adopted is None:
+            return None
+        self.gate.state = adopted
+        self._save()
+        return self.gate.state.record(approval_id)
 
     def _renew_record(self, approval_id: int, detail) -> bool:
         digest = _detail_digest(detail)

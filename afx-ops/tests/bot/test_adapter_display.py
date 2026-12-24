@@ -925,3 +925,100 @@ def test_a_confirmation_is_withdrawn_when_the_findings_do_not_fit(harness):
         SimpleNamespace(custom_id=encode_custom_id("reject", 7)),
         GateResult("Confirm this decision.", confirm_view=object()))
     assert kept.confirm_view is not None
+
+
+def test_a_body_that_cannot_be_rewritten_is_retried_until_it_succeeds(harness):
+    adapter, channel, clock = harness(_record())
+    adapter.client = adapter.gate.client = _Changed()
+    channel.edit_outcomes[101] = ["fail"] * (adapter_module.EDIT_RETRY_LIMIT + 4)
+
+    async def go():
+        await adapter.sync_pending()
+        for _ in range(adapter_module.EDIT_RETRY_LIMIT + 4):
+            clock[0] += adapter_module.EDIT_BACKOFF_MAX_SECONDS + 1
+            await adapter._sync_views()
+
+    asyncio.run(go())
+    assert len(channel.edits) == adapter_module.EDIT_RETRY_LIMIT + 5
+    record = adapter.gate.state.record(7)
+    assert not record.content_pending and not record.edit_pending
+    assert "content" in channel.edits[-1][1]
+
+
+def test_the_wait_between_body_retries_stays_bounded_after_many_failures(harness):
+    adapter, channel, clock = harness(_record(content_pending=True, edit_pending=True))
+    adapter.client = adapter.gate.client = _Changed()
+    adapter.gate.state = adapter.gate.state.replace_record(
+        replace(adapter.gate.state.record(7), payload_sha256="b" * 64))
+    channel.edit_outcomes[101] = ["fail", "fail"]
+    adapter._edit_retry[7] = ((1, "fresh"), 5000, 0.0)
+
+    async def go():
+        await adapter._update_display(adapter.gate.state.record(7))
+        clock[0] += adapter_module.EDIT_BACKOFF_MAX_SECONDS - 1
+        await adapter._update_display(adapter.gate.state.record(7))
+        assert len(channel.edits) == 1
+        clock[0] += 2
+        await adapter._update_display(adapter.gate.state.record(7))
+
+    asyncio.run(go())
+    assert len(channel.edits) == 2
+
+
+def _delivered(message_id, digest, generation):
+    return SimpleNamespace(
+        id=message_id,
+        embeds=[SimpleNamespace(footer=SimpleNamespace(text=footer(7, digest, generation)))],
+        channel=SimpleNamespace(id=CHANNEL), author=SimpleNamespace(id=_Discord.user.id))
+
+
+def test_a_repost_whose_reply_was_lost_is_reused_when_the_approval_changes(harness):
+    adapter, channel, clock = harness(_record())
+    channel.edit_outcomes[101] = ["gone"]
+    channel.send_fails = True
+    asyncio.run(adapter._update_display(replace(adapter.gate.state.record(7), edit_pending=True)))
+    assert adapter.gate.state.record(7).repost_generation == 2
+    channel.send_fails = False
+    channel.history_items = [_delivered(901, DIGEST, 2)]
+    adapter.client = adapter.gate.client = _Changed()
+    clock[0] += 3600
+    asyncio.run(adapter.sync_pending())
+    assert channel.sent == []
+    record = adapter.gate.state.record(7)
+    assert (record.message_id, record.payload_sha256, record.repost_generation) == (
+        901, "b" * 64, None)
+    assert not record.content_pending
+    message_id, kwargs = channel.edits[-1]
+    assert message_id == 901
+    assert kwargs["embed"].footer.text == footer(7, "b" * 64, record.display_generation)
+    assert adapter.gate._read_state().record(7) == record
+
+
+def test_a_repost_that_never_arrived_is_sent_once_with_the_new_content(harness):
+    adapter, channel, clock = harness(_record(repost_generation=2))
+    channel.edit_outcomes[101] = ["gone"]
+    adapter.client = adapter.gate.client = _Changed()
+    asyncio.run(adapter.sync_pending())
+    clock[0] += 3600
+    asyncio.run(adapter._sync_views())
+    (sent,) = channel.sent
+    record = adapter.gate.state.record(7)
+    assert record.message_id == 901 and record.repost_generation is None
+    assert sent["embed"].footer.text == footer(7, "b" * 64, record.display_generation)
+
+
+def test_a_reused_post_takes_clicks_even_if_the_listed_change_is_gone(harness):
+    class Listed(_Client):
+        def approvals(self, *, limit):
+            return Reply(200, {"approvals": [{"id": 7, "payload_sha256": "b" * 64}]}, None)
+
+    adapter, channel, _ = harness(_record(repost_generation=2))
+    adapter.client = adapter.gate.client = Listed()
+    channel.history_items = [_delivered(901, DIGEST, 2)]
+
+    async def go():
+        await adapter.sync_pending()
+        await adapter._sync_views()
+
+    asyncio.run(go())
+    assert 901 in adapter._routes and channel.sent == []
