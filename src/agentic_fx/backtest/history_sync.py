@@ -465,6 +465,13 @@ class _Run:
     def _existing_before(self, symbol: str, anchor: datetime) -> list[datetime]:
         return present_times(self.conn, self.dataset, symbol, anchor - plan.TAIL_MAX_BACK, anchor)
 
+    def _windows(self, ranges) -> int:
+        return plan.request_count([r for r in ranges if r[0] < r[1]], is_open=self.is_open)
+
+    def _base_tail(self, start: datetime) -> datetime:
+        """既存の足を探して延ばす前の、基本の長さの検査尾の始端。"""
+        return plan.retreat_open(start, plan.TAIL_BASE_OPEN, is_open=self.is_open)
+
     def _load_resume(self, symbol: str, op_key: str):
         """有効な再開点 (元の範囲・固定尾・確定 prefix) を返す。B が追い越した再開点は捨てる。"""
         row = store.get_resume(self.conn, SOURCE, self.dataset.base_interval, symbol, op_key)
@@ -505,19 +512,17 @@ class _Run:
             ranges = [(tail_start, start), (prefix_end, end)]
             if prefix_end > start:
                 exclude_range = (start, prefix_end)
-            windows = plan.request_count([r for r in ranges if r[0] < r[1]],
-                                         is_open=self.is_open)
         else:
             tail = plan.select_tail(self._existing_before(symbol, start), start,
                                     width=self.width, is_open=self.is_open,
                                     excluded_dates=excluded)
             if tail.ok:
                 request_start = tail.tail.start
-                windows = plan.request_count([(request_start, end)], is_open=self.is_open)
-                if operation == "recent" and window_cap is not None:
-                    base = plan.retreat_open(start, plan.TAIL_BASE_OPEN, is_open=self.is_open)
-                    window_cap += windows - plan.request_count([(base, end)],
-                                                               is_open=self.is_open)
+                ranges = [(request_start, start), (start, end)]
+        if tail.ok:
+            windows = self._windows(ranges)
+            if operation == "recent" and window_cap is not None:
+                window_cap += windows - self._windows([(self._base_tail(start), start), ranges[1]])
         if tail.ok and window_cap is not None and cap_used + windows > window_cap:
             tail = plan.TailResult(None, REASON_REQUEST_BUDGET)
         series_id = self._start_series(op)

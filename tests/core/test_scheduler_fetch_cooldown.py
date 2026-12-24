@@ -114,6 +114,18 @@ def test_econ_waits_twelve_hours_after_a_success_and_six_after_a_failure(
     assert env.econ_calls == 2
 
 
+def test_fetching_resumes_one_interval_after_the_clock_was_set_back(tmp_path):
+    ahead = T_1038 + timedelta(days=2)
+    env = Env(tmp_path, base=ahead)
+    env.sched.tick(ahead)
+    assert (env.news_calls, env.econ_calls) == (1, 1)
+    env.sched.tick(T_1038)
+    env.sched.tick(T_1038 + timedelta(minutes=30))
+    assert (env.news_calls, env.econ_calls) == (2, 1)
+    env.sched.tick(T_1038 + timedelta(hours=6))
+    assert env.econ_calls == 2
+
+
 def test_a_success_after_a_failure_returns_to_twelve_hours(tmp_path):
     env, tick = _econ(tmp_path, [False, True, True])
     tick(env.sched, T_1038)

@@ -152,6 +152,25 @@ def test_a_partial_gap_day_resumes_from_its_confirmed_prefix(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM history_sync_resume").fetchone()[0] == 0
 
 
+def test_an_operation_with_a_long_tail_can_be_resumed(tmp_path):
+    """短縮取引の翌日のように検査尾が延びた操作も、途中で止まった後に予算で保留にしない。"""
+    conn, settings = _seeded(tmp_path)
+    start = _dt(2026, 11, 9, 11, 30)
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= ? AND bar_time < ?",
+                 (_dt(2026, 11, 5).isoformat(), start.isoformat()))
+    conn.commit()
+
+    def bridge():
+        return FakeBridge(drop=lambda _s, t: _dt(2026, 11, 5) <= t < start)
+    first = _run(conn, settings, bridge(), run_kw=_partial_kw(5))
+    assert first.ops[0].status == "partial"
+    assert _resume_row(conn)["tail_start"] == _dt(2026, 11, 4, 22).isoformat()
+    second = _run(conn, settings, bridge())
+    assert second.ops[0].resumed and second.ops[0].status == "ok"
+    assert second.ops[0].windows > 2 + hs.RECENT_EXTRA_WINDOWS
+    assert second.cursors[SYMBOL] == E.isoformat()
+
+
 def test_resume_and_normal_recent_share_each_series_budget(tmp_path):
     conn, settings, _bridge, _first = _partial_run(tmp_path)
     result = _run(conn, settings, FakeBridge())

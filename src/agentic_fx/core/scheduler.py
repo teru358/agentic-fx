@@ -1168,6 +1168,8 @@ class Scheduler:
                 self.paper_dd_health.note_skipped("snapshot_out_of_order")
             if not self._clock_went_back:
                 self._clock_went_back = True
+                # ニュースと経済指標の前回の取得時刻も未来に残るので、次の取得で数え直す
+                self._fetch_anchors_loaded = False
                 text = safe_error_text(e)
                 _log.warning("only protection runs (clock regression?): %s", text)
                 self._note_clock("snapshot_out_of_order", text,
