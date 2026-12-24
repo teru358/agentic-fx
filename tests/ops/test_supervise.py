@@ -501,6 +501,19 @@ def test_account_snapshot_staleness_follows_the_risk_gate(ops_env, age_min, fres
     assert [f["code"] for f in data["current_faults"]] == codes
 
 
+@pytest.mark.parametrize("ahead_sec,freshness,codes", [
+    (60, "fresh", []), (61, "stale", ["account_snapshot_future"])])
+@pytest.mark.parametrize("market_open", [True, False])
+def test_an_account_recorded_in_the_future_is_a_fault_even_while_the_market_is_closed(
+        ops_env, monkeypatch, ahead_sec, freshness, codes, market_open):
+    from agentic_fx.ops import supervise_view
+    monkeypatch.setattr(supervise_view.market_hours, "is_market_open", lambda _now: market_open)
+    _snapshot(ops_env, age_min=-ahead_sec / 60)
+    data = _health(ops_env)
+    assert data["account"]["freshness"] == freshness
+    assert [f["code"] for f in data["current_faults"]] == codes
+
+
 @pytest.mark.parametrize("sql,reason", [
     ("DELETE FROM account_snapshots", "no_snapshot"),
     ("UPDATE account_snapshots SET equity='x'", "invalid_snapshot"),

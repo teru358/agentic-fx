@@ -41,7 +41,8 @@ from agentic_fx.store.ohlcv import inspection_tail_bars
 SOURCE = "mt5"
 REQUEST_SPACING_SEC = 5.0
 OLD_GAP_WINDOWS = 32
-#: recent の要求窓の上限は、後ろ窓 D 日 + 日をまたぐ検査尾の分の 2 窓
+#: recent の要求窓の上限は、後ろ窓 D 日 + 日をまたぐ検査尾の分の 2 窓。既存の足を探して検査尾が
+#: 基本の長さより延びたときは、延びた分だけ上限に足す (`plan.TAIL_MAX_BACK` まで)
 RECENT_EXTRA_WINDOWS = 2
 MAX_SUBRUNS = 64
 SUSPECT_MEDIAN_DAYS = 20
@@ -351,7 +352,7 @@ def run_sync(conn, settings, *, now: datetime, no_bars: NoBarsList = EMPTY_NO_BA
     """手動同期を 1 回 (until_done なら複数 subrun) 行う。
 
     呼出し側は preflight 済みで、`history-fetch.lock` を保持した状態であること。`fetch` は bridge への
-    1 要求 (URL → 応答 dict)。`now` は固定する T (全範囲・時刻の記録に同じ値を使う)。
+    1 要求 (URL → 応答 dict)。`now` は固定する T (範囲の計画に使う。始めと終わりの記録は経過を足す)。
     `ready_check` があれば各要求の前に呼び、偽なら `not_ready` でコマンド全体を終える。
     timeout・接続失敗・503・`not_ready` の後は、別の系列・subrun にも進まない (`result.aborted`)。
     `days` (`YYYY-MM-DD`) があれば日を指定した照合で、`symbol` はその銘柄だけに絞る。
@@ -383,7 +384,7 @@ def run_sync(conn, settings, *, now: datetime, no_bars: NoBarsList = EMPTY_NO_BA
                  lookback=lookback, base_url=base_url, now=now, boundary=boundary,
                  limit=limit, gate=gate, tail_k=tail_k, run_id=run_id, no_bars=no_bars,
                  is_open=is_open, primary=primary, references=references, targets=targets,
-                 sleep=sleep, result=result, run_kw=run_kw or {}, day_mode=day_list is not None)
+                 sleep=sleep, monotonic=monotonic, begun=monotonic(), result=result, run_kw=run_kw or {}, day_mode=day_list is not None)
     state.open_run(owner)
     try:
         if day_list is not None:
@@ -419,6 +420,10 @@ class _Run:
         self._changed_primary_days: dict[str, set[date]] = {}
         self._reference_cache: dict[str, dict[date, tuple[int, int | None]]] = {}
         self._dirty_references: set[str] = set()
+
+    def wall(self) -> datetime:
+        """今の時刻。範囲の計画に使う固定の `now` に、始めてからの経過を足す。"""
+        return self.now + timedelta(seconds=self.monotonic() - self.begun)
 
     # -- 記録 --
     def _write(self, work) -> bool:
@@ -458,12 +463,7 @@ class _Run:
 
     # -- 取得 1 操作 --
     def _existing_before(self, symbol: str, anchor: datetime) -> list[datetime]:
-        try:
-            lo = plan.retreat_open(anchor, plan.TAIL_MAX_OPEN + plan.TAIL_BASE_OPEN,
-                                   is_open=self.is_open)
-        except plan.PlanError:
-            return []
-        return present_times(self.conn, self.dataset, symbol, lo, anchor)
+        return present_times(self.conn, self.dataset, symbol, anchor - plan.TAIL_MAX_BACK, anchor)
 
     def _load_resume(self, symbol: str, op_key: str):
         """有効な再開点 (元の範囲・固定尾・確定 prefix) を返す。B が追い越した再開点は捨てる。"""
@@ -514,6 +514,10 @@ class _Run:
             if tail.ok:
                 request_start = tail.tail.start
                 windows = plan.request_count([(request_start, end)], is_open=self.is_open)
+                if operation == "recent" and window_cap is not None:
+                    base = plan.retreat_open(start, plan.TAIL_BASE_OPEN, is_open=self.is_open)
+                    window_cap += windows - plan.request_count([(base, end)],
+                                                               is_open=self.is_open)
         if tail.ok and window_cap is not None and cap_used + windows > window_cap:
             tail = plan.TailResult(None, REASON_REQUEST_BUDGET)
         series_id = self._start_series(op)
@@ -589,7 +593,7 @@ class _Run:
             holder["id"] = store.insert_series(
                 c, run_id=self.run_id, op_seq=op.op_seq, operation=op.operation,
                 symbol=op.symbol, range_kind=op.range_kind, range_start=op.start,
-                range_end=op.end, day_utc=op.day, started_at=self.now)
+                range_end=op.end, day_utc=op.day, started_at=self.wall())
         if self._write(work):
             return holder["id"]
         op.recorded = False
@@ -619,7 +623,7 @@ class _Run:
 
         def work(c):
             store.finish_series(
-                c, series_id, status=status, finished_at=self.now, inserted=op.inserted,
+                c, series_id, status=status, finished_at=self.wall(), inserted=op.inserted,
                 unchanged=op.unchanged, conflicted_new=op.conflicted_new,
                 conflicted_known=op.conflicted_known, error_code=op.reason,
                 last_committed_bar_time=getattr(outcome, "last_committed_bar_time", None),
@@ -961,7 +965,7 @@ class _Run:
 
         def work(c):
             store.finish_run(
-                c, self.run_id, status=name, rc=rc, finished_at=self.now,
+                c, self.run_id, status=name, rc=rc, finished_at=self.wall(),
                 series_total=len(result.ops),
                 series_failed=sum(o.status in ("partial", "failed") for o in result.ops),
                 inserted=result.inserted, unchanged=result.unchanged,
@@ -981,7 +985,7 @@ class _Run:
         """例外で中断するとき、run を running のまま残さない (次回 owner 回収でも拾える)。"""
         def work(c):
             store.finish_run(c, self.run_id, status="interrupted", rc=RC_FAILURE,
-                             finished_at=self.now, requests=self.gate.count)
+                             finished_at=self.wall(), requests=self.gate.count)
         self._write(work)
 
 

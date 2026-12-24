@@ -19,10 +19,10 @@ _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
 _SEARCH_MAX = timedelta(days=21)
 
-#: 検査尾の基本の長さと、探索・取得幅の上限 (開場時間)、native 格子数の上限
+#: 検査尾の基本の長さ (開場時間) と、既存の足を探して遡る上限 (暦の長さ)。暦は銘柄ごとの短縮取引・
+#: 休止を知らないので、上限は開場時間で数えない。週末と祝日が続いても届く長さにする
 TAIL_BASE_OPEN = timedelta(hours=2)
-TAIL_MAX_OPEN = timedelta(hours=3)
-TAIL_MAX_GRID = 180
+TAIL_MAX_BACK = timedelta(days=5)
 #: 確定 prefix が 1 回に進む開場時間と、追いつける遅れの上限 (これを超えたら停止中の手動へ)
 PREFIX_OPEN = timedelta(hours=2)
 BACKLOG_MAX_OPEN = timedelta(hours=24)
@@ -30,7 +30,7 @@ BACKLOG_MAX_OPEN = timedelta(hours=24)
 REASON_UNINITIALIZED = "cursor_uninitialized"
 REASON_BACKLOG = "recent_backlog_offline_required"
 REASON_INSPECTION = "inspection_insufficient"
-REASON_TAIL_LIMIT = "tail_exceeds_limit"
+REASON_TAIL_LIMIT = "tail_exceeds_limit"    # 以前の記録にだけ残る理由
 
 
 class PlanError(ValueError):
@@ -173,13 +173,13 @@ def select_tail(existing_times: Iterable[datetime], anchor: datetime, *,
     """検査尾を、取得の前に、既存の key だけから選ぶ。
 
     anchor の直前 2 開場時間を基本尾とし、そこに K 本 (K = ceil(2h / w)) の既存 key が
-    なければ、より古い既存 key を近い順に足して K 本を覆う連続区間を固定する。区間の長さは
-    最大 3 開場時間・最大 180 格子。K 本を揃えられない、または上限を超えるときは尾を作らない
-    (検査量を緩めない)。結果を見た拡張はしない。
+    なければ、より古い既存 key を近い順に足して K 本を覆う連続区間を固定する。遡るのは
+    `TAIL_MAX_BACK` まで。K 本を揃えられないときは尾を作らない (検査量を緩めない)。
+    結果を見た拡張はしない。
     """
     need = inspection_tail_bars(int(width.total_seconds()))
     valid = sorted({t for t in existing_times
-                    if t < anchor and (boundary is None or t >= boundary)
+                    if anchor - TAIL_MAX_BACK <= t < anchor and (boundary is None or t >= boundary)
                     and is_open(t) and t.date() not in excluded_dates
                     and (t - _EPOCH) % width == timedelta(0)})
     try:
@@ -199,9 +199,6 @@ def select_tail(existing_times: Iterable[datetime], anchor: datetime, *,
         keys = len(inside)
     slots = open_slots(start, anchor, width=width, is_open=is_open,
                        excluded_dates=excluded_dates)
-    if (open_duration(start, anchor, is_open=is_open) > TAIL_MAX_OPEN
-            or len(slots) > TAIL_MAX_GRID):
-        return TailResult(None, REASON_TAIL_LIMIT)
     return TailResult(Tail(start, anchor, keys, len(slots)))
 
 

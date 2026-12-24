@@ -38,6 +38,64 @@ def test_window_count_of_the_normal_tail_by_the_hour_of_e(days, hour, expected_e
     assert _windows(end, days, base_hours=2) <= days + hs.RECENT_EXTRA_WINDOWS
 
 
+def test_a_day_after_a_short_session_is_checked_against_the_bars_before_it(tmp_path):
+    """直前の 1 日半に取得元にも足が無くても、その前の足で照合して進む。"""
+    now = dt(2026, 11, 11, 12, 0, 7)
+    conn, settings, limit = _fixture_at_e(tmp_path, now)
+    start = plan.lookback_start(limit, 2, dt(2020, 1, 1))
+    quiet = (dt(2026, 11, 5, 18), start)
+
+    def closed(t):
+        return quiet[0] <= t < quiet[1]
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= ? AND bar_time < ?",
+                 tuple(t.isoformat() for t in quiet))
+    conn.commit()
+    result = _run(conn, settings, FakeBridge(drop=lambda _s, t: closed(t)), now=now)
+    recent = next(o for o in result.ops if o.operation == "recent")
+    assert (recent.status, recent.reason) == ("ok", None)
+    assert recent.outcome.n_overlap >= 8
+    assert recent.windows > 2 + hs.RECENT_EXTRA_WINDOWS    # 延びた尾の分は上限に足す
+    assert result.cursors[SYMBOL] == limit.isoformat()
+
+
+def test_a_long_tail_does_not_let_a_too_long_range_through(tmp_path, monkeypatch):
+    now = dt(2026, 11, 11, 1, 0, 7)
+    conn, settings, limit = _fixture_at_e(tmp_path, now)
+    start = limit - timedelta(days=5)
+    monkeypatch.setattr(plan, "lookback_start", lambda lim, d, b: start)
+    conn.execute("DELETE FROM ohlcv_history WHERE bar_time >= ? AND bar_time < ?",
+                 ((start - timedelta(days=2)).isoformat(), start.isoformat()))
+    conn.commit()
+    result = _run(conn, settings, FakeBridge(), now=now)
+    recent = next(o for o in result.ops if o.operation == "recent")
+    assert (recent.status, recent.reason, recent.requests) == ("deferred", "request_budget", 0)
+
+
+def test_bars_missing_only_at_the_source_still_defer(tmp_path):
+    """手元にある足を取得元が返さなければ、休場とはみなさず保留にする。"""
+    now = dt(2026, 11, 11, 12, 0, 7)
+    conn, settings, limit = _fixture_at_e(tmp_path, now)
+    result = _run(conn, settings, FakeBridge(drop=lambda _s, t: t < limit - WIDTH), now=now)
+    recent = next(o for o in result.ops if o.operation == "recent")
+    assert (recent.status, recent.reason) == ("deferred", "inspection_insufficient")
+    assert result.inserted == 0 and result.cursors[SYMBOL] is None
+
+
+def test_the_record_keeps_when_the_run_really_ended(tmp_path):
+    now = dt(2026, 11, 11, 12, 0, 7)
+    conn, settings, _ = _fixture_at_e(tmp_path, now)
+    result = _run(conn, settings, FakeBridge(), now=now)
+    spent = timedelta(seconds=result.clock.now)
+    assert spent > timedelta(0)
+    run = conn.execute("SELECT started_at, finished_at FROM history_sync_runs").fetchone()
+    assert (datetime.fromisoformat(run["started_at"]),
+            datetime.fromisoformat(run["finished_at"])) == (now, now + spent)
+    series = conn.execute("SELECT started_at, finished_at FROM history_sync_series "
+                          "WHERE operation='recent'").fetchone()
+    assert now <= datetime.fromisoformat(series["started_at"]) < datetime.fromisoformat(
+        series["finished_at"]) <= now + spent
+
+
 def test_a_three_hour_extended_tail_still_fits_in_d_plus_two():
     end = dt(2026, 11, 12, 1)
     start = plan.lookback_start(end, 7, dt(2020, 1, 1))

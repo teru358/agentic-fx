@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -756,32 +757,136 @@ def test_closing_retried_and_blocks_gate_until_resolved(tmp_path):
     assert not has_unresolved_unknown(env.conn)
 
 
-def test_closing_retry_db_failure_is_not_swallowed(tmp_path):
-    """レビュー修正 2 の項目 3: broker.close 成功後の DB 確定処理
-    (compute_pnl/transitions.transition) が失敗した場合、quote 障害と
-    同じように黙って握りつぶしてはいけない (broker 側は既に閉じているかも
-    しれず、不整合を検知できなくなるため)。"""
-    from agentic_fx.core import scheduler as scheduler_mod
-
+def _closing_and_a_position_at_its_stop(tmp_path):
+    """決済の途中の注文 1 件と、次の足で SL に達する別の建玉 1 件。"""
     env = Env(tmp_path)
-    orders.insert(env.conn, pair="USDJPY", direction="long",
-                 entry_type="limit", horizon="day",
-                 status="close_unknown", now=WED, quantity=0.1,
-                 requested_price=148.2, stop_loss=147.8, avg_fill_price=148.2)
+    closing = orders.insert(env.conn, pair="USDJPY", direction="long",
+                            entry_type="limit", horizon="day",
+                            status="close_unknown", now=WED, quantity=0.1,
+                            requested_price=148.2, stop_loss=147.8, avg_fill_price=148.2)
+    held = orders.insert(env.conn, pair="EURUSD", direction="long",
+                         entry_type="market", horizon="swing", status="open",
+                         now=WED, quantity=0.1, avg_fill_price=1.1000,
+                         stop_loss=1.0960, take_profit=1.1120)
+    env.bars["EURUSD"] = Bar("EURUSD", "1m", WED + timedelta(minutes=1),
+                             1.0950, 1.0955, 1.0900, 1.0905, 100)
+    env.sent = []
+    env.sched.executor._notify = env.sent.append
+    env.closes = []
+    broker_close = env.executor.broker.close
 
-    orig_transition = scheduler_mod.transitions.transition
+    def close(row, price, reason):
+        env.closes.append((row["id"], reason))
+        return broker_close(row, price, reason)
+    env.executor.broker.close = close
+    return env, closing, held
 
-    def flaky_transition(conn, order_id, to, now, **fields):
-        if to.value == "closed":
-            raise RuntimeError("db write failed")
-        return orig_transition(conn, order_id, to, now, **fields)
 
-    scheduler_mod.transitions.transition = flaky_transition
-    try:
-        with pytest.raises(RuntimeError, match="db write failed"):
-            env.sched.tick(WED)
-    finally:
-        scheduler_mod.transitions.transition = orig_transition
+def _fail_transition(monkeypatch, *, to, only=None, exc=RuntimeError("db write failed")):
+    from agentic_fx.core import transitions
+    real = transitions.transition
+
+    def flaky(conn, order_id, target, now, **fields):
+        if target.value in to and (only is None or order_id == only):
+            raise exc
+        return real(conn, order_id, target, now, **fields)
+    monkeypatch.setattr(transitions, "transition", flaky)
+
+
+def test_closing_retry_db_failure_is_reported_and_the_other_position_is_protected(
+        tmp_path, monkeypatch):
+    """broker の決済の後に DB の確定が失敗しても黙って進めない。記録と通知を出し、注文を残し、
+    新規を止めたまま、他の建玉の保護を続ける。"""
+    env, closing, held = _closing_and_a_position_at_its_stop(tmp_path)
+    with monkeypatch.context() as m:
+        _fail_transition(m, to={"closed"}, only=closing)
+        env.sched.tick(WED + timedelta(minutes=1))
+        assert orders.get(env.conn, closing)["status"] == "close_unknown"
+        assert has_unresolved_unknown(env.conn)
+        row = orders.get(env.conn, held)
+        assert (row["status"], row["close_reason"]) == ("closed", "sl")
+    log = (tmp_path / "a.log").read_text(encoding="utf-8")
+    assert log.count("close_retry_failed") == 1 and "db write failed" in log
+    assert any(f"#{closing}" in text for text in env.sent)
+    env.sched.tick(WED + timedelta(minutes=2))
+    assert orders.get(env.conn, closing)["status"] == "closed"
+    assert not has_unresolved_unknown(env.conn)
+
+
+def test_a_close_that_was_sent_is_not_sent_again_before_it_is_reconciled(
+        tmp_path, monkeypatch):
+    """結果不明への遷移も書けないときは、次の tick で送信より先にその遷移を試す。"""
+    env, closing, held = _closing_and_a_position_at_its_stop(tmp_path)
+
+    def sent():
+        return [i for i, _ in env.closes].count(closing)
+    with monkeypatch.context() as m:
+        _fail_transition(m, to={"closed", "close_unknown"}, only=closing)
+        env.sched.tick(WED + timedelta(minutes=1))
+        assert orders.get(env.conn, held)["status"] == "closed"
+        env.sched.tick(WED + timedelta(minutes=2))
+        assert orders.get(env.conn, closing)["status"] == "closing" and sent() == 1
+    env.sched.tick(WED + timedelta(minutes=3))
+    assert orders.get(env.conn, closing)["status"] == "close_unknown" and sent() == 1
+    env.sched.tick(WED + timedelta(minutes=4))
+    assert orders.get(env.conn, closing)["status"] == "closed" and sent() == 2
+
+
+def test_an_unknown_state_that_cannot_be_written_after_a_broker_error_does_not_stop_protection(
+        tmp_path, monkeypatch):
+    env, closing, held = _closing_and_a_position_at_its_stop(tmp_path)
+    broker_close = env.executor.broker.close
+
+    def close(row, price, reason):
+        if row["id"] == closing:
+            raise RuntimeError(LEAKY)
+        return broker_close(row, price, reason)
+    env.executor.broker.close = close
+    _fail_transition(monkeypatch, to={"close_unknown"}, only=closing)
+    env.sched.tick(WED + timedelta(minutes=1))
+    assert orders.get(env.conn, held)["status"] == "closed"
+    _assert_no_url((tmp_path / "a.log").read_text(encoding="utf-8"))
+
+
+def test_a_close_already_committed_is_left_closed_when_its_record_fails(tmp_path):
+    env, closing, held = _closing_and_a_position_at_its_stop(tmp_path)
+    write = env.executor.activity.write
+
+    def broken(category, event, *args, **kwargs):
+        if event == "order_closed" and kwargs.get("ref_id") == str(closing):
+            raise OSError("disk")
+        return write(category, event, *args, **kwargs)
+    env.executor.activity.write = broken
+    env.sched.tick(WED + timedelta(minutes=1))
+    assert orders.get(env.conn, closing)["status"] == "closed"
+    assert orders.get(env.conn, held)["status"] == "closed"
+
+
+def test_a_half_written_close_is_rolled_back_before_the_connection_is_used_again(
+        tmp_path, monkeypatch):
+    from agentic_fx.core import transitions
+    env, closing, held = _closing_and_a_position_at_its_stop(tmp_path)
+    real = transitions.transition
+
+    def half(conn, order_id, target, now, **fields):
+        if order_id == closing and target.value == "closed":
+            conn.execute("UPDATE orders SET close_price=999 WHERE id=?", (order_id,))
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, order_id, target, now, **fields)
+    monkeypatch.setattr(transitions, "transition", half)
+    env.sched.tick(WED + timedelta(minutes=1))
+    row = orders.get(env.conn, closing)
+    assert row["status"] == "close_unknown" and row["close_price"] != 999
+    assert orders.get(env.conn, held)["status"] == "closed"
+
+
+def test_a_repeated_close_failure_is_not_reported_every_tick(tmp_path, monkeypatch):
+    env, closing, _ = _closing_and_a_position_at_its_stop(tmp_path)
+    _fail_transition(monkeypatch, to={"closed"}, only=closing)
+    for minute in range(1, 11):
+        env.sched.tick(WED + timedelta(minutes=minute))
+    log = (tmp_path / "a.log").read_text(encoding="utf-8")
+    assert 1 < log.count("close_retry_failed") < 6
 
 
 def test_a_bar_that_began_before_the_order_never_fills_it(tmp_path):
@@ -1247,18 +1352,53 @@ def test_mark_to_market_unexpected_exception_does_not_stop_tick(tmp_path):
     _assert_no_url(log)                              # C-I3: URL を載せない
 
 
-def test_snapshot_out_of_order_still_skips_whole_tick(tmp_path):
-    """確立済みの裁定 (レビュー修正 3) は変えない — `record_snapshot` の
-    ValueError は「時計異常」であり、バー鮮度判定ごと信用できないので
-    tick 全体を安全側にスキップする。C-I2 の広い except がこれを
-    飲み込んで tick 継続に変わっていないことを固定する。"""
+def _held_at_stop(env, bar_at):
+    held = orders.insert(env.conn, pair="EURUSD", direction="long",
+                         entry_type="market", horizon="swing", status="open",
+                         now=WED - timedelta(minutes=30), quantity=0.1,
+                         avg_fill_price=1.1000, stop_loss=1.0960, take_profit=1.1120)
+    env.bars["EURUSD"] = Bar("EURUSD", "1m", bar_at, 1.0950, 1.0955, 1.0900, 1.0905, 100)
+    return held
+
+
+@pytest.mark.parametrize("back", [timedelta(seconds=1), timedelta(minutes=5)])
+def test_a_clock_that_went_back_keeps_protecting_and_skips_the_rest(tmp_path, back):
     env = Env(tmp_path)
-    env.sched.tick(WED - timedelta(minutes=1))  # 基準 snapshot より過去
-    assert env.trade_calls == 0                 # tick 全体がスキップされる
+    now = WED - back
+    waiting = env.place_limit()
+    held = _held_at_stop(env, now - timedelta(minutes=2))
+    before = env.conn.execute("SELECT COUNT(*) FROM account_snapshots").fetchone()[0]
+    env.sched.tick(now)
+    row = orders.get(env.conn, held)
+    assert (row["status"], row["close_reason"]) == ("closed", "sl")
+    assert orders.get(env.conn, waiting)["status"] == "pending_fill"
+    assert env.trade_calls == 0
+    assert env.conn.execute(
+        "SELECT COUNT(*) FROM account_snapshots").fetchone()[0] == before
     log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
-    assert "snapshot_out_of_order" in log
-    assert "mark_to_market_error" not in log    # 広い except の側ではない
-    assert "SnapshotOutOfOrder" in log          # safe_error_text 経由 (型名付き)
+    assert "snapshot_out_of_order" in log and "SnapshotOutOfOrder" in log
+    assert "mark_to_market_error" not in log
+
+
+def test_a_clock_that_went_back_is_reported_once_at_each_end(tmp_path):
+    env = Env(tmp_path)
+    sent = env.sched.executor._notify = _Sent()
+    for minutes in (5, 4, 3):
+        env.sched.tick(WED - timedelta(minutes=minutes))
+    env.sched.tick(WED + timedelta(minutes=1))
+    env.sched.tick(WED + timedelta(minutes=2))
+    log = (env.tmp_path / "a.log").read_text(encoding="utf-8")
+    assert log.count("\tsnapshot_out_of_order\t") == 1
+    assert log.count("\tsnapshot_order_restored\t") == 1
+    assert [("時計" in text) for text in sent.texts] == [True, True]
+
+
+class _Sent:
+    def __init__(self):
+        self.texts = []
+
+    def __call__(self, text):
+        self.texts.append(text)
 
 
 def test_exit_monitoring_continues_when_one_orders_bar_lookup_raises(tmp_path):

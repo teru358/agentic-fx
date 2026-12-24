@@ -112,7 +112,6 @@ def test_one_missing_key_is_filled_by_the_nearest_older_existing_key(minutes, ne
     assert result.ok
     older = max(k for k in keys if k < dt(2026, 11, 11, 10))
     assert result.tail.start == older and result.tail.keys == need
-    assert result.tail.slots <= plan.TAIL_MAX_GRID
 
 
 def test_a_tail_that_cannot_reach_k_keys_is_refused_before_any_request():
@@ -123,16 +122,14 @@ def test_a_tail_that_cannot_reach_k_keys_is_refused_before_any_request():
     assert not plan.select_tail([], anchor, width=w).ok
 
 
-def test_the_tail_never_exceeds_three_open_hours_or_180_grid_slots():
-    w = timedelta(minutes=1)
-    anchor = dt(2026, 11, 11, 12)
-    keys = _keys(anchor, 40, w)                  # 直前 40 本しか無く、残りは遠い (3 時間超)
-    far = [anchor - timedelta(hours=5) - i * w for i in range(200)]
-    result = plan.select_tail(keys + far, anchor, width=w)
-    assert not result.ok and result.reason == plan.REASON_TAIL_LIMIT
-    near = [anchor - timedelta(minutes=170 + i) for i in range(30)]   # 170〜199 分前 (3h 弱の外)
-    r2 = plan.select_tail(keys + near, anchor, width=w)
-    assert not r2.ok
+def test_the_tail_reaches_over_a_short_session_to_the_nearest_existing_keys():
+    """木曜 18:00Z で取引が終わり、金曜も 23:00Z から 18:00Z までしか無い銘柄。"""
+    w = timedelta(minutes=5)
+    anchor = dt(2026, 11, 28)
+    keys = [t for t in (dt(2026, 11, 26, 23) + i * w for i in range(12 * 19))]
+    result = plan.select_tail(keys, anchor, width=w)
+    assert result.ok and result.tail.keys == 24
+    assert result.tail.start == keys[-24] == dt(2026, 11, 27, 16)
 
 
 def test_tail_keys_outside_the_calendar_or_excluded_dates_or_before_b_are_ignored():
@@ -198,16 +195,15 @@ def test_a_three_open_hour_lag_catches_up_with_two_open_hour_prefixes_in_consecu
     assert steps == 2                                          # 3 時間の遅れは 2 回の 2 時間 prefix で追いつく
 
 
-def test_the_tail_limits_are_pinned_to_three_open_hours_and_180_grid_slots():
-    assert plan.TAIL_MAX_OPEN == 3 * H and plan.TAIL_MAX_GRID == 180
+def test_the_tail_reaches_back_five_calendar_days_and_no_further():
+    assert plan.TAIL_MAX_BACK == timedelta(days=5)
     assert plan.TAIL_BASE_OPEN == 2 * H and plan.PREFIX_OPEN == 2 * H
     assert plan.BACKLOG_MAX_OPEN == 24 * H
     w = timedelta(minutes=1)
     anchor = dt(2026, 11, 11, 12)
-    exactly = [anchor - timedelta(minutes=m) for m in range(1, 121)] + [anchor - 3 * H]
+    exactly = [anchor - timedelta(minutes=m) for m in range(1, 120)] + [
+        anchor - timedelta(days=5)]
     ok = plan.select_tail(sorted(exactly), anchor, width=w)
-    assert ok.ok is True and ok.tail.slots <= plan.TAIL_MAX_GRID
-    # 1m で 3 開場時間ちょうどの尾は 180 格子で、それより長い尾は作らない
-    assert plan.open_duration(ok.tail.start, anchor) <= plan.TAIL_MAX_OPEN
-    over = [anchor - timedelta(minutes=m) for m in range(1, 120)] + [anchor - 3 * H - w]
-    assert plan.select_tail(sorted(over), anchor, width=w).reason == plan.REASON_TAIL_LIMIT
+    assert ok.ok and ok.tail.start == anchor - timedelta(days=5) and ok.tail.keys == 120
+    over = [*exactly[:-1], anchor - timedelta(days=5) - w]
+    assert plan.select_tail(sorted(over), anchor, width=w).reason == plan.REASON_INSPECTION

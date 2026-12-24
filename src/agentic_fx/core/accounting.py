@@ -146,12 +146,20 @@ def daily_start_equity(conn: sqlite3.Connection, now: datetime, *,
 
 
 SNAPSHOT_MAX_AGE_MIN = 10.0
+# 時計の細かな補正として許す、記録が今より先にある幅
+SNAPSHOT_MAX_AHEAD = timedelta(minutes=1)
+
+
+def is_ahead(ts: datetime, now: datetime) -> bool:
+    """記録時刻が今より `SNAPSHOT_MAX_AHEAD` を超えて先か (時計が戻った)。"""
+    return ts - now > SNAPSHOT_MAX_AHEAD
 
 
 def is_stale(ts: datetime, now: datetime, *,
              max_age_min: float = SNAPSHOT_MAX_AGE_MIN) -> bool:
-    """記録時刻から ``max_age_min`` 分を超えて経っていれば陳腐 (ちょうどは新鮮)。"""
-    return now - ts > timedelta(minutes=max_age_min)
+    """記録時刻から ``max_age_min`` 分を超えて経っているか、記録が今より 1 分を超えて先なら陳腐
+    (どちらもちょうどは新鮮)。"""
+    return now - ts > timedelta(minutes=max_age_min) or is_ahead(ts, now)
 
 
 def current_account(conn: sqlite3.Connection, now: datetime, *,

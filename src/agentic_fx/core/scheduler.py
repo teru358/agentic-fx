@@ -237,6 +237,9 @@ class Scheduler:
         # 無改変で動く)。"ready" 以外の間、新規判断 mission (cron/signal)・
         # signal maintenance・新規ペーパー約定を止める。
         self._failure_reports = FailureBackoff()
+        # 決済を broker に送ったが、結果をまだ DB に確定できていない注文
+        self._close_sent: set[int] = set()
+        self._clock_went_back = False
         self.state_fn = state_fn
         # core_lock の外 (signal maintenance) で読むための口。service が、scheduler の
         # 接続に触れない読み方へ差し替える。
@@ -369,11 +372,10 @@ class Scheduler:
             in_order = self._clock_in_order(now)
             if not open_now:
                 self.limit_fill_hold_reason = None
-                # 到着済みの足による既存建玉の保護は、閉場中も行う
-                if in_order:
-                    self._protect_held(now)
-                    if not self.settle_residual(now):
-                        return pending
+                # 到着済みの足による既存建玉の保護は、閉場中も、時計が戻っている間も行う
+                self._protect_held(now)
+                if not self.settle_residual(now):
+                    return pending
                 # state_fn() が "ready" のときだけ cursor を最新確定足まで
                 # 進める。degraded 中に閉場を迎えた場合、gate でまだ未
                 # submit の判断足まで cursor を進めてしまうと、resume 後
@@ -386,9 +388,11 @@ class Scheduler:
                 return pending
             self._observe_closed_bar_availability(now)
 
-            # 時計が最新の snapshot より前へ戻っている間は、どの時刻の判定も信用できない
-            # ので、この tick は全体を見送る。
+            # 時計が最新の snapshot より前へ戻っている間は、今の時計で終わったと分かる足による
+            # 建玉の保護だけを行い、残りは見送る。
             if not in_order:
+                self._bars_unapplied = not self._protect_held(now)
+                self.settle_residual(now)
                 return pending
             self._recover_stranded(now)
             if not self.settle_residual(now):
@@ -1160,15 +1164,32 @@ class Scheduler:
         try:
             accounting.require_clock_in_order(self.conn, now)
         except accounting.SnapshotOutOfOrder as e:
-            text = safe_error_text(e)
-            self.activity.write(Category.SYSTEM, "snapshot_out_of_order", text)
-            _log.warning("tick skipped (clock regression?): %s", text)
             if self.paper_dd_health is not None:
                 self.paper_dd_health.note_skipped("snapshot_out_of_order")
+            if not self._clock_went_back:
+                self._clock_went_back = True
+                text = safe_error_text(e)
+                _log.warning("only protection runs (clock regression?): %s", text)
+                self._note_clock("snapshot_out_of_order", text,
+                                 "時計が口座の最新の記録より前へ戻った — 追いつくまで新規を止め、"
+                                 "建玉の保護だけを続ける")
             return False
         except Exception as e:  # noqa: BLE001 — 観測の失敗で保護を止めない
             _log.warning("clock order check failed: %s", safe_error_text(e))
+            return True
+        if self._clock_went_back:
+            self._clock_went_back = False
+            text = "時計が口座の最新の記録に追いついた — 通常の処理に戻る"
+            self._note_clock("snapshot_order_restored", text, text)
         return True
+
+    def _note_clock(self, event: str, detail: str, message: str) -> None:
+        """時計の逆行の始まりと終わりを残す。失敗しても保護を止めない。"""
+        self._note_health(event, detail)
+        try:
+            self.executor._notify(f"[agentic-fx] {message}")
+        except Exception as e:  # noqa: BLE001
+            _log.warning("%s notification failed: %s", event, safe_error_text(e))
 
     def _note_protection_behind(self) -> None:
         """未判定の足が残る tick。時価評価の記録を見送る。"""
@@ -1517,6 +1538,8 @@ class Scheduler:
         for row in orders.list_by_status(self.conn, S.CLOSING):
             self._retry_close(row, now)
             self._progress()
+            if self._residual():
+                return
 
     def _retry_price(self, row: dict) -> float:
         """決済の開始と同時に保存した価格。旧い記録に無ければ、いまの気配。"""
@@ -1527,36 +1550,69 @@ class Scheduler:
         return q.bid if row["direction"] == "long" else q.ask
 
     def _retry_close(self, row: dict, now: datetime) -> None:
-        """CLOSING の再試行。
+        """CLOSING の再試行。失敗は記録と通知に出し、他の注文と建玉の保護は続ける。
 
-        修正ラウンド 3 (Important 相当の設計不整合の修正): 例外の発生源で
-        扱いを変える必要がある。
-        - ``quote_fn`` の例外は **broker に触れる前** に起きる → 未実行が
-          確定しているので、状態を変えず次 tick 再試行してよい
-          (quote 障害と同じ扱い)。
-        - ``broker.close()`` の例外 (タイムアウト・接続断など) は
-          **broker 側では成功しているかもしれない** → 「まだ close
-          していない」とみなして黙って再試行するのは、Phase 3 の MT5 で
-          reconcile せず盲目的に再 close する二重クローズのリスクになる。
-          既存の `br2.status != "ok"` 分岐と同じ `S.CLOSE_UNKNOWN` に
-          遷移させ、次 tick の reconcile 経路 (`_resolve_unknowns`) に
-          乗せなければならない。
+        broker に送る前の失敗では CLOSING に残し、次の tick でもう一度送る。送った後の失敗は、
+        broker では閉じているかもしれないので送り直さず、CLOSE_UNKNOWN に進めて照合に任せる。
+        どちらの状態でも、片付くまで新規は止まる。
         """
+        failure = ("close_retry_failed", row["id"])
+        try:
+            if self._send_close(row, now):
+                self._failure_reports.recovered(failure)
+        except Exception as e:  # noqa: BLE001 — 他の注文と建玉の保護を止めない
+            text = safe_error_text(e)
+            # 接続に残った書きかけの始末を、次に使う前に行う
+            if self._attempt_clear_residual() and row["id"] in self._close_sent:
+                self._leave_close_to_reconcile(row, now)
+            if not self._failure_reports.due(failure, now, type(e).__name__):
+                return
+            _log.warning("close retry failed #%s: %s", row["id"], text)
+            try:
+                self.activity.write(Category.TRADE, "close_retry_failed",
+                                    f"#{row['id']} {row['pair']}: {text} — 新規を止めたまま"
+                                    "次 tick 再試行", ref_id=str(row["id"]))
+                self.executor._notify(
+                    f"[agentic-fx] 決済の再試行に失敗 #{row['id']} — 片付くまで新規を止める")
+            except Exception as report_err:  # noqa: BLE001
+                _log.warning("close retry report failed #%s: %s", row["id"],
+                             safe_error_text(report_err))
+
+    def _leave_close_to_reconcile(self, row: dict, now: datetime) -> None:
+        """送信済みの決済を結果不明に進める。書けなければ `_close_sent` に残し、次の tick で
+        送るより先にもう一度試す。"""
+        try:
+            fresh = orders.get(self.conn, row["id"])
+            if fresh is not None and fresh["status"] == S.CLOSING.value:
+                transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
+            self._close_sent.discard(row["id"])
+        except Exception as e:  # noqa: BLE001 — 保護を止めない
+            self._attempt_clear_residual()
+            _log.warning("close -> close_unknown failed #%s: %s", row["id"],
+                         safe_error_text(e))
+
+    def _send_close(self, row: dict, now: datetime) -> bool:
+        """決済を 1 回送って確定する。確定まで済めば True。"""
+        if row["id"] in self._close_sent:
+            self._leave_close_to_reconcile(row, now)
+            return False
         try:
             price = self._retry_price(row)
         except Exception as e:  # noqa: BLE001 — broker 未接触。次 tick 再試行
-            text = safe_error_text(e)   # codex C-I3
+            text = safe_error_text(e)
             self.activity.write(Category.TRADE, "close_retry_deferred",
                                 f"{row['pair']}: {text}", ref_id=str(row["id"]))
             _log.warning("close retry deferred (quote) #%s: %s", row["id"],
                          text)
-            return
+            return False
         fresh = orders.get(self.conn, row["id"])
+        self._close_sent.add(row["id"])
         try:
             br2 = self.executor.broker.close(fresh, price, "retry")
         except Exception as e:  # noqa: BLE001 — broker 側は成功済みかもしれない
-            text = safe_error_text(e)   # codex C-I3
+            text = safe_error_text(e)
             transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
+            self._close_sent.discard(row["id"])
             self.activity.write(Category.TRADE, "close_unknown",
                                 f"{row['pair']} — reconcile 待ち "
                                 f"(broker error: {text})", ref_id=str(row["id"]))
@@ -1564,18 +1620,20 @@ class Scheduler:
                 f"[agentic-fx] クローズ結果不明 #{row['id']}")
             _log.warning("close retry -> close_unknown (broker error) "
                         "#%s: %s", row["id"], text)
-            return
-        if br2.status == "ok":
-            # broker 側は成功済み — 以降の DB 確定処理の失敗は握りつぶさない
-            spec = self.executor.spec_fn(row["pair"])
-            # 設計書 §5: クローズはレート欠損でも妨げない
-            rate, degraded, degraded_reason = self.executor.resolve_close_rate(
-                spec.quote_currency, now)
-            self.executor._finish_close(
-                fresh, price, spec.contract_size, rate, degraded,
-                fresh["close_reason"] or "retry", now, degraded_reason)
-        else:
+            return False
+        if br2.status != "ok":
             transitions.transition(self.conn, row["id"], S.CLOSE_UNKNOWN, now)
+            self._close_sent.discard(row["id"])
+            return False
+        spec = self.executor.spec_fn(row["pair"])
+        # 設計書 §5: クローズはレート欠損でも妨げない
+        rate, degraded, degraded_reason = self.executor.resolve_close_rate(
+            spec.quote_currency, now)
+        self.executor._finish_close(
+            fresh, price, spec.contract_size, rate, degraded,
+            fresh["close_reason"] or "retry", now, degraded_reason)
+        self._close_sent.discard(row["id"])
+        return True
 
     def _expire_limit(self, row: dict, now: datetime) -> None:
         """期限を過ぎた指値 1 件を取り消す。例外は出さない。"""

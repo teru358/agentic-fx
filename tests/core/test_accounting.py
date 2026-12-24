@@ -242,3 +242,16 @@ def test_record_snapshot_in_order_hwm_chain_unchanged(tmp_path):
     r3 = record_snapshot(c, now=NOW + timedelta(hours=2), balance=100.0,
                          equity=105.0)
     assert [r1["hwm"], r2["hwm"], r3["hwm"]] == [100.0, 110.0, 110.0]
+
+
+@pytest.mark.parametrize("ahead, usable", [
+    (timedelta(seconds=60), True), (timedelta(seconds=60, microseconds=1), False),
+    (timedelta(hours=1), False), (timedelta(minutes=-10), True),
+    (timedelta(minutes=-10, microseconds=-1), False)])
+def test_an_account_recorded_more_than_a_minute_ahead_is_not_used(tmp_path, ahead, usable):
+    from agentic_fx.core.accounting import current_account, is_stale
+    c = connect(tmp_path / "t.db")
+    init_db(c)
+    record_snapshot(c, now=NOW + ahead, balance=100.0, equity=97.0)
+    assert (current_account(c, NOW) is not None) is usable
+    assert is_stale(NOW + ahead, NOW) is not usable

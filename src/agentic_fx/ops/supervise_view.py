@@ -120,9 +120,12 @@ def account_snapshot(conn: sqlite3.Connection, now: datetime) -> dict:
 def account_faults(snapshot: dict, now: datetime) -> list[dict]:
     if "reason" in snapshot:
         return [{"code": "account_snapshot_unreadable", "reason": snapshot["reason"]}]
+    recorded = _time(snapshot["recorded_at"])
+    if accounting.is_ahead(recorded, now):
+        return [{"code": "account_snapshot_future", "since": snapshot["recorded_at"]}]
     # 閉場中は記録を更新しないので古くて正常。開いた後は、開場している時間だけで古さを数える
     if (market_hours.is_market_open(now)
-            and market_hours.open_time_between(_time(snapshot["recorded_at"]), now)
+            and market_hours.open_time_between(recorded, now)
             > timedelta(minutes=accounting.SNAPSHOT_MAX_AGE_MIN)):
         return [{"code": "account_snapshot_stale", "since": snapshot["recorded_at"]}]
     return []

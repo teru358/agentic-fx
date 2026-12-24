@@ -48,6 +48,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 | `data_state_unknown`・`health_unknown` | 読めていない。少し置いて呼び直し、続くなら利用者に知らせる |
 | `kill_switch_latched`・`kill_switch_release_unfinished`・`kill_switch_state_unreadable` | 利用者に戻す。解除はしない |
 | `account_record_not_ok`・`account_snapshot_stale`・`account_snapshot_unreadable` | 口座の記録が確かでない。残高と DD を今の値として断定せず、利用者に知らせる。`account_snapshot_stale` は閉場中には出ない。開いた直後に出たら、閉場の前から止まっていた |
+| `account_snapshot_future` | 口座の記録が今の時計より先にある (時計が戻った)。追いつくまで新規は止まり、建玉の保護だけが続く。サーバーの時計を確かめるよう利用者に伝える |
 | `paper_dd_cumulative_cut_warning`・`paper_dd_cuts_unreadable` | 累積の損失を利用者に知らせる。取引は止まっていない |
 | `reference_unreadable`・`database_unreadable`・`status_unreadable` | 読めていない。少し置いて呼び直し、続くなら利用者に知らせる |
 | `failure_latched_since_start` | 起動してから一度は失敗があった。`anomalies` で何かを確かめて示す |

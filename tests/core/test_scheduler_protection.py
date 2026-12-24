@@ -153,12 +153,16 @@ def test_bars_that_arrived_are_judged_while_the_market_is_closed(w):
     assert w.row(oid)["close_reason"] == "sl"
 
 
-def test_a_tick_whose_clock_went_back_judges_nothing(w):
+def test_a_clock_that_went_back_still_judges_the_bars_it_can_tell_are_finished(w):
     w.tick(T + 5 * M)
     oid = w.held()
-    w.add(T, 147.0)
+    w.add(T, 148.2, 147.9)
+    w.add(T + 4 * M, 147.0)
     w.tick(T + 4 * M)                                   # 最新の口座記録より前
-    assert w.row(oid)["status"] == "open" and w.mark(oid) is None
+    assert w.row(oid)["status"] == "open"               # T + 4 の足は、この時計ではまだ途中
+    assert w.mark(oid)["applied_through"] == T + M
+    w.tick(T + 5 * M - timedelta(seconds=1))
+    assert w.row(oid)["status"] == "open"
     w.tick(T + 6 * M)
     assert w.row(oid)["close_reason"] == "sl"
 
