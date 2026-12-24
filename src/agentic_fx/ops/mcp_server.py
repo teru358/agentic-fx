@@ -433,6 +433,11 @@ class _Lines:
         self._buffer = bytearray()
         self._discarding = self._eof = False
 
+    @property
+    def pending(self) -> bool:
+        """行になっていない受信の残りがあるか。"""
+        return bool(self._buffer) or self._discarding
+
     def next(self, timeout: float | None) -> tuple[str, bytes]:
         """("line"・"too_large"・"eof"・"timeout", 行)。``timeout`` が 0 なら今読める分だけ。"""
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -565,18 +570,21 @@ class _Session:
             if reply is not None:
                 if time.monotonic() >= deadline:
                     return "timeout", None
+                # 外枠が壊れた応答は、答えとして読まない
+                if reply.get("jsonrpc") != "2.0" or ("result" in reply and "error" in reply):
+                    return "answer", None
                 return "answer", reply.get("result")
 
     def interrupted(self) -> bool:
-        """届いている行を読み切り、取消しか切断があったかを返す。"""
+        """届いている行を読み、取消しか切断があったか、読み切れない入力が残るかを返す。"""
         for _ in range(1000):
             state, line = self._lines.next(0)
             if state == "timeout":
-                break
+                return self._cancelled or self._closed or self._lines.pending
             self._during(state, line, None)
             if self._closed:
                 break
-        return self._cancelled or self._closed
+        return True
 
     def _during(self, state: str, line: bytes, question_id: str | None) -> dict | None:
         """確認の途中に届いた 1 件を処理する。出した質問への応答だけを返す。"""
