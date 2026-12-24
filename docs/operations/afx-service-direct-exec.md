@@ -21,7 +21,7 @@ afx ctl status
 
 `afx init` は `afx.service` と一緒に `~/.config/systemd/user/afx-alert.service` を置きます。
 
-- 異常終了は `RestartMode=direct` で自動的に再起動し、途中では知らせません。再起動しない終了 (75・76・78) と、30 分に 20 回を超えて起動を繰り返して止まったときだけ、`OnFailure=` が Discord の webhook へ 1 行送ります。`systemctl --user stop` でも、後始末が時間内に終われば送りません。停止の待ちが時間切れになると、手で止めた場合や `systemctl --user restart` の場合にも 1 行送ります。
+- 異常終了は `RestartMode=direct` で自動的に再起動し、途中では知らせません。再起動しない終了 (75・76・78) と、30 分に 20 回を超えて起動を繰り返して止まったときだけ、`OnFailure=` が Discord の webhook へ 1 行送ります。`systemctl --user stop` でも、後始末が時間内に終われば送りません。停止の待ちが時間切れになると、手で止めた場合にも 1 行送ります。`systemctl --user restart` でも同じで、afx はそのまま起動します。
 - 送り先は daemon の通知と同じで、`config/settings.yaml` の `discord.enabled` と `DISCORD_WEBHOOK_URL` (環境変数、無ければ `.env`) です。結果は `journalctl --user -u afx-alert` に固定語 (`sent` / `send_failed` / `webhook_disabled` / `webhook_not_set` / `config_unreadable`) で残ります。
 - scheduler の処理が 10 分以上進まないと、daemon は自分で異常終了して再起動します。異常終了の後の起動では「異常終了の後に再開しました」と通知します (1 時間に 1 回まで)。停止要求 (signal・対話の終了) で止まって致命的エラーが無ければ、停止が時間切れでも通知しません。
 - 起動の回数が上限に達した後に手で起動するには、先に `systemctl --user reset-failed afx` を実行します。

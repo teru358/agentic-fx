@@ -17,8 +17,8 @@ from pathlib import Path
 #: 知らせの本文の共通部分
 ALERT_ASK_TEXT = "ハーネスで「afx の状態を見て」と頼んでください"
 # 手で止めて後始末が時間内に終わらなかったときにも走るので、その場合も読める文にする
-MESSAGE = ("[agentic-fx] afx が失敗として停止しました (手で止めた場合は、後始末が時間内に"
-           f"終わっていません)。自動では再起動しません。{ALERT_ASK_TEXT}")
+MESSAGE = ("[agentic-fx] afx が失敗として停止しました (手で止めた・再起動した場合は、後始末が"
+           f"時間内に終わっていません)。自分で起動していなければ止まったままです。{ALERT_ASK_TEXT}")
 
 _TIMEOUT_SEC = 10.0
 _ATTEMPTS = 3

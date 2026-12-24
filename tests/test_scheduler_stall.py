@@ -111,12 +111,11 @@ def test_deadline_is_armed_before_the_record_and_its_failure_does_not_block_the_
     assert order == ["arm", "record"]
 
 
-def _settings(sandbox=10.0, hook=30.0, ingest=10.0, rpc=15.0, name_lock=2.0, reconcile=30.0):
+def _settings(sandbox=10.0, hook=30.0, ingest=10.0, rpc=15.0, name_lock=2.0):
     return SimpleNamespace(
         plugin=SimpleNamespace(sandbox_timeout_sec=sandbox),
         worker=SimpleNamespace(data_hook_timeout_sec=hook, rpc_timeout_sec=rpc,
-                               plugin_lock_timeout_sec=name_lock,
-                               reconcile_lock_timeout_sec=reconcile),
+                               plugin_lock_timeout_sec=name_lock),
         datafeed=SimpleNamespace(ingest_budget_sec=ingest))
 
 
@@ -127,7 +126,6 @@ def test_stall_limit_is_ten_minutes_and_grows_with_the_configured_stage_limits()
     assert _scheduler_stall_limit_sec(_settings(ingest=500)) == 1060
     assert _scheduler_stall_limit_sec(_settings(rpc=400)) == 980
     assert _scheduler_stall_limit_sec(_settings(name_lock=500)) == 710
-    assert _scheduler_stall_limit_sec(_settings(reconcile=400)) == 980
 
 
 # ---- 進みの記録の場所 ------------------------------------------------

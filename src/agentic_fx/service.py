@@ -2908,10 +2908,9 @@ def _scheduler_stall_limit_sec(settings) -> float:
     plugin = (180.0 + 3 * settings.plugin.sandbox_timeout_sec
               + worker.plugin_lock_timeout_sec)
     network = 2 * (worker.data_hook_timeout_sec + settings.datafeed.ingest_budget_sec)
-    # RAG の lock 待ち (記事の保存の束・掃除) と、期限切れ承認の処理の name lock
+    # RAG の lock 待ち (記事の保存の束・掃除)
     rag = 180.0 + 2 * worker.rpc_timeout_sec
-    approvals = 180.0 + 2 * worker.reconcile_lock_timeout_sec
-    return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network, rag, approvals)
+    return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network, rag)
 
 
 def _arm_stall_exit() -> None:
