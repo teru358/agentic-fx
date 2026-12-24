@@ -54,7 +54,7 @@ CONFIG_PATH = ("$XDG_CONFIG_HOME/agentic-fx/ops/web/config/ops.toml "
                "(XDG_CONFIG_HOME が無ければ ~/.config/agentic-fx/ops/web/config/ops.toml)")
 WRITE_REMOVED_GUIDANCE = (f"web の書込みは廃止した。{CONFIG_PATH} の write の行を消し、afx を止めて、閲覧用の鍵 "
                           "(ops-web) を afx keys enroll / rotate ops-web で確かめ、書込み用の鍵を "
-                          "afx keys revoke ops-web-write で失効させる")
+                          "登録済みなら afx keys revoke ops-web-write で失効させる")
 
 
 class UnsafeConfigError(OSError):

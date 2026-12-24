@@ -618,6 +618,10 @@ def run_keys_command(root: Path, action: str, principal: str | None = None) -> i
             print(f"afx keys: {principal} は廃止した鍵です (principal_retired)。失効 "
                   f"(`afx keys revoke {principal}`) だけできます", file=sys.stderr)
             return 1
+        if err.code == "not_enrolled" and principal in RETIRED_PRINCIPALS:
+            print(f"afx keys: {principal} は未登録です (not_enrolled)。廃止した鍵なので、"
+                  "することはありません", file=sys.stderr)
+            return 1
         if err.code == "not_enrolled":
             print(f"afx keys: {principal} は未登録です (not_enrolled)。"
                   f"先に `afx keys enroll {principal}` を実行してください", file=sys.stderr)

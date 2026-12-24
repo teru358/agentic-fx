@@ -27,7 +27,7 @@ REASON_CONFIG_INVALID = "config_invalid"
 REASON_WRITE_REMOVED = "write_removed"
 WRITE_REMOVED_GUIDANCE = ("web の書込みは廃止した。web の ops.toml の write の行を消し、afx を止めて、閲覧用の鍵 "
                           "(ops-web) を afx keys enroll / rotate ops-web で確かめ、書込み用の鍵を "
-                          "afx keys revoke ops-web-write で失効させる")
+                          "登録済みなら afx keys revoke ops-web-write で失効させる")
 
 _COMMON_KEYS = ("instance_root", "key_dir")
 _FEATURE_KEYS = MappingProxyType({

@@ -102,6 +102,13 @@ def test_the_keys_command_says_only_revoke_is_left(ops_env, monkeypatch, capsys,
     assert "principal_retired" in err and "afx keys revoke ops-web-write" in err
 
 
+def test_revoking_an_unenrolled_retired_key_does_not_suggest_enrolling(ops_env, capsys):
+    _key_dir(ops_env)
+    assert keys.run_keys_command(ops_env.root, "revoke", "ops-web-write") == 1
+    err = capsys.readouterr().err
+    assert "not_enrolled" in err and "することはありません" in err and "enroll ops-web-write" not in err
+
+
 def test_a_revoked_key_leaves_a_key_list_the_api_opens_with(ops_env, monkeypatch):
     from ._api import make_api
     directory = _key_dir(ops_env)
