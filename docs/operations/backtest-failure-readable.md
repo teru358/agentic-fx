@@ -83,6 +83,8 @@ live では起動前の `backtest_failed` に当たるものも `plugin_error` �
 0.05 秒は、CPU 上限で止まった worker の CPU 観測値が上限を最大 26 ms 下回る実測に基づく余裕。
 閾値すれすれで外部 kill が重なった場合は誤判定しうるので、activity と技術ログには CPU と signal を併記してあり、人間が再判定できる。
 
+`backtest_cpu` の `cpu_sec` は全 worker の合計なので、この 3 条件は技術ログの最後の worker の `plugin_worker_diagnostic` の行 (`cpu_sec` / `returncode` / `signal`) で見直す。
+
 **worker の作り直しと 2 つの上限** (改善 backtest・提出と承認の評価・`afx backtest run --plugin` に共通):
 
 - 呼び出し 2,000 回ごとに worker を作り直す。`plugin.sandbox_session_cpu_sec` (既定 60 秒) は worker 1 つごとに掛かるので、既定では 1 回あたり平均 30 ms まで使える。plugin がモジュールの変数に貯めた状態は作り直しで消える。
@@ -137,7 +139,7 @@ live の signal 計算は maintenance tick ごとに新しい worker で行う�
 
 ## 8. 誤読しやすい点
 
-- **`signal` / `returncode`**: `returncode=-9` と `signal=9` は同じ `SIGKILL` で、CPU 上限とは限らない。worker を OS が止めた場合の判定は§3 の 3 条件。`result=cpu_limit` で `signal=null` は、再生の合計の上限に達した場合。`result=crashed` で `signal=9` なら、CPU が上限に届いていない (OOM・外部 kill の可能性)。`result=timeout` の `SIGKILL` は親が送ったもの。`returncode=0` / `signal=null` は正常終了。
+- **`signal` / `returncode`**: `returncode=-9` と `signal=9` は同じ `SIGKILL` で、CPU 上限とは限らない。worker を OS が止めた場合の判定は§3 の 3 条件。`result=cpu_limit` で `signal=null` は、再生の合計の上限に達した場合。`result=crashed` で `signal=9` なら、その worker の CPU は上限に届いていない (OOM・外部 kill の可能性。`backtest_cpu` の `cpu_sec` は合計なので、worker ごとの値は技術ログで見る)。`result=timeout` の `SIGKILL` は親が送ったもの。`returncode=0` / `signal=null` は正常終了。
 - **`workers`**: 評価 1 回で起動した worker の数。2 以上は作り直しがあったことを示し、異常ではない。
 - **`deps`**: その戦略が使う依存 (指標 plugin) の本数。依存が多いほど worker の CPU が増える。CPU の大小を比べるときは `deps` と pair・scope・足をそろえる。
 - **`scope`**: `in_sample` と `holdout` の評価は別の行になる。同じ mission で行が複数あるのは正常。

@@ -333,7 +333,7 @@ def test_replacing_workers_does_not_change_a_stateless_strategy_by_one_byte(
     monkeypatch.setattr(strategy_adapter, "_CALLS_PER_WORKER", 4)
     many, many_src, _ = _replay(conn, meta, hours=24, decisions=[])
 
-    assert one_result.orders, "取引の無い再生では照合にならない"
+    assert any(o["closed_at"] for o in one_result.orders), "決済の無い再生では照合にならない"
     assert one_src.workers == 1 and many_src.workers >= 4
     assert many == one
     assert many_src.cpu_sec > one_src.cpu_sec
@@ -357,24 +357,31 @@ def test_cpu_that_one_worker_cannot_carry_completes_with_replacement(
     settings = SETTINGS.model_copy(update={"plugin": SETTINGS.plugin.model_copy(
         update={"sandbox_session_cpu_sec": 2})})
 
-    def run():
-        src = _source(meta, conn, settings=settings)
-        try:
-            for i in range(24):
-                src(_bar(i))
-        finally:
-            src.close()
-        return src
-
+    # 何回で死ぬかは機の速さで変わるので、まず 1 つの worker が死ぬまで呼んで数える
     monkeypatch.setattr(strategy_adapter, "_CALLS_PER_WORKER", 10**9)
-    with pytest.raises(SandboxError) as e:
-        run()
-    assert e.value.code == "cpu_limit"
+    calls = _calls_until_cpu_limit(_source(meta, conn, settings=settings))
 
-    monkeypatch.setattr(strategy_adapter, "_CALLS_PER_WORKER", 4)
-    src = run()
-    assert (src.eval_count, src.workers) == (24, 6)
+    # 1 つの worker が持てた回数の 4 分の 1 ごとに作り直せば、同じ回数を超えて完走する
+    per_worker = max((calls - 1) // 4, 1)
+    monkeypatch.setattr(strategy_adapter, "_CALLS_PER_WORKER", per_worker)
+    src = _source(meta, conn, settings=settings)
+    try:
+        for i in range(calls + 1):
+            src(_bar(i % 24))
+    finally:
+        src.close()
+    assert src.eval_count == calls + 1
+    assert src.workers == -(-(calls + 1) // per_worker) and src.workers > 1
     assert src.cpu_sec > 2.0
+
+
+def _calls_until_cpu_limit(src) -> int:
+    with pytest.raises(SandboxError) as e:
+        for i in range(2000):
+            src(_bar(i % 24))
+    assert e.value.code == "cpu_limit"
+    src.close()
+    return src.eval_count
 
 
 @needs_sandbox
@@ -386,9 +393,5 @@ def test_the_total_limit_stops_a_real_worker_at_the_remaining_cpu(
     meta = _plugin(tmp_path / "plugins", _HEAVY_PLUGIN)
     monkeypatch.setattr(strategy_adapter, "_REPLAY_CPU_LIMIT_SEC", 2)
     src = _source(meta, conn)
-    with pytest.raises(SandboxError) as e:
-        for i in range(24):
-            src(_bar(i))
-    assert e.value.code == "cpu_limit"
-    src.close()
+    _calls_until_cpu_limit(src)
     assert src.workers == 1 and src.cpu_sec < 3.0
