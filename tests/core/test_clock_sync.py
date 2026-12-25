@@ -1,5 +1,6 @@
 """時計の同期の見張り。kernel の呼び出しは差し替える。"""
 import ctypes
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -185,4 +186,24 @@ def test_a_failed_mark_is_retried_at_the_next_observation(conn, monkeypatch):
     monkeypatch.setattr(clock_sync.alert_state, "set", real)
     rig.observe(60)
     rig.observe(60)
+    assert len(rig.sent) == 1 and _mark(conn) is not None
+
+
+def test_unknown_after_a_failed_mark_starts_the_hour_again(conn, monkeypatch):
+    rig = Rig(conn)
+    rig.observe()
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(alert_state, "set", broken)
+        with pytest.raises(sqlite3.OperationalError):
+            rig.observe(3600)
+    rig.value = None
+    rig.observe(60)
+    rig.value = True
+    rig.observe(60)
+    assert rig.sent == [] and rig.monitor.status() is None
+    rig.observe(3600)
     assert len(rig.sent) == 1 and _mark(conn) is not None

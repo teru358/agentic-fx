@@ -40,6 +40,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import _pytest.tmpdir
 import pytest
 
 
@@ -461,6 +462,29 @@ def _message(base_url: str) -> str:
             f"している (llama_swap.base_url={base_url!r})。到達不能アドレス "
             "(例 http://127.0.0.1:1/v1) に差し替えるか、build_app に runner= "
             "で fake を注入すること。")
+
+
+_used_tmp_numbers: dict[str, int] = {}
+
+
+def _make_unused_numbered_dir(root: Path, prefix: str, mode: int = 0o700) -> Path:
+    """同じ実行の中で一度使った番号を使わずに、`prefix` に番号を付けた dir を作る。
+
+    通った test の `tmp_path` を消す設定では、pytest は空いた番号を次の test に渡す。path で
+    引くもの (鍵の置き場、chromadb の接続) が、前の test から漏れる。"""
+    key = str(root / prefix)
+    number = _used_tmp_numbers.get(key, -1) + 1
+    while True:
+        _used_tmp_numbers[key] = number
+        path = root / f"{prefix}{number}"
+        try:
+            path.mkdir(mode=mode)
+            return path
+        except FileExistsError:
+            number += 1
+
+
+_pytest.tmpdir.make_numbered_dir = _make_unused_numbered_dir
 
 
 def pytest_addoption(parser):

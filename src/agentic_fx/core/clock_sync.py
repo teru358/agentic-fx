@@ -89,8 +89,9 @@ class ClockSyncMonitor:
         unsync = self._read()
         if unsync is None:
             # 不明の間に同期が戻ったかもしれないので、続いた時間には数えない
-            if self._status is None:
-                self._lost = None
+            # (印を書けていない間は、まだ知らせていない扱い)
+            if alert_state.get(self._conn, alert_state.CLOCK_SYNC_NOTIFIED_KEY) is None:
+                self._lost = self._status = None
             return
         if not unsync:
             self._lost = self._status = None

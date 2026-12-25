@@ -423,10 +423,8 @@ def _unresolved_after_switch(conn: sqlite3.Connection, row: dict, *,
         # meta を読めない (版ディレクトリが未実在 — 単体テストの sparse
         # fixture 等) — 従来の収束規則 (retry_approval 経由) に委ねる。
         return None
-    try:
-        meta = loader._discover_one(version_dir, row["name"])
-    except OSError:
-        return None
+    # 読めない (OSError) ときは依存を確かめられないので、呼び出し元がこの行を見送る
+    meta = loader._discover_one(version_dir, row["name"])
     if meta is None or meta.kind != "strategy":
         return None
     # **TOCTOU 窓の明記 (opus r1 M13)**: 自己デッドロックは起きない —
