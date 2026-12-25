@@ -1,12 +1,56 @@
 """Live/approval state of a signal's source plugin, shared by producer and OPEN gate."""
 from __future__ import annotations
 
+import os
+import sqlite3
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
 from agentic_fx.plugin.deploy_ops import require_no_open_deploy_ops
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import plugin_deploy_ops
+from agentic_fx.store import plugin_switch_journal as journal_store
+from agentic_fx.store.order_sources import DEPLOYED, STOPPED, UNKNOWN
+
+
+def deployment_standing(conn: sqlite3.Connection, plugins_root: Path, name: str) -> str:
+    """名前 ``name`` の配備があるか (版は問わない)。確かめられなければ ``UNKNOWN``。
+
+    「配備が無い」は名前の lock の中で読み直して確定する。呼び出し側が core_lock を
+    持っていてもよいよう、lock は待たない (発注は名前の lock → core_lock の順で取る)。
+    """
+    from agentic_fx.plugin import switch
+
+    try:
+        standing = _live_standing(plugins_root, name)
+        if standing != STOPPED:
+            return standing
+        with switch._plugin_lock(plugins_root, name, deadline=time.monotonic()):
+            standing = _live_standing(plugins_root, name)
+            if standing != STOPPED:
+                return standing
+            # 途中で落ちた配備操作が、この名前をこれから配備する
+            operation = plugin_deploy_ops.get_open_by_name(conn, name)
+            if (journal_store.get_open_by_name(conn, name) is not None
+                    or (operation is not None and operation["to_kind"] == "symlink")):
+                return UNKNOWN
+            return STOPPED
+    except Exception:  # noqa: BLE001 — 読めない・lock が取れないは不明
+        return UNKNOWN
+
+
+def _live_standing(plugins_root: Path, name: str) -> str:
+    identity = plugin_deploy_ops.live_identity(plugins_root, name)
+    if identity is not None:
+        return DEPLOYED if identity.content_hash else UNKNOWN
+    if not Path(plugins_root).is_dir():
+        return UNKNOWN
+    try:
+        os.lstat(Path(plugins_root) / name)
+    except FileNotFoundError:
+        return STOPPED
+    return UNKNOWN
 
 
 def live_mismatch(plugins_root: Path, *, name: str, content_hash: str,

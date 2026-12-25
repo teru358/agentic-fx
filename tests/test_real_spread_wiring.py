@@ -11,7 +11,7 @@ from agentic_fx.core.fill_quotes import PrefetchedQuotes
 from agentic_fx.datafeed.outage import EMPTY_REPORT, IngestTickReport
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import _scheduler_tick_once, build_app
-from agentic_fx.store import orders
+from agentic_fx.store import intents, missions, orders
 from agentic_fx.store.ohlcv import upsert_cache_bars
 from tests.core_conn_guard import watch_core_conn
 from tests.store.test_rag import FakeEmbedding
@@ -103,8 +103,12 @@ def bar(at, open_, low):
 
 
 def reserve(app, clock, quantity=0.01):
+    """裁量の指値を予約する (判断の記録を持つ)。"""
+    mid = missions.start(app.conn_core, "trade", "local", "m", clock.now() - 3 * M,
+                         trigger="cron")
+    iid = intents.insert(app.conn_core, mid, {}, clock.now() - 3 * M, action="open")
     return orders.insert(
-        app.conn_core, pair="USDJPY", direction="long", entry_type="limit",
+        app.conn_core, intent_id=iid, pair="USDJPY", direction="long", entry_type="limit",
         horizon="day", status="pending_fill", now=clock.now() - 3 * M, quantity=quantity,
         requested_price=148.2, stop_loss=147.8, take_profit=149.0,
         expires_at=(clock.now() + timedelta(hours=4)).isoformat())

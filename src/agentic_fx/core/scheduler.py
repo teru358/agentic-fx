@@ -34,13 +34,14 @@ from agentic_fx.core.fill_quotes import ConfiguredSpreadOnly, PrefetchedQuotes
 from agentic_fx.core.econ_window import WindowSettings
 from agentic_fx.core.order_protection import (
     BASIS_BAR, BASIS_DEADLINE, BASIS_QUOTE, REASON_DAY, Close, Expire, Fill)
+from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, PaperDDRecordError
 from agentic_fx.core.protection_reader import BarsFrom, Look, ProtectionReader
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
 from agentic_fx.store import (
     alert_state, cron_cursor, econ_events, fetch_attempts, ohlcv, order_protection,
-    order_uncertainties, orders, outage_facts)
+    order_uncertainties, order_sources, orders, outage_facts)
 from agentic_fx.store.db import cumulative_cut_warning, read_cut_totals, rollback_or_block
 from agentic_fx.store.state import StateStore
 
@@ -159,7 +160,8 @@ class Scheduler:
                  progress: SchedulerProgress | None = None,
                  writer_admission: WriterAdmission | None = None,
                  paper_dd_health: PaperDDHealth | None = None,
-                 app_state_health: AppStateHealth | None = None) -> None:
+                 app_state_health: AppStateHealth | None = None,
+                 strategy_standing: Callable[[str], str] | None = None) -> None:
         self.conn = conn
         if not isinstance(dd_policy, DDPolicy):
             raise TypeError(f"dd_policy must be DDPolicy, got {dd_policy!r}")
@@ -250,6 +252,10 @@ class Scheduler:
         self.limit_fill_hold_reason: str | None = None    # 表示用。判定できない tick では消す
         self._fill_skip_notices: set[tuple[int, str]] = set()
         self._rate_held_pairs: set[str] = set()     # 換算できず約定を止めている pair
+        # 戦略名 -> 配備の状態。None なら指値の出所を見ない
+        self.strategy_standing = strategy_standing
+        # この tick で約定させてよいと確かめた指値。None なら絞らない
+        self._source_cleared: set[int] | None = None
         self._snapshot_at: datetime | None = None
         self._day_close_window: tuple[datetime, bool, object] | None = None
         self._day_close_deferred: set[tuple[int, datetime]] = set()
@@ -375,6 +381,7 @@ class Scheduler:
         fills_open_since, self._fills_open_since = self._fills_open_since, None
         self._reservation = None
         self._fill_spread_notes = {}
+        self._source_cleared = None
         # 状態ファイルの観測は何より先に 1 回 (開場・閉場とも)。lock は待たず、
         # 例外も出さないので、これより後の保護の処理を止めない。
         if self.app_state_health is not None:
@@ -396,6 +403,9 @@ class Scheduler:
                 self.limit_fill_hold_reason = None
                 # 到着済みの足による既存建玉の保護は、閉場中も、時計が戻っている間も行う
                 self._protect_held(now)
+                if not self.settle_residual(now):
+                    return pending
+                self._cancel_stopped_limits()
                 if not self.settle_residual(now):
                     return pending
                 # state_fn() が "ready" のときだけ cursor を最新確定足まで
@@ -426,6 +436,10 @@ class Scheduler:
             # 最新の価格で評価し、DD の作動を記録しないため。
             caught_up = self._protect_held(now)
             self._bars_unapplied = not caught_up
+            if not self.settle_residual(now):
+                return pending
+            # 時価評価で tick を抜ける場合と、予約の見直し・約定より前に行う
+            self._cancel_stopped_limits()
             if not self.settle_residual(now):
                 return pending
             if caught_up:
@@ -2266,6 +2280,49 @@ class Scheduler:
         price = q.bid if row["direction"] == "long" else q.ask
         self._close_by_rule(row, look, Close(REASON_DAY, price, q.ts, BASIS_QUOTE), now)
 
+    def _cancel_stopped_limits(self) -> None:
+        """配備されていない戦略の指値を取り消し、この tick で約定させてよい指値を決める。
+
+        出所か配備を確かめられない指値は、取り消さず約定もさせない。paper だけの保証
+        (broker に残る指値の照合は持たない)。"""
+        if self.strategy_standing is None or type(self.executor.broker) is not PaperBroker:
+            return
+        self._source_cleared = set()    # 途中で失敗したら、残りは約定させない
+        standings: dict[str, str] = {}
+        try:
+            pending = orders.list_by_status(self.conn, S.PENDING_FILL)
+        except Exception as e:  # noqa: BLE001 — 保護を止めない
+            _log.warning("stopped strategy limits unreadable: %s", safe_error_text(e))
+            return
+        for row in pending:
+            try:
+                source = order_sources.order_source(self.conn, row["intent_id"])
+                for name in source.strategies:
+                    if name not in standings:
+                        standings[name] = self.strategy_standing(name)
+                found = {standings[name] for name in source.strategies}
+                if source.unknown is None and (
+                        not found or order_sources.DEPLOYED in found):
+                    self._source_cleared.add(row["id"])
+                elif found == {order_sources.STOPPED}:
+                    self.executor.cancel_order(row, reason="strategy_stopped")
+                else:
+                    self._note_fill_skip(row, "strategy deployment unconfirmed")
+            except Exception as e:  # noqa: BLE001 — 他の注文と建玉の保護を止めない
+                text = safe_error_text(e)
+                _log.warning("stopped strategy limit failed #%s: %s", row["id"], text)
+                try:
+                    self.activity.write(
+                        Category.TRADE, "stopped_limit_error",
+                        f"#{row['id']} {row['pair']}: {text} — 次 tick 再試行",
+                        ref_id=str(row["id"]))
+                except Exception as write_err:  # noqa: BLE001
+                    _log.warning("activity write failed (stopped_limit_error): %s",
+                                 safe_error_text(write_err))
+            self._progress()
+            if self._residual():
+                return
+
     def _process_pending(self, now: datetime) -> None:
         """約定待ちの指値に、まだ判定していない足を時刻の順に当てる。
 
@@ -2291,6 +2348,11 @@ class Scheduler:
         overdue = expires is not None and now > expires
         # 約定しえない注文と、期限から十分に待った注文は、まだ届かない足を待たない
         give_up = overdue and (since is None or now > expires + _DEADLINE_WAIT)
+        if self._source_cleared is not None and row["id"] not in self._source_cleared:
+            # 水位を進めないので、確かめられた後に同じ足から判定する
+            if give_up:
+                self._expire_limit(row, now)
+            return
         try:
             look = self.protection.pending(
                 row, now, expires_at=expires,
