@@ -307,3 +307,32 @@ def test_dict_keys_that_become_equal_keep_both_values():
 
     out = output_for_storage({"a.example.com:1": "first", "b.example.com:2": "second"})
     assert out == {"<host>": "first", "<host>#2": "second"}
+
+
+def test_an_escaped_quote_does_not_close_an_unclosed_secret():
+    out = safe_text('password=\\"abc' + "\\" * 3 + '"' + CANARY)
+    assert out == 'password=\\"***'
+
+
+@pytest.mark.parametrize("rest", [
+    'INFO: retained\nfile="plugin.py:358" status=failed',
+    'Traceback:\n  File "plugin.py", line 3'])
+def test_an_unclosed_secret_does_not_swallow_later_records(rest):
+    assert safe_text(f'password="{CANARY}\n{rest}') == f'password="***\n{rest}'
+
+
+@pytest.mark.parametrize("shape", [
+    lambda n: "password=" + "\\" * n + '"' + "\\" * n,
+    lambda n: 'password="' + "\\" * n,
+    lambda n: "password='\n" * n,
+    lambda n: 'password="' + "'" * n,
+    lambda n: "password=" * n])
+def test_secret_scan_is_linear(shape):
+    def cost(n):
+        text = shape(n)
+        started = time.process_time()
+        safe_text(text)
+        return time.process_time() - started
+
+    small = min(cost(20_000) for _ in range(3))
+    assert min(cost(80_000) for _ in range(3)) < max(small * 9, 0.2)

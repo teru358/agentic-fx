@@ -124,33 +124,59 @@ _ADDRESS_RE = re.compile(
     r"|(?<![A-Za-z0-9_.-])(?i:localhost)(?::\d{1,5})?(?![A-Za-z0-9_-]|\.[A-Za-z0-9])")
 
 # 鍵の名前と値。URL の外の手組みのログや header の表示にも効かせる。
-# 値は引用符があれば閉じるまで (閉じが無ければ行末まで)、無ければ空白まで。
-_SECRET_HEAD = (r"(?P<head>(?:api[-_]?key|token|secret|password|passwd|authorization)"
-                r"(?:\\*[\"'])?[ \t]*[=:][ \t]*)")
-# 閉じのある引用は改行をまたいで取る。URL の置換が閉じの引用符を消す前に掛ける。
-_CLOSED_SECRET_RE = re.compile(
-    _SECRET_HEAD + r"(?:"
-    r"(?P<nested>b?(?P<nq>\\+[\"']))(?:(?!(?<!\\)(?P=nq)).)*(?=(?P=nq))"
-    r"|(?P<dq>b?\")(?:[^\"\\]|\\.)*(?=\")"
-    r"|(?P<sq>b?')(?:[^'\\]|\\.)*(?=')"
-    r")", re.IGNORECASE | re.DOTALL)
-_SECRET_RE = re.compile(
-    _SECRET_HEAD + r"(?:"
-    # 入れ子の表示 (`\'…\'`)。余分な `\` が前に付く引用符は値の中身
-    r"(?P<nested>b?(?P<nq>\\+[\"']))(?:(?!(?<!\\)(?P=nq))[^\r\n])*"
-    r"|(?P<dq>b?\")(?:[^\"\\\r\n]|\\[^\r\n])*\\?"
-    r"|(?P<sq>b?')(?:[^'\\\r\n]|\\[^\r\n])*\\?"
-    r"|(?P<bare>[^\s]+)"
-    r")", re.IGNORECASE)
+_SECRET_HEAD_RE = re.compile(
+    r"(?:api[-_]?key|token|secret|password|passwd|authorization)"
+    r"(?:\\*[\"'])?[ \t]*[=:][ \t]*", re.IGNORECASE)
+_OPEN_QUOTE_RE = re.compile(r"b?(\\*)([\"'])")
+_QUOTE_RUN_RE = re.compile(r"(\\*+)([\"']?)|([\"'])")
+_BARE_VALUE_RE = re.compile(r"\S+")
+_LINE_END_RE = re.compile(r"[\r\n]|\Z")
+_AFTER_CLOSE_RE = re.compile(r"[\s,;:)\]}>\\]|\Z")
 
 
-def _replace_closed_secret(match: re.Match[str]) -> str:
-    # 閉じの引用符は式の外に残る
-    return match["head"] + (match["nested"] or match["dq"] or match["sq"]) + "***"
+def _quoted_value_end(text: str, start: int, slashes: int, quote: str,
+                      line_end: int) -> int:
+    """引用符の中の値の終わり。閉じが無ければ行末。
+
+    改行の先の引用符は、後ろが区切りのときだけ閉じとみなす。次の行の
+    `file="plugin.py"` の引用符を閉じと取り違えないため。
+    """
+    for run in _QUOTE_RUN_RE.finditer(text, start):
+        if (run[2] or run[3]) != quote:
+            continue
+        count = len(run[1] or "")
+        # 入れ子の表示 (`\'…\'`) は同じ数の `\` で閉じ、素の引用符は `\` が偶数個なら閉じる
+        if count != slashes if slashes else count % 2:
+            continue
+        if run.end() <= line_end or _AFTER_CLOSE_RE.match(text, run.end()):
+            return run.end() - 1 - slashes
+        break
+    return line_end
 
 
-def _replace_secret(match: re.Match[str]) -> str:
-    return match["head"] + (match["nested"] or match["dq"] or match["sq"] or "") + "***"
+def _mask_secrets(text: str, *, bare: bool) -> str:
+    """鍵の値を伏せる。引用符は残す。`bare` なら引用符の無い値も空白まで伏せる。"""
+    out: list[str] = []
+    done = 0
+    line_end = -1
+    while (head := _SECRET_HEAD_RE.search(text, done)) is not None:
+        start = head.end()
+        opened = _OPEN_QUOTE_RE.match(text, start)
+        if opened is not None:
+            start = opened.end()
+            if line_end < start:  # 同じ行で探し直すと、長い行で二乗になる
+                line_end = _LINE_END_RE.search(text, start).start()
+            end = _quoted_value_end(text, start, len(opened[1]), opened[2], line_end)
+        elif bare and (value := _BARE_VALUE_RE.match(text, start)) is not None:
+            end = value.end()
+        else:
+            out.append(text[done:start])
+            done = start
+            continue
+        out += (text[done:start], "***")
+        done = end
+    out.append(text[done:])
+    return "".join(out)
 
 
 # `Authorization` は `Bearer …` のように空白を含むので、引用符が無ければ行末まで取る。
@@ -174,7 +200,8 @@ def safe_text(text: str) -> str:
     迷う形は伏せる側に倒す。文脈の無い `bridge:8812` だけの形は
     `max_bars:200` と区別できないので残る。
     """
-    text = _CLOSED_SECRET_RE.sub(_replace_closed_secret, text)
+    # 引用符の中の URL を先に置き換えると閉じの引用符を失うので、先に伏せる
+    text = _mask_secrets(text, bare=False)
     text = _URL_RE.sub(_replace_url, text)
     text = _WITH_URL_RE.sub(_replace_with_url, text)
     text = _TOKEN_RE.sub(_replace_schemeless, text)
@@ -184,7 +211,7 @@ def safe_text(text: str) -> str:
     text = _ADDRESS_RE.sub("<host>", text)
     text = _AUTHORIZATION_RE.sub(r"\1***", text)
     text = _BEARER_RE.sub(r"\1***", text)
-    return _SECRET_RE.sub(_replace_secret, text)
+    return _mask_secrets(text, bare=True)
 
 
 def safe_error_text(e: BaseException) -> str:
