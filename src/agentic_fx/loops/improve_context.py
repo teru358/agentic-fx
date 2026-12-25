@@ -194,8 +194,7 @@ _UNEVALUATED_REASON_CODES = frozenset({
 _PRIORITY_ATTEMPTS_LIMIT = 3
 # 改善履歴に出す終端の理由。成績と関係しない語だけ。
 _HISTORY_REASON_CODES = frozenset({
-    "runner_failed", "history_not_ready", "source_rejected", "loader_rejected",
-    "output_not_finite"})
+    "runner_failed", "source_rejected", "loader_rejected", "output_not_finite"})
 
 # 申し送りの成績値を伏せる。回をまたいで同じ区間の成績を追い込む探し方を防ぐ
 # ための整形で、取りこぼしはあり得る (遮断の保証ではない)。
@@ -330,9 +329,7 @@ def _improvement_history(conn: "sqlite3.Connection", *,
     runs = [dict(r) for r in rows]
     for r in runs:
         code, reason = r.pop("result_code"), r.pop("reason_code")
-        # 不合格の回は report も書くので、終端の分類の方を出す
-        if code is not None and (r["result"] is None
-                                 or code in ("failed", "gate_failed")):
+        if r["result"] is None and code is not None:
             r["result"] = (f"{code}:{reason}"
                            if reason in _HISTORY_REASON_CODES else code)
         r["last_result"] = project_last_result(

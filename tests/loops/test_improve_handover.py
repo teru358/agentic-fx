@@ -169,7 +169,7 @@ def test_handover_cannot_forge_a_table_row(conn, tmp_path, loop_min):
 
 @pytest.mark.parametrize("notice,shown", [
     (nc.NOTICE_RUNNER_FAILED, "failed:runner_failed"),
-    (nc.NOTICE_HISTORY_NOT_READY, "gate_failed:history_not_ready"),
+    (nc.NOTICE_HISTORY_NOT_READY, "gate_failed"),
     (nc.NOTICE_SOURCE_REJECTED, "gate_failed:source_rejected"),
     (nc.NOTICE_LOADER_REJECTED, "gate_failed:loader_rejected"),
     (nc.NOTICE_OUTPUT_NOT_FINITE, "gate_failed:output_not_finite"),
@@ -188,20 +188,16 @@ def test_history_result_shows_only_reasons_unrelated_to_performance(
                             "finished_at", "idea", "attempts", "last_result"}
 
 
-@pytest.mark.parametrize("notice,result,shown", [
-    (nc.NOTICE_HISTORY_NOT_READY, "report", "gate_failed:history_not_ready"),
-    (nc.NOTICE_UNPROFITABLE, "report", "gate_failed"),
-    (nc.NOTICE_SUBMITTED, "approval", "approval"),
-    (nc.NOTICE_REPORT_PUBLISHED, "report", "report"),
-    (nc.NOTICE_DUPLICATE_METRICS, None, "observation"),
+@pytest.mark.parametrize("notice,result", [
+    (nc.NOTICE_UNPROFITABLE, "report"),
+    (nc.NOTICE_SUBMITTED, "approval"),
 ])
-def test_history_result_prefers_the_terminal_class_only_for_failures(
-        conn, tmp_path, notice, result, shown):
+def test_history_result_already_recorded_is_kept(conn, tmp_path, notice, result):
     _run(conn, _add(conn, "idea-1"), notice=notice, result=result)
 
     runs = _context(conn, tmp_path)["improvement_history"]["recent_runs"]
 
-    assert [r["result"] for r in runs] == [shown]
+    assert [r["result"] for r in runs] == [result]
 
 
 def test_past_records_say_who_wrote_each_line(conn, tmp_path, loop_min):

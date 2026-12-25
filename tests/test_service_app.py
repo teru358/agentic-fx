@@ -1869,7 +1869,6 @@ def test_f1b_signal_mission_does_not_fire_without_d2_position(tmp_path):
     _init(tmp_path)
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
-    app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
     from agentic_fx.core.accounting import record_snapshot
     record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
                     equity=1_000_000)
