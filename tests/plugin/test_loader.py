@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -681,24 +682,18 @@ def test_discover_isolates_unreadable_config_from_other_folders(tmp_path, caplog
 
 def test_discover_isolates_content_hash_oserror_from_other_folders(
         tmp_path, caplog, monkeypatch):
-    """content_hash 算出時の OSError も discover 全体を落とさず、そのフォ
-    ルダのみ reject する。
-
-    content_hash は config/plugin.py 検証・AST 検証が両方通った**後**にし
-    か呼ばれないため、ファイルシステム操作 (chmod 等) だけでこの経路を
-    単独で再現するのは難しい (plugin.py を読めなくすると先に AST 検証側で
-    reject されてしまう)。`content_hash` をフォルダ名で分岐する monkeypatch
-    スタブに差し替え、`discover` の `except OSError` ラッパーそのものの
-    契約 (どのフォルダで OSError が出ても隔離される) を直接検証する。
+    """hash の対象を読む時の OSError も discover 全体を落とさず、そのフォルダ
+    のみ reject する。chmod では作れない種類の I/O 失敗を差し替えで起こす。
     """
-    real_content_hash = loader_module.content_hash
+    real_read = loader_module.plugin_files.read_file_bounded
 
-    def _flaky_content_hash(plugin_dir):
-        if plugin_dir.name == "hash_error":
-            raise OSError("simulated I/O failure during content_hash")
-        return real_content_hash(plugin_dir)
+    def _flaky_read(path, **kwargs):
+        if path.parent.name == "hash_error":
+            raise OSError("simulated I/O failure while reading")
+        return real_read(path, **kwargs)
 
-    monkeypatch.setattr(loader_module, "content_hash", _flaky_content_hash)
+    monkeypatch.setattr(loader_module.plugin_files, "read_file_bounded",
+                        _flaky_read)
 
     _write_plugin(tmp_path, "hash_error", plugin_py=INDICATOR_PY,
                   config_yaml=INDICATOR_CONFIG)
@@ -1173,3 +1168,91 @@ def test_plugin_name_grammar_is_read_from_the_loader_at_call_time(monkeypatch):
     loop = ImproveLoop.__new__(ImproveLoop)
     assert ImproveLoop._inspect_output(
         loop, {"artifact": {"type": "plugin", "name": "agood"}}, None).ok is False
+
+
+# --- 1 回だけ読む -----------------------------------------------------------
+
+# audit hook は外せないので、記録先がある間だけ数える。
+_opened: list[list[str]] = []
+
+
+def _record_open(event, args):
+    if _opened and event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        _opened[-1].append(os.fsdecode(args[0]))
+
+
+sys.addaudithook(_record_open)
+
+
+def test_discover_opens_each_plugin_file_once(tmp_path):
+    plugin = _write_plugin(tmp_path, "once", plugin_py=INDICATOR_PY,
+                           config_yaml=INDICATOR_CONFIG)
+    seen: list[str] = []
+    _opened.append(seen)
+    try:
+        metas = discover(tmp_path)
+    finally:
+        _opened.pop()
+
+    assert len(metas) == 1
+    for name in ("plugin.py", "config.yaml", "test_plugin.py"):
+        assert seen.count(str(plugin / name)) == 1, name
+
+
+@pytest.mark.parametrize("target", ["plugin.py", "config.yaml"])
+def test_file_replaced_after_read_does_not_split_check_and_hash(
+        tmp_path, monkeypatch, target):
+    plugin = _write_plugin(tmp_path, "swapped", plugin_py=INDICATOR_PY,
+                           config_yaml=INDICATOR_CONFIG)
+    before = {n: (plugin / n).read_bytes()
+              for n in ("plugin.py", "config.yaml", "test_plugin.py")}
+    real_read = loader_module.plugin_files.read_file_bounded
+
+    def read_then_replace(path, **kwargs):
+        data = real_read(path, **kwargs)
+        if path.name == target:
+            path.write_bytes(b"not a valid plugin: [")
+        return data
+
+    monkeypatch.setattr(loader_module.plugin_files, "read_file_bounded",
+                        read_then_replace)
+
+    meta, reason = discover_one_with_reason(plugin, "swapped")
+
+    assert reason is None and meta is not None
+    assert meta.kind == "indicator"
+    assert meta.content_hash == hashlib.sha256(
+        b"plugin.py\0" + before["plugin.py"]
+        + b"\0config.yaml\0" + before["config.yaml"]).hexdigest()
+    assert meta.artifact_hash == loader.artifact_hash_bytes(
+        before["plugin.py"], before["config.yaml"], before["test_plugin.py"])
+    assert content_hash(plugin) != meta.content_hash
+
+
+@pytest.mark.parametrize("source", [
+    b"\xef\xbb\xbf" + INDICATOR_PY.encode(),
+    b"# -*- coding: latin-1 -*-\n# \xe9\n" + INDICATOR_PY.encode(),
+], ids=["bom", "coding-cookie"])
+def test_plugin_py_is_checked_as_utf8_text(tmp_path, source):
+    plugin = _write_plugin(tmp_path, "encoded", plugin_py=INDICATOR_PY,
+                           config_yaml=INDICATOR_CONFIG)
+    (plugin / "plugin.py").write_bytes(source)
+
+    meta, reason = discover_one_with_reason(plugin, "encoded")
+
+    assert meta is None
+    assert reason.startswith("plugin.py must define")
+
+
+def test_oversized_file_rejects_only_its_own_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(loader_module, "_MAX_FILE_BYTES", 4096)
+    big = _write_plugin(tmp_path, "big", plugin_py=INDICATOR_PY,
+                        config_yaml=INDICATOR_CONFIG)
+    (big / "config.yaml").write_bytes(b"#" * 4097)
+    _write_plugin(tmp_path, "small", plugin_py=INDICATOR_PY,
+                  config_yaml=INDICATOR_CONFIG)
+
+    assert [m.name for m in discover(tmp_path)] == ["small"]
+    meta, reason = discover_one_with_reason(big, "big")
+    assert meta is None
+    assert reason == "config.yaml exceeds size limit (4096 bytes)"

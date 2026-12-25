@@ -9,7 +9,7 @@
   (compute/detect/evaluate) の存在と引数名一致は `ast` モジュールで静的に
   検証する。承認前の plugin をロードしない (§6) の一部。
 - 1 フォルダの reject/skip は他フォルダへ波及しない (fail closed はフォル
-  ダ単位。config 読み込み・AST 解析・content_hash 算出のいずれで例外が
+  ダ単位。config 読み込み・AST 解析のいずれで例外が
   出てもフォルダ単位の reject に閉じ込める — レビュー fix round 1 C10)。
 """
 from __future__ import annotations
@@ -404,7 +404,7 @@ def _validate_config(raw: dict, name: str) -> dict | None:
     }
 
 
-def _has_matching_function(plugin_py: Path, func_name: str,
+def _has_matching_function(plugin_py: bytes, func_name: str,
                            arg_names: tuple[str, ...]) -> bool:
     """plugin.py を **import/実行せず** AST で静的に検証する。
 
@@ -429,8 +429,10 @@ def _has_matching_function(plugin_py: Path, func_name: str,
       契約関数への一切のデコレータ付与を fail closed で reject する。
     """
     try:
-        tree = ast.parse(plugin_py.read_text(encoding="utf-8"))
-    except (SyntaxError, UnicodeDecodeError, OSError):
+        # bytes のまま parse すると BOM や coding 宣言を受け入れ、worker の
+        # UTF-8 decode と食い違う。
+        tree = ast.parse(plugin_py.decode("utf-8"))
+    except (SyntaxError, UnicodeDecodeError):
         return False
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == func_name:
@@ -527,8 +529,7 @@ def discover(plugins_dir: Path, *, activity=None) -> list[PluginMeta]:
         try:
             meta = _discover_one(resolved, name)
         except OSError as exc:
-            # C10: config 読み込み・AST 解析対象の stat/read・content_hash の
-            # いずれで OSError が出ても、そのフォルダのみ reject して次へ
+            # 読み込みで OSError が出ても、そのフォルダのみ reject して次へ
             # 進む (他フォルダの discovery を道連れにしない)。
             _reject(name, f"{IO_ERROR_REASON} ({exc})")
             continue
@@ -576,7 +577,7 @@ def _reject_unexpected_py_files(entry: Path, name: str) -> bool:
 
 
 def _discover_one(entry: Path, name: str) -> PluginMeta | None:
-    """1 フォルダ分の config 検証 + AST 検証 + content_hash 算出。
+    """1 フォルダ分の config 検証 + AST 検証 + hash 算出。各ファイルは 1 度だけ読む。
 
     呼び出し元 (`discover`) が OSError を一元的に捕捉するため、ここでは
     OSError を握りつぶさない (fail closed の隔離境界は `discover` 側)。
@@ -584,19 +585,21 @@ def _discover_one(entry: Path, name: str) -> PluginMeta | None:
     if _reject_unexpected_py_files(entry, name):
         return None
 
-    config_path = entry / "config.yaml"
-    plugin_path = entry / "plugin.py"
-
-    # C7: 巨大ファイルで discovery が資源を食い潰さないよう、読む前に
-    # サイズを確認する。
-    for label, path in (("plugin.py", plugin_path), ("config.yaml", config_path)):
-        if path.stat().st_size > _MAX_FILE_BYTES:
+    # 検査と hash で同じ bytes を使う (読み直すと、間の書き換えで食い違う)。
+    # 上限は巨大ファイルで discovery が資源を食い潰さないため。
+    blobs: list[bytes] = []
+    for label in plugin_files.PLUGIN_FILE_NAMES:
+        try:
+            blobs.append(plugin_files.read_file_bounded(entry / label,
+                                                        limit=_MAX_FILE_BYTES))
+        except plugin_files.PluginFileTooLarge:
             _reject(name, f"{label} exceeds size limit "
                           f"({_MAX_FILE_BYTES} bytes)")
             return None
+    plugin_bytes, config_bytes = blobs
 
     try:
-        raw = yaml.load(config_path.read_bytes(), Loader=_NoDuplicateKeySafeLoader)
+        raw = yaml.load(config_bytes, Loader=_NoDuplicateKeySafeLoader)
     except yaml.YAMLError as exc:
         _reject(name, f"invalid YAML ({exc})")
         return None
@@ -610,13 +613,11 @@ def _discover_one(entry: Path, name: str) -> PluginMeta | None:
 
     kind = fields["kind"]
     func_name, arg_names = _KIND_FUNCS[kind]
-    if not _has_matching_function(plugin_path, func_name, arg_names):
+    if not _has_matching_function(plugin_bytes, func_name, arg_names):
         _reject(name, f"plugin.py must define "
                       f"{func_name}({', '.join(arg_names)})")
         return None
 
-    plugin_bytes = plugin_path.read_bytes()
-    config_bytes = config_path.read_bytes()
     test_bytes = (entry / "test_plugin.py").read_bytes()
 
     return PluginMeta(
@@ -627,7 +628,7 @@ def _discover_one(entry: Path, name: str) -> PluginMeta | None:
         timeframe=fields["timeframe"],
         pairs=fields["pairs"],
         max_bars=fields["max_bars"],
-        content_hash=content_hash(entry),
+        content_hash=plugin_files.content_hash_bytes(plugin_bytes, config_bytes),
         artifact_hash=artifact_hash_bytes(plugin_bytes, config_bytes, test_bytes),
         indicators=fields["indicators"],
         outputs=fields["outputs"],

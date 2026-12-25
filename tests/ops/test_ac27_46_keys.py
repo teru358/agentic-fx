@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -532,3 +533,169 @@ def test_ac46_revoke_does_not_take_over_an_unfinished_rotate(tmp_path, step):
     loaded = keys.load_keyset(directory)
     assert loaded.authenticate(_token(directory, Principal.APPROVER)) is Principal.APPROVER
     assert loaded.authenticate(old) is None
+
+
+# ------------------------------------------------- 強制終了で残る一時 file
+
+_CRASH_CHILD = """
+import os, sys
+from agentic_fx.ops import keys
+from agentic_fx.ops.contracts import Principal
+directory, root, op, step = sys.argv[1:5]
+def hook(name):
+    if name == step:
+        os._exit(9)
+if op == "init":
+    keys.initialize(directory, root=root, hook=hook)
+else:
+    getattr(keys, op)(directory, Principal.APPROVER, hook=hook)
+"""
+
+_HEX = "0123456789abcdef" * 2
+
+
+def _crash_child(tmp_path: Path, directory: Path, root: Path, op: str, step: str):
+    # 子の操作は dir の file を消すので、実の鍵 dir でないことを先に確かめる。
+    assert directory.resolve().is_relative_to(tmp_path.resolve())
+    env = {**os.environ, "HOME": str(tmp_path / "home"),
+           "XDG_CONFIG_HOME": str(tmp_path / "home" / ".config")}
+    done = subprocess.run(
+        [sys.executable, "-c", _CRASH_CHILD, str(directory), str(root), op, step],
+        env=env, capture_output=True, timeout=60)
+    assert done.returncode == 9, done.stderr.decode()
+
+
+def _temps(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir() if p.name.endswith(".tmp"))
+
+
+def _snapshot(directory: Path) -> dict:
+    return {p.name: (p.lstat().st_mode, p.lstat().st_mtime_ns,
+                     p.read_bytes() if p.is_file() else None)
+            for p in directory.iterdir()}
+
+
+@pytest.mark.parametrize("op, step", [
+    ("init", "key_written:operator"),
+    ("init", "key_linked:operator"),
+    ("init", "ready_written"),
+    ("rotate", "preparing:written"),
+    ("rotate", "key:written"),
+    ("rotate", "ready:written"),
+    ("revoke", "tombstone:written"),
+])
+def test_next_operation_removes_temp_left_by_hard_crash(tmp_path, op, step):
+    root = _root(tmp_path)
+    directory = tmp_path / "keys"
+    if op != "init":
+        keys.initialize(directory, root=root)
+    _crash_child(tmp_path, directory, root, op, step)
+    assert len(_temps(directory)) == 1
+
+    if op == "init":
+        keys.initialize(directory, root=root)
+    else:
+        getattr(keys, op)(directory, Principal.APPROVER)
+
+    assert _temps(directory) == []
+    keys.load_keyset(directory)
+
+
+def _leftover_dir(tmp_path: Path) -> tuple[Path, Path]:
+    root = _root(tmp_path)
+    directory = tmp_path / "keys"
+    keys.initialize(directory, root=root)
+    assert directory.resolve().is_relative_to(tmp_path.resolve())
+    return root, directory
+
+
+def test_cleanup_keeps_everything_that_is_not_its_own_temp(tmp_path):
+    _, directory = _leftover_dir(tmp_path)
+    ours = [f".operator.token.{_HEX}.tmp", f"..ready.{_HEX}.tmp",
+            f".ops-web-write.token.{_HEX}.tmp"]
+    kept = [f".other.token.{_HEX}.tmp", f".operator.token.{_HEX[:-1]}.tmp",
+            f".operator.token.{_HEX}0.tmp", f".operator.token.{_HEX.upper()}.tmp",
+            f"operator.token.{_HEX}.tmp", f".operator.token.{_HEX}.tmp.bak",
+            f".operatorXtoken.{_HEX}.tmp", "notes.tmp"]
+    for name in ours + kept:
+        (directory / name).write_text("x")
+    outside = tmp_path / "outside"
+    outside.write_text("keep")
+    link = f".approver.token.{_HEX}.tmp"
+    (directory / link).symlink_to(outside)
+    folder = f".{Principal.OPS_BOT.value}.token.{_HEX}.tmp"
+    (directory / folder).mkdir()
+
+    keys.rotate(directory, Principal.APPROVER)
+
+    names = set(os.listdir(directory))
+    assert names.isdisjoint(ours)
+    assert names >= {*kept, link, folder}
+    assert outside.read_text() == "keep"
+
+
+def test_cleanup_keeps_temp_owned_by_another_uid(tmp_path, monkeypatch):
+    _, directory = _leftover_dir(tmp_path)
+    theirs = f".operator.token.{_HEX}.tmp"
+    (directory / theirs).write_text("x")
+    actual = os.stat
+
+    def stat_as_other(path, *args, **kwargs):
+        st = actual(path, *args, **kwargs)
+        if path != theirs:
+            return st
+        return SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys.os, "stat", stat_as_other)
+        keys.rotate(directory, Principal.APPROVER)
+
+    assert (directory / theirs).exists()
+
+
+@pytest.mark.parametrize("call, code", [
+    (lambda d: keys.enroll(d, Principal.OPS_WEB_WRITE), "principal_retired"),
+    (lambda d: keys.rotate(d, Principal.OPS_BOT), "not_enrolled"),
+    (lambda d: keys.enroll(d, Principal.APPROVER), None),
+])
+def test_refused_or_noop_change_leaves_dir_untouched(tmp_path, call, code):
+    _, directory = _leftover_dir(tmp_path)
+    (directory / f".operator.token.{_HEX}.tmp").write_text("x")
+    before = _snapshot(directory)
+
+    if code is None:
+        assert call(directory) is False
+    else:
+        with pytest.raises(keys.KeySetError) as err:
+            call(directory)
+        assert err.value.code == code
+
+    assert _snapshot(directory) == before
+
+
+def test_invalid_state_and_other_residue_leave_dir_untouched(tmp_path):
+    _, directory = _leftover_dir(tmp_path)
+    keys.revoke(directory, Principal.APPROVER)
+    (directory / f".operator.token.{_HEX}.tmp").write_text("x")
+    before = _snapshot(directory)
+    with pytest.raises(keys.KeySetError) as err:
+        keys.enroll(directory, Principal.APPROVER)
+    assert err.value.code == "invalid_state"
+    assert _snapshot(directory) == before
+
+    with pytest.raises(Crash):
+        keys.rotate(directory, Principal.APPROVER, hook=_crash_at("preparing:renamed"))
+    (directory / f".operator.token.{_HEX}.tmp").write_text("x")
+    before = _snapshot(directory)
+    with pytest.raises(keys.KeySetError) as err:
+        keys.rotate(directory, Principal.OPERATOR)
+    assert err.value.code == "invalid_state"
+    assert _snapshot(directory) == before
+
+
+def test_initialized_dir_is_not_cleaned_by_startup(tmp_path):
+    root, directory = _leftover_dir(tmp_path)
+    (directory / f".operator.token.{_HEX}.tmp").write_text("x")
+    before = _snapshot(directory)
+    assert keys.initialize(directory, root=root) == []
+    assert _snapshot(directory) == before
