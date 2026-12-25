@@ -46,7 +46,7 @@ SPECS = {
                              contract_size=100_000,
                              base_currency="EUR", quote_currency="USD"),
 }
-QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test")
+QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test", observed_spread=None)
 
 
 def _rate_fn(ccy, account_ccy, now, **_ignored):

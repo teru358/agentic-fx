@@ -286,7 +286,7 @@ def test_shared_entry_rules_exact_distance_rr_and_sides(direction, sl, tp, entry
         "sl_distance_min_pips": 5, "sl_distance_max_pips": 20, "assumed_spread_pips": 0})
     risk = SETTINGS.risk.model_copy(update={"pair_rules": {"USDJPY": rule}})
     reasons = risk_gate.entry_reasons(pair="USDJPY", direction=Direction(direction),
-        entry=entry, sl=sl, tp=tp, spec=spec, risk=risk)
+        entry=entry, sl=sl, tp=tp, spec=spec, risk=risk, spread=0.0)
     assert len(reasons) == len(expected)
     assert all(word in reason for word, reason in zip(expected, reasons))
 
@@ -304,7 +304,8 @@ def test_fixed_quantity_risk_boundary_and_swing_factor(horizon, lots, exceeds):
     assert sizing.exceeds_trade_risk(
         quantity=lots * factor, equity=equity, entry_price=148.2, stop_loss=147.8,
         horizon=Horizon(horizon), pair="USDJPY", spec=SPEC, risk=risk, account_currency="JPY",
-        quote_to_account=ConversionRate(1.0, "JPY", "JPY", (T,))) is exceeds
+        quote_to_account=ConversionRate(1.0, "JPY", "JPY", (T,)),
+        spread=rule.assumed_spread_pips * SPEC.pip_size) is exceeds
 
 
 def test_a_quantity_just_sized_is_never_over_its_own_limit():
@@ -314,7 +315,9 @@ def test_a_quantity_just_sized_is_never_over_its_own_limit():
     for step in range(1, 400):
         common = dict(equity=1_000_000 + step * 137.31, entry_price=148.2, horizon=Horizon.DAY,
                       stop_loss=148.2 - .05 - step * .003, pair="USDJPY", spec=SPEC,
-                      risk=SETTINGS.risk, account_currency="JPY", quote_to_account=rate)
+                      risk=SETTINGS.risk, account_currency="JPY", quote_to_account=rate,
+                      spread=SETTINGS.risk.pair_rules["USDJPY"].assumed_spread_pips
+                      * SPEC.pip_size)
         size = sizing.compute_size(**common)
         assert not sizing.exceeds_trade_risk(quantity=size.quantity, **common)
 
@@ -348,7 +351,7 @@ def test_shared_rr_includes_configured_spread():
     rule = SETTINGS.risk.pair_rules["USDJPY"].model_copy(update={"assumed_spread_pips": 1})
     risk = SETTINGS.risk.model_copy(update={"pair_rules": {"USDJPY": rule}})
     assert risk_gate.entry_reasons(pair="USDJPY", direction=Direction.LONG,
-        entry=105, sl=100, tp=114, spec=spec, risk=risk) == ["rr 1.33 < 1.5"]
+        entry=105, sl=100, tp=114, spec=spec, risk=risk, spread=1.0) == ["rr 1.33 < 1.5"]
 
 
 def test_gap_skip_notice_is_once_per_rule_even_when_distance_changes(tmp_path):
@@ -392,7 +395,8 @@ def _over(equity, *, account_currency="JPY"):
     return sizing.exceeds_trade_risk(
         quantity=1, equity=(per_lot + equity) / (risk.risk_per_trade_pct / 100), entry_price=148.2,
         stop_loss=147.8, horizon=Horizon.DAY, pair="USDJPY", spec=SPEC, risk=risk,
-        account_currency=account_currency, quote_to_account=ConversionRate(1.0, "JPY", "JPY", (T,)))
+        account_currency=account_currency, quote_to_account=ConversionRate(1.0, "JPY", "JPY", (T,)),
+        spread=risk.pair_rules["USDJPY"].assumed_spread_pips * SPEC.pip_size)
 
 
 def test_rounding_noise_is_not_an_excess_but_a_real_one_is():

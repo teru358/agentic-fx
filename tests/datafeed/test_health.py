@@ -18,18 +18,18 @@ def _bars(n=30, start=None, step_min=60, base=148.0):
 
 
 def test_fresh_quote_ok():
-    validate_quote(Quote("USDJPY", 148.49, 148.51, NOW, "yfinance"),
+    validate_quote(Quote("USDJPY", 148.49, 148.51, NOW, "yfinance", observed_spread=None),
                    NOW, freshness_max_min=20)
 
 
 def test_stale_quote_rejected():
-    q = Quote("USDJPY", 148.49, 148.51, NOW - timedelta(minutes=25), "yfinance")
+    q = Quote("USDJPY", 148.49, 148.51, NOW - timedelta(minutes=25), "yfinance", observed_spread=None)
     with pytest.raises(DataUnhealthy, match="stale"):
         validate_quote(q, NOW, freshness_max_min=20)
 
 
 def test_inverted_quote_rejected():
-    q = Quote("USDJPY", 148.52, 148.51, NOW, "yfinance")
+    q = Quote("USDJPY", 148.52, 148.51, NOW, "yfinance", observed_spread=None)
     with pytest.raises(DataUnhealthy, match="bid/ask"):
         validate_quote(q, NOW, freshness_max_min=20)
 
@@ -131,7 +131,7 @@ def test_weekend_gap_sub_hour_interval_uses_interval_granularity():
 # naive datetime はプロジェクト規約 (timeutil.as_utc) に反してサイレント
 # 受理されてはならない。ValueError を要求する。
 def test_validate_quote_rejects_naive_now():
-    q = Quote("USDJPY", 148.49, 148.51, NOW, "yfinance")
+    q = Quote("USDJPY", 148.49, 148.51, NOW, "yfinance", observed_spread=None)
     naive_now = NOW.replace(tzinfo=None)
     with pytest.raises(ValueError):
         validate_quote(q, naive_now, freshness_max_min=20)
@@ -139,7 +139,7 @@ def test_validate_quote_rejects_naive_now():
 
 def test_validate_quote_rejects_naive_quote_ts():
     naive_ts = NOW.replace(tzinfo=None)
-    q = Quote("USDJPY", 148.49, 148.51, naive_ts, "yfinance")
+    q = Quote("USDJPY", 148.49, 148.51, naive_ts, "yfinance", observed_spread=None)
     with pytest.raises(ValueError):
         validate_quote(q, NOW, freshness_max_min=20)
 
@@ -228,14 +228,14 @@ def test_gap_outside_window_is_not_flagged():
 
 
 def test_future_quote_rejected():
-    q = Quote("USDJPY", 148.49, 148.51, NOW + timedelta(minutes=10), "yfinance")
+    q = Quote("USDJPY", 148.49, 148.51, NOW + timedelta(minutes=10), "yfinance", observed_spread=None)
     with pytest.raises(DataUnhealthy, match="future"):
         validate_quote(q, NOW, freshness_max_min=20)
 
 
 def test_future_quote_within_tolerance_ok():
     # ホスト時計のわずかなずれ (数秒〜1分程度) は許容し実運用を止めない。
-    q = Quote("USDJPY", 148.49, 148.51, NOW + timedelta(seconds=30), "yfinance")
+    q = Quote("USDJPY", 148.49, 148.51, NOW + timedelta(seconds=30), "yfinance", observed_spread=None)
     validate_quote(q, NOW, freshness_max_min=20)  # 例外なし
 
 

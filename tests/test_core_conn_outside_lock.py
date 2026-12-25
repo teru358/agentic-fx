@@ -26,7 +26,7 @@ def app(tmp_path):
     built = build_app(
         tmp_path, settings=load_settings(Path(tmp_path) / "config" / "settings.yaml"),
         runner=FakeRunner([]), clock=FixedClock(NOW_TICK),
-        quote_fn=lambda p: Quote(p, 148.49, 148.51, NOW_TICK, "test"),
+        quote_fn=lambda p: Quote(p, 148.49, 148.51, NOW_TICK, "test", observed_spread=None),
         spec_fn=lambda p: InstrumentSpec(p, 0.01, 0.01, 50.0, 0.01, 100_000, "USD", "JPY"),
         bars_fn=lambda p: None, embedding_fn=FakeEmbedding())
     built.outage.observe(built.clock.now(), EMPTY_REPORT)

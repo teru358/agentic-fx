@@ -202,5 +202,7 @@ def quote_from_bar(bar: Bar, spread: float) -> Quote:
         bid=bar.close - spread / 2,
         ask=bar.close + spread / 2,
         ts=bar.ts,
-        source="backtest"
+        source="backtest",
+        # 再生の検査は設定値で行う
+        observed_spread=None,
     )

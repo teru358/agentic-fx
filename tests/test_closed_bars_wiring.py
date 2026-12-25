@@ -55,7 +55,7 @@ def _bar(ts: datetime, *, low: float = 156.60, close: float = 156.70) -> Bar:
 def _app(root: Path, now: datetime, bars: dict[str, Bar | None]):
     app = build_app(
         root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(now), embedding_fn=FakeEmbedding(),
-        quote_fn=lambda pair: Quote(pair, 156.69, 156.71, now, "test"),
+        quote_fn=lambda pair: Quote(pair, 156.69, 156.71, now, "test", observed_spread=None),
         bars_fn=lambda pair: bars.get(pair))
     app.scheduler.on_improve_tick = None
     app.scheduler.on_news_cycle = lambda: None
@@ -176,7 +176,7 @@ def test_forming_bar_does_not_advance_exit_cursor_or_duplicate_stop_fill(tmp_pat
                    side_effect=lambda *_args: [forming if clock.value == now else closed]), \
              patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                    side_effect=lambda pair: Quote(pair, 156.69, 156.71,
-                                                   clock.now(), "test")):
+                                                   clock.now(), "test", observed_spread=None)):
             with app.core_lock:
                 app.scheduler.tick(now)
             assert orders.get(app.conn_core, order_id)["status"] == "open"

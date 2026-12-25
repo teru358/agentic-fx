@@ -79,6 +79,9 @@ class Quote:
     ask: float
     ts: datetime
     source: str
+    # 源が実測した spread (価格単位)。測っていなければ None。
+    # 既定値は置かない (渡し忘れが設定値として静かに通るため)
+    observed_spread: float | None
 
 
 @dataclass(frozen=True, slots=True)

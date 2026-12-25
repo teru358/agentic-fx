@@ -725,9 +725,8 @@ class TradeLoop:
     def _shadow_spread(self, pair: str, pip_size: float, quote):
         pair_rule = self.settings.risk.pair_rules.get(pair)
         assumed = pair_rule.assumed_spread_pips if pair_rule else 0.0
-        bid = getattr(quote, "bid", None)
-        ask = getattr(quote, "ask", None)
-        return spread_from_quote(bid, ask, pip_size=pip_size,
+        observed = None if quote is None else quote.observed_spread
+        return spread_from_quote(observed, pip_size=pip_size,
                                  assumed_spread_pips=assumed)
 
     def _report_signal_terminal(self, signal_id: int, kind: str) -> None:

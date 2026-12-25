@@ -35,6 +35,7 @@ from agentic_fx.store import orders
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.rag import Rag
 from agentic_fx.store.state import StateStore
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config" / "settings.yaml.example"
 # 市場オープン中の水曜 12:00 UTC (market_hours の判定に合わせる)
@@ -86,14 +87,14 @@ def _env(tmp_path, now, on_econ_cycle=None):
         on_news_cycle=collector.collect,         # ★ 注入点
         # econ は既定ではカウンタ (EconCalendar.refresh は fetch_ff_calendar を
         # 直接呼ぶため、既定で渡すとこのファイルの全 tick が外部アクセスする)
-        on_econ_cycle=on_econ_cycle or (lambda: econ_calls.append(1)))
+        fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=on_econ_cycle or (lambda: econ_calls.append(1)))
     return provider, executor, scheduler, trade_calls
 
 
 def test_executor_injection_points_accept_price_provider(tmp_path):
     """quote_fn / spec_fn が本物の PriceProvider の bound method で動く。"""
     provider, executor, _, _ = _env(tmp_path, OPEN_NOW)
-    q = Quote("USDJPY", 148.49, 148.51, OPEN_NOW, "yfinance")
+    q = Quote("USDJPY", 148.49, 148.51, OPEN_NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                return_value=q):
         got = executor.quote_fn("USDJPY")
@@ -203,7 +204,7 @@ def test_conversion_rate_snapshot_skew_fires_with_real_wiring(tmp_path):
     # freshness には収まる (fresh) が conversion_skew_max_min は超える quote。
     stale_but_fresh = Quote("USDJPY", 148.0, 149.0,
                            OPEN_NOW - timedelta(minutes=skew_min + 1),
-                           "yfinance")
+                           "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
               return_value=stale_but_fresh):
         with pytest.raises(DataUnhealthy, match="skew"):
@@ -221,11 +222,11 @@ def test_conversion_rate_cross_leg_skew_fires_with_real_wiring(tmp_path):
 
     def _fn(pair):
         if pair == "EURUSD":
-            return Quote(pair, 1.08, 1.08, OPEN_NOW, "yfinance")
+            return Quote(pair, 1.08, 1.08, OPEN_NOW, "yfinance", observed_spread=None)
         if pair == "USDJPY":
             return Quote(pair, 148.0, 149.0,
                         OPEN_NOW - timedelta(minutes=skew_min + 1),
-                        "yfinance")
+                        "yfinance", observed_spread=None)
         raise OSError(f"no data for {pair}")
 
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",

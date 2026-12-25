@@ -42,7 +42,7 @@ SPECS = {
                              max_lot=50.0, lot_step=0.01, contract_size=100_000,
                              base_currency="GBP", quote_currency="USD"),
 }
-QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test")
+QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test", observed_spread=None)
 
 
 class _Mono:
@@ -415,7 +415,7 @@ def test_gather_close_snapshot_absorbs_cross_leg_deadline_into_degraded_rate(
         base_currency="EUR", quote_currency="EUR")
 
     def quote_fn(pair):
-        return Quote("EURJPY", 160.0, 160.2, NOW, "test")
+        return Quote("EURJPY", 160.0, 160.2, NOW, "test", observed_spread=None)
 
     def spec_fn(pair):
         return eurjpy_spec
@@ -432,7 +432,7 @@ def test_gather_close_snapshot_absorbs_cross_leg_deadline_into_degraded_rate(
     def eurusd_quote(pair):
         assert pair == "EURUSD"
         mono.t += BUDGET + 0.1  # 1 脚目取得に予算を使い切ったことを模す (相対加算 — `_Mono` の基準は 12_345.0)
-        return Quote("EURUSD", 1.08, 1.09, NOW, "yfinance")
+        return Quote("EURUSD", 1.08, 1.09, NOW, "yfinance", observed_spread=None)
 
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                side_effect=eurusd_quote) as yq:

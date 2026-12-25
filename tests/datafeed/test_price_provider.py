@@ -44,7 +44,7 @@ def _fresh_bars(pair="USDJPY", n=30, interval="1m"):
 
 def test_default_uses_yfinance(tmp_path):
     _, p = _provider(tmp_path)
-    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                return_value=q):
         assert p.get_quote("USDJPY").source == "yfinance"
@@ -52,7 +52,7 @@ def test_default_uses_yfinance(tmp_path):
 
 def test_mt5_preferred_when_enabled(tmp_path):
     _, p = _provider(tmp_path, mt5=True)
-    mq = Quote("USDJPY", 148.49, 148.51, NOW, "mt5")
+    mq = Quote("USDJPY", 148.49, 148.51, NOW, "mt5", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                return_value=mq) as m:
         q = p.get_quote("USDJPY")
@@ -62,7 +62,7 @@ def test_mt5_preferred_when_enabled(tmp_path):
 
 def test_falls_back_on_mt5_failure(tmp_path):
     _, p = _provider(tmp_path, mt5=True)
-    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                side_effect=OSError("bridge down")), \
          patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
@@ -72,8 +72,8 @@ def test_falls_back_on_mt5_failure(tmp_path):
 
 def test_unhealthy_quote_falls_through(tmp_path):
     _, p = _provider(tmp_path, mt5=True)
-    stale = Quote("USDJPY", 148.49, 148.51, NOW - timedelta(hours=2), "mt5")
-    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    stale = Quote("USDJPY", 148.49, 148.51, NOW - timedelta(hours=2), "mt5", observed_spread=None)
+    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                return_value=stale), \
          patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
@@ -96,7 +96,7 @@ def test_naive_datetime_from_source_falls_through(tmp_path):
     漏れて get_quote ごと落ちる (フォールバックのはずが全滅する)。
     """
     _, p = _provider(tmp_path, mt5=True)
-    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                side_effect=ValueError("mt5 returned a naive datetime")), \
          patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
@@ -219,7 +219,7 @@ def test_td_quote_used_when_mt5_fails(tmp_path, monkeypatch):
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     p = PriceProvider(conn, s, FixedClock(NOW))
-    tdq = Quote("USDJPY", 148.49, 148.51, NOW, "twelvedata")
+    tdq = Quote("USDJPY", 148.49, 148.51, NOW, "twelvedata", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                side_effect=OSError("down")), \
          patch("agentic_fx.datafeed.price_provider.sources.td_quote",
@@ -315,7 +315,7 @@ def test_td_skipped_without_api_key(tmp_path, monkeypatch):
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     p = PriceProvider(conn, s, FixedClock(NOW))
-    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.td_quote") as td, \
          patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                return_value=yq):
@@ -617,7 +617,7 @@ def test_last_bars_source_tracks_quality_flag(tmp_path):
 
 def test_healthcheck_requires_bars_too(tmp_path):
     _, p = _provider(tmp_path)
-    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                return_value=q), \
          patch("agentic_fx.datafeed.price_provider.sources.yf_bars",
@@ -628,7 +628,7 @@ def test_healthcheck_requires_bars_too(tmp_path):
 
 def test_healthcheck_returns_quote_source(tmp_path):
     _, p = _provider(tmp_path)
-    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                return_value=q), \
          patch("agentic_fx.datafeed.price_provider.sources.yf_bars",
@@ -643,7 +643,7 @@ def test_healthcheck_covers_all_primary_intervals(tmp_path):
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     p = PriceProvider(conn, s, FixedClock(NOW))
-    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
 
     def _bars(pair, interval, days):
         if interval == "15m":
@@ -666,7 +666,7 @@ def test_healthcheck_ignores_unavailable_context_timeframe(tmp_path):
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     p = PriceProvider(conn, s, FixedClock(NOW))
-    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    q = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     requested = []
 
     def _bars(pair, interval, days):
@@ -700,7 +700,7 @@ def _quote_map(**prices):
         if pair not in prices:
             raise OSError(f"no data for {pair}")
         bid, ask = prices[pair]
-        return Quote(pair, bid, ask, NOW, "yfinance")
+        return Quote(pair, bid, ask, NOW, "yfinance", observed_spread=None)
     return _fn
 
 
@@ -781,7 +781,7 @@ def test_to_account_rate_stale_quote_raises(tmp_path):
     古いレートでのサイジングは無音の過大建玉になる。
     """
     _, p = _provider(tmp_path)
-    stale = Quote("USDJPY", 148.0, 149.0, NOW - timedelta(hours=5), "yfinance")
+    stale = Quote("USDJPY", 148.0, 149.0, NOW - timedelta(hours=5), "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
                return_value=stale):
         with pytest.raises(DataUnhealthy):
@@ -848,10 +848,10 @@ def test_to_account_rate_cross_leg_skew_exceeded_raises(tmp_path):
     def _fn(pair):
         if pair == "EURUSD":
             return Quote(pair, 1.08, 1.08, NOW + timedelta(minutes=2),
-                        "yfinance")
+                        "yfinance", observed_spread=None)
         if pair == "USDJPY":
             return Quote(pair, 148.0, 149.0, NOW - timedelta(minutes=_SKEW),
-                        "yfinance")
+                        "yfinance", observed_spread=None)
         raise OSError(f"no data for {pair}")
 
     with patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
@@ -1164,7 +1164,7 @@ def test_no_fallback_bars_does_not_call_yfinance_on_mt5_failure(tmp_path):
 
 def test_explicit_fallback_used_when_primary_quote_fails(tmp_path):
     _, p = _mt5_primary_provider(tmp_path, fallbacks=["yfinance"])
-    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                side_effect=OSError("down")), \
          patch("agentic_fx.datafeed.price_provider.sources.yf_quote",
@@ -1179,8 +1179,8 @@ def test_fallback_activity_written_once_per_transition(tmp_path):
     activity = ActivityLog(tmp_path / "activity.log")
     _, p = _mt5_primary_provider(tmp_path, fallbacks=["yfinance"],
                                  activity=activity)
-    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
-    mq = Quote("USDJPY", 148.49, 148.51, NOW, "mt5")
+    yq = Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
+    mq = Quote("USDJPY", 148.49, 148.51, NOW, "mt5", observed_spread=None)
 
     def _fallback_events():
         return [l for l in activity.tail(50, Category.SYSTEM)
@@ -1245,7 +1245,7 @@ def test_fallbacks_are_tried_in_declared_order_and_stop_at_first_success(tmp_pat
 
     def yf_ok(*args, **kwargs):
         calls.append("yfinance")
-        return Quote("USDJPY", 148.5, 148.5, NOW, "yfinance")
+        return Quote("USDJPY", 148.5, 148.5, NOW, "yfinance", observed_spread=None)
 
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                side_effect=OSError("bridge down")), \
@@ -1260,7 +1260,7 @@ def test_fallbacks_are_tried_in_declared_order_and_stop_at_first_success(tmp_pat
     with patch("agentic_fx.datafeed.price_provider.sources.mt5_quote",
                side_effect=OSError("bridge down")), \
          patch("agentic_fx.datafeed.price_provider.sources.td_quote",
-               return_value=Quote("USDJPY", 148.5, 148.5, NOW, "twelvedata")) as td2, \
+               return_value=Quote("USDJPY", 148.5, 148.5, NOW, "twelvedata", observed_spread=None)) as td2, \
          patch("agentic_fx.datafeed.price_provider.sources.yf_quote") as yf2:
         p2.get_quote("USDJPY")
     td2.assert_called_once()

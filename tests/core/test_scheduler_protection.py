@@ -265,7 +265,7 @@ def test_the_stop_before_the_deadline_wins_over_the_day_close(w):
 
 def test_the_quote_is_used_only_after_the_wait_and_is_recorded_as_such(w):
     quote_at = [D - M]
-    w.executor.quote_fn = lambda p: Quote(p, 148.49, 148.51, quote_at[0], "t")
+    w.executor.quote_fn = lambda p: Quote(p, 148.49, 148.51, quote_at[0], "t", observed_spread=None)
     oid = w.held(at=D - 2 * M, horizon="day")
     w.add(D - 2 * M, 148.2, 148.2)
     w.tick(D + 3 * M - timedelta(seconds=1))
@@ -469,7 +469,7 @@ def test_a_discretionary_close_is_refused_while_the_bars_cannot_be_checked(w, mo
 
 
 def test_a_discretionary_close_passes_when_nothing_is_due_or_while_waiting_for_the_deadline_bar(w):
-    w.executor.quote_fn = lambda p: Quote(p, 148.4, 148.5, D, "t")
+    w.executor.quote_fn = lambda p: Quote(p, 148.4, 148.5, D, "t", observed_spread=None)
     oid = w.held(at=D - 2 * M, horizon="day")
     w.add(D - 2 * M, 148.2, 148.2)
     w.now = D + M
@@ -506,6 +506,6 @@ def test_discretionary_close_interrupted_in_closing_retries_the_stored_price(w, 
         148.49, T + M if how == "snapshot" else T + 2 * M, None)
     w.executor.broker.close = real
     w.executor.close_sent.clear()                       # 落ちた process の記憶は残らない
-    w.executor.quote_fn = lambda p: Quote(p, 145, 146, T + 3 * M, "t")
+    w.executor.quote_fn = lambda p: Quote(p, 145, 146, T + 3 * M, "t", observed_spread=None)
     w.tick(T + 3 * M)
     assert closed(w.row(oid)) == ("closed", "kill_switch" if how == "direct" else "llm_close", 148.49)

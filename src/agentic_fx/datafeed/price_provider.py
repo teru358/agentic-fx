@@ -103,9 +103,13 @@ class PriceProvider:
 
     # ---- quote ----------------------------------------------------------
 
-    def get_quote(self, pair: str) -> Quote:
+    def get_quote(self, pair: str, *,
+                  deadline_check: Callable[[str], None] | None = None) -> Quote:
         errors: list[str] = []
         for name, fn in self._chain(pair, kind="quote"):
+            # 期限切れは予備の源へ回さず、そのまま送出する
+            if deadline_check is not None:
+                deadline_check(f"quote:{name}:{pair}")
             try:
                 q = fn()
                 validate_quote(q, self.clock.now(),
