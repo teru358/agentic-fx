@@ -28,7 +28,7 @@
 - **表は優先の節 (2 節) を含めて 60 件まで**: 優先を古い順に 20 件まで。残りの枠は自分の担当 (手動は全体) から、3 分の 2 を最近更新した順、3 分の 1 を長く触れていない順に取る。続けて「他 N 件」。
   載らない番号が選ばれても、今と同じく受け付ける。
 - 申し送りの列に「agent の自己申告で、確かめた事実ではない」と書く。「既知の事実」の見出しは「過去の記録」に変え、行ごとに `source` から「afx の記録」か「自己申告」を出す。証明書の error や時間切れのような障害の記述は、その時点のもので恒久の制約ではない、と添える。
-- 改善履歴の表で、失敗した回の `result` が空になる。通知の `result_code` を出し、`reason_code` は成績と関係しない `runner_failed`・`history_not_ready`・`source_rejected`・`loader_rejected`・`output_not_finite` だけを出す。`unprofitable` と `insufficient_trades` は今と同じく区別を出さない。
+- 改善履歴の表で、報告を書けずに終わった回は `result` が空になる。その回だけ通知の `result_code` を出し、`reason_code` は成績と関係しない `runner_failed`・`source_rejected`・`loader_rejected`・`output_not_finite` だけを出す。gate の不合格は報告を書いて `report` で終わるので、今の表示のまま。`history_not_ready` は agent に出さない決まりなので出さない。`unprofitable` と `insufficient_trades` は今と同じく区別を出さない。
 
 ## 2. 利用者の課題を先に
 
@@ -107,3 +107,4 @@ DB・設定の変更は無い。順 4 の取り込みの後に始める (`improv
 | 2026-12-25 | C0 | 初版 | roadmap の順 5 |
 | 2026-12-25 | C1 | 優先を担当の中に限り、番号の剰余を残す。結果の有無を回数で区切る。`fault` は発生箇所で付ける。打ち切りの数え方は変えない。60 件の配分 | codex sol のレビュー (0/7/3)、全件採用 |
 | 2026-12-25 | C2 | 履歴の不足で評価できなかった回も、優先に残す | codex sol の閉鎖確認 (0/1/0) |
+| 2026-12-25 | C3 | 改善履歴の分類は `result` が空の回だけに出し、`history_not_ready` を外す | 実装で、gate の不合格は `report` で終わることと、既存の決まりとの食い違いが分かった |
