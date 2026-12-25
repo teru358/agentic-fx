@@ -1256,3 +1256,18 @@ def test_oversized_file_rejects_only_its_own_folder(tmp_path, monkeypatch):
     meta, reason = discover_one_with_reason(big, "big")
     assert meta is None
     assert reason == "config.yaml exceeds size limit (4096 bytes)"
+
+
+def test_unreadable_new_version_leaves_the_switch_to_the_usual_recovery(
+        tmp_path, monkeypatch):
+    from agentic_fx.plugin import switch
+
+    (tmp_path / "v1").mkdir()
+
+    def unreadable(path, name):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(loader, "_discover_one", unreadable)
+    assert switch._unresolved_after_switch(
+        None, {"new_target": "v1", "name": "sma"},
+        plugins_root=tmp_path, settings=None) is None

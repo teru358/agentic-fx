@@ -456,7 +456,7 @@ def initialize(directory: Path, *, root: Path, hook: Hook = _noop) -> list[Princ
         try:
             _read_checked(dir_fd, READY_NAME)
         except FileNotFoundError:
-            _remove_orphan_temps(dir_fd)
+            pass
         except OSError:
             raise KeySetError("ready_invalid") from None
         else:
@@ -479,6 +479,7 @@ def initialize(directory: Path, *, root: Path, hook: Hook = _noop) -> list[Princ
                 raise KeySetError("key_file_invalid") from None
             principals[principal.value] = {"generation": 1, "state": "active",
                                            "sha256": _digest(token)}
+        _remove_orphan_temps(dir_fd)       # 既存の鍵の検査を通った後
         _replace(dir_fd, READY_NAME, _ready_bytes(principals), _dotless(hook), "ready")
         return created
     finally:

@@ -949,6 +949,21 @@ def test_unreadable_candidate_files_are_loader_rejected_before_execution(
     assert not called.is_set()
 
 
+def test_candidate_that_cannot_be_opened_does_not_start_a_backtest(
+        loop_min, tmp_path, monkeypatch):
+    def unreadable(path, name):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("agentic_fx.plugin.loader._discover_one", unreadable)
+    result = loop_min._build_rpc_handlers(
+        ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
+        staging_dir=tmp_path / "staging")["run_backtest"](
+            {"name": "myst", "pair": "USDJPY"})
+    assert result == {
+        "started": False,
+        "error": "loader_rejected: candidate files are not readable"}
+
+
 # ---- [profitability-floor] T2 Step 2-1 (2026-09-13): submission_blocked ----
 
 def test_f7_1_submission_blocked_absent_when_in_sample_passes_floor(

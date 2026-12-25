@@ -87,7 +87,10 @@ class ClockSyncMonitor:
 
     def observe(self, now: datetime) -> None:
         unsync = self._read()
-        if unsync is None:             # 不明は計り始めも取り消しもしない
+        if unsync is None:
+            # 不明の間に同期が戻ったかもしれないので、続いた時間には数えない
+            if self._status is None:
+                self._lost = None
             return
         if not unsync:
             self._lost = self._status = None
@@ -96,16 +99,20 @@ class ClockSyncMonitor:
                 self._activity.write(Category.SYSTEM, "clock_sync_restored",
                                      "時計の同期を確認できるようになりました")
             return
+        notified = alert_state.get(self._conn, alert_state.CLOCK_SYNC_NOTIFIED_KEY)
+        if notified is not None:
+            if self._status is None:   # 再起動の前から続いている
+                self._status = {"code": CODE, "since": notified}
+            return
         if self._lost is None:
             self._lost = (self._monotonic(), now)
         mono, since = self._lost
-        if self._status is not None or self._monotonic() - mono < UNCONFIRMED_AFTER_SEC:
+        if self._monotonic() - mono < UNCONFIRMED_AFTER_SEC:
             return
         self._status = {"code": CODE, "since": since.isoformat()}
-        if alert_state.get(self._conn, alert_state.CLOCK_SYNC_NOTIFIED_KEY) is not None:
-            return
+        # 印を書けなければ、次の観測でもう一度ここへ来る
         alert_state.set(self._conn, alert_state.CLOCK_SYNC_NOTIFIED_KEY, since.isoformat(),
                         now=now)
         summary = f"時計の同期を 1 時間以上確認できません。{ADVICE}"
-        self._activity.write(Category.SYSTEM, CODE, summary)
         self._notify(f"[agentic-fx] {summary}")
+        self._activity.write(Category.SYSTEM, CODE, summary)

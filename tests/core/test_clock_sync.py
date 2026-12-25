@@ -116,6 +116,8 @@ def test_unknown_reading_is_not_a_fault_and_changes_nothing(conn):
     rig.observe(1800)
     rig.value = True
     rig.observe(1800)
+    assert rig.monitor.status() is None and rig.sent == []   # 不明を挟んだら計り直す
+    rig.observe(3600)
     assert rig.monitor.status() is not None
     rig.value = None
     rig.observe(60)
@@ -155,3 +157,32 @@ def test_reading_failure_is_unknown(monkeypatch):
 def test_timex_layout_matches_the_kernel():
     assert ctypes.sizeof(clock_sync._Timex) == 208
     assert clock_sync._Timex.status.offset == 40
+
+
+def test_restart_restores_the_state_at_the_first_observation(conn):
+    rig = Rig(conn)
+    rig.observe()
+    rig.observe(3600)
+    before = rig.monitor.status()
+    rig.monitor = rig.restart()
+    rig.observe(60)
+    assert rig.monitor.status() == before
+    assert len(rig.sent) == 1
+
+
+def test_a_failed_mark_is_retried_at_the_next_observation(conn, monkeypatch):
+    rig = Rig(conn)
+    rig.observe()
+    real = clock_sync.alert_state.set
+
+    def broken(*args, **kwargs):
+        raise OSError("disk")
+
+    monkeypatch.setattr(clock_sync.alert_state, "set", broken)
+    with pytest.raises(OSError):
+        rig.observe(3600)
+    assert rig.sent == []
+    monkeypatch.setattr(clock_sync.alert_state, "set", real)
+    rig.observe(60)
+    rig.observe(60)
+    assert len(rig.sent) == 1 and _mark(conn) is not None

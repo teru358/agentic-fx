@@ -702,3 +702,22 @@ def test_initialized_dir_is_not_cleaned_by_startup(tmp_path):
     before = _snapshot(directory)
     assert keys.initialize(directory, root=root) == []
     assert _snapshot(directory) == before
+
+
+def test_first_creation_that_is_refused_keeps_the_leftover(tmp_path):
+    root = _root(tmp_path)
+    directory = keys.key_dir(root)
+    keys._make_dirs(directory)
+    leftover = directory / (".operator.token." + "a" * 32 + ".tmp")
+    leftover.write_bytes(b"x")
+    leftover.chmod(0o600)
+    bad = directory / keys.key_file_name(Principal.OPERATOR)
+    bad.write_bytes(b"not a key")
+    bad.chmod(0o600)
+    with pytest.raises(keys.KeySetError) as err:
+        keys.initialize(directory, root=root)
+    assert err.value.code == "key_file_invalid"
+    assert leftover.exists()
+    bad.unlink()
+    keys.initialize(directory, root=root)
+    assert not leftover.exists()

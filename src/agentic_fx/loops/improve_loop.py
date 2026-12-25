@@ -1678,7 +1678,11 @@ class ImproveLoop:
                              "indicators."),
                 }
             candidate_dir = staging_dir / args["name"]
-            meta = plugin_loader._discover_one(candidate_dir, args["name"])
+            try:
+                meta = plugin_loader._discover_one(candidate_dir, args["name"])
+            except OSError:
+                return {"started": False,
+                        "error": "loader_rejected: candidate files are not readable"}
             if meta is None or meta.kind != "strategy":
                 from agentic_fx.tools.improve_rpc_tools import _RUN_BACKTEST_KIND_HINT
                 raise RpcPublicError(
