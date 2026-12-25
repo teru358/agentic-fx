@@ -427,3 +427,18 @@ def test_every_failure_literal_is_labelled_or_has_a_reason():
     assert len(found) > 30
     unlabelled = {text for text, explained in found if not explained}
     assert unlabelled == set(_UNLABELLED)
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("lock_staging_deps", {"name": "cand"}),
+    ("run_backtest", {"name": "cand", "pair": "USDJPY"}),
+])
+def test_unreadable_candidate_has_no_known_cause(
+        tmp_path, monkeypatch, tool, args):
+    """読めなかっただけの拒否は、候補のせいか環境のせいか分からない。"""
+    from agentic_fx.plugin import loader
+    registry, _, staging = _improve(tmp_path, monkeypatch)
+    _candidate(staging, "cand")
+    monkeypatch.setattr(loader, "discover_one_with_reason",
+                        lambda *a: (None, f"{loader.IO_ERROR_REASON} (denied)"))
+    _assert_fault(_call(registry, tool, args), None)
