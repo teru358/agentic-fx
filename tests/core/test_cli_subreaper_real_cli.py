@@ -97,9 +97,11 @@ def test_real_cli_subreaper_and_orphans(name, tmp_path):
                 cur = ppid_of(cur)
                 hops += 1
                 assert cur is not None and cur not in (me, 1) and hops < 64, (pid, desc)
-        assert set(children_of(me)) - before == {cli}
         if not alive:
+            # 終了した CLI は子の一覧に出ない。孤児が worker に付いていないことだけを見る
+            assert set(children_of(me)) - before <= {cli}
             pytest.skip(f"{name} は prompt 無しで終了した (観測は終了前まで)")
+        assert set(children_of(me)) - before == {cli}
     finally:
         if r is not None and r.launcher_proc is not None:
             for pid in list(descendants(r.launcher_proc.pid)):
