@@ -336,3 +336,11 @@ def test_secret_scan_is_linear(shape):
 
     small = min(cost(20_000) for _ in range(3))
     assert min(cost(80_000) for _ in range(3)) < max(small * 9, 0.2)
+
+
+@pytest.mark.parametrize("after", [".", "!", "。", " を渡した", "|", "'", "...", ""])
+@pytest.mark.parametrize("quote", ['"', "'", "\\'"])
+def test_multiline_secret_is_masked_whatever_follows_the_closing_quote(after, quote):
+    text = f"password={quote}abc\n{CANARY}{quote}{after}"
+    assert CANARY not in safe_text(text)
+    assert CANARY not in one_line_error(RuntimeError(text))

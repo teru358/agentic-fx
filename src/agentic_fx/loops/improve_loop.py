@@ -1679,7 +1679,10 @@ class ImproveLoop:
                 }
             candidate_dir = staging_dir / args["name"]
             meta = plugin_loader._discover_one(candidate_dir, args["name"])
-            if meta is None or meta.kind != "strategy":
+            if meta is None:
+                return {"started": False,
+                        "error": "loader_rejected: content changed during backtest"}
+            if meta.kind != "strategy":
                 from agentic_fx.tools.improve_rpc_tools import _RUN_BACKTEST_KIND_HINT
                 raise RpcPublicError(
                     f"run_backtest requires a strategy candidate: "
@@ -1915,6 +1918,11 @@ class ImproveLoop:
                     Category.IMPROVE, "archive_failed",
                     f"mission={staging_dir.name} name={args.get('name')} "
                     f"reason={type(exc).__name__}:{str(exc)[:300]}")
+                # 途中まで書けた file は台帳にも RPC にも載らないので、ここで消す
+                try:
+                    self._remove_archive_tmp(archive_tmp)
+                except OSError:
+                    _log.warning("archive snapshot cleanup failed", exc_info=True)
             else:
                 # codex 2 周目 Important (2026-09-11): 書き込み中に
                 # release/freeze が割り込んだ場合、今書いた tmp を残さず
