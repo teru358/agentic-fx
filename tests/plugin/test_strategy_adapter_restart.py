@@ -461,7 +461,7 @@ def test_a_worker_that_died_after_its_last_answer_is_not_silently_replaced(
 @needs_sandbox
 def test_a_worker_that_had_to_be_killed_while_closing_is_not_silently_replaced(
         world, small, monkeypatch):
-    """close の応答が取れず親が止めた worker も、終了コードが 0 でなければ失敗。"""
+    """時間切れ以外で close の応答が取れず親が止めた worker は、失敗。"""
     conn, meta = world
 
     def _no_answer(session):
@@ -478,9 +478,10 @@ def test_a_worker_that_had_to_be_killed_while_closing_is_not_silently_replaced(
     src.close()
 
 
-def _short_timeout_settings():
-    return SETTINGS.model_copy(update={"plugin": SETTINGS.plugin.model_copy(
-        update={"sandbox_timeout_sec": 2.0})})
+def _shorten_close_wait(src) -> None:
+    """通常の呼び出しは既定の時間のまま、閉じる待ちだけを短くする。"""
+    src._session._settings = src._session._settings.model_copy(
+        update={"sandbox_timeout_sec": 2.0})
 
 
 # 終了の間際に走る処理を worker に仕込む strategy
@@ -510,9 +511,10 @@ def test_a_worker_killed_only_because_closing_timed_out_is_replaced(
     source = (_HOLD_PLUGIN if waiting_for == "answer" else _AT_EXIT_PLUGIN.format(
         hook='modules["time"].sleep, 60'))
     meta = _plugin(tmp_path / "plugins", source)
-    src = _source(meta, conn, settings=_short_timeout_settings())
+    src = _source(meta, conn)
     for i in range(3):
         src(_bar(i))
+    _shorten_close_wait(src)
     if waiting_for == "answer":
         os.kill(src._session.pid, signal.SIGSTOP)
     src(_bar(3))
@@ -528,12 +530,43 @@ def test_a_worker_that_exits_abnormally_while_closing_is_a_failure(
     _seed(conn, 24)
     meta = _plugin(tmp_path / "plugins", _AT_EXIT_PLUGIN.format(
         hook='modules["os"]._exit, 3'))
-    src = _source(meta, conn, settings=_short_timeout_settings())
+    src = _source(meta, conn)
     for i in range(3):
         src(_bar(i))
+    _shorten_close_wait(src)
     with pytest.raises(SandboxError) as e:
         src(_bar(3))
     assert (e.value.code, src.worker_returncode) == ("crashed", 3)
+    assert not _timeout_warnings(caplog)
+    src.close()
+
+
+@needs_sandbox
+@pytest.mark.parametrize("sig,sent", [
+    (signal.SIGTERM, True),   # kill は送ったが、別の signal で終わっていた
+    (signal.SIGKILL, False),  # 送る前に SIGKILL で終わっていた
+])
+def test_a_worker_that_died_on_its_own_after_the_wait_expired_is_a_failure(
+        tmp_path, small, monkeypatch, caplog, sig, sent):
+    conn = _conn(tmp_path)
+    _seed(conn, 24)
+    meta = _plugin(tmp_path / "plugins", _AT_EXIT_PLUGIN.format(
+        hook='modules["time"].sleep, 60'))
+    src = _source(meta, conn)
+    for i in range(3):
+        src(_bar(i))
+    _shorten_close_wait(src)
+
+    def _dies_first(session):
+        os.kill(session.pid, sig)
+        _wait_dead(session.pid)
+        if not sent:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(sandbox.PluginSession, "_send_group_kill", _dies_first)
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3))
+    assert (e.value.code, src.worker_returncode) == ("crashed", -sig)
     assert not _timeout_warnings(caplog)
     src.close()
 

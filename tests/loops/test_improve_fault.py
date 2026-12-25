@@ -105,7 +105,7 @@ def test_request_refusals_name_their_cause(loop_min, tmp_path, args, fault):
 
 def test_harness_fields_survive_both_sides_of_the_rpc(
         loop_min, tmp_path, monkeypatch):
-    """禁止キーの除去を通っても、時刻の欄が残る。"""
+    """禁止キーの除去を通っても欄が残り、時刻は載らない。"""
     frame, _ = _improve_run(
         loop_min, tmp_path, monkeypatch,
         lambda mp: mp.setattr(
