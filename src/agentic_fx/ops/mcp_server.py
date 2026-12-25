@@ -1,5 +1,5 @@
-"""``afx mcp``: 運用 API を読む stdio MCP server。書くのは ``afx_confirm`` の承認と却下だけで、
-確認画面で利用者が選んだときに限る。
+"""``afx mcp``: 運用 API を読む stdio MCP server。書くのは 2 つだけ。``afx_confirm`` の承認と却下
+(確認画面で利用者が選んだときに限る) と、``afx_improve_run`` の改善の指示の開始・続き・中止。
 
 supervisor の鍵と ``ApiClient`` だけを使い、DB・設定・``plugins/`` は自分では開かない。
 道具の失敗は固定の文を道具の応答にして返し、server は終わらない。stdout には
@@ -29,7 +29,7 @@ from agentic_fx.tools.mcp_shim import _SUPPORTED_PROTOCOL_VERSIONS, McpShimDispa
 from agentic_fx.tools.registry import ToolDef, ToolRegistry
 
 from . import keys, mcp_confirm, redactor
-from .client import MESSAGES, ApiClient, ClientError
+from .client import MESSAGES, RC_UNREACHABLE, ApiClient, ClientError
 from .contracts import Principal
 
 MAX_RESPONSE_BYTES = 32 * 1024
@@ -67,6 +67,72 @@ _FAILURES = {
                        "少し待ってから呼び直してください。続くなら利用者に知らせてください"),
 }
 _CODE = re.compile(r"[a-z_]{1,40}")
+
+IMPROVE_PATH = "/v1/supervise/improve"
+IMPROVE_RUN_TOOL = "afx_improve_run"
+# action ごとの引数: (必須, 任意)。action と seq はどれにも要る
+_IMPROVE_ARGUMENTS = {
+    "start": (("objective", "deadline_at", "max_runs", "runs"), ()),
+    "continue": (("runs",), ("note",)),
+    "cancel": ((), ()),
+}
+_RUNS = {"type": "integer", "minimum": 1, "maximum": 24}
+_IMPROVE_RUN_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["action", "seq"],
+    "properties": {
+        "action": {"type": "string", "enum": list(_IMPROVE_ARGUMENTS)},
+        "seq": {"type": "integer", "minimum": 0, "maximum": 2 ** 63 - 1},
+        "objective": {"type": "string"}, "deadline_at": {"type": "string"},
+        "max_runs": _RUNS, "runs": _RUNS, "note": {"type": "string"}}}
+# 指示の状態のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける
+_IMPROVE_KEYS = frozenset({
+    "fetched_at", "seq", "directive", "running", "requested_runs", "manual_runs_24h",
+    "manual_runs_24h_limit", "runs", "value", "reason"})
+_DIRECTIVE_KEYS = frozenset({
+    "id", "state", "end_reason", "created_at", "deadline_at", "ended_at", "max_runs",
+    "used_runs", "remaining_runs", "consecutive_failures", "value", "reason"})
+_RUN_KEYS = frozenset({
+    "no", "state", "mission_id", "started_at", "finished_at", "failure", "candidates"})
+_OLDER_RUNS_OMITTED = "新しい回から順に載せています。古い回は省きました"
+
+# 何もしなかったと daemon が返したときの固定語: (何が起きているか, 次にすること)
+_NOT_APPLIED = {
+    "seq_mismatch": (
+        "見た後に指示か回の状態が変わりました。何もしていません",
+        "この state を読み、前に送った開始や続きが反映されていないかを確かめてください。"
+        "まだ要るときだけ、今の seq を添えて呼び直します"),
+    "no_active_directive": (
+        "有効な指示がありません",
+        "利用者が範囲 (目的・期限・回数) を決めたときだけ action=start で始めてください"),
+    "active_directive_exists": (
+        "有効な指示がすでにあります (同時に 1 件)",
+        "続けるなら action=continue。範囲を変えるには、利用者に確かめてから action=cancel し、"
+        "走行中の回が終わってから始めます"),
+    "improve_running": (
+        "別の改善の job か、前の指示の回が走行中です",
+        "終わってから afx_improve で確かめ、そのときの seq を添えて呼んでください"),
+    "directive_ended": (
+        "指示は終わっています。再開はできません",
+        "end_reason を利用者に伝えてください。続けるには利用者が新しい範囲を決めて start します"),
+    "daily_limit": (
+        "直近 24 時間の手動の改善が上限に達しています",
+        "時間を置く必要があることを利用者に伝えてください"),
+}
+_NOT_APPLIED_OTHER = ("daemon は何もしませんでした (この版が知らない理由です)",
+                      "state を確かめ、理由の語を利用者に伝えてください")
+# 受け付けられていないと分かる失敗。ここに無い理由語は _FAILURES の文を使う
+_WRITE_FAILURES = {
+    "forbidden": ("この操作の権限がありません",
+                  "daemon の版と鍵の登録を利用者に確認してください"),
+    "old_daemon": ("daemon にこの操作の口がありません (版が古い可能性があります)",
+                   "afx の更新と再起動を利用者に依頼してください"),
+    "invalid_argument": (
+        "引数が受け付けられません",
+        "形と範囲を直してください。start は objective・deadline_at・max_runs・runs、"
+        "continue は runs (note は任意)、cancel は seq だけです。"
+        "目的と補足に鍵などの秘密に見える文があると断られます"),
+}
+RESULT_UNKNOWN = "受け付けられたか不明。もう一度送らず `afx_improve` で確かめる"
 # server が列挙した値を載せる欄。高エントロピーの判定だけを掛けない
 _IDENTIFIER_KEYS = frozenset({"event"})
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -139,6 +205,57 @@ def approval_view(data: dict) -> dict:
     if untrusted:
         out["untrusted_text"] = untrusted
     return out
+
+
+def improve_view(state: object) -> tuple[dict, dict]:
+    """指示の状態を、機械の記録と、利用者や agent の書いた文 (目的・申し送り) に分ける。"""
+    if not isinstance(state, dict):
+        return {"value": UNKNOWN, "reason": "invalid_state"}, {}
+    untrusted: dict = {}
+    extra: dict = {}
+    handover: list = []
+
+    def split(row: dict, trusted: frozenset, prefix: str) -> dict:
+        kept = {}
+        for key, value in row.items():
+            if key in trusted:
+                kept[key] = clean(value, key)
+            else:
+                extra[redactor.redact_strict(prefix + key)] = clean(value, key, trusted=False)
+        return kept
+
+    top = dict(state)
+    directive = top.get("directive")
+    if isinstance(directive, dict):
+        directive = dict(directive)
+        if "objective" in directive:
+            untrusted["objective"] = clean(directive.pop("objective"), "objective",
+                                           trusted=False)
+        top["directive"] = split(directive, _DIRECTIVE_KEYS, "directive.")
+    runs = top.get("runs")
+    if isinstance(runs, list):
+        rows = []
+        for run in runs:
+            if not isinstance(run, dict):
+                rows.append({"value": UNKNOWN, "reason": "invalid_run"})
+                continue
+            run = dict(run)
+            lines = run.pop("handover", None)
+            row = split(run, _RUN_KEYS, f"runs.{run.get('no')}.")
+            rows.append(row)
+            if lines:
+                handover.append({"no": row.get("no"),
+                                 "lines": clean(lines, "handover", trusted=False)})
+        top["runs"] = rows
+    # directive と runs は上で欄ごとに伏せ字を通している
+    split_done = {key: top.pop(key) for key in ("directive", "runs")
+                  if isinstance(top.get(key), (dict, list))}
+    out = {**split(top, _IMPROVE_KEYS, ""), **split_done}
+    if handover:
+        untrusted["handover"] = handover
+    if extra:
+        untrusted["extra"] = extra
+    return out, untrusted
 
 
 # ------------------------------------------------------------ size
@@ -247,9 +364,33 @@ class Reader:
             raise _Failed("request_failed", code)
         return reply.data
 
+    def improve_run(self, body: dict) -> dict | None:
+        """改善の指示を 1 回だけ送る。受け付けられていないと分かれば ``_Failed``、
+        受け付けられたか分からなければ None。"""
+        client = _client(self._root)
+        try:
+            # 冪等 key は要るが、応答を失っても送り直さない
+            reply = client.request("POST", IMPROVE_PATH, body=body, idempotent=True,
+                                   resend=False)
+        except ClientError as err:
+            for key, reason in (("unauthenticated", "rejected_key"), ("forbidden", "forbidden"),
+                                ("peer_rejected", "forbidden"), ("unavailable", "busy")):
+                if err.message == MESSAGES[key]:
+                    raise _Failed(reason) from None
+            if err.rc == RC_UNREACHABLE and err.message != MESSAGES["lost"]:
+                raise _Failed("daemon_unreachable") from None
+            return None
+        if reply.data is None:
+            reason = {"invalid_argument": "invalid_argument",
+                      "payload_too_large": "invalid_argument",
+                      "not_found": "old_daemon"}.get(reply.code)
+            if reason is not None:
+                raise _Failed(reason)
+        return reply.data
+
     def decide(self, kind: str, approval_id: int, digest: str,
                name: str) -> tuple[bool | None, str]:
-        """承認か却下を送る。書く口はこの 2 つだけ。"""
+        """承認か却下を送る。"""
         return mcp_confirm.send_decision(_client(self._root), kind, approval_id, digest, name)
 
 
@@ -268,6 +409,42 @@ def _supervise(reader: Reader, path: str, params: dict | None = None) -> dict:
     except _Failed as exc:
         # 対象の id を持たない口の 404 は、daemon にその口が無いということ
         raise _Failed("old_daemon") if exc.reason == "not_found" else exc
+
+
+def _not_sent(reason: str) -> dict:
+    happened, next_step = _WRITE_FAILURES.get(reason) or _FAILURES[reason]
+    return {"applied": False, "reason": reason, "message": happened, "next": next_step,
+            "fetched_at": _now()}
+
+
+def _result_unknown() -> dict:
+    return {"applied": None, "reason": "result_unknown", "message": RESULT_UNKNOWN,
+            "fetched_at": _now()}
+
+
+def _improve_result(data: object) -> dict:
+    """POST の応答を道具の応答にする。``applied`` が真偽値でなければ結果不明。"""
+    if not isinstance(data, dict) or not isinstance(data.get("applied"), bool):
+        return _result_unknown()
+    state, untrusted = improve_view(data.get("state"))
+    out: dict = {"fetched_at": _now(), "applied": data["applied"]}
+    if not data["applied"]:
+        reason = data.get("reason")
+        known = isinstance(reason, str) and reason in _NOT_APPLIED
+        happened, next_step = _NOT_APPLIED[reason] if known else _NOT_APPLIED_OTHER
+        out.update(reason=clean(reason), message=happened, next=next_step)
+    out["state"] = state
+    if untrusted:
+        out["untrusted_text"] = untrusted
+    return fit(out, ("state.runs", "untrusted_text.handover"), _OLDER_RUNS_OMITTED)
+
+
+class _Registry(ToolRegistry):
+    def arguments_failure(self, name: str, error: str) -> str:
+        # 検証の文面は値を引用する。目的と補足は応答に書き戻さない
+        if name == IMPROVE_RUN_TOOL:
+            error = "invalid arguments"
+        return super().arguments_failure(name, error)
 
 
 # ------------------------------------------------------------ tools
@@ -311,6 +488,25 @@ def build_registry(reader: Reader) -> ToolRegistry:
         return fit({"fetched_at": fetched_at, **view}, (),
                    f"全文は利用者の端末の `afx ctl approval show {id}` で確認してください")
 
+    def improve() -> dict:
+        state, untrusted = improve_view(_supervise(reader, IMPROVE_PATH))
+        data = {"fetched_at": _now(), **state}
+        if untrusted:
+            data["untrusted_text"] = untrusted
+        return fit(data, ("runs", "untrusted_text.handover"), _OLDER_RUNS_OMITTED)
+
+    def improve_run(action: str, seq: int, **given) -> dict:
+        required, optional = _IMPROVE_ARGUMENTS[action]
+        if not set(required) <= set(given) <= set(required + optional):
+            return _not_sent("invalid_argument")
+        try:
+            return _improve_result(reader.improve_run({"action": action, "seq": seq, **given}))
+        except _Failed as exc:
+            return _not_sent(exc.reason)
+        except Exception:  # noqa: BLE001 - 送った後かもしれないので「失敗」と言わない
+            _log.warning("mcp improve run failed", exc_info=True)
+            return _result_unknown()
+
     def guarded(func):
         def call(**arguments):
             try:
@@ -325,7 +521,7 @@ def build_registry(reader: Reader) -> ToolRegistry:
     def schema(**properties) -> dict:
         return {"type": "object", "properties": properties, "additionalProperties": False}
 
-    registry = ToolRegistry()
+    registry = _Registry()
     registry.register_all([
         ToolDef("afx_health",
                 "afx の稼働・データ・口座記録・直近の取引判断・今の障害・時間内の異常の集計・直近の決定",
@@ -338,6 +534,19 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "引数なしは承認待ちの一覧、id を指定すると 1 件の材料 (読むだけ。決定はできない)",
                 schema(id={"type": "integer", "minimum": 1, "maximum": 2 ** 63 - 1}),
                 guarded(approvals)),
+        ToolDef("afx_improve",
+                "改善の監理の指示 (残りの回数・期限)、各回の結果・失敗の理由・申し送り。"
+                "成績の数値は無く、段と合否だけ。seq は afx_improve_run に添える",
+                schema(), guarded(improve)),
+        ToolDef(IMPROVE_RUN_TOOL,
+                "改善の監理の開始 (start)・続き (continue)・中止 (cancel)。"
+                "開始は利用者が範囲 (目的・期限・回数) を決めたときだけ呼ぶ。"
+                "目的は 1,000 字まで、期限は 7 日以内で offset 付きの ISO 8601、"
+                "max_runs (指示の回数) と runs (今走らせる回数) は 1〜24。"
+                "有効な指示は 1 件で、目的・期限・回数は後から変えられない。"
+                "連続 2 回の失敗や枠切れで指示は終わる。手動の改善は直近 24 時間で 24 回まで。"
+                "seq は直前に見た値を添える。結果が不明なら送り直さず afx_improve で確かめる",
+                _IMPROVE_RUN_SCHEMA, improve_run),
         # 呼出しは serve が受ける (答えを待つ間、共通の処理の lock を持たないため)
         ToolDef(CONFIRM_TOOL,
                 "承認待ち 1 件を確認画面に出し、利用者が選んだ承認か却下を送る。"

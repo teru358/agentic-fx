@@ -463,13 +463,14 @@ class ApiClient:
         verify_peer(sock, uid=self.uid, lock_path=self.lock_path)
 
     def request(self, method: str, path: str, *, body: dict | None = None,
-                params: dict | None = None, idempotent: bool = False) -> Reply:
+                params: dict | None = None, idempotent: bool = False,
+                resend: bool = True) -> Reply:
         token = self._read_token()
         headers = {"Authorization": f"Bearer {token}"}
         if idempotent:
             headers["Idempotency-Key"] = uuid.uuid4().hex
         # 応答を失ったときに同じ key で 1 回だけ送り直してよいのは冪等 key 付きだけ。
-        attempts = 2 if idempotent else 1
+        attempts = 2 if idempotent and resend else 1
         for attempt in range(attempts):
             try:
                 return self._send(method, path, headers, body, params)

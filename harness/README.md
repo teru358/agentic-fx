@@ -1,7 +1,14 @@
 # ハーネスから afx を読む
 
 claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と手順書 (`skills/`) を足す。
-道具は読取と、承認の確認 (`afx_confirm`) である。**成績と金額は、使うハーネスの提供元へ送られる。**
+道具は読取と、改善の監理 (`afx_improve_run`)、承認の確認 (`afx_confirm`) である。**成績と金額は、使うハーネスの提供元へ送られる。**
+
+## 改善の監理
+
+`afx_improve` で指示の残りと各回の結果を読み、`afx_improve_run` で開始・続き・中止を送る。開始は、利用者が
+目的 (1,000 字まで)・期限 (7 日以内)・回数 (1〜24) を決めたときだけである。有効な指示は 1 件で、期限・回数・
+連続 2 回の失敗・枠切れ・直近 24 時間の手動の改善 24 回で afx が止める。始めた回は afx が走らせるので、
+ハーネスは動き続けなくてよい。目的と補足に鍵などの秘密を書かない。
 
 ## 承認の確認画面
 
@@ -38,12 +45,13 @@ afx が取引判断や改善のために起動するハーネスは、この登�
 
 ### 手順書
 
-道具の登録では手順書 (`skills/afx-check`・`skills/afx-review`) は入らない。symlink にすると afx の更新に追従する。
+道具の登録では手順書 (`skills/afx-check`・`skills/afx-improve`・`skills/afx-review`) は入らない。symlink にすると afx の更新に追従する。
 
 ```sh
 # Claude Code (Codex は ~/.claude/skills を ~/.codex/skills に替える)
 mkdir -p ~/.claude/skills
 ln -s <repository>/harness/skills/afx-check ~/.claude/skills/afx-check
+ln -s <repository>/harness/skills/afx-improve ~/.claude/skills/afx-improve
 ln -s <repository>/harness/skills/afx-review ~/.claude/skills/afx-review
 ```
 
@@ -52,6 +60,7 @@ ln -s <repository>/harness/skills/afx-review ~/.claude/skills/afx-review
 ### 使い方
 
 - 「afx は正常に動いている？」と聞く → 状態・建玉・異常を読んで答える。
+- 「明日の夜まで、出来高の指標を軸に 6 回まで改善して」と頼む → 範囲を確かめて始め、次に聞かれたときに結果を見て続きを決める。
 - 「承認待ちを見て」と頼む → 材料を読んで推奨を書く。「決める」と言うと確認画面が出て、自分で選ぶ。
 
 ### 登録せずに試す (Claude Code)

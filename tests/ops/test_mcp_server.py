@@ -75,10 +75,11 @@ def test_initialize_answers_an_unknown_version_with_the_latest(tmp_path):
     assert responses[0]["error"]["code"] == -32600
 
 
-def test_tools_list_has_the_four_read_tools_and_the_confirm(tmp_path):
+def test_tools_list_names_every_tool(tmp_path):
     responses, _ = _talk(tmp_path, _rpc("tools/list"))
     tools = responses[0]["result"]["tools"]
-    assert [t["name"] for t in tools] == TOOLS + ["afx_confirm"]
+    assert [t["name"] for t in tools] == TOOLS + [
+        "afx_improve", "afx_improve_run", "afx_confirm"]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
 
 
