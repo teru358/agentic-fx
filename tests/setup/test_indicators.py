@@ -9,6 +9,7 @@ import pytest
 
 from agentic_fx.ops_setup.interactive import IO, ConsoleIO
 from agentic_fx.plugin import switch as plugin_switch
+from agentic_fx.plugin.gate_pytest import GateEnvironmentError
 from agentic_fx.plugin.history_git import HistoryGitError
 from agentic_fx.plugin.sandbox import SandboxError
 from agentic_fx.setup import indicators as ind
@@ -237,6 +238,18 @@ def test_unknown_gate_kind_has_no_parenthesis(root, conn):
 def test_gate_failure_removes_candidate_so_a_rerun_blesses_again(root, conn):
     ind.adopt(ScriptIO([]), root, conn, ["ema"], settings=object(),
               bless=Spy({"ema": plugin_switch.GateCheckError("x", kind="pytest")}), now=NOW)
+    spy = Spy()
+    out = ind.adopt(ScriptIO([]), root, conn, ["ema"], settings=object(), bless=spy, now=NOW)
+    assert spy.calls == [("ema", "human_cli")] and out[0].result == "adopted"
+
+
+def test_unevaluated_candidate_is_removed_so_a_rerun_blesses_again(root, conn):
+    io = ScriptIO([])
+    out = ind.adopt(io, root, conn, ["ema"], settings=object(),
+                    bless=Spy({"ema": GateEnvironmentError("no landlock: secret detail")}), now=NOW)
+    assert (out[0].result, out[0].reason_code) == ("error", "gate_not_evaluated")
+    assert "合否は出ていません" in io.text and "secret detail" not in io.text
+    assert not (root / "plugins" / "_human" / "ema").exists()
     spy = Spy()
     out = ind.adopt(ScriptIO([]), root, conn, ["ema"], settings=object(), bless=spy, now=NOW)
     assert spy.calls == [("ema", "human_cli")] and out[0].result == "adopted"

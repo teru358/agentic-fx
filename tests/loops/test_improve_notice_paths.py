@@ -533,7 +533,7 @@ def test_gate_self_test_mutated(improve_env):
 
 
 def test_plugin_gate_sandbox_unavailable_fails_the_mission_and_keeps_the_candidate(
-        improve_env):
+        improve_env, caplog):
     def unavailable(d, *, settings):
         raise RuntimeError("landlock unavailable")
 
@@ -547,6 +547,8 @@ def test_plugin_gate_sandbox_unavailable_fails_the_mission_and_keeps_the_candida
     assert app.conn_core.execute("SELECT status FROM missions WHERE id=?",
                                  (ctx.mission_id,)).fetchone()[0] == "failed"
     assert (ctx.staging_dir / "cand" / "plugin.py").is_file()
+    assert any("plugin gate could not run" in r.getMessage()
+               and "landlock unavailable" in r.getMessage() for r in caplog.records)
 
 
 def test_gate_unverified(improve_env):

@@ -3889,7 +3889,6 @@ class ImproveLoop:
             # ファイル公開しうる経路だけに絞る)。
             if (getattr(result, "recovered", False) and atype == "report"
                     and artifact.get("proposal_kind") != "risk_gate"):
-                from agentic_fx._safe_error import safe_text
                 title = safe_text(str(artifact.get("title", "")))
                 # activity は終端 tx より前に書く (`_finalize_failed_
                 # mission`/`_finalize_output_invalid` と同じ規律 —
@@ -3937,6 +3936,8 @@ class ImproveLoop:
                     return
                 if getattr(gate_verdict, "code", None) == "sandbox_unavailable":
                     # gate を回せなかった。候補は未判定なので不合格にしない
+                    _log.warning("plugin gate could not run (mission=%s): %s", ctx.mission_id,
+                                 safe_text(str(gate_verdict.reason)))
                     self._finalize_gate_sandbox_unavailable(
                         conn, ctx=ctx, backlog_id=selection.backlog_id,
                         sandbox_reason=None, now=now, tool_calls=tool_calls)
