@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import subprocess
 import sys
 import sysconfig
@@ -261,12 +262,14 @@ def test_handshake_rlimits_are_applied_before_landlock(tmp_path):
     # core の soft を hard まで戻してから渡し、isolate() 自身が 0 にすることを見る
     pre = ("import resource\n_h = resource.getrlimit(resource.RLIMIT_CORE)[1]\n"
            "resource.setrlimit(resource.RLIMIT_CORE, (_h, _h))\n")
+    # プロセス数の上限は掛けない (利用者全体の thread 数で数えるので、親の値のまま)
+    nproc = list(resource.getrlimit(resource.RLIMIT_NPROC))
     res = run_child(cfg_for(main, hs=handshake(main, cpu_sec=50, memory_mb=700, nofile=100,
                                                fsize_mb=3), pre=pre, post=post))
     mb = 1024 * 1024
     assert res.out["lim"] == {"CPU": [50, 50], "CORE": [0, 0], "AS": [700 * mb, 700 * mb],
                               "NOFILE": [100, 100], "FSIZE": [3 * mb, 3 * mb],
-                              "NPROC": [512, 512]}
+                              "NPROC": nproc}
 
 
 # --- RLIMIT_AS を振る ---------------------------------------------------------------

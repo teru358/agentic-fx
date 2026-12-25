@@ -31,7 +31,6 @@ from agentic_fx.plugin.loader import (
 )
 from agentic_fx.plugin.loader import _MAX_FILE_BYTES
 from agentic_fx.plugin.sandbox import _SINGLE_THREAD_ENV
-from agentic_fx.plugin.worker import _NPROC_CAP
 from agentic_fx.runners.launcher import build_launcher_argv
 
 if TYPE_CHECKING:
@@ -294,9 +293,6 @@ def _run_worker(plugin_dir: Path, *, settings: "Settings") -> _WorkerRun:
         "RLIMIT_AS": (settings.plugin.sandbox_memory_mb * 1024 * 1024,) * 2,
         "RLIMIT_NOFILE": (settings.plugin.sandbox_nofile,) * 2,
         "RLIMIT_FSIZE": (settings.plugin.sandbox_fsize_mb * 1024 * 1024,) * 2,
-        # RLIMIT_NPROC is a per-uid cumulative counter, so keep the same
-        # deliberately generous, best-effort cap as plugin.worker.
-        "RLIMIT_NPROC": (_NPROC_CAP, _NPROC_CAP),
     }
     plugin_dir = plugin_dir.resolve()
     # cwd は `run_plugin_tests` と同じ候補 dir
