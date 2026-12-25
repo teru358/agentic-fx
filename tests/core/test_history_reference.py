@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from agentic_fx.backtest import history_sync as hs, mt5_import
+from agentic_fx.backtest import history_resolve, history_sync as hs, mt5_import
 from agentic_fx.backtest.history_sync_plan import has_open_time
 from agentic_fx.core import history_reference as hr
 from agentic_fx.core.history_promote import HistoryPromoteTick
@@ -1154,3 +1154,34 @@ def test_a_new_difference_does_not_hide_an_older_day(tmp_path):
     state = rig.state()["symbols"]["US500"]
     today = {"day": NOW.date().isoformat(), "count": 1, "seen": NOW.date().isoformat()}
     assert state["mismatches"] == [today, old] and state["mismatch"] == today
+
+
+def test_a_kept_difference_leaves_the_report_until_a_value_changes(tmp_path):
+    rig = Rig(tmp_path, symbols=["US500"])
+    rig.seed(rig.end() - timedelta(hours=2))
+    rig.tick().run_once()                                  # 履歴を終端まで進める
+    target = rig.bars("US500")[-1]
+    day = datetime.fromisoformat(target)
+
+    def put(volume):
+        rig.conn.execute("UPDATE ohlcv_history SET volume=? WHERE symbol='US500' AND "
+                         "interval='15m' AND bar_time=?", (volume, target))
+        rig.conn.commit()
+
+    def reported(minutes):
+        rig.poll(tick, minutes)
+        return rig.state()["symbols"]["US500"]["mismatch"]
+
+    put(11.0)
+    mt5_import.import_mt5(rig.conn, "US500", _midnight(day), rig.end(), base_url=BASE,
+                          fetch=rig.bridge.inner, interval="15m", clock=lambda: rig.now,
+                          utc_day_windows=True, reread_wait=lambda: None)
+    ids = [r[0] for r in rig.conn.execute("SELECT id FROM history_conflicts")]
+    assert len(ids) == 1
+    tick = rig.tick()
+    assert reported(10)["count"] == 1
+    history_resolve.resolve(rig.conn, rig.path, conflict_id=ids[0], action="keep-existing",
+                            reason="keep")
+    assert reported(80) is None
+    put(12.0)
+    assert reported(150)["count"] == 1

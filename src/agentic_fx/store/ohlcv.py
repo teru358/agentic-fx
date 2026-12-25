@@ -222,14 +222,12 @@ def latest_closed_cache_bar_time(conn: sqlite3.Connection, symbol: str,
 
 def prune_cache(conn: sqlite3.Connection, *, cutoff: datetime | None = None,
                 limit: int | None = None, plan: RetentionPlan | None = None) -> int:
-    """`ohlcv_cache` の保持ポリシー。`bar_time < cutoff` の行を最大 `limit`
-    件だけ削除する (有界バッチ — core_lock 保持窓を無制限に伸ばさないため)。
+    """`ohlcv_cache` の保持ポリシー。`plan` を渡すと、系列ごとの基準より古い行を全部
+    削除する。`cutoff` と `limit` を渡すと、古い行を最大 `limit` 件だけ削除する。
 
     `DELETE FROM ohlcv_cache` のみで完結する — source 絞りも「未知 source
     は消さない」fail-safe 分岐も**不要** (`ohlcv_history` はテーブルが
-    違うため、この DELETE は原理的に到達できない)。呼び出し側 (maintenance
-    hook) が毎 tick 呼ぶことで、有界バッチのまま日次増分に追いつく
-    (設計書 D2「追いつくまで毎 maintenance」)。
+    違うため、この DELETE は原理的に到達できない)。
 
     削除件数を返す (呼び出し側は使わなくてよいが、テスト・ログで有用)。
     """
@@ -254,6 +252,34 @@ def prune_cache(conn: sqlite3.Connection, *, cutoff: datetime | None = None,
         (cutoff_utc.isoformat(), limit))
     conn.commit()
     return cur.rowcount
+
+
+def prune_cache_anchored(conn: sqlite3.Connection, *, plan: RetentionPlan,
+                         now: datetime) -> int:
+    """稼働中の掃除。`plan` (`now` から作ったもの) の保持の長さを、系列 (source, 足幅) ごとに
+    `min(now, 一番新しい足の時刻)` から数える。時計が大きく進んでも足を全部は消さない。
+
+    境目は 1 時間に切り下げる。途中で切ると、照合に使う 1 時間足だけが先に消える。
+    """
+    now = _require_aware_utc(now, "now")
+    cutoffs: dict[tuple[str, str], datetime] = {}
+    for key, planned in plan.cutoffs.items():
+        # 基準は now より後にならないので、ここで候補が無ければ消す行は無い。
+        # 一番新しい足を探すのは候補がある系列だけにする (行の無い系列では索引の全走査になる)
+        if conn.execute(
+                "SELECT 1 FROM ohlcv_cache WHERE source=? AND interval=? AND bar_time < ? "
+                "LIMIT 1", (*key, _floor_hour(planned).isoformat())).fetchone() is None:
+            continue
+        newest = conn.execute(
+            "SELECT bar_time FROM ohlcv_cache WHERE source=? AND interval=? "
+            "ORDER BY bar_time DESC LIMIT 1", key).fetchone()[0]
+        anchor = min(now, datetime.fromisoformat(newest))
+        cutoffs[key] = _floor_hour(anchor - (now - planned))
+    return prune_cache(conn, plan=RetentionPlan(cutoffs))
+
+
+def _floor_hour(ts: datetime) -> datetime:
+    return ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
 
 # ---- 履歴 (ohlcv_history) — バックテスト・一括インポート専用 ----------------

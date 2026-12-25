@@ -25,7 +25,7 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import Category
 from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed.requirements import native_interval
-from agentic_fx.store import alert_state
+from agentic_fx.store import alert_state, history_conflicts
 from agentic_fx.store.db import values_match
 from agentic_fx.store.ohlcv import _validate_and_normalize_row as _validate_row
 from agentic_fx.store.history_import import SeriesSpec, run_series
@@ -150,7 +150,10 @@ def plan_pair(conn: sqlite3.Connection, pair: str, *, live_source: str, history_
             found = existing.get(row[2])
             if found is None:
                 plan.rows.append(row)
-            elif count_mismatch and not _same(found, row[3:7], 4):
+            elif (count_mismatch and not _same(found, row[3:7], 4)
+                  and not history_conflicts.is_kept(
+                      conn, source=history_source, interval=base_interval, symbol=pair,
+                      bar_time=row[2], existing=found, incoming=row[3:7])):
                 plan.mismatched += 1
 
     if reconcile is None:

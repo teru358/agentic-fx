@@ -47,6 +47,7 @@ from agentic_fx.core.econ_window import WindowSettings, currencies_by_pair
 from agentic_fx.analytics.econ_reaction_pass import ReactionCursor
 from agentic_fx.analytics.econ_reaction_pass import run_pass as run_econ_reaction_pass
 from agentic_fx.core.executor import Executor
+from agentic_fx.core.clock_sync import ClockSyncMonitor
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
@@ -128,13 +129,6 @@ from agentic_fx.tools.mission_registry import build_mission_registry
 from agentic_fx.tools.registry import ToolRegistry
 
 _log = logging.getLogger("agentic_fx.service")
-
-# プラン 9 Task 16: 1 回の DELETE が SL/TP 監視 (_protect_held) の許容
-# 遅延を超えないことを基準にした有界バッチ上限。実測は Task 16 Step 43
-# のコメントを参照。実測 2026-08-12: 5000 行の DELETE が 0.0049 秒
-# (ローカル SQLite、WAL)。
-_OHLCV_PRUNE_BATCH_LIMIT = 5000
-
 
 def _state_store(root: Path, *, must_exist: bool = False) -> StateStore:
     return StateStore(root / "data" / "state" / "app_state.json",
@@ -1901,12 +1895,6 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             suppressed_limits_fn=lambda: scheduler.suppressed_limit_count)
 
         requirement_registry = build_registry(settings, approved)
-        retention_plan = ohlcv.build_retention_plan(
-            settings.datafeed.retention,
-            legacy_days=(None if settings.datafeed.retention is not None
-                         else settings.datafeed.cache_retention_days),
-            required_intervals=requirement_registry.required_intervals,
-            now=clock.now())
         ingest = Ingest(settings, approved, read_conn=conn_supervisor)
         # scheduler thread が書く不変 snapshot を、同じ thread の producer が読む
         signal_producer.reference_state = (
@@ -1972,16 +1960,23 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         healthcheck_provider.healthcheck = db_healthcheck
 
         def on_cache_maintenance(now: datetime) -> None:
-            # プラン 9 Task 16: ohlcv_cache の保持ポリシー。有界バッチ
-            # (_OHLCV_PRUNE_BATCH_LIMIT) × 毎 maintenance 実行で、初回の
-            # 大量削除 (既存蓄積分) の lock 保持窓を抑えつつ、定常状態では
-            # 1 回の呼び出しで日次増分に追いつく (設計書 D2)。
-            ohlcv.prune_cache(conn_core, plan=retention_plan)
+            # 基準は毎回作り直す (起動時の基準のままだと、動かすほど足が貯まる)。
+            # 普段の 1 回で消えるのは数本
+            plan = ohlcv.build_retention_plan(
+                settings.datafeed.retention,
+                legacy_days=(None if settings.datafeed.retention is not None
+                             else settings.datafeed.cache_retention_days),
+                required_intervals=requirement_registry.required_intervals,
+                now=now)
+            ohlcv.prune_cache_anchored(conn_core, plan=plan, now=now)
 
         def signal_due_fn(now: datetime) -> bool:
             # eligible な pending が鮮度内にあり rate 内なら、建玉の有無によらず起動する
             return signal_due(conn_core, settings, now)
 
+        # 通知は tick の中の通知と同じく、core_lock を抜けてから送る
+        clock_sync_monitor = ClockSyncMonitor(
+            conn=conn_core, activity=activity, notify=executor._notify)
         progress = SchedulerProgress()
         collector.progress = progress.mark
         signal_producer.progress = progress.mark
@@ -2001,6 +1996,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               on_cache_maintenance=on_cache_maintenance,
                               on_improve_tick=improve_supervisor.tick,
                               on_calendar_observe=calendar_notice.observe,
+                              on_clock_observe=clock_sync_monitor.observe,
                               signal_due_fn=signal_due_fn,
                               stop_event=stop_event,
                               state_fn=gate_state_fn,
@@ -2042,6 +2038,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                             plugins_root=plugins_dir, settings=settings,
                             outage=outage)
         commands.limit_fill_hold_source = lambda: scheduler.limit_fill_hold_reason
+        commands.clock_sync_source = clock_sync_monitor.status
         # ops 層は reconcile → sweep → expire (上) の後に作り、対話シェルにも同じ
         # レーンを使わせる。回復は listener を開く前 (run_service) に済ませる。
         conn_ops = connect(root / "data" / "agentic.db")
@@ -2060,7 +2057,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             econ_status_cache=econ_status_cache,
             archive_usage=archive_usage, paper_dd_health=paper_dd_health,
             app_state_health=app_state_health,
-            limit_fill_hold_source=lambda: scheduler.limit_fill_hold_reason)
+            limit_fill_hold_source=lambda: scheduler.limit_fill_hold_reason,
+            clock_sync_source=clock_sync_monitor.status)
         # 親専有の日次 report。市場の当日 close 後に 1 回、起動時は当日分が無ければ 1 回
         # (scheduler が呼ぶ。生成側が取引日で一意にする)。
         scheduler.register_daily_report(econ_signal_report.make_daily_report_callback(
@@ -2340,7 +2338,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        admission=None, econ_health=None,
                        capacity_reader=None, econ_status_cache=None,
                        paper_dd_health=None, app_state_health=None,
-                       limit_fill_hold_source=None,
+                       limit_fill_hold_source=None, clock_sync_source=None,
                        archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
@@ -2426,6 +2424,9 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         hold_reason = limit_fill_hold_source() if limit_fill_hold_source is not None else None
         if hold_reason and any(r["status"] == "pending_fill" for r in active):
             status["limit_fill_hold_reason"] = hold_reason
+        clock_sync = clock_sync_source() if clock_sync_source is not None else None
+        if clock_sync is not None:
+            status["clock_sync"] = dict(clock_sync)
         if references:
             status["references"] = references
         if ingest is not None and references is None:

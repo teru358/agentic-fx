@@ -17,7 +17,7 @@ from agentic_fx.ops.service import ENDPOINTS
 SRC = Path(__file__).resolve().parents[2] / "src" / "agentic_fx"
 
 _OPS_NAMES = tuple("ops_" + e.code for e in ENDPOINTS.values() if e.mutating)
-_HOOKS = ("news", "econ", "cache_maintenance", "calendar_observe", "daily_report",
+_HOOKS = ("news", "econ", "cache_maintenance", "calendar_observe", "clock_observe", "daily_report",
           "signal_maintenance")
 _REPORT = ("skipped_lock_timeout", "skipped_not_live")
 

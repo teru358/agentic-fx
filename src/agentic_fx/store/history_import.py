@@ -309,7 +309,11 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
     mismatched = 0
     full = classification
     if new_only:
-        mismatched = sum(1 for e in full.entries if e.kind == "conflict")
+        # 残すと決着した食い違いは数えない (衝突の分類と遮断の判定は変えない)
+        mismatched = sum(
+            1 for e in full.entries if e.kind == "conflict" and not history_conflicts.is_kept(
+                conn, source=spec.source, interval=e.interval, symbol=e.symbol,
+                bar_time=e.bar_time, existing=e.existing, incoming=e.incoming))
         classification = ohlcv.HistoryClassification(
             full.source, full.epoch, tuple(e for e in full.entries if e.kind == "new"))
     guarded = new_only and (guard_circuit or min_overlap is not None)
