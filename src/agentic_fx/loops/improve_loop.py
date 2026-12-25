@@ -125,8 +125,8 @@ _log = logging.getLogger("agentic_fx.improve_loop")
 _SANDBOX_CODE_TO_PUBLIC: dict[str, tuple[str, str]] = {
     "cpu_limit": (
         "worker_cpu_limit",
-        "CPU 上限に達しました。より粗い timeframe、依存や計算の削減を試すか、"
-        "人間に報告してください"),
+        "CPU 上限に達しました。評価の呼び出しごとの計算が重すぎます。依存や計算の削減を"
+        "試すか、人間に報告してください"),
     "timeout": (
         "worker_timeout",
         "評価が時間内に完了しません。計算を減らすか、人間に報告してください"),
@@ -140,6 +140,9 @@ _SANDBOX_CODE_TO_PUBLIC: dict[str, tuple[str, str]] = {
         "worker_sandbox_unavailable",
         "この環境では候補を安全に実行できません。候補の問題ではないので、"
         "候補の修正や再試行はせず、人間に報告してください"),
+    "candidate_changed": (
+        "candidate_changed_during_backtest",
+        "実行中に候補が変わりました。候補の編集を終えてから評価してください"),
 }
 _SANDBOX_CODE_TO_PUBLIC["plugin_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_failed"]
 _SANDBOX_CODE_TO_PUBLIC["protocol_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_failed"]
@@ -149,6 +152,7 @@ _SANDBOX_CODE_TO_RESULT = {
     "cpu_limit": "cpu_limit", "timeout": "timeout", "crashed": "crashed",
     "plugin_error": "plugin_error", "protocol_error": "plugin_error",
     "backtest_failed": "backtest_failed", "sandbox_unavailable": "sandbox_unavailable",
+    "candidate_changed": "candidate_changed",
 }
 
 # activity に sandbox_reason を足す result と、そのときに許す reason
@@ -1614,7 +1618,8 @@ class ImproveLoop:
                 f"cpu_sec={_fmt(getattr(intent_source, 'cpu_sec', None))} "
                 f"cpu_source=parent_wait4 result={outcome} "
                 f"returncode={_fmt(getattr(intent_source, 'worker_returncode', None))} "
-                f"signal={_fmt(getattr(intent_source, 'worker_signal', None))}"
+                f"signal={_fmt(getattr(intent_source, 'worker_signal', None))} "
+                f"workers={_fmt(getattr(intent_source, 'workers', None))}"
                 f"{_sandbox_reason_suffix(outcome, intent_source, error)}")
         except Exception:
             _log.warning("backtest_cpu activity write failed", exc_info=True)
@@ -1799,7 +1804,7 @@ class ImproveLoop:
                     return {"started": False, "error": error}
                 intent_source = strategy_adapter.build_intent_source(
                     meta, conn=conn, pair=args["pair"], dataset=dataset,
-                    settings=self._settings, resolved=resolved)
+                    settings=self._settings, resolved=resolved, **stop_kwargs)
                 try:
                     holdout.run_in_sample(
                         self._settings, history_conn=conn, symbol=args["pair"],
@@ -1832,8 +1837,10 @@ class ImproveLoop:
                     exc.code, _SANDBOX_CODE_TO_PUBLIC["backtest_failed"])
                 # started は「plugin のコードが動き得たか」(親が load を送ったか)。
                 # 隔離できなかった失敗は候補枠と CPU 観測に数えない (tool error の
-                # streak には入る)
-                started = exc.code != "sandbox_unavailable"
+                # streak には入る)。worker の作り直しで失敗しても、それまでに
+                # 評価していれば枠は戻さない
+                started = (exc.code != "sandbox_unavailable"
+                           or getattr(intent_source, "eval_count", 0) > 0)
                 return {"started": started, "error": public_error, "hint": hint}
             except ValueError as exc:
                 # 文面は例外文を使わず組み立てる (例外文には内部の値が載り得る)

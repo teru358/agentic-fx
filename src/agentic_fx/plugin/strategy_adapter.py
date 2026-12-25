@@ -32,10 +32,13 @@ max_bars=meta.max_bars)` — until 排他でも完成判定は
 「hold の連続」に読み替えてしまわないための判断)。
 
 **セッション所有権 (コントローラ裁定)**: `session=None` (既定) では初回
-発火時に `PluginSession` を lazy 生成して保持し、`close()` で閉じる —
-バックテスト全体を通じて worker サブプロセス 1 個を使い回す
-(`sandbox.py` の設計方針そのもの)。`session` が注入された場合、`close()`
-はそれを閉じない (所有権は注入者にある — テストでの fake session 差し替え、
+発火時に `PluginSession` を lazy 生成して保持し、`close()` で閉じる。
+worker サブプロセスは呼び出し `_CALLS_PER_WORKER` 回ごとに作り直す —
+CPU 上限は worker 1 つごとに掛かるので、上限が再生の長さでなく 1 回の
+重さに掛かるようになる。再生 1 本の合計には `_REPLAY_CPU_LIMIT_SEC` を
+別に掛ける。plugin がモジュールの変数に貯めた状態は作り直しで消える
+(本番は 1 周ごとに worker を閉じる)。`session` が注入された場合は作り直さず、
+`close()` もそれを閉じない (所有権は注入者にある — テストでの fake session 差し替え、
 将来の producer 等での外部管理セッション共有を壊さないため)。
 
 **SandboxError は捕まえず、呼び出し元へそのまま貫通させる** (fail closed —
@@ -49,10 +52,11 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Protocol
 
-from agentic_fx.backtest.runner import parse_timeframe
+from agentic_fx.backtest.runner import parse_timeframe, raise_if_abandoned
 from agentic_fx.backtest.timeframes import TF_MINUTES, floor_to_bucket, load_resampled_frame
 from agentic_fx.core.contracts import Bar
-from agentic_fx.plugin.loader import PluginMeta
+from agentic_fx.core.plugin_files import PluginFileTooLarge
+from agentic_fx.plugin.loader import PluginMeta, content_hash
 from agentic_fx.plugin.reference import runtime_reference_window_reason
 from agentic_fx.plugin.reference_frames import (
     actual_bars_for, history_reference_frame, judge_reference,
@@ -67,6 +71,13 @@ if TYPE_CHECKING:
 
 
 _FRAME_CACHE_SPAN = timedelta(days=30)
+
+# worker を作り直すまでの呼び出し回数。時間でなく回数で区切るのは、同じ入力なら
+# 同じ所で作り直され、結果が再現するから
+_CALLS_PER_WORKER = 2000
+# 再生 1 本で全 worker が使える CPU の合計 (秒)。RPC の時間切れが掛からない
+# 提出・承認の gate と CLI にも、終わらない再生が無いようにする
+_REPLAY_CPU_LIMIT_SEC = 600
 
 
 class _SessionLike(Protocol):
@@ -92,8 +103,12 @@ class PluginStrategyIntentSource:
                 resolved: "ResolvedIndicatorSet",
                 session: _SessionLike | None = None,
                 decision_sink: "Callable[[datetime, dict], None] | None" = None,
+                should_stop: "Callable[[], bool] | None" = None,
                 ) -> None:
-        """`resolved` は**必須** ([indicator-consumption-wiring] §2.3) —
+        """`should_stop` は worker の作り直しの途中で見る (再生の loop が見るのと
+        同じ関数を渡す)。
+
+        `resolved` は**必須** ([indicator-consumption-wiring] §2.3) —
         依存なしでも `ResolvedIndicatorSet.empty(inventory_root)` を渡す。
         アダプタは**内部で再解決しない**: 解決は composition root で 1 回、
         同じオブジェクトがここと `PluginSession` を通って worker まで届く。
@@ -127,7 +142,16 @@ class PluginStrategyIntentSource:
         # each reference once per chunk instead of once per strategy bar.
         self._native_cache: dict[tuple[str, str], tuple] = {}
         self._readable: frozenset[str] | None = None
-        self._cpu_sec: float | None = None
+        self._should_stop = should_stop
+        # 回収し終えた worker の CPU の合計。1 つでも取れなければ合計は出さない
+        self._cpu_sum: float | None = None
+        self._cpu_unknown = False
+        # 合計の上限の勘定。取れなかった worker は、掛けた上限を使い切ったものと数える
+        self._cpu_charged = 0.0
+        self._session_cpu_cap = 0
+        self._session_calls = 0
+        #: 起動した worker の数
+        self.workers = 0
         # 親が観測した worker の終了状態。session 参照を消す前に取り込む
         # (close 応答の自己申告ではなく親の wait4 が出所)。
         self.worker_returncode: int | None = None
@@ -149,10 +173,12 @@ class PluginStrategyIntentSource:
 
     @property
     def cpu_sec(self) -> float | None:
-        """自分が生成したセッションの累積 CPU 秒 (`close()` 後に確定)。
+        """自分が生成した全 worker の累積 CPU 秒の合計 (`close()` 後に確定)。
         親の `wait4` で回収できた worker は、親が kill した場合も値を持つ。
-        注入セッション・未評価・回収できなかった worker では `None`。"""
-        return self._cpu_sec
+        注入セッション・未評価と、1 つでも回収できなかった場合は `None`。"""
+        if self._cpu_unknown or (self._owns_session and self._session is not None):
+            return None
+        return self._cpu_sum
 
     def __call__(self, closed_bar: Bar) -> dict | None:
         # F1 (レビュー fix round 1): TF_MINUTES ではなく runner の
@@ -182,8 +208,12 @@ class PluginStrategyIntentSource:
             payload["frames"] = frames
 
         self.evaluation_started = True
+        if (self._owns_session and self._session is not None
+                and self._session_calls >= _CALLS_PER_WORKER):
+            self._retire_session()
         session = self._ensure_session()
         self.eval_count += 1
+        self._session_calls += 1
         try:
             result = session.call(payload)
         except SandboxError as exc:
@@ -257,43 +287,85 @@ class PluginStrategyIntentSource:
 
     def _ensure_session(self) -> _SessionLike:
         if self._session is None:
-            session = PluginSession(self._meta, settings=self._settings.plugin,
+            plugin_settings = self._settings.plugin
+            remaining = _REPLAY_CPU_LIMIT_SEC - self._cpu_charged
+            if remaining < 1:
+                raise SandboxError(
+                    "replay used up its total CPU limit", code="cpu_limit")
+            # 残りが worker 1 つの上限より少なければ、残りを OS の上限にする
+            cap = min(plugin_settings.sandbox_session_cpu_sec, math.ceil(remaining))
+            if cap != plugin_settings.sandbox_session_cpu_sec:
+                plugin_settings = plugin_settings.model_copy(
+                    update={"sandbox_session_cpu_sec": cap})
+            session = PluginSession(self._meta, settings=plugin_settings,
                                     resolved=self._resolved)
+            self._session_cpu_cap = cap
+            self._session_calls = 0
             try:
                 session.__enter__()
-            except BaseException:
+            except BaseException as exc:
                 # 起動失敗でも親が見た死因は診断として残す。
                 self._take_diagnostics(session)
+                if (isinstance(exc, SandboxError) and self.eval_count
+                        and self._candidate_changed()):
+                    raise SandboxError("実行中に候補が変わった",
+                                       code="candidate_changed") from exc
                 raise
             self._session = session
         return self._session
 
+    def _retire_session(self) -> None:
+        """次の worker を起こす前に、今の worker を閉じて回収する。"""
+        if self._close_session():
+            raise SandboxError("plugin worker could not be reaped", code="crashed")
+        # 閉じる処理と起動の間でも、待つ側が諦めていないかを見る
+        raise_if_abandoned(self._should_stop)
+
+    def _candidate_changed(self) -> bool:
+        try:
+            return content_hash(self._meta.path) != self._meta.content_hash
+        except (OSError, PluginFileTooLarge):
+            return True
+
     def _take_diagnostics(self, session: Any) -> None:
-        # 親が wait4 で回収した rusage を優先する。親が timeout で kill した
-        # worker も回収時に累積 CPU が分かるので、活動記録では null にしない。
-        # 回収できなかった (取得不能) ときだけ null のまま。
-        # worker 自己申告の値へはフォールバックしない。
-        self._cpu_sec = getattr(session, "worker_cpu_sec", None)
-        self.worker_returncode = getattr(session, "worker_returncode", None)
-        self.worker_signal = getattr(session, "worker_signal", None)
+        # 親が wait4 で回収した rusage を使う (親が timeout で kill した worker も
+        # 回収時に累積 CPU が分かる)。worker 自己申告の値へはフォールバックしない。
+        cpu = getattr(session, "worker_cpu_sec", None)
+        returncode = getattr(session, "worker_returncode", None)
+        pid = getattr(session, "pid", None)
         self.sandbox_reason = getattr(session, "sandbox_reason", None)
+        if pid is None and cpu is None and returncode is None:
+            return  # worker を起こす前の失敗。勘定にも終了状態にも入れない
+        self.workers += 1
+        if cpu is None:
+            self._cpu_unknown = True
+            self._cpu_charged += self._session_cpu_cap
+        else:
+            self._cpu_sum = (self._cpu_sum or 0.0) + cpu
+            self._cpu_charged += cpu
+        self.worker_returncode = returncode
+        self.worker_signal = getattr(session, "worker_signal", None)
         # 運用者向け診断 (SIGSYS の kernel log を引く) 用の Popen.pid
-        self.worker_pid = getattr(session, "pid", None)
+        self.worker_pid = pid
+
+    def _close_session(self) -> bool:
+        """自分の worker を閉じて診断を取り込む。回収できなかったら True。"""
+        session = self._session
+        if not self._owns_session or session is None:
+            return False
+        try:
+            session.close()
+        finally:
+            # close が例外で終わっても、session 参照を消す前に親観測を取り込む。
+            self._take_diagnostics(session)
+            self._session = None
+        return bool(getattr(session, "worker_unreaped", False))
 
     def close(self) -> None:
         """自分が生成したセッションのみ閉じる (注入されたセッションは
-        呼び出し元の所有物 — close しない。コントローラ裁定)。close 完了後
-        に `cpu_sec` を取り込む (`PluginSession.cpu_sec` は close 後に確定
-        する property)。"""
-        if self._owns_session and self._session is not None:
-            session = self._session
-            try:
-                session.close()
-            finally:
-                # close が例外で終わっても、session 参照を消す前に親観測を
-                # 取り込む。
-                self._take_diagnostics(session)
-                self._session = None
+        呼び出し元の所有物 — close しない。コントローラ裁定)。`cpu_sec` は
+        close 完了後に確定する。"""
+        self._close_session()
 
 
 def build_intent_source(meta: PluginMeta, *, conn: sqlite3.Connection,
@@ -301,6 +373,7 @@ def build_intent_source(meta: PluginMeta, *, conn: sqlite3.Connection,
                         resolved: "ResolvedIndicatorSet",
                         session: _SessionLike | None = None,
                         decision_sink: "Callable[[datetime, dict], None] | None" = None,
+                        should_stop: "Callable[[], bool] | None" = None,
                         ) -> PluginStrategyIntentSource:
     """`meta` (kind="strategy") から `pair` 用の `IntentSource` を組み立てる。
 
@@ -311,7 +384,8 @@ def build_intent_source(meta: PluginMeta, *, conn: sqlite3.Connection,
     dataset.require_configured()
     return PluginStrategyIntentSource(
         meta, conn=conn, pair=pair, dataset=dataset, settings=settings,
-        resolved=resolved, session=session, decision_sink=decision_sink)
+        resolved=resolved, session=session, decision_sink=decision_sink,
+        should_stop=should_stop)
 
 
 def _require_validated_open(result: dict[str, Any]) -> None:

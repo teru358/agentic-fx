@@ -1692,7 +1692,7 @@ def test_commit_sink_writes_scope_deps_and_result_of_each_evaluation(
     assert line.split("\t")[3] == (
         "mission=m-77 plugin=cand scope=holdout pair=EURUSD deps=3 "
         f"cpu_sec=4.25 cpu_source=parent_wait4 result={result} "
-        "returncode=-9 signal=9"), line
+        "returncode=-9 signal=9 workers=null"), line
 
 
 def test_run_backtest_handler_unconfigured_history_source_is_fixed_not_discovery(

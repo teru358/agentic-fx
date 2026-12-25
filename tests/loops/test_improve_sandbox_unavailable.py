@@ -134,7 +134,7 @@ def test_admission_failure_is_started_false_and_only_counts_in_the_error_streak(
         assert "sandbox_reason" not in sink
     (line,) = _cpu_lines(activity)
     assert ("cpu_sec=null cpu_source=parent_wait4 result=sandbox_unavailable "
-            "returncode=null signal=null "
+            "returncode=null signal=null workers=0 "
             "sandbox_reason=runtime_fingerprint_selftest_failed") in line
 
 
@@ -195,7 +195,7 @@ def test_sigsys_after_load_is_an_ordinary_crash_with_an_unattributed_reason(tmp_
         ("run_backtest", "tool_error:worker_crashed")] == 1
     assert "sigsys" not in json.dumps(response).lower()
     (line,) = _cpu_lines(activity)
-    assert re.search(r"result=crashed returncode=-31 signal=31 "
+    assert re.search(r"result=crashed returncode=-31 signal=31 workers=1 "
                      r"sandbox_reason=sigsys_unattributed$", line), line
 
 
@@ -231,7 +231,7 @@ def test_commit_gate_without_isolation_fails_the_mission_and_keeps_the_candidate
     lines = [l for l in _cpu_lines(activity) if "plugin=probe" in l]
     assert len(lines) == 1
     assert lines[0].endswith(
-        "result=sandbox_unavailable returncode=null signal=null "
+        "result=sandbox_unavailable returncode=null signal=null workers=0 "
         "sandbox_reason=runtime_fingerprint_selftest_failed")
     # mission は failed
     assert conn.execute(

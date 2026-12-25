@@ -54,8 +54,8 @@ _RUN_BACKTEST_KIND_HINT = (
 _REPEATED_CPU_LIMIT_ERROR = "repeated_worker_cpu_limit"
 _REPEATED_CPU_LIMIT_HINT = (
     "同じ候補を同じ pair で評価すると CPU 上限に達する結果が続いたため、"
-    "この組み合わせはこれ以上実行しません。より粗い timeframe、依存や計算の"
-    "削減、または人間への報告を検討してください")
+    "この組み合わせはこれ以上実行しません。評価の呼び出しごとの計算が重すぎます。"
+    "依存や計算の削減、または人間への報告を検討してください")
 _CPU_LIMIT_THRESHOLD = 2
 
 _FORBIDDEN_KEYS = frozenset({
