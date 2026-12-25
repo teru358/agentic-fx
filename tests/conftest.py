@@ -40,6 +40,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import _pytest.tmpdir
 import pytest
 
 
@@ -114,6 +115,14 @@ except Exception:  # noqa: BLE001 — 導出できなければ {"8080"} のみ�
     # {"8080"} だけを denylist に残し、pin 自体は機能させ続ける。
     pass
 _FORBIDDEN_PORTS = frozenset(_FORBIDDEN_PORTS)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_clock_reading(monkeypatch):
+    """時計の状態は実機の kernel に聞かない (同期している扱い)。個別の test は差し替え直す。"""
+    from agentic_fx.core import clock_sync
+
+    monkeypatch.setattr(clock_sync, "_adjtimex", lambda buf: 0)
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -455,6 +464,29 @@ def _message(base_url: str) -> str:
             "で fake を注入すること。")
 
 
+_used_tmp_numbers: dict[str, int] = {}
+
+
+def _make_unused_numbered_dir(root: Path, prefix: str, mode: int = 0o700) -> Path:
+    """同じ実行の中で一度使った番号を使わずに、`prefix` に番号を付けた dir を作る。
+
+    通った test の `tmp_path` を消す設定では、pytest は空いた番号を次の test に渡す。path で
+    引くもの (鍵の置き場、chromadb の接続) が、前の test から漏れる。"""
+    key = str(root / prefix)
+    number = _used_tmp_numbers.get(key, -1) + 1
+    while True:
+        _used_tmp_numbers[key] = number
+        path = root / f"{prefix}{number}"
+        try:
+            path.mkdir(mode=mode)
+            return path
+        except FileExistsError:
+            number += 1
+
+
+_pytest.tmpdir.make_numbered_dir = _make_unused_numbered_dir
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--fail-on-skip", action="store_true", default=False,
@@ -594,3 +626,12 @@ def _seed_app_state_for_build_app(request, monkeypatch):
 
     monkeypatch.setattr(service, "_state_store", seeded)
     yield
+
+
+@pytest.fixture
+def monkeypatch(tmp_path, monkeypatch):
+    """差し替えを tmp_path の後片付けより先に戻す。
+
+    後片付けは `os.unlink`・`os.lstat` などを使うので、差し替えが残っていると落ちる。
+    """
+    return monkeypatch

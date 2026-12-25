@@ -95,13 +95,15 @@ class GateCheckError(ValueError):
 
     def __init__(self, message: str, *, kind: str, returncode: int | None = None,
                  worker_ready: bool = False, pytest_exit: int | None = None,
-                 hash_changed: bool = False) -> None:
+                 hash_changed: bool = False,
+                 stop_reason: str | None = None) -> None:
         super().__init__(message)
         self.kind = kind
         self.returncode = returncode
         self.worker_ready = worker_ready
         self.pytest_exit = pytest_exit
         self.hash_changed = hash_changed
+        self.stop_reason = stop_reason
 
 
 class IndicatorFixtureReject(ValueError):
@@ -421,6 +423,7 @@ def _unresolved_after_switch(conn: sqlite3.Connection, row: dict, *,
         # meta を読めない (版ディレクトリが未実在 — 単体テストの sparse
         # fixture 等) — 従来の収束規則 (retry_approval 経由) に委ねる。
         return None
+    # 読めない (OSError) ときは依存を確かめられないので、呼び出し元がこの行を見送る
     meta = loader._discover_one(version_dir, row["name"])
     if meta is None or meta.kind != "strategy":
         return None
@@ -1291,6 +1294,7 @@ class GateFailure:
     worker_ready: bool = False
     pytest_exit: int | None = None
     hash_changed: bool = False
+    stop_reason: str | None = None
 
 
 FailureSink = Callable[[GateFailure], None]
@@ -1447,7 +1451,8 @@ def _run_full_gate(conn: sqlite3.Connection, candidate_dir: Path, *, name: str,
                 returncode=gate_result.returncode,
                 worker_ready=gate_result.worker_ready,
                 pytest_exit=gate_result.pytest_exit,
-                hash_changed=gate_result.hash_changed)
+                hash_changed=gate_result.hash_changed,
+                stop_reason=gate_result.stop_reason)
 
         stage = "hash"
         after_content, after_artifact = hashes_of(candidate_dir)  # 手順 6
@@ -1486,6 +1491,7 @@ def _run_full_gate(conn: sqlite3.Connection, candidate_dir: Path, *, name: str,
             worker_ready=getattr(exc, "worker_ready", False),
             pytest_exit=getattr(exc, "pytest_exit", None),
             hash_changed=getattr(exc, "hash_changed", False),
+            stop_reason=getattr(exc, "stop_reason", None),
             mission_outcome="gate_failed", rows=tuple(rows), message=safe_error_text(exc)))
         raise
 

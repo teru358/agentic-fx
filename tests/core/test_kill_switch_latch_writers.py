@@ -200,7 +200,7 @@ def test_open_entry_points_have_only_the_known_callers():
          "open_from_snapshot"),
         ("src/agentic_fx/loops/trade_loop.py", "TradeLoop._run_signal_mission",
          "open_from_snapshot"),
-        ("src/agentic_fx/backtest/runner.py", "run_replay", "handle_intent"),
+        ("src/agentic_fx/backtest/runner.py", "_replay", "handle_intent"),
     })
 
 

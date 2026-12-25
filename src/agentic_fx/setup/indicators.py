@@ -6,6 +6,7 @@ bypassed and nothing is copied straight into ``plugins/``.
 """
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import sqlite3
@@ -14,10 +15,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Protocol, runtime_checkable
 
+from agentic_fx._safe_error import safe_error_text
 from agentic_fx.core import landlock
 from agentic_fx.plugin import switch as plugin_switch
+from agentic_fx.plugin.gate_pytest import GateEnvironmentError
 from agentic_fx.plugin.sandbox import SandboxError
 from agentic_fx.store import plugin_switch_journal as journal_store
+
+_log = logging.getLogger(__name__)
 
 DECIDED_BY = "human_cli"
 
@@ -198,6 +203,11 @@ def _gate_failed_text(name: str, kind: str | None) -> str:
             f"後で `uv run afx plugin bless {name} --from _human` でやり直せます。")
 
 
+def _not_evaluated_text(name: str) -> str:
+    return (f"{name}: 環境のため審査できませんでした (合否は出ていません)。何も配備されていません。"
+            "環境を直してから、もう一度導入してください。")
+
+
 def _stalled_text(name: str, approval_id: int | None) -> str:
     if approval_id is None:
         return (f"{name}: 配備の途中で止まりました。サービス起動後に `afx ctl status` で"
@@ -262,6 +272,12 @@ def _classify_failure(io: IndicatorIO, conn: sqlite3.Connection, name: str, cand
         shutil.rmtree(candidate, ignore_errors=True)
         io.stdout(_gate_failed_text(name, _gate_kind(error)))
         return AdoptOutcome(name, "gate_failed", None, "gate_rejected")
+    if isinstance(error, GateEnvironmentError):
+        # 候補はこの段が見本から写したもの。残すと、次の実行が「既にある」として飛ばす
+        shutil.rmtree(candidate, ignore_errors=True)
+        _log.warning("indicator %s was not evaluated: %s", name, safe_error_text(error))
+        io.stdout(_not_evaluated_text(name))
+        return AdoptOutcome(name, "error", None, "gate_not_evaluated", type(error).__name__)
     io.stdout(_error_text(name, type(error).__name__))
     return AdoptOutcome(name, "error", None, "adopt_error", type(error).__name__)
 

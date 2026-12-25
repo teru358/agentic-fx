@@ -78,6 +78,10 @@ class _SessionLike(Protocol):
     def call(self, payload: dict[str, Any]) -> dict[str, Any]: ...
 
 
+class PairNotDeclaredError(ValueError):
+    """plugin が宣言していない pair を指定した。"""
+
+
 class PluginStrategyIntentSource:
     """strategy plugin を 1 pair 分の `IntentSource` として振る舞わせる
     アダプタ (1 インスタンス = 1 pair — brief 明記)。`build_intent_source`
@@ -105,7 +109,7 @@ class PluginStrategyIntentSource:
         # 取り違え」であって producer のように複数 pair を反復して一部
         # だけ諦める構造ではないため、即座に拒否する (fail closed)。
         if pair not in meta.pairs:
-            raise ValueError(
+            raise PairNotDeclaredError(
                 f"pair {pair!r} is not in plugin {meta.name!r}'s declared "
                 f"pairs {meta.pairs!r}")
         self._meta = meta

@@ -21,6 +21,7 @@ import pytest
 
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
+from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.core.landlock import is_available as landlock_available
 from agentic_fx.core.mission_protocol import write_frame
 from agentic_fx.runners.base import Mission
@@ -1309,8 +1310,10 @@ def test_worker_runner_empty_rpc_handlers_dict_fails_closed_not_rag_fallback(
     rag_calls: list[str] = []
     rag.search_news = lambda query, n=5: rag_calls.append("called")
     clock = FixedClock(datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc))
+    failures: list[BaseException] = []
     runner = WorkerRunner(root=root, settings=SETTINGS, clock=clock, rag=rag,
-                          rpc_handlers={})
+                          rpc_handlers={},
+                          on_rpc_failed=lambda name, e: failures.append(e))
     t.start()
     result = runner.run(_mission())
     t.join(timeout=2.0)
@@ -1323,7 +1326,10 @@ def test_worker_runner_empty_rpc_handlers_dict_fails_closed_not_rag_fallback(
     rpc_result = captured_rpc_result[0]
     assert rpc_result["type"] == "tool_rpc_result"
     assert rpc_result.get("ok") is False
-    assert "no rpc handler registered for" in rpc_result.get("error", ""), rpc_result
+    # 子へは固定語だけ。どの失敗だったかは親の側の記録で見る
+    assert rpc_result.get("error") == "rpc_failed", rpc_result
+    assert [type(e) for e in failures] == [KeyError]
+    assert "no rpc handler registered for" in str(failures[0])
 
 
 def test_worker_runner_rag_rpc_leak_calls_on_rpc_leak(tmp_path, monkeypatch):
@@ -4659,7 +4665,8 @@ def test_worker_runner_dispatches_improve_tool_rpc_via_rpc_handlers_not_rag(
 
 def _run_fake_tool_rpc(tmp_path, monkeypatch, *, handler, timeout=1.0,
                        on_rpc_begin=None, on_rpc_accepted=None,
-                       on_rpc_released=None, on_child_response=None):
+                       on_rpc_released=None, on_child_response=None,
+                       rpc_slot=None):
     r, w = os.pipe()
     r2, w2 = os.pipe()
     response = {}
@@ -4693,7 +4700,7 @@ def _run_fake_tool_rpc(tmp_path, monkeypatch, *, handler, timeout=1.0,
         rag=_rag(tmp_path), worker_profile="improve",
         rpc_handlers={"run_backtest": handler},
         on_rpc_begin=on_rpc_begin, on_rpc_accepted=on_rpc_accepted,
-        on_rpc_released=on_rpc_released,
+        on_rpc_released=on_rpc_released, rpc_slot=rpc_slot,
     )
     thread.start()
     result = runner.run(_mission())
@@ -4743,36 +4750,25 @@ def test_rpc_error_and_timeout_release_reservation(tmp_path, monkeypatch, mode):
     assert response["ok"] is False
 
 
-def test_rpc_timeout_marks_worker_thread_rpc_abandoned(tmp_path, monkeypatch):
-    """codex 2 周目 Important (2026-09-11): timeout で予約を release した
-    後も `_rpc_worker` daemon thread は生き続け、遅れて完了し得る。
-    `run_backtest_handler` (improve_loop 側) はこの thread に立った
-    `RPC_ABANDONED_ATTR` を読んで、release 後に書かれる孤立 snapshot を
-    防ぐ — ここでは dispatcher が実際にその属性を立てることだけを検証
-    する (`current_thread()` を handler 内で捕まえ、runner 終了後に読む)。"""
-    from agentic_fx.runners.worker_runner import RPC_ABANDONED_ATTR
-
-    captured_thread: dict[str, threading.Thread] = {}
+def test_rpc_timeout_marks_the_running_call_abandoned(tmp_path, monkeypatch):
+    """timeout で予約を release した後も `_rpc_worker` daemon thread は生き
+    続け、遅れて完了し得る。handler (improve_loop 側) はこの RPC が放棄された
+    ことを読んで、release 後に書かれる孤立 snapshot を防ぐ。"""
+    captured: dict = {}
+    done = threading.Event()
 
     def handler(args):
-        captured_thread["thread"] = threading.current_thread()
-        time.sleep(0.3)
+        call = slot.current()
+        captured["abandoned"] = call.wait(30) and call.abandoned
+        done.set()
         return {"late": True}
 
+    slot = RpcSlot()
     _run_fake_tool_rpc(
         tmp_path, monkeypatch, handler=handler, timeout=0.05,
-        on_rpc_begin=lambda name: True)
-    # dispatcher は timeout 直後に abandoned を立てる — worker thread が
-    # 実際に走り終えるまで最大 0.3s 待つ必要がある。
-    deadline = time.monotonic() + 2.0
-    thread = None
-    while time.monotonic() < deadline:
-        thread = captured_thread.get("thread")
-        if thread is not None and not thread.is_alive():
-            break
-        time.sleep(0.02)
-    assert thread is not None
-    assert getattr(thread, RPC_ABANDONED_ATTR, False) is True
+        on_rpc_begin=lambda name: True, rpc_slot=slot)
+    assert done.wait(30)
+    assert captured["abandoned"] is True
 
 
 def test_rpc_begin_exception_is_fail_closed(tmp_path, monkeypatch):

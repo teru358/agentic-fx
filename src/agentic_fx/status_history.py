@@ -938,7 +938,8 @@ def _promote_lines(promote: PromoteObservation | None, tz: str) -> list[str]:
     mismatched = sum(item.mismatched for item in promote.pairs)
     if mismatched:
         lines.append(f"    既にある足と違う: {mismatched} 本 "
-                     "(自動では直さない。日が分かれば `afx history sync --day <日>` で取り直して照合・記録できます)")
+                     "(自動では直さない。日が分かれば `afx history sync --day <日>` で取り直して照合・記録できます"
+                     "。取り直しても食い違いが出ない場合は、そのままでよい)")
     return lines
 
 
@@ -986,7 +987,7 @@ def _auto_reference_lines(ref: ReferenceObservation | None, tz: str, now: dateti
                 how = ("`afx history sync --day <日>` で照合できるのは、全部確定した (翌日以後の) "
                        "holdout の始まり以後の日だけです")
             lines.append(f"      既にある足と違う: {sum(c for _d, c in item.mismatches)} 本 ({days}{more}、"
-                         f"自動では直さない。{how})")
+                         f"自動では直さない。{how}。取り直しても食い違いが出ない場合は、そのままでよい)")
     if ref.stalled:
         lines.append(f"    note: no complete round for {STALL_OPEN_HOURS} open hours "
                      "(通知はしない。参照の不足は審査を止めない)")

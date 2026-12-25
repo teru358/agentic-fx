@@ -35,6 +35,7 @@ import httpx
 
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.datafeed import guidance_text
+from agentic_fx.core.clock_sync import status_line as clock_status_line
 from agentic_fx.core.kill_switch_words import KILL_SWITCH_RESET_WARNING
 from agentic_fx.core.display_time import (
     PRECISION_SECOND, TIME_FIELDS, convert_activity_line,
@@ -860,6 +861,9 @@ def format_status(data: dict) -> str:
         lines.extend(guidance_text.guidance_lines(feed) or ())
         if feed.get("stopped_since"):
             lines.append("停止の起点: " + _when(feed["stopped_since"], tz))
+    clock_sync = data.get("clock_sync")
+    if isinstance(clock_sync, dict):
+        lines.append(clock_status_line(_when(clock_sync.get("since"), tz)))
     references = _references_line(data.get("references"))
     if references is not None:
         lines.append(references)

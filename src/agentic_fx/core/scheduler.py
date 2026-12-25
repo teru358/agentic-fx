@@ -131,6 +131,7 @@ class Scheduler:
                  on_cache_maintenance: Callable[[datetime], None] | None = None,
                  on_improve_tick: Callable[[datetime], None] | None = None,
                  on_calendar_observe: Callable[[datetime], None] | None = None,
+                 on_clock_observe: Callable[[datetime], None] | None = None,
                  signal_due_fn: Callable[[datetime], bool] | None = None,
                  stop_event: threading.Event | None = None,
                  bar_freshness: timedelta = _BAR_FRESHNESS,
@@ -202,6 +203,7 @@ class Scheduler:
         self.signal_due_fn = signal_due_fn
         # calendar の鮮度を毎 tick 観測するフック (refresh の周期とは独立)。
         self.on_calendar_observe = on_calendar_observe
+        self.on_clock_observe = on_clock_observe
         self._stop_event = stop_event
         self.bar_freshness = bar_freshness
         # 期限の足が届かないとき、実際の気配で決済するか (気配の無い再生では False)
@@ -607,6 +609,9 @@ class Scheduler:
         if self.on_calendar_observe is not None:
             self._run_data_hook(
                 "calendar_observe", lambda: self.on_calendar_observe(now))
+        if self.on_clock_observe is not None:
+            self._run_data_hook(
+                "clock_observe", lambda: self.on_clock_observe(now))
         return pending
 
     # ---- 親 report の hook ------------------------------------------------

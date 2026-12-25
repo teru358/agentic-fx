@@ -189,11 +189,21 @@ def _aggregate_bucket(feed: BarFeed, symbol: str, interval: str,
         volume=sum(b.volume for b in bars))
 
 
+class ReplayAbandoned(Exception):
+    """呼び出し側が結果を待つのをやめたので、再生を途中で打ち切った。"""
+
+
+def raise_if_abandoned(should_stop: "Callable[[], bool] | None") -> None:
+    if should_stop is not None and should_stop():
+        raise ReplayAbandoned("replay abandoned")
+
+
 def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
                start: datetime, end: datetime,
                intent_source: IntentSource,
                eval_timeframe: str = "1h",
-               history_conn: sqlite3.Connection) -> BacktestResult:
+               history_conn: sqlite3.Connection,
+               should_stop: "Callable[[], bool] | None" = None) -> BacktestResult:
     """``[start, end)`` を 1 分刻みで再生し、``BacktestResult`` を返す。
 
     実運用のコア (Scheduler/Executor/PaperBroker/missions/TradeIntent) を
@@ -202,6 +212,20 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     OHLCV 履歴の読み取り専用接続で、実行時状態を持つ in-memory 接続とは
     別物 (``BarFeed`` にのみ渡す)。
     """
+    # 状態の dir は再生の終わり方 (正常・例外・中断) に関係なく残さない
+    with tempfile.TemporaryDirectory(prefix="afx-replay-") as state_dir:
+        return _replay(
+            settings, state_path=Path(state_dir) / "state.json", symbol=symbol,
+            dataset=dataset, start=start, end=end, intent_source=intent_source,
+            eval_timeframe=eval_timeframe, history_conn=history_conn,
+            should_stop=should_stop)
+
+
+def _replay(settings: Settings, *, state_path: Path, symbol: str,
+            dataset: HistoryDataset, start: datetime, end: datetime,
+            intent_source: IntentSource, eval_timeframe: str,
+            history_conn: sqlite3.Connection,
+            should_stop: "Callable[[], bool] | None") -> BacktestResult:
     tf = parse_timeframe(eval_timeframe)
     if tf < dataset.width or tf % dataset.width:
         raise ValueError("eval_timeframe must be an integer multiple of base_interval")
@@ -212,7 +236,7 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     conn = connect(Path(":memory:"))
     init_db(conn)
     clock = ReplayClock(first_decision_at, dataset.width)
-    state = StateStore(Path(tempfile.mkdtemp()) / "state.json", clock=clock)
+    state = StateStore(state_path, clock=clock)
     core_lock = threading.RLock()
     health = _ReplayDDHealth(core_lock)
 
@@ -229,7 +253,9 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
                     equity=initial_balance)
 
     preload_start = floor_to_bucket(start, eval_timeframe) - tf * 200
+    raise_if_abandoned(should_stop)
     feed = BarFeed(history_conn, symbol, dataset=dataset, start=preload_start, end=end)
+    raise_if_abandoned(should_stop)
     fallback_spread_used = False
     current_ts = start
 
@@ -309,6 +335,7 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     eval_bars = 0
     now = first_decision_at
     while now < end:
+        raise_if_abandoned(should_stop)
         current_ts = now
         with core_lock:
             scheduler.tick(now)        # 市場クローズ判定は tick 内部 — 無条件に毎分呼ぶ

@@ -328,6 +328,10 @@ def _status_overview(data: Mapping[str, object], tz: str) -> str:
     hold_reason = data.get("limit_fill_hold_reason")
     if isinstance(hold_reason, str) and hold_reason:
         parts.append(f"<p>日次損失で指値の約定を停止中: {html.escape(hold_reason)}</p>")
+    clock_sync = data.get("clock_sync")
+    if isinstance(clock_sync, dict):
+        parts.append("<p>時計の同期を確認できない (<code>timedatectl</code>・<code>chronyc tracking</code> "
+                     "で確認してください。chrony は rtcsync の設定も。取引は止めていません)</p>")
     for title, keys in STATUS_GROUPS:
         rows = _pairs(rows_data, STATUS_FIELDS, nested_allowed=NESTED_FIELDS, emphasis=_EMPHASIS,
                       tz=tz, order=[key for key in keys if key not in covered])

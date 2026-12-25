@@ -342,7 +342,10 @@ def session_keyring_id() -> int:
 
 def _apply_sandbox(plugin_dirs: Sequence[str], *, status_fd: int,
                    repo_root: Path | None, home: Path | None,
-                   progress: list[str]) -> landlock.AppliedRuleset:
+                   progress: list[str],
+                   apply_ruleset: Callable[..., landlock.AppliedRuleset] | None = None,
+                   apply_filter: Callable[[], object] | None = None,
+                   ) -> landlock.AppliedRuleset:
     """手順 4〜9。継承 filter の検査 → ABI と匿名 keyring → Landlock → seccomp。
     規則用 fd は `apply_plugin_ruleset` が閉じ、plugin dir fd だけが残る。"""
     progress[0] = "inherited_seccomp_filter"
@@ -352,11 +355,11 @@ def _apply_sandbox(plugin_dirs: Sequence[str], *, status_fd: int,
     progress[0] = "keyring"
     join_anonymous_session_keyring()
     progress[0] = "landlock"
-    applied = landlock.apply_plugin_ruleset([Path(p) for p in plugin_dirs],
-                                            repo_root=repo_root, home=home)
+    applied = (apply_ruleset or landlock.apply_plugin_ruleset)(
+        [Path(p) for p in plugin_dirs], repo_root=repo_root, home=home)
     progress[0] = "seccomp"
     try:
-        seccomp.apply_allow6()
+        (apply_filter or seccomp.apply_allow6)()
     except BaseException:
         for fd in set(applied.plugin_dir_fds.values()):
             _close_quietly(fd)
@@ -494,6 +497,21 @@ def isolate_for_selftest() -> dict:
             "sandbox_profile": SANDBOX_PROFILE_VERSION}
 
 
+def apply_gate_sandbox(plugin_dir: str) -> None:
+    """gate の pytest の process を隔離する。順序と部品は plugin worker と同じで、
+    Landlock の規則と seccomp の表だけが gate 用。失敗は例外のまま上げる。"""
+    status_fd = os.open("/proc/self/status", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        applied = _apply_sandbox([plugin_dir], status_fd=status_fd, repo_root=None,
+                                 home=None, progress=["start"],
+                                 apply_ruleset=landlock.apply_gate_ruleset,
+                                 apply_filter=seccomp.apply_gate)
+    finally:
+        _close_quietly(status_fd)
+    for fd in set(applied.plugin_dir_fds.values()):
+        _close_quietly(fd)
+
+
 # --- source-only loader -------------------------------------------------------------
 
 def _close_quietly(fd: int) -> None:
@@ -587,6 +605,7 @@ __all__ = [
     "PluginLoadError",
     "PluginRecord",
     "PreparedIsolation",
+    "apply_gate_sandbox",
     "isolate",
     "isolate_for_selftest",
     "join_anonymous_session_keyring",

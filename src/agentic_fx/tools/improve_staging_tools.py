@@ -362,6 +362,9 @@ def build_improve_staging_tooldefs(
             result = subprocess.run(
                 [sys.executable, "-m", "pytest", "-q", "-p", "no:logging",
                  "-p", "no:cacheprovider", "-c", "/dev/null",
+                 # gate と同じ使えない fixture を、提出の前に見えるようにする
+                 "-p", "no:tmpdir", "--capture=sys",
+                 "-p", "agentic_fx.plugin.unusable_fixtures",
                  "--rootdir", str(base), "--confcutdir", str(base),
                  str(base / "test_plugin.py")],
                 capture_output=True, text=True, stdin=subprocess.DEVNULL,

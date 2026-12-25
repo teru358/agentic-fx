@@ -221,6 +221,8 @@ def _classify_pytest_exit(failure: "switch.GateFailure") -> tuple[str, str]:
     returncode = failure.returncode
     if failure.hash_changed:
         return UNEVALUABLE, "changed_during_evaluation"
+    if failure.stop_reason == "output_limit":
+        return UNEVALUABLE, "failed"
     if returncode == -1:
         return UNEVALUABLE, "timeout"
     if returncode is None:
@@ -228,7 +230,8 @@ def _classify_pytest_exit(failure: "switch.GateFailure") -> tuple[str, str]:
     if returncode < 0:
         return UNEVALUABLE, "resource_unavailable"
     if returncode == 0:
-        return UNEVALUABLE, "changed_during_evaluation"
+        # test の途中で process を終えた (hash の変化は上で見ている)
+        return UNEVALUABLE, "failed"
     if returncode == 1 and failure.worker_ready is True and failure.pytest_exit == 1:
         return FAIL, "pytest"
     return UNEVALUABLE, "sandbox_unavailable"
@@ -242,7 +245,7 @@ def classify_failure(failure: "switch.GateFailure") -> tuple[str, str]:
             return _classify_pytest_exit(failure)
         if failure.error_type == "CandidateSnapshotError":
             return UNEVALUABLE, "invalid_snapshot"
-        if failure.error_type == "RuntimeError":
+        if failure.error_type in ("GateEnvironmentError", "RuntimeError"):
             return UNEVALUABLE, "sandbox_unavailable"
         if failure.error_type in ("OSError", "MemoryError"):
             return UNEVALUABLE, "resource_unavailable"

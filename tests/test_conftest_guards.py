@@ -167,3 +167,11 @@ def test_module_level_skip_is_green_without_the_option(tmp_path):
 def test_fail_on_skip_keeps_a_non_zero_exit_status(tmp_path):
     proc = _run_inner_pytest(tmp_path, {"test_b.py": _MODULE_SKIP}, "--fail-on-skip")
     assert proc.returncode == 5, proc.stdout + proc.stderr
+
+
+def test_a_deleted_tmp_dir_name_is_not_used_again(tmp_path_factory):
+    first = tmp_path_factory.mktemp("reuse")
+    first.rmdir()
+    second = tmp_path_factory.mktemp("reuse")
+    assert second != first and second.is_dir()
+    assert tmp_path_factory.mktemp("reuse") not in (first, second)

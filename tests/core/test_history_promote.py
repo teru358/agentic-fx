@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx.backtest import history_resolve
 from agentic_fx.core import history_promote as hp
 from agentic_fx.core.writer_admission import WriterAdmission
-from agentic_fx.store import alert_state, history_lease
+from agentic_fx.store import alert_state, history_conflicts, history_lease, ohlcv
 from agentic_fx.store.db import connect, init_db
 
 UTC = timezone.utc
@@ -732,3 +733,76 @@ def test_every_word_the_writers_can_produce_is_in_the_reason_set():
     assert {"database_busy", "stage_expired", "write_failed", "partial", "failed"} <= words
     assert words <= hp.REASONS, sorted(words - hp.REASONS)
     assert hp.EXCEPTION_REASON in hp.REASONS
+
+
+# ---- 残すと決着した食い違い ----------------------------------------------------
+
+
+def _kept_difference(rig):
+    """1 本だけ履歴と違う足を作り、食い違いを記録して「残す」で決着させる。"""
+    _full_day(rig, 2)
+    _differing_row(rig, PAIR)
+    rig.tick().run_once()
+    assert rig.state()["pairs"][PAIR]["mismatched"] == 1
+    bars = [rig.minute(T0 + timedelta(minutes=m)) for m in range(5)]
+    incoming = (bars[0][0], max(b[1] for b in bars), min(b[2] for b in bars), bars[-1][3],
+                sum(b[4] for b in bars) + 7.0, 2.0)          # 出来高と spread は比べない
+    history_conflicts.upsert(
+        rig.conn, source=HIST, interval="5m", symbol=PAIR, bar_time=T0.isoformat(),
+        history_epoch="an-older-epoch", existing=(1.0, 2.0, 0.5, 1.5, 9.0, 1.0),
+        incoming=incoming, origin="sync", seen_at=NOW.isoformat())
+    rig.conn.commit()
+    return rig.conn.execute("SELECT id FROM history_conflicts").fetchone()[0]
+
+
+def _keep(rig, conflict_id):
+    history_resolve.resolve(rig.conn, rig.path, conflict_id=conflict_id,
+                            action="keep-existing", reason="keep")
+
+
+def _count(rig):
+    rig.tick().run_once()
+    return rig.state()["pairs"][PAIR]["mismatched"]
+
+
+def test_a_kept_difference_is_not_counted(rig):
+    conflict_id = _kept_difference(rig)
+    assert _count(rig) == 1                                  # 未決のうちは数える
+    _keep(rig, conflict_id)
+    assert _count(rig) == 0
+
+
+@pytest.mark.parametrize("state", ["replaced", "superseded"])
+def test_only_the_kept_state_hides_a_difference(rig, state):
+    conflict_id = _kept_difference(rig)
+    rig.conn.execute("UPDATE history_conflicts SET state=? WHERE id=?", (state, conflict_id))
+    rig.conn.commit()
+    assert _count(rig) == 1
+
+
+def test_a_kept_difference_is_counted_again_when_the_history_value_changes(rig):
+    _keep(rig, _kept_difference(rig))
+    rig.conn.execute("UPDATE ohlcv_history SET high=2.5 WHERE bar_time=?", (T0.isoformat(),))
+    rig.conn.commit()
+    assert _count(rig) == 1
+
+
+def test_a_kept_difference_is_counted_again_when_the_live_value_changes(rig):
+    _keep(rig, _kept_difference(rig))
+    rig.conn.execute("UPDATE ohlcv_cache SET high=200 WHERE bar_time=? AND interval IN "
+                     "('1m','15m')", (T0.isoformat(),))          # 1 分足と照合の足の両方
+    rig.conn.commit()
+    assert _count(rig) == 1
+
+
+def test_a_pruned_cache_leaves_no_half_block_at_the_old_edge(rig):
+    now = T0 + timedelta(days=2, minutes=37)          # 保持の境目が 1 時間の途中に来る時刻
+    rig.add_minutes(T0 - timedelta(hours=1), 180)
+    rig.add_reference(T0 - timedelta(hours=1), 3, 60, interval="1h")
+    rig.add_minutes(now - timedelta(minutes=5), 1)
+    plan = ohlcv.build_retention_plan(None, legacy_days=2, required_intervals={"1m", "1h"},
+                                      now=now)
+    ohlcv.prune_cache_anchored(rig.conn, plan=plan, now=now)
+    got = hp.plan_pair(rig.conn, PAIR, live_source=LIVE, history_source=HIST,
+                       base_interval="5m", reconcile="1h", now=now)
+    assert got.held == 0 and got.rows

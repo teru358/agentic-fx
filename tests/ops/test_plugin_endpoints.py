@@ -116,14 +116,14 @@ def test_it_takes_no_plugin_lock(ops_env, world):
 @pytest.fixture
 def hash_calls():
     calls = []
-    real = plugin_files.content_hash_of_dir
+    real = plugin_files.content_hash_bytes
 
-    def counting(directory, *args, **kwargs):
-        calls.append(directory)
-        return real(directory, *args, **kwargs)
+    def counting(plugin_py, config_yaml):
+        calls.append(None)
+        return real(plugin_py, config_yaml)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(plugin_files, "content_hash_of_dir", counting)
+        patch.setattr(plugin_files, "content_hash_bytes", counting)
         yield calls
 
 

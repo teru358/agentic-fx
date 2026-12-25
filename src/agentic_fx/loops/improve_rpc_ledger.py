@@ -46,13 +46,15 @@ class ImproveRpcLedger:
             self._condition.notify_all()
 
     def record(self, *, opaque_ref: str, kind: str, params: dict,
-               result_summary: dict, trial_count: int) -> None:
+               result_summary: dict, trial_count: int) -> bool:
+        """台帳に載せたら True。"""
         with self._lock:
             if self._state != "OPEN":
-                return  # FROZEN 後は無視 (§3.4「遅延結果は捨てる」)
+                return False  # FROZEN 後の遅延結果は捨てる
             self._entries.append({
                 "opaque_ref": opaque_ref, "kind": kind, "params": params,
                 "result_summary": result_summary, "trial_count": trial_count})
+            return True
 
     def freeze(self, *, drain_timeout_sec: float = 0.0,
                on_timeout: Callable[[int], None] | None = None) -> None:

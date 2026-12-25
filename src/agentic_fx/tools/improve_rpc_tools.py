@@ -80,6 +80,11 @@ _FORBIDDEN_KEYS = frozenset({
     "in_sample_until"})
 
 
+class RpcPublicError(RuntimeError):
+    """文面を agent に見せてよい RPC の失敗。例外文は混ぜず、固定語と
+    検証済みの値だけから組み立てる。"""
+
+
 @dataclass(frozen=True)
 class RpcOutcome:
     public: dict
@@ -153,7 +158,8 @@ def build_improve_rpc_tooldefs(
         analyze_corr_handler: Callable[[dict], dict],
         staging_dir: Path | None = None,
         counters: "MissionToolCounters | None" = None,
-        budget: "ImproveToolBudgetSettings | None" = None) -> list[ToolDef]:
+        budget: "ImproveToolBudgetSettings | None" = None,
+        public_loader_reason: bool = True) -> list[ToolDef]:
     if (counters is None) != (budget is None):
         raise ValueError("counters と budget は両方渡すか両方省く")
 
@@ -166,6 +172,12 @@ def build_improve_rpc_tooldefs(
                         "hint": _RUN_BACKTEST_KIND_HINT}
             meta, reason = plugin_loader.discover_one_with_reason(candidate_dir, name)
             if meta is None:
+                if not public_loader_reason:
+                    # 親は隔離の外で読むので、理由には内部の例外文が入り得る。
+                    # 子は同じ検査を先に自分の隔離の中で行い、理由を受け取っている
+                    return {"started": False, "error": "loader_rejected",
+                            "candidate_kind": None,
+                            "hint": _RUN_BACKTEST_KIND_HINT}
                 return {"error": f"loader_rejected: {reason}", "candidate_kind": None,
                         "hint": _RUN_BACKTEST_KIND_HINT}
             if meta.kind != "strategy":
@@ -305,7 +317,7 @@ def build_rpc_handlers(
         ledger=_NoopLedger(),
         run_backtest_handler=rpc_handlers["run_backtest"],
         analyze_corr_handler=rpc_handlers["analyze_corr"],
-        staging_dir=staging_dir)
+        staging_dir=staging_dir, public_loader_reason=False)
 
     def wrap(func: Callable, strip: Callable = _strip_forbidden,
              ) -> Callable[[dict], RpcOutcome]:

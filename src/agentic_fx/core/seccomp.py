@@ -26,7 +26,7 @@ import platform
 import shutil
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 PROFILE_NAME = "allow"
 PROFILE_VERSION = 6
@@ -273,6 +273,22 @@ ALLOW6_TABLE = FilterTable(
 )
 
 
+#: gate の pytest 用の表。pytest が要る 4 つ (どれも自 process の状態を読む・変えるだけ)
+#: を足し、表に無い syscall は EPERM にする。即死だと拒否の理由が test の失敗として
+#: 読めず、pytest の出力ごと消える。
+GATE_PROFILE = "gate/1"
+GATE_TABLE = replace(
+    ALLOW6_TABLE,
+    allow=ALLOW6_TABLE.allow + (
+        AllowRule("access", 21, _M, "pytest の path 検査"),
+        AllowRule("getcwd", 79, _M, "pytest の起点 dir"),
+        AllowRule("chdir", 80, _M, "pytest の起点 dir"),
+        AllowRule("getppid", 110, _M, "親の pid の参照"),
+    ),
+    default_action=ret_errno(_errno.EPERM),
+)
+
+
 def profile_id() -> str:
     """適用される filter の profile 名と版 (`allow/6`)。"""
     return SECCOMP_PROFILE
@@ -449,12 +465,21 @@ def apply_allow6() -> AppliedSeccomp:
 
     失敗は `SeccompError` (`reason` は `no_new_privs_failed` か `seccomp_failed`)。
     """
+    return _apply_table(ALLOW6_TABLE, SECCOMP_PROFILE)
+
+
+def apply_gate() -> AppliedSeccomp:
+    """gate の pytest 用の `gate/1` を掛ける。掛け方と失敗の扱いは `apply_allow6` と同じ。"""
+    return _apply_table(GATE_TABLE, GATE_PROFILE)
+
+
+def _apply_table(table: FilterTable, profile: str) -> AppliedSeccomp:
     try:
-        program = build_program(ALLOW6_TABLE, pid=os.getpid())
+        program = build_program(table, pid=os.getpid())
     except FilterBuildError as exc:
         raise SeccompError("seccomp_failed", str(exc)) from exc
     install_program(program, log=True)
-    return AppliedSeccomp(profile=SECCOMP_PROFILE, instructions=len(program))
+    return AppliedSeccomp(profile=profile, instructions=len(program))
 
 
 # --- 利用可否の確認 (filter を掛けない) -----------------------------------------
@@ -586,6 +611,8 @@ def sigsys_diagnostic_line(pid: int) -> str:
 
 __all__ = [
     "ALLOW6_TABLE",
+    "GATE_PROFILE",
+    "GATE_TABLE",
     "KERNEL_LOG_CODES",
     "PROFILE_NAME",
     "PROFILE_VERSION",
@@ -606,6 +633,7 @@ __all__ = [
     "SeccompSupport",
     "SelfPidNotSignal",
     "apply_allow6",
+    "apply_gate",
     "build_program",
     "check_kernel_log",
     "classify_kernel_log",

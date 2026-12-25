@@ -152,6 +152,7 @@ def test_a_recorded_result_shows_the_last_run_the_last_bar_and_the_mismatch_coun
     assert ("USDJPY: partial (database_busy) last bar 2026-11-10 14:55:00 +09:00 "
             "inserted=4 held=2") in text
     assert "既にある足と違う: 3 本" in text and "`afx history sync --day <日>` で取り直して" in text
+    assert "取り直しても食い違いが出ない場合は、そのままでよい" in text
 
 
 def test_no_mismatch_line_when_nothing_differs(world):
@@ -672,6 +673,7 @@ def test_a_recorded_reference_round_shows_the_runs_the_symbols_and_the_ending_re
             "reviewed to 2026-11-05") in text
     assert "既にある足と違う: 2 本 (2026-11-09" in text
     assert "`afx history sync --day 2026-11-09 --symbol JP225` で取り直して照合・記録できます" in text
+    assert "取り直しても食い違いが出ない場合は、そのままでよい" in text
 
 
 def test_a_disabled_or_out_of_scope_reference_fetch_is_shown_by_its_cause_and_never_reads(world):

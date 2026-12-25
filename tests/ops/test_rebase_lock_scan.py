@@ -18,7 +18,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "agentic_fx"
 # core lock を取る関数 (with / acquire / 補助関数への受け渡し)。増減は意図した変更だけ。
 CORE_ACQUISITION_SITES = [
     # 再生だけの lock (in-memory DB と一緒に作る)。本番の core_lock とは別物
-    "backtest/runner.py:run_replay",
+    "backtest/runner.py:_replay",
     "core/econ_slice_worker.py:EconSliceWorker._write",
     "loops/reflection_cycle.py:ReflectionCycle._consume_attempt",
     "loops/reflection_cycle.py:ReflectionCycle._reflect_one",
@@ -181,8 +181,8 @@ def test_unresolved_call_list_ignores_unrelated_line_shifts_but_not_a_duplicate(
 
 
 UNRESOLVED_CALLS = [
-    'backtest/runner.py:run_replay ReplayAccountError(f"replay account record failed at {now.isoformat()}: {health.fatal_skip or health.snapshot()[\'last_reason\']}") (with)',
-    'backtest/runner.py:run_replay now.isoformat() (with)',
+    'backtest/runner.py:_replay ReplayAccountError(f"replay account record failed at {now.isoformat()}: {health.fatal_skip or health.snapshot()[\'last_reason\']}") (with)',
+    'backtest/runner.py:_replay now.isoformat() (with)',
     'loops/reflection_cycle.py:ReflectionCycle._consume_attempt self.clock.now() (with)',
     'loops/reflection_cycle.py:ReflectionCycle._reflect_one Mission(prompt=prompt, tools=[], output_schema=_SCHEMA, max_turns=2, timeout_sec=self.settings.llama_swap.timeout_sec) (with)',
     "loops/reflection_cycle.py:ReflectionCycle._reflect_one MissionResult('failed', None, []) (with)",

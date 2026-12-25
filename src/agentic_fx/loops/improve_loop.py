@@ -31,11 +31,14 @@ import yaml  # /code-review 2 周目 CR3: `is_relock_transition` の
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 
-from agentic_fx._safe_error import safe_error_text, safe_text
+from agentic_fx._safe_error import one_line_error, safe_error_text, safe_text
 from agentic_fx.activity import Category
-from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
+from agentic_fx.backtest.dataset import (
+    HISTORY_SOURCE_UNCONFIGURED_REASON, reference_history_missing_error,
+)
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
+from agentic_fx.backtest.runner import ReplayAbandoned
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
     # module-level で import する (関数内 import だと monkeypatch.setattr
     # ("agentic_fx.loops.improve_loop.holdout.run_in_sample", ...) が
@@ -48,6 +51,7 @@ from agentic_fx.loops.improve_context import (
     render_family_attempts)
 from agentic_fx.core.improve_repeat import render_oneoff_section
 from agentic_fx.core.history_epoch import history_epoch
+from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.loops.improve_run_context import ImproveRunContext
 from agentic_fx.loops import improve_run_summary as run_summary
 from agentic_fx.loops import approval_facts
@@ -101,7 +105,9 @@ from agentic_fx.store import improve_run_summaries as summaries_store
 from agentic_fx.store import improve_waves
 from agentic_fx.store import missions as missions_store
 from agentic_fx.symbols import readable_symbols
-from agentic_fx.tools.improve_rpc_tools import RpcOutcome, build_rpc_handlers
+from agentic_fx.tools.improve_rpc_tools import (
+    RpcOutcome, RpcPublicError, build_rpc_handlers,
+)
 
 if TYPE_CHECKING:
     from agentic_fx.activity import ActivityLog
@@ -218,22 +224,6 @@ class _BacktestReply(dict):
     def __init__(self, reply: dict, save_kwargs: dict) -> None:
         super().__init__(reply)
         self.save_kwargs = save_kwargs
-
-
-def _current_rpc_abandoned() -> bool:
-    """codex 2 周目 Important (2026-09-11): `run_backtest_handler` が
-    `ledger.state() != "OPEN"` を読んだ**直後**に dispatcher の RPC
-    timeout が予約を release し、freeze が完了しても、この state 読み取り
-    と snapshot mkdir は原子的でないため handler は続行してしまう
-    (check-then-act 競合)。`worker_runner.dispatcher_loop` は timeout
-    分岐で自分が起動した worker thread に `RPC_ABANDONED_ATTR` を立てる
-    — この handler は snapshot を書く前後の両方でこれを読み、abandoned
-    ならその場で打ち切る/後始末する。`worker_runner` の import は関数内に
-    留める (モジュール先頭import は `store.rag` 経由の chromadb を
-    improve_loop の import 時に強制する — 既存の遅延方針 (`_build_worker_
-    runner` 参照) を踏襲する)。"""
-    from agentic_fx.runners.worker_runner import RPC_ABANDONED_ATTR
-    return getattr(threading.current_thread(), RPC_ABANDONED_ATTR, False)
 
 
 def _backtest_reply_from_save_kwargs(
@@ -576,10 +566,12 @@ def _select_observation(artifact: dict) -> _ObservationChoice:
     """reason が `family_redirect:` / `duplicate` で始まるときは agent に理由を
     返さず、`last_result` を中立な固定文言に倒す (観察文も保存しない)。
     文字列の prefix 判定はこの 1 か所だけで行う。"""
-    observation_reason = safe_text(str(artifact.get("reason", "")))
-    if observation_reason.startswith(("family_redirect:", "duplicate")):
+    raw_reason = str(artifact.get("reason", ""))
+    # 伏せ字で先頭の語が消えることがあるので、判定は元の文字列で行う
+    if raw_reason.startswith(("family_redirect:", "duplicate")):
         return _ObservationChoice(
             NOT_SUBMITTED_LAST_RESULT, None, NOTICE_OBSERVATION_NOT_SUBMITTED)
+    observation_reason = safe_text(raw_reason)
     return _ObservationChoice(
         f"observation:{observation_reason}", observation_reason,
         NOTICE_OBSERVATION)
@@ -978,13 +970,16 @@ class ImproveLoop:
                 self._materialize_workspace(conn, mission_id, allowed_ids)
             ledger = ImproveRpcLedger(
                 rpc_timeout_sec_by_kind=self._improve_rpc_timeout_sec_by_kind())
+            rpc_slot = RpcSlot()
             rpc_handlers = self._build_rpc_handlers(
-                ledger, staging_dir=staging_dir, inventory=inventory_result)
+                ledger, staging_dir=staging_dir, inventory=inventory_result,
+                rpc_slot=rpc_slot)
             ctx = ImproveRunContext(
                 mission_id=mission_id, run_id=run_id, staging_dir=staging_dir,
                 source_snapshot_dir=source_snapshot_dir,
                 allowed_backlog_ids=allowed_ids, slot_key=slot_key, ledger=ledger,
                 rpc_handlers=rpc_handlers,
+                rpc_slot=rpc_slot,
                 inventory=inventory_result,
                 inventory_view=build_inventory_view(
                     inventory_result, settings=self._settings, conn=conn),
@@ -1577,7 +1572,7 @@ class ImproveLoop:
         書かない。書き込みの失敗は本来の結果を変えない。"""
         if outcome is None or intent_source is None:
             return
-        if outcome == "backtest_failed" and not getattr(
+        if outcome in ("backtest_failed", "abandoned") and not getattr(
                 intent_source, "evaluation_started", False):
             return
 
@@ -1617,6 +1612,7 @@ class ImproveLoop:
     def _build_rpc_handlers(self, ledger: "ImproveRpcLedger", *,
                             staging_dir: Path,
                             inventory: "InventoryBuildResult | None" = None,
+                            rpc_slot: RpcSlot | None = None,
                             ) -> dict:
         """10.9 Step 11: run_backtest/analyze_corr の親側実装。
 
@@ -1682,10 +1678,17 @@ class ImproveLoop:
                              "indicators."),
                 }
             candidate_dir = staging_dir / args["name"]
-            meta = plugin_loader._discover_one(candidate_dir, args["name"])
-            if meta is None or meta.kind != "strategy":
+            try:
+                meta = plugin_loader._discover_one(candidate_dir, args["name"])
+            except OSError:
+                return {"started": False,
+                        "error": "loader_rejected: candidate files are not readable"}
+            if meta is None:
+                return {"started": False,
+                        "error": "loader_rejected: content changed during backtest"}
+            if meta.kind != "strategy":
                 from agentic_fx.tools.improve_rpc_tools import _RUN_BACKTEST_KIND_HINT
-                raise RuntimeError(
+                raise RpcPublicError(
                     f"run_backtest requires a strategy candidate: "
                     f"{args['name']!r}. {_RUN_BACKTEST_KIND_HINT}")
             from agentic_fx.core.plugin_files import read_file_bounded
@@ -1694,9 +1697,11 @@ class ImproveLoop:
                 config_yaml = read_file_bounded(candidate_dir / "config.yaml")
                 test_plugin = read_file_bounded(candidate_dir / "test_plugin.py")
             except (OSError, ValueError):
-                return {"error": "loader_rejected: content changed during backtest"}
+                return {"started": False,
+                        "error": "loader_rejected: content changed during backtest"}
             if content_hash_bytes(plugin_py, config_yaml) != meta.content_hash:
-                return {"error": "loader_rejected: content changed during backtest"}
+                return {"started": False,
+                        "error": "loader_rejected: content changed during backtest"}
             # [indicator-consumption-wiring] §2.9(c): 解決は**親でしか
             # できない** (`ImproveRunContext.inventory` は親にしかない)。
             # 予約は子で先に起きているので、ここで未解決なら backtest を
@@ -1734,6 +1739,10 @@ class ImproveLoop:
             # 化けないよう、書き込みは本来の結果と切り離す。
             outcome: str | None = None
             intent_source = None
+            # この handler を動かしている RPC。待つ側が諦めたら再生を打ち切る
+            call = rpc_slot.current() if rpc_slot is not None else None
+            stop_kwargs = ({} if call is None
+                           else {"should_stop": call.is_abandoned})
             try:
                 conn = self._db_readonly_conn_factory()
                 captured: list[dict] = []
@@ -1754,7 +1763,8 @@ class ImproveLoop:
                 try:
                     holdout.require_reference_history(conn, dataset, resolved)
                 except holdout.ReferenceHistoryMissingError as exc:
-                    error = str(exc)
+                    error = reference_history_missing_error(
+                        exc.symbol, exc.timeframe, exc.reason)
                     self._activity.write(
                         Category.IMPROVE, "reference_history_missing",
                         f"mission={staging_dir.name} name={args['name']} error={error}")
@@ -1772,7 +1782,8 @@ class ImproveLoop:
                         plugin_ref=f"plugins/_staging/{staging_dir.name}/"
                                    f"{args['name']}",
                         content_hash=meta.content_hash, kind="strategy",
-                        now=self._clock.now(), record_fn=captured.append)
+                        now=self._clock.now(), record_fn=captured.append,
+                        **stop_kwargs)
                 finally:
                     # 親観測の診断は close が取り込む。`build_intent_source`
                     # を `close` だけの SimpleNamespace で差し替える既存
@@ -1780,6 +1791,10 @@ class ImproveLoop:
                     intent_source.close()
                     conn.close()
                 outcome = "ok"
+            except ReplayAbandoned:
+                # 応答は待つ側が捨てる。ここでは記録の分類だけを残す
+                outcome = "abandoned"
+                return {"error": "backtest_failed"}
             except SandboxError as exc:
                 # 公開分類は例外の code だけから決める。例外文字列・stderr・
                 # returncode は agent に出さない。
@@ -1794,7 +1809,7 @@ class ImproveLoop:
                 started = exc.code != "sandbox_unavailable"
                 return {"started": started, "error": public_error, "hint": hint}
             except ValueError as exc:
-                message = str(exc)
+                # 文面は例外文を使わず組み立てる (例外文には内部の値が載り得る)
                 if isinstance(exc, holdout.NoHistoryError):
                     # settings.pairs (設定 pair) を「available」と言っては
                     # いけない — pair_rules に居てもデータが無い pair が
@@ -1826,14 +1841,17 @@ class ImproveLoop:
                                 "discovery instead of retrying other pairs.")
                     return {
                         "error": "no_history_for_symbol",
-                        "message": message,
+                        "message": (f"no {dataset.base_interval} history for "
+                                    f"{args['pair']}"),
                         "hint": hint,
                     }
-                if " is not in plugin " in message and "declared pairs" in message:
+                if isinstance(exc, strategy_adapter.PairNotDeclaredError):
                     declared = ", ".join(meta.pairs)
                     return {
                         "error": "pair_not_declared_by_plugin",
-                        "message": message,
+                        "message": (f"pair {args['pair']!r} is not in plugin "
+                                    f"{meta.name!r}'s declared pairs "
+                                    f"{meta.pairs!r}"),
                         "hint": ("Request one of the plugin's declared pairs: "
                                  f"{declared}."),
                     }
@@ -1869,13 +1887,13 @@ class ImproveLoop:
             submission_blocked = (
                 {"reason": "unprofitable", "detail": floor_detail_text}
                 if floor_label else None)
-            if ledger.state() != "OPEN" or _current_rpc_abandoned():
+            if ledger.state() != "OPEN" or (call is not None and call.abandoned):
                 # /code-review 2 周目 CR4 (2026-09-11): timeout 後に完了した
                 # handler は記録されない (受理境界) — snapshot も書かない
                 # (書くと commit 後の plugins/_archive に孤立 tmp が残る)。
                 # codex 2 周目 Important: state の読み取りと release/freeze
                 # は原子的でないため、release 済み worker thread かどうか
-                # (`_current_rpc_abandoned`) も合わせて見る。
+                # (`call.abandoned`) も合わせて見る。
                 self._activity.write(
                     Category.IMPROVE, "archive_skipped_late",
                     f"mission={staging_dir.name} name={args.get('name')}")
@@ -1904,18 +1922,28 @@ class ImproveLoop:
                     Category.IMPROVE, "archive_failed",
                     f"mission={staging_dir.name} name={args.get('name')} "
                     f"reason={type(exc).__name__}:{str(exc)[:300]}")
+                # 途中まで書けた file は台帳にも RPC にも載らないので、ここで消す
+                try:
+                    self._remove_archive_tmp(archive_tmp)
+                except OSError:
+                    _log.warning("archive snapshot cleanup failed", exc_info=True)
             else:
                 # codex 2 周目 Important (2026-09-11): 書き込み中に
                 # release/freeze が割り込んだ場合、今書いた tmp を残さず
                 # 消す (post-write の再確認 — 事前確認だけでは check-then
                 # -act 競合窓を閉じ切れない)。
-                if ledger.state() != "OPEN" or _current_rpc_abandoned():
+                if ledger.state() != "OPEN" or (
+                        call is not None and call.abandoned):
                     self._remove_archive_tmp(archive_tmp)
                     self._activity.write(
                         Category.IMPROVE, "archive_skipped_late",
                         f"mission={staging_dir.name} name={args.get('name')} "
                         f"reason=post_write")
                 else:
+                    if call is not None:
+                        # 台帳に載るまでは RPC が持ち、放棄や記録の失敗で消す
+                        call.hold_file(
+                            lambda path=archive_tmp: self._remove_archive_tmp(path))
                     save_kwargs["artifact_hash"] = artifact_hash
                     save_kwargs["archive_tmp"] = str(archive_tmp)
             return _backtest_reply_from_save_kwargs(
@@ -2009,12 +2037,18 @@ class ImproveLoop:
                     request = args.get("request", args)
                     opaque_ref = f"analyze_corr:{id(request)}"
                     params = request
-                ctx.ledger.record(
+                return ctx.ledger.record(
                     opaque_ref=opaque_ref, kind=name, params=params,
                     result_summary=summary,
                     trial_count=summary.get("trial_count", 1))
             finally:
                 release(name)
+
+        def on_rpc_failed(name: str, error: Exception) -> None:
+            self._activity.write(
+                Category.IMPROVE, "rpc_failed",
+                f"mission={ctx.mission_id} name={one_line_error(name, 60)} "
+                f"error={one_line_error(error, 300)}")
 
         return WorkerRunner(
             root=self._root, settings=self._settings, clock=self._clock,
@@ -2023,7 +2057,9 @@ class ImproveLoop:
             rpc_handlers=build_rpc_handlers(ctx.rpc_handlers, ctx.staging_dir),
             rpc_timeout_sec_by_kind=self._improve_rpc_timeout_sec_by_kind(),
             on_rpc_begin=on_rpc_begin, on_rpc_accepted=on_rpc_accepted,
-            on_rpc_released=release, **choice.worker_options)
+            on_rpc_released=release, on_rpc_failed=on_rpc_failed,
+            rpc_slot=ctx.rpc_slot,
+            **choice.worker_options)
 
     def _improve_rpc_timeout_sec_by_kind(self) -> dict[str, float]:
         timeout = self._settings.improve.backtest_rpc_timeout_sec
@@ -3857,7 +3893,6 @@ class ImproveLoop:
             # ファイル公開しうる経路だけに絞る)。
             if (getattr(result, "recovered", False) and atype == "report"
                     and artifact.get("proposal_kind") != "risk_gate"):
-                from agentic_fx._safe_error import safe_text
                 title = safe_text(str(artifact.get("title", "")))
                 # activity は終端 tx より前に書く (`_finalize_failed_
                 # mission`/`_finalize_output_invalid` と同じ規律 —
@@ -3902,6 +3937,14 @@ class ImproveLoop:
                         conn, ctx=ctx, backlog_id=selection.backlog_id,
                         sandbox_reason=str(exc), now=now,
                         tool_calls=tool_calls)
+                    return
+                if getattr(gate_verdict, "code", None) == "sandbox_unavailable":
+                    # gate を回せなかった。候補は未判定なので不合格にしない
+                    _log.warning("plugin gate could not run (mission=%s): %s", ctx.mission_id,
+                                 safe_text(str(gate_verdict.reason)))
+                    self._finalize_gate_sandbox_unavailable(
+                        conn, ctx=ctx, backlog_id=selection.backlog_id,
+                        sandbox_reason=None, now=now, tool_calls=tool_calls)
                     return
                 self._write_indicator_cache_activity(ctx, gate_verdict)
                 self._write_indicator_partner_activity(ctx, gate_verdict)
