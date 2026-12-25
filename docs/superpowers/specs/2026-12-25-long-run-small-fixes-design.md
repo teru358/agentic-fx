@@ -14,9 +14,10 @@
 - 途中の失敗の扱い:
   - 1 度でも評価したら、作り直しに失敗しても `started:true` (予算を戻さない)。
   - 作り直しの間に候補が書き換わっていたら、専用の理由で「実行中に候補が変わった」と返す。
-  - 前の worker を回収できなければ、次を起こさず失敗にする。
+  - 前の worker を回収できない、閉じる前に終わっていた、終了コードが 0 でないときは、次を起こさず失敗にする。閉じる待ちの時間切れで親が kill しただけなら失敗にしない (機の負荷で結果が変わるため)。
+  - 合計の残りが 5 秒を下回ったら、起動の途中で死ぬので、起こさず `cpu_limit` にする。
   - `cpu_sec` は合算し、1 つでも取れなければ「取れなかった」にする。signal・終了コードは最後の worker のもの。`backtest_cpu` に worker の数を足す。
-- `cpu_limit` の意味が「再生が長い」から「1 回が重い」に変わる。agent への hint と `docs/operations/backtest-failure-readable.md` を直す。
+- `cpu_limit` は「1 回が重い」か「足が多く合計に達した」のどちらかになる。agent への hint と `docs/operations/backtest-failure-readable.md` を直す。
 - 時間切れで止まるまでの時間は、作り直しの途中なら close と起動の分だけ延びる。両者の間でも `should_stop` を見る。
 - 確かめ方: worker 1 つなら落ちる CPU 量の候補が完走する。状態を持たない配備中の戦略の成績が 1 byte も変わらない。注入された session は作り直さない。作り直しの所要を測って書く。
 
@@ -51,7 +52,7 @@
 ### 6. プロセス数の上限 (`rlimit-nproc-per-uid-does-not-bound-worker`)
 
 - 今: plugin worker と gate に `RLIMIT_NPROC=512` を掛けている。これは worker ではなく利用者全体の thread 数で数える。この機では既に 1,100 を超えており、worker の中で thread を作ると必ず失敗する。同じ plugin の動きが、機の混み具合で変わる。
-- 直し方: 両方で外す。子 process は seccomp が作らせない。thread は、既定の stack なら `RLIMIT_AS` で十本前後に収まる。小さい stack (64 KiB) でも、実測で plugin worker は 274 本、gate は 121 本で作れなくなる。CPU の上限と 1 回の時間切れでも終わる。
+- 直し方: 固定の 512 をやめ、起動の直前の機全体の thread 数 (`/proc/loadavg`) に 1,024 を足した値を両方に掛ける。読めなければ掛けない。子 process は seccomp が作らせない。thread は、既定の stack なら `RLIMIT_AS` で十本前後に収まる。小さい stack (64 KiB) でも、実測で plugin worker は 274 本、gate は 121 本で作れなくなる。CPU の上限と 1 回の時間切れでも終わる。ただし native の code は stack を共有して `RLIMIT_AS` を避けられるので、余裕つきの上限を残す。
 - 確かめ方: 子 process が作れないこと。既定と 64 KiB の stack で作れる本数を測って書く。
 - profile の識別子は上げない。版の規則は seccomp・Landlock・protocol の変更だけを対象にしている。順 4 の取り込みの後に直す。
 
@@ -90,3 +91,5 @@
 | 2026-12-25 | C0 | 初版 | roadmap の順 8・9 の一部 |
 | 2026-12-25 | C1 | 再生 1 本の CPU の合計の上限、作り直しの失敗の扱い。保持の起点を最新の足に。決着は両側の値で照合。時計の文面と印。thread の数の訂正。activity log は閉じずに延ばす | opus のレビュー (0/7/11)、全件採用 |
 | 2026-12-25 | C2 | thread の本数を実測値に直し、合計 600 秒の掛け方を書く | 実装で測った |
+| 2026-12-25 | C3 | プロセス数の上限は外さず、機全体の数に余裕を足した値にする。前の worker の異常終了を失敗にする | 実装レビュー (codex sol) |
+| 2026-12-25 | C4 | `cpu_limit` の 2 つの意味、起動に要る残り、閉じる待ちの時間切れの扱い | 実装レビュー |
