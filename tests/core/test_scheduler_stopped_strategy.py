@@ -493,6 +493,15 @@ def test_a_stopped_limit_is_cancelled_while_the_market_is_closed(w):
         "cancelled", "strategy_stopped")
 
 
+def test_a_stopped_limit_is_cancelled_while_prices_do_not_arrive(w):
+    oid = w.limit("sma")
+    w.answer["sma"] = "stopped"
+    w.sched.state_fn = lambda: "stopped"
+    w.tick(T + 30 * M)          # 足は 1 本も届いていない
+    assert (w.row(oid)["status"], w.row(oid)["close_reason"]) == (
+        "cancelled", "strategy_stopped")
+
+
 def test_a_stopped_limit_is_cancelled_when_the_tick_cannot_value_the_account(w):
     oid = w.limit("sma")
     w.answer["sma"] = "stopped"
