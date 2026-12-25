@@ -46,17 +46,21 @@ class NoHistoryError(ValueError):
 class ReferenceHistoryMissingError(NoHistoryError):
     """A declared reference symbol has no history in the replay dataset."""
 
+    def __init__(self, symbol: str, timeframe: str, reason: str) -> None:
+        from agentic_fx.backtest.dataset import reference_history_missing_error
+        super().__init__(reference_history_missing_error(symbol, timeframe, reason))
+        self.symbol, self.timeframe, self.reason = symbol, timeframe, reason
+
 
 def require_reference_history(conn, dataset, resolved) -> None:
     """Fail closed before any replay when a literal reference has no rows at all."""
     from agentic_fx.backtest.dataset import (
         literal_reference_coordinates, missing_reference_history,
-        reference_history_missing_error,
     )
     missing = missing_reference_history(
         conn, dataset, literal_reference_coordinates(resolved))
     if missing is not None:
-        raise ReferenceHistoryMissingError(reference_history_missing_error(*missing))
+        raise ReferenceHistoryMissingError(*missing)
 
 
 def _require_aware(dt: datetime, label: str) -> datetime:

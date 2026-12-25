@@ -1309,8 +1309,10 @@ def test_worker_runner_empty_rpc_handlers_dict_fails_closed_not_rag_fallback(
     rag_calls: list[str] = []
     rag.search_news = lambda query, n=5: rag_calls.append("called")
     clock = FixedClock(datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc))
+    failures: list[BaseException] = []
     runner = WorkerRunner(root=root, settings=SETTINGS, clock=clock, rag=rag,
-                          rpc_handlers={})
+                          rpc_handlers={},
+                          on_rpc_failed=lambda name, e: failures.append(e))
     t.start()
     result = runner.run(_mission())
     t.join(timeout=2.0)
@@ -1323,7 +1325,10 @@ def test_worker_runner_empty_rpc_handlers_dict_fails_closed_not_rag_fallback(
     rpc_result = captured_rpc_result[0]
     assert rpc_result["type"] == "tool_rpc_result"
     assert rpc_result.get("ok") is False
-    assert "no rpc handler registered for" in rpc_result.get("error", ""), rpc_result
+    # 子へは固定語だけ。どの失敗だったかは親の側の記録で見る
+    assert rpc_result.get("error") == "rpc_failed", rpc_result
+    assert [type(e) for e in failures] == [KeyError]
+    assert "no rpc handler registered for" in str(failures[0])
 
 
 def test_worker_runner_rag_rpc_leak_calls_on_rpc_leak(tmp_path, monkeypatch):

@@ -31,9 +31,11 @@ import yaml  # /code-review 2 周目 CR3: `is_relock_transition` の
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 
-from agentic_fx._safe_error import safe_error_text, safe_text
+from agentic_fx._safe_error import one_line_error, safe_error_text, safe_text
 from agentic_fx.activity import Category
-from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
+from agentic_fx.backtest.dataset import (
+    HISTORY_SOURCE_UNCONFIGURED_REASON, reference_history_missing_error,
+)
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
@@ -101,7 +103,9 @@ from agentic_fx.store import improve_run_summaries as summaries_store
 from agentic_fx.store import improve_waves
 from agentic_fx.store import missions as missions_store
 from agentic_fx.symbols import readable_symbols
-from agentic_fx.tools.improve_rpc_tools import RpcOutcome, build_rpc_handlers
+from agentic_fx.tools.improve_rpc_tools import (
+    RpcOutcome, RpcPublicError, build_rpc_handlers,
+)
 
 if TYPE_CHECKING:
     from agentic_fx.activity import ActivityLog
@@ -1685,7 +1689,7 @@ class ImproveLoop:
             meta = plugin_loader._discover_one(candidate_dir, args["name"])
             if meta is None or meta.kind != "strategy":
                 from agentic_fx.tools.improve_rpc_tools import _RUN_BACKTEST_KIND_HINT
-                raise RuntimeError(
+                raise RpcPublicError(
                     f"run_backtest requires a strategy candidate: "
                     f"{args['name']!r}. {_RUN_BACKTEST_KIND_HINT}")
             from agentic_fx.core.plugin_files import read_file_bounded
@@ -1694,9 +1698,11 @@ class ImproveLoop:
                 config_yaml = read_file_bounded(candidate_dir / "config.yaml")
                 test_plugin = read_file_bounded(candidate_dir / "test_plugin.py")
             except (OSError, ValueError):
-                return {"error": "loader_rejected: content changed during backtest"}
+                return {"started": False,
+                        "error": "loader_rejected: content changed during backtest"}
             if content_hash_bytes(plugin_py, config_yaml) != meta.content_hash:
-                return {"error": "loader_rejected: content changed during backtest"}
+                return {"started": False,
+                        "error": "loader_rejected: content changed during backtest"}
             # [indicator-consumption-wiring] §2.9(c): 解決は**親でしか
             # できない** (`ImproveRunContext.inventory` は親にしかない)。
             # 予約は子で先に起きているので、ここで未解決なら backtest を
@@ -1754,7 +1760,8 @@ class ImproveLoop:
                 try:
                     holdout.require_reference_history(conn, dataset, resolved)
                 except holdout.ReferenceHistoryMissingError as exc:
-                    error = str(exc)
+                    error = reference_history_missing_error(
+                        exc.symbol, exc.timeframe, exc.reason)
                     self._activity.write(
                         Category.IMPROVE, "reference_history_missing",
                         f"mission={staging_dir.name} name={args['name']} error={error}")
@@ -1794,7 +1801,7 @@ class ImproveLoop:
                 started = exc.code != "sandbox_unavailable"
                 return {"started": started, "error": public_error, "hint": hint}
             except ValueError as exc:
-                message = str(exc)
+                # 文面は例外文を使わず組み立てる (例外文には内部の値が載り得る)
                 if isinstance(exc, holdout.NoHistoryError):
                     # settings.pairs (設定 pair) を「available」と言っては
                     # いけない — pair_rules に居てもデータが無い pair が
@@ -1826,14 +1833,17 @@ class ImproveLoop:
                                 "discovery instead of retrying other pairs.")
                     return {
                         "error": "no_history_for_symbol",
-                        "message": message,
+                        "message": (f"no {dataset.base_interval} history for "
+                                    f"{args['pair']}"),
                         "hint": hint,
                     }
-                if " is not in plugin " in message and "declared pairs" in message:
+                if isinstance(exc, strategy_adapter.PairNotDeclaredError):
                     declared = ", ".join(meta.pairs)
                     return {
                         "error": "pair_not_declared_by_plugin",
-                        "message": message,
+                        "message": (f"pair {args['pair']!r} is not in plugin "
+                                    f"{meta.name!r}'s declared pairs "
+                                    f"{meta.pairs!r}"),
                         "hint": ("Request one of the plugin's declared pairs: "
                                  f"{declared}."),
                     }
@@ -2016,6 +2026,12 @@ class ImproveLoop:
             finally:
                 release(name)
 
+        def on_rpc_failed(name: str, error: Exception) -> None:
+            self._activity.write(
+                Category.IMPROVE, "rpc_failed",
+                f"mission={ctx.mission_id} name={one_line_error(name, 60)} "
+                f"error={one_line_error(error, 300)}")
+
         return WorkerRunner(
             root=self._root, settings=self._settings, clock=self._clock,
             rag=self._rag, worker_profile="improve",
@@ -2023,7 +2039,8 @@ class ImproveLoop:
             rpc_handlers=build_rpc_handlers(ctx.rpc_handlers, ctx.staging_dir),
             rpc_timeout_sec_by_kind=self._improve_rpc_timeout_sec_by_kind(),
             on_rpc_begin=on_rpc_begin, on_rpc_accepted=on_rpc_accepted,
-            on_rpc_released=release, **choice.worker_options)
+            on_rpc_released=release, on_rpc_failed=on_rpc_failed,
+            **choice.worker_options)
 
     def _improve_rpc_timeout_sec_by_kind(self) -> dict[str, float]:
         timeout = self._settings.improve.backtest_rpc_timeout_sec

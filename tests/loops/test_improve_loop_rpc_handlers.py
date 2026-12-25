@@ -23,6 +23,7 @@ from agentic_fx.backtest.holdout import NoHistoryError
 
 from agentic_fx.backtest.timeframes import TF_MINUTES
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.plugin.strategy_adapter import PairNotDeclaredError
 from agentic_fx.store import ohlcv
 from agentic_fx.store.db import connect_readonly
 from agentic_fx.tools.improve_rpc_tools import build_improve_rpc_tooldefs
@@ -255,7 +256,8 @@ def test_run_backtest_rejects_changed_content_before_execution(
         ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
         staging_dir=candidate.parent)["run_backtest"](
             {"name": "myst", "pair": "USDJPY"})
-    assert result == {"error": "loader_rejected: content changed during backtest"}
+    assert result == {"started": False,
+                      "error": "loader_rejected: content changed during backtest"}
     assert not called.is_set()
 
 
@@ -647,9 +649,8 @@ def test_run_backtest_handler_reports_missing_history_with_available_pairs(
     # ohlcv_history が空のとき、hint は「設定 pair」を available と偽らず
     # (m47 の EURUSD 死路再誘導の防止)、履歴未投入である事実を伝える。
     assert result["error"] == "no_history_for_symbol"
-    assert result["message"] == (
-        "no 1m history for symbol='EURUSD' source='dukascopy' "
-        "(cannot determine in-sample start)")
+    # 文面は例外文でなく pair から組み立てる
+    assert result["message"] == "no 1m history for EURUSD"
     assert "no pair has local backtest history" in result["hint"]
     assert "USDJPY" not in result["hint"]
 
@@ -825,8 +826,8 @@ def test_run_backtest_handler_reports_pair_not_declared(
             pairs=("EURUSD",), indicators=()))
     monkeypatch.setattr(
         "agentic_fx.loops.improve_loop.holdout.run_in_sample",
-        lambda *a, **kw: (_ for _ in ()).throw(ValueError(
-            "pair 'USDJPY' is not in plugin 'myst''s declared pairs ('EURUSD',)")))
+        lambda *a, **kw: (_ for _ in ()).throw(PairNotDeclaredError(
+            "raw exception text")))
     handlers = loop_min._build_rpc_handlers(
         ImproveRpcLedger(rpc_timeout_sec_by_kind={}), staging_dir=staging_dir)
 
@@ -956,6 +957,7 @@ def test_unreadable_candidate_files_are_loader_rejected_before_execution(
         staging_dir=candidate.parent)["run_backtest"](
             {"name": "myst", "pair": "USDJPY"})
     assert result == {
+        "started": False,
         "error": "loader_rejected: content changed during backtest"}
     assert not called.is_set()
 
@@ -1360,7 +1362,7 @@ def test_non_sandbox_failure_and_existing_branches_keep_their_classification(
     _raising_run_in_sample(monkeypatch, NoHistoryError("no 1m history"))
     assert handler({"name": "myst", "pair": "USDJPY"})["error"] == (
         "no_history_for_symbol")
-    _raising_run_in_sample(monkeypatch, ValueError(
+    _raising_run_in_sample(monkeypatch, PairNotDeclaredError(
         "pair 'X' is not in plugin 'myst's declared pairs ('USDJPY',)"))
     assert handler({"name": "myst", "pair": "USDJPY"})["error"] == (
         "pair_not_declared_by_plugin")
@@ -1539,7 +1541,7 @@ def test_failures_before_started_write_no_backtest_cpu_line(
     handler, _ = _handler(loop_min, tmp_path)
     _raising_run_in_sample(monkeypatch, NoHistoryError("no 1m history"))
     handler({"name": "myst", "pair": "USDJPY"})
-    _raising_run_in_sample(monkeypatch, ValueError(
+    _raising_run_in_sample(monkeypatch, PairNotDeclaredError(
         "pair 'X' is not in plugin 'myst's declared pairs ('USDJPY',)"))
     handler({"name": "myst", "pair": "USDJPY"})
     # worker に触れる前に起きた一般の失敗 (評価期間が空など) も書かない。

@@ -35,7 +35,7 @@ from agentic_fx.core.mission_protocol import (
 from agentic_fx.plugin.sandbox import _build_env
 from agentic_fx.runners.base import AgentRunner, Mission, MissionResult
 from agentic_fx.store.rag import Rag
-from agentic_fx.tools.improve_rpc_tools import RpcOutcome
+from agentic_fx.tools.improve_rpc_tools import RpcOutcome, RpcPublicError
 
 import logging
 
@@ -133,6 +133,7 @@ class WorkerRunner(AgentRunner):
                 on_rpc_begin: Callable[[str], bool] | None = None,
                 on_rpc_accepted: Callable[[str, dict, RpcOutcome], None] | None = None,
                 on_rpc_released: Callable[[str], None] | None = None,
+                on_rpc_failed: Callable[[str, Exception], None] | None = None,
                 stop_event: threading.Event | None = None,
                 on_event: Callable[[dict], None] | None = None,
                 cleanup_protocol: MC.CleanupProtocol | None = None,
@@ -160,6 +161,7 @@ class WorkerRunner(AgentRunner):
         self._on_rpc_begin = on_rpc_begin
         self._on_rpc_accepted = on_rpc_accepted
         self._on_rpc_released = on_rpc_released
+        self._on_rpc_failed = on_rpc_failed
         self._stop_event = stop_event
         # 子が流す event frame (CLI の stdout 1 行ごと) を呼び出し側が観測する口。例外は握る
         self._on_event = on_event
@@ -508,8 +510,12 @@ class WorkerRunner(AgentRunner):
                                 result_queue=result_queue) -> None:
                     try:
                         result_queue.put((True, self._dispatch_rpc(name, args)))
-                    except Exception as e:  # noqa: BLE001 — 子へ tool error として返す
+                    except RpcPublicError as e:
                         result_queue.put((False, str(e)))
+                    except Exception as e:  # noqa: BLE001 — 子へ tool error として返す
+                        # 親は DB・設定・履歴の全体に触れるので、例外文は子へ渡さない
+                        self._report_rpc_failure(name, e)
+                        result_queue.put((False, "rpc_failed"))
 
                 rpc_thread = threading.Thread(target=_rpc_worker, daemon=True,
                                               name="afx-rag-rpc")
@@ -849,6 +855,15 @@ class WorkerRunner(AgentRunner):
                 return q.get(timeout=min(poll_interval, remaining))
             except queue.Empty:
                 continue
+
+    def _report_rpc_failure(self, name: str, error: Exception) -> None:
+        _log.warning("rpc failed name=%s", name, exc_info=error)
+        if self._on_rpc_failed is None:
+            return
+        try:
+            self._on_rpc_failed(name, error)
+        except Exception:  # noqa: BLE001 — 記録の失敗で RPC の応答を落とさない
+            _log.warning("on_rpc_failed callback failed", exc_info=True)
 
     def _call_rag(self, name: str, args: dict):
         method = getattr(self._rag, name)
