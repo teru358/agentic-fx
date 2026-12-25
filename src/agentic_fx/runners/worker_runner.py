@@ -703,7 +703,8 @@ class WorkerRunner(AgentRunner):
                 # 起動の失敗で自分から終わっていた子は、停止の打ち切りにしない
                 stopped = (isinstance(e, _Stopped)
                            and self._worker_profile == "trade"
-                           and proc.poll() in (None, -signal.SIGTERM))
+                           and proc.poll() in (None, -signal.SIGTERM)
+                           and not self._broken_before_stop(done_queue))
                 ready = self._refused_before_stop(ready_queue) if stopped else None
                 if ready is None:
                     if cleanup is None:
@@ -916,6 +917,15 @@ class WorkerRunner(AgentRunner):
                 return q.get(timeout=min(poll_interval, remaining))
             except queue.Empty:
                 continue
+
+    @staticmethod
+    def _broken_before_stop(q: queue.Queue) -> bool:
+        """起動を待つ間に、protocol 違反か読取りの例外が届いていたか。"""
+        try:
+            kind, _payload = q.get_nowait()
+        except queue.Empty:
+            return False
+        return kind in ("protocol_error", "error")
 
     @staticmethod
     def _refused_before_stop(q: queue.Queue) -> dict | None:

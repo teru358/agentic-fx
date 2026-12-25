@@ -362,6 +362,23 @@ def test_a_deployment_that_cannot_be_confirmed_neither_cancels_nor_fills(real, d
         real.root.parent / "a.log").read_text(encoding="utf-8")
 
 
+def test_a_removal_finished_between_the_two_reads_is_not_deployed(real, monkeypatch):
+    oid, version = placed(real)
+    op = real.world.intent("sma", op_kind="disable_symlink", from_ver=version)
+    read = plugin_deploy_ops.get_open_by_name
+
+    def finished_first(conn, name):
+        if (real.root / name).is_symlink():
+            (real.root / name).unlink()
+            conn.execute("UPDATE plugin_deploy_ops SET phase='done' WHERE op_id=?", (op,))
+            conn.commit()
+        return read(conn, name)
+
+    monkeypatch.setattr(plugin_deploy_ops, "get_open_by_name", finished_first)
+    real.tick(1, low=148.10)
+    assert real.status(oid) == CANCELLED
+
+
 def test_a_replacement_left_open_keeps_the_strategy_deployed(real):
     oid, version = placed(real)
     real.world.intent("sma", from_ver=version, to_ver=version)

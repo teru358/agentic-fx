@@ -5668,6 +5668,42 @@ def test_child_terminated_by_stop_marks_only_a_trade_mission(
     assert (result.status, result.stopped) == ("failed", stopped)
 
 
+@pytest.mark.parametrize("frame,stopped", [
+    ({"type": "ready", "seq": 9, "ok": True}, False),   # 番号が飛んだ frame
+    (None, True),
+    ("eof", True),      # 停止の SIGTERM で子が先に終わった
+])
+def test_protocol_violation_before_ready_is_not_a_stop(tmp_path, monkeypatch, frame, stopped):
+    proc, w, _th = _silent_child_proc(tmp_path)
+    if frame == "eof":
+        proc.poll = lambda: -signal.SIGTERM
+        os.close(w)
+    elif frame is not None:
+        with os.fdopen(os.dup(w), "wb") as child_out:
+            write_frame(child_out, frame)
+    stop = threading.Event()
+    real_wait = WorkerRunner._wait_with_stop
+
+    def stop_after_delivery(self, q, **kwargs):
+        time.sleep(0.5)  # reader が違反を積むまで待ってから停止する
+        stop.set()
+        return real_wait(self, q, **kwargs)
+
+    monkeypatch.setattr(WorkerRunner, "_wait_with_stop", stop_after_delivery)
+    runner, _kills, _ = _spawn_runner(
+        monkeypatch, tmp_path, proc,
+        _tiny_worker_settings(worker_startup_timeout_sec=30.0),
+        close_on_kill=None if frame == "eof" else w, stop_event=stop)
+    try:
+        result = runner.run(_mission())
+        assert (result.status, result.stopped) == ("failed", stopped)
+    finally:
+        try:
+            os.close(w)
+        except OSError:
+            pass
+
+
 def test_refusal_delivered_before_the_stop_is_noticed_is_a_failure(tmp_path, monkeypatch):
     """起動の失敗が届いていれば、停止と重なっても失敗のまま理由を残す。"""
     proc, w, _th = _silent_child_proc(tmp_path)

@@ -25,10 +25,11 @@ def deployment_standing(conn: sqlite3.Connection, plugins_root: Path, name: str)
     from agentic_fx.plugin import switch
 
     try:
+        # 記録を先に読む。後に読むと、その間に終わった撤去を見落として配備ありと答える
+        operation = plugin_deploy_ops.get_open_by_name(conn, name)
         standing = _live_standing(plugins_root, name)
         if standing == DEPLOYED:
             # 撤去を始めたのに残っている配備は、止めたのかまだ動くのか決まっていない
-            operation = plugin_deploy_ops.get_open_by_name(conn, name)
             removing = operation is not None and operation["to_kind"] != "symlink"
             return UNKNOWN if removing else DEPLOYED
         if standing != STOPPED:
