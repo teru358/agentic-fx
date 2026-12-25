@@ -468,11 +468,14 @@ def test_landlock_unavailable_produces_gate_failure_not_approval(
         "SELECT COUNT(*) FROM approval_requests WHERE kind='plugin'").fetchone()[0]
     assert approval_count == 0
 
+    # 環境側の失敗: 候補は残し、課題は選び直せる状態へ戻す
+    assert (ctx.staging_dir / "landlock_gate_e2e" / "plugin.py").is_file()
     backlog_row = conn.execute(
         "SELECT status, last_result FROM improvement_backlog "
         "ORDER BY id DESC LIMIT 1").fetchone()
-    assert backlog_row[0] == "observation"
-    assert backlog_row[1].startswith("gate_failed:")
+    assert (backlog_row[0], backlog_row[1]) == ("open", None)
+    assert conn.execute("SELECT status FROM missions WHERE id=?",
+                        (ctx.mission_id,)).fetchone()[0] == "failed"
 
 
 # precheck 2026-08-22 wave2: T12-M2

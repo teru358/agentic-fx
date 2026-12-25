@@ -3903,6 +3903,12 @@ class ImproveLoop:
                         sandbox_reason=str(exc), now=now,
                         tool_calls=tool_calls)
                     return
+                if getattr(gate_verdict, "code", None) == "sandbox_unavailable":
+                    # gate を回せなかった。候補は未判定なので不合格にしない
+                    self._finalize_gate_sandbox_unavailable(
+                        conn, ctx=ctx, backlog_id=selection.backlog_id,
+                        sandbox_reason=None, now=now, tool_calls=tool_calls)
+                    return
                 self._write_indicator_cache_activity(ctx, gate_verdict)
                 self._write_indicator_partner_activity(ctx, gate_verdict)
                 # 最終 artifact の材料は staging を消す前に作る。
