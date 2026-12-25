@@ -56,6 +56,7 @@ counters に残り、activity と台帳には出ない)。`worker_crashed` / `wo
 | 値 | 何が起きたか | 人間が次に見るもの | 典型的な原因 |
 |---|---|---|---|
 | `ok` | 評価が正常に終わった | `cpu_sec` (余裕の目安、§4) | |
+| `abandoned` | 親が結果を待つのをやめて再生を打ち切った (改善 backtest のみ) | `agentic.log` の `rpc abandoned past rpc_timeout_sec`、mission の終了理由 | RPC の時間切れ、mission の時間切れ・停止 |
 | `cpu_limit` | worker が寿命の累積 CPU 上限で OS に止められた | `cpu_sec` が上限付近か、`deps`、timeframe | 細かい足、多い依存、長い replay |
 | `timeout` | 1 回の呼び出しが `sandbox_timeout_sec` (既定 10 秒) に収まらず、親が kill した | 技術ログの stderr_tail、plugin の計算量 | 重い計算、無限ループ、I/O 待ち |
 | `crashed` | 上のどれとも断定できない異常終了 | 技術ログの returncode / signal / stderr_tail | メモリ上限 (OOM)、外部 kill、`SIGXFSZ` (ファイル書き込み上限)、プロセス消失 |

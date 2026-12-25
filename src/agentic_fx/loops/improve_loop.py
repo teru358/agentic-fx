@@ -38,6 +38,7 @@ from agentic_fx.backtest.dataset import (
 )
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
+from agentic_fx.backtest.runner import ReplayAbandoned
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
     # module-level で import する (関数内 import だと monkeypatch.setattr
     # ("agentic_fx.loops.improve_loop.holdout.run_in_sample", ...) が
@@ -50,6 +51,7 @@ from agentic_fx.loops.improve_context import (
     render_family_attempts)
 from agentic_fx.core.improve_repeat import render_oneoff_section
 from agentic_fx.core.history_epoch import history_epoch
+from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.loops.improve_run_context import ImproveRunContext
 from agentic_fx.loops import improve_run_summary as run_summary
 from agentic_fx.loops import approval_facts
@@ -222,22 +224,6 @@ class _BacktestReply(dict):
     def __init__(self, reply: dict, save_kwargs: dict) -> None:
         super().__init__(reply)
         self.save_kwargs = save_kwargs
-
-
-def _current_rpc_abandoned() -> bool:
-    """codex 2 周目 Important (2026-09-11): `run_backtest_handler` が
-    `ledger.state() != "OPEN"` を読んだ**直後**に dispatcher の RPC
-    timeout が予約を release し、freeze が完了しても、この state 読み取り
-    と snapshot mkdir は原子的でないため handler は続行してしまう
-    (check-then-act 競合)。`worker_runner.dispatcher_loop` は timeout
-    分岐で自分が起動した worker thread に `RPC_ABANDONED_ATTR` を立てる
-    — この handler は snapshot を書く前後の両方でこれを読み、abandoned
-    ならその場で打ち切る/後始末する。`worker_runner` の import は関数内に
-    留める (モジュール先頭import は `store.rag` 経由の chromadb を
-    improve_loop の import 時に強制する — 既存の遅延方針 (`_build_worker_
-    runner` 参照) を踏襲する)。"""
-    from agentic_fx.runners.worker_runner import RPC_ABANDONED_ATTR
-    return getattr(threading.current_thread(), RPC_ABANDONED_ATTR, False)
 
 
 def _backtest_reply_from_save_kwargs(
@@ -982,13 +968,16 @@ class ImproveLoop:
                 self._materialize_workspace(conn, mission_id, allowed_ids)
             ledger = ImproveRpcLedger(
                 rpc_timeout_sec_by_kind=self._improve_rpc_timeout_sec_by_kind())
+            rpc_slot = RpcSlot()
             rpc_handlers = self._build_rpc_handlers(
-                ledger, staging_dir=staging_dir, inventory=inventory_result)
+                ledger, staging_dir=staging_dir, inventory=inventory_result,
+                rpc_slot=rpc_slot)
             ctx = ImproveRunContext(
                 mission_id=mission_id, run_id=run_id, staging_dir=staging_dir,
                 source_snapshot_dir=source_snapshot_dir,
                 allowed_backlog_ids=allowed_ids, slot_key=slot_key, ledger=ledger,
                 rpc_handlers=rpc_handlers,
+                rpc_slot=rpc_slot,
                 inventory=inventory_result,
                 inventory_view=build_inventory_view(
                     inventory_result, settings=self._settings, conn=conn),
@@ -1621,6 +1610,7 @@ class ImproveLoop:
     def _build_rpc_handlers(self, ledger: "ImproveRpcLedger", *,
                             staging_dir: Path,
                             inventory: "InventoryBuildResult | None" = None,
+                            rpc_slot: RpcSlot | None = None,
                             ) -> dict:
         """10.9 Step 11: run_backtest/analyze_corr の親側実装。
 
@@ -1740,6 +1730,10 @@ class ImproveLoop:
             # 化けないよう、書き込みは本来の結果と切り離す。
             outcome: str | None = None
             intent_source = None
+            # この handler を動かしている RPC。待つ側が諦めたら再生を打ち切る
+            call = rpc_slot.current() if rpc_slot is not None else None
+            stop_kwargs = ({} if call is None
+                           else {"should_stop": call.is_abandoned})
             try:
                 conn = self._db_readonly_conn_factory()
                 captured: list[dict] = []
@@ -1779,7 +1773,8 @@ class ImproveLoop:
                         plugin_ref=f"plugins/_staging/{staging_dir.name}/"
                                    f"{args['name']}",
                         content_hash=meta.content_hash, kind="strategy",
-                        now=self._clock.now(), record_fn=captured.append)
+                        now=self._clock.now(), record_fn=captured.append,
+                        **stop_kwargs)
                 finally:
                     # 親観測の診断は close が取り込む。`build_intent_source`
                     # を `close` だけの SimpleNamespace で差し替える既存
@@ -1787,6 +1782,10 @@ class ImproveLoop:
                     intent_source.close()
                     conn.close()
                 outcome = "ok"
+            except ReplayAbandoned:
+                # 応答は待つ側が捨てる。ここでは記録の分類だけを残す
+                outcome = "abandoned"
+                return {"error": "backtest_failed"}
             except SandboxError as exc:
                 # 公開分類は例外の code だけから決める。例外文字列・stderr・
                 # returncode は agent に出さない。
@@ -1879,13 +1878,13 @@ class ImproveLoop:
             submission_blocked = (
                 {"reason": "unprofitable", "detail": floor_detail_text}
                 if floor_label else None)
-            if ledger.state() != "OPEN" or _current_rpc_abandoned():
+            if ledger.state() != "OPEN" or (call is not None and call.abandoned):
                 # /code-review 2 周目 CR4 (2026-09-11): timeout 後に完了した
                 # handler は記録されない (受理境界) — snapshot も書かない
                 # (書くと commit 後の plugins/_archive に孤立 tmp が残る)。
                 # codex 2 周目 Important: state の読み取りと release/freeze
                 # は原子的でないため、release 済み worker thread かどうか
-                # (`_current_rpc_abandoned`) も合わせて見る。
+                # (`call.abandoned`) も合わせて見る。
                 self._activity.write(
                     Category.IMPROVE, "archive_skipped_late",
                     f"mission={staging_dir.name} name={args.get('name')}")
@@ -1919,13 +1918,18 @@ class ImproveLoop:
                 # release/freeze が割り込んだ場合、今書いた tmp を残さず
                 # 消す (post-write の再確認 — 事前確認だけでは check-then
                 # -act 競合窓を閉じ切れない)。
-                if ledger.state() != "OPEN" or _current_rpc_abandoned():
+                if ledger.state() != "OPEN" or (
+                        call is not None and call.abandoned):
                     self._remove_archive_tmp(archive_tmp)
                     self._activity.write(
                         Category.IMPROVE, "archive_skipped_late",
                         f"mission={staging_dir.name} name={args.get('name')} "
                         f"reason=post_write")
                 else:
+                    if call is not None:
+                        # 台帳に載るまでは RPC が持ち、放棄や記録の失敗で消す
+                        call.hold_file(
+                            lambda path=archive_tmp: self._remove_archive_tmp(path))
                     save_kwargs["artifact_hash"] = artifact_hash
                     save_kwargs["archive_tmp"] = str(archive_tmp)
             return _backtest_reply_from_save_kwargs(
@@ -2019,7 +2023,7 @@ class ImproveLoop:
                     request = args.get("request", args)
                     opaque_ref = f"analyze_corr:{id(request)}"
                     params = request
-                ctx.ledger.record(
+                return ctx.ledger.record(
                     opaque_ref=opaque_ref, kind=name, params=params,
                     result_summary=summary,
                     trial_count=summary.get("trial_count", 1))
@@ -2040,6 +2044,7 @@ class ImproveLoop:
             rpc_timeout_sec_by_kind=self._improve_rpc_timeout_sec_by_kind(),
             on_rpc_begin=on_rpc_begin, on_rpc_accepted=on_rpc_accepted,
             on_rpc_released=release, on_rpc_failed=on_rpc_failed,
+            rpc_slot=ctx.rpc_slot,
             **choice.worker_options)
 
     def _improve_rpc_timeout_sec_by_kind(self) -> dict[str, float]:

@@ -12,6 +12,7 @@ import pytest
 
 from agentic_fx.backtest.holdout import NoHistoryError
 from agentic_fx.core.mission_protocol import write_frame
+from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.loops.verify_backend import _reject_rpc
 from agentic_fx.plugin.sandbox import SandboxError
@@ -307,7 +308,7 @@ def test_improve_runner_records_the_failure_with_masking(
         mission_id=7, ledger=ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
         rpc_handlers={"run_backtest": _raiser(RuntimeError(text)),
                       "analyze_corr": _raiser(RuntimeError(text))},
-        staging_dir=staging)
+        staging_dir=staging, rpc_slot=RpcSlot())
     monkeypatch.setattr(
         "agentic_fx.core.improve_admission.choose_for_mission",
         lambda *a: SimpleNamespace(refusal=None, worker_options={}))

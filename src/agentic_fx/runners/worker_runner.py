@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agentic_fx.core.contracts import Clock
+from agentic_fx.core.rpc_call import RpcCall, RpcSlot
 from agentic_fx.core.improve_repeat import FAILURE_CLASSES as _FAILURE_CLASSES
 from agentic_fx.core.mission_ceiling import (DISPATCHER_JOIN_MARGIN_SEC, KILL_WAIT_SEC, READER_JOIN_SEC)
 from agentic_fx.core import mission_cleanup as MC
@@ -46,16 +47,11 @@ _log = logging.getLogger("agentic_fx.worker_runner")
 #: (deadline は親の時計で決まっているので、送れなくても後始末の期限は変わらない)
 _DEADLINE_SEND_WAIT_SEC = 0.5
 
+#: mission の終わりで RPC の thread を待つとき、最初の警告を出すまでの秒数
+_RPC_IDLE_WARN_SEC = 15.0
+
 _DATA_PROVIDER_ENV_ALLOWLIST = ("TWELVEDATA_API_KEY", "MT5_BRIDGE_API_KEY")
 _MAX_CREDENTIALS_FILE_BYTES = 64 * 1024
-
-#: codex 2 周目 Important (2026-09-11): RPC timeout で予約を release した
-#: 後も `_rpc_worker` daemon thread は生き続け、後から (dispatcher が既に
-#: timeout 応答を返した後に) 完了し得る。`dispatcher_loop` は timeout 分岐
-#: でこの thread オブジェクトへ本属性を立て、`improve_loop.
-#: run_backtest_handler` が「自分は abandon 済みの thread で走っている」
-#: ことを検知して archive snapshot の作成/登録を打ち切れるようにする。
-RPC_ABANDONED_ATTR = "rpc_abandoned"
 
 
 def _mission_worker_env(worker_profile: str) -> dict[str, str]:
@@ -131,9 +127,10 @@ class WorkerRunner(AgentRunner):
                 rpc_handlers: dict[str, Callable] | None = None,
                 rpc_timeout_sec_by_kind: Mapping[str, float] | None = None,
                 on_rpc_begin: Callable[[str], bool] | None = None,
-                on_rpc_accepted: Callable[[str, dict, RpcOutcome], None] | None = None,
+                on_rpc_accepted: Callable[[str, dict, RpcOutcome], bool | None] | None = None,
                 on_rpc_released: Callable[[str], None] | None = None,
                 on_rpc_failed: Callable[[str, Exception], None] | None = None,
+                rpc_slot: RpcSlot | None = None,
                 stop_event: threading.Event | None = None,
                 on_event: Callable[[dict], None] | None = None,
                 cleanup_protocol: MC.CleanupProtocol | None = None,
@@ -162,6 +159,8 @@ class WorkerRunner(AgentRunner):
         self._on_rpc_accepted = on_rpc_accepted
         self._on_rpc_released = on_rpc_released
         self._on_rpc_failed = on_rpc_failed
+        # 渡されたとき (改善 mission) だけ、RPC を 1 本ずつ動かし、mission の終わりで放棄する
+        self._rpc_slot = rpc_slot
         self._stop_event = stop_event
         # 子が流す event frame (CLI の stdout 1 行ごと) を呼び出し側が観測する口。例外は握る
         self._on_event = on_event
@@ -464,21 +463,40 @@ class WorkerRunner(AgentRunner):
             except Exception as e:  # noqa: BLE001 — reader は死なせない代わりに報告する
                 done_queue.put(("error", str(e)))
 
+        slot = self._rpc_slot
+
+        def release_reservation(name: str) -> None:
+            if self._on_rpc_released is not None:
+                try:
+                    self._on_rpc_released(name)
+                except Exception:  # noqa: BLE001
+                    _log.warning("on_rpc_released callback failed", exc_info=True)
+
         def dispatcher_loop() -> None:
             while True:
                 frame = dispatch_queue.get()
                 if frame is None:  # shutdown 合図
                     return
-                # FC-1 対応: concurrent.futures.ThreadPoolExecutor は使わない
-                # (atexit ハンドラがワーカースレッドの終了を待つため、
-                # リークしたまま残ると sys.exit()/非ゼロ終了そのものを
-                # 無期限にブロックする — レビュー FC-1、実測で再現確認済み)。
-                # RAG 呼び出しごとに使い捨ての daemon スレッドを spawn し、
-                # 結果は queue.Queue 経由で受け取る。daemon スレッドは
-                # interpreter 終了時に join されないため、リークしても
-                # プロセスは正常に (非ゼロ) 終了できる。
-                result_queue: "queue.Queue[tuple[bool, object]]" = (
-                    queue.Queue(maxsize=1))
+                if slot is None:
+                    call = RpcCall()
+                else:
+                    if slot.closed:
+                        continue  # mission が終わった。列に残った RPC は始めない
+                    call = slot.begin()
+                    if call is None:
+                        if slot.closed:
+                            continue
+                        # 前の thread が残っている。handler も台帳の予約も始めない
+                        try:
+                            if not write_numbered(lambda seq, rpc_id=frame["rpc_id"]: {
+                                    "type": "tool_rpc_result", "seq": seq,
+                                    "rpc_id": rpc_id, "ok": True,
+                                    "result": {"started": False,
+                                               "error": "previous_rpc_still_running"}}):
+                                return
+                        except (BrokenPipeError, OSError, ValueError):
+                            return
+                        continue
 
                 # 受理境界 (codex 1 周目 Important、2026-09-10): begin が
                 # 例外でも fail-closed — 予約の有無が不明なまま handler を
@@ -493,6 +511,8 @@ class WorkerRunner(AgentRunner):
                         accepted = False
                         begin_error = "rpc_begin_failed"
                 if not accepted:
+                    if slot is not None:
+                        slot.release(call)
                     try:
                         if not write_numbered(lambda seq, rpc_id=frame["rpc_id"]: {
                                 "type": "tool_rpc_result", "seq": seq,
@@ -502,20 +522,30 @@ class WorkerRunner(AgentRunner):
                         return
                     continue
 
-                # /code-review 2 周目 CR2 (2026-09-11): result_queue は
-                # 反復ごとに再束縛される自由変数だった — timeout 後に完了
-                # した前 RPC の put が**次の RPC の queue** に落ち、accepted
-                # callback が別 RPC の結果を記録していた。既定引数で束縛。
+                # FC-1 対応: concurrent.futures.ThreadPoolExecutor は使わない
+                # (atexit ハンドラがワーカースレッドの終了を待つため、
+                # リークしたまま残ると sys.exit()/非ゼロ終了そのものを
+                # 無期限にブロックする — レビュー FC-1、実測で再現確認済み)。
+                # 呼び出しごとに使い捨ての daemon スレッドを spawn し、結果は
+                # その RPC の object で受け取る (前の RPC と混ざらない)。
                 def _rpc_worker(name=frame["name"], args=frame["args"],
-                                result_queue=result_queue) -> None:
+                                call=call) -> None:
                     try:
-                        result_queue.put((True, self._dispatch_rpc(name, args)))
-                    except RpcPublicError as e:
-                        result_queue.put((False, str(e)))
-                    except Exception as e:  # noqa: BLE001 — 子へ tool error として返す
-                        # 親は DB・設定・履歴の全体に触れるので、例外文は子へ渡さない
-                        self._report_rpc_failure(name, e)
-                        result_queue.put((False, "rpc_failed"))
+                        if call.abandoned:
+                            return
+                        try:
+                            outcome = (True, self._dispatch_rpc(name, args))
+                        except RpcPublicError as e:
+                            outcome = (False, str(e))
+                        except Exception as e:  # noqa: BLE001 — 子へ tool error として返す
+                            # 親は DB・設定・履歴の全体に触れるので、例外文は子へ渡さない
+                            self._report_rpc_failure(name, e)
+                            outcome = (False, "rpc_failed")
+                        if not call.accept(outcome):
+                            call.discard_files()
+                    finally:
+                        if slot is not None:
+                            slot.release(call)
 
                 rpc_thread = threading.Thread(target=_rpc_worker, daemon=True,
                                               name="afx-rag-rpc")
@@ -527,12 +557,9 @@ class WorkerRunner(AgentRunner):
                     # drain 全時間を待つ)、子へ tool error を返して dispatcher
                     # は生かす (死なせると子は応答待ちのまま mission timeout)。
                     _log.exception("rpc worker thread start failed")
-                    if self._on_rpc_released is not None:
-                        try:
-                            self._on_rpc_released(frame["name"])
-                        except Exception:  # noqa: BLE001
-                            _log.warning("on_rpc_released callback failed",
-                                         exc_info=True)
+                    if slot is not None:
+                        slot.release(call)
+                    release_reservation(frame["name"])
                     try:
                         if not write_numbered(lambda seq, rpc_id=frame["rpc_id"]: {
                                 "type": "tool_rpc_result", "seq": seq,
@@ -544,61 +571,56 @@ class WorkerRunner(AgentRunner):
                 rpc_timeout_sec = self._rpc_timeout_sec_by_kind.get(
                     frame["name"], w.rpc_timeout_sec)
                 payload = None
-                try:
-                    ok, payload = result_queue.get(timeout=rpc_timeout_sec)
-                    if ok:
-                        outcome = (payload if isinstance(payload, RpcOutcome)
-                                   else RpcOutcome(public=payload, private=None))
-                        if self._on_rpc_accepted is not None:
-                            try:
-                                self._on_rpc_accepted(
-                                    frame["name"], frame["args"], outcome)
-                            except Exception:  # noqa: BLE001
-                                _log.warning("on_rpc_accepted callback failed",
-                                             exc_info=True)
-                                # accepted が record 前に落ちた場合の予約解放
-                                # fallback (release 側は冪等)。
-                                if self._on_rpc_released is not None:
-                                    try:
-                                        self._on_rpc_released(frame["name"])
-                                    except Exception:  # noqa: BLE001
-                                        _log.warning(
-                                            "on_rpc_released callback failed",
-                                            exc_info=True)
-                        payload = outcome.public
-                        response = {"ok": True, "result": payload}
+                # 時間切れは、放棄が受理より先に移ったときだけ。負けたら結果を受け取る
+                if not call.wait(rpc_timeout_sec) and call.abandon():
+                    if slot is None:
+                        _log.error("RAG RPC leaked past rpc_timeout_sec=%s "
+                                   "(name=%s) — this thread will never be "
+                                   "reclaimed but will not block process exit "
+                                   "(daemon thread — 設計書 §4.3 codex I3-1, "
+                                   "レビュー FC-1)",
+                                   rpc_timeout_sec, frame["name"])
                     else:
-                        if self._on_rpc_released is not None:
-                            try:
-                                self._on_rpc_released(frame["name"])
-                            except Exception:  # noqa: BLE001
-                                _log.warning("on_rpc_released callback failed",
-                                             exc_info=True)
-                        response = {"ok": False, "error": payload}
-                except queue.Empty:
-                    # codex 2 周目 Important (2026-09-11): この thread は
-                    # timeout 応答を返した後も生き続け、後から commit 相と
-                    # 競合し得る (check-then-act 窓)。abandoned を立てて、
-                    # thread 自身に「もう記録されない」ことを分からせる。
-                    setattr(rpc_thread, RPC_ABANDONED_ATTR, True)
-                    _log.error("RAG RPC leaked past rpc_timeout_sec=%s "
-                              "(name=%s) — this thread will never be "
-                              "reclaimed but will not block process exit "
-                              "(daemon thread — 设計書 §4.3 codex I3-1, "
-                              "レビュー FC-1)",
-                              rpc_timeout_sec, frame["name"])
+                        _log.error("rpc abandoned past rpc_timeout_sec=%s (name=%s)",
+                                   rpc_timeout_sec, frame["name"])
                     if self._on_rpc_leak is not None:
                         try:
                             self._on_rpc_leak()
                         except Exception:  # noqa: BLE001
                             _log.exception("on_rpc_leak callback failed")
-                    if self._on_rpc_released is not None:
-                        try:
-                            self._on_rpc_released(frame["name"])
-                        except Exception:  # noqa: BLE001
-                            _log.warning("on_rpc_released callback failed",
-                                         exc_info=True)
+                    release_reservation(frame["name"])
                     response = {"ok": False, "error": "rag rpc timed out"}
+                elif call.abandoned:
+                    # mission の終わりで放棄された。子へは何も返さない
+                    release_reservation(frame["name"])
+                    continue
+                else:
+                    ok, payload = call.outcome
+                    if ok:
+                        outcome = (payload if isinstance(payload, RpcOutcome)
+                                   else RpcOutcome(public=payload, private=None))
+                        recorded = True
+                        if self._on_rpc_accepted is not None:
+                            try:
+                                recorded = self._on_rpc_accepted(
+                                    frame["name"], frame["args"], outcome) is not False
+                            except Exception:  # noqa: BLE001
+                                _log.warning("on_rpc_accepted callback failed",
+                                             exc_info=True)
+                                recorded = False
+                                # accepted が record 前に落ちた場合の予約解放
+                                # fallback (release 側は冪等)。
+                                release_reservation(frame["name"])
+                        if recorded:
+                            call.keep_files()
+                        else:
+                            call.discard_files()
+                        payload = outcome.public
+                        response = {"ok": True, "result": payload}
+                    else:
+                        call.discard_files()
+                        release_reservation(frame["name"])
+                        response = {"ok": False, "error": payload}
                 def unserializable(seq: int, name=frame["name"], rpc_id=frame["rpc_id"],
                                    payload=payload) -> dict:
                     _log.error("rpc result not serializable name=%s type=%s",
@@ -795,40 +817,54 @@ class WorkerRunner(AgentRunner):
                                  stderr_fatal=stderr_fatal,
                                  failure_class=failure_class)
         finally:
-            dispatch_queue.put(None)
-            if cleanup is None:
-                self._ensure_dead(proc, w)
-                if "pgid" in cli_pgid_holder:
-                    self._terminate_cli_pgid(cli_pgid_holder["pgid"])
-            else:
-                # 既存の _ensure_dead → _kill → 相対の wait を置き換える (足さない)。CLI 部分木は
-                # mission cgroup の cgroup.kill と hook の後始末が受け持つので、pgid への
-                # SIGTERM → 猶予 → SIGKILL (別の相対期限) は使わない
-                finish_cleanup(cleanup_state["trigger"] or stop_or(MC.TRIGGER_WORKER_EXIT))
-            reader.join(timeout=READER_JOIN_SEC)
-            # IM-7 対応: dispatcher は `with stdin_lock: write_frame(proc.stdin,
-            # ...)` を実行し得る (tool_rpc_result 応答の送出中)。ここで
-            # stdin_lock の外から proc.stdin.close() すると、dispatcher が
-            # まさに書込中の瞬間と競合し得る (設計書 §4.3「writer は
-            # 2 時点で排他」違反 — レビュー IM-7)。dispatcher を先に join
-            # する (dispatcher 自身は RPC 種別に応じた timeout 付きの
-            # `result_queue.get()` で必ず打ち切られるため — FC-1 対応の
-            # daemon スレッドがリークしても、dispatcher 自体は有限時間で
-            # `dispatch_queue.get()` に戻り、None sentinel を見て return
-            # する — 有界待ち)。
-            dispatcher_timeout_sec = max(
-                [w.rpc_timeout_sec, *self._rpc_timeout_sec_by_kind.values()])
-            dispatcher.join(timeout=dispatcher_timeout_sec + DISPATCHER_JOIN_MARGIN_SEC)
-            with stdin_lock:
-                stdin_state["closed"] = True
+            try:
+                # mission の終わり方に関係なく、ここで実行中の RPC を放棄にする
+                if slot is not None:
+                    slot.close()
+                dispatch_queue.put(None)
+                if cleanup is None:
+                    self._ensure_dead(proc, w)
+                    if "pgid" in cli_pgid_holder:
+                        self._terminate_cli_pgid(cli_pgid_holder["pgid"])
+                else:
+                    # 既存の _ensure_dead → _kill → 相対の wait を置き換える (足さない)。CLI 部分木は
+                    # mission cgroup の cgroup.kill と hook の後始末が受け持つので、pgid への
+                    # SIGTERM → 猶予 → SIGKILL (別の相対期限) は使わない
+                    finish_cleanup(cleanup_state["trigger"] or stop_or(MC.TRIGGER_WORKER_EXIT))
+                reader.join(timeout=READER_JOIN_SEC)
+                # IM-7 対応: dispatcher は `with stdin_lock: write_frame(proc.stdin,
+                # ...)` を実行し得る (tool_rpc_result 応答の送出中)。ここで
+                # stdin_lock の外から proc.stdin.close() すると、dispatcher が
+                # まさに書込中の瞬間と競合し得る (設計書 §4.3「writer は
+                # 2 時点で排他」違反 — レビュー IM-7)。dispatcher を先に join
+                # する (dispatcher 自身は RPC 種別に応じた timeout 付きの
+                # `result_queue.get()` で必ず打ち切られるため — FC-1 対応の
+                # daemon スレッドがリークしても、dispatcher 自体は有限時間で
+                # `dispatch_queue.get()` に戻り、None sentinel を見て return
+                # する — 有界待ち)。
+                dispatcher_timeout_sec = max(
+                    [w.rpc_timeout_sec, *self._rpc_timeout_sec_by_kind.values()])
+                dispatcher.join(timeout=dispatcher_timeout_sec + DISPATCHER_JOIN_MARGIN_SEC)
+                with stdin_lock:
+                    stdin_state["closed"] = True
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
                 try:
-                    proc.stdin.close()
+                    proc.stdout.close()
                 except OSError:
                     pass
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
+            finally:
+                # thread が残る間は戻らない (戻ると改善の枠が空き、次の mission と重なる)
+                if slot is not None:
+                    slot.wait_idle(
+                        (_RPC_IDLE_WARN_SEC,
+                         max(self._rpc_timeout_sec_by_kind.values(),
+                             default=w.rpc_timeout_sec)),
+                        lambda sec: _log.warning(
+                            "rpc thread still running after %s sec; keeping the "
+                            "mission open", sec))
 
     def _wait_with_stop(self, q: queue.Queue, *, timeout: float,
                         poll_interval: float = 0.2,

@@ -29,7 +29,9 @@ from typing import Callable
 
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.backtest.metrics import compute_metrics
-from agentic_fx.backtest.runner import IntentSource, run_replay
+from agentic_fx.backtest.runner import (
+    IntentSource, raise_if_abandoned, run_replay,
+)
 from agentic_fx.config import Settings
 from agentic_fx.store.backtest_runs import (
     core_commit, save_harness_run, settings_snapshot_hash,
@@ -151,11 +153,14 @@ def _run_scope(settings: Settings, *, scope: str,
               intent_source: IntentSource, eval_timeframe: str,
               plugin_ref: str, content_hash: str, kind: str, now: datetime,
               period_start: datetime, period_end: datetime,
-              record_fn: "Callable[[dict], int] | None" = None) -> dict:
+              record_fn: "Callable[[dict], int] | None" = None,
+              should_stop: "Callable[[], bool] | None" = None) -> dict:
+    stop_kwargs = {} if should_stop is None else {"should_stop": should_stop}
     result = run_replay(
         settings, symbol=symbol, dataset=dataset, start=period_start,
         end=period_end, intent_source=intent_source,
-        eval_timeframe=eval_timeframe, history_conn=history_conn)
+        eval_timeframe=eval_timeframe, history_conn=history_conn, **stop_kwargs)
+    raise_if_abandoned(should_stop)
     metrics = compute_metrics(result)
     width = dataset.width
     expected = int((period_end - period_start) // width)
@@ -175,6 +180,7 @@ def _run_scope(settings: Settings, *, scope: str,
         settings_hash=settings_snapshot_hash(settings),
         core_commit=core_commit(),
         initial_balance=settings.backtest.initial_balance, now=now)
+    raise_if_abandoned(should_stop)
     if record_fn is not None:
         record_fn(save_kwargs)
     else:
@@ -186,7 +192,8 @@ def run_in_sample(settings: Settings, *, history_conn: sqlite3.Connection,
                   symbol: str, dataset: HistoryDataset, intent_source: IntentSource,
                   eval_timeframe: str, plugin_ref: str, content_hash: str,
                   kind: str, now: datetime,
-                  record_fn: "Callable[[dict], int] | None" = None) -> dict:
+                  record_fn: "Callable[[dict], int] | None" = None,
+                  should_stop: "Callable[[], bool] | None" = None) -> dict:
     """in-sample 期間 (source の最古バー, ``holdout_boundary(now)``) を再生し、
     ``backtest_runs.save_harness_run(scope="in_sample")`` に保存する。
 
@@ -215,7 +222,8 @@ def run_in_sample(settings: Settings, *, history_conn: sqlite3.Connection,
         symbol=symbol, dataset=dataset, intent_source=intent_source,
         eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
         content_hash=content_hash, kind=kind, now=now_norm,
-        period_start=start, period_end=boundary, record_fn=record_fn)
+        period_start=start, period_end=boundary, record_fn=record_fn,
+        should_stop=should_stop)
 
 
 def run_holdout_gate(settings: Settings, *, history_conn: sqlite3.Connection,
