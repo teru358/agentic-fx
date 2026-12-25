@@ -526,8 +526,8 @@ class PriceProvider:
 
         いずれも解決不可、または skew 超過なら DataUnhealthy。呼び出し側
         (sizing / risk_gate / executor / scheduler) はこれを fail closed
-        (sizing は SizingError、gate/executor は却下、予約再検証は当該ペアの
-        pending_fill 取消) に変換する — 推測値でのサイジングは無音の過大
+        (sizing は SizingError、gate/executor は却下、予約再検証は予約を残して
+        その tick の約定を止める) に変換する — 推測値でのサイジングは無音の過大
         建玉になるため、ここで握りつぶさない。
 
         `deadline_check` (Task 7, プラン9 束B): `Executor.gather_*_snapshot`
