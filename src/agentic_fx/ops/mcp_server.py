@@ -330,7 +330,7 @@ def build_registry(reader: Reader) -> ToolRegistry:
         ToolDef("afx_health",
                 "afx の稼働・データ・口座記録・直近の取引判断・今の障害・時間内の異常の集計・直近の決定",
                 schema(hours={"type": "integer", "minimum": 1, "maximum": 168}), guarded(health)),
-        ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP と保護の進み具合",
+        ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP、保護の進み具合、元の戦略",
                 schema(pair={"type": "string", "maxLength": 16}), guarded(positions)),
         ToolDef("afx_strategies", "配備中の戦略ごとの前方成績・週次評価・直近の再評価",
                 schema(name={"type": "string", "maxLength": 64}), guarded(strategies)),

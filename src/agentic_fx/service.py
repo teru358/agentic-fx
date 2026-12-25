@@ -7,6 +7,7 @@ graceful shutdown を担う (Phase 1 プラン 5)。
 from __future__ import annotations
 
 import faulthandler
+import functools
 import logging
 import hashlib
 import os
@@ -88,6 +89,7 @@ from agentic_fx.loops.trade_loop import _TRADE_TOOLS, TradeLoop
 from agentic_fx.plugin import deploy_reconcile, read_model_inputs, switch
 from agentic_fx.plugin.sandbox import reap_orphans, startup_diagnostics
 from agentic_fx.plugin.signal_producer import SignalProducer
+from agentic_fx.plugin.source_state import deployment_standing
 from agentic_fx.policy import Policy, directives_path
 from agentic_fx.runners.base import AgentRunner
 from agentic_fx.runners.local_runner import LocalRunner
@@ -2021,7 +2023,9 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               econ_window=econ_window_settings,
                               pair_currencies=pair_currencies,
                               writer_admission=writer_admission,
-                              progress=progress)
+                              progress=progress,
+                              strategy_standing=functools.partial(
+                                  deployment_standing, conn_core, plugins_dir))
         scheduler.unlocked_state_fn = app_state_health.gate(
             lambda: outage.state_from(app.conn_signal))
 

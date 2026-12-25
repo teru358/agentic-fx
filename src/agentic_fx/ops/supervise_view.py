@@ -16,7 +16,7 @@ from pathlib import Path
 from agentic_fx.core import accounting, market_hours
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, Direction, EntryType
 from agentic_fx.plugin import loader
-from agentic_fx.store import signal_forward, snapshots, weekly_review
+from agentic_fx.store import order_sources, signal_forward, snapshots, weekly_review
 from agentic_fx.store.db import connect_readonly
 from agentic_fx.weekly_review import Judgement
 
@@ -408,7 +408,7 @@ def positions(conn: sqlite3.Connection, check, *, pair: str | None = None) -> di
     rows = conn.execute(
         "SELECT o.id,o.pair,o.direction,o.entry_type,o.status,o.quantity,o.filled_quantity,"
         "o.avg_fill_price,o.requested_price,o.stop_loss,o.take_profit,o.expires_at,"
-        "o.created_at,o.filled_at,p.order_id AS protected,p.applied_through,p.deadline_at,"
+        "o.created_at,o.filled_at,o.intent_id,p.order_id AS protected,p.applied_through,p.deadline_at,"
         "p.missing_bars,p.missing_from,"
         "(SELECT COUNT(*) FROM order_uncertainties u WHERE u.order_id=o.id) AS uncertainties "
         "FROM orders o LEFT JOIN order_protection p ON p.order_id=o.id "
@@ -416,8 +416,18 @@ def positions(conn: sqlite3.Connection, check, *, pair: str | None = None) -> di
     out = []
     for row in rows:
         check()
-        out.append(_order_item(row))
+        out.append({**_order_item(row), "source": _source_item(conn, row["intent_id"])})
     return {"total": total, "positions": out}
+
+
+def _source_item(conn: sqlite3.Connection, intent_id: int | None) -> dict:
+    """注文の元の戦略。裁量と、記録から分からないものを分けて示す。"""
+    source = order_sources.order_source(conn, intent_id)
+    if source.unknown is not None:
+        return unknown(source.unknown)
+    if not source.strategies:
+        return {"kind": "discretionary"}
+    return {"kind": "strategy", "strategies": list(source.strategies)}
 
 
 # ------------------------------------------------------------ strategies

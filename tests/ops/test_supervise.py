@@ -578,8 +578,57 @@ def test_expected_fields_that_are_missing_are_shown_as_unknown(ops_env):
 
 def _filled(ops_env, **fields):
     values = {"quantity": 1000.0, "filled_quantity": 1000.0, "avg_fill_price": 1.2,
-              "stop_loss": 1.1, "filled_at": ops_env.wall().isoformat(), **fields}
+              "stop_loss": 1.1, "filled_at": ops_env.wall().isoformat(),
+              "intent_id": _intent(ops_env), **fields}
     return _order(ops_env, "open", **values)
+
+
+def _intent(ops_env, *strategies, trigger="cron"):
+    """注文の元になる判断の記録。`strategies` は採否を結んだ戦略の名前。"""
+    conn, now = ops_env.conn, ops_env.wall().isoformat()
+    mid = conn.execute(
+        "INSERT INTO missions(loop,runner,model,status,trigger,started_at) "
+        "VALUES ('trade','local','m','completed',?,?)", (trigger, now)).lastrowid
+    iid = conn.execute(
+        "INSERT INTO trade_intents(mission_id,payload_json,action,created_at) "
+        "VALUES (?,'{}','open',?)", (mid, now)).lastrowid
+    for name in strategies:
+        sid = conn.execute(
+            "INSERT INTO signals(plugin,content_hash,pair,timeframe,bar_ts,kind,"
+            "payload_json,status,created_at) VALUES (?,'x','EURUSD','1h',?,'strategy','{}',"
+            "'consumed',?)", (name, f"{iid}", now)).lastrowid
+        conn.execute(
+            "INSERT INTO signal_decisions(mission_id,signal_id,trade_intent_id,decision,"
+            "actor,decided_at) VALUES (?,?,?,'accept','llm',?)", (mid, sid, iid, now))
+    conn.commit()
+    return iid
+
+
+@pytest.mark.parametrize("status,strategies,trigger,expected", [
+    ("open", (), "cron", {"kind": "discretionary"}),
+    ("pending_fill", ("alpha",), "signal:alpha",
+     {"kind": "strategy", "strategies": ["alpha"]}),
+    ("open", ("beta", "alpha"), "signal:beta",
+     {"kind": "strategy", "strategies": ["alpha", "beta"]}),
+    ("pending_fill", (), "signal:alpha",
+     {"value": "不明", "reason": "decision_record_missing"}),
+    ("open", None, "cron", {"value": "不明", "reason": "no_intent_record"}),
+])
+def test_positions_show_where_each_order_came_from(
+        ops_env, status, strategies, trigger, expected):
+    intent_id = None if strategies is None else _intent(ops_env, *strategies, trigger=trigger)
+    _order(ops_env, status, intent_id=intent_id)
+    assert _only_position(ops_env)["source"] == expected
+
+
+def test_positions_show_a_missing_signal_record_as_unknown(ops_env):
+    intent_id = _intent(ops_env, "alpha", "beta", trigger="signal:alpha")
+    ops_env.conn.execute("PRAGMA foreign_keys=OFF")
+    ops_env.conn.execute("DELETE FROM signals WHERE plugin='beta'")
+    ops_env.conn.commit()
+    _order(ops_env, "pending_fill", intent_id=intent_id)
+    assert _only_position(ops_env)["source"] == {
+        "value": "不明", "reason": "signal_record_missing"}
 
 
 def _only_position(ops_env, **kwargs):
