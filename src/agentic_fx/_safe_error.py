@@ -131,14 +131,15 @@ _OPEN_QUOTE_RE = re.compile(r"b?(\\*)([\"'])")
 _QUOTE_RUN_RE = re.compile(r"(\\*+)([\"']?)|([\"'])")
 _BARE_VALUE_RE = re.compile(r"\S+")
 _LINE_END_RE = re.compile(r"[\r\n]|\Z")
-_AFTER_CLOSE_RE = re.compile(r"[\s,;:)\]}>\\]|\Z")
+# 引用符の直後がこの形なら、`file="plugin.py"` のように値を開く引用符とみなす
+_VALUE_START_RE = re.compile(r"[A-Za-z0-9_/~<*$%{\[(@+-]|\.{1,2}[A-Za-z0-9_/]")
 
 
 def _quoted_value_end(text: str, start: int, slashes: int, quote: str,
                       line_end: int) -> int:
     """引用符の中の値の終わり。閉じが無ければ行末。
 
-    改行の先の引用符は、後ろが区切りのときだけ閉じとみなす。次の行の
+    改行の先の引用符は、後ろに値が始まらないときだけ閉じとみなす。次の行の
     `file="plugin.py"` の引用符を閉じと取り違えないため。
     """
     for run in _QUOTE_RUN_RE.finditer(text, start):
@@ -148,7 +149,7 @@ def _quoted_value_end(text: str, start: int, slashes: int, quote: str,
         # 入れ子の表示 (`\'…\'`) は同じ数の `\` で閉じ、素の引用符は `\` が偶数個なら閉じる
         if count != slashes if slashes else count % 2:
             continue
-        if run.end() <= line_end or _AFTER_CLOSE_RE.match(text, run.end()):
+        if run.end() <= line_end or not _VALUE_START_RE.match(text, run.end()):
             return run.end() - 1 - slashes
         break
     return line_end

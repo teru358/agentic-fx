@@ -435,6 +435,12 @@ class WorkerRunner(AgentRunner):
                         if isinstance(pgid, int):
                             cli_pgid_holder["pgid"] = pgid
                     elif ftype == "tool_rpc":
+                        # 枠と予約を取った後で欠けた項目に気づくと、返す者がいなくなる
+                        if not (isinstance(frame.get("name"), str)
+                                and isinstance(frame.get("args"), dict)
+                                and "rpc_id" in frame):
+                            done_queue.put(("protocol_error", "malformed tool_rpc"))
+                            return
                         dispatch_queue.put(frame)
                     elif ftype == "result":
                         done_queue.put(("result", frame))

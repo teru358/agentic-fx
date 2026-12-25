@@ -639,3 +639,50 @@ def test_abandoned_before_the_first_evaluation_writes_no_cpu_line(
     env.ctx.rpc_slot.begin().abandon()
     env.ctx.rpc_handlers["run_backtest"]({"name": "probe", "pair": "USDJPY"})
     assert "backtest_cpu" not in activity_text(env.activity)
+
+
+@pytest.mark.parametrize("broken", [
+    {"name": "run_backtest", "rpc_id": "1"},
+    {"name": "run_backtest", "rpc_id": "1", "args": None},
+    {"rpc_id": "1", "args": {}},
+    {"name": "run_backtest", "args": {}}])
+def test_a_malformed_request_ends_the_mission_without_taking_the_slot(
+        tmp_path, monkeypatch, broken):
+    slot, begun = RpcSlot(), []
+    runner = _plain_runner(
+        tmp_path, rpc_slot=slot, rpc_handlers={"run_backtest": lambda args: {}},
+        on_rpc_begin=lambda name: begun.append(name) or True)
+
+    def body(child_in, child_out):
+        write_frame(child_out, {"type": "tool_rpc", "seq": 2, **broken})
+
+    done = []
+    _fake_mission_child(monkeypatch, body)
+    waiter = threading.Thread(
+        target=lambda: done.append(runner.run(_mission())), daemon=True)
+    waiter.start()
+    waiter.join(_WAIT)
+    assert done and done[0].status == "failed"
+    assert begun == [] and slot.current() is None
+
+
+@pytest.mark.parametrize("abandon", [False, True])
+def test_a_partly_written_archive_is_removed(tmp_path, monkeypatch, abandon):
+    env = _real_env(tmp_path, monkeypatch, rpc_timeout=600.0, hold=False)
+    call = env.ctx.rpc_slot.begin()
+
+    def partial(path, **_kwargs):
+        path.mkdir(parents=True)
+        (path / "plugin.py").write_text("x", encoding="utf-8")
+        (path / "plugin.py").chmod(0o400)
+        path.chmod(0o500)
+        if abandon:
+            call.abandon()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(env.loop, "_write_archive_tmp", partial)
+    result = env.ctx.rpc_handlers["run_backtest"](
+        {"name": "probe", "pair": "USDJPY"})
+    assert "archive_tmp" not in result.save_kwargs
+    archive = env.root / "plugins" / "_archive"
+    assert [p for p in archive.rglob(".tmp-*")] == []

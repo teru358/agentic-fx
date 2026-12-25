@@ -1683,7 +1683,10 @@ class ImproveLoop:
             except OSError:
                 return {"started": False,
                         "error": "loader_rejected: candidate files are not readable"}
-            if meta is None or meta.kind != "strategy":
+            if meta is None:
+                return {"started": False,
+                        "error": "loader_rejected: content changed during backtest"}
+            if meta.kind != "strategy":
                 from agentic_fx.tools.improve_rpc_tools import _RUN_BACKTEST_KIND_HINT
                 raise RpcPublicError(
                     f"run_backtest requires a strategy candidate: "
@@ -1919,6 +1922,11 @@ class ImproveLoop:
                     Category.IMPROVE, "archive_failed",
                     f"mission={staging_dir.name} name={args.get('name')} "
                     f"reason={type(exc).__name__}:{str(exc)[:300]}")
+                # 途中まで書けた file は台帳にも RPC にも載らないので、ここで消す
+                try:
+                    self._remove_archive_tmp(archive_tmp)
+                except OSError:
+                    _log.warning("archive snapshot cleanup failed", exc_info=True)
             else:
                 # codex 2 周目 Important (2026-09-11): 書き込み中に
                 # release/freeze が割り込んだ場合、今書いた tmp を残さず
@@ -3885,7 +3893,6 @@ class ImproveLoop:
             # ファイル公開しうる経路だけに絞る)。
             if (getattr(result, "recovered", False) and atype == "report"
                     and artifact.get("proposal_kind") != "risk_gate"):
-                from agentic_fx._safe_error import safe_text
                 title = safe_text(str(artifact.get("title", "")))
                 # activity は終端 tx より前に書く (`_finalize_failed_
                 # mission`/`_finalize_output_invalid` と同じ規律 —
@@ -3933,6 +3940,8 @@ class ImproveLoop:
                     return
                 if getattr(gate_verdict, "code", None) == "sandbox_unavailable":
                     # gate を回せなかった。候補は未判定なので不合格にしない
+                    _log.warning("plugin gate could not run (mission=%s): %s", ctx.mission_id,
+                                 safe_text(str(gate_verdict.reason)))
                     self._finalize_gate_sandbox_unavailable(
                         conn, ctx=ctx, backlog_id=selection.backlog_id,
                         sandbox_reason=None, now=now, tool_calls=tool_calls)

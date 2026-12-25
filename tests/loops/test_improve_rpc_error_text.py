@@ -330,3 +330,15 @@ def test_a_plain_value_error_is_not_read_as_an_undeclared_pair(
             "pair 'X' is not in plugin 'y's declared pairs"))),
         "run_backtest", {"name": "myst", "pair": "USDJPY"}, "unused-token")
     assert frame["result"]["error"] == "backtest_failed"
+
+
+def test_candidate_rejected_at_the_second_look_is_not_started(
+        loop_min, tmp_path, monkeypatch):
+    staging = tmp_path / "staging" / "7"
+    (staging / "myst").mkdir(parents=True)
+    monkeypatch.setattr("agentic_fx.plugin.loader._discover_one", lambda *a: None)
+    result = loop_min._build_rpc_handlers(
+        ImproveRpcLedger(rpc_timeout_sec_by_kind={}), staging_dir=staging)[
+            "run_backtest"]({"name": "myst", "pair": "USDJPY"})
+    assert result == {"started": False,
+                      "error": "loader_rejected: content changed during backtest"}
