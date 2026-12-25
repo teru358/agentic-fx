@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 83 件。完了分は closed/。
+未完了: 73 件。完了分は closed/。
 
 ## 実装中 (4)
 
@@ -48,31 +48,23 @@
 |---|---|---|---|
 | [seed-priority](open/seed-priority.md) | 高 |  | ユーザーの種まきより古い observation が選ばれ指示が無視された |
 
-## 設計待ち (74)
+## 設計待ち (64)
 
-### 不具合 (34)
+### 不具合 (26)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [backtest-rpc-timeout-does-not-stop-parent-work](open/backtest-rpc-timeout-does-not-stop-parent-work.md) | 高 | 2026-09-21 | backtest の待ち時間超過後も親の処理と worker が走り続ける |
 | [trade-timeout-on-startup](open/trade-timeout-on-startup.md) | 高 | 2026-09-28 | 停止による打ち切りの trade mission が timeout と記録される |
-| [improve-handler-unexpected-exception-text-reaches-agent](open/improve-handler-unexpected-exception-text-reaches-agent.md) | 高 | 2026-10-02 | 改善 mission の handler で想定外例外の文面が agent に届く |
-| [gate-pytest-dev-writable-and-ldso-exec](open/gate-pytest-dev-writable-and-ldso-exec.md) | 高 | 2026-10-03 | gate の pytest は /dev 全体が書き込み可で ld.so 経由で任意の ELF を起動できる |
-| [backtest-tmp-state-leaks-and-tmp-quota](open/backtest-tmp-state-leaks-and-tmp-quota.md) | 高 | 2026-10-25 | backtest の一時 state が /tmp に残り続け、/tmp の枯渇で改善 mission が落ちる |
 | [backtest-worker-cpu-budget-shrinks-with-timeframe](open/backtest-worker-cpu-budget-shrinks-with-timeframe.md) | 中 | 2026-09-20 | strategy の backtest は plugin worker 1 プロセスを再生全体で使い回すので、`plu… |
 | [improve-new-candidate-metric-reference-set-freeze](open/improve-new-candidate-metric-reference-set-freeze.md) | 中 | 2026-10-22 | 方向性指標の「新規候補」の参照集合を観測開始時点で凍結する |
-| [ohlcv-cache-retention-cutoff-fixed-at-start](open/ohlcv-cache-retention-cutoff-fixed-at-start.md) | 中 | 2026-11-03 | cache の保持期間 cutoff が起動時刻で固定され再起動まで進まない |
 | [reference-daily-session-completeness](open/reference-daily-session-completeness.md) | 中 | 2026-11-14 | 非24時間銘柄の1d参照を取引セッションに沿って確定する |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
-| [clock-ahead-judges-forming-bars](open/clock-ahead-judges-forming-bars.md) | 中 | 2026-12-24 | 時計が先へずれている間、形成中の足で SL / TP を判定する |
-| [history-sync-settled-conflict-still-listed](open/history-sync-settled-conflict-still-listed.md) | 中 | 2026-12-24 | 決着した足の食い違いが、同期の状態に残り続ける |
 | [improve-empty-backlog-crashes-slot](open/improve-empty-backlog-crashes-slot.md) | 中 | 2026-12-24 | 課題が 1 件も無いと定期改善が内部の例外で落ちる |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | 凍結: データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | 凍結: runner.trade の backend の検証文言が受け付け方と食い違う |
 | [rlimit-nproc-per-uid-does-not-bound-worker](open/rlimit-nproc-per-uid-does-not-bound-worker.md) | 低 | 2026-10-03 | RLIMIT_NPROC は uid 全体の値で worker の子プロセス数を縛れない |
 | [activity-log-grows-without-rotation](open/activity-log-grows-without-rotation.md) | 低 | 2026-10-04 | activity ログが無期限に伸びる |
-| [ops-keys-orphan-secret-temp-after-hard-crash](open/ops-keys-orphan-secret-temp-after-hard-crash.md) | 低 | 2026-10-09 | 鍵 rotate が key:written 直後に強制停止されると平文の一時 file が鍵 dir に残る |
 | [seccomp-chmod-eperm-breaks-codex-rollout](open/seccomp-chmod-eperm-breaks-codex-rollout.md) | 低 | 2026-10-11 | 凍結: seccomp の chmod/fchmod EPERM で codex の rollout 書込みが失敗する |
 | [first-start-check-times-out-on-model-download](open/first-start-check-times-out-on-model-download.md) | 低 | 2026-10-17 | 凍結: 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる |
 | [ops-probe-child-env-drops-xdg-config-home](open/ops-probe-child-env-drops-xdg-config-home.md) | 低 | 2026-10-24 | 凍結: afx ops の probe 子 process に XDG_CONFIG_HOME が渡らない |
@@ -112,12 +104,11 @@
 | [rd-x-config-reload](open/rd-x-config-reload.md) | 低 | 2026-12-06 | 凍結: 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (22)
+### 保守 (20)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
-| [rd-x-secret-redaction](open/rd-x-secret-redaction.md) | 高 | 2026-12-05 | 秘密・URL の伏せ字の抜け |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
 | [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 中 | 2026-12-05 | 改善材料と探索の開放 |
 | [rd-b6-v2-identity-weekly-judgment](open/rd-b6-v2-identity-weekly-judgment.md) | 中 | 2026-12-05 | V2 identity と週次判定 |
@@ -136,6 +127,5 @@
 | [rd-b7-auto-disable](open/rd-b7-auto-disable.md) | 低 | 2026-12-05 | 不合格版の自動 disable |
 | [rd-x-decision-watermark](open/rd-x-decision-watermark.md) | 低 | 2026-12-05 | 凍結: 判断水位駆動の signal producer |
 | [rd-x-maintenance-refactor](open/rd-x-maintenance-refactor.md) | 低 | 2026-12-05 | 凍結: 保守リファクタ (重複実装・ハードコードの整理) |
-| [loader-double-read-hash](open/loader-double-read-hash.md) | 低 |  | `_discover_one` が bytes を持ちながら path 版 `content_hash(entry)`… |
 | [opencode-node-modules-copytree](open/opencode-node-modules-copytree.md) | 低 |  | 凍結: mission ごとに node_modules を丸ごと複製する |
 

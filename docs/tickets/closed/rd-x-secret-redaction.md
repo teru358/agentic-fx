@@ -1,16 +1,16 @@
 ---
 id: rd-x-secret-redaction
 title: 秘密・URL の伏せ字の抜け
-status: 設計待ち
+status: 是正済
 priority: 高
 kind: 保守
 opened: 2026-12-05
-closed: null
+closed: 2026-12-25
 related: [harness-operations]
 ---
 # [rd-x-secret-redaction] 秘密・URL の伏せ字の抜け
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+**状態**: 是正済 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -35,7 +35,10 @@ related: [harness-operations]
 
 ## 修正内容
 
+- 2026-12-25: 設計 2026-12-24-isolation-secrets-resources-design.md 3 節。scheme の無い接続先と文字列の入力も伏せる。引用符は対応する閉じまで必ず伏せる。関係する test と全体の束が緑
+
 ## 経緯
 
 - 2026-12-05: 起票。
 - 2026-12-24: 優先: 高、関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 秘密。ハーネスへ渡す読取の伏せ字にも効く
+- 2026-12-25: 是正内容 — 設計 2026-12-24-isolation-secrets-resources-design.md 3 節。scheme の無い接続先と文字列の入力も伏せる。引用符は対応する閉じまで必ず伏せる。関係する test と全体の束が緑

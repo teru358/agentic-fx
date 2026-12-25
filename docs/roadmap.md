@@ -11,11 +11,11 @@
 | 2 | 済み (2026-12-24) | 資金保護の不具合とカレンダーの取得間隔 | 閉じた |
 | 2b | 見送り (2026-12-24) | 実装中に見つかった資金保護の残り | 閉じた |
 | 3 | 済み (2026-12-24) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
-| 4 | 未着手 | 隔離・秘密・資源の不具合 | `gate-pytest-dev-writable-and-ldso-exec` `improve-handler-unexpected-exception-text-reaches-agent` `rd-x-secret-redaction` `backtest-rpc-timeout-does-not-stop-parent-work` `backtest-tmp-state-leaks-and-tmp-quota` |
-| 5 | 未着手 | 改善の引き継ぎ (窓口の設計 §8.2) | `improve-empty-backlog-crashes-slot` `seed-priority` `legacy-e2e-diag` `rd-x-improve-tool-responses` (`rd-b5-improve-material-opening` の C11 の一部) |
+| 4 | 配備待ち | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
+| 5 | 進行中 | 改善の引き継ぎ (窓口の設計 §8.2) | `improve-empty-backlog-crashes-slot` `seed-priority` `legacy-e2e-diag` `rd-x-improve-tool-responses` (`rd-b5-improve-material-opening` の C11 の一部) |
 | 6 | 未着手 | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `trade-timeout-on-startup` `rd-b12-auto-recovery-of-routine-failures` `improve-runner-choice` `weekly-plugin-inventory-notice` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` |
 | 7 | 未着手 | 段 C: 設定の反映 | `rd-x-config-reload` `graceful-stop-waits-mission` |
-| 8 | 未着手 | 横断の確認と、長く動かすための不具合 | `cross-cutting-invariant-review` `ohlcv-cache-retention-cutoff-fixed-at-start` `activity-log-grows-without-rotation` `rlimit-nproc-per-uid-does-not-bound-worker` `ops-keys-orphan-secret-temp-after-hard-crash` `loader-double-read-hash` `history-sync-settled-conflict-still-listed` `clock-ahead-judges-forming-bars` |
+| 8 | 未着手 | 横断の確認と、長く動かすための不具合 | `cross-cutting-invariant-review` `activity-log-grows-without-rotation` `rlimit-nproc-per-uid-does-not-bound-worker` |
 | 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` `backtest-worker-cpu-budget-shrinks-with-timeframe` |
 | 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |

@@ -1,10 +1,10 @@
 ---
 id: backtest-rpc-timeout-does-not-stop-parent-work
 title: backtest の待ち時間超過後も親の処理と worker が走り続ける
-status: 設計待ち
+status: 是正済
 priority: 高
 opened: 2026-09-21
-closed: null
+closed: 2026-12-25
 related: [backtest-cpu-budget-by-call, backtest-tmp-state-leaks-and-tmp-quota, harness-operations]
 backfilled: true
 source_section: 完了ログ
@@ -12,11 +12,15 @@ kind: 不具合
 ---
 # [backtest-rpc-timeout-does-not-stop-parent-work]
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 高 / **種別**: 不具合
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
 **[backtest-rpc-timeout-does-not-stop-parent-work]** (重要度: 高、2026-09-21 B1 設計レビュー r1 codex sol、未実測): `backtest_rpc_timeout_sec=600` は agent への応答を打ち切るだけで、親サービス内の daemon RPC thread とそれが所有する plugin worker は走り続ける。mission timeout が殺すのは mission worker 側。human CLI の replay には全体 wall timeout が無い。束 B [backtest-cpu-budget-by-call] の設計課題 (`tmp/design-b1/design-B-notes.md`)。
+
+## 修正内容
+
+- 2026-12-25: 設計 2026-12-24-isolation-secrets-resources-design.md 4 節。時間切れと中断を親のバックテストへ伝え、worker まで止める。関係する test と全体の束が緑
 
 ## 経緯
 
@@ -25,3 +29,4 @@ kind: 不具合
 - 2026-10-25: 種別: 不具合 — 種別を付与
 - 2026-10-29: 関連: [backtest-cpu-budget-by-call, backtest-tmp-state-leaks-and-tmp-quota] — 2026-10-29 棚卸し: 関連を束ねる先に張る
 - 2026-12-24: 優先: 高、関連: [backtest-cpu-budget-by-call, backtest-tmp-state-leaks-and-tmp-quota, harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 時間の上限を過ぎても処理が残る。「制限内」の前提に反する
+- 2026-12-25: 是正内容 — 設計 2026-12-24-isolation-secrets-resources-design.md 4 節。時間切れと中断を親のバックテストへ伝え、worker まで止める。関係する test と全体の束が緑
