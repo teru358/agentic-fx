@@ -288,6 +288,7 @@ def _real_env(tmp_path, monkeypatch, *, rpc_timeout, hold=True):
 def _assert_nothing_left(env):
     assert env.seen["call"].abandoned
     assert env.ctx.rpc_slot.current() is None
+    assert env.ctx.ledger._reservations == 0  # 受理の予約は返っている
     with pytest.raises(ProcessLookupError):
         os.kill(env.seen["pid"], 0)
     env.ctx.ledger.freeze(drain_timeout_sec=0)

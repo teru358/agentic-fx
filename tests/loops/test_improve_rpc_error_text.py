@@ -320,3 +320,13 @@ def test_improve_runner_records_the_failure_with_masking(
     # 接続先と鍵は伏せ字を通る (path は伏せ字の対象ではない)
     assert "<url>" in line
     assert "apikey" not in line and "host.invalid" not in line
+
+
+def test_a_plain_value_error_is_not_read_as_an_undeclared_pair(
+        loop_min, tmp_path, monkeypatch):
+    frame, _ = _improve_run(
+        loop_min, tmp_path, monkeypatch,
+        lambda mp: mp.setattr(_STAGES["replay"], _raiser(ValueError(
+            "pair 'X' is not in plugin 'y's declared pairs"))),
+        "run_backtest", {"name": "myst", "pair": "USDJPY"}, "unused-token")
+    assert frame["result"]["error"] == "backtest_failed"
