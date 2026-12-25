@@ -202,6 +202,18 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     OHLCV 履歴の読み取り専用接続で、実行時状態を持つ in-memory 接続とは
     別物 (``BarFeed`` にのみ渡す)。
     """
+    # 状態の dir は再生の終わり方 (正常・例外・中断) に関係なく残さない
+    with tempfile.TemporaryDirectory(prefix="afx-replay-") as state_dir:
+        return _replay(
+            settings, state_path=Path(state_dir) / "state.json", symbol=symbol,
+            dataset=dataset, start=start, end=end, intent_source=intent_source,
+            eval_timeframe=eval_timeframe, history_conn=history_conn)
+
+
+def _replay(settings: Settings, *, state_path: Path, symbol: str,
+            dataset: HistoryDataset, start: datetime, end: datetime,
+            intent_source: IntentSource, eval_timeframe: str,
+            history_conn: sqlite3.Connection) -> BacktestResult:
     tf = parse_timeframe(eval_timeframe)
     if tf < dataset.width or tf % dataset.width:
         raise ValueError("eval_timeframe must be an integer multiple of base_interval")
@@ -212,7 +224,7 @@ def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
     conn = connect(Path(":memory:"))
     init_db(conn)
     clock = ReplayClock(first_decision_at, dataset.width)
-    state = StateStore(Path(tempfile.mkdtemp()) / "state.json", clock=clock)
+    state = StateStore(state_path, clock=clock)
     core_lock = threading.RLock()
     health = _ReplayDDHealth(core_lock)
 
