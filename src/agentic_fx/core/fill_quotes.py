@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Callable, Collection
 
 from agentic_fx._safe_error import safe_error_text
+from agentic_fx.core import market_hours
 from agentic_fx.core.contracts import Clock, OrderStatus, Quote
 from agentic_fx.store import orders
 
@@ -46,7 +47,8 @@ class PrefetchedQuotes:
         `skip_pairs` は同じ tick の足の取得に失敗した pair。例外は外へ出さない
         (保護の処理を止めない)。前の tick の気配は残さない。"""
         self._quotes = {}
-        if skip_all:
+        # 閉場中は約定の判定が無く、気配も古いので取らない
+        if skip_all or not market_hours.is_market_open(self._clock.now()):
             return
         try:
             pairs = sorted({row["pair"] for row in orders.list_by_status(

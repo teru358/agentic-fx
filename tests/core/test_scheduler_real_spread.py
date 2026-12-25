@@ -189,6 +189,15 @@ def test_the_previous_tick_quote_is_not_reused(tmp_path):
     assert w.row(oid)["status"] == "pending_fill"
 
 
+def test_no_quote_is_requested_while_the_market_is_closed(tmp_path):
+    w = Live(tmp_path)
+    pending(w)
+    w.now = T + timedelta(days=(5 - T.weekday()) % 7)      # 土曜
+    assert not market_hours.is_market_open(w.now)
+    w.sched.fill_quotes.prefetch()
+    assert w.fetched == []
+
+
 def test_an_unreadable_pending_list_clears_and_does_not_raise(tmp_path, monkeypatch):
     w = Live(tmp_path)
     pending(w)
