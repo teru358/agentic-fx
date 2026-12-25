@@ -255,6 +255,7 @@ def test_run_gate_pytest_checks_candidate_snapshot_before_spawning_pytest(
     d = _write_candidate(tmp_path, test_py=_PASSING_TEST)
 
     import agentic_fx.plugin.gate_pytest as gate_mod
+    monkeypatch.setattr(gate_mod, "_sample_passed", True)  # 見本の起動は数えない
 
     calls: list[str] = []
     real_check = gate_mod.check_candidate_snapshot
@@ -321,8 +322,9 @@ def test_run_gate_pytest_fails_for_failing_test(tmp_path, settings):
     assert result.returncode != 0
 
 
+@pytest.mark.parametrize("ready", [True, False], ids=["ready", "not_ready"])
 def test_run_gate_pytest_timeout_returns_when_detached_stdout_holder_survives(
-        tmp_path, settings, monkeypatch):
+        tmp_path, settings, monkeypatch, ready):
     """A detached grandchild retaining stdout must not hang timeout cleanup."""
     _skip_if_no_landlock()
     d = _write_candidate(tmp_path, test_py=_PASSING_TEST)
@@ -330,7 +332,8 @@ def test_run_gate_pytest_timeout_returns_when_detached_stdout_holder_survives(
     fake_pytest = tmp_path / "fake-pytest"
     fake_pytest.write_text(
         "#!/usr/bin/env python3\n"
-        "import os, time\n"
+        "import os, sys, time\n"
+        + ("os.write(int(sys.argv[1]), b'worker_ready\\n')\n" if ready else "") +
         "pid = os.fork()\n"
         "if pid == 0:\n"
         "    os.setsid()\n"
@@ -348,8 +351,9 @@ def test_run_gate_pytest_timeout_returns_when_detached_stdout_holder_survives(
 
     import agentic_fx.plugin.gate_pytest as gate_mod
     monkeypatch.setattr(gate_mod, "build_launcher_argv", fake_launcher)
+    monkeypatch.setattr(gate_mod, "_sample_passed", True)
     short_settings = settings.model_copy(update={
-        "plugin": settings.plugin.model_copy(update={"pytest_timeout_sec": 0.1})})
+        "plugin": settings.plugin.model_copy(update={"pytest_timeout_sec": 0.5})})
     # codex 2 周目: 直接子が reap 済みであることも pin する (Popen を捕捉)。
     spawned = []
     real_popen = gate_mod.subprocess.Popen
@@ -363,7 +367,11 @@ def test_run_gate_pytest_timeout_returns_when_detached_stdout_holder_survives(
     grandchild_pid = None
     started = time.monotonic()
     try:
-        result = run_gate_pytest(d, settings=short_settings)
+        if ready:
+            result = run_gate_pytest(d, settings=short_settings)
+        else:
+            with pytest.raises(RuntimeError, match="could not be isolated"):
+                run_gate_pytest(d, settings=short_settings)
         elapsed = time.monotonic() - started
         if pid_file.exists():
             grandchild_pid = int(pid_file.read_text())
@@ -377,9 +385,10 @@ def test_run_gate_pytest_timeout_returns_when_detached_stdout_holder_survives(
                 pass
 
     assert elapsed < 10
-    assert result.passed is False
-    assert result.returncode == -1
-    assert "gate timeout: stdout holder survived" in result.stdout_tail
+    if ready:
+        assert result.passed is False
+        assert result.returncode == -1
+        assert "gate timeout: stdout holder survived" in result.stdout_tail
     assert captured_rlimits["RLIMIT_NPROC"] == (512, 512)
     # 直接子は SIGKILL 後に wait されている (zombie を残さない)。
     assert len(spawned) == 1
@@ -463,33 +472,17 @@ def test_run_gate_pytest_cannot_read_unrelated_tmp_file(tmp_path, settings):
         os.rmdir(outside_dir)
 
 
-def test_run_gate_pytest_candidate_can_use_tmp_path_fixture(tmp_path, settings):
-    """B2/3 (`stage0-bundle-B.md` Minor) 再実測メモ: 既存の
-    `cannot_read_unrelated_tmp_file` は候補が「明示的に外部の tmp file
-    を開く」経路のみを見ており、`TMPDIR`/`--basetemp` の配線そのもの
-    (候補が pytest 標準の `tmp_path` フィクスチャを使う経路) を一度も
-    踏んでいなかった。単独再実測 (`TMPDIR` の env 追加と `--basetemp`
-    引数の両方を削る変異を注入): この pin も含めフルスイートは緑のまま
-    ——**真の SURVIVED を再確認した**が、実測の結果 `TMPDIR`/`--basetemp`
-    を落としても `/tmp`/`/var/tmp`/`/usr/tmp` は Landlock の read_write
-    allowlist に無いため書込が EACCES になり、CPython
-    `tempfile._get_default_tempdir()` は候補リストの最後の要素である
-    `os.getcwd()` (= gate worker の `cwd=workdir`) へ自動的にフォール
-    バックする — 結果として `TMPDIR`/`--basetemp` が無くても tmp_path は
-    依然として gate workdir 配下に閉じ込められる (Landlock 自体が既に
-    fail closed で、`stage0-bundle-B.md` の「docstring 過大主張」という
-    評価どおり)。したがって本テストは退行防止としては有用だが、
-    `TMPDIR`/`--basetemp` 削除変異を殺すテストとしては機能しない
-    (この環境では経験的に kill 不能) — 追加の pin は見送り、この事実を
-    記録するに留める (`measurement-is-environment-bound`)。"""
+def test_run_gate_pytest_candidate_cannot_use_tmp_path_fixture(tmp_path, settings):
+    """file を書ける場所が無いので、`tmp_path` は理由を書いた失敗になる。"""
     _skip_if_no_landlock()
     use_tmp_path_fixture = (
         "def test_uses_tmp_path_fixture(tmp_path):\n"
-        "    (tmp_path / 'x.txt').write_text('ok')\n"
-        "    assert (tmp_path / 'x.txt').read_text() == 'ok'\n")
+        "    (tmp_path / 'x.txt').write_text('ok')\n")
     d = _write_candidate(tmp_path, test_py=use_tmp_path_fixture)
     result = run_gate_pytest(d, settings=settings)
-    assert result.passed is True, result.stdout_tail
+    assert result.passed is False
+    assert result.returncode == 1
+    assert "fixture 'tmp_path' は plugin の test では使えません" in result.stdout_tail
 
 
 def test_gate_pytest_worker_argv_pins_cacheprovider_and_rootdir():
@@ -512,22 +505,25 @@ def test_gate_pytest_worker_argv_pins_cacheprovider_and_rootdir():
     assert '"-p", "no:cacheprovider"' in argv_literal, (
         "gate_pytest_worker.py の pytest.main argv から "
         "'-p', 'no:cacheprovider' が消えている")
-    assert '"--rootdir", str(workdir)' in argv_literal, (
-        "--rootdir の値が workdir でなくなっている "
-        "(plugin_dir 等へのすり替えを検出)")
+    for pinned in ('"--rootdir", str(plugin_dir)', '"--confcutdir", str(plugin_dir)',
+                   '"-p", "no:tmpdir"', '"-p", "no:faulthandler"', '"-p", "no:logging"',
+                   '"--capture=sys"', '"--noconftest"', '"-c", "/dev/null"',
+                   'str(plugin_dir / "test_plugin.py")'):
+        assert pinned in argv_literal, f"pytest.main argv から {pinned} が消えている"
 
 
-def test_run_gate_pytest_asserts_pycache_prefix(tmp_path, settings):
-    """gate worker が起動直後に `sys.pycache_prefix` を assert する —
-    `PYTHONPYCACHEPREFIX` を Popen env に置かない変異は red になる。"""
+def test_run_gate_pytest_writes_no_bytecode(tmp_path, settings):
+    """書ける作業 dir が無いので、bytecode は書かない設定で動く。"""
     _skip_if_no_landlock()
-    check_pycache = (
+    check = (
         "import sys\n"
-        "def test_pycache_prefix_is_set():\n"
-        "    assert sys.pycache_prefix is not None\n")
-    d = _write_candidate(tmp_path, test_py=check_pycache)
+        "def test_dont_write_bytecode():\n"
+        "    assert sys.dont_write_bytecode is True\n")
+    d = _write_candidate(tmp_path, test_py=check)
     result = run_gate_pytest(d, settings=settings)
     assert result.passed is True, result.stdout_tail
+    assert sorted(p.name for p in d.iterdir()) == [
+        "config.yaml", "plugin.py", "test_plugin.py"]
 
 
 def test_run_gate_pytest_fails_closed_when_landlock_unavailable(tmp_path, settings, monkeypatch):
@@ -538,16 +534,19 @@ def test_run_gate_pytest_fails_closed_when_landlock_unavailable(tmp_path, settin
         run_gate_pytest(d, settings=settings)
 
 
-def test_run_gate_pytest_times_out(tmp_path, settings):
+def test_run_gate_pytest_times_out(tmp_path, settings, monkeypatch):
     _skip_if_no_landlock()
-    from agentic_fx.config import PluginSettings
+    import agentic_fx.plugin.gate_pytest as gate_mod
+    monkeypatch.setattr(gate_mod, "_sample_passed", True)
     short_timeout_settings = settings.model_copy(
         update={"plugin": settings.plugin.model_copy(
-            update={"pytest_timeout_sec": 0.5})})
-    slow_test = "import time\ndef test_slow():\n    time.sleep(5)\n"
+            update={"pytest_timeout_sec": 3})})
+    slow_test = "import time\ndef test_slow():\n    time.sleep(30)\n"
     d = _write_candidate(tmp_path, test_py=slow_test)
     result = run_gate_pytest(d, settings=short_timeout_settings)
     assert result.passed is False
+    assert result.returncode == -1
+    assert result.worker_ready is True
 
 
 def test_gate_pytest_does_not_use_preexec_fn():

@@ -24,7 +24,7 @@ import stat as _stat
 import struct
 import sys
 import sysconfig
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -83,13 +83,13 @@ _HANDLED_ACCESS_FS = _ABI_V1_HANDLED_ACCESS_FS | _ACCESS_FS_TRUNCATE
 #   の仕様上、REFER を handled にしない場合は**ディレクトリ間の link/rename が
 #   一律拒否**される。含めて許可を与えると逆に穴になる。
 # - `_ACCESS_FS_IOCTL_DEV` (v5): デバイスファイルへの ioctl を制御する。
-#   `_HANDLED_ACCESS_FS` (plugin worker と gate pytest worker が使う) には
+#   `_HANDLED_ACCESS_FS` (plugin worker と gate の pytest が使う) には
 #   含めない — plugin worker は ABI 3 から動く必要があり、v5 の bit を足すと
 #   ABI 3〜4 の kernel で ruleset を作れなくなる。改善 worker の outer
 #   ruleset は別の mask `_IMPROVE_HANDLED_ACCESS_FS` で IOCTL_DEV を handled
 #   にし、どの device file にも与えない (下の `_DEVICE_FILE_RULES` 参照)。
-#   gate pytest worker は今も `/dev` を directory 単位の rw で許すため、
-#   そこでは device の open と ioctl が ruleset の外に残る。
+#   plugin worker と gate の pytest が開ける device は `/dev/urandom` だけで、
+#   ioctl は seccomp が端末属性の読取に絞る。
 
 # 本モジュールが要求する最低 ABI。`TRUNCATE` (v3) を強制できない ABI 1/2 では
 # 完全性を守れないため、improve profile を通してはならない (設計書 §4.6
@@ -425,9 +425,9 @@ def restrict_to(*, read_only_paths: list[Path],
 # ---------------------------------------------------------------------------
 # plugin worker 用の ruleset
 #
-# `restrict_to` (improve / gate の dir 単位 allowlist) とは別系統。plugin worker は
-# 読み取り専用の最小規則を「検査済み fd」だけで組み、ABI に応じて network / scope /
-# TSYNC を足す。`restrict_to` と上の定数は変えない。
+# `restrict_to` (improve worker の dir 単位 allowlist) とは別系統。plugin worker と
+# gate の pytest は読み取り専用の最小規則を「検査済み fd」だけで組み、ABI に応じて
+# network / scope / TSYNC を足す。`restrict_to` と上の定数は変えない。
 # ---------------------------------------------------------------------------
 
 _ACCESS_NET_BIND_TCP = 1 << 0     # ABI v4
@@ -876,15 +876,20 @@ def apply_plugin_ruleset(plugin_dirs: Sequence[Path], *,
 
 def _apply_plugin_ruleset_for_abi(plugin_dirs: Sequence[Path], abi: int, *,
                                   repo_root: Path | None = None,
-                                  home: Path | None = None) -> AppliedRuleset:
-    """旧 ABI の分岐をこの kernel 上で検査するテスト専用。本体コードから
-    呼ばない。実 ABI を超える値は実 ABI に切り詰める。"""
+                                  home: Path | None = None,
+                                  extend: Callable[[Allowlist], None] | None = None,
+                                  ) -> AppliedRuleset:
+    """`apply_plugin_ruleset` / `apply_gate_ruleset` の本体。`abi` を指定して
+    呼ぶのは、旧 ABI の分岐をこの kernel 上で検査するテストだけ。実 ABI を超える
+    値は実 ABI に切り詰める。`extend` は適用の前に規則を足す。"""
     abi = min(abi, landlock_abi())
     plan = plan_for_abi(abi)
     if plan.tsync == "single_task":
         check_single_task()
     allow = build_allowlist(plugin_dirs, repo_root=repo_root, home=home)
     try:
+        if extend is not None:
+            extend(allow)
         # 規則を組む間に増えた thread は domain を受けないので、適用の直前にもう一度確かめる
         if plan.tsync == "single_task":
             check_single_task()
@@ -894,3 +899,25 @@ def _apply_plugin_ruleset_for_abi(plugin_dirs: Sequence[Path], abi: int, *,
         raise
     allow.close_rule_fds()
     return AppliedRuleset(plan=plan, plugin_dir_fds=dict(allow.plugin_dir_fds))
+
+
+def _add_gate_rules(allow: Allowlist) -> None:
+    """pytest が要る分だけを足す: 候補 dir の列挙と `test_plugin.py` の読取。
+    dir には READ_FILE を与えない (残った `__pycache__` の bytecode を読ませず、
+    必ず source から動かすため)。"""
+    for real, dir_fd in allow.plugin_dir_fds.items():
+        allow.rules.append(
+            Rule(KIND_PLUGIN, Path(real), dir_fd, _ACCESS_FS_READ_DIR))
+        fd = _open_plugin_file(dir_fd, "test_plugin.py")
+        allow.rules.append(Rule(KIND_PLUGIN_FILE, Path(real) / "test_plugin.py", fd,
+                                _ACCESS_FS_READ_FILE))
+
+
+def apply_gate_ruleset(plugin_dirs: Sequence[Path], *,
+                       repo_root: Path | None = None,
+                       home: Path | None = None) -> AppliedRuleset:
+    """gate の pytest の process に Landlock を掛ける (不可逆)。plugin worker の
+    規則に `_add_gate_rules` の分だけを足す。書込みと実行の規則は無い。"""
+    return _apply_plugin_ruleset_for_abi(
+        plugin_dirs, landlock_abi(), repo_root=repo_root, home=home,
+        extend=_add_gate_rules)
