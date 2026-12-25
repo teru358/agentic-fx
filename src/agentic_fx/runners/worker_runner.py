@@ -480,12 +480,10 @@ class WorkerRunner(AgentRunner):
                 if slot is None:
                     call = RpcCall()
                 else:
-                    if slot.closed:
-                        continue  # mission が終わった。列に残った RPC は始めない
                     call = slot.begin()
                     if call is None:
                         if slot.closed:
-                            continue
+                            continue  # mission が終わった。列に残った RPC は始めない
                         # 前の thread が残っている。handler も台帳の予約も始めない
                         try:
                             if not write_numbered(lambda seq, rpc_id=frame["rpc_id"]: {
@@ -531,8 +529,6 @@ class WorkerRunner(AgentRunner):
                 def _rpc_worker(name=frame["name"], args=frame["args"],
                                 call=call) -> None:
                     try:
-                        if call.abandoned:
-                            return
                         try:
                             outcome = (True, self._dispatch_rpc(name, args))
                         except RpcPublicError as e:

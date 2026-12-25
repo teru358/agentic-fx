@@ -21,6 +21,7 @@ from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.runners import worker_runner as wr_mod
 from agentic_fx.runners.worker_runner import WorkerRunner
+from agentic_fx.tools.improve_rpc_tools import RpcOutcome
 
 from tests.backtest.factories import WED, SETTINGS as BT_SETTINGS, _conn, DATASET_1M
 from tests.backtest.test_runner import _seed_history
@@ -241,7 +242,7 @@ def _rpc(child_out, seq, rpc_id="1"):
                             "args": {"name": "probe", "pair": "USDJPY"}})
 
 
-def _real_env(tmp_path, monkeypatch, *, rpc_timeout):
+def _real_env(tmp_path, monkeypatch, *, rpc_timeout, hold=True):
     loop, conn, root, activity = improve_env_with_activity(tmp_path)
     fx.seed_history(conn)
     loop._settings = loop._settings.model_copy(update={
@@ -273,8 +274,9 @@ def _real_env(tmp_path, monkeypatch, *, rpc_timeout):
             assert seen["call"].wait(_WAIT)
         return out
 
-    monkeypatch.setattr(
-        strategy_adapter.PluginStrategyIntentSource, "__call__", call)
+    if hold:
+        monkeypatch.setattr(
+            strategy_adapter.PluginStrategyIntentSource, "__call__", call)
     tmp_root = tmp_path / "tmproot"
     tmp_root.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_root))
@@ -582,3 +584,28 @@ def test_ledger_tells_whether_it_recorded():
     assert ledger.record(**kwargs) is True
     ledger.freeze()
     assert ledger.record(**kwargs) is False
+
+
+# ---- 改善 mission の配線 --------------------------------------------
+
+def test_improve_runner_reports_a_frozen_ledger_as_not_recorded(
+        tmp_path, monkeypatch):
+    env = _real_env(tmp_path, monkeypatch, rpc_timeout=600.0)
+    outcome = RpcOutcome(public={}, private=None)
+    args = {"name": "probe", "pair": "USDJPY"}
+    assert env.runner._on_rpc_accepted("run_backtest", args, outcome) is True
+    env.ctx.ledger.freeze()
+    assert env.runner._on_rpc_accepted("run_backtest", args, outcome) is False
+
+
+def test_the_archive_of_a_finished_backtest_belongs_to_the_call(
+        tmp_path, monkeypatch):
+    env = _real_env(tmp_path, monkeypatch, rpc_timeout=600.0, hold=False)
+    call = env.ctx.rpc_slot.begin()
+    result = env.ctx.rpc_handlers["run_backtest"](
+        {"name": "probe", "pair": "USDJPY"})
+    archive = env.root / "plugins" / "_archive"
+    assert result["started"] is True and "error" not in result
+    assert [p for p in archive.rglob("*") if p.is_file()]
+    call.discard_files()
+    assert [p for p in archive.rglob("*") if p.is_file()] == []
