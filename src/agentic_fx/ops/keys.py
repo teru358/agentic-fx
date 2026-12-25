@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -39,6 +40,9 @@ _TOMBSTONE = b"revoked\n"
 _TOKEN_HEX_LEN = 64
 # 失効だけを許す principal。登録と交換は断る (使い道が無くなった鍵を増やさない)。
 RETIRED_PRINCIPALS = frozenset({Principal.OPS_WEB_WRITE})
+# この module が作る一時 file の名前 (`_write_temp`)。
+_TEMP_NAME_RE = re.compile(r"\.(?:%s)\.[0-9a-f]{32}\.tmp" % "|".join(
+    re.escape(name) for name in (READY_NAME, *(f"{p.value}.token" for p in Principal))))
 
 Hook = Callable[[str], None]
 
@@ -164,6 +168,20 @@ def _write_temp(dir_fd: int, name: str, data: bytes) -> str:
     finally:
         os.close(fd)
     return temporary
+
+
+def _remove_orphan_temps(dir_fd: int) -> None:
+    """書込みの途中で強制終了した一時 file (未使用の鍵を含み得る) を消す。
+
+    呼び出し元は instance lock を持つので、作成中の file はここに無い。
+    """
+    for name in os.listdir(dir_fd):
+        if _TEMP_NAME_RE.fullmatch(name) is None:
+            continue
+        with contextlib.suppress(OSError):
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+                os.unlink(name, dir_fd=dir_fd)
 
 
 def _replace(dir_fd: int, name: str, data: bytes, hook: Hook, step: str) -> None:
@@ -438,7 +456,7 @@ def initialize(directory: Path, *, root: Path, hook: Hook = _noop) -> list[Princ
         try:
             _read_checked(dir_fd, READY_NAME)
         except FileNotFoundError:
-            pass
+            _remove_orphan_temps(dir_fd)
         except OSError:
             raise KeySetError("ready_invalid") from None
         else:
@@ -501,10 +519,12 @@ def _begin(directory: Path, principal: Principal, op: str,
         state = None if entry is None else entry["state"]
         if state == "preparing":
             generation = entry["generation"]
+            _remove_orphan_temps(dir_fd)
         elif op in _ALREADY_DONE and state == _ALREADY_DONE[op]:
             os.close(dir_fd)
             return None
         elif state in _BEGIN_FROM[op]:
+            _remove_orphan_temps(dir_fd)
             generation = 1 if entry is None else entry["generation"] + 1
             principals[principal.value] = {"generation": generation, "state": "preparing",
                                            "op": op}
