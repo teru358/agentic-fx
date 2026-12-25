@@ -52,7 +52,7 @@ _PLUGINS = {
 # (plugin の種類, 設定の上書き, 公開 error, activity の result, fault)
 _CASES = [
     ("cpu_limit", {"sandbox_session_cpu_sec": 1, "sandbox_timeout_sec": 8.0},
-     "worker_cpu_limit", "cpu_limit", None),
+     "worker_cpu_limit", "cpu_limit", "candidate"),
     ("timeout", {"sandbox_session_cpu_sec": 30, "sandbox_timeout_sec": 1.0},
      "worker_timeout", "timeout", None),
     ("plugin_error", {}, "backtest_failed", "plugin_error", "candidate"),

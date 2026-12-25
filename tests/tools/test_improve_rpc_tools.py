@@ -774,6 +774,7 @@ def test_third_identical_cpu_limit_is_refused_without_running_or_spending_the_sl
     assert len(calls) == 2
     assert third["started"] is False
     assert third["error"] == "repeated_worker_cpu_limit"
+    assert third["fault"] == "candidate"
     assert isinstance(third["hint"], str) and third["hint"]
     assert counters.backtest_calls["cand"] == 2
     assert third["remaining_budget"] == {"backtests_for_candidate": 4}
@@ -810,7 +811,7 @@ def test_repeated_cpu_limit_refusal_exposes_no_internal_values(tmp_path):
     third = call()
     ledger.freeze()
     dumped = json.dumps([third, ledger.entries()[2]], default=str)
-    assert set(third) == {"started", "error", "hint", "remaining_budget"}
+    assert set(third) == {"started", "error", "fault", "hint", "remaining_budget"}
     assert not any(ch.isdigit() for ch in third["hint"])
     for marker in ("cpu_sec", "limit", "stderr", "returncode", "signal",
                    "observ"):

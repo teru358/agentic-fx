@@ -313,8 +313,7 @@ def _check_deny_prefix(dotted: str, path: Path) -> None:
 # の上限であり、OpenBLAS はコア数に比例したスレッド分の仮想メモリ領域を
 # 事前確保する — マルチコア機で 512MB を容易に超え `import pandas` 自体
 # が失敗する (実測で再現・本番の CPU 台数に非依存にするため固定で潰す)。
-# ②結果としてスレッド/プロセス生成そのものが減り、RLIMIT_NPROC の
-# 見積りも単純な固定値で足りるようになる。
+# ②結果としてスレッド生成そのものも減る。
 _SINGLE_THREAD_ENV = {
     "OPENBLAS_NUM_THREADS": "1",
     "OMP_NUM_THREADS": "1",

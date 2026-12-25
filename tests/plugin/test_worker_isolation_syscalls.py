@@ -19,6 +19,7 @@ from ._worker_isolation_support import (
     copy_plugin,
     needs_sandbox,
     run_child,
+    write_plugin,
 )
 
 _RAW = """
@@ -154,18 +155,12 @@ os.close(fd)
 out.update(r)
 """
 
-# 隔離後に thread を作るので、per-uid の RLIMIT_NPROC をこの子だけ hard 上限まで緩める
-# (512 では同じ uid の既存 task 数次第で thread を作れない)
-_NO_NPROC_CAP = ("import resource\n"
-                 "wi._NPROC_CAP = resource.getrlimit(resource.RLIMIT_NPROC)[1]\n")
-
-
 @needs_sandbox
 def test_named_errno_self_signals_and_threads_under_isolation(tmp_path):
     main = copy_plugin("rsi", tmp_path / "plugins")
     import resource
     nofile_before = resource.getrlimit(resource.RLIMIT_NOFILE)
-    res = run_child(cfg_for(main, mid=_NO_NPROC_CAP, post=_RAW + _ERRNO_PROBES,
+    res = run_child(cfg_for(main, post=_RAW + _ERRNO_PROBES,
                             parent_pid=os.getpid()))
     assert res.rc == 0, res.stderr
     assert resource.getrlimit(resource.RLIMIT_NOFILE) == nofile_before
@@ -209,7 +204,7 @@ _CLONE3_KILL = ("import dataclasses\nfrom agentic_fx.core import seccomp as S\n"
 @pytest.mark.parametrize("clone3", ["enosys", "kill"])
 def test_clone3_fallback_is_what_lets_blas_and_threading_run(tmp_path, clone3):
     main = copy_plugin("rsi", tmp_path / "plugins")
-    mid = _NO_NPROC_CAP + (_CLONE3_KILL if clone3 == "kill" else "")
+    mid = _CLONE3_KILL if clone3 == "kill" else ""
     res = run_child(cfg_for(main, mid=mid, post=_BLAS_AND_THREADS),
                     env={"OPENBLAS_NUM_THREADS": "4"})
     if clone3 == "enosys":
@@ -293,3 +288,37 @@ def test_tcp_and_unix_sockets_are_unreachable(tmp_path, profile):
         assert o["abstract_uds"] == ["connect", errno.EPERM]
         assert o["pathname_uds"] == ["connected", 0]
         assert hits == {"tcp": 0, "pathname_uds": 1, "abstract_uds": 0}
+
+
+# --- 子 process: 本物の worker で作れないこと ------------------------------------------
+
+_FORK_PLUGIN = (
+    "import pandas as pd\n\n\n"
+    "def compute(df, params):\n"
+    "    os = pd.io.common.os\n"
+    "    try:\n"
+    "        pid = os.fork()\n"
+    "    except OSError as e:\n"
+    "        return {'errno': float(e.errno)}\n"
+    "    if pid == 0:\n"
+    "        os._exit(0)\n"
+    "    os.waitpid(pid, 0)\n"
+    "    return {'errno': 0.0}\n")
+
+
+@needs_sandbox
+def test_the_real_plugin_worker_cannot_create_a_child_process(tmp_path):
+    import pandas as pd
+
+    from agentic_fx.config import PluginSettings
+    from agentic_fx.plugin import loader, sandbox
+
+    main = write_plugin(tmp_path / "plugins" / "forker", _FORK_PLUGIN)
+    (main / "test_plugin.py").write_text("def test_ok():\n    pass\n")
+    meta = loader._discover_one(main, "forker")
+    df = pd.DataFrame(
+        {k: [1.0] for k in ("open", "high", "low", "close", "volume")},
+        index=pd.DatetimeIndex(["2026-01-01T00:00:00Z"]))
+    with sandbox.PluginSession(meta, settings=PluginSettings()) as session:
+        result = session.call({"df": df, "params": {}})
+    assert result == {"errno": float(errno.EPERM)}

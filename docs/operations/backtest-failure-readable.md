@@ -11,7 +11,7 @@
 
 | 場所 | 行の名前 | 出る場面 | 主な項目 |
 |---|---|---|---|
-| `logs/activity.log` (IMPROVE) | `backtest_cpu` | 改善 backtest が始まったあと、成功・失敗を問わず評価 1 回につき 1 行 | mission / plugin / scope / pair / deps / cpu_sec / cpu_source / result / returncode / signal |
+| `logs/activity.log` (IMPROVE) | `backtest_cpu` | 改善 backtest が始まったあと、成功・失敗を問わず評価 1 回につき 1 行 | mission / plugin / scope / pair / deps / cpu_sec / cpu_source / result / returncode / signal / workers |
 | `logs/activity.log` (TECH) | `plugin_eval_failed` | live の signal 計算が失敗したとき (間引きあり、§5) | consumer / pair / interval / bucket / result (再通知時は suppressed_count) |
 | `logs/agentic.log` | `plugin_worker_diagnostic` | worker 1 個ごとの後始末時 (成功・失敗とも) | plugin / code / cpu_sec / returncode / signal / stderr_unavailable、あれば truncated と stderr_tail |
 
@@ -27,6 +27,7 @@
 2026-10-02 18:09:40,860 UTC INFO agentic_fx.plugin.sandbox: plugin_worker_diagnostic plugin=ema200_rsi_pullback code=None cpu_sec=15.023330999999999 returncode=0 signal=None stderr_unavailable=False
 ```
 
+- 改善 backtest の worker は呼び出し 2,000 回ごとに作り直す。`plugin_worker_diagnostic` は worker ごとに 1 行出る。`backtest_cpu` は評価 1 回につき 1 行のままで、`cpu_sec` は全 worker の合計 (1 つでも取れなければ `null`)、`returncode` / `signal` は最後の worker のもの、`workers` は起動した worker の数。
 - 成功時の技術ログは `code=None`。`code` に値が入るのは失敗のときだけ。
 - activity の欠測値は `null`、技術ログ側 (Python の表記) では `None`。どちらも「取れなかった」であり 0 ではない。
 - `stderr_tail` は末尾 8 KiB を 1 行に escape したもので、**技術ログにだけ**出る。activity・改善 agent・承認画面には出ない。空なら項目ごと無い。
@@ -39,13 +40,16 @@ agent に返るのは下表の固定文言だけ (`src/agentic_fx/loops/improve_
 
 | 内部 code (技術ログ) | activity `result` | agent が受ける `error` | agent への hint の趣旨 |
 |---|---|---|---|
-| `cpu_limit` | `cpu_limit` | `worker_cpu_limit` | より粗い timeframe、依存・計算の削減、または人間への報告 |
+| `cpu_limit` | `cpu_limit` | `worker_cpu_limit` | 1 回の評価が重い。依存・計算の削減、または人間への報告 |
 | `timeout` | `timeout` | `worker_timeout` | 計算を減らす、または人間への報告 |
 | `crashed` | `crashed` | `worker_crashed` | 原因を推測せず人間へ報告 |
 | `plugin_error` | `plugin_error` | `backtest_failed` | 候補を確認・修正、繰り返すなら人間へ報告 |
 | `protocol_error` | `plugin_error` | `backtest_failed` | 同上 |
 | `backtest_failed` | `backtest_failed` | `backtest_failed` | 同上 (起動前の検証失敗など) |
+| `candidate_changed` | `candidate_changed` | `candidate_changed_during_backtest` | 候補の編集を終えてから評価し直す |
 | (成功) | `ok` | (なし) | |
+
+1 度でも評価した後の失敗は、worker の作り直しでの失敗 (`worker_sandbox_unavailable` を含む) でも候補の予算を戻さない。
 
 同じ content hash と pair の `worker_cpu_limit` を 2 回受けた後、3 回目の呼び出しを
 実行せず `repeated_worker_cpu_limit` で拒否する (拒否は mission の transcript と
@@ -57,7 +61,8 @@ counters に残り、activity と台帳には出ない)。`worker_crashed` / `wo
 |---|---|---|---|
 | `ok` | 評価が正常に終わった | `cpu_sec` (余裕の目安、§4) | |
 | `abandoned` | 親が結果を待つのをやめて再生を打ち切った (改善 backtest のみ) | `agentic.log` の `rpc abandoned past rpc_timeout_sec`、mission の終了理由 | RPC の時間切れ、mission の時間切れ・停止 |
-| `cpu_limit` | worker が寿命の累積 CPU 上限で OS に止められた | `cpu_sec` が上限付近か、`deps`、timeframe | 細かい足、多い依存、長い replay |
+| `cpu_limit` | worker 1 つが CPU 上限で OS に止められた (1 回の評価が重い)、または再生 1 本の合計が 600 秒に達した | `cpu_sec` と `workers`、`deps` | 重い計算、多い依存。合計の方は長い replay |
+| `candidate_changed` | 再生の途中で候補の `plugin.py` / `config.yaml` が書き換わった (または消えた) | 同じ時刻の候補の編集 | 実行中の編集 |
 | `timeout` | 1 回の呼び出しが `sandbox_timeout_sec` (既定 10 秒) に収まらず、親が kill した | 技術ログの stderr_tail、plugin の計算量 | 重い計算、無限ループ、I/O 待ち |
 | `crashed` | 上のどれとも断定できない異常終了 | 技術ログの returncode / signal / stderr_tail | メモリ上限 (OOM)、外部 kill、`SIGXFSZ` (ファイル書き込み上限)、プロセス消失 |
 | `plugin_error` | worker は生きていて、plugin 側が失敗を返した | 技術ログの stderr_tail (例外の最終行) | plugin / 依存の例外、入力の検証失敗、戻り値の直列化失敗 |
@@ -77,6 +82,15 @@ live では起動前の `backtest_failed` に当たるものも `plugin_error` �
 3 を満たさない `SIGKILL` は `crashed` になる。OOM や外部からの kill を CPU と断定しないため。
 0.05 秒は、CPU 上限で止まった worker の CPU 観測値が上限を最大 26 ms 下回る実測に基づく余裕。
 閾値すれすれで外部 kill が重なった場合は誤判定しうるので、activity と技術ログには CPU と signal を併記してあり、人間が再判定できる。
+
+`backtest_cpu` の `cpu_sec` は全 worker の合計なので、この 3 条件は技術ログの最後の worker の `plugin_worker_diagnostic` の行 (`cpu_sec` / `returncode` / `signal`) で見直す。
+
+**worker の作り直しと 2 つの上限** (改善 backtest・提出と承認の評価・`afx backtest run --plugin` に共通):
+
+- 呼び出し 2,000 回ごとに worker を作り直す。`plugin.sandbox_session_cpu_sec` (既定 60 秒) は worker 1 つごとに掛かるので、既定では 1 回あたり平均 30 ms まで使える。plugin がモジュールの変数に貯めた状態は作り直しで消える。
+- 再生 1 本の全 worker の合計にも 600 秒の上限がある (固定値、設定では変えられない)。残りが worker 1 つの上限より少なければ、残りがその worker の上限になる。CPU を取れなかった worker は、掛けた上限を使い切ったものと数える。
+- 合計を使い切ったために次の worker を起こさなかった場合も `result=cpu_limit` で、このとき `signal=null` / `returncode=0` (最後の worker は正常に閉じている)。上の 3 条件は worker を OS が止めた場合のもの。
+- 前の worker を回収できなければ次を起こさず `crashed` にする。
 
 ## 4. `cpu_source=parent_wait4` と旧い行の比較禁止
 
@@ -110,9 +124,8 @@ live の signal 計算は maintenance tick ごとに新しい worker で行う�
 
 (b) を選ぶ前の判断材料:
 
-- 上限は**worker 1 個の寿命の累積 CPU** で、1 回の評価の上限ではない。replay 全体が 1 つの worker で走るので、足が細かい・期間が長い・依存が多いほど積み上がる。
-- 手元の実測 (1h / 依存 2 本 = 約 10 秒、15m / 依存 3 本 = 約 64 秒) のように、上限の 60 秒付近で失敗するかどうかは足と依存で変わる。まず新形式の ok の行から必要量を見積もる。
-- **上げても解決しない場合がある**: 累積なので、期間を延ばす・足を細かくする・依存を足すたびに再び届く。上げるほど暴走の検出も遅れる。根本策 (1 回あたりの上限と、評価回数に応じた予算) は別途設計中で、今回の仕組みは上限そのものを変えない。
+- 上限は**worker 1 つ (呼び出し 2,000 回分) の累積 CPU** で、1 回の評価の上限ではない。足が細かい・期間が長いことだけでは届かず、1 回の評価が重い (依存が多い・計算が重い) と届く。
+- **上げても解決しない場合がある**: 再生 1 本の合計 600 秒は変わらない。`workers` が多く `cpu_sec` が 600 付近なら、(a) か (c) を選ぶ。上げるほど暴走の検出も遅れる。
 - 1 回の呼び出しの wall 上限 (`sandbox_timeout_sec`、既定 10 秒) は (b) では変わらない。`timeout` が出るなら (b) は効かない。
 
 ## 7. 困ったときの確認手順
@@ -126,7 +139,8 @@ live の signal 計算は maintenance tick ごとに新しい worker で行う�
 
 ## 8. 誤読しやすい点
 
-- **`signal` / `returncode`**: `returncode=-9` と `signal=9` は同じ `SIGKILL` で、CPU 上限とは限らない。判定は§3 の 3 条件で、`result=cpu_limit` なら条件を満たしている。`result=crashed` で `signal=9` なら、CPU が上限に届いていない (OOM・外部 kill の可能性)。`result=timeout` の `SIGKILL` は親が送ったもの。`returncode=0` / `signal=null` は正常終了。
+- **`signal` / `returncode`**: `returncode=-9` と `signal=9` は同じ `SIGKILL` で、CPU 上限とは限らない。worker を OS が止めた場合の判定は§3 の 3 条件。`result=cpu_limit` で `signal=null` は、再生の合計の上限に達した場合。`result=crashed` で `signal=9` なら、その worker の CPU は上限に届いていない (OOM・外部 kill の可能性。`backtest_cpu` の `cpu_sec` は合計なので、worker ごとの値は技術ログで見る)。`result=timeout` の `SIGKILL` は親が送ったもの。`returncode=0` / `signal=null` は正常終了。
+- **`workers`**: 評価 1 回で起動した worker の数。2 以上は作り直しがあったことを示し、異常ではない。
 - **`deps`**: その戦略が使う依存 (指標 plugin) の本数。依存が多いほど worker の CPU が増える。CPU の大小を比べるときは `deps` と pair・scope・足をそろえる。
 - **`scope`**: `in_sample` と `holdout` の評価は別の行になる。同じ mission で行が複数あるのは正常。
 - **`unreaped` / `orphan`**: kill のあと 5 秒たっても worker を回収できなかった印 (カーネル側で終了待ちなど)。その評価は `crashed`、CPU は `null` になる。回収待ちの worker は本体が内部で保持し、次の worker 作成時とサービス終了時に再試行して、回収できたら技術ログに `plugin worker orphan reaped pid=...` と 1 行残す。**たまに出る程度なら放置してよい。** 保持数が 64 を超えたときだけ `plugin worker orphan list exceeds 64 entries` が 1 回 warning で出る。これが出たら放置せず、OS 側 (D 状態のプロセスや、ディスク・NFS の詰まり) を調べる。

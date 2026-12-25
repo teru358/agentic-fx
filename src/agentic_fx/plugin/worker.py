@@ -63,11 +63,8 @@ import sys
 import traceback
 from typing import Any
 
-from agentic_fx.core.worker_limits import NPROC_CAP as _NPROC_CAP
 from agentic_fx.plugin import worker_isolation
 
-# `_NPROC_CAP` は `core.worker_limits` が単一の出所。gate pytest worker と plugin
-# worker (隔離段) が同じ値を使う。この別名は既存の import 元を保つためのもの
 
 class _BlockedModule:
     """import 済み扱いにして `ImportError` を強制する偽モジュール。"""

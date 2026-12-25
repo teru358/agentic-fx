@@ -16,7 +16,7 @@ from agentic_fx.tools.improve_staging_tools import (
     _safe_join, loader_rejection_fault,
 )
 from agentic_fx.tools.registry import (
-    FAULT_ARGUMENTS, FAULT_BUDGET, ToolDef, available_names,
+    FAULT_ARGUMENTS, FAULT_BUDGET, FAULT_CANDIDATE, ToolDef, available_names,
 )
 
 if TYPE_CHECKING:
@@ -58,8 +58,8 @@ _RUN_BACKTEST_KIND_HINT = (
 _REPEATED_CPU_LIMIT_ERROR = "repeated_worker_cpu_limit"
 _REPEATED_CPU_LIMIT_HINT = (
     "同じ候補を同じ pair で評価すると CPU 上限に達する結果が続いたため、"
-    "この組み合わせはこれ以上実行しません。より粗い timeframe、依存や計算の"
-    "削減、または人間への報告を検討してください")
+    "この組み合わせはこれ以上実行しません。評価の呼び出しごとの計算が重すぎます。"
+    "依存や計算の削減、または人間への報告を検討してください")
 _CPU_LIMIT_THRESHOLD = 2
 
 _FORBIDDEN_KEYS = frozenset({
@@ -213,6 +213,7 @@ def build_improve_rpc_tooldefs(
                 cpu_key, _CPU_LIMIT_THRESHOLD)
             if not admitted:
                 refusal = {"started": False, "error": _REPEATED_CPU_LIMIT_ERROR,
+                           "fault": FAULT_CANDIDATE,
                            "hint": _REPEATED_CPU_LIMIT_HINT}
                 ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
                               kind="run_backtest",

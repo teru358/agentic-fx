@@ -128,8 +128,8 @@ _log = logging.getLogger("agentic_fx.improve_loop")
 _SANDBOX_CODE_TO_PUBLIC: dict[str, tuple[str, str]] = {
     "cpu_limit": (
         "worker_cpu_limit",
-        "CPU 上限に達しました。より粗い timeframe、依存や計算の削減を試すか、"
-        "人間に報告してください"),
+        "CPU 上限に達しました。評価の呼び出しごとの計算が重すぎます。依存や計算の削減を"
+        "試すか、人間に報告してください"),
     "timeout": (
         "worker_timeout",
         "評価が時間内に完了しません。計算を減らすか、人間に報告してください"),
@@ -143,6 +143,9 @@ _SANDBOX_CODE_TO_PUBLIC: dict[str, tuple[str, str]] = {
         "worker_sandbox_unavailable",
         "この環境では候補を安全に実行できません。候補の問題ではないので、"
         "候補の修正や再試行はせず、人間に報告してください"),
+    "candidate_changed": (
+        "candidate_changed_during_backtest",
+        "実行中に候補が変わりました。候補の編集を終えてから評価してください"),
 }
 _SANDBOX_CODE_TO_PUBLIC["plugin_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_failed"]
 _SANDBOX_CODE_TO_PUBLIC["protocol_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_failed"]
@@ -150,10 +153,12 @@ _SANDBOX_CODE_TO_PUBLIC["protocol_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_fa
 # 公開の語ではなく例外の code から決める。`plugin_error` は公開の語が
 # `backtest_failed` でも候補が原因。ここに無い code は原因が分からない
 # (既定の code・`crashed`・`protocol_error` は候補でも afx でも起きる)。
-# `cpu_limit` は再生の累計に掛かる上限でもあり、`timeout` は機械の負荷でも起きる
-# ので、どちらも付けない。
+# `cpu_limit` は CPU 時間の上限で、worker を一定回数ごとに作り直すので、1 回の計算が
+# 重い候補でだけ起きる。`timeout` は機械の負荷でも起きるので付けない。
 _SANDBOX_CODE_TO_FAULT = {
     "plugin_error": FAULT_CANDIDATE,
+    "cpu_limit": FAULT_CANDIDATE,
+    "candidate_changed": FAULT_CANDIDATE,
     "sandbox_unavailable": FAULT_HARNESS,
 }
 
@@ -166,6 +171,7 @@ _SANDBOX_CODE_TO_RESULT = {
     "cpu_limit": "cpu_limit", "timeout": "timeout", "crashed": "crashed",
     "plugin_error": "plugin_error", "protocol_error": "plugin_error",
     "backtest_failed": "backtest_failed", "sandbox_unavailable": "sandbox_unavailable",
+    "candidate_changed": "candidate_changed",
 }
 
 # activity に sandbox_reason を足す result と、そのときに許す reason
@@ -1631,7 +1637,8 @@ class ImproveLoop:
                 f"cpu_sec={_fmt(getattr(intent_source, 'cpu_sec', None))} "
                 f"cpu_source=parent_wait4 result={outcome} "
                 f"returncode={_fmt(getattr(intent_source, 'worker_returncode', None))} "
-                f"signal={_fmt(getattr(intent_source, 'worker_signal', None))}"
+                f"signal={_fmt(getattr(intent_source, 'worker_signal', None))} "
+                f"workers={_fmt(getattr(intent_source, 'workers', None))}"
                 f"{_sandbox_reason_suffix(outcome, intent_source, error)}")
         except Exception:
             _log.warning("backtest_cpu activity write failed", exc_info=True)
@@ -1829,7 +1836,7 @@ class ImproveLoop:
                                             "backtest なしで作業を続けてください")}
                 intent_source = strategy_adapter.build_intent_source(
                     meta, conn=conn, pair=args["pair"], dataset=dataset,
-                    settings=self._settings, resolved=resolved)
+                    settings=self._settings, resolved=resolved, **stop_kwargs)
                 try:
                     holdout.run_in_sample(
                         self._settings, history_conn=conn, symbol=args["pair"],
@@ -1862,8 +1869,10 @@ class ImproveLoop:
                     exc.code, _SANDBOX_CODE_TO_PUBLIC["backtest_failed"])
                 # started は「plugin のコードが動き得たか」(親が load を送ったか)。
                 # 隔離できなかった失敗は候補枠と CPU 観測に数えない (tool error の
-                # streak には入る)
-                started = exc.code != "sandbox_unavailable"
+                # streak には入る)。worker の作り直しで失敗しても、それまでに
+                # 評価していれば枠は戻さない
+                started = (exc.code != "sandbox_unavailable"
+                           or getattr(intent_source, "eval_count", 0) > 0)
                 fault = _SANDBOX_CODE_TO_FAULT.get(exc.code)
                 if fault == FAULT_HARNESS:
                     explanation = harness_fault(
@@ -1903,8 +1912,9 @@ class ImproveLoop:
                         hint = (f"No {dataset.base_interval} history for {args['pair']}, and no "
                                 "pair has local backtest history yet — "
                                 "run_backtest cannot succeed until history "
-                                "data is imported. Report this as a "
-                                "discovery instead of retrying other pairs.")
+                                "data is imported. Do not retry other pairs. "
+                                "This is a data setup matter for the operator; "
+                                "do not report it as a discovery.")
                     return {
                         "error": "no_history_for_symbol",
                         **harness_fault(

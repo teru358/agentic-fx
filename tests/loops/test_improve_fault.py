@@ -44,7 +44,8 @@ def _assert_fault(response, fault):
 
 
 _REPLAY = [
-    (SandboxError("x", code="cpu_limit"), None),
+    (SandboxError("x", code="cpu_limit"), "candidate"),
+    (SandboxError("x", code="candidate_changed"), "candidate"),
     (SandboxError("x", code="timeout"), None),
     (SandboxError("x", code="plugin_error"), "candidate"),
     (SandboxError("x", code="sandbox_unavailable"), "harness"),

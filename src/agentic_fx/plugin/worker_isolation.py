@@ -43,7 +43,6 @@ from pathlib import Path
 from agentic_fx.core import landlock, seccomp
 from agentic_fx.core.plugin_files import MAX_PLUGIN_FILE_BYTES as _SHARED_MAX_PLUGIN_FILE_BYTES
 from agentic_fx.core.plugin_files import read_fd_up_to, write_all as _write_all
-from agentic_fx.core.worker_limits import NPROC_CAP as _NPROC_CAP
 from agentic_fx.core.runtime_fingerprint import SANDBOX_PROFILE_VERSION
 from agentic_fx.plugin import version_store
 
@@ -293,7 +292,6 @@ def _set_rlimits(spec: _HandshakeSpec) -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (spec.nofile, spec.nofile))
         fsize = spec.fsize_mb * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
-        resource.setrlimit(resource.RLIMIT_NPROC, (_NPROC_CAP, _NPROC_CAP))
     except (ValueError, OSError) as exc:
         raise IsolationStageError("rlimit_failed", f"{type(exc).__name__}: {exc}") from exc
 

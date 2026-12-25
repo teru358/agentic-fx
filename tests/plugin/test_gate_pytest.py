@@ -389,7 +389,7 @@ def test_run_gate_pytest_timeout_returns_when_detached_stdout_holder_survives(
         assert result.passed is False
         assert result.returncode == -1
         assert "gate timeout: stdout holder survived" in result.stdout_tail
-    assert captured_rlimits["RLIMIT_NPROC"] == (512, 512)
+    assert "RLIMIT_NPROC" not in captured_rlimits  # 利用者全体で数える上限は掛けない
     # 直接子は SIGKILL 後に wait されている (zombie を残さない)。
     assert len(spawned) == 1
     assert spawned[0].returncode is not None

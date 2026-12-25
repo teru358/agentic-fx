@@ -345,7 +345,6 @@ _UNLABELLED = {
     "loader_rejected: candidate files are not readable": "候補の file か disk か分からない",
     "loader_rejected: content changed during backtest": "子の検査の後で親が読めない・違う。原因は分からない",
     "loader_rejected": "親だけが候補を読めない。子の検査は通っているので原因は分からない",
-    "_REPEATED_CPU_LIMIT_ERROR": "CPU 上限は再生の累計にも掛かり、候補の重さと決められない",
     "backtest_failed": "想定外の例外。候補でも afx でも起きる",
     "analyze_failed": "想定外の例外",
 }

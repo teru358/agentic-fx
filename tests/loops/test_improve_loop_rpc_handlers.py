@@ -660,8 +660,8 @@ def test_run_backtest_handler_maps_real_holdout_missing_history_contract(
     assert result["hint"] == (
         "No 1m history for EURUSD, and no pair has local backtest "
         "history yet — run_backtest cannot succeed until history data is "
-        "imported. Report this as a discovery instead of retrying other "
-        "pairs.")
+        "imported. Do not retry other pairs. This is a data setup matter for "
+        "the operator; do not report it as a discovery.")
 
 
 def test_run_backtest_handler_missing_history_hint_lists_pairs_with_data(
@@ -1332,7 +1332,7 @@ def test_sandbox_failure_maps_to_fixed_public_error_and_hint_only(
 
     result = handler({"name": "myst", "pair": "USDJPY"})
 
-    fault = {"plugin_error": "candidate"}.get(code)
+    fault = {"plugin_error": "candidate", "cpu_limit": "candidate"}.get(code)
     assert set(result) == {"started", "error", "hint"} | (
         {"fault"} if fault else set())
     assert result.get("fault") == fault
@@ -1696,7 +1696,7 @@ def test_commit_sink_writes_scope_deps_and_result_of_each_evaluation(
     assert line.split("\t")[3] == (
         "mission=m-77 plugin=cand scope=holdout pair=EURUSD deps=3 "
         f"cpu_sec=4.25 cpu_source=parent_wait4 result={result} "
-        "returncode=-9 signal=9"), line
+        "returncode=-9 signal=9 workers=null"), line
 
 
 def test_run_backtest_handler_unconfigured_history_source_is_fixed_not_discovery(
