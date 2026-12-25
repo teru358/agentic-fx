@@ -134,7 +134,9 @@ def yf_quote(pair: str) -> Quote:
     if not bars:
         raise RuntimeError(f"yfinance returned no data for {pair}")
     last = bars[-1]
-    return Quote(pair, last.close, last.close, last.ts, "yfinance")
+    # 終値から作った気配で、spread は測っていない
+    return Quote(pair, last.close, last.close, last.ts, "yfinance",
+                 observed_spread=None)
 
 
 def _mt5_headers() -> dict[str, str]:
@@ -177,8 +179,10 @@ def mt5_quote(bridge_url: str, pair: str) -> Quote:
     # 非 UTC オフセット・naive を無言で受けない形にしておく
     # (修正ラウンド 1: 指摘 3 の前提。MT5 サーバ時刻が UTC でない場合の
     # 実害は bridge 改修が必要だが、少なくとも sources.py 側は fail closed にする)。
-    return Quote(pair, float(d["bid"]), float(d["ask"]),
-                 _to_utc(datetime.fromisoformat(d["time"]), "mt5"), "mt5")
+    bid, ask = float(d["bid"]), float(d["ask"])
+    return Quote(pair, bid, ask,
+                 _to_utc(datetime.fromisoformat(d["time"]), "mt5"), "mt5",
+                 observed_spread=ask - bid if ask > bid else None)
 
 
 def mt5_bars_range(bridge_url: str, pair: str, interval: str,
@@ -239,7 +243,9 @@ def td_quote(api_key: str, pair: str) -> Quote:
     r.raise_for_status()
     d = r.json()
     ts = datetime.fromtimestamp(int(d["timestamp"]), tz=timezone.utc)
-    return Quote(pair, float(d["bid"]), float(d["ask"]), ts, "twelvedata")
+    # bid・ask が実測か確かめていないので、spread は未観測にする
+    return Quote(pair, float(d["bid"]), float(d["ask"]), ts, "twelvedata",
+                 observed_spread=None)
 
 
 def td_bars(api_key: str, pair: str, interval: str,

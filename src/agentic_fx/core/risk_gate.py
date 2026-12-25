@@ -11,7 +11,9 @@ from agentic_fx.core.contracts import (
     Quote, TradeIntent,
 )
 from agentic_fx.core.market_hours import is_friday_after
-from agentic_fx.core.sizing import SizeResult, SizingError, compute_size
+from agentic_fx.core.sizing import (
+    SPREAD_CONFIGURED, SizeResult, SizingError, compute_size, effective_spread,
+    with_spread)
 from agentic_fx.core.accounting import drawdown_kill_reached, drawdown_pct
 from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.timeutil import as_utc
@@ -55,6 +57,9 @@ def _validate_context(intent: TradeIntent, ctx: GateContext) -> list[str]:
     if any(not math.isfinite(v) for v in numbers) or ctx.equity <= 0 \
             or ctx.quote.bid <= 0 or ctx.quote.bid > ctx.quote.ask:
         reasons.append("invalid context data (fail closed)")
+    observed = ctx.quote.observed_spread
+    if observed is not None and not (math.isfinite(observed) and observed >= 0):
+        reasons.append("invalid context data (fail closed): observed_spread")
     if intent.pair != ctx.quote.symbol or intent.pair != ctx.spec.symbol:
         reasons.append(f"symbol mismatch: intent={intent.pair} "
                        f"quote={ctx.quote.symbol} spec={ctx.spec.symbol}")
@@ -111,6 +116,9 @@ class GateResult:
     size: SizeResult | None
     entry_price: float | None
     econ_window_rejected: bool = False
+    # 検査に使った spread (価格単位) と出所
+    spread: float = 0.0
+    spread_source: str = SPREAD_CONFIGURED
 
 
 def valid_daily_base(base: float) -> bool:
@@ -136,10 +144,10 @@ def friday_cutoff(horizon: Horizon, at: datetime, risk: RiskSettings) -> bool:
 
 
 def entry_reasons(*, pair: str, direction: Direction, entry: float, sl: float,
-                  tp: float | None, spec: InstrumentSpec, risk: RiskSettings) -> list[str]:
+                  tp: float | None, spec: InstrumentSpec, risk: RiskSettings,
+                  spread: float) -> list[str]:
     reasons: list[str] = []
     rule = risk.pair_rules.get(pair)
-    spread = rule.assumed_spread_pips * spec.pip_size if rule else 0.0
     if tp is None:
         reasons.append("take_profit required (RR rule)")
     if direction is Direction.LONG:
@@ -216,8 +224,18 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
                            f"{risk.limit_expiry_max_h}h")
 
     sl, tp = intent.stop_loss, intent.take_profit
-    reasons.extend(entry_reasons(pair=intent.pair, direction=intent.direction,
-                                 entry=entry, sl=sl, tp=tp, spec=ctx.spec, risk=risk))
+    # RR・数量・総リスクの新規分に同じ値を使う
+    spread, spread_source = effective_spread(
+        ctx.quote, risk.pair_rules.get(intent.pair), ctx.spec)
+
+    def noted(reason: str) -> str:
+        return with_spread(reason, spread, spread_source, ctx.spec)
+
+    reasons.extend(
+        noted(r) if r.startswith("rr ") else r
+        for r in entry_reasons(pair=intent.pair, direction=intent.direction,
+                               entry=entry, sl=sl, tp=tp, spec=ctx.spec,
+                               risk=risk, spread=spread))
 
     # kill switch (ラッチ・現在 DD は独立に判定し、両方該当時は両方を列挙する)
     latch_policy = ctx.dd_policy is DDPolicy.LATCH
@@ -247,16 +265,17 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
                             stop_loss=sl, horizon=intent.horizon,
                             pair=intent.pair, spec=ctx.spec, risk=risk,
                             account_currency=ctx.account_currency,
-                            quote_to_account=ctx.quote_to_account)
+                            quote_to_account=ctx.quote_to_account,
+                            spread=spread)
     except SizingError as e:
-        reasons.append(f"sizing failed: {e}")
+        reasons.append(noted(f"sizing failed: {e}"))
     if size is not None:
         # total risk は size.loss_per_lot が既に口座通貨建て (compute_size が
         # quote_to_account で換算済み) なので、そのまま加算する。
         total = ctx.existing_risk_account + size.quantity * size.loss_per_lot
         cap = ctx.equity * risk.max_total_risk_pct / 100
         if total > cap:
-            reasons.append(f"total risk {total:.0f} > cap {cap:.0f}")
+            reasons.append(noted(f"total risk {total:.0f} > cap {cap:.0f}"))
         # notional (レバレッジ判定の分子) はベース通貨の想定元本
         # (qty × contract_size、price は掛けない) を base_to_account で
         # 口座通貨へ換算する (設計書 §5)。
@@ -269,4 +288,5 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
     accepted = not reasons
     return GateResult(accepted=accepted, reasons=reasons,
                       size=size if accepted else None, entry_price=entry,
-                      econ_window_rejected=econ_window_rejected)
+                      econ_window_rejected=econ_window_rejected,
+                      spread=spread, spread_source=spread_source)

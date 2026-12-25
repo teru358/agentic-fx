@@ -35,7 +35,7 @@ NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 SETTINGS = load_settings(
     Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
 SPEC = InstrumentSpec("USDJPY", 0.01, 0.01, 50.0, 0.01, 100_000, "USD", "JPY")
-QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test")
+QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test", observed_spread=148.51 - 148.49)
 
 
 def _loop(tmp_path, results, healthy=True, monotonic_fn=None, conn=None):

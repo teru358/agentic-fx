@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta
+from typing import Iterable
 
 from agentic_fx.core import market_hours
 from agentic_fx.core.contracts import Bar, ConversionRate, Quote
@@ -82,6 +83,9 @@ def validate_quote(quote: Quote, now: datetime,
         raise DataUnhealthy("quote has non-positive/NaN price")
     if quote.bid > quote.ask:
         raise DataUnhealthy(f"bid/ask inverted: {quote.bid} > {quote.ask}")
+    spread = quote.observed_spread
+    if spread is not None and not (math.isfinite(spread) and spread >= 0):
+        raise DataUnhealthy(f"quote has invalid observed spread: {spread}")
 
 
 def _closed_minutes(a: datetime, b: datetime, interval_min: float) -> float | None:
@@ -139,6 +143,26 @@ def validate_conversion_skew(rate: ConversionRate, *, reference_ts: datetime,
         raise DataUnhealthy(
             f"conversion rate skew {span} exceeds {max_skew_min}min "
             f"({rate.from_ccy}->{rate.to_ccy})")
+
+
+def validate_rate_snapshot(rates: Iterable[ConversionRate], now: datetime,
+                           *, freshness_max_min: float,
+                           max_skew_min: float) -> None:
+    """取り置いた換算レートを使う直前の検査。全脚の鮮度と、今を含めた時刻差を見る。"""
+    now = as_utc(now)
+    times = [now]
+    for rate in rates:
+        for leg in rate.leg_ts:
+            ts = as_utc(leg)
+            if (now - ts > timedelta(minutes=freshness_max_min)
+                    or ts - now > timedelta(minutes=_MAX_FUTURE_MIN)):
+                raise DataUnhealthy(
+                    f"conversion rate leg not fresh: {ts} "
+                    f"({rate.from_ccy}->{rate.to_ccy})")
+            times.append(ts)
+    span = max(times) - min(times)
+    if span > timedelta(minutes=max_skew_min):
+        raise DataUnhealthy(f"conversion rate skew {span} exceeds {max_skew_min}min")
 
 
 def validate_bars(bars: list[Bar], now: datetime, freshness_max_min: float,

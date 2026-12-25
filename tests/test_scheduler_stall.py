@@ -15,6 +15,7 @@ import pytest
 
 from agentic_fx import service as service_mod
 from agentic_fx.core.scheduler import SchedulerProgress
+from agentic_fx.datafeed.outage import EMPTY_REPORT
 from agentic_fx.service import _scheduler_stall_limit_sec, _scheduler_tick_once, _watchdog_check
 from agentic_fx.store.db import connect
 from agentic_fx.store.instance_lock import acquire_instance_lock
@@ -162,7 +163,8 @@ def test_tick_marks_after_fetch_commit_and_each_deferred_stage(tmp_path):
         app.ingest.commit = lambda conn: seen.append("commit")
         app.outage.observe = lambda now, result: None
         app.ingest.prepare = lambda now: (seen.append("prepare"),
-                                          (0, SimpleNamespace()))[1]
+                                          (0, EMPTY_REPORT))[1]
+        app.fill_quotes.prefetch = lambda **kw: seen.append("quotes")
 
         def tick(now):
             app.executor.notifier.send = lambda text: seen.append("send")
@@ -171,8 +173,8 @@ def test_tick_marks_after_fetch_commit_and_each_deferred_stage(tmp_path):
             return [lambda: seen.append("hook")]
         app.scheduler.tick = tick
         _scheduler_tick_once(app)
-        assert seen == ["prepare", "mark", "commit", "mark", "tick", "send", "mark",
-                        "hook", "mark"]
+        assert seen == ["prepare", "mark", "quotes", "mark", "commit", "mark", "tick",
+                        "send", "mark", "hook", "mark"]
     finally:
         app.close()
 

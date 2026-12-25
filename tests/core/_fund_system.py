@@ -18,6 +18,7 @@ from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.store import missions, orders
 from agentic_fx.store.db import GuardedConnection, connect, init_db
 from agentic_fx.store.state import StateStore
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)  # 水曜
 SETTINGS = load_settings(
@@ -122,7 +123,7 @@ class System:
             dd_policy=DDPolicy.LATCH, conn=self.conn, broker=self.broker,
             settings=SETTINGS, state_store=state, activity=activity,
             notifier=Notifier(enabled=False, webhook_url=None), clock=self.clock,
-            quote_fn=lambda p: Quote(p, 1.0999, 1.1001, self.now, "test"),
+            quote_fn=lambda p: Quote(p, 1.0999, 1.1001, self.now, "test", observed_spread=None),
             spec_fn=lambda p: SPEC, rate_fn=self.rates)
         self.sched = Scheduler(
             dd_policy=DDPolicy.LATCH, conn=self.conn, executor=self.executor,
@@ -130,7 +131,7 @@ class System:
             bars_fn=self.bars.get,
             on_trade_mission=lambda reason, **_: SubmitResult.accepted_with(
                 None, checked_at=0.0),
-            on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
+            on_news_cycle=lambda: None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None)
 
     def tick(self, now: datetime) -> None:
         self.now = now

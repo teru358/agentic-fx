@@ -29,6 +29,7 @@ from tests.core.test_paper_dd_record_only import (
 from tests.core.test_paper_dd_residual import FailingRollbackConn, _make_env
 from tests.core.test_scheduler import (
     SETTINGS, WED, Env as _SchedulerEnv, _default_rate_fn)
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 
 def _rate_fn(ccy, account_ccy, now, **_ignored):
@@ -113,12 +114,12 @@ def test_scheduler_requires_the_same_health_instance_as_the_executor(tmp_path):
                   activity=env.sched.activity, bars_fn=lambda p: None,
                   on_trade_mission=lambda: None, on_news_cycle=lambda: None,
                   on_econ_cycle=lambda: None)
-    same = Scheduler(paper_dd_health=env.health, **common)
+    same = Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, paper_dd_health=env.health, **common)
     assert same.paper_dd_health is env.health
     with pytest.raises(ValueError):
-        Scheduler(paper_dd_health=PaperDDHealth(threading.RLock()), **common)
+        Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, paper_dd_health=PaperDDHealth(threading.RLock()), **common)
     with pytest.raises(ValueError):
-        Scheduler(paper_dd_health=None, **common)
+        Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, paper_dd_health=None, **common)
     latch = Env(tmp_path / "latch", dd_policy=DDPolicy.LATCH)
     with pytest.raises(ValueError):
         Scheduler(
@@ -126,7 +127,7 @@ def test_scheduler_requires_the_same_health_instance_as_the_executor(tmp_path):
             dd_policy=DDPolicy.LATCH, state_store=latch.state,
             activity=latch.sched.activity, bars_fn=lambda p: None,
             on_trade_mission=lambda: None, on_news_cycle=lambda: None,
-            on_econ_cycle=lambda: None,
+            fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None,
             paper_dd_health=PaperDDHealth(threading.RLock()))
 
 

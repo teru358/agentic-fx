@@ -193,7 +193,7 @@ def _seed_open_position(conn) -> int:
 def _build_app(tmp_path, *, runner, bars: dict):
     return build_app(
         tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=runner, clock=FixedClock(NOW_TICK),
-        quote_fn=lambda p: Quote(p, 199.99, 200.01, NOW_TICK, "test"),
+        quote_fn=lambda p: Quote(p, 199.99, 200.01, NOW_TICK, "test", observed_spread=None),
         spec_fn=lambda p: InstrumentSpec(p, 0.01, 0.01, 50.0, 0.01,
                                          100_000, "USD", "JPY"),
         bars_fn=lambda p: bars.get(p), embedding_fn=FakeEmbedding())

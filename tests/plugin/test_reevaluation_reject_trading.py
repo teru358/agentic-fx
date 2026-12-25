@@ -42,6 +42,7 @@ from tests.plugin.conftest import SETTINGS
 from tests.plugin.deploy_world import at
 from tests.plugin.test_reevaluation_decision import NAME, Case
 from tests.plugin.test_signal_producer import SOURCE, H, _open_result, _seed_flat
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 ACCEPT = {"decision": "accept", "reject_code": None}
 
@@ -225,7 +226,7 @@ def _scheduler_and_position(case: Case, tmp_path: Path):
         bars_fn=lambda pair: bars.get(pair),
         on_trade_mission=lambda reason, **_: SubmitResult.rejected(
             "shutdown", checked_at=0.0),
-        on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
+        on_news_cycle=lambda: None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None)
     scheduler.tick(LOOP_NOW)                            # 約定を許し始める
     intent = TradeIntent.from_llm_dict(
         {"action": "open", "pair": "USDJPY", "direction": "long", "entry_type": "limit",

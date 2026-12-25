@@ -24,9 +24,13 @@ from agentic_fx.core import (
 from agentic_fx.core import display_time
 from agentic_fx.core.display_time import bar_label
 from agentic_fx.core.app_state_health import AppStateHealth
-from agentic_fx.core.contracts import Bar, ConversionRate, Direction, Horizon, OrderStatus as S
+from agentic_fx.core.contracts import (
+    Bar, ConversionRate, Direction, Horizon, OrderStatus as S, Quote)
+from agentic_fx.datafeed.health import validate_quote, validate_rate_snapshot
 from agentic_fx.core.late_bars import KIND_LIMIT
-from agentic_fx.core.executor import Executor, has_unresolved_unknown, open_risk_and_notional
+from agentic_fx.core.executor import (
+    Executor, has_unresolved_unknown, open_risk_and_notional, order_risk)
+from agentic_fx.core.fill_quotes import ConfiguredSpreadOnly, PrefetchedQuotes
 from agentic_fx.core.econ_window import WindowSettings
 from agentic_fx.core.order_protection import (
     BASIS_BAR, BASIS_DEADLINE, BASIS_QUOTE, REASON_DAY, Close, Expire, Fill)
@@ -60,6 +64,15 @@ _DEADLINE_WAIT = timedelta(minutes=3)
 _LATE_CLOSE = timedelta(minutes=2)
 # service の scheduler thread が次の tick を始めるまでの最短間隔。待機上限の式の T。
 TICK_INTERVAL_SEC = 60
+
+
+@dataclass(frozen=True)
+class _ReservationTotals:
+    """予約の見直しで測った合計・換算レート・取得した時刻。同じ tick の約定の検査が使う。"""
+    total_risk: float
+    rates: Mapping[str, ConversionRate]
+    captured_at: datetime
+    captured_mono: float
 
 
 class SchedulerProgress:
@@ -127,6 +140,7 @@ class Scheduler:
                  on_trade_mission: Callable[..., SubmitResult],
                  on_news_cycle: Callable[[], None],
                  on_econ_cycle: Callable[[], None],
+                 fill_quotes: PrefetchedQuotes | ConfiguredSpreadOnly,
                  on_signal_maintenance: Callable[[datetime], None] | None = None,
                  on_cache_maintenance: Callable[[datetime], None] | None = None,
                  on_improve_tick: Callable[[datetime], None] | None = None,
@@ -165,6 +179,12 @@ class Scheduler:
         self.app_state_health = app_state_health
         self._dirty_txn = False
         self._trip_skipped = False
+        # 指値の約定前の検査の spread の元。渡し忘れや None は構築で落とす
+        if not isinstance(fill_quotes, (PrefetchedQuotes, ConfiguredSpreadOnly)):
+            raise TypeError(f"invalid fill_quotes: {fill_quotes!r}")
+        self.fill_quotes = fill_quotes
+        self._reservation: _ReservationTotals | None = None
+        self._fill_spread_notes: dict[int, str] = {}
         self._fill_guard_unavailable = False
         self._drawdown_fill_hold = False
         self.executor = executor
@@ -353,6 +373,8 @@ class Scheduler:
         # 約定を許すと確かめ終えるまでは、許していない扱いにする。未確定の transaction・閉場・
         # 時計の逆行・途中の失敗で tick を抜けたときも、次に許した時刻から数え直すため。
         fills_open_since, self._fills_open_since = self._fills_open_since, None
+        self._reservation = None
+        self._fill_spread_notes = {}
         # 状態ファイルの観測は何より先に 1 回 (開場・閉場とも)。lock は待たず、
         # 例外も出さないので、これより後の保護の処理を止めない。
         if self.app_state_health is not None:
@@ -1893,7 +1915,15 @@ class Scheduler:
         # を含む) 内でレートを固定する。呼び出しをまたいで使い回さない
         # (毎 tick 新規に作る) — 「予約再検証はその時点の現在レートで行う」
         # という運用方針と一貫させるため。
-        cycle_rate = self.executor.cycle_rate_fn(now)
+        inner_rate = self.executor.cycle_rate_fn(now)
+        rates: dict[str, ConversionRate] = {}
+        captured_at = self.executor.clock.now()
+        captured_mono = self.executor.monotonic_fn()
+
+        def cycle_rate(ccy: str) -> ConversionRate:
+            rates[ccy] = inner_rate(ccy)
+            return rates[ccy]
+
         if not self._hold_pairs_with_unavailable_rate(cycle_rate):
             # 換算できない予約を含む総リスクは測れない。集計・取消に進まず、この tick は
             # 約定させない。予約は残し、期限の規則に従わせる (正本 §6.1)
@@ -1906,6 +1936,8 @@ class Scheduler:
                       and notional / equity <= risk.max_leverage
                       and count <= risk.max_positions)
             if within:
+                self._reservation = _ReservationTotals(
+                    total_risk, rates, captured_at, captured_mono)
                 return ok
             pending = orders.list_by_status(self.conn, S.PENDING_FILL)
             if not pending:
@@ -2292,7 +2324,9 @@ class Scheduler:
              (S.OPEN, {})], now,
             record={**look.progress, **self.protection.limit_fill(fill.bar)})
         self._unsettled_fill = (now, fill.bar.ts + self.protection.width)
-        self.activity.write(Category.TRADE, "limit_filled", f"{row['pair']} @{fill.price}",
+        note = self._fill_spread_notes.get(row["id"])
+        self.activity.write(Category.TRADE, "limit_filled",
+                            f"{row['pair']} @{fill.price}" + (f" ({note})" if note else ""),
                             ref_id=str(row["id"]))
         if not self._protect(filled, now):
             # 口座の値を信用できなくなったので、次に許した tick から数え直す
@@ -2342,25 +2376,109 @@ class Scheduler:
         if accounting.is_stale(filled_at, now):
             return ["fill bar too old"]
         spec = self.executor.spec_fn(row["pair"])
+        rule = risk.pair_rules.get(row["pair"])
+        # 再生は設定値だけで検査する。本番は気配が無ければ設定値へ落とさず見送る
+        live = isinstance(self.fill_quotes, PrefetchedQuotes)
+        quote = self._fill_quote(row["pair"]) if live else None
+        if live and quote is None:
+            return ["quote unavailable"]
+        spread, source = sizing.effective_spread(quote, rule, spec)
+
+        def noted(reason: str) -> str:
+            return sizing.with_spread(reason, spread, source, spec)
+
         reasons = risk_gate.entry_reasons(
             pair=row["pair"], direction=Direction(row["direction"]), entry=price,
-            sl=row["stop_loss"], tp=row["take_profit"], spec=spec, risk=risk)
+            sl=row["stop_loss"], tp=row["take_profit"], spec=spec, risk=risk,
+            spread=spread)
         if reasons:
-            return reasons
+            return [noted(r) if r.startswith("rr ") else r for r in reasons]
         account = accounting.current_account(self.conn, now)
         if account is None:
             return ["no fresh account snapshot"]
+        if live:
+            reservation = self._usable_reservation()
+            if reservation is None or spec.quote_currency not in reservation.rates:
+                return ["reservation rates unavailable or stale"]
+            rate = reservation.rates[spec.quote_currency]
+        else:
+            rate = self.executor.cycle_rate_fn(now)(spec.quote_currency)
         if sizing.exceeds_trade_risk(
                 quantity=row["quantity"], equity=account[0], entry_price=price,
                 stop_loss=row["stop_loss"], horizon=horizon, pair=row["pair"], spec=spec,
                 risk=risk, account_currency=self.settings.account_currency,
-                quote_to_account=self.executor.cycle_rate_fn(now)(spec.quote_currency)):
-            return ["per trade risk exceeds limit"]
+                quote_to_account=rate, spread=spread):
+            return [noted("per trade risk exceeds limit")]
+        if source == sizing.SPREAD_MEASURED:
+            # 予約の見直しは設定値で数えているので、この予約の分を約定候補の分に差し替える
+            reserved = order_risk(
+                row, entry=row["requested_price"] or 0.0,
+                spread=rule.assumed_spread_pips * spec.pip_size, spec=spec,
+                risk=risk, rate_value=rate.value)
+            candidate = order_risk(row, entry=price, spread=spread, spec=spec,
+                                   risk=risk, rate_value=rate.value)
+            total = reservation.total_risk - reserved + candidate
+            cap = account[0] * risk.max_total_risk_pct / 100
+            if not total <= cap:
+                return [noted(f"total risk {total:.0f} > cap {cap:.0f}")]
+        if live:
+            self._fill_spread_notes[row["id"]] = sizing.spread_text(spread, source, spec)
         return []
+
+    def _fill_quote(self, pair: str) -> Quote | None:
+        """先取りした気配。無い・古い・壊れているときは None。"""
+        got = self.fill_quotes.get(pair)
+        if got is None:
+            return None
+        quote, captured_at, captured_mono = got
+        try:
+            now = self.executor.clock.now()
+            validate_quote(quote, now, self.settings.datafeed.freshness_max_min)
+        except Exception as e:  # noqa: BLE001 — 検査できない気配は使わない
+            _log.warning("fill quote unusable for %s: %s", pair, safe_error_text(e))
+            return None
+        if quote.symbol != pair:
+            _log.warning("fill quote unusable for %s: symbol %s", pair, quote.symbol)
+            return None
+        if not self._still_current(now, captured_at, captured_mono):
+            _log.warning("fill quote for %s is past the age limit", pair)
+            return None
+        return quote
+
+    def _still_current(self, now: datetime, captured_at: datetime,
+                       captured_mono: float) -> bool:
+        """取得からの経過が上限内か。壁時計は戻り得るので単調時計でも測り、
+        壁時計が取得時より前を指すときも使わない。"""
+        limit = self.settings.worker.snapshot_max_age_sec
+        wall = (now - captured_at).total_seconds()
+        return (0 <= wall <= limit
+                and self.executor.monotonic_fn() - captured_mono <= limit)
+
+    def _usable_reservation(self) -> _ReservationTotals | None:
+        """予約の見直しの値がまだ使えるか。外れていても取り直さない。"""
+        reservation = self._reservation
+        if reservation is None:
+            return None
+        now = self.executor.clock.now()
+        if not self._still_current(now, reservation.captured_at,
+                                   reservation.captured_mono):
+            _log.warning("reservation rates are past the age limit")
+            return None
+        try:
+            validate_rate_snapshot(
+                reservation.rates.values(), now,
+                freshness_max_min=self.settings.datafeed.freshness_max_min,
+                max_skew_min=self.settings.datafeed.conversion_skew_max_min)
+        except Exception as e:  # noqa: BLE001 — 検査できないレートは使わない
+            _log.warning("reservation rates unusable: %s", safe_error_text(e))
+            return None
+        return reservation
 
     def _note_fill_skip(self, row: dict, reason: str) -> None:
         """(注文, 理由) ごとに 1 回だけ記録する。数字つきの理由は数字を除いて数える。"""
-        rule = next((prefix for prefix in ("sl distance", "rr ")
+        rule = next((prefix for prefix in (
+                         "sl distance", "rr ", "per trade risk exceeds limit",
+                         "total risk ")
                      if reason.startswith(prefix)), reason)
         key = (row["id"], rule)
         if key not in self._fill_skip_notices:

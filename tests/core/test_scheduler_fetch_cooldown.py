@@ -16,6 +16,7 @@ from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.store import fetch_attempts
 
 from tests.core.test_scheduler import SETTINGS, WED, Env
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 
 def _restart(env: Env) -> Scheduler:
@@ -25,7 +26,7 @@ def _restart(env: Env) -> Scheduler:
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: env.bars.get(p),
         on_trade_mission=env._trade, on_news_cycle=env._news,
-        on_econ_cycle=env._econ)
+        fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=env._econ)
 
 
 def _activity(env: Env) -> str:

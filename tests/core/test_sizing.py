@@ -5,7 +5,8 @@ import pytest
 
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import ConversionRate, Horizon, InstrumentSpec
-from agentic_fx.core.sizing import SizeResult, SizingError, compute_size
+from agentic_fx.core.sizing import (
+    SizeResult, SizingError, compute_size as _compute_size, effective_spread)
 
 RISK = load_settings(
     Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example").risk
@@ -15,6 +16,15 @@ NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 SPEC = InstrumentSpec(symbol="USDJPY", pip_size=0.01, min_lot=0.01,
                       max_lot=50.0, lot_step=0.01, contract_size=100_000,
                       base_currency="USD", quote_currency="JPY")
+
+def compute_size(**kwargs):
+    """spread を指定しない検査は、設定値の spread で呼ぶ。"""
+    spec = kwargs.get("spec")
+    if "spread" not in kwargs:
+        kwargs["spread"] = 0.0 if spec is None else effective_spread(
+            None, kwargs["risk"].pair_rules.get(kwargs.get("pair")), spec)[0]
+    return _compute_size(**kwargs)
+
 
 # USDJPY のクォート通貨 (JPY) は口座通貨 (JPY) と同じなので恒等変換。
 IDENTITY_JPY = ConversionRate(1.0, "JPY", "JPY", (NOW,))

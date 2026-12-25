@@ -26,6 +26,7 @@ from agentic_fx.store import ohlcv
 from agentic_fx.store.db import connect, init_db
 
 from tests.backtest.factories import SETTINGS
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 WED = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)  # 水曜 12:00 UTC (市場オープン)
 
@@ -847,7 +848,7 @@ def test_bar_freshness_boundary_exact_fresh_and_one_second_stale():
                           state_store=state, activity=_NullActivity(),
                           bars_fn=lambda pair: bar,
                           on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
-                          on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
+                          on_news_cycle=lambda: None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None,
                           bar_freshness=timedelta(minutes=6))
     assert scheduler._latest_bar_only("USDJPY", bar_ts, now, 1) == [bar]
 
@@ -855,7 +856,7 @@ def test_bar_freshness_boundary_exact_fresh_and_one_second_stale():
                            state_store=state, activity=_NullActivity(),
                            bars_fn=lambda pair: bar,
                            on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
-                           on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
+                           on_news_cycle=lambda: None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None,
                            bar_freshness=timedelta(minutes=6))
     now_stale = bar_ts + timedelta(minutes=6, seconds=1)
     assert scheduler2._latest_bar_only("USDJPY", bar_ts, now_stale, 1) == []
@@ -910,7 +911,7 @@ def test_evaluate_positions_uses_self_bar_freshness_not_module_constant():
                           state_store=state, activity=_NullActivity(),
                           bars_fn=lambda pair: bar,
                           on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
-                          on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
+                          on_news_cycle=lambda: None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None,
                           bar_freshness=timedelta(minutes=6))
     _, unrealized, stale = scheduler._evaluate_positions(now)
     assert stale is False

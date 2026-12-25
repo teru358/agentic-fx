@@ -26,7 +26,7 @@ def app(tmp_path):
     built = build_app(
         tmp_path, settings=load_settings(Path(tmp_path) / "config" / "settings.yaml"),
         runner=FakeRunner([]), clock=FixedClock(NOW_TICK),
-        quote_fn=lambda p: Quote(p, 148.49, 148.51, NOW_TICK, "test"),
+        quote_fn=lambda p: Quote(p, 148.49, 148.51, NOW_TICK, "test", observed_spread=None),
         spec_fn=lambda p: InstrumentSpec(p, 0.01, 0.01, 50.0, 0.01, 100_000, "USD", "JPY"),
         bars_fn=lambda p: None, embedding_fn=FakeEmbedding())
     built.outage.observe(built.clock.now(), EMPTY_REPORT)
@@ -96,3 +96,9 @@ def test_the_unlocked_gate_follows_the_data_state_and_the_state_file(app):
     scheduler.app_state_health._value = "missing"
     with app.core_lock:
         assert scheduler.unlocked_state_fn() == scheduler.state_fn() != "ready"
+
+
+def test_the_quote_prefetch_reads_the_pending_list_on_its_own_connection(app):
+    with watch_core_conn(app) as outside_lock:
+        app.fill_quotes.prefetch()
+    assert outside_lock == []

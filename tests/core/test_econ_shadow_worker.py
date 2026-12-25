@@ -927,7 +927,9 @@ SPREAD_TS = datetime(2026, 11, 4, 12, 30, tzinfo=UTC)
 
 
 def _quote(bid=150.000, ask=150.020):
-    return Quote("USDJPY", bid, ask, SPREAD_TS, "mt5")
+    # 実測の spread は MT5 の源と同じ決め方にする
+    return Quote("USDJPY", bid, ask, SPREAD_TS, "mt5",
+                 observed_spread=ask - bid if ask > bid else None)
 
 
 def test_a_spread_candidate_is_recorded_before_matured_slices(world):

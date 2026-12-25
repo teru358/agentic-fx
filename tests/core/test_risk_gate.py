@@ -16,7 +16,7 @@ NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)  # 水曜
 SPEC = InstrumentSpec(symbol="USDJPY", pip_size=0.01, min_lot=0.01,
                       max_lot=50.0, lot_step=0.01, contract_size=100_000,
                       base_currency="USD", quote_currency="JPY")
-QUOTE = Quote(symbol="USDJPY", bid=148.49, ask=148.51, ts=NOW, source="test")
+QUOTE = Quote(symbol="USDJPY", bid=148.49, ask=148.51, ts=NOW, source="test", observed_spread=None)
 # USDJPY: quote_currency=JPY (口座通貨と同一 → 恒等) / base_currency=USD
 # (口座通貨へ換算が要る。保守側の USDJPY ask を使う — 実運用と同じ規約)
 IDENTITY_JPY = ConversionRate(1.0, "JPY", "JPY", (NOW,))
@@ -109,7 +109,7 @@ def test_capital_protection_does_not_depend_on_the_winter_rollover(equity, latch
     results = []
     for now in (datetime(2026, 11, 4, 21, 30, tzinfo=timezone.utc),
                 datetime(2026, 11, 4, 22, 30, tzinfo=timezone.utc)):
-        quote = Quote(symbol="USDJPY", bid=148.49, ask=148.51, ts=now, source="test")
+        quote = Quote(symbol="USDJPY", bid=148.49, ask=148.51, ts=now, source="test", observed_spread=None)
         r = evaluate(_intent(), _ctx(now=now, quote=quote, equity=equity,
                                      kill_switch_latched=latched), RISK)
         results.append((r.accepted, r.reasons))
@@ -159,7 +159,7 @@ def test_notional_uses_base_to_account_not_entry_price():
 
 def test_friday_swing_cutoff():
     fri = datetime(2026, 7, 24, 19, 0, tzinfo=timezone.utc)
-    q = Quote("USDJPY", 148.49, 148.51, fri, "test")
+    q = Quote("USDJPY", 148.49, 148.51, fri, "test", observed_spread=None)
     r = evaluate(_intent(horizon="swing"),
                  _ctx(now=fri, quote=q), RISK)
     assert any("friday" in x for x in r.reasons)
@@ -184,13 +184,13 @@ def test_nan_context_fail_closed():
 
 
 def test_nan_quote_fail_closed():
-    bad = Quote("USDJPY", float("nan"), 148.51, NOW, "test")
+    bad = Quote("USDJPY", float("nan"), 148.51, NOW, "test", observed_spread=None)
     r = evaluate(_intent(), _ctx(quote=bad), RISK)
     assert not r.accepted and any("invalid context" in x for x in r.reasons)
 
 
 def test_quote_symbol_mismatch_fail_closed():
-    other = Quote("EURUSD", 1.10, 1.1002, NOW, "test")
+    other = Quote("EURUSD", 1.10, 1.1002, NOW, "test", observed_spread=None)
     r = evaluate(_intent(), _ctx(quote=other), RISK)
     assert not r.accepted and any("symbol" in x for x in r.reasons)
 
@@ -395,7 +395,7 @@ def test_eurusd_intent_accepted_with_conversion_layer():
     # もって「クォート通貨 ≠ 口座通貨は fail closed」の暫定措置は解除される。
     # EURUSD (quote=USD, base=EUR, 口座=JPY) は quote_to_account/
     # base_to_account が供給されれば通常どおり受理される。
-    eur_quote = Quote("EURUSD", 1.0999, 1.1001, NOW, "test")
+    eur_quote = Quote("EURUSD", 1.0999, 1.1001, NOW, "test", observed_spread=None)
     quote_to_account = ConversionRate(163.665, "USD", "JPY", (NOW,))
     base_to_account = ConversionRate(1.1001 * 163.665, "EUR", "JPY", (NOW,))
     eur_intent = _intent(pair="EURUSD", limit_price=1.1000, stop_loss=1.0960,
@@ -410,7 +410,7 @@ def test_eurusd_intent_accepted_with_conversion_layer():
 def test_eurusd_rate_currency_mismatch_rejected():
     # base/quote 取り違えの構造的検出 (D-I2): quote_to_account に
     # spec.quote_currency (USD) ではない通貨のレートを渡すと却下される。
-    eur_quote = Quote("EURUSD", 1.0999, 1.1001, NOW, "test")
+    eur_quote = Quote("EURUSD", 1.0999, 1.1001, NOW, "test", observed_spread=None)
     wrong_rate = ConversionRate(163.665, "GBP", "JPY", (NOW,))  # USD のはず
     base_to_account = ConversionRate(1.1001 * 163.665, "EUR", "JPY", (NOW,))
     eur_intent = _intent(pair="EURUSD", limit_price=1.1000, stop_loss=1.0960,
