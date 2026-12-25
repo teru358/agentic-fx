@@ -1,15 +1,15 @@
 ---
 id: escape-probe-manual-measurement
 title: 改善 agent の檻からの脱出可否を人手で実測する
-status: 裁定待ち
+status: 見送り
 priority: 中
 opened: 2026-10-04
-closed: null
+closed: 2026-12-25
 related: [sandbox-escape-via-user-daemons-unmeasured]
 ---
 # [escape-probe-manual-measurement] 改善 agent の檻からの脱出可否を人手で実測する
 
-**状態**: 裁定待ち / **優先**: 中
+**状態**: 見送り / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -28,3 +28,4 @@ related: [sandbox-escape-via-user-daemons-unmeasured]
 ## 経緯
 
 - 2026-10-04: 起票。
+- 2026-12-25: 見送り理由 — 手動の測定は行わない。塞いだことは実 kernel の自動 test (tests/core/test_seccomp_cli_kernel.py・test_improve_canary.py) が確かめ、未知の環境では同じ検査に通らないと改善が始まらない

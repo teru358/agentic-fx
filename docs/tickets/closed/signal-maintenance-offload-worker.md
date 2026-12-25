@@ -1,15 +1,15 @@
 ---
 id: signal-maintenance-offload-worker
 title: signal maintenance を tick から別 worker へ切り出す
-status: 設計待ち
+status: 見送り
 priority: 低
 opened: 2026-10-16
-closed: null
+closed: 2026-12-25
 related: [live-signal-eval-blocks-protection-tick, deployed-plugin-has-no-disable-or-rollback]
 ---
 # [signal-maintenance-offload-worker] signal maintenance を tick から別 worker へ切り出す
 
-**状態**: 設計待ち / **優先**: 低
+**状態**: 見送り / **優先**: 低 / **種別**: 機能
 
 ## 現象
 
@@ -28,3 +28,4 @@ plugin deploy ops 設計 (2026-10-16) で signal maintenance (reclaim / expire /
 ## 経緯
 
 - 2026-10-16: 起票。
+- 2026-12-25: 見送り理由 — 実害の実測が無い。tick の遅れを観測したら起票し直す
