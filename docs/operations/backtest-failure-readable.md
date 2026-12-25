@@ -40,7 +40,7 @@ agent に返るのは下表の固定文言だけ (`src/agentic_fx/loops/improve_
 
 | 内部 code (技術ログ) | activity `result` | agent が受ける `error` | agent への hint の趣旨 |
 |---|---|---|---|
-| `cpu_limit` | `cpu_limit` | `worker_cpu_limit` | 1 回の評価が重い。依存・計算の削減、または人間への報告 |
+| `cpu_limit` | `cpu_limit` | `worker_cpu_limit` | 1 回の評価が重いか、足が多く再生の合計が上限に達した。依存・計算の削減、より粗い timeframe、または人間への報告 |
 | `timeout` | `timeout` | `worker_timeout` | 計算を減らす、または人間への報告 |
 | `crashed` | `crashed` | `worker_crashed` | 原因を推測せず人間へ報告 |
 | `plugin_error` | `plugin_error` | `backtest_failed` | 候補を確認・修正、繰り返すなら人間へ報告 |
@@ -89,8 +89,8 @@ live では起動前の `backtest_failed` に当たるものも `plugin_error` �
 
 - 呼び出し 2,000 回ごとに worker を作り直す。`plugin.sandbox_session_cpu_sec` (既定 60 秒) は worker 1 つごとに掛かるので、既定では 1 回あたり平均 30 ms まで使える。plugin がモジュールの変数に貯めた状態は作り直しで消える。
 - 再生 1 本の全 worker の合計にも 600 秒の上限がある (固定値、設定では変えられない)。残りが worker 1 つの上限より少なければ、残りがその worker の上限になる。CPU を取れなかった worker は、掛けた上限を使い切ったものと数える。
-- 合計を使い切ったために次の worker を起こさなかった場合も `result=cpu_limit` で、このとき `signal=null` / `returncode=0` (最後の worker は正常に閉じている)。上の 3 条件は worker を OS が止めた場合のもの。
-- 前の worker を回収できなければ次を起こさず `crashed` にする。作り直しの時点で、前の worker が自分で終わっていた、または終了コードが 0 でなければ、同じく次を起こさず失敗にする (分類は上の表のとおりで、当てはまらなければ `crashed`)。再生の終わりの close では判定しない。
+- 残りが 5 秒 (起動に要る分) を下回ったら、次の worker を起こさない。この場合も `result=cpu_limit` で、このとき `signal=null` / `returncode=0` (最後の worker は正常に閉じている)。上の 3 条件は worker を OS が止めた場合のもの。
+- 前の worker を回収できなければ次を起こさず `crashed` にする。作り直しの時点で、前の worker が自分で終わっていた、または終了コードが 0 でなければ、同じく次を起こさず失敗にする (分類は上の表のとおりで、当てはまらなければ `crashed`)。閉じる応答か終了の待ちが時間切れになり親が kill しただけなら失敗にせず、技術ログに `timed out while closing` を残して続ける。再生の終わりの close では判定しない。
 
 ## 4. `cpu_source=parent_wait4` と旧い行の比較禁止
 
@@ -124,7 +124,7 @@ live の signal 計算は maintenance tick ごとに新しい worker で行う�
 
 (b) を選ぶ前の判断材料:
 
-- 上限は**worker 1 つ (呼び出し 2,000 回分) の累積 CPU** で、1 回の評価の上限ではない。足が細かい・期間が長いことだけでは届かず、1 回の評価が重い (依存が多い・計算が重い) と届く。
+- 上限は**worker 1 つ (呼び出し 2,000 回分) の累積 CPU** で、1 回の評価の上限ではない。1 回の評価が重い (依存が多い・計算が重い) と届く。足が細かい・期間が長いことで先に届くのは、次の合計の上限のほう。
 - **上げても解決しない場合がある**: 再生 1 本の合計 600 秒は変わらない。`workers` が多く `cpu_sec` が 600 付近なら、(a) か (c) を選ぶ。上げるほど暴走の検出も遅れる。
 - 1 回の呼び出しの wall 上限 (`sandbox_timeout_sec`、既定 10 秒) は (b) では変わらない。`timeout` が出るなら (b) は効かない。
 
