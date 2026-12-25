@@ -1,7 +1,6 @@
 """build_app の配線: 掃除の基準と、時計の見張りが status・通知・保護に出る形。"""
 from datetime import timedelta
 
-from agentic_fx.core import clock_sync
 from agentic_fx.ops.client import format_status
 from agentic_fx.ops.contracts import ShellCaller
 from agentic_fx.store import ohlcv
@@ -41,7 +40,6 @@ def test_the_maintenance_hook_counts_retention_from_the_tick_time(tmp_path):
 
 def test_unconfirmed_clock_reaches_status_and_notifies_after_the_lock_only(tmp_path, monkeypatch):
     mono = [0.0]
-    monkeypatch.setattr(clock_sync.time, "monotonic", lambda: mono[0])
     sent: list[str] = []
     app = _build(tmp_path)
     try:
