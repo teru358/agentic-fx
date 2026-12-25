@@ -1326,3 +1326,80 @@ def test_cli_runner_sigkill_reaches_grandchildren_that_ignore_sigterm(tmp_path):
                 os.killpg(seen_pgid["pgid"], signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def test_cli_error_reason_is_single_line_and_masked():
+    from agentic_fx.runners import cli_runner as CR
+
+    canary = "SECRET" + "123"
+    reason = CR._cli_error_reason(
+        "cli error: ", f"first\nsecond\x07 APIKEY={canary}", "")
+    assert reason == "cli error: first second APIKEY=***"
+
+
+def test_cli_error_reason_masks_before_cutting():
+    """切った後に伏せると port が落ちて host 名が残る。"""
+    from agentic_fx.runners import cli_runner as CR
+
+    host = "bridge" + ".internal.example"
+    for pad in range(440, 500):
+        reason = CR._cli_error_reason(
+            "cli error: ", "x" * pad + f" {host}:8812 tail", "")
+        assert "bridge" not in reason, pad
+        assert len(reason) <= CR._MAX_REASON_CHARS
+
+
+@pytest.mark.parametrize("stderr_text, stderr_end", [
+    ("y" * 2000 + "\nthe end\n", "| the end"),
+    ("short end\n", "| short end"),
+])
+def test_cli_error_reason_keeps_the_stderr_end_within_the_cap(stderr_text, stderr_end):
+    from agentic_fx.runners import cli_runner as CR
+
+    reason = CR._cli_error_reason("cli error: ", "m" * 2000, stderr_text)
+    assert reason.startswith("cli error: mmm")
+    assert reason.endswith(stderr_end)
+    assert len(reason) == CR._MAX_REASON_CHARS
+    assert "truncated" not in reason
+
+
+def test_cli_error_reason_gives_the_message_the_room_stderr_does_not_need():
+    from agentic_fx.runners import cli_runner as CR
+
+    message = "m" * 400
+    assert CR._cli_error_reason("cli error: ", message, "end") == (
+        f"cli error: {message} | end")
+
+
+def test_cli_runner_base_does_not_read_a_reason_from_stdout(tmp_path):
+    script = ("import sys\n"
+              "print('{\"type\":\"turn.failed\",\"error\":{\"message\":\"x\"}}')\n"
+              "sys.stderr.write('boom\\n')\n"
+              "sys.exit(1)\n")
+    result = _new_runner(script, tmp_path).run(_mission())
+    assert result.reason == "HTTP-like CLI exit rc=1: boom"
+
+
+def test_cli_error_reason_strips_control_chars_from_stderr():
+    from agentic_fx.runners import cli_runner as CR
+
+    assert CR._cli_error_reason("cli error: ", "m", "\x1b[31mred\tline\n") == (
+        "cli error: m | [31mred line")
+
+
+@pytest.mark.parametrize("exit_code", [1, 0])
+def test_cli_stdout_message_does_not_change_the_failure_class(tmp_path, exit_code):
+    """失敗の分類は stderr だけで決める。"""
+    message = "usage limit, try again at noon, 401 Unauthorized"
+    script = ("import sys\n"
+              f"print({message!r})\n"
+              "sys.stderr.write('plain line\\n')\n"
+              f"sys.exit({exit_code})\n")
+    runner = _new_runner(script, tmp_path)
+    runner._extract_failure_message = lambda lines: message
+    runner._extract_output = lambda lines, workdir: None
+    result = runner.run(_mission())
+    assert result.status == "failed"
+    assert message in result.reason
+    assert result.failure_class is None
+    assert result.stderr_fatal is None

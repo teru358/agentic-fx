@@ -302,3 +302,84 @@ def test_codex_refuses_to_start_without_mcp_spool(tmp_path):
     with pytest.raises(RuntimeError, match="MCP spool"):
         runner.run(_mission())
     assert not (workdir / "output.txt").exists()
+
+
+def test_codex_nonzero_exit_reason_carries_the_stdout_error(tmp_path, monkeypatch):
+    runner, workdir, _ = _runner(tmp_path)
+    result = _run_with_fake_env(runner, _mission(), "turn_failed_exit", monkeypatch)
+    assert result.status == "failed"
+    assert result.reason == ("cli error: workspace routing discovery failed"
+                             " | codex: stderr line")
+    assert result.failure_class is None
+
+
+def test_codex_missing_output_reason_carries_the_stdout_error(tmp_path, monkeypatch):
+    """先頭の句は読む側が前方一致で分類するので残す。"""
+    runner, workdir, _ = _runner(tmp_path)
+    result = _run_with_fake_env(
+        runner, _mission(), "turn_failed_no_output", monkeypatch)
+    assert result.status == "failed"
+    assert result.reason == ("no output recovered from cli; cli error: "
+                             "workspace routing discovery failed | codex: stderr line")
+
+
+def test_codex_turn_failed_with_recovered_output_is_completed(tmp_path, monkeypatch):
+    runner, workdir, _ = _runner(tmp_path)
+    result = _run_with_fake_env(
+        runner, _mission(), "turn_failed_then_output", monkeypatch)
+    assert result.status == "completed"
+    assert result.output == {"answer": 4}
+    assert result.reason is None
+
+
+def test_codex_reason_without_stdout_error_is_unchanged(tmp_path, monkeypatch):
+    runner, workdir, _ = _runner(tmp_path)
+    result = _run_with_fake_env(runner, _mission(), "nonzero_exit", monkeypatch)
+    assert result.reason == "HTTP-like CLI exit rc=1: codex: fatal error"
+
+
+def _turn_failed(message):
+    return json.dumps({"type": "turn.failed", "error": {"message": message}})
+
+
+def _error(message):
+    return json.dumps({"type": "error", "message": message})
+
+
+@pytest.mark.parametrize("lines, expected", [
+    ([], None),
+    ([_turn_failed("old"), _turn_failed("new")], "new"),
+    ([_turn_failed("turn"), _error("later error")], "turn"),
+    ([_error("old"), _error("new")], "new"),
+    ([_error("only")], "only"),
+    ([json.dumps({"type": "item.completed", "message": "not an error"})], None),
+])
+def test_codex_failure_message_prefers_the_last_turn_failed(tmp_path, lines, expected):
+    runner, _, _ = _runner(tmp_path)
+    assert runner._extract_failure_message(lines) == expected
+
+
+@pytest.mark.parametrize("broken", [
+    "not json",
+    "",
+    '{"type":"turn.failed","error":{"message":"cut of',
+    "[1, 2]",
+    '"turn.failed"',
+    "null",
+    "7",
+    "[" * 100_000,
+    '{"type":"turn.failed"}',
+    '{"type":"turn.failed","error":"text"}',
+    '{"type":"turn.failed","error":null}',
+    '{"type":"turn.failed","error":["x"]}',
+    '{"type":"turn.failed","error":{"message":null}}',
+    '{"type":"turn.failed","error":{"message":{"a":1}}}',
+    '{"type":"turn.failed","error":{"message":"  "}}',
+    '{"type":"error","message":7}',
+    '{"type":"error","message":""}',
+])
+def test_codex_failure_message_skips_unusable_lines(tmp_path, broken):
+    runner, _, _ = _runner(tmp_path)
+    assert runner._extract_failure_message([broken]) is None
+    assert runner._extract_failure_message([_turn_failed("real"), broken]) == "real"
+    assert runner._extract_failure_message([_error("real"), broken]) == "real"
