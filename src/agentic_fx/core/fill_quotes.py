@@ -48,8 +48,7 @@ class PrefetchedQuotes:
         `skip_pairs` は同じ tick の足の取得に失敗した pair。例外は外へ出さない
         (保護の処理を止めない)。前の tick の気配は残さない。"""
         self._quotes = {}
-        # 閉場中は約定の判定が無く、気配も古いので取らない
-        if skip_all or not market_hours.is_market_open(self._clock.now()):
+        if skip_all:
             return
         try:
             pairs = sorted({row["pair"] for row in orders.list_by_status(
@@ -57,6 +56,10 @@ class PrefetchedQuotes:
         except Exception as e:  # noqa: BLE001
             _log.warning("pending list unreadable for quote prefetch: %s",
                          safe_error_text(e))
+            return
+        # 閉場中は約定の判定が無く、気配も古いので取らない。待つ指値が無ければ
+        # 時計も読まない (tick の時刻は 1 回だけ読む)
+        if not pairs or not market_hours.is_market_open(self._clock.now()):
             return
         check = self._deadline_factory()
         quotes: dict[str, tuple[Quote, datetime, float]] = {}
