@@ -520,10 +520,9 @@ class WorkerRunner(AgentRunner):
                         return
                     continue
 
-                # FC-1 対応: concurrent.futures.ThreadPoolExecutor は使わない
-                # (atexit ハンドラがワーカースレッドの終了を待つため、
-                # リークしたまま残ると sys.exit()/非ゼロ終了そのものを
-                # 無期限にブロックする — レビュー FC-1、実測で再現確認済み)。
+                # concurrent.futures.ThreadPoolExecutor は使わない (atexit
+                # ハンドラがワーカースレッドの終了を待つため、リークしたまま
+                # 残ると sys.exit()/非ゼロ終了そのものを無期限にブロックする)。
                 # 呼び出しごとに使い捨ての daemon スレッドを spawn し、結果は
                 # その RPC の object で受け取る (前の RPC と混ざらない)。
                 def _rpc_worker(name=frame["name"], args=frame["args"],
@@ -573,8 +572,7 @@ class WorkerRunner(AgentRunner):
                         _log.error("RAG RPC leaked past rpc_timeout_sec=%s "
                                    "(name=%s) — this thread will never be "
                                    "reclaimed but will not block process exit "
-                                   "(daemon thread — 設計書 §4.3 codex I3-1, "
-                                   "レビュー FC-1)",
+                                   "(daemon thread)",
                                    rpc_timeout_sec, frame["name"])
                     else:
                         _log.error("rpc abandoned past rpc_timeout_sec=%s (name=%s)",
@@ -828,16 +826,9 @@ class WorkerRunner(AgentRunner):
                     # SIGTERM → 猶予 → SIGKILL (別の相対期限) は使わない
                     finish_cleanup(cleanup_state["trigger"] or stop_or(MC.TRIGGER_WORKER_EXIT))
                 reader.join(timeout=READER_JOIN_SEC)
-                # IM-7 対応: dispatcher は `with stdin_lock: write_frame(proc.stdin,
-                # ...)` を実行し得る (tool_rpc_result 応答の送出中)。ここで
-                # stdin_lock の外から proc.stdin.close() すると、dispatcher が
-                # まさに書込中の瞬間と競合し得る (設計書 §4.3「writer は
-                # 2 時点で排他」違反 — レビュー IM-7)。dispatcher を先に join
-                # する (dispatcher 自身は RPC 種別に応じた timeout 付きの
-                # `result_queue.get()` で必ず打ち切られるため — FC-1 対応の
-                # daemon スレッドがリークしても、dispatcher 自体は有限時間で
-                # `dispatch_queue.get()` に戻り、None sentinel を見て return
-                # する — 有界待ち)。
+                # dispatcher は stdin_lock を取って tool_rpc_result を書き得るので、
+                # 先に join してから stdin を閉じる (lock の外で閉じると書込みと競合する)。
+                # dispatcher の待ちは RPC の時間切れか放棄で必ず打ち切られるので、join も有界。
                 dispatcher_timeout_sec = max(
                     [w.rpc_timeout_sec, *self._rpc_timeout_sec_by_kind.values()])
                 dispatcher.join(timeout=dispatcher_timeout_sec + DISPATCHER_JOIN_MARGIN_SEC)

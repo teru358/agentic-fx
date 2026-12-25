@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from agentic_fx.backtest.runner import run_replay
+from agentic_fx.backtest.runner import ReplayAbandoned, run_replay
 
 from tests.backtest.factories import WED, SETTINGS, _conn, DATASET_1M
 from tests.backtest.test_runner import _seed_history
@@ -47,4 +47,22 @@ def test_no_state_dir_remains_when_the_replay_raises(tmp_path, tmp_root):
 
     with pytest.raises(RuntimeError, match="boom"):
         _replay(hist, source)
+    assert list(tmp_root.iterdir()) == []
+
+
+def test_no_state_dir_remains_when_the_replay_is_abandoned(tmp_path, tmp_root):
+    hist = _conn(tmp_path)
+    _seed_history(hist)
+    seen = []
+
+    def should_stop():
+        seen.append(len(list(tmp_root.iterdir())))
+        return len(seen) > 3
+
+    with pytest.raises(ReplayAbandoned):
+        run_replay(SETTINGS, symbol="USDJPY", dataset=DATASET_1M, start=WED,
+                   end=WED + timedelta(hours=2), intent_source=lambda bar: None,
+                   eval_timeframe="1h", history_conn=hist,
+                   should_stop=should_stop)
+    assert seen[0] == 1
     assert list(tmp_root.iterdir()) == []

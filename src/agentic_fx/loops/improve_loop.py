@@ -1570,7 +1570,7 @@ class ImproveLoop:
         書かない。書き込みの失敗は本来の結果を変えない。"""
         if outcome is None or intent_source is None:
             return
-        if outcome == "backtest_failed" and not getattr(
+        if outcome in ("backtest_failed", "abandoned") and not getattr(
                 intent_source, "evaluation_started", False):
             return
 

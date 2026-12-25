@@ -285,6 +285,18 @@ def _real_env(tmp_path, monkeypatch, *, rpc_timeout, hold=True):
                            tmp_root=tmp_root)
 
 
+def _start_clock_after_first_evaluation(env, monkeypatch, rpc_timeout):
+    """時間切れの待ちだけを、worker が 1 回評価した後から数え始める。"""
+    real_wait = RpcCall.wait
+
+    def wait(call, timeout=None):
+        if timeout == rpc_timeout:
+            assert env.live.wait(_WAIT)
+        return real_wait(call, timeout)
+
+    monkeypatch.setattr(rpc_mod.RpcCall, "wait", wait)
+
+
 def _assert_nothing_left(env):
     assert env.seen["call"].abandoned
     assert env.ctx.rpc_slot.current() is None
@@ -306,7 +318,8 @@ def _assert_nothing_left(env):
 
 def test_rpc_timeout_stops_the_real_worker_and_leaves_nothing(
         tmp_path, monkeypatch):
-    env = _real_env(tmp_path, monkeypatch, rpc_timeout=8.0)
+    env = _real_env(tmp_path, monkeypatch, rpc_timeout=0.01)
+    _start_clock_after_first_evaluation(env, monkeypatch, 0.01)
     responses = []
 
     def body(child_in, child_out):
@@ -350,12 +363,20 @@ def test_mission_end_stops_the_real_worker_before_returning(
     thread, failures = _fake_mission_child(monkeypatch, body, killed)
     mission = _mission()
     if ending == "deadline":
-        # worker の起動と 1 回目の評価が済んでから切れる長さ
+        # 期限は worker が 1 回評価した後から数え始める
         env.runner._settings = env.runner._settings.model_copy(update={
             "worker": env.runner._settings.worker.model_copy(
                 update={"worker_grace_sec": 0.0,
                         "worker_terminate_grace_sec": 0.1})})
-        mission.timeout_sec = 8
+        mission.timeout_sec = 0.01
+        real_wait = env.runner._wait_with_stop
+
+        def wait_with_stop(q, **kwargs):
+            if kwargs.get("prefer_queued"):  # 終端の待ち
+                assert env.live.wait(_WAIT)
+            return real_wait(q, **kwargs)
+
+        monkeypatch.setattr(env.runner, "_wait_with_stop", wait_with_stop)
     started = []
     real_dispatch = env.runner._dispatch_rpc
     env.runner._dispatch_rpc = lambda n, a: (
@@ -409,7 +430,7 @@ def test_next_rpc_is_refused_while_the_previous_thread_remains(
 
     runner = _plain_runner(
         tmp_path, rpc_slot=slot, rpc_handlers={"run_backtest": handler},
-        rpc_timeout_sec_by_kind={"run_backtest": 0.05},
+        rpc_timeout_sec_by_kind={"run_backtest": 1.0},
         on_rpc_begin=lambda name: begun.append(name) or True)
 
     def body(child_in, child_out):
@@ -610,3 +631,11 @@ def test_the_archive_of_a_finished_backtest_belongs_to_the_call(
     assert [p for p in archive.rglob("*") if p.is_file()]
     call.discard_files()
     assert [p for p in archive.rglob("*") if p.is_file()] == []
+
+
+def test_abandoned_before_the_first_evaluation_writes_no_cpu_line(
+        tmp_path, monkeypatch):
+    env = _real_env(tmp_path, monkeypatch, rpc_timeout=600.0, hold=False)
+    env.ctx.rpc_slot.begin().abandon()
+    env.ctx.rpc_handlers["run_backtest"]({"name": "probe", "pair": "USDJPY"})
+    assert "backtest_cpu" not in activity_text(env.activity)
