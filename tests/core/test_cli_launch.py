@@ -120,6 +120,12 @@ def h():
     harness.close()
 
 
+@pytest.fixture(autouse=True)
+def _collect_earlier_garbage():
+    """前の test が循環参照で残した fd を先に閉じる。途中で回収されると fd の比較が狂う。"""
+    gc.collect()
+
+
 def _fds() -> set[str]:
     return set(os.listdir("/proc/self/fd"))
 
