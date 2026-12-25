@@ -179,8 +179,10 @@ def test_a_clock_that_went_back_refuses_the_run_without_ending_the_directive(tmp
 
 
 def test_the_clock_is_compared_with_the_last_finished_run(tmp_path):
+    # 開始より後に終わった回の、終了の時刻と比べる
     path, clock, sup, loop, directive_id = _setup(tmp_path)
-    clock.value = NOW + timedelta(hours=2)
+    loop.script.append(
+        {"run": lambda ctx: setattr(clock, "value", NOW + timedelta(hours=2))})
     _call(sup, path, directive_id, clock=clock, max_runs=1)
     clock.value = NOW + timedelta(hours=1)
 
@@ -228,6 +230,29 @@ def test_cancel_lets_the_running_run_finish_and_blocks_the_next_directive_until_
     assert [r[0] for r in _runs(path, old)] == ["completed"]
     assert _state(path, old) == ("ended", "cancelled")
     assert _call(sup, path, new, clock=clock, max_runs=1).runs == 1
+
+
+def test_a_failed_write_transaction_leaves_nothing(tmp_path):
+    path = init_db(tmp_path)
+
+    def create_then_fail(conn):
+        store.create(conn, objective="指標", deadline_at=DEADLINE, max_runs=1, now=NOW)
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        _write(path, create_then_fail)
+    assert _read(path, store.latest) is None
+
+
+def test_a_run_cut_off_by_the_daemon_stopping_is_interrupted(tmp_path):
+    path, clock, sup, loop, directive_id = _setup(
+        tmp_path, [{"run": lambda ctx: sup._stop_event.set()}])
+
+    outcome = _call(sup, path, directive_id, clock=clock)
+
+    assert (outcome.stop_reason, outcome.runs) == ("shutdown", 1)
+    assert [(state, failure) for state, _, failure in _runs(path, directive_id)] == [
+        ("interrupted", "shutdown")]
 
 
 def test_only_one_directive_can_be_active(tmp_path):

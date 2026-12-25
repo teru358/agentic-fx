@@ -168,6 +168,15 @@ def test_the_objective_and_note_reach_the_mission_and_survive_a_restart(env, ops
             f"SELECT * FROM {table}")])
 
 
+def test_the_note_is_not_part_of_what_is_compared_on_resend(env):
+    env.start(max_runs=3)
+    env.settle()
+    body = {"action": "continue", "seq": env.read()["seq"], "runs": 1, "note": "短い足で"}
+    first = env.post(body, key="same")
+    env.settle()
+    assert env.post({**body, "note": "長い足で"}, key="same") == first
+
+
 def test_a_note_that_does_not_fit_beside_the_objective_is_refused(env):
     env.start(max_runs=3, objective="x " * 495)
     env.settle()
@@ -293,6 +302,7 @@ def test_ordinary_objectives_are_not_taken_for_secrets(env, objective):
     ("objective", "https://example.invalid/" + CANARY),
     ("objective", "sk-" + CANARY + "0123456789"),
     ("note", "token=" + CANARY),
+    ("objective", "Basic " + CANARY),
 ])
 def test_secret_shaped_text_is_refused_and_recorded_nowhere(env, ops_env, caplog, key, text):
     body = ({**_START, "objective": text} if key == "objective"

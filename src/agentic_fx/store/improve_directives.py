@@ -193,8 +193,6 @@ def reserve(conn: sqlite3.Connection, directive_id: int,
     directive = get(conn, directive_id)
     if directive is None:
         return None, REFUSED_ENDED
-    if directive["state"] != ACTIVE:
-        return None, directive["end_reason"]
     if _clock_rewound(conn, now):
         return None, REFUSED_CLOCK
     ended = _end_if_due(conn, directive_id, now)
