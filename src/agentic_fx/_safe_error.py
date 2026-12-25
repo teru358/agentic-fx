@@ -22,6 +22,7 @@ datafeed の各モジュール (price_provider / news_collector / econ_calendar)
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 
 import httpx
 
@@ -131,43 +132,49 @@ _OPEN_QUOTE_RE = re.compile(r"b?(\\*)([\"'])")
 _QUOTE_RUN_RE = re.compile(r"(\\*+)([\"']?)|([\"'])")
 _BARE_VALUE_RE = re.compile(r"\S+")
 _LINE_END_RE = re.compile(r"[\r\n]|\Z")
-# 引用符の直後がこの形なら、`file="plugin.py"` のように値を開く引用符とみなす
-_VALUE_START_RE = re.compile(r"[A-Za-z0-9_/~<*$%{\[(@+-]|\.{1,2}[A-Za-z0-9_/]")
 
 
-def _quoted_value_end(text: str, start: int, slashes: int, quote: str,
-                      line_end: int) -> int:
-    """引用符の中の値の終わり。閉じが無ければ行末。
+def _closing_quotes(text: str) -> dict[tuple[int, str], list[int]]:
+    """閉じになり得る引用符の終わりの位置を、`\\` の数と種類ごとに前から並べる。
 
-    改行の先の引用符は、後ろに値が始まらないときだけ閉じとみなす。次の行の
-    `file="plugin.py"` の引用符を閉じと取り違えないため。
-    """
-    for run in _QUOTE_RUN_RE.finditer(text, start):
-        if (run[2] or run[3]) != quote:
+    入れ子の表示 (`\\'…\\'`) は同じ数の `\\` で閉じ、素の引用符 (0) は偶数個なら閉じる。"""
+    found: dict[tuple[int, str], list[int]] = {}
+    for run in _QUOTE_RUN_RE.finditer(text):
+        quote, count = run[2] or run[3], len(run[1] or "")
+        if not quote:
             continue
-        count = len(run[1] or "")
-        # 入れ子の表示 (`\'…\'`) は同じ数の `\` で閉じ、素の引用符は `\` が偶数個なら閉じる
-        if count != slashes if slashes else count % 2:
-            continue
-        if run.end() <= line_end or not _VALUE_START_RE.match(text, run.end()):
-            return run.end() - 1 - slashes
-        break
-    return line_end
+        if count % 2 == 0:
+            found.setdefault((0, quote), []).append(run.end())
+        if count:
+            found.setdefault((count, quote), []).append(run.end())
+    return found
 
 
 def _mask_secrets(text: str, *, bare: bool) -> str:
-    """鍵の値を伏せる。引用符は残す。`bare` なら引用符の無い値も空白まで伏せる。"""
+    """鍵の値を伏せる。引用符は残す。`bare` なら引用符の無い値も空白まで伏せる。
+
+    引用符の中の値は、改行をまたいでも、対応する引用符まで伏せる。閉じの無い値の後ろに
+    別の引用符があれば、そこまで余分に消える。値を残すより消しすぎるほうを選ぶ。"""
     out: list[str] = []
     done = 0
     line_end = -1
+    closings: dict[tuple[int, str], list[int]] | None = None
     while (head := _SECRET_HEAD_RE.search(text, done)) is not None:
         start = head.end()
         opened = _OPEN_QUOTE_RE.match(text, start)
         if opened is not None:
             start = opened.end()
-            if line_end < start:  # 同じ行で探し直すと、長い行で二乗になる
-                line_end = _LINE_END_RE.search(text, start).start()
-            end = _quoted_value_end(text, start, len(opened[1]), opened[2], line_end)
+            if closings is None:  # 値ごとに探し直すと、長い文で二乗になる
+                closings = _closing_quotes(text)
+            slashes, quote = len(opened[1]), opened[2]
+            ends = closings.get((slashes, quote), ())
+            index = bisect_right(ends, start)
+            if index < len(ends):
+                end = ends[index] - 1 - slashes
+            else:
+                if line_end < start:
+                    line_end = _LINE_END_RE.search(text, start).start()
+                end = line_end
         elif bare and (value := _BARE_VALUE_RE.match(text, start)) is not None:
             end = value.end()
         else:

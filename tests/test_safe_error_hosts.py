@@ -314,11 +314,15 @@ def test_an_escaped_quote_does_not_close_an_unclosed_secret():
     assert out == 'password=\\"***'
 
 
-@pytest.mark.parametrize("rest", [
-    'INFO: retained\nfile="plugin.py:358" status=failed',
-    'Traceback:\n  File "plugin.py", line 3'])
-def test_an_unclosed_secret_does_not_swallow_later_records(rest):
-    assert safe_text(f'password="{CANARY}\n{rest}') == f'password="***\n{rest}'
+def test_an_unclosed_secret_is_masked_to_the_line_end():
+    assert safe_text(f'password="{CANARY}\nINFO: plugin.py:358') == \
+        'password="***\nINFO: plugin.py:358'
+
+
+def test_an_unclosed_secret_is_masked_up_to_the_next_quote():
+    # 閉じと区別できないので、値を残すより余分に消す
+    text = f'password="{CANARY}\nINFO: retained\nfile="plugin.py:358" status=failed'
+    assert safe_text(text) == 'password="***"plugin.py:358" status=failed'
 
 
 @pytest.mark.parametrize("shape", [
@@ -326,7 +330,8 @@ def test_an_unclosed_secret_does_not_swallow_later_records(rest):
     lambda n: 'password="' + "\\" * n,
     lambda n: "password='\n" * n,
     lambda n: 'password="' + "'" * n,
-    lambda n: "password=" * n])
+    lambda n: "password=" * n,
+    lambda n: "".join("password=" + "\\" * i + '"x\n' for i in range(int(n ** 0.5)))])
 def test_secret_scan_is_linear(shape):
     def cost(n):
         text = shape(n)
@@ -338,7 +343,7 @@ def test_secret_scan_is_linear(shape):
     assert min(cost(80_000) for _ in range(3)) < max(small * 9, 0.2)
 
 
-@pytest.mark.parametrize("after", [".", "!", "。", " を渡した", "|", "'", "...", ""])
+@pytest.mark.parametrize("after", [".", "!", "。", " を渡した", "|", "'", "...", "", "/>", "}", "x"])
 @pytest.mark.parametrize("quote", ['"', "'", "\\'"])
 def test_multiline_secret_is_masked_whatever_follows_the_closing_quote(after, quote):
     text = f"password={quote}abc\n{CANARY}{quote}{after}"
