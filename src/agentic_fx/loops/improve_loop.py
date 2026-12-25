@@ -576,10 +576,12 @@ def _select_observation(artifact: dict) -> _ObservationChoice:
     """reason が `family_redirect:` / `duplicate` で始まるときは agent に理由を
     返さず、`last_result` を中立な固定文言に倒す (観察文も保存しない)。
     文字列の prefix 判定はこの 1 か所だけで行う。"""
-    observation_reason = safe_text(str(artifact.get("reason", "")))
-    if observation_reason.startswith(("family_redirect:", "duplicate")):
+    raw_reason = str(artifact.get("reason", ""))
+    # 伏せ字で先頭の語が消えることがあるので、判定は元の文字列で行う
+    if raw_reason.startswith(("family_redirect:", "duplicate")):
         return _ObservationChoice(
             NOT_SUBMITTED_LAST_RESULT, None, NOTICE_OBSERVATION_NOT_SUBMITTED)
+    observation_reason = safe_text(raw_reason)
     return _ObservationChoice(
         f"observation:{observation_reason}", observation_reason,
         NOTICE_OBSERVATION)
