@@ -128,7 +128,7 @@ _log = logging.getLogger("agentic_fx.improve_loop")
 _SANDBOX_CODE_TO_PUBLIC: dict[str, tuple[str, str]] = {
     "cpu_limit": (
         "worker_cpu_limit",
-        "CPU 上限に達しました。評価の呼び出し 1 回の計算が重いか、評価する足が多く"
+        "CPU 上限に達しました。評価の呼び出しごとの計算が重いか、評価する足が多く"
         "再生の合計が上限に達しています。依存や計算の削減、より粗い timeframe を試すか、"
         "人間に報告してください"),
     "timeout": (

@@ -455,7 +455,7 @@ def test_next_rpc_is_refused_while_the_previous_thread_remains(
     assert responses[0]["error"] == "rag rpc timed out"
     assert responses[1]["ok"] is True and responses[1]["result"] == {
         "started": False, "error": "previous_rpc_still_running",
-        **harness_fault(retryable=True, now=NOW,
+        **harness_fault(retryable=True,
                         next_action="少し後でもう一度だけ試してください")}
     assert responses[2]["result"] == {"n": 3}
     assert started == [1, 3] and len(begun) == 2

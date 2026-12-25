@@ -229,10 +229,10 @@ def test_the_cause_passes_the_real_frame_reader():
 
 
 def test_the_cpu_limit_texts_name_both_ways_to_reach_it():
-    """1 回の計算の重さと、足の多さ (再生の合計) のどちらでも起きる。"""
+    """呼び出しごとの計算の重さと、足の多さ (再生の合計) のどちらでも起きる。"""
     for text in (improve_loop._SANDBOX_CODE_TO_PUBLIC["cpu_limit"][1],
                  improve_rpc_tools._REPEATED_CPU_LIMIT_HINT):
-        assert "1 回の計算が重い" in text
+        assert "呼び出しごとの計算が重い" in text
         assert "評価する足が多く再生の合計が上限に達し" in text
         assert "より粗い timeframe" in text
-        assert not re.search(r"\d{2,}", text), text
+        assert not re.search(r"\d", text), text

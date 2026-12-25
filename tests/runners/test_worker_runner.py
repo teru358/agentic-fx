@@ -94,7 +94,7 @@ def test_rpc_serialization_failure_returns_error_and_dispatcher_survives(
     assert responses == [
         {"type": "tool_rpc_result", "seq": 2, "rpc_id": "bad",
          "ok": False, "error": "rpc result not serializable",
-         "fault": harness_fault(retryable=False, now=NOW,
+         "fault": harness_fault(retryable=False,
                                 next_action="この道具は使わず、最終出力を出してください")},
         {"type": "tool_rpc_result", "seq": 3, "rpc_id": "good",
          "ok": True, "result": {"value": 7}},
@@ -4786,7 +4786,7 @@ def test_rpc_begin_exception_is_fail_closed(tmp_path, monkeypatch):
     assert response == {"type": "tool_rpc_result", "seq": 3,
                         "rpc_id": "r1", "ok": False, "error": "rpc_begin_failed",
                         "fault": harness_fault(
-                            retryable=True, now=NOW,
+                            retryable=True,
                             next_action="少し後でもう一度だけ試してください")}
 
 
