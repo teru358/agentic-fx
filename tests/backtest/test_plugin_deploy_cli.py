@@ -431,10 +431,10 @@ def test_a_stuck_syscall_failure_is_reported_as_open_and_resumes_on_rerun(
     real_unlink = deploy_disable.os.unlink
     state = {"fail": True}
 
-    def flaky(path):
+    def flaky(path, **kwargs):
         if state["fail"]:
             raise PermissionError("blocked")
-        return real_unlink(path)
+        return real_unlink(path, **kwargs)
 
     monkeypatch.setattr(deploy_disable.os, "unlink", flaky)
     rc, _out, err = _run(capsys, "disable", "sma", "--yes")
