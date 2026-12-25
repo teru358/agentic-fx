@@ -90,7 +90,7 @@ live では起動前の `backtest_failed` に当たるものも `plugin_error` �
 - 呼び出し 2,000 回ごとに worker を作り直す。`plugin.sandbox_session_cpu_sec` (既定 60 秒) は worker 1 つごとに掛かるので、既定では 1 回あたり平均 30 ms まで使える。plugin がモジュールの変数に貯めた状態は作り直しで消える。
 - 再生 1 本の全 worker の合計にも 600 秒の上限がある (固定値、設定では変えられない)。残りが worker 1 つの上限より少なければ、残りがその worker の上限になる。CPU を取れなかった worker は、掛けた上限を使い切ったものと数える。
 - 合計を使い切ったために次の worker を起こさなかった場合も `result=cpu_limit` で、このとき `signal=null` / `returncode=0` (最後の worker は正常に閉じている)。上の 3 条件は worker を OS が止めた場合のもの。
-- 前の worker を回収できなければ次を起こさず `crashed` にする。
+- 前の worker を回収できなければ次を起こさず `crashed` にする。作り直しの時点で、前の worker が自分で終わっていた、または終了コードが 0 でなければ、同じく次を起こさず失敗にする (分類は上の表のとおりで、当てはまらなければ `crashed`)。再生の終わりの close では判定しない。
 
 ## 4. `cpu_source=parent_wait4` と旧い行の比較禁止
 

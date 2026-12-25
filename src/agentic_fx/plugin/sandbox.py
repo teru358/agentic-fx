@@ -110,7 +110,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agentic_fx.core import landlock, runtime_fingerprint, seccomp
+from agentic_fx.core import landlock, runtime_fingerprint, seccomp, worker_limits
 from agentic_fx.core.contracts import (
     Direction, EntryType, StrategyAction, StrategyDecision,
 )
@@ -832,6 +832,8 @@ class PluginSession:
         self._reading_load_response = False
         # graceful close (close op を送って応答を待つ) の間だけ True
         self._closing = False
+        # close を始める前に worker が終わっていた
+        self._exited_before_close = False
         self._sigsys_reported = False
         self.stderr_tail: str | None = None
         self.stderr_unavailable = False
@@ -973,6 +975,7 @@ class PluginSession:
                 "memory_mb": self._settings.sandbox_memory_mb,
                 "nofile": self._settings.sandbox_nofile,
                 "fsize_mb": self._settings.sandbox_fsize_mb,
+                "nproc": worker_limits.nproc_limit(),
                 "attest_nonce": nonce,
                 "content_hash": self._meta.content_hash,
                 "name": self._meta.name,
@@ -1132,7 +1135,9 @@ class PluginSession:
             self._close_stderr()
             return
         try:
-            if not self._reap_worker():
+            if self._reap_worker():
+                self._exited_before_close = True
+            else:
                 if not self._dead:
                     self._closing = True
                     try:
@@ -1163,6 +1168,17 @@ class PluginSession:
         self._close_stderr()
         if not self.worker_unreaped:
             self._proc = None
+
+    def exit_error(self) -> SandboxError | None:
+        """`close()` の後に、worker が正常に終わったかを確かめる。
+
+        close の前に自分で終わっていたか、終了コードが 0 でなければ、死因を分類した
+        例外を返す。起こしていない・回収できていない worker は None。"""
+        if self.pid is None or self.worker_unreaped:
+            return None
+        if not self._exited_before_close and self.worker_returncode == 0:
+            return None
+        return self._worker_error("plugin worker exited between calls")
 
     def _graceful_close(self) -> None:
         self._check_no_stray_output()
@@ -1796,12 +1812,12 @@ class PluginSession:
 
     def _report_sigsys(self) -> None:
         """SIGSYS で終わった worker について、運用者向けの固定 1 行を 1 回だけ出す。"""
-        if self._sigsys_reported or self._proc is None:
+        if self._sigsys_reported or self.pid is None:
             return
         self._sigsys_reported = True
         _log.warning("%s; cause is a forbidden syscall or an external signal "
                      "(not attributed to the plugin)",
-                     seccomp.sigsys_diagnostic_line(self._proc.pid))
+                     seccomp.sigsys_diagnostic_line(self.pid))
 
     def _close_stderr(self) -> None:
         f = self._stderr_file

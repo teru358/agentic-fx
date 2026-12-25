@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agentic_fx.core import worker_limits
 from agentic_fx.core.landlock import is_available
 from agentic_fx.plugin.loader import (
     REQUIRED_FILES, artifact_hash_bytes, content_hash as _content_hash,
@@ -294,6 +295,9 @@ def _run_worker(plugin_dir: Path, *, settings: "Settings") -> _WorkerRun:
         "RLIMIT_NOFILE": (settings.plugin.sandbox_nofile,) * 2,
         "RLIMIT_FSIZE": (settings.plugin.sandbox_fsize_mb * 1024 * 1024,) * 2,
     }
+    nproc = worker_limits.nproc_limit()
+    if nproc is not None:
+        rlimits["RLIMIT_NPROC"] = (nproc, nproc)
     plugin_dir = plugin_dir.resolve()
     # cwd は `run_plugin_tests` と同じ候補 dir
     argv = build_launcher_argv(

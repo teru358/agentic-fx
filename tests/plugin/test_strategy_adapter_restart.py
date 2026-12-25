@@ -5,6 +5,9 @@
 from __future__ import annotations
 
 import json
+import os
+import resource
+import signal
 from datetime import timedelta
 from pathlib import Path
 
@@ -12,7 +15,9 @@ import pytest
 
 from agentic_fx.backtest.metrics import compute_metrics
 from agentic_fx.backtest.runner import ReplayAbandoned, run_replay
-from agentic_fx.plugin import loader, strategy_adapter
+from agentic_fx.core import worker_limits
+from agentic_fx.plugin import loader, sandbox, strategy_adapter
+from agentic_fx.plugin.gate_pytest import run_gate_pytest
 from agentic_fx.plugin.resolve import ResolvedIndicatorSet
 from agentic_fx.plugin.sandbox import SandboxError
 from agentic_fx.store import ohlcv as ohlcv_store
@@ -395,3 +400,201 @@ def test_the_total_limit_stops_a_real_worker_at_the_remaining_cpu(
     src = _source(meta, conn)
     _calls_until_cpu_limit(src)
     assert src.workers == 1 and src.cpu_sec < 3.0
+
+
+# --- 応答の後に死んだ worker --------------------------------------------------
+
+
+def _wait_dead(pid: int) -> None:
+    """回収せずに終了を待つ (回収は session の仕事)。"""
+    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+
+
+def _exit_by_itself(session) -> None:
+    """親の知らない close の要求を送り、worker を終了コード 0 で終わらせる。"""
+    os.write(session._proc.stdin.fileno(), b'{"op": "close", "id": "x"}\n')
+
+
+@needs_sandbox
+@pytest.mark.parametrize("die,returncode,reason", [
+    (lambda s: os.kill(s.pid, signal.SIGSYS), -31, "sigsys_unattributed"),
+    (lambda s: os.kill(s.pid, signal.SIGKILL), -9, None),
+    (lambda s: os.kill(s.pid, signal.SIGTERM), -15, None),
+    (_exit_by_itself, 0, None),
+], ids=["sigsys", "sigkill", "sigterm", "exit_0"])
+def test_a_worker_that_died_after_its_last_answer_is_not_silently_replaced(
+        world, small, die, returncode, reason):
+    conn, meta = world
+    src = _source(meta, conn)
+    for i in range(3):
+        src(_bar(i))
+    die(src._session)
+    _wait_dead(src._session.pid)
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3))
+    assert (e.value.code, e.value.sandbox_reason) == ("crashed", reason)
+    assert (src.workers, src.worker_returncode, src.sandbox_reason) == (
+        1, returncode, reason)
+    src.close()
+
+
+@needs_sandbox
+def test_a_worker_that_had_to_be_killed_while_closing_is_not_silently_replaced(
+        world, small, monkeypatch):
+    """close の応答が取れず親が止めた worker も、終了コードが 0 でなければ失敗。"""
+    conn, meta = world
+
+    def _no_answer(session):
+        raise OSError("no answer to close")
+
+    monkeypatch.setattr(sandbox.PluginSession, "_graceful_close", _no_answer)
+    src = _source(meta, conn)
+    for i in range(3):
+        src(_bar(i))
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3))
+    assert e.value.code == "crashed"
+    assert (src.workers, src.worker_returncode) == (1, -9)
+    src.close()
+
+
+@needs_sandbox
+def test_the_close_at_the_end_of_a_replay_does_not_judge_the_exit(world, small):
+    conn, meta = world
+    src = _source(meta, conn)
+    src(_bar(0))
+    pid = src._session.pid
+    os.kill(pid, signal.SIGTERM)
+    _wait_dead(pid)
+    src.close()
+    assert src.worker_returncode == -15
+
+
+# --- thread の数の上限 ----------------------------------------------------------
+
+_THREAD_PLUGIN = """
+import pandas as pd
+
+
+def compute(df, params):
+    modules = pd.io.common.os.sys.modules
+    threading = modules["threading"]
+    release = threading.Event()
+    started = []
+    try:
+        for _ in range(5):
+            t = threading.Thread(target=release.wait, args=(5,))
+            t.start()
+            started.append(t)
+    except RuntimeError:
+        pass
+    release.set()
+    for t in started:
+        t.join()
+    return {"threads": float(len(started))}
+"""
+
+
+def _threads_started(tmp_path) -> float:
+    import pandas as pd
+
+    from agentic_fx.config import PluginSettings
+
+    d = tmp_path / "threads"
+    d.mkdir()
+    (d / "plugin.py").write_text(_THREAD_PLUGIN)
+    (d / "config.yaml").write_text("kind: indicator\n")
+    (d / "test_plugin.py").write_text("def test_ok():\n    pass\n")
+    df = pd.DataFrame(
+        {k: [1.0] for k in ("open", "high", "low", "close", "volume")},
+        index=pd.DatetimeIndex(["2026-01-01T00:00:00Z"]))
+    with sandbox.PluginSession(loader._discover_one(d, "threads"),
+                               settings=PluginSettings()) as session:
+        return session.call({"df": df, "params": {}})["threads"]
+
+
+def _inject_low_headroom(tmp_path, monkeypatch) -> None:
+    """機全体の thread 数が 1 で余裕が無い、と読ませる (上限は 1 本になる)。"""
+    fake = tmp_path / "loadavg"
+    fake.write_text("0.00 0.00 0.00 1/1 1\n")
+    monkeypatch.setattr(worker_limits, "LOADAVG_PATH", str(fake))
+    monkeypatch.setattr(worker_limits, "NPROC_HEADROOM", 0)
+
+
+@needs_sandbox
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_real_plugin_worker_can_create_an_ordinary_number_of_threads(
+        tmp_path, monkeypatch, readable):
+    if not readable:  # 数を読めなくても起動は失敗しない
+        monkeypatch.setattr(worker_limits, "LOADAVG_PATH", str(tmp_path / "none"))
+    assert _threads_started(tmp_path) == 5.0
+
+
+@needs_sandbox
+def test_the_thread_limit_is_enforced_in_the_real_plugin_worker(
+        tmp_path, monkeypatch):
+    _inject_low_headroom(tmp_path, monkeypatch)
+    assert _threads_started(tmp_path) == 0.0
+
+
+_GATE_TEST = """
+import threading
+
+
+def test_threads():
+    threading.stack_size(65536)
+    release = threading.Event()
+    started = []
+    try:
+        for _ in range(20):
+            t = threading.Thread(target=release.wait, args=(5,))
+            t.start()
+            started.append(t)
+    except RuntimeError:
+        pass
+    release.set()
+    for t in started:
+        t.join()
+    assert len(started) == EXPECTED
+"""
+
+
+@needs_sandbox
+@pytest.mark.parametrize("loadavg,expected", [
+    ("real", 20), ("missing", 20), ("low", 0)])
+def test_the_gate_worker_has_the_same_thread_limit(
+        tmp_path, monkeypatch, loadavg, expected):
+    d = tmp_path / "gate"
+    d.mkdir()
+    (d / "plugin.py").write_text("V = 1\n")
+    (d / "config.yaml").write_text("kind: indicator\n")
+    (d / "test_plugin.py").write_text(_GATE_TEST.replace("EXPECTED", str(expected)))
+    if loadavg == "low":
+        _inject_low_headroom(tmp_path, monkeypatch)
+    elif loadavg == "missing":
+        monkeypatch.setattr(worker_limits, "LOADAVG_PATH", str(tmp_path / "none"))
+    result = run_gate_pytest(d, settings=SETTINGS)
+    assert result.passed, result.stdout_tail
+
+
+@pytest.mark.parametrize("content,hard,expected", [
+    ("0.1 0.2 0.3 2/1500 999\n", resource.RLIM_INFINITY, 1500 + 1024),
+    ("0.1 0.2 0.3 2/1500 999\n", 2000, 2000),
+    ("0.1 0.2 0.3 1500 999\n", 2000, None),
+    ("0.1 0.2 0.3 2/x 999\n", 2000, None),
+    ("0.1 0.2 0.3 2/0 999\n", 2000, None),
+    ("", 2000, None),
+    (None, 2000, None),
+], ids=["sum", "hard_limit", "no_slash", "not_a_number", "zero", "empty", "missing"])
+def test_the_thread_limit_is_the_machine_total_plus_headroom(
+        tmp_path, monkeypatch, content, hard, expected):
+    path = tmp_path / "loadavg"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setattr(worker_limits, "LOADAVG_PATH", str(path))
+    monkeypatch.setattr(worker_limits.resource, "getrlimit", lambda _r: (hard, hard))
+    assert worker_limits.nproc_limit() == expected
+
+
+def test_the_thread_limit_reads_the_real_loadavg():
+    assert worker_limits.nproc_limit() > worker_limits.NPROC_HEADROOM
