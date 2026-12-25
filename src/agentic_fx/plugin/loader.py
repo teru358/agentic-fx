@@ -171,9 +171,7 @@ def content_hash(plugin_dir: Path) -> str:
     """plugin.py + config.yaml の内容から sha256 を算出する (spec 逐語)。
 
     署名対象は plugin.py と config.yaml のみ — test_plugin.py は含まない。
-    承認 (Task 6) と signals 書き込み (Task 7/8) はこの関数だけを呼ぶ。
-    `version_store.content_hash_bytes` の薄いラッパ (レビュー1周目 M2、設計書 §5.2) —
-    式の実体は `version_store` 側の 1 箇所にのみ存在する。
+    式の実体は `plugin_files.content_hash_bytes` の 1 箇所だけにある。
     各ファイルは上限 (`plugin_files.MAX_PLUGIN_FILE_BYTES`) + 1 bytes までしか読まない。
     超過は `plugin_files.PluginFileTooLarge` (ValueError)。巨大ファイルを置かれても
     hash の計算でメモリがファイル量に比例して増えないようにする。
