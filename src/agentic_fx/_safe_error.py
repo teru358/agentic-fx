@@ -71,6 +71,10 @@ def _replace_with_url(match: re.Match[str]) -> str:
 _TOKEN_RE = re.compile(r"[^\s\"<>]+")
 _HOST_PORT_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(?P<host>[A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.%]+\]):\d{1,5}(?=[/?])")
+# `user:pass@` の後ろに来る接続先。`indicator:sma@1h` のような識別子は残す。
+_USERINFO_HOST_RE = re.compile(
+    r"(?:\[[0-9A-Fa-f:.%]+\]|localhost(?![A-Za-z0-9_-])|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+"
+    r"|[A-Za-z0-9_-]+(?=:\d{1,5}(?![A-Za-z0-9_])))", re.IGNORECASE)
 _NAMED_HOST_RE = re.compile(r"[A-Za-z\[]|^(?:\d{1,3}\.){3}\d{1,3}$")
 
 
@@ -86,6 +90,11 @@ def _replace_schemeless(match: re.Match[str]) -> str:
             start = len(token) - len(token.lstrip("'([{"))
         begin = match.start() + start
         return token[:start] + _mask_url(match.string, begin, match.end())
+    at = token.rfind("@")
+    if at > 0 and 0 < token.find(":", 0, at) and _USERINFO_HOST_RE.match(token, at + 1):
+        # path の無い `user:pass@host` も、password を残さず語ごと伏せる
+        start = len(token) - len(token.lstrip("'([{"))
+        return token[:start] + _mask_url(match.string, match.start() + start, match.end())
     return token
 
 
@@ -138,6 +147,10 @@ _AUTHORIZATION_RE = re.compile(
     re.IGNORECASE)
 
 
+# 鍵の名前が前に無くても、認証の方式の後に長い値が続けば鍵とみなす。
+_BEARER_RE = re.compile(r"\b((?:Bearer|Basic) )[A-Za-z0-9._~+/=-]{16,}")
+
+
 def safe_text(text: str) -> str:
     """任意の文字列から URL・接続先・鍵の値を落とす。
 
@@ -157,6 +170,7 @@ def safe_text(text: str) -> str:
     text = _DOTTED_PORT_RE.sub("<host>", text)
     text = _ADDRESS_RE.sub("<host>", text)
     text = _AUTHORIZATION_RE.sub(r"\1***", text)
+    text = _BEARER_RE.sub(r"\1***", text)
     return _SECRET_RE.sub(_replace_secret, text)
 
 

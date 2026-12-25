@@ -249,3 +249,26 @@ def test_observation_text_is_stored_redacted():
         {"type": "observation", "reason": f"saw 192.0.2.1:9 password: {K}"})
     assert choice.observation_text == "saw <host> password: ***"
     assert choice.last_result == "observation:saw <host> password: ***"
+
+
+@pytest.mark.parametrize("host", [
+    "192.0.2.1:9", "localhost:9", "localhost", "[::1]:9", "bridge:8812",
+    "db.example.com:5432", "db.example.com"])
+@pytest.mark.parametrize("password", [CANARY, "a:b@" + CANARY])
+def test_userinfo_without_a_path_is_masked(host, password):
+    out = safe_text(f"cannot open (u:{password}@{host}) now")
+    assert CANARY not in out
+    assert out == "cannot open (<url>) now"
+
+
+@pytest.mark.parametrize("text", [
+    "indicator:sma@1h", "strategy-v2:1h@USDJPY@sma", "git@github.com:owner/repo",
+    "me@example.com"])
+def test_identifiers_with_an_at_sign_are_kept(text):
+    assert safe_text(text) == text
+
+
+def test_bare_bearer_value_is_masked():
+    value = CANARY + "x" * 16
+    assert safe_text(f"sent Bearer {value} to it") == "sent Bearer *** to it"
+    assert safe_text("Bearer token missing") == "Bearer token missing"
