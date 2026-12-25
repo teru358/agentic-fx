@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import resource
+import select
 import signal
 from datetime import timedelta
 from pathlib import Path
@@ -580,7 +581,7 @@ def test_output_left_before_the_close_request_is_a_failure(world, small, caplog)
     src._session._stdout_buffer.extend(b'{"ok": true}\n')
     with pytest.raises(SandboxError) as e:
         src(_bar(3))
-    assert (e.value.code, src.worker_returncode) == ("crashed", -9)
+    assert (e.value.code, src.worker_returncode) == ("protocol_error", -9)
     assert not _timeout_warnings(caplog)
     src.close()
 
@@ -598,8 +599,144 @@ def test_a_broken_answer_to_close_is_a_failure(world, small, monkeypatch, caplog
     monkeypatch.setattr(sandbox.PluginSession, "_check_response_envelope", _mismatch)
     with pytest.raises(SandboxError) as e:
         src(_bar(3))
-    assert (e.value.code, src.worker_returncode) == ("crashed", -9)
+    assert (e.value.code, src.worker_returncode) == ("protocol_error", -9)
     assert not _timeout_warnings(caplog)
+    src.close()
+
+
+# protocol fd は 3 以上の最初の FIFO。close の応答の前後に余分な行を足す
+_EXTRA_AFTER_ANSWER_PLUGIN = """
+import pandas as pd
+
+
+def evaluate(df, indicators, signals, params):
+    modules = pd.io.common.os.sys.modules
+    os, time = modules["os"], modules["time"]
+
+    def extra():
+        time.sleep(0.3)
+        for fd in range(3, 64):
+            try:
+                if os.fstat(fd).st_mode & 0o170000 == 0o010000:
+                    os.write(fd, b"extra\\n")
+                    break
+            except OSError:
+                pass
+        time.sleep({linger})
+
+    modules["atexit"].register(extra)
+    return {{"action": "hold", "rationale": "flat"}}
+"""
+
+# close の応答だけを壊れた行にする (終了コードは 0)
+_BROKEN_ANSWER_PLUGIN = """
+import pandas as pd
+
+
+def evaluate(df, indicators, signals, params):
+    modules = pd.io.common.os.sys.modules
+    worker, os = modules["__main__"], modules["os"]
+    write = worker._write_line
+
+    def broken(fd, obj):
+        if "cpu_sec" in obj:
+            os.write(fd, b"broken\\n")
+        else:
+            write(fd, obj)
+
+    worker.__dict__["_write_line"] = broken
+    return {"action": "hold", "rationale": "flat"}
+"""
+
+
+def _three_calls(tmp_path, source):
+    conn = _conn(tmp_path)
+    _seed(conn, 24)
+    src = _source(_plugin(tmp_path / "plugins", source), conn)
+    for i in range(3):
+        src(_bar(i))
+    return src
+
+
+def _exit_before(monkeypatch, method: str) -> None:
+    """親が `method` を始める前に worker が終わっている順にする。"""
+    original = getattr(sandbox.PluginSession, method)
+
+    def late(session, *args):
+        if session._closing:
+            _wait_dead(session.pid)
+        return original(session, *args)
+
+    monkeypatch.setattr(sandbox.PluginSession, method, late)
+
+
+def _assert_next_call_is_a_protocol_violation(src, returncode, caplog):
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3))
+    assert (e.value.code, src.worker_returncode) == ("protocol_error", returncode)
+    assert not _timeout_warnings(caplog)
+    src.close()
+
+
+@needs_sandbox
+@pytest.mark.parametrize("linger,returncode", [(60, -9), (0, 0)],
+                         ids=["then_stops", "then_exits"])
+def test_output_after_the_answer_to_close_is_a_failure(
+        tmp_path, small, caplog, linger, returncode):
+    src = _three_calls(tmp_path, _EXTRA_AFTER_ANSWER_PLUGIN.format(linger=linger))
+    _shorten_close_wait(src)
+    _assert_next_call_is_a_protocol_violation(src, returncode, caplog)
+
+
+@needs_sandbox
+@pytest.mark.parametrize("seen", ["before_the_exit", "after_the_exit"])
+def test_a_broken_answer_from_a_worker_that_exits_cleanly_is_a_failure(
+        tmp_path, small, monkeypatch, caplog, seen):
+    src = _three_calls(tmp_path, _BROKEN_ANSWER_PLUGIN)
+    # 親が読んでから kill するまで / 読み始めるまで に worker が終わる
+    _exit_before(monkeypatch, "_kill" if seen == "before_the_exit"
+                 else "_read_response")
+    _assert_next_call_is_a_protocol_violation(src, 0, caplog)
+
+
+@needs_sandbox
+def test_a_good_answer_read_only_after_the_exit_is_not_a_failure(
+        tmp_path, small, monkeypatch, caplog):
+    src = _three_calls(tmp_path, _HOLD_PLUGIN)
+    original = sandbox.PluginSession._read_response
+
+    def late_while_closing(session, *args):
+        if session._closing:
+            _wait_dead(session.pid)
+        return original(session, *args)
+
+    monkeypatch.setattr(sandbox.PluginSession, "_read_response", late_while_closing)
+    src(_bar(3))
+    assert (src.workers, src.worker_returncode, src.eval_count) == (1, 0, 4)
+    assert not _timeout_warnings(caplog)
+    src.close()
+
+
+@needs_sandbox
+def test_an_answer_that_arrives_just_too_late_is_not_a_failure(
+        tmp_path, small, monkeypatch, caplog):
+    """時間切れの後、kill の前に届いた正しい応答は余分な出力と数えない。"""
+    source = _AT_EXIT_PLUGIN.format(hook='modules["time"].sleep, 60')
+    src = _three_calls(tmp_path, source)
+    os.kill(src._session.pid, signal.SIGSTOP)
+    _shorten_close_wait(src)
+    original = sandbox.PluginSession._deadline_expired
+
+    def answers_then_expires(session, timeout_sec):
+        os.kill(session.pid, signal.SIGCONT)
+        select.select([session._stdout_fd], [], [], 30)
+        return original(session, timeout_sec)
+
+    monkeypatch.setattr(sandbox.PluginSession, "_deadline_expired",
+                        answers_then_expires)
+    src(_bar(3))
+    assert (src.workers, src.worker_returncode, src.eval_count) == (1, -9, 4)
+    assert len(_timeout_warnings(caplog)) == 1
     src.close()
 
 

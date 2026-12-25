@@ -700,6 +700,7 @@ _STARTUP_TIMEOUT_SEC = 30.0
 # その値を小さく設定した途端に正常起動まで oversize 扱いになってしまう
 # — 別の固定 (かつ十分に大きい) 上限を持つ。
 _STARTUP_MAX_BYTES = 65536
+_CLOSE_RESPONSE_KEYS = frozenset({"ok", "cpu_sec", "pid", "id"})
 _CPU_TOLERANCE_SEC = 0.05
 _KILL_REAP_TIMEOUT_SEC = 5.0
 # stdout が EOF になっても、worker の終了状態が wait4 で見えるまで数 ms 遅れる
@@ -837,6 +838,10 @@ class PluginSession:
         # close の応答か終了の待ちが時間切れになった / それだけを理由に親が kill した
         self._close_wait_expired = False
         self._killed_for_close_timeout = False
+        # close の要求を送ったがまだ応答を受け取っていない間の要求の id
+        self._unanswered_close_id: str | None = None
+        # close で見つけた時間切れ以外の失敗。終了状態より先に報告する
+        self._close_failure: str | None = None
         self._sigsys_reported = False
         self.stderr_tail: str | None = None
         self.stderr_unavailable = False
@@ -1151,6 +1156,9 @@ class PluginSession:
                         pass
                     finally:
                         self._closing = False
+                    if not self._reap_worker():
+                        self._kill()
+                    self._check_output_left_by_close()
                 if not self._reap_worker():
                     self._kill()
                 # kill を送る前に自分で終わっていた worker は、終了状態で判断する
@@ -1180,11 +1188,15 @@ class PluginSession:
         """`close()` の後に、worker が正常に終わったかを確かめる。
 
         close の前に自分で終わっていたか、終了コードが 0 でなければ、死因を分類した
-        例外を返す。起こしていない・回収できていない worker は None。close の待ちの
+        例外を返す。close で protocol 違反を見つけていれば、終了状態に関わらずそれを返す。
+        起こしていない・回収できていない worker は None。close の待ちの
         時間切れで親が kill しただけの worker も None (それまでの応答は全部正常で、
         失敗にすると結果が機の負荷で変わる)。"""
         if self.pid is None or self.worker_unreaped:
             return None
+        if self._close_failure is not None:
+            self.error_code = "protocol_error"
+            return SandboxError(self._close_failure, code="protocol_error")
         if self._killed_for_close_timeout:
             _log.warning("plugin worker timed out while closing; killed and ignored "
                          "plugin=%s", self._meta.name)
@@ -1201,16 +1213,55 @@ class PluginSession:
         self._write_line(
             json.dumps({"op": "close", "id": request_id}) + "\n",
             deadline=deadline)
+        self._unanswered_close_id = request_id
         response = self._read_response(_remaining(deadline),
                                        _STARTUP_MAX_BYTES)
         self._check_response_envelope(response, request_id,
-                                      allowed=frozenset({"ok", "cpu_sec", "pid", "id"}))
+                                      allowed=_CLOSE_RESPONSE_KEYS)
+        self._unanswered_close_id = None
         close_deadline = time.monotonic() + self._settings.sandbox_timeout_sec
         while not self._reap_worker():
             if time.monotonic() >= close_deadline:
                 self._close_wait_expired = True
                 return
             time.sleep(0.01)
+
+    def _check_output_left_by_close(self) -> None:
+        """回収した worker の pipe に残った出力を確かめる。pipe を閉じる前に呼ぶ。
+
+        残ってよいのは、まだ受け取っていない close への正しい応答 1 行だけ (worker が
+        応答を書いて終わるのを、親が読む前に観測することがある)。待たずに読み、量は
+        起動の応答と同じ上限で打ち切る。"""
+        fd = self._stdout_fd
+        if fd is None or self.worker_returncode is None:
+            return
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        try:
+            while len(self._stdout_buffer) <= _STARTUP_MAX_BYTES and poller.poll(0):
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                self._stdout_buffer.extend(chunk)
+        except OSError:
+            pass
+        left = bytes(self._stdout_buffer)
+        self._stdout_buffer.clear()
+        if not left or self._is_close_answer(left):
+            return
+        if self._close_failure is None:
+            self._close_failure = "plugin worker left unexpected output at close"
+
+    def _is_close_answer(self, data: bytes) -> bool:
+        if (self._unanswered_close_id is None or len(data) > _STARTUP_MAX_BYTES
+                or data.find(b"\n") != len(data) - 1):
+            return False
+        try:
+            response = parse_worker_line(data[:-1])
+        except _ProtocolViolation:
+            return False
+        return isinstance(response, dict) and self._matches_request(
+            response, self._unanswered_close_id, allowed=_CLOSE_RESPONSE_KEYS)
 
     def _check_no_stray_output(self) -> None:
         """要求を送る前に、受信側に何も残っていないことを確かめる。
@@ -1245,11 +1296,16 @@ class PluginSession:
         if self._stdout_buffer:
             self._stdout_buffer.clear()
             self._protocol_failure("plugin worker wrote more than one line per request")
-        if (any(key not in allowed for key in response)
-                or response.get("id") != request_id
-                or not _same_value(response.get("pid"), int(self._proc.pid))
-                or not isinstance(response.get("ok"), bool)):
+        if not self._matches_request(response, request_id, allowed=allowed):
             self._protocol_failure("plugin worker response does not match the request")
+
+    def _matches_request(self, response: dict[str, Any], request_id: str, *,
+                         allowed: frozenset[str]) -> bool:
+        assert self._proc is not None
+        return (all(key in allowed for key in response)
+                and response.get("id") == request_id
+                and _same_value(response.get("pid"), int(self._proc.pid))
+                and isinstance(response.get("ok"), bool))
 
     def _ensure_pipe_ownership(self) -> None:
         proc = self._proc
@@ -1622,6 +1678,9 @@ class PluginSession:
     def _protocol_failure(self, message: str) -> dict[str, Any]:
         self._dead = True
         self.error_code = "protocol_error"
+        if self._closing:
+            # kill の前に worker が終了コード 0 で終わっていても、失敗として残す
+            self._close_failure = message
         recovered_without_kill = self._kill()
         if self.worker_unreaped:
             raise SandboxError(message, code="crashed")
