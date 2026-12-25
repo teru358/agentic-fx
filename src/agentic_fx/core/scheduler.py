@@ -2437,8 +2437,11 @@ class Scheduler:
         except Exception as e:  # noqa: BLE001 — 検査できない気配は使わない
             _log.warning("fill quote unusable for %s: %s", pair, safe_error_text(e))
             return None
-        if not self._still_current(now, captured_at, captured_mono) \
-                or quote.symbol != pair:
+        if quote.symbol != pair:
+            _log.warning("fill quote unusable for %s: symbol %s", pair, quote.symbol)
+            return None
+        if not self._still_current(now, captured_at, captured_mono):
+            _log.warning("fill quote for %s is past the age limit", pair)
             return None
         return quote
 
@@ -2459,6 +2462,7 @@ class Scheduler:
         now = self.executor.clock.now()
         if not self._still_current(now, reservation.captured_at,
                                    reservation.captured_mono):
+            _log.warning("reservation rates are past the age limit")
             return None
         try:
             validate_rate_snapshot(

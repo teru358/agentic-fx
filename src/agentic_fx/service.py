@@ -2747,11 +2747,12 @@ def _scheduler_tick_body(app: App) -> None:
         _mark_progress(app)
     fill_quotes = getattr(app, "fill_quotes", None)
     if fill_quotes is not None:
-        # 約定待ちの指値の気配は core_lock の外で取る。同じ tick の足の取得に
-        # 失敗した pair は要求しない
+        # 約定待ちの指値の気配は core_lock の外で取る。同じ tick で約定の判定に使う
+        # 1 分足の取得に失敗した pair は要求しない (他の足の失敗では見送らない)
         failed = () if ingest_result is None else ingest_result.failed
         fill_quotes.prefetch(
-            skip_pairs={key[0] for key, _error in failed},
+            skip_pairs={pair for (pair, interval), _error in failed
+                        if interval == "1m"},
             skip_all=prepare_failed and ingest_result is None)
         _mark_progress(app)
     pending = []

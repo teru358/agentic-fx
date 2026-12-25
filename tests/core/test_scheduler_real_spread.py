@@ -396,7 +396,7 @@ def test_the_carried_totals_are_not_used_after_the_clock_went_back(tmp_path, wal
 
 
 @pytest.mark.parametrize("seconds,filled", [(10.0, True), (10.5, False)])
-def test_the_monotonic_age_limit_of_a_quote(tmp_path, seconds, filled):
+def test_the_monotonic_age_limit_of_a_quote(tmp_path, caplog, seconds, filled):
     w = Live(tmp_path)
     oid = pending(w)
     touch(w, T)
@@ -409,3 +409,4 @@ def test_the_monotonic_age_limit_of_a_quote(tmp_path, seconds, filled):
     w.sched._process_pending = later
     w.tick(T + M)
     assert (w.row(oid)["status"] == "open") is filled
+    assert ("past the age limit" in caplog.text) is not filled

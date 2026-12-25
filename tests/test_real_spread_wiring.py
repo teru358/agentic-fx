@@ -1,4 +1,5 @@
 """本番の組み立て (`build_app`) で、指値の約定前の検査が実測を使う。"""
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -77,6 +78,7 @@ class Feed:
 
     def __init__(self, app):
         self.app, self.bars, self.failed = app, [], False
+        self.failed_interval = None                    # 1 分足のほかに失敗させる足
 
     def prepare(self, now):
         key = ("USDJPY", "1m")
@@ -85,6 +87,10 @@ class Feed:
             succeeded=frozenset() if self.failed else frozenset({key}),
             failed=frozenset({(key, "down")}) if self.failed else frozenset(),
             deferred=frozenset(), empty=frozenset())
+        if self.failed_interval:
+            other = ("USDJPY", self.failed_interval)
+            report = replace(report, attempted=report.attempted | {other},
+                             failed=report.failed | {(other, "down")})
         return 0, report
 
     def commit(self, conn):
@@ -166,6 +172,15 @@ def test_the_fill_check_adds_no_request_under_the_lock(world):
     assert status(app, oid) == "open"
     assert [held for _pair, held in market.calls] == baseline
     assert baseline.count(False) == 1
+
+
+def test_a_failure_of_another_interval_does_not_hold_the_fill(world):
+    app, market, clock = world
+    step(app, clock)
+    oid = reserve(app, clock)
+    app.ingest.failed_interval = "1h"
+    step(app, clock, reaching_bar(clock))
+    assert status(app, oid) == "open"
 
 
 def test_one_tick_without_the_bridge(world):
