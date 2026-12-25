@@ -1385,3 +1385,21 @@ def test_cli_error_reason_strips_control_chars_from_stderr():
 
     assert CR._cli_error_reason("cli error: ", "m", "\x1b[31mred\tline\n") == (
         "cli error: m | [31mred line")
+
+
+@pytest.mark.parametrize("exit_code", [1, 0])
+def test_cli_stdout_message_does_not_change_the_failure_class(tmp_path, exit_code):
+    """失敗の分類は stderr だけで決める。"""
+    message = "usage limit, try again at noon, 401 Unauthorized"
+    script = ("import sys\n"
+              f"print({message!r})\n"
+              "sys.stderr.write('plain line\\n')\n"
+              f"sys.exit({exit_code})\n")
+    runner = _new_runner(script, tmp_path)
+    runner._extract_failure_message = lambda lines: message
+    runner._extract_output = lambda lines, workdir: None
+    result = runner.run(_mission())
+    assert result.status == "failed"
+    assert message in result.reason
+    assert result.failure_class is None
+    assert result.stderr_fatal is None
