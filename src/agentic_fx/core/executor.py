@@ -24,7 +24,7 @@ from agentic_fx.core.protection_reader import ProtectionReader
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, validate_policy
 from agentic_fx.core.risk_gate import GateContext, evaluate
 from agentic_fx.core.sizing import spread_text
-from agentic_fx.datafeed.health import DataUnhealthy
+from agentic_fx.datafeed.health import DataUnhealthy, validate_quote
 from agentic_fx.store import intents as intents_store
 from agentic_fx.store import missions as missions_store
 from agentic_fx.store import orders
@@ -1022,6 +1022,20 @@ class Executor:
         if quote_to_account is None or base_to_account is None:
             reasons = [f"currency for pair {intent.pair!r} is not covered "
                        "by the execution snapshot (N4-2)"]
+            intents_store.set_gate_result(self.conn, iid, accepted=False,
+                                          reject_reason=reasons[0],
+                                          reject_category="execution")
+            self.activity.write(Category.TRADE, "gate_rejected", reasons[0],
+                                ref_id=str(iid))
+            return {"result": "rejected", "order_id": None, "reasons": reasons}
+
+        # 取得からの経過とは別に、気配そのものの鮮度を執行の直前の時計で見直す。
+        # `_open` は再生も通り、気配の時刻が過去の足なので、そちらには入れない
+        try:
+            validate_quote(snapshot.quote, self.clock.now(),
+                           self.settings.datafeed.freshness_max_min)
+        except (DataUnhealthy, ValueError) as e:
+            reasons = [f"execution snapshot quote is unusable: {safe_error_text(e)}"]
             intents_store.set_gate_result(self.conn, iid, accepted=False,
                                           reject_reason=reasons[0],
                                           reject_category="execution")

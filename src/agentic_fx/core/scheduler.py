@@ -72,6 +72,7 @@ class _ReservationTotals:
     total_risk: float
     rates: Mapping[str, ConversionRate]
     captured_at: datetime
+    captured_mono: float
 
 
 class SchedulerProgress:
@@ -1917,6 +1918,7 @@ class Scheduler:
         inner_rate = self.executor.cycle_rate_fn(now)
         rates: dict[str, ConversionRate] = {}
         captured_at = self.executor.clock.now()
+        captured_mono = self.executor.monotonic_fn()
 
         def cycle_rate(ccy: str) -> ConversionRate:
             rates[ccy] = inner_rate(ccy)
@@ -1934,7 +1936,8 @@ class Scheduler:
                       and notional / equity <= risk.max_leverage
                       and count <= risk.max_positions)
             if within:
-                self._reservation = _ReservationTotals(total_risk, rates, captured_at)
+                self._reservation = _ReservationTotals(
+                    total_risk, rates, captured_at, captured_mono)
                 return ok
             pending = orders.list_by_status(self.conn, S.PENDING_FILL)
             if not pending:
@@ -2427,17 +2430,26 @@ class Scheduler:
         got = self.fill_quotes.get(pair)
         if got is None:
             return None
-        quote, captured_at = got
+        quote, captured_at, captured_mono = got
         try:
             now = self.executor.clock.now()
-            age = (now - captured_at).total_seconds()
             validate_quote(quote, now, self.settings.datafeed.freshness_max_min)
         except Exception as e:  # noqa: BLE001 — 検査できない気配は使わない
             _log.warning("fill quote unusable for %s: %s", pair, safe_error_text(e))
             return None
-        if age > self.settings.worker.snapshot_max_age_sec or quote.symbol != pair:
+        if not self._still_current(now, captured_at, captured_mono) \
+                or quote.symbol != pair:
             return None
         return quote
+
+    def _still_current(self, now: datetime, captured_at: datetime,
+                       captured_mono: float) -> bool:
+        """取得からの経過が上限内か。壁時計は戻り得るので単調時計でも測り、
+        壁時計が取得時より前を指すときも使わない。"""
+        limit = self.settings.worker.snapshot_max_age_sec
+        wall = (now - captured_at).total_seconds()
+        return (0 <= wall <= limit
+                and self.executor.monotonic_fn() - captured_mono <= limit)
 
     def _usable_reservation(self) -> _ReservationTotals | None:
         """予約の見直しの値がまだ使えるか。外れていても取り直さない。"""
@@ -2445,8 +2457,8 @@ class Scheduler:
         if reservation is None:
             return None
         now = self.executor.clock.now()
-        if (now - reservation.captured_at).total_seconds() \
-                > self.settings.worker.snapshot_max_age_sec:
+        if not self._still_current(now, reservation.captured_at,
+                                   reservation.captured_mono):
             return None
         try:
             validate_rate_snapshot(

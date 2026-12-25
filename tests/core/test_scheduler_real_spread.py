@@ -24,10 +24,13 @@ class Live(World):
         self.rate_cycles = 0
         self.rate_age = timedelta(0)
         self.delay = timedelta(0)      # 予約の見直しから約定の検査までに進む時間
+        self.mono = 0.0                # executor の単調時計
+        self.executor.monotonic_fn = lambda: self.mono
         self.sched.fill_quotes = PrefetchedQuotes(
             read_conn=self.conn, fetch=self.fetch,
             deadline_factory=lambda: (lambda leg: None),
-            clock=self.executor.clock)
+            clock=self.executor.clock,
+            monotonic_fn=lambda: self.executor.monotonic_fn())
         cycle = self.executor.cycle_rate_fn
 
         def counted(now, **kw):
@@ -346,3 +349,63 @@ def test_history_quotes_carry_no_observation():
     from agentic_fx.core.contracts import Bar
     bar = Bar("USDJPY", "1m", T, 148.5, 148.5, 148.5, 148.5, 1.0)
     assert quote_from_bar(bar, 0.2).observed_spread is None
+
+
+# (壁時計の進み, 単調時計の進み)。壁時計が戻った場合と、戻って経過が短く見える場合
+CLOCK_FAULTS = [(-1.0, 0.0), (5.0, 20.0)]
+
+
+def shift(w, wall, mono):
+    w.now += timedelta(seconds=wall)
+    w.mono += mono
+
+
+@pytest.mark.parametrize("wall,mono", CLOCK_FAULTS)
+def test_a_quote_is_not_used_after_the_clock_went_back(tmp_path, wall, mono):
+    w = Live(tmp_path)
+    oid = pending(w)
+    touch(w, T)
+    original = w.sched._process_pending
+
+    def later(now):
+        shift(w, wall, mono)
+        return original(now)
+
+    w.sched._process_pending = later
+    w.tick(T + M)
+    assert w.row(oid)["status"] == "pending_fill"
+    assert "quote unavailable" in w.skips()[0]
+
+
+@pytest.mark.parametrize("wall,mono", CLOCK_FAULTS)
+def test_the_carried_totals_are_not_used_after_the_clock_went_back(tmp_path, wall, mono):
+    w = Live(tmp_path)
+    oid = pending(w)
+    touch(w, T)
+    original = w.sched._process_pending
+
+    def later(now):
+        shift(w, wall, mono)
+        w.sched.fill_quotes.prefetch()           # 気配は取り直し、予約の値だけが古い
+        return original(now)
+
+    w.sched._process_pending = later
+    w.tick(T + M)
+    assert w.row(oid)["status"] == "pending_fill"
+    assert "reservation rates unavailable or stale" in w.skips()[0]
+
+
+@pytest.mark.parametrize("seconds,filled", [(10.0, True), (10.5, False)])
+def test_the_monotonic_age_limit_of_a_quote(tmp_path, seconds, filled):
+    w = Live(tmp_path)
+    oid = pending(w)
+    touch(w, T)
+    original = w.sched._process_pending
+
+    def later(now):
+        w.mono += seconds
+        return original(now)
+
+    w.sched._process_pending = later
+    w.tick(T + M)
+    assert (w.row(oid)["status"] == "open") is filled

@@ -33,12 +33,13 @@ class PrefetchedQuotes:
     def __init__(self, *, read_conn: sqlite3.Connection,
                  fetch: Callable[[str, DeadlineCheck], Quote],
                  deadline_factory: Callable[[], DeadlineCheck],
-                 clock: Clock) -> None:
+                 clock: Clock, monotonic_fn: Callable[[], float]) -> None:
         self._read_conn = read_conn
         self._fetch = fetch
         self._deadline_factory = deadline_factory
         self._clock = clock
-        self._quotes: dict[str, tuple[Quote, datetime]] = {}
+        self._monotonic_fn = monotonic_fn
+        self._quotes: dict[str, tuple[Quote, datetime, float]] = {}
 
     def prefetch(self, *, skip_pairs: Collection[str] = (),
                  skip_all: bool = False) -> None:
@@ -58,19 +59,20 @@ class PrefetchedQuotes:
                          safe_error_text(e))
             return
         check = self._deadline_factory()
-        quotes: dict[str, tuple[Quote, datetime]] = {}
+        quotes: dict[str, tuple[Quote, datetime, float]] = {}
         for pair in pairs:
             if pair in skip_pairs:
                 continue
             try:
                 check(f"quote:{pair}")
                 captured_at = self._clock.now()
-                quotes[pair] = (self._fetch(pair, check), captured_at)
+                captured_mono = self._monotonic_fn()
+                quotes[pair] = (self._fetch(pair, check), captured_at, captured_mono)
             except Exception as e:  # noqa: BLE001 — 取れなければ約定を見送る
                 _log.warning("quote prefetch failed for %s: %s", pair,
                              safe_error_text(e))
         self._quotes = quotes
 
-    def get(self, pair: str) -> tuple[Quote, datetime] | None:
-        """(気配, 取得を始めた時刻)。無ければ None。"""
+    def get(self, pair: str) -> tuple[Quote, datetime, float] | None:
+        """(気配, 取得を始めた時刻, そのときの単調時計)。無ければ None。"""
         return self._quotes.get(pair)

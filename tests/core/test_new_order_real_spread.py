@@ -1,7 +1,9 @@
 """MT5 の応答から gate の却下まで。成行の 2 経路は同じ気配から同じ結果になる。"""
+from datetime import timedelta
+
 import pytest
 
-from agentic_fx.core.contracts import Quote
+from agentic_fx.core.contracts import FixedClock, Quote
 from agentic_fx.datafeed import sources
 from agentic_fx.store import orders
 from tests.core.test_executor_snapshot import (
@@ -70,3 +72,25 @@ def test_an_mt5_response_without_width_is_judged_at_the_configured_value(
     for result, _row, log in both_routes(tmp_path, q, take_profit=149.40):
         assert result["result"] == "opened"
         assert "(spread 1.0pips configured)" in log
+
+
+@pytest.mark.parametrize("later,opened", [(1, True), (2, False)])
+def test_a_quote_that_ages_out_after_the_gather_is_not_executed(tmp_path, later, opened):
+    # 取得の時点で 19 分 59 秒前の気配。取得からの経過は上限内のまま境目をまたぐ
+    q = Quote("USDJPY", 148.49, 148.51, NOW - timedelta(minutes=19, seconds=59), "mt5",
+              observed_spread=None)
+    ex = _make_executor(tmp_path, quote_fn=lambda p: q)
+    mission = _start_trade_mission(ex.conn)
+    it = _open_intent()
+    snapshot = ex.gather_open_snapshot(it, exposure_pairs=[])
+    ex.clock = FixedClock(NOW + timedelta(seconds=later))
+    iid = _insert_intent(ex.conn, mission, it)
+    result = ex.open_from_snapshot(it, iid, snapshot, max_snapshot_age_sec=10)
+    assert (result["result"] == "opened") is opened
+    if not opened:
+        assert result["reasons"][0].startswith("execution snapshot quote is unusable")
+        assert "quote stale" in result["reasons"][0]
+        row = ex.conn.execute(
+            "SELECT reject_category FROM trade_intents WHERE id=?", (iid,)).fetchone()
+        assert row[0] == "execution"
+        assert orders.list_by_status(ex.conn, "open") == []

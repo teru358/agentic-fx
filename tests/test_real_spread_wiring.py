@@ -209,10 +209,11 @@ def test_the_default_assembly_passes_the_deadline_to_the_provider(tmp_path, monk
         reserve(app, clock)
         app.fill_quotes.prefetch()
         assert len(seen) == 1
-        ticks = iter([0.0, 0.0, 10.5])
-        app.executor.monotonic_fn = lambda: next(ticks)
+        now = [0.0]
+        app.executor.monotonic_fn = lambda: now[0]
         app.fill_quotes.prefetch()
         # 期限は先取り全体の始めから測る
+        now[0] = 10.5
         with pytest.raises(Exception, match="deadline exceeded"):
             seen[-1]("next source")
     finally:

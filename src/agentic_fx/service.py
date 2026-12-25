@@ -1992,7 +1992,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             read_conn=conn_supervisor, fetch=fetch_fill_quote,
             deadline_factory=lambda: executor._make_deadline_checker(
                 settings.worker.snapshot_max_age_sec),
-            clock=clock)
+            clock=clock, monotonic_fn=lambda: executor.monotonic_fn())
         progress = SchedulerProgress()
         collector.progress = progress.mark
         signal_producer.progress = progress.mark
