@@ -5666,3 +5666,52 @@ def test_child_terminated_by_stop_marks_only_a_trade_mission(
     result = runner.run(_mission())
 
     assert (result.status, result.stopped) == ("failed", stopped)
+
+
+def test_refusal_delivered_before_the_stop_is_noticed_is_a_failure(tmp_path, monkeypatch):
+    """起動の失敗が届いていれば、停止と重なっても失敗のまま理由を残す。"""
+    proc, w, _th = _silent_child_proc(tmp_path)
+    child_out = os.fdopen(os.dup(w), "wb")
+    write_frame(child_out, {"type": "ready", "seq": 1, "ok": False, "error": "boom"})
+    child_out.close()
+    stop = threading.Event()
+
+    def stop_after_delivery(self, q, **_kwargs):
+        limit = time.monotonic() + 5
+        while q.empty() and time.monotonic() < limit:
+            time.sleep(0.01)
+        stop.set()
+        return real_wait(self, q, **_kwargs)
+
+    real_wait = WorkerRunner._wait_with_stop
+    monkeypatch.setattr(WorkerRunner, "_wait_with_stop", stop_after_delivery)
+    runner, _kills, _ = _spawn_runner(
+        monkeypatch, tmp_path, proc,
+        _tiny_worker_settings(worker_startup_timeout_sec=30.0),
+        close_on_kill=w, stop_event=stop)
+    try:
+        result = runner.run(_mission())
+        assert (result.status, result.stopped) == ("failed", False)
+        assert "boom" in result.reason
+    finally:
+        try:
+            os.close(w)
+        except OSError:
+            pass
+
+
+def test_protocol_violation_is_a_failure_even_when_stopped(tmp_path, monkeypatch):
+    proc, w, _th = _silent_child_proc(tmp_path)
+    proc.wait = lambda timeout=None: -signal.SIGTERM
+    proc.poll = lambda: -signal.SIGTERM
+    with os.fdopen(w, "wb") as child_out:
+        write_frame(child_out, {"type": "ready", "seq": 1, "ok": True})
+        write_frame(child_out, {"type": "result", "seq": 9, "status": "failed"})
+    runner, _kills, _ = _spawn_runner(
+        monkeypatch, tmp_path, proc, _tiny_worker_settings(
+            worker_startup_timeout_sec=30.0, worker_grace_sec=30.0),
+        stop_event=_StopSeenOnlyByWait())
+
+    result = runner.run(_mission())
+
+    assert (result.reason, result.stopped) == ("worker protocol_error", False)

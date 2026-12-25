@@ -28,6 +28,7 @@ def test_the_production_scheduler_cancels_only_the_limit_of_a_missing_strategy(w
     app, _market, clock = world
     deployed = app.root / "plugins" / "live"
     deployed.mkdir(parents=True)
+    (app.root / "plugins" / ".versions").mkdir()
     (deployed / "plugin.py").write_text("def evaluate(df, indicators, signals, params):\n"
                                         "    return {'action': 'hold'}\n")
     (deployed / "config.yaml").write_text(

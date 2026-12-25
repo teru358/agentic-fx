@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import time
 from collections.abc import Iterable
 from pathlib import Path
 
+from agentic_fx.plugin import loader
 from agentic_fx.plugin.deploy_ops import require_no_open_deploy_ops
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import plugin_deploy_ops
@@ -24,6 +26,11 @@ def deployment_standing(conn: sqlite3.Connection, plugins_root: Path, name: str)
 
     try:
         standing = _live_standing(plugins_root, name)
+        if standing == DEPLOYED:
+            # 撤去を始めたのに残っている配備は、止めたのかまだ動くのか決まっていない
+            operation = plugin_deploy_ops.get_open_by_name(conn, name)
+            removing = operation is not None and operation["to_kind"] != "symlink"
+            return UNKNOWN if removing else DEPLOYED
         if standing != STOPPED:
             return standing
         with switch._plugin_lock(plugins_root, name, deadline=time.monotonic()):
@@ -41,16 +48,20 @@ def deployment_standing(conn: sqlite3.Connection, plugins_root: Path, name: str)
 
 
 def _live_standing(plugins_root: Path, name: str) -> str:
-    identity = plugin_deploy_ops.live_identity(plugins_root, name)
-    if identity is not None:
-        return DEPLOYED if identity.content_hash else UNKNOWN
-    if not Path(plugins_root).is_dir():
-        return UNKNOWN
+    root = Path(plugins_root)
     try:
-        os.lstat(Path(plugins_root) / name)
+        mode = os.lstat(root / name).st_mode
     except FileNotFoundError:
-        return STOPPED
-    return UNKNOWN
+        # 版の置き場も無いなら、撤去ではなく領域ごと見えていない (mount の欠けなど)
+        return STOPPED if (root / ".versions").is_dir() else UNKNOWN
+    if stat.S_ISLNK(mode):
+        # 毎 tick 呼ばれるので、版の中身は読まない
+        target = os.readlink(root / name)
+        if loader.is_canonical_symlink_target(name, target) and (root / target).is_dir():
+            return DEPLOYED
+        return UNKNOWN
+    identity = plugin_deploy_ops.live_identity(plugins_root, name)
+    return DEPLOYED if identity is not None and identity.content_hash else UNKNOWN
 
 
 def live_mismatch(plugins_root: Path, *, name: str, content_hash: str,

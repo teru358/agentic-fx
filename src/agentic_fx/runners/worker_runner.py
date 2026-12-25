@@ -704,11 +704,13 @@ class WorkerRunner(AgentRunner):
                 stopped = (isinstance(e, _Stopped)
                            and self._worker_profile == "trade"
                            and proc.poll() in (None, -signal.SIGTERM))
-                if cleanup is None:
-                    self._escalate_kill(proc, w)
-                else:
-                    cleanup_state["trigger"] = stop_or(MC.TRIGGER_NO_RESPONSE)
-                return MissionResult("failed", None, transcript, stopped=stopped)
+                ready = self._refused_before_stop(ready_queue) if stopped else None
+                if ready is None:
+                    if cleanup is None:
+                        self._escalate_kill(proc, w)
+                    else:
+                        cleanup_state["trigger"] = stop_or(MC.TRIGGER_NO_RESPONSE)
+                    return MissionResult("failed", None, transcript, stopped=stopped)
 
             # I1 是正 (プラン10 束D round1、verified-codex-round1.md、
             # 2026-08-28): `ok` の検査を `on_ready`/`go` より**前**へ移す。
@@ -836,7 +838,8 @@ class WorkerRunner(AgentRunner):
                 market_tool_calls = None
                 stderr_fatal = None
                 failure_class = None
-                stopped = (self._worker_profile == "trade"
+                # protocol 違反・読取りの例外は、停止と重なっても故障として残す
+                stopped = (kind == "eof" and self._worker_profile == "trade"
                            and self._terminated_by_stop(proc))
             return MissionResult(status, output, transcript, reason=reason,
                                  recovered=recovered, tool_calls=tool_calls,
@@ -913,6 +916,15 @@ class WorkerRunner(AgentRunner):
                 return q.get(timeout=min(poll_interval, remaining))
             except queue.Empty:
                 continue
+
+    @staticmethod
+    def _refused_before_stop(q: queue.Queue) -> dict | None:
+        """停止の時点で届いていた起動の失敗 (`ok=false`)。"""
+        try:
+            ready = q.get_nowait()
+        except queue.Empty:
+            return None
+        return None if ready.get("ok", False) else ready
 
     @staticmethod
     def _finished_before_stop(q: queue.Queue) -> tuple[str, object] | None:

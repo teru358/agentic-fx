@@ -15,7 +15,7 @@ from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.plugin import deploy_disable, deploy_retire, switch
 from agentic_fx.plugin.source_state import deployment_standing
 from agentic_fx.runners.base import MissionResult
-from agentic_fx.store import missions, order_protection, orders
+from agentic_fx.store import missions, order_protection, orders, plugin_deploy_ops
 from agentic_fx.store import signals as signals_store
 from agentic_fx.store.state import StateStore
 
@@ -323,9 +323,29 @@ def _broken_plain(real, version):
     (real.root / "sma").mkdir()
 
 
+def _empty_plugins_root(real, version):
+    real.root.rename(real.root.with_name("gone"))
+    real.root.mkdir()
+
+
+def _missing_version(real, version):
+    (real.root / ".versions").rename(real.root / ".versions-gone")
+
+
+def _outside_the_store(real, version):
+    (real.root / "sma").unlink()
+    (real.root / "elsewhere").mkdir()
+    (real.root / "sma").symlink_to("elsewhere")
+
+
+def _removal_left_open(real, version):
+    real.world.intent("sma", op_kind="disable_symlink", from_ver=version)
+
+
 @pytest.mark.parametrize("damage", [
     _dangling, _regular_file, _no_plugins_root, _switch_left_open, _deploy_left_open,
-    _broken_plain])
+    _broken_plain, _empty_plugins_root, _missing_version, _outside_the_store,
+    _removal_left_open])
 def test_a_deployment_that_cannot_be_confirmed_neither_cancels_nor_fills(real, damage):
     oid, version = placed(real)
     damage(real, version)
@@ -334,6 +354,24 @@ def test_a_deployment_that_cannot_be_confirmed_neither_cancels_nor_fills(real, d
     assert order_protection.get(real.conn, oid) is None
     assert "strategy deployment unconfirmed" in (
         real.root.parent / "a.log").read_text(encoding="utf-8")
+
+
+def test_a_replacement_left_open_keeps_the_strategy_deployed(real):
+    oid, version = placed(real)
+    real.world.intent("sma", from_ver=version, to_ver=version)
+    real.tick(1, low=148.10)
+    assert real.status(oid)[0] == "open"
+
+
+def test_the_files_of_a_version_are_not_read_on_a_tick(real, monkeypatch):
+    """保守は core_lock の中で毎 tick 走るので、版の中身を読まない。"""
+    oid, _ = placed(real)
+    monkeypatch.setattr(plugin_deploy_ops, "live_identity",
+                        lambda *a: pytest.fail("版の中身を読んだ"))
+    real.tick(1)
+    assert real.status(oid) == PENDING
+    real.tick(2, low=148.10)
+    assert real.status(oid)[0] == "open"
 
 
 def test_a_disable_left_open_after_the_unlink_is_stopped(real):
