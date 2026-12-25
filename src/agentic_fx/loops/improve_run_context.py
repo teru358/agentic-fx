@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.loops.improve_run_summary import SummaryMaterial
 from agentic_fx.plugin.resolve import ApprovedInventory, InventoryBuildResult
@@ -52,3 +53,5 @@ class ImproveRunContext:
     # 新しく作る (ctx の間で共有しない)。commit の各段が書き足し、commit の外の
     # 補償 (`compensate_commit_failure`) も同じ ctx から読む。
     summary_material: SummaryMaterial = field(default_factory=SummaryMaterial)
+    # 親の RPC の実行枠。handler と WorkerRunner が同じものを見る
+    rpc_slot: RpcSlot = field(default_factory=RpcSlot)

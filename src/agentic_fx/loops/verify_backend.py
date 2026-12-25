@@ -39,6 +39,7 @@ from agentic_fx.runners.base import Mission
 from agentic_fx.runners.cli_runner import CLI_STDERR_FATAL_PATTERNS
 from agentic_fx.runners.worker_runner import WorkerRunner
 from agentic_fx.store.rag import Rag
+from agentic_fx.tools.improve_rpc_tools import RpcPublicError
 from agentic_fx.tools.improve_rpc_tools import build_ledger_wrapped_rpc_handlers
 
 if TYPE_CHECKING:
@@ -268,7 +269,7 @@ def _watch_progress(watch: object | None) -> str:
 
 def _reject_rpc(method: str) -> Callable[[dict], dict]:
     def _handler(args: dict) -> dict:
-        raise RuntimeError(
+        raise RpcPublicError(
             f"verify-backend: RPC method {method!r} は許可されません "
             "(この入口は DB を経由する run_backtest/analyze_corr を "
             "一切実行しない)")
