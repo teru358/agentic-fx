@@ -390,6 +390,15 @@ def _event_repeat(payload: Mapping[str, object]) -> dict | None:
             "duration_sec": values[3]}
 
 
+def _directive_line(payload: Mapping[str, object]) -> str | None:
+    """監理の指示から始まった mission の、指示の残り。時刻は閲覧者の地域時刻で表示される。"""
+    runs = payload.get("directive_remaining_runs")
+    deadline = payload.get("directive_deadline_epoch")
+    if not _int(runs) or not _int(deadline):
+        return None
+    return f"監理の指示: 残り {runs} 回 / 期限 <t:{deadline}:f>"
+
+
 def _pf(value: float | None) -> str:
     text = "-" if value is None else f"{value:.2f}"
     return "0.00" if text == "-0.00" else text
@@ -692,14 +701,17 @@ def render_improve_start(payload: Mapping[str, object], detail: dict | None) -> 
     """開始通知。detail (検査済みの応答) があれば backend / model の行を添える。"""
     head = IMPROVE_START_HEADING.format(id=mission_id_of(payload),
                                         trigger=TRIGGER_LABELS[payload["trigger"]])
+    directive = _directive_line(payload)
     if detail is None:
-        return head
+        return head if directive is None else f"{head}\n{directive}"
     backend = cut_escaped(detail["backend"], FIELD_CHARS)
     model = cut_escaped(detail["model"], FIELD_CHARS)
     lines = [head, f"backend {backend} / {model}"]
     repeat = _repeat_line(_event_repeat(payload))
     if repeat is not None:
         lines.append(repeat)
+    if directive is not None:
+        lines.append(directive)
     return _fit(lines)
 
 
@@ -712,12 +724,16 @@ def render_improve_finish(payload: Mapping[str, object], detail: dict | None) ->
         lines = [_heading(mission_id, payload["result_code"], payload["reason_code"])]
         if payload["tool_calls"] is not None:
             lines.append(f"tool {payload['tool_calls']} 回")
+        directive = _directive_line(payload)
+        if directive is not None:
+            lines.append(directive)
         lines.append(UNAVAILABLE_LINE)
         return "\n".join(lines)
     heading = _heading(mission_id, snapshot["result_code"], snapshot["reason_code"],
                        detail["report_state"])
     repeat = _repeat_line(_event_repeat(payload))
-    tail = ([repeat] if repeat is not None else []) + [
+    directive = _directive_line(payload)
+    tail = [line for line in (repeat, directive) if line is not None] + [
         _last_line(detail["elapsed_sec"], snapshot["tool_calls"])]
     summary = detail.get("summary")
     if summary is None:

@@ -65,6 +65,7 @@ class Scope(StrEnum):
     DECIDE = "decide"
     LOCAL_GUARD = "local_guard"
     SUPERVISE_READ = "supervise.read"
+    SUPERVISE_IMPROVE = "supervise.improve"
 
 
 class Principal(StrEnum):
@@ -115,11 +116,12 @@ PRINCIPAL_SCOPES: dict[Principal, frozenset[Scope]] = {
     # 名前だけを残し、権限は持たせない (登録と交換は keys が断る)。
     Principal.OPS_WEB_WRITE: frozenset(),
     Principal.OPS_NOTIFY: frozenset({Scope.EVENTS_READ}),
-    # 外から呼ぶ監理役。読取と、人の答えを送る決定・その job の追跡だけ。
-    # 操作・改善の開始・保護の回復・生の log は持たない。
+    # 外から呼ぶ監理役。読取と、人の答えを送る決定・その job の追跡、範囲を決めた改善の指示だけ。
+    # 操作・指示を介さない改善の開始・保護の回復・生の log は持たない。
     Principal.SUPERVISOR: frozenset({
         Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST,
-        Scope.APPROVALS_DETAIL, Scope.SUPERVISE_READ, Scope.DECIDE, Scope.JOBS_OWN}),
+        Scope.APPROVALS_DETAIL, Scope.SUPERVISE_READ, Scope.SUPERVISE_IMPROVE, Scope.DECIDE,
+        Scope.JOBS_OWN}),
 }
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +145,7 @@ IMPROVE_RUNS_MAX_LIMIT = 100
 
 _SUPERVISE_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER, Principal.SUPERVISOR)
 _IMPROVE_RUN_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER)
+_SUPERVISE_IMPROVE_PRINCIPALS = (Principal.APPROVER, Principal.SUPERVISOR)
 
 
 def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIPAL_SCOPES) -> None:
@@ -161,6 +164,9 @@ def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIP
             raise ValueError("improve.run is operator/approver-only")
         if Scope.SUPERVISE_READ in scopes and principal not in _SUPERVISE_PRINCIPALS:
             raise ValueError("supervise.read is operator/approver/supervisor-only")
+        if (Scope.SUPERVISE_IMPROVE in scopes
+                and principal not in _SUPERVISE_IMPROVE_PRINCIPALS):
+            raise ValueError("supervise.improve is approver/supervisor-only")
 
 
 def assert_authorized(principal: Caller, scope: Scope) -> None:

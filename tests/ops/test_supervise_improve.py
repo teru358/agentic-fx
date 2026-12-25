@@ -1,0 +1,347 @@
+"""改善の指示の API: 権限・開始と続きと中止・受理前の検査・読取の中身。
+
+supervisor は本物、loop は DB に実行の行を書く差し替え。"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import timedelta
+
+import pytest
+
+from agentic_fx.ops import keys
+from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, ErrorCode, OpsError, Principal, Scope,
+                                      validate_principal_scopes)
+from agentic_fx.ops.jobs import JobState
+from agentic_fx.ops.service import ENDPOINTS
+from agentic_fx import improve_notice_codes as codes
+from agentic_fx.store import improve_directives as store
+
+from ..core._improve_repeat_helpers import NOW, build
+from .conftest import OPERATOR, wait_job
+
+SUP = Principal.SUPERVISOR
+CANARY = "".join(["hunter", "2canary", "value"])
+
+
+class _Env:
+    def __init__(self, ops_env, *, script=(), service=None):
+        ops_env.wall.now = NOW
+        self.ops = ops_env
+        self.sup, self.loop = build(ops_env.db_path, ops_env.root, script)
+        self.comments = []
+        original = self.sup.submit_repeat
+
+        def recording(**kwargs):
+            holder = kwargs["comment_holder"]
+            self.comments.append(holder.get() if holder is not None else None)
+            return original(**kwargs)
+
+        self.sup.submit_repeat = recording
+        self.service = ops_env.service(improve_supervisor=self.sup)
+        self.keys = 0
+
+    def read(self, principal=SUP):
+        return self.service.supervise_improve(principal)
+
+    def post(self, body, principal=SUP, key=None):
+        self.keys += 1
+        return self.service.supervise_improve_write(principal, key or f"k{self.keys}", body)
+
+    def start(self, *, max_runs=3, runs=1, **over):
+        body = {"action": "start", "seq": self.read()["seq"], "objective": "出来高の指標を軸に",
+                "deadline_at": (self.ops.wall() + timedelta(days=1)).isoformat(),
+                "max_runs": max_runs, "runs": runs, **over}
+        return self.post(body)
+
+    def settle(self):
+        job = self.service._directive_job[0]
+        assert job.done.wait(10)
+        return job
+
+
+@pytest.fixture
+def env(ops_env):
+    return _Env(ops_env)
+
+
+def test_only_supervisor_and_approver_hold_the_new_scope():
+    holders = {p for p, scopes in PRINCIPAL_SCOPES.items() if Scope.SUPERVISE_IMPROVE in scopes}
+    assert holders == {Principal.SUPERVISOR, Principal.APPROVER}
+    assert Scope.IMPROVE_RUN not in PRINCIPAL_SCOPES[SUP]
+    validate_principal_scopes()
+    for principal in set(Principal) - holders:
+        table = {**PRINCIPAL_SCOPES,
+                 principal: PRINCIPAL_SCOPES[principal] | {Scope.SUPERVISE_IMPROVE}}
+        with pytest.raises(ValueError):
+            validate_principal_scopes(table)
+    assert ENDPOINTS["supervise_improve"].scope is Scope.SUPERVISE_READ
+    assert ENDPOINTS["supervise_improve_write"].scope is Scope.SUPERVISE_IMPROVE
+    assert ENDPOINTS["supervise_improve_write"].idempotent
+
+
+def test_the_routes_work_over_the_socket_only_for_the_right_keys(api):
+    for principal in (SUP, Principal.OPS_WEB):
+        keys.enroll(api.key_dir, principal)
+    api.server._keyset = keys.load_keyset(api.key_dir)
+    path = "/v1/supervise/improve"
+    body = {"action": "cancel", "seq": 0}
+    headers = {"Idempotency-Key": "c1"}
+    for principal in (SUP, Principal.APPROVER):
+        got = api.client(principal).get(path)
+        assert got.status_code == 200 and got.json()["data"]["directive"] is None
+        posted = api.client(principal).post(path, json=body, headers=headers)
+        assert posted.status_code == 200, posted.text
+        assert posted.json()["data"]["reason"] == "no_active_directive"
+    assert api.client(Principal.OPERATOR).get(path).status_code == 200
+    assert api.client(Principal.OPERATOR).post(path, json=body, headers=headers).status_code == 403
+    assert api.client(Principal.OPS_WEB).get(path).status_code == 403
+    for route in ("/v1/policy/1/remove", "/v1/policy/reconcile", "/v1/improve/runs"):
+        assert api.client(SUP).post(route, content=b"").status_code == 403
+
+
+def test_the_operator_cannot_write_a_directive(env):
+    with pytest.raises(OpsError) as err:
+        env.post({"action": "cancel", "seq": 0}, principal=OPERATOR)
+    assert err.value.code is ErrorCode.FORBIDDEN
+
+
+def test_start_runs_the_missions_and_the_read_reports_them(env):
+    reply = env.start(max_runs=2, runs=1)
+
+    assert (reply["applied"], reply["reason"]) == (True, None)
+    assert reply["state"]["running"] is True and reply["state"]["requested_runs"] == 1
+    job = env.settle()
+    assert job.result["runs"] == 1
+    state = env.read()
+    directive = state["directive"]
+    assert (directive["state"], directive["used_runs"], directive["remaining_runs"],
+            directive["consecutive_failures"]) == ("active", 1, 1, 0)
+    assert (state["running"], state["requested_runs"]) == (False, None)
+    assert (state["manual_runs_24h"], state["manual_runs_24h_limit"]) == (1, 24)
+    (run,) = state["runs"]
+    assert (run["no"], run["state"], run["failure"]) == (1, "completed", None)
+    assert run["mission_id"] == job.result["mission_id"]
+    assert state["seq"] == 3
+    assert env.comments == ["出来高の指標を軸に"]
+
+
+def test_asking_for_more_runs_than_are_left_stops_at_the_limit(env):
+    env.start(max_runs=1, runs=3)
+    job = env.settle()
+    assert (job.result["runs"], job.result["max_runs"]) == (1, 1)
+    assert env.read()["directive"]["end_reason"] == "used_up"
+
+
+def test_the_same_request_sent_twice_runs_once(env):
+    env.start(max_runs=5)
+    env.settle()
+    body = {"action": "continue", "seq": env.read()["seq"], "runs": 1}
+
+    first = env.post(body, key="same")
+    env.settle()
+    replay = env.post(body, key="same")
+    resent = env.post(body, key="other")
+
+    assert replay == first
+    assert (resent["applied"], resent["reason"]) == (False, "seq_mismatch")
+    assert env.read()["directive"]["used_runs"] == 2
+
+
+def test_the_objective_and_note_reach_the_mission_and_survive_a_restart(env, ops_env):
+    env.start(max_runs=3)
+    env.settle()
+
+    env.post({"action": "continue", "seq": env.read()["seq"], "runs": 1, "note": "短い足で"})
+    env.settle()
+    restarted = _Env(ops_env)
+    restarted.keys = 100
+    restarted.post({"action": "continue", "seq": restarted.read()["seq"], "runs": 1})
+    restarted.settle()
+
+    assert env.comments[1] == "出来高の指標を軸に / 今回の補足: 短い足で"
+    assert restarted.comments == ["出来高の指標を軸に"]
+    assert env.loop.comments[1] == env.comments[1]
+    for table in ("ops_requests", "improve_directives", "ops_idempotency"):
+        assert "短い足で" not in repr([tuple(r) for r in ops_env.conn.execute(
+            f"SELECT * FROM {table}")])
+
+
+def test_a_note_that_does_not_fit_beside_the_objective_is_refused(env):
+    env.start(max_runs=3, objective="x " * 495)
+    env.settle()
+    seq = env.read()["seq"]
+    with pytest.raises(OpsError) as err:
+        env.post({"action": "continue", "seq": seq, "runs": 1, "note": "y " * 20})
+    assert err.value.code is ErrorCode.INVALID_ARGUMENT
+    assert env.read()["directive"]["used_runs"] == 1
+
+
+def test_state_reasons(env):
+    def reason(body):
+        return env.post(body)["reason"]
+
+    assert reason({"action": "cancel", "seq": 0}) == "no_active_directive"
+    assert reason({"action": "continue", "seq": 0, "runs": 1}) == "no_active_directive"
+    assert reason({"action": "cancel", "seq": 7}) == "seq_mismatch"
+    env.start()
+    env.settle()
+    assert env.start()["reason"] == "active_directive_exists"
+    assert reason({"action": "cancel", "seq": env.read()["seq"]}) is None
+    seq = env.read()["seq"]
+    assert env.read()["directive"]["end_reason"] == "cancelled"
+    assert reason({"action": "cancel", "seq": seq}) == "directive_ended"
+    assert reason({"action": "continue", "seq": seq, "runs": 1}) == "directive_ended"
+
+
+def test_another_improve_job_blocks_start(env):
+    release = threading.Event()
+    env.sup.submit_manual = lambda **kw: release.wait(10) and 1
+    env.service.improve(OPERATOR, "manual")
+    try:
+        reply = env.start()
+    finally:
+        release.set()
+    assert (reply["applied"], reply["reason"]) == (False, "improve_running")
+    assert env.read()["directive"] is None
+
+
+def test_cancel_stops_the_job_after_the_running_mission(ops_env):
+    entered, release = threading.Event(), threading.Event()
+    env = _Env(ops_env, script=[{"run": lambda ctx: (entered.set(), release.wait(10))}])
+    env.start(max_runs=3, runs=3)
+    assert entered.wait(5)
+
+    cancelled = env.post({"action": "cancel", "seq": env.read()["seq"]})
+    blocked = env.start()
+    job = env.service._directive_job[0]
+    assert job.cancel_event.is_set()
+    release.set()
+    env.settle()
+
+    assert cancelled["applied"] is True
+    assert (blocked["applied"], blocked["reason"]) == (False, "improve_running")
+    assert job.result["runs"] == 1 and job.state is JobState.DONE
+    assert env.read()["runs"][0]["state"] == "completed"
+    assert env.start()["applied"] is True
+    env.settle()
+
+
+def test_the_daily_limit_refuses_before_a_directive_is_made(env, ops_env):
+    from ..core.test_improve_directive_gate import _manual_history
+    _manual_history(ops_env.db_path, 24, at=NOW - timedelta(hours=1))
+    reply = env.start()
+    assert (reply["applied"], reply["reason"]) == (False, "daily_limit")
+    assert reply["state"]["directive"] is None
+
+
+def test_a_directive_past_its_deadline_is_ended_by_the_read(env, ops_env):
+    env.start(max_runs=3)
+    env.settle()
+    seq = env.read()["seq"]
+    ops_env.wall.advance(days=2)
+
+    state = env.read()
+
+    assert (state["directive"]["state"], state["directive"]["end_reason"]) == ("ended", "deadline")
+    assert state["seq"] == seq + 1
+
+
+_START = {"action": "start", "seq": 0, "objective": "指標", "max_runs": 3, "runs": 1,
+          "deadline_at": (NOW + timedelta(days=1)).isoformat()}
+
+
+@pytest.mark.parametrize("change", [
+    {"extra": 1}, {"seq": True}, {"seq": -1}, {"seq": "0"}, {"max_runs": 0}, {"max_runs": 25},
+    {"runs": 25}, {"runs": True}, {"objective": "x" * 1001}, {"objective": " "},
+    {"objective": None}, {"deadline_at": "2026-10-26T00:00:00"},
+    {"deadline_at": NOW.isoformat()},
+    {"deadline_at": (NOW + timedelta(days=7, seconds=1)).isoformat()}, {"deadline_at": 5},
+    {"action": "resume"}, {"action": []}, {"note": "開始に補足は無い"},
+])
+def test_bad_bodies_are_refused_without_a_trace(env, ops_env, change):
+    with pytest.raises(OpsError) as err:
+        env.post({**_START, **change})
+    assert err.value.code is ErrorCode.INVALID_ARGUMENT
+    assert ops_env.ops_rows() == []
+
+
+def test_a_missing_key_and_a_non_object_are_refused(env):
+    for body in ({k: v for k, v in _START.items() if k != "runs"}, [], None):
+        with pytest.raises(OpsError):
+            env.post(body)
+
+
+def test_the_longest_deadline_is_accepted(env):
+    deadline = (NOW + timedelta(days=7)).isoformat()
+    assert env.post({**_START, "deadline_at": deadline})["applied"]
+    env.settle()
+
+
+@pytest.mark.parametrize("objective", [
+    "USD/JPY の EMA(20) と RSI を 1h と 5m で試す。2026-10-25 まで PF を重視",
+    "ＵＳＤＪＰＹの出来高（全角）を軸に、max_drawdown を見る",
+])
+def test_ordinary_objectives_are_not_taken_for_secrets(env, objective):
+    assert env.post({**_START, "objective": objective})["applied"]
+    env.settle()
+
+
+@pytest.mark.parametrize("key,text", [
+    ("objective", "api_key=" + CANARY), ("objective", "password: " + CANARY),
+    ("objective", "https://example.invalid/" + CANARY),
+    ("objective", "sk-" + CANARY + "0123456789"),
+    ("note", "token=" + CANARY),
+])
+def test_secret_shaped_text_is_refused_and_recorded_nowhere(env, ops_env, caplog, key, text):
+    body = ({**_START, "objective": text} if key == "objective"
+            else {"action": "continue", "seq": 0, "runs": 1, "note": text})
+    with pytest.raises(OpsError) as err:
+        env.post(body)
+    assert err.value.code is ErrorCode.INVALID_ARGUMENT
+    assert CANARY not in str(err.value) + str(err.value.detail) + caplog.text
+    assert ops_env.ops_rows() == []
+    conn = sqlite3.connect(ops_env.db_path)
+    assert CANARY not in "\n".join(conn.iterdump())
+    conn.close()
+    if ops_env.activity_path.exists():
+        assert CANARY not in ops_env.activity_path.read_text()
+
+
+def test_the_run_view_has_stages_and_verdicts_but_no_figures(ops_env):
+    env = _Env(ops_env, script=[{"notice": codes.NOTICE_OBSERVATION},
+                                {"notice": codes.NOTICE_UNPROFITABLE}])
+    env.start(max_runs=2, runs=2)
+    env.settle()
+    conn = ops_env.connect()
+    first, second = [r["mission_id"] for r in conn.execute(
+        "SELECT mission_id FROM improve_directive_runs ORDER BY no")]
+    conn.execute("DROP TRIGGER improve_run_summaries_no_update")
+    conn.execute("DROP TRIGGER improve_run_notices_no_update")
+    conn.execute("UPDATE improve_run_notices SET observation_text=? WHERE mission_id=?",
+                 ("次は短い足を試す PF 1.23 password=" + CANARY, first))
+    items = {"tried": {"plugin": "vol_x", "kind": "strategy", "origin": "new", "indicators": []},
+             "floor": {"thresholds": {"min_pf": 1.0, "require_positive_avg_r": True,
+                                      "require_holdout_evaluable": True,
+                                      "max_drawdown": 0.2, "max_trades_per_eval_bar": 0.5},
+                       "failed_stage": "holdout", "failed_conditions": ["pf"],
+                       "failed_pair_count": 1, "stages": []}}
+    conn.execute("UPDATE improve_run_summaries SET state='ok', summary_json=? "
+                 "WHERE mission_id=?", (json.dumps(items), second))
+    conn.commit()
+    conn.close()
+
+    newest, oldest = env.read()["runs"]
+
+    assert newest["candidates"] == [
+        {"name": "vol_x", "kind": "strategy", "stage": "holdout", "passed": False}]
+    assert oldest["candidates"] == [] and len(oldest["handover"]) == 1
+    text = json.dumps(env.read()["runs"], ensure_ascii=False)
+    assert "1.23" not in text and CANARY not in text and "min_pf" not in text
+
+
+def test_an_unreadable_database_is_reported_as_unknown(env, monkeypatch):
+    env.service._db_path = None
+    state = env.service._improve_directive_view(env.service._deadline(None))
+    assert state["value"] == "不明" and state["fetched_at"]

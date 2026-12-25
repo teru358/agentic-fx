@@ -11,9 +11,12 @@ import re
 CODE = "improve_run_changed"
 FIELDS = frozenset({"state", "trigger", "result_code", "reason_code", "tool_calls",
                     "repeat_run", "repeat_max_runs", "repeat_elapsed_sec",
-                    "repeat_duration_sec"})
+                    "repeat_duration_sec", "directive_remaining_runs",
+                    "directive_deadline_epoch"})
 _REPEAT_KEYS = ("repeat_run", "repeat_max_runs", "repeat_elapsed_sec", "repeat_duration_sec")
 _REPEAT_FIELDS = frozenset(_REPEAT_KEYS)
+_DIRECTIVE_KEYS = ("directive_remaining_runs", "directive_deadline_epoch")
+_OPTIONAL_FIELDS = _REPEAT_FIELDS | frozenset(_DIRECTIVE_KEYS)
 REF_PATTERN = re.compile(r"improve:[0-9]{1,18}\Z")
 
 STATES = frozenset({"started", "finished"})
@@ -38,7 +41,7 @@ def valid_tool_calls(value: object) -> bool:
 
 def valid_fields(fields: object) -> bool:
     """field 集合の完全一致と、各値の文法・範囲を満たすか。"""
-    if type(fields) is not dict or not FIELDS - _REPEAT_FIELDS <= set(fields) <= FIELDS:
+    if type(fields) is not dict or not FIELDS - _OPTIONAL_FIELDS <= set(fields) <= FIELDS:
         return False
     repeat_values = tuple(fields.get(key) for key in _REPEAT_KEYS)
     if any(value is not None and (type(value) is not int or value < 0)
@@ -49,6 +52,11 @@ def valid_fields(fields: object) -> bool:
     if (repeat_values[0] is not None and (repeat_values[0] < 1
                                            or repeat_values[1] < repeat_values[0]
                                            or repeat_values[3] < 60)):
+        return False
+    directive = tuple(fields.get(key) for key in _DIRECTIVE_KEYS)
+    if any(value is not None and (type(value) is not int or value < 0) for value in directive):
+        return False
+    if any(value is None for value in directive) and any(value is not None for value in directive):
         return False
     return (type(fields["state"]) is str and fields["state"] in STATES
             and type(fields["trigger"]) is str and fields["trigger"] in TRIGGERS

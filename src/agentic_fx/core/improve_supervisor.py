@@ -12,6 +12,7 @@ MissionSupervisor の一般化ではなく別クラス)。
 """
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 import time
@@ -26,12 +27,14 @@ from agentic_fx.activity import Category
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core.scheduler import scheduled_period
 from agentic_fx.store import db as db_mod
+from agentic_fx.store import improve_directives as store_directives
 from agentic_fx.store import improve_waves
 
 if TYPE_CHECKING:
     from agentic_fx.activity import ActivityLog
     from agentic_fx.config import Settings
     from agentic_fx.core.contracts import Clock
+    from agentic_fx.core.improve_gate import DirectiveGate
     from agentic_fx.loops.improve_loop import ImproveLoop, ImprovePrepareFailed
 
 _log = logging.getLogger("agentic_fx.improve_supervisor")
@@ -40,6 +43,9 @@ _MAX_SPAWN_ATTEMPTS = 2  # 初回 + 再試行 1 回 (設計書 §3.1 手順⑥)
 
 #: 待ちの刻み (秒)。停止系と期限をこの間隔で見直す。
 _POLL_SEC = 0.5
+
+#: 関所の読み書きが失敗したときの停止の理由
+STOP_GATE_ERROR = "gate_error"
 
 
 @dataclass(frozen=True)
@@ -301,7 +307,8 @@ class ImproveSupervisor:
     def _execute_mission(self, *, comment: str | None = None,
                          on_prepared: "Callable[[int], None] | None" = None,
                          reraise: bool = True, repeat: dict | None = None,
-                         repeat_finished: "Callable[[], dict] | None" = None) -> ir.MissionOutcome:
+                         repeat_finished: "Callable[[], dict] | None" = None,
+                         on_created: "Callable | None" = None) -> ir.MissionOutcome:
         """1 mission の実行 (prepare -> run -> commit・補償)。
 
         `reraise` が真なら従来の手動実行と同じく例外を呼び出し元へ再送出する。
@@ -313,6 +320,8 @@ class ImproveSupervisor:
         kwargs: dict = {"slot_key": None, "now": now}
         if comment is not None:
             kwargs["oneoff_comment"] = comment
+        if on_created is not None:
+            kwargs["on_created"] = on_created
         if reraise:
             mission, ctx, runner = self._prepare(
                 repeat=repeat, repeat_finished=repeat_finished, **kwargs)
@@ -855,11 +864,15 @@ class ImproveSupervisor:
                       cancel_event: threading.Event,
                       monotonic: "Callable[[], float]" = time.monotonic,
                       deadline_mono: "float | None" = None,
-                      deadline_at: "str | None" = None) -> RepeatResult:
+                      deadline_at: "str | None" = None,
+                      gate: "DirectiveGate | None" = None) -> RepeatResult:
         """mission を直列に繰り返す。期限は受理の時点で一度だけ決める:
         `deadline_mono` / `deadline_at` を渡せばそれを使い、渡さなければこの呼び出しの
         時点で単調時計と壁時計を同時に採って計算する。期限は新しい mission を始めて
-        よいかの判定にだけ使う (1 回目は見ない)。"""
+        よいかの判定にだけ使う (1 回目は見ない)。
+
+        `gate` を渡すと、順番が来て mission を作る前に回を予約し、終わったら結果を書く。
+        予約できないときと書けないときは、次の mission を始めない。"""
         if duration_sec is None and max_runs is None:
             raise ValueError("duration or max runs is required")
         limit = ir.MAX_RUNS if max_runs is None else ir.validate_max_runs(max_runs)
@@ -912,6 +925,18 @@ class ImproveSupervisor:
                     if reason is not None:
                         break
                     started = False
+                    reservation = None
+                    on_created = None
+                    if gate is not None:
+                        try:
+                            reservation, reason = gate.reserve()
+                        except Exception:  # noqa: BLE001
+                            _log.exception("improve directive reservation failed")
+                            reason = STOP_GATE_ERROR
+                        if reason is not None:
+                            break
+                        on_created = functools.partial(
+                            store_directives.bind_mission, run_id=reservation.run_id)
 
                     def on_prepared(mission_id: int) -> None:
                         nonlocal runs, last_mission_id, started
@@ -926,6 +951,10 @@ class ImproveSupervisor:
                     context = {"repeat_run": runs + 1, "repeat_max_runs": limit,
                                "repeat_elapsed_sec": max(0, int(monotonic() - repeat_started_mono)),
                                "repeat_duration_sec": int(duration)}
+                    if reservation is not None:
+                        context["directive_remaining_runs"] = reservation.remaining_runs
+                        context["directive_deadline_epoch"] = int(
+                            reservation.deadline_at.timestamp())
 
                     def repeat_finished():
                         return {**context, "repeat_elapsed_sec": max(
@@ -933,7 +962,8 @@ class ImproveSupervisor:
 
                     outcome = self._execute_mission(
                         comment=comment, on_prepared=on_prepared, reraise=False,
-                        repeat=context, repeat_finished=repeat_finished)
+                        repeat=context, repeat_finished=repeat_finished,
+                        on_created=on_created)
                 finally:
                     self._release_manual()
                 if not started:
@@ -944,8 +974,18 @@ class ImproveSupervisor:
                                  mission_id=outcome.mission_id)
                     else:
                         progress(phase="running", runs=runs)
+                ended = None
+                if reservation is not None:
+                    try:
+                        ended = gate.finish(reservation, outcome)
+                    except Exception:  # noqa: BLE001
+                        _log.exception("improve directive result write failed")
+                        ended = STOP_GATE_ERROR
                 if outcome.status == ir.STATUS_SHUTDOWN:
                     reason = ir.STOP_SHUTDOWN
+                    break
+                if ended is not None:
+                    reason = ended
                     break
                 if outcome.status == "completed":
                     consecutive = 0

@@ -6337,3 +6337,38 @@ def test_splash_without_history_source_reports_only_the_unconfigured_source(tmp_
         assert "履歴源が設定されていません" in splash
         assert "戦略の採用審査に使う履歴がありません" not in splash
         assert "未完の手順 (1 件)" in splash
+
+
+def test_build_app_records_unfinished_directive_runs_as_interrupted(tmp_path):
+    from datetime import timedelta
+
+    from agentic_fx.store import improve_directives
+    from agentic_fx.store.db import connect
+    _init(tmp_path)
+    settings = _build_app_settings(tmp_path / "config" / "settings.yaml")
+    conn = connect(tmp_path / "data" / "agentic.db")
+    with improve_directives.transaction(conn):
+        directive_id = improve_directives.create(
+            conn, objective="指標", deadline_at=NOW + timedelta(days=1), max_runs=3, now=NOW)
+        improve_directives.reserve(conn, directive_id, NOW)
+    app = build_app(tmp_path, settings=settings, runner=FakeRunner([]),
+                    clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+    try:
+        (run,) = improve_directives.runs(conn, directive_id)
+        assert (run["state"], run["finished_at"] is not None) == ("interrupted", True)
+    finally:
+        app.close()
+        conn.close()
+
+
+def test_build_app_starts_even_when_the_directive_recovery_fails(tmp_path, monkeypatch):
+    from agentic_fx.store import improve_directives
+    _init(tmp_path)
+
+    def boom(conn, now):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(improve_directives, "recover", boom)
+    app = build_app(tmp_path, settings=_build_app_settings(tmp_path / "config" / "settings.yaml"),
+                    runner=FakeRunner([]), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+    app.close()

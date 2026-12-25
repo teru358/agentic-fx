@@ -1109,6 +1109,34 @@ BEFORE DELETE ON plugin_inventory_weekly BEGIN
   SELECT RAISE(ABORT, 'plugin_inventory_weekly is append-only'); END;
 """
 
+_IMPROVE_DIRECTIVE_DDL = """
+CREATE TABLE IF NOT EXISTS improve_directives (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  state TEXT NOT NULL CHECK(state IN ('active','ended')),
+  end_reason TEXT CHECK(end_reason IN ('used_up','deadline','consecutive_failures',
+                                       'resource_exhausted','cancelled')),
+  objective TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  deadline_at TEXT NOT NULL,
+  ended_at TEXT,
+  max_runs INTEGER NOT NULL CHECK(max_runs BETWEEN 1 AND 24)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_improve_directives_active
+  ON improve_directives(state) WHERE state='active';
+CREATE TABLE IF NOT EXISTS improve_directive_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  directive_id INTEGER NOT NULL REFERENCES improve_directives(id),
+  no INTEGER NOT NULL,
+  state TEXT NOT NULL
+    CHECK(state IN ('reserved','running','completed','failed','interrupted')),
+  mission_id INTEGER REFERENCES missions(id),
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  failure TEXT,
+  UNIQUE(directive_id, no)
+);
+"""
+
 TABLE_NAMES = frozenset({
     "order_protection",
     "order_uncertainties", "order_uncertainty_notices",
@@ -1130,6 +1158,7 @@ TABLE_NAMES = frozenset({
     "ohlcv_slice_generations", "econ_reaction_keys", "econ_reaction_values",
     "kill_switch_hwm_rebases", "paper_dd_trips",
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
+    "improve_directives", "improve_directive_runs",
 })
 
 
@@ -2674,6 +2703,7 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     conn.executescript(_SCHEMA)
     conn.executescript(_OPS_SCHEMA)
     conn.executescript(_WEEKLY_REVIEW_DDL)
+    conn.executescript(_IMPROVE_DIRECTIVE_DDL)
     if _ohlcv_legacy_exists(conn):
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(ohlcv)")}
         v1_leftover = conn.execute(

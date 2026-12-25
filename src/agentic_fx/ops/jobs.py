@@ -137,6 +137,18 @@ class JobRegistry:
             merged.update({k: v for k, v in patch.items() if k != "stop_requested"})
             job.result = merged
 
+    def request_stop(self, job: Job) -> None:
+        """所有者を問わず、繰り返し job に次の mission を始めさせない。走行中の分は完走する。"""
+        with self._lock:
+            if job.state in TERMINAL_STATES or job.cancel_event is None:
+                return
+            job.cancel_event.set()
+            job.result = {**(job.result or {}), "stop_requested": True}
+
+    def is_active(self, job: Job) -> bool:
+        with self._lock:
+            return job.state not in TERMINAL_STATES
+
     def has_active(self, kind: str) -> bool:
         with self._lock:
             return self._active(lambda j: j.kind == kind)

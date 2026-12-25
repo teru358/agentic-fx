@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import concurrent.futures
 import sqlite3
+from datetime import timedelta
 
 import pytest
 
+from agentic_fx.core.improve_supervisor import RepeatResult
 from agentic_fx.ops import ErrorCode, OpsError
 from agentic_fx.ops.audit import AuditStore
 from agentic_fx.ops.events import EventCursor, EventPage, EventSchemaError, EventStore
 from agentic_fx.ops import service as service_module
 from agentic_fx.ops.service import ENDPOINTS
 from agentic_fx.policy_projection import insert_policy
-from agentic_fx.store import backlog
+from agentic_fx.store import backlog, improve_directives
 
 from .conftest import APPROVER, OPERATOR, digest_of, wait_job
 from .test_ac13_23_backlog_and_reads import _closed_order
@@ -83,6 +85,8 @@ def _drive_all_mutations(env, service):
     run("policy_remove", lambda: service.remove_policy(OPERATOR, "k-prm", policy_id))
     run("policy_reconcile", lambda: service.reconcile_policy(OPERATOR, "k-prc"))
     run("job_cancel", lambda: service.cancel_job(OPERATOR, "missing-job"))
+    run("supervise_improve_write", lambda: service.supervise_improve_write(
+        APPROVER, "k-sup", {"action": "cancel", "seq": 0}))
     return called
 
 
@@ -93,7 +97,7 @@ def test_ac36_every_mutating_endpoint_leaves_accepted_and_one_terminal(ops_env):
                               improve_supervisor=_Improve())
     called = _drive_all_mutations(ops_env, service)
     mutating = sorted(code for code, e in ENDPOINTS.items() if e.mutating)
-    assert sorted(called) == mutating and len(mutating) == 15
+    assert sorted(called) == mutating and len(mutating) == 16
     rows = ops_env.ops_rows()
     accepted = {r["id"]: r for r in rows if r["phase"] == "accepted"}
     terminals = [r for r in rows if r["phase"] != "accepted"]
@@ -391,6 +395,9 @@ def _seamed_call(env, monkeypatch, code):
             seams("improve")
             return 1
 
+        def submit_repeat(self, **kwargs):
+            return RepeatResult("max_runs", 0, None)
+
     service = env.service(ask_submitter=ask_submitter, improve_supervisor=_Improve(),
                           state_store=_SeamState(env.state, seams))
     # 決定は approve / retry が approve_candidate、reject が reject_candidate を通る。
@@ -415,6 +422,12 @@ def _seamed_call(env, monkeypatch, code):
             seams(code)
         return original_reconcile(*args, **kwargs)
     monkeypatch.setattr(service_module, "reconcile_policy_file", reconcile_seam)
+    original_create = improve_directives.create
+
+    def create(*args, **kwargs):
+        seams("supervise_improve_write")
+        return original_create(*args, **kwargs)
+    monkeypatch.setattr(improve_directives, "create", create)
     original_cancel = service.jobs.cancel
 
     def cancel(*args, **kwargs):
@@ -447,6 +460,10 @@ def _seamed_call(env, monkeypatch, code):
         "policy_remove": lambda: service.remove_policy(OPERATOR, "k", policy_id),
         "policy_reconcile": lambda: service.reconcile_policy(OPERATOR, "k"),
         "job_cancel": lambda: service.cancel_job(OPERATOR, "missing"),
+        "supervise_improve_write": lambda: service.supervise_improve_write(
+            APPROVER, "k", {"action": "start", "seq": 0, "objective": "指標", "max_runs": 1,
+                            "runs": 1,
+                            "deadline_at": (env.wall() + timedelta(days=1)).isoformat()}),
     }
     original_take = service.jobs.take_next_decision
 

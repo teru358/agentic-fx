@@ -145,6 +145,9 @@ def _every_endpoint(service):
         "supervise_health": lambda p: service.supervise_health(p),
         "supervise_positions": lambda p: service.supervise_positions(p),
         "supervise_strategies": lambda p: service.supervise_strategies(p),
+        "supervise_improve": lambda p: service.supervise_improve(p),
+        "supervise_improve_write": lambda p: service.supervise_improve_write(
+            p, f"k-sup-{p}", {"action": "cancel", "seq": 0}),
     }
 
 

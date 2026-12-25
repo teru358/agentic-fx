@@ -24,7 +24,7 @@ SPEC_SCOPES = {
                  "supervise.read"},
     "approver": {"status.read", "events.read", "approvals.list", "approvals.detail",
                  "logs.read", "jobs.own", "operate", "decide", "local_guard",
-                 "guidance.read", "improve.run", "supervise.read"},
+                 "guidance.read", "improve.run", "supervise.read", "supervise.improve"},
     "ops-bot": {"status.read", "events.read", "approvals.list", "approvals.detail",
                 "jobs.own", "decide"},
     "ops-web": {"status.read", "events.read", "approvals.list", "approvals.detail",
@@ -32,7 +32,7 @@ SPEC_SCOPES = {
     "ops-web-write": set(),
     "ops-notify": {"events.read"},
     "supervisor": {"status.read", "events.read", "approvals.list", "approvals.detail",
-                   "supervise.read", "decide", "jobs.own"},
+                   "supervise.read", "supervise.improve", "decide", "jobs.own"},
 }
 
 ACTOR = "discord:123456789012345678"

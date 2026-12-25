@@ -16,7 +16,8 @@ from pathlib import Path
 from agentic_fx.core import accounting, market_hours
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, Direction, EntryType
 from agentic_fx.plugin import loader
-from agentic_fx.store import order_sources, signal_forward, snapshots, weekly_review
+from agentic_fx.store import (improve_directives, order_sources, signal_forward, snapshots,
+                              weekly_review)
 from agentic_fx.store.db import connect_readonly
 from agentic_fx.weekly_review import Judgement
 
@@ -515,3 +516,59 @@ def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
         })
     return {"total": len(out) + section["omitted"], "omitted": section["omitted"],
             "unreadable_entries": section["unreadable_entries"], "strategies": out}
+
+
+# ------------------------------------------------------------ 改善の指示
+
+def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
+    """指示 (最新の 1 件) と、その回。成績の数値は返さず、段と合否だけを返す。"""
+    latest = improve_directives.latest(conn)
+    directive, rows = None, []
+    if latest is not None:
+        rows = improve_directives.runs(conn, latest["id"])
+        directive = {
+            **{key: latest[key] for key in (
+                "id", "state", "end_reason", "objective", "created_at", "deadline_at",
+                "ended_at", "max_runs")},
+            "used_runs": len(rows), "remaining_runs": latest["max_runs"] - len(rows),
+            "consecutive_failures": improve_directives.consecutive_failures(conn, latest["id"])}
+    runs = []
+    for row in rows:
+        check()
+        runs.append({**{key: row[key] for key in (
+            "no", "state", "mission_id", "started_at", "finished_at", "failure")},
+            **_run_outcome(conn, row["mission_id"])})
+    return {"seq": improve_directives.seq(conn), "directive": directive, "runs": runs,
+            "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}
+
+
+def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:
+    """保存済みの要約と申し送りにあるものだけを写す。無ければ空。"""
+    from agentic_fx.loops.improve_context import project_handover
+    from agentic_fx.loops.improve_run_summary import dto_of
+
+    notice = conn.execute(
+        "SELECT result_code, reason_code, observation_text FROM improve_run_notices "
+        "WHERE mission_id=?", (mission_id,)).fetchone()
+    if notice is None:
+        return {"candidates": [], "handover": []}
+    summary = dto_of(conn.execute(
+        "SELECT summary_version, state, summary_json FROM improve_run_summaries "
+        "WHERE mission_id=?", (mission_id,)).fetchone())
+    items = summary["items"] if summary is not None else {}
+    candidates = []
+    if "tried" in items:
+        result = notice["result_code"]
+        if result == "submitted":
+            stage, passed = result, True
+        elif result == "gate_failed":
+            floor = items.get("floor") or {}
+            stage = floor.get("failed_stage") or notice["reason_code"] or result
+            passed = False
+        else:
+            stage, passed = result, None
+        candidates.append({"name": items["tried"]["plugin"],
+                           "kind": items["tried"]["kind"] or "unknown",
+                           "stage": stage, "passed": passed})
+    handover = project_handover(notice["observation_text"])
+    return {"candidates": candidates, "handover": [handover] if handover else []}

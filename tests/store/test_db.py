@@ -28,6 +28,7 @@ EXPECTED = {
     "datafeed_outage_key_facts", "datafeed_late_bars", "datafeed_outage_contacts",
     "order_protection",
     "order_uncertainties", "order_uncertainty_notices",
+    "improve_directives", "improve_directive_runs",
 }
 
 

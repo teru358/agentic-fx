@@ -29,15 +29,20 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
+
+from agentic_fx._safe_error import safe_text
 
 from agentic_fx.core.app_state_health import (
     MISSING, OK as APP_STATE_OK, UNOBSERVED, UNREADABLE, classify_state_failure)
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core import market_hours
+from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
 from agentic_fx.plugin import base_identity, history_reasons
+from agentic_fx.store import improve_directives
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import signal_decisions as _sig_dec
 from agentic_fx.store import signal_shadow as _sig_shadow
@@ -203,6 +208,9 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("supervise_health", "GET /v1/supervise/health", Scope.SUPERVISE_READ, False),
     Endpoint("supervise_positions", "GET /v1/supervise/positions", Scope.SUPERVISE_READ, False),
     Endpoint("supervise_strategies", "GET /v1/supervise/strategies", Scope.SUPERVISE_READ, False),
+    Endpoint("supervise_improve", "GET /v1/supervise/improve", Scope.SUPERVISE_READ, False),
+    Endpoint("supervise_improve_write", "POST /v1/supervise/improve", Scope.SUPERVISE_IMPROVE,
+             True, idempotent=True),
 )}
 
 # 撤去した route。過去の監査行の endpoint を code に解決するためだけに持ち、
@@ -710,6 +718,65 @@ def _in_sample_of(payload: dict) -> object:
     return payload.get("in_sample")
 
 
+_NOTE_SEPARATOR = " / 今回の補足: "
+_DIRECTIVE_KEYS = {
+    "start": (frozenset({"action", "seq", "objective", "deadline_at", "max_runs", "runs"}),
+              frozenset()),
+    "continue": (frozenset({"action", "seq", "runs"}), frozenset({"note"})),
+    "cancel": (frozenset({"action", "seq"}), frozenset()),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _DirectiveRequest:
+    action: str
+    seq: int
+    objective: str | None = None
+    deadline_at: datetime | None = None
+    max_runs: int | None = None
+    runs: int | None = None
+    note: str | None = None
+
+
+def _has_secret(text: str) -> bool:
+    """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
+    marker = redactor.REDACTED
+    return (safe_text(text) != text
+            or redactor.redact_strict(text).count(marker) > text.count(marker))
+
+
+def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
+    """改善の指示の本文。形・範囲の誤りと秘密の形は、値を含めず invalid_argument にする。"""
+    invalid = OpsError(ErrorCode.INVALID_ARGUMENT)
+    action = body.get("action") if isinstance(body, dict) else None
+    if not isinstance(action, str) or action not in _DIRECTIVE_KEYS:
+        raise invalid
+    required, optional = _DIRECTIVE_KEYS[action]
+    if not required <= set(body) <= required | optional:
+        raise invalid
+    fields: dict = {"action": action, "seq": body["seq"]}
+    if type(fields["seq"]) is not int or fields["seq"] < 0:
+        raise invalid
+    try:
+        for key in ("max_runs", "runs"):
+            if key in body:
+                fields[key] = ir.validate_max_runs(body[key])
+        for key in ("objective", "note"):
+            if key in body:
+                fields[key] = ir.normalize_comment(body[key])
+        if "deadline_at" in body:
+            deadline_at = datetime.fromisoformat(body["deadline_at"])
+            if (deadline_at.tzinfo is None
+                    or not now < deadline_at <= now + improve_directives.MAX_DEADLINE):
+                raise invalid
+            fields["deadline_at"] = deadline_at
+    except (TypeError, ValueError, OverflowError):
+        raise invalid from None
+    if any(_has_secret(fields[key]) for key in ("objective", "note") if key in fields):
+        raise invalid
+    return _DirectiveRequest(**fields)
+
+
 def _authorize(caller: Caller, endpoint_code: str) -> None:
     """endpoint の認可は表の scope だけを参照する (§3.1)。"""
     assert_authorized(caller, ENDPOINTS[endpoint_code].scope)
@@ -804,6 +871,8 @@ class OpsService:
         self._arm_paper_dd_restore(conn)
         self._activity_log = activity_log
         self.jobs = JobRegistry(monotonic=monotonic)
+        # 指示の回を走らせている job と、頼まれた回数。ops lane の中でだけ書き換える。
+        self._directive_job: "tuple[Job, int] | None" = None
         self._ops_lock = threading.RLock()
         self._lane_local = threading.local()
         self._decide_lock = threading.Lock()
@@ -2204,6 +2273,112 @@ class OpsService:
         except Exception:  # noqa: BLE001
             _log.warning("guard_notice_deferred")
 
+    # ------------------------------------------------------- 改善の指示
+
+    def supervise_improve(self, principal: Caller, *, deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_improve")
+        deadline = self._deadline(deadline)
+        with self._supervise_slot():
+            # 誰も回を始めないまま期限を過ぎた指示は、読むときに終える
+            with self._ops_lane(deadline):
+                with improve_directives.transaction(self._conn):
+                    improve_directives.expire(self._conn, _aware(self._wall_clock()))
+            return self._improve_directive_view(deadline)
+
+    def _improve_directive_view(self, deadline: float) -> dict:
+        fetched_at = _aware(self._wall_clock())
+        build = functools.partial(supervise_view.improve, now=fetched_at)
+        stored = supervise_view.read(self._db_path, self._interrupt_at(deadline), build)
+        if "reason" in stored:
+            return {"fetched_at": fetched_at.isoformat(), **stored}
+        current = self._directive_job
+        running = current is not None and self.jobs.is_active(current[0])
+        return {"fetched_at": fetched_at.isoformat(), **stored, "running": running,
+                "requested_runs": current[1] if running else None,
+                "manual_runs_24h_limit": improve_directives.MANUAL_RUNS_LIMIT}
+
+    def supervise_improve_write(self, principal: Caller, idempotency_key: str, body: dict, *,
+                                deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_improve_write")
+        # 形・範囲・秘密の検査は受理の前。断った本文は監査にも log にも残らない。
+        request = _parse_directive_request(body, _aware(self._wall_clock()))
+        # 監査の本文 (digest) に補足は入れない。有無だけを写す。
+        recorded = {k: v for k, v in body.items() if k != "note"}
+        if "note" in body:
+            recorded["has_note"] = True
+
+        def action(deadline: float, _accepted: AcceptedRequest) -> dict:
+            reason, launch = self._apply_directive_request(request)
+            response = {"applied": reason is None, "reason": reason,
+                        "state": self._improve_directive_view(deadline)}
+            if launch is not None:
+                self._start_directive_job(principal, *launch)
+                response["state"].update(running=True, requested_runs=launch[1])
+            return response
+
+        return self._mutate(principal, ENDPOINTS["supervise_improve_write"], recorded,
+                            "improve_directive", action, key=idempotency_key, deadline=deadline)
+
+    def _apply_directive_request(self, request: "_DirectiveRequest") -> tuple:
+        """照合と記録を 1 つの transaction で行う。戻りは (断る理由, 走らせる job の材料)。"""
+        conn = self._conn
+        now = _aware(self._wall_clock())
+        with improve_directives.transaction(conn):
+            improve_directives.expire(conn, now)
+            if request.seq != improve_directives.seq(conn):
+                return "seq_mismatch", None
+            latest = improve_directives.latest(conn)
+            active = latest is not None and latest["state"] == improve_directives.ACTIVE
+            if request.action == "start":
+                if active:
+                    return "active_directive_exists", None
+            elif not active:
+                return ("no_active_directive" if latest is None else "directive_ended"), None
+            if request.action == "cancel":
+                improve_directives.cancel(conn, latest["id"], now)
+                if self._directive_job is not None:
+                    self.jobs.request_stop(self._directive_job[0])
+                return None, None
+            if self._improve_supervisor is None:
+                raise OpsError(ErrorCode.INVALID_STATE)
+            if self.jobs.has_active("improve") or improve_directives.has_open_run(conn):
+                return "improve_running", None
+            if (improve_directives.manual_runs_24h(conn, now)
+                    >= improve_directives.MANUAL_RUNS_LIMIT):
+                return "daily_limit", None
+            if request.action == "start":
+                directive_id = improve_directives.create(
+                    conn, objective=request.objective, deadline_at=request.deadline_at,
+                    max_runs=request.max_runs, now=now)
+                objective, remaining = request.objective, request.max_runs
+            else:
+                directive_id, objective = latest["id"], latest["objective"]
+                remaining = latest["max_runs"] - len(improve_directives.runs(conn, directive_id))
+            comment = objective
+            if request.note is not None:
+                comment = f"{objective}{_NOTE_SEPARATOR}{request.note}"
+                # 目的と補足を合わせて一時指示の上限に収める。切り詰めずに断る。
+                if len(comment) > ir.COMMENT_MAX_CHARS:
+                    raise OpsError(ErrorCode.INVALID_ARGUMENT)
+        return None, (directive_id, request.runs, min(request.runs, remaining), comment)
+
+    def _start_directive_job(self, principal: Caller, directive_id: int, requested: int,
+                             max_runs: int, comment: str) -> None:
+        """今の繰り返しと同じ job の枠で、関所を付けて走らせる。"""
+        gate = DirectiveGate(
+            directive_id=directive_id, db_path=self._db_path,
+            clock=SimpleNamespace(now=lambda: _aware(self._wall_clock())))
+        job = self._enqueue_repeat(
+            principal, None, new_job_id(), None, None, max_runs, ir.CommentHolder(comment),
+            self._monotonic(), self._wall_clock(), gate=gate)
+        self._directive_job = (job, requested)
+        try:
+            self._start_thread(job)
+        except BaseException:
+            self.jobs.finish(job, state=JobState.FAILED,
+                             error_code=ErrorCode.INTERNAL.value, result=job.result)
+            raise
+
     # -------------------------------------------------- ask / improve jobs
 
     def ask(self, principal: Caller, idempotency_key: str, question: str, *,
@@ -2349,10 +2524,11 @@ class OpsService:
                 raise
             return {"job_id": job.id, "state": job.state.value}
 
-    def _enqueue_repeat(self, principal: Caller, actor: str | None, job_id: str, audit_id: int,
-                        duration_sec: int | None, max_runs: int | None,
+    def _enqueue_repeat(self, principal: Caller, actor: str | None, job_id: str,
+                        audit_id: int | None, duration_sec: int | None, max_runs: int | None,
                         holder: "ir.CommentHolder | None", started_mono: float,
-                        started_wall: datetime) -> Job:
+                        started_wall: datetime, *,
+                        gate: "DirectiveGate | None" = None) -> Job:
         # 期限は受理の時点 (呼び出し側が採った時刻) で一度だけ決める。単調時計が判定の正本、
         # 壁時計は表示用。
         span = ir.MAX_DURATION_SEC if duration_sec is None else duration_sec
@@ -2368,7 +2544,8 @@ class OpsService:
                    "stop_requested": False}
         return self.jobs.enqueue_single(
             principal, actor, "improve",
-            self._repeat_action(holder, duration_sec, max_runs, deadline_mono, deadline_at),
+            self._repeat_action(holder, duration_sec, max_runs, deadline_mono, deadline_at,
+                                gate=gate),
             deadline_seconds=self.limits.improve_start_deadline_seconds,
             busy_code=ErrorCode.IMPROVE_RUNNING, job_id=job_id, audit_id=audit_id,
             initial_result=initial, cancel_event=threading.Event(), repeat=True,
@@ -2396,7 +2573,8 @@ class OpsService:
 
     def _repeat_action(self, holder: "ir.CommentHolder | None", duration_sec: int | None,
                        max_runs: int | None, deadline_mono: float,
-                       deadline_at: str) -> Callable[[Job], dict]:
+                       deadline_at: str, *,
+                       gate: "DirectiveGate | None" = None) -> Callable[[Job], dict]:
         def run(job: Job) -> dict:
             try:
                 # 開始前の daemon 停止の判定は controller が行い、通常の停止として終える。
@@ -2405,7 +2583,8 @@ class OpsService:
                     on_progress=lambda patch: self.jobs.update_result(job, patch),
                     cancel_event=job.cancel_event,
                     monotonic=self._monotonic, deadline_mono=deadline_mono,
-                    deadline_at=deadline_at)
+                    deadline_at=deadline_at,
+                    **({"gate": gate} if gate is not None else {}))
                 return {"stop_reason": outcome.stop_reason, "runs": outcome.runs,
                         "mission_id": outcome.last_mission_id}
             finally:

@@ -105,7 +105,7 @@ from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
 from agentic_fx.setup.settings_edit import atomic_write_settings
 from agentic_fx.store import run_marker
 from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
-                             outage_facts, order_uncertainties)
+                             outage_facts, order_uncertainties, improve_directives)
 from agentic_fx.store.db import connect, connect_readonly, init_db
 from agentic_fx.store.enroll_marker import (
     ENROLL_IN_PROGRESS, EXIT_ENROLL_IN_PROGRESS, EnrollInProgress, enroll_marker_present,
@@ -1481,6 +1481,14 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         missions.recover_interrupted(
             conn_core, now=clock.now(),
             max_requeue=settings.plugin.signal_requeue_max)
+        # 終わらなかった指示の回を中断にする。失敗しても起動は続ける (終わっていない回が
+        # ある間、関所は次の回を始めない)
+        try:
+            improve_directives.recover(conn_core, clock.now())
+        except Exception as exc:  # noqa: BLE001
+            _log.exception("improve directive recovery failed")
+            activity.write(Category.IMPROVE, "improve_directive_recovery_failed",
+                           safe_error_text(exc))
         conn_shell = connect(root / "data" / "agentic.db")
 
         # プラン 8 (Task 13, レビュー反映1回目 IM-1/P8-02): commit-pre 相

@@ -111,7 +111,7 @@ class FakeLoop:
             conn.close()
 
     def prepare(self, *, slot_key, now, on_ready=None, on_claimed=None,
-                oneoff_comment=None):
+                oneoff_comment=None, on_created=None):
         with self._lock:
             step = self.script.pop(0) if self.script else dict(self.default)
             self.comments.append(oneoff_comment)
@@ -119,10 +119,13 @@ class FakeLoop:
             self.prepare_hook(slot_key)
         conn = self._conn()
         try:
-            mission_id = missions.start(conn, "improve", "local", "m", NOW)
+            mission_id = missions.start(conn, "improve", "local", "m", NOW, commit=False)
             run_id = improve_runs.start(
                 conn, None, NOW, mission_id=mission_id,
-                trigger="manual" if slot_key is None else "scheduled")
+                trigger="manual" if slot_key is None else "scheduled", commit=False)
+            if on_created is not None:
+                on_created(conn, mission_id=mission_id)
+            conn.commit()
             if slot_key is not None:
                 assert improve_waves.claim_slot(
                     conn, period_key=slot_key[0], k=slot_key[1],

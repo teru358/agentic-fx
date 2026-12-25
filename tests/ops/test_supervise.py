@@ -22,7 +22,8 @@ _READ = {Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST, Scope.APPRO
 
 
 def test_supervisor_holds_exactly_the_read_and_decide_scopes():
-    assert PRINCIPAL_SCOPES[Principal.SUPERVISOR] == _READ | {Scope.DECIDE, Scope.JOBS_OWN}
+    assert PRINCIPAL_SCOPES[Principal.SUPERVISOR] == _READ | {
+        Scope.SUPERVISE_IMPROVE, Scope.DECIDE, Scope.JOBS_OWN}
     for scope in (Scope.OPERATE, Scope.IMPROVE_RUN, Scope.LOCAL_GUARD,
                   Scope.LOGS_READ, Scope.GUIDANCE_READ):
         assert scope not in PRINCIPAL_SCOPES[Principal.SUPERVISOR]

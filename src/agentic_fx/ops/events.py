@@ -33,7 +33,8 @@ FIELDS = {
     "event_stream_health": frozenset({"failure_count", "first_failed_at", "last_failed_at"}),
     IMPROVE_CODE: frozenset({"state", "trigger", "result_code", "reason_code", "tool_calls",
                              "repeat_run", "repeat_max_runs", "repeat_elapsed_sec",
-                             "repeat_duration_sec"}),
+                             "repeat_duration_sec", "directive_remaining_runs",
+                             "directive_deadline_epoch"}),
     **trade_events.FIELDS,
 }
 
@@ -56,6 +57,10 @@ _REF = {
 }
 
 
+# 監理の指示から始まった mission にだけ付く (指示の残り)
+_DIRECTIVE_FIELDS = ("directive_remaining_runs", "directive_deadline_epoch")
+
+
 def _validate_improve_fields(fields: dict, ref: str | None) -> None:
     """改善 mission の開始・終了 event。値はすべて固定語と整数で、専用検査で全値を見る。"""
     if not isinstance(ref, str) or _REF[IMPROVE_CODE].fullmatch(ref) is None:
@@ -70,6 +75,13 @@ def _validate_improve_fields(fields: dict, ref: str | None) -> None:
         if values[0] is not None and (values[0] < 1 or values[1] < values[0]
                                       or values[3] < 60):
             raise ValueError("invalid repeat context")
+        directive = tuple(fields.get(key) for key in _DIRECTIVE_FIELDS)
+        if any(value is None for value in directive) and any(
+                value is not None for value in directive):
+            raise ValueError("partial directive context")
+        if any(value is not None and (type(value) is not int or value < 0)
+               for value in directive):
+            raise ValueError("invalid directive context")
         improve_notice_codes.validate_state(fields["state"])
         improve_notice_codes.validate_trigger(fields["trigger"])
         if fields["state"] == "started":
@@ -91,7 +103,8 @@ def validate_fields(code: str, fields: dict, ref: str | None = None) -> None:
     optional = ({"plugin_kind", "candidate_origin", "deploy_phase"}
                 if code == "approval_state_changed" else set())
     if code == IMPROVE_CODE:
-        optional = {"repeat_run", "repeat_max_runs", "repeat_elapsed_sec", "repeat_duration_sec"}
+        optional = {"repeat_run", "repeat_max_runs", "repeat_elapsed_sec", "repeat_duration_sec",
+                    *_DIRECTIVE_FIELDS}
     if (code not in FIELDS or not isinstance(fields, dict)
             or not FIELDS[code] - optional <= set(fields) <= FIELDS[code]):
         raise EventSchemaError(code)

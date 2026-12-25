@@ -929,6 +929,7 @@ class ImproveLoop:
                on_ready: Callable[[dict], None] | None = None,
                on_claimed: Callable[[], None] | None = None,
                oneoff_comment: str | None = None,
+               on_created: Callable | None = None,
                ) -> tuple[Mission, ImproveRunContext, "WorkerRunner"]:
         conn = self._db_write_conn_factory()
         try:
@@ -942,6 +943,9 @@ class ImproveLoop:
                     trigger=(TRIGGER_MANUAL if slot_key is None
                              else TRIGGER_SCHEDULED),
                     commit=False)
+                if on_created is not None:
+                    # mission と同じ tx で呼ぶ。失敗すれば mission も作られない
+                    on_created(conn, mission_id=mission_id)
                 if slot_key is not None:
                     period_key, k = slot_key
                     claimed = improve_waves.claim_slot(
