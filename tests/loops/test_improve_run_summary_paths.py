@@ -869,7 +869,7 @@ def test_only_the_summary_producers_and_readers_touch_the_table():
         if "improve_run_summaries" in p.read_text(encoding="utf-8"))
     assert touching == [
         "loops/improve_loop.py", "loops/improve_run_summary.py",
-        "ops/service.py", "store/db.py", "store/improve_run_summaries.py",
+        "ops/service.py", "ops/supervise_view.py", "store/db.py", "store/improve_run_summaries.py",
         "store/missions.py"]
     context = (src / "loops" / "improve_context.py").read_text(encoding="utf-8")
     assert "output_json" not in context and "summary_json" not in context
