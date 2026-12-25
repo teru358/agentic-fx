@@ -109,3 +109,17 @@ def test_an_expired_deadline_sends_no_request(tmp_path, monkeypatch):
         built.get_quote("USDJPY", deadline_check=check)
     assert calls == []
     assert built.get_quote("USDJPY").source == "yfinance"
+
+
+@pytest.mark.parametrize("leg_age,ok", [(20, True), (21, False)])
+def test_a_carried_rate_leg_has_its_own_freshness_limit(leg_age, ok):
+    from agentic_fx.core.contracts import ConversionRate
+    from agentic_fx.datafeed.health import validate_rate_snapshot
+    rate = ConversionRate(148.5, "USD", "JPY", (NOW - timedelta(minutes=leg_age),))
+    check = lambda: validate_rate_snapshot(
+        [rate], NOW, freshness_max_min=20, max_skew_min=60)
+    if ok:
+        check()
+    else:
+        with pytest.raises(DataUnhealthy, match="not fresh"):
+            check()
