@@ -93,6 +93,8 @@ _DIRECTIVE_KEYS = frozenset({
     "used_runs", "remaining_runs", "consecutive_failures", "value", "reason"})
 _RUN_KEYS = frozenset({
     "no", "state", "mission_id", "started_at", "finished_at", "failure", "candidates"})
+_CANDIDATE_KEYS = frozenset({"name", "kind", "stage", "passed"})
+_UNKNOWN_KEYS = frozenset({"value", "reason"})
 _OLDER_RUNS_OMITTED = "新しい回から順に載せています。古い回は省きました"
 
 # 何もしなかったと daemon が返したときの固定語: (何が起きているか, 次にすること)
@@ -224,33 +226,57 @@ def improve_view(state: object) -> tuple[dict, dict]:
                 extra[redactor.redact_strict(prefix + key)] = clean(value, key, trusted=False)
         return kept
 
-    top = dict(state)
-    directive = top.get("directive")
-    if isinstance(directive, dict):
-        directive = dict(directive)
-        if "objective" in directive:
-            untrusted["objective"] = clean(directive.pop("objective"), "objective",
-                                           trusted=False)
-        top["directive"] = split(directive, _DIRECTIVE_KEYS, "directive.")
-    runs = top.get("runs")
-    if isinstance(runs, list):
+    def odd(value: object, where: str) -> dict:
+        """契約と違う形の値は、書かれた文として扱う。"""
+        extra[where] = clean(value, trusted=False)
+        return {"value": UNKNOWN, "reason": "invalid_shape"}
+
+    def rows_of(value: object, trusted: frozenset, where: str, each=None) -> object:
+        """行の一覧。読めなかった欄の形 (object) と None はそのまま通す。"""
+        if value is None:
+            return None
+        if isinstance(value, dict):
+            return split(value, _UNKNOWN_KEYS, f"{where}.")
+        if not isinstance(value, list):
+            return odd(value, where)
         rows = []
-        for run in runs:
-            if not isinstance(run, dict):
-                rows.append({"value": UNKNOWN, "reason": "invalid_run"})
+        for index, row in enumerate(value):
+            if not isinstance(row, dict):
+                rows.append(odd(row, f"{where}.{index}"))
                 continue
-            run = dict(run)
-            lines = run.pop("handover", None)
-            row = split(run, _RUN_KEYS, f"runs.{run.get('no')}.")
-            rows.append(row)
-            if lines:
-                handover.append({"no": row.get("no"),
-                                 "lines": clean(lines, "handover", trusted=False)})
-        top["runs"] = rows
-    # directive と runs は上で欄ごとに伏せ字を通している
-    split_done = {key: top.pop(key) for key in ("directive", "runs")
-                  if isinstance(top.get(key), (dict, list))}
-    out = {**split(top, _IMPROVE_KEYS, ""), **split_done}
+            row = dict(row)
+            rows.append(each(row) if each else split(row, trusted, f"{where}.{index}."))
+        return rows
+
+    def one_run(run: dict) -> dict:
+        lines = run.pop("handover", None)
+        number = clean(run.get("no"))
+        if "candidates" in run:
+            candidates = run.pop("candidates")
+            kept = split(run, _RUN_KEYS, f"runs.{number}.")
+            kept["candidates"] = rows_of(candidates, _CANDIDATE_KEYS,
+                                         f"runs.{number}.candidates")
+        else:
+            kept = split(run, _RUN_KEYS, f"runs.{number}.")
+        if lines:
+            handover.append({"no": number, "lines": clean(lines, "handover", trusted=False)})
+        return kept
+
+    top = dict(state)
+    nested: dict = {}
+    if "directive" in top:
+        directive = top.pop("directive")
+        if isinstance(directive, dict):
+            directive = dict(directive)
+            if "objective" in directive:
+                untrusted["objective"] = clean(directive.pop("objective"), "objective",
+                                               trusted=False)
+            nested["directive"] = split(directive, _DIRECTIVE_KEYS, "directive.")
+        else:
+            nested["directive"] = None if directive is None else odd(directive, "directive")
+    if "runs" in top:
+        nested["runs"] = rows_of(top.pop("runs"), _RUN_KEYS, "runs", one_run)
+    out = {**split(top, _IMPROVE_KEYS, ""), **nested}
     if handover:
         untrusted["handover"] = handover
     if extra:

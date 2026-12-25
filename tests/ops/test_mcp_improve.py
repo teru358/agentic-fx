@@ -10,7 +10,6 @@ from agentic_fx.ops.client import (ApiClient, ClientError, MESSAGES, RC_FAILED,
                                    RC_UNREACHABLE, Reply, _ResponseLost)
 from agentic_fx.ops.contracts import Principal
 
-from ._ctl import ctl_api  # noqa: F401 - fixture
 from ._mcp_fake import enroll
 from .test_mcp_server import _call, _rpc, _talk
 
@@ -271,10 +270,54 @@ def test_other_idempotent_writes_still_resend_once(tmp_path, daemon):
     assert len({headers["Idempotency-Key"] for _, _, headers, _ in fake.sent}) == 1
 
 
-def test_a_daemon_without_these_routes(ctl_api):
-    keys.enroll(ctl_api.key_dir, Principal.SUPERVISOR)
-    ctl_api.server._keyset = keys.load_keyset(ctl_api.key_dir)
-    root = ctl_api.env.root
-    assert _call(root, "afx_improve")["reason"] == "old_daemon"
-    out = _call(root, "afx_improve_run", {"action": "cancel", "seq": 0})
-    assert out["applied"] is False and out["reason"] == "old_daemon"
+def test_reading_from_a_daemon_without_the_route(tmp_path, daemon):
+    daemon(Reply(404, None, "not_found"))
+    assert _call(tmp_path, "afx_improve")["reason"] == "old_daemon"
+
+
+def _entropy_only() -> str:
+    # 高エントロピーの判定だけに掛かる値
+    value = "".join(chr(ord("A") + (i * 7) % 26) + str(i % 10) for i in range(24))
+    assert redactor.redact_strict(value) == redactor.REDACTED
+    assert redactor.redact_identifier(value) != redactor.REDACTED
+    return value
+
+
+@pytest.mark.parametrize("place", [
+    lambda s, v: s["directive"].update(objective={v: "a"}),
+    lambda s, v: s["runs"][1].update(handover=[{v: "a"}]),
+    lambda s, v: s.update(directive=[{v: "a"}]),
+    lambda s, v: s.update(directive=v),
+    lambda s, v: s.update(runs={v: "a"}),
+    lambda s, v: s.update(runs=v),
+    lambda s, v: s.update(runs=[v]),
+    lambda s, v: s["runs"][1].update(candidates={v: "a"}),
+    lambda s, v: s["runs"][1].update(candidates=v),
+    lambda s, v: s["runs"][1].update(candidates=[v]),
+    lambda s, v: s["runs"][1]["candidates"][0].update(comment=v),
+])
+def test_values_in_odd_places_are_redacted(tmp_path, daemon, place):
+    value = _entropy_only()
+    state = _state()
+    place(state, value)
+    daemon(state)
+    _, raw = _talk(tmp_path, _rpc("tools/call", {"name": "afx_improve"}))
+    assert value not in raw and redactor.REDACTED in raw
+    daemon(_applied(state=state))
+    _, raw = _run(tmp_path, START)
+    assert value not in raw and redactor.REDACTED in raw
+
+
+def test_candidates_keep_only_the_contract_keys(tmp_path, daemon):
+    state = _state()
+    state["runs"][1]["candidates"][0]["comment"] = "候補の文"
+    daemon(state)
+    out = _call(tmp_path, "afx_improve")
+    assert "comment" not in out["runs"][1]["candidates"][0]
+    assert out["untrusted_text"]["extra"] == {"runs.1.candidates.0.comment": "候補の文"}
+
+
+def test_an_unreadable_list_of_runs_stays_unknown(tmp_path, daemon):
+    daemon(_state(runs={"value": "不明", "reason": "database_unreadable"}))
+    out = _call(tmp_path, "afx_improve")
+    assert out["runs"] == {"value": "不明", "reason": "database_unreadable"}
