@@ -61,7 +61,7 @@ codex の本当の error は stdout の JSON に出るが、読んでいない�
 
 ### 直し方
 - runner ごとに「stdout から失敗の理由を取る」関数を 1 つ持つ。既定は None。codex は最後の `turn.failed` の `error.message`、無ければ最後の `error` の `message`。
-- 終了コードが 0 でないときと、出力を回収できなかったときに使う。理由は `cli error: <文> | <stderr の末尾>` の順で、長さの上限と伏せ字は今のまま。
+- 終了コードが 0 でないときと、出力を回収できなかったときに使う。理由は `cli error (rc=N): <文> | <stderr の末尾>` の順で、長さの上限と伏せ字は今のまま。
 - claude と opencode は、手元に失敗の実例が無いので変えない。実例が出てから足す。
 - 失敗の種類 (`failure_class`) の判定は変えない。
 - 監理から理由を読む口は、順 6 の `afx_improve_run` で作る。
