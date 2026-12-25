@@ -6,7 +6,7 @@ priority: 中
 kind: 保守
 opened: 2026-12-05
 closed: null
-related: [rd-b4-holdout-removal-full-period-floor]
+related: [rd-b4-holdout-removal-full-period-floor, rd-x-improve-tool-responses]
 ---
 # [rd-b5-improve-material-opening] 改善材料と探索の開放
 
@@ -48,3 +48,4 @@ related: [rd-b4-holdout-removal-full-period-floor]
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-25: 関連: [rd-b4-holdout-removal-full-period-floor, rd-x-improve-tool-responses] — 前の回の申し送り (300 字、成績の値は伏せる)、利用者の課題の優先、試行の表の短縮を先に入れた (2026-12-25-improve-handoff-design.md)。数値・人の却下理由・反応の開放は holdout の廃止の後

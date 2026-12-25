@@ -1,16 +1,16 @@
 ---
 id: improve-empty-backlog-crashes-slot
 title: 課題が 1 件も無いと定期改善が内部の例外で落ちる
-status: 設計待ち
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-12-24
-closed: null
+closed: 2026-12-25
 related: [harness-operations]
 ---
 # [improve-empty-backlog-crashes-slot] 課題が 1 件も無いと定期改善が内部の例外で落ちる
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -22,6 +22,9 @@ related: [harness-operations]
 
 ## 修正内容
 
+- 2026-12-25: 担当の課題が 0 件でも空の集合で回を始める。設計 2026-12-25-improve-handoff-design.md 3 節
+
 ## 経緯
 
 - 2026-12-24: 起票。
+- 2026-12-25: 是正内容 — 担当の課題が 0 件でも空の集合で回を始める。設計 2026-12-25-improve-handoff-design.md 3 節

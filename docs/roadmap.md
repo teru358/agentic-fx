@@ -12,11 +12,11 @@
 | 2b | 見送り (2026-12-24) | 実装中に見つかった資金保護の残り | 閉じた |
 | 3 | 済み (2026-12-24) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
-| 5 | 進行中 | 改善の引き継ぎ (窓口の設計 §8.2) | `improve-empty-backlog-crashes-slot` `seed-priority` `legacy-e2e-diag` `rd-x-improve-tool-responses` (`rd-b5-improve-material-opening` の C11 の一部) |
+| 5 | 実装済み、配備待ち | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
 | 6 | 設計済み (2026-12-25 了承、`2026-12-25-supervision-and-requests-design.md`)。順 5 の配備の後に 6-1 から | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `trade-timeout-on-startup` `rd-b12-auto-recovery-of-routine-failures` `improve-runner-choice` `weekly-plugin-inventory-notice` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` |
 | 7 | 未着手 | 段 C: 設定の反映 | `rd-x-config-reload` `graceful-stop-waits-mission` |
-| 8 | 未着手 | 横断の確認と、長く動かすための不具合 | `cross-cutting-invariant-review` `activity-log-grows-without-rotation` `rlimit-nproc-per-uid-does-not-bound-worker` |
-| 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` `backtest-worker-cpu-budget-shrinks-with-timeframe` |
+| 8 | 未着手 | 横断の確認と、長く動かすための不具合 | `cross-cutting-invariant-review` `activity-log-grows-without-rotation` |
+| 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` |
 | 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計) | |
