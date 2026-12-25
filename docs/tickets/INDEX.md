@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 83 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (5)
 
 ### 機能 (2)
 
@@ -12,11 +12,12 @@
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 | [weekly-plugin-inventory-notice](open/weekly-plugin-inventory-notice.md) | 中 | 2026-10-29 | 週次の棚卸し: 未使用の指標と成績の悪い戦略を停止の提案として通知する |
 
-### 保守 (2)
+### 保守 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
+| [rd-x-real-spread](open/rd-x-real-spread.md) | 中 | 2026-12-05 | 実 spread の保持と risk gate / plugin への供給 |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
 ## 実装待ち (3)
@@ -48,7 +49,7 @@
 |---|---|---|---|
 | [seed-priority](open/seed-priority.md) | 高 |  | ユーザーの種まきより古い observation が選ばれ指示が無視された |
 
-## 設計待ち (74)
+## 設計待ち (73)
 
 ### 不具合 (34)
 
@@ -112,7 +113,7 @@
 | [rd-x-config-reload](open/rd-x-config-reload.md) | 低 | 2026-12-06 | 凍結: 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (22)
+### 保守 (21)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -123,7 +124,6 @@
 | [rd-b6-v2-identity-weekly-judgment](open/rd-b6-v2-identity-weekly-judgment.md) | 中 | 2026-12-05 | V2 identity と週次判定 |
 | [rd-x-improve-tool-responses](open/rd-x-improve-tool-responses.md) | 中 | 2026-12-05 | 改善 tool 応答と失敗の見せ方 |
 | [rd-x-plugin-deploy](open/rd-x-plugin-deploy.md) | 中 | 2026-12-05 | plugin 配備まわり (再ロック・命名・切替の整理) |
-| [rd-x-real-spread](open/rd-x-real-spread.md) | 中 | 2026-12-05 | 実 spread の保持と risk gate / plugin への供給 |
 | [rd-x-sandbox-false-reject](open/rd-x-sandbox-false-reject.md) | 中 | 2026-12-05 | 改善 sandbox 検査の誤拒否 |
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |
 | [test-suite-parallel-run](open/test-suite-parallel-run.md) | 中 | 2026-12-14 | 全体テストを並列に回して時間を縮める |
