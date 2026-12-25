@@ -27,7 +27,6 @@
 |---|---|---|
 | 状態と証跡の控え (電源断が続いたため) | 2 の後、間に入れる | `rd-b13-evidence-retention-backup` |
 | 実 spread の記録だけ先に入れる (9 で使う量を貯める) | 2 の後、間に入れる | `rd-x-real-spread` |
-| 公開 file に残る個人のパス | 手が空いたとき | `tracked-files-contain-author-home-path` |
 | test の整理と並列化 | 手が空いたとき | `rd-x-test-infra` `test-suite-parallel-run` |
 
 ## 変更の記録

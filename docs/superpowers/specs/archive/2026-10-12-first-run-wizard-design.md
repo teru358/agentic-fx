@@ -887,7 +887,7 @@ T10 → T1 → T3 → T2 → T4 → T13 → T11 → T5b → T7a → T7b → T12 
 | P-5 | `README.md` が 0 バイト | inventory §1.3 | 中 (T8 で入口だけ書く。全体の README は別) |
 | P-6 | `improve.research.user_agent` の既定が実在未確認の URL を名乗る | `config.py:319`、example | 中 (外向きリクエストの責任の所在) |
 | P-7 | example の `backtest.eval_source: "dukascopy"` が、公開サービスへの大量取得を既定で促す | `settings.yaml.example:43`、memory `dukascopy-likely-blacklisted` | 解消 (v0.3: example の既定を `none` にする。T13) |
-| P-8 | 追跡ファイルに作者のホームの絶対パス (`/home/teru358/...`) | inventory C-8 の 5 ファイル | 低 |
+| P-8 | 追跡ファイルに作者のホームの絶対パス (`/home/<user>/...`) | inventory C-8 の 5 ファイル | 低 |
 | P-9 | `config.load_settings` が `load_dotenv()` を引数なしで呼び、検証のついでに `.env` を環境に載せる。配布形 (非 editable) では `.env` を見つけない可能性 | `config.py:742-743`、inventory C-5。本実測で検証時に実 `.env` が載ることを確認 (付録 A) | 中 |
 | P-10 | pyyaml の `safe_load` は重複キーを黙って後勝ちにする。手編集の settings.yaml で、見ている行と効いている値がずれ得る | 付録 A の実測 (UTC / Sun 04:00) | 中 (サービス起動時の検証にも重複検出を入れる価値) |
 | P-11 | `settings.yaml.example` の `runner.trade` のコメント「local \| claude」は現物と一致するが、`config.py:115` のパターンは 4 種を受けてから 2 種を拒否する (文言のみ) | inventory §1.4 | 低 |

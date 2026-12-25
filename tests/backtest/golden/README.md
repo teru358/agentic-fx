@@ -8,7 +8,7 @@ USDJPY の合成 1 分足（三日間）、固定 settings、
 再生成は worktree で次を実行します。
 
 ```bash
-PYTHONPATH=src VIRTUAL_ENV=/home/teru358/project/agentic-fx/.venv \
+PYTHONPATH=src VIRTUAL_ENV="$PWD/.venv" \
 UV_CACHE_DIR=/tmp/claude-1000/uv-bis1 \
 PYTHONPATH=src uv run --no-sync python -m tests.backtest.golden.generate
 ```

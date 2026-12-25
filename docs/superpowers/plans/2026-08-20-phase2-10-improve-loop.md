@@ -27011,8 +27011,8 @@ submit_manual()`)。以下の「`afx improve` を実行」はすべて「**`afx`
 介在) で誤検知しないかは未検証 — トリップしたら strace 無しの実行と
 対照すること。
 
-**Minor M-8**: `/home/teru358/.local/bin/claude` は symlink
-(→ `/home/teru358/.local/share/claude/versions/2.1.240`、ELF 確認済み)。
+**Minor M-8**: `~/.local/bin/claude` は symlink
+(→ `~/.local/share/claude/versions/2.1.240`、ELF 確認済み)。
 exec closure (継続実測 #5) の `interpreter_files_for` は解決後の実体
 パスで allowlist に入る必要がある — 手順 3 #1 と継続実測 #5 で「どの
 パスを見ているか」(symlink か実体か) を runbook に記録すること。

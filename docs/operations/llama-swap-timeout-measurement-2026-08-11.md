@@ -27,7 +27,7 @@ trade / improve は同一 alias である。したがって cold load は 1 組�
 | context size | 65536 | 同 `--ctx-size` |
 | llama-server 引数 | `--n-gpu-layers 99 --jinja --reasoning-format auto --parallel 2 --kv-unified --cache-ram 4096 --cache-reuse 256 --ctx-size 65536` | config macros `server` / `base` |
 | llama-swap | v245 (30470a4), built 2026-07-31T04:56:21Z、`-listen 127.0.0.1:8080`、`healthCheckTimeout: 300` | `llama-swap --version` / systemd unit |
-| SYCL 実行環境 | `ONEAPI_DEVICE_SELECTOR=level_zero:0`、oneAPI setvars、`bin/sycl/llama-server` | `/home/teru358/project/llm/bin/llama-server-sycl.sh` |
+| SYCL 実行環境 | `ONEAPI_DEVICE_SELECTOR=level_zero:0`、oneAPI setvars、`bin/sycl/llama-server` | `~/project/llm/bin/llama-server-sycl.sh` |
 | service 状態 | `systemctl is-active llama-swap.service` → `active` (20:40:50 起動の pid 2094952) | systemd |
 
 model エントリ全文 (llama-swap config):
@@ -223,8 +223,8 @@ PY
 
 # 環境 (nvidia-smi は不在。Intel Arc + SYCL のため clinfo と config から採る)
 clinfo | grep -iE 'Device Name|Global memory size|Max compute units|Driver Version'
-rg -n -A6 '^  qwen3\.6-35b-a3b_Q4:' /home/teru358/project/llm/bin/.config/llama-swap/config.yaml
-rg -n -A20 '^groups:' /home/teru358/project/llm/bin/.config/llama-swap/config.yaml
+rg -n -A6 '^  qwen3\.6-35b-a3b_Q4:' ~/project/llm/bin/.config/llama-swap/config.yaml
+rg -n -A20 '^groups:' ~/project/llm/bin/.config/llama-swap/config.yaml
 systemctl is-active llama-swap.service
 curl -s http://127.0.0.1:8080/v1/models
 curl -s http://127.0.0.1:8080/running

@@ -22,7 +22,6 @@ from agentic_fx.setup.unit import (
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests" / "fixtures" / "afx.service.direct"
 EXAMPLE = REPO / "config" / "settings.yaml.example"
-AUTHOR_HOME = "/home/teru358"
 
 
 CLEAN_REPORT = json.dumps({"fatal": [], "warning": []})
@@ -137,7 +136,7 @@ def test_values_contain_no_author_path_or_nvm_version(tmp_path, settings):
     assert isinstance(values, UnitValues)
     text = render_unit(values.root, values.python, values.path_dirs, values.lang,
                        values.bridge_unit_present)
-    assert AUTHOR_HOME not in text and "v24" not in text and ".nvm" not in text
+    assert "/home/" not in text.replace(str(tmp_path), "") and "v24" not in text and ".nvm" not in text
     assert f"WorkingDirectory={root}" in text.splitlines()
     path_line = next(l for l in text.splitlines() if l.startswith("Environment=PATH="))
     assert path_line == f"Environment=PATH={claude.parent}:/usr/local/bin:/usr/bin:/bin"
