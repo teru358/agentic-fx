@@ -594,3 +594,12 @@ def _seed_app_state_for_build_app(request, monkeypatch):
 
     monkeypatch.setattr(service, "_state_store", seeded)
     yield
+
+
+@pytest.fixture
+def monkeypatch(tmp_path, monkeypatch):
+    """差し替えを tmp_path の後片付けより先に戻す。
+
+    後片付けは `os.unlink`・`os.lstat` などを使うので、差し替えが残っていると落ちる。
+    """
+    return monkeypatch
