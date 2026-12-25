@@ -1,16 +1,16 @@
 ---
 id: ops-keys-orphan-secret-temp-after-hard-crash
 title: 鍵 rotate が key:written 直後に強制停止されると平文の一時 file が鍵 dir に残る
-status: 設計待ち
+status: 是正済
 priority: 低
 opened: 2026-10-09
-closed: null
+closed: 2026-12-25
 related: [ops-api]
 kind: 不具合
 ---
 # [ops-keys-orphan-secret-temp-after-hard-crash] 鍵 rotate が key:written 直後に強制停止されると平文の一時 file が鍵 dir に残る
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -22,7 +22,10 @@ ops/keys.py の rotate は新鍵を鍵 dir 内の一時 file (.<principal>.token
 
 ## 修正内容
 
+- 2026-12-25: 設計 2026-12-25-long-run-small-fixes-design.md 4 節。残った鍵の一時 file を次の操作で消す。関係する test と全体の束が緑
+
 ## 経緯
 
 - 2026-10-09: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+- 2026-12-25: 是正内容 — 設計 2026-12-25-long-run-small-fixes-design.md 4 節。残った鍵の一時 file を次の操作で消す。関係する test と全体の束が緑

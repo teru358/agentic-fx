@@ -1,16 +1,16 @@
 ---
 id: clock-ahead-judges-forming-bars
 title: 時計が先へずれている間、形成中の足で SL / TP を判定する
-status: 設計待ち
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-12-24
-closed: null
+closed: 2026-12-25
 related: [position-filled-ahead-of-clock-unprotected]
 ---
 # [clock-ahead-judges-forming-bars] 時計が先へずれている間、形成中の足で SL / TP を判定する
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -22,6 +22,9 @@ related: [position-filled-ahead-of-clock-unprotected]
 
 ## 修正内容
 
+- 2026-12-25: 設計 2026-12-25-long-run-small-fixes-design.md 7 節。時計の同期を 1 時間確かめられなければ状態と通知で知らせる。足の確定の規則は変えない。同期したまま時計が誤っている場合は検出しない。関係する test と全体の束が緑
+
 ## 経緯
 
 - 2026-12-24: 起票。
+- 2026-12-25: 是正内容 — 設計 2026-12-25-long-run-small-fixes-design.md 7 節。時計の同期を 1 時間確かめられなければ状態と通知で知らせる。足の確定の規則は変えない。同期したまま時計が誤っている場合は検出しない。関係する test と全体の束が緑
