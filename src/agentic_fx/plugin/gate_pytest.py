@@ -5,7 +5,7 @@
 通信と他の process に届かない・別の実行ファイルを動かせない)、本物の plugin
 worker での評価、人の承認に置く。
 
-隔離を掛けられないときは弱い隔離に落とさず `RuntimeError` にする。子が
+隔離を掛けられないときは弱い隔離に落とさず `GateEnvironmentError` にする。子が
 `worker_ready` を送る前の失敗は環境側、後の異常終了は候補の不合格。
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,10 @@ logger = logging.getLogger(__name__)
 
 class CandidateSnapshotError(ValueError):
     pass
+
+
+class GateEnvironmentError(RuntimeError):
+    """環境側の失敗で候補を評価していない。呼び出し元は候補を不合格にしない。"""
 
 
 # <!-- precheck 2026-08-22: T6-B2 --> 無視リスト: `submit_plugin` の後段
@@ -153,6 +158,8 @@ class GateResult:
     worker_ready: bool = False
     pytest_exit: int | None = None
     hash_changed: bool = False
+    # 親が子を止めた理由 ("timeout" / "output_limit")。自分で終わったら None
+    stop_reason: str | None = None
 
 
 _STATUS_READY = "worker_ready"
@@ -211,12 +218,13 @@ def _read_output(fd: int, tail: bytearray, deadline: float,
                 return "limit"
 
 
-def _wait_gate_worker(proc, timeout: float) -> tuple[str, int]:
+def _wait_gate_worker(proc, timeout: float) -> tuple[str, int, str | None]:
     """gate worker の出力を読み、終了を待つ。期限か出力量の上限を越えたら process
-    group ごと止めて回収し、終了コード -1 を返す。"""
+    group ごと止めて回収し、終了コード -1 と止めた理由を返す。"""
     deadline = time.monotonic() + timeout
     tail = bytearray()
     note = ""
+    stop_reason = None
     fd = proc.stdout.fileno()
     reason = _read_output(fd, tail, deadline, _OUTPUT_LIMIT_BYTES)
     if reason == "eof":
@@ -229,6 +237,7 @@ def _wait_gate_worker(proc, timeout: float) -> tuple[str, int]:
         proc.stdout.close()
     else:
         returncode = -1
+        stop_reason = "output_limit" if reason == "limit" else "timeout"
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
@@ -245,7 +254,7 @@ def _wait_gate_worker(proc, timeout: float) -> tuple[str, int]:
             proc.kill()
             proc.wait(timeout=5)
     text = tail.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    return text + note, returncode
+    return text + note, returncode, stop_reason
 
 
 def _stop_and_reap(proc) -> None:
@@ -271,6 +280,7 @@ class _WorkerRun:
     returncode: int
     worker_ready: bool
     pytest_exit: int | None
+    stop_reason: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -278,7 +288,8 @@ class _WorkerRun:
 
 
 def _run_worker(plugin_dir: Path, *, settings: "Settings") -> _WorkerRun:
-    """候補 1 件を隔離した子で回す。`worker_ready` が届かなければ `RuntimeError`。"""
+    """候補 1 件を隔離した子で回す。起こせない・`worker_ready` が届かないときは
+    `GateEnvironmentError`。"""
     rlimits = {
         "RLIMIT_AS": (settings.plugin.sandbox_memory_mb * 1024 * 1024,) * 2,
         "RLIMIT_NOFILE": (settings.plugin.sandbox_nofile,) * 2,
@@ -288,44 +299,51 @@ def _run_worker(plugin_dir: Path, *, settings: "Settings") -> _WorkerRun:
         "RLIMIT_NPROC": (_NPROC_CAP, _NPROC_CAP),
     }
     plugin_dir = plugin_dir.resolve()
-    # `-P`: cwd を sys.path に入れない。cwd は `run_plugin_tests` と同じ候補 dir
+    # cwd は `run_plugin_tests` と同じ候補 dir
     argv = build_launcher_argv(
         os.getpid(),
-        [sys.executable, "-P", "-m", "agentic_fx.plugin.gate_pytest_worker",
+        [sys.executable, "-m", "agentic_fx.plugin.gate_pytest_worker",
          str(plugin_dir)],
         rlimits=rlimits)
     # BLAS/OpenMP の thread ごとの事前確保が RLIMIT_AS を食い潰すので 1 本に固定する
+    # `PYTHONSAFEPATH`: launcher (`-c`) と worker (`-m`) は候補 dir を cwd に起きる。
+    # cwd を import 元にすると、候補の `*.pyc` が隔離の前に動く
     env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
-           **_SINGLE_THREAD_ENV}
-    status_r, status_w = os.pipe()
-    argv = [*argv, str(status_w)]
+           "PYTHONSAFEPATH": "1", **_SINGLE_THREAD_ENV}
     try:
-        proc = subprocess.Popen(argv, cwd=str(plugin_dir), env=env,
-                                stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                start_new_session=True, pass_fds=(status_w,))
-    except BaseException:
-        os.close(status_r)
-        raise
-    finally:
-        os.close(status_w)
-    try:
-        output, returncode = _wait_gate_worker(proc, settings.plugin.pytest_timeout_sec)
-        worker_ready, pytest_exit = _read_worker_status(status_r)
-    except BaseException:
-        # 割込みや想定外の例外でも、子を止めて回収し、状態の pipe を閉じてから伝える
-        _stop_and_reap(proc)
-        raise
-    finally:
-        os.close(status_r)
+        status_r, status_w = os.pipe()
+        argv = [*argv, str(status_w)]
+        try:
+            proc = subprocess.Popen(argv, cwd=str(plugin_dir), env=env,
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    start_new_session=True, pass_fds=(status_w,))
+        except BaseException:
+            os.close(status_r)
+            raise
+        finally:
+            os.close(status_w)
+        try:
+            output, returncode, stop_reason = _wait_gate_worker(
+                proc, settings.plugin.pytest_timeout_sec)
+            worker_ready, pytest_exit = _read_worker_status(status_r)
+        except BaseException:
+            # 割込みや想定外の例外でも、子を止めて回収し、状態の pipe を閉じてから伝える
+            _stop_and_reap(proc)
+            raise
+        finally:
+            os.close(status_r)
+    except OSError as exc:
+        raise GateEnvironmentError(
+            f"gate pytest worker could not be run: {exc}") from exc
     if not worker_ready:
         # ここまでに候補の code は動いていない
         logger.warning("gate pytest worker failed before worker_ready "
                        "(returncode=%s): %s", returncode, output[-2000:])
-        raise RuntimeError(
+        raise GateEnvironmentError(
             "gate pytest worker could not be isolated or started "
             f"(returncode={returncode}) — refusing to run")
-    return _WorkerRun(output, returncode, worker_ready, pytest_exit)
+    return _WorkerRun(output, returncode, worker_ready, pytest_exit, stop_reason)
 
 
 # --- 見本 --------------------------------------------------------------------------
@@ -384,12 +402,26 @@ def test_denied():
 
 #: 見本が期待どおりだったか。成功だけを覚え、失敗は次の gate で測り直す。
 _sample_passed = False
+# 同時に来た最初の gate は、見本を 1 本ずつ回す (成功の後の thread は回さない)
+_sample_lock = threading.Lock()
 
 
 def _ensure_sample_passed(settings: "Settings") -> None:
     global _sample_passed
     if _sample_passed:
         return
+    with _sample_lock:
+        if _sample_passed:
+            return
+        try:
+            _check_sample(settings)
+        except OSError as exc:
+            raise GateEnvironmentError(
+                f"gate pytest sample could not be prepared: {exc}") from exc
+        _sample_passed = True
+
+
+def _check_sample(settings: "Settings") -> None:
     with tempfile.TemporaryDirectory(prefix="afx-gate-sample-") as sample_s:
         sample = Path(sample_s)
         (sample / "plugin.py").write_text(_SAMPLE_PLUGIN, encoding="utf-8")
@@ -400,16 +432,15 @@ def _ensure_sample_passed(settings: "Settings") -> None:
             or not re.search(r"\b1 failed, 2 passed\b", run.output)):
         logger.warning("gate pytest sample did not behave as expected "
                        "(returncode=%s): %s", run.returncode, run.output[-4000:])
-        raise RuntimeError(
+        raise GateEnvironmentError(
             "gate pytest sample did not behave as expected "
             f"(returncode={run.returncode}) — the sandbox or the runtime is broken; "
             "no candidate was judged")
-    _sample_passed = True
 
 
 def run_gate_pytest(plugin_dir: Path, *, settings: "Settings") -> GateResult:
     if not is_available():
-        raise RuntimeError(
+        raise GateEnvironmentError(
             "Landlock is not available on this kernel/architecture — "
             "gate pytest refuses to run without it (fail closed)")
 
@@ -428,8 +459,10 @@ def run_gate_pytest(plugin_dir: Path, *, settings: "Settings") -> GateResult:
                                       "content changed during test run "
                                       "(hash mismatch) — rejecting",
                           duration_sec=duration, worker_ready=run.worker_ready,
-                          pytest_exit=run.pytest_exit, hash_changed=True)
+                          pytest_exit=run.pytest_exit, hash_changed=True,
+                          stop_reason=run.stop_reason)
 
     return GateResult(passed=run.passed, returncode=run.returncode,
                       stdout_tail=run.output, duration_sec=duration,
-                      worker_ready=run.worker_ready, pytest_exit=run.pytest_exit)
+                      worker_ready=run.worker_ready, pytest_exit=run.pytest_exit,
+                      stop_reason=run.stop_reason)

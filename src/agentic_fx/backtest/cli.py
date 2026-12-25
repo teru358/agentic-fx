@@ -48,6 +48,7 @@ from agentic_fx.core.contracts import Bar, Origin, TradeIntent
 from agentic_fx.datafeed import history_request
 from agentic_fx.datafeed.sources import BridgeTimeRuleMismatch, BridgeTimeUnverified
 from agentic_fx.loops.verify_backend import VerifyBackendGateError
+from agentic_fx.plugin.gate_pytest import GateEnvironmentError
 from agentic_fx.plugin.history_git import HistoryGitError
 from agentic_fx.plugin import loader as plugin_loader
 from agentic_fx.plugin import sandbox as plugin_sandbox
@@ -903,6 +904,11 @@ _SUBMIT_NO_FROM_ERROR = (
     "(live plugins/ を直接申請する旧経路は廃止しました)。")
 
 
+_GATE_NOT_EVALUATED = (
+    "エラー: 環境のため候補を評価していません (合否は出ていません。承認も配備も"
+    "していません): {}")
+
+
 def _plugin_submit(conn, settings, args: argparse.Namespace, root: Path) -> int:
     if getattr(args, "from_kind", None) == "_human":
         # 11d/11e: --from _human は switch.submit_candidate (P1) を通す
@@ -920,6 +926,9 @@ def _plugin_submit(conn, settings, args: argparse.Namespace, root: Path) -> int:
                 candidate_origin="human", mission_id=None, backlog_id=None,
                 settings=settings, now=datetime.now(timezone.utc),
                 activity=activity)
+        except GateEnvironmentError as e:
+            print(_GATE_NOT_EVALUATED.format(e), file=sys.stderr)
+            return 1
         except (ValueError, plugin_sandbox.SandboxError,
                 plugin_switch.CandidateMissingError) as e:
             print(f"エラー: {e}", file=sys.stderr)
@@ -998,6 +1007,9 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
             conn, name=args.name, human_dir=human_dir, settings=settings,
             now=datetime.now(timezone.utc), decided_by="human_cli",
             on_floor_warning=_warn, activity=activity, confirm=_confirm)
+    except GateEnvironmentError as e:
+        print(_GATE_NOT_EVALUATED.format(e), file=sys.stderr)
+        return 1
     except plugin_switch.OpenDeployOpError as e:
         print(f"エラー: {e}\n{_OPEN_DEPLOY_OP_RECOVERY_HINT}", file=sys.stderr)
         return 1

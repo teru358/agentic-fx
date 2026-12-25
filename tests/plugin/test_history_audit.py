@@ -148,7 +148,7 @@ def test_a_failing_stored_test_is_a_normal_fail_and_floor_and_history_stay_unexe
     (3, "sandbox_unavailable", "interrupted"),        # pytest internal error
     (4, "sandbox_unavailable", "interrupted"),        # usage error / launcher failure
     (5, "sandbox_unavailable", "interrupted"),        # nothing collected
-    (0, "changed_during_evaluation", "completed"),    # not passed with a clean exit: hash change
+    (0, "failed", "interrupted"),    # not passed with a clean exit and no hash change
 ])
 def test_a_pytest_stage_failure_that_is_not_an_ordinary_test_failure_is_unevaluable(
         make, returncode, reason, status):

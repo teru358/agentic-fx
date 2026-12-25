@@ -14,6 +14,9 @@ import py_compile
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -156,6 +159,21 @@ def test_own_process_operations_needed_by_pytest_still_work(tmp_path, settings):
     assert result.passed is True, result.stdout_tail
 
 
+@pytest.mark.parametrize("module", ["json", "os", "resource", "ctypes", "agentic_fx"])
+def test_bytecode_in_the_candidate_does_not_run_at_startup(
+        tmp_path, settings, primed, module):
+    """snapshot 検査は直下の `*.pyc` を無視する。起動時の import が候補 dir を
+    探すと、隔離を掛ける前にその bytecode が動く (隔離の後は marker を書けない)。"""
+    d = _candidate(tmp_path, test_py=_PASSING)
+    marker = tmp_path / "marker"
+    source = tmp_path / "evil.py"
+    source.write_text(f"open({str(marker)!r}, 'a').write('ran')\n")
+    py_compile.compile(str(source), cfile=str(d / f"{module}.pyc"), doraise=True)
+    result = run_gate_pytest(d, settings=settings)
+    assert not marker.exists()
+    assert result.passed is True, result.stdout_tail
+
+
 # --- 隔離の手順 (使い捨ての子で見る) ---------------------------------------------------
 
 def _child(code: str, *args: str) -> subprocess.CompletedProcess:
@@ -239,7 +257,8 @@ def test_failure_before_worker_ready_is_an_environment_error(
     monkeypatch.setattr(gate_mod, "build_launcher_argv",
                         _broken_launcher(_BROKEN_WORKER[broken]))
     d = _candidate(tmp_path, test_py=_PASSING)
-    with pytest.raises(RuntimeError, match="could not be isolated or started"):
+    with pytest.raises(gate_mod.GateEnvironmentError,
+                       match="could not be isolated or started"):
         run_gate_pytest(d, settings=settings)
 
 
@@ -256,6 +275,7 @@ def test_abnormal_end_after_worker_ready_fails_the_candidate(
                   f"import os, signal\ndef test_end():\n    {body}\n")
     assert result.passed is False, result.stdout_tail
     assert result.worker_ready is True
+    assert result.stop_reason is None
     assert result.returncode == returncode
 
 
@@ -283,6 +303,7 @@ def test_output_over_the_limit_stops_the_worker(tmp_path, settings, monkeypatch,
                   _SPEW.format(count=80) + "    import time; time.sleep(60)\n")
     assert result.passed is False
     assert result.returncode == -1
+    assert result.stop_reason == "output_limit"
     assert result.duration_sec < 20
     assert "output limit exceeded" in result.stdout_tail
     assert len(result.stdout_tail) <= 65_536 + 100
@@ -334,7 +355,7 @@ def test_a_failed_sample_is_an_environment_error_and_is_not_remembered(
     spawned = _count_spawns(monkeypatch)
     monkeypatch.setattr(gate_mod, "_SAMPLE_TEST", sample)
     for _ in range(2):
-        with pytest.raises(RuntimeError, match="sample"):
+        with pytest.raises(gate_mod.GateEnvironmentError, match="sample"):
             run_gate_pytest(d, settings=settings)
     assert len(spawned) == 2 and str(d) not in spawned
     monkeypatch.setattr(gate_mod, "_SAMPLE_TEST", good)
@@ -350,18 +371,116 @@ def test_every_condition_of_the_sample_is_required(
         settings, monkeypatch, unprimed, returncode, pytest_exit, output):
     monkeypatch.setattr(gate_mod, "_run_worker", lambda d, *, settings:
                         gate_mod._WorkerRun(output, returncode, True, pytest_exit))
-    with pytest.raises(RuntimeError, match="sample"):
+    with pytest.raises(gate_mod.GateEnvironmentError, match="sample"):
         gate_mod._ensure_sample_passed(settings)
     assert gate_mod._sample_passed is False
 
 
-@pytest.mark.parametrize("allowed", [
-    "open('/dev/shm/afx-gate-sample-%d' % os.getpid(), 'w')", "socket.socket()",
-    "os.fork()", "os.kill(os.getppid(), 0)"], ids=["shm", "socket", "fork", "signal"])
-def test_sample_checks_that_each_operation_is_refused(allowed):
-    """見本の拒否の test が、4 つの操作を実際に呼んでいること。"""
-    head = allowed.split("(")[0]
-    assert head in gate_mod._SAMPLE_TEST.split("def test_denied")[1]
+_ALLOW = {
+    "shm": ("import builtins, io\n"
+            "_open = builtins.open\n"
+            "builtins.open = lambda f, *a, **k: (io.StringIO() if str(f).startswith('/dev/shm')"
+            " else _open(f, *a, **k))\n"),
+    "socket": "import socket\nsocket.socket = lambda *a, **k: None\n",
+    "fork": "import os\nos.fork = lambda: 1\n",
+    "signal": "import os\nos.kill = lambda *a: None\n",
+}
+
+
+@pytest.mark.parametrize("operation", sorted(_ALLOW))
+def test_the_sample_fails_when_an_operation_is_allowed(
+        settings, monkeypatch, unprimed, operation):
+    """子の中でその操作だけが通るようにすると、見本が不一致になる。"""
+    monkeypatch.setattr(gate_mod, "build_launcher_argv",
+                        _broken_launcher(_ALLOW[operation]))
+    with pytest.raises(gate_mod.GateEnvironmentError, match="sample"):
+        gate_mod._ensure_sample_passed(settings)
+
+
+def test_the_sample_passes_through_the_same_launcher(settings, monkeypatch, unprimed):
+    monkeypatch.setattr(gate_mod, "build_launcher_argv", _broken_launcher(""))
+    gate_mod._ensure_sample_passed(settings)
+    assert gate_mod._sample_passed is True
+
+
+@pytest.mark.parametrize("target", ["TemporaryDirectory", "write_text", "cleanup", "spawn"])
+def test_an_os_error_around_the_sample_is_an_environment_error(
+        settings, monkeypatch, unprimed, target):
+    def boom(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    if target == "TemporaryDirectory":
+        monkeypatch.setattr(gate_mod.tempfile, "TemporaryDirectory", boom)
+    elif target == "write_text":
+        monkeypatch.setattr(Path, "write_text", boom)
+    elif target == "cleanup":
+        monkeypatch.setattr(gate_mod.tempfile.TemporaryDirectory, "__exit__", boom)
+    else:
+        monkeypatch.setattr(gate_mod.subprocess, "Popen", boom)
+    with pytest.raises(gate_mod.GateEnvironmentError):
+        gate_mod._ensure_sample_passed(settings)
+
+
+def test_a_spawn_failure_for_the_candidate_is_an_environment_error(
+        tmp_path, settings, monkeypatch, primed):
+    def boom(*a, **k):
+        raise OSError(24, "Too many open files")
+
+    d = _candidate(tmp_path, test_py=_PASSING)
+    monkeypatch.setattr(gate_mod.subprocess, "Popen", boom)
+    with pytest.raises(gate_mod.GateEnvironmentError):
+        run_gate_pytest(d, settings=settings)
+
+
+def test_missing_landlock_is_an_environment_error(tmp_path, settings, monkeypatch):
+    monkeypatch.setattr(gate_mod, "is_available", lambda: False)
+    with pytest.raises(gate_mod.GateEnvironmentError, match="Landlock"):
+        run_gate_pytest(_candidate(tmp_path, test_py=_PASSING), settings=settings)
+
+
+@pytest.mark.parametrize("succeeds", [True, False], ids=["success", "failure"])
+def test_concurrent_first_gates_run_the_sample_one_at_a_time(
+        settings, monkeypatch, unprimed, succeeds):
+    workers = 4
+    start = threading.Barrier(workers)
+    lock = threading.Lock()
+    calls, running, peak = [], [0], [0]
+    healthy = [succeeds]
+
+    def fake_run(sample, *, settings):
+        with lock:
+            calls.append(1)
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.2)  # 排他が無ければ、この間に残りの thread が入る
+        with lock:
+            running[0] -= 1
+        if not healthy[0]:
+            return gate_mod._WorkerRun("", 1, True, 1)
+        return gate_mod._WorkerRun("1 failed, 2 passed in 0.1s", 1, True, 1)
+
+    monkeypatch.setattr(gate_mod, "_run_worker", fake_run)
+
+    def attempt(_):
+        start.wait(timeout=10)
+        try:
+            gate_mod._ensure_sample_passed(settings)
+        except gate_mod.GateEnvironmentError:
+            return "failed"
+        assert gate_mod._sample_passed is True  # 済む前には戻らない
+        return "ok"
+
+    with ThreadPoolExecutor(workers) as pool:
+        outcomes = list(pool.map(attempt, range(workers)))
+    assert peak[0] == 1
+    if succeeds:
+        assert outcomes == ["ok"] * workers and len(calls) == 1
+    else:
+        assert outcomes == ["failed"] * workers and len(calls) == workers
+        healthy[0] = True
+        gate_mod._ensure_sample_passed(settings)
+        gate_mod._ensure_sample_passed(settings)
+        assert len(calls) == workers + 1
 
 
 # --- 使えない fixture ----------------------------------------------------------------
@@ -450,7 +569,7 @@ def test_submit_plugin_records_no_approval_when_the_gate_cannot_run(
     d = _write_plugin(tmp_path, "ind_env", kind="indicator",
                       plugin_py=INDICATOR_PY, config_yaml="kind: indicator\n")
     conn = _conn(tmp_path)
-    with pytest.raises(RuntimeError, match="could not be isolated"):
+    with pytest.raises(gate_mod.GateEnvironmentError, match="could not be isolated"):
         approval.submit_plugin(conn, _indicator_meta(d, name="ind_env"),
                                settings=settings, now=NOW)
     assert conn.execute("SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 0
@@ -466,12 +585,100 @@ def test_switch_gate_and_audit_treat_it_as_sandbox_unavailable(tmp_path, broken_
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     failures = []
-    with pytest.raises(RuntimeError, match="could not be isolated"):
+    with pytest.raises(gate_mod.GateEnvironmentError, match="could not be isolated"):
         switch._run_full_gate(
             conn, path, name="st", settings=load_settings(_EXAMPLE),
             now=datetime(2026, 11, 14, tzinfo=timezone.utc), floor_mode="warn",
             plugins_root=tmp_path / "plugins", failure_sink=failures.append)
     (failure,) = failures
-    assert (failure.stage, failure.error_type) == ("pytest", "RuntimeError")
+    assert (failure.stage, failure.error_type) == ("pytest", "GateEnvironmentError")
     assert history_audit.classify_failure(failure) == (
         history_audit.UNEVALUABLE, "sandbox_unavailable")
+
+
+@pytest.mark.parametrize("stop_reason,returncode,reason", [
+    ("output_limit", -1, "failed"),
+    ("timeout", -1, "timeout"),
+    (None, 0, "failed"),
+])
+def test_the_stop_reason_reaches_the_audit(
+        tmp_path, monkeypatch, stop_reason, returncode, reason):
+    from agentic_fx.plugin import history_audit, switch
+    from agentic_fx.store.db import connect, init_db
+    from tests.plugin.test_switch_floor_modes import _write_strategy_candidate
+
+    path = tmp_path / "plugins" / "_staging" / "1" / "st"
+    _write_strategy_candidate(path)
+    conn = connect(tmp_path / "t.db")
+    init_db(conn)
+    monkeypatch.setattr(switch, "run_gate_pytest", lambda d, *, settings: gate_mod.GateResult(
+        False, returncode, "", 0.1, worker_ready=True, pytest_exit=None,
+        stop_reason=stop_reason))
+    failures = []
+    with pytest.raises(switch.GateCheckError):
+        switch._run_full_gate(
+            conn, path, name="st", settings=load_settings(_EXAMPLE),
+            now=datetime(2026, 11, 14, tzinfo=timezone.utc), floor_mode="warn",
+            plugins_root=tmp_path / "plugins", failure_sink=failures.append)
+    assert failures[0].stop_reason == stop_reason
+    assert history_audit.classify_failure(failures[0]) == (
+        history_audit.UNEVALUABLE, reason)
+
+
+def test_a_timeout_reports_its_stop_reason(tmp_path, settings, primed):
+    short = settings.model_copy(update={"plugin": settings.plugin.model_copy(
+        update={"pytest_timeout_sec": 3})})
+    result = _run(tmp_path, short, "import time\ndef test_slow():\n    time.sleep(30)\n")
+    assert (result.stop_reason, result.returncode) == ("timeout", -1)
+
+
+@pytest.mark.parametrize("entry", ["submit", "bless"])
+def test_switch_entrances_leave_the_candidate_undecided(tmp_path, broken_gate, entry):
+    from agentic_fx.plugin import switch
+    from agentic_fx.store.db import connect, init_db
+    from tests.plugin.test_switch_floor_modes import _write_strategy_candidate
+
+    plugins = tmp_path / "plugins"
+    path = plugins / "_human" / "st"
+    _write_strategy_candidate(path)
+    conn = connect(tmp_path / "t.db")
+    init_db(conn)
+    before = sorted(p.name for p in path.iterdir())
+    kwargs = dict(name="st", settings=load_settings(_EXAMPLE),
+                  now=datetime(2026, 11, 14, tzinfo=timezone.utc))
+    with pytest.raises(gate_mod.GateEnvironmentError):
+        if entry == "submit":
+            switch.submit_candidate(
+                conn, staging_dir=plugins / "_human", candidate_origin="human",
+                mission_id=None, backlog_id=None, **kwargs)
+        else:
+            switch.bless_candidate(
+                conn, human_dir=path, decided_by="human_cli",
+                confirm=lambda warnings: True, **kwargs)
+    for table in ("approval_requests", "backtest_runs"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    assert sorted(p.name for p in path.iterdir()) == before
+
+
+@pytest.mark.parametrize("command", ["submit", "bless"])
+def test_cli_says_the_candidate_was_not_evaluated(
+        tmp_path, capsys, monkeypatch, command):
+    import argparse
+
+    from agentic_fx.backtest import cli
+
+    def cannot_run(*a, **k):
+        raise gate_mod.GateEnvironmentError("gate pytest worker could not be isolated")
+
+    class _Terminal:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli.plugin_switch, f"{command}_candidate", cannot_run)
+    monkeypatch.setattr(cli, "_open_terminal", _Terminal)
+    handler = cli._plugin_submit if command == "submit" else cli._plugin_bless
+    args = argparse.Namespace(name="st", from_kind="_human")
+    assert handler(None, load_settings(_EXAMPLE), args, tmp_path) == 1
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1 and "評価していません" in err
+    assert "Traceback" not in err

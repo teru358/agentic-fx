@@ -583,9 +583,8 @@ def test_a_worker_that_failed_to_initialize_is_not_reported_as_ready(tmp_path):
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "agentic_fx.plugin.gate_pytest_worker",
-             str(tmp_path / "missing"), str(tmp_path), str(w)],
-            env={**os.environ, "PYTHONPYCACHEPREFIX": str(tmp_path / "pyc")},
-            pass_fds=(w,), capture_output=True, timeout=120)
+             str(tmp_path / "missing"), str(w)],
+            pass_fds=(w,), capture_output=True, text=True, timeout=120)
     finally:
         os.close(w)
     from agentic_fx.plugin.gate_pytest import _read_worker_status
@@ -594,6 +593,8 @@ def test_a_worker_that_failed_to_initialize_is_not_reported_as_ready(tmp_path):
     finally:
         os.close(r)
     assert proc.returncode != 0
+    # argv の解釈でなく、隔離の段で失敗したこと
+    assert "apply_gate_sandbox" in proc.stderr and "fd_open_failed" in proc.stderr
     assert status == (False, None)
 
 
