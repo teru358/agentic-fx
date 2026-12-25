@@ -91,6 +91,9 @@ def test_rpc_thread_start_failure_keeps_dispatcher_alive_for_next_rpc(
     assert [f["rpc_id"] for f in responses] == ["r1", "r2"]
     assert all(f["ok"] is False and f["error"] == "rpc_start_failed"
                for f in responses)
+    # 候補は実行されていないので、原因は afx の側
+    assert all(f["fault"]["fault"] == "harness" and f["fault"]["retryable"]
+               for f in responses)
     # 親→子方向の seq は handshake(1) → go(2) の次から連番 (#W3 と同じ契約)
     assert [f["seq"] for f in responses] == [3, 4]
     assert result.status == "completed"
