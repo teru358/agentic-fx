@@ -166,3 +166,15 @@ def test_events_module_does_not_pull_numeric_report_terms():
     import agentic_fx.ops.events as events
     source = inspect.getsource(events)
     assert "holdout" not in source and "avg_r" not in source
+
+
+def test_the_two_directive_values_are_accepted_together_only():
+    left = {"directive_remaining_runs": 0, "directive_deadline_epoch": 1800000000}
+    validate_fields(CODE, _started(), REF)
+    validate_fields(CODE, {**_started(), **left}, REF)
+    for bad in ({"directive_remaining_runs": 1}, {"directive_deadline_epoch": 1},
+                {**left, "directive_remaining_runs": -1},
+                {**left, "directive_remaining_runs": True},
+                {**left, "directive_deadline_epoch": "2"}):
+        with pytest.raises((EventSchemaError, ValueError)):
+            validate_fields(CODE, {**_started(), **bad}, REF)
