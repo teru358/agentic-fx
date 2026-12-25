@@ -812,3 +812,12 @@ def test_unreadable_database_does_not_look_like_no_decisions(ops_env):
     service._db_path = None
     data = service.supervise_health(Principal.SUPERVISOR)
     assert data["recent_decisions"] == supervise_view.unknown("database_unreadable")
+
+
+def test_unconfirmed_clock_sync_is_a_current_fault_with_its_start():
+    status = {"health": {"latched": False}, "data": {"state": "ready"},
+              "kill_switch": {"latched": False, "reconcile_required": False},
+              "bot_health": {"state": "healthy"},
+              "clock_sync": {"code": "clock_sync_unconfirmed", "since": "2026-07-10T00:00:00+00:00"}}
+    assert supervise_view.current_faults(status) == [
+        {"code": "clock_sync_unconfirmed", "since": "2026-07-10T00:00:00+00:00"}]

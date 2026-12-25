@@ -4381,7 +4381,9 @@ def test_cache_maintenance_prunes_old_cache_rows(tmp_path):
                       148.0, 148.1, 147.9, 148.05, 10)
         keep_bar = Bar("USDJPY", "1m", NOW - timedelta(days=80),     # 保持内 → 残る
                        149.0, 149.1, 148.9, 149.05, 11)
-        ohlcv.upsert_cache_bars(app.conn_core, [old_bar, keep_bar],
+        # 保持は一番新しい足から数えるので、今の足も置く
+        newest_bar = Bar("USDJPY", "1m", NOW, 150.0, 150.1, 149.9, 150.05, 12)
+        ohlcv.upsert_cache_bars(app.conn_core, [old_bar, keep_bar, newest_bar],
                                 source="yfinance")
 
         app.scheduler.on_cache_maintenance(NOW)
@@ -4390,7 +4392,7 @@ def test_cache_maintenance_prunes_old_cache_rows(tmp_path):
             app.conn_core, "USDJPY", "1m", source="yfinance",
             since=NOW - timedelta(days=101))
         # 「消えた」だけでなく「残った」も見る。全削除・無削除の双方を殺す。
-        assert [b.ts for b in rows] == [NOW - timedelta(days=80)]
+        assert [b.ts for b in rows] == [NOW - timedelta(days=80), NOW]
     finally:
         app.close()
 
@@ -4419,7 +4421,8 @@ def test_cache_maintenance_cutoff_follows_configured_retention_days(tmp_path):
                        148.0, 148.1, 147.9, 148.05, 10)
         keep_bar = Bar("USDJPY", "1m", NOW - timedelta(days=35),   # 45 日内 → 残る
                        149.0, 149.1, 148.9, 149.05, 11)            # (30 日固定なら消える)
-        ohlcv.upsert_cache_bars(app.conn_core, [drop_bar, keep_bar],
+        newest_bar = Bar("USDJPY", "1m", NOW, 150.0, 150.1, 149.9, 150.05, 12)
+        ohlcv.upsert_cache_bars(app.conn_core, [drop_bar, keep_bar, newest_bar],
                                 source="yfinance")
 
         app.scheduler.on_cache_maintenance(NOW)
@@ -4427,7 +4430,7 @@ def test_cache_maintenance_cutoff_follows_configured_retention_days(tmp_path):
         rows = ohlcv.load_cache_bars(
             app.conn_core, "USDJPY", "1m", source="yfinance",
             since=NOW - timedelta(days=51))
-        assert [b.ts for b in rows] == [NOW - timedelta(days=35)]
+        assert [b.ts for b in rows] == [NOW - timedelta(days=35), NOW]
     finally:
         app.close()
 

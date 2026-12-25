@@ -222,6 +222,9 @@ def current_faults(status: dict) -> list[dict]:
             add("data_stopped", since=data.get("stopped_since"))
         if data.get("observe_failed"):
             add("data_observe_failed")
+    clock_sync = status.get("clock_sync")
+    if isinstance(clock_sync, dict):
+        add("clock_sync_unconfirmed", since=clock_sync.get("since"))
     if status.get("references_unavailable"):
         add("reference_unreadable")
     for row in status.get("references") or ():

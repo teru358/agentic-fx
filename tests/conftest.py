@@ -116,6 +116,14 @@ except Exception:  # noqa: BLE001 — 導出できなければ {"8080"} のみ�
 _FORBIDDEN_PORTS = frozenset(_FORBIDDEN_PORTS)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_clock_reading(monkeypatch):
+    """時計の状態は実機の kernel に聞かない (同期している扱い)。個別の test は差し替え直す。"""
+    from agentic_fx.core import clock_sync
+
+    monkeypatch.setattr(clock_sync, "_adjtimex", lambda buf: 0)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _isolate_mission_transcripts_default_dir(tmp_path_factory):
     """段A (mission transcript 常時保存) の既定保存先は `CliRunner` が

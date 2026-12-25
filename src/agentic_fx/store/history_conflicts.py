@@ -55,6 +55,24 @@ def upsert(conn, *, source, interval, symbol, bar_time, history_epoch,
 
 
 
+def is_kept(conn, *, source, interval, symbol, bar_time, existing, incoming):
+    """残すと決着した記録と、今の履歴の値・今の値の両方が同じか。
+
+    渡した欄数だけを比べる (4 本値だけ、または 6 値)。世代は見ない: 別の足の置換で世代が
+    変わっても、値の両側が同じなら決着済み。
+    """
+    for row in conn.execute(
+            "SELECT existing_json, incoming_json FROM history_conflicts WHERE source=? "
+            "AND interval=? AND symbol=? AND bar_time=? AND state='kept'",
+            (source, interval, symbol, bar_time)):
+        recorded = [json.loads(value) for value in row]
+        if all(values_match(side[name], value)
+               for side, values in zip(recorded, (existing, incoming), strict=True)
+               for name, value in zip(_FIELDS, values)):
+            return True
+    return False
+
+
 def is_known(conn, *, source, interval, symbol, bar_time, history_epoch,
              existing, incoming):
     """Whether the exact same observation is already an open or kept record.

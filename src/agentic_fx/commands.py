@@ -11,6 +11,7 @@ from pathlib import Path
 from agentic_fx._safe_error import one_line_error, safe_error_text
 from agentic_fx import metric_words
 from agentic_fx.activity import ActivityLog, Category
+from agentic_fx.core.clock_sync import status_line as clock_status_line
 from agentic_fx.core.display_time import (
     convert_activity_line, convert_log_line, convert_or_raw, display_header,
     effective_tz_name)
@@ -109,6 +110,7 @@ class Commands:
         # 注入する。未注入の間は従来の直接経路のまま動く。
         self.ops_service = None
         self.econ_status_source = None
+        self.clock_sync_source = None
         self.limit_fill_hold_source = None
 
     @property
@@ -433,6 +435,9 @@ class Commands:
             result += f"\nhealth: LATCHED ({reasons})"
         if self.outage is not None:
             result += "\n" + self._data_state_line()
+        clock_sync = self.clock_sync_source() if self.clock_sync_source is not None else None
+        if clock_sync is not None:
+            result += "\n" + clock_status_line(self._when(clock_sync["since"]))
         note = region_name_warning(getattr(self.settings, "display_timezone", "UTC"))
         if note is not None:
             result += f"\nwarning: {note}"
