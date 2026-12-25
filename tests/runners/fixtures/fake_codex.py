@@ -11,6 +11,9 @@ FAKE_CODEX_BEHAVIOR:
   "hang_then_ignore_sigterm"
   "nonzero_exit"
   "missing_output_file"  -o を書かずに rc=0 で終了 (異常終了系)
+  "turn_failed_exit"        stdout に turn.failed を出して rc=1
+  "turn_failed_no_output"   stdout に turn.failed を出し、-o を書かず rc=0
+  "turn_failed_then_output" stdout に turn.failed を出した後、-o を書いて rc=0
 """
 import json
 import os
@@ -18,6 +21,11 @@ import signal
 import sys
 import time
 from pathlib import Path
+
+
+# 実際の codex が出した失敗の行
+TURN_FAILED_LINE = ('{"type":"turn.failed","error":'
+                    '{"message":"workspace routing discovery failed"}}')
 
 
 def _arg_value(argv: list[str], flag: str) -> str | None:
@@ -45,6 +53,14 @@ def main() -> int:
     print(json.dumps({"type": "item.completed",
                       "item": {"type": "agent_message",
                               "text": "working..."}}))
+
+    if behavior.startswith("turn_failed"):
+        print(TURN_FAILED_LINE)
+        sys.stderr.write("codex: stderr line\n")
+        if behavior == "turn_failed_exit":
+            return 1
+        if behavior == "turn_failed_no_output":
+            return 0
 
     if behavior == "nonzero_exit":
         sys.stderr.write("codex: fatal error\n")

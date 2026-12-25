@@ -247,10 +247,15 @@ class CliLaunchSpec:
     on_message: Callable[[dict], None]
 
 
-def _normalize_reason(text: str) -> str:
+def _one_line(text: str) -> str:
+    """伏せ字を通してから、改行・制御文字を畳んで 1 行にする。"""
     text = safe_text(text)
     text = "".join(ch if ch.isprintable() else " " for ch in text)
-    text = " ".join(text.split())
+    return " ".join(text.split())
+
+
+def _normalize_reason(text: str) -> str:
+    text = _one_line(text)
     if len(text) > _MAX_REASON_CHARS:
         text = text[:_MAX_REASON_CHARS] + "…(truncated)"
     return text
@@ -260,17 +265,38 @@ def _normalize_reason(text: str) -> str:
 _STDERR_REASON_LINES = 3
 #: reason の上限 (`_MAX_REASON_CHARS`) のうち stderr の末尾に使う文字数 (先頭の rc の分を残す)
 _STDERR_REASON_CHARS = _MAX_REASON_CHARS - 60
+#: CLI 自身の失敗の文が長くても stderr の末尾に残す文字数
+_STDERR_RESERVED_CHARS = 150
 
 
-def _stderr_reason_tail(stderr_text: str) -> str:
+def _stderr_reason_tail(stderr_text: str,
+                        limit: int = _STDERR_REASON_CHARS) -> str:
     """stderr の空でない末尾 `_STDERR_REASON_LINES` 行を ` | ` でつなぐ。長ければ末尾を残す
     (`_normalize_reason` は後ろを切るので、ここで先に前を落とす)。"""
     # 切った後に伏せると、鍵の名前だけが落ちて値が残る
     lines = [ln.strip() for ln in safe_text(stderr_text).splitlines() if ln.strip()]
     tail = " | ".join(lines[-_STDERR_REASON_LINES:])
-    if len(tail) > _STDERR_REASON_CHARS:
-        tail = "…" + tail[-(_STDERR_REASON_CHARS - 1):]
+    if len(tail) > limit:
+        tail = "…" + tail[-(limit - 1):]
     return tail
+
+
+def _cli_error_reason(head: str, message: str, stderr_text: str) -> str:
+    """`<head><CLI の失敗の文> | <stderr の末尾>` を上限の長さに収めて返す。"""
+    separator = " | "
+    tail = _stderr_reason_tail(stderr_text)
+    room = _MAX_REASON_CHARS - len(head)
+    if tail:
+        room -= len(separator) + min(len(tail), _STDERR_RESERVED_CHARS)
+    # 切った後に伏せると、接続先や鍵の一部が残る
+    message = _one_line(message)
+    if len(message) > room:
+        message = message[:room - 1] + "…"
+    reason = head + message
+    if tail:
+        reason += separator + _stderr_reason_tail(
+            stderr_text, _MAX_REASON_CHARS - len(reason) - len(separator))
+    return _normalize_reason(reason)
 
 
 def _write_prompt_file(workdir: Path, prompt: str) -> Path:
@@ -356,6 +382,11 @@ class CliRunner(AgentRunner):
 
     @abstractmethod
     def _max_turns_semantics(self) -> Literal["passthrough", "ignored"]: ...
+
+    def _extract_failure_message(self, stdout_lines: list[str]) -> str | None:
+        """stdout から CLI 自身が書いた失敗の理由を取る。形を知らない backend は None。
+        返す文は外部由来の生の文字列。"""
+        return None
 
     def _recovery_reserve_sec(self) -> float:
         """段B M2: mission 総予算のうち追撃用に取り分ける秒数 (「内数化」)。
@@ -606,8 +637,13 @@ class CliRunner(AgentRunner):
             via_recovery = True
         else:
             if rc != 0:
-                reason = _normalize_reason(
-                    f"HTTP-like CLI exit rc={rc}: {_stderr_reason_tail(''.join(stderr_chunks))}")
+                message = self._extract_failure_message(stdout_lines)
+                if message is None:
+                    reason = _normalize_reason(
+                        f"HTTP-like CLI exit rc={rc}: {_stderr_reason_tail(''.join(stderr_chunks))}")
+                else:
+                    reason = _cli_error_reason(
+                        "cli error: ", message, "".join(stderr_chunks))
                 return MissionResult("failed", None, [], reason=reason,
                                      stderr_fatal=stderr_fatal,
                                      failure_class=failure_class)
@@ -620,8 +656,14 @@ class CliRunner(AgentRunner):
                 failure_class = _merge_failure_class(
                     failure_class, self._recovery_failure_class)
                 if raw is None:
+                    message = self._extract_failure_message(stdout_lines)
+                    # 先頭の句は `verify_backend` が前方一致で分類に使う
+                    reason = ("no output recovered from cli" if message is None
+                              else _cli_error_reason(
+                                  "no output recovered from cli; cli error: ",
+                                  message, "".join(stderr_chunks)))
                     return MissionResult("failed", None, [],
-                                         reason=_normalize_reason("no output recovered from cli"),
+                                         reason=reason,
                                          stderr_fatal=stderr_fatal,
                                          failure_class=failure_class)
                 via_recovery = True

@@ -98,6 +98,32 @@ class CodexRunner(CliRunner):
         except ParseError:
             return None
 
+    def _extract_failure_message(self, stdout_lines: list[str]) -> str | None:
+        """最後の `turn.failed` の `error.message`、無ければ最後の `error` の
+        `message`。壊れた行・形の違う行は読み飛ばす。"""
+        fallback: str | None = None
+        for line in reversed(stdout_lines):
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind == "turn.failed":
+                holder = event.get("error")
+            elif kind == "error" and fallback is None:
+                holder = event
+            else:
+                continue
+            message = holder.get("message") if isinstance(holder, dict) else None
+            if not isinstance(message, str) or not message.strip():
+                continue
+            if kind == "turn.failed":
+                return message
+            fallback = message
+        return fallback
+
     def _max_turns_semantics(self) -> Literal["passthrough", "ignored"]:
         return "ignored"
 
