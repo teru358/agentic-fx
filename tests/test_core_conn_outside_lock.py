@@ -96,3 +96,9 @@ def test_the_unlocked_gate_follows_the_data_state_and_the_state_file(app):
     scheduler.app_state_health._value = "missing"
     with app.core_lock:
         assert scheduler.unlocked_state_fn() == scheduler.state_fn() != "ready"
+
+
+def test_the_quote_prefetch_reads_the_pending_list_on_its_own_connection(app):
+    with watch_core_conn(app) as outside_lock:
+        app.fill_quotes.prefetch()
+    assert outside_lock == []
