@@ -272,3 +272,38 @@ def test_bare_bearer_value_is_masked():
     value = CANARY + "x" * 16
     assert safe_text(f"sent Bearer {value} to it") == "sent Bearer *** to it"
     assert safe_text("Bearer token missing") == "Bearer token missing"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("quote", ['"', "'", "\\'"])
+def test_quoted_secret_is_masked_across_lines(newline, quote):
+    text = f"password={quote}abc{newline}{CANARY}{quote} plugin.py:358"
+    assert safe_text(text) == f"password={quote}***{quote} plugin.py:358"
+    assert CANARY not in one_line_error(text)
+
+
+def test_url_inside_a_quoted_secret_keeps_the_next_field():
+    text = "password='foo http://h/p' file='plugin.py:358'"
+    assert safe_text(text) == "password='***' file='plugin.py:358'"
+
+
+@pytest.mark.parametrize("text", ["risk.max_drawdown:20", "MODULE.PY:358"])
+def test_setting_names_and_upper_case_files_are_kept(text):
+    assert safe_text(text) == text
+
+
+def test_stderr_reasons_are_redacted_before_cutting():
+    from agentic_fx.runners import cli_runner
+
+    pad = "X" * 600
+    assert CANARY not in cli_runner._stderr_reason_tail(f"password={pad}{CANARY}")
+    fatal = cli_runner._detect_stderr_fatal(
+        f"api_key='a b{CANARY} {pad}' 401 Unauthorized")
+    assert fatal is not None and CANARY not in fatal
+
+
+def test_dict_keys_that_become_equal_keep_both_values():
+    from agentic_fx.loops.improve_run_summary import output_for_storage
+
+    out = output_for_storage({"a.example.com:1": "first", "b.example.com:2": "second"})
+    assert out == {"<host>": "first", "<host>#2": "second"}

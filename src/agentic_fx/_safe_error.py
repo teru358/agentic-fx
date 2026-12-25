@@ -111,9 +111,10 @@ _HOST_WORD_RE = re.compile(
 _SOURCE_SUFFIXES = (
     "py|pyi|pyx|pyc|c|h|cc|cpp|hpp|rs|go|js|ts|java|rb|sh|sql|mq5|mqh|"
     "yaml|yml|json|jsonl|toml|ini|cfg|conf|md|txt|log|csv|html|css|xml")
+# 最後の語に `_` があるもの (`risk.max_drawdown:20`) は設定名で、host 名ではない。
 _DOTTED_PORT_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?![A-Za-z0-9_.-]*\.(?:" + _SOURCE_SUFFIXES + r"):)"
-    r"(?:[A-Za-z0-9_-]+\.)+[A-Za-z][A-Za-z0-9_-]*:\d{1,5}(?![A-Za-z0-9_]|\.[0-9]|:[0-9])")
+    r"(?<![A-Za-z0-9_.-])(?![A-Za-z0-9_.-]*\.(?i:" + _SOURCE_SUFFIXES + r"):)"
+    r"(?:[A-Za-z0-9_-]+\.)+[A-Za-z][A-Za-z0-9-]*:\d{1,5}(?![A-Za-z0-9_]|\.[0-9]|:[0-9])")
 _ADDRESS_RE = re.compile(
     # IPv4
     r"(?<![A-Za-z0-9_.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![A-Za-z0-9_]|\.\d)"
@@ -124,10 +125,17 @@ _ADDRESS_RE = re.compile(
 
 # 鍵の名前と値。URL の外の手組みのログや header の表示にも効かせる。
 # 値は引用符があれば閉じるまで (閉じが無ければ行末まで)、無ければ空白まで。
+_SECRET_HEAD = (r"(?P<head>(?:api[-_]?key|token|secret|password|passwd|authorization)"
+                r"(?:\\*[\"'])?[ \t]*[=:][ \t]*)")
+# 閉じのある引用は改行をまたいで取る。URL の置換が閉じの引用符を消す前に掛ける。
+_CLOSED_SECRET_RE = re.compile(
+    _SECRET_HEAD + r"(?:"
+    r"(?P<nested>b?(?P<nq>\\+[\"']))(?:(?!(?<!\\)(?P=nq)).)*(?=(?P=nq))"
+    r"|(?P<dq>b?\")(?:[^\"\\]|\\.)*(?=\")"
+    r"|(?P<sq>b?')(?:[^'\\]|\\.)*(?=')"
+    r")", re.IGNORECASE | re.DOTALL)
 _SECRET_RE = re.compile(
-    r"(?P<head>(?:api[-_]?key|token|secret|password|passwd|authorization)"
-    r"(?:\\*[\"'])?[ \t]*[=:][ \t]*)"
-    r"(?:"
+    _SECRET_HEAD + r"(?:"
     # 入れ子の表示 (`\'…\'`)。余分な `\` が前に付く引用符は値の中身
     r"(?P<nested>b?(?P<nq>\\+[\"']))(?:(?!(?<!\\)(?P=nq))[^\r\n])*"
     r"|(?P<dq>b?\")(?:[^\"\\\r\n]|\\[^\r\n])*\\?"
@@ -136,8 +144,12 @@ _SECRET_RE = re.compile(
     r")", re.IGNORECASE)
 
 
-def _replace_secret(match: re.Match[str]) -> str:
+def _replace_closed_secret(match: re.Match[str]) -> str:
     # 閉じの引用符は式の外に残る
+    return match["head"] + (match["nested"] or match["dq"] or match["sq"]) + "***"
+
+
+def _replace_secret(match: re.Match[str]) -> str:
     return match["head"] + (match["nested"] or match["dq"] or match["sq"] or "") + "***"
 
 
@@ -162,6 +174,7 @@ def safe_text(text: str) -> str:
     迷う形は伏せる側に倒す。文脈の無い `bridge:8812` だけの形は
     `max_bars:200` と区別できないので残る。
     """
+    text = _CLOSED_SECRET_RE.sub(_replace_closed_secret, text)
     text = _URL_RE.sub(_replace_url, text)
     text = _WITH_URL_RE.sub(_replace_with_url, text)
     text = _TOKEN_RE.sub(_replace_schemeless, text)

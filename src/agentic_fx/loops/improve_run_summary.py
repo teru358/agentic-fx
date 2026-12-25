@@ -288,6 +288,10 @@ def _sanitized(value: object) -> object:
         for key, item in value.items():
             name = safe_text(key) if isinstance(key, str) else key
             secret = isinstance(key, str) and _is_secret_name(key)
+            # 別の key が同じ伏せ字になっても、先の値を上書きしない
+            base, n = name, 2
+            while name in out:
+                name, n = f"{base}#{n}", n + 1
             out[name] = _REDACTED if secret else _sanitized(item)
         return out
     if isinstance(value, (list, tuple)):
