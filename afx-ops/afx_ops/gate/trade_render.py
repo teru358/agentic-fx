@@ -33,6 +33,7 @@ _REASONS = {
     "account_unknown": "口座情報なし",
     "equity_nonpositive": "残高が正でない",
     "kill_switch": "kill switch による取消",
+    "strategy_stopped": "戦略の停止による取消",
 }
 UNKNOWN_REASON = "理由は表示できません"
 AMOUNTS = ("absolute", "relative")

@@ -2307,7 +2307,11 @@ class Scheduler:
                 elif found == {order_sources.STOPPED}:
                     self.executor.cancel_order(row, reason="strategy_stopped")
                 else:
-                    self._note_fill_skip(row, "strategy deployment unconfirmed")
+                    cause = source.unknown or ",".join(
+                        name for name in source.strategies
+                        if standings[name] != order_sources.STOPPED)
+                    self._note_fill_skip(
+                        row, f"strategy deployment unconfirmed ({cause})")
             except Exception as e:  # noqa: BLE001 — 他の注文と建玉の保護を止めない
                 text = safe_error_text(e)
                 _log.warning("stopped strategy limit failed #%s: %s", row["id"], text)

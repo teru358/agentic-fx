@@ -52,8 +52,9 @@ def _live_standing(plugins_root: Path, name: str) -> str:
     try:
         mode = os.lstat(root / name).st_mode
     except FileNotFoundError:
-        # 版の置き場も無いなら、撤去ではなく領域ごと見えていない (mount の欠けなど)
-        return STOPPED if (root / ".versions").is_dir() else UNKNOWN
+        # 版の置き場も引退の行き先も無いなら、領域ごと見えていない (mount の欠けなど)
+        return STOPPED if any(
+            (root / area).is_dir() for area in (".versions", "_retired")) else UNKNOWN
     if stat.S_ISLNK(mode):
         # 毎 tick 呼ばれるので、版の中身は読まない
         target = os.readlink(root / name)

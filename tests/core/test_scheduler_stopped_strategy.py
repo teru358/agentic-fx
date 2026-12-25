@@ -15,7 +15,7 @@ from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.plugin import deploy_disable, deploy_retire, switch
 from agentic_fx.plugin.source_state import deployment_standing
 from agentic_fx.runners.base import MissionResult
-from agentic_fx.store import missions, order_protection, orders, plugin_deploy_ops
+from agentic_fx.store import missions, order_protection, order_sources, orders, plugin_deploy_ops
 from agentic_fx.store import signals as signals_store
 from agentic_fx.store.state import StateStore
 
@@ -141,12 +141,15 @@ def test_rejecting_a_reevaluation_cancels_the_limit(tmp_path):
     assert real.status(oid) == CANCELLED
 
 
-def test_retiring_a_plain_strategy_cancels_its_limit(real):
+@pytest.mark.parametrize("has_versions", [True, False])
+def test_retiring_a_plain_strategy_cancels_its_limit(real, has_versions):
     version = real.world.version("sma", "plain", kind="strategy")
     real.world.approve("sma", version)
     content = content_of(version)
     version.rename(real.root / "sma")
     oid = real.signal_limit("sma", content)
+    if not has_versions:
+        (real.root / ".versions").rename(real.root.parent / "versions-gone")
     real.tick(1)
     assert real.status(oid) == PENDING
     done = deploy_retire.retire_plugin(
@@ -288,6 +291,9 @@ def test_a_limit_of_unknown_origin_is_neither_cancelled_nor_filled(real, damage)
     real.tick(1, low=148.10)
     assert real.status(oid) == PENDING
     assert order_protection.get(real.conn, oid) is None
+    cause = order_sources.order_source(real.conn, orders.get(real.conn, oid)["intent_id"]).unknown
+    assert f"strategy deployment unconfirmed ({cause})" in (
+        real.root.parent / "a.log").read_text(encoding="utf-8")
 
 
 # ---- 配備を確かめられない ------------------------------------------------------
@@ -352,7 +358,7 @@ def test_a_deployment_that_cannot_be_confirmed_neither_cancels_nor_fills(real, d
     real.tick(1, low=148.10)
     assert real.status(oid) == PENDING
     assert order_protection.get(real.conn, oid) is None
-    assert "strategy deployment unconfirmed" in (
+    assert "strategy deployment unconfirmed (sma)" in (
         real.root.parent / "a.log").read_text(encoding="utf-8")
 
 
