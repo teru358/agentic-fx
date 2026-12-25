@@ -253,7 +253,8 @@ def test_unavailable_closed_bar_is_reported_per_pair_and_after_restart(tmp_path)
             paper_dd_health=app.executor.paper_dd_health,
             bars_fn=app.scheduler.bars_fn,
             on_trade_mission=app.scheduler.on_trade_mission,
-            on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
+            on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
+            fill_quotes=app.scheduler.fill_quotes)
         with app.core_lock:
             app.scheduler.tick(now + timedelta(seconds=4))
         assert [e for e in activity.events if e[0] == "closed_bar_unavailable"] == [
