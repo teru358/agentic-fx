@@ -23,7 +23,8 @@ from agentic_fx.core.paper_broker import PaperBroker, compute_pnl
 from agentic_fx.core.protection_reader import ProtectionReader
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, validate_policy
 from agentic_fx.core.risk_gate import GateContext, evaluate
-from agentic_fx.datafeed.health import DataUnhealthy
+from agentic_fx.core.sizing import spread_text
+from agentic_fx.datafeed.health import DataUnhealthy, validate_quote
 from agentic_fx.store import intents as intents_store
 from agentic_fx.store import missions as missions_store
 from agentic_fx.store import orders
@@ -45,6 +46,15 @@ _UNKNOWN = (S.SUBMIT_UNKNOWN, S.CANCEL_UNKNOWN, S.CLOSE_UNKNOWN, S.CLOSING,
 
 def _always_ready() -> str:
     return "ready"
+
+
+def order_risk(row: dict, *, entry: float, spread: float, spec: InstrumentSpec,
+               risk, rate_value: float) -> float:
+    """注文 1 件の損失額 (口座通貨)。"""
+    qty = row["quantity"] or 0.0
+    return (abs(entry - (row["stop_loss"] or entry)) + spread) \
+        * spec.contract_size * qty * rate_value \
+        + risk.commission_per_lot * qty
 
 
 def open_risk_and_notional(
@@ -70,9 +80,8 @@ def open_risk_and_notional(
         entry = r["avg_fill_price"] or r["requested_price"] or 0.0
         qty = r["quantity"] or 0.0
         quote_rate = rate_fn(spec.quote_currency)
-        total_risk += (abs(entry - (r["stop_loss"] or entry)) + spread) \
-            * spec.contract_size * qty * quote_rate.value \
-            + risk.commission_per_lot * qty
+        total_risk += order_risk(r, entry=entry, spread=spread, spec=spec,
+                                 risk=risk, rate_value=quote_rate.value)
         base_rate = rate_fn(spec.base_currency)
         total_notional += qty * spec.contract_size * base_rate.value
     return total_risk, total_notional, len(rows)
@@ -167,9 +176,8 @@ def open_risk_and_notional_from_snapshot(
         entry = r["avg_fill_price"] or r["requested_price"] or 0.0
         qty = r["quantity"] or 0.0
         quote_rate = snapshot.rates[spec.quote_currency]
-        total_risk += (abs(entry - (r["stop_loss"] or entry)) + spread) \
-            * spec.contract_size * qty * quote_rate.value \
-            + risk.commission_per_lot * qty
+        total_risk += order_risk(r, entry=entry, spread=spread, spec=spec,
+                                 risk=risk, rate_value=quote_rate.value)
         base_rate = snapshot.rates[spec.base_currency]
         total_notional += qty * spec.contract_size * base_rate.value
     return total_risk, total_notional, len(rows)
@@ -774,6 +782,7 @@ class Executor:
                                       reject_reason=None,
                                       reject_category=None)
         is_market = intent.entry_type.value == "market"
+        spread_note = spread_text(result.spread, result.spread_source, ctx.spec)
         now = ctx.now
         oid = orders.insert(
             self.conn, pair=intent.pair, direction=intent.direction.value,
@@ -830,12 +839,14 @@ class Executor:
         if is_market:
             self.activity.write(Category.TRADE, "order_opened",
                                 f"{intent.pair} {intent.direction.value} "
-                                f"{result.size.quantity}lot @{result.entry_price}",
+                                f"{result.size.quantity}lot @{result.entry_price} "
+                                f"({spread_note})",
                                 ref_id=str(oid))
             return {"result": "opened", "order_id": oid, "reasons": []}
         self.activity.write(Category.TRADE, "limit_placed",
                             f"{intent.pair} {intent.direction.value} "
-                            f"{result.size.quantity}lot @{result.entry_price}",
+                            f"{result.size.quantity}lot @{result.entry_price} "
+                            f"({spread_note})",
                             ref_id=str(oid))
         return {"result": "pending", "order_id": oid, "reasons": []}
 
@@ -1011,6 +1022,20 @@ class Executor:
         if quote_to_account is None or base_to_account is None:
             reasons = [f"currency for pair {intent.pair!r} is not covered "
                        "by the execution snapshot (N4-2)"]
+            intents_store.set_gate_result(self.conn, iid, accepted=False,
+                                          reject_reason=reasons[0],
+                                          reject_category="execution")
+            self.activity.write(Category.TRADE, "gate_rejected", reasons[0],
+                                ref_id=str(iid))
+            return {"result": "rejected", "order_id": None, "reasons": reasons}
+
+        # 取得からの経過とは別に、気配そのものの鮮度を執行の直前の時計で見直す。
+        # `_open` は再生も通り、気配の時刻が過去の足なので、そちらには入れない
+        try:
+            validate_quote(snapshot.quote, self.clock.now(),
+                           self.settings.datafeed.freshness_max_min)
+        except (DataUnhealthy, ValueError) as e:
+            reasons = [f"execution snapshot quote is unusable: {safe_error_text(e)}"]
             intents_store.set_gate_result(self.conn, iid, accepted=False,
                                           reject_reason=reasons[0],
                                           reject_category="execution")

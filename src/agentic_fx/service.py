@@ -61,6 +61,7 @@ from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
 from agentic_fx.core.supervisor import MissionSupervisor, SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
 from agentic_fx.datafeed import bridge_observe, cache_window, sources
+from agentic_fx.core.fill_quotes import PrefetchedQuotes
 from agentic_fx.datafeed.ingest import Ingest
 from agentic_fx.datafeed.outage import IngestTickReport, OutageStateMachine, unknown_guidance
 from agentic_fx.datafeed.planner import RequirementPlanner, startup_disposition
@@ -781,6 +782,8 @@ class App:
     fatal_reason: str | None = None
     ingest: object | None = None
     outage: object | None = None
+    # 指値の約定前の検査に使う気配の先取り (scheduler と同じもの)
+    fill_quotes: object | None = None
     failure_reports: FailureBackoff = field(default_factory=FailureBackoff)
     # 操作 API と対話シェルが共有する ops 層 (conn_ops は ops レーン専用の接続)。
     ops: object | None = None
@@ -1394,6 +1397,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     root = Path(root).resolve()
     _raise_if_start_marker_present(root)
     supplied_provider = provider is not None
+    # 注入された quote_fn / provider は期限の検査を受ける口を持たない
+    supplied_quote_source = supplied_provider or quote_fn is not None
     clock = clock or SystemClock()
     stop_event = stop_event if stop_event is not None else threading.Event()
     # 稼働中は状態ファイルが無いことを「未初期化」にせず、故障として扱う。
@@ -1977,6 +1982,17 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # 通知は tick の中の通知と同じく、core_lock を抜けてから送る
         clock_sync_monitor = ClockSyncMonitor(
             conn=conn_core, activity=activity, notify=executor._notify)
+        def fetch_fill_quote(pair: str, check) -> object:
+            if supplied_quote_source:
+                return executor.quote_fn(pair)
+            return provider.get_quote(pair, deadline_check=check)
+
+        # 指値の約定前の検査に使う気配。tick が core_lock の外で先に取る
+        fill_quotes = PrefetchedQuotes(
+            read_conn=conn_supervisor, fetch=fetch_fill_quote,
+            deadline_factory=lambda: executor._make_deadline_checker(
+                settings.worker.snapshot_max_age_sec),
+            clock=clock, monotonic_fn=lambda: executor.monotonic_fn())
         progress = SchedulerProgress()
         collector.progress = progress.mark
         signal_producer.progress = progress.mark
@@ -1992,6 +2008,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               on_trade_mission=on_trade_mission,
                               on_news_cycle=collector.collect,
                               on_econ_cycle=econ.refresh,
+                              fill_quotes=fill_quotes,
                               on_signal_maintenance=on_signal_maintenance,
                               on_cache_maintenance=on_cache_maintenance,
                               on_improve_tick=improve_supervisor.tick,
@@ -2144,7 +2161,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                    instance_lock=instance_lock, supervisor=supervisor,
                    improve_supervisor=improve_supervisor,
                    conn_supervisor=conn_supervisor, stop_event=stop_event,
-                   progress=progress,
+                   progress=progress, fill_quotes=fill_quotes,
                    health_latch=health_latch,
                    watchdog_heartbeat=watchdog_heartbeat,
                    fatal_reason=None, ingest=ingest, outage=outage,
@@ -2727,6 +2744,16 @@ def _scheduler_tick_body(app: App) -> None:
             if app.outage is not None:
                 ingest_result = _all_hard_keys_failed(app, exc)
             _report_tick_failure(app, now, "ingest_prepare_failed", exc)
+        _mark_progress(app)
+    fill_quotes = getattr(app, "fill_quotes", None)
+    if fill_quotes is not None:
+        # 約定待ちの指値の気配は core_lock の外で取る。同じ tick で約定の判定に使う
+        # 1 分足の取得に失敗した pair は要求しない (他の足の失敗では見送らない)
+        failed = () if ingest_result is None else ingest_result.failed
+        fill_quotes.prefetch(
+            skip_pairs={pair for (pair, interval), _error in failed
+                        if interval == "1m"},
+            skip_all=prepare_failed and ingest_result is None)
         _mark_progress(app)
     pending = []
     deferred: list = []

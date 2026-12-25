@@ -64,20 +64,16 @@ def test_observation_start_keeps_an_exact_minute_and_rounds_up_otherwise():
         ss.observation_start(datetime(2026, 10, 30, 13, 5))
 
 
-@pytest.mark.parametrize("bid, ask, source, pips", [
-    (150.00, 150.012, "quote", 1.2),
-    (150.0, 150.0, "assumed", 0.9),
-    (None, 150.0, "assumed", 0.9),
-    (150.0, None, "assumed", 0.9),
-    (float("nan"), 150.0, "assumed", 0.9),
-    (150.0, float("inf"), "assumed", 0.9),
-    (150.1, 150.0, "assumed", 0.9),
-    (0.0, 0.5, "assumed", 0.9),
-    (-1.0, 0.5, "assumed", 0.9),
+@pytest.mark.parametrize("observed, source, pips", [
+    (0.012, "quote", 1.2),
+    (0.0, "quote", 0.0),
+    (None, "assumed", 0.9),
+    (float("nan"), "assumed", 0.9),
+    (float("inf"), "assumed", 0.9),
+    (-0.1, "assumed", 0.9),
 ])
-def test_spread_from_quote_uses_quote_only_when_ask_above_bid_above_zero(
-        bid, ask, source, pips):
-    spread = ss.spread_from_quote(bid, ask, pip_size=0.01,
+def test_spread_from_quote_uses_only_the_observed_spread(observed, source, pips):
+    spread = ss.spread_from_quote(observed, pip_size=0.01,
                                   assumed_spread_pips=0.9)
     assert spread.source == source
     assert math.isclose(spread.spread_pips, pips)

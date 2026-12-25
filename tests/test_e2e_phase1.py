@@ -81,7 +81,7 @@ def test_phase1_full_cycle(tmp_path):
                 148.00, 148.10, 147.90, 148.05, 100),
             Bar("USDJPY", "1m", WED - timedelta(minutes=2),
                 148.50, 148.51, 148.49, 148.50, 100)]
-    quote_fn = lambda p: Quote(p, 148.49, 148.51, WED, "test")  # noqa: E731
+    quote_fn = lambda p: Quote(p, 148.49, 148.51, WED, "test", observed_spread=None)  # noqa: E731
     # 上書き 2 補正: 実 InstrumentSpec は base_currency/quote_currency も
     # 必須 (逐語テストの 6 引数だけでは TypeError)。USDJPY の実値を明示する。
     spec_fn = lambda p: InstrumentSpec(p, 0.01, 0.01, 50.0, 0.01,  # noqa: E731

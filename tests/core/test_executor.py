@@ -25,7 +25,7 @@ SETTINGS = load_settings(
 SPEC = InstrumentSpec(symbol="USDJPY", pip_size=0.01, min_lot=0.01,
                       max_lot=50.0, lot_step=0.01, contract_size=100_000,
                       base_currency="USD", quote_currency="JPY")
-QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test")
+QUOTE = Quote("USDJPY", 148.49, 148.51, NOW, "test", observed_spread=None)
 
 
 def _rate_fn(ccy, account_ccy, now):

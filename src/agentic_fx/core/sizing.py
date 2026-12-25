@@ -5,7 +5,12 @@ import math
 from dataclasses import dataclass
 
 from agentic_fx.config import RiskSettings
-from agentic_fx.core.contracts import ConversionRate, Horizon, InstrumentSpec
+from agentic_fx.core.contracts import ConversionRate, Horizon, InstrumentSpec, Quote
+
+SPREAD_MEASURED = "measured"
+SPREAD_CONFIGURED = "configured"
+# ask - bid の小数の誤差を「超過」と見ないための許容 (1 pip に対する比)
+_SPREAD_TOLERANCE_PIPS = 1e-6
 
 
 class SizingError(Exception):
@@ -19,6 +24,33 @@ class SizeResult:
     loss_per_lot: float
 
 
+def effective_spread(quote: Quote | None, rule, spec: InstrumentSpec
+                     ) -> tuple[float, str]:
+    """検査に使う spread (価格単位) と出所。実測と設定値の大きいほう。
+
+    quote が None なら設定値。rule の無い pair は呼び出し先が断る。"""
+    if rule is None:
+        return 0.0, SPREAD_CONFIGURED
+    configured = rule.assumed_spread_pips * spec.pip_size
+    observed = None if quote is None else quote.observed_spread
+    if observed is not None \
+            and observed - configured > spec.pip_size * _SPREAD_TOLERANCE_PIPS:
+        return observed, SPREAD_MEASURED
+    return configured, SPREAD_CONFIGURED
+
+
+def spread_text(spread: float, source: str, spec: InstrumentSpec) -> str:
+    return f"spread {spread / spec.pip_size:.1f}pips {source}"
+
+
+def with_spread(reason: str, spread: float, source: str,
+                spec: InstrumentSpec) -> str:
+    """実測を使ったときだけ、却下の理由に spread を足す。"""
+    if source != SPREAD_MEASURED:
+        return reason
+    return f"{reason} ({spread_text(spread, source, spec)})"
+
+
 def risk_amount_for(equity: float, horizon: Horizon, risk: RiskSettings) -> float:
     """1 取引で失ってよい額 (口座通貨)。"""
     pct = risk.risk_per_trade_pct
@@ -27,12 +59,11 @@ def risk_amount_for(equity: float, horizon: Horizon, risk: RiskSettings) -> floa
     return equity * pct / 100.0
 
 
-def _loss_per_lot(sl_distance: float, spec: InstrumentSpec, rule, rate: float,
-                  risk: RiskSettings) -> float:
+def _loss_per_lot(sl_distance: float, spec: InstrumentSpec, rate: float,
+                  risk: RiskSettings, spread: float) -> float:
     # 価格由来の項 (SL 距離 + コスト) × contract はクォート通貨建てなので rate を掛ける。
     # commission_per_lot は口座通貨建て (config で明記) なので換算しない (設計書 §5)。
-    cost_distance = rule.assumed_spread_pips * spec.pip_size
-    return (sl_distance + cost_distance) * spec.contract_size * rate \
+    return (sl_distance + spread) * spec.contract_size * rate \
         + risk.commission_per_lot
 
 
@@ -43,7 +74,7 @@ def _over_risk(quantity: float, loss_per_lot: float, risk_amount: float) -> bool
 def exceeds_trade_risk(*, quantity: float, equity: float, entry_price: float,
                        stop_loss: float, horizon: Horizon, pair: str, spec: InstrumentSpec,
                        risk: RiskSettings, account_currency: str,
-                       quote_to_account: ConversionRate) -> bool:
+                       quote_to_account: ConversionRate, spread: float) -> bool:
     """決まっている数量の損失額が、今の equity での 1 取引の上限を超えるか。
 
     値が不正なら SizingError。"""
@@ -52,19 +83,18 @@ def exceeds_trade_risk(*, quantity: float, equity: float, entry_price: float,
             or quote_to_account.to_ccy != account_currency
             or not math.isfinite(rate) or rate <= 0):
         raise SizingError("invalid quote_to_account")
-    rule = risk.pair_rules.get(pair)
-    if rule is None:
+    if risk.pair_rules.get(pair) is None:
         raise SizingError(f"pair_rules missing for {pair}")
     if not math.isfinite(equity) or equity <= 0 or not quantity or quantity <= 0:
         raise SizingError("equity/quantity must be positive")
-    loss = _loss_per_lot(abs(entry_price - stop_loss), spec, rule, rate, risk)
+    loss = _loss_per_lot(abs(entry_price - stop_loss), spec, rate, risk, spread)
     return _over_risk(quantity, loss, risk_amount_for(equity, horizon, risk))
 
 
 def compute_size(*, equity: float, entry_price: float, stop_loss: float,
                  horizon: Horizon, pair: str, spec: InstrumentSpec,
                  risk: RiskSettings, account_currency: str,
-                 quote_to_account: ConversionRate) -> SizeResult:
+                 quote_to_account: ConversionRate, spread: float) -> SizeResult:
     # Important b: None check for numeric inputs and spec
     if spec is None:
         raise SizingError("spec is None")
@@ -92,8 +122,7 @@ def compute_size(*, equity: float, entry_price: float, stop_loss: float,
                     ("min_lot", spec.min_lot), ("max_lot", spec.max_lot)):
         if not math.isfinite(v) or v <= 0:
             raise SizingError(f"invalid spec: {name}={v}")
-    rule = risk.pair_rules.get(pair)
-    if rule is None:
+    if risk.pair_rules.get(pair) is None:
         raise SizingError(f"pair_rules missing for {pair}")
 
     # 口座通貨換算 (設計書 §5): loss_per_lot はクォート通貨建てなので
@@ -117,7 +146,7 @@ def compute_size(*, equity: float, entry_price: float, stop_loss: float,
     sl_distance = abs(entry_price - stop_loss)
     if sl_distance <= 0:
         raise SizingError("stop-loss distance must be positive")
-    loss_per_lot = _loss_per_lot(sl_distance, spec, rule, rate, risk)
+    loss_per_lot = _loss_per_lot(sl_distance, spec, rate, risk, spread)
     if loss_per_lot <= 0:
         raise SizingError("loss_per_lot must be positive")
 

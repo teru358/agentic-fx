@@ -4485,7 +4485,7 @@ def _gather_app(tmp_path):
          patch("agentic_fx.service._check_llama_swap"):
         pp.return_value.healthcheck.return_value = "yfinance"
         pp.return_value.get_quote.return_value = Quote(
-            "USDJPY", 148.49, 148.51, NOW, "test")
+            "USDJPY", 148.49, 148.51, NOW, "test", observed_spread=None)
         pp.return_value.spec.return_value = _GATHER_SPEC
         pp.return_value.to_account_rate.side_effect = (
             lambda ccy, account_ccy, **kw: ConversionRate(

@@ -47,6 +47,7 @@ from agentic_fx.config import Settings
 from agentic_fx.core import market_hours
 from agentic_fx.core.accounting import drawdown_pct, record_snapshot
 from agentic_fx.core.contracts import Bar, ConversionRate, Origin, TradeIntent
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 from agentic_fx.core.executor import Executor
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
@@ -321,6 +322,8 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         conn=conn, executor=executor, settings=bt_settings, state_store=state,
         activity=activity, dd_policy=DDPolicy.RECORD_ONLY,
         paper_dd_health=health, bars_fn=bars_fn,
+        # 指値の約定前は設定値の spread で検査し、気配を取らない
+        fill_quotes=CONFIGURED_SPREAD_ONLY,
         # バックテストは判断 mission を起こさない (in-memory DB の ohlcv_cache
         # は空で cron は due にならない)。呼ばれても受理しない。
         on_trade_mission=lambda reason, **_: SubmitResult.rejected(

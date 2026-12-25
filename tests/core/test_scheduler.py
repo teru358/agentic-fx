@@ -26,6 +26,7 @@ from agentic_fx.store import order_protection
 from agentic_fx.store import missions, orders
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 WED = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)  # 水曜
 FRI = datetime(2026, 7, 24, 12, 0, tzinfo=timezone.utc)  # 金曜 正午
@@ -47,7 +48,7 @@ GBP_SPEC = InstrumentSpec("GBPJPY", 0.01, 0.01, 50.0, 0.01, 100_000,
 # の順に処理されることを利用する。
 ZZZCHF_SPEC = InstrumentSpec("ZZZCHF", 0.01, 0.01, 50.0, 0.01, 100_000,
                              base_currency="EUR", quote_currency="CHF")
-QUOTE = Quote("USDJPY", 148.49, 148.51, WED, "test")
+QUOTE = Quote("USDJPY", 148.49, 148.51, WED, "test", observed_spread=None)
 
 
 def _default_rate_fn(ccy, account_ccy, now):
@@ -119,7 +120,7 @@ class Env:
             state_store=self.state, activity=ActivityLog(tmp_path / "a.log"),
             bars_fn=lambda p: self.bars.get(p), late_bars_fn=late_bars_fn,
             on_trade_mission=self._trade, on_news_cycle=self._news,
-            on_econ_cycle=self._econ,
+            fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=self._econ,
             **sched_kwargs)
         protect = self.sched._protect_held
 
@@ -439,10 +440,10 @@ def test_scheduler_requires_on_econ_cycle_without_default(tmp_path):
         dd_policy=DDPolicy.LATCH,
         bars_fn=lambda p: None, on_trade_mission=lambda: None,
         on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
-    assert Scheduler(**kwargs) is not None      # 完全な kwargs では構築できる
+    assert Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, **kwargs) is not None      # 完全な kwargs では構築できる
     kwargs.pop("on_econ_cycle")
     with pytest.raises(TypeError, match="on_econ_cycle"):
-        Scheduler(**kwargs)
+        Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, **kwargs)
 
 
 # --- cross-plan 修正②: データ経路の障害で資金保護を止めない -------------

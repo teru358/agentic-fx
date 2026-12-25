@@ -77,20 +77,17 @@ class ShadowSpread:
             raise ValueError(f"unknown spread_source: {self.source!r}")
 
 
-def spread_from_quote(bid: float | None, ask: float | None, *, pip_size: float,
+def spread_from_quote(observed_spread: float | None, *, pip_size: float,
                       assumed_spread_pips: float) -> ShadowSpread:
-    """quote が有限で `ask > bid > 0` なら quote 由来、それ以外は assumed。
+    """quote の実測 spread (価格単位) があれば quote 由来、無ければ assumed。
 
-    鮮度や取得失敗の判定は呼び出し側の quote 経路が持ち、使えない quote は
-    `None` で渡す。bid = ask は assumed になる。
+    実測かどうかは価格の源が決める (`Quote.observed_spread`)。鮮度や取得失敗の
+    判定は呼び出し側の quote 経路が持ち、使えない quote は `None` で渡す。
     """
-    usable = (bid is not None and ask is not None
-              and isinstance(bid, (int, float)) and isinstance(ask, (int, float))
-              and math.isfinite(bid) and math.isfinite(ask)
-              and ask > bid > 0)
-    if usable:
+    if (observed_spread is not None and math.isfinite(observed_spread)
+            and observed_spread >= 0):
         return ShadowSpread(pip_size=pip_size,
-                            spread_pips=(ask - bid) / pip_size,
+                            spread_pips=observed_spread / pip_size,
                             source=SPREAD_QUOTE)
     return ShadowSpread(pip_size=pip_size, spread_pips=assumed_spread_pips,
                         source=SPREAD_ASSUMED)

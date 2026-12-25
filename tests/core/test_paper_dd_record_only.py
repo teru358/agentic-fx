@@ -23,6 +23,7 @@ from agentic_fx.store.db import AUTO_DD_CUT_SOURCE, connect, init_db
 from agentic_fx.store.state import StateStore
 from tests.core.test_risk_gate import RISK, _ctx, _intent
 from tests.core.test_scheduler import SETTINGS, WED, Env
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 REACH = dict(o=148.30, h=148.35, l=148.15, c=148.25)
 THRESHOLD = SETTINGS.risk.drawdown_kill_pct
@@ -121,11 +122,11 @@ def test_scheduler_requires_matching_valid_policy(tmp_path):
                   bars_fn=lambda p: None, on_trade_mission=lambda: None,
                   on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
     with pytest.raises(ValueError):
-        Scheduler(dd_policy=DDPolicy.RECORD_ONLY, **common)
+        Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, dd_policy=DDPolicy.RECORD_ONLY, **common)
     with pytest.raises(TypeError):
-        Scheduler(dd_policy="latch", **common)
+        Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, dd_policy="latch", **common)
     with pytest.raises(TypeError):
-        Scheduler(**common)
+        Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, **common)
 
 
 # ---- gate ----

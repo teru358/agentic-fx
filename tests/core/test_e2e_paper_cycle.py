@@ -21,6 +21,7 @@ from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.store import missions, orders, snapshots
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 WED = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 SETTINGS = load_settings(
@@ -51,14 +52,14 @@ def test_full_paper_cycle(tmp_path):
                         activity=activity,
                         notifier=Notifier(enabled=False, webhook_url=None),
                         clock=clock,
-                        quote_fn=lambda p: Quote(p, 148.49, 148.51, WED, "t"),
+                        quote_fn=lambda p: Quote(p, 148.49, 148.51, WED, "t", observed_spread=None),
                         spec_fn=lambda p: SPEC, rate_fn=_rate_fn)
     sched = Scheduler(dd_policy=DDPolicy.LATCH, conn=conn, executor=executor, settings=SETTINGS,
                       state_store=state, activity=activity,
                       bars_fn=lambda p: bars.get(p),
                       on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
                       on_news_cycle=lambda: None,
-                      on_econ_cycle=lambda: None)
+                      fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None)
 
     # 1. 手製 intent (指値 open)
     intent = TradeIntent.from_llm_dict(

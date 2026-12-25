@@ -15,6 +15,7 @@ from agentic_fx.activity import ActivityLog
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.econ_window import WindowSettings
+from agentic_fx.datafeed.outage import EMPTY_REPORT
 from agentic_fx.core.scheduler import TICK_INTERVAL_SEC
 from agentic_fx.core.supervisor import MissionSupervisor
 from agentic_fx.runners.fake_runner import FakeRunner
@@ -777,7 +778,7 @@ def test_the_writer_flag_covers_only_the_transactions_a_tick_opens(tmp_path, mon
             seen.setdefault(name, []).append(writer.requested())
 
         app.ingest = SimpleNamespace(
-            prepare=lambda now: (note("prepare"), (None, "report"))[1],
+            prepare=lambda now: (note("prepare"), (None, EMPTY_REPORT))[1],
             commit=lambda conn: note("commit"))
         app.outage = None
         app.scheduler.unlocked_state_fn = lambda: "ready"

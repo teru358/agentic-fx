@@ -103,9 +103,13 @@ class PriceProvider:
 
     # ---- quote ----------------------------------------------------------
 
-    def get_quote(self, pair: str) -> Quote:
+    def get_quote(self, pair: str, *,
+                  deadline_check: Callable[[str], None] | None = None) -> Quote:
         errors: list[str] = []
         for name, fn in self._chain(pair, kind="quote"):
+            # 期限切れは予備の源へ回さず、そのまま送出する
+            if deadline_check is not None:
+                deadline_check(f"quote:{name}:{pair}")
             try:
                 q = fn()
                 validate_quote(q, self.clock.now(),
@@ -522,8 +526,8 @@ class PriceProvider:
 
         いずれも解決不可、または skew 超過なら DataUnhealthy。呼び出し側
         (sizing / risk_gate / executor / scheduler) はこれを fail closed
-        (sizing は SizingError、gate/executor は却下、予約再検証は当該ペアの
-        pending_fill 取消) に変換する — 推測値でのサイジングは無音の過大
+        (sizing は SizingError、gate/executor は却下、予約再検証は予約を残して
+        その tick の約定を止める) に変換する — 推測値でのサイジングは無音の過大
         建玉になるため、ここで握りつぶさない。
 
         `deadline_check` (Task 7, プラン9 束B): `Executor.gather_*_snapshot`

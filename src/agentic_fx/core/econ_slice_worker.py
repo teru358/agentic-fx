@@ -447,13 +447,9 @@ class EconSliceWorker:
                 quote = None
             elif quote is None:
                 return False
-        if quote is not None:
-            spread = signal_shadow.spread_from_quote(
-                quote.bid, quote.ask, pip_size=pip_size,
-                assumed_spread_pips=assumed)
-        else:
-            spread = signal_shadow.spread_from_quote(
-                None, None, pip_size=pip_size, assumed_spread_pips=assumed)
+        spread = signal_shadow.spread_from_quote(
+            None if quote is None else quote.observed_spread,
+            pip_size=pip_size, assumed_spread_pips=assumed)
         result = self._write(lambda begin, checkpoint:
                              ohlcv_slices.record_event_spread_tx(
                                  self._write_conn, cand["set_id"],

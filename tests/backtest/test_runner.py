@@ -33,6 +33,7 @@ from agentic_fx.backtest.runner import _aggregate_bucket, run_replay
 from agentic_fx.backtest.dataset import HistoryDataset
 
 from tests.backtest.factories import H, WED, SETTINGS, _conn, _row_at, DATASET_1M
+from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 
 
 OPEN = {"action": "open", "pair": "USDJPY", "direction": "long",
@@ -711,7 +712,7 @@ def test_expire_limits_reached_despite_stale_mark_to_market(tmp_path):
     record_snapshot(conn, now=WED, balance=1_000_000, equity=1_000_000)
     state = StateStore(tmp_path / "state.json")
     clock = FixedClock(WED + timedelta(minutes=1))
-    quote = Quote("USDJPY", 148.49, 148.51, WED, "test")
+    quote = Quote("USDJPY", 148.49, 148.51, WED, "test", observed_spread=None)
     spec = InstrumentSpec("USDJPY", 0.01, 0.01, 50.0, 0.01, 100_000,
                           "USD", "JPY")
 
@@ -747,7 +748,7 @@ def test_expire_limits_reached_despite_stale_mark_to_market(tmp_path):
         conn=conn, executor=executor, settings=SETTINGS, state_store=state,
         activity=activity, bars_fn=lambda p: None,   # 常に None — stale 経路
         on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0), on_news_cycle=lambda: None,
-        on_econ_cycle=lambda: None)
+        fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None)
 
     before = snapshots.latest(conn)["ts"]
     tick_now = WED + timedelta(minutes=1)

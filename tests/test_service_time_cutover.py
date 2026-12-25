@@ -35,7 +35,7 @@ def _init(root: Path) -> None:
 def _build(root: Path, now: datetime = NOW):
     return build_app(
         root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), clock=FixedClock(now), embedding_fn=FakeEmbedding(),
-        quote_fn=lambda pair: Quote(pair, 156.69, 156.71, now, "test"),
+        quote_fn=lambda pair: Quote(pair, 156.69, 156.71, now, "test", observed_spread=None),
         bars_fn=lambda pair: None)
 
 

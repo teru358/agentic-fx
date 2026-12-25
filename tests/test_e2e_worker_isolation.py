@@ -117,7 +117,7 @@ def test_funds_protection_continues_during_blocked_mission(tmp_path):
     sl_bar = Bar("USDJPY", "1m", now + timedelta(minutes=1),
                  148.00, 148.10, 147.50, 147.60, 100.0)
     current_bar = {"value": safe_bar}
-    quote = Quote("USDJPY", 148.19, 148.21, now, "test")
+    quote = Quote("USDJPY", 148.19, 148.21, now, "test", observed_spread=None)
     spec = InstrumentSpec("USDJPY", 0.01, 0.01, 50.0, 0.01,
                           100_000, "USD", "JPY")
     app = build_app(
