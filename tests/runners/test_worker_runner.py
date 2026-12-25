@@ -5603,9 +5603,14 @@ def test_child_that_exited_by_itself_before_stop_is_not_marked_stopped(
     assert (result.status, result.stopped) == ("failed", False)
 
 
+@pytest.mark.parametrize("profile,expected", [
+    ("trade", ("failed", "boom", False)),
+    # 改善の mission は、停止の合図が先なら届いた result を拾わない
+    ("improve", ("timeout", None, False)),
+])
 def test_failed_result_delivered_before_the_stop_is_noticed_is_kept(
-        tmp_path, monkeypatch):
-    """result が届いた後で停止の合図が立っても、その終わり方のまま返す。"""
+        tmp_path, monkeypatch, profile, expected):
+    """result が届いた後で停止の合図が立っても、取引判断はその終わり方のまま返す。"""
     proc, w, _th = _silent_child_proc(tmp_path)
     child_out = os.fdopen(os.dup(w), "wb")
     write_frame(child_out, {"type": "ready", "seq": 1, "ok": True})
@@ -5623,11 +5628,41 @@ def test_failed_result_delivered_before_the_stop_is_noticed_is_kept(
         stop.set()
 
     runner._on_ready = on_ready
+    runner._worker_profile = profile
     try:
         result = runner.run(_mission())
-        assert (result.status, result.reason, result.stopped) == ("failed", "boom", False)
+        assert (result.status, result.reason, result.stopped) == expected
     finally:
         try:
             os.close(w)
         except OSError:
             pass
+
+
+class _StopSeenOnlyByWait(threading.Event):
+    """待ちの loop では未停止に見え、子の死を調べる時点では届いている合図。"""
+
+    def is_set(self):
+        return False
+
+    def wait(self, timeout=None):
+        return True
+
+
+@pytest.mark.parametrize("profile,stopped", [("trade", True), ("improve", False)])
+def test_child_terminated_by_stop_marks_only_a_trade_mission(
+        tmp_path, monkeypatch, profile, stopped):
+    proc, w, _th = _silent_child_proc(tmp_path)
+    proc.wait = lambda timeout=None: -signal.SIGTERM
+    proc.poll = lambda: -signal.SIGTERM
+    with os.fdopen(w, "wb") as child_out:
+        write_frame(child_out, {"type": "ready", "seq": 1, "ok": True})
+    runner, _kills, _ = _spawn_runner(
+        monkeypatch, tmp_path, proc, _tiny_worker_settings(
+            worker_startup_timeout_sec=30.0, worker_grace_sec=30.0),
+        stop_event=_StopSeenOnlyByWait())
+    runner._worker_profile = profile
+
+    result = runner.run(_mission())
+
+    assert (result.status, result.stopped) == ("failed", stopped)
