@@ -37,7 +37,7 @@ worker サブプロセスは呼び出し `_CALLS_PER_WORKER` 回ごとに作り�
 CPU 上限は worker 1 つごとに掛かるので、上限が再生の長さでなく 1 回の
 重さに掛かるようになる。再生 1 本の合計には `_REPLAY_CPU_LIMIT_SEC` を
 別に掛ける。plugin がモジュールの変数に貯めた状態は作り直しで消える
-(本番は 1 周ごとに worker を閉じる)。`session` が注入された場合は作り直さず、
+(本番は 1 周ごとに worker を閉じる)。作り直しの時点で前の worker が異常に終わっていたら、次を起こさず失敗にする。`session` が注入された場合は作り直さず、
 `close()` もそれを閉じない (所有権は注入者にある — テストでの fake session 差し替え、
 将来の producer 等での外部管理セッション共有を壊さないため)。
 
@@ -316,8 +316,14 @@ class PluginStrategyIntentSource:
 
     def _retire_session(self) -> None:
         """次の worker を起こす前に、今の worker を閉じて回収する。"""
+        session = self._session
         if self._close_session():
             raise SandboxError("plugin worker could not be reaped", code="crashed")
+        # 応答の後に死んでいた worker は、次を起こすと異常が消えるのでここで失敗にする
+        error = getattr(session, "exit_error", lambda: None)()
+        if error is not None:
+            self.sandbox_reason = error.sandbox_reason
+            raise error
         # 閉じる処理と起動の間でも、待つ側が諦めていないかを見る
         raise_if_abandoned(self._should_stop)
 

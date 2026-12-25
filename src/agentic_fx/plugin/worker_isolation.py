@@ -231,6 +231,7 @@ class _HandshakeSpec:
     memory_mb: int
     nofile: int
     fsize_mb: int
+    nproc: int | None
     main_dir: str
     main_hash: str
     indicators: tuple[tuple[str, str, str], ...]   # (alias, real_dir, content_hash)
@@ -276,6 +277,7 @@ def _parse_handshake(hs: Mapping, main_dir: str) -> _HandshakeSpec:
         nonce=_require_hex(hs.get("attest_nonce"), 32, "attest_nonce"),
         cpu_sec=_require_int(hs, "cpu_sec"), memory_mb=_require_int(hs, "memory_mb"),
         nofile=_require_int(hs, "nofile"), fsize_mb=_require_int(hs, "fsize_mb"),
+        nproc=None if hs.get("nproc") is None else _require_int(hs, "nproc"),
         main_dir=os.path.realpath(main_dir),
         main_hash=_require_hex(hs.get("content_hash"), 64, "content_hash"),
         indicators=tuple(indicators))
@@ -292,6 +294,8 @@ def _set_rlimits(spec: _HandshakeSpec) -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (spec.nofile, spec.nofile))
         fsize = spec.fsize_mb * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
+        if spec.nproc is not None:
+            resource.setrlimit(resource.RLIMIT_NPROC, (spec.nproc, spec.nproc))
     except (ValueError, OSError) as exc:
         raise IsolationStageError("rlimit_failed", f"{type(exc).__name__}: {exc}") from exc
 

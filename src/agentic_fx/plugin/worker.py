@@ -25,7 +25,7 @@
 同期すること):
 
 - handshake (最初の 1 行、親から):
-  `{"cpu_sec": int, "memory_mb": int, "nofile": int, "fsize_mb": int,
+  `{"cpu_sec": int, "memory_mb": int, "nofile": int, "fsize_mb": int, "nproc": int|null,
     "attest_nonce": "<32 hex>", "content_hash": "<64 hex>",
     "kind": "indicator"|"signal"|"strategy",
     "outputs": [...]|null,          # kind == "indicator" のときのみ存在
