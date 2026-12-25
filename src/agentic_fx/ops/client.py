@@ -43,7 +43,7 @@ from agentic_fx.core.display_time import (
 from agentic_fx.display_tz import region_name_warning
 from agentic_fx.core.econ_window import FRESHNESS_UNKNOWN, FRESHNESS_VALUES
 from agentic_fx.datafeed.reference_status import REFERENCE_STATES
-from agentic_fx.loops.econ_signal_report import format_econ_lines
+from agentic_fx.loops.econ_signal_report import display_mission_status, format_econ_lines
 from agentic_fx.loops import approval_facts
 from agentic_fx.ops import approval_warnings, evaluated_until_view, reevaluation_view
 from agentic_fx.plugin import base_identity, history_reasons
@@ -827,7 +827,10 @@ def format_status(data: dict) -> str:
         ks = "ok"
     mission = data.get("mission")
     if isinstance(mission, dict):
-        last = (f"{display_text(mission.get('loop'))}:{display_text(mission.get('status'))} "
+        status = mission.get("status")
+        shown = (display_mission_status(status) if status == "stopped"
+                 else display_text(status))
+        last = (f"{display_text(mission.get('loop'))}:{shown} "
                 f"({_when(mission.get('started_at'), tz)})")
     else:
         last = "なし"

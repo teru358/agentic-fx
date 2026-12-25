@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -5545,3 +5546,88 @@ def test_escalate_kill_leaves_no_child_that_ignores_sigterm(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+@pytest.mark.parametrize("profile,startup_sec,stopped", [
+    ("trade", 30.0, True),
+    # 起動の期限が切れていれば、合図があっても打ち切りではない
+    ("trade", 0.0, False),
+    # 改善の mission の結果は変えない
+    ("improve", 30.0, False),
+])
+def test_stop_flag_marks_only_an_unexpired_trade_wait(
+        tmp_path, monkeypatch, profile, startup_sec, stopped):
+    settings = _tiny_worker_settings(worker_startup_timeout_sec=startup_sec)
+    proc, w, _th = _silent_child_proc(tmp_path)
+    stop = threading.Event()
+    stop.set()
+    runner, _kills, _ = _spawn_runner(monkeypatch, tmp_path, proc, settings,
+                                      close_on_kill=w, stop_event=stop)
+    runner._worker_profile = profile
+    try:
+        result = runner.run(_mission())
+        assert result.status == "failed"
+        assert result.stopped is stopped
+    finally:
+        try:
+            os.close(w)
+        except OSError:
+            pass
+
+
+@pytest.mark.parametrize("status,taken", [
+    ("failed", True), ("max_turns", True), ("timeout", True), ("completed", False)])
+def test_result_already_delivered_at_stop_keeps_its_status_unless_completed(
+        tmp_path, status, taken):
+    """停止中に completed を採ると判断が執行へ進むので、それだけは打ち切りのままにする。"""
+    q = queue.Queue()
+    item = ("result", {"status": status})
+    q.put(item)
+
+    assert WorkerRunner._finished_before_stop(q) == (item if taken else None)
+
+
+def test_child_that_exited_by_itself_before_stop_is_not_marked_stopped(
+        tmp_path, monkeypatch):
+    settings = _tiny_worker_settings(worker_startup_timeout_sec=30.0)
+    proc, w, _th = _silent_child_proc(tmp_path)
+    proc.poll = lambda: 1
+    os.close(w)  # 子は終わっているので、出力の pipe も閉じている
+    stop = threading.Event()
+    stop.set()
+    runner, _kills, _ = _spawn_runner(monkeypatch, tmp_path, proc, settings,
+                                      stop_event=stop)
+
+    result = runner.run(_mission())
+
+    assert (result.status, result.stopped) == ("failed", False)
+
+
+def test_failed_result_delivered_before_the_stop_is_noticed_is_kept(
+        tmp_path, monkeypatch):
+    """result が届いた後で停止の合図が立っても、その終わり方のまま返す。"""
+    proc, w, _th = _silent_child_proc(tmp_path)
+    child_out = os.fdopen(os.dup(w), "wb")
+    write_frame(child_out, {"type": "ready", "seq": 1, "ok": True})
+    write_frame(child_out, {"type": "result", "seq": 2, "status": "failed",
+                            "reason": "boom"})
+    child_out.close()
+    stop = threading.Event()
+    runner, _kills, _ = _spawn_runner(
+        monkeypatch, tmp_path, proc, _tiny_worker_settings(
+            worker_startup_timeout_sec=30.0, worker_grace_sec=30.0),
+        close_on_kill=w, stop_event=stop)
+
+    def on_ready(_frame):
+        time.sleep(0.5)  # reader が result を積むまで待ってから停止する
+        stop.set()
+
+    runner._on_ready = on_ready
+    try:
+        result = runner.run(_mission())
+        assert (result.status, result.reason, result.stopped) == ("failed", "boom", False)
+    finally:
+        try:
+            os.close(w)
+        except OSError:
+            pass

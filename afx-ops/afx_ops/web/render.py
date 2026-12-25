@@ -318,6 +318,9 @@ def _status_overview(data: Mapping[str, object], tz: str) -> str:
     cards, covered = _status_cards(data)
     rows_data = {**data, "paper_dd": _flat_paper_dd(data["paper_dd"])} if "paper_dd" in data \
         else dict(data)
+    mission = rows_data.get("mission")
+    if type(mission) is dict and mission.get("status") == "stopped":
+        rows_data["mission"] = {**mission, "status": f"stopped ({_STOPPED_NOTE})"}
     kill = rows_data.get("kill_switch")
     if type(kill) is dict and kill.get("state_error") is not None:
         # 既知の語以外は値を出さず、行ごと落とす (理由はカードの「不明」だけ)
@@ -410,7 +413,9 @@ ECON_ABANDON_REASONS = ("freshness_expired", "requeued_expired", "retry_exhauste
 _CALENDAR_STATES = tuple(marks.CALENDAR)
 _WORKER_STATES = tuple(marks.WORKER)
 _LEVELS = tuple(marks.CAPACITY)
-_MISSION_KEYS = ("system_filtered", "failed", "running")
+_MISSION_KEYS = ("system_filtered", "failed", "running", "stopped")
+_STOPPED_NOTE = "停止で打ち切り、失敗ではない"
+_MISSION_NOTES = {"system_filtered": " (filtered, not failed)", "stopped": f" ({_STOPPED_NOTE})"}
 _CAPACITY_KEYS = ("signal_daily", "signal_producer", "signal_override", "rows",
                   "row_capacity", "row_level", "slice_bytes", "slice_bytes_measured_at",
                   "slice_bytes_stale", "measure_outcome", "measure_elapsed_sec",
@@ -507,7 +512,7 @@ def _econ_section(data: Mapping[str, object], tz: str = "UTC") -> str:
     if type(missions) is dict:
         for key in _MISSION_KEYS:
             pairs.append((f"missions latest day {key}", _count_text(missions.get(key))
-                          + (" (filtered, not failed)" if key == "system_filtered" else "")))
+                          + _MISSION_NOTES.get(key, "")))
     shadow = econ.get("shadow")
     if type(shadow) is list:
         for row in shadow[:MAX_ITEMS]:

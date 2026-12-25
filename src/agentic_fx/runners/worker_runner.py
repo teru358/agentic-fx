@@ -106,6 +106,15 @@ def _stat_is_regular(st: os.stat_result) -> bool:
     return _stat.S_ISREG(st.st_mode)
 
 
+#: 子が SIGTERM で終わったとき、停止の合図が親に届くのを待つ秒数。unit の停止は親子へ
+#: 同時に SIGTERM を送るので、子の終了が合図より先に見えることがある
+_STOP_SIGNAL_WAIT_SEC = 1.0
+
+
+class _Stopped(queue.Empty):
+    """期限の前に、停止の合図で待ちを打ち切った。"""
+
+
 class _CleanupWake(Exception):
     """worker の cleanup 要求で待ちを打ち切る (cleanup protocol の経路だけ)。"""
 
@@ -690,12 +699,16 @@ class WorkerRunner(AgentRunner):
                 finish_cleanup(MC.TRIGGER_WORKER_REQUEST)
                 return MissionResult("failed", None, transcript,
                                      reason="worker requested cleanup before ready")
-            except queue.Empty:
+            except queue.Empty as e:
+                # 起動の失敗で自分から終わっていた子は、停止の打ち切りにしない
+                stopped = (isinstance(e, _Stopped)
+                           and self._worker_profile == "trade"
+                           and proc.poll() in (None, -signal.SIGTERM))
                 if cleanup is None:
                     self._escalate_kill(proc, w)
                 else:
                     cleanup_state["trigger"] = stop_or(MC.TRIGGER_NO_RESPONSE)
-                return MissionResult("failed", None, transcript)
+                return MissionResult("failed", None, transcript, stopped=stopped)
 
             # I1 是正 (プラン10 束D round1、verified-codex-round1.md、
             # 2026-08-28): `ok` の検査を `on_ready`/`go` より**前**へ移す。
@@ -764,13 +777,18 @@ class WorkerRunner(AgentRunner):
                 # result があれば拾う (待ちは発行済み deadline まで)
                 finish_cleanup(MC.TRIGGER_WORKER_REQUEST)
                 kind, payload = _take_until(done_queue, issuer.deadline)
-            except queue.Empty:
-                if cleanup is None:
-                    self._escalate_kill(proc, w)
-                else:
-                    cleanup_state["trigger"] = stop_or(MC.TRIGGER_MISSION_DEADLINE)
-                return MissionResult("timeout", None, transcript)
+            except queue.Empty as e:
+                stopped = isinstance(e, _Stopped) and self._worker_profile == "trade"
+                finished = self._finished_before_stop(done_queue) if stopped else None
+                if finished is None:
+                    if cleanup is None:
+                        self._escalate_kill(proc, w)
+                    else:
+                        cleanup_state["trigger"] = stop_or(MC.TRIGGER_MISSION_DEADLINE)
+                    return MissionResult("timeout", None, transcript, stopped=stopped)
+                kind, payload = finished
 
+            stopped = False
             if kind == "result":
                 status = payload["status"]
                 output = payload.get("output")
@@ -818,11 +836,14 @@ class WorkerRunner(AgentRunner):
                 market_tool_calls = None
                 stderr_fatal = None
                 failure_class = None
+                stopped = (self._worker_profile == "trade"
+                           and self._terminated_by_stop(proc))
             return MissionResult(status, output, transcript, reason=reason,
                                  recovered=recovered, tool_calls=tool_calls,
                                  market_tool_calls=market_tool_calls,
                                  stderr_fatal=stderr_fatal,
-                                 failure_class=failure_class)
+                                 failure_class=failure_class,
+                                 stopped=stopped)
         finally:
             try:
                 # mission の終わり方に関係なく、ここで実行中の RPC を放棄にする
@@ -873,7 +894,8 @@ class WorkerRunner(AgentRunner):
         deadline = time.monotonic() + timeout
         while True:
             if self._stop_event is not None and self._stop_event.is_set():
-                raise queue.Empty
+                # 期限が先に切れていれば、合図があっても時間切れのまま
+                raise _Stopped if time.monotonic() < deadline else queue.Empty
             if wake is not None and wake.is_set():
                 # 終端の待ちでは、既に届いている result などを wake より先に取る (wake は次の
                 # 判定で)。ready の待ちでは取らない: 先に届いた後起動前の cleanup 要求を、
@@ -891,6 +913,28 @@ class WorkerRunner(AgentRunner):
                 return q.get(timeout=min(poll_interval, remaining))
             except queue.Empty:
                 continue
+
+    @staticmethod
+    def _finished_before_stop(q: queue.Queue) -> tuple[str, object] | None:
+        """停止の時点で届いていた終端。completed は採らない (停止中に判断を執行へ進めない)。"""
+        try:
+            kind, payload = q.get_nowait()
+        except queue.Empty:
+            return None
+        if kind == "result" and payload.get("status") == "completed":
+            return None
+        return kind, payload
+
+    def _terminated_by_stop(self, proc) -> bool:
+        """result を返さずに終わった子が、停止の SIGTERM で終わったか。"""
+        if self._stop_event is None:
+            return False
+        try:
+            returncode = proc.wait(timeout=_STOP_SIGNAL_WAIT_SEC)
+        except subprocess.TimeoutExpired:
+            return False
+        return (returncode == -signal.SIGTERM
+                and self._stop_event.wait(_STOP_SIGNAL_WAIT_SEC))
 
     def _rpc_harness_fault(self, *, retryable: bool) -> dict:
         """RPC を始められない・返せないときに応答へ添える欄。候補は実行結果に

@@ -16,10 +16,13 @@ _log = logging.getLogger("agentic_fx.loops.mission_finalize")
 
 
 def finalize_mission(conn: sqlite3.Connection, activity: ActivityLog,
-                     clock: Clock, mid: int, result: MissionResult) -> bool:
+                     clock: Clock, mid: int, result: MissionResult, *,
+                     status: str | None = None) -> bool:
     """`missions.finish` の CAS 化された呼び出し (**呼び出し元が
     core_lock を保持している前提**)。設計書 §4.7 codex C-4: 二重終端は
     上書きせず警告のみ残す。
+
+    `status` を渡すと、runner の結果の status の代わりにその値を書く。
 
     戻り値: `True` = 書込み試行が例外を出さなかった (CAS 受理・拒否
     いずれも)。`False` = 書込み自体 (`missions.finish`) が例外で失敗。
@@ -35,7 +38,8 @@ def finalize_mission(conn: sqlite3.Connection, activity: ActivityLog,
       (Task 15 節「⚠ 着手前検証の結果 (4)」で明示的に許容された挙動)。
     """
     try:
-        finished = missions.finish(conn, mid, result.status, result.output,
+        finished = missions.finish(conn, mid, status or result.status,
+                                   result.output,
                                    result.transcript, clock.now())
     except Exception:  # noqa: BLE001
         _log.exception("missions.finish failed for %s", mid)

@@ -30,8 +30,10 @@ ABANDON_REASONS = (
     "freshness_expired", "requeued_expired", "retry_exhausted", "source_inactive",
     "normalization_failed", "deploy_op", "deploy_linked")
 
-#: mission の既知の終端。`system_filtered` は帯内の system 却下で、失敗ではない。
-KNOWN_MISSION_TERMINALS = ("completed", "failed", "skipped", "system_filtered")
+#: mission の既知の終端。`system_filtered` は帯内の system 却下、`stopped` は daemon の
+#: 停止による打ち切りで、どちらも失敗ではない。
+KNOWN_MISSION_TERMINALS = ("completed", "failed", "skipped", "system_filtered",
+                           "stopped")
 
 #: byte 比較の対象にする slice 関連の 7 表 (とその index)。
 SLICE_RELATED_TABLES = frozenset({
@@ -408,6 +410,8 @@ def display_mission_status(status: object) -> str:
     失敗や実行中ではないことを添える。"""
     if status == "system_filtered":
         return "system_filtered (filtered, not failed)"
+    if status == "stopped":
+        return "stopped (停止で打ち切り、失敗ではない)"
     return str(status)
 
 
@@ -439,7 +443,8 @@ def format_econ_lines(econ: dict | None, tz: str = "UTC") -> list[str]:
     if miss is not None:
         lines.append(f"  missions (latest day): "
                      f"system_filtered={_fmt(miss.get('system_filtered'))} "
-                     f"failed={_fmt(miss.get('failed'))} running={_fmt(miss.get('running'))}")
+                     f"failed={_fmt(miss.get('failed'))} running={_fmt(miss.get('running'))} "
+                     f"stopped={_fmt(miss.get('stopped'))}")
     shadow = econ.get("shadow")
     if shadow is not None:
         lines.append("  shadow: " + (", ".join(

@@ -176,3 +176,13 @@ def test_status_page_shows_the_measurement_state_and_staleness():
     page = _page({"econ_signal": _econ(slice_capacity=hostile)})
     assert "<b>x" not in page
     assert _cells(page)["slice measure_outcome"] == "-"
+
+
+def test_status_page_reads_a_stopped_mission_as_not_failed():
+    econ = _econ(missions_latest_day={"system_filtered": 0, "failed": 0, "running": 0,
+                                      "stopped": 1})
+    cells = _cells(_page({"mode": "paper", "econ_signal": econ}))
+    assert cells["missions latest day stopped"] == "1 (停止で打ち切り、失敗ではない)"
+    overview = handle_request(Request("GET", "/", {}), Client(
+        {"mode": "paper", "mission": {"loop": "trade", "status": "stopped"}})).body.decode()
+    assert "stopped (停止で打ち切り、失敗ではない)" in overview

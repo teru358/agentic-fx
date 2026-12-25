@@ -106,6 +106,11 @@ def gate_reject_streak(conn: sqlite3.Connection) -> tuple[int, int, str | None]:
     return streak_id, count, row["reject_category"] if row else None
 
 
+def _stopped_status(result: MissionResult) -> str | None:
+    """daemon の停止で打ち切った判断は、時間切れ・失敗と別の終わり方で残す。"""
+    return missions.STATUS_STOPPED if result.stopped else None
+
+
 class TradeLoop:
     def __init__(self, *, conn: sqlite3.Connection, runner: AgentRunner,
                  settings: Settings, executor: Executor,
@@ -236,8 +241,13 @@ class TradeLoop:
             if result.status != "completed":
                 with self._core_lock:
                     finalize_mission(self.conn, self.activity, self.clock,
-                                     mid, result)
+                                     mid, result,
+                                     status=_stopped_status(result))
                 finalized = True
+                if result.stopped:
+                    self._record_mission_stopped(
+                        mid, self._market_tool_calls_suffix(result))
+                    return None
                 self.activity.write(
                     Category.AGGREGATE, "mission_failed",
                     f"runner status={result.status}"
@@ -491,9 +501,12 @@ class TradeLoop:
                 if result.status != "completed":
                     with self._core_lock:
                         finalize_mission(self.conn, self.activity, self.clock, mid,
-                                         result)
+                                         result, status=_stopped_status(result))
                     finalized = True
-                    self._record_signal_mission_failure(mid, result)
+                    if result.stopped:
+                        self._record_mission_stopped(mid)
+                    else:
+                        self._record_signal_mission_failure(mid, result)
                     return None
 
                 parsed = parse_decision(result.output
@@ -737,6 +750,12 @@ class TradeLoop:
             self.signal_terminal(signal_id, kind)
         except Exception:  # noqa: BLE001 — 評価の失敗で採否を変えない
             _log.exception("signal terminal evaluation failed")
+
+    def _record_mission_stopped(self, mission_id: int, suffix: str = "") -> None:
+        """停止の打ち切りは異常でないので、失敗の記録も通知も出さない。"""
+        self.activity.write(
+            Category.AGGREGATE, "mission_stopped",
+            "停止で打ち切り" + suffix, ref_id=str(mission_id))
 
     def _record_signal_mission_failure(self, mission_id: int,
                                        result: MissionResult) -> None:

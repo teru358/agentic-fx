@@ -26,6 +26,7 @@ def start(conn: sqlite3.Connection, loop: str, runner: str, model: str,
 
 
 STATUS_SYSTEM_FILTERED = "system_filtered"
+STATUS_STOPPED = "stopped"
 
 
 def finish_in_tx(conn: sqlite3.Connection, mission_id: int, status: str,

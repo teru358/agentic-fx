@@ -556,8 +556,8 @@ class WaitBudgetEvaluator:
         終了 (無ければ trade 自身の終了) までの秒数。
 
         reflection は capacity 1 の直列性により、対象 trade の終了以後かつ次の trade
-        の開始より前に始まったものを、その trade に結ぶ。skipped (LLM を呼ばない) は
-        標本に入れないが、次の trade の開始の境界には使う。
+        の開始より前に始まったものを、その trade に結ぶ。skipped (LLM を呼ばない) と
+        stopped (途中で打ち切り、所要時間にならない) は標本に入れないが、次の trade の開始の境界には使う。
         """
         margin = (since - timedelta(days=1)).isoformat()
         trades = []
@@ -579,7 +579,7 @@ class WaitBudgetEvaluator:
         out: list[float] = []
         for index, (started, status, finished) in enumerate(trades):
             if (started < since or finished is None
-                    or status in ("running", "skipped")):
+                    or status in ("running", "skipped", missions.STATUS_STOPPED)):
                 continue
             next_start = trades[index + 1][0] if index + 1 < len(trades) else None
             end = finished
