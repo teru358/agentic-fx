@@ -84,14 +84,16 @@ def test_ac46_key_file_owned_by_another_uid_is_not_read(tmp_path, monkeypatch):
     fd = keys._open_dir(directory)
     try:
         actual = keys.os.fstat
-        monkeypatch.setattr(
-            keys.os, "fstat",
-            lambda opened: SimpleNamespace(
-                st_mode=actual(opened).st_mode,
-                st_uid=os.getuid() + 1),
-        )
-        with pytest.raises(OSError, match="key file check failed"):
-            keys._read_checked(fd, keys.key_file_name(Principal.OPERATOR))
+        # 後片付けも os.fstat を使うので、差し替えはこの中だけにする
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                keys.os, "fstat",
+                lambda opened: SimpleNamespace(
+                    st_mode=actual(opened).st_mode,
+                    st_uid=os.getuid() + 1),
+            )
+            with pytest.raises(OSError, match="key file check failed"):
+                keys._read_checked(fd, keys.key_file_name(Principal.OPERATOR))
     finally:
         os.close(fd)
 
@@ -448,9 +450,10 @@ def test_ac46_key_dir_owned_by_another_uid_is_refused(tmp_path, monkeypatch):
             return st
         return SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1)
 
-    monkeypatch.setattr(keys.os, "fstat", fstat)
-    with pytest.raises(keys.KeySetError) as err:
-        keys.load_keyset(directory)
+    with monkeypatch.context() as patched:
+        patched.setattr(keys.os, "fstat", fstat)
+        with pytest.raises(keys.KeySetError) as err:
+            keys.load_keyset(directory)
     assert err.value.code == "key_dir_invalid"
 
 
