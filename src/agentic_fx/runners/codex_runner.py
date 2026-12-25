@@ -18,6 +18,10 @@ from agentic_fx.runners.response_parser import ParseError, parse_json_output
 from agentic_fx.tools.registry import ToolRegistry
 
 
+# 失敗の event は短い。巨大な行は展開するとメモリを使い切るので解析しない。
+_FAILURE_LINE_MAX_CHARS = 64 * 1024
+
+
 class CodexRunner(CliRunner):
     """improve 専用。`max_turns` は無視 (到達不能) — timeout_sec のみが
     唯一の上限になる (probe §5-④「claude の structured output は 1 ターン
@@ -103,6 +107,8 @@ class CodexRunner(CliRunner):
         `message`。壊れた行・形の違う行は読み飛ばす。"""
         fallback: str | None = None
         for line in reversed(stdout_lines):
+            if len(line) > _FAILURE_LINE_MAX_CHARS:
+                continue
             try:
                 event = json.loads(line)
             except (ValueError, RecursionError):

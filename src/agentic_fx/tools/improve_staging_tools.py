@@ -71,8 +71,8 @@ def _failure_signature(full_output: str) -> tuple:
     return (failed, tuple(exc_types), assertions)
 
 
-# pytest の終了コードのうち候補が原因のもの (1=テスト失敗 / 2=収集の中断 /
-# 5=テストが無い)。内部エラー・signal 死などは原因が分からない。
+# pytest の終了コードのうち候補が原因のもの (1=テスト失敗 / 2=収集の中断 (test の
+# import の失敗で普通に出る) / 5=テストが無い)。内部エラー・signal 死などは原因が分からない。
 _CANDIDATE_PYTEST_EXIT_CODES = frozenset({1, 2, 5})
 
 
@@ -412,7 +412,7 @@ def build_improve_staging_tooldefs(
                 cwd=str(base), timeout=120)
         except subprocess.TimeoutExpired:
             passed, combined, signature = False, "pytest timeout (120s)", TIMEOUT_SIGNATURE
-            explanation = {"fault": FAULT_CANDIDATE}
+            # 時間切れは機械の負荷でも起きるので、原因 (fault) は付けない
         except OSError as exc:
             passed, combined = False, f"pytest could not start: {exc!r}"
             signature = NO_TESTS_SIGNATURE

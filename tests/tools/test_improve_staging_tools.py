@@ -422,7 +422,7 @@ def test_run_plugin_tests_timeout_is_counted(monkeypatch, tmp_path):
         lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("pytest", 120)))
     assert tools["run_plugin_tests"].func("a") == {
         "passed": False, "stdout_tail": "pytest timeout (120s)",
-        "fault": "candidate", "remaining_budget": {"self_tests": 11}}
+        "remaining_budget": {"self_tests": 11}}
     assert counters.self_test_runs == 1
 
 

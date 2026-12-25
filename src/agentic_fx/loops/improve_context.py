@@ -192,6 +192,8 @@ HANDOVER_MAX_CHARS = 300
 _UNEVALUATED_REASON_CODES = frozenset({
     "history_not_ready", "backtest_data_unavailable"})
 _PRIORITY_ATTEMPTS_LIMIT = 3
+# 人の開き直しだけが書く値。afx が `open` に戻すときは空にする。
+_HUMAN_REOPENED_RESULTS = frozenset({"reopened", "human_reopened"})
 # 改善履歴に出す終端の理由。成績と関係しない語だけ。
 _HISTORY_REASON_CODES = frozenset({
     "runner_failed", "source_rejected", "loader_rejected", "output_not_finite"})
@@ -212,8 +214,11 @@ _NUMBER = (
 _METRIC_AFTER_RE = re.compile(
     rf"({_METRIC_WORD}{_METRIC_LINK})"
     rf"({_NUMBER}(?:\s*(?:/|、|,|→|->|~|〜)\s*{_NUMBER})*)", re.IGNORECASE)
+# 符号の無い数は数字列の途中から始めない。始めると、一致しない長い数字列を
+# 位置ごとに読み直して、長さの 2 乗の時間がかかる。
+_NUMBER_START = r"(?:(?=[-+−])|(?<!\d)(?<!\d[.,]))"
 _METRIC_BEFORE_RE = re.compile(
-    rf"{_NUMBER}(?=\s?(?:件|回|本)?\s?(?:の\s?)?"
+    rf"{_NUMBER_START}{_NUMBER}(?=\s?(?:件|回|本)?\s?(?:の\s?)?"
     r"(?:取引|trades?(?![A-Za-z])|勝|敗))", re.IGNORECASE)
 
 
@@ -241,16 +246,17 @@ def _last_run_notice(conn: "sqlite3.Connection", backlog_id: int):
 
 
 def _awaits_result(conn: "sqlite3.Connection", row: dict) -> bool:
-    if row["status"] == "open":
+    is_open = row["status"] == "open"
+    if is_open and row["last_result"] in _HUMAN_REOPENED_RESULTS:
         return True
-    if row["attempts"] >= _PRIORITY_ATTEMPTS_LIMIT:
-        return False
     notice = _last_run_notice(conn, row["id"])
-    if notice is None:
-        return False
-    return notice["result_code"] == "failed" or (
-        notice["result_code"] == "gate_failed"
-        and notice["reason_code"] in _UNEVALUATED_REASON_CODES)
+    unevaluated = notice is not None and (
+        notice["result_code"] == "failed" or (
+            notice["result_code"] == "gate_failed"
+            and notice["reason_code"] in _UNEVALUATED_REASON_CODES))
+    if row["attempts"] >= _PRIORITY_ATTEMPTS_LIMIT:
+        return is_open and not unevaluated
+    return is_open or unevaluated
 
 
 def priority_user_ids(conn: "sqlite3.Connection",

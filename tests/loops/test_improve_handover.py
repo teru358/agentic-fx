@@ -1,12 +1,14 @@
 """前の回の申し送り、利用者の課題の優先、担当の無い回が prompt に出る形。"""
 from __future__ import annotations
 
+import time
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from agentic_fx import improve_notice_codes as nc
+from agentic_fx.loops import improve_context
 from agentic_fx.loops.improve_context import (
     build_improve_context, priority_user_ids, project_handover)
 from agentic_fx.runners.base import MissionResult
@@ -15,6 +17,10 @@ from agentic_fx.store import improve_runs as improve_runs_store
 from agentic_fx.store import improve_waves
 from agentic_fx.store import missions as missions_store
 from tests.fixtures.improve_loop_min import NOW, SETTINGS
+from tests.loops.test_floor_leak_guard import _commands
+from tests.loops.test_improve_candidate_ledger import (
+    _indicator, _plugin_artifact, _run as _commit_mission)
+from tests.loops.test_improve_e2e import improve_env  # noqa: F401
 
 _NOTE_HEADING = "前回の申し送り"
 _PRIORITY_HEADING = "## 先に扱う課題 (利用者の指示)"
@@ -369,3 +375,71 @@ def test_choosing_past_a_user_item_is_logged_but_not_refused(
 
     assert outcome.won is won
     assert count == logged
+
+
+@pytest.mark.parametrize("tried_before,kept", [(1, True), (2, False)],
+                         ids=["second-try", "third-try"])
+def test_a_user_item_put_back_to_open_by_the_gate_is_capped(
+        improve_env, tried_before, kept):
+    """gate の隔離の失敗は課題を `open` に戻す。失敗を重ねたものは優先に残さず、
+    人が開き直したものは残す。"""
+    app, root = improve_env
+    conn = app.conn_core
+    item = _add(conn, "user-item", "user", attempts=tried_before)
+    output = _plugin_artifact("cand")
+    output["selected"] = {"backlog_id": item, "idea": "user-item"}
+
+    def unavailable(directory, *, settings):
+        raise RuntimeError("landlock unavailable")
+
+    _commit_mission(
+        app, root, output, files=_indicator(), seed=False,
+        extra=[patch("agentic_fx.loops.improve_loop.run_gate_pytest",
+                      unavailable)])
+
+    row = conn.execute(
+        "SELECT status, attempts, last_result FROM improvement_backlog "
+        "WHERE id=?", (item,)).fetchone()
+    assert tuple(row) == ("open", tried_before + 1, None)
+    assert priority_user_ids(conn, None) == (
+        frozenset({item}) if kept else frozenset())
+
+    for first in ("reject", "note"):
+        backlog_store.set_status(conn, item, "open", NOW)
+        commands = _commands(conn, root)
+        commands.dispatch(f"backlog {first} {item}")
+        commands.dispatch(f"backlog reopen {item}")
+        assert priority_user_ids(conn, None) == frozenset({item}), first
+
+
+@pytest.mark.parametrize("raw,shown", [
+    ("5-3取引", "5***取引"),
+    ("1,5 件の取引", "*** 件の取引"),
+    ("v1.2.30取引と -7勝", "v***取引と ***勝"),
+    ("12% 3R 4敗", "12% 3R ***敗"),
+])
+def test_numbers_before_a_word_are_masked_from_where_they_start(raw, shown):
+    assert project_handover(raw) == shown
+
+
+def _scan_seconds(pattern, text):
+    best = float("inf")
+    for _ in range(5):
+        start = time.perf_counter()
+        pattern.sub("***", text)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+@pytest.mark.parametrize("pattern", ["_METRIC_BEFORE_RE", "_METRIC_AFTER_RE"])
+@pytest.mark.parametrize("prefix,unit", [
+    ("", "1"), ("", "1,"), ("", "1."), ("PF ", "1"), ("PF ", "1,")])
+def test_masking_time_grows_with_the_length_of_the_input(pattern, prefix, unit):
+    """一致しない長い数字列で、入力を 2 倍にしても時間は 2 倍程度に留まる
+    (長さの 2 乗なら 4 倍になる)。"""
+    regex = getattr(improve_context, pattern)
+    short, long = (prefix + unit * n + "x" for n in (3000, 6000))
+
+    ratio = _scan_seconds(regex, long) / _scan_seconds(regex, short)
+
+    assert ratio < 3.0

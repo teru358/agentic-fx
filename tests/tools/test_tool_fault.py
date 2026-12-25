@@ -229,7 +229,7 @@ def _raise(exc):
 @pytest.mark.parametrize("outcome,fault", [
     (1, "candidate"), (2, "candidate"), (5, "candidate"),
     (3, None), (4, None), (-9, None),
-    (subprocess.TimeoutExpired("pytest", 120), "candidate"),
+    (subprocess.TimeoutExpired("pytest", 120), None),
     (OSError("fork failed"), "harness"),
 ])
 def test_self_test_failure_has_a_fault_and_no_error(

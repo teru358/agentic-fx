@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from agentic_fx.config import load_settings
+from agentic_fx.runners import codex_runner
 from agentic_fx.runners.base import Mission
 from agentic_fx.runners.codex_runner import CodexRunner
 from agentic_fx.tools.registry import ToolRegistry
@@ -357,6 +358,35 @@ def _error(message):
 def test_codex_failure_message_prefers_the_last_turn_failed(tmp_path, lines, expected):
     runner, _, _ = _runner(tmp_path)
     assert runner._extract_failure_message(lines) == expected
+
+
+@pytest.mark.parametrize("position", ["after", "before"])
+def test_codex_failure_message_skips_a_huge_line_without_parsing_it(
+        tmp_path, monkeypatch, position):
+    runner, _, _ = _runner(tmp_path)
+    huge = json.dumps({"type": "item.completed",
+                       "item": {"text": "x" * (64 * 1024)}})
+    lines = [_turn_failed("real"), huge]
+    if position == "before":
+        lines.reverse()
+    parsed: list[int] = []
+    real = json.loads
+
+    def spy(text, *args, **kwargs):
+        parsed.append(len(text))
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(codex_runner.json, "loads", spy)
+
+    assert runner._extract_failure_message(lines) == "real"
+    assert all(n <= 64 * 1024 for n in parsed)
+
+
+def test_codex_failure_message_reads_a_line_just_under_the_limit(tmp_path):
+    runner, _, _ = _runner(tmp_path)
+    line = _turn_failed("y" * (64 * 1024 - 200))
+    assert len(line) <= 64 * 1024
+    assert runner._extract_failure_message([line]) == "y" * (64 * 1024 - 200)
 
 
 @pytest.mark.parametrize("broken", [
