@@ -572,7 +572,7 @@ def test_n6_backlog_table_has_origin_column_flagging_only_annotated_rows(
         tmp_path):
     text = _render(tmp_path)
 
-    selectable, notes = text.split("## 既知の事実", 1)
+    selectable, notes = text.split("## 過去の記録", 1)
     # items 表: id=2 (clean) は origin 空欄、id=3 (flagged) は unprofitable
     assert "| 2 | clean item |" in selectable
     assert "| 3 | flagged item |" in selectable
@@ -605,15 +605,15 @@ def test_backlog_table_header_declares_origin_column(tmp_path):
     両方でヘッダ行と区切り行の列数を pin する。"""
     text = _render(tmp_path)
 
-    selectable, notes = text.split("## 既知の事実", 1)
-    for section in (selectable, notes):
+    selectable, notes = text.split("## 過去の記録", 1)
+    for section, extra in ((selectable, "前回の申し送り"), (notes, "出所")):
         header = next(
             l for l in section.splitlines() if l.startswith("| id |"))
         assert header == (
-            "| id | idea | status | attempts | assigned | origin |")
+            f"| id | idea | status | attempts | assigned | {extra} | origin |")
         separator = next(
             l for l in section.splitlines() if l.startswith("|---|"))
-        assert separator.count("|") == header.count("|") == 7
+        assert separator.count("|") == header.count("|") == 8
 
 
 def test_s5_discipline_5_full_block_and_renumbering(tmp_path):
@@ -941,7 +941,7 @@ def test_s8_build_improve_context_carries_item_origin_outcome_to_column(
                                       tmp_path / "source"))
     c.close()
 
-    selectable = text.split("## 既知の事実", 1)[0]
+    selectable, _notes = text.split("## 過去の記録", 1)
     assert _origin_cell(selectable, flagged) == "not_submitted"
     assert _origin_cell(selectable, clean) == ""
 

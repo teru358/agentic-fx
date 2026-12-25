@@ -33,6 +33,7 @@ def _app(tmp_path):
     _init(tmp_path)
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding(), core_lock_factory=TrackedRLock)
+    app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
     # 起動直後は最初の開場中の観測が終わるまで data state が待つ。その観測を済ませてから試す
     app.outage.observe(NOW, EMPTY_REPORT)
     app.scheduler.app_state_health.observe()

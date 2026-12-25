@@ -244,17 +244,15 @@ def test_compute_partition_hint_rejects_a_consumed_period_without_slots(
         loop_min._compute_partition_hint(conn, (consumed.period_key, 0))
 
 
-def test_compute_partition_hint_raises_when_partition_would_be_empty(
+def test_compute_partition_hint_returns_an_empty_set_when_nothing_is_assigned(
         loop_min, conn, clock):
-    """L-B13 裁定 (2026-08-28、束D検収 verified-local-round1.md §7):
-    空集合 partition (open backlog が無い、または `id % expected == k` に
-    一致する id が無い) は `_compute_partition_hint` で `raise` する —
-    `None` (印なし = 全担当) との区別を呼び出し元に無音で失わせない。"""
+    """担当が 0 件でも空の集合を返す。`None` (全担当) にはしない。"""
     improve_waves.create_wave_and_slots(
         conn, period_key="2026-W41", now=clock.now(), expected=1)
-    # open backlog を 1 件も作らない → partition は必ず空集合
-    with pytest.raises(RuntimeError, match="empty partition"):
-        loop_min._compute_partition_hint(conn, ("2026-W41", 0))
+
+    hint = loop_min._compute_partition_hint(conn, ("2026-W41", 0))
+
+    assert hint is not None and hint == frozenset()
 
 
 def test_tx0_mission_id_unique_partial_index_on_improvement_runs(conn):
@@ -468,7 +466,7 @@ def test_render_prompt_separates_selectable_backlog_from_notes(tmp_path):
     ctx = _FakeRunContext(tmp_path / "staging", tmp_path / "source")
     text = loop._render_improve_mission_prompt(_sample_ctx_data(), ctx=ctx)
 
-    selectable, notes = text.split("## 既知の事実", 1)
+    selectable, notes = text.split("## 過去の記録", 1)
     assert "## 選べる課題" in selectable
     assert "market closes Friday" not in selectable
     assert "market closes Friday" in notes

@@ -125,6 +125,7 @@ def test_funds_protection_continues_during_blocked_mission(tmp_path):
         spec_fn=lambda _pair: spec,
         bars_fn=lambda _pair: current_bar["value"],
         embedding_fn=FakeEmbedding())
+    app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
 
     reached = threading.Event()
     release = threading.Event()

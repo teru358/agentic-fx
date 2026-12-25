@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from agentic_fx import improve_notice_codes
+from agentic_fx._safe_error import one_line_error
 from agentic_fx.activity import Category
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core.scheduler import scheduled_period
@@ -512,13 +513,14 @@ class ImproveSupervisor:
         # 側で行っているので、ここは observability のためだけの 1 行。
         try:
             self._launch_slot(period_key, k)
-        except BaseException:
+        except BaseException as exc:
             _log.exception(
                 "improve slot thread crashed for %s/%s", period_key, k)
             if self._activity is not None:
                 self._activity.write(
                     Category.IMPROVE, "improve_slot_thread_crashed",
-                    f"period_key={period_key} k={k}")
+                    f"period_key={period_key} k={k} "
+                    f"error={one_line_error(exc.__cause__ or exc, 300)}")
         finally:
             self._converge_slot(period_key, k)
 

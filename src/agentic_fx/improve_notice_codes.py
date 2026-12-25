@@ -63,8 +63,8 @@ NOTICE_HISTORY_SOURCE_UNCONFIGURED = NoticeCode(
     "gate_failed", "history_source_unconfigured")
 NOTICE_BACKTEST_DATA_UNAVAILABLE = NoticeCode(
     "gate_failed", "backtest_data_unavailable")
-# 評価用履歴の鮮度・充足を満たさず提出しなかった (人間向け通知だけ。agent 面は
-# 他の非提出と同じ中立な `not_submitted`)。
+# 評価用履歴の鮮度・充足を満たさず提出しなかった。agent 面は、課題の
+# `last_result` は他の非提出と同じ中立な `not_submitted`、改善履歴の表にはこの語。
 NOTICE_HISTORY_NOT_READY = NoticeCode("gate_failed", "history_not_ready")
 NOTICE_COMPARISON_BASE_UNAVAILABLE = NoticeCode(
     "gate_failed", "comparison_base_unavailable")

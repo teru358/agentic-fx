@@ -23,6 +23,7 @@ from agentic_fx.plugin.logic_identity import (
     DEFAULT_FAMILY_TIMEFRAME, FamilyKeyTooLong, ParsedFamilyKey, checked_family_key,
     dependency_of, is_plain_name, is_plain_pair, parse_family_key,
     reference_family_key)
+from agentic_fx._safe_error import safe_text
 from agentic_fx.policy import Policy, directives_path
 from agentic_fx.store import news_sources
 from agentic_fx.store.candidate_archives import family_attempt_projection
@@ -181,6 +182,90 @@ def project_last_result(value: str | None, *,
     return tag if tag in _LAST_RESULT_TAGS else UNCLASSIFIED_LAST_RESULT
 
 
+# 課題の表は優先の節を含めてこの件数まで。
+BACKLOG_TABLE_MAX = 60
+PRIORITY_SHOWN_MAX = 20
+HANDOVER_MAX_CHARS = 300
+
+# 履歴が足りず評価できなかった終端。利用者の課題はこれと失敗の後も優先に残すが、
+# 原因が候補か afx かは終端の語では決まらないので、試した回数で区切る。
+_UNEVALUATED_REASON_CODES = frozenset({
+    "history_not_ready", "backtest_data_unavailable"})
+_PRIORITY_ATTEMPTS_LIMIT = 3
+# 改善履歴に出す終端の理由。成績と関係しない語だけ。
+_HISTORY_REASON_CODES = frozenset({
+    "runner_failed", "history_not_ready", "source_rejected", "loader_rejected",
+    "output_not_finite"})
+
+# 申し送りの成績値を伏せる。回をまたいで同じ区間の成績を追い込む探し方を防ぐ
+# ための整形で、取りこぼしはあり得る (遮断の保証ではない)。
+_METRIC_WORD = (
+    r"(?:(?<![A-Za-z])(?:pf|profit[ _-]?factor|avg[ _-]?r|win[ _-]?rate|"
+    r"(?:n_|num_)?trades?(?:[ _]count)?|expectancy|sharpe|(?:max[ _-]?)?dd|"
+    r"drawdown|pnl)(?![A-Za-z])|プロフィットファクター|平均 ?R|勝率|期待値|"
+    r"取引(?:回数|件数|数)?|損益)")
+_METRIC_LINK = (
+    r"(?:\([^()0-9]{0,30}\)|（[^（）0-9]{0,30}）|"
+    r"[\s=:：<>≤≥≒≈~〜(（\[「*`]|は|が|も|の|を|で|約|およそ){0,8}")
+_NUMBER = (
+    r"[-+−]?\d+(?:[.,]\d+)*(?: ?[%％]|R(?![A-Za-z]))?"
+    r"(?![0-9A-Za-z_]|分|時|日|足)")
+_METRIC_AFTER_RE = re.compile(
+    rf"({_METRIC_WORD}{_METRIC_LINK})"
+    rf"({_NUMBER}(?:\s*(?:/|、|,|→|->|~|〜)\s*{_NUMBER})*)", re.IGNORECASE)
+_METRIC_BEFORE_RE = re.compile(
+    rf"{_NUMBER}(?=\s?(?:件|回|本)?\s?(?:の\s?)?"
+    r"(?:取引|trades?(?![A-Za-z])|勝|敗))", re.IGNORECASE)
+
+
+def project_handover(text: object) -> str:
+    """前回の申し送り (agent が書いた観察文) を prompt に出す形にする。
+    秘密を伏せてから成績値を伏せ、最後に切る (先に切ると鍵の一部が残る)。"""
+    if not isinstance(text, str):
+        return ""
+    shown = " ".join(safe_text(text).split())
+    shown = _METRIC_AFTER_RE.sub(r"\1***", shown)
+    shown = _METRIC_BEFORE_RE.sub("***", shown)
+    return shown[:HANDOVER_MAX_CHARS]
+
+
+def _last_run_notice(conn: "sqlite3.Connection", backlog_id: int):
+    """その課題を最後に扱った終端済みの回の通知。回が無ければ None、回に通知が
+    無ければ各列が NULL。前の回へは遡らない。"""
+    return conn.execute(
+        "SELECT n.result_code, n.reason_code, n.observation_text "
+        "FROM improvement_runs r LEFT JOIN improve_run_notices n "
+        "ON n.mission_id = r.mission_id "
+        "WHERE r.backlog_id = ? AND r.finished_at IS NOT NULL "
+        "ORDER BY r.finished_at DESC, r.id DESC LIMIT 1",
+        (backlog_id,)).fetchone()
+
+
+def _awaits_result(conn: "sqlite3.Connection", row: dict) -> bool:
+    if row["status"] == "open":
+        return True
+    if row["attempts"] >= _PRIORITY_ATTEMPTS_LIMIT:
+        return False
+    notice = _last_run_notice(conn, row["id"])
+    if notice is None:
+        return False
+    return notice["result_code"] == "failed" or (
+        notice["result_code"] == "gate_failed"
+        and notice["reason_code"] in _UNEVALUATED_REASON_CODES)
+
+
+def priority_user_ids(conn: "sqlite3.Connection",
+                      allowed_backlog_ids: "frozenset[int] | None"
+                      ) -> frozenset[int]:
+    """先に扱う利用者の課題。定期は担当の中だけ、手動 (None) は全体。"""
+    from agentic_fx.store import backlog as backlog_mod
+    return frozenset(
+        row["id"] for row in backlog_mod.list_open(conn)
+        if row["source"] == "user"
+        and (allowed_backlog_ids is None or row["id"] in allowed_backlog_ids)
+        and _awaits_result(conn, row))
+
+
 def _performance_report(conn: "sqlite3.Connection", now: datetime) -> dict:
     # 集計は直近 90 日の窓だけ。
     since_90 = (now - timedelta(days=90)).isoformat()
@@ -238,11 +323,18 @@ def _improvement_history(conn: "sqlite3.Connection", *,
                          deployed_names: frozenset[str] = frozenset()) -> dict:
     rows = conn.execute(
         "SELECT ir.id, ir.backlog_id, ir.result, ir.started_at, ir.finished_at, "
-        "ib.idea, ib.attempts, ib.last_result "
+        "ib.idea, ib.attempts, ib.last_result, n.result_code, n.reason_code "
         "FROM improvement_runs ir LEFT JOIN improvement_backlog ib "
-        "ON ib.id = ir.backlog_id ORDER BY ir.id DESC LIMIT 50").fetchall()
+        "ON ib.id = ir.backlog_id LEFT JOIN improve_run_notices n "
+        "ON n.mission_id = ir.mission_id ORDER BY ir.id DESC LIMIT 50").fetchall()
     runs = [dict(r) for r in rows]
     for r in runs:
+        code, reason = r.pop("result_code"), r.pop("reason_code")
+        # 不合格の回は report も書くので、終端の分類の方を出す
+        if code is not None and (r["result"] is None
+                                 or code in ("failed", "gate_failed")):
+            r["result"] = (f"{code}:{reason}"
+                           if reason in _HISTORY_REASON_CODES else code)
         r["last_result"] = project_last_result(
             r["last_result"], deployed_names=deployed_names)
     return {"recent_runs": runs}
@@ -718,30 +810,51 @@ def _current_inventory(conn: "sqlite3.Connection", settings: "Settings",
     }
 
 
+def _pick_backlog_rows(rows: list[dict], limit: int) -> list[dict]:
+    """表に載せる行。3 分の 2 を最近更新した順、残りを長く触れていない順。"""
+    ordered = sorted(rows, key=lambda r: (r["updated_at"], r["id"]),
+                     reverse=True)
+    recent_count = (limit * 2 + 2) // 3
+    recent, others = ordered[:recent_count], ordered[recent_count:]
+    return recent + others[::-1][:limit - len(recent)]
+
+
 def _backlog_section(conn: "sqlite3.Connection",
                      allowed_backlog_ids: "frozenset[int] | None", *,
-                     deployed_names: frozenset[str]) -> dict:
+                     deployed_names: frozenset[str],
+                     priority_ids: frozenset[int] = frozenset()) -> dict:
     from agentic_fx.store import backlog as backlog_mod
-    items = []
-    for row in backlog_mod.list_open(conn):
-        item = {"id": row["id"], "idea": row["idea"], "status": row["status"],
+
+    def _item(row: dict) -> dict:
+        return {"id": row["id"], "idea": row["idea"], "status": row["status"],
                 "attempts": row["attempts"],
                 "last_result": project_last_result(
                     row["last_result"], deployed_names=deployed_names),
                 "origin_outcome": row["origin_outcome"]}
+
+    def _open_item(row: dict) -> dict:
+        notice = _last_run_notice(conn, row["id"])
+        item = _item(row)
+        item["handover"] = project_handover(
+            notice["observation_text"] if notice is not None else None)
         if allowed_backlog_ids is not None:
-            item["assigned"] = row["id"] in allowed_backlog_ids
-        items.append(item)
+            item["assigned"] = True
+        return item
+
+    pool = [row for row in backlog_mod.list_open(conn)
+            if allowed_backlog_ids is None or row["id"] in allowed_backlog_ids]
+    priority_rows = [row for row in pool
+                     if row["id"] in priority_ids][:PRIORITY_SHOWN_MAX]
+    shown_ids = {row["id"] for row in priority_rows}
+    rest = [row for row in pool if row["id"] not in shown_ids]
+    picked = _pick_backlog_rows(rest, BACKLOG_TABLE_MAX - len(priority_rows))
     all_notes = list(reversed(backlog_mod.list_notes(conn)))
-    notes = [
-        {"id": row["id"], "idea": row["idea"], "status": row["status"],
-         "attempts": row["attempts"],
-         "last_result": project_last_result(
-             row["last_result"], deployed_names=deployed_names),
-         "origin_outcome": row["origin_outcome"]}
-        for row in all_notes[:20]
-    ]
-    return {"items": items, "notes": notes,
+    notes = [{**_item(row), "source": row["source"]} for row in all_notes[:20]]
+    return {"priority": [_open_item(row) for row in priority_rows],
+            "items": [_open_item(row) for row in picked],
+            "items_omitted": len(rest) - len(picked),
+            "no_assigned": allowed_backlog_ids is not None and not pool,
+            "notes": notes,
             "notes_omitted": max(0, len(all_notes) - len(notes))}
 
 
@@ -765,7 +878,8 @@ def build_improve_context(
         root: Path,
         allowed_backlog_ids: "frozenset[int] | None",
         inventory_view: dict | None = None,
-        inventory_metas: "list[Any] | None" = None) -> dict[str, Any]:
+        inventory_metas: "list[Any] | None" = None,
+        priority_ids: frozenset[int] = frozenset()) -> dict[str, Any]:
     current_inventory = _current_inventory(
         conn, settings, root, inventory_view=inventory_view,
         inventory_metas=inventory_metas)
@@ -780,7 +894,8 @@ def build_improve_context(
         "improvement_history": improvement_history,
         "current_inventory": current_inventory,
         "backlog": _backlog_section(
-            conn, allowed_backlog_ids, deployed_names=deployed_names),
+            conn, allowed_backlog_ids, deployed_names=deployed_names,
+            priority_ids=priority_ids),
         "user_policy": _user_policy_section(root),
         "references": _references_section(),
     }

@@ -41,7 +41,7 @@
 - 現在の risk gate 設定: {risk_gate_summary}
 - {pin_broken_strategies}
 
-## バックログと既知の事実
+## バックログと過去の記録
 
 選べる課題と、選択不可だが context として参照できる note です。
 `origin` 列が `not_submitted` の行は、その行を起票した mission の候補が

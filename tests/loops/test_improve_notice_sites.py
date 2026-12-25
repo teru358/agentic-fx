@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import collections
 from pathlib import Path
 
@@ -448,12 +449,25 @@ AGENT_REACHABLE = (
     + sorted((SRC / "backtest").rglob("*.py")))
 
 
+# prompt を組み立てる 1 module だけが、agent 自身の観察文と終端の分類を読む。
+SNAPSHOT_READER = SRC / "loops" / "improve_context.py"
+
+
+def test_the_prompt_reader_takes_only_the_classification_and_agent_text():
+    source = SNAPSHOT_READER.read_text(encoding="utf-8")
+    assert set(re.findall(r"\bn\.([a-z_]+)", source)) == {
+        "mission_id", "result_code", "reason_code", "observation_text"}
+    assert "n.*" not in source
+    assert not re.search(r"\*\s+FROM\s+improve_run_notices", source)
+
+
 def test_agent_reachable_modules_never_mention_the_snapshot_table():
     assert LOOP_PATH in AGENT_REACHABLE
     assert any(p.name == "improve_rpc_tools.py" for p in AGENT_REACHABLE)
     assert any(p.name == "sandbox.py" for p in AGENT_REACHABLE)
     offenders = [str(p) for p in AGENT_REACHABLE
-                 if "improve_run_notices" in p.read_text(encoding="utf-8")]
+                 if p != SNAPSHOT_READER
+                 and "improve_run_notices" in p.read_text(encoding="utf-8")]
     assert offenders == []
 
 

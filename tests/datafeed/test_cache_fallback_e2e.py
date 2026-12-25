@@ -43,12 +43,14 @@ def _init_root(root) -> None:
 
 def _build_real_app(root):
     _init_root(root)
-    return build_app(
+    app = build_app(
         root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"),
         runner=FakeRunner([]),
         clock=FixedClock(OPEN_NOW),
         embedding_fn=FakeEmbedding(),
     )
+    app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
+    return app
 
 
 def _only_one_minute(pair: str, interval: str, start, end, *, timeout: float) -> list[Bar]:

@@ -41,7 +41,7 @@ def test_backlog_section_marks_partition_when_hint_given(tmp_path):
                                 allowed_backlog_ids=frozenset({b1}))
     items = {i["id"]: i for i in ctx["backlog"]["items"]}
     assert items[b1]["assigned"] is True
-    assert items[b2]["assigned"] is False
+    assert b2 not in items
 
 
 def test_backlog_section_no_partition_mark_for_manual_wave(tmp_path):

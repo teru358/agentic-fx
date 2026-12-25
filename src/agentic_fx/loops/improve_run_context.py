@@ -55,3 +55,5 @@ class ImproveRunContext:
     summary_material: SummaryMaterial = field(default_factory=SummaryMaterial)
     # 親の RPC の実行枠。handler と WorkerRunner が同じものを見る
     rpc_slot: RpcSlot = field(default_factory=RpcSlot)
+    # 先に扱う利用者の課題。prepare で決め、prompt と選択後の記録が同じ集合を見る
+    priority_user_ids: frozenset[int] = frozenset()

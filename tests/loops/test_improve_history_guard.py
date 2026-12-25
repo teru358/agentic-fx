@@ -39,8 +39,11 @@ def test_a_history_failure_files_nothing_and_the_agent_sees_only_not_submitted(
     assert tuple(notice) == ("gate_failed", "history_not_ready")
     rendered, _data = _render(conn, _strict_settings(), root)
     for word in ("history_stale", "history_gap", "history_check_unavailable",
-                 "history_not_ready", "history_guard"):
+                 "history_guard"):
         assert word not in rendered, word
+    # 改善履歴には終端の固定語だけが出る (検査の詳細は出ない)
+    assert [r["result"] for r in _data["improvement_history"]["recent_runs"]] == [
+        "gate_failed:history_not_ready"]
     assert NOT_SUBMITTED_LAST_RESULT in rendered
 
 

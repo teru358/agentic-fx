@@ -47,6 +47,7 @@ from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
 from agentic_fx.loops.improve_context import (
     mission_template,
     NOT_SUBMITTED_LAST_RESULT, NOT_SUBMITTED_ORIGINS, build_improve_context,
+    priority_user_ids,
     approval_pending_last_result, deployed_families, family_tally,
     render_family_attempts)
 from agentic_fx.core.improve_repeat import render_oneoff_section
@@ -968,6 +969,9 @@ class ImproveLoop:
             allowed_ids = self._compute_partition_hint(conn, slot_key)
             staging_dir, source_snapshot_dir, inventory_result = \
                 self._materialize_workspace(conn, mission_id, allowed_ids)
+            # 今回だけの指示がある回は、利用者の課題を先にする規則を外す
+            priority_ids = (priority_user_ids(conn, allowed_ids)
+                            if oneoff_comment is None else frozenset())
             ledger = ImproveRpcLedger(
                 rpc_timeout_sec_by_kind=self._improve_rpc_timeout_sec_by_kind())
             rpc_slot = RpcSlot()
@@ -986,7 +990,8 @@ class ImproveLoop:
                 baseline_gate_mode="shadow",
                 baseline_replay_wall_clock_max_sec=(
                     self._settings.improve.baseline_replay_wall_clock_max_sec),
-                indicator_duplicate_mode="warn")
+                indicator_duplicate_mode="warn",
+                priority_user_ids=priority_ids)
 
             # precheck 2026-08-22: T8-B8 追随 -- root= が欠落し戻り値キー
             # `prompt_text` も非実在だった (build_improve_context は
@@ -998,7 +1003,8 @@ class ImproveLoop:
                 conn, settings=self._settings, now=now, root=self._root,
                 allowed_backlog_ids=allowed_ids,
                 inventory_view=ctx.inventory_view,
-                inventory_metas=list(inventory_result.inventory.metas))
+                inventory_metas=list(inventory_result.inventory.metas),
+                priority_ids=priority_ids)
             prompt_text = self._render_improve_mission_prompt(
                 ctx_data, ctx=ctx, oneoff_comment=oneoff_comment)
             # precheck 2026-08-22 wave2: T10-B12/B17 — tools/output_schema は
@@ -1325,21 +1331,59 @@ class ImproveLoop:
                 f"{_cell(r.get('attempts'))} | "
                 f"{_cell(r.get('last_result'))} |" for r in rows)
 
-        def _backlog_table(items: list[dict]) -> str:
+        def _backlog_table(items: list[dict], *, notes: bool = False) -> str:
             # `origin` 列は、起票した mission の候補が提出されなかった行だけ
             # `not_submitted` を出す (他行は空文字)。理由 (収益性・取引数・
             # 比較不能) の区別は渡さない。移行前に書かれた旧値も同じ語に畳む。
             # `last_result` には触れない。
             if not items:
                 return "(バックログなし)"
-            header = ("| id | idea | status | attempts | assigned | "
-                      "origin |\n|---|---|---|---|---|---|\n")
+            extra = "出所" if notes else "前回の申し送り"
+            header = (f"| id | idea | status | attempts | assigned | {extra} | "
+                      "origin |\n|---|---|---|---|---|---|---|\n")
+
+            def _extra(i: dict) -> str:
+                if not notes:
+                    return i.get("handover", "")
+                return ("afx の記録" if i.get("source") == "system"
+                        else "自己申告")
+
             return header + "\n".join(
                 f"| {_cell(i.get('id'))} | {_cell(i.get('idea'))} | "
                 f"{_cell(i.get('status'))} | {_cell(i.get('attempts'))} | "
-                f"{_cell(i.get('assigned', ''))} | "
+                f"{_cell(i.get('assigned', ''))} | {_cell(_extra(i))} | "
                 f"{'not_submitted' if i.get('origin_outcome') in NOT_SUBMITTED_ORIGINS else ''} |"
                 for i in items)
+
+        def _backlog_sections() -> str:
+            priority = bl.get("priority", [])
+            omitted = bl.get("items_omitted", 0)
+            parts = []
+            if priority:
+                parts.append(
+                    "## 先に扱う課題 (利用者の指示)\n\n"
+                    "あれば必ずこの中から選ぶ。\n\n" + _backlog_table(priority))
+            if bl.get("no_assigned"):
+                body = "担当の課題は無い。新しい課題を起こしてよい。"
+            elif priority and not bl["items"]:
+                body = "(上の節のほかには無し)"
+            else:
+                body = _backlog_table(bl["items"])
+            if omitted:
+                body += f"\n\n他 {omitted} 件"
+            parts.append(
+                "## 選べる課題 (backlog_id を selected に書けます)\n\n"
+                "前回の申し送りは agent の自己申告で、確かめた事実ではありません。"
+                "\n\n" + body)
+            notes = (_backlog_table(bl["notes"], notes=True)
+                     if bl["notes"] else "(なし)")
+            if bl.get("notes_omitted", 0):
+                notes += f"\n\n(他 {bl['notes_omitted']} 件)"
+            parts.append(
+                "## 過去の記録 (note、選択不可、context として参照)\n\n"
+                "証明書の error や時間切れのような障害の記述は、その時点のもので、"
+                "恒久の制約ではありません。\n\n" + notes)
+            return "\n\n".join(parts)
 
         # [indicator-consumption-wiring] T5a Step 5-1c (P1'): pin 破れで
         # 配備から外れている strategy の件数・名前を prompt に出す。
@@ -1391,13 +1435,7 @@ class ImproveLoop:
             "pin_broken_strategies": pin_broken_line,
             "family_attempts": render_family_attempts(
                 hist["family_attempts"]),
-            "backlog_table": (
-                "## 選べる課題 (backlog_id を selected に書けるのはここだけ)\n\n"
-                + _backlog_table(bl["items"])
-                + "\n\n## 既知の事実 (note、選択不可、context として参照)\n\n"
-                + (_backlog_table(bl["notes"]) if bl["notes"] else "(なし)")
-                + (f"\n\n(他 {bl.get('notes_omitted', 0)} 件)"
-                   if bl.get("notes_omitted", 0) else "")),
+            "backlog_table": _backlog_sections(),
             "min_test_functions": self._settings.improve.gate.min_test_functions,
             "user_policy_tail": policy["tail"],
             "plugin_name_pattern": refs["plugin_name_pattern"],
@@ -1476,21 +1514,10 @@ class ImproveLoop:
             raise RuntimeError(
                 f"_compute_partition_hint: no wave slots for "
                 f"period_key={period_key!r} — cannot derive a partition")
-        open_ids = sorted(row["id"] for row in backlog_store.list_open(conn))
-        partition = frozenset(i for i in open_ids if i % expected == k)
-        if not partition:
-            # L-B13 裁定 (2026-08-28、束D検収 verified-local-round1.md §7):
-            # 空集合 (`frozenset()`) を「担当ゼロ」として黙って返すと、
-            # `None` (印なし = 全担当) との区別が呼び出し元に伝わらない
-            # (`_inspect_output` は空集合下で全 selected が
-            # out_of_partition になる — fail-open ではないが無音)。
-            # 明示的に raise し、呼び出し元 (`prepare()`) の post-Tx0
-            # 失敗補償 (`_compensate_prepare_failure`) へ委ねる。
-            raise RuntimeError(
-                f"_compute_partition_hint: empty partition for "
-                f"period_key={period_key!r} k={k} expected={expected} "
-                "(no open backlog id maps to this slot)")
-        return partition
+        # 0 件でも空の集合のまま始める (None は全担当なので区別する)。課題は改善の
+        # 中で生まれるので、止めると最初の 1 件がいつまでも生まれない。
+        return frozenset(row["id"] for row in backlog_store.list_open(conn)
+                         if row["id"] % expected == k)
 
     def _materialize_workspace(self, conn, mission_id, allowed_ids):
         # <!-- precheck 2026-08-23 R-D3 -->
@@ -2216,6 +2243,13 @@ class ImproveLoop:
                 improve_runs_store.bind_backlog(
                     conn, ctx.run_id, backlog_id, commit=False)
             conn.commit()
+            # 選択は拒まない (拒むと回の成果ごと失う)。同時に選んで負けた回は
+            # 利用者の課題を飛ばしたわけではないので記録しない。
+            if (won and ctx.priority_user_ids
+                    and backlog_id not in ctx.priority_user_ids):
+                self._activity.write(
+                    Category.IMPROVE, "user_item_skipped",
+                    f"mission={ctx.mission_id} backlog_id={backlog_id}")
             return _SelectionOutcome(
                 won=won, backlog_id=backlog_id if won else None)
         except BaseException:

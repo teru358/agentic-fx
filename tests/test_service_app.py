@@ -1789,6 +1789,7 @@ def test_f1a_signal_maintenance_wiring_inserts_rows_via_real_tick(tmp_path):
               return_value=None):
         app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
+        app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
         _settle_startup(app)
         record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
                         equity=1_000_000)
@@ -1837,6 +1838,7 @@ def test_live_plugin_failure_reaches_the_production_activity_log(tmp_path):
               return_value=None):
         app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                         embedding_fn=FakeEmbedding())
+        app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
         _settle_startup(app)
         record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
                         equity=1_000_000)
@@ -1867,6 +1869,7 @@ def test_f1b_signal_mission_does_not_fire_without_d2_position(tmp_path):
     _init(tmp_path)
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW),
                     embedding_fn=FakeEmbedding())
+    app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
     from agentic_fx.core.accounting import record_snapshot
     record_snapshot(app.conn_core, now=NOW, balance=1_000_000,
                     equity=1_000_000)
@@ -5806,6 +5809,7 @@ def test_outage_lifecycle_stop_gate_and_unattended_recovery(tmp_path):
     clock = _OutageClock(t0)
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                     embedding_fn=FakeEmbedding())
+    app.scheduler.on_improve_tick = None  # 改善の起動はこの test の対象外
     try:
         _outage_seed_bar(app.conn_core, "USDJPY", "1m",
                       t0 - timedelta(minutes=1))       # 09:59
