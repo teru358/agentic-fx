@@ -17,8 +17,6 @@ from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.tools import (
     improve_rpc_tools, improve_staging_tools, research_tools,
 )
-from agentic_fx.tools.improve_rpc_tools import build_improve_rpc_tooldefs
-from agentic_fx.tools.improve_staging_tools import build_improve_staging_tooldefs
 from agentic_fx.tools.mission_counters import MissionToolCounters
 from agentic_fx.tools.mission_registry import build_mission_registry
 from agentic_fx.tools.registry import (
@@ -29,46 +27,6 @@ from agentic_fx.tools.registry import (
 
 def _call(registry, name, arguments):
     return json.loads(registry.execute(name, arguments, registry.names()))
-
-
-def _staging(tmp_path, counters, budget):
-    staging = tmp_path / "staging"
-    source = tmp_path / "source"
-    staging.mkdir(exist_ok=True)
-    source.mkdir(exist_ok=True)
-    return staging, build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source,
-        counters=counters, budget=budget)
-
-
-def _registry(counters, defs):
-    registry = _make_registry(counters)
-    registry.register_all(defs)
-    return registry
-
-
-def _make_registry(counters):
-    return ToolRegistry(on_execute=counters.record_call,
-                        on_result=counters.record_tool_result)
-
-
-def test_budget_refusals_still_stop_the_mission_across_a_self_test(tmp_path):
-    """予算の拒否 9 回 → self-test → 同じ拒否 1 回で止まる。"""
-    budget = ImproveToolBudgetSettings(max_writes=1, max_refusal_streak=10)
-    counters = MissionToolCounters(budget=budget)
-    staging, defs = _staging(tmp_path, counters, budget)
-    registry = _registry(counters, defs)
-    write = {"name": "cand", "rel": "test_plugin.py",
-             "content": "def test_ok():\n    assert True\n"}
-    assert _call(registry, "write_staging_file", write) == {"ok": True}
-    for _ in range(9):
-        assert _call(registry, "write_staging_file", write)["error"] == "budget exhausted"
-    assert not counters.abort_pending
-    assert _call(registry, "run_plugin_tests", {"name": "cand"})["passed"] is True
-    assert not counters.abort_pending
-    _call(registry, "write_staging_file", write)
-    assert counters.abort_pending
-    assert counters.abort_trigger == "tool_errors:write_staging_file"
 
 
 _HARNESS_KEYS = {"fault", "fault_note", "occurred_at", "retryable", "next_action"}
@@ -387,6 +345,7 @@ _UNLABELLED = {
     "loader_rejected: candidate files are not readable": "候補の file か disk か分からない",
     "loader_rejected: content changed during backtest": "子の検査の後で親が読めない・違う。原因は分からない",
     "loader_rejected": "親だけが候補を読めない。子の検査は通っているので原因は分からない",
+    "_REPEATED_CPU_LIMIT_ERROR": "CPU 上限は再生の累計にも掛かり、候補の重さと決められない",
     "backtest_failed": "想定外の例外。候補でも afx でも起きる",
     "analyze_failed": "想定外の例外",
 }
@@ -442,3 +401,23 @@ def test_unreadable_candidate_has_no_known_cause(
     monkeypatch.setattr(loader, "discover_one_with_reason",
                         lambda *a: (None, f"{loader.IO_ERROR_REASON} (denied)"))
     _assert_fault(_call(registry, tool, args), None)
+
+
+def test_budget_refusals_still_stop_the_mission_across_a_self_test(
+        tmp_path, monkeypatch):
+    """予算の拒否 9 回 → self-test → 同じ拒否 1 回で止まる (本番の組み立て)。"""
+    budget = ImproveToolBudgetSettings(max_writes=1, max_refusal_streak=10)
+    registry, counters, _ = _improve(tmp_path, monkeypatch, budget=budget)
+    write = {"name": "cand", "rel": "test_plugin.py",
+             "content": "def test_ok():\n    assert True\n"}
+    assert _call(registry, "write_staging_file", write) == {"ok": True}
+    for _ in range(9):
+        assert _call(registry, "write_staging_file", write)["error"] == (
+            "budget exhausted")
+    assert not counters.abort_pending
+    assert _call(registry, "run_plugin_tests", {"name": "cand"})["passed"] is True
+    assert not counters.abort_pending
+    _call(registry, "write_staging_file", write)
+    assert counters.abort_pending
+    assert counters.abort_trigger == "tool_errors:write_staging_file"
+    assert (counters.refusals, counters.errors) == (10, 0)

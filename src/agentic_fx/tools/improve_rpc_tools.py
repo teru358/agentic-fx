@@ -16,7 +16,7 @@ from agentic_fx.tools.improve_staging_tools import (
     _safe_join, loader_rejection_fault,
 )
 from agentic_fx.tools.registry import (
-    FAULT_ARGUMENTS, FAULT_BUDGET, FAULT_CANDIDATE, ToolDef, available_names,
+    FAULT_ARGUMENTS, FAULT_BUDGET, ToolDef, available_names,
 )
 
 if TYPE_CHECKING:
@@ -213,7 +213,6 @@ def build_improve_rpc_tooldefs(
                 cpu_key, _CPU_LIMIT_THRESHOLD)
             if not admitted:
                 refusal = {"started": False, "error": _REPEATED_CPU_LIMIT_ERROR,
-                           "fault": FAULT_CANDIDATE,
                            "hint": _REPEATED_CPU_LIMIT_HINT}
                 ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
                               kind="run_backtest",

@@ -13,13 +13,17 @@ from agentic_fx.backtest import analysis
 from agentic_fx.backtest.holdout import (
     NoHistoryError, ReferenceHistoryMissingError,
 )
-from agentic_fx.core.mission_protocol import ProtocolError, SeqTracker
+from agentic_fx.core.mission_protocol import (
+    ProtocolError, SeqTracker, read_frame, write_frame,
+)
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin.resolve import IndicatorResolutionError
 from agentic_fx.plugin.sandbox import SandboxError
 from agentic_fx.plugin.strategy_adapter import PairNotDeclaredError
 from agentic_fx.tools.improve_rpc_tools import build_rpc_handlers
-from agentic_fx.tools.registry import HARNESS_FAULT_NOTE, ToolDef, ToolRegistry
+from agentic_fx.tools.registry import (
+    HARNESS_FAULT_NOTE, ToolDef, ToolRegistry, harness_fault,
+)
 
 from tests.loops.test_improve_loop_rpc_handlers import (
     _handler, _install_source, _ParentObservedSource, _patch_strategy_lookup,
@@ -40,8 +44,8 @@ def _assert_fault(response, fault):
 
 
 _REPLAY = [
-    (SandboxError("x", code="cpu_limit"), "candidate"),
-    (SandboxError("x", code="timeout"), "candidate"),
+    (SandboxError("x", code="cpu_limit"), None),
+    (SandboxError("x", code="timeout"), None),
     (SandboxError("x", code="plugin_error"), "candidate"),
     (SandboxError("x", code="sandbox_unavailable"), "harness"),
     (SandboxError("x", code="crashed"), None),
@@ -205,3 +209,15 @@ def test_a_broken_channel_to_the_parent_is_the_harness(response, error_type):
     out = _child_call(response)
     assert out["error"].startswith(error_type + ": ")
     _assert_fault(out, "harness")
+
+
+def test_the_cause_passes_the_real_frame_reader():
+    """欄を持つ frame が、子の読み手をそのまま通る。"""
+    fault = harness_fault(retryable=True, next_action="n")
+    wire = io.BytesIO()
+    write_frame(wire, {"type": "tool_rpc_result", "seq": 1, "rpc_id": "1",
+                       "ok": False, "error": "rpc_start_failed",
+                       "fault": fault})
+    wire.seek(0)
+    out = _child_call(read_frame(wire))
+    assert out == {"error": "RuntimeError: rpc_start_failed", **fault}

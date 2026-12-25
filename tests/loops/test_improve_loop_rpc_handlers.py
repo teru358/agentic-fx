@@ -1332,8 +1332,7 @@ def test_sandbox_failure_maps_to_fixed_public_error_and_hint_only(
 
     result = handler({"name": "myst", "pair": "USDJPY"})
 
-    fault = {"cpu_limit": "candidate", "timeout": "candidate",
-             "plugin_error": "candidate"}.get(code)
+    fault = {"plugin_error": "candidate"}.get(code)
     assert set(result) == {"started", "error", "hint"} | (
         {"fault"} if fault else set())
     assert result.get("fault") == fault

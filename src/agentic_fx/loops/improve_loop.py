@@ -150,9 +150,9 @@ _SANDBOX_CODE_TO_PUBLIC["protocol_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_fa
 # 公開の語ではなく例外の code から決める。`plugin_error` は公開の語が
 # `backtest_failed` でも候補が原因。ここに無い code は原因が分からない
 # (既定の code・`crashed`・`protocol_error` は候補でも afx でも起きる)。
+# `cpu_limit` は再生の累計に掛かる上限でもあり、`timeout` は機械の負荷でも起きる
+# ので、どちらも付けない。
 _SANDBOX_CODE_TO_FAULT = {
-    "cpu_limit": FAULT_CANDIDATE,
-    "timeout": FAULT_CANDIDATE,
     "plugin_error": FAULT_CANDIDATE,
     "sandbox_unavailable": FAULT_HARNESS,
 }
