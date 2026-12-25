@@ -154,7 +154,8 @@ def _detect_stderr_fatal(stderr_text: str) -> str | None:
     tail より広いため実質的に切り詰めない。"""
     for pattern in CLI_STDERR_FATAL_PATTERNS:
         if pattern and pattern in stderr_text:
-            tail = stderr_text[:_STDERR_FATAL_TAIL_CHARS]
+            # 切った後に伏せると、閉じの無い値の一部が残る
+            tail = safe_text(stderr_text)[:_STDERR_FATAL_TAIL_CHARS]
             return _normalize_reason(f"pattern={pattern} tail={tail}")
     return None
 
@@ -264,7 +265,8 @@ _STDERR_REASON_CHARS = _MAX_REASON_CHARS - 60
 def _stderr_reason_tail(stderr_text: str) -> str:
     """stderr の空でない末尾 `_STDERR_REASON_LINES` 行を ` | ` でつなぐ。長ければ末尾を残す
     (`_normalize_reason` は後ろを切るので、ここで先に前を落とす)。"""
-    lines = [ln.strip() for ln in stderr_text.splitlines() if ln.strip()]
+    # 切った後に伏せると、鍵の名前だけが落ちて値が残る
+    lines = [ln.strip() for ln in safe_text(stderr_text).splitlines() if ln.strip()]
     tail = " | ".join(lines[-_STDERR_REASON_LINES:])
     if len(tail) > _STDERR_REASON_CHARS:
         tail = "…" + tail[-(_STDERR_REASON_CHARS - 1):]
