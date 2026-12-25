@@ -95,11 +95,26 @@ class MissionToolCounters:
                     self.recoverable_refusal_streak[key] = 0
                 return
             self.errors += 1
-            key = (name, "tool_error:" + (error or "exception")[:60])
-            self.recoverable_refusal_streak[key] += 1
-            self._check_threshold(self.recoverable_refusal_streak[key],
-                                  getattr(self._budget, "max_refusal_streak", None),
-                                  f"tool_errors:{name}")
+            self._extend_error_streak(name, error)
+
+    def record_budget_result(self, name: str, error: str) -> None:
+        """予算の拒否の応答。打ち切りに使う連続は他の失敗と同じに数え、
+        表示の `errors` には数えない (`refused` は拒否した側が数える)。"""
+        with self._lock:
+            self._extend_error_streak(name, error)
+
+    def record_budget_refusal(self) -> None:
+        """連続の数え方を持たない予算の拒否を、表示の `refused` に数える。"""
+        with self._lock:
+            self.refusals += 1
+
+    def _extend_error_streak(self, name: str, error: str | None) -> None:
+        """呼び出し側が lock を保持している前提。"""
+        key = (name, "tool_error:" + (error or "exception")[:60])
+        self.recoverable_refusal_streak[key] += 1
+        self._check_threshold(self.recoverable_refusal_streak[key],
+                              getattr(self._budget, "max_refusal_streak", None),
+                              f"tool_errors:{name}")
 
     def record_progress(
             self, name: str,

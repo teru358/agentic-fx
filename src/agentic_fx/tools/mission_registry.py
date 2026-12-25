@@ -100,10 +100,12 @@ def build_mission_registry(
         counters = counters or MissionToolCounters(
             budget=settings.improve.tool_budget)
         registry = ToolRegistry(on_execute=counters.record_call,
-                                on_result=counters.record_tool_result)
+                                on_result=counters.record_tool_result,
+                                on_budget_refusal=counters.record_budget_result,
+                                explain_faults=True)
         budget = settings.improve.tool_budget
         registry.register_all(research_tools.build_research_tooldefs(
-            settings=settings.improve.research))
+            settings=settings.improve.research, counters=counters))
         registry.register_all(improve_staging_tools.build_improve_staging_tooldefs(
             staging_dir=staging_dir, source_snapshot_dir=source_snapshot_dir,
             counters=counters, budget=budget, inventory_view=inventory_view))

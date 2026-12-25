@@ -19,6 +19,7 @@ from agentic_fx.core.mission_protocol import write_frame
 from agentic_fx.core.rpc_call import RpcCall, RpcSlot
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin import strategy_adapter
+from agentic_fx.tools.registry import harness_fault
 from agentic_fx.runners import worker_runner as wr_mod
 from agentic_fx.runners.worker_runner import WorkerRunner
 from agentic_fx.tools.improve_rpc_tools import RpcOutcome
@@ -453,7 +454,9 @@ def test_next_rpc_is_refused_while_the_previous_thread_remains(
     assert failures == []
     assert responses[0]["error"] == "rag rpc timed out"
     assert responses[1]["ok"] is True and responses[1]["result"] == {
-        "started": False, "error": "previous_rpc_still_running"}
+        "started": False, "error": "previous_rpc_still_running",
+        **harness_fault(retryable=True, now=NOW,
+                        next_action="少し後でもう一度だけ試してください")}
     assert responses[2]["result"] == {"n": 3}
     assert started == [1, 3] and len(begun) == 2
 

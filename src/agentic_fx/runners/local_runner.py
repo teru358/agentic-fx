@@ -349,9 +349,8 @@ class LocalRunner(AgentRunner):
                         args = json.loads(args_str)
                         result = self._registry.execute(func_name, args, mission.tools)
                     except json.JSONDecodeError as e:
-                        result = json.dumps(
-                            {"error": f"tool arguments are not valid JSON: {e}"},
-                            ensure_ascii=False)
+                        result = self._registry.arguments_failure(
+                            func_name, f"tool arguments are not valid JSON: {e}")
                     except (TypeError, KeyError) as e:
                         _log.warning("tool_call shape validation failed: %s",
                                      safe_error_text(e))

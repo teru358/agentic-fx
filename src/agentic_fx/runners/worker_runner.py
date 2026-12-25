@@ -37,6 +37,7 @@ from agentic_fx.plugin.sandbox import _build_env
 from agentic_fx.runners.base import AgentRunner, Mission, MissionResult
 from agentic_fx.store.rag import Rag
 from agentic_fx.tools.improve_rpc_tools import RpcOutcome, RpcPublicError
+from agentic_fx.tools.registry import harness_fault
 
 import logging
 
@@ -496,7 +497,9 @@ class WorkerRunner(AgentRunner):
                                     "type": "tool_rpc_result", "seq": seq,
                                     "rpc_id": rpc_id, "ok": True,
                                     "result": {"started": False,
-                                               "error": "previous_rpc_still_running"}}):
+                                               "error": "previous_rpc_still_running",
+                                               **self._rpc_harness_fault(
+                                                   retryable=True)}}):
                                 return
                         except (BrokenPipeError, OSError, ValueError):
                             return
@@ -520,7 +523,9 @@ class WorkerRunner(AgentRunner):
                     try:
                         if not write_numbered(lambda seq, rpc_id=frame["rpc_id"]: {
                                 "type": "tool_rpc_result", "seq": seq,
-                                "rpc_id": rpc_id, "ok": False, "error": begin_error}):
+                                "rpc_id": rpc_id, "ok": False, "error": begin_error,
+                                "fault": self._rpc_harness_fault(
+                                    retryable=begin_error == "rpc_begin_failed")}):
                             return
                     except (BrokenPipeError, OSError, ValueError):
                         return
@@ -564,7 +569,8 @@ class WorkerRunner(AgentRunner):
                     try:
                         if not write_numbered(lambda seq, rpc_id=frame["rpc_id"]: {
                                 "type": "tool_rpc_result", "seq": seq,
-                                "rpc_id": rpc_id, "ok": False, "error": "rpc_start_failed"}):
+                                "rpc_id": rpc_id, "ok": False, "error": "rpc_start_failed",
+                                "fault": self._rpc_harness_fault(retryable=True)}):
                             return
                     except (BrokenPipeError, OSError, ValueError):
                         return
@@ -626,7 +632,8 @@ class WorkerRunner(AgentRunner):
                     _log.error("rpc result not serializable name=%s type=%s",
                                name, type(payload).__name__)
                     return {"type": "tool_rpc_result", "seq": seq, "rpc_id": rpc_id,
-                            "ok": False, "error": "rpc result not serializable"}
+                            "ok": False, "error": "rpc result not serializable",
+                            "fault": self._rpc_harness_fault(retryable=False)}
 
                 try:
                     if not write_numbered(
@@ -884,6 +891,14 @@ class WorkerRunner(AgentRunner):
                 return q.get(timeout=min(poll_interval, remaining))
             except queue.Empty:
                 continue
+
+    def _rpc_harness_fault(self, *, retryable: bool) -> dict:
+        """RPC を始められない・返せないときに応答へ添える欄。候補は実行結果に
+        関わらないので、原因は親の側にある。"""
+        return harness_fault(
+            retryable=retryable, now=self._clock.now(),
+            next_action=("少し後でもう一度だけ試してください" if retryable
+                         else "この道具は使わず、最終出力を出してください"))
 
     def _report_rpc_failure(self, name: str, error: Exception) -> None:
         _log.warning("rpc failed name=%s", name, exc_info=error)

@@ -69,7 +69,7 @@ def test_web_search_budget_max_searches_exhausted_returns_error_not_raise():
         out = tools["web_search"].func(query="q", max_results=3)
         assert "error" not in out
     out3 = tools["web_search"].func(query="q", max_results=3)
-    assert out3 == {"error": "budget exhausted"}
+    assert out3 == {"error": "budget exhausted", "fault": "budget"}
     assert len(backend.calls) == 2  # 3 回目は backend に到達しない
 
 
@@ -79,7 +79,7 @@ def test_fetch_article_budget_max_fetches_exhausted_returns_error_not_raise():
     ok = tools["fetch_article"].func(url="https://a.example/1")
     assert "error" not in ok
     exhausted = tools["fetch_article"].func(url="https://a.example/2")
-    assert exhausted == {"error": "budget exhausted"}
+    assert exhausted == {"error": "budget exhausted", "fault": "budget"}
     assert backend.calls == ["https://a.example/1"]
 
 
@@ -92,7 +92,7 @@ def test_web_search_min_interval_sec_enforced():
     out1 = tools["web_search"].func(query="q", max_results=1)
     assert "error" not in out1
     out2 = tools["web_search"].func(query="q", max_results=1)
-    assert out2 == {"error": "budget exhausted"}
+    assert out2 == {"error": "budget exhausted", "fault": "budget"}
     assert len(backend.calls) == 1
 
 
@@ -107,7 +107,7 @@ def test_fetch_article_min_interval_sec_enforced():
     out1 = tools["fetch_article"].func(url="https://a.example/1")
     assert "error" not in out1
     out2 = tools["fetch_article"].func(url="https://a.example/2")
-    assert out2 == {"error": "budget exhausted"}
+    assert out2 == {"error": "budget exhausted", "fault": "budget"}
     assert len(backend.calls) == 1
 
 
@@ -135,7 +135,7 @@ def test_fetch_article_max_per_host_enforced():
             url=f"https://same.example/{i}")
         assert "error" not in out
     out6 = tools["fetch_article"].func(url="https://same.example/6")
-    assert out6 == {"error": "budget exhausted"}
+    assert out6 == {"error": "budget exhausted", "fault": "budget"}
     assert len(backend.calls) == 5
     # 別 host は独立カウンタ — 上限に影響しない
     other = tools["fetch_article"].func(url="https://other.example/1")
@@ -269,7 +269,7 @@ def test_web_search_max_searches_budget_consumed_even_when_backend_raises():
             tools["web_search"].func(query=f"q{i}", max_results=1)
     assert backend.calls == 2
     out = tools["web_search"].func(query="q3", max_results=1)
-    assert out == {"error": "budget exhausted"}
+    assert out == {"error": "budget exhausted", "fault": "budget"}
     assert backend.calls == 2
 
 
@@ -311,7 +311,7 @@ def test_fetch_article_max_fetches_budget_consumed_even_when_backend_raises():
             tools["fetch_article"].func(url=f"https://a.example/{i}")
     assert len(backend.calls) == 2
     out = tools["fetch_article"].func(url="https://a.example/3rd")
-    assert out == {"error": "budget exhausted"}
+    assert out == {"error": "budget exhausted", "fault": "budget"}
     assert len(backend.calls) == 2  # 3 回目は backend に到達しない
 
 
@@ -327,7 +327,7 @@ def test_fetch_article_max_per_host_budget_consumed_even_when_backend_raises():
             tools["fetch_article"].func(url=f"https://same.example/{i}")
     assert len(backend.calls) == 2
     out = tools["fetch_article"].func(url="https://same.example/3rd")
-    assert out == {"error": "budget exhausted"}
+    assert out == {"error": "budget exhausted", "fault": "budget"}
     assert len(backend.calls) == 2
 
 
@@ -392,7 +392,7 @@ def test_fetch_article_max_per_host_normalizes_case_port_and_userinfo():
     outs = [tools["fetch_article"].func(url=u) for u in urls]
     assert backend.calls == 2, (
         f"host 正規化が効いていれば backend 到達は 2 回のみ (実測 {backend.calls})")
-    assert outs[2:] == [{"error": "budget exhausted"}] * 3
+    assert outs[2:] == [{"error": "budget exhausted", "fault": "budget"}] * 3
 
 
 def test_fetch_article_429_host_abort_survives_case_and_port_variants():

@@ -20,7 +20,7 @@ from tests.fixtures.wiring_envs import activity_text as _activity_text
 from tests.loops.test_improve_backtest_real_worker import (
     _CASES, _MARKER, _arrange, _call_through_registry, _commit_with)
 
-_CASE_PARAMS = [(k, u, p) for k, u, p, _r in _CASES]
+_CASE_PARAMS = [(k, u, p) for k, u, p, _r, _f in _CASES]
 
 # plugin / worker の死因を直接語る文字列。agent が読める面には出ない。
 _FORBIDDEN = (_MARKER, "plugin says no", "timed out", "exited unexpectedly",

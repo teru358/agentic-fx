@@ -822,6 +822,7 @@ def test_run_backtest_handler_reports_pair_not_declared(
 
     assert result == {
         "error": "pair_not_declared_by_plugin",
+        "fault": "arguments",
         "message": "pair 'USDJPY' is not in plugin 'myst''s declared pairs "
                    "('EURUSD',)",
         "hint": "Request one of the plugin's declared pairs: EURUSD.",
@@ -1331,7 +1332,11 @@ def test_sandbox_failure_maps_to_fixed_public_error_and_hint_only(
 
     result = handler({"name": "myst", "pair": "USDJPY"})
 
-    assert set(result) == {"started", "error", "hint"}
+    fault = {"cpu_limit": "candidate", "timeout": "candidate",
+             "plugin_error": "candidate"}.get(code)
+    assert set(result) == {"started", "error", "hint"} | (
+        {"fault"} if fault else set())
+    assert result.get("fault") == fault
     assert result["started"] is True
     assert result["error"] == public
     assert isinstance(result["hint"], str) and result["hint"]

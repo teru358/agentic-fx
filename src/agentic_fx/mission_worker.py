@@ -96,7 +96,7 @@ from agentic_fx.core.cli_bin import CliBinNotFound, resolve_cli_bin
 from agentic_fx.tools import mcp_spool
 from agentic_fx.tools.mcp_shim import McpShimDispatcher
 from agentic_fx.runners.base import TOOL_BUDGET_ABORT_PREFIX, is_tool_budget_abort
-from agentic_fx.tools.registry import ToolRegistry
+from agentic_fx.tools.registry import ToolRegistry, harness_fault
 from agentic_fx.tools.mission_counters import MissionToolCounters
 # [indicator-consumption-wiring] T3 Step 3-3: trade worker 分岐が
 # `_build_trade_indicator_metas` から呼ぶ。テストが `mission_worker.
@@ -584,6 +584,12 @@ def _make_rpc_client(protocol_out: Any, out_seq: SeqTracker,
     # 隔離の経路では stdin の読み手が 1 本 (`StdinRouter`) で、seq もそこで検査済み
     routed = read_fn is not None
 
+    def broken(error: Exception) -> Exception:
+        # 親との経路の故障は候補と無関係。型と文面は変えずに欄だけ足す
+        error.tool_fault = harness_fault(
+            retryable=False, next_action="この道具は使わず、最終出力を出してください")
+        return error
+
     def call(name: str, args: dict) -> Any:
         rpc_counter["n"] += 1
         rpc_id = str(rpc_counter["n"])
@@ -593,19 +599,22 @@ def _make_rpc_client(protocol_out: Any, out_seq: SeqTracker,
                     "args": args})
         response = read_fn() if routed else read_frame(sys.stdin.buffer)
         if response is None:
-            raise RuntimeError(
-                "parent closed the pipe while awaiting tool_rpc_result")
+            raise broken(RuntimeError(
+                "parent closed the pipe while awaiting tool_rpc_result"))
         if response.get("type") != "tool_rpc_result":
-            raise ProtocolError(
-                f"expected tool_rpc_result, got {response.get('type')!r}")
+            raise broken(ProtocolError(
+                f"expected tool_rpc_result, got {response.get('type')!r}"))
         if not routed:
             in_seq.check(response.get("seq"))
         if response.get("rpc_id") != rpc_id:
-            raise RuntimeError(
+            raise broken(RuntimeError(
                 f"tool_rpc_result rpc_id mismatch: expected {rpc_id}, "
-                f"got {response.get('rpc_id')!r}")
+                f"got {response.get('rpc_id')!r}"))
         if not response.get("ok"):
-            raise RuntimeError(str(response.get("error", "rpc failed")))
+            error = RuntimeError(str(response.get("error", "rpc failed")))
+            # 原因は親が知っている。無ければ付けない
+            error.tool_fault = response.get("fault")
+            raise error
         return response.get("result")
     return call
 

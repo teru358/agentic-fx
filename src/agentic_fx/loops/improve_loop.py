@@ -53,6 +53,9 @@ from agentic_fx.loops.improve_context import (
 from agentic_fx.core.improve_repeat import render_oneoff_section
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.core.rpc_call import RpcSlot
+from agentic_fx.tools.registry import (
+    FAULT_ARGUMENTS, FAULT_CANDIDATE, FAULT_HARNESS, harness_fault,
+)
 from agentic_fx.loops.improve_run_context import ImproveRunContext
 from agentic_fx.loops import improve_run_summary as run_summary
 from agentic_fx.loops import approval_facts
@@ -143,6 +146,20 @@ _SANDBOX_CODE_TO_PUBLIC: dict[str, tuple[str, str]] = {
 }
 _SANDBOX_CODE_TO_PUBLIC["plugin_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_failed"]
 _SANDBOX_CODE_TO_PUBLIC["protocol_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_failed"]
+
+# 公開の語ではなく例外の code から決める。`plugin_error` は公開の語が
+# `backtest_failed` でも候補が原因。ここに無い code は原因が分からない
+# (既定の code・`crashed`・`protocol_error` は候補でも afx でも起きる)。
+_SANDBOX_CODE_TO_FAULT = {
+    "cpu_limit": FAULT_CANDIDATE,
+    "timeout": FAULT_CANDIDATE,
+    "plugin_error": FAULT_CANDIDATE,
+    "sandbox_unavailable": FAULT_HARNESS,
+}
+
+# analyze_corr の固定の失敗コードのうち原因が決まるもの。`insufficient_data` は
+# 銘柄・窓の選び方と履歴の不足のどちらでも起きる。
+_ANALYZE_ARGUMENT_ERRORS = frozenset({"invalid_request", "unknown_symbol"})
 
 # activity の `result` (人間向け) の固定値。protocol_error は plugin_error に寄せる。
 _SANDBOX_CODE_TO_RESULT = {
@@ -1688,6 +1705,7 @@ class ImproveLoop:
             if not (isinstance(name, str)
                     and plugin_loader._PLUGIN_NAME_RE.fullmatch(name)):
                 return {"started": False, "error": "invalid_candidate_name",
+                        "fault": FAULT_ARGUMENTS,
                         "hint": "name は [a-z][a-z0-9_]{0,63} の形だけです。"
                                 "list_staging で確認してください"}
             # 取引できない pair (`settings.pairs` 外) は executor がすべての
@@ -1697,6 +1715,7 @@ class ImproveLoop:
                 tradable = ", ".join(self._settings.pairs)
                 return {
                     "started": False, "error": "pair_not_tradable",
+                    "fault": FAULT_ARGUMENTS,
                     "message": (f"pair {args.get('pair')!r} is not a tradable "
                                 "pair, so every open intent would be rejected "
                                 "and the backtest would produce no trades"),
@@ -1755,6 +1774,7 @@ class ImproveLoop:
             except IndicatorResolutionError as exc:
                 return {
                     "started": False, "error": "indicator_unresolved",
+                    "fault": FAULT_CANDIDATE,
                     "alias": exc.alias, "reason": exc.reason,
                     "available": sorted(
                         m.name for m in inv.inventory.metas
@@ -1780,6 +1800,10 @@ class ImproveLoop:
                     return {
                         "started": False,
                         "error": HISTORY_SOURCE_UNCONFIGURED_REASON,
+                        **harness_fault(
+                            retryable=False, now=self._clock.now(),
+                            next_action="run_backtest を使わずに作業を"
+                                        "続けてください"),
                         "hint": ("The history source is not configured, so "
                                  "run_backtest cannot run and importing data "
                                  "does not resolve it. This is a setting for "
@@ -1796,7 +1820,13 @@ class ImproveLoop:
                         Category.IMPROVE, "reference_history_missing",
                         f"mission={staging_dir.name} name={args['name']} error={error}")
                     conn.close()
-                    return {"started": False, "error": error}
+                    # 参照の symbol は依存の解決で検査済みなので、残る原因は
+                    # 履歴が取り込まれていないこと
+                    return {"started": False, "error": error,
+                            **harness_fault(
+                                retryable=False, now=self._clock.now(),
+                                next_action="この参照を使わない候補にするか、"
+                                            "backtest なしで作業を続けてください")}
                 intent_source = strategy_adapter.build_intent_source(
                     meta, conn=conn, pair=args["pair"], dataset=dataset,
                     settings=self._settings, resolved=resolved)
@@ -1834,7 +1864,16 @@ class ImproveLoop:
                 # 隔離できなかった失敗は候補枠と CPU 観測に数えない (tool error の
                 # streak には入る)
                 started = exc.code != "sandbox_unavailable"
-                return {"started": started, "error": public_error, "hint": hint}
+                fault = _SANDBOX_CODE_TO_FAULT.get(exc.code)
+                if fault == FAULT_HARNESS:
+                    explanation = harness_fault(
+                        retryable=False, now=self._clock.now(),
+                        next_action="候補を直さず、再実行もせず、人間への報告に"
+                                    "してください")
+                else:
+                    explanation = {} if fault is None else {"fault": fault}
+                return {"started": started, "error": public_error, "hint": hint,
+                        **explanation}
             except ValueError as exc:
                 # 文面は例外文を使わず組み立てる (例外文には内部の値が載り得る)
                 if isinstance(exc, holdout.NoHistoryError):
@@ -1868,6 +1907,10 @@ class ImproveLoop:
                                 "discovery instead of retrying other pairs.")
                     return {
                         "error": "no_history_for_symbol",
+                        **harness_fault(
+                            retryable=False, now=self._clock.now(),
+                            next_action="hint に従って履歴のある pair を使うか、"
+                                        "backtest なしで作業を続けてください"),
                         "message": (f"no {dataset.base_interval} history for "
                                     f"{args['pair']}"),
                         "hint": hint,
@@ -1876,6 +1919,7 @@ class ImproveLoop:
                     declared = ", ".join(meta.pairs)
                     return {
                         "error": "pair_not_declared_by_plugin",
+                        "fault": FAULT_ARGUMENTS,
                         "message": (f"pair {args['pair']!r} is not in plugin "
                                     f"{meta.name!r}'s declared pairs "
                                     f"{meta.pairs!r}"),
@@ -1989,6 +2033,13 @@ class ImproveLoop:
             except Exception:
                 _log.exception("analyze_corr_handler failed")
                 return {"error": "analyze_failed"}
+            code = result.get("error")
+            if code in _ANALYZE_ARGUMENT_ERRORS:
+                result = {**result, "fault": FAULT_ARGUMENTS}
+            elif code == HISTORY_SOURCE_UNCONFIGURED_REASON:
+                result = {**result, **harness_fault(
+                    retryable=False, now=self._clock.now(),
+                    next_action="analyze_corr を使わずに作業を続けてください")}
             # /code-review 2 周目 CR3 (2026-09-11): 台帳は痩せない — 親
             # wrapper が private (= .save_kwargs) を記録するので、公開 dict
             # (遮断 7 で in_sample_until 等が剥がれる) とは別に全量を載せる。

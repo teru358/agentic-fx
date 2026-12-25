@@ -114,6 +114,7 @@ def test_build_rpc_handlers_run_backtest_rejects_bad_name_before_reaching_handle
 
     assert isinstance(outcome, RpcOutcome)
     assert outcome.public == {"error": "invalid candidate name",
+                              "fault": "arguments",
                               "candidate_kind": None, "hint": _RUN_BACKTEST_KIND_HINT}
     assert seen == []
 
@@ -809,7 +810,9 @@ def test_repeated_cpu_limit_refusal_exposes_no_internal_values(tmp_path):
     third = call()
     ledger.freeze()
     dumped = json.dumps([third, ledger.entries()[2]], default=str)
-    assert set(third) == {"started", "error", "hint", "remaining_budget"}
+    assert set(third) == {"started", "error", "fault", "hint",
+                          "remaining_budget"}
+    assert third["fault"] == "candidate"
     assert not any(ch.isdigit() for ch in third["hint"])
     for marker in ("cpu_sec", "limit", "stderr", "returncode", "signal",
                    "observ"):

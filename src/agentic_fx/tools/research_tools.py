@@ -10,10 +10,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable, Protocol
 from urllib.parse import urlparse
 
-from agentic_fx.tools.registry import ToolDef
+from agentic_fx.tools.registry import FAULT_BUDGET, ToolDef
 
 if TYPE_CHECKING:
     from agentic_fx.config import ResearchSettings
+    from agentic_fx.tools.mission_counters import MissionToolCounters
 
 
 class _SearchBackend(Protocol):
@@ -56,7 +57,8 @@ def build_research_tooldefs(
         *, settings: "ResearchSettings",
         search_backend: _SearchBackend | None = None,
         fetch_backend: _FetchBackend | None = None,
-        monotonic: Callable[[], float] | None = None) -> list[ToolDef]:
+        monotonic: Callable[[], float] | None = None,
+        counters: "MissionToolCounters | None" = None) -> list[ToolDef]:
     import time as _time
     search_backend = search_backend or _default_search_backend()
     fetch_backend = fetch_backend or _default_fetch_backend()
@@ -73,13 +75,18 @@ def build_research_tooldefs(
         "aborted_hosts": set(),      # 429/503 を受けた host
     }
 
+    def budget_refusal() -> dict:
+        if counters is not None:
+            counters.record_budget_refusal()
+        return {"error": "budget exhausted", "fault": FAULT_BUDGET}
+
     def web_search(query: str, max_results: int) -> dict:
         if state["search_count"] >= settings.max_searches:
-            return {"error": "budget exhausted"}
+            return budget_refusal()
         now = monotonic()
         last = state["last_search_at"]
         if last is not None and (now - last) < settings.min_interval_sec:
-            return {"error": "budget exhausted"}
+            return budget_refusal()
         state["search_count"] += 1
         state["last_search_at"] = now
         results = search_backend.text(query, max_results=max_results)
@@ -95,13 +102,13 @@ def build_research_tooldefs(
         if host in state["aborted_hosts"]:
             return {"error": "host aborted (429/503)"}
         if state["fetch_count"] >= settings.max_fetches:
-            return {"error": "budget exhausted"}
+            return budget_refusal()
         if state["per_host_count"].get(host, 0) >= settings.max_per_host:
-            return {"error": "budget exhausted"}
+            return budget_refusal()
         now = monotonic()
         last = state["last_fetch_at"]
         if last is not None and (now - last) < settings.min_interval_sec:
-            return {"error": "budget exhausted"}
+            return budget_refusal()
         state["fetch_count"] += 1
         state["per_host_count"][host] = state["per_host_count"].get(host, 0) + 1
         state["last_fetch_at"] = now

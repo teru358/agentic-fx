@@ -12,8 +12,12 @@ from typing import TYPE_CHECKING, Callable
 from agentic_fx.backtest import analysis as _analysis
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin import loader as plugin_loader
-from agentic_fx.tools.improve_staging_tools import _safe_join
-from agentic_fx.tools.registry import ToolDef
+from agentic_fx.tools.improve_staging_tools import (
+    _safe_join, loader_rejection_fault,
+)
+from agentic_fx.tools.registry import (
+    FAULT_ARGUMENTS, FAULT_BUDGET, FAULT_CANDIDATE, ToolDef, available_names,
+)
 
 if TYPE_CHECKING:
     from agentic_fx.config import ImproveToolBudgetSettings
@@ -152,6 +156,16 @@ def _is_successful_backtest(result: object) -> bool:
     return isinstance(trades, int) and not isinstance(trades, bool) and trades > 0
 
 
+def _candidate_names(staging_dir: Path) -> list[str]:
+    try:
+        return available_names(
+            d.name for d in staging_dir.iterdir()
+            if d.is_dir() and not d.is_symlink()
+            and plugin_loader._PLUGIN_NAME_RE.fullmatch(d.name))
+    except OSError:
+        return []
+
+
 def build_improve_rpc_tooldefs(
         *, ledger: ImproveRpcLedger,
         run_backtest_handler: Callable[[dict], dict],
@@ -169,7 +183,7 @@ def build_improve_rpc_tooldefs(
             candidate_dir = _safe_join(staging_dir, name)
             if candidate_dir is None:
                 return {"error": "invalid candidate name", "candidate_kind": None,
-                        "hint": _RUN_BACKTEST_KIND_HINT}
+                        "fault": FAULT_ARGUMENTS, "hint": _RUN_BACKTEST_KIND_HINT}
             meta, reason = plugin_loader.discover_one_with_reason(candidate_dir, name)
             if meta is None:
                 if not public_loader_reason:
@@ -178,11 +192,16 @@ def build_improve_rpc_tooldefs(
                     return {"started": False, "error": "loader_rejected",
                             "candidate_kind": None,
                             "hint": _RUN_BACKTEST_KIND_HINT}
+                if not candidate_dir.is_dir():
+                    explanation = {"fault": FAULT_ARGUMENTS,
+                                   "available": _candidate_names(staging_dir)}
+                else:
+                    explanation = loader_rejection_fault(reason)
                 return {"error": f"loader_rejected: {reason}", "candidate_kind": None,
-                        "hint": _RUN_BACKTEST_KIND_HINT}
+                        "hint": _RUN_BACKTEST_KIND_HINT, **explanation}
             if meta.kind != "strategy":
                 return {"error": "run_backtest is only for kind=strategy candidates",
-                        "candidate_kind": meta.kind,
+                        "candidate_kind": meta.kind, "fault": FAULT_ARGUMENTS,
                         "hint": _RUN_BACKTEST_KIND_HINT}
             cpu_key = (meta.content_hash, pair)
         # 同じ (内容, pair) で実測 CPU 上限が続いた評価は、候補枠を reserve する
@@ -194,6 +213,7 @@ def build_improve_rpc_tooldefs(
                 cpu_key, _CPU_LIMIT_THRESHOLD)
             if not admitted:
                 refusal = {"started": False, "error": _REPEATED_CPU_LIMIT_ERROR,
+                           "fault": FAULT_CANDIDATE,
                            "hint": _REPEATED_CPU_LIMIT_HINT}
                 ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
                               kind="run_backtest",
@@ -217,6 +237,7 @@ def build_improve_rpc_tooldefs(
                 counters.record_terminal_refusal()
                 return {"error": "budget exhausted",
                         "budget": "max_backtests_per_candidate",
+                        "fault": FAULT_BUDGET,
                         "directive": BUDGET_EXHAUSTED_DIRECTIVE}
             result = run_backtest_handler({"name": name, "pair": pair})
             # [indicator-consumption-wiring] §2.9(c): 予約 (子) → 親 RPC →

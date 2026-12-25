@@ -422,7 +422,7 @@ def test_run_plugin_tests_timeout_is_counted(monkeypatch, tmp_path):
         lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("pytest", 120)))
     assert tools["run_plugin_tests"].func("a") == {
         "passed": False, "stdout_tail": "pytest timeout (120s)",
-        "remaining_budget": {"self_tests": 11}}
+        "fault": "candidate", "remaining_budget": {"self_tests": 11}}
     assert counters.self_test_runs == 1
 
 
@@ -538,6 +538,7 @@ def test_run_plugin_tests_rejects_exactly_at_max_self_test_runs(monkeypatch, tmp
     assert tools["run_plugin_tests"].func("a")["passed"] is False
     third = tools["run_plugin_tests"].func("a")
     assert third == {"error": "budget exhausted", "budget": "max_self_test_runs",
+                     "fault": "budget",
                      "directive": BUDGET_EXHAUSTED_DIRECTIVE}
     assert counters.self_test_runs == 2
 

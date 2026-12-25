@@ -16,7 +16,10 @@ from typing import TYPE_CHECKING
 
 from agentic_fx.plugin import loader as plugin_loader
 from agentic_fx.plugin import resolve as plugin_resolve
-from agentic_fx.tools.registry import ToolDef
+from agentic_fx.tools.registry import (
+    FAULT_ARGUMENTS, FAULT_BUDGET, FAULT_CANDIDATE, ToolDef, available_names,
+    harness_fault,
+)
 
 if TYPE_CHECKING:
     from agentic_fx.config import ImproveToolBudgetSettings
@@ -68,6 +71,19 @@ def _failure_signature(full_output: str) -> tuple:
     return (failed, tuple(exc_types), assertions)
 
 
+# pytest の終了コードのうち候補が原因のもの (1=テスト失敗 / 2=収集の中断 /
+# 5=テストが無い)。内部エラー・signal 死などは原因が分からない。
+_CANDIDATE_PYTEST_EXIT_CODES = frozenset({1, 2, 5})
+
+
+def loader_rejection_fault(reason: str | None) -> dict:
+    """loader の拒否理由は候補の中身の検査。読めなかっただけ (I/O) の場合は
+    原因が候補か環境か分からない。"""
+    if reason is None or reason.startswith(plugin_loader.IO_ERROR_REASON):
+        return {}
+    return {"fault": FAULT_CANDIDATE}
+
+
 def _safe_join(root: Path, name: str, rel: str | None = None) -> Path | None:
     # round2 M1 是正 (2026-08-29、verified-round2.md M1): fullmatch に揃える
     # (`.match()` + `$` は末尾改行を受理する — probe 実測)。
@@ -116,6 +132,25 @@ def build_improve_staging_tooldefs(
                 "reference_symbols": list(view.get("reference_symbols", [])),
                 "history_available": dict(view.get("history_available", {}))}
 
+    def staging_names() -> list[str]:
+        try:
+            return available_names(c["name"] for c in list_staging()["candidates"])
+        except OSError:
+            return []
+
+    def deployed_names() -> list[str]:
+        try:
+            return available_names(
+                d.name for d in source_snapshot_dir.iterdir()
+                if d.is_dir() and plugin_loader._PLUGIN_NAME_RE.fullmatch(d.name))
+        except OSError:
+            return []
+
+    def staging_not_found() -> dict:
+        return {"error": "not found", "fault": FAULT_ARGUMENTS,
+                "hint": "staging に無い名前です。list_staging で確認してください",
+                "available": staging_names()}
+
     def lock_staging_deps(name: str) -> dict:
         """候補 `config.yaml` の `indicators.<alias>.pin` を、`inventory_view`
         の `content_hash` で書き換える (ハーネスが書く — agent が 64 hex を
@@ -126,31 +161,32 @@ def build_improve_staging_tooldefs(
         `reason="outputs_undeclared"` で拒否する (U4)。"""
         candidate_dir = _safe_join(staging_dir, name)
         if candidate_dir is None or not candidate_dir.is_dir():
-            return {"error": "not found",
-                    "hint": "staging に無い名前です。list_staging で確認してください"}
+            return staging_not_found()
         meta, reason = plugin_loader.discover_one_with_reason(candidate_dir, name)
         if meta is None:
-            return {"error": f"loader_rejected: {reason}"}
+            return {"error": f"loader_rejected: {reason}",
+                    **loader_rejection_fault(reason)}
         if meta.kind != "strategy":
             return {"error": "lock_staging_deps is only for kind=strategy "
-                             "candidates", "candidate_kind": meta.kind}
+                             "candidates", "candidate_kind": meta.kind,
+                    "fault": FAULT_ARGUMENTS}
         by_name = {p["name"]: p for p in view["plugins"]}
         pins: dict[str, str] = {}
         for ref in meta.indicators:
             dep = by_name.get(ref.plugin)
             if dep is None:
                 return {"error": "indicator_unresolved", "alias": ref.alias,
-                        "reason": "not_found",
+                        "fault": FAULT_CANDIDATE, "reason": "not_found",
                         "available": [p["name"] for p in view["plugins"]
                                       if p["kind"] == "indicator"]}
             if dep["kind"] != "indicator":
                 return {"error": "indicator_unresolved", "alias": ref.alias,
-                        "reason": "not_indicator",
+                        "fault": FAULT_CANDIDATE, "reason": "not_indicator",
                         "available": [p["name"] for p in view["plugins"]
                                       if p["kind"] == "indicator"]}
             if dep["outputs"] is None:
                 return {"error": "indicator_unresolved", "alias": ref.alias,
-                        "reason": "outputs_undeclared",
+                        "fault": FAULT_CANDIDATE, "reason": "outputs_undeclared",
                         "available": [p["name"] for p in view["plugins"]
                                       if p["kind"] == "indicator"
                                       and p["outputs"] is not None]}
@@ -259,45 +295,46 @@ def build_improve_staging_tooldefs(
         path = _safe_join(staging_dir, name, rel)
         if path is None or not path.is_file():
             return {
-                "error": "not found",
+                "error": "not found", "fault": FAULT_ARGUMENTS,
                 "hint": "staging に無い名前/rel です。list_staging で確認し、"
                         "write_staging_file で先に作成してください",
+                "available": staging_names(),
             }
         return {"content": path.read_text(encoding="utf-8")}
 
     def write_staging_file(name: str, rel: str, content: str) -> dict:
         path = _safe_join(staging_dir, name, rel)
         if path is None:
-            return {"error": "invalid name or rel"}
+            return {"error": "invalid name or rel", "fault": FAULT_ARGUMENTS}
         if counters is not None and not counters.reserve_write(budget.max_writes):
             counters.record_terminal_refusal()
             return {"error": "budget exhausted", "budget": "max_writes",
+                    "fault": FAULT_BUDGET,
                     "directive": BUDGET_EXHAUSTED_DIRECTIVE}
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return {"ok": True}
 
+    def deployed_not_found() -> dict:
+        return {
+            "error": "not found", "fault": FAULT_ARGUMENTS,
+            "hint": "deployed plugin が無い名前です。サンプルは "
+                    "list_examples / read_example_plugin、作業中の候補は "
+                    "list_staging / read_staging_file",
+            "available": deployed_names(),
+        }
+
     def read_plugin_source(name: str) -> dict:
         base = _safe_join(source_snapshot_dir, name)
         if base is None or not base.is_dir():
-            return {
-                "error": "not found",
-                "hint": "deployed plugin が無い名前です。サンプルは "
-                        "list_examples / read_example_plugin、作業中の候補は "
-                        "list_staging / read_staging_file",
-            }
+            return deployed_not_found()
         out = {}
         for rel in sorted(_ALLOWED_REL):
             p = base / rel
             if p.is_file():
                 out[rel] = p.read_text(encoding="utf-8")
         if not out:
-            return {
-                "error": "not found",
-                "hint": "deployed plugin が無い名前です。サンプルは "
-                        "list_examples / read_example_plugin、作業中の候補は "
-                        "list_staging / read_staging_file",
-            }
+            return deployed_not_found()
         return out
 
     def list_examples() -> dict:
@@ -321,12 +358,13 @@ def build_improve_staging_tooldefs(
                     out[rel] = p.read_text(encoding="utf-8")
             if out:
                 return out
-        return {"error": "not found", "available": list_examples()["examples"]}
+        return {"error": "not found", "fault": FAULT_ARGUMENTS,
+                "available": available_names(list_examples()["examples"])}
 
     def run_plugin_tests(name: str) -> dict:
         base = _safe_join(staging_dir, name)
         if base is None or not (base / "test_plugin.py").is_file():
-            return {"error": "not found"}
+            return staging_not_found()
         if counters is not None:
             meta, _ = plugin_loader.discover_one_with_reason(base, name)
             is_strategy = meta is not None and meta.kind == "strategy"
@@ -337,11 +375,13 @@ def build_improve_staging_tooldefs(
             if rejection == "max_self_test_runs":
                 counters.record_terminal_refusal()
                 return {"error": "budget exhausted", "budget": "max_self_test_runs",
+                        "fault": FAULT_BUDGET,
                         "directive": BUDGET_EXHAUSTED_DIRECTIVE}
             if rejection == "run_backtest_required_first":
                 counters.record_recoverable_refusal(
                     name, "run_backtest_required_first")
                 return {"error": "run_backtest_required_first",
+                        "fault": FAULT_BUDGET,
                         "directive": RUN_BACKTEST_FIRST_DIRECTIVE}
         # 実機 E2E 是正 (2026-08-30 mission #9): (a) rootdir/confcutdir を
         # 候補 dir に固定し cwd も候補 dir にする — 未指定だと pytest の
@@ -358,6 +398,7 @@ def build_improve_staging_tooldefs(
         # 通常の失敗応答にし、署名は assert 失敗と別 (NO_TESTS/TIMEOUT) に
         # 保って directive も実行不能向けにする。
         ran = False   # pytest が実際に走ったか (timeout / 起動失敗は False)
+        explanation: dict = {}   # passed=False の原因が分かるときの欄
         try:
             result = subprocess.run(
                 [sys.executable, "-m", "pytest", "-q", "-p", "no:logging",
@@ -371,16 +412,23 @@ def build_improve_staging_tooldefs(
                 cwd=str(base), timeout=120)
         except subprocess.TimeoutExpired:
             passed, combined, signature = False, "pytest timeout (120s)", TIMEOUT_SIGNATURE
+            explanation = {"fault": FAULT_CANDIDATE}
         except OSError as exc:
             passed, combined = False, f"pytest could not start: {exc!r}"
             signature = NO_TESTS_SIGNATURE
+            explanation = harness_fault(
+                retryable=True,
+                next_action="もう一度だけ run_plugin_tests を試し、続くなら "
+                            "self-test に頼らず提出か observation にしてください")
         else:
             ran = True
             combined = result.stdout + (
                 ("\n[stderr]\n" + result.stderr) if result.stderr else "")
             passed = result.returncode == 0
             signature = _failure_signature(combined) if not passed else None
-        out = {"passed": passed, "stdout_tail": combined[-2000:]}
+            if result.returncode in _CANDIDATE_PYTEST_EXIT_CODES:
+                explanation = {"fault": FAULT_CANDIDATE}
+        out = {"passed": passed, "stdout_tail": combined[-2000:], **explanation}
         if counters is None:
             return out
         if ran:

@@ -16,7 +16,7 @@ import pytest
 from agentic_fx.config import ImproveToolBudgetSettings
 from agentic_fx.tools.improve_rpc_tools import build_improve_rpc_tooldefs
 from agentic_fx.tools.mission_counters import MissionToolCounters
-from agentic_fx.tools.registry import ToolRegistry
+from agentic_fx.tools.registry import UNKNOWN_FAULT_NOTE, ToolRegistry
 
 from tests.fixtures import indicator_wiring as fx
 from tests.fixtures.wiring_envs import (
@@ -49,14 +49,14 @@ _PLUGINS = {
     "crashed": _HEAD + "    pd.io.common.os._exit(3)\n",
 }
 
-# (plugin の種類, 設定の上書き, 公開 error, activity の result)
+# (plugin の種類, 設定の上書き, 公開 error, activity の result, fault)
 _CASES = [
     ("cpu_limit", {"sandbox_session_cpu_sec": 1, "sandbox_timeout_sec": 8.0},
-     "worker_cpu_limit", "cpu_limit"),
+     "worker_cpu_limit", "cpu_limit", "candidate"),
     ("timeout", {"sandbox_session_cpu_sec": 30, "sandbox_timeout_sec": 1.0},
-     "worker_timeout", "timeout"),
-    ("plugin_error", {}, "backtest_failed", "plugin_error"),
-    ("crashed", {}, "worker_crashed", "crashed"),
+     "worker_timeout", "timeout", "candidate"),
+    ("plugin_error", {}, "backtest_failed", "plugin_error", "candidate"),
+    ("crashed", {}, "worker_crashed", "crashed", None),
 ]
 
 
@@ -81,7 +81,8 @@ def _call_through_registry(ctx):
         ledger=ctx.ledger, run_backtest_handler=ctx.rpc_handlers["run_backtest"],
         analyze_corr_handler=ctx.rpc_handlers["analyze_corr"],
         staging_dir=None, counters=counters, budget=budget)
-    registry = ToolRegistry(on_result=counters.record_tool_result)
+    registry = ToolRegistry(on_result=counters.record_tool_result,
+                            explain_faults=True)
     registry.register_all(defs)
     raw = registry.execute("run_backtest", {"name": "probe", "pair": "USDJPY"},
                            allowed=registry.names())
@@ -89,9 +90,9 @@ def _call_through_registry(ctx):
     return raw, ctx.ledger.entries()
 
 
-@pytest.mark.parametrize("kind,updates,public,result", _CASES)
+@pytest.mark.parametrize("kind,updates,public,result,fault", _CASES)
 def test_real_worker_death_reaches_the_agent_only_as_a_fixed_public_error(
-        tmp_path, caplog, kind, updates, public, result):
+        tmp_path, caplog, kind, updates, public, result, fault):
     caplog.set_level(logging.INFO, logger="agentic_fx.plugin.sandbox")
     loop, ctx, activity = _arrange(tmp_path, kind, updates)
 
@@ -100,7 +101,11 @@ def test_real_worker_death_reaches_the_agent_only_as_a_fixed_public_error(
     response = json.loads(raw)
     assert response["started"] is True
     assert response["error"] == public
-    assert set(response) <= {"started", "error", "hint", "remaining_budget"}
+    assert set(response) <= {"started", "error", "hint", "remaining_budget",
+                             "fault" if fault else "fault_note"}
+    assert response.get("fault") == fault
+    assert response.get("fault_note") == (
+        None if fault else UNKNOWN_FAULT_NOTE)
     assert isinstance(response["hint"], str) and response["hint"]
     assert entries[0]["result_summary"]["error"] == public
 
@@ -190,7 +195,7 @@ def _gate_lines(activity):
 
 
 @pytest.mark.parametrize("kind,updates,result", [
-    (k, u, r) for k, u, _p, r in _CASES])
+    (k, u, r) for k, u, _p, r, _f in _CASES])
 def test_commit_gate_writes_one_backtest_cpu_line_when_the_worker_fails(
         tmp_path, kind, updates, result):
     loop, conn, root, activity, error, _ctx = _commit_with(tmp_path, kind, updates)
