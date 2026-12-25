@@ -189,6 +189,8 @@ def test_compare_metrics_does_not_mutate_inputs():
     ("protocol_error", "unavailable"), ("backtest_failed", "unavailable"),
     ("timeout", "unavailable"), ("cpu_limit", "unavailable"),
     ("something_new", "fail_closed"), ("", "fail_closed"),
+    # 配備中の版の中身が変わったか読めないので、比べずに止める
+    ("candidate_changed", "fail_closed"),
 ])
 def test_classify_replay_failure_table(code, expected):
     assert classify_replay_failure(code) == expected

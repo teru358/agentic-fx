@@ -128,8 +128,9 @@ _log = logging.getLogger("agentic_fx.improve_loop")
 _SANDBOX_CODE_TO_PUBLIC: dict[str, tuple[str, str]] = {
     "cpu_limit": (
         "worker_cpu_limit",
-        "CPU 上限に達しました。評価の呼び出しごとの計算が重すぎます。依存や計算の削減を"
-        "試すか、人間に報告してください"),
+        "CPU 上限に達しました。評価の呼び出し 1 回の計算が重いか、評価する足が多く"
+        "再生の合計が上限に達しています。依存や計算の削減、より粗い timeframe を試すか、"
+        "人間に報告してください"),
     "timeout": (
         "worker_timeout",
         "評価が時間内に完了しません。計算を減らすか、人間に報告してください"),
@@ -153,8 +154,9 @@ _SANDBOX_CODE_TO_PUBLIC["protocol_error"] = _SANDBOX_CODE_TO_PUBLIC["backtest_fa
 # 公開の語ではなく例外の code から決める。`plugin_error` は公開の語が
 # `backtest_failed` でも候補が原因。ここに無い code は原因が分からない
 # (既定の code・`crashed`・`protocol_error` は候補でも afx でも起きる)。
-# `cpu_limit` は CPU 時間の上限で、worker を一定回数ごとに作り直すので、1 回の計算が
-# 重い候補でだけ起きる。`timeout` は機械の負荷でも起きるので付けない。
+# `cpu_limit` は CPU 時間の上限で、1 回の計算が重い場合と、足が多く再生の合計に達した
+# 場合がある。どちらも候補の計算量と timeframe で決まる。`timeout` は機械の負荷でも
+# 起きるので付けない。
 _SANDBOX_CODE_TO_FAULT = {
     "plugin_error": FAULT_CANDIDATE,
     "cpu_limit": FAULT_CANDIDATE,
@@ -1808,7 +1810,7 @@ class ImproveLoop:
                         "started": False,
                         "error": HISTORY_SOURCE_UNCONFIGURED_REASON,
                         **harness_fault(
-                            retryable=False, now=self._clock.now(),
+                            retryable=False,
                             next_action="run_backtest を使わずに作業を"
                                         "続けてください"),
                         "hint": ("The history source is not configured, so "
@@ -1831,7 +1833,7 @@ class ImproveLoop:
                     # 履歴が取り込まれていないこと
                     return {"started": False, "error": error,
                             **harness_fault(
-                                retryable=False, now=self._clock.now(),
+                                retryable=False,
                                 next_action="この参照を使わない候補にするか、"
                                             "backtest なしで作業を続けてください")}
                 intent_source = strategy_adapter.build_intent_source(
@@ -1876,7 +1878,7 @@ class ImproveLoop:
                 fault = _SANDBOX_CODE_TO_FAULT.get(exc.code)
                 if fault == FAULT_HARNESS:
                     explanation = harness_fault(
-                        retryable=False, now=self._clock.now(),
+                        retryable=False,
                         next_action="候補を直さず、再実行もせず、人間への報告に"
                                     "してください")
                 else:
@@ -1918,7 +1920,7 @@ class ImproveLoop:
                     return {
                         "error": "no_history_for_symbol",
                         **harness_fault(
-                            retryable=False, now=self._clock.now(),
+                            retryable=False,
                             next_action="hint に従って履歴のある pair を使うか、"
                                         "backtest なしで作業を続けてください"),
                         "message": (f"no {dataset.base_interval} history for "
@@ -2048,7 +2050,7 @@ class ImproveLoop:
                 result = {**result, "fault": FAULT_ARGUMENTS}
             elif code == HISTORY_SOURCE_UNCONFIGURED_REASON:
                 result = {**result, **harness_fault(
-                    retryable=False, now=self._clock.now(),
+                    retryable=False,
                     next_action="analyze_corr を使わずに作業を続けてください")}
             # /code-review 2 周目 CR3 (2026-09-11): 台帳は痩せない — 親
             # wrapper が private (= .save_kwargs) を記録するので、公開 dict

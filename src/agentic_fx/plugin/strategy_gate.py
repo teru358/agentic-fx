@@ -253,7 +253,8 @@ def compare_metrics(baseline: dict, candidate: dict) -> CompareVerdict:
 
 
 # `SandboxError.code` の全数 (sandbox.py の生成箇所と既定値) の扱い。
-# 表に無い code は未知として fail closed。
+# 表に無い code は未知として fail closed。`candidate_changed` も表に置かない
+# (配備中の版の中身が変わったか読めないので、比べずに止める)。
 _REPLAY_CODES_UNAVAILABLE = frozenset({
     "plugin_error", "crashed", "protocol_error", "backtest_failed",
     "timeout", "cpu_limit"})

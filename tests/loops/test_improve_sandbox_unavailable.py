@@ -120,9 +120,10 @@ def test_admission_failure_is_started_false_and_only_counts_in_the_error_streak(
     response = _run(registry)
 
     assert set(response) <= {"started", "error", "hint", "remaining_budget",
-                             "fault", "fault_note", "occurred_at", "retryable",
+                             "fault", "fault_note", "retryable",
                              "next_action"}
     assert response["fault"] == "harness" and response["retryable"] is False
+    assert "occurred_at" not in response
     assert response["started"] is False
     assert response["error"] == "worker_sandbox_unavailable"
     assert response["hint"].startswith("この環境では候補を安全に実行できません")

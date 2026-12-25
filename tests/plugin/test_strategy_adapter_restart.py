@@ -233,6 +233,25 @@ def test_the_total_cpu_limit_caps_the_last_worker_then_stops(
     assert (src.cpu_sec, src.workers) == (135.0, 3)
 
 
+@pytest.mark.parametrize("cpu,caps", [
+    (47.5, [60, 53, 5]),  # 残りがちょうど起動に要る分なら起こす
+    (48.0, [60, 52]),     # 足りなければ起こさない
+])
+def test_a_worker_is_not_started_without_the_cpu_its_startup_needs(
+        world, monkeypatch, small, cpu, caps):
+    conn, meta = world
+    monkeypatch.setattr(strategy_adapter, "_REPLAY_CPU_LIMIT_SEC", 100)
+    fakes = _Fakes(monkeypatch, cpu=cpu)
+    src = _source(meta, conn)
+    for i in range(3 * len(caps)):
+        src(_bar(i))
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3 * len(caps)))
+    assert e.value.code == "cpu_limit"
+    assert fakes.caps == caps
+    src.close()
+
+
 def test_a_worker_without_a_cpu_reading_is_charged_its_whole_limit(
         world, monkeypatch, small):
     conn, meta = world
@@ -396,10 +415,11 @@ def test_the_total_limit_stops_a_real_worker_at_the_remaining_cpu(
     conn = _conn(tmp_path)
     _seed(conn, 30)
     meta = _plugin(tmp_path / "plugins", _HEAVY_PLUGIN)
-    monkeypatch.setattr(strategy_adapter, "_REPLAY_CPU_LIMIT_SEC", 2)
+    # 起動に要る分 (5 秒) を下回らない合計にする
+    monkeypatch.setattr(strategy_adapter, "_REPLAY_CPU_LIMIT_SEC", 6)
     src = _source(meta, conn)
     _calls_until_cpu_limit(src)
-    assert src.workers == 1 and src.cpu_sec < 3.0
+    assert src.workers == 1 and src.cpu_sec < 7.0
 
 
 # --- 応答の後に死んだ worker --------------------------------------------------
@@ -455,6 +475,98 @@ def test_a_worker_that_had_to_be_killed_while_closing_is_not_silently_replaced(
         src(_bar(3))
     assert e.value.code == "crashed"
     assert (src.workers, src.worker_returncode) == (1, -9)
+    src.close()
+
+
+def _short_timeout_settings():
+    return SETTINGS.model_copy(update={"plugin": SETTINGS.plugin.model_copy(
+        update={"sandbox_timeout_sec": 2.0})})
+
+
+# 終了の間際に走る処理を worker に仕込む strategy
+_AT_EXIT_PLUGIN = """
+import pandas as pd
+
+
+def evaluate(df, indicators, signals, params):
+    modules = pd.io.common.os.sys.modules
+    modules["atexit"].register({hook})
+    return {{"action": "hold", "rationale": "flat"}}
+"""
+
+
+def _timeout_warnings(caplog) -> list:
+    return [r for r in caplog.records
+            if "timed out while closing" in r.getMessage()]
+
+
+@needs_sandbox
+@pytest.mark.parametrize("waiting_for", ["answer", "exit"])
+def test_a_worker_killed_only_because_closing_timed_out_is_replaced(
+        tmp_path, small, caplog, waiting_for):
+    """それまでの応答は全部正常で、待ちの時間切れは機の負荷でも起きる。"""
+    conn = _conn(tmp_path)
+    _seed(conn, 24)
+    source = (_HOLD_PLUGIN if waiting_for == "answer" else _AT_EXIT_PLUGIN.format(
+        hook='modules["time"].sleep, 60'))
+    meta = _plugin(tmp_path / "plugins", source)
+    src = _source(meta, conn, settings=_short_timeout_settings())
+    for i in range(3):
+        src(_bar(i))
+    if waiting_for == "answer":
+        os.kill(src._session.pid, signal.SIGSTOP)
+    src(_bar(3))
+    assert (src.workers, src.worker_returncode, src.eval_count) == (1, -9, 4)
+    assert len(_timeout_warnings(caplog)) == 1
+    src.close()
+
+
+@needs_sandbox
+def test_a_worker_that_exits_abnormally_while_closing_is_a_failure(
+        tmp_path, small, caplog):
+    conn = _conn(tmp_path)
+    _seed(conn, 24)
+    meta = _plugin(tmp_path / "plugins", _AT_EXIT_PLUGIN.format(
+        hook='modules["os"]._exit, 3'))
+    src = _source(meta, conn, settings=_short_timeout_settings())
+    for i in range(3):
+        src(_bar(i))
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3))
+    assert (e.value.code, src.worker_returncode) == ("crashed", 3)
+    assert not _timeout_warnings(caplog)
+    src.close()
+
+
+@needs_sandbox
+def test_output_left_before_the_close_request_is_a_failure(world, small, caplog):
+    conn, meta = world
+    src = _source(meta, conn)
+    for i in range(3):
+        src(_bar(i))
+    src._session._stdout_buffer.extend(b'{"ok": true}\n')
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3))
+    assert (e.value.code, src.worker_returncode) == ("crashed", -9)
+    assert not _timeout_warnings(caplog)
+    src.close()
+
+
+@needs_sandbox
+def test_a_broken_answer_to_close_is_a_failure(world, small, monkeypatch, caplog):
+    conn, meta = world
+
+    def _mismatch(session, response, request_id, *, allowed):
+        session._protocol_failure("plugin worker response does not match the request")
+
+    src = _source(meta, conn)
+    for i in range(3):
+        src(_bar(i))
+    monkeypatch.setattr(sandbox.PluginSession, "_check_response_envelope", _mismatch)
+    with pytest.raises(SandboxError) as e:
+        src(_bar(3))
+    assert (e.value.code, src.worker_returncode) == ("crashed", -9)
+    assert not _timeout_warnings(caplog)
     src.close()
 
 

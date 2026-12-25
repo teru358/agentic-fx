@@ -6,7 +6,6 @@ import inspect
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Callable
 
 import jsonschema
@@ -26,13 +25,10 @@ HARNESS_FAULT_NOTE = ("afx 側の障害です。候補の欠陥や恒久の制�
 _MAX_AVAILABLE_NAMES = 10
 
 
-def harness_fault(*, retryable: bool, next_action: str,
-                  now: datetime | None = None) -> dict:
-    """afx 側の障害の応答に足す欄。時刻の欄は、期間端点を剥がす遮断の
-    禁止キー (`now` など) と重ならない名前にする。"""
+def harness_fault(*, retryable: bool, next_action: str) -> dict:
+    """afx 側の障害の応答に足す欄。改善の agent に時刻を見せないので、起きた
+    時刻は載せない。"""
     return {"fault": FAULT_HARNESS, "fault_note": HARNESS_FAULT_NOTE,
-            "occurred_at": (now or datetime.now(timezone.utc)).isoformat(
-                timespec="seconds"),
             "retryable": retryable, "next_action": next_action}
 
 

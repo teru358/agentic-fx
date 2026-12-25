@@ -896,7 +896,7 @@ class WorkerRunner(AgentRunner):
         """RPC を始められない・返せないときに応答へ添える欄。候補は実行結果に
         関わらないので、原因は親の側にある。"""
         return harness_fault(
-            retryable=retryable, now=self._clock.now(),
+            retryable=retryable,
             next_action=("少し後でもう一度だけ試してください" if retryable
                          else "この道具は使わず、最終出力を出してください"))
 

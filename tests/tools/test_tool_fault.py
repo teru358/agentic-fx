@@ -5,6 +5,7 @@ import ast
 import inspect
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,7 +30,7 @@ def _call(registry, name, arguments):
     return json.loads(registry.execute(name, arguments, registry.names()))
 
 
-_HARNESS_KEYS = {"fault", "fault_note", "occurred_at", "retryable", "next_action"}
+_HARNESS_KEYS = {"fault", "fault_note", "retryable", "next_action"}
 
 
 class _Backend:
@@ -98,7 +99,9 @@ def _assert_fault(response, fault):
         assert _HARNESS_KEYS <= set(response), response
         assert response["fault_note"] == HARNESS_FAULT_NOTE
         assert isinstance(response["retryable"], bool)
-        assert datetime.fromisoformat(response["occurred_at"]).tzinfo
+        # 改善の agent に時刻を見せない
+        assert "occurred_at" not in response, response
+        assert not re.search(r"\d{4}-\d\d-\d\dT", json.dumps(response)), response
     else:
         assert "fault_note" not in response, response
 
@@ -138,6 +141,22 @@ def test_every_failure_response_names_its_cause(
     _candidate(staging, "needs_dep", example="rsi_pullback")
 
     _assert_fault(_call(registry, name, arguments), fault)
+
+
+def test_a_candidate_without_its_test_file_is_told_to_write_it(
+        tmp_path, monkeypatch):
+    registry, counters, staging = _improve(tmp_path, monkeypatch)
+    _candidate(staging, "cand")
+    (staging / "cand" / "test_plugin.py").unlink()
+
+    out = _call(registry, "run_plugin_tests", {"name": "cand"})
+
+    # 連続失敗の数え方を変えないので error の文字列は「無い名前」と同じ
+    assert (out["error"], out["fault"]) == ("not found", "arguments")
+    assert out["hint"] == ("test_plugin.py がありません。"
+                           "write_staging_file で書いてください")
+    assert "available" not in out
+    assert counters.self_test_runs == 0
 
 
 def test_invalid_arguments_carry_the_required_arguments_and_types(

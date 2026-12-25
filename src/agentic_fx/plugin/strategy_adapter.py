@@ -78,6 +78,9 @@ _CALLS_PER_WORKER = 2000
 # 再生 1 本で全 worker が使える CPU の合計 (秒)。RPC の時間切れが掛からない
 # 提出・承認の gate と CLI にも、終わらない再生が無いようにする
 _REPLAY_CPU_LIMIT_SEC = 600
+# worker の起動に要る CPU (秒)。残りがこれ未満の上限で起こすと起動の途中で死に、
+# 環境の障害 (sandbox_unavailable) と区別できない
+_WORKER_STARTUP_CPU_SEC = 5
 
 
 class _SessionLike(Protocol):
@@ -289,7 +292,7 @@ class PluginStrategyIntentSource:
         if self._session is None:
             plugin_settings = self._settings.plugin
             remaining = _REPLAY_CPU_LIMIT_SEC - self._cpu_charged
-            if remaining < 1:
+            if remaining < _WORKER_STARTUP_CPU_SEC:
                 raise SandboxError(
                     "replay used up its total CPU limit", code="cpu_limit")
             # 残りが worker 1 つの上限より少なければ、残りを OS の上限にする

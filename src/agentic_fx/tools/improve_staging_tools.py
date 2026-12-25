@@ -363,8 +363,12 @@ def build_improve_staging_tooldefs(
 
     def run_plugin_tests(name: str) -> dict:
         base = _safe_join(staging_dir, name)
-        if base is None or not (base / "test_plugin.py").is_file():
+        if base is None or not base.is_dir():
             return staging_not_found()
+        if not (base / "test_plugin.py").is_file():
+            return {"error": "not found", "fault": FAULT_ARGUMENTS,
+                    "hint": "test_plugin.py がありません。"
+                            "write_staging_file で書いてください"}
         if counters is not None:
             meta, _ = plugin_loader.discover_one_with_reason(base, name)
             is_strategy = meta is not None and meta.kind == "strategy"

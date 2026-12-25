@@ -309,7 +309,7 @@ def test_codex_nonzero_exit_reason_carries_the_stdout_error(tmp_path, monkeypatc
     runner, workdir, _ = _runner(tmp_path)
     result = _run_with_fake_env(runner, _mission(), "turn_failed_exit", monkeypatch)
     assert result.status == "failed"
-    assert result.reason == ("cli error: workspace routing discovery failed"
+    assert result.reason == ("cli error (rc=1): workspace routing discovery failed"
                              " | codex: stderr line")
     assert result.failure_class is None
 
@@ -320,7 +320,7 @@ def test_codex_missing_output_reason_carries_the_stdout_error(tmp_path, monkeypa
     result = _run_with_fake_env(
         runner, _mission(), "turn_failed_no_output", monkeypatch)
     assert result.status == "failed"
-    assert result.reason == ("no output recovered from cli; cli error: "
+    assert result.reason == ("no output recovered from cli; cli error (rc=0): "
                              "workspace routing discovery failed | codex: stderr line")
 
 

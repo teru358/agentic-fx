@@ -643,7 +643,7 @@ class CliRunner(AgentRunner):
                         f"HTTP-like CLI exit rc={rc}: {_stderr_reason_tail(''.join(stderr_chunks))}")
                 else:
                     reason = _cli_error_reason(
-                        "cli error: ", message, "".join(stderr_chunks))
+                        f"cli error (rc={rc}): ", message, "".join(stderr_chunks))
                 return MissionResult("failed", None, [], reason=reason,
                                      stderr_fatal=stderr_fatal,
                                      failure_class=failure_class)
@@ -660,7 +660,7 @@ class CliRunner(AgentRunner):
                     # 先頭の句は `verify_backend` が前方一致で分類に使う
                     reason = ("no output recovered from cli" if message is None
                               else _cli_error_reason(
-                                  "no output recovered from cli; cli error: ",
+                                  f"no output recovered from cli; cli error (rc={rc}): ",
                                   message, "".join(stderr_chunks)))
                     return MissionResult("failed", None, [],
                                          reason=reason,

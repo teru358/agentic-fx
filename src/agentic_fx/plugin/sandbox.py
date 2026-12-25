@@ -834,6 +834,9 @@ class PluginSession:
         self._closing = False
         # close を始める前に worker が終わっていた
         self._exited_before_close = False
+        # close の応答か終了の待ちが時間切れになった / それだけを理由に親が kill した
+        self._close_wait_expired = False
+        self._killed_for_close_timeout = False
         self._sigsys_reported = False
         self.stderr_tail: str | None = None
         self.stderr_unavailable = False
@@ -1150,6 +1153,10 @@ class PluginSession:
                         self._closing = False
                 if not self._reap_worker():
                     self._kill()
+                # kill を送る前に自分で終わっていた worker は、終了状態で判断する
+                self._killed_for_close_timeout = (
+                    self._close_wait_expired and self.parent_kill_sent
+                    and self.worker_signal == signal.SIGKILL)
         except Exception:  # noqa: BLE001  後始末を飛ばさない
             _log.warning("plugin worker close failed plugin=%s; killing",
                          self._meta.name, exc_info=True)
@@ -1173,8 +1180,14 @@ class PluginSession:
         """`close()` の後に、worker が正常に終わったかを確かめる。
 
         close の前に自分で終わっていたか、終了コードが 0 でなければ、死因を分類した
-        例外を返す。起こしていない・回収できていない worker は None。"""
+        例外を返す。起こしていない・回収できていない worker は None。close の待ちの
+        時間切れで親が kill しただけの worker も None (それまでの応答は全部正常で、
+        失敗にすると結果が機の負荷で変わる)。"""
         if self.pid is None or self.worker_unreaped:
+            return None
+        if self._killed_for_close_timeout:
+            _log.warning("plugin worker timed out while closing; killed and ignored "
+                         "plugin=%s", self._meta.name)
             return None
         if not self._exited_before_close and self.worker_returncode == 0:
             return None
@@ -1193,7 +1206,10 @@ class PluginSession:
         self._check_response_envelope(response, request_id,
                                       allowed=frozenset({"ok", "cpu_sec", "pid", "id"}))
         close_deadline = time.monotonic() + self._settings.sandbox_timeout_sec
-        while not self._reap_worker() and time.monotonic() < close_deadline:
+        while not self._reap_worker():
+            if time.monotonic() >= close_deadline:
+                self._close_wait_expired = True
+                return
             time.sleep(0.01)
 
     def _check_no_stray_output(self) -> None:
@@ -1556,6 +1572,8 @@ class PluginSession:
         `timeout`。kill の前に終わっていた worker は、その終了状態で分類する。"""
         self._dead = True
         self.error_code = "timeout"
+        if self._closing:
+            self._close_wait_expired = True
         recovered_without_kill = self._kill()
         if self.worker_unreaped:
             return SandboxError(f"plugin call timed out after {timeout_sec}s", code="crashed")

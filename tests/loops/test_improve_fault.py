@@ -5,6 +5,7 @@ import ast
 import inspect
 import io
 import json
+import re
 
 import pytest
 
@@ -20,6 +21,8 @@ from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin.resolve import IndicatorResolutionError
 from agentic_fx.plugin.sandbox import SandboxError
 from agentic_fx.plugin.strategy_adapter import PairNotDeclaredError
+from agentic_fx.loops import improve_loop
+from agentic_fx.tools import improve_rpc_tools
 from agentic_fx.tools.improve_rpc_tools import build_rpc_handlers
 from agentic_fx.tools.registry import (
     HARNESS_FAULT_NOTE, ToolDef, ToolRegistry, harness_fault,
@@ -39,7 +42,8 @@ def _assert_fault(response, fault):
     assert response["fault"] == fault, response
     if fault == "harness":
         assert response["fault_note"] == HARNESS_FAULT_NOTE
-        assert response["occurred_at"] and response["next_action"]
+        assert response["next_action"]
+        assert "occurred_at" not in response, response
         assert isinstance(response["retryable"], bool)
 
 
@@ -187,7 +191,7 @@ def _child_call(response):
 
 def test_the_child_relays_the_cause_the_parent_sent():
     fault = {"fault": "harness", "fault_note": HARNESS_FAULT_NOTE,
-             "occurred_at": "2026-01-01T00:00:00+00:00", "retryable": True,
+             "retryable": True,
              "next_action": "n"}
     out = _child_call({"type": "tool_rpc_result", "rpc_id": "1", "ok": False,
                        "error": "rpc_start_failed", "fault": fault})
@@ -222,3 +226,13 @@ def test_the_cause_passes_the_real_frame_reader():
     wire.seek(0)
     out = _child_call(read_frame(wire))
     assert out == {"error": "RuntimeError: rpc_start_failed", **fault}
+
+
+def test_the_cpu_limit_texts_name_both_ways_to_reach_it():
+    """1 回の計算の重さと、足の多さ (再生の合計) のどちらでも起きる。"""
+    for text in (improve_loop._SANDBOX_CODE_TO_PUBLIC["cpu_limit"][1],
+                 improve_rpc_tools._REPEATED_CPU_LIMIT_HINT):
+        assert "1 回の計算が重い" in text
+        assert "評価する足が多く再生の合計が上限に達し" in text
+        assert "より粗い timeframe" in text
+        assert not re.search(r"\d{2,}", text), text
