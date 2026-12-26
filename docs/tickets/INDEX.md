@@ -1,16 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 68 件。完了分は closed/。
+未完了: 67 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (3)
 
-### 機能 (2)
+### 機能 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
-| [news-source-add-request](open/news-source-add-request.md) | 高 | 2026-12-26 | ニュース源の追加を頼んだその場で承認まで進める |
 
 ### 保守 (2)
 
