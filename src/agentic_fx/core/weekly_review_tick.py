@@ -40,6 +40,7 @@ INTERRUPTED = "interrupted"
 
 Finalize = Callable[[sqlite3.Connection, date, datetime, datetime], object]
 Report = Callable[[sqlite3.Connection, str], object]
+Propose = Callable[[sqlite3.Connection], object]
 
 
 def _day(now: datetime) -> str:
@@ -76,10 +77,12 @@ class WeeklyReviewTick:
     def __init__(self, *, open_conn: Callable[[], sqlite3.Connection], finalize: Finalize,
                  report: Report | None = None, write_scope: Callable | None = None,
                  stop_event: threading.Event | None = None,
-                 clock: Callable[[], datetime] | None = None) -> None:
+                 clock: Callable[[], datetime] | None = None,
+                 propose: Propose | None = None) -> None:
         self._open_conn = open_conn
         self._finalize = finalize
         self._report = report
+        self._propose = propose
         self._write_scope = write_scope
         self._stop_event = stop_event
         self._clock = clock
@@ -137,7 +140,8 @@ class WeeklyReviewTick:
         return self._stop_event is not None and self._stop_event.is_set()
 
     def run_once(self, now: datetime) -> None:
-        """中断の回収 → 運用開始週 → 未確定の週の列挙と処理 → 古い key の掃除 → report。"""
+        """中断の回収 → 運用開始週 → 未確定の週の列挙と処理 → 停止の提案 → 古い key の掃除 →
+        report。"""
         conn = self._open_conn()
         try:
             self._flush_pending(conn, now)
@@ -157,6 +161,7 @@ class WeeklyReviewTick:
                 if self._stopped():
                     break
                 self._attempt(conn, label, close, current)
+            self._proposals(conn)
             self._prune(conn, now)
             self._reports(conn, now)
         except WriteDeferred:
@@ -306,6 +311,15 @@ class WeeklyReviewTick:
             if close is None or now > close + ABORT_AFTER:
                 with self._scope():
                     alert_state.delete(conn, key)
+
+    def _proposals(self, conn: sqlite3.Connection) -> None:
+        """確定とは別に行う。失敗は次の実行がやり直し、試行には数えない。"""
+        if self._propose is None or self._stopped():
+            return
+        try:
+            self._propose(conn)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("weekly stop proposal failed: %s", safe_error_text(exc))
 
     def _reports(self, conn: sqlite3.Connection, now: datetime) -> None:
         """直近 14 日に確定・打切りした週の report が無ければ作り直す (冪等)。失敗は試行に数えない。"""

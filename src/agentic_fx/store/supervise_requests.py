@@ -35,6 +35,8 @@ WAITING_LIMIT = 5
 TTL = {SUPERVISOR: timedelta(hours=24), WEEKLY: timedelta(days=7)}
 FINISHED_LIMIT = 20
 TASK_WINDOW = timedelta(hours=24)
+# 却下した停止を、同じ版について週次で出し直さない期間
+REJECT_COOLDOWN = timedelta(weeks=4)
 
 # 遷移先ごとの、遷移元として許す状態
 _SOURCES = {
@@ -134,6 +136,21 @@ def expire(conn: sqlite3.Connection, now: datetime) -> list[int]:
 def has_due(conn: sqlite3.Connection, now: datetime) -> bool:
     return any(now >= datetime.fromisoformat(row[0]) for row in conn.execute(
         "SELECT expires_at FROM supervise_requests WHERE state=?", (WAITING,)))
+
+
+def weekly_exists(conn: sqlite3.Connection, week: str, name: str, content_hash: str) -> bool:
+    """その週がその版について既に提案したか (終わり方は問わない)。"""
+    return conn.execute(
+        "SELECT 1 FROM supervise_requests WHERE origin=? AND week=? AND name=? "
+        "AND content_hash=?", (WEEKLY, week, name, content_hash)).fetchone() is not None
+
+
+def stop_rejected_recently(conn: sqlite3.Connection, name: str, content_hash: str,
+                           now: datetime) -> bool:
+    """その版の停止を、直近に利用者が却下したか (依頼を作った者は問わない)。"""
+    return any(now < datetime.fromisoformat(row[0]) + REJECT_COOLDOWN for row in conn.execute(
+        "SELECT decided_at FROM supervise_requests WHERE kind=? AND state=? AND name=? "
+        "AND content_hash=?", (KIND_STRATEGY_STOP, REJECTED, name, content_hash)))
 
 
 # ------------------------------------------------------------------ 件数の上限
