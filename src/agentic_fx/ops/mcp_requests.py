@@ -9,6 +9,8 @@ import io
 import logging
 import re
 from collections.abc import Callable
+from datetime import datetime
+from urllib.parse import quote
 
 from agentic_fx.cli_surface import _display_width
 from agentic_fx.loops.approval_facts import display_text
@@ -29,7 +31,8 @@ MAX_REQUEST_SCREENS = 30
 WRITTEN_COLUMNS = 66
 
 KIND_WORDS = {"strategy_stop": "戦略の停止", "policy_add": "取引方針の追加",
-              "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の有効・無効"}
+              "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の有効・無効",
+              "news_source_add": "ニュース源の追加"}
 STATE_WORDS = {"waiting": "待ち", "running": "実行中", "done": "完了", "failed": "失敗",
                "rejected": "却下", "withdrawn": "取下げ", "expired": "期限切れ",
                "invalidated": "無効", "unknown": "結果不明"}
@@ -44,13 +47,24 @@ _EFFECT_WORDS = {
     "stops_news_collection": "このニュース源の取得を止める",
     "changes_policy_of_every_mission": "すべての取引判断と改善の方針が変わる",
 }
+# 同じ語でも、足す源には「次の収集から」と何の材料になるかを言う
+_ADD_EFFECT_WORDS = {
+    "starts_news_collection": "次の収集から使う。取引判断と改善の材料になる"}
 _COUNT_EFFECTS = {"open_positions": "この戦略の建玉 {} 件",
                   "pending_limit_orders": "この戦略の未約定の指値 {} 件"}
 _COUNT_WARNINGS = {"orders_of_unknown_source":
                    "出所の分からない注文が {} 件あり、この戦略のものか分かりません"}
 _UNREADABLE_WORDS = {"target": "対象の今の状態", "orders": "注文の件数",
-                     "policy_text": "方針の本文 (鍵のように見える部分があります)"}
+                     "policy_text": "方針の本文 (鍵のように見える部分があります)",
+                   "url": "URL", "omitted_for_channel": "URL (この画面には出ません)"}
 _WRITTEN_LABELS = {"policy_text": "方針", "reason": "理由"}
+_HEADLINE_LABELS = ("headline_1", "headline_2", "headline_3")
+_NEWS_FETCHERS = ("feed", "web")
+_MAX_URL_CHARS = 2048
+UNSHOWABLE_HEADLINE = "表示できない見出し"
+# 名前と host は形を確かめてそのまま見せる (伏せ字を通すと、どこから取るのかが消える)
+_SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+_HOST_NAME = re.compile(r"[A-Za-z0-9._-]{1,253}")
 _OUTCOME_WORDS = {
     "applied": "反映しました",
     "applied_file_pending": "変更しましたが、方針の file にはまだ反映できていません。"
@@ -109,15 +123,8 @@ class _Material:
         if reason not in self.blockers:
             self.blockers.append(reason)
 
-    def written(self, title: str, value: object) -> None:
-        """人やハーネスの書いた文。短い行に分け、どの行にも印を付ける。"""
-        head = f"書いた文({title})「"
-        if not isinstance(value, str) or not value or _oversize(value):
-            self.block(BAD_MATERIAL)
-            return
-        text = _plain(value)
-        if redactor.REDACTED.translate(_PLAIN) in text and redactor.REDACTED not in value:
-            self.block(REDACTED_TEXT)
+    def _marked(self, head: str, text: str) -> None:
+        """1 行を短く分け、どの行にも頭の印と閉じの引用符を付ける。"""
         room = WRITTEN_COLUMNS - _display_width(head + "」")
         line, used = "", 0
         for ch in text:
@@ -128,6 +135,37 @@ class _Material:
             line += ch
             used += width
         self.items.append((head + line + "」", head))
+
+    def url(self, value: object) -> None:
+        """追加する源の URL の全体。伏せ字や記号の置き換えはせず、見えない字と URL に
+        書けない字だけを % の形で見せる。"""
+        if not isinstance(value, str) or not value or len(value) > _MAX_URL_CHARS:
+            self.block(BAD_MATERIAL)
+            return
+        self._marked("URL「", "".join(
+            ch if "!" <= ch <= "~" and ch not in '"<>\\^`{|}'
+            else quote(ch, safe="", errors="replace") for ch in value))
+
+    def headline(self, value: object) -> None:
+        """外部の見出し。伏せる部分があれば、承認を止めずに見出しを差し替える。"""
+        if not isinstance(value, str) or not value or _oversize(value):
+            self.block(BAD_MATERIAL)
+            return
+        text = _plain(value)
+        if redactor.REDACTED.translate(_PLAIN) in text and redactor.REDACTED not in value:
+            text = UNSHOWABLE_HEADLINE
+        self._marked("外部の文(見出し)「", text)
+
+    def written(self, title: str, value: object) -> None:
+        """人やハーネスの書いた文。短い行に分け、どの行にも印を付ける。"""
+        head = f"書いた文({title})「"
+        if not isinstance(value, str) or not value or _oversize(value):
+            self.block(BAD_MATERIAL)
+            return
+        text = _plain(value)
+        if redactor.REDACTED.translate(_PLAIN) in text and redactor.REDACTED not in value:
+            self.block(REDACTED_TEXT)
+        self._marked(head, text)
 
 
 def _word_line(word: object, plain: dict, counted: dict) -> str | None:
@@ -163,6 +201,8 @@ def _target_lines(kind: str, detail: dict) -> list[str] | None:
         word = {True: "有効", False: "無効"}
         return [f"対象: ニュース源 {number} 名前「{_plain(name)}」",
                 f"変更前: {word[not enabled]} → 変更後: {word[enabled]}"]
+    if kind == "news_source_add":
+        return _new_source_lines(detail, target, before, after)
     old, new = before.get("policies"), after.get("policies")
     if type(old) is not int or type(new) is not int:
         return None
@@ -173,6 +213,37 @@ def _target_lines(kind: str, detail: dict) -> list[str] | None:
     else:
         return None
     return [head, f"変更前: 方針 {old} 件 → 変更後: {new} 件"]
+
+
+def _new_source_lines(detail: dict, target: dict, before: dict, after: dict
+                      ) -> list[str] | None:
+    name, fetcher, host, final = (target.get(k) for k in ("name", "fetcher", "host",
+                                                          "final_host"))
+    checked = detail.get("checked")
+    if not (isinstance(name, str) and _SOURCE_NAME.fullmatch(name)
+            and all(isinstance(v, str) and _HOST_NAME.fullmatch(v) for v in (host, final))
+            and fetcher in _NEWS_FETCHERS and before.get("exists") is False
+            and after.get("enabled") is True and isinstance(checked, dict)):
+        return None
+    articles, with_body = checked.get("articles"), checked.get("with_body")
+    if type(articles) is not int or type(with_body) is not int:
+        return None
+
+    def when(value: object) -> str:
+        try:
+            datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            return "不明"
+        return client._when(value, client._tz_of(detail))
+
+    lines = [f"対象: ニュース源「{name}」(取得方式 {fetcher})"]
+    if final != host:
+        lines.append(f"転送先の host: {final}")
+    return lines + [
+        "変更前: なし → 変更後: 有効",
+        f"afx が確かめた時刻: {when(checked.get('at'))}",
+        f"確かめた結果: 記事 {articles} 件 (本文あり {with_body} 件)",
+        f"最も新しい記事: {when(checked.get('latest'))}"]
 
 
 def _materials(number: int, detail: dict) -> tuple[_Material, str]:
@@ -187,7 +258,9 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
         material.block(BAD_MATERIAL)
     for line in lines or ():
         material.add(line)
-    for key, head, plain, counted in (("effects", "影響", _EFFECT_WORDS, _COUNT_EFFECTS),
+    effect_words = ({**_EFFECT_WORDS, **_ADD_EFFECT_WORDS} if kind == "news_source_add"
+                    else _EFFECT_WORDS)
+    for key, head, plain, counted in (("effects", "影響", effect_words, _COUNT_EFFECTS),
                                       ("warnings", "警告", {}, _COUNT_WARNINGS)):
         words = detail.get(key)
         if not isinstance(words, list):
@@ -212,15 +285,25 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     written = detail.get("written")
     rows = written if isinstance(written, list) else []
     found = {}
+    labels = {*_WRITTEN_LABELS}
+    if kind == "news_source_add":
+        labels |= {"url", *_HEADLINE_LABELS}
     for row in rows:
         key = row.get("label") if isinstance(row, dict) else None
-        if key in _WRITTEN_LABELS and key not in found:
+        if isinstance(key, str) and key in labels and key not in found:
             found[key] = row.get("text")
         else:
             material.block(BAD_MATERIAL)
     needed = {"reason"} | ({"policy_text"} if kind in ("policy_add", "policy_remove") else set())
+    if kind == "news_source_add":
+        needed |= {"url"}
     if not needed <= set(found):
         material.block(BAD_MATERIAL)
+    if "url" in found:
+        material.url(found["url"])
+    for key in _HEADLINE_LABELS:
+        if key in found:
+            material.headline(found[key])
     for key in _WRITTEN_LABELS:
         if key in found:
             material.written(_WRITTEN_LABELS[key], found[key])

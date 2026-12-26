@@ -173,6 +173,24 @@ def test_only_the_listed_callers_change_news_sources_anywhere_in_the_source_tree
     assert write_paths((REPO / "src/agentic_fx/news_cli.py").read_text(encoding="utf-8"))
 
 
+def test_only_an_answered_request_writes_news_sources_through_the_command_module():
+    """ops から表を書けるのは、利用者が答えた依頼を適用する 1 か所だけ。"""
+    helpers = {"add_requested_source", "switch_source"}
+    callers = set()
+    for root in ("src/agentic_fx", "afx-ops/afx_ops"):
+        for path in _python_files(root):
+            relative = path.relative_to(REPO).as_posix()
+            if relative == "src/agentic_fx/news_cli.py":
+                continue
+            for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(function, ast.FunctionDef):
+                    continue
+                if any(getattr(node, "attr", getattr(node, "id", None)) in helpers
+                       for node in ast.walk(function)):
+                    callers.add((relative, function.name))
+    assert callers == {("src/agentic_fx/ops/change_requests.py", "apply_change")}
+
+
 @pytest.mark.parametrize("snippet", [
     "news_sources.add(conn, name='x')",
     "news_sources.set_enabled(conn, 1, True)",

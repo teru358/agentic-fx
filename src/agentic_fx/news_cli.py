@@ -236,6 +236,13 @@ def switch_source(conn: sqlite3.Connection, source_id: int, name: str, enabled: 
         news_health.initialize_for_enable(conn, name, now)
 
 
+def add_requested_source(conn: sqlite3.Connection, name: str, fetcher: str, url: str,
+                         added_by: str, now: datetime) -> None:
+    """利用者が確認した依頼の源を有効で足す。呼び出し元の transaction の中で使う (commit しない)。"""
+    news_sources.add(conn, name=name, fetcher=fetcher, url=url, added_by=added_by, now=now,
+                     enabled=True, commit=False)
+
+
 def _set_enabled(args, root: Path, conn: sqlite3.Connection, enabled: bool) -> int:
     conn.execute("BEGIN IMMEDIATE")
     try:

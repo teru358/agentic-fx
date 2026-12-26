@@ -824,7 +824,7 @@ CREATE TABLE IF NOT EXISTS news_sources (
   fetcher TEXT NOT NULL,         -- feed | web
   url TEXT NOT NULL UNIQUE,
   enabled INTEGER NOT NULL DEFAULT 0,
-  added_by TEXT NOT NULL,        -- user | agent
+  added_by TEXT NOT NULL,        -- user | agent | request
   status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL
 );
@@ -1137,18 +1137,18 @@ CREATE TABLE IF NOT EXISTS improve_directive_runs (
 );
 """
 
-_SUPERVISE_REQUEST_DDL = """
+_SUPERVISE_REQUEST_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS supervise_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL CHECK(kind IN ('strategy_stop','policy_add','policy_remove',
-                                    'news_source_set')),
+                                    'news_source_set','news_source_add')),
   origin TEXT NOT NULL CHECK(origin IN ('supervisor','weekly')),
   state TEXT NOT NULL CHECK(state IN ('waiting','running','done','failed','rejected',
                                       'withdrawn','expired','invalidated','unknown')),
   target_key TEXT NOT NULL,
   target_json TEXT NOT NULL,
   snapshot_json TEXT NOT NULL,     -- 作成の時点の対象の状態 (決定のときに照合する)
-  body TEXT,                       -- 方針の本文
+  body TEXT,                       -- 方針の本文、追加するニュース源の URL
   reason_text TEXT NOT NULL,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
@@ -1158,16 +1158,28 @@ CREATE TABLE IF NOT EXISTS supervise_requests (
   outcome TEXT,
   week TEXT, name TEXT, content_hash TEXT, generation TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ix_supervise_requests_waiting
-  ON supervise_requests(target_key) WHERE state='waiting';
-CREATE UNIQUE INDEX IF NOT EXISTS ix_supervise_requests_weekly
-  ON supervise_requests(week, name, content_hash, generation) WHERE origin='weekly';
+"""
+
+_SUPERVISE_REQUEST_INDEXES = (
+    """CREATE UNIQUE INDEX IF NOT EXISTS ix_supervise_requests_waiting
+  ON supervise_requests(target_key) WHERE state='waiting'""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS ix_supervise_requests_weekly
+  ON supervise_requests(week, name, content_hash, generation) WHERE origin='weekly'""",
+)
+
+_SUPERVISE_REQUEST_DDL = (
+    _SUPERVISE_REQUEST_TABLE_DDL
+    + "".join(f"{statement};\n" for statement in _SUPERVISE_REQUEST_INDEXES)
+    + """
 CREATE TABLE IF NOT EXISTS supervise_tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   bucket TEXT NOT NULL,
-  at TEXT NOT NULL
+  at TEXT NOT NULL,
+  job_id TEXT,              -- 非同期の確認の job の番号
+  outcome TEXT,             -- その終わりの語 (created か断った理由)
+  request_id INTEGER        -- 作った依頼の番号
 );
-"""
+""")
 
 TABLE_NAMES = frozenset({
     "order_protection",
@@ -2830,7 +2842,49 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     _ensure_column(conn, "news_sources", "changed_at", "changed_at TEXT")
     # 依頼から始めた停止の操作に、依頼の番号を残す
     _ensure_column(conn, "plugin_deploy_ops", "request_id", "request_id INTEGER")
+    for column, kind in (("job_id", "TEXT"), ("outcome", "TEXT"), ("request_id", "INTEGER")):
+        _ensure_column(conn, "supervise_tasks", column, f"{column} {kind}")
+    _rebuild_supervise_requests(conn)
     conn.commit()
+
+
+def _rebuild_supervise_requests(conn: sqlite3.Connection) -> None:
+    """種類の制約が旧い `supervise_requests` を作り直す。行・番号・AUTOINCREMENT の続き・
+    索引を保つ。1 つの transaction なので、途中で落ちれば元の表が残り、次回にやり直す。"""
+    def outdated() -> bool:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' "
+                           "AND name='supervise_requests'").fetchone()
+        return "'news_source_add'" not in row["sql"]
+
+    if not outdated():
+        return
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not outdated():
+            conn.commit()
+            return
+        sequence = conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name='supervise_requests'").fetchone()
+        conn.execute("DROP TABLE IF EXISTS supervise_requests_new")
+        conn.execute(_SUPERVISE_REQUEST_TABLE_DDL.replace(
+            "IF NOT EXISTS supervise_requests", "supervise_requests_new"))
+        columns = ", ".join(
+            row["name"] for row in conn.execute("PRAGMA table_info(supervise_requests)"))
+        conn.execute(f"INSERT INTO supervise_requests_new ({columns}) "
+                     f"SELECT {columns} FROM supervise_requests")
+        conn.execute("DROP TABLE supervise_requests")
+        conn.execute("ALTER TABLE supervise_requests_new RENAME TO supervise_requests")
+        for statement in _SUPERVISE_REQUEST_INDEXES:
+            conn.execute(statement)
+        conn.execute("DELETE FROM sqlite_sequence WHERE name='supervise_requests'")
+        if sequence is not None:
+            conn.execute("INSERT INTO sqlite_sequence (name, seq) "
+                         "VALUES ('supervise_requests', ?)", (sequence[0],))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def _rebuild_datafeed_outage_gap(conn: sqlite3.Connection) -> None:

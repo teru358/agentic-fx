@@ -30,7 +30,8 @@ from agentic_fx.tools.mcp_shim import _SUPPORTED_PROTOCOL_VERSIONS, McpShimDispa
 from agentic_fx.tools.registry import ToolDef, ToolRegistry
 
 from . import keys, mcp_confirm, mcp_requests, redactor
-from .client import MESSAGES, RC_UNREACHABLE, ApiClient, ClientError
+from .client import (_JOB_ID, _TERMINAL_JOB_STATES, MESSAGES, RC_UNREACHABLE, ApiClient,
+                     ClientError)
 from .contracts import Principal
 
 MAX_RESPONSE_BYTES = 32 * 1024
@@ -154,7 +155,13 @@ _REQUEST_KINDS = {
     "policy_add": ("text",),
     "policy_remove": ("policy_id",),
     "news_source_set": ("source_id", "enabled"),
+    "news_source_add": ("name", "url"),
 }
+# 省ける引数と、省いたときの値
+_REQUEST_DEFAULTS = {"news_source_add": {"fetcher": "feed"}}
+# 取得の確認の job を待つ長さと間隔
+NEWS_WAIT_SECONDS = 25.0
+NEWS_POLL_SECONDS = 0.25
 # action ごとの引数。create は種類で決まる
 _REQUEST_ARGUMENTS = {
     "list": (), "create": None, "withdraw": ("id",), "backlog_add": ("text",),
@@ -168,6 +175,7 @@ _REQUEST_SCHEMA = {
         "kind": {"type": "string", "enum": list(_REQUEST_KINDS)},
         "name": {"type": "string"}, "text": {"type": "string"}, "reason": {"type": "string"},
         "policy_id": _POSITIVE, "source_id": _POSITIVE, "enabled": {"type": "boolean"},
+        "url": {"type": "string"}, "fetcher": {"type": "string", "enum": ["feed", "web"]},
         "backlog_id": _POSITIVE, "id": _REQUEST_ID}}
 _REQUEST_KEYS = ("kind", "state", "origin", "created_at", "expires_at", "decided_at",
                  "decided_via", "finished_at", "outcome", "target")
@@ -186,8 +194,32 @@ _REQUEST_NOT_APPLIED = {
     "invalid_state": ("今の状態ではできません", "対象の状態を確かめて利用者に伝えてください"),
     "busy": ("別の再評価が走っています", "終わってから呼び直してください"),
 }
-_REQUEST_CREATED = ("依頼を作りました。まだ何も変わっていません。決めるのは利用者です: "
-                    "利用者が決めると言ったら afx_confirm に id を渡すか、Discord で決めます")
+_REQUEST_CREATED = ("依頼を作りました。まだ何も変わっていません。決めるのは利用者です。"
+                    "続けて afx_confirm に id を渡し、利用者に選んでもらってください")
+# ニュース源の追加を断った理由の語: (何が起きているか, 次にすること)
+_NEWS_NOT_APPLIED = {
+    "secret_url": ("URL に鍵のように見える部分があるので、依頼を作っていません",
+                   "利用者の端末の `afx news add` (URL は標準入力) で足してください、と伝えてください"),
+    "private_address": ("公開の宛先ではないので、依頼を作っていません",
+                        "利用者の端末の `afx news add` で足してください、と伝えてください"),
+    "already_exists": ("同じ名前か URL のニュース源がもうあります",
+                       "afx_config で確かめ、無効になっていれば kind=news_source_set で"
+                       "有効にする依頼を案内してください"),
+    "fetch_failed": ("取得できないので、依頼を作っていません",
+                     "理由 (detail) を利用者に伝え、URL を確かめてください"),
+    "busy": ("別の取得の確認が走っています", "終わってから呼び直してください"),
+}
+_NO_ARTICLES = {
+    "feed": "取得方式を fetcher=web にして呼び直せます",
+    "web": "記事の並ぶ別の URL を利用者に確かめてください",
+}
+# 確認の終わり方を一覧で読むときの語
+_CHECK_STATES = {"checking": "確認中", "created": "依頼を作った", "refused": "断った",
+                 "interrupted": "中断"}
+NEWS_UNKNOWN = ("依頼を作れたか分かりません。もう一度送らず、`afx_request` の action=list の "
+                "checks で確かめる")
+NEWS_STILL_CHECKING = ("取得の確認が終わっていません。もう一度送らず、少し置いて "
+                       "`afx_request` の action=list の checks で確かめる")
 _REQUEST_FAILURES = {
     "invalid_argument": ("引数が受け付けられません",
                          "action ごとの引数を確かめてください。文は短くし、鍵や長い番号に"
@@ -590,9 +622,97 @@ def _request_refused(reason: str, action: str = "") -> dict:
             "fetched_at": _now()}
 
 
-def _request_unknown() -> dict:
-    return {"applied": None, "reason": "result_unknown", "message": REQUEST_UNKNOWN,
+def _request_unknown(message: str = REQUEST_UNKNOWN) -> dict:
+    return {"applied": None, "reason": "result_unknown", "message": message,
             "fetched_at": _now()}
+
+
+def _news_refusal(reason: object, fetcher: str, detail: object = None) -> dict:
+    """ニュース源の追加を断られたときの道具の応答。"""
+    if reason == "no_articles":
+        happened, next_step = "記事が 0 件なので、依頼を作っていません", _NO_ARTICLES[fetcher]
+    else:
+        key = reason if isinstance(reason, str) else ""
+        happened, next_step = (_NEWS_NOT_APPLIED.get(key) or _REQUEST_NOT_APPLIED.get(key)
+                               or _NOT_APPLIED_OTHER)
+    out = {"fetched_at": _now(), "applied": False, "reason": clean(reason),
+           "message": happened, "next": next_step}
+    if detail is not None:
+        out["detail"] = clean(detail)
+    return out
+
+
+def _new_source_result(reader: Reader, request_id: int) -> dict:
+    """作った依頼の番号と確かめた結果。見出しは外部の文として分ける。"""
+    out: dict = {"fetched_at": _now(), "applied": True, "message": _REQUEST_CREATED,
+                 "request": {"id": mcp_requests.label(request_id),
+                             "kind": "news_source_add"}}
+    try:
+        detail = reader.get(f"{REQUESTS_PATH}/{request_id}")
+        out["checked"] = clean(detail["checked"])
+        headlines = [clean(row["text"], trusted=False) for row in detail["written"]
+                     if row["label"].startswith("headline_")]
+    except Exception:  # noqa: BLE001 - 依頼は作れているので、番号は返す
+        _log.warning("mcp news result unavailable", exc_info=True)
+        return out
+    if headlines:
+        out["untrusted_text"] = {"headlines": headlines}
+    return out
+
+
+def _add_news_source(reader: Reader, body: dict) -> dict:
+    """依頼を 1 回だけ送り、取得の確認の job を待って 1 回の応答にまとめる。"""
+    give_up = time.monotonic() + NEWS_WAIT_SECONDS
+    data, refused = reader.request_write(REQUESTS_PATH, body)
+    if refused is not None:
+        return _request_refused("old_daemon" if refused == "not_found" else refused)
+    if data is None:
+        return _request_unknown(NEWS_UNKNOWN)
+    job_id = data.get("job_id")
+    if job_id is None:
+        if data.get("created") is not False:
+            return _request_unknown(NEWS_UNKNOWN)
+        out = _news_refusal(data.get("reason"), body["fetcher"])
+        if data.get("request") is not None:
+            out["request"], written = request_view(data["request"])
+            if written is not None:
+                out["untrusted_text"] = {"reasons": [written]}
+        return out
+    try:
+        if not isinstance(job_id, str) or _JOB_ID.fullmatch(job_id) is None:
+            raise _Failed("request_failed")
+        while True:
+            job = reader.get(f"/v1/jobs/{job_id}")
+            if job.get("state") in _TERMINAL_JOB_STATES:
+                break
+            if time.monotonic() >= give_up:
+                return _request_unknown(NEWS_STILL_CHECKING)
+            time.sleep(NEWS_POLL_SECONDS)
+        result = job["result"] if job.get("state") == "done" else None
+        if result is None:
+            return _request_unknown(NEWS_UNKNOWN)
+        if result["created"] is True and type(result["request_id"]) is int:
+            return _new_source_result(reader, result["request_id"])
+        if result["created"] is False:
+            return _news_refusal(result["reason"], body["fetcher"], result.get("detail"))
+        return _request_unknown(NEWS_UNKNOWN)
+    except Exception:  # noqa: BLE001 - 送った後なので「失敗」と言わない
+        _log.warning("mcp news check result unavailable", exc_info=True)
+        return _request_unknown(NEWS_UNKNOWN)
+
+
+def _check_views(checks: object) -> list[dict]:
+    views = []
+    for row in checks if isinstance(checks, list) else []:
+        if not isinstance(row, dict) or row.get("state") not in _CHECK_STATES:
+            continue
+        view = {"at": clean(row.get("at")), "state": _CHECK_STATES[row["state"]]}
+        if row.get("reason") is not None:
+            view["reason"] = clean(row["reason"])
+        if type(row.get("request_id")) is int:
+            view["request"] = mcp_requests.label(row["request_id"])
+        views.append(view)
+    return views
 
 
 def _request_result(action: str, data: dict) -> dict:
@@ -704,10 +824,20 @@ def build_registry(reader: Reader) -> ToolRegistry:
         if required is None:
             kind = given.get("kind")
             required = None if kind is None else ("kind", "reason", *_REQUEST_KINDS[kind])
+            given = {**_REQUEST_DEFAULTS.get(kind, {}), **given}
+            required = None if required is None else (*required, *_REQUEST_DEFAULTS.get(kind, {}))
         if required is None or set(given) != set(required):
             return _request_refused("invalid_argument")
         if action == "list":
             return guarded(request_list)()
+        if action == "create" and given["kind"] == "news_source_add":
+            try:
+                return _add_news_source(reader, given)
+            except _Failed as exc:
+                return _request_refused(exc.reason, action)
+            except Exception:  # noqa: BLE001 - 送った後かもしれないので「失敗」と言わない
+                _log.warning("mcp news request failed", exc_info=True)
+                return _request_unknown(NEWS_UNKNOWN)
         if action == "create":
             path, body = REQUESTS_PATH, given
         elif action == "withdraw":
@@ -734,6 +864,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
         out = {"fetched_at": _now(), "waiting": clean(data.get("waiting")),
                "waiting_limit": clean(data.get("waiting_limit")),
                "requests": [view for view, _ in views]}
+        if "checks" in data:
+            out["checks"] = _check_views(data["checks"])
         reasons = [written for _, written in views if written is not None]
         if reasons:
             out["untrusted_text"] = {"reasons": reasons}
@@ -806,14 +938,19 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "確認なしの作業 (backlog_add・backlog_reject は合わせて 24 時間に 20 件、"
                 "reevaluate は 3 件)。create の kind と引数: strategy_stop (name)・"
                 "policy_add (text)・policy_remove (policy_id)・news_source_set "
-                "(source_id, enabled)。どれにも reason が要る。依頼を作っても何も変わらず、"
-                "決めるのは利用者 (afx_confirm か Discord)。結果が不明なら送り直さず list で確かめる",
+                "(source_id, enabled)・news_source_add (name, url, fetcher。fetcher は "
+                "feed か web で既定は feed。afx が 1 回取得して確かめてから作る。鍵を含む "
+                "URL は受けない)。どれにも reason が要る。依頼を作っても何も変わらず、"
+                "決めるのは利用者 (afx_confirm。ニュース源の追加のほかは Discord でも)。"
+                "作れたら続けて afx_confirm を呼ぶ。結果が不明なら送り直さず list で確かめる "
+                "(取得の確認は checks)",
                 _REQUEST_SCHEMA, request),
         # 呼出しは serve が受ける (答えを待つ間、共通の処理の lock を持たないため)
         ToolDef(CONFIRM_TOOL,
                 "承認待ち 1 件 (id は数) か待ちの依頼 1 件 (id は r12 の形) を確認画面に出し、"
                 "利用者が選んだ承認か却下を送る。"
-                "利用者が自分で決めると言ったときだけ呼ぶ。答えを渡す引数は無い",
+                "依頼は、利用者に頼まれて作った直後に呼ぶ。plugin の承認は、利用者が決めると"
+                "言ったときだけ呼ぶ。答えを渡す引数は無い",
                 _CONFIRM_SCHEMA, lambda **_arguments: None),
     ])
     return registry
