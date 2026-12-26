@@ -320,6 +320,7 @@ def test_collect_request_source_uses_guarded_fetch(tmp_path, monkeypatch):
     news_sources.add(conn, name='s1', fetcher='feed', url='https://ex.com/rss',
                      added_by='request', now=NOW, enabled=True)
     calls = []
-    monkeypatch.setattr(guarded_fetch, 'fetch_articles', lambda *args: calls.append(args) or [ART])
+    monkeypatch.setattr(guarded_fetch, 'fetch_articles',
+                        lambda *args, cancelled: calls.append((*args, cancelled())) or [ART])
     assert col.collect() == 1
-    assert calls == [('feed', 'https://ex.com/rss', 's1')]
+    assert calls == [('feed', 'https://ex.com/rss', 's1', False)]
