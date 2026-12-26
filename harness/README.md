@@ -89,7 +89,8 @@ AFX_ROOT=<root> claude --plugin-dir <repository>/harness
 | claude の `.mcp.json` の起動、道具の呼び出し | 未確認 (`mcp list` は folder の信用前は起動を確かめない) |
 | claude の `--scope user` の登録と symlink の手順書 | 新しい session で状態を聞き、`afx_health`・`afx_positions` の応答と手順書 2 本の認識を確かめた |
 | 3 つのハーネスの確認画面 (`afx_confirm`) | 隔離した環境で承認・却下・取消しを確かめた。手順書は入れていない |
-| 3 つのハーネスの依頼の画面と、番号を数か `r12` で受ける形への変更後の承認の画面 | 未確認 (test の相手でのみ確かめた) |
+| 3 つのハーネスの依頼の画面 | 隔離した環境で確かめた。方針の追加の承認は 3 つとも、戦略の停止の承認は claude、却下は codex、取消しは opencode |
+| 番号を数か `r12` で受ける形への変更後の承認の画面 | 隔離した環境で、却下は claude、承認は codex と opencode で確かめた |
 | `codex mcp add`・`get`・`remove` の書式 | `codex mcp --help`。登録は未実施 |
 | codex の手順書の置き場 | 同梱 binary 内の文字列のみ。読み込みは未確認 |
 | `opencode mcp add`・`list` の書式 | `opencode mcp --help`。登録は未実施 |

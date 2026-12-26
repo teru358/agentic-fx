@@ -1,22 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 67 件。完了分は closed/。
+未完了: 65 件。完了分は closed/。
 
-## 実装中 (5)
+## 実装中 (3)
 
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [limit-stays-when-indicator-stops](open/limit-stays-when-indicator-stops.md) | 中 | 2026-12-25 | 指標の停止に連動して止まった戦略の指値が残る |
-
-### 機能 (2)
+### 機能 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
-| [weekly-plugin-inventory-notice](open/weekly-plugin-inventory-notice.md) | 中 | 2026-10-29 | 週次の棚卸し: 未使用の指標と成績の悪い戦略を停止の提案として通知する |
 
 ### 保守 (2)
 
@@ -47,9 +40,9 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (60)
+## 設計待ち (59)
 
-### 不具合 (24)
+### 不具合 (23)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
