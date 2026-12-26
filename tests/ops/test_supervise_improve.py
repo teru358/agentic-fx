@@ -297,9 +297,10 @@ def test_status_shows_how_to_stop_a_directive(env):
     ("勝敗 W12 L8", "勝敗 W*** L***"), ("損益 JPY12000", "損益 JPY***"),
     ("12W8L", "***W***L"), ("jpy12000", "jpy***"), ("増減 5.5pips", "増減 ***pips"),
     ("us500_lagged_risk_on を 15m と 1h で", "us500_lagged_risk_on を 15m と 1h で"),
-    ("US500 と vol_x2", "US500 と vol_x2"),
+    ("US500 と vol_x2", "US500 と vol_x***"),
+    ("win12 loss8", "win*** loss***"), ("損益 jpy120", "損益 jpy***"),
 ])
-def test_only_names_and_timeframes_keep_their_digits(text, shown):
+def test_only_the_reference_series_and_timeframes_keep_their_digits(text, shown):
     assert supervise_view._without_figures(text) == shown
 
 

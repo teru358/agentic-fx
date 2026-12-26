@@ -543,10 +543,10 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
             "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}
 
 
-# 残すのは、銘柄や plugin の名前の形 (小文字 2 字以上に 3 桁までの数。`us500`) と時間足だけ
+# 残すのは参照系列の名前と時間足だけ。名前らしい形で見分けると `win12` のような成績が残る
 _FIGURE_RE = re.compile(
-    r"(?P<keep>(?<![A-Za-z0-9_])(?:US500|[a-z]{2}[a-z_]*\d{1,3}(?!\d)[a-z0-9_]*"
-    r"|\d{1,3}(?:min|[mhdw]))(?![A-Za-z0-9_%]|\.\d))"
+    r"(?P<keep>(?<![A-Za-z0-9_])(?:(?:US|us)500(?![A-Za-z0-9])"
+    r"|\d{1,3}(?:min|[mhdw])(?![A-Za-z0-9_])))"
     r"|\d[\d,]*(?:\.\d+)?(?:\s*%)?")
 _STOP_RE = re.compile(r"。(?=[A-Za-z0-9])")
 
