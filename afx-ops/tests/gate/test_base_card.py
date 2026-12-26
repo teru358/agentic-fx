@@ -204,9 +204,15 @@ class _Client:
         return self.reply
 
 
+class _State:
+    def record(self, approval_id):
+        return None
+
+
 class _Gate:
     def __init__(self):
         self.released = []
+        self.state = _State()
 
     def release_claim(self, approval_id):
         self.released.append(approval_id)

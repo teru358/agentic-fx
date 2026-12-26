@@ -192,10 +192,12 @@ _REQUEST_FAILURES = {
     "invalid_argument": ("引数が受け付けられません",
                          "action ごとの引数を確かめてください。文は短くし、鍵や長い番号に"
                          "見える部分があると断られます"),
-    "invalid_state": ("今の状態ではできません (待ちでない依頼は取り下げられません)",
-                      "action=list で状態を確かめてください"),
+    "invalid_state": ("今の状態ではできません。対象か afx の今の状態を読めませんでした",
+                      "afx_strategies か afx_config で対象を確かめて、利用者に伝えてください"),
     "not_found": ("その番号の依頼はありません", "action=list で番号を確かめてください"),
 }
+_WITHDRAW_NOT_WAITING = ("待ちでない依頼は取り下げられません",
+                         "action=list で状態を確かめてください")
 REQUEST_UNKNOWN = ("受け付けられたか不明。もう一度送らず、`afx_request` の action=list "
                    "(課題は `afx_config`、再評価は `afx_approvals`) で確かめる")
 
@@ -579,9 +581,11 @@ def waiting_line(data: dict) -> str:
     return f"待ちの依頼 {len(rows)} 件: {named} (中身は afx_request の action=list)"
 
 
-def _request_refused(reason: str) -> dict:
+def _request_refused(reason: str, action: str = "") -> dict:
     happened, next_step = (_REQUEST_FAILURES.get(reason) or _WRITE_FAILURES.get(reason)
                            or _FAILURES[reason])
+    if (action, reason) == ("withdraw", "invalid_state"):
+        happened, next_step = _WITHDRAW_NOT_WAITING
     return {"applied": False, "reason": reason, "message": happened, "next": next_step,
             "fetched_at": _now()}
 
@@ -716,10 +720,10 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 # id を持たない口の 404 は、daemon にその口が無いということ
                 if refused == "not_found" and action != "withdraw":
                     refused = "old_daemon"
-                return _request_refused(refused)
+                return _request_refused(refused, action)
             return _request_unknown() if data is None else _request_result(action, data)
         except _Failed as exc:
-            return _request_refused(exc.reason)
+            return _request_refused(exc.reason, action)
         except Exception:  # noqa: BLE001 - 送った後かもしれないので「失敗」と言わない
             _log.warning("mcp request write failed", exc_info=True)
             return _request_unknown()

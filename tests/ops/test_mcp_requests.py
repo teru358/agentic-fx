@@ -485,6 +485,16 @@ def test_a_refused_withdrawal_is_not_an_old_daemon(root, daemon, code):
     answers["/v1/supervise/requests/12/withdraw"] = Reply(409, None, code)
     result = _call(root, "afx_request", {"action": "withdraw", "id": "r12"})
     assert (result["applied"], result["reason"]) == (False, code)
+    assert ("取り下げ" in result["message"]) == (code == "invalid_state")
+
+
+def test_a_refused_creation_does_not_talk_about_withdrawal(root, daemon):
+    _calls, answers = daemon
+    answers["/v1/supervise/requests"] = Reply(409, None, "invalid_state")
+    result = _call(root, "afx_request", {
+        "action": "create", "kind": "strategy_stop", "name": "alpha", "reason": "t"})
+    assert (result["applied"], result["reason"]) == (False, "invalid_state")
+    assert "取り下げ" not in result["message"]
 
 
 def test_the_request_list_separates_the_reasons(root, daemon):
