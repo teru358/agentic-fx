@@ -225,7 +225,7 @@ class TradeLoop:
                 mission = self._build_mission(prompt)
 
             # ---- run (core_lock 非保持) ----
-            reference_quotes = {pair: self._quote_for_spread(pair)
+            reference_quotes = {pair: self._quote_or_none(pair)
                                 for pair in self.settings.pairs}
             self.watch.begin(mid, "trade", mission.timeout_sec)
             try:
@@ -494,7 +494,9 @@ class TradeLoop:
             parsed = None
             reference_quote = None
             if not pre_filtered:
-                reference_quote = self._quote_for_spread(claimed["pair"])
+                # 発注対象から外れた銘柄の気配は取りに行かない
+                if claimed["pair"] in self.settings.pairs:
+                    reference_quote = self._quote_or_none(claimed["pair"])
                 self.watch.begin(mid, "trade", mission.timeout_sec)
                 try:
                     run_result = self.runner.run(mission)
@@ -572,7 +574,7 @@ class TradeLoop:
                     return None
                 quote = getattr(snapshot, "quote", None)
             else:
-                quote = self._quote_for_spread(intent.pair)
+                quote = self._quote_or_none(intent.pair)
             spread = self._shadow_spread(intent.pair, spec.pip_size, quote)
             payload_for_commit = intent_payload(
                 intent, reasoning_source="strategy")
@@ -744,11 +746,12 @@ class TradeLoop:
             return replace(intent, ref_price=price)
         return intent
 
-    def _quote_for_spread(self, pair: str):
-        """shadow の spread 用の quote。取れなければ None (assumed になる)。"""
+    def _quote_or_none(self, pair: str):
+        """quote を取る。取れなければ None。参照価格に使う側は成行を断り、
+        shadow の spread に使う側は assumed にする。"""
         try:
             return self.executor.quote_fn(pair)
-        except Exception:  # noqa: BLE001 — spread の取得失敗で採否を止めない
+        except Exception:  # noqa: BLE001 — 取得の失敗で Mission を止めない
             return None
 
     def _shadow_spread(self, pair: str, pip_size: float, quote):

@@ -94,3 +94,36 @@ def test_cron_collects_each_pair_before_runner_without_core_lock(tmp_path):
     loop.executor.quote_fn = quote
     runner.run = run
     assert loop.run_once("cron")["result"] == "hold"
+
+
+def test_cron_uses_the_quote_of_the_ordered_pair(tmp_path):
+    payload = {"action": "open", "pair": "USDJPY", "direction": "long",
+               "entry_type": "market", "horizon": "day",
+               "stop_loss": 147.0, "take_profit": 151.5}
+    conn, loop, _, _ = _loop(tmp_path, [MissionResult("completed", payload, [])])
+    loop.settings = loop.settings.model_copy(update={"pairs": ["EURUSD", "USDJPY"]})
+    other = replace(QUOTE, bid=1.1000, ask=1.1002)
+    loop.executor.quote_fn = lambda pair: QUOTE if pair == "USDJPY" else other
+    loop.run_once("cron")
+    row = conn.execute("SELECT payload_json FROM trade_intents").fetchone()
+    assert json.loads(row[0])["ref_price"] == QUOTE.ask
+
+
+@pytest.mark.parametrize("pairs,expected", [(["USDJPY"], ["USDJPY"]), (["EURUSD"], [])])
+def test_signal_collects_only_a_tradable_pair_without_core_lock(tmp_path, pairs, expected):
+    conn, loop, runner, _ = _loop(tmp_path, [MissionResult(
+        "completed", {"decision": "accept", "reject_code": None}, [])])
+    _add_signal(conn)
+    loop.settings = loop.settings.model_copy(update={"pairs": pairs})
+    calls, before_run = [], []
+    def quote(pair):
+        calls.append((pair, loop._core_lock._is_owned()))
+        return QUOTE
+    original = runner.run
+    def run(mission):
+        before_run.append(list(calls))
+        return original(mission)
+    loop.executor.quote_fn = quote
+    runner.run = run
+    loop.run_once("signal")
+    assert before_run == [[(pair, False) for pair in expected]]
