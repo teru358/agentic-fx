@@ -104,6 +104,21 @@ def _target(data: dict) -> _Lines:
     bad = _Lines(["対象: 読めません"], False)
     if type(target) is not dict or type(before) is not dict or type(after) is not dict:
         return bad
+    if kind == "news_source_add":
+        name, fetcher, host, final = (target.get(k) for k in ("name", "fetcher", "host", "final_host"))
+        def valid_host(value: object) -> bool:
+            return (type(value) is str and 0 < len(value) <= 253
+                    and all(c.isascii() and (c.isalnum() or c in ".-") for c in value))
+        if (type(name) is not str or not name or fetcher not in ("feed", "web")
+                or not valid_host(host) or not valid_host(final)
+                or before.get("exists") is not False or after.get("enabled") is not True):
+            return bad
+        lines = [f"対象: ニュース源 {render.cut_escaped(name, 100)}",
+                 f"取得方式: {fetcher}", f"host: {host}"]
+        if final != host:
+            lines.append(f"転送先 host: {final}")
+        lines.append("変更: なし → 有効")
+        return _Lines(lines, len(render.escape_discord(name)) <= 100)
     if kind == "strategy_stop":
         name, digest = target.get("name"), target.get("content_hash")
         if render.plugin_name_or_none(name) is None or type(digest) is not str:
@@ -132,6 +147,24 @@ def _target(data: dict) -> _Lines:
                        f"変更: {words[before['enabled']]} → {words[enabled]}"],
                       len(render.escape_discord(name)) <= 100)
     return bad
+
+
+def _checked(data: dict) -> _Lines:
+    if data.get("kind") != "news_source_add":
+        return _Lines([], True)
+    checked = data.get("checked")
+    if type(checked) is not dict:
+        return _Lines(["確認結果: 読めません"], False)
+    at = render._moment(checked.get("at"), zone_of(data))
+    latest = checked.get("latest")
+    latest_text = render._moment(latest, zone_of(data)) if latest is not None else "不明"
+    articles, with_body = checked.get("articles"), checked.get("with_body")
+    if ("latest" not in checked or at is None or latest_text is None
+            or type(articles) is not int or articles < 0
+            or type(with_body) is not int or not 0 <= with_body <= articles):
+        return _Lines(["確認結果: 読めません"], False)
+    return _Lines([f"確認時刻: {at}", f"記事: {articles} 件 (本文あり: {with_body} 件)",
+                   f"最新の記事: {latest_text}"], True)
 
 
 def _fixed(title: str, values: object) -> _Lines:
@@ -172,6 +205,10 @@ def _written(data: dict) -> _Lines:
     for item in values:
         label = item.get("label") if type(item) is dict else None
         text = item.get("text") if type(item) is dict else None
+        if data.get("kind") == "news_source_add" and type(label) is str and (
+                label == "url" or label.startswith("headline_")):
+            complete = False
+            continue
         if type(label) is not str or label not in _LABELS or type(text) is not str:
             lines.append("書いた文: 読めない項目があります")
             complete = False
@@ -202,6 +239,7 @@ def request_card(key: int, data: object) -> RequestCard:
     if data.get("state") != "waiting":
         head.append(f"状態: {state_word(data.get('state'))}")
     target = _target(data)
+    checked = _checked(data)
     effects = _fixed("影響", data.get("effects"))
     warnings = _fixed("警告", data.get("warnings"))
     unreadable = data.get("unreadable")
@@ -210,17 +248,19 @@ def request_card(key: int, data: object) -> RequestCard:
         missing = ["読めない項目: 分かりません"]
     elif unreadable:
         missing = ["読めない項目: " + "、".join(
-            _UNREADABLE.get(one, "その他") if type(one) is str else "その他"
+            ("URL はここに出しません。確認画面 (afx_confirm) で決めてください"
+             if data.get("kind") == "news_source_add" and one == "omitted_for_channel"
+             else _UNREADABLE.get(one, "その他")) if type(one) is str else "その他"
             for one in unreadable)]
     written = _written(data)
     expires = render._moment(data.get("expires_at"), zone_of(data))
     tail = [f"期限: {expires}" if expires is not None else "期限: 不明"]
-    complete = (target.complete and effects.complete and warnings.complete and written.complete
+    complete = (target.complete and checked.complete and effects.complete and warnings.complete and written.complete
                 and not missing)
-    top = [*head, *target.lines, *effects.lines, *warnings.lines, *missing]
+    top = [*head, *target.lines, *checked.lines, *effects.lines, *warnings.lines, *missing]
     if not complete:
         top.append(UNREADABLE_NOTE)
-    approve = "approve" in choices and complete
+    approve = "approve" in choices and complete and data.get("kind") != "news_source_add"
     body = "\n".join([*top, *written.lines, *tail])
     if len(body) > render.BODY_CHARS:
         approve = False
