@@ -741,8 +741,10 @@ class _DirectiveRequest:
 def _has_secret(text: str) -> bool:
     """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
     marker = redactor.REDACTED
+    # 句点の直後の英字 (「1h。PF」) は、句点が host の区切りに読まれて接続先に見える
+    spaced = text.replace("。", "。 ")
     return (safe_text(text) != text
-            or redactor.redact_strict(text).count(marker) > text.count(marker))
+            or redactor.redact_strict(spaced).count(marker) > text.count(marker))
 
 
 def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:

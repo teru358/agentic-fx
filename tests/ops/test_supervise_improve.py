@@ -291,6 +291,7 @@ def test_the_longest_deadline_is_accepted(env):
 @pytest.mark.parametrize("objective", [
     "USD/JPY の EMA(20) と RSI を 1h と 5m で試す。2026-10-25 まで PF を重視",
     "ＵＳＤＪＰＹの出来高（全角）を軸に、max_drawdown を見る",
+    "USDJPY 1h。PF>=1.0、最大DD 5.0% 以下",
 ])
 def test_ordinary_objectives_are_not_taken_for_secrets(env, objective):
     assert env.post({**_START, "objective": objective})["applied"]
