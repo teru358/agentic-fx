@@ -8,7 +8,8 @@ import pytest
 from agentic_fx.ops import keys, mcp_requests
 from agentic_fx.ops.client import ApiClient
 from agentic_fx.ops.contracts import Principal
-from agentic_fx.store import news_sources
+from agentic_fx.policy_projection import insert_policy
+from agentic_fx.store import backlog, news_sources
 from agentic_fx.store import supervise_requests as store
 
 from ._api import make_api
@@ -61,6 +62,18 @@ def test_a_policy_is_requested_and_approved_through_the_tools(live, ops_env):
     assert [p["text"] for p in config["untrusted_text"]["policies"]] == ["週末は持ち越さない"]
     again = _call(root, "afx_request", {"action": "list"})
     assert again["requests"][0]["state"] == "done"
+
+
+def test_config_redacts_what_is_stored(live, ops_env):
+    # API は秘密の形の文を受けないので、記録に直接入れる
+    secret = "password=" + "".join(["hunter2", "hunter2"])
+    news_sources.add(ops_env.conn, name=secret, fetcher="feed",
+                     url="https://example.invalid/a", added_by="user", now=ops_env.wall())
+    backlog.add(ops_env.conn, secret, "user", ops_env.wall())
+    insert_policy(ops_env.conn, secret, request_id="seed", now=ops_env.wall())
+    config = live.service.supervise_config(Principal.SUPERVISOR)
+    assert config["policies"] and config["backlog"] and config["news_sources"]
+    assert "hunter2" not in json.dumps(config)
 
 
 def test_a_news_source_is_listed_without_its_url_and_a_request_is_rejected(live, ops_env):

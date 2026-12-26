@@ -64,7 +64,6 @@ _NOT_RUN = {
     "payload_changed": "見せた後に内容が変わりました",
     "plugin_busy": "対象の plugin が別の操作中です",
     "invalid_state": "今の状態では実行できません",
-    "already_decided": "先に決定済みになりました",
     "unavailable": "daemon が停止中か混雑しています",
     "not_found": "依頼がありません",
 }
@@ -306,9 +305,14 @@ def send_decision(api: client.ApiClient, number: int, decision: str,
     if job is None:
         return None, UNKNOWN_RESULT
     result, code = job.get("result"), job.get("result_code")
+    if code == "already_decided":
+        # このときの result は、先に決めた側の結果
+        before = outcome_text(job.get("state"), result) if isinstance(result, dict) else None
+        tail = "" if before is None else f"。その結果: {before}"
+        return True, f"先に別の経路で決まっていて、今回の答えは使っていません{tail}"
     if isinstance(result, dict) and "outcome" in result:
         return True, outcome_text(job.get("state"), result)
-    if isinstance(code, str) and code in _NOT_RUN:
+    if job.get("state") == "failed" and isinstance(code, str) and code in _NOT_RUN:
         return True, f"依頼は実行していません: {_NOT_RUN[code]} ({code})"
     return None, UNKNOWN_RESULT
 

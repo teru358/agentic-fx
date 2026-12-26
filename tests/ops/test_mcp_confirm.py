@@ -215,6 +215,42 @@ def test_a_reevaluation_can_be_approved_and_says_rejection_stops_it(fx, ops_env)
     assert "前回" in text and "今回" in text
 
 
+@pytest.mark.parametrize("change, reason", [
+    (lambda d: d.update(reevaluation=None), mcp_confirm.BAD_REEVALUATION),
+    (lambda d: d.pop("warnings"), mcp_confirm.OLD_DAEMON),
+    (lambda d: d.update(quality_matches_omitted=1), mcp_confirm.SHORTENED)])
+def test_an_unreadable_reevaluation_offers_neither_approval_nor_rejection(
+        fx, ops_env, change, reason):
+    _with_comparison(fx, ops_env)
+    detail = _detail(ops_env, fx.approval_id)
+    change(detail)
+    question = _question(detail)
+    assert question.choices == ("まだ決めない",)
+    assert "承認と却下は選べません: " in question.screens[0] and reason in _text(question)
+    assert question.screens[-1].endswith("(承認と却下は選べません)")
+
+
+@pytest.mark.parametrize("word", [history_reasons.EVIDENCE_REFRESH_REQUIRED,
+                                  history_reasons.REPLAY_RULES_REFRESH_REQUIRED])
+def test_a_stale_but_fully_shown_reevaluation_can_still_be_rejected(fx, ops_env, word):
+    _with_comparison(fx, ops_env)
+    detail = _detail(ops_env, fx.approval_id)
+    detail["reason"] = word
+    # 狭い画面では長い理由の文で画面数の上限を超えるので、広い画面で見る
+    assert _question(detail, wide=True).choices == ("まだ決めない", "却下する")
+
+
+def test_a_rejection_that_was_not_offered_sends_nothing(fx, ops_env, session, monkeypatch):
+    _with_comparison(fx, ops_env)
+    detail = _detail(ops_env, fx.approval_id)
+    detail["reevaluation"] = None
+    fake = FakeDaemon(detail).install(monkeypatch)
+    harness = session()
+    harness.call(fx.approval_id)
+    result = harness.decide("却下する")
+    assert result["sent"] is False and fake.posts == []
+
+
 def test_an_indicator_can_be_approved_without_trading_results(ops_env):
     question = _question(_detail(ops_env, ops_env.make_plugin_approval()))
     assert _offers(question) and "成績: 対象外" in _text(question)

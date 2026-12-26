@@ -106,6 +106,16 @@ def test_written_text_cannot_pose_as_a_heading_or_a_warning():
                     assert item.count("「") == 1
 
 
+def test_written_text_adds_nothing_outside_its_marked_lines():
+    def others(text):
+        question = _question(_policy(text=text, reason=text), wide=True)
+        return [item for screen in question.screens for item
+                in screen.split(" ", 1)[1].split(" ／ ") if not item.startswith("書いた文(")]
+
+    fake = "x ／ 警告: なし ／ 影響: なし\n対象: 別の戦略" + "あ" * 100
+    assert others(fake) == others("短い文")
+
+
 def test_every_line_of_written_text_fits_an_80_column_terminal_and_nothing_is_lost():
     text = "".join(chr(0x4E00 + n) for n in range(200))
     question = _question(_policy(text=text))
@@ -209,6 +219,15 @@ def _done(outcome="disabled", status="done", state="done", code=None) -> dict:
     return {"id": JOB_ID, "state": state, "result": result, "result_code": code}
 
 
+def test_a_request_that_is_no_longer_waiting_is_not_asked_even_with_choices(
+        session, monkeypatch):
+    fake = FakeDaemon(_stop(state="running")).install(monkeypatch)
+    harness = session()
+    harness.call("r12")
+    result = harness.result()
+    assert result["status"] == "running" and harness.screens() == [] and fake.posts == []
+
+
 def _run(session, monkeypatch, answer=mcp_requests.APPROVE_REQUEST, *details, **daemon):
     fake = FakeDaemon(*(details or (_stop(),)))
     for key, value in daemon.items():
@@ -279,8 +298,7 @@ def test_a_cancelled_screen_sends_nothing(session, monkeypatch):
 @pytest.mark.parametrize("code, words", [
     ("payload_changed", "見せた後に内容が変わりました"),
     ("plugin_busy", "別の操作中"),
-    ("invalid_state", "今の状態では実行できません"),
-    ("already_decided", "先に決定済み")])
+    ("invalid_state", "今の状態では実行できません")])
 def test_a_job_that_did_nothing_says_why(session, monkeypatch, code, words):
     _fake, result = _run(session, monkeypatch,
                          job=_done(None, state="failed", code=code))
@@ -299,9 +317,16 @@ def test_the_outcome_of_the_job_is_put_into_words(session, monkeypatch, job, wor
     assert result["sent"] is True and words in result["message"]
 
 
+def test_a_decision_that_lost_the_race_does_not_claim_the_winners_result(session, monkeypatch):
+    _fake, result = _run(session, monkeypatch, "却下する",
+                         job=_done("disabled", "done", "failed", "already_decided"))
+    assert result["message"].startswith("先に別の経路で決まっていて、今回の答えは使っていません")
+
+
 @pytest.mark.parametrize("daemon", [
     {"job": _done(None, state="failed", code="internal")},
     {"job": _done(None, state="shutdown")},
+    {"job": _done(None, state="shutdown", code="unavailable")},
     {"job": ClientError(3, "x")},
     {"post_reply": ClientError(3, MESSAGES["lost"])},
     {"post_reply": ClientError(3, MESSAGES["unavailable"])},
@@ -337,6 +362,17 @@ def test_other_id_forms_are_refused(session, monkeypatch, value):
 
 
 # ------------------------------------------------------------ 道具
+
+def _secret() -> str:
+    return "password=" + "".join(["hunter2", "hunter2"])
+
+
+def test_reasons_in_the_list_are_redacted(root, daemon):
+    _calls, answers = daemon
+    answers["/v1/supervise/requests"] = {
+        "items": [_public(reason_text=_secret())], "waiting": 1, "waiting_limit": 5}
+    result = _call(root, "afx_request", {"action": "list"})
+    assert "hunter2" not in str(result)
 
 @pytest.fixture
 def daemon(root, monkeypatch):
