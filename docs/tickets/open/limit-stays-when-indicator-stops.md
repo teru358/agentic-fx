@@ -1,7 +1,7 @@
 ---
 id: limit-stays-when-indicator-stops
 title: 指標の停止に連動して止まった戦略の指値が残る
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 不具合
 opened: 2026-12-25
@@ -10,7 +10,7 @@ related: []
 ---
 # [limit-stays-when-indicator-stops] 指標の停止に連動して止まった戦略の指値が残る
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: []
 ## 経緯
 
 - 2026-12-25: 起票。
+- 2026-12-26: 状態: 実装中 — 設計は 2026-12-25-supervision-and-requests-design.md 3.3、利用者が了承 (2026-12-26)
