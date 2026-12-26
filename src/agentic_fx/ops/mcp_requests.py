@@ -62,6 +62,9 @@ _HEADLINE_LABELS = ("headline_1", "headline_2", "headline_3")
 _NEWS_FETCHERS = ("feed", "web")
 _MAX_URL_CHARS = 2048
 UNSHOWABLE_HEADLINE = "表示できない見出し"
+# 名前と host は形を確かめてそのまま見せる (伏せ字を通すと、どこから取るのかが消える)
+_SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+_HOST_NAME = re.compile(r"[A-Za-z0-9._-]{1,253}")
 _OUTCOME_WORDS = {
     "applied": "反映しました",
     "applied_file_pending": "変更しましたが、方針の file にはまだ反映できていません。"
@@ -217,7 +220,8 @@ def _new_source_lines(detail: dict, target: dict, before: dict, after: dict
     name, fetcher, host, final = (target.get(k) for k in ("name", "fetcher", "host",
                                                           "final_host"))
     checked = detail.get("checked")
-    if not (all(isinstance(v, str) and v and not _oversize(v) for v in (name, host, final))
+    if not (isinstance(name, str) and _SOURCE_NAME.fullmatch(name)
+            and all(isinstance(v, str) and _HOST_NAME.fullmatch(v) for v in (host, final))
             and fetcher in _NEWS_FETCHERS and before.get("exists") is False
             and after.get("enabled") is True and isinstance(checked, dict)):
         return None
@@ -232,9 +236,9 @@ def _new_source_lines(detail: dict, target: dict, before: dict, after: dict
             return "不明"
         return client._when(value, client._tz_of(detail))
 
-    lines = [f"対象: ニュース源「{_plain(name)}」(取得方式 {fetcher})"]
+    lines = [f"対象: ニュース源「{name}」(取得方式 {fetcher})"]
     if final != host:
-        lines.append(f"転送先の host: {_plain(final)}")
+        lines.append(f"転送先の host: {final}")
     return lines + [
         "変更前: なし → 変更後: 有効",
         f"afx が確かめた時刻: {when(checked.get('at'))}",

@@ -253,8 +253,6 @@ def test_a_thread_that_cannot_start_frees_the_slot(env, fetch, monkeypatch):
     monkeypatch.setattr(env.service, "_start_thread", fail)
     with pytest.raises(RuntimeError):
         _ask(env)
-    monkeypatch.undo()
-    _news_fake.install(monkeypatch)
     assert not env.service.jobs.has_active("request_create")
     assert [c["state"] for c in _checks(env)] == ["interrupted"]
 

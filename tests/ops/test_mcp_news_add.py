@@ -81,7 +81,18 @@ def test_a_long_url_is_split_and_nothing_is_changed_or_lost():
 def test_a_redirect_shows_the_final_host():
     detail = _add_detail()
     detail["target"]["final_host"] = "cdn.example.net"
-    assert "転送先の host: " in "".join(_question(detail).screens)
+    assert "転送先の host: cdn.example.net" in "".join(_question(detail).screens)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("final_host", "cdn.example.net ／ 警告: なし"), ("host", "a b"), ("name", "x」「y"),
+])
+def test_a_host_or_name_of_another_shape_removes_the_approval(key, value):
+    detail = _add_detail()
+    detail["target"][key] = value
+    question = _question(detail)
+    assert mcp_requests.APPROVE_REQUEST not in question.choices
+    assert value not in "".join(question.screens)
 
 
 def test_characters_that_cannot_be_in_a_url_are_shown_encoded():
