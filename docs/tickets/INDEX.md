@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 67 件。完了分は closed/。
+未完了: 68 件。完了分は closed/。
 
 ## 実装中 (3)
 
@@ -46,7 +46,7 @@
 |---|---|---|---|
 | [news-source-add-request](open/news-source-add-request.md) | 高 | 2026-12-26 | ニュース源の追加を頼んだその場で承認まで進める |
 
-## 設計待ち (60)
+## 設計待ち (61)
 
 ### 不具合 (24)
 
@@ -77,13 +77,14 @@
 | [graceful-stop-waits-mission](open/graceful-stop-waits-mission.md) | 低 |  | graceful stop が走行中 improve mission の timeout (最大 60 分) を待つ … |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (18)
+### 機能 (19)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [backtest-history-snapshot-reproducibility](open/backtest-history-snapshot-reproducibility.md) | 高 | 2026-11-14 | 履歴が変わった後も同じ入力で backtest を再現できるようにする |
 | [backtest-dedup-cache](open/backtest-dedup-cache.md) | 中 | 2026-09-08 | 同一 (候補, config) の backtest 再実行で予算を消費しない (run6: 6 枠中 3 枠がビット… |
 | [improve-runner-choice](open/improve-runner-choice.md) | 中 | 2026-11-08 | 改善の実行ごとに backend / model の候補を選べるようにする |
+| [trade-decision-structured-reasons](open/trade-decision-structured-reasons.md) | 中 | 2026-12-26 | 取引判断の記録に否定条件・失敗の見込み・見送りの種類を足す |
 | [pine-script-to-plugin](open/pine-script-to-plugin.md) | 低 | 2026-09-12 | Pine script を plugin に変換する手段が無い |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
 | [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 凍結: 判断足と無関係な足を根拠にした OPEN を gate が弾かない |

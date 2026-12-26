@@ -17,7 +17,7 @@
 | 7 | 未着手 | 段 C: 設定の反映 | `rd-x-config-reload` `graceful-stop-waits-mission` |
 | 8 | 未着手 | 横断の確認と、長く動かすための不具合 | `news-collection-holds-core-lock` `cross-cutting-invariant-review` `activity-log-grows-without-rotation` `stop-consumes-retry-counts` |
 | 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` |
-| 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` |
+| 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計) | |
 
@@ -36,3 +36,4 @@
 | 2026-12-24 | 作成。了承された 10 段の間に、長く動かすための不具合 (8 の後半)・評価の正しさ (9)・隔離 (12) と、段に入れない 4 行を足した | 凍結を除く全チケットと突き合わせると、どの段にも無いものがあった |
 | 2026-12-25 | 実 spread は記録の段を省き、検査に使う設計を先に進める | 既に保存している気配で頻度が分かり、利用者が了承した |
 | 2026-12-26 | 順 6 に、頼んだその場で承認まで進める流れとニュース源の追加を足した | 利用者の方針変更 |
+| 2026-12-26 | 順 10 の末尾に、取引判断の記録に項目を足すチケットを足した | 公開の指標の分析から起票し、利用者が了承した |
