@@ -62,6 +62,10 @@ def _preserved_outcome(conn: sqlite3.Connection, key: str) -> dict:
     return {k: data[k] for k in _OUTCOME_FIELDS if k in data}
 
 
+#: 同じ試行と見なす、記録した時刻と取得を始めた時刻の差
+_SAME_ATTEMPT = timedelta(minutes=1)
+
+
 def _write(conn: sqlite3.Connection, key: str, attempted_at: datetime,
            retry_after: timedelta, *, now: datetime,
            outcome: dict | None = None) -> None:
@@ -85,10 +89,18 @@ def record_attempt(conn: sqlite3.Connection, key: str, now: datetime) -> None:
 
 
 def record_retry_after(conn: sqlite3.Connection, key: str, now: datetime,
-                       retry_after: timedelta) -> None:
-    """先方が待つよう求めた時間を、直前の試行に紐づけて残す。"""
+                       retry_after: timedelta, *,
+                       started_at: datetime | None = None) -> None:
+    """先方が待つよう求めた時間を、直前の試行に紐づけて残す。
+
+    `started_at` はこの結果になった取得を始めた時刻。試行の記録に失敗して前の試行が
+    残っていれば、それに紐づけると待ちが過去の時刻で終わるので、この時刻に直す。
+    """
     loaded = load(conn, key)
     attempted = loaded[0] if loaded is not None else now
+    # 記録した試行の時刻は tick の時刻で、取得を始めた時刻より少し前になる
+    if started_at is not None and _utc(started_at) - attempted > _SAME_ATTEMPT:
+        attempted = started_at
     _write(conn, key, attempted, min(retry_after, MAX_RETRY_AFTER), now=now)
 
 

@@ -282,7 +282,7 @@ class NewsCollector:
             return
         try:
             self._write(conn, lambda c: fetch_attempts.record_retry_after(
-                c, key, now, failure.retry_after))
+                c, key, now, failure.retry_after, started_at=now))
         except Exception as exc:  # noqa: BLE001 — 失敗の記録で失敗を増やさない
             _log.warning("news retry-after record failed (%s)", type(exc).__name__)
 

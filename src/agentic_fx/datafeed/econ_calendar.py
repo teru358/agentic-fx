@@ -222,7 +222,7 @@ class EconCalendar:
         if isinstance(outcome.error, FetchCancelled):
             return 0
         if outcome.error is not None:
-            return self._record_failure("fetch", outcome.error)
+            return self._record_failure("fetch", outcome.error, started_at=outcome.started_at)
         now = self._now()
         elapsed = (now - outcome.started_at).total_seconds()
         mono_now = self._monotonic()
@@ -339,10 +339,11 @@ class EconCalendar:
             self.conn, targets=targets, scope_event_ids=None, now=now,
             begin=self.begin)
 
-    def _record_failure(self, stage: str, e: BaseException) -> int:
+    def _record_failure(self, stage: str, e: BaseException, *,
+                        started_at: datetime | None = None) -> int:
         text = safe_error_text(e)
         _log.warning("econ calendar %s failed: %s", stage, text)
-        self._remember_retry_after(e)
+        self._remember_retry_after(e, started_at)
         self.activity.write(Category.NEWS, "econ_refresh_failed",
                             f"{stage}: {text}")
         self._record_outcome(ok=False)
@@ -367,7 +368,8 @@ class EconCalendar:
                 "(cannot safely assume UTC)")
         return value.astimezone(timezone.utc)
 
-    def _remember_retry_after(self, e: BaseException) -> None:
+    def _remember_retry_after(self, e: BaseException,
+                              started_at: datetime | None) -> None:
         """429 等の Retry-After を残し、scheduler が次の取得時刻に反映する。"""
         try:
             now = self.clock.now()
@@ -375,7 +377,7 @@ class EconCalendar:
             wait = None if seconds is None else timedelta(seconds=seconds)
             if wait is not None:
                 fetch_attempts.record_retry_after(
-                    self.conn, fetch_attempts.ECON_KEY, now, wait)
+                    self.conn, fetch_attempts.ECON_KEY, now, wait, started_at=started_at)
         except Exception as exc:  # noqa: BLE001 — 失敗の記録で失敗を増やさない
             _log.warning("econ retry-after record failed: %s",
                          safe_error_text(exc))

@@ -35,6 +35,17 @@ def test_retry_after_longer_than_interval_pushes_anchor(conn):
     assert anchor + HOUR == NOW + timedelta(hours=3)
 
 
+@pytest.mark.parametrize("late,attempt", [
+    (timedelta(0), NOW), (timedelta(seconds=1), NOW), (timedelta(days=1), NOW + timedelta(days=1))])
+def test_retry_after_belongs_to_the_fetch_that_was_told_to_wait(conn, late, attempt):
+    """試行の記録に失敗していても、待ちは今回の取得を始めた時刻から数える。"""
+    fa.record_attempt(conn, fa.ECON_KEY, NOW)
+    started = NOW + late
+    fa.record_retry_after(conn, fa.ECON_KEY, started + timedelta(minutes=2),
+                          timedelta(hours=9), started_at=started)
+    assert fa.load(conn, fa.ECON_KEY) == (attempt, timedelta(hours=9))
+
+
 def test_retry_after_is_capped(conn):
     fa.record_attempt(conn, fa.ECON_KEY, NOW)
     fa.record_retry_after(conn, fa.ECON_KEY, NOW, timedelta(days=400))
