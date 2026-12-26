@@ -212,6 +212,13 @@ def register(conn: sqlite3.Connection, plugins_root: Path | None, request: NewRe
         snapshot=snapshot, body=body, reason_text=request.reason, now=now, **columns)
 
 
+def emit_state(conn: sqlite3.Connection, events, request_id: int) -> None:
+    """依頼の今の状態を知らせる。commit の後に呼ぶ。"""
+    row = store.get(conn, request_id)
+    events.emit_best_effort("request_state_changed", f"request:{request_id}", {
+        "kind": row["kind"], "state": row["state"], "origin": row["origin"]})
+
+
 def public(row: sqlite3.Row) -> dict:
     keys = ("id", "kind", "state", "origin", "created_at", "expires_at", "decided_at",
             "decided_via", "finished_at", "outcome", "reason_text")

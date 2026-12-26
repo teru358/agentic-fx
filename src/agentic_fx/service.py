@@ -81,7 +81,7 @@ from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.ops.events import EventStore
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
-from agentic_fx import weekly_review, weekly_review_report
+from agentic_fx import weekly_review, weekly_review_report, weekly_review_stops
 from agentic_fx.loops import econ_signal_report, reflection_cycle
 from agentic_fx.loops.mission_watch import MissionWatch
 from agentic_fx.loops.reflection_cycle import ReflectionCycle
@@ -2111,6 +2111,11 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               / weekly_review_report.REPORT_DIR_NAME)
         weekly_tick = WeeklyReviewTick(
             open_conn=lambda: connect(root / "data" / "agentic.db"),
+            propose=lambda conn: weekly_review_stops.propose_stops(
+                conn, plugins_root=plugins_dir,
+                read_inputs=lambda c: read_model_inputs.collect_inputs(
+                    plugins_dir, c, raise_retryable=True),
+                clock=clock.now, write_scope=writer_admission.deferred_write),
             finalize=lambda conn, label, close_at, now: weekly_review.finalize_week(
                 conn, conn, label, close_at, now=now,
                 read_inputs=lambda c: read_model_inputs.collect_inputs(

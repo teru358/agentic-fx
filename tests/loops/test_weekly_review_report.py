@@ -249,3 +249,27 @@ def test_uncertain_orders_in_the_week_are_listed_and_an_empty_week_has_no_sectio
     assert f"#{oid} USDJPY" in text and b.ts.isoformat() in text and "損切り" in text
     assert f"#{other} GBPJPY" in text and at.isoformat() in text and "期限の決済価格" in text
     assert "利確" not in text
+
+
+def test_the_unused_indicators_are_summed_up_in_one_line(conn):
+    items = [inv(f"ind{i}") for i in range(7)]
+    items += [inv("by_hand", origin="human", proposable=False, not_proposable="human_origin"),
+              inv("unsure", state="indeterminate")]
+    store.commit_week(conn, week(), [], items)
+    text = rep.render_report(conn, "2027-01-29")
+    assert "使われていない指標 7 本: ind0、ind1、ind2、ind3、ind4、ほか 2 本\n" in text
+
+
+def test_the_line_names_all_of_a_few_and_is_left_out_when_there_are_none(conn):
+    assert rep.unused_indicator_line([{"name": "a", "state": "unused", "proposable": 1},
+                                      {"name": "b", "state": "unused", "proposable": 1}]) == (
+        "使われていない指標 2 本: a、b")
+    assert rep.unused_indicator_line([{"name": "a", "state": "indeterminate",
+                                       "proposable": 1}]) is None
+
+
+def test_an_indeterminate_inventory_has_no_summary_line(conn):
+    store.commit_week(conn, week(evaluation="degraded", degraded={"inventory_unavailable": 1},
+                                 inventory_state="indeterminate",
+                                 inventory_reason="scan_failed"), [], [inv("ind0")])
+    assert "使われていない指標" not in rep.render_report(conn, "2027-01-29")

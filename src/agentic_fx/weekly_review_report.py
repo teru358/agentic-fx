@@ -24,7 +24,7 @@ _STATUS = {"completed": "完了", "aborted": "打切り"}
 _EVALUATION = {"normal": "正常", "degraded": "劣化", "unevaluated": "未評価"}
 _SIGN = {"indeterminate": "判定不能", "insufficient": "標本不足", "stop_candidate": "停止候補",
          "near_zero": "ゼロ近傍"}
-_REASON = {
+REASON_WORDS = {
     "no_recent_decisions": "直近 2 週に採否のある signal がない",
     "overdue_unterminated": "評価時刻が期限を超えた未終端がある",
     "deadline_unknown": "期限を読めない未終端がある",
@@ -64,7 +64,7 @@ def _strategy_lines(row: dict) -> list[str]:
                  + (f" (符号: {_SIGN.get(row['sign'], '床超え候補')})"
                     if row["sign"] in ("near_zero", "above_floor") and row["reasons"] else ""))
     for reason in row["reasons"]:
-        lines.append(f"  - 要確認の理由: {_REASON.get(reason, reason)}")
+        lines.append(f"  - 要確認の理由: {REASON_WORDS.get(reason, reason)}")
     lines += [
         f"- 世代: 開始 {row['generation_started_at']} / 最初の採否 {row['first_decided_at']}",
         f"- 全採否: {econ._forward_values(series['all'])}",
@@ -104,6 +104,21 @@ def _strategy_lines(row: dict) -> list[str]:
     return lines
 
 
+_UNUSED_NAMES_SHOWN = 5
+
+
+def unused_indicator_line(items: list[dict]) -> str | None:
+    """使われていない指標の件数と名前の 1 行。停止を提案できないもの (人間由来・出所不明) と
+    判定不能は数えない。無ければ None。"""
+    names = [_name(item["name"]) for item in items
+             if item["state"] == "unused" and item["proposable"]]
+    if not names:
+        return None
+    rest = len(names) - _UNUSED_NAMES_SHOWN
+    return (f"使われていない指標 {len(names)} 本: {'、'.join(names[:_UNUSED_NAMES_SHOWN])}"
+            + (f"、ほか {rest} 本" if rest > 0 else ""))
+
+
 def _inventory_lines(week: dict, items: list[dict]) -> list[str]:
     lines = ["", "## 未使用の指標 (棚卸し)"]
     if week["inventory_state"] != store.INVENTORY_NORMAL:
@@ -114,6 +129,9 @@ def _inventory_lines(week: dict, items: list[dict]) -> list[str]:
     if not items:
         lines.append("なし")
         return lines
+    summary = unused_indicator_line(items)
+    if summary is not None and week["inventory_state"] == store.INVENTORY_NORMAL:
+        lines.append(summary)
     for item in items:
         mark = []
         if item["state"] == "indeterminate":

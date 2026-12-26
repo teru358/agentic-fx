@@ -2452,9 +2452,7 @@ class OpsService:
     # ------------------------------------------------------- 依頼
 
     def _emit_request(self, conn, events: EventStore, request_id: int) -> None:
-        row = supervise_requests.get(conn, request_id)
-        events.emit_best_effort("request_state_changed", f"request:{request_id}", {
-            "kind": row["kind"], "state": row["state"], "origin": row["origin"]})
+        change_requests.emit_state(conn, events, request_id)
 
     def _expire_requests(self, conn, events: EventStore) -> None:
         now = _aware(self._wall_clock())
