@@ -622,3 +622,113 @@ def test_version_and_archive_both_survive_a_revoke_and_the_next_sweep(env):
     row = conn.execute(
         "SELECT archive_path FROM candidate_archives WHERE mission_id=4").fetchone()
     assert row["archive_path"] == f"plugins/_archive/4/{artifact}"
+
+
+# ---------------------------------------------------------------------------
+# symlink の先は消さない
+# ---------------------------------------------------------------------------
+
+
+def _outside_tree(root: Path, *parts: str) -> Path:
+    """`root/parts...` に読み取り専用の file を置く。"""
+    leaf = root.joinpath(*parts)
+    leaf.mkdir(parents=True)
+    victim = leaf / "keep.txt"
+    victim.write_text("keep")
+    victim.chmod(0o400)
+    return victim
+
+
+def _assert_untouched(victim: Path):
+    assert victim.exists()
+    assert victim.stat().st_mode & 0o777 == 0o400
+
+
+@pytest.mark.parametrize("level,entry", [
+    ("versions", "v1"), ("versions", "v1.tmp-1"),
+    ("name", "v1"), ("name", "v1.tmp-1"),
+    ("version", "v1"), ("version", "v1.tmp-1"),
+])
+def test_sweep_orphans_versions_symlink_is_left_alone_and_reported(
+        env, level, entry):
+    tmp_path, plugins_dir, conn = env
+    versions = plugins_dir / ".versions"
+    outside = tmp_path / "outside"
+    if level == "versions":
+        victim = _outside_tree(outside, "alpha", entry)
+        link, target = versions, outside
+    elif level == "name":
+        victim = _outside_tree(outside, entry)
+        link, target = versions / "alpha", outside
+    else:
+        victim = _outside_tree(outside)
+        link, target = versions / "alpha" / entry, outside
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+    other = None
+    if level != "versions":
+        other = versions / "beta" / "orphan"
+        other.mkdir(parents=True)
+    activity = ActivityLog(tmp_path / "activity.log")
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                         activity=activity)
+
+    _assert_untouched(victim)
+    assert link.is_symlink()
+    assert other is None or not other.exists()
+    lines = [ln for ln in (tmp_path / "activity.log").read_text().splitlines()
+             if "sweep_orphan_version_failed" in ln]
+    assert len(lines) == 1 and str(link) in lines[0]
+
+
+def test_sweep_orphans_version_symlink_without_activity_is_left_alone(env):
+    tmp_path, plugins_dir, conn = env
+    victim = _outside_tree(tmp_path / "outside", "v1")
+    (plugins_dir / ".versions").mkdir()
+    (plugins_dir / ".versions" / "alpha").symlink_to(tmp_path / "outside")
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
+
+    _assert_untouched(victim)
+
+
+def test_sweep_orphans_does_not_chmod_through_file_symlink_in_version(env):
+    tmp_path, plugins_dir, conn = env
+    victim = _outside_tree(tmp_path / "outside")
+    version = plugins_dir / ".versions" / "alpha" / "v1"
+    version.mkdir(parents=True)
+    (version / "link.py").symlink_to(victim)
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
+
+    assert not version.exists()
+    _assert_untouched(victim)
+
+
+@pytest.mark.parametrize("dirname,parts,event", [
+    ("_staging", ("1", "cand"), "sweep_orphan_staging_failed"),
+    ("_archive", ("1", ".tmp-a-1"), "sweep_archive_tmp_failed"),
+    (".locks", (), "sweep_locks_failed"),
+])
+def test_sweep_orphans_symlinked_work_dir_is_left_alone_and_reported(
+        env, dirname, parts, event):
+    tmp_path, plugins_dir, conn = env
+    outside = tmp_path / "outside"
+    victim = _outside_tree(outside, *parts)
+    if dirname == ".locks":
+        victim = victim.rename(outside / "other.lock")
+        # 読み取り専用だと lock を開けず、削除の手前で止まってしまう
+        victim.chmod(0o600)
+    (plugins_dir / dirname).symlink_to(outside, target_is_directory=True)
+    activity = ActivityLog(tmp_path / "activity.log")
+
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                         activity=activity)
+
+    assert victim.exists()
+    if dirname != ".locks":
+        _assert_untouched(victim)
+    lines = [ln for ln in (tmp_path / "activity.log").read_text().splitlines()
+             if event in ln]
+    assert len(lines) == 1

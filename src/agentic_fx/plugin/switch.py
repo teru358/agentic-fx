@@ -562,6 +562,34 @@ def report_archive_usage(plugins_root: Path, *, now: datetime,
     return usage
 
 
+def _report_symlink_skip(activity: "ActivityLog | None", event: str,
+                         path: Path) -> None:
+    if activity is not None:
+        activity.write(Category.APPROVAL, event, f"path={path} error=symlink")
+
+
+def _version_entries(versions_root: Path, activity: "ActivityLog | None"):
+    """`.versions/<name>/<版>` を列挙する。途中のどれかが symlink なら、
+    リンク先を消さないように入らず、報告だけする。"""
+    if versions_root.is_symlink():
+        _report_symlink_skip(
+            activity, "sweep_orphan_version_failed", versions_root)
+        return
+    if not versions_root.is_dir():
+        return
+    for name_dir in versions_root.iterdir():
+        if name_dir.is_symlink():
+            _report_symlink_skip(
+                activity, "sweep_orphan_version_failed", name_dir)
+            continue
+        for entry in name_dir.iterdir():
+            if entry.is_symlink():
+                _report_symlink_skip(
+                    activity, "sweep_orphan_version_failed", entry)
+                continue
+            yield entry
+
+
 # precheck 2026-08-22 wave2: T11-B2
 def _sweep_orphans_locked(
         conn: sqlite3.Connection, *, plugins_root: Path, now: datetime,
@@ -583,7 +611,9 @@ def _sweep_orphans_locked(
 
     # ① 孤児 staging (対応する pending approval_request の候補パスが無いもの)
     staging_root = plugins_root / "_staging"
-    if staging_root.is_dir():
+    if staging_root.is_symlink():
+        _report_symlink_skip(activity, "sweep_orphan_staging_failed", staging_root)
+    elif staging_root.is_dir():
         referenced = {
             json.loads(r["payload_json"]).get("candidate_path")
             for r in conn.execute(
@@ -637,35 +667,25 @@ def _sweep_orphans_locked(
                                 f"path={candidate} error={safe_error_text(exc)}")
 
     # ② tmp-* の削除 (どの版にも成長していない残骸)
-    versions_root = plugins_root / ".versions"
-    if versions_root.is_dir():
-        for name_dir in versions_root.iterdir():
-            for tmp in name_dir.glob("*.tmp-*"):
-                shutil.rmtree(tmp, ignore_errors=True)
-
-        # ③ gc_roots に含まれない版ディレクトリの削除
-        for name_dir in versions_root.iterdir():
-            for version_dir in name_dir.iterdir():
-                if ".tmp-" in version_dir.name:  # M-10: 部分一致 (② が既に消しているが、②③の順序が入れ替わっても安全にする)
-                    continue
-                if version_dir.resolve() not in roots:
-                    # 版ストアは不変 (0500/0400、version_store.create_version_dir)
-                    # のため、削除前に書き込み可能へ chmod し直す必要がある
-                    # (プラン骨子の素の `shutil.rmtree(..., ignore_errors=True)`
-                    # のままだと権限不足で silently 残ってしまう — 実測で
-                    # 判明した逸脱、11f 実装時に追加)。
-                    # 検収 m10 付随: 1 個の削除不能な孤児版で ⑤ (dangling
-                    # symlink 検出) 以降が止まらないよう per-entry で隔離する。
-                    try:
-                        for f in version_dir.iterdir():
-                            f.chmod(0o600)
-                        version_dir.chmod(0o700)
-                        shutil.rmtree(version_dir, ignore_errors=True)
-                    except OSError as exc:
-                        if activity is not None:
-                            activity.write(
-                                Category.APPROVAL, "sweep_orphan_version_failed",
-                                f"path={version_dir} error={safe_error_text(exc)}")
+    # ③ gc_roots に含まれない版ディレクトリの削除
+    for version_dir in _version_entries(plugins_root / ".versions", activity):
+        if ".tmp-" in version_dir.name:
+            shutil.rmtree(version_dir, ignore_errors=True)
+            continue
+        if version_dir.resolve() not in roots:
+            # 版ストアは読み取り専用なので、書込可能に戻してから消す。
+            # 1 件の失敗で後続の掃除を止めない。
+            try:
+                for f in version_dir.iterdir():
+                    if not f.is_symlink():
+                        f.chmod(0o600)
+                version_dir.chmod(0o700)
+                shutil.rmtree(version_dir, ignore_errors=True)
+            except OSError as exc:
+                if activity is not None:
+                    activity.write(
+                        Category.APPROVAL, "sweep_orphan_version_failed",
+                        f"path={version_dir} error={safe_error_text(exc)}")
 
     # ④ temp link の残骸削除 (gc_roots の temp_path は除く)
     for entry in plugins_root.glob(".*.link-*"):
@@ -695,7 +715,9 @@ def _sweep_orphans_locked(
     # archive GC ⑥ (T4 §1 L4、docstring 参照): startup 限定 tmp 回収。
     # publish されなかった `.tmp-*` を無条件に chmod → rmtree する。
     archive_root = plugins_root / "_archive"
-    if archive_root.is_dir():
+    if archive_root.is_symlink():
+        _report_symlink_skip(activity, "sweep_archive_tmp_failed", archive_root)
+    elif archive_root.is_dir():
         for mission_dir in archive_root.iterdir():
             if mission_dir.is_symlink() or not mission_dir.is_dir():
                 continue
@@ -790,7 +812,9 @@ def _sweep_orphans_locked(
     # decide (approve/reject/bless) 完了直後 unlink 案 (裁定候補 1) の
     # ような flock+unlink の TOCTOU 穴が構造的に無い。
     locks_dir = plugins_root / ".locks"
-    if locks_dir.is_dir():
+    if locks_dir.is_symlink():
+        _report_symlink_skip(activity, "sweep_locks_failed", locks_dir)
+    elif locks_dir.is_dir():
         # 検収是正 C2 (2026-09-12): 旧実装は集合内包表記で全行を一括
         # `json.loads` していたため、1 行でも payload_json が壊れている
         # (不正 JSON・非 dict) と例外がそのまま送出され、sweep_orphans
