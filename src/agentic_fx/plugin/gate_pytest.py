@@ -506,8 +506,9 @@ def run_gate_pytest(plugin_dir: Path, *, settings: "Settings",
     try:
         run = _run_worker(plugin_dir, settings=settings, worker_dir=worker_dir)
     except GateEnvironmentError:
-        # 候補の file が消えても子は隔離に失敗する。それは環境の失敗ではない
-        if _readable_hashes(plugin_dir) == before:
+        # 改善中は agent が試験の間に候補を消せて、そのときも子は隔離に失敗する。
+        # それは環境の失敗ではない。親の gate では環境の失敗を優先する
+        if worker_dir is None or _readable_hashes(plugin_dir) == before:
             raise
         return _changed_result(None, time.monotonic() - started)
     duration = time.monotonic() - started

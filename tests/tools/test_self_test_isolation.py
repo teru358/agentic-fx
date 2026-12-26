@@ -56,6 +56,8 @@ def spy(*a, **k):
 gate_pytest.tempfile.TemporaryDirectory = spy
 if p["skip_sample"]:
     gate_pytest._sample_passed = True
+if p["slow_sample"]:
+    gate_pytest._SAMPLE_TEST = "import time\\n\\ndef test_x():\\n    time.sleep(90)\\n"
 
 registry, counters = mw._build_improve_registry(
     settings=settings, workdir=Path.cwd(), staging_dir=Path(p["staging"]),
@@ -90,10 +92,11 @@ class _Layout:
         (d / "config.yaml").write_text("kind: indicator\n")
         (d / "test_plugin.py").write_text(textwrap.dedent(test_py))
 
-    def start(self, names, *, skip_sample=False, **plugin) -> subprocess.Popen:
+    def start(self, names, *, skip_sample=False, slow_sample=False, **plugin) -> subprocess.Popen:
         params = {
             "backend": self.backend, "mission": _MISSION, "staging": str(self.staging),
             "source": str(self.source), "names": names, "skip_sample": skip_sample,
+            "slow_sample": slow_sample,
             "settings": str(_REPO_ROOT / "config" / "settings.yaml.example"),
             "plugin": plugin, **self.bins}
         env = {"PATH": "/usr/bin:/bin",
@@ -217,9 +220,11 @@ def _alive(pid: int) -> bool:
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
-def test_killing_the_worker_leaves_no_test_process(layout):
+@pytest.mark.parametrize("during", ["candidate", "sample"])
+def test_killing_the_worker_leaves_no_test_process(layout, during):
     layout.candidate("sleeping", "import time\n\ndef test_x():\n    time.sleep(90)\n")
-    worker = layout.start(["sleeping"], skip_sample=True)
+    worker = layout.start(["sleeping"], skip_sample=during == "candidate",
+                          slow_sample=during == "sample")
     child = None
     try:
         assert worker.stdout.readline().strip() == "READY"

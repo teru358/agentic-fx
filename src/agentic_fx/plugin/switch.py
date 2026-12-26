@@ -26,7 +26,7 @@ from agentic_fx.plugin import (
     approval, history_git, loader, strategy_gate, version_store,
 )
 from agentic_fx.plugin.gate_pytest import (  # M-8: モジュールレベル import (11d/11e/11g の monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", ...) seam が効くために必須)
-    check_candidate_snapshot, hashes_of, run_gate_pytest,
+    CandidateReadError, check_candidate_snapshot, hashes_of, run_gate_pytest,
 )
 from agentic_fx.plugin.resolve import (  # [indicator-consumption-wiring] T4b Step 4-4
     IndicatorResolutionError, resolve_indicator_deps,
@@ -2585,10 +2585,11 @@ def approve_candidate(
         try:
             check_candidate_snapshot(candidate_dir)
             content_hash, artifact_hash = hashes_of(candidate_dir)
-        except ValueError:
+        except (ValueError, CandidateReadError):
             # `CandidateSnapshotError` は `ValueError` のサブクラス
             # (gate_pytest.py) — スナップショット不正はここで fail closed
-            # に pending 留置する。`OSError` はこの try からは意図的に
+            # に pending 留置する。検査の直後に読めない file へ差し替えられた
+            # ときの `CandidateReadError` も同じ。他の `OSError` はこの try からは意図的に
             # 除外する: `resolve_candidate_dir` が既に存在確認を済ませて
             # いるため、ここでの `OSError` は「確認直後に候補が消えた」
             # ような予期しない事象であり、`CandidateMissingError` の

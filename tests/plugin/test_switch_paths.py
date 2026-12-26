@@ -437,6 +437,37 @@ def test_approve_candidate_missing_stays_pending(env, monkeypatch):
 # S0-77 (hash_mismatch<->snapshot_invalid の取り違え) のうち後者が
 # SURVIVED した。2 経路とも個別に踏む。
 
+def test_approve_candidate_replaced_after_the_snapshot_check_stays_pending(
+        env, monkeypatch):
+    root, plugins_dir, conn, settings = env
+    candidate = plugins_dir / "_staging" / "1" / "sma"
+    _write_candidate(candidate)
+    monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
+    approval_id = switch.submit_candidate(
+        conn, name="sma", staging_dir=plugins_dir / "_staging" / "1",
+        candidate_origin="staging", mission_id=1, backlog_id=None,
+        settings=settings, now=NOW)
+    real = switch.check_candidate_snapshot
+
+    def check_then_replace(d):
+        real(d)
+        (candidate / "plugin.py").unlink()
+        (candidate / "plugin.py").symlink_to("/dev/zero")
+
+    monkeypatch.setattr(switch, "check_candidate_snapshot", check_then_replace)
+
+    outcome = switch.approve_candidate(
+        conn, approval_id, decided_by="human", now=NOW,
+        plugins_root=plugins_dir, settings=settings)
+
+    assert (outcome.outcome, outcome.reason) == ("still_pending", "snapshot_invalid")
+    assert conn.execute("SELECT status FROM approval_requests WHERE id=?",
+                        (approval_id,)).fetchone()["status"] == "pending"
+    assert conn.execute("SELECT COUNT(*) FROM plugin_switch_journal WHERE phase"
+                        " NOT IN ('decided', 'reverted')").fetchone()[0] == 0
+    assert not (plugins_dir / "sma").exists()
+
+
 def test_approve_candidate_snapshot_invalid_stays_pending_with_reason(env, monkeypatch):
     """候補が REQUIRED_FILES の完全性検査 (`check_candidate_snapshot`) に
     落ちる (余分なファイルが混入) と `still_pending(snapshot_invalid)`。

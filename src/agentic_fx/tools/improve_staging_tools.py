@@ -423,6 +423,8 @@ def build_improve_staging_tooldefs(
                 # 時間切れは機械の負荷でも起きるので、原因 (fault) は付けない
                 passed, signature = False, TIMEOUT_SIGNATURE
                 combined = f"pytest timeout ({limit:g}s)"
+                if result.hash_changed:
+                    combined += "\n[gate_pytest] candidate files changed during the run"
             else:
                 ran = result.worker_ready
                 combined = result.stdout_tail

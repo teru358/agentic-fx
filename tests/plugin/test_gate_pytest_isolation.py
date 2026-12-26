@@ -811,6 +811,24 @@ def test_an_environment_failure_with_unchanged_files_is_still_an_error(
         run_gate_pytest(_candidate(tmp_path, test_py=_PASSING), settings=settings)
 
 
+@pytest.mark.parametrize("inside_worker", [False, True])
+def test_an_environment_failure_with_changed_files(
+        tmp_path, settings, monkeypatch, primed, inside_worker):
+    d = _candidate(tmp_path, test_py=_PASSING)
+
+    def boom(*a, **k):
+        (d / "test_plugin.py").unlink()
+        raise gate_mod.GateEnvironmentError("broken")
+
+    monkeypatch.setattr(gate_mod, "_run_worker", boom)
+    if inside_worker:
+        result = run_gate_pytest(d, settings=settings, worker_dir=tmp_path)
+        assert result.hash_changed and not result.passed
+    else:
+        with pytest.raises(gate_mod.GateEnvironmentError):
+            run_gate_pytest(d, settings=settings)
+
+
 def test_the_snapshot_check_does_not_wait_on_a_fifo(tmp_path):
     d = _candidate(tmp_path, test_py=_PASSING)
     (d / "config.yaml").unlink()

@@ -37,7 +37,7 @@ def _tool(tmp_path, *, settings=SETTINGS, **budget):
     budgets = ImproveToolBudgetSettings(**budget)
     counters = MissionToolCounters(budget=budgets)
     defs = build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, settings=settings,
+        staging_dir=staging, source_snapshot_dir=source, settings=settings, work_dir=tmp_path,
         counters=counters, budget=budgets)
     run = {d.name: d.func for d in defs}["run_plugin_tests"]
     return run, staging, counters
@@ -179,6 +179,19 @@ def test_the_reason_stays_at_the_end_of_a_long_output(tmp_path, monkeypatch):
 
     assert len(out["stdout_tail"]) == 2000
     assert out["stdout_tail"].endswith("output limit exceeded")
+
+
+def test_a_timeout_with_changed_files_says_both(tmp_path, monkeypatch):
+    run, staging, _ = _tool(tmp_path)
+    _write_candidate(staging)
+    _stub_gate(monkeypatch, _result(
+        returncode=-1, pytest_exit=None, stop_reason="timeout", hash_changed=True))
+
+    out = run("c")
+
+    assert out["stdout_tail"].startswith("pytest timeout"), out
+    assert out["stdout_tail"].endswith("candidate files changed during the run"), out
+    assert out["passed"] is False and out.get("fault") is None
 
 
 # --- 本物の gate で、予約の後と試験の直後に差し替える ----------------------------------

@@ -684,6 +684,26 @@ def test_plugin_gate_verdict_carries_the_fixed_code(improve_env, tmp_path, expec
     assert codes.notice_for_plugin_gate(verdict.code).reason_code == reason
 
 
+def test_plugin_gate_rejects_a_file_replaced_after_the_snapshot_check(
+        improve_env, tmp_path, monkeypatch):
+    from agentic_fx.loops import improve_loop as module
+    from tests.loops.test_improve_candidate_ledger import _gate_dir
+    app, root = improve_env
+    loop = _loop(app, root)
+    directory = _gate_dir(tmp_path)
+    real = module.check_candidate_snapshot
+
+    def check_then_replace(d):
+        real(d)
+        (directory / "plugin.py").unlink()
+        (directory / "plugin.py").symlink_to("/dev/zero")
+
+    monkeypatch.setattr(module, "check_candidate_snapshot", check_then_replace)
+    verdict = loop._run_plugin_gate(
+        directory, name="cand", source_snapshot_dir=tmp_path / "snap")
+    assert (verdict.passed, verdict.code) == (False, "snapshot_rejected")
+
+
 def test_plugin_gate_snapshot_and_loader_codes(improve_env, tmp_path):
     from tests.loops.test_improve_candidate_ledger import _gate_dir
     app, root = improve_env
