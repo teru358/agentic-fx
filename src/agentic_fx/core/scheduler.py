@@ -161,7 +161,9 @@ class Scheduler:
                  writer_admission: WriterAdmission | None = None,
                  paper_dd_health: PaperDDHealth | None = None,
                  app_state_health: AppStateHealth | None = None,
-                 strategy_standing: Callable[[str], str] | None = None) -> None:
+                 strategy_standing: Callable[[str], str] | None = None,
+                 indicator_deps: Callable[[str, str], frozenset[str] | None] | None = None,
+                 ) -> None:
         self.conn = conn
         if not isinstance(dd_policy, DDPolicy):
             raise TypeError(f"dd_policy must be DDPolicy, got {dd_policy!r}")
@@ -254,6 +256,9 @@ class Scheduler:
         self._rate_held_pairs: set[str] = set()     # 換算できず約定を止めている pair
         # 戦略名 -> 配備の状態。None なら指値の出所を見ない
         self.strategy_standing = strategy_standing
+        self.indicator_deps = indicator_deps
+        # 内容が同じなら依存も同じなので、読めた結果だけを覚える
+        self._indicator_deps_read: dict[tuple[str, str], frozenset[str]] = {}
         # この tick で約定させてよいと確かめた指値。None なら絞らない
         self._source_cleared: set[int] | None = None
         self._snapshot_at: datetime | None = None
@@ -2281,7 +2286,8 @@ class Scheduler:
         self._close_by_rule(row, look, Close(REASON_DAY, price, q.ts, BASIS_QUOTE), now)
 
     def _cancel_stopped_limits(self) -> None:
-        """配備されていない戦略の指値を取り消し、この tick で約定させてよい指値を決める。
+        """配備されていない戦略と、使う指標の配備が無い戦略の指値を取り消し、この tick で
+        約定させてよい指値を決める。
 
         出所か配備を確かめられない指値は、取り消さず約定もさせない。paper だけの保証
         (broker に残る指値の照合は持たない)。"""
@@ -2289,6 +2295,12 @@ class Scheduler:
             return
         self._source_cleared = set()    # 途中で失敗したら、残りは約定させない
         standings: dict[str, str] = {}
+
+        def standing(name: str) -> str:
+            if name not in standings:
+                standings[name] = self.strategy_standing(name)
+            return standings[name]
+
         try:
             pending = orders.list_by_status(self.conn, S.PENDING_FILL)
         except Exception as e:  # noqa: BLE001 — 保護を止めない
@@ -2297,19 +2309,24 @@ class Scheduler:
         for row in pending:
             try:
                 source = order_sources.order_source(self.conn, row["intent_id"])
-                for name in source.strategies:
-                    if name not in standings:
-                        standings[name] = self.strategy_standing(name)
-                found = {standings[name] for name in source.strategies}
+                found: set[str] = set()
+                unconfirmed: set[str] = set()
+                gone: set[str] = set()
+                for name, content_hash in source.versions:
+                    state, stopped = self._version_standing(name, content_hash, standing)
+                    found.add(state)
+                    gone.update(stopped)
+                    if state != order_sources.STOPPED:
+                        unconfirmed.add(name)
                 if source.unknown is None and (
                         not found or order_sources.DEPLOYED in found):
                     self._source_cleared.add(row["id"])
                 elif found == {order_sources.STOPPED}:
-                    self.executor.cancel_order(row, reason="strategy_stopped")
+                    note = f"indicator: {','.join(sorted(gone))}" if gone else None
+                    self.executor.cancel_order(
+                        row, reason="strategy_stopped", **({"note": note} if note else {}))
                 else:
-                    cause = source.unknown or ",".join(
-                        name for name in source.strategies
-                        if standings[name] != order_sources.STOPPED)
+                    cause = source.unknown or ",".join(sorted(unconfirmed))
                     self._note_fill_skip(
                         row, f"strategy deployment unconfirmed ({cause})")
             except Exception as e:  # noqa: BLE001 — 他の注文と建玉の保護を止めない
@@ -2326,6 +2343,27 @@ class Scheduler:
             self._progress()
             if self._residual():
                 return
+
+    def _version_standing(self, name: str, content_hash: str,
+                          standing: Callable[[str], str]) -> tuple[str, list[str]]:
+        """signal を出した版の配備の状態と、配備が無い指標の名前。版の一致は問わない。"""
+        own = standing(name)
+        if own == order_sources.STOPPED:
+            return own, []
+        used = self._indicator_deps_read.get((name, content_hash))
+        if used is None and self.indicator_deps is not None:
+            used = self.indicator_deps(name, content_hash)
+            if used is not None:
+                self._indicator_deps_read[(name, content_hash)] = used
+        if used is None:
+            return order_sources.UNKNOWN, []
+        states = {indicator: standing(indicator) for indicator in sorted(used)}
+        gone = [i for i, state in states.items() if state == order_sources.STOPPED]
+        if gone:
+            return order_sources.STOPPED, gone
+        if own == order_sources.UNKNOWN or order_sources.UNKNOWN in states.values():
+            return order_sources.UNKNOWN, []
+        return order_sources.DEPLOYED, []
 
     def _process_pending(self, now: datetime) -> None:
         """約定待ちの指値に、まだ判定していない足を時刻の順に当てる。

@@ -89,7 +89,7 @@ from agentic_fx.loops.trade_loop import _TRADE_TOOLS, TradeLoop
 from agentic_fx.plugin import deploy_reconcile, read_model_inputs, switch
 from agentic_fx.plugin.sandbox import reap_orphans, startup_diagnostics
 from agentic_fx.plugin.signal_producer import SignalProducer
-from agentic_fx.plugin.source_state import deployment_standing
+from agentic_fx.plugin.source_state import deployment_standing, indicator_names
 from agentic_fx.policy import Policy, directives_path
 from agentic_fx.runners.base import AgentRunner
 from agentic_fx.runners.local_runner import LocalRunner
@@ -2033,7 +2033,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               writer_admission=writer_admission,
                               progress=progress,
                               strategy_standing=functools.partial(
-                                  deployment_standing, conn_core, plugins_dir))
+                                  deployment_standing, conn_core, plugins_dir),
+                              indicator_deps=functools.partial(indicator_names, conn_core))
         scheduler.unlocked_state_fn = app_state_health.gate(
             lambda: outage.state_from(app.conn_signal))
 

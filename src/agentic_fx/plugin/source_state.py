@@ -1,6 +1,7 @@
 """Live/approval state of a signal's source plugin, shared by producer and OPEN gate."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import stat
@@ -46,6 +47,30 @@ def deployment_standing(conn: sqlite3.Connection, plugins_root: Path, name: str)
             return STOPPED
     except Exception:  # noqa: BLE001 — 読めない・lock が取れないは不明
         return UNKNOWN
+
+
+def indicator_names(conn: sqlite3.Connection, name: str,
+                    content_hash: str) -> frozenset[str] | None:
+    """その内容の承認の記録が挙げる指標の名前。読めなければ None。
+
+    依存の key が無い記録は指標を使わない内容のもの。却下・取消の記録は依存を
+    持たないので読まない。
+    """
+    try:
+        row = approvals_store.latest_approved_for_identity(conn, name, content_hash)
+        if row is None:
+            return None
+        refs = json.loads(row["payload_json"]).get("indicator_deps", {})
+        if not isinstance(refs, dict):
+            return None
+        names = [ref.get("plugin") if isinstance(ref, dict) else None
+                 for ref in refs.values()]
+        if not all(isinstance(n, str) and loader.is_canonical_plugin_name(n)
+                   for n in names):
+            return None
+        return frozenset(names)
+    except Exception:  # noqa: BLE001 — 読めないは不明
+        return None
 
 
 def _live_standing(plugins_root: Path, name: str) -> str:

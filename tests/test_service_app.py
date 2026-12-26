@@ -30,6 +30,7 @@ from agentic_fx.service import (
     _exit_code, _startup_plugin_dispositions, _warn_strategy_timeframe_mismatches,
     build_app, build_splash, run_init, run_service,
 )
+from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import news_sources
 from agentic_fx.tools import market_tools
 from tests.core._lock_helpers import TrackedRLock
@@ -6372,3 +6373,15 @@ def test_build_app_starts_even_when_the_directive_recovery_fails(tmp_path, monke
     app = build_app(tmp_path, settings=_build_app_settings(tmp_path / "config" / "settings.yaml"),
                     runner=FakeRunner([]), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     app.close()
+
+
+def test_build_app_wires_the_indicators_of_a_strategy_to_the_scheduler(tmp_path):
+    """指値の保守が、使う指標を承認の記録から読める。"""
+    _init(tmp_path)
+    app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
+    conn = app.scheduler.conn
+    aid = approvals_store.create(conn, "plugin", {
+        "name": "sma", "content_hash": "c",
+        "indicator_deps": {"fast": {"plugin": "ind"}}}, NOW)
+    approvals_store.apply_decision(conn, aid, "approved", decided_by="human", now=NOW)
+    assert app.scheduler.indicator_deps("sma", "c") == frozenset({"ind"})
