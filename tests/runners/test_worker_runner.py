@@ -2164,13 +2164,19 @@ def test_supervisor_reports_running_through_worker_cleanup_then_accepts(
         # 再 submit は running 以外で受理・拒否されてはならない。
         deadline = time.monotonic() + 10.0
         seen_running = False
+        again = None
         while time.monotonic() < deadline and not first.future.done():
             r = _poll_submit_within(1.0)
             assert r is not None, (
                 "try_submit が戻らない (busy 判定が壊れて queue.put が"
                 "満杯のままブロックした可能性)")
-            assert not r.accepted, (
-                f"poll 中に受理されてしまった (経路が想定と異なる): {r}")
+            if r.accepted:
+                # 上の done() を見た後に dispatch が終わることがある。受理してよいのは
+                # 後片付けも reflection 連鎖も終わった後だけ
+                assert len(reflection_statuses) == 3, (
+                    f"dispatch の途中で受理されてしまった: {r}")
+                again = r
+                break
             if r.reason == "running":
                 seen_running = True
             time.sleep(0.01)
@@ -2193,7 +2199,8 @@ def test_supervisor_reports_running_through_worker_cleanup_then_accepts(
         # dispatch 完了直後は受理される (次の runner.run() は子プロセスの
         # fd が閉じ済みで失敗し得るが、ここで見るのは受理そのもの)。future
         # 完了を起点に 1 回だけ submit する。
-        again = sup.try_submit("trade", trigger="cron")
+        if again is None:
+            again = sup.try_submit("trade", trigger="cron")
         assert again.accepted is True
         try:
             again.future.exception(timeout=2.0)
