@@ -25,7 +25,7 @@ class FetchCycle(Protocol):
     @property
     def running(self) -> bool: ...
     def take(self) -> FetchOutcome | None: ...
-    def join(self, timeout: float | None) -> None: ...
+    def join(self, timeout: float | None) -> bool: ...
 
 
 class BackgroundFetch:
@@ -72,11 +72,14 @@ class BackgroundFetch:
             outcome, self._outcome = self._outcome, None
             return outcome
 
-    def join(self, timeout: float | None = None) -> None:
+    def join(self, timeout: float | None = None) -> bool:
+        """終わるのを `timeout` 秒まで待ち、終わったか (始めていなければ True) を返す。"""
         with self._lock:
             thread = self._thread
-        if thread is not None:
-            thread.join(timeout)
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
 
     def _run(self, started_at: datetime, started_mono: float) -> None:
         value, error = None, None

@@ -86,7 +86,8 @@ def make_env(tmp_path, *, rag=None, clock: MutableClock | None = None,
     conn = connect(tmp_path / db_name)
     init_db(conn)
     rag = rag if rag is not None else FakeRag()
-    collector = NewsCollector(conn, rag, ActivityLog(tmp_path / "a.log"), clock,
+    collector = NewsCollector(lambda: connect(tmp_path / db_name), rag,
+                              ActivityLog(tmp_path / "a.log"), clock,
                               timeout_sec=10)
     return conn, rag, clock, collector
 

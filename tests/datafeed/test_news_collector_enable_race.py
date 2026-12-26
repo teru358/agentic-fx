@@ -33,7 +33,7 @@ def _setup(tmp_path):
                                  url="https://example.invalid/feed", added_by="user",
                                  now=T0, enabled=True)
     clock = MutableClock()
-    collector = NewsCollector(conn, FakeRag(), ActivityLog(tmp_path / "a.log"), clock, timeout_sec=10)
+    collector = NewsCollector(lambda: connect(db), FakeRag(), ActivityLog(tmp_path / "a.log"), clock, timeout_sec=10)
     return db, conn, source_id, collector
 
 

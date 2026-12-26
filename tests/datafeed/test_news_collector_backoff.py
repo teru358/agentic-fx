@@ -9,6 +9,7 @@ import pytest
 
 from agentic_fx.datafeed.fetchers import FeedFetchError
 from agentic_fx.store import fetch_attempts, news_health, news_sources
+from agentic_fx.store.db import connect
 from tests.datafeed.news_support import (
     HALF_HOUR, T0, MutableClock, Scripted, add_source, article, activity_lines,
     activity_details, hours, make_env, raised_status, run_grid,
@@ -148,7 +149,7 @@ def test_new_collector_instance_keeps_waiting(tmp_path, monkeypatch):
                                          backoff_cause="failures"))
     from agentic_fx.activity import ActivityLog
     from agentic_fx.datafeed.news_collector import NewsCollector
-    restarted = NewsCollector(conn, rag, ActivityLog(tmp_path / "b.log"), clock, timeout_sec=10)
+    restarted = NewsCollector(lambda: connect(tmp_path / "t.db"), rag, ActivityLog(tmp_path / "b.log"), clock, timeout_sec=10)
     fetch = Scripted([[article()]], clock)
     with monkeypatch.context() as patch:
         patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)

@@ -194,8 +194,16 @@ def test_init_healthcheck_is_readonly(tmp_path):
 def _settle_startup(app):
     """起動直後の data state は、最初の開場中の観測が済むまで待つ。何も取りに行かない観測を 1 回済ませる。"""
     from agentic_fx.datafeed.outage import EMPTY_REPORT
+    _sync_econ(app)
     app.outage.observe(app.clock.now(), EMPTY_REPORT)
     return app
+
+
+def _sync_econ(app):
+    """経済指標の取得中は判断が始まらないので、取得がその tick の中で終わる形に差し替える
+    (通信の差し替えは呼び出し側のものが効く)。"""
+    from tests.fetch_helpers import SyncFetch
+    app.scheduler.on_econ_cycle = SyncFetch(app.scheduler.on_econ_cycle._work, clock=app.clock)
 
 def _seam_app(tmp_path, runner):
     """run_service のテスト用シームで注入する App を組み立てる (F4)。
@@ -1012,6 +1020,7 @@ def test_cron_leaves_signal_for_the_dedicated_mission(tmp_path):
         app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                         embedding_fn=FakeEmbedding(),
                         core_lock_factory=TrackedRLock)
+        _sync_econ(app)
         fake = FakeRunner([
             MissionResult("completed", {"action": "hold", "reasoning": "w"}, []),
             MissionResult("completed", {"decision": "reject",
@@ -1207,6 +1216,7 @@ def test_signal_mission_claims_signal_after_real_ingest(tmp_path):
               return_value=True):
         app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=clock,
                         embedding_fn=FakeEmbedding())
+        _sync_econ(app)
         fake = FakeRunner([
             MissionResult("completed", {"action": "hold", "reasoning": "w"}, []),
             MissionResult("completed", {"decision": "reject",
@@ -3811,6 +3821,7 @@ def test_the_next_tick_whose_observe_succeeds_returns_to_the_normal_decision(
     from agentic_fx.service import _scheduler_tick_once
 
     app = _seam_app(tmp_path, FakeRunner([]))
+    _sync_econ(app)
     broken = _observe_that_cannot_save(app, monkeypatch)
     calls = _spy_new_risk_paths(app)
     _scheduler_tick_once(app)

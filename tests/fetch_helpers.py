@@ -33,7 +33,7 @@ class SyncFetch:
         return outcome
 
     def join(self, timeout=None):
-        pass
+        return True
 
 
 def fetch_and_apply(cal):

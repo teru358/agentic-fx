@@ -368,6 +368,8 @@ def test_tick_exception_still_runs_signal_maintenance_once(tmp_path, monkeypatch
 
     try:
         app.scheduler.on_signal_maintenance = calls.append
+        # 経済指標の取得中は判断の検査に入らない
+        app.scheduler.on_econ_cycle = None
         monkeypatch.setattr(app.scheduler, "_trade_mission_due", boom)
         with pytest.raises(RuntimeError, match="tick broke"):
             _scheduler_tick_once(app)

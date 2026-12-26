@@ -77,7 +77,7 @@ def _env(tmp_path, now, on_econ_cycle=None, on_econ_result=None):
                 max_skew_min=settings.datafeed.conversion_skew_max_min,
                 deadline_check=deadline_check)))
     collector = NewsCollector(
-        conn, Rag(tmp_path / "rag", embedding_function=FakeEmbedding()),
+        lambda: connect(tmp_path / "t.db"), Rag(tmp_path / "rag", embedding_function=FakeEmbedding()),
         activity, clock, timeout_sec=10)
     trade_calls: list[str] = []
     econ_calls: list[int] = []

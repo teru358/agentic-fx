@@ -124,7 +124,7 @@ def world(tmp_path, monkeypatch):
     for name, fetcher, url in SOURCES:
         news_sources.add(conn, name=name, fetcher=fetcher, url=url, added_by="user",
                          now=T0, enabled=True)
-    collector = NewsCollector(conn, rag, ActivityLog(tmp_path / "a.log"), clock, timeout_sec=5)
+    collector = NewsCollector(lambda: connect(tmp_path / "t.db"), rag, ActivityLog(tmp_path / "a.log"), clock, timeout_sec=5)
     seen: list[httpx.Request] = []
     with monkeypatch.context() as patch:
         route_httpx_get(patch, _handler, seen)

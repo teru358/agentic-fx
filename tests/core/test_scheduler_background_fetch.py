@@ -268,3 +268,40 @@ def test_a_worker_exit_is_logged_without_exiting_the_tick(tmp_path):
     env.sched.on_news_cycle = SyncFetch(work)
     env.sched.tick(WED)
     assert "news_cycle_error" in (tmp_path / "a.log").read_text()
+
+
+def test_a_news_cycle_past_the_next_schedule_is_recorded_once(tmp_path):
+    env = Env(tmp_path)
+    release = Event()
+    mono = [100.]
+    env.sched._monotonic = lambda: mono[0]
+    fetch = BackgroundFetch("news", lambda: release.wait(), clock=env.executor.clock)
+    env.sched.on_news_cycle = fetch
+    log = tmp_path / "a.log"
+    records = lambda: [line for line in (log.read_text(encoding="utf-8").splitlines()
+                                         if log.exists() else [])
+                       if "news_cycle_overdue" in line]
+    try:
+        env.sched.tick(WED)
+        mono[0] = 1900.
+        env.sched.tick(WED + timedelta(minutes=30))
+        assert records() == []
+        mono[0] = 1900.001
+        for i in range(3):
+            env.sched.tick(WED + timedelta(minutes=31 + i))
+        assert len(records()) == 1
+        assert "\tSYSTEM\t" in records()[0]
+        assert "ニュースの収集が終わっていない。afx の再起動が要る" in records()[0]
+        # 次の回は改めて数える
+        release.set()
+        fetch.join(1)
+        release.clear()
+        env.sched.tick(WED + timedelta(minutes=40))
+        env.sched.tick(WED + timedelta(minutes=70))
+        assert fetch.running
+        mono[0] = 3800.
+        env.sched.tick(WED + timedelta(minutes=71))
+        assert len(records()) == 2
+    finally:
+        release.set()
+        fetch.join(1)

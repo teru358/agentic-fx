@@ -185,13 +185,18 @@ def write_if_unchanged(conn: sqlite3.Connection, name: str, expected_raw: str | 
     return cursor.rowcount == 1
 
 
+def needs_backoff_cap(observed: HealthRead, now: datetime) -> bool:
+    """Whether `cap_backoff_for_collector` would write for this read."""
+    if observed.record is None or observed.record.backoff_until is None:
+        return False
+    return observed.record.backoff_until > _utc(now) + MAX_WAIT
+
+
 def cap_backoff_for_collector(conn: sqlite3.Connection, name: str, observed: HealthRead, now: datetime) -> HealthRead:
     """Persist a one-time 24-hour cap for a collector read; SQLite errors propagate."""
-    if observed.record is None or observed.record.backoff_until is None:
+    if not needs_backoff_cap(observed, now):
         return observed
     cap = _utc(now) + MAX_WAIT
-    if observed.record.backoff_until <= cap:
-        return observed
     values = asdict(observed.record)
     values["backoff_until"] = cap
     corrected = Health(**values)

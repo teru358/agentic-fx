@@ -73,3 +73,17 @@ def test_thread_start_failure_is_delivered_without_raising(monkeypatch):
     fetch.start()
     assert not fetch.running
     assert isinstance(fetch.take().error, RuntimeError)
+
+
+def test_join_tells_whether_the_fetch_has_finished():
+    from agentic_fx.core.background_fetch import BackgroundFetch
+
+    release = Event()
+    fetch = BackgroundFetch("news", lambda: release.wait())
+    assert fetch.join(0) is True
+    try:
+        fetch.start()
+        assert fetch.join(0.05) is False
+    finally:
+        release.set()
+    assert fetch.join(1) is True

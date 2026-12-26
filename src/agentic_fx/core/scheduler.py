@@ -200,6 +200,7 @@ class Scheduler:
         self.activity = activity
         self.bars_fn = bars_fn
         self.on_trade_mission = on_trade_mission
+        # on_news_cycle・on_econ_cycle は必須の引数。配線し忘れると予定表が空のまま気づけない
         self.on_news_cycle = on_news_cycle
         self.on_econ_cycle = on_econ_cycle
         self.on_econ_result = on_econ_result
@@ -207,6 +208,8 @@ class Scheduler:
         self._econ_wait_started: float | None = None
         self._econ_observed_at: datetime | None = None
         self._econ_clock_reversed = False
+        self._news_started: float | None = None
+        self._news_overdue_recorded = False
         # プラン 7 Task 8: signal 起動を追加する新設フック。既定 None =
         # 機能無効 (既存テスト互換) — on_signal_maintenance が None なら
         # 保守処理 (producer/reclaim) を一切呼ばず、signal_due_fn が None
@@ -338,8 +341,11 @@ class Scheduler:
     def tick(self, now: datetime) -> list[Callable[[], None]]:
         """1 tick 分の決定論的処理。scheduler の DB 書込み要求フラグは、tick が DB に
         書く範囲 (決定論ブロック、日次 report の記録、cron cursor の再試行、mission の
-        起動) だけ立てる。news / econ の取得 (network) と cache prune は外で走る
-        (遅延 callable の書込みは、呼び出し元の service がそれぞれ覆う)。
+        起動) だけ立てる。cache prune はその外で走る (遅延 callable の書込みは、
+        呼び出し元の service がそれぞれ覆う)。
+
+        news / econ の取得はこの中では走らない。予定の時刻に裏の取得を起こし、終わって
+        いれば結果を受け取るだけで、通信を待たない (経済指標の保存は受け取った tick が行う)。
 
         **戻り値 (検収 B2, 2026-08-22)**: `tick()` は core_lock 保持下で
         呼ばれる (`service._scheduler_tick_once`)。`on_improve_tick` は
@@ -625,7 +631,11 @@ class Scheduler:
         for kind, hook, key, interval in (
                 ("news", self.on_news_cycle, fetch_attempts.NEWS_KEY, _NEWS_INTERVAL),
                 ("econ", self.on_econ_cycle, fetch_attempts.ECON_KEY, self._econ_interval)):
-            if hook is None or hook.running:
+            if hook is None:
+                continue
+            if hook.running:
+                if kind == "news":
+                    self._note_news_overdue()
                 continue
             last = getattr(self, f"_last_{kind}")
             if last is not None and now < last:
@@ -640,6 +650,9 @@ class Scheduler:
                     self._econ_wait_started = self._monotonic()
                     self._econ_observed_at = now
                     self._econ_clock_reversed = False
+                else:
+                    self._news_started = self._monotonic()
+                    self._news_overdue_recorded = False
                 hook.start()
                 if not hook.running:
                     with self._writer_scope():
@@ -658,6 +671,16 @@ class Scheduler:
             self._run_data_hook(
                 "clock_observe", lambda: self.on_clock_observe(now))
         return pending
+
+    def _note_news_overdue(self) -> None:
+        """次の予定を過ぎても終わらない回を、1 回だけ記録する。"""
+        started = self._news_started
+        if (started is None or self._news_overdue_recorded
+                or self._monotonic() - started <= _NEWS_INTERVAL.total_seconds()):
+            return
+        self._news_overdue_recorded = True
+        self.activity.write(Category.SYSTEM, "news_cycle_overdue",
+                            "ニュースの収集が終わっていない。afx の再起動が要る")
 
     def _econ_fetch_waiting(self) -> bool:
         started = self._econ_wait_started

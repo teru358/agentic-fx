@@ -192,6 +192,9 @@ class EconCalendar:
     """`pair_currencies` は settings の並びの `pair -> (base, quote)`
     (`econ_window.currencies_by_pair`)。省略 (空) なら set の pass と
     `window_view` は使えず、保存と `upcoming` だけが働く。
+
+    予定の取得 (通信) は scheduler とは別の thread で走り、結果は `apply` が
+    scheduler の thread で、この接続を使って保存する。
     """
 
     def __init__(self, conn: sqlite3.Connection, activity: ActivityLog,

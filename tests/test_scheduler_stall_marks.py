@@ -62,33 +62,16 @@ def test_each_priced_position_is_recorded(tmp_path):
     assert len(marks) == 2
 
 
-def test_each_news_source_is_recorded(tmp_path):
-    conn, _rag, collector = _env(tmp_path)
-    for name in ("a", "b"):
-        news_sources.add(conn, name=name, fetcher="feed", url=f"https://ex.com/{name}",
-                         added_by="user", now=NOW, enabled=True)
-    seen: list[str] = []
-    collector.progress = lambda: seen.append("mark")
-
-    def fetch(url, name, **_kw):
-        seen.append(name)
-        return []
-    with patch("agentic_fx.datafeed.fetchers.fetch_feed", fetch):
-        collector.collect()
-    assert seen == ["mark", "a", "mark", "mark", "b", "mark"]
-
-
 def _articles(count, source="a"):
     return [Article(url=f"https://ex.com/{source}/{i}", title=f"t{i}", body="b",
                     published=None, source_name=source) for i in range(count)]
 
 
-def test_news_is_stored_in_small_batches_with_a_record_after_each(tmp_path):
+def test_news_is_stored_in_small_batches(tmp_path):
     conn, rag, collector = _env(tmp_path)
     news_sources.add(conn, name="a", fetcher="feed", url="https://ex.com/a",
                      added_by="user", now=NOW, enabled=True)
     seen: list = []
-    collector.progress = lambda: seen.append("mark")
     real = rag.add_news
 
     def add(articles, now):
@@ -101,8 +84,7 @@ def test_news_is_stored_in_small_batches_with_a_record_after_each(tmp_path):
     with patch("agentic_fx.datafeed.fetchers.fetch_feed", return_value=articles):
         total = collector.collect()
     assert total == 40 and rag.count_news() == 40
-    # 源に入る / 取得の後 / 束ごと
-    assert seen == ["mark", "mark", 16, "mark", 16, "mark", 8, "mark"]
+    assert seen == [16, 16, 8]
 
 
 def test_a_failed_batch_fails_the_source_store(tmp_path):

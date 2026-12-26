@@ -125,7 +125,7 @@ def test_stall_limit_is_ten_minutes_and_grows_with_the_configured_stage_limits()
     assert _scheduler_stall_limit_sec(_settings(sandbox=300)) == 1082
     assert _scheduler_stall_limit_sec(_settings(hook=400)) == 820
     assert _scheduler_stall_limit_sec(_settings(ingest=500)) == 1060
-    assert _scheduler_stall_limit_sec(_settings(rpc=400)) == 980
+    assert _scheduler_stall_limit_sec(_settings(rpc=400)) == 600
     assert _scheduler_stall_limit_sec(_settings(name_lock=500)) == 710
 
 
@@ -144,8 +144,7 @@ def test_build_app_wires_one_progress_into_the_tick_stages(tmp_path):
     app = _seam_app(tmp_path, FakeRunner([]))
     try:
         app.progress.bind()
-        for mark in (app.scheduler._progress, app.collector.progress):
-            assert mark == app.progress.mark
+        assert app.scheduler._progress == app.progress.mark
         producer = next(c.cell_contents for c in app.scheduler.on_signal_maintenance.__closure__
                         if type(c.cell_contents).__name__ == "SignalProducer")
         assert producer.progress == app.progress.mark
