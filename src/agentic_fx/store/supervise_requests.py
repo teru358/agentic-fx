@@ -38,6 +38,10 @@ TASK_WINDOW = timedelta(hours=24)
 # 却下した停止を、同じ版について週次で出し直さない期間
 REJECT_COOLDOWN = timedelta(weeks=4)
 
+# 方針の変更は DB に書いたが、方針の file をまだ作り直せていない。作り直せたら applied にする
+APPLIED = "applied"
+APPLIED_FILE_PENDING = "applied_file_pending"
+
 # 遷移先ごとの、遷移元として許す状態
 _SOURCES = {
     RUNNING: (WAITING,),
@@ -57,11 +61,23 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat()
 
 
+def is_due(row: sqlite3.Row, now: datetime) -> bool:
+    return now >= datetime.fromisoformat(row["expires_at"])
+
+
 def set_state(conn: sqlite3.Connection, request_id: int, state: str, now: datetime, *,
               outcome: str | None = None, decided_by: str | None = None,
               decided_via: str | None = None) -> bool:
-    """許された遷移元にある行だけを書き換える。書き換えなければ False。"""
+    """許された遷移元にある行だけを書き換える。書き換えなければ False。
+
+    期限を過ぎた待ちは、どの遷移を頼まれても期限切れにして False を返す。呼び出し元は
+    commit してから断る (例外で抜けると期限切れも巻き戻る)。"""
     sources = _SOURCES[state]
+    if state != EXPIRED and WAITING in sources:
+        row = get(conn, request_id)
+        if row is not None and row["state"] == WAITING and is_due(row, now):
+            set_state(conn, request_id, EXPIRED, now, outcome="expired")
+            return False
     columns: dict = {"state": state}
     if outcome is not None:
         columns["outcome"] = outcome
@@ -128,14 +144,32 @@ def expire(conn: sqlite3.Connection, now: datetime) -> list[int]:
     """期限を過ぎた待ちを期限切れにし、その番号を返す。"""
     due = [row["id"] for row in conn.execute(
         "SELECT id, expires_at FROM supervise_requests WHERE state=?", (WAITING,))
-        if now >= datetime.fromisoformat(row["expires_at"])]
+        if is_due(row, now)]
     return [request_id for request_id in due
             if set_state(conn, request_id, EXPIRED, now, outcome="expired")]
 
 
 def has_due(conn: sqlite3.Connection, now: datetime) -> bool:
-    return any(now >= datetime.fromisoformat(row[0]) for row in conn.execute(
+    return any(is_due(row, now) for row in conn.execute(
         "SELECT expires_at FROM supervise_requests WHERE state=?", (WAITING,)))
+
+
+def waiting_ids(conn: sqlite3.Connection) -> list[int]:
+    return [row[0] for row in conn.execute(
+        "SELECT id FROM supervise_requests WHERE state=? ORDER BY id", (WAITING,))]
+
+
+def file_pending_ids(conn: sqlite3.Connection) -> list[int]:
+    return [row[0] for row in conn.execute(
+        "SELECT id FROM supervise_requests WHERE state=? AND outcome=? ORDER BY id",
+        (DONE, APPLIED_FILE_PENDING))]
+
+
+def mark_file_written(conn: sqlite3.Connection, request_ids: list[int]) -> None:
+    """方針の file に反映できた依頼の結果を applied にする。状態は変えない。"""
+    conn.executemany(
+        "UPDATE supervise_requests SET outcome=? WHERE id=? AND state=? AND outcome=?",
+        [(APPLIED, request_id, DONE, APPLIED_FILE_PENDING) for request_id in request_ids])
 
 
 def weekly_exists(conn: sqlite3.Connection, week: str, name: str, content_hash: str) -> bool:

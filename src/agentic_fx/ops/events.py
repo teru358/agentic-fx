@@ -316,6 +316,13 @@ def kill_switch_event_states(conn: sqlite3.Connection, generation: int) -> list[
 
 
 
+def request_state_announced(conn: sqlite3.Connection, request_id: int, state: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM ops_events WHERE code='request_state_changed' AND ref=? "
+        "AND json_extract(fields_json,'$.state')=? LIMIT 1",
+        (f"request:{request_id}", state)).fetchone() is not None
+
+
 def unnotified_paper_dd_trips(conn: sqlite3.Connection) -> list[tuple[int, str]]:
     """同じ generation の paper_dd の event がまだ無い作動 (id, tripped_at) を古い順に返す。"""
     rows = conn.execute(

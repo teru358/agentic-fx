@@ -14,7 +14,7 @@ from afx_ops.trade_events import NOTICE_KINDS, notice_kind
 
 from .improve_render import render_improve_finish, render_improve_start
 from .render import (FINDINGS_HIDDEN_NOTE, confirm_view, render_event, wants_ops_event)
-from .request_card import blocks, read, state_word, via_word
+from .request_card import blocks, pending_note, read, state_word, via_word
 from .trade_render import render_trade
 from .state import (ApprovalRecord, BotState, advance_event, initialize_event_cursor, load,
                     observe_high, owe_request, paid_request, save)
@@ -523,7 +523,8 @@ class GateService:
         if detail.status == 404:
             return GateResult("この依頼は見つかりません")
         lead = ("先に別の経路で決まりました。" if code == "already_decided" else "")
-        return GateResult(f"{lead}依頼 r{-key}: {state_word(status)} (経路: {via_word(data)})")
+        return GateResult(f"{lead}依頼 r{-key}: {state_word(status)} (経路: {via_word(data)})"
+                          + pending_note(data))
 
     @staticmethod
     def _detail_outcome(reply: object, plan: DecisionPlan) -> str | None:

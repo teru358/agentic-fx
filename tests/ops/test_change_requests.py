@@ -520,7 +520,7 @@ def _crash_stop(env, monkeypatch, obj, attr, *, when, match=None):
         change_requests.stop_strategy(
             env.conn, env.root, row, clock=env.wall, decided_by="api:supervisor",
             decided_via="mcp", settings=env.settings, activity=None, deadline=None,
-            stop_event=None, on_running=lambda: None)
+            stop_event=None, check=lambda _row: None, on_running=lambda: None)
     assert env.row(request_id)["state"] == "running"
     return request_id
 
@@ -847,6 +847,28 @@ def test_only_the_listed_transitions_happen(env, state, allowed):
                                    env.wall()) is (target in allowed)
 
 
+@pytest.mark.parametrize("target", ["running", "done", "failed", "rejected", "withdrawn",
+                                    "expired", "invalidated"])
+def test_every_transition_out_of_waiting_expires_an_overdue_request(env, target):
+    request_id = env.policy()["request"]["id"]
+    env.wall.advance(days=1)
+    with store.transaction(env.conn):
+        moved = store.set_state(env.conn, request_id, target, env.wall(), outcome="expired",
+                                **({} if target == "expired" else
+                                   {"decided_by": "x", "decided_via": "mcp"}))
+    assert moved is (target == "expired")
+    row = env.row(request_id)
+    assert (row["state"], row["outcome"], row["decided_by"]) == ("expired", "expired", None)
+
+
+def test_a_running_request_is_finished_even_after_its_deadline(env):
+    (request_id,) = _left_running(env)
+    env.wall.advance(days=2)
+    with store.transaction(env.conn):
+        assert store.set_state(env.conn, request_id, store.DONE, env.wall(), outcome="disabled")
+    assert env.row(request_id)["state"] == "done"
+
+
 def test_a_request_expires_after_a_day_and_withdrawal_only_takes_waiting_ones(env):
     first = env.policy("一")["request"]["id"]
     second = env.policy("二")["request"]["id"]
@@ -887,6 +909,353 @@ def test_the_list_keeps_open_ones_and_the_latest_twenty(env):
     items = env.service.request_list(SUP)["items"]
 
     assert [item["id"] for item in items] == [open_id, *reversed(ids[3:])]
+
+
+# ------------------------------------------------------------------ 既存の方針の中の秘密
+
+def _seed_policy(env, text):
+    env.conn.execute("INSERT INTO ops_policies(request_id,directive,created_at) "
+                     "VALUES ('seed',?,'x')", (text,))
+    env.conn.commit()
+
+
+def _everything_written(env) -> str:
+    """方針の表そのものを除く、依頼から書込みが届く所の全部。"""
+    rows = [tuple(row) for table in ("supervise_requests", "ops_requests", "ops_idempotency",
+                                     "ops_events")
+            for row in env.conn.execute(f"SELECT * FROM {table}")]
+    activity = env.env.activity_path
+    return json.dumps(rows, ensure_ascii=False) + (
+        activity.read_text(encoding="utf-8") if activity.exists() else "")
+
+
+@pytest.mark.parametrize("wrap", ["{}", "古い方針\n{}\n終わり"])
+def test_removing_a_policy_that_holds_a_secret_leaves_no_copy_of_it(env, wrap):
+    _seed_policy(env, wrap.format(CANARY_SECRET))
+
+    reply = env.create({"kind": "policy_remove", "policy_id": 1, "reason": "不要"})
+
+    assert reply == {"created": False, "reason": "secret_text", "request": None}
+    assert env.service.request_list(SUP)["items"] == []
+    env.service.emit_pending_notices(improve_enabled=False)
+    assert CANARY_SECRET.split("=")[1] not in _everything_written(env)
+
+
+def test_a_policy_of_several_plain_lines_can_still_be_removed(env):
+    _seed_policy(env, "一行目\n二行目")
+    assert env.create({"kind": "policy_remove", "policy_id": 1, "reason": "不要"})["created"]
+
+
+def _old_row_with_a_secret(env, kind="policy_remove"):
+    _seed_policy(env, CANARY_SECRET)
+    with store.transaction(env.conn):
+        return store.create(
+            env.conn, kind=kind, target_key="old", target={"policy_id": 1},
+            snapshot={"text_sha256": change_requests.sha(CANARY_SECRET)}, body=CANARY_SECRET,
+            reason_text="不要", now=env.wall())
+
+
+def test_an_old_row_that_holds_a_secret_can_only_be_rejected(env):
+    request_id = _old_row_with_a_secret(env)
+
+    view = env.view(request_id)
+
+    assert view["unreadable"] == ["policy_text"] and view["choices"] == ["reject"]
+    assert CANARY_SECRET not in json.dumps([view, env.service.request_list(SUP)])
+    assert env.decide(request_id, "approve", view["digest"])["result_code"] == "invalid_state"
+    assert env.conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0] == 1
+    assert env.decide(request_id, "reject", view["digest"])["result"]["status"] == "rejected"
+
+
+@pytest.mark.parametrize("kind", ["policy_add", "policy_remove"])
+def test_the_activity_never_takes_a_secret_from_the_row(env, kind):
+    request_id = _old_row_with_a_secret(env, kind)
+    env.service._after_change(env.row(request_id), True)
+    text = env.env.activity_path.read_text(encoding="utf-8")
+    assert "policy_" in text and CANARY_SECRET not in text
+
+
+# ------------------------------------------------------------------ 待つ間の変化と期限
+
+def _on_plugin_lock(monkeypatch, change):
+    """plugin の lock を待っている間に ``change`` が起きた形。"""
+    from contextlib import contextmanager
+    original = deploy_ops.acquire_op_locks
+
+    @contextmanager
+    def waited(*args, **kwargs):
+        change()
+        with original(*args, **kwargs) as held:
+            yield held
+
+    monkeypatch.setattr(deploy_ops, "acquire_op_locks", waited)
+
+
+def test_orders_that_changed_while_waiting_for_the_lock_stop_the_stop(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+    _on_plugin_lock(monkeypatch, lambda: _order(
+        env.env, "pending_fill", entry_type="limit", intent_id=_intent(env.env, "alpha")))
+
+    job = env.decide(request_id)
+
+    assert (job["result_code"], job["result"]) == ("payload_changed", None)
+    row = env.row(request_id)
+    assert (row["state"], row["decided_at"]) == ("waiting", None)
+    assert env.live() and env.deploy_ops_rows() == []
+    assert env.event_states(request_id) == ["waiting"]
+
+
+def test_a_target_that_became_unreadable_while_waiting_is_not_stopped(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+
+    def broken(conn, name):
+        raise sqlite3.OperationalError("locked")
+
+    _on_plugin_lock(monkeypatch,
+                    lambda: monkeypatch.setattr(change_requests, "_order_effects", broken))
+
+    assert env.decide(request_id)["result_code"] == "payload_changed"
+    assert env.row(request_id)["state"] == "waiting" and env.live()
+
+
+@pytest.mark.parametrize("kind,decision", [
+    ("policy", "approve"), ("news", "approve"), ("stop", "approve"), ("stop_changed", "approve"),
+    ("policy", "reject"), ("stop", "reject")])
+def test_a_request_that_runs_out_of_time_during_the_decision_is_expired(
+        env, monkeypatch, kind, decision):
+    env.strategy()
+    env.add_source()
+    request_id = {"policy": env.policy, "news": env.news}.get(kind, env.stop)()["request"]["id"]
+    digest = env.view(request_id)["digest"]
+    if kind == "stop":
+        if decision == "approve":
+            _on_plugin_lock(monkeypatch, lambda: env.wall.advance(days=1))
+    if kind != "stop" or decision == "reject":
+        # 冒頭の期限の確認の後、確定の transaction を待つ間に期限が来た形
+        original = env.service._request_row
+
+        def late(conn, wanted):
+            row = original(conn, wanted)
+            if conn is env.service._decide_conn:
+                if kind == "stop_changed":
+                    _swap(env)
+                env.wall.advance(days=1)
+            return row
+
+        monkeypatch.setattr(env.service, "_request_row", late)
+
+    job = env.decide(request_id, decision, digest)
+
+    assert (job["state"], job["result_code"]) == ("failed", "invalid_state")
+    assert job["result"] == {"outcome": "expired", "status": "expired"}
+    row = env.row(request_id)
+    assert (row["state"], row["outcome"], row["decided_by"]) == ("expired", "expired", None)
+    assert env.event_states(request_id) == ["waiting", "expired"]
+    assert env.live() and env.deploy_ops_rows() == []
+    assert env.conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0] == 0
+    assert env.conn.execute("SELECT enabled FROM news_sources").fetchone()[0] == 1
+
+
+def test_a_refusal_that_arrives_after_the_deadline_is_expired(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+
+    def refused(*args, **kwargs):
+        env.wall.advance(days=1)
+        return deploy_disable.DisableOutcome("dependents_blocked", "alpha")
+
+    monkeypatch.setattr(deploy_disable, "disable_plugin", refused)
+
+    assert env.decide(request_id)["result"] == {"outcome": "expired", "status": "expired"}
+    assert env.event_states(request_id) == ["waiting", "expired"]
+
+
+def test_a_withdrawal_that_arrives_after_the_deadline_is_expired(env, monkeypatch):
+    request_id = env.policy()["request"]["id"]
+    original = env.service._request_row
+
+    def late(conn, wanted):
+        env.wall.advance(days=1)
+        return original(conn, wanted)
+
+    monkeypatch.setattr(env.service, "_request_row", late)
+    assert _code(lambda: env.service.request_withdraw(SUP, "w", request_id)) \
+        is ErrorCode.INVALID_STATE
+    assert env.row(request_id)["state"] == "expired"
+    assert env.event_states(request_id) == ["waiting", "expired"]
+
+
+# ------------------------------------------------------------------ 知らせの出し直し
+
+def _tick(env, service=None):
+    (service or env.service).emit_pending_notices(improve_enabled=False)
+
+
+def _silent_create(env, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(env.service, "_emit_request", lambda *args: None)
+        return env.policy()["request"]["id"]
+
+
+def test_a_request_whose_event_was_lost_is_announced_once(env, monkeypatch):
+    request_id = _silent_create(env, monkeypatch)
+    assert env.event_states(request_id) == []
+
+    for _ in range(3):
+        _tick(env)
+    _tick(env, env.env.service())
+
+    assert env.event_states(request_id) == ["waiting"]
+
+
+def test_an_announcement_that_fails_is_tried_again(env, monkeypatch):
+    request_id = _silent_create(env, monkeypatch)
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.service.events, "insert", broken)
+        _tick(env)
+    assert env.event_states(request_id) == []
+    _tick(env)
+    assert env.event_states(request_id) == ["waiting"]
+
+
+def test_an_event_removed_later_is_not_announced_again(env):
+    request_id = env.policy()["request"]["id"]
+    _tick(env)
+    env.conn.execute("DELETE FROM ops_events")
+    env.conn.commit()
+    for _ in range(3):
+        _tick(env)
+    assert env.event_states(request_id) == []
+
+
+def test_only_waiting_requests_are_announced(env, monkeypatch):
+    request_id = _silent_create(env, monkeypatch)
+    with store.transaction(env.conn):
+        store.set_state(env.conn, request_id, store.WITHDRAWN, env.wall())
+    _tick(env)
+    assert env.event_states(request_id) == []
+
+
+# ------------------------------------------------------------------ 回復の再試行
+
+def _left_running(env, count=1):
+    ids = [env.policy(f"残り {index}")["request"]["id"] for index in range(count)]
+    with store.transaction(env.conn):
+        for request_id in ids:
+            store.set_state(env.conn, request_id, store.RUNNING, env.wall())
+    return ids
+
+
+def test_one_recovery_that_fails_is_left_for_the_tick(env, monkeypatch):
+    first, second, third = _left_running(env, 3)
+    original = change_requests._record_result
+
+    def broken(conn, request_id):
+        if request_id == second:
+            raise sqlite3.OperationalError("disk I/O error")
+        return original(conn, request_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(change_requests, "_record_result", broken)
+        env.restart()
+        _tick(env)
+    assert [env.row(i)["state"] for i in (first, second, third)] == [
+        "unknown", "running", "unknown"]
+
+    _tick(env)
+
+    assert env.row(second)["state"] == "unknown"
+    assert env.event_states(second) == ["waiting", "unknown"]
+
+
+def test_the_tick_leaves_the_stop_this_process_is_running(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+    entered, release = threading.Event(), threading.Event()
+    original = deploy_ops.unlink_live_for_intent
+
+    def slow(*args, **kwargs):
+        entered.set()
+        assert release.wait(20)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(deploy_ops, "unlink_live_for_intent", slow)
+    digest = env.view(request_id)["digest"]
+    accepted = env.service.request_decide(SUP, request_id, "approve", digest)
+    try:
+        assert entered.wait(20)
+        _tick(env)
+        assert env.row(request_id)["state"] == "running"
+    finally:
+        release.set()
+    assert wait_job(env.service, accepted["job_id"], timeout=30)["result"] == {
+        "outcome": "disabled", "status": "done"}
+
+
+# ------------------------------------------------------------------ 方針の file の反映
+
+@pytest.mark.parametrize("kind", ["policy_add", "policy_remove"])
+def test_a_policy_file_that_could_not_be_written_is_told_and_retried(env, monkeypatch, kind):
+    from agentic_fx import policy_projection
+    if kind == "policy_add":
+        request_id = env.policy("新しい方針")["request"]["id"]
+    else:
+        env.service.add_policy(Principal.OPERATOR, "p", "消す方針")
+        request_id = env.create({"kind": "policy_remove", "policy_id": 1,
+                                 "reason": "古い"})["request"]["id"]
+    _tick(env)
+
+    def full(path, payload):
+        raise OSError(28, "No space left on device")
+
+    def shown():
+        path = env.env.policy_path
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy_projection, "_atomic_replace", full)
+        job = env.decide(request_id)
+        # 端末の方針の操作と同じ code
+        assert (job["state"], job["result_code"]) == ("failed", "outcome_unknown")
+        assert job["result"] == {"outcome": "applied_file_pending", "status": "done"}
+        _tick(env)
+        assert env.view(request_id)["outcome"] == "applied_file_pending"
+    assert env.conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0] == int(
+        kind == "policy_add")
+    assert ("新しい方針" in shown(), "消す方針" in shown()) == (False, kind == "policy_remove")
+
+    _tick(env)
+
+    assert ("新しい方針" in shown(), "消す方針" in shown()) == (kind == "policy_add", False)
+    assert (env.row(request_id)["state"], env.row(request_id)["outcome"]) == ("done", "applied")
+    assert env.event_states(request_id) == ["waiting", "done"]
+
+
+def test_the_policy_file_is_left_alone_when_nothing_is_pending(env, monkeypatch):
+    env.decide(env.policy()["request"]["id"])
+    monkeypatch.setattr(env.service, "_reconcile_policy",
+                        lambda: pytest.fail("nothing is pending"))
+    env.service._retry_policy_file_in_lane()
+
+
+def test_a_request_decided_during_the_rewrite_stays_pending(env):
+    first, second = _left_running(env, 2)
+
+    def finish(request_id):
+        with store.transaction(env.conn):
+            store.set_state(env.conn, request_id, store.DONE, env.wall(),
+                            outcome=store.APPLIED_FILE_PENDING)
+
+    finish(first)
+    env.service._write_policy_file_of_requests(env.conn, lambda: finish(second))
+    assert [env.row(i)["outcome"] for i in (first, second)] == [
+        "applied", "applied_file_pending"]
 
 
 # ------------------------------------------------------------------ すぐ行う作業

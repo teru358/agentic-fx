@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
+from agentic_fx._safe_error import safe_text
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, EntryType
 from agentic_fx.plugin import deploy_disable, deploy_ops, loader, switch
 from agentic_fx.policy_projection import POLICY_TEXT_LIMIT, insert_policy
@@ -23,6 +25,8 @@ from agentic_fx.store import supervise_requests as store
 
 from . import redactor
 from .contracts import ErrorCode, OpsError
+
+_log = logging.getLogger(__name__)
 
 REASON_TEXT_LIMIT = 1000
 _POSITION_STATUSES = ("open", "protection_pending", "closing", "close_unknown")
@@ -77,6 +81,17 @@ def sha(text: str) -> str:
 def one_line(text: str) -> str:
     """改行で見出しや警告に似せられないように 1 行にする。"""
     return " ".join(redactor.strip_controls(text).split())
+
+
+def has_secret(text: str) -> bool:
+    """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
+    # 印の数では比べない (値の全体が伏せられると減る)。元から印のある文も断る
+    return safe_text(text) != text or redactor.REDACTED in redactor.redact_strict(text)
+
+
+def body_has_secret(text: str) -> bool:
+    """端末で書かれた方針は検査を通っていないので、出す前と写す前に見る。"""
+    return has_secret(text) or has_secret(one_line(text))
 
 
 def written_text(value: object, limit: int, has_secret: Callable[[str], bool]) -> str:
@@ -195,6 +210,8 @@ def register(conn: sqlite3.Connection, plugins_root: Path | None, request: NewRe
         text = _policy(conn, request.policy_id)
         if text is None:
             return "target_not_found", None
+        if body_has_secret(text):
+            return "secret_text", None
         body, target = text, {"policy_id": request.policy_id}
         snapshot = {"text_sha256": sha(text)}
     else:
@@ -284,7 +301,10 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
         step = 1 if kind == store.KIND_POLICY_ADD else -1
         before, after = {"policies": count}, {"policies": count + step}
         effects = ["changes_policy_of_every_mission"]
-        written.append({"label": "policy_text", "text": one_line(row["body"])})
+        if body_has_secret(row["body"]):
+            unreadable.append("policy_text")
+        else:
+            written.append({"label": "policy_text", "text": one_line(row["body"])})
     view = {"target": target, "before": before, "after": after, "effects": effects,
             "warnings": warnings, "written": written, "unreadable": unreadable}
     digest = sha(json.dumps({"id": row["id"], "kind": kind, **view},
@@ -324,9 +344,9 @@ def apply_change(conn: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> N
 
 
 def _finish(conn: sqlite3.Connection, request_id: int, state: str, outcome: str,
-            now: datetime) -> None:
+            now: datetime) -> bool:
     with store.transaction(conn):
-        store.set_state(conn, request_id, state, now, outcome=outcome)
+        return store.set_state(conn, request_id, state, now, outcome=outcome)
 
 
 def _record_result(conn: sqlite3.Connection, request_id: int) -> tuple[str, str] | None:
@@ -340,25 +360,41 @@ def _record_result(conn: sqlite3.Connection, request_id: int) -> tuple[str, str]
 def stop_strategy(conn: sqlite3.Connection, plugins_root: Path, row: sqlite3.Row, *,
                   clock: Callable[[], datetime], decided_by: str, decided_via: str | None,
                   settings, activity, deadline: float, stop_event,
+                  check: Callable[[sqlite3.Row], None],
                   on_running: Callable[[], None]) -> None:
     """停止を行い、依頼を終わりの状態にする。
 
     「実行中」は lock の中で、状態を変える直前に書く。それより前の失敗は例外のまま返し、
-    依頼は待ちに残る (照合に外れた場合だけ無効にする)。"""
+    依頼は待ちに残る (照合に外れた場合だけ無効にする)。``check`` は見せた材料との照合で、
+    lock を待つ間に変わった分を見つけるため、「実行中」にする transaction の中で呼ぶ。"""
     request_id = row["id"]
     name = json.loads(row["target_json"])["name"]
     snapshot = json.loads(row["snapshot_json"])
     expect = dict(snapshot["expect"])
     expect["cascade"] = tuple(expect["cascade"])
 
-    def before_apply() -> None:
-        # A→B→A のように live が戻っても、配備の世代は進んでいる
-        if switch.deploy_generation(conn, name) != snapshot["generation"]:
-            raise deploy_ops.StateChangedError("deploy generation changed")
+    def decide(state: str, outcome: str | None = None) -> None:
         with store.transaction(conn):
-            if not store.set_state(conn, request_id, store.RUNNING, clock(),
-                                   decided_by=decided_by, decided_via=decided_via):
+            moved = store.set_state(conn, request_id, state, clock(), outcome=outcome,
+                                    decided_by=decided_by, decided_via=decided_via)
+        if not moved:
+            raise NotWaiting()
+
+    def before_apply() -> None:
+        with store.transaction(conn):
+            now = clock()
+            current = store.get(conn, request_id)
+            if current["state"] != store.WAITING:
                 raise NotWaiting()
+            if not store.is_due(current, now):
+                # A→B→A のように live が戻っても、配備の世代は進んでいる
+                if switch.deploy_generation(conn, name) != snapshot["generation"]:
+                    raise deploy_ops.StateChangedError("deploy generation changed")
+                check(current)
+            moved = store.set_state(conn, request_id, store.RUNNING, now,
+                                    decided_by=decided_by, decided_via=decided_via)
+        if not moved:
+            raise NotWaiting()
         on_running()
 
     def waiting() -> bool:
@@ -371,10 +407,7 @@ def stop_strategy(conn: sqlite3.Connection, plugins_root: Path, row: sqlite3.Row
             stop_event=stop_event, expect=deploy_ops.Expectation(**expect),
             request_id=request_id, before_apply=before_apply)
     except deploy_ops.StateChangedError:
-        with store.transaction(conn):
-            store.set_state(conn, request_id, store.INVALIDATED, clock(),
-                            outcome="target_changed", decided_by=decided_by,
-                            decided_via=decided_via)
+        decide(store.INVALIDATED, "target_changed")
         return
     except NotWaiting:
         raise
@@ -387,18 +420,27 @@ def stop_strategy(conn: sqlite3.Connection, plugins_root: Path, row: sqlite3.Row
     state = store.DONE if result.outcome == "disabled" else store.FAILED
     if waiting():
         # 何も変えずに断られた (使っている戦略がある等)
-        with store.transaction(conn):
-            store.set_state(conn, request_id, state, clock(), outcome=result.outcome,
-                            decided_by=decided_by, decided_via=decided_via)
+        decide(state, result.outcome)
         return
     _finish(conn, request_id, state, result.outcome, clock())
 
 
-def recover(conn: sqlite3.Connection, now: datetime) -> list[int]:
-    """起動時、配備操作の回復の後に呼ぶ。実行中の依頼を操作の記録から決める。やり直さない。"""
+def recover(conn: sqlite3.Connection, now: datetime,
+            started_here: Collection[int] = ()) -> list[int]:
+    """前の process が実行中のまま残した依頼を、配備操作の記録から決める。やり直さない。
+
+    起動時は配備操作の回復の後に呼び、決められなかった分は定期の処理がもう一度呼ぶ。
+    ``started_here`` はこの process が実行を始めた番号で、触らない。1 件の失敗で残りを止めない。"""
     recovered = []
     for row in store.running(conn):
-        state, outcome = _record_result(conn, row["id"]) or (store.UNKNOWN, "no_record")
-        _finish(conn, row["id"], state, outcome, now)
-        recovered.append(row["id"])
+        request_id = row["id"]
+        if request_id in started_here:
+            continue
+        try:
+            state, outcome = _record_result(conn, request_id) or (store.UNKNOWN, "no_record")
+            if _finish(conn, request_id, state, outcome, now):
+                recovered.append(request_id)
+        except Exception as exc:  # noqa: BLE001 -- 残した分は次の定期の処理で決める
+            _log.warning("request recovery deferred id=%s error=%s", request_id,
+                         type(exc).__name__)
     return recovered

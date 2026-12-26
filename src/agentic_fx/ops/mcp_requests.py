@@ -48,10 +48,15 @@ _COUNT_EFFECTS = {"open_positions": "この戦略の建玉 {} 件",
                   "pending_limit_orders": "この戦略の未約定の指値 {} 件"}
 _COUNT_WARNINGS = {"orders_of_unknown_source":
                    "出所の分からない注文が {} 件あり、この戦略のものか分かりません"}
-_UNREADABLE_WORDS = {"target": "対象の今の状態", "orders": "注文の件数"}
+_UNREADABLE_WORDS = {"target": "対象の今の状態", "orders": "注文の件数",
+                     "policy_text": "方針の本文 (鍵のように見える部分があります)"}
 _WRITTEN_LABELS = {"policy_text": "方針", "reason": "理由"}
 _OUTCOME_WORDS = {
-    "applied": "反映しました", "disabled": "戦略を停止しました", "rejected": "却下しました",
+    "applied": "反映しました",
+    "applied_file_pending": "変更しましたが、方針の file にはまだ反映できていません。"
+                            "自動でやり直します",
+    "expired": "期限を過ぎたので、実行していません",
+    "disabled": "戦略を停止しました", "rejected": "却下しました",
     "target_changed": "対象が変わっていたので、実行していません",
     "blocked": "別の配備の操作が残っていて、実行できません",
     "needs_retry": "配備の後始末が要ります", "foreign": "別の操作と食い違いました",

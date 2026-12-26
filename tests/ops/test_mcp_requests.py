@@ -311,6 +311,8 @@ def test_a_job_that_did_nothing_says_why(session, monkeypatch, code, words):
     (_done("blocked", "waiting", "failed"), "依頼の状態: 待ち"),
     (_done("applied", "done"), "反映しました"),
     (_done("rejected", "rejected"), "却下しました"),
+    (_done("applied_file_pending", "done", "failed", "outcome_unknown"), "まだ反映できていません"),
+    (_done("expired", "expired", "failed", "invalid_state"), "期限を過ぎた"),
     (_done("new_word", "failed", "failed"), "new_word")])
 def test_the_outcome_of_the_job_is_put_into_words(session, monkeypatch, job, words):
     _fake, result = _run(session, monkeypatch, job=job)
@@ -452,6 +454,15 @@ def test_a_request_that_was_not_created_says_why(root, daemon, reason):
     result = _call(root, "afx_request", {
         "action": "create", "kind": "policy_remove", "policy_id": 1, "reason": "r"})
     assert (result["applied"], result["reason"]) == (False, reason) and result["message"]
+
+
+def test_a_policy_with_a_secret_sends_the_user_to_the_terminal(root, daemon):
+    _calls, answers = daemon
+    answers["/v1/supervise/requests"] = {"created": False, "reason": "secret_text",
+                                         "request": None}
+    result = _call(root, "afx_request", {
+        "action": "create", "kind": "policy_remove", "policy_id": 1, "reason": "r"})
+    assert "鍵のように見える" in result["message"] and "`afx ctl`" in result["next"]
 
 
 @pytest.mark.parametrize("answer, expected", [

@@ -12,7 +12,8 @@ from agentic_fx.ops.contracts import OpsError
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "afx-ops"))
 
 from afx_ops.api_client import Decision, DecisionJob, Reply  # noqa: E402
-from afx_ops.gate.request_card import blocks, read, render_card  # noqa: E402
+from afx_ops.gate.request_card import (blocks, read, render_card,  # noqa: E402
+                                       request_terminal)
 from afx_ops.gate.service import GateService  # noqa: E402
 from afx_ops.gate.state import ApprovalRecord, BotState  # noqa: E402
 from afx_ops.gate.types import Interaction, encode_custom_id  # noqa: E402
@@ -129,6 +130,66 @@ def test_a_stale_card_after_another_route_decided_applies_nothing(env):
     assert env.row(request_id)["state"] == "rejected"
     assert env.conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0] == 0
     assert "却下" in result.text and "経路: MCP" in result.text
+
+
+def _decide_by_card(env, request_id):
+    record, data = _record(env, request_id)
+    gate = GateService(BotState.empty().with_record(record), guild_id=GUILD,
+                       channel_id=CHANNEL, allowlist_user_ids=(USER,), client=_Daemon(env))
+    gate.handle(Interaction(encode_custom_id("claim", -request_id), GUILD, CHANNEL,
+                            USER, 101, 1), now=1)
+    assert gate.bind_confirm(-request_id, 201)
+    pressed = gate.handle(Interaction(encode_custom_id("confirm", -request_id), GUILD, CHANNEL,
+                                      USER, 201, 1), now=1)
+    return gate, pressed.decision
+
+
+def test_a_card_says_that_the_policy_file_is_still_pending(env, monkeypatch):
+    from agentic_fx import policy_projection
+    request_id = _create(env, "policy_add")
+    gate, decision = _decide_by_card(env, request_id)
+
+    def full(path, payload):
+        raise OSError(28, "No space left on device")
+
+    # 決定の前の整合は通し、変更の後の作り直しだけを落とす
+    env.service.regenerate_policy()
+    monkeypatch.setattr(policy_projection, "_atomic_replace", full)
+
+    result = gate.perform(decision)
+
+    assert gate.state.record(-request_id).state == "done"
+    assert "実行済み" in result.text and "反映を待っています" in result.text
+    closed = request_terminal(-request_id, read(_Daemon(env), -request_id).data)
+    assert "反映を待っています" in closed
+
+
+def test_a_card_answered_too_late_is_shown_as_expired(env, monkeypatch):
+    request_id = _create(env, "policy_add")
+    gate, decision = _decide_by_card(env, request_id)
+    original = env.service._request_row
+
+    def late(conn, wanted):
+        row = original(conn, wanted)
+        if conn is env.service._decide_conn:
+            env.wall.advance(days=1)
+        return row
+
+    monkeypatch.setattr(env.service, "_request_row", late)
+
+    result = gate.perform(decision)
+
+    assert "期限切れ" in result.text and "別の経路" not in result.text
+    assert gate.state.record(-request_id).state == "done"
+
+
+def test_a_card_of_a_policy_with_a_secret_shows_why_and_offers_only_rejection(env):
+    from .test_change_requests import CANARY_SECRET, _old_row_with_a_secret
+    request_id = _old_row_with_a_secret(env)
+    record, data = _record(env, request_id)
+    shown = render_card(record, data)
+    assert blocks(-request_id, data) == (True, False)
+    assert "方針の本文 (鍵のように見える部分があります)" in shown and CANARY_SECRET not in shown
 
 
 # ------------------------------------------------------------------ 実物の承認の詳細

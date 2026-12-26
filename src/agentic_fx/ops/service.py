@@ -32,7 +32,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
-from agentic_fx._safe_error import safe_text
 
 from agentic_fx.core.app_state_health import (
     MISSING, OK as APP_STATE_OK, UNOBSERVED, UNREADABLE, classify_state_failure)
@@ -53,6 +52,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
 from . import base_view, evaluated_until_view, redactor
 from . import approval_warnings
 from . import change_requests
+from .change_requests import has_secret as _has_secret
 from . import decision_notices
 from . import datafeed_notices as notice_sweep
 from . import order_uncertainty_notices
@@ -756,12 +756,6 @@ class _DirectiveRequest:
     note: str | None = None
 
 
-def _has_secret(text: str) -> bool:
-    """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
-    # 印の数では比べない (値の全体が伏せられると減る)。元から印のある文も断る
-    return safe_text(text) != text or redactor.REDACTED in redactor.redact_strict(text)
-
-
 def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
     """改善の指示の本文。形・範囲の誤りと秘密の形は、値を含めず invalid_argument にする。"""
     invalid = OpsError(ErrorCode.INVALID_ARGUMENT)
@@ -867,6 +861,10 @@ class OpsService:
         self._datafeed_built_at: datetime | None = None
         self._datafeed_retries = notice_sweep.Retries()
         self._order_uncertainty_retries = notice_sweep.Retries()
+        # 待ちの event があると確かめた依頼。event が後で消えても出し直さない
+        self._announced_requests: set[int] = set()
+        # この process が実行を始めた停止の依頼。前の process の残りと見分ける
+        self._started_requests: set[int] = set()
         if self._datafeed_notices:
             # 有効化の時刻は構築時に置く。ops lane が塞がっていても、その後の記録が下限より前にならない。
             # 保存に失敗したら構築時刻を持ち続け、保存できるまで同じ値で再試行する
@@ -2296,12 +2294,18 @@ class OpsService:
                         self._datafeed_notices_in_lane()
                     except Exception:
                         _log.warning("datafeed_notice_deferred")
-                try:
-                    self._expire_requests(self._conn, self.events)
-                except Exception:  # noqa: BLE001
-                    _log.warning("request_expiry_deferred")
-                    with contextlib.suppress(Exception):
-                        self._conn.rollback()
+                for deferred, step in (
+                        ("request_expiry_deferred",
+                         lambda: self._expire_requests(self._conn, self.events)),
+                        ("request_recovery_deferred", self._recover_requests_in_lane),
+                        ("request_notice_deferred", self._announce_requests_in_lane),
+                        ("request_policy_file_deferred", self._retry_policy_file_in_lane)):
+                    try:
+                        step()
+                    except Exception:  # noqa: BLE001
+                        _log.warning(deferred)
+                        with contextlib.suppress(Exception):
+                            self._conn.rollback()
                 try:
                     order_uncertainty_notices.sweep(
                         self._conn, self.events, _aware(self._wall_clock()),
@@ -2474,6 +2478,55 @@ class OpsService:
         for request_id in expired:
             self._emit_request(conn, events, request_id)
 
+    def _recover_requests_in_lane(self) -> None:
+        """起動時に決められなかった、前の process の実行中の依頼をもう一度決める。"""
+        for request_id in change_requests.recover(
+                self._conn, _aware(self._wall_clock()), self._started_requests):
+            self._emit_request(self._conn, self.events, request_id)
+
+    def _announce_requests_in_lane(self) -> None:
+        """作成の commit と event の間で落ちた待ちの依頼を知らせる。
+
+        bot は依頼を一覧できず、event で番号を知る。"""
+        waiting = supervise_requests.waiting_ids(self._conn)
+        self._announced_requests.intersection_update(waiting)
+        for request_id in waiting:
+            if request_id in self._announced_requests:
+                continue
+            if not events_mod.request_state_announced(
+                    self._conn, request_id, supervise_requests.WAITING):
+                with supervise_requests.transaction(self._conn):
+                    row = supervise_requests.get(self._conn, request_id)
+                    if (row["state"] == supervise_requests.WAITING
+                            and not events_mod.request_state_announced(
+                                self._conn, request_id, supervise_requests.WAITING)):
+                        self.events.insert(
+                            "request_state_changed", f"request:{request_id}",
+                            {"kind": row["kind"], "state": row["state"],
+                             "origin": row["origin"]})
+            self._announced_requests.add(request_id)
+
+    def _retry_policy_file_in_lane(self) -> None:
+        self._write_policy_file_of_requests(self._conn, self._reconcile_policy)
+
+    @staticmethod
+    def _write_policy_file_of_requests(conn, write: Callable[[], object]) -> None:
+        """反映待ちの依頼があれば方針の file を作り直し、できたら反映済みにする。"""
+        # 番号は作り直す前に読む。後から決まった依頼を、書いていないのに反映済みにしない
+        pending = supervise_requests.file_pending_ids(conn)
+        if not pending:
+            return
+        write()
+        with supervise_requests.transaction(conn):
+            supervise_requests.mark_file_written(conn, pending)
+
+    def _emit_if_expired(self, conn, events: EventStore, request_id: int) -> None:
+        """決定や取下げの途中で期限切れになった依頼を知らせる。"""
+        if (supervise_requests.get(conn, request_id)["state"] == supervise_requests.EXPIRED
+                and not events_mod.request_state_announced(
+                    conn, request_id, supervise_requests.EXPIRED)):
+            self._emit_request(conn, events, request_id)
+
     def _read_requests(self, deadline: float | None, build: Callable[[], dict]) -> dict:
         deadline = self._deadline(deadline)
         try:
@@ -2541,10 +2594,12 @@ class OpsService:
             self._expire_requests(self._conn, self.events)
             self._request_row(self._conn, request_id)
             with supervise_requests.transaction(self._conn):
-                if not supervise_requests.set_state(
-                        self._conn, request_id, supervise_requests.WITHDRAWN,
-                        _aware(self._wall_clock()), outcome="withdrawn"):
-                    raise OpsError(ErrorCode.INVALID_STATE)
+                moved = supervise_requests.set_state(
+                    self._conn, request_id, supervise_requests.WITHDRAWN,
+                    _aware(self._wall_clock()), outcome="withdrawn")
+            if not moved:
+                self._emit_if_expired(self._conn, self.events, request_id)
+                raise OpsError(ErrorCode.INVALID_STATE)
             self._emit_request(self._conn, self.events, request_id)
             return change_requests.public(supervise_requests.get(self._conn, request_id))
 
@@ -2600,8 +2655,15 @@ class OpsService:
             def outcome_of(current) -> dict:
                 return {"outcome": current["outcome"], "status": current["state"]}
 
+            def not_waiting() -> _DecisionOutcome:
+                current = supervise_requests.get(conn, request_id)
+                # 期限切れは「別の経路で決まった」とは言わない
+                return _DecisionOutcome(
+                    ErrorCode.INVALID_STATE if current["state"] == supervise_requests.EXPIRED
+                    else ErrorCode.ALREADY_DECIDED, outcome_of(current))
+
             if row["state"] != supervise_requests.WAITING:
-                raise _DecisionOutcome(ErrorCode.ALREADY_DECIDED, outcome_of(row))
+                raise not_waiting()
             try:
                 if (decision == "approve"
                         and row["kind"] == supervise_requests.KIND_STRATEGY_STOP):
@@ -2609,11 +2671,13 @@ class OpsService:
                 else:
                     self._decide_in_one_transaction(principal, row, decision, digest)
             except change_requests.NotWaiting:
-                raise _DecisionOutcome(
-                    ErrorCode.ALREADY_DECIDED,
-                    outcome_of(supervise_requests.get(conn, request_id))) from None
+                self._emit_if_expired(conn, self._decide_events, request_id)
+                raise not_waiting() from None
             row = supervise_requests.get(conn, request_id)
             self._emit_request(conn, self._decide_events, request_id)
+            if row["outcome"] == supervise_requests.APPLIED_FILE_PENDING:
+                # 端末の方針の操作と同じ code。依頼は完了で、結果の語が反映待ちを表す
+                raise _DecisionOutcome(ErrorCode.OUTCOME_UNKNOWN, outcome_of(row))
             if row["state"] in (supervise_requests.DONE, supervise_requests.REJECTED):
                 return outcome_of(row)
             raise _DecisionOutcome(ErrorCode.INVALID_STATE, outcome_of(row))
@@ -2644,17 +2708,24 @@ class OpsService:
             if row["state"] != supervise_requests.WAITING:
                 raise change_requests.NotWaiting()
             now = _aware(self._wall_clock())
-            if approve and not change_requests.target_matches(conn, row):
-                state, outcome = supervise_requests.INVALIDATED, "target_changed"
+            if not approve:
+                state, outcome = supervise_requests.REJECTED, "rejected"
+            elif policy:
+                state, outcome = (supervise_requests.DONE,
+                                  supervise_requests.APPLIED_FILE_PENDING)
             else:
-                self._check_materials(row, decision, digest)
-                state, outcome = ((supervise_requests.DONE, "applied") if approve
-                                  else (supervise_requests.REJECTED, "rejected"))
-            if not supervise_requests.set_state(conn, row["id"], state, now,
-                                                outcome=outcome, **decided):
-                raise change_requests.NotWaiting()
-            if state == supervise_requests.DONE:
+                state, outcome = supervise_requests.DONE, supervise_requests.APPLIED
+            if not supervise_requests.is_due(row, now):
+                if approve and not change_requests.target_matches(conn, row):
+                    state, outcome = supervise_requests.INVALIDATED, "target_changed"
+                else:
+                    self._check_materials(row, decision, digest)
+            moved = supervise_requests.set_state(conn, row["id"], state, now,
+                                                 outcome=outcome, **decided)
+            if moved and state == supervise_requests.DONE:
                 change_requests.apply_change(conn, row, now)
+        if not moved:
+            raise change_requests.NotWaiting()
         if state == supervise_requests.DONE:
             self._after_change(row, policy)
 
@@ -2663,14 +2734,16 @@ class OpsService:
         target = json.loads(row["target_json"])
         if policy:
             try:
-                self.regenerate_policy()
-            except Exception:  # noqa: BLE001 -- file は次の作り直しがそろえる
+                self._write_policy_file_of_requests(self._decide_conn, self.regenerate_policy)
+            except Exception:  # noqa: BLE001 -- 反映待ちのまま残り、定期の処理がやり直す
                 _log.warning("policy projection deferred after request")
+            text = ("(鍵のように見える部分があるので省略)"
+                    if change_requests.body_has_secret(row["body"]) else row["body"][:200])
             if row["kind"] == supervise_requests.KIND_POLICY_ADD:
-                self._activity("SYSTEM", "policy_added", row["body"][:200])
+                self._activity("SYSTEM", "policy_added", text)
             else:
                 self._activity("SYSTEM", "policy_removed",
-                               f"id={target['policy_id']} text={row['body'][:200]}")
+                               f"id={target['policy_id']} text={text}")
         else:
             self._activity(
                 "SYSTEM",
@@ -2690,21 +2763,24 @@ class OpsService:
             raise OpsError(ErrorCode.INVALID_STATE) from None
         if current != json.loads(row["snapshot_json"]):
             with supervise_requests.transaction(conn):
-                if not supervise_requests.set_state(
-                        conn, request_id, supervise_requests.INVALIDATED,
-                        _aware(self._wall_clock()), outcome="target_changed",
-                        decided_by=decided_by, decided_via=via):
-                    raise change_requests.NotWaiting()
+                moved = supervise_requests.set_state(
+                    conn, request_id, supervise_requests.INVALIDATED,
+                    _aware(self._wall_clock()), outcome="target_changed",
+                    decided_by=decided_by, decided_via=via)
+            if not moved:
+                raise change_requests.NotWaiting()
             return
         self._check_materials(row, "approve", digest)
         flock_deadline = min(job.deadline_mono,
                              self._monotonic() + self.limits.plugin_lock_wait_seconds)
+        self._started_requests.add(request_id)
         try:
             change_requests.stop_strategy(
                 conn, self._plugins_root, row,
                 clock=lambda: _aware(self._wall_clock()), decided_by=decided_by,
                 decided_via=via, settings=self._settings, activity=self._activity_log,
                 deadline=self._foreign(flock_deadline), stop_event=self.stop_event,
+                check=lambda current: self._check_materials(current, "approve", digest),
                 on_running=lambda: self._emit_request(conn, self._decide_events, request_id))
         except switch.PluginBusyError:
             raise OpsError(ErrorCode.UNAVAILABLE if self.stop_event.is_set()

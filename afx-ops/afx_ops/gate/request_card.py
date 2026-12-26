@@ -20,7 +20,11 @@ STATE_WORDS = {"waiting": "承認待ち", "running": "実行中", "done": "実�
 FINAL_STATES = frozenset(STATE_WORDS) - {"waiting", "running"}
 _ORIGINS = {"supervisor": "監理", "weekly": "週次の評価"}
 _VIAS = {"discord": "Discord", "mcp": "MCP"}
-_OUTCOMES = {"applied": "変更しました", "disabled": "配備を止めました", "rejected": "変更していません",
+FILE_PENDING = "applied_file_pending"
+_OUTCOMES = {"applied": "変更しました",
+             FILE_PENDING: "変更しましたが、方針の file への反映を待っています"
+                           " (自動でやり直します)",
+             "disabled": "配備を止めました", "rejected": "変更していません",
              "target_changed": "対象が作成の後に変わりました",
              "needs_retry": "取引は止まりましたが、配備の後始末が残っています",
              "foreign": "配備の置き場が想定と違います", "incomplete": "停止の操作が完了していません",
@@ -38,7 +42,8 @@ _EFFECTS = {
 _COUNTS = {"open_positions": "この戦略の建玉: {} 件",
            "pending_limit_orders": "この戦略の未約定の指値: {} 件",
            "orders_of_unknown_source": "出所の分からない注文: {} 件"}
-_UNREADABLE = {"target": "対象の今の状態", "orders": "注文"}
+_UNREADABLE = {"target": "対象の今の状態", "orders": "注文",
+               "policy_text": "方針の本文 (鍵のように見える部分があります)"}
 _LABELS = {"reason": "理由", "policy_text": "方針の本文"}
 _POLICY_KINDS = frozenset({"policy_add", "policy_remove"})
 
@@ -79,6 +84,12 @@ def state_word(state: object) -> str:
 def via_word(data: object) -> str:
     via = data.get("decided_via") if type(data) is dict else None
     return _VIAS.get(via, "その他") if type(via) is str else "その他"
+
+
+def pending_note(data: object) -> str:
+    """変更は済んだが反映待ちのときの文。それ以外は空。"""
+    outcome = data.get("outcome") if type(data) is dict else None
+    return f"。{_OUTCOMES[FILE_PENDING]}" if outcome == FILE_PENDING else ""
 
 
 @dataclass(frozen=True)

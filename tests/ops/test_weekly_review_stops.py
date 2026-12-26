@@ -126,6 +126,17 @@ def test_a_stop_candidate_becomes_a_weekly_request_for_seven_days(env):
     assert env.live()
 
 
+def test_a_proposal_whose_event_was_lost_is_announced_by_the_tick(env, monkeypatch):
+    _candidate(env)
+    with monkeypatch.context() as patch:
+        patch.setattr(weekly_review_stops.change_requests, "emit_state", lambda *args: None)
+        (request_id,) = env.propose()
+    assert env.event_states(request_id) == []
+    for _ in range(2):
+        env.service.emit_pending_notices(improve_enabled=False)
+    assert env.event_states(request_id) == ["waiting"]
+
+
 def test_the_reason_is_built_from_fixed_words_and_numbers(env):
     _candidate(env, reasons=["no_recent_decisions", "unknown-word"])
 
