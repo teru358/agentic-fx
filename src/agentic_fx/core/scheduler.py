@@ -677,6 +677,18 @@ class Scheduler:
             with self._writer_scope():
                 self._receive_fetch(kind, hook, now)
 
+    def receive_econ_on_stop(self, now: datetime) -> None:
+        """停止のとき、終わっている経済指標の取得の結果を保存する。
+
+        受け取りは次の tick なので、取得の直後に止めると、保存しないまま次の取得が 6 時間
+        後になる。tick の thread が終わった後に、`core_lock` を持って呼ぶ。
+        """
+        hook = self.on_econ_cycle
+        if hook is None or hook.running:
+            return
+        with self._writer_scope():
+            self._receive_fetch("econ", hook, now)
+
     def _fetch_interval(self, kind: str, reload_at: datetime | None = None) -> timedelta:
         """取得の間隔。経済指標は直前の結果で変わり、`reload_at` があれば DB から読み直す。"""
         if kind == "news":

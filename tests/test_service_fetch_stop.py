@@ -8,8 +8,9 @@ from unittest.mock import patch
 import pytest
 
 from agentic_fx.datafeed.econ_calendar import CalendarFetch
+from agentic_fx.datafeed.econ_fetch import FetchCancelled
 from agentic_fx.service import _busy_resources_after_join, _scheduler_tick_once, build_app
-from agentic_fx.store import news_sources
+from agentic_fx.store import fetch_attempts, news_sources
 from agentic_fx.store.instance_lock import InstanceAlreadyRunning, acquire_instance_lock
 from tests.test_service_app import (
     NOW, FakeRunner, _no_real_network, _seam_app, _settle_startup)
@@ -178,3 +179,46 @@ def test_a_build_that_fails_after_the_fetches_are_made_leaves_no_thread_or_lock(
     assert _fetch_threads() == before
     lock = acquire_instance_lock(tmp_path / "data")
     lock.close()
+
+
+def _stop_with_a_received_calendar(tmp_path, monkeypatch, *, error=None):
+    """取得が終わり、次の tick が受け取る前に停止する。"""
+    app = _seam_app(tmp_path, FakeRunner([]))
+    event = {"ts": NOW, "country": "US", "name": "CPI", "importance": 3,
+             "forecast": None, "previous": None}
+
+    def fetch_calendar(**_kwargs):
+        if error is not None:
+            raise error
+        return CalendarFetch(events=[event], dropped=0)
+
+    monkeypatch.setattr("agentic_fx.service.fetch_calendar", fetch_calendar)
+    fetch_attempts.record_attempt(app.conn_core, fetch_attempts.ECON_KEY, NOW)
+
+    def measure(stop):
+        app.scheduler.on_econ_cycle.start()
+        assert app.scheduler.on_econ_cycle.join(WAIT)
+        stop.set()
+
+    app.econ_measurer = _FakeMeasurer(measure)
+    app.econ_worker = _FakeWorker()
+    app.scheduler.on_news_cycle = None
+    monkeypatch.setattr(app.scheduler, "tick", lambda now: [])
+    code = _serve(tmp_path, app, app.stop_event)
+    conn = sqlite3.connect(tmp_path / "data" / "agentic.db")
+    try:
+        names = [r[0] for r in conn.execute("SELECT name FROM econ_events")]
+        return code, names, fetch_attempts.econ_interval(conn, NOW)
+    finally:
+        conn.close()
+
+
+def test_a_calendar_fetched_just_before_a_stop_is_stored(tmp_path, monkeypatch):
+    code, names, interval = _stop_with_a_received_calendar(tmp_path, monkeypatch)
+    assert (code, names, interval) == (0, ["CPI"], fetch_attempts.ECON_REFRESH_INTERVAL)
+
+
+def test_a_cancelled_calendar_fetch_stores_nothing_on_stop(tmp_path, monkeypatch):
+    code, names, interval = _stop_with_a_received_calendar(
+        tmp_path, monkeypatch, error=FetchCancelled())
+    assert (code, names, interval) == (0, [], fetch_attempts.ECON_RETRY_INTERVAL)

@@ -342,3 +342,14 @@ def test_output_over_the_limit_drops_the_tail(children):
         articles = news_fetch.fetch_source(_row(server.url), timeout_sec=15)
     assert 250 < len(articles) < 300
     assert [a.url.rsplit("/", 1)[1] for a in articles] == [str(n) for n in range(len(articles))]
+
+
+def test_a_single_article_over_the_limit_is_a_failure(monkeypatch):
+    from agentic_fx.datafeed import _guarded_child
+
+    monkeypatch.setattr(_guarded_child, "OUTPUT_LIMIT", 100)
+    monkeypatch.setattr(fetchers, "fetch_web", lambda url, name, *, timeout_sec: [
+        fetchers.Article(source=name, url=url, title="t", body="x" * 200, published=None)])
+    result = _guarded_child.handle({"mode": "plain", "fetcher": "web", "url": "https://ex.com/",
+                                    "name": "s", "timeout_sec": 1})
+    assert result["error"][0] == "fetch_failed"

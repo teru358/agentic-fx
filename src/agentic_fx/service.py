@@ -3138,6 +3138,22 @@ def _busy_resources_after_join(scheduler_still_busy: bool,
     return frozenset(busy)
 
 
+def _receive_econ_on_stop(app: App) -> None:
+    """失敗しても停止は続ける (予定は次の取得で入る)。"""
+    receive = getattr(app.scheduler, "receive_econ_on_stop", None)
+    if receive is None:
+        return
+    if not app.core_lock.acquire(timeout=5.0):
+        _log.warning("econ result was not stored on stop: core_lock is busy")
+        return
+    try:
+        receive(app.scheduler.executor.clock.now())
+    except Exception:  # noqa: BLE001
+        _log.exception("econ result was not stored on stop")
+    finally:
+        app.core_lock.release()
+
+
 def _exit_code(app: App, scheduler_alive: bool,
                supervisor_alive: bool, improve_alive: bool = False,
                report_alive: bool = False, econ_alive: bool = False,
@@ -3600,6 +3616,9 @@ def run_service(root: Path, *, daemon: bool = False,
                 _log.warning("%s fetch thread did not stop within %.0fs",
                              fetch.kind, _FETCH_JOIN_TIMEOUT_SEC)
                 fetch_still_busy = True
+        # conn_core を使う thread が残っていれば触らない
+        if not (scheduler_still_busy or supervisor_still_busy or improve_still_busy):
+            _receive_econ_on_stop(app)
         # F3 (fix round 1): watchdog の join を service_stopped 記録より前に
         # 行う。notifier は最大 10 秒ブロックしうるため、記録を先にすると
         # 「graceful」記録の後に watchdog がまだ activity へ書き込める窓が

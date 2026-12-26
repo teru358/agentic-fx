@@ -161,6 +161,9 @@ def _fitting(rows):
     for count, row in enumerate(rows):
         size += len(_encode(row)) + 2
         if size > OUTPUT_LIMIT:
+            if not count:
+                # 0 件の成功として返すと、異常に見えない
+                raise ValueError('size')
             return rows[:count]
     return rows
 

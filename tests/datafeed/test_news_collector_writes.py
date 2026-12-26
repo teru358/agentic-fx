@@ -10,7 +10,7 @@ from agentic_fx.activity import ActivityLog
 from agentic_fx.core.writer_admission import WriterAdmission
 from agentic_fx.datafeed.econ_fetch import FetchCancelled
 from agentic_fx.datafeed.news_collector import NewsCollector
-from agentic_fx.store import news_health
+from agentic_fx.store import fetch_attempts, news_health
 from agentic_fx.store.db import connect
 from tests.datafeed.news_support import (
     FakeRag, MutableClock, activity_lines, add_source, article, make_env)
@@ -341,3 +341,21 @@ def test_a_stop_before_the_cleanup_skips_it_and_the_record(tmp_path):
     collector, _ = _collector(tmp_path, rag=Rag(), stop_event=stop)
     collector.collect()
     assert cleaned == [] and activity_lines(tmp_path) == []
+
+
+def test_reads_wait_for_a_busy_database_but_writes_do_not_hold_the_turn(tmp_path, monkeypatch):
+    _sources(tmp_path, "a")
+    seen = {}
+
+    def timeout(conn):
+        return conn.execute("PRAGMA busy_timeout").fetchone()[0]
+
+    real_read, real_write = news_health.load_attempt, fetch_attempts.record_attempt
+    monkeypatch.setattr(news_health, "load_attempt",
+                        lambda conn, key: seen.update(read=timeout(conn)) or real_read(conn, key))
+    monkeypatch.setattr(fetch_attempts, "record_attempt",
+                        lambda conn, *a: seen.update(write=timeout(conn)) or real_write(conn, *a))
+    monkeypatch.setattr("agentic_fx.datafeed.news_collector.fetch_source", lambda row, **_: [])
+    collector, _ = _collector(tmp_path)
+    collector.collect()
+    assert seen["read"] >= 1000 and seen["write"] == 0

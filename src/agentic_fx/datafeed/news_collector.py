@@ -95,8 +95,6 @@ class NewsCollector:
         """
         conn = self._open_conn()
         try:
-            # 他の書込みとの競合は接続の中で待たず、`_write` が停止を確かめながら取り直す
-            conn.execute("PRAGMA busy_timeout=0")
             return self._collect(conn)
         except _EndCycle:
             return 0
@@ -170,11 +168,16 @@ class NewsCollector:
             try:
                 with self._write_scope():
                     self._check_stop()
+                    # 順番を持ったまま接続の中で待たない。読取りは普通に待つ
+                    waited = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+                    conn.execute("PRAGMA busy_timeout=0")
                     try:
                         return op(conn)
                     except BaseException:
                         self._rollback(conn)
                         raise
+                    finally:
+                        conn.execute(f"PRAGMA busy_timeout={waited}")
             except WriteDeferred:
                 pass
             except sqlite3.OperationalError as exc:
