@@ -23,6 +23,7 @@ import functools
 import json
 import logging
 import math
+import re
 import sqlite3
 import threading
 import time
@@ -242,7 +243,11 @@ _REQUEST_DECISIONS = ("approve", "reject")
 # 依頼の決定の経路。端末の鍵には経路の語が無い
 _DECIDED_VIA = {Principal.OPS_BOT: "discord", Principal.SUPERVISOR: "mcp"}
 # 確認なしで行う作業の、24 時間の件数の上限
-TASK_LIMITS = {"backlog": 20, "reevaluate": 3}
+TASK_LIMITS = {"backlog": 20, "reevaluate": 3, "news_check": 10}
+# 一覧に出す、ニュース源の取得の確認の件数
+_NEWS_CHECKS_SHOWN = 3
+_FETCH_CODES = ("private_address", "fetch_failed")
+_HTTP_REASON = re.compile(r"HTTP [0-9]{3}")
 _BACKLOG_IDEA_LIMIT = 2000
 _BACKLOG_TRANSITIONS = {
     "reject": (("open", "observation"), "rejected", "human_rejected"),
@@ -2541,7 +2546,26 @@ class OpsService:
             "items": [change_requests.public(row)
                       for row in supervise_requests.listing(self._conn)],
             "waiting": supervise_requests.waiting_count(self._conn),
-            "waiting_limit": supervise_requests.WAITING_LIMIT})
+            "waiting_limit": supervise_requests.WAITING_LIMIT,
+            "checks": self._news_checks()})
+
+    def _news_checks(self) -> list[dict]:
+        """直近のニュース源の取得の確認。終わりの語が無く job も動いていなければ中断。"""
+        checks = []
+        for row in supervise_requests.recent_tasks(
+                self._conn, "news_check", _NEWS_CHECKS_SHOWN):
+            outcome, reason = row["outcome"], None
+            if outcome is None:
+                job = self.jobs.lookup(row["job_id"])
+                active = job is not None and job.state in (JobState.QUEUED, JobState.RUNNING)
+                state = "checking" if active else "interrupted"
+            elif outcome == "created":
+                state = "created"
+            else:
+                state, reason = "refused", outcome
+            checks.append({"at": row["at"], "job_id": row["job_id"], "state": state,
+                           "reason": reason, "request_id": row["request_id"]})
+        return checks
 
     def request_get(self, principal: Caller, request_id: int, *,
                     deadline: float | None = None) -> dict:
@@ -2550,8 +2574,9 @@ class OpsService:
 
         def build() -> dict:
             row = self._request_row(self._conn, request_id)
+            view = change_requests.materials(self._conn, self._plugins_root, row)
             return {**change_requests.public(row),
-                    **change_requests.materials(self._conn, self._plugins_root, row)}
+                    **change_requests.shown_to(principal, row, view)}
 
         return self._read_requests(deadline, build)
 
@@ -2560,6 +2585,9 @@ class OpsService:
         _authorize(principal, "request_create")
         # 形と秘密の検査は受理の前。監査に残るのは本文の hash だけ。
         request = change_requests.parse(body, _has_secret)
+        if request.kind == supervise_requests.KIND_NEWS_SOURCE_ADD:
+            return self._request_news_source(principal, idempotency_key, body, request,
+                                             deadline)
 
         def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
             self._expire_requests(self._conn, self.events)
@@ -2574,6 +2602,120 @@ class OpsService:
 
         return self._mutate(principal, ENDPOINTS["request_create"], body, "request",
                             action, key=idempotency_key, deadline=deadline)
+
+    # ------------------------------------------------ ニュース源の追加の依頼
+
+    def _request_news_source(self, principal: Caller, idempotency_key: str, body: dict,
+                             request: change_requests.NewRequest,
+                             deadline: float | None) -> dict:
+        """``ask`` と同じ非同期の受付。取得は job の thread が lane の外で行う。
+        受けない理由がここで分かるものは、job を作らずにそのまま返す。"""
+        endpoint = ENDPOINTS["request_create"]
+        self._ensure_accepting()
+        deadline = self._deadline(deadline)
+        job_id = new_job_id()
+        with self._ops_lane(deadline):
+            self._ensure_accepting()
+            accepted = self._accept(principal, endpoint, body, "request",
+                                    key=idempotency_key, job_id=job_id)
+            if isinstance(accepted, IdempotencyReplay):
+                return self._replay(accepted)
+            try:
+                reason, existing = self._admit_news_check(request)
+                if reason is None:
+                    job = self.jobs.enqueue_single(
+                        principal, None, endpoint.code, self._news_check_action(request),
+                        deadline_seconds=self.limits.request_deadline_seconds,
+                        busy_code=ErrorCode.MISSION_BUSY, job_id=job_id,
+                        audit_id=accepted.audit_id)
+                    try:
+                        with supervise_requests.transaction(self._conn):
+                            supervise_requests.record_task(
+                                self._conn, "news_check", _aware(self._wall_clock()), job_id)
+                        self._start_thread(job)
+                    except BaseException:
+                        # 走らない job が 1 つの枠を塞がないようにする
+                        self.jobs.finish(job, state=JobState.FAILED,
+                                         error_code=ErrorCode.INTERNAL.value)
+                        raise
+                    return {"job_id": job.id, "state": job.state.value}
+                response = {"created": False, "reason": reason, "request": existing}
+            except BaseException as exc:
+                code = self._map_exception(exc) or ErrorCode.INTERNAL
+                self._terminal(accepted, principal, endpoint, code.value,
+                               _error_response(code))
+                raise
+            self._terminal(accepted, principal, endpoint, "ok", response)
+            return response
+
+    def _admit_news_check(self, request: change_requests.NewRequest) -> tuple:
+        """lane の中で呼ぶ。戻りは (断る理由, 待っている依頼)。"""
+        self._expire_requests(self._conn, self.events)
+        if request.refusal is not None:
+            return request.refusal, None
+        reason, waiting = change_requests.news_refusal(self._conn, request)
+        if reason is not None:
+            return reason, (None if waiting is None else change_requests.public(
+                supervise_requests.get(self._conn, waiting)))
+        if (supervise_requests.task_count(self._conn, "news_check", _aware(self._wall_clock()))
+                >= TASK_LIMITS["news_check"]):
+            return "daily_limit", None
+        if self.jobs.has_active("request_create"):
+            return "busy", None
+        return None, None
+
+    def _news_check_action(self, request: change_requests.NewRequest) -> Callable[[Job], dict]:
+        def run(job: Job) -> dict:
+            try:
+                return self._check_and_create(job, request)
+            except Exception as exc:  # noqa: BLE001 -- 例外の文は URL を含み得るので残さない
+                code = self._map_exception(exc)
+                if code is None:
+                    _log.warning("news check job failed error=%s", type(exc).__name__)
+                raise OpsError(code or ErrorCode.INTERNAL) from None
+        return run
+
+    def _check_and_create(self, job: Job, request: change_requests.NewRequest) -> dict:
+        # 取得の間は lane も DB の lock も持たない
+        found, word, detail = self._check_news(request)
+        with self._ops_lane(self._monotonic() + self.limits.ops_lock_wait_seconds):
+            # 停止は受付を先に閉じる。始まっていれば何も書かず「中断」と読ませる
+            if not self._accepting or self.stop_event.is_set():
+                raise OpsError(ErrorCode.UNAVAILABLE)
+            conn = self._conn
+            self._expire_requests(conn, self.events)
+            request_id = None
+            with supervise_requests.transaction(conn):
+                if word is None:
+                    word, _waiting = change_requests.news_refusal(conn, request)
+                if word is None:
+                    request_id = change_requests.create_news_request(
+                        conn, request, found, _aware(self._wall_clock()))
+                supervise_requests.finish_task(conn, job.id, word or "created", request_id)
+            if request_id is not None:
+                self._emit_request(conn, self.events, request_id)
+        return {"created": request_id is not None, "reason": word, "detail": detail,
+                "request_id": request_id}
+
+    def _check_news(self, request: change_requests.NewRequest) -> tuple:
+        """戻りは (確認の結果, 断る語, 取得できない理由の固定語)。"""
+        from agentic_fx.datafeed import guarded_fetch, news_probe
+        fixed = {news_probe.REASON_TIMEOUT, news_probe.REASON_CONNECT, news_probe.REASON_OTHER,
+                 "公開の宛先ではありません"}
+        try:
+            found = guarded_fetch.check_source(request.fetcher, request.url, request.name)
+        except guarded_fetch.GuardedFetchError as exc:
+            word = exc.code if exc.code in _FETCH_CODES else "fetch_failed"
+            detail = exc.reason
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("news check failed error=%s", type(exc).__name__)
+            word, detail = "fetch_failed", news_probe.REASON_OTHER
+        else:
+            return found, (None if found.articles > 0 else "no_articles"), None
+        if not isinstance(detail, str) or not (
+                detail in fixed or _HTTP_REASON.fullmatch(detail)):
+            detail = news_probe.REASON_OTHER
+        return None, word, detail
 
     def request_withdraw(self, principal: Caller, idempotency_key: str, request_id: int, *,
                          deadline: float | None = None) -> dict:
@@ -2618,9 +2760,14 @@ class OpsService:
                                     job_id=job_id, asserted_actor=actor)
             try:
                 self._expire_requests(self._conn, self.events)
-                if (self._request_row(self._conn, request_id)["state"]
-                        != supervise_requests.WAITING):
+                row = self._request_row(self._conn, request_id)
+                if row["state"] != supervise_requests.WAITING:
                     raise OpsError(ErrorCode.ALREADY_DECIDED)
+                # URL を見せていない鍵の承認は受けない (画面の表示だけに頼らない)
+                if (decision == "approve"
+                        and row["kind"] == supervise_requests.KIND_NEWS_SOURCE_ADD
+                        and principal not in change_requests.FULL_VIEW):
+                    raise OpsError(ErrorCode.FORBIDDEN)
                 job = self.jobs.enqueue_decision(
                     principal, actor, "request_decide",
                     self._request_action(principal, request_id, decision, digest),
@@ -2734,6 +2881,10 @@ class OpsService:
             else:
                 self._activity("SYSTEM", "policy_removed",
                                f"id={target['policy_id']} text={text}")
+        elif row["kind"] == supervise_requests.KIND_NEWS_SOURCE_ADD:
+            # 端末の追加と同じ行。名前と方式だけ
+            self._activity("NEWS", "news_source_added",
+                           f"{target['name']} ({target['fetcher']})")
         else:
             self._activity(
                 "SYSTEM",

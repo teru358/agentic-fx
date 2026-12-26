@@ -30,6 +30,7 @@ KIND_STRATEGY_STOP = "strategy_stop"
 KIND_POLICY_ADD = "policy_add"
 KIND_POLICY_REMOVE = "policy_remove"
 KIND_NEWS_SOURCE_SET = "news_source_set"
+KIND_NEWS_SOURCE_ADD = "news_source_add"
 
 WAITING_LIMIT = 5
 TTL = {SUPERVISOR: timedelta(hours=24), WEEKLY: timedelta(days=7)}
@@ -195,5 +196,18 @@ def task_count(conn: sqlite3.Connection, bucket: str, now: datetime) -> int:
         (bucket, _iso(now - TASK_WINDOW))).fetchone()[0]
 
 
-def record_task(conn: sqlite3.Connection, bucket: str, now: datetime) -> None:
-    conn.execute("INSERT INTO supervise_tasks (bucket, at) VALUES (?,?)", (bucket, _iso(now)))
+def record_task(conn: sqlite3.Connection, bucket: str, now: datetime,
+                job_id: str | None = None) -> None:
+    conn.execute("INSERT INTO supervise_tasks (bucket, at, job_id) VALUES (?,?,?)",
+                 (bucket, _iso(now), job_id))
+
+
+def finish_task(conn: sqlite3.Connection, job_id: str, outcome: str,
+                request_id: int | None = None) -> None:
+    conn.execute("UPDATE supervise_tasks SET outcome=?, request_id=? WHERE job_id=?",
+                 (outcome, request_id, job_id))
+
+
+def recent_tasks(conn: sqlite3.Connection, bucket: str, limit: int) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM supervise_tasks WHERE bucket=? ORDER BY id DESC LIMIT ?",
+                        (bucket, limit)).fetchall()

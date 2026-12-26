@@ -11,20 +11,22 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable, Collection
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from agentic_fx._safe_error import safe_text
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, EntryType
+from agentic_fx.datafeed import news_url
 from agentic_fx.plugin import deploy_disable, deploy_ops, loader, switch
 from agentic_fx.policy_projection import POLICY_TEXT_LIMIT, insert_policy
-from agentic_fx.store import order_sources
+from agentic_fx.store import news_sources, order_sources
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import supervise_requests as store
 
 from . import redactor
-from .contracts import ErrorCode, OpsError
+from .contracts import ErrorCode, OpsError, Principal
 from .events import request_state_announced
 
 _log = logging.getLogger(__name__)
@@ -36,7 +38,15 @@ _FIELDS = {
     store.KIND_POLICY_ADD: frozenset({"kind", "text", "reason"}),
     store.KIND_POLICY_REMOVE: frozenset({"kind", "policy_id", "reason"}),
     store.KIND_NEWS_SOURCE_SET: frozenset({"kind", "source_id", "enabled", "reason"}),
+    store.KIND_NEWS_SOURCE_ADD: frozenset({"kind", "name", "url", "fetcher", "reason"}),
 }
+NEWS_FETCHERS = ("feed", "web")
+# 追加するニュース源の URL と見出しを含む材料をそのまま返す相手。ほかの鍵 (bot・web) には
+# 返さず、承認も選ばせない
+FULL_VIEW = frozenset({Principal.SUPERVISOR, Principal.APPROVER, Principal.OPERATOR})
+HEADLINE_LIMIT = 3
+_HEADLINE_CHARS = 80
+UNSHOWABLE_HEADLINE = "表示できない見出し"
 # 停止の操作の記録の段階を、依頼の状態と結果の語に写す
 _RECORD_RESULTS = {
     "done": (store.DONE, "disabled"),
@@ -63,6 +73,11 @@ class NewRequest:
     policy_id: int | None = None
     source_id: int | None = None
     enabled: bool | None = None
+    fetcher: str | None = None
+    # 正規化した URL。repr に出さない
+    url: str | None = field(default=None, repr=False)
+    # 形は正しいが受けない理由 (固定の語)
+    refusal: str | None = None
 
     @property
     def target_key(self) -> str:
@@ -72,6 +87,8 @@ class NewRequest:
             return f"policy_add:{sha(self.text)}"
         if self.kind == store.KIND_POLICY_REMOVE:
             return f"policy_remove:{self.policy_id}"
+        if self.kind == store.KIND_NEWS_SOURCE_ADD:
+            return f"news_source_add:{sha(self.url)}"
         return f"news_source_set:{self.source_id}"
 
 
@@ -130,12 +147,37 @@ def parse(body: object, has_secret: Callable[[str], bool]) -> NewRequest:
         fields["text"] = written_text(body["text"], POLICY_TEXT_LIMIT, has_secret)
     elif kind == store.KIND_POLICY_REMOVE:
         fields["policy_id"] = positive_id(body["policy_id"])
+    elif kind == store.KIND_NEWS_SOURCE_ADD:
+        fields.update(_news_fields(body))
     else:
         fields["source_id"] = positive_id(body["source_id"])
         if type(body["enabled"]) is not bool:
             raise invalid
         fields["enabled"] = body["enabled"]
     return NewRequest(**fields)
+
+
+def _news_fields(body: dict) -> dict:
+    """名前・取得方式・URL。鍵らしい部分のある URL は持たずに ``secret_url`` にする。
+    どの失敗にも入力を含めない。"""
+    name, url, fetcher = body["name"], body["url"], body["fetcher"]
+    invalid = OpsError(ErrorCode.INVALID_ARGUMENT)
+    if fetcher not in NEWS_FETCHERS or not isinstance(url, str) \
+            or len(url) > news_url.MAX_URL_CHARS:
+        raise invalid
+    try:
+        news_url.validate_name(name)
+        parts = urlsplit(url)
+        secret = parts.username is not None or parts.password is not None or "#" in url
+        normalized = None if secret else news_url.normalize_url(url)
+    except ValueError:
+        raise invalid from None
+    if redactor.redact_identifier(name) != name:
+        raise invalid
+    fields = {"name": name, "fetcher": fetcher}
+    if secret or news_url.looks_secret(url):
+        return {**fields, "refusal": "secret_url"}
+    return {**fields, "url": normalized}
 
 
 # ------------------------------------------------------------------ 対象の状態
@@ -230,6 +272,44 @@ def register(conn: sqlite3.Connection, plugins_root: Path | None, request: NewRe
         snapshot=snapshot, body=body, reason_text=request.reason, now=now, **columns)
 
 
+def news_refusal(conn: sqlite3.Connection,
+                 request: NewRequest) -> tuple[str | None, int | None]:
+    """追加する源を作れない理由と、同じ URL の待ちの番号。受付と作成の両方で見る。"""
+    existing = store.waiting_for(conn, request.target_key)
+    if existing is not None:
+        return "already_waiting", existing["id"]
+    if news_sources.find_duplicate(conn, request.name, request.url) is not None:
+        return "already_exists", None
+    if store.waiting_count(conn) >= store.WAITING_LIMIT:
+        return "too_many_waiting", None
+    return None, None
+
+
+def headline(text: str) -> str:
+    """外部の見出しを 1 行にする。鍵や URL に見えるものは中身を残さない。"""
+    line = one_line(text)
+    if has_secret(text) or has_secret(line):
+        return UNSHOWABLE_HEADLINE
+    return line[:_HEADLINE_CHARS]
+
+
+def create_news_request(conn: sqlite3.Connection, request: NewRequest, found,
+                        now: datetime) -> int:
+    """取得の確認の結果から依頼を作る。transaction の中で呼ぶ。"""
+    target = {"name": request.name, "fetcher": request.fetcher,
+              "host": urlsplit(request.url).hostname,
+              "final_host": one_line(found.final_host)}
+    lines = [headline(text) for text in found.headlines[:HEADLINE_LIMIT]]
+    snapshot = {
+        "checked": {"at": now.isoformat(), "articles": found.articles,
+                    "with_body": found.with_body, "latest": found.latest},
+        "headlines": [line for line in lines if line]}
+    return store.create(
+        conn, kind=request.kind, target_key=request.target_key, target=target,
+        snapshot=snapshot, body=request.url, reason_text=request.reason, now=now,
+        name=request.name)
+
+
 def emit_state(conn: sqlite3.Connection, events, request_id: int) -> None:
     """依頼の今の状態を知らせる。commit の後に呼ぶ。"""
     row = store.get(conn, request_id)
@@ -251,7 +331,11 @@ def announce_waiting(conn: sqlite3.Connection, events, request_id: int) -> None:
 def public(row: sqlite3.Row) -> dict:
     keys = ("id", "kind", "state", "origin", "created_at", "expires_at", "decided_at",
             "decided_via", "finished_at", "outcome", "reason_text")
-    return {**{key: row[key] for key in keys}, "target": json.loads(row["target_json"])}
+    target = json.loads(row["target_json"])
+    if row["kind"] == store.KIND_NEWS_SOURCE_ADD:
+        # 宛先は host までも一覧や応答の控えに広げない (確認の材料にだけ出す)
+        target = {key: target[key] for key in ("name", "fetcher")}
+    return {**{key: row[key] for key in keys}, "target": target}
 
 
 # ------------------------------------------------------------------ 確認の材料
@@ -283,6 +367,7 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
     warnings: list[str] = []
     written = [{"label": "reason", "text": row["reason_text"]}]
     unreadable: list[str] = []
+    extra: dict = {}
     kind = row["kind"]
     if kind == store.KIND_STRATEGY_STOP:
         before = {"deployed": True, "content_hash": target["content_hash"]}
@@ -308,6 +393,17 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
         before = {"enabled": not target["enabled"]}
         after = {"enabled": target["enabled"]}
         effects = ["starts_news_collection" if target["enabled"] else "stops_news_collection"]
+    elif kind == store.KIND_NEWS_SOURCE_ADD:
+        snapshot = json.loads(row["snapshot_json"])
+        before, after = {"exists": False}, {"enabled": True}
+        effects = ["starts_news_collection"]
+        extra["checked"] = snapshot["checked"]
+        if row["body"]:
+            written.append({"label": "url", "text": row["body"]})
+        else:
+            unreadable.append("url")
+        written += [{"label": f"headline_{number}", "text": text}
+                    for number, text in enumerate(snapshot["headlines"], 1)]
     else:
         count = conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0]
         step = 1 if kind == store.KIND_POLICY_ADD else -1
@@ -318,13 +414,22 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
         else:
             written.append({"label": "policy_text", "text": one_line(row["body"])})
     view = {"target": target, "before": before, "after": after, "effects": effects,
-            "warnings": warnings, "written": written, "unreadable": unreadable}
+            "warnings": warnings, "written": written, "unreadable": unreadable, **extra}
     digest = sha(json.dumps({"id": row["id"], "kind": kind, **view},
                             ensure_ascii=False, sort_keys=True))
     choices = []
     if row["state"] == store.WAITING:
         choices = ["reject"] if unreadable else ["approve", "reject"]
     return {"digest": digest, **view, "choices": choices}
+
+
+def shown_to(principal, row: sqlite3.Row, view: dict) -> dict:
+    """読む鍵に返してよい形にする。``digest`` は全部の材料のまま変えない。"""
+    if row["kind"] != store.KIND_NEWS_SOURCE_ADD or principal in FULL_VIEW:
+        return view
+    return {**view, "written": [w for w in view["written"] if w["label"] == "reason"],
+            "unreadable": [*view["unreadable"], "omitted_for_channel"],
+            "choices": ["reject"] if view["choices"] else []}
 
 
 # ------------------------------------------------------------------ 実行
@@ -338,6 +443,8 @@ def target_matches(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     if row["kind"] == store.KIND_POLICY_REMOVE:
         text = _policy(conn, target["policy_id"])
         return text is not None and sha(text) == snapshot["text_sha256"]
+    if row["kind"] == store.KIND_NEWS_SOURCE_ADD:
+        return news_sources.find_duplicate(conn, target["name"], row["body"]) is None
     return _source(conn, target["source_id"]) == snapshot
 
 
@@ -349,6 +456,12 @@ def apply_change(conn: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> N
                       commit=False)
     elif row["kind"] == store.KIND_POLICY_REMOVE:
         conn.execute("DELETE FROM ops_policies WHERE id=?", (target["policy_id"],))
+    elif row["kind"] == store.KIND_NEWS_SOURCE_ADD:
+        # 取得の library を読み込むので、使うときだけ import する
+        from agentic_fx.datafeed import guarded_fetch
+        news_sources.add(conn, name=target["name"], fetcher=target["fetcher"], url=row["body"],
+                         added_by=guarded_fetch.ADDED_BY_REQUEST, now=now, enabled=True,
+                         commit=False)
     else:
         # 取得の library を読み込むので、使うときだけ import する
         from agentic_fx import news_cli
