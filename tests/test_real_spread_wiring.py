@@ -60,8 +60,8 @@ def world(tmp_path):
     app.outage.observe(clock.now(), EMPTY_REPORT)
     app.outage = None
     app.scheduler.on_improve_tick = None
-    app.scheduler.on_news_cycle = lambda: None
-    app.scheduler.on_econ_cycle = lambda: None
+    app.scheduler.on_news_cycle = None
+    app.scheduler.on_econ_cycle = None
     app.scheduler.on_signal_maintenance = None
     app.scheduler.on_cache_maintenance = None
     # 稼働中の scheduler を表す

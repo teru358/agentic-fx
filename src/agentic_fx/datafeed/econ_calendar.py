@@ -24,16 +24,17 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Mapping
+from typing import Callable, Mapping
 
 import httpx
 
-from agentic_fx._retry_after import retry_after_from
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog, Category
+from agentic_fx.core.background_fetch import FetchOutcome
 from agentic_fx.core import econ_window
 from agentic_fx.core.contracts import Clock
 from agentic_fx.core.econ_window import WindowSettings, WindowView
@@ -49,6 +50,11 @@ _URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 # ので、下流は 0 を「無害」と読んではいけない。未知値は必ず警告する。
 _IMPACT = {"High": 3, "Medium": 2, "Low": 1}
 _UNKNOWN_IMPACT = 0
+
+# 終わってからこの秒数を過ぎて受け取った結果は、古い予定表として捨てる
+_RESULT_MAX_AGE_SEC = 600
+# これより小さい時計の戻りは、時刻合わせや 2 つの時計を読む間のずれとして見逃す
+_CLOCK_STEP_SEC = 5
 
 
 def _event_ts(raw: object) -> datetime:
@@ -104,7 +110,7 @@ def fetch_ff_calendar(*, timeout_sec: float) -> CalendarFetch:
     """ForexFactory の週間カレンダーを取得して正規化する。
 
     ネットワーク層・ペイロード全体の異常は例外として送出する (呼び出し側
-    `EconCalendar.refresh` が fail soft に受ける)。**個々のイベントの
+    `EconCalendar.apply` が fail soft に受ける)。**個々のイベントの
     異常はここで捨てて警告し、捨てた件数を戻り値に載せる** — 1 件で週全体を
     失わないため、かつ「本当に 0 件の週」と「全件捨てた」を呼び出し側が
     区別できるようにするため (修正ラウンド 1: I-1)。
@@ -185,7 +191,7 @@ class RefreshPass:
 class EconCalendar:
     """`pair_currencies` は settings の並びの `pair -> (base, quote)`
     (`econ_window.currencies_by_pair`)。省略 (空) なら set の pass と
-    `window_view` は使えず、従来どおり取得・保存・`upcoming` だけが働く。
+    `window_view` は使えず、保存と `upcoming` だけが働く。
     """
 
     def __init__(self, conn: sqlite3.Connection, activity: ActivityLog,
@@ -193,7 +199,8 @@ class EconCalendar:
                  window: WindowSettings | None = None,
                  pair_currencies: Mapping[str, tuple[str, str]] | None = None,
                  refresh_interval: timedelta = fetch_attempts.ECON_REFRESH_INTERVAL,
-                 begin: Begin = begin_immediate) -> None:
+                 begin: Begin = begin_immediate,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
         self.conn = conn
         self.activity = activity
         self.clock = clock
@@ -203,24 +210,26 @@ class EconCalendar:
         self.refresh_interval = refresh_interval
         self.begin = begin
         self.last_pass: RefreshPass | None = None
+        self._monotonic = monotonic
 
-    def refresh(self) -> int:
-        """カレンダーを取り込み、**保存できた件数**を返す。
+    def apply(self, outcome: FetchOutcome) -> int:
+        """取得結果を検査し、保存と予定表の置換を順に行う。"""
+        from agentic_fx.datafeed.econ_fetch import FetchCancelled
 
-        失敗しても例外を漏らさない (fail soft)。ただし技術ログと activity
-        の両方に残す — activity に出ないと、恒常的な失敗が人の目に触れる
-        経路が無くなる。
-
-        **「取得はできたが 1 件も使えなかった」は成功ではない** (修正
-        ラウンド 1: I-1)。FF がキー名や日付書式を変えると全件がエントリ
-        単位で捨てられ、例外は 1 つも出ないまま `0 events` の成功行だけが
-        残る — 「本当に予定が無い週」と見分けが付かず、まさに気づく必要が
-        ある日に無音になる。捨てた件数を見て失敗として扱う。
-        """
-        try:
-            fetched = fetch_ff_calendar(timeout_sec=self.timeout_sec)
-        except Exception as e:  # noqa: BLE001 — カレンダーで取引を止めない
-            return self._record_failure("fetch", e)
+        if isinstance(outcome.error, FetchCancelled):
+            return 0
+        if outcome.error is not None:
+            return self._record_failure("fetch", outcome.error)
+        now = self._now()
+        elapsed = (now - outcome.started_at).total_seconds()
+        mono_now = self._monotonic()
+        # 単調時計より遅れた分だけ、取得を始めてから時計が戻っている
+        if mono_now - outcome.started_mono - elapsed > _CLOCK_STEP_SEC:
+            return self._record_failure("fetch", ValueError("calendar clock reversed"))
+        if max((now - outcome.finished_at).total_seconds(),
+               mono_now - outcome.finished_mono) > _RESULT_MAX_AGE_SEC:
+            return self._record_failure("fetch", ValueError("calendar result expired"))
+        fetched = outcome.value
         events, dropped = fetched.events, fetched.dropped
         if not events and dropped:
             return self._record_failure("parse", ValueError(
@@ -257,7 +266,7 @@ class EconCalendar:
         # 増え始めたら仕様変更の予兆として人が気づける
         self.activity.write(Category.NEWS, "econ_refreshed",
                             f"{stored} events ({dropped} dropped)")
-        self._record_outcome(ok=True)
+        self._record_outcome(ok=True, at=min(outcome.finished_at, now))
         self._after_refresh(events, new_ids)
         return stored
 
@@ -336,10 +345,11 @@ class EconCalendar:
         self._record_outcome(ok=False)
         return 0
 
-    def _record_outcome(self, *, ok: bool) -> None:
+    def _record_outcome(self, *, ok: bool, at: datetime | None = None) -> None:
         try:
             fetch_attempts.record_outcome(
-                self.conn, fetch_attempts.ECON_KEY, self.clock.now(), ok=ok)
+                self.conn, fetch_attempts.ECON_KEY,
+                self.clock.now() if at is None else at, ok=ok)
         except Exception as exc:  # noqa: BLE001 — 結果の記録で失敗を増やさない
             _log.warning("econ outcome record failed: %s", safe_error_text(exc))
 
@@ -358,7 +368,8 @@ class EconCalendar:
         """429 等の Retry-After を残し、scheduler が次の取得時刻に反映する。"""
         try:
             now = self.clock.now()
-            wait = retry_after_from(e, now)
+            seconds = getattr(e, "retry_after", None)
+            wait = None if seconds is None else timedelta(seconds=seconds)
             if wait is not None:
                 fetch_attempts.record_retry_after(
                     self.conn, fetch_attempts.ECON_KEY, now, wait)

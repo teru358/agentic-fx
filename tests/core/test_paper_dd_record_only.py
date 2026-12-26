@@ -120,7 +120,7 @@ def test_scheduler_requires_matching_valid_policy(tmp_path):
                   paper_dd_health=None,
                   state_store=env.state, activity=env.sched.activity,
                   bars_fn=lambda p: None, on_trade_mission=lambda: None,
-                  on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
+                  on_news_cycle=None, on_econ_cycle=None)
     with pytest.raises(ValueError):
         Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, dd_policy=DDPolicy.RECORD_ONLY, **common)
     with pytest.raises(TypeError):

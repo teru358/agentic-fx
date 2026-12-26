@@ -142,6 +142,7 @@ _READ_ONLY_TRADE_TOOLS = [
 def test_build_app_gives_the_calendar_its_pairs_and_window(tmp_path):
     from unittest.mock import patch
 
+    from agentic_fx.core.background_fetch import BackgroundFetch
     from agentic_fx.core.econ_window import WindowSettings
     from agentic_fx.datafeed.econ_calendar import EconCalendar as Real
     root = _root_with_settings(tmp_path)
@@ -154,6 +155,9 @@ def test_build_app_gives_the_calendar_its_pairs_and_window(tmp_path):
     with patch.object(service_mod, "EconCalendar", side_effect=spy):
         app = build_app(root, settings=_build_app_settings(Path(root) / "config" / "settings.yaml"), runner=FakeRunner([]), clock=FixedClock(NOW))
     try:
+        assert isinstance(app.scheduler.on_news_cycle, BackgroundFetch)
+        assert isinstance(app.scheduler.on_econ_cycle, BackgroundFetch)
+        assert app.scheduler.on_econ_result == app.econ.apply
         settings = app.settings if hasattr(app, "settings") else None
         assert seen["pair_currencies"]
         assert all(len(v) == 2 for v in seen["pair_currencies"].values())

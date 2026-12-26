@@ -1,6 +1,8 @@
 """refresh 後の冪等 pass (supersede・set の作成と cancelled 化)・window_view・鮮度。"""
 from __future__ import annotations
 
+from tests.fetch_helpers import fetch_and_apply
+
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -54,7 +56,7 @@ def make(tmp_path, *, clock=None, pairs=PAIRS, window=None, name="t.db"):
 
 def refresh(cal, payload):
     with patch("httpx.get", return_value=resp(payload)):
-        return cal.refresh()
+        return fetch_and_apply(cal)
 
 
 def sets(cal):
@@ -406,7 +408,7 @@ def test_an_unreadable_pending_is_dropped_with_a_warning(tmp_path, caplog):
 def test_fetch_failure_runs_no_pass(tmp_path):
     cal, _ = make(tmp_path)
     with patch("httpx.get", side_effect=OSError("down")):
-        assert cal.refresh() == 0
+        assert fetch_and_apply(cal) == 0
     assert cal.last_pass is None and sets(cal) == []
 
 
@@ -534,7 +536,7 @@ def test_freshness_is_unknown_before_any_success(tmp_path):
     fetch_attempts.record_attempt(cal.conn, fetch_attempts.ECON_KEY, NOW)
     assert cal.freshness() == "unknown"               # 試行だけでは成功ではない
     with patch("httpx.get", side_effect=OSError("down")):
-        cal.refresh()
+        fetch_and_apply(cal)
     assert cal.freshness() == "unknown"               # 初回成功なしの失敗も unknown
 
 
@@ -553,7 +555,7 @@ def test_failures_turn_stale_only_after_a_day_and_a_later_success_recovers(tmp_p
     for hours, state in ((12, "fresh"), (18, "fresh"), (24, "fresh"), (30, "stale")):
         clock.at = NOW + timedelta(hours=hours)
         with patch("httpx.get", side_effect=OSError("down")):
-            cal.refresh()
+            fetch_and_apply(cal)
         assert cal.freshness() == state
     clock.at = NOW + timedelta(hours=36)
     refresh(cal, [ff("A", "USD", T1)])
@@ -590,12 +592,11 @@ def test_a_429_after_a_success_keeps_the_outcome_and_the_retry_after(tmp_path):
     cal, clock = make(tmp_path)
     refresh(cal, [ff("A", "USD", T1)])
     clock.at = NOW + timedelta(hours=1)
-    err = httpx.HTTPStatusError(
-        "err", request=httpx.Request("GET", "https://x.invalid/"),
-        response=httpx.Response(429, headers={"Retry-After": "7200"},
-                                request=httpx.Request("GET", "https://x.invalid/")))
-    with patch("httpx.get", side_effect=err):
-        cal.refresh()
+    from agentic_fx.core.background_fetch import FetchOutcome
+    from agentic_fx.datafeed.guarded_fetch import GuardedFetchError
+
+    error = GuardedFetchError("fetch_failed", "HTTP 429", retry_after=7200)
+    cal.apply(FetchOutcome(None, error, clock.at, clock.at, 0., 0.))
     assert cal.freshness() == "fresh"
     loaded = fetch_attempts.load(cal.conn, fetch_attempts.ECON_KEY)
     assert loaded[1] == timedelta(hours=2)

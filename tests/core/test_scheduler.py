@@ -1,3 +1,4 @@
+from tests.fetch_helpers import SyncFetch
 import logging
 import sqlite3
 from dataclasses import replace
@@ -119,8 +120,8 @@ class Env:
             conn=self.conn, executor=self.executor, settings=SETTINGS,
             state_store=self.state, activity=ActivityLog(tmp_path / "a.log"),
             bars_fn=lambda p: self.bars.get(p), late_bars_fn=late_bars_fn,
-            on_trade_mission=self._trade, on_news_cycle=self._news,
-            fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=self._econ,
+            on_trade_mission=self._trade, on_news_cycle=SyncFetch(self._news),
+            fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=SyncFetch(self._econ),
             **sched_kwargs)
         protect = self.sched._protect_held
 
@@ -439,7 +440,7 @@ def test_scheduler_requires_on_econ_cycle_without_default(tmp_path):
         state_store=env.state, activity=ActivityLog(tmp_path / "a.log"),
         dd_policy=DDPolicy.LATCH,
         bars_fn=lambda p: None, on_trade_mission=lambda: None,
-        on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
+        on_news_cycle=None, on_econ_cycle=None)
     assert Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, **kwargs) is not None      # 完全な kwargs では構築できる
     kwargs.pop("on_econ_cycle")
     with pytest.raises(TypeError, match="on_econ_cycle"):

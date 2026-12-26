@@ -70,7 +70,7 @@ class Real:
             activity=self.loop.activity, bars_fn=lambda pair: self.bars.get(pair),
             on_trade_mission=lambda reason, **_: SubmitResult.rejected(
                 "shutdown", checked_at=0.0),
-            on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
+            on_news_cycle=None, on_econ_cycle=None,
             fill_quotes=CONFIGURED_SPREAD_ONLY,
             strategy_standing=partial(deployment_standing, self.conn, self.root),
             indicator_deps=partial(indicator_names, self.conn))

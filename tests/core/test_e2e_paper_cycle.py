@@ -58,8 +58,8 @@ def test_full_paper_cycle(tmp_path):
                       state_store=state, activity=activity,
                       bars_fn=lambda p: bars.get(p),
                       on_trade_mission=lambda reason, **_: SubmitResult.rejected("shutdown", checked_at=0.0),
-                      on_news_cycle=lambda: None,
-                      fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None)
+                      on_news_cycle=None,
+                      fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=None)
 
     # 1. 手製 intent (指値 open)
     intent = TradeIntent.from_llm_dict(

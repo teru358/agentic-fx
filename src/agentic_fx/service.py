@@ -68,6 +68,8 @@ from agentic_fx.datafeed.outage import IngestTickReport, OutageStateMachine, unk
 from agentic_fx.datafeed.planner import RequirementPlanner, startup_disposition
 from agentic_fx.datafeed.reference_status import reference_rows
 from agentic_fx.datafeed.requirements import build_registry
+from agentic_fx.core.background_fetch import BackgroundFetch
+from agentic_fx.datafeed.econ_fetch import fetch_calendar
 from agentic_fx.datafeed.econ_calendar import EconCalendar
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
@@ -2023,8 +2025,11 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                                   bar for bar, _at in outage_facts.list_late_bars(
                                       conn_core, outage.storage_source)],
                               on_trade_mission=on_trade_mission,
-                              on_news_cycle=collector.collect,
-                              on_econ_cycle=econ.refresh,
+                              on_news_cycle=BackgroundFetch("news", collector.collect, clock=clock),
+                              on_econ_cycle=BackgroundFetch(
+                                  "econ", lambda: fetch_calendar(timeout_sec=econ.timeout_sec),
+                                  clock=clock),
+                              on_econ_result=econ.apply,
                               fill_quotes=fill_quotes,
                               on_signal_maintenance=on_signal_maintenance,
                               on_cache_maintenance=on_cache_maintenance,

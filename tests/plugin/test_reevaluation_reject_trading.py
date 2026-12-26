@@ -226,7 +226,7 @@ def _scheduler_and_position(case: Case, tmp_path: Path):
         bars_fn=lambda pair: bars.get(pair),
         on_trade_mission=lambda reason, **_: SubmitResult.rejected(
             "shutdown", checked_at=0.0),
-        on_news_cycle=lambda: None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None)
+        on_news_cycle=None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=None)
     scheduler.tick(LOOP_NOW)                            # 約定を許し始める
     intent = TradeIntent.from_llm_dict(
         {"action": "open", "pair": "USDJPY", "direction": "long", "entry_type": "limit",

@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from tests.fetch_helpers import SyncFetch
+
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -25,8 +27,8 @@ def _restart(env: Env) -> Scheduler:
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: env.bars.get(p),
-        on_trade_mission=env._trade, on_news_cycle=env._news,
-        fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=env._econ)
+        on_trade_mission=env._trade, on_news_cycle=SyncFetch(env._news),
+        fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=SyncFetch(env._econ))
 
 
 def _activity(env: Env) -> str:

@@ -7,6 +7,8 @@ fills → exits) の内部順序・processed-bar マーキング位置・fills_a
 """
 from __future__ import annotations
 
+from tests.fetch_helpers import SyncFetch
+
 from datetime import timedelta
 import threading
 
@@ -24,8 +26,8 @@ def test_hooks_run_even_when_market_closed(tmp_path):
     news_calls = []
     econ_calls = []
     maint_calls = []
-    env.sched.on_news_cycle = lambda: news_calls.append(1)
-    env.sched.on_econ_cycle = lambda: econ_calls.append(1)
+    env.sched.on_news_cycle = SyncFetch(lambda: news_calls.append(1))
+    env.sched.on_econ_cycle = SyncFetch(lambda: econ_calls.append(1))
     env.sched.on_signal_maintenance = lambda now: maint_calls.append(now)
 
     pending = env.sched.tick(SAT)  # 市場閉鎖 (土曜)
@@ -43,7 +45,7 @@ def test_stop_event_skips_hooks_even_from_tick_finally(tmp_path):
     stop_event.set()
     env.sched._stop_event = stop_event
     calls = []
-    env.sched.on_news_cycle = lambda: calls.append("news")
+    env.sched.on_news_cycle = SyncFetch(lambda: calls.append("news"))
 
     env.sched.tick(SAT)
 
@@ -69,7 +71,7 @@ def test_hooks_run_after_deterministic_block_when_market_open(tmp_path):
     """
     env = Env(tmp_path)
     order: list[str] = []
-    env.sched.on_news_cycle = lambda: order.append("news")
+    env.sched.on_news_cycle = SyncFetch(lambda: order.append("news"))
     orig_fills = env.sched._process_pending
     env.sched._process_pending = lambda now: (
         order.append("fills") or orig_fills(now))
@@ -87,7 +89,7 @@ def test_hooks_run_even_when_mark_to_market_regresses(tmp_path):
     しても hooks は走る。"""
     env = Env(tmp_path)
     news_calls = []
-    env.sched.on_news_cycle = lambda: news_calls.append(1)
+    env.sched.on_news_cycle = SyncFetch(lambda: news_calls.append(1))
     env.sched._mark_to_market = lambda now: False
 
     env.sched.tick(WED)
@@ -128,7 +130,7 @@ def test_hooks_run_even_when_protect_held_raises(tmp_path):
     """
     env = Env(tmp_path)
     hooks_called = []
-    env.sched.on_news_cycle = lambda: hooks_called.append("news")
+    env.sched.on_news_cycle = SyncFetch(lambda: hooks_called.append("news"))
     env.sched.on_signal_maintenance = lambda now: hooks_called.append("signal")
 
     # _protect_held を例外で置き換え
@@ -153,7 +155,7 @@ def test_hooks_run_even_when_early_code_raises(tmp_path):
     """
     env = Env(tmp_path)
     hooks_called = []
-    env.sched.on_news_cycle = lambda: hooks_called.append("news")
+    env.sched.on_news_cycle = SyncFetch(lambda: hooks_called.append("news"))
 
     # market_hours.is_market_open を例外で置き換え
     from unittest.mock import patch
