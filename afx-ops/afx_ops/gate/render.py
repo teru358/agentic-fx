@@ -680,7 +680,8 @@ def _route_suffix(event: dict) -> str:
 
 
 REQUEST_KIND_WORDS = {"strategy_stop": "戦略の停止", "policy_add": "取引方針の追加",
-                      "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の切替"}
+                      "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の切替",
+                      "news_source_add": "ニュース源の追加"}
 _REQUEST_EVENT_ENDINGS = {
     "waiting": "が承認待ちです。", "done": "を実行しました。", "failed": "の実行に失敗しました。",
     "rejected": "は却下されました。", "withdrawn": "は取り下げられました。",

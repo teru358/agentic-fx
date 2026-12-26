@@ -747,3 +747,63 @@ def test_a_user_removed_between_the_two_presses_sends_nothing(bot):
     bot.adapter.gate.allowlist_user_ids = frozenset()
     bot.click("confirm", 5000)
     assert not bot.daemon.posted and bot.record().state == "fresh"
+
+
+def news_add(**changes):
+    data = material(kind="news_source_add", target={"name": "源", "fetcher": "feed",
+                    "host": "example.org", "final_host": "other.example.org"},
+                    before={"exists": False}, after={"enabled": True},
+                    checked={"at": "2026-12-26T00:00:00+00:00", "articles": 3,
+                             "with_body": 2, "latest": "2026-12-25T23:00:00+00:00"},
+                    effects=["starts_news_collection"], written=[{"label": "reason", "text": "理由"}],
+                    unreadable=["omitted_for_channel"], choices=["approve", "reject"])
+    data.update(changes)
+    return data
+
+
+def test_news_add_card_hides_approval_and_private_written_material():
+    data = news_add(written=[{"label": "reason", "text": HOSTILE},
+                             {"label": "url", "text": "secret-path"},
+                             {"label": "headline_1", "text": "secret-headline"}])
+    card = cards.request_card(-7, data)
+    for word in ("ニュース源の追加", "源", "feed", "example.org", "other.example.org",
+                 "3 件", "2 件", "2026-12-25", "ニュース収集", "理由",
+                 "URL はここに出しません。確認画面 (afx_confirm) で決めてください"):
+        assert word in card.text
+    assert "secret-path" not in card.text and "secret-headline" not in card.text
+    assert "<@123>" not in card.text and "@everyone" not in card.text
+    assert not card.approve and card.reject and len(card.text) <= 2000
+    assert "ニュース源の追加" in render._request_event_text(
+        {"state": "waiting", "kind": "news_source_add", "ref": "request:7"})
+
+
+def test_news_add_name_and_reason_are_inert_and_fit():
+    data = news_add(target={"name": HOSTILE * 50, "fetcher": "web", "host": "example.org",
+                            "final_host": "example.org"},
+                    written=[{"label": "reason", "text": HOSTILE * 50}])
+    card = cards.request_card(-7, data)
+    assert len(card.text) <= 2000 and not card.approve and card.reject
+    assert "<@123>" not in card.text and "@everyone" not in card.text
+    assert "```" not in card.text and "\u202e" not in card.text
+
+
+@pytest.mark.parametrize("changes", [
+    {"target": {"name": "x", "fetcher": "feed", "host": "example.org/path", "final_host": "example.org"}},
+    {"before": {"exists": True}}, {"after": {"enabled": False}},
+    {"checked": None}, {"checked": {"at": "bad", "articles": 3, "with_body": 2, "latest": None}},
+    {"checked": {"at": "2026-12-26T00:00:00Z", "articles": 3, "with_body": 2}},
+    {"checked": {"at": "2026-12-26T00:00:00Z", "articles": True, "with_body": 2, "latest": None}},
+])
+def test_news_add_invalid_material_is_not_displayed_as_valid(changes):
+    card = cards.request_card(-7, news_add(**changes))
+    assert not card.approve and card.reject
+    assert "読めません" in card.text
+
+
+def test_news_add_same_host_and_unknown_latest():
+    card = cards.request_card(-7, news_add(target={"name": "源", "fetcher": "web",
+                                               "host": "example.org", "final_host": "example.org"},
+                                           checked={"at": "2026-12-26T00:00:00Z", "articles": 1,
+                                                    "with_body": 0, "latest": None}, unreadable=[]))
+    assert card.text.count("example.org") == 1 and "最新" in card.text and "不明" in card.text
+    assert not card.approve and card.reject
