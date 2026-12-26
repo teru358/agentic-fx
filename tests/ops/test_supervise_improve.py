@@ -27,7 +27,7 @@ CANARY = "".join(["hunter", "2canary", "value"])
 
 
 class _Env:
-    def __init__(self, ops_env, *, script=(), service=None):
+    def __init__(self, ops_env, *, script=(), **service):
         ops_env.wall.now = NOW
         self.ops = ops_env
         self.sup, self.loop = build(ops_env.db_path, ops_env.root, script)
@@ -40,7 +40,7 @@ class _Env:
             return original(**kwargs)
 
         self.sup.submit_repeat = recording
-        self.service = ops_env.service(improve_supervisor=self.sup)
+        self.service = ops_env.service(improve_supervisor=self.sup, **service)
         self.keys = 0
 
     def read(self, principal=SUP):
@@ -156,7 +156,8 @@ def test_the_objective_and_note_reach_the_mission_and_survive_a_restart(env, ops
 
     env.post({"action": "continue", "seq": env.read()["seq"], "runs": 1, "note": "短い足で"})
     env.settle()
-    restarted = _Env(ops_env)
+    # 前の service の後片付けの書込みと重ならないよう、本物の再起動と同じく接続を分ける
+    restarted = _Env(ops_env, conn=ops_env.connect())
     restarted.keys = 100
     restarted.post({"action": "continue", "seq": restarted.read()["seq"], "runs": 1})
     restarted.settle()

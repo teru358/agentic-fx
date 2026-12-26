@@ -27,7 +27,7 @@
 |---|---|---|
 | 状態と証跡の控え (電源断が続いたため) | 2 の後、間に入れる | `rd-b13-evidence-retention-backup` |
 | 実 spread を発注と指値の約定前の検査に使う (記録は既存の保存で足りた) | 済み (2026-12-25)。足ごとの保存と plugin への供給は順 9 | `rd-x-real-spread` |
-| test の整理と並列化 | 手が空いたとき | `rd-x-test-infra` `test-suite-parallel-run` |
+| test の整理と並列化 | 手が空いたとき | `rd-x-test-infra` |
 
 ## 変更の記録
 
