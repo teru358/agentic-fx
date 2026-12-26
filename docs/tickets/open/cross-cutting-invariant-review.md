@@ -20,6 +20,8 @@ related: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations]
 
 ## 処置案・裁定
 
+進め方と基準は `docs/superpowers/specs/2026-12-26-cross-cutting-review-plan.md`。
+
 ## 修正内容
 
 ## 経緯
