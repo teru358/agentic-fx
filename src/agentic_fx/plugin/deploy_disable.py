@@ -204,10 +204,10 @@ def disable_plugin(conn: sqlite3.Connection, plugins_root: Path, name: str, *, r
                              (request_id, linked_op_id))
 
         if open_row is not None:
-            # 引き継ぐ操作にも、状態を変える前に番号を残す
-            link(int(open_row["op_id"]))
-            conn.commit()
             op_id = deploy_ops.match_or_reject(open_row, requested, live, conn=conn, now=now)
+            # 引き継ぐと決まった操作に、live を変える前に番号を残す
+            link(op_id)
+            conn.commit()
         if op_id is None:
             identities = [(name, live.content_hash)]
             identities.extend(deploy_ops.cascade_identities(conn, plugins_root, report.dependent_names))

@@ -15,7 +15,7 @@ from agentic_fx.ops import change_requests, keys
 from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, ErrorCode, OpsError, Principal, Scope,
                                       validate_principal_scopes)
 from agentic_fx.ops.service import ENDPOINTS
-from agentic_fx.plugin import deploy_disable, deploy_ops, deploy_reconcile
+from agentic_fx.plugin import deploy_disable, deploy_ops, deploy_reconcile, loader
 from agentic_fx.store import news_sources
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import supervise_requests as store
@@ -584,6 +584,48 @@ def test_an_inherited_open_operation_keeps_the_request_number(env, monkeypatch):
     assert job["result"] == {"outcome": "disabled", "status": "done"}
     (record,) = env.deploy_ops_rows()
     assert record["request_id"] == request_id
+
+
+@pytest.mark.parametrize("refused_at,expected", [
+    # lock の中の照合で断る (何も書かないので待ちに残る)
+    ("signature", {"outcome": "blocked", "status": "waiting"}),
+    # 引き継ぎの直前の照合で断る (実行中になった後なので失敗になる)
+    ("inheritance", {"outcome": "error", "status": "failed"}),
+])
+def test_an_open_operation_that_is_not_taken_over_keeps_its_own_record(
+        env, monkeypatch, refused_at, expected):
+    env.strategy()
+    with monkeypatch.context() as patch:
+        crash_at(patch, deploy_ops, "record_intent", when="after")
+        with pytest.raises(CrashPoint):
+            deploy_disable.disable_plugin(
+                env.conn, env.root, "alpha", revoke=False, force=refused_at == "signature",
+                now=env.wall(), settings=env.settings)
+    request_id = env.stop()["request"]["id"]
+    if refused_at == "inheritance":
+        def refuse(*args, **kwargs):
+            raise deploy_ops.SignatureMismatchError("live moved")
+
+        monkeypatch.setattr(deploy_ops, "match_or_reject", refuse)
+
+    job = env.decide(request_id)
+
+    assert job["result"] == expected
+    (record,) = env.deploy_ops_rows()
+    assert record["request_id"] is None and record["phase"] == "intent" and env.live()
+
+
+def test_a_live_plugin_that_cannot_be_parsed_is_unreadable(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+
+    def broken(*args, **kwargs):
+        raise ValueError("broken meta")
+
+    monkeypatch.setattr(loader, "discover_one_with_reason", broken)
+
+    view = env.view(request_id)
+    assert view["unreadable"] == ["target"] and view["choices"] == ["reject"]
 
 
 # ------------------------------------------------------------------ 方針とニュース源

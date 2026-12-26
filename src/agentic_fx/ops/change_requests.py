@@ -134,7 +134,7 @@ def strategy_state(conn: sqlite3.Connection, plugins_root: Path, name: str) -> d
             raise TargetUnreadable()
         meta, _reason = loader.discover_one_with_reason(
             (plugins_root / name).resolve(), name)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise TargetUnreadable() from exc
     if meta is None:
         raise TargetUnreadable()
