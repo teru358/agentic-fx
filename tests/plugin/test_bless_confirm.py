@@ -284,10 +284,13 @@ def _dependency_revoked(env, monkeypatch):
     conn.commit()
 
 
-def _test_file_unreadable(env, monkeypatch):
-    path = env[1] / "_human" / "st" / "test_plugin.py"
-    path.unlink()
-    path.symlink_to("/dev/zero")
+def _unreadable(name):
+    def change(env, monkeypatch):
+        path = env[1] / "_human" / "st" / name
+        path.unlink()
+        path.symlink_to("/dev/zero")
+    change.__name__ = f"_unreadable_{name}"
+    return change
 
 
 def _history_replaced(env, monkeypatch):
@@ -303,7 +306,8 @@ def _evidence_policy_changed(env, monkeypatch):
 
 @pytest.mark.parametrize("plain", [False, True])
 @pytest.mark.parametrize("change", [
-    _change_test_file, _test_file_unreadable, _deployed_and_withdrawn, _dependency_edited, _dependency_revoked,
+    _change_test_file, _unreadable("plugin.py"), _unreadable("config.yaml"),
+    _unreadable("test_plugin.py"), _deployed_and_withdrawn, _dependency_edited, _dependency_revoked,
     _history_replaced, _evidence_policy_changed])
 def test_a_change_while_waiting_stops_the_write(env, monkeypatch, capsys, change, plain):
     _root, plugins_dir, conn, _settings = env

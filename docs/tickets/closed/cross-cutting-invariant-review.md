@@ -1,16 +1,16 @@
 ---
 id: cross-cutting-invariant-review
 title: 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合)
-status: 実装中
+status: 是正済
 priority: 高
 kind: 保守
 opened: 2026-11-14
-closed: null
+closed: 2026-12-26
 related: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations]
 ---
 # [cross-cutting-invariant-review] 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合)
 
-**状態**: 実装中 / **優先**: 高 / **種別**: 保守
+**状態**: 是正済 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -38,6 +38,8 @@ related: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations]
 
 ## 修正内容
 
+- 2026-12-26: 資金・隔離・秘密・状態の約束を確かめ、見つかった 5 件 (成行の滑り検査が働かない、期限 0 時間の指値、改善中の試験の隔離、版の掃除の symlink、webhook の値の log) を直した。価格データの取得の失敗で鍵が log に出る経路も直した。実発注の前提は live-broker-order-state-preconditions、環境の失敗の扱いは environment-read-failure-blamed-on-candidate に分けた。
+
 ## 経緯
 
 - 2026-11-14: 起票。
@@ -45,3 +47,4 @@ related: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations]
 - 2026-12-26: 計画の了承を得て 4 分野を確認し、結果と直す範囲の案をまとめた。
 - 2026-12-26: 状態: 裁定待ち — 直す範囲の案を利用者へ提示
 - 2026-12-26: 状態: 実装中 — 5 件の修正・設計と、実発注の前提の起票を利用者が了承
+- 2026-12-26: 是正内容 — 資金・隔離・秘密・状態の約束を確かめ、見つかった 5 件 (成行の滑り検査が働かない、期限 0 時間の指値、改善中の試験の隔離、版の掃除の symlink、webhook の値の log) を直した。価格データの取得の失敗で鍵が log に出る経路も直した。実発注の前提は live-broker-order-state-preconditions、環境の失敗の扱いは environment-read-failure-blamed-on-candidate に分けた。

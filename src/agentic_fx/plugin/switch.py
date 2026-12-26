@@ -2984,6 +2984,7 @@ def _live_state(plugins_root: Path, name: str) -> tuple:
 def _bless_state(conn: sqlite3.Connection, plugins_root: Path, human_dir: Path,
                  name: str, lock_names: list[str]) -> tuple:
     """評価の前提になる候補・依存・配備の今の形 (lock の内側で呼ぶ)。"""
+    hashes = hashes_of(human_dir)   # 候補を読めないことを、他の読取りより先に見分ける
     deployed = []
     for dep in lock_names:
         live = _live_state(plugins_root, dep)
@@ -2992,7 +2993,7 @@ def _bless_state(conn: sqlite3.Connection, plugins_root: Path, human_dir: Path,
         deployed.append((
             dep, live, tuple(deploy_generation(conn, dep)),
             None if decision is None else (decision["id"], decision["status"])))
-    return (loader.content_hash(human_dir), hashes_of(human_dir)[1],
+    return (*hashes,
             tuple(sorted(set(_dependency_names(human_dir, name)))), tuple(deployed))
 
 

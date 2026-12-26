@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 68 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (3)
 
 ### 機能 (1)
 
@@ -11,11 +11,10 @@
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 
-### 保守 (3)
+### 保守 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
@@ -41,9 +40,9 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (61)
+## 設計待ち (62)
 
-### 不具合 (25)
+### 不具合 (26)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -68,6 +67,7 @@
 | [old-afx-unit-restarts-on-exit-78](open/old-afx-unit-restarts-on-exit-78.md) | 低 | 2026-12-07 | 凍結: 古い生成の afx unit は終了コード 78 でも再起動を繰り返す |
 | [init-on-broken-state-leaves-setup-marker](open/init-on-broken-state-leaves-setup-marker.md) | 低 | 2026-12-12 | 凍結: 壊れた状態ファイルで afx init を打つと起動できなくなる |
 | [stop-consumes-retry-counts](open/stop-consumes-retry-counts.md) | 低 | 2026-12-25 | daemon の停止で打ち切った判断と振り返りが再試行の回数を使う |
+| [environment-read-failure-blamed-on-candidate](open/environment-read-failure-blamed-on-candidate.md) | 低 | 2026-12-26 | 候補の読取りに環境の都合で失敗すると候補の変更と扱う所が残る |
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [graceful-stop-waits-mission](open/graceful-stop-waits-mission.md) | 低 |  | graceful stop が走行中 improve mission の timeout (最大 60 分) を待つ … |
