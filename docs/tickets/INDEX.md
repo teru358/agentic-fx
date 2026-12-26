@@ -3,7 +3,13 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 68 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (4)
+
+### 不具合 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [news-collection-holds-core-lock](open/news-collection-holds-core-lock.md) | 高 | 2026-12-26 | ニュースと指標の収集が資金保護と同じ排他の中で待つ |
 
 ### 機能 (1)
 
@@ -32,13 +38,12 @@
 |---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 
-## 裁定待ち (2)
+## 裁定待ち (1)
 
-### 不具合 (2)
+### 不具合 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [news-collection-holds-core-lock](open/news-collection-holds-core-lock.md) | 高 | 2026-12-26 | ニュースと指標の収集が資金保護と同じ排他の中で待つ |
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
 ## 設計待ち (61)
