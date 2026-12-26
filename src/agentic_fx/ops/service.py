@@ -871,8 +871,8 @@ class OpsService:
         self._arm_paper_dd_restore(conn)
         self._activity_log = activity_log
         self.jobs = JobRegistry(monotonic=monotonic)
-        # 指示の回を走らせている job と、頼まれた回数。ops lane の中でだけ書き換える。
-        self._directive_job: "tuple[Job, int] | None" = None
+        # 指示の回を走らせている job・頼まれた回数・指示の id。ops lane の中でだけ書き換える。
+        self._directive_job: "tuple[Job, int, int] | None" = None
         self._ops_lock = threading.RLock()
         self._lane_local = threading.local()
         self._decide_lock = threading.Lock()
@@ -1152,7 +1152,10 @@ class OpsService:
             data["plugin_deploy_ops"] = deploy_ops
         repeat = self.jobs.active_repeat()
         if repeat is not None:
-            data["improve_repeat"] = self._job_view(repeat)
+            current = self._directive_job
+            data["improve_repeat"] = {
+                **self._job_view(repeat),
+                "directive": current is not None and current[0] is repeat}
         return data
 
     @property
@@ -2037,16 +2040,18 @@ class OpsService:
         if not isinstance(job_id, str) or not job_id:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         # 申告主体の不一致は受理前に断る (監査行を作らない)。照合は registry の一か所。
-        directive_job = (self._directive_job[0] if self._directive_job is not None
-                         and self._directive_job[0].id == job_id
-                         and principal in (Principal.OPERATOR, Principal.APPROVER) else None)
-        if directive_job is None:
+        # 参照は 1 回だけ取る。後で別の指示の job に替わっても、頼まれた job と指示だけを止める
+        current = self._directive_job
+        if (current is None or current[0].id != job_id
+                or principal not in (Principal.OPERATOR, Principal.APPROVER)):
+            current = None
             self.jobs.check_owner(job_id, principal, actor)
 
         def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
-            if directive_job is not None:
+            if current is not None:
+                directive_job, _requested, directive_id = current
                 # 監理が始めた改善も、利用者は端末から止められる。続きも始まらないよう指示ごと終える
-                self._cancel_directive_of(directive_job)
+                self._cancel_directive_of(directive_job, directive_id)
                 return {"id": directive_job.id, "state": directive_job.state.value,
                         "stop_requested": bool(
                             (directive_job.result or {}).get("stop_requested"))}
@@ -2387,13 +2392,12 @@ class OpsService:
                 raise OpsError(ErrorCode.INVALID_ARGUMENT)
         return None, (directive_id, request.runs, min(request.runs, remaining), comment)
 
-    def _cancel_directive_of(self, job: Job) -> None:
+    def _cancel_directive_of(self, job: Job, directive_id: int) -> None:
         if not self.jobs.is_active(job):
             return
         now = _aware(self._wall_clock())
         with improve_directives.transaction(self._conn):
-            latest = improve_directives.latest(self._conn)
-            improve_directives.cancel(self._conn, latest["id"], now)
+            improve_directives.cancel(self._conn, directive_id, now)
         self.jobs.request_stop(job)
 
     def _expire_directive(self, now: datetime) -> None:
@@ -2413,7 +2417,7 @@ class OpsService:
         job = self._enqueue_repeat(
             principal, None, new_job_id(), None, None, max_runs, ir.CommentHolder(comment),
             self._monotonic(), self._wall_clock(), gate=gate)
-        self._directive_job = (job, requested)
+        self._directive_job = (job, requested, directive_id)
         try:
             self._start_thread(job)
         except BaseException:

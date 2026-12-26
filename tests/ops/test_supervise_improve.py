@@ -11,7 +11,7 @@ from datetime import timedelta
 
 import pytest
 
-from agentic_fx.ops import keys
+from agentic_fx.ops import client, keys, supervise_view
 from agentic_fx.ops.contracts import (PRINCIPAL_SCOPES, ErrorCode, OpsError, Principal, Scope,
                                       validate_principal_scopes)
 from agentic_fx.ops.jobs import JobState
@@ -255,6 +255,52 @@ def test_the_user_can_stop_a_directive_from_the_terminal(ops_env):
     assert stopped == {"id": job.id, "state": "running", "stop_requested": True}
     assert job.result["runs"] == 1
     assert env.read()["directive"]["end_reason"] == "cancelled"
+
+
+def test_stopping_an_old_job_does_not_touch_the_next_directive(env, monkeypatch):
+    env.start(max_runs=1)
+    old = env.settle()
+    env.sup._manual_active = True  # 次の指示は順番待ちのままにする
+    env.start(max_runs=2)
+    new = env.service._directive_job
+    try:
+        # 照合した直後に、別の指示の job へ替わった場合
+        mutate = env.service._mutate
+
+        def switched(*args, **kwargs):
+            env.service._directive_job = new
+            return mutate(*args, **kwargs)
+
+        monkeypatch.setattr(env.service, "_mutate", switched)
+        env.service._directive_job = (old, 1, 1)
+        env.service.cancel_job(OPERATOR, old.id)
+        assert not new[0].cancel_event.is_set()
+        assert env.read()["directive"]["state"] == "active"
+    finally:
+        env.sup._release_manual()
+    env.settle()
+
+
+def test_status_shows_how_to_stop_a_directive(env):
+    env.sup._manual_active = True
+    env.start(max_runs=1)
+    job = env.service._directive_job[0]
+    try:
+        text = client.format_status(env.service.status(OPERATOR))
+        assert f"afx ctl jobs cancel {job.id}" in text
+    finally:
+        env.sup._release_manual()
+    env.settle()
+
+
+@pytest.mark.parametrize("text,shown", [
+    ("勝敗 W12 L8", "勝敗 W*** L***"), ("損益 JPY12000", "損益 JPY***"),
+    ("12W8L", "***W***L"), ("jpy12000", "jpy***"), ("増減 5.5pips", "増減 ***pips"),
+    ("us500_lagged_risk_on を 15m と 1h で", "us500_lagged_risk_on を 15m と 1h で"),
+    ("US500 と vol_x2", "US500 と vol_x2"),
+])
+def test_only_names_and_timeframes_keep_their_digits(text, shown):
+    assert supervise_view._without_figures(text) == shown
 
 
 def test_a_recorded_directive_runs_even_if_the_reply_cannot_be_read(env, monkeypatch):

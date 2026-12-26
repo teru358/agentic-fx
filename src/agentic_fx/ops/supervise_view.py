@@ -543,10 +543,11 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
             "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}
 
 
-# 残すのは、英字に続く整数 (`us500`) と時間足 (`1h`・`15m`) だけ
+# 残すのは、銘柄や plugin の名前の形 (小文字 2 字以上に 3 桁までの数。`us500`) と時間足だけ
 _FIGURE_RE = re.compile(
-    r"\d[\d,]*\.\d+(?:\s*%)?|\d+\s*%"
-    r"|(?<![A-Za-z0-9_])\d+(?!\d|(?:min|[mhdw])(?![A-Za-z0-9_]))")
+    r"(?P<keep>(?<![A-Za-z0-9_])(?:US500|[a-z]{2}[a-z_]*\d{1,3}(?!\d)[a-z0-9_]*"
+    r"|\d{1,3}(?:min|[mhdw]))(?![A-Za-z0-9_%]|\.\d))"
+    r"|\d[\d,]*(?:\.\d+)?(?:\s*%)?")
 _STOP_RE = re.compile(r"。(?=[A-Za-z0-9])")
 
 
@@ -557,7 +558,7 @@ def space_after_stop(text: str) -> str:
 
 def _without_figures(text: str) -> str:
     """成績の言い方は数え切れないので、語では選ばずに数そのものを伏せる。"""
-    return space_after_stop(_FIGURE_RE.sub("***", text))
+    return space_after_stop(_FIGURE_RE.sub(lambda m: m["keep"] or "***", text))
 
 
 def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:

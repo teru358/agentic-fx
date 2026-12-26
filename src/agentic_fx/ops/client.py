@@ -887,6 +887,10 @@ def format_status(data: dict) -> str:
         summary = _repeat_job_summary(repeat)
         if summary is not None:
             lines.append(summary)
+        job_id = repeat.get("id")
+        if repeat.get("directive") is True and isinstance(job_id, str) and is_ident(job_id):
+            lines.append(f"監理の指示による改善です。止めるには `afx ctl jobs cancel {job_id}` "
+                         "(走行中の 1 回は完走し、指示も終わります)")
     setup = data.get("setup")
     record_state = setup.get("record_state") if isinstance(setup, dict) else None
     if record_state == "unknown":
