@@ -53,14 +53,14 @@ def indicator_names(conn: sqlite3.Connection, name: str,
                     content_hash: str) -> frozenset[str] | None:
     """その内容の承認の記録が挙げる指標の名前。読めなければ None。
 
-    依存の key が無い記録は指標を使わない内容のもの。却下・取消の記録は依存を
-    持たないので読まない。
+    依存の欄が無い記録は、使う指標が無いとは言い切れないので読めない扱いにする。却下・取消の
+    記録は依存を持たないので読まない。
     """
     try:
         row = approvals_store.latest_approved_for_identity(conn, name, content_hash)
         if row is None:
             return None
-        refs = json.loads(row["payload_json"]).get("indicator_deps", {})
+        refs = json.loads(row["payload_json"]).get("indicator_deps")
         if not isinstance(refs, dict):
             return None
         names = [ref.get("plugin") if isinstance(ref, dict) else None

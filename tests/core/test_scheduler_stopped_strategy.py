@@ -48,6 +48,19 @@ class Real:
     def __init__(self, tmp_path, plugins):
         self.world = plugins
         self.root, self.conn = plugins.root, plugins.conn
+        deploy = plugins.deploy
+
+        def deploy_with_deps(*args, **kwargs):
+            # 本番の承認は、使う指標が無くても依存の欄を持つ
+            done = deploy(*args, **kwargs)
+            self.conn.execute(
+                "UPDATE approval_requests SET payload_json="
+                "json_set(payload_json,'$.indicator_deps',json('{}')) "
+                "WHERE kind='plugin' AND json_type(payload_json,'$.indicator_deps') IS NULL")
+            self.conn.commit()
+            return done
+
+        plugins.deploy = deploy_with_deps
         self.conn_, self.loop, self.runner, _ = _loop(tmp_path, [], conn=self.conn)
         self.loop._plugins_root = self.root
         self.bars = {}
@@ -836,10 +849,12 @@ def test_unreadable_dependencies_neither_cancel_nor_fill_until_readable(real, da
     assert real.status(oid) == CANCELLED
 
 
-def test_a_record_without_the_dependency_key_uses_no_indicator(real):
+def test_a_record_without_the_dependency_key_is_unconfirmed(real):
     oid, _ = placed(real)
+    _sql(real, "UPDATE approval_requests SET "
+               "payload_json=json_remove(payload_json,'$.indicator_deps')")
     real.tick(1, low=148.10)
-    assert real.status(oid)[0] == "open"
+    assert real.status(oid) == PENDING
 
 
 def test_a_revocation_does_not_hide_the_dependencies(real):
