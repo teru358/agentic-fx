@@ -148,6 +148,14 @@ def _every_endpoint(service):
         "supervise_improve": lambda p: service.supervise_improve(p),
         "supervise_improve_write": lambda p: service.supervise_improve_write(
             p, f"k-sup-{p}", {"action": "cancel", "seq": 0}),
+        "request_list": lambda p: service.request_list(p),
+        "request_get": lambda p: service.request_get(p, 9999),
+        "request_create": lambda p: service.request_create(
+            p, f"k-rc-{p}", {"kind": "policy_remove", "policy_id": 9999, "reason": "r"}),
+        "request_withdraw": lambda p: service.request_withdraw(p, f"k-rw-{p}", 9999),
+        "request_decide": lambda p: service.request_decide(p, 9999, "approve", "0" * 64),
+        "supervise_task": lambda p: service.supervise_task(
+            p, f"k-st-{p}", {"action": "backlog_reject", "backlog_id": 9999}),
     }
 
 

@@ -80,6 +80,16 @@ def _calls(api, env):
         ("supervise_improve", "GET", "/v1/supervise/improve", None, {}, 200),
         ("supervise_improve_write", "POST", "/v1/supervise/improve",
          {"action": "cancel", "seq": 0}, {"Idempotency-Key": "k-4"}, 200),
+        ("request_create", "POST", "/v1/supervise/requests",
+         {"kind": "policy_add", "text": "t", "reason": "r"}, {"Idempotency-Key": "k-5"}, 200),
+        ("request_list", "GET", "/v1/supervise/requests", None, {}, 200),
+        ("request_get", "GET", "/v1/supervise/requests/1", None, {}, 200),
+        ("request_decide", "POST", "/v1/requests/1/decide",
+         {"decision": "reject", "digest": "0" * 64}, {}, 202),
+        ("request_withdraw", "POST", "/v1/supervise/requests/1/withdraw", {},
+         {"Idempotency-Key": "k-6"}, 200),
+        ("supervise_task", "POST", "/v1/supervise/tasks",
+         {"action": "backlog_add", "text": "x"}, {"Idempotency-Key": "k-7"}, 200),
     ]
 
 
@@ -105,7 +115,7 @@ def test_ac1_all_endpoints_over_real_uds(api):
             _wait_job(client, ask_job)
         if expected == 202:
             jobs.append(payload["data"]["job_id"])
-    assert len(ROUTES) == 37 and seen == set(ROUTES)
+    assert len(ROUTES) == 43 and seen == set(ROUTES)
     for job_id in jobs:
         assert _wait_job(client, job_id)["state"] in ("done", "failed")
     code = client.post("/v1/killswitch/reset",
@@ -308,12 +318,19 @@ _EXPECTED_TABLE = {
     "supervise_strategies": ("GET", "/v1/supervise/strategies", Scope.SUPERVISE_READ),
     "supervise_improve": ("GET", "/v1/supervise/improve", Scope.SUPERVISE_READ),
     "supervise_improve_write": ("POST", "/v1/supervise/improve", Scope.SUPERVISE_IMPROVE),
+    "request_list": ("GET", "/v1/supervise/requests", Scope.SUPERVISE_READ),
+    "request_get": ("GET", "/v1/supervise/requests/{id}", Scope.SUPERVISE_READ),
+    "request_create": ("POST", "/v1/supervise/requests", Scope.SUPERVISE_REQUEST),
+    "request_withdraw": ("POST", "/v1/supervise/requests/{id}/withdraw",
+                         Scope.SUPERVISE_REQUEST),
+    "request_decide": ("POST", "/v1/requests/{id}/decide", Scope.DECIDE),
+    "supervise_task": ("POST", "/v1/supervise/tasks", Scope.SUPERVISE_REQUEST),
 }
 
 
 def test_ac1_routes_and_endpoints_match_the_independent_table_exactly():
     from agentic_fx.ops.service import ENDPOINTS
-    assert len(_EXPECTED_TABLE) == 37
+    assert len(_EXPECTED_TABLE) == 43
     assert {code: (e.route.split(" ", 1)[0], e.route.split(" ", 1)[1], e.scope)
             for code, e in ENDPOINTS.items()} == _EXPECTED_TABLE
     assert {r.handler: (r.method, r.scope) for r in ROUTES} == {

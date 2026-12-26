@@ -66,6 +66,7 @@ class Scope(StrEnum):
     LOCAL_GUARD = "local_guard"
     SUPERVISE_READ = "supervise.read"
     SUPERVISE_IMPROVE = "supervise.improve"
+    SUPERVISE_REQUEST = "supervise.request"
 
 
 class Principal(StrEnum):
@@ -116,12 +117,13 @@ PRINCIPAL_SCOPES: dict[Principal, frozenset[Scope]] = {
     # 名前だけを残し、権限は持たせない (登録と交換は keys が断る)。
     Principal.OPS_WEB_WRITE: frozenset(),
     Principal.OPS_NOTIFY: frozenset({Scope.EVENTS_READ}),
-    # 外から呼ぶ監理役。読取と、人の答えを送る決定・その job の追跡、範囲を決めた改善の指示だけ。
+    # 外から呼ぶ監理役。読取と、人の答えを送る決定・その job の追跡、範囲を決めた改善の指示、
+    # 人の確認を待つ依頼と件数を限った作業だけ。
     # 操作・指示を介さない改善の開始・保護の回復・生の log は持たない。
     Principal.SUPERVISOR: frozenset({
         Scope.STATUS_READ, Scope.EVENTS_READ, Scope.APPROVALS_LIST,
-        Scope.APPROVALS_DETAIL, Scope.SUPERVISE_READ, Scope.SUPERVISE_IMPROVE, Scope.DECIDE,
-        Scope.JOBS_OWN}),
+        Scope.APPROVALS_DETAIL, Scope.SUPERVISE_READ, Scope.SUPERVISE_IMPROVE,
+        Scope.SUPERVISE_REQUEST, Scope.DECIDE, Scope.JOBS_OWN}),
 }
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +148,7 @@ IMPROVE_RUNS_MAX_LIMIT = 100
 _SUPERVISE_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER, Principal.SUPERVISOR)
 _IMPROVE_RUN_PRINCIPALS = (Principal.OPERATOR, Principal.APPROVER)
 _SUPERVISE_IMPROVE_PRINCIPALS = (Principal.APPROVER, Principal.SUPERVISOR)
+_SUPERVISE_REQUEST_PRINCIPALS = (Principal.APPROVER, Principal.SUPERVISOR)
 
 
 def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIPAL_SCOPES) -> None:
@@ -167,6 +170,9 @@ def validate_principal_scopes(table: dict[Principal, frozenset[Scope]] = PRINCIP
         if (Scope.SUPERVISE_IMPROVE in scopes
                 and principal not in _SUPERVISE_IMPROVE_PRINCIPALS):
             raise ValueError("supervise.improve is approver/supervisor-only")
+        if (Scope.SUPERVISE_REQUEST in scopes
+                and principal not in _SUPERVISE_REQUEST_PRINCIPALS):
+            raise ValueError("supervise.request is approver/supervisor-only")
 
 
 def assert_authorized(principal: Caller, scope: Scope) -> None:

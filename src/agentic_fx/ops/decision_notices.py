@@ -98,7 +98,7 @@ def _approval_events(conn: sqlite3.Connection, since: str, floor: datetime, now:
 def _deploy_events(conn: sqlite3.Connection, since: str, floor: datetime):
     rows = conn.execute(
         "SELECT op_id,op_kind,name,phase,revoke,actor,created_at FROM plugin_deploy_ops "
-        "WHERE actor=? AND created_at>=? AND phase!='intent' "
+        "WHERE (actor=? OR request_id IS NOT NULL) AND created_at>=? AND phase!='intent' "
         "AND op_kind!='revoke' ORDER BY op_id", (_LOCAL_ACTOR, since))
     for row in rows.fetchall():
         created = _parse_utc(row["created_at"])

@@ -78,7 +78,7 @@ def test_the_principle_table_lists_the_news_operations_in_the_market_row():
 # --- no route from the API or an agent -----------------------------------------------------------------
 
 def test_no_operation_endpoint_exists_for_news_and_ctl_cannot_parse_it(tmp_path, monkeypatch, capsys):
-    assert len(ENDPOINTS) == 35
+    assert len(ENDPOINTS) == 43
     assert not [code for code in ENDPOINTS if "news" in code]
     assert not [e.route for e in ENDPOINTS.values() if "news" in e.route]
     for tokens in (["news", "list"], ["news", "add", "x", "https://example.invalid/"], ["news"]):
@@ -249,3 +249,12 @@ def test_interrupt_outside_news_is_not_swallowed(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "resolve_root", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
         entry.main(["--root", str(tmp_path), "status"])
+
+
+def test_the_only_other_way_to_switch_a_source_is_an_approved_request():
+    """API からの変更は、人が確認して承認した依頼の実行だけが `switch_source` を通して行う。"""
+    callers = [path.relative_to(REPO).as_posix()
+               for root in ("src/agentic_fx", "afx-ops/afx_ops") for path in _python_files(root)
+               if "switch_source" in path.read_text(encoding="utf-8")]
+    assert sorted(callers) == ["src/agentic_fx/news_cli.py",
+                               "src/agentic_fx/ops/change_requests.py"]

@@ -44,7 +44,7 @@ def test_the_old_reconcile_route_is_404_over_the_real_uds(api):
 
 
 def test_the_endpoint_table_holds_33_routes_and_no_reconcile_of_the_kill_switch():
-    assert len(ENDPOINTS) == 37
+    assert len(ENDPOINTS) == 43
     assert "killswitch_reconcile" not in ENDPOINTS
     assert OLD_ROUTE not in {e.route for e in ENDPOINTS.values()}
 

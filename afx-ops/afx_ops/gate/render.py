@@ -637,6 +637,8 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
 OPS_EVENT_SPECS = {
     "approval_state_changed": (True, _event_text_for_code),
     "plugin_deploy_changed": (True, _event_text_for_code),
+    # 依頼は専用の表示ができるまで、全部を出す設定のときだけ汎用の文で出す
+    "request_state_changed": (False, _event_text_for_code),
     "job_state_changed": (lambda payload: payload.get("state") in {"failed", "cancelled", "shutdown"}, _event_text_for_code),
     "guard_state_changed": (True, _event_text_for_code),
     "service_health_changed": (True, _event_text_for_code),

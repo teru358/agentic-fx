@@ -39,7 +39,8 @@ def upsert_system_note(
     return int(cur.lastrowid)
 
 
-def add(conn: sqlite3.Connection, idea: str, source: str, now: datetime) -> int:
+def add(conn: sqlite3.Connection, idea: str, source: str, now: datetime, *,
+        commit: bool = True) -> int:
     # round2 #8 是正 (2026-08-29、verified-round2.md #8): 正規化は
     # improve_loop._select_and_bind と同じ Python 側 1 箇所
     # (`idea.strip().lower()`) に閉じる — この CLI/手動追加経路でも
@@ -50,7 +51,8 @@ def add(conn: sqlite3.Connection, idea: str, source: str, now: datetime) -> int:
         "INSERT INTO improvement_backlog (idea, source, created_at, updated_at, "
         "idea_norm) VALUES (?,?,?,?,?)",
         (idea, source, now.isoformat(), now.isoformat(), idea_norm))
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.lastrowid
 
 

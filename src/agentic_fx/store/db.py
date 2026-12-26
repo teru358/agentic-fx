@@ -1137,6 +1137,38 @@ CREATE TABLE IF NOT EXISTS improve_directive_runs (
 );
 """
 
+_SUPERVISE_REQUEST_DDL = """
+CREATE TABLE IF NOT EXISTS supervise_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('strategy_stop','policy_add','policy_remove',
+                                    'news_source_set')),
+  origin TEXT NOT NULL CHECK(origin IN ('supervisor','weekly')),
+  state TEXT NOT NULL CHECK(state IN ('waiting','running','done','failed','rejected',
+                                      'withdrawn','expired','invalidated','unknown')),
+  target_key TEXT NOT NULL,
+  target_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,     -- 作成の時点の対象の状態 (決定のときに照合する)
+  body TEXT,                       -- 方針の本文
+  reason_text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  decided_at TEXT, decided_by TEXT,
+  decided_via TEXT CHECK(decided_via IN ('mcp','discord')),
+  finished_at TEXT,
+  outcome TEXT,
+  week TEXT, name TEXT, content_hash TEXT, generation TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_supervise_requests_waiting
+  ON supervise_requests(target_key) WHERE state='waiting';
+CREATE UNIQUE INDEX IF NOT EXISTS ix_supervise_requests_weekly
+  ON supervise_requests(week, name, content_hash, generation) WHERE origin='weekly';
+CREATE TABLE IF NOT EXISTS supervise_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bucket TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+"""
+
 TABLE_NAMES = frozenset({
     "order_protection",
     "order_uncertainties", "order_uncertainty_notices",
@@ -1159,6 +1191,7 @@ TABLE_NAMES = frozenset({
     "kill_switch_hwm_rebases", "paper_dd_trips",
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
     "improve_directives", "improve_directive_runs",
+    "supervise_requests", "supervise_tasks",
 })
 
 
@@ -2704,6 +2737,7 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     conn.executescript(_OPS_SCHEMA)
     conn.executescript(_WEEKLY_REVIEW_DDL)
     conn.executescript(_IMPROVE_DIRECTIVE_DDL)
+    conn.executescript(_SUPERVISE_REQUEST_DDL)
     if _ohlcv_legacy_exists(conn):
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(ohlcv)")}
         v1_leftover = conn.execute(
@@ -2792,6 +2826,10 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
                    "migration_confirmation_pending INTEGER NOT NULL DEFAULT 0")
     _ensure_column(conn, "datafeed_outage_state", "ready_since", "ready_since TEXT")
     _rebuild_datafeed_outage_gap(conn)
+    # 値を戻した変更も見分けるための、最後に変えた時刻
+    _ensure_column(conn, "news_sources", "changed_at", "changed_at TEXT")
+    # 依頼から始めた停止の操作に、依頼の番号を残す
+    _ensure_column(conn, "plugin_deploy_ops", "request_id", "request_id INTEGER")
     conn.commit()
 
 

@@ -41,8 +41,8 @@ from agentic_fx.core import market_hours
 from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
-from agentic_fx.plugin import base_identity, history_reasons
-from agentic_fx.store import improve_directives
+from agentic_fx.plugin import base_identity, deploy_ops, history_reasons, switch
+from agentic_fx.store import improve_directives, supervise_requests
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import signal_decisions as _sig_dec
 from agentic_fx.store import signal_shadow as _sig_shadow
@@ -52,6 +52,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
 
 from . import base_view, evaluated_until_view, redactor
 from . import approval_warnings
+from . import change_requests
 from . import decision_notices
 from . import datafeed_notices as notice_sweep
 from . import order_uncertainty_notices
@@ -211,6 +212,15 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("supervise_improve", "GET /v1/supervise/improve", Scope.SUPERVISE_READ, False),
     Endpoint("supervise_improve_write", "POST /v1/supervise/improve", Scope.SUPERVISE_IMPROVE,
              True, idempotent=True),
+    Endpoint("request_list", "GET /v1/supervise/requests", Scope.SUPERVISE_READ, False),
+    Endpoint("request_get", "GET /v1/supervise/requests/{id}", Scope.SUPERVISE_READ, False),
+    Endpoint("request_create", "POST /v1/supervise/requests", Scope.SUPERVISE_REQUEST,
+             True, idempotent=True),
+    Endpoint("request_withdraw", "POST /v1/supervise/requests/{id}/withdraw",
+             Scope.SUPERVISE_REQUEST, True, idempotent=True),
+    Endpoint("request_decide", "POST /v1/requests/{id}/decide", Scope.DECIDE, True),
+    Endpoint("supervise_task", "POST /v1/supervise/tasks", Scope.SUPERVISE_REQUEST, True,
+             idempotent=True),
 )}
 
 # 撤去した route。過去の監査行の endpoint を code に解決するためだけに持ち、
@@ -226,6 +236,12 @@ POLICY_SHOW_LIMIT = 200
 SUPERVISE_CONCURRENCY = 2
 
 _DECISION_KINDS = ("approve", "reject", "retry")
+_REQUEST_DECISIONS = ("approve", "reject")
+# 依頼の決定の経路。端末の鍵には経路の語が無い
+_DECIDED_VIA = {Principal.OPS_BOT: "discord", Principal.SUPERVISOR: "mcp"}
+# 確認なしで行う作業の、24 時間の件数の上限
+TASK_LIMITS = {"backlog": 20, "reevaluate": 3}
+_BACKLOG_IDEA_LIMIT = 2000
 _BACKLOG_TRANSITIONS = {
     "reject": (("open", "observation"), "rejected", "human_rejected"),
     "note": (("open", "observation"), "note", "human_noted"),
@@ -874,6 +890,7 @@ class OpsService:
         # 指示の回を走らせている job・頼まれた回数・指示の id。ops lane の中でだけ書き換える。
         self._directive_job: "tuple[Job, int, int] | None" = None
         self._ops_lock = threading.RLock()
+        self._reevaluation_slot = threading.Lock()
         self._lane_local = threading.local()
         self._decide_lock = threading.Lock()
         self._decision_wakeup = threading.Event()
@@ -2270,6 +2287,12 @@ class OpsService:
                     except Exception:
                         _log.warning("datafeed_notice_deferred")
                 try:
+                    self._expire_requests(self._conn, self.events)
+                except Exception:  # noqa: BLE001
+                    _log.warning("request_expiry_deferred")
+                    with contextlib.suppress(Exception):
+                        self._conn.rollback()
+                try:
                     order_uncertainty_notices.sweep(
                         self._conn, self.events, _aware(self._wall_clock()),
                         retries=self._order_uncertainty_retries)
@@ -2424,6 +2447,371 @@ class OpsService:
             self.jobs.finish(job, state=JobState.FAILED,
                              error_code=ErrorCode.INTERNAL.value, result=job.result)
             raise
+
+    # ------------------------------------------------------- 依頼
+
+    def _emit_request(self, conn, events: EventStore, request_id: int) -> None:
+        row = supervise_requests.get(conn, request_id)
+        events.emit_best_effort("request_state_changed", f"request:{request_id}", {
+            "kind": row["kind"], "state": row["state"], "origin": row["origin"]})
+
+    def _expire_requests(self, conn, events: EventStore) -> None:
+        now = _aware(self._wall_clock())
+        if not supervise_requests.has_due(conn, now):
+            return
+        with supervise_requests.transaction(conn):
+            expired = supervise_requests.expire(conn, now)
+        for request_id in expired:
+            self._emit_request(conn, events, request_id)
+
+    def _read_requests(self, deadline: float | None, build: Callable[[], dict]) -> dict:
+        deadline = self._deadline(deadline)
+        try:
+            with self._ops_lane(deadline):
+                self._expire_requests(self._conn, self.events)
+                return build()
+        except BaseException as exc:
+            code = self._map_exception(exc)
+            if code is None or isinstance(exc, OpsError):
+                raise
+            raise OpsError(code) from None
+
+    def _request_row(self, conn, request_id: int):
+        row = supervise_requests.get(conn, request_id)
+        if row is None:
+            raise OpsError(ErrorCode.NOT_FOUND)
+        return row
+
+    def request_list(self, principal: Caller, *, deadline: float | None = None) -> dict:
+        _authorize(principal, "request_list")
+        return self._read_requests(deadline, lambda: {
+            "items": [change_requests.public(row)
+                      for row in supervise_requests.listing(self._conn)],
+            "waiting": supervise_requests.waiting_count(self._conn),
+            "waiting_limit": supervise_requests.WAITING_LIMIT})
+
+    def request_get(self, principal: Caller, request_id: int, *,
+                    deadline: float | None = None) -> dict:
+        _authorize(principal, "request_get")
+        request_id = change_requests.positive_id(request_id)
+
+        def build() -> dict:
+            row = self._request_row(self._conn, request_id)
+            return {**change_requests.public(row),
+                    **change_requests.materials(self._conn, self._plugins_root, row)}
+
+        return self._read_requests(deadline, build)
+
+    def request_create(self, principal: Caller, idempotency_key: str, body: dict, *,
+                       deadline: float | None = None) -> dict:
+        _authorize(principal, "request_create")
+        # 形と秘密の検査は受理の前。監査には本文と理由そのものは残さない。
+        request = change_requests.parse(body, _has_secret)
+        recorded = {k: v for k, v in body.items() if k not in ("reason", "text")}
+        recorded.update({f"{k}_sha256": change_requests.sha(body[k])
+                         for k in ("reason", "text") if k in body})
+
+        def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
+            self._expire_requests(self._conn, self.events)
+            with supervise_requests.transaction(self._conn):
+                reason, request_id = change_requests.register(
+                    self._conn, self._plugins_root, request, _aware(self._wall_clock()))
+            if reason is None:
+                self._emit_request(self._conn, self.events, request_id)
+            row = None if request_id is None else supervise_requests.get(self._conn, request_id)
+            return {"created": reason is None, "reason": reason,
+                    "request": None if row is None else change_requests.public(row)}
+
+        return self._mutate(principal, ENDPOINTS["request_create"], recorded, "request",
+                            action, key=idempotency_key, deadline=deadline)
+
+    def request_withdraw(self, principal: Caller, idempotency_key: str, request_id: int, *,
+                         deadline: float | None = None) -> dict:
+        _authorize(principal, "request_withdraw")
+        request_id = change_requests.positive_id(request_id)
+
+        def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
+            self._expire_requests(self._conn, self.events)
+            self._request_row(self._conn, request_id)
+            with supervise_requests.transaction(self._conn):
+                if not supervise_requests.set_state(
+                        self._conn, request_id, supervise_requests.WITHDRAWN,
+                        _aware(self._wall_clock()), outcome="withdrawn"):
+                    raise OpsError(ErrorCode.INVALID_STATE)
+            self._emit_request(self._conn, self.events, request_id)
+            return change_requests.public(supervise_requests.get(self._conn, request_id))
+
+        return self._mutate(principal, ENDPOINTS["request_withdraw"], {"id": request_id},
+                            f"request:{request_id}", action, key=idempotency_key,
+                            deadline=deadline)
+
+    def request_decide(self, principal: Caller, request_id: int, decision: str, digest: str, *,
+                       deadline: float | None = None,
+                       asserted_actor: str | None = None) -> dict:
+        _authorize(principal, "request_decide")
+        actor = _actor(principal, asserted_actor, required=True)
+        request_id = change_requests.positive_id(request_id)
+        if decision not in _REQUEST_DECISIONS or not isinstance(digest, str) \
+                or len(digest) != 64:
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
+        endpoint = ENDPOINTS["request_decide"]
+        self._ensure_accepting()
+        deadline = self._deadline(deadline)
+        job_id = new_job_id()
+        body = {"request_id": request_id, "decision": decision, "digest": digest}
+        target = f"request:{request_id}"
+        with self._ops_lane(deadline):
+            self._ensure_accepting()
+            accepted = self._accept(principal, endpoint, body, target, key=None,
+                                    job_id=job_id, asserted_actor=actor)
+            try:
+                self._expire_requests(self._conn, self.events)
+                if (self._request_row(self._conn, request_id)["state"]
+                        != supervise_requests.WAITING):
+                    raise OpsError(ErrorCode.ALREADY_DECIDED)
+                job = self.jobs.enqueue_decision(
+                    principal, actor, "request_decide",
+                    self._request_action(principal, request_id, decision, digest),
+                    deadline_seconds=self.limits.decision_deadline_seconds,
+                    target=target, job_id=job_id, audit_id=accepted.audit_id)
+            except BaseException as exc:
+                code = self._map_exception(exc) or ErrorCode.INTERNAL
+                self._terminal(accepted, principal, endpoint, code.value,
+                               _error_response(code))
+                raise
+        self.start_decision_worker()
+        self._decision_wakeup.set()
+        return {"job_id": job.id, "state": job.state.value}
+
+    def _request_action(self, principal: Caller, request_id: int, decision: str,
+                        digest: str) -> Callable[[Job], dict]:
+        def run(job: Job) -> dict:
+            conn = self._decide_conn
+            self._expire_requests(conn, self._decide_events)
+            row = self._request_row(conn, request_id)
+
+            def outcome_of(current) -> dict:
+                return {"outcome": current["outcome"], "status": current["state"]}
+
+            if row["state"] != supervise_requests.WAITING:
+                raise _DecisionOutcome(ErrorCode.ALREADY_DECIDED, outcome_of(row))
+            try:
+                if (decision == "approve"
+                        and row["kind"] == supervise_requests.KIND_STRATEGY_STOP):
+                    self._approve_strategy_stop(job, principal, row, digest)
+                else:
+                    self._decide_in_one_transaction(principal, row, decision, digest)
+            except change_requests.NotWaiting:
+                raise _DecisionOutcome(
+                    ErrorCode.ALREADY_DECIDED,
+                    outcome_of(supervise_requests.get(conn, request_id))) from None
+            row = supervise_requests.get(conn, request_id)
+            self._emit_request(conn, self._decide_events, request_id)
+            if row["state"] in (supervise_requests.DONE, supervise_requests.REJECTED):
+                return outcome_of(row)
+            raise _DecisionOutcome(ErrorCode.INVALID_STATE, outcome_of(row))
+        return run
+
+    def _check_materials(self, row, decision: str, digest: str) -> None:
+        """見せた材料と今の材料が同じで、選んだ答えが選択肢にあるか。"""
+        view = change_requests.materials(self._decide_conn, self._plugins_root, row)
+        if digest != view["digest"]:
+            raise OpsError(ErrorCode.PAYLOAD_CHANGED)
+        if decision not in view["choices"]:
+            raise OpsError(ErrorCode.INVALID_STATE)
+
+    def _decide_in_one_transaction(self, principal: Caller, row, decision: str,
+                                   digest: str) -> None:
+        """却下と、方針・ニュース源の承認。変更と状態を同じ transaction で書く。"""
+        conn = self._decide_conn
+        approve = decision == "approve"
+        policy = row["kind"] in (supervise_requests.KIND_POLICY_ADD,
+                                 supervise_requests.KIND_POLICY_REMOVE)
+        if approve and policy:
+            # 端末と同じく、変更の前に既存の file を記録にそろえる
+            self.regenerate_policy()
+        decided = {"decided_by": _decided_by(principal),
+                   "decided_via": _DECIDED_VIA.get(principal)}
+        with supervise_requests.transaction(conn):
+            row = supervise_requests.get(conn, row["id"])
+            if row["state"] != supervise_requests.WAITING:
+                raise change_requests.NotWaiting()
+            now = _aware(self._wall_clock())
+            if approve and not change_requests.target_matches(conn, row):
+                state, outcome = supervise_requests.INVALIDATED, "target_changed"
+            else:
+                self._check_materials(row, decision, digest)
+                state, outcome = ((supervise_requests.DONE, "applied") if approve
+                                  else (supervise_requests.REJECTED, "rejected"))
+            if not supervise_requests.set_state(conn, row["id"], state, now,
+                                                outcome=outcome, **decided):
+                raise change_requests.NotWaiting()
+            if state == supervise_requests.DONE:
+                change_requests.apply_change(conn, row, now)
+        if state == supervise_requests.DONE:
+            self._after_change(row, policy)
+
+    def _after_change(self, row, policy: bool) -> None:
+        """commit の後の投影と記録。失敗しても変更は覆らない。"""
+        target = json.loads(row["target_json"])
+        if policy:
+            try:
+                self.regenerate_policy()
+            except Exception:  # noqa: BLE001 -- file は次の作り直しがそろえる
+                _log.warning("policy projection deferred after request")
+            if row["kind"] == supervise_requests.KIND_POLICY_ADD:
+                self._activity("SYSTEM", "policy_added", row["body"][:200])
+            else:
+                self._activity("SYSTEM", "policy_removed",
+                               f"id={target['policy_id']} text={row['body'][:200]}")
+        else:
+            self._activity(
+                "SYSTEM",
+                "news_source_enabled" if target["enabled"] else "news_source_disabled",
+                f"name={target['name']} request={row['id']}")
+
+    def _approve_strategy_stop(self, job: Job, principal: Caller, row, digest: str) -> None:
+        conn = self._decide_conn
+        if self._plugins_root is None or self._settings is None:
+            raise OpsError(ErrorCode.INVALID_STATE)
+        request_id = row["id"]
+        decided_by, via = _decided_by(principal), _DECIDED_VIA.get(principal)
+        try:
+            current = change_requests.strategy_state(
+                conn, self._plugins_root, json.loads(row["target_json"])["name"])
+        except change_requests.TargetUnreadable:
+            raise OpsError(ErrorCode.INVALID_STATE) from None
+        if current != json.loads(row["snapshot_json"]):
+            with supervise_requests.transaction(conn):
+                if not supervise_requests.set_state(
+                        conn, request_id, supervise_requests.INVALIDATED,
+                        _aware(self._wall_clock()), outcome="target_changed",
+                        decided_by=decided_by, decided_via=via):
+                    raise change_requests.NotWaiting()
+            return
+        self._check_materials(row, "approve", digest)
+        flock_deadline = min(job.deadline_mono,
+                             self._monotonic() + self.limits.plugin_lock_wait_seconds)
+        try:
+            change_requests.stop_strategy(
+                conn, self._plugins_root, row,
+                clock=lambda: _aware(self._wall_clock()), decided_by=decided_by,
+                decided_via=via, settings=self._settings, activity=self._activity_log,
+                deadline=self._foreign(flock_deadline), stop_event=self.stop_event,
+                on_running=lambda: self._emit_request(conn, self._decide_events, request_id))
+        except switch.PluginBusyError:
+            raise OpsError(ErrorCode.UNAVAILABLE if self.stop_event.is_set()
+                           else ErrorCode.PLUGIN_BUSY) from None
+        except deploy_ops.DeployOpBlockedError:
+            raise _DecisionOutcome(ErrorCode.INVALID_STATE, {
+                "outcome": "blocked", "status": supervise_requests.WAITING}) from None
+
+    # ------------------------------------------------ 確認なしで行う作業
+
+    def supervise_task(self, principal: Caller, idempotency_key: str, body: dict, *,
+                       deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_task")
+        invalid = OpsError(ErrorCode.INVALID_ARGUMENT)
+        action_name = body.get("action") if isinstance(body, dict) else None
+        key = {"backlog_add": "text", "backlog_reject": "backlog_id",
+               "reevaluate": "name"}.get(action_name if isinstance(action_name, str) else None)
+        if key is None or set(body) != {"action", key}:
+            raise invalid
+        recorded = dict(body)
+        if action_name == "backlog_add":
+            value = change_requests.written_text(body[key], _BACKLOG_IDEA_LIMIT, _has_secret)
+            recorded = {"action": action_name, "text_sha256": change_requests.sha(body[key])}
+        elif action_name == "backlog_reject":
+            value = change_requests.positive_id(body[key])
+        else:
+            value = change_requests.plugin_name(body[key])
+
+        def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
+            if action_name == "reevaluate":
+                return self._start_reevaluation(value)
+            return self._apply_backlog_task(action_name, value)
+
+        return self._mutate(principal, ENDPOINTS["supervise_task"], recorded, "task", action,
+                            key=idempotency_key, deadline=deadline)
+
+    @staticmethod
+    def _task_reply(reason: str | None, ref: str | None = None) -> dict:
+        return {"applied": reason is None, "reason": reason, "ref": ref}
+
+    def _apply_backlog_task(self, action_name: str, value) -> dict:
+        from agentic_fx.store import backlog
+        conn = self._conn
+        with supervise_requests.transaction(conn):
+            now = _aware(self._wall_clock())
+            if supervise_requests.task_count(conn, "backlog", now) >= TASK_LIMITS["backlog"]:
+                return self._task_reply("daily_limit")
+            if action_name == "backlog_add":
+                backlog_id = backlog.add(conn, value, "user", now, commit=False)
+            else:
+                backlog_id = value
+                allowed, target, result = _BACKLOG_TRANSITIONS["reject"]
+                if not backlog.transition(conn, value, allowed_from=allowed, target=target,
+                                          last_result=result, now=now, commit=False):
+                    found = conn.execute("SELECT 1 FROM improvement_backlog WHERE id=?",
+                                         (value,)).fetchone()
+                    return self._task_reply(
+                        "target_not_found" if found is None else "invalid_state")
+            supervise_requests.record_task(conn, "backlog", now)
+        return self._task_reply(None, f"backlog:{backlog_id}")
+
+    def _start_reevaluation(self, name: str) -> dict:
+        """端末の再評価と同じ処理を別の thread で始める。評価は数分かかるので結果は待たない。"""
+        conn = self._conn
+        if self._plugins_root is None or self._settings is None or self._db_path is None:
+            raise OpsError(ErrorCode.INVALID_STATE)
+        try:
+            if change_requests.strategy_state(conn, self._plugins_root, name) is None:
+                return self._task_reply("target_not_found")
+        except change_requests.TargetUnreadable:
+            return self._task_reply("invalid_state")
+        if not self._reevaluation_slot.acquire(blocking=False):
+            return self._task_reply("busy")
+        started = False
+        try:
+            with supervise_requests.transaction(conn):
+                now = _aware(self._wall_clock())
+                if (supervise_requests.task_count(conn, "reevaluate", now)
+                        >= TASK_LIMITS["reevaluate"]):
+                    return self._task_reply("daily_limit")
+                supervise_requests.record_task(conn, "reevaluate", now)
+            thread = threading.Thread(target=self._run_reevaluation, args=(name,),
+                                      name="afx-ops-reevaluate", daemon=True)
+            with self._threads_lock:
+                self._operation_threads.add(thread)
+            try:
+                thread.start()
+                started = True
+            finally:
+                if not started:
+                    with self._threads_lock:
+                        self._operation_threads.discard(thread)
+        finally:
+            if not started:
+                self._reevaluation_slot.release()
+        return self._task_reply(None)
+
+    def _run_reevaluation(self, name: str) -> None:
+        from agentic_fx.store import db
+        conn = None
+        try:
+            conn = db.connect(self._db_path)
+            result = switch.reevaluate_deployed(
+                conn, name=name, plugins_root=self._plugins_root, settings=self._settings,
+                now=_aware(self._wall_clock()), activity=self._activity_log)
+            _log.info("requested reevaluation finished status=%s", result.status)
+        except Exception:  # noqa: BLE001
+            _log.warning("requested reevaluation failed", exc_info=True)
+        finally:
+            if conn is not None:
+                conn.close()
+            self._reevaluation_slot.release()
+            with self._threads_lock:
+                self._operation_threads.discard(threading.current_thread())
 
     # -------------------------------------------------- ask / improve jobs
 

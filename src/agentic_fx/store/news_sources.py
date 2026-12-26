@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from agentic_fx.datafeed.news_url import normalize_url
 
 
@@ -10,9 +10,10 @@ def add(conn: sqlite3.Connection, *, name: str, fetcher: str, url: str,
         added_by: str, now: datetime, enabled: bool = False,
         commit: bool = True) -> int:
     cur = conn.execute(
-        "INSERT INTO news_sources (name, fetcher, url, enabled, added_by, created_at) "
-        "VALUES (?,?,?,?,?,?)",
-        (name, fetcher, normalize_url(url), int(enabled), added_by, now.isoformat()))
+        "INSERT INTO news_sources (name, fetcher, url, enabled, added_by, created_at, "
+        "changed_at) VALUES (?,?,?,?,?,?,?)",
+        (name, fetcher, normalize_url(url), int(enabled), added_by, now.isoformat(),
+         now.isoformat()))
     if commit:
         conn.commit()
     return cur.lastrowid
@@ -59,8 +60,15 @@ def find_duplicate(conn: sqlite3.Connection, name: str, url: str) -> tuple[str, 
     return duplicate_of(((row["name"], row["url"]) for row in list_all(conn)), name, url)
 
 
-def set_enabled(conn: sqlite3.Connection, source_id: int, enabled: bool, *, commit: bool = True) -> None:
-    conn.execute("UPDATE news_sources SET enabled=? WHERE id=?",
-                 (int(enabled), source_id))
+def set_enabled(conn: sqlite3.Connection, source_id: int, enabled: bool, *,
+                now: datetime | None = None, commit: bool = True) -> None:
+    """``changed_at`` は行ごとに必ず進める (同じ時刻の 2 回の変更も見分ける)。"""
+    stamp = now or datetime.now(timezone.utc)
+    row = conn.execute("SELECT changed_at FROM news_sources WHERE id=?",
+                       (source_id,)).fetchone()
+    if row is not None and row[0] is not None:
+        stamp = max(stamp, datetime.fromisoformat(row[0]) + timedelta(microseconds=1))
+    conn.execute("UPDATE news_sources SET enabled=?, changed_at=? WHERE id=?",
+                 (int(enabled), stamp.isoformat(), source_id))
     if commit:
         conn.commit()

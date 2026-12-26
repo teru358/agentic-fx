@@ -29,6 +29,7 @@ EXPECTED = {
     "order_protection",
     "order_uncertainties", "order_uncertainty_notices",
     "improve_directives", "improve_directive_runs",
+    "supervise_requests", "supervise_tasks",
 }
 
 

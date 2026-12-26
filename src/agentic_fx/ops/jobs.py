@@ -87,9 +87,9 @@ class JobRegistry:
         with self._lock:
             if self._closed:
                 raise OpsError(ErrorCode.UNAVAILABLE)
-            # 同じ approval の決定は 1 件だけ。容量より先に見て、重複は 409 にする。
+            # 同じ対象 (承認・依頼) の決定は 1 件だけ。容量より先に見て、重複は 409 にする。
             if self._active(lambda j: j.target == target and j.kind in
-                            {"approve", "reject", "retry"}):
+                            {"approve", "reject", "retry", "request_decide"}):
                 raise OpsError(ErrorCode.DECISION_IN_PROGRESS)
             if len(self._decisions) >= DECISION_QUEUE_CAPACITY:
                 raise OpsError(ErrorCode.UNAVAILABLE)

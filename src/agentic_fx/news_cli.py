@@ -228,15 +228,21 @@ def _add(args, root: Path, conn: sqlite3.Connection, name: str, url: str) -> int
     return 0
 
 
+def switch_source(conn: sqlite3.Connection, source_id: int, name: str, enabled: bool,
+                  now: datetime) -> None:
+    """有効・無効を書く。呼び出し元の transaction の中で使う (commit しない)。"""
+    news_sources.set_enabled(conn, source_id, enabled, now=now, commit=False)
+    if enabled:
+        news_health.initialize_for_enable(conn, name, now)
+
+
 def _set_enabled(args, root: Path, conn: sqlite3.Connection, enabled: bool) -> int:
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute("SELECT id, enabled FROM news_sources WHERE name=?", (args.name,)).fetchone()
         changed = row is not None and bool(row["enabled"]) != enabled
         if changed:
-            news_sources.set_enabled(conn, row["id"], enabled, commit=False)
-            if enabled:
-                news_health.initialize_for_enable(conn, args.name, _now())
+            switch_source(conn, row["id"], args.name, enabled, _now())
             conn.commit()
         else:
             conn.rollback()

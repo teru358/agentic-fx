@@ -49,7 +49,7 @@ def _render_directive(text: str) -> str:
     return "- " + " ".join(text.split())
 
 
-def insert_policy(conn, text: str, *, request_id: str, now) -> int:
+def insert_policy(conn, text: str, *, request_id: str, now, commit: bool = True) -> int:
     """Insert one canonical policy row and return its stable integer ID."""
     timestamp = now.isoformat() if hasattr(now, "isoformat") else str(now)
     cursor = conn.execute(
@@ -57,7 +57,8 @@ def insert_policy(conn, text: str, *, request_id: str, now) -> int:
         (request_id, text, timestamp),
     )
     try:
-        conn.commit()
+        if commit:
+            conn.commit()
     except BaseException:
         try:
             conn.rollback()

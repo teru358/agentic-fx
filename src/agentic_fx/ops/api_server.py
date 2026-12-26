@@ -272,15 +272,15 @@ def _route(method: str, path: str, scope: Scope, handler: str, accepted: int = 2
     return Route(method, re.compile(regex), scope, handler, accepted)
 
 
-_ACCEPTED_202 = frozenset({"ask", "approve", "reject", "retry", "improve"})
-_ENDPOINT_COUNT = 37
+_ACCEPTED_202 = frozenset({"ask", "approve", "reject", "retry", "improve", "request_decide"})
+_ENDPOINT_COUNT = 43
 
 
 def build_routes(endpoints: dict) -> tuple[Route, ...]:
     """Endpoint 表から route を作る。表と route が別々に変わらないよう、
     route の定義は表だけに置き、形が崩れていれば起動時に fail closed で止める。"""
     if len(endpoints) != _ENDPOINT_COUNT:
-        raise RuntimeError("endpoint table must hold exactly 37 entries")
+        raise RuntimeError("endpoint table must hold exactly 43 entries")
     routes = []
     for code, endpoint in endpoints.items():
         method, _, path = endpoint.route.partition(" ")
@@ -388,7 +388,21 @@ def _call(ops, route: Route, params: dict, request: Request, principal: Principa
         return ops.supervise_strategies(principal, name=q.get("name"), deadline=deadline)
     if name == "supervise_improve":
         return ops.supervise_improve(principal, deadline=deadline)
+    if name == "request_list":
+        return ops.request_list(principal, deadline=deadline)
+    if name == "request_get":
+        return ops.request_get(principal, _int(params["id"]), deadline=deadline)
     body = _body(request)
+    if name == "request_create":
+        return ops.request_create(principal, key, body, deadline=deadline)
+    if name == "request_withdraw":
+        return ops.request_withdraw(principal, key, _int(params["id"]), deadline=deadline)
+    if name == "request_decide":
+        return ops.request_decide(principal, _int(params["id"]), body.get("decision"),
+                                  body.get("digest"), deadline=deadline,
+                                  asserted_actor=actor)
+    if name == "supervise_task":
+        return ops.supervise_task(principal, key, body, deadline=deadline)
     if name == "supervise_improve_write":
         return ops.supervise_improve_write(principal, key, body, deadline=deadline)
     if name == "ask":

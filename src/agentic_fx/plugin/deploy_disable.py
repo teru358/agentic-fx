@@ -8,6 +8,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from agentic_fx.activity import Category
 from agentic_fx.plugin import deploy_ops
@@ -109,11 +110,15 @@ def disable_plugin(conn: sqlite3.Connection, plugins_root: Path, name: str, *, r
                    force: bool, now: datetime, actor: str = "human_cli", settings,
                    activity=None, deadline: float | None = None, stop_event=None,
                    dry_run: bool = False,
-                   expect: deploy_ops.Expectation | None = None) -> DisableOutcome:
+                   expect: deploy_ops.Expectation | None = None,
+                   request_id: int | None = None,
+                   before_apply: Callable[[], None] | None = None) -> DisableOutcome:
     """Journal-first unlink of a canonical live symlink.
 
     ``expect`` is the state a preview showed; a real run refuses with
     ``StateChangedError``, changing nothing, when the state under the lock differs.
+    ``before_apply`` runs under the locks after every refusal and before the first change;
+    ``request_id`` is stored on the operation record in the same transaction.
     """
     if not loader.is_canonical_plugin_name(name):
         raise ValueError(f"invalid plugin name: {name!r}")
@@ -190,7 +195,18 @@ def disable_plugin(conn: sqlite3.Connection, plugins_root: Path, name: str, *, r
         if dry_run:
             return DisableOutcome("dry_run", name, cascade_strategies=tuple(sorted(report.dependent_names)),
                                   dependents=report.unresolvable, expectation=observed)
+        if before_apply is not None:
+            before_apply()
+
+        def link(linked_op_id: int) -> None:
+            if request_id is not None:
+                conn.execute("UPDATE plugin_deploy_ops SET request_id=? WHERE op_id=?",
+                             (request_id, linked_op_id))
+
         if open_row is not None:
+            # 引き継ぐ操作にも、状態を変える前に番号を残す
+            link(int(open_row["op_id"]))
+            conn.commit()
             op_id = deploy_ops.match_or_reject(open_row, requested, live, conn=conn, now=now)
         if op_id is None:
             identities = [(name, live.content_hash)]
@@ -204,7 +220,7 @@ def disable_plugin(conn: sqlite3.Connection, plugins_root: Path, name: str, *, r
                     "target_artifact_hash": None, "approval_id": approved["id"] if approved else None,
                     "force": force,
                 }, revoke=deploy_ops.RevokeSpec(name, live.content_hash) if revoke else None,
-                cascade_identities=identities, now=now, actor=actor)
+                cascade_identities=identities, now=now, actor=actor, after_insert=link)
         phase = deploy_ops.unlink_live_for_intent(
             conn, plugins_root, name, op_id, raw_target, activity, now=now)
         if phase == "foreign":

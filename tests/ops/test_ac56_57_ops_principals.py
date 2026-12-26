@@ -24,7 +24,8 @@ SPEC_SCOPES = {
                  "supervise.read"},
     "approver": {"status.read", "events.read", "approvals.list", "approvals.detail",
                  "logs.read", "jobs.own", "operate", "decide", "local_guard",
-                 "guidance.read", "improve.run", "supervise.read", "supervise.improve"},
+                 "guidance.read", "improve.run", "supervise.read", "supervise.improve",
+                 "supervise.request"},
     "ops-bot": {"status.read", "events.read", "approvals.list", "approvals.detail",
                 "jobs.own", "decide"},
     "ops-web": {"status.read", "events.read", "approvals.list", "approvals.detail",
@@ -32,7 +33,7 @@ SPEC_SCOPES = {
     "ops-web-write": set(),
     "ops-notify": {"events.read"},
     "supervisor": {"status.read", "events.read", "approvals.list", "approvals.detail",
-                   "supervise.read", "supervise.improve", "decide", "jobs.own"},
+                   "supervise.read", "supervise.improve", "supervise.request", "decide", "jobs.own"},
 }
 
 ACTOR = "discord:123456789012345678"
@@ -91,7 +92,7 @@ def test_ac56_every_route_is_allowed_only_by_the_spec_scope(api5, principal):
         path = path.replace("(?P<name>[^/]+)", "p1")
         body = {"payload_sha256": "0" * 64, "expected_generation": 0, "question": "q",
                 "idea": "i", "text": "t", "acknowledge": True, "expected_attempts": 0,
-                "expected_last_attempt_at": None}
+                "expected_last_attempt_at": None, "decision": "approve", "digest": "0" * 64}
         # improve は未知の key を断るので、空の本文 (既定の 1 回の改善) を送る
         response = client.request(route.method, path,
                                   json=({} if route.handler == "improve" else body)
@@ -111,7 +112,8 @@ def test_ac56_every_route_is_allowed_only_by_the_spec_scope(api5, principal):
     assert all(r["authenticated_principal"] == "ops-bot" for r in rows)
     assert {r["endpoint"] for r in rows} <= {
         "POST /v1/approvals/{id}/approve", "POST /v1/approvals/{id}/reject",
-        "POST /v1/approvals/{id}/retry", "POST /v1/jobs/{id}/cancel"}
+        "POST /v1/approvals/{id}/retry", "POST /v1/jobs/{id}/cancel",
+        "POST /v1/requests/{id}/decide"}
 
 
 def test_ac56_bot_cannot_operate_or_guard_and_web_notify_cannot_change(api5):

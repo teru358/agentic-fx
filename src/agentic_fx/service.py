@@ -73,11 +73,12 @@ from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider
 from agentic_fx.logging_setup import setup_technical_logging
-from agentic_fx.ops import bot_health, paper_dd_view, state_error_view
+from agentic_fx.ops import bot_health, change_requests, paper_dd_view, state_error_view
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
 from agentic_fx.ops.contracts import ErrorCode, OpsError
+from agentic_fx.ops.events import EventStore
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
 from agentic_fx import weekly_review, weekly_review_report
@@ -105,7 +106,8 @@ from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
 from agentic_fx.setup.settings_edit import atomic_write_settings
 from agentic_fx.store import run_marker
 from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
-                             outage_facts, order_uncertainties, improve_directives)
+                             outage_facts, order_uncertainties, improve_directives,
+                             supervise_requests)
 from agentic_fx.store.db import connect, connect_readonly, init_db
 from agentic_fx.store.enroll_marker import (
     ENROLL_IN_PROGRESS, EXIT_ENROLL_IN_PROGRESS, EnrollInProgress, enroll_marker_present,
@@ -1606,6 +1608,12 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         except Exception as exc:
             activity.write(Category.APPROVAL, "plugin_deploy_reconcile_failed",
                            safe_error_text(exc))
+        # 実行中のまま残った依頼は、収束させた配備操作の記録から結果を決める (やり直さない)
+        try:
+            _recover_requests(conn_core, clock.now)
+        except Exception as exc:  # noqa: BLE001
+            activity.write(Category.APPROVAL, "request_recovery_failed",
+                           safe_error_text(exc))
         try:
             switch.reconcile_switch_journals(
                 conn_core, plugins_root=plugins_dir, now=clock.now(),
@@ -2496,6 +2504,14 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
         improve_reports_dir=root / "data" / "improve_reports")
     return service
+
+
+def _recover_requests(conn, now) -> None:
+    events = EventStore(conn, wall_clock=now)
+    for request_id in change_requests.recover(conn, now()):
+        row = supervise_requests.get(conn, request_id)
+        events.emit_best_effort("request_state_changed", f"request:{request_id}", {
+            "kind": row["kind"], "state": row["state"], "origin": row["origin"]})
 
 
 def _recover_ops(ops: OpsService, conn_ops, activity) -> bool:

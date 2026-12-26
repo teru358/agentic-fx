@@ -6372,3 +6372,27 @@ def test_build_app_starts_even_when_the_directive_recovery_fails(tmp_path, monke
     app = build_app(tmp_path, settings=_build_app_settings(tmp_path / "config" / "settings.yaml"),
                     runner=FakeRunner([]), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
     app.close()
+
+
+def test_build_app_settles_requests_left_running_by_the_previous_process(tmp_path):
+    from agentic_fx.store import supervise_requests
+    from agentic_fx.store.db import connect, init_db
+
+    _init(tmp_path)
+    conn = connect(tmp_path / "data" / "agentic.db")
+    init_db(conn)
+    with supervise_requests.transaction(conn):
+        request_id = supervise_requests.create(
+            conn, kind="strategy_stop", target_key="strategy_stop:alpha", target={},
+            snapshot={}, body=None, reason_text="r", now=NOW)
+        supervise_requests.set_state(conn, request_id, supervise_requests.RUNNING, NOW)
+
+    app = build_app(
+        tmp_path, settings=_build_app_settings(tmp_path / "config" / "settings.yaml"),
+        runner=FakeRunner([]), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+    try:
+        row = supervise_requests.get(conn, request_id)
+        assert (row["state"], row["outcome"]) == ("unknown", "no_record")
+    finally:
+        app.close()
+        conn.close()

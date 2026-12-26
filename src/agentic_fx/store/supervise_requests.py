@@ -1,0 +1,148 @@
+"""利用者の確認を待つ依頼と、確認なしで行う作業の件数の記録。
+
+状態の列を書き換えるのは `set_state` だけで、許す遷移は `_SOURCES` の表で決まる。
+書込みは呼び出し元が `transaction` の中で行う。
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from agentic_fx.store.improve_directives import transaction
+
+__all__ = ["transaction"]
+
+WAITING = "waiting"
+RUNNING = "running"
+DONE = "done"
+FAILED = "failed"
+REJECTED = "rejected"
+WITHDRAWN = "withdrawn"
+EXPIRED = "expired"
+INVALIDATED = "invalidated"
+UNKNOWN = "unknown"
+
+SUPERVISOR = "supervisor"
+WEEKLY = "weekly"
+
+KIND_STRATEGY_STOP = "strategy_stop"
+KIND_POLICY_ADD = "policy_add"
+KIND_POLICY_REMOVE = "policy_remove"
+KIND_NEWS_SOURCE_SET = "news_source_set"
+
+WAITING_LIMIT = 5
+TTL = {SUPERVISOR: timedelta(hours=24), WEEKLY: timedelta(days=7)}
+FINISHED_LIMIT = 20
+TASK_WINDOW = timedelta(hours=24)
+
+# 遷移先ごとの、遷移元として許す状態
+_SOURCES = {
+    RUNNING: (WAITING,),
+    DONE: (WAITING, RUNNING),
+    FAILED: (WAITING, RUNNING),
+    REJECTED: (WAITING,),
+    WITHDRAWN: (WAITING,),
+    EXPIRED: (WAITING,),
+    INVALIDATED: (WAITING,),
+    UNKNOWN: (RUNNING,),
+}
+
+
+def _iso(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        raise ValueError("supervise_requests: naive datetime は受け付けない")
+    return moment.astimezone(timezone.utc).isoformat()
+
+
+def set_state(conn: sqlite3.Connection, request_id: int, state: str, now: datetime, *,
+              outcome: str | None = None, decided_by: str | None = None,
+              decided_via: str | None = None) -> bool:
+    """許された遷移元にある行だけを書き換える。書き換えなければ False。"""
+    sources = _SOURCES[state]
+    columns: dict = {"state": state}
+    if outcome is not None:
+        columns["outcome"] = outcome
+    if decided_by is not None:
+        columns.update(decided_by=decided_by, decided_via=decided_via, decided_at=_iso(now))
+    if state != RUNNING:
+        columns["finished_at"] = _iso(now)
+    assignments = ",".join(f"{name}=?" for name in columns)
+    marks = ",".join("?" * len(sources))
+    cursor = conn.execute(
+        f"UPDATE supervise_requests SET {assignments} WHERE id=? AND state IN ({marks})",
+        (*columns.values(), request_id, *sources))
+    return cursor.rowcount == 1
+
+
+def create(conn: sqlite3.Connection, *, kind: str, target_key: str, target: dict,
+           snapshot: dict, body: str | None, reason_text: str, now: datetime,
+           origin: str = SUPERVISOR, week: str | None = None, name: str | None = None,
+           content_hash: str | None = None, generation: list | None = None) -> int:
+    """同じ対象の待ちがあれば DB の一意制約で失敗する。"""
+    return conn.execute(
+        "INSERT INTO supervise_requests (kind,origin,state,target_key,target_json,"
+        "snapshot_json,body,reason_text,created_at,expires_at,week,name,content_hash,"
+        "generation) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (kind, origin, WAITING, target_key, json.dumps(target, ensure_ascii=False),
+         json.dumps(snapshot, ensure_ascii=False), body, reason_text, _iso(now),
+         _iso(now + TTL[origin]), week, name, content_hash,
+         None if generation is None else json.dumps(generation))).lastrowid
+
+
+def get(conn: sqlite3.Connection, request_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM supervise_requests WHERE id=?",
+                        (request_id,)).fetchone()
+
+
+def waiting_for(conn: sqlite3.Connection, target_key: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM supervise_requests WHERE target_key=? AND state=?",
+                        (target_key, WAITING)).fetchone()
+
+
+def waiting_count(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM supervise_requests WHERE state=? AND origin=?",
+                        (WAITING, SUPERVISOR)).fetchone()[0]
+
+
+def listing(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """待ち・実行中の全部と、直近に終わったもの。"""
+    open_rows = conn.execute(
+        "SELECT * FROM supervise_requests WHERE state IN (?,?) ORDER BY id DESC",
+        (WAITING, RUNNING)).fetchall()
+    finished = conn.execute(
+        "SELECT * FROM supervise_requests WHERE state NOT IN (?,?) "
+        "ORDER BY finished_at DESC, id DESC LIMIT ?",
+        (WAITING, RUNNING, FINISHED_LIMIT)).fetchall()
+    return [*open_rows, *finished]
+
+
+def running(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM supervise_requests WHERE state=? ORDER BY id",
+                        (RUNNING,)).fetchall()
+
+
+def expire(conn: sqlite3.Connection, now: datetime) -> list[int]:
+    """期限を過ぎた待ちを期限切れにし、その番号を返す。"""
+    due = [row["id"] for row in conn.execute(
+        "SELECT id, expires_at FROM supervise_requests WHERE state=?", (WAITING,))
+        if now >= datetime.fromisoformat(row["expires_at"])]
+    return [request_id for request_id in due
+            if set_state(conn, request_id, EXPIRED, now, outcome="expired")]
+
+
+def has_due(conn: sqlite3.Connection, now: datetime) -> bool:
+    return any(now >= datetime.fromisoformat(row[0]) for row in conn.execute(
+        "SELECT expires_at FROM supervise_requests WHERE state=?", (WAITING,)))
+
+
+# ------------------------------------------------------------------ 件数の上限
+
+def task_count(conn: sqlite3.Connection, bucket: str, now: datetime) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM supervise_tasks WHERE bucket=? AND julianday(at) > julianday(?)",
+        (bucket, _iso(now - TASK_WINDOW))).fetchone()[0]
+
+
+def record_task(conn: sqlite3.Connection, bucket: str, now: datetime) -> None:
+    conn.execute("INSERT INTO supervise_tasks (bucket, at) VALUES (?,?)", (bucket, _iso(now)))

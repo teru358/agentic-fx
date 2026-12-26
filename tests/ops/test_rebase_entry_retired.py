@@ -54,7 +54,7 @@ def test_the_old_rebase_routes_are_404_over_the_real_uds(api, method, path):
 
 
 def test_the_endpoint_table_holds_33_routes_and_no_rebase():
-    assert len(ENDPOINTS) == 37
+    assert len(ENDPOINTS) == 43
     assert not [code for code in ENDPOINTS if "rebase" in code]
     assert not [e.route for e in ENDPOINTS.values() if "rebase" in e.route]
 

@@ -9,6 +9,8 @@ from datetime import timedelta
 import pytest
 
 from agentic_fx.core.improve_supervisor import RepeatResult
+from agentic_fx.ops import change_requests
+from agentic_fx.store import supervise_requests
 from agentic_fx.ops import ErrorCode, OpsError
 from agentic_fx.ops.audit import AuditStore
 from agentic_fx.ops.events import EventCursor, EventPage, EventSchemaError, EventStore
@@ -48,7 +50,7 @@ def test_ac38_equal_high_watermark_is_not_a_rewind():
 
 
 def _drive_all_mutations(env, service):
-    """16 本の変更 endpoint をそれぞれ 1 回ずつ呼び、呼んだ code を返す。"""
+    """20 本の変更 endpoint をそれぞれ 1 回ずつ呼び、呼んだ code を返す。"""
     called = []
 
     def run(code, call):
@@ -87,6 +89,12 @@ def _drive_all_mutations(env, service):
     run("job_cancel", lambda: service.cancel_job(OPERATOR, "missing-job"))
     run("supervise_improve_write", lambda: service.supervise_improve_write(
         APPROVER, "k-sup", {"action": "cancel", "seq": 0}))
+    body = {"kind": "policy_add", "text": POLICY + " 依頼", "reason": "理由"}
+    run("request_create", lambda: service.request_create(APPROVER, "k-rc", body))
+    run("request_decide", lambda: service.request_decide(APPROVER, 1, "reject", "0" * 64))
+    run("request_withdraw", lambda: service.request_withdraw(APPROVER, "k-rw", 1))
+    run("supervise_task", lambda: service.supervise_task(
+        APPROVER, "k-st", {"action": "backlog_add", "text": IDEA + " 依頼"}))
     return called
 
 
@@ -97,7 +105,7 @@ def test_ac36_every_mutating_endpoint_leaves_accepted_and_one_terminal(ops_env):
                               improve_supervisor=_Improve())
     called = _drive_all_mutations(ops_env, service)
     mutating = sorted(code for code, e in ENDPOINTS.items() if e.mutating)
-    assert sorted(called) == mutating and len(mutating) == 16
+    assert sorted(called) == mutating and len(mutating) == 20
     rows = ops_env.ops_rows()
     accepted = {r["id"]: r for r in rows if r["phase"] == "accepted"}
     terminals = [r for r in rows if r["phase"] != "accepted"]
@@ -382,6 +390,10 @@ def _seamed_call(env, monkeypatch, code):
     backlog_id = backlog.add(env.conn, "seed", "user", env.wall())
     policy_id = insert_policy(env.conn, "既存方針", request_id="seed", now=env.wall())
     env.conn.commit()
+    with supervise_requests.transaction(env.conn):
+        request_id = supervise_requests.create(
+            env.conn, kind="policy_add", target_key="seed", target={}, snapshot={},
+            body="b", reason_text="r", now=env.wall())
 
     future = concurrent.futures.Future()
     future.set_result("answer")
@@ -428,6 +440,18 @@ def _seamed_call(env, monkeypatch, code):
         seams("supervise_improve_write")
         return original_create(*args, **kwargs)
     monkeypatch.setattr(improve_directives, "create", create)
+    digest = change_requests.materials(
+        env.conn, None, supervise_requests.get(env.conn, request_id))["digest"]
+    for owner, attr, endpoint_code in (
+            (change_requests, "register", "request_create"),
+            (change_requests, "materials", "request_decide"),
+            (supervise_requests, "set_state", "request_withdraw"),
+            (supervise_requests, "record_task", "supervise_task")):
+        def guarded(*args, _original=getattr(owner, attr), _code=endpoint_code, **kwargs):
+            if code == _code:
+                seams(_code)
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(owner, attr, guarded)
     original_cancel = service.jobs.cancel
 
     def cancel(*args, **kwargs):
@@ -464,6 +488,13 @@ def _seamed_call(env, monkeypatch, code):
             APPROVER, "k", {"action": "start", "seq": 0, "objective": "指標", "max_runs": 1,
                             "runs": 1,
                             "deadline_at": (env.wall() + timedelta(days=1)).isoformat()}),
+        "request_create": lambda: service.request_create(
+            APPROVER, "k", {"kind": "policy_add", "text": "t", "reason": "r"}),
+        "request_withdraw": lambda: service.request_withdraw(APPROVER, "k", request_id),
+        "request_decide": lambda: service.request_decide(APPROVER, request_id, "reject",
+                                                         digest),
+        "supervise_task": lambda: service.supervise_task(
+            APPROVER, "k", {"action": "backlog_add", "text": "x"}),
     }
     original_take = service.jobs.take_next_decision
 
