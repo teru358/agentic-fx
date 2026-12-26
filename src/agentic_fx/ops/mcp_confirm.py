@@ -58,6 +58,8 @@ BAD_METRICS = "成績を読めません"
 BAD_REEVALUATION = "再評価の比較を読めません"
 SHORTENED = "表示で縮めた項目があります"
 TOO_LONG = f"材料が {MAX_MATERIAL_SCREENS} 画面を超えます"
+# 中身は全部見えていて、配備できないだけの理由。ほかの理由は、読めないか省いたもの
+_NOT_DEPLOYABLE = frozenset({STALE_BASE, STALE_EVIDENCE})
 
 _KIND_WORDS = {"duplicate": "完全な重複", "monotone": "単調変換", "unjudged": "判定できない"}
 _BASE_STATES = frozenset({
@@ -366,9 +368,11 @@ def _materials(approval_id: int, detail: dict) -> tuple[_Material, str, str]:
 
 # ------------------------------------------------------------ screens
 
-def paginate(items: list[tuple[str, bool]], limit: int,
+def paginate(items: list[tuple[str, bool | str]], limit: int,
              measure: Callable[[str], int]) -> list[str]:
-    """項目を画面に詰める。1 画面を超える項目だけを分け、続きには続きと分かる頭を付ける。"""
+    """項目を画面に詰める。1 画面を超える項目だけを分け、続きには続きと分かる頭を付ける。
+
+    2 つ目の値は agent の申告かどうか。文字列なら、それを続きの頭にする。"""
     budget = limit - _PREFIX_ROOM
     pages: list[str] = []
     current = ""
@@ -378,7 +382,8 @@ def paginate(items: list[tuple[str, bool]], limit: int,
             continue
         if current:
             pages.append(current)
-        head = f"{_CLAIM_HEAD}の続き: " if claim else "(続き) "
+        head = claim if isinstance(claim, str) else (
+            f"{_CLAIM_HEAD}の続き: " if claim else "(続き) ")
         while measure(text) > budget:
             cut, used = 0, 0
             while used + measure(text[cut]) <= budget:
@@ -415,10 +420,17 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
     claims = _claims(detail)
     full = f"全文: afx ctl approval show {approval_id}"
 
+    # 再評価の却下は配備の停止になるので、読めない・省いたときは却下も出さない
+    reevaluation = detail.get("candidate_origin") == reevaluation_view.ORIGIN
+
+    def holds_only() -> bool:
+        return reevaluation and any(b not in _NOT_DEPLOYABLE for b in material.blockers)
+
     def pages(cap: int | None) -> list[str]:
         items = list(material.items)
         if material.blockers:
-            items.insert(1, ("承認は選べません: " + "、".join(material.blockers), False))
+            what = "承認と却下" if holds_only() else "承認"
+            items.insert(1, (f"{what}は選べません: " + "、".join(material.blockers), False))
         return paginate(items + _claim_items(claims, cap) + [(full, False)], limit, measure)
 
     screens = pages(None)
@@ -431,13 +443,20 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
         else:
             material.block(TOO_LONG)
             screens = pages(None)
-    total = len(screens) + 1
     last = f"承認依頼 #{approval_id} {name} をどうしますか"
-    if material.blockers:
+    if holds_only():
+        last += " (承認と却下は選べません)"
+        choices = (HOLD,)
+    elif material.blockers:
         last += " (承認は選べません)"
-    choices = (HOLD, REJECT) if material.blockers else (HOLD, REJECT, APPROVE)
-    return Question(tuple(f"{n}/{total} {text}" for n, text in enumerate(screens + [last], 1)),
-                    choices, name)
+        choices = (HOLD, REJECT)
+    else:
+        choices = (HOLD, REJECT, APPROVE)
+    return Question(numbered(screens + [last]), choices, name)
+
+
+def numbered(screens: list[str]) -> tuple[str, ...]:
+    return tuple(f"{n}/{len(screens)} {text}" for n, text in enumerate(screens, 1))
 
 
 # ------------------------------------------------------------ decision
@@ -519,6 +538,31 @@ def _failed(runner: _Decision | None, exc: client.ClientError) -> tuple[bool | N
 
 # ------------------------------------------------------------ flow
 
+def ask_screens(question: Question, channel) -> tuple[str | None, str | None]:
+    """材料の画面を順に出し、最後に決定を聞く。戻りは (選ばれた決定, 送らない理由)。"""
+    deadline = time.monotonic() + CONFIRM_TIMEOUT_SEC
+    for index, message in enumerate(question.screens):
+        final = index == len(question.screens) - 1
+        schema = _MATERIAL_SCHEMA
+        if final:
+            schema = {"type": "object", "required": ["decision"], "properties": {
+                "decision": {"type": "string", "title": "決定", "enum": list(question.choices)}}}
+        state, answer = channel.ask(message, schema, deadline)
+        if state != "answer":
+            return None, {"timeout": "時間切れです", "cancelled": "呼出しが取り消されました",
+                          "eof": "接続が切れました"}[state]
+        if not isinstance(answer, dict) or answer.get("action") != "accept":
+            return None, "確認画面が取り消されたか、辞退されました"
+        content = answer.get("content")
+        if not final and not (isinstance(content, dict) and content.get("next") == NEXT):
+            return None, f"材料の画面で「{NEXT}」が選ばれませんでした"
+    content = answer.get("content")
+    decision = content.get("decision") if isinstance(content, dict) else None
+    if decision not in question.choices or decision == HOLD:
+        return None, "承認も却下も選ばれていません"
+    return decision, None
+
+
 def confirm(approval_id: int, *, read: Callable[[], dict],
             decide: Callable[[str, int, str, str], tuple[bool | None, str]], channel) -> dict:
     """``read`` は承認の詳細を読み、``decide`` は ``send_decision`` の形で決定を送る。
@@ -545,26 +589,9 @@ def confirm(approval_id: int, *, read: Callable[[], dict],
     if channel.interrupted():
         return not_sent(INTERRUPTED)
 
-    deadline = time.monotonic() + CONFIRM_TIMEOUT_SEC
-    for index, message in enumerate(question.screens):
-        final = index == len(question.screens) - 1
-        schema = _MATERIAL_SCHEMA
-        if final:
-            schema = {"type": "object", "required": ["decision"], "properties": {
-                "decision": {"type": "string", "title": "決定", "enum": list(question.choices)}}}
-        state, answer = channel.ask(message, schema, deadline)
-        if state != "answer":
-            return not_sent({"timeout": "時間切れです", "cancelled": "呼出しが取り消されました",
-                             "eof": "接続が切れました"}[state])
-        if not isinstance(answer, dict) or answer.get("action") != "accept":
-            return not_sent("確認画面が取り消されたか、辞退されました")
-        content = answer.get("content")
-        if not final and not (isinstance(content, dict) and content.get("next") == NEXT):
-            return not_sent(f"材料の画面で「{NEXT}」が選ばれませんでした")
-    content = answer.get("content")
-    decision = content.get("decision") if isinstance(content, dict) else None
-    if decision not in question.choices or decision == HOLD:
-        return not_sent("承認も却下も選ばれていません")
+    decision, why = ask_screens(question, channel)
+    if why is not None:
+        return not_sent(why)
 
     again = read()
     if again.get("status") != "pending":

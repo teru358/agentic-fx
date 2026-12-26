@@ -82,6 +82,7 @@ def _calls(api, env):
          {"action": "cancel", "seq": 0}, {"Idempotency-Key": "k-4"}, 200),
         ("request_create", "POST", "/v1/supervise/requests",
          {"kind": "policy_add", "text": "t", "reason": "r"}, {"Idempotency-Key": "k-5"}, 200),
+        ("supervise_config", "GET", "/v1/supervise/config", None, {}, 200),
         ("request_list", "GET", "/v1/supervise/requests", None, {}, 200),
         ("request_get", "GET", "/v1/supervise/requests/1", None, {}, 200),
         ("request_decide", "POST", "/v1/requests/1/decide",
@@ -115,7 +116,7 @@ def test_ac1_all_endpoints_over_real_uds(api):
             _wait_job(client, ask_job)
         if expected == 202:
             jobs.append(payload["data"]["job_id"])
-    assert len(ROUTES) == 43 and seen == set(ROUTES)
+    assert len(ROUTES) == 44 and seen == set(ROUTES)
     for job_id in jobs:
         assert _wait_job(client, job_id)["state"] in ("done", "failed")
     code = client.post("/v1/killswitch/reset",
@@ -318,6 +319,7 @@ _EXPECTED_TABLE = {
     "supervise_strategies": ("GET", "/v1/supervise/strategies", Scope.SUPERVISE_READ),
     "supervise_improve": ("GET", "/v1/supervise/improve", Scope.SUPERVISE_READ),
     "supervise_improve_write": ("POST", "/v1/supervise/improve", Scope.SUPERVISE_IMPROVE),
+    "supervise_config": ("GET", "/v1/supervise/config", Scope.SUPERVISE_READ),
     "request_list": ("GET", "/v1/supervise/requests", Scope.SUPERVISE_READ),
     "request_get": ("GET", "/v1/supervise/requests/{id}", Scope.APPROVALS_DETAIL),
     "request_create": ("POST", "/v1/supervise/requests", Scope.SUPERVISE_REQUEST),
@@ -330,7 +332,7 @@ _EXPECTED_TABLE = {
 
 def test_ac1_routes_and_endpoints_match_the_independent_table_exactly():
     from agentic_fx.ops.service import ENDPOINTS
-    assert len(_EXPECTED_TABLE) == 43
+    assert len(_EXPECTED_TABLE) == 44
     assert {code: (e.route.split(" ", 1)[0], e.route.split(" ", 1)[1], e.scope)
             for code, e in ENDPOINTS.items()} == _EXPECTED_TABLE
     assert {r.handler: (r.method, r.scope) for r in ROUTES} == {

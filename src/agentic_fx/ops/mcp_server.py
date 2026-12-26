@@ -1,5 +1,6 @@
-"""``afx mcp``: 運用 API を読む stdio MCP server。書くのは 2 つだけ。``afx_confirm`` の承認と却下
-(確認画面で利用者が選んだときに限る) と、``afx_improve_run`` の改善の指示の開始・続き・中止。
+"""``afx mcp``: 運用 API を読む stdio MCP server。書くのは 3 つだけ。``afx_confirm`` の決定
+(確認画面で利用者が選んだときに限る)、``afx_improve_run`` の改善の指示の開始・続き・中止、
+``afx_request`` の依頼の作成・取下げと件数を限った作業。
 
 supervisor の鍵と ``ApiClient`` だけを使い、DB・設定・``plugins/`` は自分では開かない。
 道具の失敗は固定の文を道具の応答にして返し、server は終わらない。stdout には
@@ -28,7 +29,7 @@ from agentic_fx.plugin import loader
 from agentic_fx.tools.mcp_shim import _SUPPORTED_PROTOCOL_VERSIONS, McpShimDispatcher
 from agentic_fx.tools.registry import ToolDef, ToolRegistry
 
-from . import keys, mcp_confirm, redactor
+from . import keys, mcp_confirm, mcp_requests, redactor
 from .client import MESSAGES, RC_UNREACHABLE, ApiClient, ClientError
 from .contracts import Principal
 
@@ -41,10 +42,13 @@ _log = logging.getLogger(__name__)
 
 UNKNOWN = "不明"
 CONFIRM_TOOL = "afx_confirm"
+_WRITE_TOOLS = frozenset({CONFIRM_TOOL, "afx_improve_run", "afx_request"})
 CONFIRM_BUSY = "確認の途中です。確認画面が終わってから呼び直してください"
+_REQUEST_ID = {"type": "string", "pattern": "^r[1-9][0-9]{0,17}$"}
 _CONFIRM_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["id"],
-    "properties": {"id": {"type": "integer", "minimum": 1, "maximum": 2 ** 63 - 1}}}
+    "properties": {"id": {"anyOf": [
+        {"type": "integer", "minimum": 1, "maximum": 2 ** 63 - 1}, _REQUEST_ID]}}}
 NO_WARNINGS_FIELD = "警告の欄が無い"
 
 # 失敗の固定文: (何が起きているか, 次にすること)
@@ -139,6 +143,59 @@ RESULT_UNKNOWN = "受け付けられたか不明。もう一度送らず `afx_im
 # server が列挙した値を載せる欄。高エントロピーの判定だけを掛けない
 _IDENTIFIER_KEYS = frozenset({"event"})
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+
+REQUESTS_PATH = "/v1/supervise/requests"
+TASKS_PATH = "/v1/supervise/tasks"
+CONFIG_PATH = "/v1/supervise/config"
+REQUEST_TOOL = "afx_request"
+# 依頼の種類ごとの引数 (reason はどれにも要る)
+_REQUEST_KINDS = {
+    "strategy_stop": ("name",),
+    "policy_add": ("text",),
+    "policy_remove": ("policy_id",),
+    "news_source_set": ("source_id", "enabled"),
+}
+# action ごとの引数。create は種類で決まる
+_REQUEST_ARGUMENTS = {
+    "list": (), "create": None, "withdraw": ("id",), "backlog_add": ("text",),
+    "backlog_reject": ("backlog_id",), "reevaluate": ("name",),
+}
+_POSITIVE = {"type": "integer", "minimum": 1, "maximum": 2 ** 62 - 1}
+_REQUEST_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["action"],
+    "properties": {
+        "action": {"type": "string", "enum": list(_REQUEST_ARGUMENTS)},
+        "kind": {"type": "string", "enum": list(_REQUEST_KINDS)},
+        "name": {"type": "string"}, "text": {"type": "string"}, "reason": {"type": "string"},
+        "policy_id": _POSITIVE, "source_id": _POSITIVE, "enabled": {"type": "boolean"},
+        "backlog_id": _POSITIVE, "id": _REQUEST_ID}}
+_REQUEST_KEYS = ("kind", "state", "origin", "created_at", "expires_at", "decided_at",
+                 "decided_via", "finished_at", "outcome", "target")
+_REQUEST_NOT_APPLIED = {
+    "already_waiting": ("同じ対象の依頼がすでに待っています。新しくは作っていません",
+                        "request の id を利用者に伝えてください"),
+    "too_many_waiting": ("待ちの依頼が上限に達しています",
+                         "先に待ちの依頼を利用者に決めてもらうか、取り下げてください"),
+    "target_not_found": ("対象がありません",
+                         "afx_config か afx_strategies で対象を確かめてください"),
+    "no_change": ("もうその状態です。何も変わらないので作っていません",
+                  "今の状態を利用者に伝えてください"),
+    "daily_limit": ("24 時間の件数の上限です", "時間を置く必要があることを利用者に伝えてください"),
+    "invalid_state": ("今の状態ではできません", "対象の状態を確かめて利用者に伝えてください"),
+    "busy": ("別の再評価が走っています", "終わってから呼び直してください"),
+}
+_REQUEST_CREATED = ("依頼を作りました。まだ何も変わっていません。決めるのは利用者です: "
+                    "利用者が決めると言ったら afx_confirm に id を渡すか、Discord で決めます")
+_REQUEST_FAILURES = {
+    "invalid_argument": ("引数が受け付けられません",
+                         "action ごとの引数を確かめてください。文は短くし、鍵や長い番号に"
+                         "見える部分があると断られます"),
+    "invalid_state": ("今の状態ではできません (待ちでない依頼は取り下げられません)",
+                      "action=list で状態を確かめてください"),
+    "not_found": ("その番号の依頼はありません", "action=list で番号を確かめてください"),
+}
+REQUEST_UNKNOWN = ("受け付けられたか不明。もう一度送らず、`afx_request` の action=list "
+                   "(課題は `afx_config`、再評価は `afx_approvals`) で確かめる")
 
 # 承認の材料のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける。
 _TRUSTED_APPROVAL_KEYS = frozenset({
@@ -334,7 +391,8 @@ def fit(payload: dict, lists: tuple[str, ...], narrow: str,
     payload["shown_items"] = {path: len(items) for path, items in found.items()}
     omitted: list[str] = []
     keep = {"fetched_at", "id", "kind", "status", "name", "truncated", "narrow_by",
-            "total_items", "shown_items", "warnings_field", "omitted_fields"}
+            "total_items", "shown_items", "warnings_field", "omitted_fields",
+            "waiting_requests"}
     while _size(payload) > MAX_RESPONSE_BYTES:
         fields = [(None, key) for key in payload
                   if key not in keep | {"warnings", "untrusted_text"}]
@@ -417,6 +475,33 @@ class Reader:
                 raise _Failed(reason)
         return reply.data
 
+    def request_write(self, path: str, body: dict) -> tuple[dict | None, str | None]:
+        """依頼の書込みを 1 回だけ送る。戻りは (応答, 断られた理由)。どちらも None なら、
+        受け付けられたか分からない。"""
+        client = _client(self._root)
+        try:
+            # 冪等 key は要るが、応答を失っても送り直さない
+            reply = client.request("POST", path, body=body, idempotent=True, resend=False)
+        except ClientError as err:
+            for key, reason in (("unauthenticated", "rejected_key"), ("forbidden", "forbidden"),
+                                ("peer_rejected", "forbidden")):
+                if err.message == MESSAGES[key]:
+                    raise _Failed(reason) from None
+            if (err.rc == RC_UNREACHABLE
+                    and err.message not in (MESSAGES["lost"], MESSAGES["unavailable"])):
+                raise _Failed("daemon_unreachable") from None
+            return None, None
+        if reply.data is not None:
+            return reply.data, None
+        reason = {"invalid_argument": "invalid_argument",
+                  "payload_too_large": "invalid_argument",
+                  "invalid_state": "invalid_state", "not_found": "not_found"}.get(reply.code)
+        return None, reason
+
+    def decide_request(self, number: int, decision: str,
+                       digest: str) -> tuple[bool | None, str]:
+        return mcp_requests.send_decision(_client(self._root), number, decision, digest)
+
     def decide(self, kind: str, approval_id: int, digest: str,
                name: str) -> tuple[bool | None, str]:
         """承認か却下を送る。"""
@@ -468,10 +553,76 @@ def _improve_result(data: object) -> dict:
     return fit(out, ("state.runs", "untrusted_text.handover"), _OLDER_RUNS_OMITTED)
 
 
+def request_view(row: object) -> tuple[dict, dict | None]:
+    """依頼 1 件を、機械の記録と書かれた文 (理由) に分ける。番号は ``r12`` の形にする。"""
+    if not isinstance(row, dict) or type(row.get("id")) is not int:
+        return {"value": UNKNOWN, "reason": "invalid_shape"}, None
+    number = mcp_requests.label(row["id"])
+    out = {"id": number,
+           **{key: clean(row.get(key), key) for key in _REQUEST_KEYS}}
+    reason = row.get("reason_text")
+    written = None if reason is None else {
+        "id": number, "reason": clean(reason, "reason_text", trusted=False)}
+    return out, written
+
+
+def waiting_line(data: dict) -> str:
+    """待っている依頼を 1 行にする。固定の語と番号だけを出す。"""
+    rows = [row for row in data["items"] if row["state"] == "waiting"]
+    if not rows:
+        return "待ちの依頼は無い"
+    named = ", ".join(
+        f"{mcp_requests.label(int(row['id']))} "
+        f"{mcp_requests.KIND_WORDS.get(row['kind'], '種類不明')}" for row in rows)
+    return f"待ちの依頼 {len(rows)} 件: {named} (中身は afx_request の action=list)"
+
+
+def _request_refused(reason: str) -> dict:
+    happened, next_step = (_REQUEST_FAILURES.get(reason) or _WRITE_FAILURES.get(reason)
+                           or _FAILURES[reason])
+    return {"applied": False, "reason": reason, "message": happened, "next": next_step,
+            "fetched_at": _now()}
+
+
+def _request_unknown() -> dict:
+    return {"applied": None, "reason": "result_unknown", "message": REQUEST_UNKNOWN,
+            "fetched_at": _now()}
+
+
+def _request_result(action: str, data: dict) -> dict:
+    """POST の応答を道具の応答にする。形が違えば結果不明。"""
+    out: dict = {"fetched_at": _now()}
+    if action == "withdraw":
+        view, written = request_view(data)
+        if data.get("state") != "withdrawn":
+            return _request_unknown()
+        out |= {"applied": True, "request": view}
+    else:
+        applied = data.get("created" if action == "create" else "applied")
+        if not isinstance(applied, bool):
+            return _request_unknown()
+        out["applied"] = applied
+        written = None
+        if not applied:
+            reason = data.get("reason")
+            happened, next_step = _REQUEST_NOT_APPLIED.get(
+                reason if isinstance(reason, str) else "", _NOT_APPLIED_OTHER)
+            out |= {"reason": clean(reason), "message": happened, "next": next_step}
+        elif action == "create":
+            out["message"] = _REQUEST_CREATED
+        if data.get("request") is not None:
+            out["request"], written = request_view(data["request"])
+        if data.get("ref") is not None:
+            out["ref"] = clean(data["ref"])
+    if written is not None:
+        out["untrusted_text"] = {"reasons": [written]}
+    return out
+
+
 class _Registry(ToolRegistry):
     def arguments_failure(self, name: str, error: str) -> str:
         # 検証の文面は値を引用する。目的と補足は応答に書き戻さない
-        if name == IMPROVE_RUN_TOOL:
+        if name in (IMPROVE_RUN_TOOL, REQUEST_TOOL):
             error = "invalid arguments"
         return super().arguments_failure(name, error)
 
@@ -509,6 +660,12 @@ def build_registry(reader: Reader) -> ToolRegistry:
                     {k: v for k, v in row.items() if k not in _DROPPED_APPROVAL_KEYS}
                     if isinstance(row, dict) else row for row in data["approvals"]]
             data = clean(data)
+            try:
+                data["waiting_requests"] = waiting_line(_supervise(reader, REQUESTS_PATH))
+            except _Failed as exc:
+                data["waiting_requests"] = {"value": UNKNOWN, "reason": exc.reason}
+            except Exception:  # noqa: BLE001 - 依頼が読めなくても承認の一覧は返す
+                data["waiting_requests"] = {"value": UNKNOWN, "reason": "request_failed"}
             return fit({"fetched_at": fetched_at, **data}, ("approvals", "open_journals"),
                        "afx_approvals に id を指定してください",
                        {"approvals": data.get("total")})
@@ -535,6 +692,65 @@ def build_registry(reader: Reader) -> ToolRegistry:
         except Exception:  # noqa: BLE001 - 送った後かもしれないので「失敗」と言わない
             _log.warning("mcp improve run failed", exc_info=True)
             return _result_unknown()
+
+    def request(action: str, **given) -> dict:
+        required = _REQUEST_ARGUMENTS[action]
+        if required is None:
+            kind = given.get("kind")
+            required = None if kind is None else ("kind", "reason", *_REQUEST_KINDS[kind])
+        if required is None or set(given) != set(required):
+            return _request_refused("invalid_argument")
+        if action == "list":
+            return guarded(request_list)()
+        if action == "create":
+            path, body = REQUESTS_PATH, given
+        elif action == "withdraw":
+            path, body = f"{REQUESTS_PATH}/{int(given['id'][1:])}/withdraw", {}
+        else:
+            path, body = TASKS_PATH, {"action": action, **given}
+        try:
+            data, refused = reader.request_write(path, body)
+            if refused is not None:
+                # id を持たない口の 404 は、daemon にその口が無いということ
+                if refused == "not_found" and action != "withdraw":
+                    refused = "old_daemon"
+                return _request_refused(refused)
+            return _request_unknown() if data is None else _request_result(action, data)
+        except _Failed as exc:
+            return _request_refused(exc.reason)
+        except Exception:  # noqa: BLE001 - 送った後かもしれないので「失敗」と言わない
+            _log.warning("mcp request write failed", exc_info=True)
+            return _request_unknown()
+
+    def request_list() -> dict:
+        data = _supervise(reader, REQUESTS_PATH)
+        views = [request_view(row) for row in data["items"]]
+        out = {"fetched_at": _now(), "waiting": clean(data.get("waiting")),
+               "waiting_limit": clean(data.get("waiting_limit")),
+               "requests": [view for view, _ in views]}
+        reasons = [written for _, written in views if written is not None]
+        if reasons:
+            out["untrusted_text"] = {"reasons": reasons}
+        return fit(out, ("requests", "untrusted_text.reasons"),
+                   "新しいものから順に省きました", {"requests": len(views)})
+
+    def config() -> dict:
+        data = _supervise(reader, CONFIG_PATH)
+        out: dict = {"fetched_at": _now()}
+        written: dict = {}
+        totals: dict = {}
+        for key, value in data.items():
+            if key in ("policies", "backlog") and isinstance(value, list):
+                written[key] = clean(value, key, trusted=False)
+                totals[f"untrusted_text.{key}"] = data.get(f"{key}_total")
+            elif not key.endswith("_total"):
+                out[key] = clean(value, key)
+        if written:
+            out["untrusted_text"] = written
+        if "news_sources" in out:
+            totals["news_sources"] = data.get("news_sources_total")
+        return fit(out, ("untrusted_text.backlog", "untrusted_text.policies", "news_sources"),
+                   "全部は利用者の端末の `afx ctl` と `afx news list` で確かめてください", totals)
 
     def guarded(func):
         def call(**arguments):
@@ -576,9 +792,21 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "連続 2 回の失敗や枠切れで指示は終わる。手動の改善は直近 24 時間で 24 回まで。"
                 "seq は直前に見た値を添える。結果が不明なら送り直さず afx_improve で確かめる",
                 _IMPROVE_RUN_SCHEMA, improve_run),
+        ToolDef("afx_config",
+                "取引方針・ニュース源 (URL は出ない)・改善の課題の今の内容。依頼の対象を選ぶために読む",
+                schema(), guarded(config)),
+        ToolDef(REQUEST_TOOL,
+                "利用者の確認を待つ依頼の一覧 (list)・作成 (create)・取下げ (withdraw) と、"
+                "確認なしの作業 (backlog_add・backlog_reject は合わせて 24 時間に 20 件、"
+                "reevaluate は 3 件)。create の kind と引数: strategy_stop (name)・"
+                "policy_add (text)・policy_remove (policy_id)・news_source_set "
+                "(source_id, enabled)。どれにも reason が要る。依頼を作っても何も変わらず、"
+                "決めるのは利用者 (afx_confirm か Discord)。結果が不明なら送り直さず list で確かめる",
+                _REQUEST_SCHEMA, request),
         # 呼出しは serve が受ける (答えを待つ間、共通の処理の lock を持たないため)
         ToolDef(CONFIRM_TOOL,
-                "承認待ち 1 件を確認画面に出し、利用者が選んだ承認か却下を送る。"
+                "承認待ち 1 件 (id は数) か待ちの依頼 1 件 (id は r12 の形) を確認画面に出し、"
+                "利用者が選んだ承認か却下を送る。"
                 "利用者が自分で決めると言ったときだけ呼ぶ。答えを渡す引数は無い",
                 _CONFIRM_SCHEMA, lambda **_arguments: None),
     ])
@@ -664,6 +892,9 @@ def handle(line: bytes, dispatcher: McpShimDispatcher, client: _Client | None = 
     except Exception:  # noqa: BLE001 - 1 件の失敗で server を落とさない
         _log.warning("mcp request failed", exc_info=True)
         return _error(rpc_id, -32603, "internal error")
+    if method == "tools/list" and "result" in answers[0]:
+        for tool in answers[0]["result"]["tools"]:
+            tool["annotations"] = {"readOnlyHint": tool["name"] not in _WRITE_TOOLS}
     if method == "initialize" and client is not None and "result" in answers[0]:
         client.read(params or {})
     return answers[0]
@@ -776,12 +1007,20 @@ class _Session:
             jsonschema.validate(call.arguments, _CONFIRM_SCHEMA)
         except jsonschema.ValidationError:
             return _tool_result(call.rpc_id, {"error": "invalid arguments"})
-        approval_id = int(call.arguments["id"])
+        given = call.arguments["id"]
         self._calling, self._cancelled = call.rpc_id, False
         try:
-            result = mcp_confirm.confirm(
-                approval_id, read=lambda: self._reader.get(f"/v1/approvals/{approval_id}"),
-                decide=self._reader.decide, channel=self)
+            if isinstance(given, str):
+                number = int(given[1:])
+                result = mcp_requests.confirm(
+                    number, read=lambda: self._reader.get(f"{REQUESTS_PATH}/{number}"),
+                    decide=self._reader.decide_request, channel=self)
+            else:
+                approval_id = int(given)
+                result = mcp_confirm.confirm(
+                    approval_id,
+                    read=lambda: self._reader.get(f"/v1/approvals/{approval_id}"),
+                    decide=self._reader.decide, channel=self)
         except _Failed as exc:
             result = {**_failure(exc), "sent": False, "note": mcp_confirm.NOT_SENT}
         except BrokenPipeError:

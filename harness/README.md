@@ -1,7 +1,7 @@
 # ハーネスから afx を読む
 
 claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と手順書 (`skills/`) を足す。
-道具は読取と、改善の監理 (`afx_improve_run`)、承認の確認 (`afx_confirm`) である。**成績と金額は、使うハーネスの提供元へ送られる。**
+道具は読取と、改善の監理 (`afx_improve_run`)、依頼 (`afx_request`)、利用者の確認 (`afx_confirm`) である。**成績と金額は、使うハーネスの提供元へ送られる。**
 
 ## 改善の監理
 
@@ -10,10 +10,16 @@ claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と
 連続 2 回の失敗・枠切れ・直近 24 時間の手動の改善 24 回で afx が止める。始めた回は afx が走らせるので、
 ハーネスは動き続けなくてよい。目的と補足に鍵などの秘密を書かない。
 
-## 承認の確認画面
+## 依頼
 
-`afx_confirm` は、afx が作った材料と質問をハーネスの確認画面に出し、利用者が「承認して配備する」か「却下する」を
-選んだときだけ決定を送る。ほかの操作はできない。
+`afx_request` は、戦略の停止・取引方針の追加と削除・ニュース源の有効と無効の依頼を作る。作っただけでは何も
+変わらない。利用者が確認画面か Discord で決める。課題の追加と取下げ (合わせて 24 時間に 20 件)、配備中の戦略の
+再評価 (3 件) は確認なしで行う。対象は `afx_config` (方針・ニュース源・課題。URL は出ない) と `afx_strategies` で選ぶ。
+
+## 確認画面
+
+`afx_confirm` は、承認の番号か依頼の番号 (`r12`) を受ける。afx が作った材料と質問をハーネスの確認画面に出し、
+利用者が承認か却下を選んだときだけ決定を送る。依頼の画面で `書いた文` と付いた行は、人やハーネスが書いた文である。
 
 - 確認画面 (MCP の elicitation) に対応したハーネスだけで使える。非対応なら Discord か端末で決める。
 - 材料は数画面に分かれ、画面ごとに「続ける」を選ぶ。Claude Code では → で開いて「続ける」を選び、Accept を押す。
@@ -45,13 +51,14 @@ afx が取引判断や改善のために起動するハーネスは、この登�
 
 ### 手順書
 
-道具の登録では手順書 (`skills/afx-check`・`skills/afx-improve`・`skills/afx-review`) は入らない。symlink にすると afx の更新に追従する。
+道具の登録では手順書 (`skills/afx-check`・`skills/afx-improve`・`skills/afx-request`・`skills/afx-review`) は入らない。symlink にすると afx の更新に追従する。
 
 ```sh
 # Claude Code (Codex は ~/.claude/skills を ~/.codex/skills に替える)
 mkdir -p ~/.claude/skills
 ln -s <repository>/harness/skills/afx-check ~/.claude/skills/afx-check
 ln -s <repository>/harness/skills/afx-improve ~/.claude/skills/afx-improve
+ln -s <repository>/harness/skills/afx-request ~/.claude/skills/afx-request
 ln -s <repository>/harness/skills/afx-review ~/.claude/skills/afx-review
 ```
 
@@ -61,6 +68,7 @@ ln -s <repository>/harness/skills/afx-review ~/.claude/skills/afx-review
 
 - 「afx は正常に動いている？」と聞く → 状態・建玉・異常を読んで答える。
 - 「明日の夜まで、出来高の指標を軸に 6 回まで改善して」と頼む → 範囲を確かめて始め、次に聞かれたときに結果を見て続きを決める。
+- 「この戦略を止めて」「この方針を足して」と頼む → 依頼を作る。「決める」と言うと確認画面が出る。
 - 「承認待ちを見て」と頼む → 材料を読んで推奨を書く。「決める」と言うと確認画面が出て、自分で選ぶ。
 
 ### 登録せずに試す (Claude Code)
@@ -77,7 +85,7 @@ AFX_ROOT=<root> claude --plugin-dir <repository>/harness
 |---|---|
 | claude の `--plugin-dir` | `claude --help` |
 | claude の plugin manifest | `claude plugin validate` |
-| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、手順書 2 本)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
+| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、手順書 2 本。後から足した手順書は未確認)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
 | claude の `.mcp.json` の起動、道具の呼び出し | 未確認 (`mcp list` は folder の信用前は起動を確かめない) |
 | claude の `--scope user` の登録と symlink の手順書 | 新しい session で状態を聞き、`afx_health`・`afx_positions` の応答と手順書 2 本の認識を確かめた |
 | 3 つのハーネスの確認画面 (`afx_confirm`) | 隔離した環境で承認・却下・取消しを確かめた。手順書は入れていない |

@@ -22,7 +22,7 @@ from agentic_fx.store import (improve_directives, order_sources, signal_forward,
 from agentic_fx.store.db import connect_readonly
 from agentic_fx.weekly_review import Judgement
 
-from . import activity_events, performance_view
+from . import activity_events, performance_view, redactor
 from .contracts import ErrorCode, OpsError
 from .tail import tail_lines
 
@@ -30,6 +30,7 @@ UNKNOWN = "不明"
 DEFAULT_HOURS = 24
 MAX_HOURS = 168
 MAX_POSITIONS = 200
+MAX_CONFIG_ROWS = 200
 MAX_DECISIONS = 10
 DECISION_HOURS = 24
 # `decided_by` の生の値は出さない。認証済みの主体から作った値だけを経路の固定語に写す
@@ -86,6 +87,43 @@ def _name(value: object) -> object:
 
 def _short_hash(value: object) -> object:
     return value[:12] if isinstance(value, str) and value else unknown("no_content_hash")
+
+
+# ------------------------------------------------------------ config
+
+def config(conn: sqlite3.Connection, check, *,
+           text: Callable[[object], tuple[str | None, bool]]) -> dict:
+    """依頼の対象を選ぶための、方針・ニュース源・改善の課題。ニュース源の URL は読まない。
+
+    ``text`` は書かれた文を伏せて長さを限る (戻りは文と、切ったか)。"""
+    def written(rows) -> list[dict]:
+        out = []
+        for row in rows:
+            check()
+            body, truncated = text(row["body"])
+            item = {key: row[key] for key in row.keys() if key != "body"}
+            out.append({**item, "text": body, "text_truncated": truncated})
+        return out
+
+    def count(source: str) -> int:
+        return conn.execute(f"SELECT COUNT(*) FROM {source}").fetchone()[0]
+
+    listed = "improvement_backlog WHERE status IN ('open','observation')"
+    policies = conn.execute(
+        "SELECT id, directive AS body FROM ops_policies ORDER BY id LIMIT ?",
+        (MAX_CONFIG_ROWS,)).fetchall()
+    backlog = conn.execute(
+        f"SELECT id, status, idea AS body FROM {listed} ORDER BY id DESC LIMIT ?",
+        (MAX_CONFIG_ROWS,)).fetchall()
+    sources = conn.execute(
+        "SELECT id, name, enabled FROM news_sources ORDER BY id LIMIT ?",
+        (MAX_CONFIG_ROWS,)).fetchall()
+    return {
+        "policies": written(policies), "policies_total": count("ops_policies"),
+        "news_sources": [{"id": row["id"], "name": redactor.redact_identifier(row["name"]),
+                          "enabled": bool(row["enabled"])} for row in sources],
+        "news_sources_total": count("news_sources"),
+        "backlog": written(backlog), "backlog_total": count(listed)}
 
 
 # ------------------------------------------------------------ health

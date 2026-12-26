@@ -148,6 +148,7 @@ def _every_endpoint(service):
         "supervise_improve": lambda p: service.supervise_improve(p),
         "supervise_improve_write": lambda p: service.supervise_improve_write(
             p, f"k-sup-{p}", {"action": "cancel", "seq": 0}),
+        "supervise_config": lambda p: service.supervise_config(p),
         "request_list": lambda p: service.request_list(p),
         "request_get": lambda p: service.request_get(p, 9999),
         "request_create": lambda p: service.request_create(

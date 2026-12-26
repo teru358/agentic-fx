@@ -79,7 +79,7 @@ def test_tools_list_names_every_tool(tmp_path):
     responses, _ = _talk(tmp_path, _rpc("tools/list"))
     tools = responses[0]["result"]["tools"]
     assert [t["name"] for t in tools] == TOOLS + [
-        "afx_improve", "afx_improve_run", "afx_confirm"]
+        "afx_improve", "afx_improve_run", "afx_config", "afx_request", "afx_confirm"]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
 
 

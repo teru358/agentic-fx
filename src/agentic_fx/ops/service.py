@@ -212,6 +212,7 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("supervise_improve", "GET /v1/supervise/improve", Scope.SUPERVISE_READ, False),
     Endpoint("supervise_improve_write", "POST /v1/supervise/improve", Scope.SUPERVISE_IMPROVE,
              True, idempotent=True),
+    Endpoint("supervise_config", "GET /v1/supervise/config", Scope.SUPERVISE_READ, False),
     Endpoint("request_list", "GET /v1/supervise/requests", Scope.SUPERVISE_READ, False),
     # 決める経路 (bot を含む) が材料を読めるよう、承認の詳細と同じ権限にする
     Endpoint("request_get", "GET /v1/supervise/requests/{id}", Scope.APPROVALS_DETAIL, False),
@@ -1353,6 +1354,14 @@ class OpsService:
                                   plugins_root=self._plugins_root, now=now, name=name)
         with self._supervise_slot():
             return {"fetched_at": now.isoformat(),
+                    **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
+
+    def supervise_config(self, principal: Caller, *, deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_config")
+        deadline = self._deadline(deadline)
+        build = functools.partial(supervise_view.config, text=_backlog_text)
+        with self._supervise_slot():
+            return {"fetched_at": self._wall_clock().isoformat(),
                     **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
 
     def _deploy_ops_status(self, deadline: float) -> dict | None:

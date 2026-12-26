@@ -76,7 +76,7 @@ def test_a_key_left_active_can_call_no_endpoint(ops_env, monkeypatch):
             actor = client.request(route.method, _path(route), json=payload,
                                    headers={"Idempotency-Key": f"a-{route.handler}", H: ALICE})
             assert actor.status_code == 400, route.handler
-        assert len(ROUTES) == 43
+        assert len(ROUTES) == 44
         assert ops_env.ops_rows() == []
     finally:
         for c in api.clients:

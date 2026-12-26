@@ -1,0 +1,83 @@
+"""依頼の道具から、本物の運用 API を通して利用者の決定までを通す。"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from agentic_fx.ops import keys, mcp_requests
+from agentic_fx.ops.client import ApiClient
+from agentic_fx.ops.contracts import Principal
+from agentic_fx.store import news_sources
+from agentic_fx.store import supervise_requests as store
+
+from ._api import make_api
+from ._mcp_fake import Harness
+from .test_mcp_server import _call
+
+
+@pytest.fixture
+def live(ops_env, monkeypatch):
+    directory = keys.key_dir(ops_env.root)
+    keys.ensure_initialized(directory, root=ops_env.root)
+    keys.enroll(directory, Principal.SUPERVISOR)
+    # 相手の process の照合は instance.lock が要るので、ここでは行わない
+    monkeypatch.setattr(ApiClient, "_verify", lambda _client, _sock: None)
+    api = make_api(ops_env)
+    yield api
+    api.server.stop(5.0)
+
+
+def _confirm(root, label, answer):
+    harness = Harness(root)
+    try:
+        harness.initialize(name="codex-mcp-client")
+        harness.call(label)
+        question = harness.to_decision()
+        shown = "".join(screen["params"]["message"] for screen in harness.screens())
+        harness.send({"jsonrpc": "2.0", "id": question["id"],
+                      "result": {"action": "accept", "content": {"decision": answer}}})
+        return shown, harness.result()
+    finally:
+        harness.close()
+
+
+def test_a_policy_is_requested_and_approved_through_the_tools(live, ops_env):
+    root = ops_env.root
+    made = _call(root, "afx_request", {"action": "create", "kind": "policy_add",
+                                       "text": "週末は持ち越さない", "reason": "利用者の依頼"})
+    assert made["applied"] is True, made
+    label = made["request"]["id"]
+    assert _call(root, "afx_config")["untrusted_text"] == {"policies": [], "backlog": []}
+    assert f"1 件: {label} 取引方針の追加" in _call(root, "afx_approvals")["waiting_requests"]
+
+    shown, result = _confirm(root, label, mcp_requests.APPROVE_REQUEST)
+    assert "書いた文(方針)「週末は持ち越さない」" in shown, shown
+    assert (result["sent"], result["message"]) == (True, "反映しました (依頼の状態: 完了)")
+
+    row = store.get(ops_env.conn, int(label[1:]))
+    assert (row["state"], row["decided_via"]) == ("done", "mcp")
+    config = _call(root, "afx_config")
+    assert [p["text"] for p in config["untrusted_text"]["policies"]] == ["週末は持ち越さない"]
+    again = _call(root, "afx_request", {"action": "list"})
+    assert again["requests"][0]["state"] == "done"
+
+
+def test_a_news_source_is_listed_without_its_url_and_a_request_is_rejected(live, ops_env):
+    root = ops_env.root
+    canary = "".join(["canary", "-userinfo"])
+    news_sources.add(ops_env.conn, name="feed1", fetcher="feed",
+                     url=f"https://example.invalid/{canary}?k={canary}",
+                     added_by="user", now=ops_env.wall(), enabled=True)
+    config = _call(root, "afx_config")
+    assert config["news_sources"] == [{"id": 1, "name": "feed1", "enabled": True}]
+    assert canary not in json.dumps(config)
+    _call(root, "afx_request", {"action": "backlog_add", "text": "別の足を試す"})
+    added = _call(root, "afx_config")["untrusted_text"]["backlog"]
+    assert [(row["status"], row["text"]) for row in added] == [("open", "別の足を試す")]
+
+    made = _call(root, "afx_request", {"action": "create", "kind": "news_source_set",
+                                       "source_id": 1, "enabled": False, "reason": "雑音"})
+    _shown, result = _confirm(root, made["request"]["id"], "却下する")
+    assert result["message"] == "却下しました (依頼の状態: 却下)"
+    assert _call(root, "afx_config")["news_sources"][0]["enabled"] is True
