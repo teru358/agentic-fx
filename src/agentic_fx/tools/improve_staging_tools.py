@@ -8,7 +8,9 @@ LocalRunner (worker 内 in-process) 用の防御** — claude/codex はネイテ
 from __future__ import annotations
 
 import difflib
+import logging
 import re
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,6 +25,8 @@ from agentic_fx.tools.registry import (
 if TYPE_CHECKING:
     from agentic_fx.config import ImproveToolBudgetSettings, Settings
     from agentic_fx.tools.mission_counters import MissionToolCounters
+
+_log = logging.getLogger(__name__)
 
 # [indicator-consumption-wiring] 段 0 r2 (裁定 6、2026-09-19): plugin 名の
 # 正規形は `plugin/loader._PLUGIN_NAME_RE` 1 本が正本。ここに同じ文字列を
@@ -411,7 +415,9 @@ def build_improve_staging_tooldefs(
             passed, signature = False, NO_TESTS_SIGNATURE
             combined = ("[gate_pytest] candidate files changed after the call "
                         "started — rejecting")
-        except (gate_pytest.GateEnvironmentError, OSError):
+        except (gate_pytest.GateEnvironmentError, OSError,
+                subprocess.TimeoutExpired):   # 止めた子を回収できない
+            _log.warning("self-test could not be run for %s", name, exc_info=True)
             passed, combined = False, "pytest could not start"
             signature = NO_TESTS_SIGNATURE
             explanation = harness_fault(

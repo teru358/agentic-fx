@@ -1248,3 +1248,31 @@ def test_rollback_compares_bytes_so_a_crlf_third_party_update_is_kept(
 
     assert out.get("error", "").startswith("lock_hash_mismatch:"), out
     assert (cand / "config.yaml").read_bytes() == crlf["bytes"]
+
+
+def test_failure_signature_uses_real_outputs_and_ignores_assert_values():
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "selftest_loop"
+    m60 = [_failure_signature((fixtures / f"m60_run_plugin_tests_{i}.txt").read_text())
+           for i in range(28)]
+    m58 = _failure_signature((fixtures / "m58_run_plugin_tests_0.txt").read_text())
+    assert len(set(m60)) == 1
+    assert m58 != m60[0]
+    assert _failure_signature(
+        (fixtures / "m58_run_plugin_tests_1.txt").read_text()) == NO_TESTS_SIGNATURE
+
+
+@pytest.mark.parametrize("output", ["", "Traceback\nImportError: broken\n"])
+def test_failure_signature_without_failed_lines_is_stable(output):
+    assert _failure_signature(output) == NO_TESTS_SIGNATURE
+
+
+def test_failure_signature_takes_first_custom_exception_per_failure_block():
+    output = """___ test_one ___
+E       Boom: first
+E       ValueError: chained
+___ test_two ___
+E       SystemExit: second
+FAILED test_plugin.py::test_one
+FAILED test_plugin.py::test_two
+"""
+    assert _failure_signature(output)[1] == ("Boom", "SystemExit")

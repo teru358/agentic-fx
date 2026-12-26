@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import errno
 import os
 import py_compile
 import subprocess
@@ -797,8 +798,31 @@ def test_hashes_of_refuses_anything_but_bounded_regular_files(tmp_path, kind):
         link.symlink_to(d, target_is_directory=True)
         d = link
 
-    with pytest.raises(OSError):
+    with pytest.raises(gate_mod.CandidateReadError):
         gate_mod.hashes_of(d)
+
+
+@pytest.mark.parametrize("target", ["dir", "file"])
+@pytest.mark.parametrize("inside_worker", [False, True])
+def test_a_read_failure_of_the_machine_does_not_blame_the_candidate(
+        tmp_path, settings, monkeypatch, primed, target, inside_worker):
+    d = _candidate(tmp_path, test_py=_PASSING)
+    real_open, real_hashes = os.open, gate_mod.hashes_of
+
+    def failing_open(path, *a, **k):
+        if str(path) == (str(d) if target == "dir" else "plugin.py"):
+            raise OSError(errno.EMFILE, "too many open files")
+        return real_open(path, *a, **k)
+
+    def hashes(path):
+        with monkeypatch.context() as m:
+            m.setattr(os, "open", failing_open)
+            return real_hashes(path)
+
+    monkeypatch.setattr(gate_mod, "hashes_of", hashes)
+    with pytest.raises(gate_mod.GateEnvironmentError):
+        run_gate_pytest(d, settings=settings,
+                        worker_dir=tmp_path if inside_worker else None)
 
 
 def test_an_environment_failure_with_unchanged_files_is_still_an_error(

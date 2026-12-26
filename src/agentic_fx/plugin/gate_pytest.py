@@ -10,6 +10,7 @@ worker での評価、人の承認に置く。
 """
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -24,7 +25,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from agentic_fx.core import worker_limits
 from agentic_fx.core.landlock import is_available
@@ -143,18 +144,33 @@ class CandidateReadError(OSError):
     """候補の file を、上限内の通常ファイルとして読めない。"""
 
 
+#: 候補の中身と関係なく起きる読取りの失敗
+_ENVIRONMENT_ERRNOS = frozenset({
+    errno.EMFILE, errno.ENFILE, errno.EIO, errno.ENOMEM, errno.EINTR})
+
+
+def _raise_read_error(exc: Exception) -> NoReturn:
+    cause = exc if isinstance(exc, OSError) else exc.__cause__
+    if isinstance(cause, OSError) and cause.errno in _ENVIRONMENT_ERRNOS:
+        raise cause
+    raise CandidateReadError(str(exc)) from exc
+
+
 def hashes_of(plugin_dir: Path) -> tuple[str, str]:
     """`(content_hash, artifact_hash)` を返す。候補の現在の内容を、symlink を追わず、
     通常ファイルだけ、大きさの上限つきで読む (plugin worker の読取りと同じ)。
-    読めないものは `OSError`。"""
-    dir_fd = os.open(str(plugin_dir),
-                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    候補のせいで読めないものは `CandidateReadError`、環境の失敗は元の `OSError`。"""
+    try:
+        dir_fd = os.open(str(plugin_dir),
+                         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        _raise_read_error(exc)
     try:
         plugin_py, config_yaml, test_plugin = (
             read_plugin_file_bounded(dir_fd, name, limit=_MAX_FILE_BYTES)
             for name in ("plugin.py", "config.yaml", "test_plugin.py"))
     except PluginLoadError as exc:
-        raise CandidateReadError(str(exc)) from exc
+        _raise_read_error(exc)
     finally:
         os.close(dir_fd)
     return (content_hash_bytes(plugin_py, config_yaml),
@@ -464,10 +480,13 @@ def _check_sample(settings: "Settings", worker_dir: Path | None) -> None:
 
 
 def _readable_hashes(plugin_dir: Path) -> tuple[str, str] | None:
+    """候補が読めないものに変わっていれば None。環境の失敗は `GateEnvironmentError`。"""
     try:
         return hashes_of(plugin_dir)
-    except (OSError, ValueError):
+    except CandidateReadError:
         return None
+    except OSError as exc:
+        raise GateEnvironmentError(f"candidate could not be read: {exc}") from exc
 
 
 def _changed_result(run: _WorkerRun | None, duration: float) -> GateResult:

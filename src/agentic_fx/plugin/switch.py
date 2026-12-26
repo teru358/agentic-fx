@@ -1931,8 +1931,8 @@ def _read_version_dir_hashes(version_dir: Path) -> tuple[str, str]:
     # 直呼びしていたのと同じ経路にする (`test_approve_upgrade_
     # reverifies_content_hash_after_switch` が `monkeypatch.setattr(
     # "agentic_fx.plugin.switch.loader.content_hash", ...)` でこの
-    # 経路を差し替える契約を持つ — `gate_pytest.hashes_of` 内部の
-    # `_content_hash` は import 時に束縛済みでこの monkeypatch の対象
+    # 経路を差し替える契約を持つ — `gate_pytest.hashes_of` は
+    # `loader.content_hash` を経由しないので、この monkeypatch の対象
     # にならない)。
     actual_content = loader.content_hash(version_dir)
     plugin_py = (version_dir / "plugin.py").read_bytes()
@@ -3127,8 +3127,11 @@ def bless_candidate(
                     f"(op_id={journal['op_id']}) blocks bless — resolve it first "
                     "(reconcile or approval retry)")
             _reject_open_deploy_ops(conn, set(pre_deps), operation="bless")
-            if (_bless_state(conn, plugins_root, human_dir, name, pre_deps) != before
-                    or _conditions() != expected):
+            try:
+                current = _bless_state(conn, plugins_root, human_dir, name, pre_deps)
+            except CandidateReadError as exc:
+                raise ValueError("candidate_changed") from exc
+            if current != before or _conditions() != expected:
                 raise ValueError("candidate_changed")
 
         def _record_floor_warning() -> None:

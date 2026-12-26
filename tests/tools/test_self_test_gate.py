@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -124,15 +125,20 @@ def test_the_time_limit_is_the_shorter_of_120_and_the_gate_setting(
                    "remaining_budget": {"self_tests": 11}}
 
 
-def test_an_environment_failure_does_not_show_the_exception_text(tmp_path, monkeypatch):
+@pytest.mark.parametrize("exc", [
+    gate_mod.GateEnvironmentError(_SENTINEL), OSError(12, _SENTINEL),
+    subprocess.TimeoutExpired(_SENTINEL, 5)])
+def test_an_environment_failure_does_not_show_the_exception_text(
+        tmp_path, monkeypatch, caplog, exc):
     run, staging, counters = _tool(tmp_path)
     _write_candidate(staging)
-    _stub_gate(monkeypatch, gate_mod.GateEnvironmentError(_SENTINEL))
+    _stub_gate(monkeypatch, exc)
 
     out = run("c")
 
     assert out["passed"] is False and out["fault"] == "harness", out
     assert out["stdout_tail"] == "pytest could not start"
+    assert _SENTINEL in caplog.text
     assert _SENTINEL not in repr(out)
     assert counters.self_test_runs == 1
 
