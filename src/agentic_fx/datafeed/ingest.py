@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+from agentic_fx._safe_error import safe_text
 from agentic_fx.core import market_hours
 from agentic_fx.datafeed.closed_bars import normalize_closed_range
 from agentic_fx.datafeed.outage import EMPTY_REPORT, IngestTickReport
@@ -322,15 +323,17 @@ class Ingest:
                 self._unverified_since.pop(key, None)
                 self._unverified_reported.discard(key)
                 self.last_request_count += 1
-                self.last_errors[key] = str(exc)
+                # 失敗した要求の URL には鍵が載りうる
+                text = safe_text(str(exc))
+                self.last_errors[key] = text
                 if soft:
-                    soft_failed[key] = str(exc)
+                    soft_failed[key] = text
                     self._soft_state[key] = classify_fetch_error(exc)
                     self._soft_miss(key, now, width)
                 else:
                     self.next_probe_at[key] = now
-                    failed_errors[key] = str(exc)
-                _log.warning("ingest failed for %s %s: %s", pair, interval, exc)
+                    failed_errors[key] = text
+                _log.warning("ingest failed for %s %s: %s", pair, interval, text)
         self._deferred = deferred
         self._soft_deferred = soft_deferred
         self.reference_fetch_state = MappingProxyType(

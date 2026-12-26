@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import httpx
+
 from agentic_fx.core.contracts import Bar
 from agentic_fx.datafeed.ingest import Ingest
 from agentic_fx.store.db import connect, init_db
@@ -341,3 +343,21 @@ def test_ingest_never_requests_a_key_nobody_asked_for(tmp_path):
     assert ("EURUSD", "15m") not in calls
     assert ("USDJPY", "15m") in calls
     conn.close()
+
+
+def test_api_key_in_a_failed_request_url_is_not_logged_or_kept(tmp_path, caplog):
+    conn = connect(tmp_path / "bars.db")
+    init_db(conn)
+    request = httpx.Request("GET", "https://example.invalid/bars?apikey=FAKEKEY123")
+
+    def fetch(pair, interval, start, end, *, timeout):
+        httpx.Response(429, request=request).raise_for_status()
+
+    ingest = Ingest(_settings(), fetch=fetch)
+    with caplog.at_level("DEBUG"):
+        _, report = ingest.prepare(NOW, conn)
+    conn.close()
+    assert report.failed and ingest.last_errors
+    for text in (caplog.text, str(ingest.last_errors), str(report.failed)):
+        assert "FAKEKEY123" not in text
+        assert "429" in text
