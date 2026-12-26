@@ -60,10 +60,13 @@ def _retry_after(status, headers):
 
 def _download(url):
     for redirect in range(6):
-        # 接続には ASCII の形が要る (日本語の query や path、国際化された host 名)
-        url = str(httpx.URL(url))
+        # 長さは受付と同じく書かれた形で見る。接続には ASCII の形が要る
+        # (日本語の query や path、国際化された host 名)
         validate_url(url)
+        url = str(httpx.URL(url))
         p = urlsplit(url)
+        if p.scheme not in ('http', 'https') or not p.hostname or '@' in p.netloc:
+            raise ValueError('url')
         port = p.port or (443 if p.scheme == 'https' else 80)
         if port not in (80, 443):
             raise ValueError('port')

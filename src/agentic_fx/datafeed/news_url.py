@@ -99,7 +99,9 @@ def _looks_random(value: str) -> bool:
         if _mixed(run) and any(_mixed(part) or len(part) >= 20
                                for part in re.split(r"[-_.+]", run)):
             return True
-    # `/` や `+` を含む Base64。検索の語を `+` でつないだものは、混ざった長い部分が無い
+    if any(_mixed(run) for run in re.findall(r"[A-Za-z0-9+/]{18,}={1,2}(?![A-Za-z0-9])", value)):
+        return True
+    # `/` や `+` を含み、`=` で終わらない Base64。検索の語を `+` でつないだものは、混ざった長い部分が無い
     return any(all(re.search(kind, run) for kind in ("[A-Z]", "[a-z]", "[0-9]"))
                and any(len(part) >= 6 and _mixed(part) for part in re.split(r"[+/]", run))
                for run in re.findall(r"[A-Za-z0-9+/]{20,}", value) if "+" in run or "/" in run)
@@ -108,8 +110,9 @@ def _looks_random(value: str) -> bool:
 def _piece_is_secret(piece: str) -> bool:
     """``名前=値`` か、値だけの部分。"""
     name, equals, value = piece.partition("=")
-    return bool(equals and _names_secret(unquote(name))) or _looks_random(unquote(piece)) \
-        or _looks_random(unquote(value))
+    if not equals:
+        return _looks_random(unquote(piece))
+    return _names_secret(unquote(name)) or _looks_random(unquote(value))
 
 
 def looks_secret(url: str) -> bool:
@@ -118,9 +121,8 @@ def looks_secret(url: str) -> bool:
         parts = urlsplit(url)
         if parts.username is not None or parts.password is not None or "#" in url:
             return True
-        # path の `/` は区切りなので、部分ごとに見る。query は `+` を空白に変えずに見る
-        pieces = [piece for segment in parts.path.split("/")
-                  for piece in re.split(r"[;,:&]", segment)]
+        # path は配信元と同じく復号してから、区切りごとに見る。query は `+` を空白に変えない
+        pieces = re.split(r"[/;,:&]", unquote(parts.path))
         pieces += re.split(r"[&;]", parts.query)
         return any(_piece_is_secret(piece) for piece in pieces)
     except (ValueError, TypeError):

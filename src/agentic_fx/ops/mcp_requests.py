@@ -230,6 +230,9 @@ def _new_source_lines(detail: dict, target: dict, before: dict, after: dict
         return None
 
     lines = [f"対象: ニュース源「{name}」(取得方式 {fetcher}) を有効で追加"]
+    if "xn--" in host:
+        # 似た字の host 名を見分けられるよう、実際に接続する形も出す
+        lines.append(f"接続先の host: {host}")
     if final != host:
         lines.append(f"転送先の host: {final}")
     return lines + [

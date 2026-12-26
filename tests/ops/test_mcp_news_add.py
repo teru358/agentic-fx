@@ -80,6 +80,13 @@ def test_a_long_url_is_split_and_nothing_is_changed_or_lost():
     assert all(mcp_confirm._display_width(line) <= 66 for line in _lines(question, "URL「"))
 
 
+def test_an_international_host_is_also_shown_as_it_is_connected():
+    detail = _add_detail()
+    assert "接続先の host" not in "".join(_question(detail).screens)
+    detail["target"].update(host="xn--r8jz45g.jp", final_host="xn--r8jz45g.jp")
+    assert "接続先の host: xn--r8jz45g.jp" in "".join(_question(detail).screens)
+
+
 def test_a_redirect_shows_the_final_host():
     detail = _add_detail()
     detail["target"]["final_host"] = "cdn.example.net"

@@ -17,6 +17,11 @@ from agentic_fx.datafeed import guarded_fetch, news_url
     ('https://example.com/feed?abcdef1234567890abcdef12', True),
     ('https://example.com/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/rss', True),
     ('https://example.com/feed;token=abc', True),
+    ('https://example.com/feed;token%3Dabc', True),
+    ('https://example.com/feed%3Btoken%3Dabc', True),
+    ('https://example.com/feed?k=g7k8m2/p6v4z9/r3c1h5/t8x2n6=', True),
+    ('https://example.com/feed?most_recent_articles=1', False),
+    ('https://example.com/feed?max_publication_date=2026-12-26', False),
     ('https://news.example.com/rss/search?q=USD+JPY+Outlook+2026+News&hl=ja', False),
     ('https://news.example.com/rss/search?q=\u30c9\u30eb\u5186&hl=ja&gl=JP&ceid=JP:ja', False),
     ('https://example.com/Markets/2026/12/Asia/Tokyo-Open', False),
@@ -234,6 +239,13 @@ def test_a_url_with_japanese_is_sent_in_ascii(monkeypatch):
     assert resolved == ['xn--r8jz45g.jp'] * 2
     assert sent == ['https://xn--r8jz45g.jp/rss?q=%E3%83%89%E3%83%AB&x=%20',
                     'https://xn--r8jz45g.jp/%E6%AC%A1?q=%E5%86%86']
+
+
+def test_a_long_japanese_url_that_was_accepted_is_fetched(monkeypatch):
+    child = _reply(monkeypatch, 200, [], b'ok')
+    assert child._download('https://e.test/rss?q=' + '\u5186' * 600)[0] == b'ok'
+    with pytest.raises(ValueError):
+        child._download('https://e.test/rss?q=' + 'a' * 2048)
 
 
 def test_the_next_checked_address_is_tried(monkeypatch):
