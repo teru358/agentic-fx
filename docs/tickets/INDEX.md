@@ -32,7 +32,7 @@
 |---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 
-## 裁定待ち (1)
+## 裁定待ち (2)
 
 ### 不具合 (1)
 
@@ -40,7 +40,13 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (61)
+### 保守 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
+
+## 設計待ち (60)
 
 ### 不具合 (24)
 
@@ -95,11 +101,10 @@
 | [rd-x-config-reload](open/rd-x-config-reload.md) | 低 | 2026-12-06 | 凍結: 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (18)
+### 保守 (17)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
 | [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 中 | 2026-12-05 | 改善材料と探索の開放 |
 | [rd-b6-v2-identity-weekly-judgment](open/rd-b6-v2-identity-weekly-judgment.md) | 中 | 2026-12-05 | V2 identity と週次判定 |
