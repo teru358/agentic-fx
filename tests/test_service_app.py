@@ -251,9 +251,9 @@ def _no_real_network():
 
     with patch("agentic_fx.datafeed.sources.yf_quote", _offline), \
          patch("agentic_fx.datafeed.sources.yf_bars", _offline), \
-         patch("agentic_fx.datafeed.news_collector.fetch_feed",
+         patch("agentic_fx.datafeed.fetchers.fetch_feed",
                return_value=[]), \
-         patch("agentic_fx.datafeed.news_collector.fetch_web",
+         patch("agentic_fx.datafeed.fetchers.fetch_web",
                return_value=[]), \
          patch("agentic_fx.datafeed.econ_calendar.fetch_ff_calendar",
                return_value=CalendarFetch(events=[], dropped=0)):

@@ -122,8 +122,8 @@ def main() -> int:
             time.sleep(0.3)
         return text
 
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", return_value=[]), \
-         patch("agentic_fx.datafeed.news_collector.fetch_web", return_value=[]), \
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", return_value=[]), \
+         patch("agentic_fx.datafeed.fetchers.fetch_web", return_value=[]), \
          patch("agentic_fx.datafeed.econ_calendar.fetch_ff_calendar",
                return_value=CalendarFetch(events=[], dropped=0)), \
          patch.object(yfinance, "download", _offline), \

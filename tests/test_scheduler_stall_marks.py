@@ -73,7 +73,7 @@ def test_each_news_source_is_recorded(tmp_path):
     def fetch(url, name, **_kw):
         seen.append(name)
         return []
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", fetch):
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", fetch):
         collector.collect()
     assert seen == ["mark", "a", "mark", "mark", "b", "mark"]
 
@@ -98,7 +98,7 @@ def test_news_is_stored_in_small_batches_with_a_record_after_each(tmp_path):
     articles = _articles(40)
     # 同じ id は後の 1 件だけを残す (束をまたいでも数は増えない)
     articles.append(articles[0])
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", return_value=articles):
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", return_value=articles):
         total = collector.collect()
     assert total == 40 and rag.count_news() == 40
     # 源に入る / 取得の後 / 束ごと
@@ -117,7 +117,7 @@ def test_a_failed_batch_fails_the_source_store(tmp_path):
             raise RuntimeError("busy")
         return real(articles, now)
     rag.add_news = add
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                return_value=_articles(40)):
         assert collector.collect() == 0
     assert len(calls) == 2

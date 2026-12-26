@@ -181,7 +181,7 @@ def test_collect_records_dead_feed_as_failure_and_continues(tmp_path, caplog):
     """修正ラウンド 1: 死んだフィード (bozo=True, entries=[]) が collect を
     通じて技術ログに残り、他ソースの取り込みは続くこと。
 
-    ここでは `fetch_feed` 自体はモックせず (news_collector.fetch_feed を
+    ここでは `fetch_feed` 自体はモックせず (fetchers.fetch_feed を
     patch しない)、feedparser.parse だけを差し替えて実物の fetch_feed を
     通す — fetchers.py が FeedFetchError を送出し、それを collect の
     per-source except が拾うところまでを end-to-end で確認する。

@@ -74,8 +74,8 @@ def main() -> int:
     if sys.argv[2:4] and sys.argv[2] == "--peer-probe":
         threading.Thread(target=_peer_probe, args=(root, Path(sys.argv[3])),
                          daemon=True).start()
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", return_value=[]), \
-         patch("agentic_fx.datafeed.news_collector.fetch_web", return_value=[]), \
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", return_value=[]), \
+         patch("agentic_fx.datafeed.fetchers.fetch_web", return_value=[]), \
          patch("agentic_fx.datafeed.econ_calendar.fetch_ff_calendar",
                return_value=CalendarFetch(events=[], dropped=0)), \
          patch.object(yfinance, "download", _offline), \
