@@ -732,3 +732,29 @@ def test_sweep_orphans_symlinked_work_dir_is_left_alone_and_reported(
     lines = [ln for ln in (tmp_path / "activity.log").read_text().splitlines()
              if event in ln]
     assert len(lines) == 1
+
+
+def test_sweep_orphans_continues_past_unlistable_version_names(env):
+    tmp_path, plugins_dir, conn = env
+    versions = plugins_dir / ".versions"
+    unreadable = versions / "closed"
+    unreadable.mkdir(parents=True)
+    (versions / "a-file").write_text("x")
+    orphans = [versions / name / entry for name in ("alpha", "zeta")
+               for entry in ("v1", "v1.tmp-1")]
+    for orphan in orphans:
+        orphan.mkdir(parents=True)
+    leftover = plugins_dir / "_archive" / "1" / ".tmp-a-1"
+    leftover.mkdir(parents=True)
+    activity = ActivityLog(tmp_path / "activity.log")
+    unreadable.chmod(0)
+    try:
+        switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW,
+                             activity=activity)
+    finally:
+        unreadable.chmod(0o700)
+
+    assert not [p for p in [*orphans, leftover] if p.exists()]
+    log = (tmp_path / "activity.log").read_text()
+    assert f"path={versions / 'a-file'} " in log
+    assert f"path={unreadable} " in log

@@ -1164,6 +1164,30 @@ def test_switched_journal_reverify_rejects_version_dir_with_tampered_test_plugin
     assert f"name=sma" in log_text
 
 
+def test_switched_journal_reverify_does_not_chmod_through_symlink(env, monkeypatch):
+    root, plugins_dir, conn, settings = env
+    monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
+    approval_id, artifact_hash = _simulate_crash_after_switch_before_decide(
+        root, plugins_dir, conn, settings, monkeypatch)
+    outside = root / "outside.py"
+    outside.write_text("keep")
+    outside.chmod(0o400)
+    version_dir = plugins_dir / ".versions" / "sma" / artifact_hash
+    version_dir.chmod(0o700)
+    (version_dir / "test_plugin.py").unlink()
+    (version_dir / "test_plugin.py").symlink_to(outside)
+
+    monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", _fake_pytest_ok)
+    switch.retry_approval(conn, approval_id, decided_by="human", now=NOW,
+                          plugins_root=plugins_dir, settings=settings,
+                          activity=ActivityLog(root / "logs" / "activity.log"))
+
+    assert outside.read_text() == "keep"
+    assert outside.stat().st_mode & 0o777 == 0o400
+    assert not (version_dir / "test_plugin.py").is_symlink()
+    assert (version_dir / "test_plugin.py").read_text() == TEST_PY_OK
+
+
 def test_switched_journal_reverify_reverts_when_version_tampered_and_candidate_missing(
         env, monkeypatch):
     """版ディレクトリの test_plugin.py が改変され、かつ候補も欠損していれば

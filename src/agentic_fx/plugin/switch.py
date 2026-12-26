@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, replace as dataclass_replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable, Iterator, Literal
 
 import yaml
 
@@ -562,32 +562,47 @@ def report_archive_usage(plugins_root: Path, *, now: datetime,
     return usage
 
 
-def _report_symlink_skip(activity: "ActivityLog | None", event: str,
-                         path: Path) -> None:
+def _report_sweep_skip(activity: "ActivityLog | None", event: str,
+                       path: Path, error: str = "symlink") -> None:
     if activity is not None:
-        activity.write(Category.APPROVAL, event, f"path={path} error=symlink")
+        activity.write(Category.APPROVAL, event, f"path={path} error={error}")
 
 
-def _version_entries(versions_root: Path, activity: "ActivityLog | None"):
-    """`.versions/<name>/<版>` を列挙する。途中のどれかが symlink なら、
-    リンク先を消さないように入らず、報告だけする。"""
-    if versions_root.is_symlink():
-        _report_symlink_skip(
-            activity, "sweep_orphan_version_failed", versions_root)
+def _list_real_dir(path: Path, activity: "ActivityLog | None") -> list[Path]:
+    """`path` の直下を返す。symlink はリンク先を消さないように入らず、読めないものと
+    一緒に報告だけして空を返す (1 件で後続の掃除を止めない)。"""
+    if path.is_symlink():
+        _report_sweep_skip(activity, "sweep_orphan_version_failed", path)
+        return []
+    try:
+        return list(path.iterdir())
+    except OSError as exc:
+        _report_sweep_skip(activity, "sweep_orphan_version_failed", path,
+                           safe_error_text(exc))
+        return []
+
+
+def _version_entries(versions_root: Path,
+                     activity: "ActivityLog | None") -> Iterator[Path]:
+    """`.versions/<name>/<版>` を列挙する。symlink は除いて報告する。"""
+    if not versions_root.is_symlink() and not versions_root.exists():
         return
-    if not versions_root.is_dir():
-        return
-    for name_dir in versions_root.iterdir():
-        if name_dir.is_symlink():
-            _report_symlink_skip(
-                activity, "sweep_orphan_version_failed", name_dir)
-            continue
-        for entry in name_dir.iterdir():
+    for name_dir in _list_real_dir(versions_root, activity):
+        for entry in _list_real_dir(name_dir, activity):
             if entry.is_symlink():
-                _report_symlink_skip(
-                    activity, "sweep_orphan_version_failed", entry)
+                _report_sweep_skip(activity, "sweep_orphan_version_failed", entry)
                 continue
             yield entry
+
+
+def _make_version_dir_removable(version_dir: Path) -> None:
+    """読み取り専用の版を消せるように権限を戻す。symlink 先の権限は変えない。"""
+    if version_dir.is_symlink():
+        raise OSError(f"version dir is a symlink: {version_dir}")
+    os.chmod(version_dir, 0o700)
+    for f in version_dir.iterdir():
+        if not f.is_symlink():
+            os.chmod(f, 0o600)
 
 
 # precheck 2026-08-22 wave2: T11-B2
@@ -612,7 +627,7 @@ def _sweep_orphans_locked(
     # ① 孤児 staging (対応する pending approval_request の候補パスが無いもの)
     staging_root = plugins_root / "_staging"
     if staging_root.is_symlink():
-        _report_symlink_skip(activity, "sweep_orphan_staging_failed", staging_root)
+        _report_sweep_skip(activity, "sweep_orphan_staging_failed", staging_root)
     elif staging_root.is_dir():
         referenced = {
             json.loads(r["payload_json"]).get("candidate_path")
@@ -676,10 +691,7 @@ def _sweep_orphans_locked(
             # 版ストアは読み取り専用なので、書込可能に戻してから消す。
             # 1 件の失敗で後続の掃除を止めない。
             try:
-                for f in version_dir.iterdir():
-                    if not f.is_symlink():
-                        f.chmod(0o600)
-                version_dir.chmod(0o700)
+                _make_version_dir_removable(version_dir)
                 shutil.rmtree(version_dir, ignore_errors=True)
             except OSError as exc:
                 if activity is not None:
@@ -716,7 +728,7 @@ def _sweep_orphans_locked(
     # publish されなかった `.tmp-*` を無条件に chmod → rmtree する。
     archive_root = plugins_root / "_archive"
     if archive_root.is_symlink():
-        _report_symlink_skip(activity, "sweep_archive_tmp_failed", archive_root)
+        _report_sweep_skip(activity, "sweep_archive_tmp_failed", archive_root)
     elif archive_root.is_dir():
         for mission_dir in archive_root.iterdir():
             if mission_dir.is_symlink() or not mission_dir.is_dir():
@@ -813,7 +825,7 @@ def _sweep_orphans_locked(
     # ような flock+unlink の TOCTOU 穴が構造的に無い。
     locks_dir = plugins_root / ".locks"
     if locks_dir.is_symlink():
-        _report_symlink_skip(activity, "sweep_locks_failed", locks_dir)
+        _report_sweep_skip(activity, "sweep_locks_failed", locks_dir)
     elif locks_dir.is_dir():
         # 検収是正 C2 (2026-09-12): 旧実装は集合内包表記で全行を一括
         # `json.loads` していたため、1 行でも payload_json が壊れている
@@ -2018,9 +2030,7 @@ def _reverify_switched_journal(
                     f"version_dir={version_dir} expected_artifact_hash="
                     f"{expected_artifact_hash} — 版ディレクトリの内容が "
                     "in-place 編集されていた可能性 (candidate から再構築する)")
-            os.chmod(version_dir, 0o700)
-            for f in version_dir.iterdir():
-                os.chmod(f, 0o600)
+            _make_version_dir_removable(version_dir)
             shutil.rmtree(version_dir)
         version_store.create_version_dir(
             plugins_root, name, artifact_hash,
