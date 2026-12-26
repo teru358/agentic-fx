@@ -337,7 +337,7 @@ def test_a_scheduler_cannot_be_built_without_naming_the_quote_source(tmp_path, v
         conn=w.conn, executor=w.executor, settings=w.sched.settings,
         state_store=w.state, activity=w.sched.activity, dd_policy=w.sched.dd_policy,
         bars_fn=lambda p: None, on_trade_mission=lambda: None,
-        on_news_cycle=lambda: None, on_econ_cycle=lambda: None)
+        on_news_cycle=None, on_econ_cycle=None)
     with pytest.raises(TypeError, match="fill_quotes"):
         Scheduler(**kwargs)
     with pytest.raises(TypeError, match="fill_quotes"):

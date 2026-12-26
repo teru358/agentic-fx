@@ -10,6 +10,8 @@
 外部アクセスはしない (sources 層だけを patch し、その先の検証・保存・
 resample・RAG は本物を通す)。
 """
+from tests.fetch_helpers import SyncFetch
+
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -51,7 +53,7 @@ def _bars(pair="USDJPY", n=40, interval="1m", now=OPEN_NOW):
                 148.0, 148.1, 147.9, 148.05, 10) for i in range(n)]
 
 
-def _env(tmp_path, now, on_econ_cycle=None):
+def _env(tmp_path, now, on_econ_cycle=None, on_econ_result=None):
     from tests.store.test_rag import FakeEmbedding
     settings = load_settings(EXAMPLE)
     conn = connect(tmp_path / "t.db")
@@ -75,7 +77,7 @@ def _env(tmp_path, now, on_econ_cycle=None):
                 max_skew_min=settings.datafeed.conversion_skew_max_min,
                 deadline_check=deadline_check)))
     collector = NewsCollector(
-        conn, Rag(tmp_path / "rag", embedding_function=FakeEmbedding()),
+        lambda: connect(tmp_path / "t.db"), Rag(tmp_path / "rag", embedding_function=FakeEmbedding()),
         activity, clock, timeout_sec=10)
     trade_calls: list[str] = []
     econ_calls: list[int] = []
@@ -84,10 +86,10 @@ def _env(tmp_path, now, on_econ_cycle=None):
         activity=activity,
         bars_fn=provider.latest_1m_bar,          # ★ 注入点
         on_trade_mission=lambda reason, **_: trade_calls.append(reason) or SubmitResult.rejected("running", checked_at=0.0),
-        on_news_cycle=collector.collect,         # ★ 注入点
-        # econ は既定ではカウンタ (EconCalendar.refresh は fetch_ff_calendar を
-        # 直接呼ぶため、既定で渡すとこのファイルの全 tick が外部アクセスする)
-        fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=on_econ_cycle or (lambda: econ_calls.append(1)))
+        on_news_cycle=SyncFetch(collector.collect),         # ★ 注入点
+        fill_quotes=CONFIGURED_SPREAD_ONLY,
+        on_econ_cycle=on_econ_cycle or SyncFetch(lambda: econ_calls.append(1)),
+        on_econ_result=on_econ_result)
     return provider, executor, scheduler, trade_calls
 
 
@@ -155,13 +157,9 @@ def test_scheduler_news_cycle_runs_on_open_market_tick(tmp_path):
     assert "collected" in act
 
 
-def test_scheduler_econ_cycle_accepts_econ_calendar_refresh(tmp_path):
-    """cross-plan 修正②: `on_econ_cycle` 注入点に本物の
-    `EconCalendar.refresh` が嵌まり、tick から実際に呼ばれて
-    econ_events に保存されること (呼び出し元がどこにも無かったのが欠陥②)。
-
-    外部アクセスはしない — sources 層に相当する `fetch_ff_calendar` だけを
-    patch し、その先の変換・保存は本物を通す。"""
+def test_scheduler_econ_cycle_accepts_econ_calendar_apply(tmp_path):
+    """取得結果が scheduler から保存処理へ渡り、予定表に反映される。"""
+    from agentic_fx.datafeed import econ_calendar
     from agentic_fx.core.contracts import FixedClock
     from agentic_fx.datafeed.econ_calendar import CalendarFetch, EconCalendar
     from agentic_fx.store import econ_events
@@ -170,7 +168,10 @@ def test_scheduler_econ_cycle_accepts_econ_calendar_refresh(tmp_path):
     init_db(conn)
     activity = ActivityLog(tmp_path / "econ_activity.log")
     cal = EconCalendar(conn, activity, FixedClock(CLOSED_NOW), timeout_sec=10)
-    _, _, scheduler, _ = _env(tmp_path, CLOSED_NOW, on_econ_cycle=cal.refresh)
+    fetch = SyncFetch(lambda: econ_calendar.fetch_ff_calendar(timeout_sec=10),
+                      clock=cal.clock)
+    _, _, scheduler, _ = _env(tmp_path, CLOSED_NOW, on_econ_cycle=fetch,
+                              on_econ_result=cal.apply)
     events = [{"ts": CLOSED_NOW + timedelta(hours=2), "country": "USD",
                "name": "Nonfarm Payrolls", "importance": 3,
                "forecast": "150K", "previous": "140K"}]

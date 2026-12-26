@@ -131,7 +131,7 @@ class System:
             bars_fn=self.bars.get,
             on_trade_mission=lambda reason, **_: SubmitResult.accepted_with(
                 None, checked_at=0.0),
-            on_news_cycle=lambda: None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None)
+            on_news_cycle=None, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=None)
 
     def tick(self, now: datetime) -> None:
         self.now = now

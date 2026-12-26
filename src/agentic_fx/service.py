@@ -68,6 +68,8 @@ from agentic_fx.datafeed.outage import IngestTickReport, OutageStateMachine, unk
 from agentic_fx.datafeed.planner import RequirementPlanner, startup_disposition
 from agentic_fx.datafeed.reference_status import reference_rows
 from agentic_fx.datafeed.requirements import build_registry
+from agentic_fx.core.background_fetch import BackgroundFetch
+from agentic_fx.datafeed.econ_fetch import fetch_calendar
 from agentic_fx.datafeed.econ_calendar import EconCalendar
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
@@ -820,6 +822,8 @@ class App:
     history_promote_tick: object | None = None
     # 参照銘柄の履歴を bridge から取る専用 thread (scheduler の tick が起こす)
     history_reference_tick: object | None = None
+    # ニュースと経済指標の裏の取得。停止はこれらの終了を待つ
+    fetches: tuple = ()
 
     def close(self, *, busy_resources: frozenset[str] = frozenset()) -> list[str]:
         skipped: list[str] = []
@@ -1565,8 +1569,11 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             window=econ_window_settings, pair_currencies=pair_currencies)
         rag = Rag(root / "data" / "rag", embedding_function=embedding_fn,
                  lock_timeout_sec=settings.worker.rpc_timeout_sec)
-        collector = NewsCollector(conn_core, rag, activity, clock,
-                                  timeout_sec=settings.worker.data_hook_timeout_sec)
+        writer_admission = WriterAdmission()
+        collector = NewsCollector(
+            lambda: connect(root / "data" / "agentic.db"), rag, activity, clock,
+            timeout_sec=settings.worker.data_hook_timeout_sec,
+            stop_event=stop_event, write_scope=writer_admission.deferred_write)
         notifier = Notifier(enabled=settings.discord.enabled,
                             webhook_url=os.environ.get("DISCORD_WEBHOOK_URL"))
         # `outage` (OutageStateMachine) はこの後で構築される (hard_keys が
@@ -1872,7 +1879,6 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             finally:
                 _repair_signal_connection(app)
 
-        writer_admission = WriterAdmission()
         # 実行中の S と評価器が見る配備済み strategy 集合。起動時は承認集合そのもの。
         # 運用日境界と deploy op の表の変化で、既存の inventory 読みから取り直す
         # (起動時の retention 検査で外した plugin は取り直しでも外す)。
@@ -2011,8 +2017,12 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 settings.worker.snapshot_max_age_sec),
             clock=clock, monotonic_fn=lambda: executor.monotonic_fn())
         progress = SchedulerProgress()
-        collector.progress = progress.mark
         signal_producer.progress = progress.mark
+        news_fetching = BackgroundFetch("news", collector.collect, clock=clock)
+        econ_fetching = BackgroundFetch(
+            "econ", lambda: fetch_calendar(timeout_sec=econ.timeout_sec,
+                                           cancelled=stop_event.is_set),
+            clock=clock)
         scheduler = Scheduler(conn=conn_core, executor=executor,
                               settings=settings, state_store=state,
                               activity=activity, dd_policy=dd_policy,
@@ -2023,8 +2033,9 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                                   bar for bar, _at in outage_facts.list_late_bars(
                                       conn_core, outage.storage_source)],
                               on_trade_mission=on_trade_mission,
-                              on_news_cycle=collector.collect,
-                              on_econ_cycle=econ.refresh,
+                              on_news_cycle=news_fetching,
+                              on_econ_cycle=econ_fetching,
+                              on_econ_result=econ.apply,
                               fill_quotes=fill_quotes,
                               on_signal_maintenance=on_signal_maintenance,
                               on_cache_maintenance=on_cache_maintenance,
@@ -2200,7 +2211,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                    conn_econ_write=conn_econ_write, econ_health=econ_health,
                    econ_status_cache=econ_status_cache, weekly_review_tick=weekly_tick,
                    history_promote_tick=promote_tick,
-                   history_reference_tick=reference_tick)
+                   history_reference_tick=reference_tick,
+                   fetches=(news_fetching, econ_fetching))
         wait_budget.evaluate_wait_budget(clock.now(), trigger="startup")
         return app
     except BaseException:
@@ -2985,9 +2997,7 @@ def _scheduler_stall_limit_sec(settings) -> float:
     plugin = (180.0 + 3 * settings.plugin.sandbox_timeout_sec
               + worker.plugin_lock_timeout_sec)
     network = 2 * (worker.data_hook_timeout_sec + settings.datafeed.ingest_budget_sec)
-    # RAG の lock 待ち (記事の保存の束・掃除)
-    rag = 180.0 + 2 * worker.rpc_timeout_sec
-    return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network, rag)
+    return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network)
 
 
 def _arm_stall_exit() -> None:
@@ -3082,8 +3092,13 @@ def _busy_resources_after_join(scheduler_still_busy: bool,
                                supervisor_still_busy: bool,
                                improve_still_busy: bool = False,
                                report_still_busy: bool = False,
-                               econ_still_busy: bool = False) -> frozenset[str]:
+                               econ_still_busy: bool = False,
+                               fetch_still_busy: bool = False) -> frozenset[str]:
     busy: set[str] = set()
+    if fetch_still_busy:
+        # 残った取得は記事を保存しうる。単一起動の所有権も離さない。
+        busy.add("rag")
+        busy.add("instance_lock")
     if econ_still_busy:
         busy.add("conn_econ_read")
         busy.add("conn_econ_write")
@@ -3125,11 +3140,12 @@ def _busy_resources_after_join(scheduler_still_busy: bool,
 
 def _exit_code(app: App, scheduler_alive: bool,
                supervisor_alive: bool, improve_alive: bool = False,
-               report_alive: bool = False, econ_alive: bool = False) -> int:
+               report_alive: bool = False, econ_alive: bool = False,
+               fetch_alive: bool = False) -> int:
     if app.fatal_reason is not None:
         return 1
     return 1 if (scheduler_alive or supervisor_alive or improve_alive
-                 or report_alive or econ_alive) else 0
+                 or report_alive or econ_alive or fetch_alive) else 0
 
 
 #: 起動時診断 thread の shutdown 時の join 上限。通常は即座に終わる。集合外で自己試験が
@@ -3196,6 +3212,8 @@ def _wait_for_improve_host_start(isolation_thread: threading.Thread) -> None:
 #: quote 1 回だけで、これは止められない。quote の source 連鎖は最大 3 つ (mt5 /
 #: twelvedata / yfinance) で各 10 秒の timeout なので最悪 30 秒、余白を足して 45 秒。
 _ECON_WORKER_JOIN_TIMEOUT_SEC = 45.0
+#: ニュースと経済指標の取得 thread を、2 つ合わせて停止で待つ上限
+_FETCH_JOIN_TIMEOUT_SEC = 45.0
 
 
 def _run_econ_slice_worker(app: App, stop_event: threading.Event) -> None:
@@ -3574,6 +3592,14 @@ def run_service(root: Path, *, daemon: bool = False,
             _log.warning("history reference thread did not stop within %.0fs",
                          _ECON_WORKER_JOIN_TIMEOUT_SEC)
             report_still_busy = True
+        # ニュースと経済指標の取得。待ちの上限は 2 つの合計
+        fetch_deadline = time.monotonic() + _FETCH_JOIN_TIMEOUT_SEC
+        fetch_still_busy = False
+        for fetch in getattr(app, "fetches", ()):
+            if not fetch.join(timeout=max(0.0, fetch_deadline - time.monotonic())):
+                _log.warning("%s fetch thread did not stop within %.0fs",
+                             fetch.kind, _FETCH_JOIN_TIMEOUT_SEC)
+                fetch_still_busy = True
         # F3 (fix round 1): watchdog の join を service_stopped 記録より前に
         # 行う。notifier は最大 10 秒ブロックしうるため、記録を先にすると
         # 「graceful」記録の後に watchdog がまだ activity へ書き込める窓が
@@ -3598,14 +3624,14 @@ def run_service(root: Path, *, daemon: bool = False,
         # 終了コードと印は instance lock を放す前に決める。放した後は次の起動が印を書く。
         exit_code = _exit_code(app, th.is_alive(), app.supervisor.is_alive(),
                                app.improve_supervisor.is_alive(), report_still_busy,
-                               econ_still_busy)
+                               econ_still_busy, fetch_still_busy)
         # 利用者が止めて致命的エラーが無ければ、待ちの時間切れは異常終了と知らせない
         if waited and (exit_code == 0
                        or (requested.is_set() and app.fatal_reason is None)):
             _mark_run_clean(app, root, run_id)
         skipped = app.close(busy_resources=_busy_resources_after_join(
             scheduler_still_busy, supervisor_still_busy,
-            improve_still_busy, report_still_busy, econ_still_busy))
+            improve_still_busy, report_still_busy, econ_still_busy, fetch_still_busy))
         try:
             reap_orphans()
         except Exception:
@@ -3615,7 +3641,7 @@ def run_service(root: Path, *, daemon: bool = False,
                                f"{skipped} (join timeout — used-in-flight)")
         if (th.is_alive() or app.supervisor.is_alive()
                 or app.improve_supervisor.is_alive() or report_still_busy
-                or econ_still_busy):
+                or econ_still_busy or fetch_still_busy):
             app.activity.write(Category.SYSTEM, "service_stopped",
                                "shutdown_timeout (Mission 継続中の可能性)")
         else:

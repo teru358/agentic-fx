@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from tests.fetch_helpers import fetch_and_apply
+
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -190,8 +192,8 @@ def test_fetch_rejects_non_list_payload():
 def test_refresh_upserts_and_upcoming(tmp_path):
     cal = _cal(tmp_path)
     with patch("httpx.get", return_value=_resp(FF_JSON)):
-        assert cal.refresh() == 5
-        assert cal.refresh() == 5          # upsert 冪等
+        assert fetch_and_apply(cal) == 5
+        assert fetch_and_apply(cal) == 5          # upsert 冪等
     rows = cal.upcoming(hours=24)
     # 境界は両端とも含む: ちょうど now と ちょうど now+24h
     # ts 昇順。GBP (42h 後) は圏外
@@ -204,7 +206,7 @@ def test_upcoming_boundaries_are_inclusive(tmp_path):
     """`<=` を `<` に変える改変を落とすための、境界そのものの検証。"""
     cal = _cal(tmp_path)
     with patch("httpx.get", return_value=_resp(FF_JSON)):
-        cal.refresh()
+        fetch_and_apply(cal)
     names = {r["name"] for r in cal.upcoming(hours=24)}
     assert "At Now" in names               # 下端 (now ちょうど)
     assert "At Plus 24h" in names          # 上端 (now+24h ちょうど)
@@ -217,7 +219,7 @@ def test_upcoming_normalizes_non_utc_clock(tmp_path):
     jst_now = NOW.astimezone(timezone(timedelta(hours=9)))
     cal = _cal(tmp_path, now=jst_now)
     with patch("httpx.get", return_value=_resp(FF_JSON)):
-        cal.refresh()
+        fetch_and_apply(cal)
     assert {r["name"] for r in cal.upcoming(hours=24)} == {
         "At Now", "CPI y/y", "SPPI y/y", "At Plus 24h"}
 
@@ -246,7 +248,7 @@ def test_refresh_partial_store_failure_returns_stored_count(tmp_path):
 
     with patch("httpx.get", return_value=_resp(FF_JSON)), \
          patch.object(econ_events, "upsert", flaky):
-        assert cal.refresh() == 2
+        assert fetch_and_apply(cal) == 2
     # 実際に 2 件 commit 済み (1 件目 CPI は 24h 圏内、2 件目 GBP は圏外)
     assert cal.conn.execute("SELECT COUNT(*) FROM econ_events").fetchone()[0] == 2
     assert [r["name"] for r in cal.upcoming(hours=24)] == ["CPI y/y"]
@@ -265,7 +267,7 @@ def test_refresh_all_dropped_is_recorded_as_failure(tmp_path):
     payload = [dict(e, date=e["date"][:19]) for e in FF_JSON]   # 全件 naive
     cal = _cal(tmp_path)
     with patch("httpx.get", return_value=_resp(payload)):
-        assert cal.refresh() == 0
+        assert fetch_and_apply(cal) == 0
     tail = "\n".join(cal.activity.tail(10))
     assert "\tNEWS\tecon_refresh_failed\tparse: ValueError:" in tail
     assert "\tNEWS\tecon_refreshed\t" not in tail
@@ -278,7 +280,7 @@ def test_refresh_success_summary_reports_dropped_count(tmp_path):
                 "forecast": "", "previous": ""}, *FF_JSON]
     cal = _cal(tmp_path)
     with patch("httpx.get", return_value=_resp(payload)):
-        assert cal.refresh() == 5
+        assert fetch_and_apply(cal) == 5
     assert "\tNEWS\tecon_refreshed\t5 events (1 dropped)\t" in \
         "\n".join(cal.activity.tail(10))
 
@@ -286,14 +288,14 @@ def test_refresh_success_summary_reports_dropped_count(tmp_path):
 def test_refresh_fail_soft(tmp_path):
     cal = _cal(tmp_path)
     with patch("httpx.get", side_effect=OSError("down")):
-        assert cal.refresh() == 0          # 例外を漏らさない
+        assert fetch_and_apply(cal) == 0          # 例外を漏らさない
 
 
 def test_refresh_failure_is_recorded_in_activity(tmp_path):
     """失敗が activity に残ること (Task 7 の「死んだフィードが永久に無音」対策)。"""
     cal = _cal(tmp_path)
     with patch("httpx.get", side_effect=OSError("down")):
-        cal.refresh()
+        fetch_and_apply(cal)
     tail = "\n".join(cal.activity.tail(10))
     assert "\tNEWS\tecon_refresh_failed\tfetch: OSError: down\t" in tail
 
@@ -301,7 +303,7 @@ def test_refresh_failure_is_recorded_in_activity(tmp_path):
 def test_refresh_success_is_recorded_in_activity(tmp_path):
     cal = _cal(tmp_path)
     with patch("httpx.get", return_value=_resp(FF_JSON)):
-        cal.refresh()
+        fetch_and_apply(cal)
     tail = "\n".join(cal.activity.tail(10))
     # summary フィールドに限定して照合する (行全体を対象にすると ISO
     # タイムスタンプの数字が偶然一致して、件数が何でも通ってしまう)
@@ -320,7 +322,7 @@ def test_refresh_genuinely_empty_week_is_success_not_failure(tmp_path):
     """
     cal = _cal(tmp_path)
     with patch("httpx.get", return_value=_resp([])):
-        assert cal.refresh() == 0
+        assert fetch_and_apply(cal) == 0
     tail = "\n".join(cal.activity.tail(10))
     assert "\tNEWS\tecon_refreshed\t0 events (0 dropped)\t" in tail
     assert "econ_refresh_failed" not in tail
@@ -351,7 +353,7 @@ def test_refresh_failure_does_not_leak_url(tmp_path, caplog):
     cal = _cal(tmp_path)
     with caplog.at_level(logging.WARNING, logger="agentic_fx.econ"), \
          patch("httpx.get", side_effect=err):
-        assert cal.refresh() == 0
+        assert fetch_and_apply(cal) == 0
     tail = "\n".join(cal.activity.tail(10))
     for text in (caplog.text, tail):
         assert "SECRET123" not in text
@@ -385,9 +387,10 @@ def test_429_retry_after_is_persisted_for_the_scheduler(tmp_path):
     from agentic_fx.store import fetch_attempts
     cal = _cal(tmp_path)
     fetch_attempts.record_attempt(cal.conn, fetch_attempts.ECON_KEY, NOW)
-    with patch("agentic_fx.datafeed.econ_calendar.httpx.get",
-               side_effect=_status_error(429, "7200")):
-        assert cal.refresh() == 0
+    from agentic_fx.datafeed.guarded_fetch import GuardedFetchError
+    from agentic_fx.core.background_fetch import FetchOutcome
+    error = GuardedFetchError("fetch_failed", "HTTP 429", retry_after=7200)
+    assert cal.apply(FetchOutcome(None, error, NOW, NOW, 0., 0.)) == 0
     anchor = fetch_attempts.due_anchor(
         cal.conn, fetch_attempts.ECON_KEY, now=NOW, interval=timedelta(hours=6))
     assert anchor is not None and anchor + timedelta(hours=6) == NOW + timedelta(hours=6)
@@ -401,5 +404,5 @@ def test_non_http_failure_records_no_retry_after(tmp_path):
     fetch_attempts.record_attempt(cal.conn, fetch_attempts.ECON_KEY, NOW)
     with patch("agentic_fx.datafeed.econ_calendar.httpx.get",
                side_effect=httpx.ConnectTimeout("t")):
-        cal.refresh()
+        fetch_and_apply(cal)
     assert fetch_attempts.load(cal.conn, fetch_attempts.ECON_KEY)[1] == timedelta(0)

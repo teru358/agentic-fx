@@ -112,8 +112,8 @@ def test_scheduler_requires_the_same_health_instance_as_the_executor(tmp_path):
     common = dict(conn=env.conn, executor=env.executor, settings=SETTINGS,
                   dd_policy=DDPolicy.RECORD_ONLY, state_store=env.state,
                   activity=env.sched.activity, bars_fn=lambda p: None,
-                  on_trade_mission=lambda: None, on_news_cycle=lambda: None,
-                  on_econ_cycle=lambda: None)
+                  on_trade_mission=lambda: None, on_news_cycle=None,
+                  on_econ_cycle=None)
     same = Scheduler(fill_quotes=CONFIGURED_SPREAD_ONLY, paper_dd_health=env.health, **common)
     assert same.paper_dd_health is env.health
     with pytest.raises(ValueError):
@@ -126,8 +126,8 @@ def test_scheduler_requires_the_same_health_instance_as_the_executor(tmp_path):
             conn=latch.conn, executor=latch.executor, settings=SETTINGS,
             dd_policy=DDPolicy.LATCH, state_store=latch.state,
             activity=latch.sched.activity, bars_fn=lambda p: None,
-            on_trade_mission=lambda: None, on_news_cycle=lambda: None,
-            fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=lambda: None,
+            on_trade_mission=lambda: None, on_news_cycle=None,
+            fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=None,
             paper_dd_health=PaperDDHealth(threading.RLock()))
 
 

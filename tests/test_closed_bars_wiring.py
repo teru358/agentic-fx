@@ -58,8 +58,8 @@ def _app(root: Path, now: datetime, bars: dict[str, Bar | None]):
         quote_fn=lambda pair: Quote(pair, 156.69, 156.71, now, "test", observed_spread=None),
         bars_fn=lambda pair: bars.get(pair))
     app.scheduler.on_improve_tick = None
-    app.scheduler.on_news_cycle = lambda: None
-    app.scheduler.on_econ_cycle = lambda: None
+    app.scheduler.on_news_cycle = None
+    app.scheduler.on_econ_cycle = None
     app.scheduler.on_signal_maintenance = None
     app.scheduler.on_cache_maintenance = None
     app.scheduler.bars_fn = lambda pair: bars.get(pair)
@@ -89,8 +89,8 @@ def test_forming_bar_never_reaches_readers_after_fetch_failure(tmp_path):
         app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=provider, clock=clock,
                         embedding_fn=FakeEmbedding())
         app.scheduler.on_improve_tick = None
-        app.scheduler.on_news_cycle = lambda: None
-        app.scheduler.on_econ_cycle = lambda: None
+        app.scheduler.on_news_cycle = None
+        app.scheduler.on_econ_cycle = None
         app.scheduler.on_signal_maintenance = None
         app.scheduler.on_cache_maintenance = None
         orders.insert(
@@ -161,8 +161,8 @@ def test_forming_bar_does_not_advance_exit_cursor_or_duplicate_stop_fill(tmp_pat
     app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), provider=provider, clock=clock,
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
-    app.scheduler.on_news_cycle = lambda: None
-    app.scheduler.on_econ_cycle = lambda: None
+    app.scheduler.on_news_cycle = None
+    app.scheduler.on_econ_cycle = None
     app.scheduler.on_signal_maintenance = None
     app.scheduler.on_cache_maintenance = None
     try:
@@ -253,7 +253,7 @@ def test_unavailable_closed_bar_is_reported_per_pair_and_after_restart(tmp_path)
             paper_dd_health=app.executor.paper_dd_health,
             bars_fn=app.scheduler.bars_fn,
             on_trade_mission=app.scheduler.on_trade_mission,
-            on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
+            on_news_cycle=None, on_econ_cycle=None,
             fill_quotes=app.scheduler.fill_quotes)
         with app.core_lock:
             app.scheduler.tick(now + timedelta(seconds=4))

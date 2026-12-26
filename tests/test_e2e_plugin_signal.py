@@ -55,7 +55,7 @@ from agentic_fx.tools import plugin_loader
 
 from tests.store.test_rag import FakeEmbedding
 from tests.core_conn_guard import watch_core_conn
-from tests.test_service_app import _no_real_network
+from tests.test_service_app import _no_real_network, _sync_econ
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SMA_CROSS_DIR = _REPO_ROOT / "docs" / "examples" / "plugins" / "sma_cross"
@@ -210,6 +210,7 @@ def test_approved_strategy_signal_starts_dedicated_mission(tmp_path):
                           200.0, 10.0)}
 
     app = _build_app(tmp_path, runner=fake, bars=bars)
+    _sync_econ(app)
     # 起動直後の data state は最初の開場中の観測が済むまで待つ。その観測を済ませてから試す
     app.outage.observe(app.clock.now(), EMPTY_REPORT)
     app.scheduler.app_state_health.observe()

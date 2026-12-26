@@ -25,6 +25,7 @@ from agentic_fx import service as service_mod  # noqa: E402
 from agentic_fx.datafeed.econ_calendar import CalendarFetch  # noqa: E402
 from agentic_fx.runners.fake_runner import FakeRunner  # noqa: E402
 from tests import inline_fetch  # noqa: E402
+from tests.fetch_helpers import SyncFetch  # noqa: E402
 from tests.store.test_rag import FakeEmbedding  # noqa: E402
 
 
@@ -56,7 +57,7 @@ def main() -> int:
                                           signal_max_id=0)
             print("HANGING", flush=True)
             threading.Event().wait()
-        app.scheduler.on_news_cycle = hang
+        app.scheduler.on_news_cycle = SyncFetch(hang)
         return app
 
     with patch("agentic_fx.datafeed.sources.yf_quote", _offline), \

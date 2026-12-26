@@ -328,7 +328,7 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         # は空で cron は due にならない)。呼ばれても受理しない。
         on_trade_mission=lambda reason, **_: SubmitResult.rejected(
             "shutdown", checked_at=0.0),
-        on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
+        on_news_cycle=None, on_econ_cycle=None,
         bar_freshness=dataset.width + timedelta(minutes=1),
         bars_from_fn=bars_from, bar_width=dataset.width, live_quote_close=False)
 

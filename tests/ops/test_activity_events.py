@@ -33,7 +33,7 @@ DYNAMIC = {
     ("core/scheduler.py", "_note_drawdown_fill_hold", "event"):
         ("drawdown_fill_hold", "drawdown_fill_resumed"),
     # hook の種類から作る
-    ("core/scheduler.py", "_run_data_hook", "f'{kind}_cycle_error'"):
+    ("core/scheduler.py", "_record_cycle_error", "f'{kind}_cycle_error'"):
         tuple(f"{kind}_cycle_error" for kind in _HOOKS),
     # 状態遷移が (名前, 文) の組で返す
     ("datafeed/outage.py", "observe", "event"): ("datafeed_stopped", "datafeed_recovered"),

@@ -12,7 +12,7 @@ from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import _scheduler_tick_once, build_app, run_init
 
 from tests.core_conn_guard import watch_core_conn
-from tests.test_service_app import _no_real_network
+from tests.test_service_app import _no_real_network, _sync_econ
 from tests.store.test_rag import FakeEmbedding
 
 WED = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
@@ -91,6 +91,7 @@ def test_phase1_full_cycle(tmp_path):
                     quote_fn=quote_fn, spec_fn=spec_fn,
                     embedding_fn=FakeEmbedding())
     app.scheduler.on_improve_tick = None
+    _sync_econ(app)
     # The scheduler reads the committed cache.  Feed the same fake source into
     # ingest, then use its prepare -> commit -> scheduler production route.
     app.ingest.fetch = lambda pair, interval, start, end, **_: [

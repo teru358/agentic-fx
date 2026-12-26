@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from tests.fetch_helpers import SyncFetch
+
 import json
 import threading
 import time
@@ -244,7 +246,7 @@ def test_the_notice_is_written_once_per_order_and_survives_a_restart(tmp_path):
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: env.bars.get(p), on_trade_mission=env._trade,
-        on_news_cycle=env._news, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=env._econ,
+        on_news_cycle=SyncFetch(env._news), fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=SyncFetch(env._econ),
         econ_window=env.sched.econ_window, pair_currencies=env.sched.pair_currencies)
     env.bars["USDJPY"] = _bar(WED + timedelta(minutes=3))
     fresh.tick(WED + timedelta(minutes=4))
@@ -560,7 +562,7 @@ def test_a_restart_does_not_repeat_the_same_trading_day(tmp_path):
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: None, on_trade_mission=env._trade,
-        on_news_cycle=env._news, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=env._econ)
+        on_news_cycle=SyncFetch(env._news), fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=SyncFetch(env._econ))
     again.register_daily_report(lambda close_at: calls.append(close_at))
     _run(env, again.tick(WED + timedelta(minutes=5)))
     assert again.join_daily_report(5)
@@ -670,7 +672,7 @@ def test_holiday_boundaries_do_not_fire_and_survive_a_restart(
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: None, on_trade_mission=env._trade,
-        on_news_cycle=env._news, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=env._econ)
+        on_news_cycle=SyncFetch(env._news), fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=SyncFetch(env._econ))
     again.register_daily_report(lambda close_at: calls.append(close_at))
     _run(env, again.tick(monday))
     assert again.join_daily_report(5)
@@ -764,7 +766,7 @@ def test_a_restart_before_the_marker_is_written_calls_the_day_again(tmp_path):
         conn=env.conn, executor=env.executor, settings=SETTINGS,
         state_store=env.state, activity=env.sched.activity,
         bars_fn=lambda p: None, on_trade_mission=env._trade,
-        on_news_cycle=env._news, fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=env._econ)
+        on_news_cycle=SyncFetch(env._news), fill_quotes=CONFIGURED_SPREAD_ONLY, on_econ_cycle=SyncFetch(env._econ))
     again.register_daily_report(lambda close_at: calls.append(close_at))
     _run(env, again.tick(WED + timedelta(minutes=5)))
     assert again.join_daily_report(5)

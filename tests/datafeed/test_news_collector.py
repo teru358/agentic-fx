@@ -22,7 +22,7 @@ def _env(tmp_path):
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     rag = Rag(tmp_path / "rag", embedding_function=FakeEmbedding())
-    col = NewsCollector(conn, rag, ActivityLog(tmp_path / "a.log"),
+    col = NewsCollector(lambda: connect(tmp_path / "t.db"), rag, ActivityLog(tmp_path / "a.log"),
                         FixedClock(NOW), timeout_sec=10)
     return conn, rag, col
 

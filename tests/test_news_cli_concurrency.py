@@ -35,13 +35,12 @@ def _activity_lines(root: Path) -> list[str]:
 
 def test_add_and_enable_succeed_while_a_collector_cycle_is_running(tmp_path, monkeypatch, capsys):
     root = make_root(tmp_path, sources=tuple((f"s{n}", "feed", f"{OK_URL}{n}", True) for n in range(6)))
-    collector_conn = connect(db_path(root))
-    collector = NewsCollector(collector_conn, FakeRag(), ActivityLog(root / "logs" / "collector.log"),
+    collector = NewsCollector(lambda: connect(db_path(root)), FakeRag(), ActivityLog(root / "logs" / "collector.log"),
                               MutableClock(), timeout_sec=10)
     started, release = threading.Event(), threading.Event()
     errors: list[BaseException] = []
 
-    def slow_fetch(_row, *, timeout_sec):
+    def slow_fetch(_row, **_kw):
         started.set()
         assert release.wait(WAIT)
         raise raised_status(500)
@@ -63,7 +62,6 @@ def test_add_and_enable_succeed_while_a_collector_cycle_is_running(tmp_path, mon
         enabled = run_news(capsys, patch, root, "enable", "s5")
         release.set()
         worker.join(WAIT)
-    collector_conn.close()
     assert not worker.is_alive() and not errors
     assert added[0] == disabled[0] == enabled[0] == 0
     names = [row[1] for row in dump_tables(root)["news_sources"]]
@@ -221,7 +219,7 @@ def test_cli_disable_then_enable_during_a_fetch_keeps_the_fresh_health_record(tm
     conn = connect(db_path(root))
     news_health.initialize_for_enable(conn, "src", NOW, nonce="first")
     conn.commit()
-    collector = NewsCollector(conn, FakeRag(), ActivityLog(root / "logs" / "collector.log"),
+    collector = NewsCollector(lambda: connect(db_path(root)), FakeRag(), ActivityLog(root / "logs" / "collector.log"),
                               MutableClock(), timeout_sec=10)
     reached, proceed = threading.Event(), threading.Event()
 

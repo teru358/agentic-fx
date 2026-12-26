@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
@@ -24,6 +24,7 @@ from agentic_fx.core import (
 from agentic_fx.core import display_time
 from agentic_fx.core.display_time import bar_label
 from agentic_fx.core.app_state_health import AppStateHealth
+from agentic_fx.core.background_fetch import FetchCycle, FetchOutcome
 from agentic_fx.core.contracts import (
     Bar, ConversionRate, Direction, Horizon, OrderStatus as S, Quote)
 from agentic_fx.datafeed.health import validate_quote, validate_rate_snapshot
@@ -139,9 +140,11 @@ class Scheduler:
                  activity: ActivityLog, dd_policy: DDPolicy,
                  bars_fn: Callable[[str], Bar | None],
                  on_trade_mission: Callable[..., SubmitResult],
-                 on_news_cycle: Callable[[], None],
-                 on_econ_cycle: Callable[[], None],
+                 on_news_cycle: FetchCycle | None,
+                 on_econ_cycle: FetchCycle | None,
                  fill_quotes: PrefetchedQuotes | ConfiguredSpreadOnly,
+                 on_econ_result: Callable[[FetchOutcome], object] | None = None,
+                 monotonic: Callable[[], float] = time.monotonic,
                  on_signal_maintenance: Callable[[datetime], None] | None = None,
                  on_cache_maintenance: Callable[[datetime], None] | None = None,
                  on_improve_tick: Callable[[datetime], None] | None = None,
@@ -197,14 +200,16 @@ class Scheduler:
         self.activity = activity
         self.bars_fn = bars_fn
         self.on_trade_mission = on_trade_mission
+        # on_news_cycle・on_econ_cycle は必須の引数。配線し忘れると予定表が空のまま気づけない
         self.on_news_cycle = on_news_cycle
-        # on_econ_cycle は **デフォルト値を与えない** (キーワード必須)。
-        # no-op のデフォルトを置くと「配線し忘れ」が無音で成立してしまい、
-        # まさに cross-plan 欠陥② (EconCalendar.refresh の呼び出し元がどこ
-        # にも無く econ_events が永久に空、例外も出ないのでエージェントが
-        # 「重要指標の前ではない」と誤認する) が再発する。必須にしておけば
-        # 未配線の呼び出し元は TypeError で列挙される。
         self.on_econ_cycle = on_econ_cycle
+        self.on_econ_result = on_econ_result
+        self._monotonic = monotonic
+        self._econ_wait_started: float | None = None
+        self._econ_observed_at: datetime | None = None
+        self._econ_clock_reversed = False
+        self._news_started: float | None = None
+        self._news_overdue_recorded = False
         # プラン 7 Task 8: signal 起動を追加する新設フック。既定 None =
         # 機能無効 (既存テスト互換) — on_signal_maintenance が None なら
         # 保守処理 (producer/reclaim) を一切呼ばず、signal_due_fn が None
@@ -336,8 +341,11 @@ class Scheduler:
     def tick(self, now: datetime) -> list[Callable[[], None]]:
         """1 tick 分の決定論的処理。scheduler の DB 書込み要求フラグは、tick が DB に
         書く範囲 (決定論ブロック、日次 report の記録、cron cursor の再試行、mission の
-        起動) だけ立てる。news / econ の取得 (network) と cache prune は外で走る
-        (遅延 callable の書込みは、呼び出し元の service がそれぞれ覆う)。
+        起動) だけ立てる。cache prune はその外で走る (遅延 callable の書込みは、
+        呼び出し元の service がそれぞれ覆う)。
+
+        news / econ の取得はこの中では走らない。予定の時刻に裏の取得を起こし、終わって
+        いれば結果を受け取るだけで、通信を待たない (経済指標の保存は受け取った tick が行う)。
 
         **戻り値 (検収 B2, 2026-08-22)**: `tick()` は core_lock 保持下で
         呼ばれる (`service._scheduler_tick_once`)。`on_improve_tick` は
@@ -398,7 +406,7 @@ class Scheduler:
             return pending
         self._cron_cursor_failure_logged_this_tick.clear()
         # 書込み要求フラグは DB に書く範囲だけ立てる。決定論ブロックの間は立て、
-        # ネットワーク hook (news / econ の取得) と cache prune の間は下ろす。
+        # cache prune の間は下ろす。
         hold = _FlagHold(self._writer_scope())
         hold.up()
         try:
@@ -581,7 +589,8 @@ class Scheduler:
                     hook = self.on_improve_tick
                     pending.append(lambda hook=hook, now=now: hook(now))
 
-        reason = None if self._stopping() else self._trade_mission_due(now)
+        reason = (None if self._stopping() or self._econ_fetch_waiting()
+                  else self._trade_mission_due(now))
         if reason is not None:
             # その tick で前進した pair だけの確定足を不変の snapshot にして渡す。
             # 次 tick で _due_cron_watermarks が上書きされても受理済み mission
@@ -606,40 +615,48 @@ class Scheduler:
         return self._stop_event is not None and self._stop_event.is_set()
 
     def _run_hooks(self, now: datetime) -> list[Callable[[], None]]:
-        """データ hooks (news/econ/signal maintenance) — tick の try/finally
-        から全ての return パスで呼ばれる (設計書 §3.2)。市場閉鎖時・
-        mark-to-market 失敗時・通常時のいずれでも hooks は毎 tick 走る
-        (「hooks が週末しか走らない」旧欠陥 = cross-plan 修正① の再発防止)。
-
-        news / econ / cache maintenance はここで実行する。signal maintenance
-        は core_lock の外で動かす必要があるため遅延 callable として返す。
-        tick が未捕捉例外で抜けるとその callable は呼び出し元へ渡らないので、
-        signal maintenance の実行は service 側 (`_scheduler_tick_once`) が
-        `run_signal_maintenance` で保証する。
-
-        **注記 (BaseException 経路について)**: `finally` は
-        `BaseException` (KeyboardInterrupt / SystemExit を含む) に対しても
-        実行されるため、システム停止処理 (SIGTERM 等) の最中に news の
-        HTTP 取得が走りうる。`_run_data_hook` は fail-open なので安全側だが、
-        この挙動を許容してよいかは 2 周目レビューに委ねる。
-        """
+        """取得の受け取りと開始、保守処理を毎 tick 行う。"""
         pending: list[Callable[[], None]] = []
         if self._stopping():
             return pending
-        self._load_fetch_anchors(now)
-        if self._last_news is None or now - self._last_news >= _NEWS_INTERVAL:
-            self._last_news = now
-            self._record_fetch_attempt(fetch_attempts.NEWS_KEY, now)
-            self._run_data_hook("news", self.on_news_cycle)
-            self._last_news = self._reload_anchor(
-                fetch_attempts.NEWS_KEY, now, _NEWS_INTERVAL)
-        if self._last_econ is None or now - self._last_econ >= self._econ_interval:
-            self._last_econ = now
-            self._record_fetch_attempt(fetch_attempts.ECON_KEY, now)
-            self._run_data_hook("econ", self.on_econ_cycle)
-            self._econ_interval = self._read_econ_interval(now)
-            self._last_econ = self._reload_anchor(
-                fetch_attempts.ECON_KEY, now, self._econ_interval)
+        with self._writer_scope():
+            if self._econ_observed_at is not None:
+                if now < self._econ_observed_at:
+                    self._econ_clock_reversed = True
+                self._econ_observed_at = now
+            self._load_fetch_anchors(now)
+            for kind, hook in (("news", self.on_news_cycle), ("econ", self.on_econ_cycle)):
+                if hook is not None:
+                    self._receive_fetch(kind, hook, now)
+        for kind, hook, key, interval in (
+                ("news", self.on_news_cycle, fetch_attempts.NEWS_KEY, _NEWS_INTERVAL),
+                ("econ", self.on_econ_cycle, fetch_attempts.ECON_KEY, self._econ_interval)):
+            if hook is None:
+                continue
+            if hook.running:
+                if kind == "news":
+                    self._note_news_overdue()
+                continue
+            last = getattr(self, f"_last_{kind}")
+            if last is not None and now < last:
+                with self._writer_scope():
+                    last = self._reload_anchor(key, now, interval)
+                setattr(self, f"_last_{kind}", last)
+            if last is None or now - last >= interval:
+                setattr(self, f"_last_{kind}", now)
+                with self._writer_scope():
+                    self._record_fetch_attempt(key, now)
+                if kind == "econ":
+                    self._econ_wait_started = self._monotonic()
+                    self._econ_observed_at = now
+                    self._econ_clock_reversed = False
+                else:
+                    self._news_started = self._monotonic()
+                    self._news_overdue_recorded = False
+                hook.start()
+                if not hook.running:
+                    with self._writer_scope():
+                        self._receive_fetch(kind, hook, now)
         # signal maintenance (producer 評価 = signal 生成) だけを outage
         # gate する。news/econ/cache maintenance は継続 (価格源不通と無関係)。
         if self.on_signal_maintenance is not None:
@@ -654,6 +671,46 @@ class Scheduler:
             self._run_data_hook(
                 "clock_observe", lambda: self.on_clock_observe(now))
         return pending
+
+    def _note_news_overdue(self) -> None:
+        """次の予定を過ぎても終わらない回を、1 回だけ記録する。"""
+        started = self._news_started
+        if (started is None or self._news_overdue_recorded
+                or self._monotonic() - started <= _NEWS_INTERVAL.total_seconds()):
+            return
+        self._news_overdue_recorded = True
+        self.activity.write(Category.SYSTEM, "news_cycle_overdue",
+                            "ニュースの収集が終わっていない。afx の再起動が要る")
+
+    def _econ_fetch_waiting(self) -> bool:
+        started = self._econ_wait_started
+        return started is not None and self._monotonic() - started < 120
+
+    def _receive_fetch(self, kind: str, hook: FetchCycle, now: datetime) -> None:
+        outcome = hook.take()
+        if outcome is None:
+            return
+        if kind == "econ" and self._econ_clock_reversed and outcome.error is None:
+            outcome = replace(outcome, error=ValueError("calendar clock reversed"))
+        try:
+            if kind == "econ" and self.on_econ_result is not None:
+                self._run_data_hook("econ", lambda: self.on_econ_result(outcome))
+            elif outcome.error is not None:
+                from agentic_fx.datafeed.econ_fetch import FetchCancelled
+
+                if not isinstance(outcome.error, FetchCancelled):
+                    self._record_cycle_error(kind, outcome.error)
+        finally:
+            if kind == "econ":
+                self._econ_wait_started = None
+                self._econ_observed_at = None
+                self._econ_interval = self._read_econ_interval(now)
+                key, interval = fetch_attempts.ECON_KEY, self._econ_interval
+            else:
+                key, interval = fetch_attempts.NEWS_KEY, _NEWS_INTERVAL
+            anchor = self._reload_anchor(
+                key, now, interval, fallback=getattr(self, f"_last_{kind}"))
+            setattr(self, f"_last_{kind}", anchor)
 
     # ---- 親 report の hook ------------------------------------------------
 
@@ -1135,7 +1192,8 @@ class Scheduler:
             return fetch_attempts.ECON_RETRY_INTERVAL
 
     def _reload_anchor(self, key: str, now: datetime,
-                       interval: timedelta) -> datetime:
+                       interval: timedelta, *,
+                       fallback: datetime | None = None) -> datetime:
         """取得フックが残した Retry-After を、次の取得時刻に反映する。"""
         try:
             anchor = fetch_attempts.due_anchor(
@@ -1143,8 +1201,8 @@ class Scheduler:
         except Exception as e:  # noqa: BLE001
             _log.warning("fetch anchor reload failed (%s): %s", key,
                          safe_error_text(e))
-            return now
-        return now if anchor is None else max(anchor, now)
+            return now if fallback is None else fallback
+        return (now if fallback is None else fallback) if anchor is None else anchor
 
     def run_signal_maintenance(self, now: datetime) -> None:
         """signal maintenance を fail-open で 1 回実行する。core_lock を握らずに
@@ -1156,44 +1214,29 @@ class Scheduler:
         self._run_data_hook("signal_maintenance", lambda: hook(now))
 
     def _run_data_hook(self, kind: str, fn: Callable[[], None]) -> bool:
-        """ニュース / econ の収集フックを fail-open で呼ぶ。
+        """hook を呼び、例外は記録して False を返す。
 
-        cross-plan 修正②: これらは tick の冒頭 = `_protect_held`
-        (SL/TP 監視 = 資金保護) より前に立つ。ニュース・経済指標は
-        「欠損で取引を止めるデータではない」(fail-open) 一方、資金保護は
-        絶対なので、収集経路の例外を tick に貫通させてはならない。
-
-        ただし **無音では握り潰さない** — 技術ログ (warning) と activity の
-        両方に残す。activity に出ないと恒常的な失敗が人の目に触れる経路が
-        無くなる。例外テキストは `safe_error_text` を通す (フックの実体は
-        外部 HTTP を叩くので、例外文字列に URL や API キーが載りうる)。
-
-        SYSTEM カテゴリなのは、フックが例外を漏らした時点で **フック自身の
-        fail-soft 契約が破れている** (= システム側の異常) から。ソース単位の
-        通常の取得失敗は NewsCollector / EconCalendar が NEWS カテゴリで
-        既に記録している。
+        ニュースや指標が欠けても取引は止めないので、例外を tick へ出さない。黙って
+        握ると恒常的な失敗に気づけないため、技術ログと activity の両方に残す。
+        源ごとの普通の取得失敗は各 hook が自分で記録し、ここに来るのは想定外の例外。
         """
         try:
             fn()
             self._progress()
             return True
-        except Exception as e:  # noqa: BLE001 — 資金保護を止めない (fail-open)
-            self._progress()
-            text = safe_error_text(e)
-            _log.warning("%s cycle failed: %s", kind, text)
-            # fix round 1 F5 (codex): activity.write 自体が故障 (ディスク
-            # I/O 障害等) すると、この二次例外がここを突き抜けて tick が
-            # 死ぬ — このフックは `_process_pending`/`_protect_held`
-            # (資金保護) より前に立つため、二重故障で約定処理・SL/TP 監視
-            # まで止まってしまう (except ハンドラが故障源を共有するパター
-            # ン)。activity.write 自体も保護し、失敗時は技術ログのみへ
-            # フォールバックする (無音にはしない)。
-            try:
-                self.activity.write(Category.SYSTEM, f"{kind}_cycle_error", text)
-            except Exception:  # noqa: BLE001 — 資金保護を止めない
-                _log.exception(
-                    "%s cycle failed and activity.write also failed", kind)
+        except Exception as error:
+            self._record_cycle_error(kind, error)
             return False
+
+    def _record_cycle_error(self, kind: str, error: BaseException) -> None:
+        # 例外の文に URL や鍵が載りうるので伏せる。記録の失敗も tick へ出さない
+        self._progress()
+        text = safe_error_text(error)
+        _log.warning("%s cycle failed: %s", kind, text)
+        try:
+            self.activity.write(Category.SYSTEM, f"{kind}_cycle_error", text)
+        except Exception:
+            _log.exception("%s cycle failed and activity.write also failed", kind)
 
     def _latest_bar_only(self, pair: str, start: datetime, now: datetime,
                          limit: int) -> list[Bar]:
