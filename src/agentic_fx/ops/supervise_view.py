@@ -9,7 +9,6 @@ import json
 import math
 import re
 import sqlite3
-import unicodedata
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from importlib import metadata
@@ -550,7 +549,7 @@ _FIGURE_RE = re.compile(r"\d[\d,]*\.\d+(?:\s*%)?|\d+\s*%|(?<![A-Za-z0-9_])\d+(?!
 
 def _without_figures(text: str) -> str:
     """成績の言い方は数え切れないので、語では選ばずに数そのものを伏せる。"""
-    return _FIGURE_RE.sub("***", unicodedata.normalize("NFKC", text))
+    return _FIGURE_RE.sub("***", text)
 
 
 def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:
