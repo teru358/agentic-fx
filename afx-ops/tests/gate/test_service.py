@@ -8,6 +8,7 @@ from afx_ops.api_client import Actor, Decision, DecisionJob, Reply
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, BotState
 from afx_ops.gate.types import Interaction, encode_custom_id
+from _readable import READABLE
 
 from ._fakes import FakeBotClient
 
@@ -114,7 +115,7 @@ def test_confirm_without_a_claim_on_the_primary_message_leaves_a_fresh_record_as
 
 
 def test_perform_rereads_detail_and_refuses_digest_or_terminal_state_without_deciding():
-    changed = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "b" * 64}, None))
+    changed = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "b" * 64}, None))
     service = _service(_record())
     service.client = changed
     service.handle(_interaction(encode_custom_id("claim", 7)), now=0)
@@ -123,7 +124,7 @@ def test_perform_rereads_detail_and_refuses_digest_or_terminal_state_without_dec
     assert service.perform(plan).text == "This confirmation is no longer valid."
     assert changed.decide_calls == []
     _assert_refreshed(service)
-    restricted = FakeBotClient(Reply(409, {"status": "pending", "payload_sha256": "a" * 64},
+    restricted = FakeBotClient(Reply(409, {"status": "pending", **READABLE, "payload_sha256": "a" * 64},
                                     "invalid_state"))
     service = _service(_record())
     service.client = restricted
@@ -136,7 +137,7 @@ def test_perform_rereads_detail_and_refuses_digest_or_terminal_state_without_dec
 
 
 def test_perform_accepts_the_daemon_detail_status_and_sends_approve():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     service = _service(_record(), client=client)
     service.handle(_interaction(encode_custom_id("approve", 7)), now=0)
     assert service.bind_confirm(7, 201)
@@ -238,7 +239,7 @@ def test_two_simultaneous_confirms_make_one_plan_and_one_persisted_in_flight_rec
 
 
 def test_perform_rechecks_current_allowlist_immediately_before_deciding():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     service = _service(_record(), client=client)
     service.handle(_interaction(encode_custom_id("approve", 7)), now=0)
     service.bind_confirm(7, 201)
@@ -251,7 +252,7 @@ def test_perform_rechecks_current_allowlist_immediately_before_deciding():
 
 
 def test_reconcile_keeps_a_running_job_and_finishes_a_done_job():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                            Decision(Reply(202, {}, None),
                                     DecisionJob("f" * 32, Actor(f"discord:{USER}"))))
     client.poll_reply = Reply(200, {"state": "running"}, None)
@@ -268,7 +269,7 @@ def test_reconcile_keeps_a_running_job_and_finishes_a_done_job():
 
 def test_perform_polls_queued_running_then_done_before_completing():
     client = FakeBotClient(
-        Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+        Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
         Decision(Reply(202, {}, None), DecisionJob("f" * 32, Actor(f"discord:{USER}"))),
     )
     client.poll_replies = [
@@ -286,7 +287,7 @@ def test_perform_polls_queued_running_then_done_before_completing():
 
 def test_poll_limit_leaves_a_running_job_in_flight_for_reconciliation():
     client = FakeBotClient(
-        Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+        Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
         Decision(Reply(202, {}, None), DecisionJob("f" * 32, Actor(f"discord:{USER}"))),
     )
     client.poll_replies = [Reply(200, {"state": "running"}, None)] * 3
@@ -314,7 +315,7 @@ def _confirming(service: GateService, approval_id: int = 7, *, custom="approve")
 
 
 def test_decision_post_loss_keeps_the_record_in_flight_and_never_reports_done():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                            decision=RuntimeError("lost"))
     service = _service(_record(), client=client)
     plan = _confirming(service)
@@ -336,7 +337,7 @@ def test_a_daemon_status_other_than_pending_before_the_decision_is_terminal_and_
 
 
 def test_a_plan_whose_record_is_no_longer_in_flight_makes_no_detail_call():
-    client = _CountingClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = _CountingClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     service = _service(_record(), client=client)
     plan = _confirming(service)
     service.state = service.state.replace_record(service.state.approvals[0].fresh())
@@ -345,7 +346,7 @@ def test_a_plan_whose_record_is_no_longer_in_flight_makes_no_detail_call():
 
 
 def test_a_plan_whose_digest_no_longer_matches_the_record_is_refused_before_the_detail_call():
-    client = _CountingClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = _CountingClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     service = _service(_record(), client=client)
     plan = _confirming(service)
     current = service.state.approvals[0]
@@ -355,7 +356,7 @@ def test_a_plan_whose_digest_no_longer_matches_the_record_is_refused_before_the_
 
 
 def test_reconcile_of_a_pending_in_flight_record_without_a_job_polls_nothing():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     service = _service(_record(), client=client)
     _confirming(service)
     assert service.state.approvals[0].job_id is None
@@ -385,7 +386,7 @@ class _Crash(BaseException):
 
 
 def test_the_job_id_is_persisted_before_the_first_poll_and_a_restart_resumes_polling():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                            decision=Decision(Reply(202, {"job_id": "c" * 32}, None),
                                              DecisionJob("c" * 32, Actor(f"discord:{USER}"))))
     client.poll = lambda job: (_ for _ in ()).throw(_Crash())
@@ -409,7 +410,7 @@ def test_the_job_id_is_persisted_before_the_first_poll_and_a_restart_resumes_pol
 
 def test_a_known_daemon_refusal_returns_the_record_to_fresh_with_a_fixed_text():
     for status, code in ((403, "forbidden"), (409, "stale_payload")):
-        client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+        client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                                decision=Decision(Reply(status, {"error": "free text"}, code), None))
         service = _service(_record(), client=client)
         plan = _confirming(service)
@@ -422,7 +423,7 @@ def test_a_known_daemon_refusal_returns_the_record_to_fresh_with_a_fixed_text():
 
 def test_a_server_error_or_rate_limit_decision_stays_in_flight_for_reconciliation():
     for status in (429, 500, 503):
-        client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+        client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                                decision=Decision(Reply(status, None, None), None))
         service = _service(_record(), client=client)
         plan = _confirming(service)
@@ -431,7 +432,7 @@ def test_a_server_error_or_rate_limit_decision_stays_in_flight_for_reconciliatio
 
 
 def test_every_gate_transition_goes_through_the_persist_hook_when_there_is_no_state_dir():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                            Decision(Reply(202, {}, None),
                                     DecisionJob("f" * 32, Actor(f"discord:{USER}"))))
     client.poll_reply = Reply(200, {"state": "running"}, None)
@@ -505,7 +506,7 @@ class _SequencedClient(FakeBotClient):
 
 
 def test_an_approved_status_after_the_decision_does_not_stop_the_job_poll():
-    pending = Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None)
+    pending = Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None)
     approved = Reply(200, {"status": "approved", "payload_sha256": "a" * 64}, None)
     client = _SequencedClient([pending, approved],
                               Decision(Reply(202, {}, None),
@@ -534,7 +535,7 @@ def test_an_in_flight_record_without_a_job_reads_the_approval_status():
              "The authoritative approval is no longer pending."),
             (Reply(404, None, "not_found"), "done",
              "The authoritative approval is no longer pending."),
-            (Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None), "fresh",
+            (Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None), "fresh",
              "The decision did not complete."),
             (Reply(503, None, None), "in_flight", "The authoritative result must be checked again."),
             (RuntimeError("lost"), "in_flight", "The authoritative result must be checked again.")):
@@ -574,7 +575,7 @@ def test_a_done_record_ignores_every_interaction():
 def test_a_failed_job_returns_the_record_to_fresh_for_another_decision(monkeypatch):
     from afx_ops.gate import service as gate_service
     monkeypatch.setattr(gate_service, "JOB_POLL_INTERVAL_SECONDS", 0)
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                            Decision(Reply(202, {}, None),
                                     DecisionJob("f" * 32, Actor(f"discord:{USER}"))))
     client.poll_reply = Reply(200, {"state": "failed"}, None)
@@ -676,7 +677,7 @@ def _lost_in_flight():
 
 
 def test_an_in_flight_record_without_a_job_and_a_pending_daemon_returns_to_fresh():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     service = _service(_lost_in_flight(), client=client)
     assert service.reconcile_in_flight(7).text == "The decision did not complete."
     _assert_refreshed(service)
@@ -685,7 +686,7 @@ def test_an_in_flight_record_without_a_job_and_a_pending_daemon_returns_to_fresh
 
 
 def test_an_in_flight_record_with_a_running_job_stays_in_flight():
-    client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     client.poll_reply = Reply(200, {"state": "running"}, None)
     service = _service(_in_flight_with_job(), client=client)
     assert service.reconcile_in_flight(7).text == "The decision is still in progress."
@@ -714,7 +715,7 @@ def test_a_transient_or_malformed_detail_before_the_decision_changes_nothing():
 
 def test_a_job_poll_404_ends_the_record_and_other_non_2xx_replies_leave_it_in_flight():
     for status in (500, 503, 429, 403, 400):
-        client = FakeBotClient(Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+        client = FakeBotClient(Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
         client.poll_reply = Reply(status, None, None)
         service = _service(_in_flight_with_job(), client=client)
         before = service.state

@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from _readable import READABLE
 from afx_ops.api_client import Decision, DecisionJob, Reply
 from afx_ops.gate import reconcile, state as gate_state
 from afx_ops.gate.render import (FINDINGS_HIDDEN_NOTE, findings_hidden, footer, primary_view,
@@ -101,7 +102,7 @@ def _detail(count, *, text="x" * 30, extra=()):
     pairs = [{"name": f"twin_{n}", "kind": "duplicate"} for n in range(count)]
     warnings = [{"code": "rejudge_finding", "text": f"{text}{n}"} for n in range(count)]
     return {"status": "pending", "rejudge_findings": pairs, "warnings": warnings + list(extra),
-            "change": {"name": "cand", "kind": "indicator", "classification": "new"}}
+            **READABLE}
 
 
 def test_findings_that_all_fit_keep_the_approve_button():

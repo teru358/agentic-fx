@@ -69,7 +69,7 @@ def test_bot_client_direct_public_methods_are_exactly_the_supported_api():
         if not name.startswith("_") and inspect.isfunction(member))
     assert methods == frozenset({
         "events", "approvals", "approval", "improve_run", "approve", "reject", "retry", "poll",
-        "cancel"})
+        "cancel", "supervise_request", "decide_request"})
 
 
 def test_bot_approval_passes_an_explicit_timeout_without_changing_the_default(tmp_path, monkeypatch):

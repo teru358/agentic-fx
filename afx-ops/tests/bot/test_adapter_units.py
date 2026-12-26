@@ -16,6 +16,7 @@ from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, BotState, load, observe_high
 from afx_ops.gate.types import GateResult
 from afx_ops.gate.types import EventPlan
+from _readable import READABLE
 
 SETTINGS = BotSettings(guild_id=12345678901234567, channel_id=12345678901234568,
                        mention_role_id=None, mention_user_ids=())
@@ -97,7 +98,7 @@ def test_a_restart_or_interaction_reconciles_every_in_flight_record_through_the_
 
 def test_an_event_naming_a_still_pending_approval_leaves_its_record_active(tmp_path):
     gate = _Gate(BotState.empty().with_record(_record()))
-    client = _Client(detail=Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+    client = _Client(detail=Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     adapter = _adapter(gate, client, dir_fd=fd)
     try:
@@ -394,7 +395,7 @@ def test_an_empty_events_page_still_records_the_high_watermark_and_a_rollback_st
 
 
 def test_the_posted_approval_shows_the_change_summary_the_adapter_fetched():
-    reply = Reply(200, {"status": "pending", "payload_sha256": "a" * 64,
+    reply = Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64,
                         "change": {"name": "sma_cross", "kind": "strategy",
                                    "classification": "new", "params": {"items": []},
                                    "performance": {"in_sample": [], "holdout": []},
@@ -432,7 +433,7 @@ def test_a_rewound_watermark_or_cursor_in_a_commit_is_a_fixed_reason(tmp_path):
 
 class _JobDoneClient(_Client):
     def __init__(self) -> None:
-        super().__init__(detail=Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None))
+        super().__init__(detail=Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None))
 
     def poll(self, job) -> Reply:
         return Reply(200, {"state": "done"}, None)
@@ -600,7 +601,7 @@ def test_approve_then_cancel_three_times_leaves_no_confirm_route(tmp_path):
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     gate = GateService(BotState.empty().with_record(_record()), guild_id=SETTINGS.guild_id,
                        channel_id=SETTINGS.channel_id, allowlist_user_ids=(USER,))
-    adapter = _live_adapter(gate, _Client(Reply(200, {"status": "pending"}, None)), fd)
+    adapter = _live_adapter(gate, _Client(Reply(200, {"status": "pending", **READABLE}, None)), fd)
     adapter._now = lambda: 0
     followups = _Followups()
 
@@ -630,7 +631,7 @@ def test_approve_then_cancel_three_times_leaves_no_confirm_route(tmp_path):
 
 class _QuietClient(_Client):
     def __init__(self) -> None:
-        super().__init__(detail=Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None),
+        super().__init__(detail=Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None),
                          events=Reply(200, {"events": [], "high_watermark": 0}, None))
 
     def approvals(self, *, limit: int) -> Reply:

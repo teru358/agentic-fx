@@ -22,6 +22,7 @@ from afx_ops.bot.progress import ProgressTracker
 from afx_ops.gate.render import footer
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, BotState, initialize_event_cursor, load, save
+from _readable import READABLE
 
 GUILD = 12345678901234567
 CHANNEL = 12345678901234568
@@ -165,7 +166,7 @@ class Client:
 
     def approval(self, approval_id, *, timeout=None):
         self.calls.append("approval")
-        return Reply(200, {"status": "pending", "payload_sha256": DIGEST}, None)
+        return Reply(200, {"status": "pending", **READABLE, "payload_sha256": DIGEST}, None)
 
     def approvals(self, *, limit):
         self.calls.append("approvals")
