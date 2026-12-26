@@ -1,9 +1,16 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 68 件。完了分は closed/。
+未完了: 67 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (5)
+
+### 不具合 (2)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [stop-consumes-retry-counts](open/stop-consumes-retry-counts.md) | 低 | 2026-12-25 | daemon の停止で打ち切った判断と振り返りが再試行の回数を使う |
+| [environment-read-failure-blamed-on-candidate](open/environment-read-failure-blamed-on-candidate.md) | 低 | 2026-12-26 | 候補の読取りに環境の都合で失敗すると候補の変更と扱う所が残る |
 
 ### 機能 (1)
 
@@ -40,9 +47,9 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (62)
+## 設計待ち (59)
 
-### 不具合 (26)
+### 不具合 (23)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -53,7 +60,6 @@
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | 凍結: データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | 凍結: runner.trade の backend の検証文言が受け付け方と食い違う |
-| [activity-log-grows-without-rotation](open/activity-log-grows-without-rotation.md) | 低 | 2026-10-04 | activity ログが無期限に伸びる |
 | [seccomp-chmod-eperm-breaks-codex-rollout](open/seccomp-chmod-eperm-breaks-codex-rollout.md) | 低 | 2026-10-11 | 凍結: seccomp の chmod/fchmod EPERM で codex の rollout 書込みが失敗する |
 | [first-start-check-times-out-on-model-download](open/first-start-check-times-out-on-model-download.md) | 低 | 2026-10-17 | 凍結: 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる |
 | [ops-probe-child-env-drops-xdg-config-home](open/ops-probe-child-env-drops-xdg-config-home.md) | 低 | 2026-10-24 | 凍結: afx ops の probe 子 process に XDG_CONFIG_HOME が渡らない |
@@ -66,8 +72,6 @@
 | [init-migration-only-shows-step9-text](open/init-migration-only-shows-step9-text.md) | 低 | 2026-12-07 | 凍結: 移行だけの afx init で使わない段 9 の案内文が先に出る |
 | [old-afx-unit-restarts-on-exit-78](open/old-afx-unit-restarts-on-exit-78.md) | 低 | 2026-12-07 | 凍結: 古い生成の afx unit は終了コード 78 でも再起動を繰り返す |
 | [init-on-broken-state-leaves-setup-marker](open/init-on-broken-state-leaves-setup-marker.md) | 低 | 2026-12-12 | 凍結: 壊れた状態ファイルで afx init を打つと起動できなくなる |
-| [stop-consumes-retry-counts](open/stop-consumes-retry-counts.md) | 低 | 2026-12-25 | daemon の停止で打ち切った判断と振り返りが再試行の回数を使う |
-| [environment-read-failure-blamed-on-candidate](open/environment-read-failure-blamed-on-candidate.md) | 低 | 2026-12-26 | 候補の読取りに環境の都合で失敗すると候補の変更と扱う所が残る |
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [graceful-stop-waits-mission](open/graceful-stop-waits-mission.md) | 低 |  | graceful stop が走行中 improve mission の timeout (最大 60 分) を待つ … |

@@ -13,7 +13,7 @@
 | 3 | 済み (2026-12-24) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
-| 8 | 進行中 | 横断の確認と、長く動かすための不具合 | `activity-log-grows-without-rotation` `stop-consumes-retry-counts` `environment-read-failure-blamed-on-candidate` `tick-quote-fetch-holds-core-lock` |
+| 8 | 進行中 | 横断の確認と、長く動かすための不具合 | `stop-consumes-retry-counts` `environment-read-failure-blamed-on-candidate` `tick-quote-fetch-holds-core-lock` |
 | 7 | 未着手 | 段 C: 設定の反映 | `rd-x-config-reload` `graceful-stop-waits-mission` |
 | 7b | 未着手 | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude・opencode)。隔離の再確認の仕組みは順 7 と共通 | `improve-runner-choice` |
 | 6 | 中断中。順 7b の後に再開 (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b12-auto-recovery-of-routine-failures` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` |
@@ -42,3 +42,4 @@
 | 2026-12-26 | 順 8 に `environment-read-failure-blamed-on-candidate` を足した | 試験の隔離のレビューで見つかった。起きるのは機械の障害のときだけで、安全側に倒れるので後にする |
 | 2026-12-26 | 順 8 の横断の確認 (cross-cutting-invariant-review) を完了として外した | 見つかった 5 件を直した |
 | 2026-12-26 | 順 8 → 7 → 7b (改善のモデル選択、順 6 から独立) → 6 の残り、の順に変えた。番号は参照が切れないよう変えない | 利用者の決定。モデル選択は claude と opencode も含めるので、隔離の再確認を作る順 7 の後にする |
+| 2026-12-26 | 順 8 から活動記録の切り替え (activity-log-grows-without-rotation) を外した | 実測で増え方が小さく、利用者が見送りを了承した |

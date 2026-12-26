@@ -1,7 +1,7 @@
 ---
 id: stop-consumes-retry-counts
 title: daemon の停止で打ち切った判断と振り返りが再試行の回数を使う
-status: 設計待ち
+status: 実装中
 priority: 低
 kind: 不具合
 opened: 2026-12-25
@@ -10,7 +10,7 @@ related: []
 ---
 # [stop-consumes-retry-counts] daemon の停止で打ち切った判断と振り返りが再試行の回数を使う
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: []
 ## 経緯
 
 - 2026-12-25: 起票。
+- 2026-12-26: 状態: 実装中 — 設計 2026-12-26-stop-counts-and-env-read-design.md 3 節。利用者が了承
