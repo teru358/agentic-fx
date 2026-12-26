@@ -63,7 +63,9 @@ def _open_direct(env, intent=None):
 
 
 def _open_from_snapshot(env, intent=None):
+    from dataclasses import replace
     intent = intent or _market_intent()
+    intent = replace(intent, ref_price=env.executor.quote_fn(intent.pair).ask)
     mid = missions.start(env.conn, "trade", "local", "m", env.base)
     iid = intents_store.insert(env.conn, mid, intent_payload(intent), env.base,
                                action=intent.action.value)

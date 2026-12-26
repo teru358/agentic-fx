@@ -101,7 +101,7 @@ def _open_intent(pair="USDJPY", origin=Origin.SCHEDULER, **over) -> TradeIntent:
          "expires_in": None, "stop_loss": 148.00, "take_profit": 149.60,
          "reasoning": "t"}
     d.update(over)
-    return TradeIntent.from_llm_dict(d, origin=origin)
+    return TradeIntent.from_llm_dict(d, origin=origin, ref_price=QUOTE.ask)
 
 
 def _close_intent(order_id: int) -> TradeIntent:
@@ -1052,3 +1052,16 @@ def test_gather_open_snapshot_reports_untradable_intent_before_untradable_exposu
     with pytest.raises(NotTradableSymbol):
         ex.gather_open_snapshot(_open_intent(pair="JP225"),
                                 exposure_pairs=["JP225"])
+
+
+def test_market_without_reference_is_execution_rejection(tmp_path):
+    ex = _make_executor(tmp_path)
+    from dataclasses import replace
+    intent = replace(_open_intent(), ref_price=None)
+    iid = _insert_intent(ex.conn, _start_trade_mission(ex.conn), intent)
+    snapshot = ex.gather_open_snapshot(intent, exposure_pairs=[])
+    out = ex.open_from_snapshot(intent, iid, snapshot, max_snapshot_age_sec=999)
+    assert out["result"] == "rejected"
+    assert "reference" in out["reasons"][0]
+    row = ex.conn.execute("SELECT gate_result, reject_category FROM trade_intents WHERE id=?", (iid,)).fetchone()
+    assert tuple(row) == ("rejected", "execution")

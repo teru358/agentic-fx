@@ -229,10 +229,7 @@ class TradeIntent:
     stop_loss: float | None = None
     take_profit: float | None = None
     confidence: float | None = None
-    # レビュー修正 (codex 5): 判断時点の参照価格。LLM が出す値ではなく、
-    # システムが Mission 開始時の quote から供給する (from_llm_dict は d から
-    # 読まずキーワード引数で受け取る)。market intent のスリッページ判定に使う
-    # (risk_gate.evaluate)。None ならスリッページ検証はスキップされる。
+    # 成行の滑り検査には Mission 開始時の気配を使う。
     ref_price: float | None = None
 
     @classmethod
@@ -277,6 +274,8 @@ class TradeIntent:
             if not m:
                 raise IntentParseError(f"expires_in must look like '4h', got {raw!r}")
             expires_in_h = float(m.group(1))
+            if expires_in_h <= 0:
+                raise IntentParseError("expires_in must be positive")
         else:
             if d.get("limit_price") is not None or d.get("expires_in") is not None:
                 raise IntentParseError("market must not carry limit fields")

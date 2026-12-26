@@ -839,3 +839,15 @@ def test_open_is_not_placed_when_state_lock_is_unavailable(tmp_path, monkeypatch
     assert orders.list_by_status(conn, "open") == []
     assert orders.list_by_status(conn, "pending_fill") == []
     assert orders.list_by_status(conn, "protection_pending") == []
+
+
+def test_zero_expiry_is_persisted_when_gate_accepts(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from agentic_fx.core import executor as executor_module
+    from agentic_fx.core.risk_gate import evaluate
+    conn, ex, _, mid = _setup(tmp_path)
+    def accept_zero(intent, ctx, risk):
+        return evaluate(replace(intent, expires_in_h=1.0), ctx, risk)
+    monkeypatch.setattr(executor_module, "evaluate", accept_zero)
+    out = ex.handle_intent(replace(_open_intent(), expires_in_h=0.0), mid)
+    assert orders.get(conn, out["order_id"])["expires_at"] == NOW.isoformat()

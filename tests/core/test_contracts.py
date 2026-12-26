@@ -375,3 +375,8 @@ def test_strategy_decision_accepts_positive_finite_prices():
     assert d.stop_loss == 147.0
     assert d.limit_price == 148.0
     assert d.take_profit == 150.0
+
+
+def test_limit_zero_expiry_rejected():
+    with pytest.raises(IntentParseError):
+        TradeIntent.from_llm_dict(_open_dict(expires_in="0h"), origin=Origin.SCHEDULER)

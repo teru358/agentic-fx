@@ -794,7 +794,7 @@ class Executor:
             requested_price=result.entry_price,
             stop_loss=intent.stop_loss, take_profit=intent.take_profit,
             expires_at=(now + timedelta(hours=intent.expires_in_h)).isoformat()
-            if intent.expires_in_h else None,
+            if intent.expires_in_h is not None else None,
             entry_quote_rate=ctx.quote_to_account.value)
         row = orders.get(self.conn, oid)
         rejected = self._reject_if_data_not_ready(iid, order_id=oid, now=now)
@@ -955,6 +955,14 @@ class Executor:
         rejected = self._reject_if_dd_record_unhealthy(iid)
         if rejected is not None:
             return rejected
+        if intent.entry_type.value == "market" and intent.ref_price is None:
+            reasons = ["market reference price unavailable"]
+            intents_store.set_gate_result(self.conn, iid, accepted=False,
+                                          reject_reason=reasons[0],
+                                          reject_category="execution")
+            self.activity.write(Category.TRADE, "gate_rejected", reasons[0],
+                                ref_id=str(iid))
+            return {"result": "rejected", "order_id": None, "reasons": reasons}
         stale_reason = snapshot_age_exceeded(snapshot, now, max_snapshot_age_sec)
         if stale_reason is not None:
             reasons = [stale_reason]

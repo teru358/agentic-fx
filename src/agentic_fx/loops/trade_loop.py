@@ -18,13 +18,14 @@ from pathlib import Path
 from time import monotonic
 from collections.abc import Mapping
 from datetime import datetime
+from dataclasses import replace
 
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import Settings
 from agentic_fx.core import market_hours, time_cutover
 from agentic_fx.core.contracts import (
-    Action, Clock, IntentParseError, Origin, OrderStatus as S, TradeIntent,
+    Action, Clock, Direction, EntryType, IntentParseError, Origin, OrderStatus as S, TradeIntent,
 )
 from agentic_fx.core.executor import (EXPOSURE_NOT_TRADABLE_REASON, Executor,
                                       ExposureNotTradableSymbol, NotTradableSymbol,
@@ -224,6 +225,8 @@ class TradeLoop:
                 mission = self._build_mission(prompt)
 
             # ---- run (core_lock 非保持) ----
+            reference_quotes = {pair: self._quote_for_spread(pair)
+                                for pair in self.settings.pairs}
             self.watch.begin(mid, "trade", mission.timeout_sec)
             try:
                 try:
@@ -270,6 +273,8 @@ class TradeLoop:
                                     str(e) + self._market_tool_calls_suffix(result),
                                     ref_id=str(mid))
                 return None
+
+            intent = self._with_reference_price(intent, reference_quotes.get(intent.pair))
 
             open_snapshot = None
             close_snapshot = None
@@ -487,7 +492,9 @@ class TradeLoop:
                     timeout_sec=self.settings.llama_swap.timeout_sec)
 
             parsed = None
+            reference_quote = None
             if not pre_filtered:
+                reference_quote = self._quote_for_spread(claimed["pair"])
                 self.watch.begin(mid, "trade", mission.timeout_sec)
                 try:
                     run_result = self.runner.run(mission)
@@ -531,6 +538,7 @@ class TradeLoop:
                 raise ValueError("claimed signal is not executable_v1")
             executable = {**payload, "action": "open", "origin": Origin.SCHEDULER.value}
             intent = TradeIntent.from_llm_dict(executable, origin=Origin.SCHEDULER)
+            intent = self._with_reference_price(intent, reference_quote)
             if (intent.action is not Action.OPEN or intent.pair != claimed["pair"]
                     or intent.origin is not Origin.SCHEDULER):
                 raise ValueError("signal intent failed origin/loop validation")
@@ -727,6 +735,14 @@ class TradeLoop:
                                      MissionResult("failed", None, []))
             if terminal is not None and claimed is not None:
                 self._report_signal_terminal(int(claimed["id"]), terminal)
+
+    @staticmethod
+    def _with_reference_price(intent: TradeIntent, quote):
+        if (intent.action is Action.OPEN and intent.entry_type is EntryType.MARKET
+                and quote is not None):
+            price = quote.ask if intent.direction is Direction.LONG else quote.bid
+            return replace(intent, ref_price=price)
+        return intent
 
     def _quote_for_spread(self, pair: str):
         """shadow の spread 用の quote。取れなければ None (assumed になる)。"""

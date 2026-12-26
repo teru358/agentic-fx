@@ -201,11 +201,7 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
     if intent.entry_type is EntryType.MARKET:
         entry = ctx.quote.ask if intent.direction is Direction.LONG \
             else ctx.quote.bid
-        # レビュー修正 (codex 5): market は発注直前の最新 quote で再計算するが、
-        # 判断時点の参照価格 (ref_price) から乖離しすぎていれば失効させる
-        # (設計書 §5)。ref_price が None (Phase 1 で trade loop 未実装のうち)
-        # は検証しない — gate 評価と約定が同一処理内で同じ quote を使うため、
-        # 構造的にスリッページはゼロ。
+        # 同じ気配で判断と約定を行う経路では参照価格を省略する。
         if intent.ref_price is not None:
             slippage_pct = abs(entry - intent.ref_price) / intent.ref_price * 100
             if slippage_pct > risk.max_slippage_pct:
@@ -218,7 +214,7 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
             reasons.append(
                 f"limit deviation {abs(entry - mid) / mid * 100:.2f}% > "
                 f"{risk.limit_deviation_pct}%")
-        if intent.expires_in_h is None or \
+        if intent.expires_in_h is None or intent.expires_in_h <= 0 or \
                 intent.expires_in_h > risk.limit_expiry_max_h:
             reasons.append(f"expiry {intent.expires_in_h}h > "
                            f"{risk.limit_expiry_max_h}h")

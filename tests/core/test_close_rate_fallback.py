@@ -49,7 +49,7 @@ def test_the_snapshot_open_path_keeps_the_snapshot_rate(tmp_path):
     intent = TradeIntent.from_llm_dict(
         {"action": "open", "pair": "EURUSD", "direction": "long", "entry_type": "market",
          "horizon": "day", "stop_loss": 1.095, "take_profit": 1.11, "reasoning": "t"},
-        origin=Origin.SCHEDULER)
+        origin=Origin.SCHEDULER, ref_price=system.executor.quote_fn("EURUSD").ask)
     iid, _ = system.executor.record_and_validate_intent(intent, system.mission())
     snapshot = system.executor.gather_open_snapshot(intent, exposure_pairs=[])
     system.rates.usd = 160.0

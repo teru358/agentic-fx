@@ -421,3 +421,11 @@ def test_eurusd_rate_currency_mismatch_rejected():
     assert not r.accepted
     assert any("invalid context" in x for x in r.reasons)
     assert r.size is None
+
+
+@pytest.mark.parametrize("hours", [0.0, -1.0])
+def test_nonpositive_expiry_rejected_for_direct_intent(hours):
+    from dataclasses import replace
+    result = evaluate(replace(_intent(), expires_in_h=hours), _ctx(), RISK)
+    assert not result.accepted
+    assert any("expiry" in reason for reason in result.reasons)
