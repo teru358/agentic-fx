@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 65 件。完了分は closed/。
+未完了: 67 件。完了分は closed/。
 
 ## 実装中 (3)
 
@@ -40,16 +40,18 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (59)
+## 設計待ち (61)
 
-### 不具合 (23)
+### 不具合 (25)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [live-broker-order-state-preconditions](open/live-broker-order-state-preconditions.md) | 高 | 2026-12-26 | 凍結: 実発注へ進む前に、注文の照合と保護の順を直す |
+| [removed-pair-stops-position-protection](open/removed-pair-stops-position-protection.md) | 高 | 2026-12-27 | 建玉のある通貨を pairs から外すと保護が進まない |
 | [improve-new-candidate-metric-reference-set-freeze](open/improve-new-candidate-metric-reference-set-freeze.md) | 中 | 2026-10-22 | 方向性指標の「新規候補」の参照集合を観測開始時点で凍結する |
 | [reference-daily-session-completeness](open/reference-daily-session-completeness.md) | 中 | 2026-11-14 | 非24時間銘柄の1d参照を取引セッションに沿って確定する |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
+| [settings-accept-infinite-limits](open/settings-accept-infinite-limits.md) | 中 | 2026-12-27 | 設定の数の項目に無限大を書ける |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | 凍結: データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | 凍結: runner.trade の backend の検証文言が受け付け方と食い違う |
@@ -77,6 +79,7 @@
 | [backtest-history-snapshot-reproducibility](open/backtest-history-snapshot-reproducibility.md) | 高 | 2026-11-14 | 履歴が変わった後も同じ入力で backtest を再現できるようにする |
 | [backtest-dedup-cache](open/backtest-dedup-cache.md) | 中 | 2026-09-08 | 同一 (候補, config) の backtest 再実行で予算を消費しない (run6: 6 枠中 3 枠がビット… |
 | [improve-runner-choice](open/improve-runner-choice.md) | 中 | 2026-11-08 | 改善の実行ごとに backend とモデルを選べるようにする (codex・claude・opencode) |
+| [rd-x-config-reload](open/rd-x-config-reload.md) | 中 | 2026-12-06 | 設定の変更を確認つきで反映する |
 | [trade-decision-structured-reasons](open/trade-decision-structured-reasons.md) | 中 | 2026-12-26 | 取引判断の記録に否定条件・失敗の見込み・見送りの種類を足す |
 | [pine-script-to-plugin](open/pine-script-to-plugin.md) | 低 | 2026-09-12 | Pine script を plugin に変換する手段が無い |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
@@ -91,7 +94,6 @@
 | [cli-datetime-input-in-display-timezone](open/cli-datetime-input-in-display-timezone.md) | 低 | 2026-11-06 | 凍結: CLI の日時入力 (--from / --to) を表示 tz で解釈する |
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 凍結: 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 凍結: 価格チャートに指標・シグナル・建玉を重ねて見せる |
-| [rd-x-config-reload](open/rd-x-config-reload.md) | 低 | 2026-12-06 | 凍結: 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 
 ### 保守 (17)

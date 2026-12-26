@@ -1,8 +1,8 @@
 ---
 id: rd-x-config-reload
-title: 凍結: 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload)
+title: 設定の変更を確認つきで反映する
 status: 設計待ち
-priority: 低
+priority: 中
 kind: 機能
 opened: 2026-12-06
 closed: null
@@ -10,7 +10,7 @@ related: [settings-hot-reload-safe-keys, rd-b2-entry-settings-cleanup]
 ---
 # [rd-x-config-reload] 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload)
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 機能
+**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [settings-hot-reload-safe-keys, rd-b2-entry-settings-cleanup]
 
 - 2026-12-06: 起票。
 - 2026-12-24: 優先: 低、題名: 凍結: 許可した設定だけを daemon 再起動なしで再読込する (afx ctl config reload) — 凍結 (設計 2026-12-23-harness-operations-design.md): 設定変更は承認つきの再起動で足りる
+- 2026-12-27: 優先: 中、題名: 設定の変更を確認つきで反映する — 凍結を外した。設計は docs/superpowers/specs/2026-12-27-settings-restart-design.md。再起動での反映を先に作る
