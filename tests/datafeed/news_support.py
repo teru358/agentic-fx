@@ -102,7 +102,7 @@ def run_grid(monkeypatch, collector, clock: MutableClock, fetch, *, hours: float
     """Run a cycle every 30 minutes from the clock's start through `hours`; return fetch times."""
     end = clock.now() + timedelta(hours=hours)
     with monkeypatch.context() as patch:
-        patch.setattr(f"agentic_fx.datafeed.news_collector.{fetcher_attr}", fetch)
+        patch.setattr(f"agentic_fx.datafeed.fetchers.{fetcher_attr}", fetch)
         while clock.now() <= end:
             collector.collect()
             clock.advance(HALF_HOUR)

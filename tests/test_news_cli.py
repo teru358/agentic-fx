@@ -756,3 +756,19 @@ def test_list_uses_the_zone_of_the_settings_file_without_loading_settings(tmp_pa
     rc, out, _ = run_news(capsys, monkeypatch, root, "list")
     assert rc == 0
     assert out.splitlines()[1].endswith("2026-10-25 05:30 -04:00")
+
+
+def test_test_request_source_uses_guarded_fetch(tmp_path, monkeypatch, capsys):
+    from agentic_fx.datafeed import guarded_fetch
+    from agentic_fx.datafeed.fetchers import Article
+    root = make_root(tmp_path, sources=SOURCES)
+    conn = connect(db_path(root))
+    conn.execute("UPDATE news_sources SET added_by='request' WHERE name='src'")
+    conn.commit()
+    conn.close()
+    calls = []
+    monkeypatch.setattr(guarded_fetch, 'fetch_articles', lambda *args: calls.append(args) or [
+        Article(url='https://example.invalid/a', title='a', body='body', published=None, source_name='src')])
+    rc, out, err = run_news(capsys, monkeypatch, root, 'test', 'src')
+    assert (rc, out, err) == (0, '取得: 1 件 (うち本文・要約あり 1 件)\n', '')
+    assert calls == [('feed', OK_URL, 'src')]

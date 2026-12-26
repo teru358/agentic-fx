@@ -17,7 +17,7 @@ from typing import Callable
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.core.contracts import Clock
 from agentic_fx.core.display_time import news_source_skipped
-from agentic_fx.datafeed.fetchers import fetch_feed, fetch_web
+from agentic_fx.datafeed.news_fetch import fetch_source
 from agentic_fx.datafeed.news_probe import classify_failure
 from agentic_fx.store import fetch_attempts, news_health, news_sources
 from agentic_fx.store.rag import Rag
@@ -74,20 +74,14 @@ class NewsCollector:
                 self._report_skip(name, current, wait)
                 continue
             self._skip_reported.pop(name, None)
-            if src["fetcher"] == "feed":
-                fetch = fetch_feed
-            elif src["fetcher"] == "web":
-                fetch = fetch_web
-            else:
-                # news_sources.add / スキーマは fetcher の値を検証しない
-                # (CHECK 制約なし)。feed/web 以外を fetch_web に無言で
-                # フォールバックさせない (壊れた抽出結果が記事として RAG に
-                # 混入しうる)。要求は出さないので健康記録は更新しない。
+            if src["fetcher"] not in ("feed", "web"):
+                # スキーマは fetcher の値を検証しない。別の方法で無言に代えると、壊れた
+                # 抽出結果が記事として混ざる。要求は出さないので健康記録は更新しない。
                 self._record_failure(name, UNKNOWN_FETCHER_REASON)
                 continue
             self._remember_attempt(key, now)
             try:
-                articles = fetch(src["url"], src["name"], timeout_sec=self.timeout_sec)
+                articles = fetch_source(src, timeout_sec=self.timeout_sec)
                 self.progress()
             except Exception as e:  # noqa: BLE001 — 1 ソース障害で止めない
                 failure = classify_failure(e, now)

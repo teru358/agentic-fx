@@ -68,7 +68,7 @@ def test_enable_during_a_fetch_keeps_the_fresh_record(tmp_path, monkeypatch, cas
         return real_write(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         if stop == "before_write":
             patch.setattr(news_health, "write_if_unchanged", gated_write)
         errors = []
@@ -99,7 +99,7 @@ def test_enable_during_a_fetch_keeps_the_fresh_record(tmp_path, monkeypatch, cas
 def test_without_interference_the_fetch_result_is_written(tmp_path, monkeypatch):
     db, conn, source_id, collector = _setup(tmp_path)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed",
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed",
                       lambda *a, **k: (_ for _ in ()).throw(raised_status(500)))
         collector.collect()
     assert news_health.read(conn, "src").record.consecutive_failures == 1
@@ -120,7 +120,7 @@ def test_enable_from_another_process_during_a_fetch(tmp_path, monkeypatch):
         raise raised_status(500)
 
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         collector.collect()
     assert exit_codes == [0]
     record = news_health.read(conn, "src").record

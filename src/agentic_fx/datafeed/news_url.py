@@ -7,7 +7,7 @@ a source URL can carry a secret in its path or query.
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 MAX_URL_CHARS = 2048
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -73,3 +73,37 @@ def fold_url(url: str) -> str:
     """Return '<scheme>://<host>/…' (a non-default port is kept); no path or query."""
     p = urlsplit(normalize_url(url))
     return f"{p.scheme}://{p.netloc}/…"
+
+
+_SECRET_WORDS = frozenset({"auth", "authorization", "bearer", "credential", "credentials", "jwt",
+                           "pass", "pwd", "sig", "sid"})
+_SECRET_ENDINGS = ("key", "token", "secret", "password", "passwd", "signature")
+
+
+def _names_secret(name: str) -> bool:
+    """鍵を表す名前か。keyword・author・design のような語は鍵としない。"""
+    words = re.findall(r"[a-z]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower())
+    return any(word in _SECRET_WORDS or word.endswith(_SECRET_ENDINGS) for word in words)
+
+
+def _looks_random(value: str) -> bool:
+    """英字と数字の混ざった 20 文字以上の並びか。区切ると語と数に分かれる題名は除く。"""
+    if (len(value) < 20 or re.fullmatch(r"[A-Za-z0-9_\-=+.~]+", value) is None
+            or not re.search(r"[A-Za-z]", value) or not re.search(r"[0-9]", value)):
+        return False
+    return any(re.search(r"[A-Za-z]", part) and re.search(r"[0-9]", part) or len(part) >= 20
+               for part in re.split(r"[-_.]", value))
+
+
+def looks_secret(url: str) -> bool:
+    """鍵のように見える部分があるか。迷うものと読めないものは真 (端末で足せる)。"""
+    try:
+        parts = urlsplit(url)
+        if parts.username is not None or parts.password is not None or "#" in url:
+            return True
+        if any(_looks_random(unquote(part)) for part in parts.path.split("/")):
+            return True
+        return any(_names_secret(name) or _looks_random(value)
+                   for name, value in parse_qsl(parts.query, keep_blank_values=True))
+    except (ValueError, TypeError):
+        return True
