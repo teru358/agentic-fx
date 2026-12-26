@@ -15,7 +15,7 @@
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
 | 6 | 進行中 (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b12-auto-recovery-of-routine-failures` `improve-runner-choice` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` |
 | 7 | 未着手 | 段 C: 設定の反映 | `rd-x-config-reload` `graceful-stop-waits-mission` |
-| 8 | 未着手 | 横断の確認と、長く動かすための不具合 | `news-collection-holds-core-lock` `tick-quote-fetch-holds-core-lock` `cross-cutting-invariant-review` `activity-log-grows-without-rotation` `stop-consumes-retry-counts` |
+| 8 | 進行中 | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `cross-cutting-invariant-review` `activity-log-grows-without-rotation` `stop-consumes-retry-counts` |
 | 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` |
 | 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
