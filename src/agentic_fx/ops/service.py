@@ -2505,11 +2505,8 @@ class OpsService:
     def request_create(self, principal: Caller, idempotency_key: str, body: dict, *,
                        deadline: float | None = None) -> dict:
         _authorize(principal, "request_create")
-        # 形と秘密の検査は受理の前。監査には本文と理由そのものは残さない。
+        # 形と秘密の検査は受理の前。監査に残るのは本文の hash だけ。
         request = change_requests.parse(body, _has_secret)
-        recorded = {k: v for k, v in body.items() if k not in ("reason", "text")}
-        recorded.update({f"{k}_sha256": change_requests.sha(body[k])
-                         for k in ("reason", "text") if k in body})
 
         def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
             self._expire_requests(self._conn, self.events)
@@ -2522,7 +2519,7 @@ class OpsService:
             return {"created": reason is None, "reason": reason,
                     "request": None if row is None else change_requests.public(row)}
 
-        return self._mutate(principal, ENDPOINTS["request_create"], recorded, "request",
+        return self._mutate(principal, ENDPOINTS["request_create"], body, "request",
                             action, key=idempotency_key, deadline=deadline)
 
     def request_withdraw(self, principal: Caller, idempotency_key: str, request_id: int, *,
@@ -2717,10 +2714,8 @@ class OpsService:
                "reevaluate": "name"}.get(action_name if isinstance(action_name, str) else None)
         if key is None or set(body) != {"action", key}:
             raise invalid
-        recorded = dict(body)
         if action_name == "backlog_add":
             value = change_requests.written_text(body[key], _BACKLOG_IDEA_LIMIT, _has_secret)
-            recorded = {"action": action_name, "text_sha256": change_requests.sha(body[key])}
         elif action_name == "backlog_reject":
             value = change_requests.positive_id(body[key])
         else:
@@ -2731,7 +2726,7 @@ class OpsService:
                 return self._start_reevaluation(value)
             return self._apply_backlog_task(action_name, value)
 
-        return self._mutate(principal, ENDPOINTS["supervise_task"], recorded, "task", action,
+        return self._mutate(principal, ENDPOINTS["supervise_task"], body, "task", action,
                             key=idempotency_key, deadline=deadline)
 
     @staticmethod

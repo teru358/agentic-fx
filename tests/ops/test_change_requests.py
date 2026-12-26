@@ -305,6 +305,58 @@ def test_approving_a_stop_really_disables_the_strategy_once(env):
     assert len(env.deploy_ops_rows()) == 1
 
 
+def test_a_changed_target_is_invalidated_without_starting_the_stop(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+    _swap(env)
+
+    def never(*args, **kwargs):
+        raise AssertionError("stop must not start")
+
+    monkeypatch.setattr(deploy_disable, "disable_plugin", never)
+
+    assert env.decide(request_id)["result"] == {
+        "outcome": "target_changed", "status": "invalidated"}
+
+
+def test_orders_that_cannot_be_read_leave_only_rejection(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+
+    def broken(conn, name):
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(change_requests, "_order_effects", broken)
+    view = env.view(request_id)
+
+    assert view["unreadable"] == ["orders"] and view["choices"] == ["reject"]
+    assert env.decide(request_id, "approve", view["digest"])["result_code"] == "invalid_state"
+    assert env.row(request_id)["state"] == "waiting" and env.live()
+
+
+@pytest.mark.parametrize("phase,expected", [
+    ("done", ("done", "disabled")), ("foreign", ("failed", "foreign")),
+    ("needs_retry", ("failed", "needs_retry")), ("intent", ("unknown", "incomplete")),
+    (None, ("unknown", "no_record")),
+])
+def test_recovery_reads_the_result_from_the_operation_record(env, phase, expected):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+    with store.transaction(env.conn):
+        store.set_state(env.conn, request_id, store.RUNNING, env.wall())
+    if phase is not None:
+        _advance_generation(env)
+        env.conn.execute(
+            "UPDATE plugin_deploy_ops SET request_id=?, phase=?, fail_reason=?",
+            (request_id, phase, "syscall_failed" if phase == "needs_retry" else None))
+        env.conn.commit()
+
+    assert change_requests.recover(env.conn, env.wall()) == [request_id]
+
+    row = env.row(request_id)
+    assert (row["state"], row["outcome"]) == expected
+
+
 def _swap(env, name="alpha"):
     other = _version_with_kind(env.root, name, "1" * 64, kind="strategy", indicator="x")
     _approve(env.conn, name, other, now=env.wall())
@@ -680,34 +732,54 @@ def test_two_routes_answering_at_once_apply_it_once(env):
 
 
 @pytest.mark.parametrize("kind", ["policy", "stop"])
-def test_an_answer_that_lost_the_race_changes_nothing(env, monkeypatch, kind):
+@pytest.mark.parametrize("when", ["before_the_first_read", "after_the_first_read"])
+def test_an_answer_that_lost_the_race_changes_nothing(env, monkeypatch, kind, when):
     """受付の後に別の経路が決めた形。状態の遷移が 1 回だけを通す。"""
     env.strategy()
     request_id = (env.policy() if kind == "policy" else env.stop())["request"]["id"]
     real = store.get
     seen = {"count": 0}
 
-    def withdraw_after_the_first_read(conn, wanted):
-        row = real(conn, wanted)
-        if conn is env.service._decide_conn:
+    def withdraw():
+        other = env.env.connect()
+        with store.transaction(other):
+            store.set_state(other, wanted_id, store.WITHDRAWN, env.wall(),
+                            outcome="withdrawn")
+        other.close()
+
+    def withdrawing_get(conn, wanted):
+        first = conn is env.service._decide_conn and not seen["count"]
+        if first:
             seen["count"] += 1
-            if seen["count"] == 1:
-                other = env.env.connect()
-                with store.transaction(other):
-                    store.set_state(other, wanted, store.WITHDRAWN, env.wall(),
-                                    outcome="withdrawn")
-                other.close()
+            if when == "before_the_first_read":
+                withdraw()
+        row = real(conn, wanted)
+        if first and when == "after_the_first_read":
+            withdraw()
         return row
 
+    wanted_id = request_id
+
     digest = env.view(request_id)["digest"]
-    monkeypatch.setattr(store, "get", withdraw_after_the_first_read)
+    monkeypatch.setattr(store, "get", withdrawing_get)
 
     job = env.decide(request_id, "approve", digest)
 
-    assert job["state"] == "failed"
+    assert (job["state"], job["result_code"]) == ("failed", "already_decided")
     assert env.row(request_id)["state"] == "withdrawn"
     assert env.conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0] == 0
     assert env.live() and env.deploy_ops_rows() == []
+
+
+def test_a_second_answer_is_refused_while_the_first_waits_in_the_queue(env, monkeypatch):
+    request_id = env.policy()["request"]["id"]
+    digest = env.view(request_id)["digest"]
+    monkeypatch.setattr(env.service, "start_decision_worker", lambda: None)
+
+    env.service.request_decide(SUP, request_id, "approve", digest)
+
+    assert _code(lambda: env.service.request_decide(SUP, request_id, "reject", digest)) \
+        is ErrorCode.DECISION_IN_PROGRESS
 
 
 @pytest.mark.parametrize("state,allowed", [
