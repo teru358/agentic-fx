@@ -58,6 +58,7 @@ def _always_ready() -> str:
 _STRANDED = {S.SUBMITTING: S.SUBMIT_UNKNOWN, S.SUBMITTED: S.SUBMIT_UNKNOWN,
              S.CANCELLING: S.CANCEL_UNKNOWN}
 _NEWS_INTERVAL = timedelta(minutes=30)
+_FETCH_KEYS = {"news": fetch_attempts.NEWS_KEY, "econ": fetch_attempts.ECON_KEY}
 _BAR_FRESHNESS = timedelta(minutes=5)
 _ONE_MINUTE = timedelta(minutes=1)
 # 期限の足を待つ長さ。取得の周期 1 分 + 足幅 1 分 + 確定の猶予 30 秒に余裕を足した値
@@ -625,38 +626,9 @@ class Scheduler:
                     self._econ_clock_reversed = True
                 self._econ_observed_at = now
             self._load_fetch_anchors(now)
-            for kind, hook in (("news", self.on_news_cycle), ("econ", self.on_econ_cycle)):
-                if hook is not None:
-                    self._receive_fetch(kind, hook, now)
-        for kind, hook, key, interval in (
-                ("news", self.on_news_cycle, fetch_attempts.NEWS_KEY, _NEWS_INTERVAL),
-                ("econ", self.on_econ_cycle, fetch_attempts.ECON_KEY, self._econ_interval)):
-            if hook is None:
-                continue
-            if hook.running:
-                if kind == "news":
-                    self._note_news_overdue()
-                continue
-            last = getattr(self, f"_last_{kind}")
-            if last is not None and now < last:
-                with self._writer_scope():
-                    last = self._reload_anchor(key, now, interval)
-                setattr(self, f"_last_{kind}", last)
-            if last is None or now - last >= interval:
-                setattr(self, f"_last_{kind}", now)
-                with self._writer_scope():
-                    self._record_fetch_attempt(key, now)
-                if kind == "econ":
-                    self._econ_wait_started = self._monotonic()
-                    self._econ_observed_at = now
-                    self._econ_clock_reversed = False
-                else:
-                    self._news_started = self._monotonic()
-                    self._news_overdue_recorded = False
-                hook.start()
-                if not hook.running:
-                    with self._writer_scope():
-                        self._receive_fetch(kind, hook, now)
+        for kind, hook in (("news", self.on_news_cycle), ("econ", self.on_econ_cycle)):
+            if hook is not None:
+                self._advance_fetch(kind, hook, now)
         # signal maintenance (producer 評価 = signal 生成) だけを outage
         # gate する。news/econ/cache maintenance は継続 (価格源不通と無関係)。
         if self.on_signal_maintenance is not None:
@@ -671,6 +643,58 @@ class Scheduler:
             self._run_data_hook(
                 "clock_observe", lambda: self.on_clock_observe(now))
         return pending
+
+    def _advance_fetch(self, kind: str, hook: FetchCycle, now: datetime) -> None:
+        """終わった取得を受け取り、予定の時刻を過ぎていれば次を始める。"""
+        if hook.running:
+            if kind == "news":
+                self._note_news_overdue()
+            return
+        # 受け取るのは、終わったと確かめた後。先に見ると、その間に終わった結果を残したまま
+        # 次の試行を記録してしまう
+        with self._writer_scope():
+            self._receive_fetch(kind, hook, now)
+        key = _FETCH_KEYS[kind]
+        last = getattr(self, f"_last_{kind}")
+        if last is not None and now < last:
+            with self._writer_scope():
+                last = self._reload_anchor(key, now, self._fetch_interval(kind, now))
+            setattr(self, f"_last_{kind}", last)
+        if last is not None and now - last < self._fetch_interval(kind):
+            return
+        setattr(self, f"_last_{kind}", now)
+        with self._writer_scope():
+            self._record_fetch_attempt(key, now)
+        if kind == "econ":
+            self._econ_wait_started = self._monotonic()
+            self._econ_observed_at = now
+            self._econ_clock_reversed = False
+        else:
+            self._news_started = self._monotonic()
+            self._news_overdue_recorded = False
+        hook.start()
+        if not hook.running:
+            with self._writer_scope():
+                self._receive_fetch(kind, hook, now)
+
+    def _fetch_interval(self, kind: str, reload_at: datetime | None = None) -> timedelta:
+        """取得の間隔。経済指標は直前の結果で変わり、`reload_at` があれば DB から読み直す。"""
+        if kind == "news":
+            return _NEWS_INTERVAL
+        if reload_at is not None:
+            self._econ_interval = self._read_econ_interval(reload_at)
+        return self._econ_interval
+
+    def _restore_attempt(self, key: str, started: datetime | None, now: datetime) -> None:
+        """始めるときに書けなかった試行の時刻を、結果を記録する前に書き直す。"""
+        if started is None or started > now:
+            return
+        try:
+            loaded = fetch_attempts.load(self.conn, key)
+        except Exception:  # noqa: BLE001 — 読めない値は、次の予定を決める所が直す
+            return
+        if loaded is None or loaded[0] < started:
+            self._record_fetch_attempt(key, started)
 
     def _note_news_overdue(self) -> None:
         """次の予定を過ぎても終わらない回を、1 回だけ記録する。"""
@@ -692,6 +716,8 @@ class Scheduler:
             return
         if kind == "econ" and self._econ_clock_reversed and outcome.error is None:
             outcome = replace(outcome, error=ValueError("calendar clock reversed"))
+        key, started = _FETCH_KEYS[kind], getattr(self, f"_last_{kind}")
+        self._restore_attempt(key, started, now)
         try:
             if kind == "econ" and self.on_econ_result is not None:
                 self._run_data_hook("econ", lambda: self.on_econ_result(outcome))
@@ -704,13 +730,10 @@ class Scheduler:
             if kind == "econ":
                 self._econ_wait_started = None
                 self._econ_observed_at = None
-                self._econ_interval = self._read_econ_interval(now)
-                key, interval = fetch_attempts.ECON_KEY, self._econ_interval
-            else:
-                key, interval = fetch_attempts.NEWS_KEY, _NEWS_INTERVAL
             anchor = self._reload_anchor(
-                key, now, interval, fallback=getattr(self, f"_last_{kind}"))
-            setattr(self, f"_last_{kind}", anchor)
+                key, now, self._fetch_interval(kind, now), fallback=started)
+            # 試行の記録に失敗し続けても、始めた時刻より前からは数えない
+            setattr(self, f"_last_{kind}", anchor if started is None else max(anchor, started))
 
     # ---- 親 report の hook ------------------------------------------------
 

@@ -1,10 +1,12 @@
+import sqlite3
 from datetime import timedelta
 from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
 
-from agentic_fx.core.background_fetch import BackgroundFetch
+from agentic_fx.core.background_fetch import BackgroundFetch, FetchOutcome
+from agentic_fx.store import fetch_attempts
 from tests.core.test_scheduler import Env, WED
 from tests.core.test_scheduler_protection import World, T, M
 
@@ -305,3 +307,100 @@ def test_a_news_cycle_past_the_next_schedule_is_recorded_once(tmp_path):
     finally:
         release.set()
         fetch.join(1)
+
+
+class ScriptedFetch:
+    """終わる時点を test が決める取得。"""
+
+    def __init__(self):
+        self.starts, self.running, self.outcome = 0, False, None
+
+    def start(self):
+        if not self.running and self.outcome is None:
+            self.starts, self.running = self.starts + 1, True
+
+    def finish(self, *, error=None):
+        self.running, self.outcome = False, FetchOutcome(None, error, WED, WED, 0., 0.)
+
+    def take(self):
+        outcome, self.outcome = self.outcome, None
+        return outcome
+
+
+@pytest.mark.parametrize("kind,interval", [("news", 30), ("econ", 360)])
+def test_a_failed_attempt_write_does_not_shorten_the_interval(tmp_path, monkeypatch, kind, interval):
+    env = Env(tmp_path)
+    key = f"fetch_attempt.{kind}"
+    fetch_attempts.record_attempt(env.conn, key, WED - timedelta(days=1))
+    fetch = ScriptedFetch()
+    setattr(env.sched, f"on_{kind}_cycle", fetch)
+    real = fetch_attempts.record_attempt
+
+    def locked(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(fetch_attempts, "record_attempt", locked)
+    env.sched.tick(WED)
+    assert fetch.starts == 1
+    fetch.finish()
+    env.sched.tick(WED + timedelta(minutes=1))
+    env.sched.tick(WED + timedelta(minutes=2))
+    assert fetch.starts == 1
+    # 受け取るまでに書けるようになれば、始めた時刻が残る
+    env.sched._last_news = env.sched._last_econ = WED
+    fetch.outcome = FetchOutcome(None, None, WED, WED, 0., 0.)
+    monkeypatch.setattr(fetch_attempts, "record_attempt", real)
+    env.sched.tick(WED + timedelta(minutes=3))
+    assert fetch_attempts.load(env.conn, key)[0] == WED
+    env.sched.tick(WED + timedelta(minutes=interval) - timedelta(seconds=1))
+    assert fetch.starts == 1
+    env.sched.tick(WED + timedelta(minutes=interval))
+    assert fetch.starts == 2
+
+
+def test_a_fetch_that_ends_while_the_tick_looks_at_it_is_received_before_the_next_starts(tmp_path):
+    env = Env(tmp_path)
+
+    class EndsWhenAsked(ScriptedFetch):
+        """`running` を尋ねる直前に終わる。"""
+        ending = False
+
+        @property
+        def running(self):
+            if self.ending and self._running:
+                self.ending = False
+                self.finish()
+            return self._running
+
+        @running.setter
+        def running(self, value):
+            self._running = value
+
+    fetch = EndsWhenAsked()
+    env.sched.on_news_cycle = fetch
+    env.sched.tick(WED)
+    fetch.ending = True
+    at = WED + timedelta(minutes=31)
+    env.sched.tick(at)
+    # 記録した試行の数と、実際に始めた数が合う
+    assert fetch.starts == 2 and fetch.running
+    assert fetch_attempts.load(env.conn, fetch_attempts.NEWS_KEY)[0] == at
+
+
+def test_the_econ_interval_is_reread_when_the_clock_went_back(tmp_path):
+    env = Env(tmp_path)
+    fetch = ScriptedFetch()
+    env.sched.on_econ_cycle = fetch
+    env.sched.on_econ_result = lambda _outcome: fetch_attempts.record_outcome(
+        env.conn, fetch_attempts.ECON_KEY, WED, ok=True)
+    env.sched.tick(WED)
+    fetch.finish()
+    env.sched.tick(WED)
+    assert env.sched._econ_interval == timedelta(hours=12)
+    back = WED - timedelta(hours=1)
+    # 口座の記録は時計より前にあるので、時計の逆行の検査には掛からない
+    env.sched._advance_fetch("econ", fetch, back)
+    assert env.sched._last_econ == back
+    assert env.sched._econ_interval == timedelta(hours=6)
+    env.sched._advance_fetch("econ", fetch, back + timedelta(hours=6))
+    assert fetch.starts == 2
