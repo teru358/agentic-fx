@@ -24,7 +24,7 @@
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [wizard-codex-model-list-fetch-failed](open/wizard-codex-model-list-fetch-failed.md) | 低 | 2026-10-31 | 凍結: afx init: codex のモデル一覧取得に失敗する |
+| [wizard-codex-model-list-fetch-failed](open/wizard-codex-model-list-fetch-failed.md) | 中 | 2026-10-31 | codex のモデル一覧の取得に失敗する |
 
 ### 保守 (1)
 
