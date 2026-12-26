@@ -41,14 +41,18 @@ from afx_ops.gate.reconcile import MessageMetadata
 from afx_ops.api_client import ApiError
 from afx_ops.gate.improve_render import mission_id_of, validate_improve_run
 from afx_ops.gate.render import footer as gate_footer
-from afx_ops.gate.render import (FINDINGS_HIDDEN_NOTE, findings_hidden, footer_identity,
-                                 plugin_name_or_none, primary_view, render_approval,
+from afx_ops.gate.render import (FINDINGS_HIDDEN_NOTE, MATERIALS_HIDDEN_NOTE,
+                                 MATERIALS_HIDDEN_REEVALUATION_NOTE, findings_hidden,
+                                 footer_identity, plugin_name_or_none, primary_view,
                                  render_terminal, warning_lines)
-from afx_ops.gate.service import GateService
+from afx_ops.gate.request_card import (blocks, heading, read, render_card, request_terminal,
+                                       state_word, via_word)
+from afx_ops.gate.service import BUTTON_HIDDEN_NOTE, REQUEST_STILL_WAITING, GateService
 from afx_ops.gate.state import ApprovalRecord, StateError
 from afx_ops.warning_text import WARNINGS_NOT_FETCHED, unreadable as warnings_unreadable
 from afx_ops.notify.payload import PayloadError
-from afx_ops.gate.types import CustomIdError, GateResult, Interaction, SideEffect, decode_custom_id
+from afx_ops.gate.types import (CustomIdError, GateResult, Interaction, SideEffect,
+                                decode_custom_id, is_request)
 from afx_ops.bot.progress import ProgressTracker
 from afx_ops.bot.rest import (PERMANENT, REST_ERRORS, classify, is_message_gone,
                               is_message_local_rejection, is_shared_rejection)
@@ -81,6 +85,9 @@ IMPROVE_DETAIL_DEADLINE_SECONDS = 3.0
 # 投稿済みの改善通知 (ref, state) をこの process で覚える件数の上限 (古いものから捨てる)
 POSTED_IMPROVE_LIMIT = 512
 _TERMINAL = frozenset({"done"})
+_REQUEST_REF = re.compile(r"request:([1-9][0-9]{0,17})\Z")
+# 開いている依頼のカードを正本と照合する間隔。材料の件数は event なしで変わる
+REQUEST_CHECK_SECONDS = 30.0
 # event の ref は daemon の固定形。int() が受ける Unicode 数字や先頭 0 は承認 ID とみなさない
 _APPROVAL_REF = re.compile(r"approval:([1-9][0-9]{0,17})\Z")
 # 固定の応答。gate の文面が無い失敗 (処理できなかった) だけに使う
@@ -126,11 +133,15 @@ def _post_effect(record: ApprovalRecord, detail=None) -> SideEffect:
     detail は取得済みの approval detail の応答。文面の facts は renderer の allowlist を通る。
     """
     data = getattr(detail, "data", None) if getattr(detail, "status", None) == 200 else None
+    # 材料を読めないまま投稿するときは、ボタンを付けない
+    shown = record if data is not None else record.blocking(True, True)
+    if data is not None and is_request(record.approval_id):
+        shown = record.blocking(*blocks(record.approval_id, data))
     return SideEffect("repost", approval_id=record.approval_id,
-                      content=render_approval(record, data),
+                      content=render_card(record, data),
                       footer=gate_footer(record.approval_id, record.payload_sha256,
                                          _post_generation(record)),
-                      view=primary_view(record))
+                      view=primary_view(shown))
 
 
 def _post_generation(record: ApprovalRecord) -> int:
@@ -172,11 +183,24 @@ def _approval_id_of(event: dict) -> int | None:
     return int(matched.group(1)) if matched is not None else None
 
 
+def _request_key_of(event: dict) -> int | None:
+    ref = event.get("ref")
+    if event.get("code") != "request_state_changed" or type(ref) is not str:
+        return None
+    matched = _REQUEST_REF.fullmatch(ref)
+    return -int(matched.group(1)) if matched is not None else None
+
+
 def _plugin_name(reply: object) -> str | None:
     data = getattr(reply, "data", None)
     change = data.get("change") if type(data) is dict else None
     name = change.get("name") if type(change) is dict else None
     return plugin_name_or_none(name)
+
+
+def _open_statuses(key: int) -> frozenset[str]:
+    """カードを終端にしない正本の状態。依頼の実行中は、結果が出るまで残す。"""
+    return frozenset({"pending", "running"}) if is_request(key) else frozenset({"pending"})
 
 
 def _event_content(plan) -> str:
@@ -222,6 +246,8 @@ class BotAdapter:
         self._events_retry_at = 0.0
         # approval_id → 前の投稿を探すときに履歴を読めなかった回数と、次に読んでよい時刻
         self._search_retry: dict[int, tuple[int, float]] = {}
+        # 依頼のカードの鍵 → 次に正本と照合してよい時刻
+        self._request_due: dict[int, float] = {}
         # approval_id → 表示更新と出し直しを排他する lock (footer の世代と record の世代を揃える)
         self._display_locks: dict[int, asyncio.Lock] = {}
         self.failure: BotFailure | None = None
@@ -346,6 +372,7 @@ class BotAdapter:
         for effect in plan.effects:
             await self._apply_effect(effect)
         await self.sync_pending()
+        await self.sync_requests()
 
     async def _apply_effect(self, effect: SideEffect) -> None:
         record = self.gate.state.record(effect.approval_id)
@@ -391,13 +418,16 @@ class BotAdapter:
                 # 届いたかもしれないので送らない
                 return False
         if message_id is None:
-            detail = await self._run(self.client.approval, record.approval_id)
+            detail = await self._run(read, self.client, record.approval_id)
             self._observe(record.approval_id, detail)
             if await self._run(self._renew_record, record.approval_id, detail):
                 # 本文と footer の hash を揃えるため、付け替えた record で次の周回に出し直す
                 return False
-            content_current = (not current.content_pending
-                               or _detail_digest(detail) == current.payload_sha256)
+            # 材料が読めなくなっていれば、ボタンを外した record で出す
+            current = self.gate.state.record(record.approval_id)
+            content_current = (getattr(detail, "status", None) == 200
+                               and (not current.content_pending
+                                    or _detail_digest(detail) == current.payload_sha256))
             message = await self._send_approval(current, _post_effect(current, detail),
                                                 deadline=self._response_deadline)
             if message is None:
@@ -620,6 +650,8 @@ class BotAdapter:
         # gate は遷移ごとに persist 口で snapshot へ確定する
         result = self.gate.handle(request, now=int(self._now()))
         if result.decision is None:
+            if approval_id is not None and is_request(approval_id):
+                return self._with_request_check(request, approval_id, result)
             return self._with_base_warning(request, self._with_reject_warning(request, result))
         try:
             return self.gate.perform(result.decision)
@@ -627,6 +659,47 @@ class BotAdapter:
             # perform の事前 detail が受けた 429 / 503 も、その承認の次の問合せ時刻へ写す
             if result.decision.approval_id in self.gate.throttled:
                 self._absorb_throttle(result.decision.approval_id)
+
+    def _with_request_check(self, request: Interaction, key: int,
+                            result: GateResult) -> GateResult:
+        """依頼の確認を出す前に材料を読み直す。見せたカードと違えば確認を出さない。"""
+        action, _ = decode_custom_id(request.custom_id)
+        if action not in {"claim", "approve", "reject"} or result.confirm_view is None:
+            return result
+        record = self.gate.state.record(key)
+        reply = None
+        if self._poll_due(key):
+            try:
+                reply = read(self.client, key)
+            except Exception:  # noqa: BLE001 — 下で確認を出さない扱いにする
+                pass
+            else:
+                self._observe(key, reply)
+        status = _detail_status(reply)
+        refusal = None
+        if record is None or status is None:
+            refusal = "依頼の材料を確かめられないので、確認を出しません。少し待ってからもう一度押してください"
+        elif status == "not_found":
+            refusal = "この依頼は見つかりません"
+        elif status != "pending":
+            refusal = (f"先に別の経路で決まりました。{heading(key, reply.data)}: "
+                       f"{state_word(status)} (経路: {via_word(reply.data)})")
+            self._request_due.pop(key, None)
+        elif _detail_digest(reply) != record.payload_sha256:
+            refusal = REQUEST_STILL_WAITING["payload_changed"]
+        else:
+            approve_blocked, reject_blocked = blocks(key, reply.data)
+            if reject_blocked if action == "reject" else approve_blocked:
+                refusal = BUTTON_HIDDEN_NOTE
+        if refusal is None:
+            word = "却下" if action == "reject" else "承認して実行"
+            return GateResult(f"{heading(key, reply.data)} を{word}します。よければ Confirm を"
+                              "押してください", result.effects, result.confirm_view,
+                              result.decision)
+        self.gate.release_claim(key)
+        if status == "pending":
+            self._renew_record(key, reply)
+        return GateResult(refusal)
 
     def _with_base_warning(self, request: Interaction, result: GateResult) -> GateResult:
         """Approve / Retry の確認文に、承認の警告と土台の警告を添える。
@@ -655,6 +728,9 @@ class BotAdapter:
         if action != "reject" and findings_hidden(data):
             self.gate.release_claim(approval_id)
             return GateResult(FINDINGS_HIDDEN_NOTE.format(id=approval_id))
+        if action != "reject" and blocks(approval_id, data)[0]:
+            self.gate.release_claim(approval_id)
+            return GateResult(MATERIALS_HIDDEN_NOTE.format(id=approval_id))
         lines = warning_lines(data)
         line = base_text.warning_line(data.get("base_check"))
         if line is not None:
@@ -690,6 +766,9 @@ class BotAdapter:
             return result
         if not (200 <= status < 300 and reevaluation_text.is_reevaluation(data)):
             return unknown
+        if blocks(approval_id, data)[1]:
+            self.gate.release_claim(approval_id)
+            return GateResult(MATERIALS_HIDDEN_REEVALUATION_NOTE.format(id=approval_id))
         view = data.get("reevaluation") if type(data.get("reevaluation")) is dict else {}
         change = data.get("change") if type(data.get("change")) is dict else {}
         name = (reevaluation_text.safe_name(view.get("name"))
@@ -826,18 +905,18 @@ class BotAdapter:
         loop = asyncio.get_running_loop()
         until = loop.time() + self._response_deadline
         try:
-            detail = await self._run(lambda: self.client.approval(
-                record.approval_id, timeout=self._response_deadline))
+            detail = await self._run(lambda: read(
+                self.client, record.approval_id, timeout=self._response_deadline))
         except Exception:  # noqa: BLE001 — 取得の失敗は再試行に回す
             return "failed"
         self._observe(record.approval_id, detail)
-        if (_detail_status(detail) != "pending"
+        if (_detail_status(detail) not in _open_statuses(record.approval_id)
                 or _detail_digest(detail) != record.payload_sha256):
             return "failed"
         embed = discord.Embed().set_footer(text=gate_footer(
             record.approval_id, record.payload_sha256, record.display_generation))
         view = self._register(record)
-        return await self._edit(record.message_id, content=render_approval(record, detail.data),
+        return await self._edit(record.message_id, content=render_card(record, detail.data),
                                 embed=embed, view=view, deadline=until - loop.time())
 
     async def _terminal_content(self, record: ApprovalRecord) -> str | None:
@@ -851,13 +930,15 @@ class BotAdapter:
         if cached is not None:
             return cached
         try:
-            reply = await self._run(self.client.approval, record.approval_id)
+            reply = await self._run(read, self.client, record.approval_id)
         except Exception:  # noqa: BLE001 — 取得の失敗は再試行に回す
             return None
         status = getattr(reply, "status", None)
         if status == 200:
             try:
-                text = render_terminal(record, getattr(reply, "data", None))
+                data = getattr(reply, "data", None)
+                text = (request_terminal(record.approval_id, data)
+                        if is_request(record.approval_id) else render_terminal(record, data))
             except Exception:  # noqa: BLE001 — 文面を作れなくても View は外す
                 text = None
             text = text or gate_reconcile.NO_LONGER_ACTIVE
@@ -877,6 +958,7 @@ class BotAdapter:
     async def poll_once(self) -> None:
         await self.deliver_events()
         await self.sync_pending()
+        await self.sync_requests()
         # 一覧に載ったままの in_flight (決定の応答を失った等) も毎周回正本と照合する
         await self._run(self._reconcile_in_flight)
         await self._run(lambda: self.gate.expire_due(int(self._now())))
@@ -916,6 +998,8 @@ class BotAdapter:
             detail = None
             plugin_name = None
             approval_id = _approval_id_of(event)
+            request_key = _request_key_of(event)
+            owed = None
             try:
                 plan = await self._plan(event)
             except PayloadError:
@@ -934,9 +1018,15 @@ class BotAdapter:
             if plan is None:
                 # cursor 以下 (確定済み)
                 continue
+            if request_key is not None:
+                # 状態が変わった依頼のカードは、この周回の照合で直す
+                self._request_due.pop(request_key, None)
+                if event["fields"].get("state") == "waiting":
+                    owed = -request_key
             if isinstance(plan, SkipKnown):
                 # 設定で出さない既知の event は、投稿せずに cursor と high watermark を進める
-                await self._run(self._commit_skip, plan.event_id, max(high, plan.event_id))
+                await self._run(self._commit_skip, plan.event_id, max(high, plan.event_id),
+                                *(() if owed is None else (owed,)))
                 self.progress.delivery_committed(plan.event_id, delivered=False)
                 progressed = True
                 continue
@@ -982,7 +1072,8 @@ class BotAdapter:
                     return
             if improve_key is not None:
                 self._remember_improve(improve_key)
-            await self._run(self._commit_post, plan.event_id, max(high, plan.event_id))
+            await self._run(self._commit_post, plan.event_id, max(high, plan.event_id),
+                            *(() if owed is None else (owed,)))
             self.progress.delivery_committed(plan.event_id)
             progressed = True
             if approval_id is not None:
@@ -1061,19 +1152,19 @@ class BotAdapter:
         except StateError as exc:
             raise BotFailure(exc.reason) from None
 
-    def _commit_post(self, event_id: int, high: int) -> None:
+    def _commit_post(self, event_id: int, high: int, request_id: int | None = None) -> None:
         """投稿が成功した後にだけ cursor と high watermark を 1 回の置換で確定する。"""
         self._regression_guard(high)
         try:
-            self.gate.commit_event(event_id, high_watermark=high)
+            self.gate.commit_event(event_id, high_watermark=high, request_id=request_id)
         except StateError as exc:
             raise BotFailure(exc.reason) from None
 
-    def _commit_skip(self, event_id: int, high: int) -> None:
+    def _commit_skip(self, event_id: int, high: int, request_id: int | None = None) -> None:
         """配信しない既知の event の確定 (投稿の成功を待たない)。"""
         self._regression_guard(high)
         try:
-            self.gate.commit_skip(event_id, high_watermark=high)
+            self.gate.commit_skip(event_id, high_watermark=high, request_id=request_id)
         except StateError as exc:
             raise BotFailure(exc.reason) from None
 
@@ -1094,10 +1185,10 @@ class BotAdapter:
         if not self._poll_due(approval_id):
             return
         if detail is None:
-            detail = await self._run(self.client.approval, approval_id)
+            detail = await self._run(read, self.client, approval_id)
             self._observe(approval_id, detail)
         status = _detail_status(detail)
-        if status is None or status == "pending":
+        if status is None or status in _open_statuses(approval_id):
             return
         await self._run(self.gate.settle, approval_id)
         await self._sync_views()
@@ -1121,19 +1212,57 @@ class BotAdapter:
                 await self._renew(approval_id)
         if len(rows) < APPROVALS_LIMIT:
             for record in self.gate.state.approvals:
-                if record.state not in _TERMINAL and record.approval_id not in pending:
+                if (record.state not in _TERMINAL and record.approval_id not in pending
+                        and not is_request(record.approval_id)):
                     await self._settle(record.approval_id)
 
-    async def _renew(self, approval_id: int) -> None:
+    async def sync_requests(self) -> None:
+        """依頼のカード: まだ出していないものを投稿し、開いているものを正本と照合する。
+
+        bot は依頼を一覧できないので、相手は event で覚えた番号と、出したカードだけ。
+        """
+        for request_id in self.gate.state.requests_owed:
+            key = -request_id
+            if not self._request_check_due(key):
+                continue
+            if self.gate.state.record(key) is not None or await self._post_pending(key):
+                await self._run(self.gate.paid_request, request_id)
+                self._request_due.pop(key, None)
+        for record in self.gate.state.approvals:
+            key = record.approval_id
+            if (not is_request(key) or record.state not in {"fresh", "claimed"}
+                    or not self._poll_due(key) or not self._request_check_due(key)):
+                continue
+            detail = await self._run(read, self.client, key)
+            self._observe(key, detail)
+            status = _detail_status(detail)
+            if status is None:
+                continue
+            if status not in _open_statuses(key):
+                await self._settle(key, detail=detail)
+            elif (_detail_digest(detail), *blocks(key, detail.data)) != (
+                    record.payload_sha256, record.approve_blocked, record.reject_blocked):
+                await self._renew(key, detail=detail)
+
+    def _request_check_due(self, key: int) -> bool:
+        now = self._now()
+        if now < self._request_due.get(key, 0.0):
+            return False
+        self._request_due[key] = now + REQUEST_CHECK_SECONDS
+        return True
+
+    async def _renew(self, approval_id: int, *, detail=None) -> None:
         """出した後に内容が変わった承認のカードを、新しい内容と hash で出し直す。"""
         record = self.gate.state.record(approval_id)
         if record is None or record.state not in {"fresh", "claimed"}:
             return
         if not self._poll_due(approval_id):
             return
-        detail = await self._run(self.client.approval, approval_id)
-        self._observe(approval_id, detail)
-        if _detail_status(detail) != "pending" or _detail_digest(detail) is None:
+        if detail is None:
+            detail = await self._run(read, self.client, approval_id)
+            self._observe(approval_id, detail)
+        if (_detail_status(detail) not in _open_statuses(approval_id)
+                or _detail_digest(detail) is None):
             return
         # 回収と付け替えの間に、別の出し直しが始まらないようにする
         async with self._display_lock(approval_id):
@@ -1195,61 +1324,65 @@ class BotAdapter:
 
     def _renew_record(self, approval_id: int, detail) -> bool:
         digest = _detail_digest(detail)
-        if _detail_status(detail) != "pending" or digest is None:
+        record = self.gate.state.record(approval_id)
+        if (record is None or _detail_status(detail) not in _open_statuses(approval_id)
+                or digest is None):
             return False
+        approve_blocked, reject_blocked = blocks(approval_id, detail.data)
         try:
-            return self.gate.renew(approval_id, digest,
-                                   approve_blocked=findings_hidden(detail.data))
+            if digest == record.payload_sha256 and not is_request(approval_id):
+                self.gate.block(approval_id, approve_blocked=approve_blocked,
+                                reject_blocked=reject_blocked)
+                return False
+            return self.gate.renew(approval_id, digest, approve_blocked=approve_blocked,
+                                   reject_blocked=reject_blocked)
         except StateError as exc:
             raise BotFailure(exc.reason) from None
 
     def _search_due(self, approval_id: int) -> bool:
         return self._now() >= self._search_retry.get(approval_id, (0, 0.0))[1]
 
-    async def _post_pending(self, approval_id: int) -> None:
+    async def _post_pending(self, approval_id: int) -> bool:
+        """待ちのカードを投稿する。True はもう投稿するものが無いこと (投稿した・待ちでない)。"""
         if not (self._poll_due(approval_id) and self._search_due(approval_id)):
-            return
-        detail = await self._run(self.client.approval, approval_id)
+            return False
+        detail = await self._run(read, self.client, approval_id)
         self._observe(approval_id, detail)
         digest = _detail_digest(detail)
-        if _detail_status(detail) != "pending" or digest is None:
-            return
+        status = _detail_status(detail)
+        if status != "pending" or digest is None:
+            return status is not None and status != "pending"
         draft = ApprovalRecord(approval_id=approval_id, message_id=1,
                                guild_id=self.settings.guild_id,
                                channel_id=self.settings.channel_id, payload_sha256=digest,
-                               display_generation=0, state="fresh",
-                               approve_blocked=findings_hidden(detail.data))
+                               display_generation=0, state="fresh")
+        draft = draft.blocking(*blocks(approval_id, detail.data))
         searched, adopted = await self._search_history(draft, draft.display_generation, None)
         if not searched:
             # 同じ投稿が無いと分かるまで出さない。次の周回で読み直す
-            return
+            return False
         if adopted is None:
             message = await self._send_approval(draft, _post_effect(draft, detail))
             if message is None:
-                return
+                return False
             message_id = message.id
         else:
             message_id = adopted
 
-        record = await self._run(self._commit_new_record, approval_id, message_id, digest,
-                                 draft.approve_blocked)
-        if record is None:
-            return
-        if adopted is None:
-            self._register(record)
-        else:
-            await self._update_display(record)
+        record = await self._run(self._commit_new_record, draft, message_id)
+        if record is not None:
+            if adopted is None:
+                self._register(record)
+            else:
+                await self._update_display(record)
+        return True
 
-    def _commit_new_record(self, approval_id: int, message_id: int, digest: str,
-                           approve_blocked: bool) -> ApprovalRecord | None:
+    def _commit_new_record(self, draft: ApprovalRecord,
+                           message_id: int) -> ApprovalRecord | None:
         """投稿 (又は adopt) が済んだ後に、承認と投稿の対応を 1 回の置換で確定する。"""
-        if self.gate.state.record(approval_id) is not None:
+        if self.gate.state.record(draft.approval_id) is not None:
             return None
-        record = ApprovalRecord(approval_id=approval_id, message_id=message_id,
-                                guild_id=self.settings.guild_id,
-                                channel_id=self.settings.channel_id, payload_sha256=digest,
-                                display_generation=0, state="fresh",
-                                approve_blocked=approve_blocked)
+        record = draft.posted_as(message_id)
         self.gate.state = self.gate.state.with_record(record)
         self._save()
         return record

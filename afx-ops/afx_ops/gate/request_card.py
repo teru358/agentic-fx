@@ -1,0 +1,257 @@
+"""依頼のカードの本文、選べる答え、正本の読み取り。
+
+承認と依頼で違うのはここと決定の送り方だけで、投稿・編集・確認・再起動の突き合わせは
+承認のカードと同じものを使う。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from afx_ops.api_client import Reply
+from afx_ops.display_zone import zone_of
+
+from . import render
+from .state import ApprovalRecord
+from .types import is_request
+
+STATE_WORDS = {"waiting": "承認待ち", "running": "実行中", "done": "実行済み", "failed": "失敗",
+               "rejected": "却下", "withdrawn": "取下げ", "expired": "期限切れ",
+               "invalidated": "無効 (対象が変わった)", "unknown": "結果不明"}
+FINAL_STATES = frozenset(STATE_WORDS) - {"waiting", "running"}
+_ORIGINS = {"supervisor": "監理", "weekly": "週次の評価"}
+_VIAS = {"discord": "Discord", "mcp": "MCP"}
+_OUTCOMES = {"applied": "変更しました", "disabled": "配備を止めました", "rejected": "変更していません",
+             "target_changed": "対象が作成の後に変わりました",
+             "needs_retry": "取引は止まりましたが、配備の後始末が残っています",
+             "foreign": "配備の置き場が想定と違います", "incomplete": "停止の操作が完了していません",
+             "no_record": "停止の操作の記録がありません", "withdrawn": "依頼した側が取り下げました",
+             "error": "実行中に失敗しました", "expired": "返事が無いまま期限を過ぎました"}
+_EFFECTS = {
+    "stops_new_signals": "新しい signal を作りません",
+    "discards_pending_signals": "待ちの signal は捨てます",
+    "keeps_open_positions_with_sl_tp_and_expiry": "建玉は持ったまま、SL/TP と期限の保護を続けます",
+    "cancels_pending_limit_orders": "この戦略の未約定の指値を取り消します",
+    "starts_news_collection": "この源のニュース収集を始めます",
+    "stops_news_collection": "この源のニュース収集を止めます",
+    "changes_policy_of_every_mission": "全 mission に渡す取引方針が変わります",
+}
+_COUNTS = {"open_positions": "この戦略の建玉: {} 件",
+           "pending_limit_orders": "この戦略の未約定の指値: {} 件",
+           "orders_of_unknown_source": "出所の分からない注文: {} 件"}
+_UNREADABLE = {"target": "対象の今の状態", "orders": "注文"}
+_LABELS = {"reason": "理由", "policy_text": "方針の本文"}
+_POLICY_KINDS = frozenset({"policy_add", "policy_remove"})
+
+WRITTEN_MARK = "> 【書いた文】"
+_WRITTEN_LINE_CHARS = 80
+UNREADABLE_NOTE = "読めない項目があるため、承認のボタンを出していません。MCP の確認画面で確かめてください"
+LONG_NOTE = "長くて全部を見せられないため、承認のボタンを外しています。MCP の確認画面で確かめてください"
+_CONTINUED = "…(続きがあります)"
+
+
+def read(client, key: int, **options) -> Reply:
+    """正本の詳細。依頼は承認と同じ `status` / `payload_sha256` の形に写す。"""
+    if not is_request(key):
+        return client.approval(key, **options)
+    reply = client.supervise_request(-key, **options)
+    data = getattr(reply, "data", None)
+    if (getattr(reply, "status", None) == 200 and type(data) is dict
+            and data.get("id") == -key and type(data.get("state")) is str):
+        state = data["state"]
+        data = {**data, "status": "pending" if state == "waiting" else state,
+                "payload_sha256": data.get("digest")}
+        return Reply(200, data, reply.code, reply.retry_after)
+    if getattr(reply, "status", None) == 200:
+        data = None
+    return Reply(reply.status, data, reply.code, reply.retry_after)
+
+
+def heading(key: int, data: object) -> str:
+    kind = data.get("kind") if type(data) is dict else None
+    word = render.REQUEST_KIND_WORDS.get(kind) if type(kind) is str else None
+    return f"依頼 r{-key}" + (f" {word}" if word else "")
+
+
+def state_word(state: object) -> str:
+    return STATE_WORDS.get(state, "状態不明") if type(state) is str else "状態不明"
+
+
+def via_word(data: object) -> str:
+    via = data.get("decided_via") if type(data) is dict else None
+    return _VIAS.get(via, "その他") if type(via) is str else "その他"
+
+
+@dataclass(frozen=True)
+class _Lines:
+    lines: list[str]
+    complete: bool
+
+
+def _target(data: dict) -> _Lines:
+    kind, target = data.get("kind"), data.get("target")
+    before, after = data.get("before"), data.get("after")
+    bad = _Lines(["対象: 読めません"], False)
+    if type(target) is not dict or type(before) is not dict or type(after) is not dict:
+        return bad
+    if kind == "strategy_stop":
+        name, digest = target.get("name"), target.get("content_hash")
+        if render.plugin_name_or_none(name) is None or type(digest) is not str:
+            return bad
+        return _Lines([f"対象: 戦略 {render.escape_discord(name)} "
+                       f"(内容 {render.escape_discord(digest[:12])})",
+                       "変更: 配備中 → 停止"], True)
+    if kind in _POLICY_KINDS:
+        counts = (before.get("policies"), after.get("policies"))
+        if not all(type(count) is int for count in counts):
+            return bad
+        if kind == "policy_add":
+            first = "対象: 取引方針を 1 件追加"
+        elif type(target.get("policy_id")) is int:
+            first = f"対象: 取引方針 #{target['policy_id']} を削除"
+        else:
+            return bad
+        return _Lines([first, f"変更: 方針 {counts[0]} 件 → {counts[1]} 件"], True)
+    if kind == "news_source_set":
+        source, name, enabled = (target.get(k) for k in ("source_id", "name", "enabled"))
+        if (type(source) is not int or type(name) is not str or type(enabled) is not bool
+                or type(before.get("enabled")) is not bool):
+            return bad
+        words = {True: "有効", False: "無効"}
+        return _Lines([f"対象: ニュース源 #{source} {render.cut_escaped(name, 100)}",
+                       f"変更: {words[before['enabled']]} → {words[enabled]}"],
+                      len(render.escape_discord(name)) <= 100)
+    return bad
+
+
+def _fixed(title: str, values: object) -> _Lines:
+    """固定語の行。表に無い語は、そのまま出したうえで読めない扱いにする。"""
+    if type(values) is not list:
+        return _Lines([f"{title}: 読めません"], False)
+    lines, complete = [], True
+    for value in values:
+        word, _, count = value.partition("=") if type(value) is str else ("", "", "")
+        if type(value) is str and value in _EFFECTS:
+            lines.append("・" + _EFFECTS[value])
+        elif word in _COUNTS and count.isascii() and count.isdigit():
+            lines.append("・" + _COUNTS[word].format(int(count)))
+        else:
+            lines.append("・読めない行: " + render.cut_escaped(value, 80))
+            complete = False
+    return _Lines([f"{title}:", *lines] if lines else [], complete)
+
+
+def _marked(text: str) -> list[str]:
+    """書いた文を escape の単位を割らずに折り、どの行にも印を付ける。"""
+    lines: list[str] = []
+    current = ""
+    for unit in render._escape_units(text):
+        if current and len(current) + len(unit) > _WRITTEN_LINE_CHARS:
+            lines.append(WRITTEN_MARK + current)
+            current = ""
+        current += unit
+    lines.append(WRITTEN_MARK + current)
+    return lines
+
+
+def _written(data: dict) -> _Lines:
+    values = data.get("written")
+    if type(values) is not list:
+        return _Lines(["書いた文: 読めません"], False)
+    lines, labels, complete = [], set(), True
+    for item in values:
+        label = item.get("label") if type(item) is dict else None
+        text = item.get("text") if type(item) is dict else None
+        if type(label) is not str or label not in _LABELS or type(text) is not str:
+            lines.append("書いた文: 読めない項目があります")
+            complete = False
+            continue
+        labels.add(label)
+        lines += _marked(render.escape_discord(f"{_LABELS[label]}: {text}"))
+    needed = {"reason", "policy_text"} if data.get("kind") in _POLICY_KINDS else {"reason"}
+    return _Lines(["書いた文 (afx が確かめた内容ではありません):", *lines],
+                  complete and needed <= labels)
+
+
+@dataclass(frozen=True)
+class RequestCard:
+    text: str
+    approve: bool
+    reject: bool
+
+
+def request_card(key: int, data: object) -> RequestCard:
+    """本文と、出してよい答え。答えは daemon の `choices` を超えない。"""
+    if type(data) is not dict or data.get("id") != -key:
+        return RequestCard(f"{heading(key, None)}\n詳細を取得できません", False, False)
+    choices = data.get("choices")
+    choices = choices if type(choices) is list else []
+    origin = data.get("origin")
+    head = [heading(key, data)
+            + (f" (作成: {_ORIGINS[origin]})" if type(origin) is str and origin in _ORIGINS else "")]
+    if data.get("state") != "waiting":
+        head.append(f"状態: {state_word(data.get('state'))}")
+    target = _target(data)
+    effects = _fixed("影響", data.get("effects"))
+    warnings = _fixed("警告", data.get("warnings"))
+    unreadable = data.get("unreadable")
+    missing = []
+    if type(unreadable) is not list:
+        missing = ["読めない項目: 分かりません"]
+    elif unreadable:
+        missing = ["読めない項目: " + "、".join(
+            _UNREADABLE.get(one, "その他") if type(one) is str else "その他"
+            for one in unreadable)]
+    written = _written(data)
+    expires = render._moment(data.get("expires_at"), zone_of(data))
+    tail = [f"期限: {expires}" if expires is not None else "期限: 不明"]
+    complete = (target.complete and effects.complete and warnings.complete and written.complete
+                and not missing)
+    top = [*head, *target.lines, *effects.lines, *warnings.lines, *missing]
+    if not complete:
+        top.append(UNREADABLE_NOTE)
+    approve = "approve" in choices and complete
+    body = "\n".join([*top, *written.lines, *tail])
+    if len(body) > render.BODY_CHARS:
+        approve = False
+        fixed = [*top, LONG_NOTE, *tail, _CONTINUED]
+        room = render.BODY_CHARS - len("\n".join(fixed)) - 1
+        shown: list[str] = []
+        for line in written.lines:
+            if len(line) + 1 > room:
+                break
+            shown.append(line)
+            room -= len(line) + 1
+        body = "\n".join([*top, LONG_NOTE, *shown, _CONTINUED, *tail])[:render.BODY_CHARS]
+    return RequestCard(body, approve, "reject" in choices)
+
+
+def request_terminal(key: int, data: object) -> str | None:
+    """終わった依頼の投稿に残す文面。終わりの状態でなければ None。"""
+    if type(data) is not dict or type(data.get("state")) is not str \
+            or data["state"] not in FINAL_STATES:
+        return None
+    decided = render._moment(data.get("decided_at"), zone_of(data))
+    status = f"状態: {state_word(data['state'])}" + (f" ({decided})" if decided else "")
+    lines = [heading(key, data), status]
+    outcome = data.get("outcome")
+    if type(outcome) is str and outcome in _OUTCOMES:
+        lines.append("結果: " + _OUTCOMES[outcome])
+    if data.get("decided_via") is not None:
+        lines.append("決めた経路: " + via_word(data))
+    lines += _target(data).lines[:1]
+    return "\n".join(lines)[:render.BODY_CHARS]
+
+
+def blocks(key: int, data: object) -> tuple[bool, bool]:
+    """(承認を外すか, 却下を外すか)。"""
+    if is_request(key):
+        card = request_card(key, data)
+        return not card.approve, not card.reject
+    return render.approval_blocks(key, data)
+
+
+def render_card(record: ApprovalRecord, data: object | None) -> str:
+    if is_request(record.approval_id):
+        return request_card(record.approval_id, data).text
+    return render.render_approval(record, data)
+

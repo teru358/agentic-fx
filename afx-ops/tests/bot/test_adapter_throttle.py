@@ -10,6 +10,7 @@ from afx_ops.api_client import Reply, _parse_response, _reply
 from afx_ops.bot.adapter import BotAdapter, BotSettings
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, BotState
+from _readable import READABLE
 
 GUILD = 12345678901234567
 CHANNEL = 12345678901234568
@@ -110,7 +111,7 @@ class _DecisionClient:
 
     def approval(self, approval_id: int, *, timeout=None) -> Reply:
         self.detail_calls += 1
-        return Reply(200, {"status": "pending", "payload_sha256": "a" * 64}, None)
+        return Reply(200, {"status": "pending", **READABLE, "payload_sha256": "a" * 64}, None)
 
     def approve(self, actor, approval_id: int, *, payload_sha256: str):
         from afx_ops.api_client import Decision

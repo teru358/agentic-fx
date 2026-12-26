@@ -652,3 +652,46 @@ def test_bot_network_and_thread_syscalls_under_the_bot_profile(root, pki, daemon
     assert not [line for line in lines if re.match(r"(bind|listen|accept4?)\(", line)]
     denied = [line for line in lines if re.search(r"= -1 E(PERM|ACCES|AFNOSUPPORT)\b", line)]
     assert denied == []
+
+
+def _request_detail(choices) -> dict:
+    return {"id": 7, "kind": "policy_add", "state": "waiting", "origin": "supervisor",
+            "expires_at": "2026-12-27T00:00:00+00:00", "decided_via": None,
+            "digest": DIGEST_7, "target": {}, "before": {"policies": 1},
+            "after": {"policies": 2}, "effects": ["changes_policy_of_every_mission"],
+            "warnings": [], "unreadable": [], "choices": choices,
+            "written": [{"label": "reason", "text": "理由"},
+                        {"label": "policy_text", "text": "本文"}]}
+
+
+def _request_waiting() -> dict:
+    return {"id": 1, "ts": "2026-10-11T00:00:00+00:00", "code": "request_state_changed",
+            "ref": "request:7",
+            "fields": {"kind": "policy_add", "state": "waiting", "origin": "supervisor"}}
+
+
+def _request_card(fake):
+    return next((m for m in fake.messages.values()
+                 if m.embeds and m.embeds[0]["footer"]["text"].startswith("afx-request:7:")), None)
+
+
+@pytest.mark.parametrize("choices,labels", [(["approve", "reject"], ["Approve", "Reject"]),
+                                             ([], [])])
+def test_a_request_card_is_posted_and_decided_through_discord(
+        root, pki, daemon, discord_fake, dns, child_env, bots, choices, labels):
+    fake = discord_fake
+    daemon.set(requests={"7": _request_detail(choices)})
+    bot = _start_ready(bots, root, pki, fake, dns, child_env, daemon)
+    # 最初の応答で cursor を決めた後の event だけが配送される
+    wait_for(lambda: _snapshot(root)["event_cursor_initialized"])
+    daemon.set(events=[_request_waiting()])
+    message = wait_for(lambda: _request_card(fake))
+    assert sorted(_ids(message)) == labels and "依頼 r7" in message.content
+    if labels:
+        claim = _click(fake, message, "Approve", USER_A)
+        _click(fake, _confirm_message(fake, claim), "Confirm", USER_A)
+        wait_for(lambda: message.components == [] and "状態: 実行済み" in message.content)
+        posted = [r for r in daemon.requests() if r["method"] == "POST"]
+        assert [(r["path"], r["actor"]) for r in posted] == [
+            ("/v1/requests/7/decide", f"discord:{USER_A}")]
+    assert bot.stop().result["rc"] == 0

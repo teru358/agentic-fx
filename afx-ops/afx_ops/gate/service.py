@@ -14,10 +14,12 @@ from afx_ops.trade_events import NOTICE_KINDS, notice_kind
 
 from .improve_render import render_improve_finish, render_improve_start
 from .render import (FINDINGS_HIDDEN_NOTE, confirm_view, render_event, wants_ops_event)
+from .request_card import blocks, read, state_word, via_word
 from .trade_render import render_trade
 from .state import (ApprovalRecord, BotState, advance_event, initialize_event_cursor, load,
-                    observe_high, save)
-from .types import DecisionPlan, EventPlan, GateResult, Interaction, decode_custom_id
+                    observe_high, owe_request, paid_request, save)
+from .types import (DecisionPlan, EventPlan, GateResult, Interaction, decode_custom_id,
+                    is_request)
 
 # 改善通知の設定ごとに投稿する state
 IMPROVE_NOTICE_STATES = {
@@ -36,6 +38,18 @@ STILL_PENDING_TEXT = {
                           "見つかったため、配備していません。出し直すカードの警告を確かめてから、"
                           "もう一度決めてください。"),
 }
+BUTTON_HIDDEN_NOTE = "この操作のボタンは出していません。カードの内容を確かめてください"
+# 依頼が待ちのまま job や POST が失敗したときの、決定した人へ返す文
+REQUEST_STILL_WAITING = {
+    "payload_changed": "材料が変わったため実行していません。出し直すカードを確かめて、決め直してください",
+    "plugin_busy": "plugin が使用中のため実行していません。少し待ってから、もう一度決めてください",
+    "invalid_state": "今は実行できないため、待ちのままです。端末で対象の状態を確かめてください",
+    "unavailable": "daemon が今は実行できないため、待ちのままです。少し待ってから決めてください",
+    "forbidden": "決定が拒否されました。依頼は待ちのままです",
+}
+REQUEST_NOT_DONE = "決定は実行されていません。依頼は待ちのままです"
+REQUEST_UNKNOWN = "結果不明です。カードの更新か `afx ctl events` で確かめてください"
+REQUEST_RUNNING = "この依頼は実行中です。結果はカードと通知に出ます"
 _LOCKS: dict[tuple[int, int], threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 
@@ -156,16 +170,24 @@ class GateService:
                                 approval_id=approval_id)
         return EventPlan(event_id, rendered.content, rendered.mentions)
 
-    def commit_event(self, event_id: int, *, high_watermark: int) -> None:
+    def commit_event(self, event_id: int, *, high_watermark: int,
+                     request_id: int | None = None) -> None:
         with self._lock:
-            self._update_state(advance_event(self._read_state(), event_id,
-                                             high_watermark=high_watermark))
+            state = advance_event(self._read_state(), event_id, high_watermark=high_watermark)
+            if request_id is not None:
+                state = owe_request(state, request_id)
+            self._update_state(state)
 
-    def commit_skip(self, event_id: int, *, high_watermark: int) -> None:
+    def commit_skip(self, event_id: int, *, high_watermark: int,
+                    request_id: int | None = None) -> None:
         """配信しない既知の event を確定する (cursor と high watermark を同じ 1 回の保存で進める)。"""
+        self.commit_event(event_id, high_watermark=high_watermark, request_id=request_id)
+
+    def paid_request(self, request_id: int) -> None:
         with self._lock:
-            self._update_state(advance_event(self._read_state(), event_id,
-                                             high_watermark=high_watermark))
+            state = self._read_state()
+            if request_id in state.requests_owed:
+                self._update_state(paid_request(state, request_id))
 
     def initialize_event_cursor(self, high_watermark: int) -> None:
         """cursor と flag を同じ 1 回の保存で確定する。"""
@@ -219,6 +241,8 @@ class GateService:
             if expired is not None:
                 return expired
             actor = _actor(interaction.user_id)
+            if is_request(approval_id) and custom_action == "retry":
+                return GateResult("This control is invalid.")
             if record.state == "in_flight":
                 # 決定は daemon に届いている。job ID を終端まで保つため、どの操作でも record を変えない
                 same = (custom_action not in {"confirm", "cancel"}
@@ -261,7 +285,10 @@ class GateService:
                 # 投稿がまだ古い内容なので、見た内容への決定にならない
                 return GateResult("This confirmation is no longer valid.")
             if record.approve_blocked and action != "reject":
-                return GateResult(FINDINGS_HIDDEN_NOTE.format(id=record.approval_id))
+                return GateResult(BUTTON_HIDDEN_NOTE if is_request(approval_id)
+                                  else FINDINGS_HIDDEN_NOTE.format(id=record.approval_id))
+            if record.reject_blocked and action == "reject":
+                return GateResult(BUTTON_HIDDEN_NOTE)
             claimed = replace(record, state="claimed", actor=actor, action=action,
                               nonce=self._nonce_factory(), expiry=now + CLAIM_SECONDS,
                               confirm_message_id=None, nonce_used=False, job_id=None)
@@ -276,20 +303,41 @@ class GateService:
             if record is not None and record.state == "claimed" and record.confirm_message_id is None:
                 self._replace(state, record.fresh())
 
-    def renew(self, approval_id: int, payload_sha256: str, *, approve_blocked: bool) -> bool:
-        """内容の hash が変わった承認の record を付け替える。新しい hash、古い確認の無効化、
+    def renew(self, approval_id: int, payload_sha256: str, *, approve_blocked: bool,
+              reject_blocked: bool = False) -> bool:
+        """内容の hash (依頼は出せるボタンも) が変わった record を付け替える。新しい hash、古い確認の無効化、
         世代、本文の出し直しの要求を、1 回の保存で確定する。決定中 (in_flight) と終端は触らない。"""
         with self._lock:
             state = self._read_state()
             record = state.record(approval_id)
             if (record is None or record.state not in {"fresh", "claimed"}
-                    or record.payload_sha256 == payload_sha256):
+                    or (record.payload_sha256 == payload_sha256
+                        and (not is_request(approval_id)
+                             or (record.approve_blocked, record.reject_blocked)
+                             == (approve_blocked, reject_blocked)))):
                 return False
             generation = max(record.display_generation, record.repost_generation or 0) + 1
             self._replace(state, replace(
                 record.fresh(), payload_sha256=payload_sha256, display_generation=generation,
                 repost_generation=None if record.repost_generation is None else generation,
-                approve_blocked=approve_blocked, content_pending=True, edit_pending=True))
+                approve_blocked=approve_blocked, reject_blocked=reject_blocked,
+                content_pending=True, edit_pending=True))
+            return True
+
+    def block(self, approval_id: int, *, approve_blocked: bool, reject_blocked: bool) -> bool:
+        """内容の hash は同じまま、材料が読めなくなった承認のボタンを外して本文を書き直させる。"""
+        with self._lock:
+            state = self._read_state()
+            record = state.record(approval_id)
+            if (record is None or record.state not in {"fresh", "claimed"}
+                    or (record.approve_blocked or not approve_blocked)
+                    and (record.reject_blocked or not reject_blocked)):
+                return False
+            self._replace(state, replace(
+                record.fresh(), display_generation=record.display_generation + 1,
+                approve_blocked=record.approve_blocked or approve_blocked,
+                reject_blocked=record.reject_blocked or reject_blocked,
+                content_pending=True, edit_pending=True))
             return True
 
     def require_rewrite(self, approval_id: int) -> bool:
@@ -357,6 +405,8 @@ class GateService:
                 return GateResult("This confirmation is no longer valid.")
         if self.client is None:
             return GateResult("Decision requires a client.")
+        if is_request(plan.approval_id):
+            return self._perform_request(plan)
         try:
             detail = self.client.approval(plan.approval_id)
         except Exception:
@@ -382,6 +432,15 @@ class GateService:
             if int(plan.actor.split(":", 1)[1]) not in self.allowlist_user_ids:
                 self._replace(state, _refreshed(current))
                 return GateResult("This confirmation is no longer valid.")
+        with self._lock:
+            state = self._read_state(); current = self._active_plan(plan)
+            if current is None:
+                return GateResult("This confirmation is no longer valid.")
+            # 確認の後に材料が読めなくなることがある (hash は依頼の payload だけを見る)
+            approve_blocked, reject_blocked = blocks(plan.approval_id, detail.data)
+            if reject_blocked if plan.action == "reject" else approve_blocked:
+                self._replace(state, _refreshed(current))
+                return GateResult(BUTTON_HIDDEN_NOTE)
         actor = Actor(plan.actor)
         try:
             if plan.action == "approve":
@@ -394,6 +453,77 @@ class GateService:
         except Exception:
             return GateResult("The authoritative result must be checked again.")
         return self._complete(plan, decision)
+
+    def _perform_request(self, plan: DecisionPlan) -> GateResult:
+        key = plan.approval_id
+        try:
+            detail = read(self.client, key)
+        except Exception:
+            return GateResult(REQUEST_UNKNOWN)
+        if not isinstance(detail, Reply):
+            return GateResult(REQUEST_UNKNOWN)
+        self._note_throttle(key, detail)
+        data = detail.data if type(detail.data) is dict else None
+        if detail.status != 200 or data is None or data.get("status") != "pending":
+            return self._resolve_request(key, None)
+        with self._lock:
+            state = self._read_state()
+            record = self._active_plan(plan)
+            if record is None:
+                return GateResult("This confirmation is no longer valid.")
+            approve_blocked, reject_blocked = blocks(key, data)
+            refusal = None
+            if data.get("payload_sha256") != plan.payload_sha256:
+                refusal = REQUEST_STILL_WAITING["payload_changed"]
+            elif (plan.action not in ("approve", "reject")
+                  or (approve_blocked if plan.action == "approve" else reject_blocked)):
+                refusal = BUTTON_HIDDEN_NOTE
+            elif int(plan.actor.split(":", 1)[1]) not in self.allowlist_user_ids:
+                refusal = "This confirmation is no longer valid."
+            if refusal is not None:
+                self._replace(state, _refreshed(record))
+                return GateResult(refusal)
+        try:
+            decision = self.client.decide_request(Actor(plan.actor), -key, plan.action,
+                                                  digest=plan.payload_sha256)
+        except Exception:
+            return GateResult(REQUEST_UNKNOWN)
+        return self._complete(plan, decision)
+
+    def _resolve_request(self, key: int, code: str | None) -> GateResult:
+        """依頼の今の状態で record と返す文を決める。job や POST の失敗の語では終端を決めない
+        (失敗・無効・結果不明は終わりで、job の記録が消えた依頼は待ちのことがある)。"""
+        try:
+            detail = read(self.client, key)
+        except Exception:
+            return GateResult(REQUEST_UNKNOWN)
+        if not isinstance(detail, Reply):
+            return GateResult(REQUEST_UNKNOWN)
+        self._note_throttle(key, detail)
+        data = detail.data if type(detail.data) is dict else None
+        status = data.get("status") if data is not None else None
+        if detail.status != 404 and (detail.status != 200 or type(status) is not str):
+            return GateResult(REQUEST_UNKNOWN)
+        with self._lock:
+            state = self._read_state()
+            record = state.record(key)
+            if record is None or record.state != "in_flight":
+                record = None
+            if status == "pending":
+                if record is not None:
+                    self._replace(state, _refreshed(record))
+                return GateResult(REQUEST_STILL_WAITING.get(code, REQUEST_NOT_DONE))
+            if status == "running":
+                if record is not None:
+                    self._replace(state, replace(_refreshed(record), approve_blocked=True,
+                                                 reject_blocked=True, content_pending=True))
+                return GateResult(REQUEST_RUNNING)
+            if record is not None:
+                self._replace(state, _done(record))
+        if detail.status == 404:
+            return GateResult("この依頼は見つかりません")
+        lead = ("先に別の経路で決まりました。" if code == "already_decided" else "")
+        return GateResult(f"{lead}依頼 r{-key}: {state_word(status)} (経路: {via_word(data)})")
 
     @staticmethod
     def _detail_outcome(reply: object, plan: DecisionPlan) -> str | None:
@@ -458,6 +588,8 @@ class GateService:
         self._note_throttle(plan.approval_id, decision.reply)
         status = decision.reply.status
         if 400 <= status < 500 and status not in {408, 429}:
+            if is_request(plan.approval_id):
+                return self._resolve_request(plan.approval_id, decision.reply.code)
             # daemon が決定を拒否した。正本は pending のままなので、claim を解いて押し直せる形に戻す
             with self._lock:
                 state = self._read_state(); record = self._active_plan(plan)
@@ -465,14 +597,17 @@ class GateService:
                     self._replace(state, _refreshed(record))
             return GateResult("The decision was refused.")
         if not 200 <= status < 300:
-            return GateResult("The authoritative result must be checked again.")
+            return GateResult(REQUEST_UNKNOWN if is_request(plan.approval_id)
+                              else "The authoritative result must be checked again.")
         with self._lock:
             state = self._read_state(); record = self._active_plan(plan)
             if record is None:
                 return GateResult("This confirmation is no longer valid.")
-            if decision.job is None:
+            if decision.job is None and not is_request(plan.approval_id):
                 self._replace(state, _done(record))
                 return GateResult("Decision completed.")
+            if decision.job is None:
+                return GateResult(REQUEST_UNKNOWN)
             # poll の前に job ID を確定し、ここで落ちても再起動後に poll から再開できるようにする
             self._replace(state, replace(record, job_id=decision.job.job_id))
         return self.reconcile_in_flight(plan.approval_id)
@@ -491,7 +626,8 @@ class GateService:
         if self.client is None:
             return GateResult("The authoritative result must be checked again.")
         if record.job_id is None:
-            return self._reconcile_without_job(record)
+            return (self._resolve_request(approval_id, None) if is_request(approval_id)
+                    else self._reconcile_without_job(record))
         for attempt in range(JOB_POLL_LIMIT):
             try:
                 reply = self.client.poll(DecisionJob(record.job_id, Actor(record.actor)))
@@ -499,6 +635,13 @@ class GateService:
                 return GateResult("The authoritative result must be checked again.")
             if isinstance(reply, Reply):
                 self._note_throttle(approval_id, reply)
+            if is_request(approval_id):
+                finished = self._request_job(approval_id, reply)
+                if finished is not None:
+                    return finished
+                if attempt + 1 < JOB_POLL_LIMIT:
+                    time.sleep(JOB_POLL_INTERVAL_SECONDS)
+                continue
             if isinstance(reply, Reply) and reply.status == 404:
                 # job が無い = daemon に記録が無い。裁定どおり終端 (done) とする
                 state = "done"
@@ -526,4 +669,26 @@ class GateService:
                 return GateResult("The authoritative result must be checked again.")
             if attempt + 1 < JOB_POLL_LIMIT:
                 time.sleep(JOB_POLL_INTERVAL_SECONDS)
-        return GateResult("The decision is still in progress.")
+        return GateResult("決定を処理中です" if is_request(approval_id)
+                          else "The decision is still in progress.")
+
+    def _request_job(self, key: int, reply: object) -> GateResult | None:
+        """依頼の決定の job。まだ終わっていなければ None。"""
+        if not isinstance(reply, Reply):
+            return GateResult(REQUEST_UNKNOWN)
+        if reply.status == 404:
+            # daemon の再起動で job は消える。依頼の状態から決める
+            return self._resolve_request(key, None)
+        data = reply.data if 200 <= reply.status < 300 and type(reply.data) is dict else {}
+        if data.get("state") in {"queued", "running"}:
+            return None
+        if data.get("state") not in {"done", "failed", "cancelled", "shutdown"}:
+            return GateResult(REQUEST_UNKNOWN)
+        code = data.get("result_code")
+        code = code if type(code) is str else None
+        if code == "internal":
+            # 何が起きたか分からないので、待ちに見えても実行していないとは言わない
+            resolved = self._resolve_request(key, code)
+            return (GateResult(REQUEST_UNKNOWN) if resolved.text == REQUEST_NOT_DONE
+                    else resolved)
+        return self._resolve_request(key, code)

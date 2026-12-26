@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 _ACTIONS = frozenset({"approve", "claim", "confirm", "cancel", "reject", "retry"})
-_CUSTOM_ID = re.compile(r"afx:v1:(approve|claim|confirm|cancel|reject|retry):([1-9][0-9]*)\Z")
+_CUSTOM_ID = re.compile(r"afx:v1:(approve|claim|confirm|cancel|reject|retry):(r?)([1-9][0-9]*)\Z")
 
 Action = Literal["approve", "reject", "retry"]
 
@@ -15,10 +15,17 @@ class CustomIdError(ValueError):
     """component ID が gate の所有する形式でない。"""
 
 
+def is_request(key: int) -> bool:
+    """カードの鍵は、承認なら承認の番号、依頼なら依頼の番号の符号を反転した値。
+    番号の列が別なので、同じ番号でも取り違えない (負の値は承認の API が受け付けない)。"""
+    return key < 0
+
+
 def encode_custom_id(action: str, approval_id: int) -> str:
-    if action not in _ACTIONS or type(approval_id) is not int or approval_id <= 0:
+    if action not in _ACTIONS or type(approval_id) is not int or approval_id == 0:
         raise CustomIdError("custom_id_invalid")
-    return f"afx:v1:{action}:{approval_id}"
+    number = f"r{-approval_id}" if is_request(approval_id) else str(approval_id)
+    return f"afx:v1:{action}:{number}"
 
 
 def decode_custom_id(value: object) -> tuple[str, int]:
@@ -27,7 +34,8 @@ def decode_custom_id(value: object) -> tuple[str, int]:
     matched = _CUSTOM_ID.fullmatch(value)
     if matched is None:
         raise CustomIdError("custom_id_invalid")
-    return matched.group(1), int(matched.group(2))
+    number = int(matched.group(3))
+    return matched.group(1), -number if matched.group(2) else number
 
 
 @dataclass(frozen=True, slots=True)

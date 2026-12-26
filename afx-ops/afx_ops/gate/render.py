@@ -10,12 +10,13 @@ from datetime import datetime
 from afx_ops import base_text, display_time, history_text, reevaluation_text
 from afx_ops.display_zone import zone_of
 from afx_ops.notify.payload import encode_event
+from afx_ops import warning_text as warnings_text
 from afx_ops.warning_text import WARNINGS_UNREADABLE
 
 from afx_ops.metric_words import metric_items
 
 from .state import ApprovalRecord
-from .types import ViewComponent, ViewModel, encode_custom_id
+from .types import ViewComponent, ViewModel, encode_custom_id, is_request
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +32,12 @@ def footer(approval_id: int, payload_sha256: str, generation: int) -> str:
 
 def footer_identity(approval_id: int, payload_sha256: str) -> str:
     """世代を除いた承認の識別 (世代の前までの固定部分)。"""
-    return f"afx-approval:{approval_id}:{payload_sha256}:"
+    return f"{footer_number(approval_id)}{payload_sha256}:"
+
+
+def footer_number(key: int) -> str:
+    """hash を除いた識別 (本文の出し直し前の投稿を番号だけで照合する)。"""
+    return f"afx-request:{-key}:" if is_request(key) else f"afx-approval:{key}:"
 
 
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
@@ -228,7 +234,8 @@ def _reevaluation_parts(data: dict, tz: str) -> list[tuple[str, int]]:
                         + [cut_escaped(note, 200) for note in described.notes]), 0)]
     if described.rows:
         parts.append(("前回 → 今回:\n" + "\n".join(
-            cut_escaped(f"{label}: {text}", 160) for label, text in described.rows[:12]), 3))
+            cut_escaped(f"{label}: {text}", _REEVALUATION_ROW_CHARS)
+            for label, text in described.rows[:12]), 3))
     return parts
 
 
@@ -355,30 +362,128 @@ def _fallback(approval_id: int, code: str, data: object = None) -> str:
     return "\n".join([f"承認 #{approval_id}", *warning_lines(data), REASON_TEXT[code]])
 
 
+MATERIALS_HIDDEN_NOTE = ("読めないか省いた項目があるため、承認のボタンを外しています。"
+                         "端末の `afx ctl approval {id}` で全部を確かめてください")
+MATERIALS_HIDDEN_REEVALUATION_NOTE = (
+    "読めないか省いた項目があるため、承認と却下 (= 配備の停止) のボタンを外しています。"
+    "端末の `afx ctl approval {id}` で全部を確かめてください")
+_REEVALUATION_ROW_CHARS = 400
+_DAEMON_CUT = "…(省略)"
+_SHOWN_CLASSES = frozenset({"new", "updated", "same"})
+
+
+def _too_long(value: object, limit: int) -> bool:
+    return len(escape_discord(value)) > limit
+
+
+def _params_incomplete(change: dict) -> bool:
+    if change.get("classification") == "new":
+        return False
+    params = change.get("params")
+    items = params.get("items") if type(params) is dict else None
+    if type(items) is not list or len(items) > PARAM_ROWS or params.get("reason") is not None:
+        return True
+    if any(params.get(key) not in (None, 0)
+           for key in ("omitted", "invalid_keys", "flatten_omitted")):
+        return True
+    for item in items:
+        if type(item) is not dict or type(item.get("key")) is not str:
+            return True
+        values = (item.get("old"), item.get("new"))
+        if (values == (None, None) or any(v is not None and type(v) is not str for v in values)
+                or any(_too_long(v, PARAM_VALUE_CHARS)
+                       for v in (item["key"], *values) if v is not None)):
+            return True
+    return False
+
+
+def _performance_incomplete(change: dict) -> bool:
+    performance = change.get("performance")
+    rows = performance.get("in_sample") if type(performance) is dict else None
+    if type(rows) is not list or len(rows) > PERFORMANCE_ROWS:
+        return True
+    if not rows:
+        return change.get("kind") == "strategy"
+    # daemon は読めない指標を null で渡す
+    return any(type(row) is not dict or _number(row.get("trades")) is None
+               or ("max_drawdown" in row and _number(row["max_drawdown"]) is None)
+               or (row["trades"] > 0 and _number(row.get("avg_r")) is None)
+               for row in rows)
+
+
+def _warnings_incomplete(data: dict) -> bool:
+    if warnings_text.unreadable(data):
+        return True
+    view = data.get("warnings", [])
+    return (len(_fitting_warnings(view)) < len(view)
+            or any(_too_long(item["text"], WARNING_CHARS) or item["text"].endswith(_DAEMON_CUT)
+                   for item in view))
+
+
+def _reevaluation_incomplete(data: dict) -> bool:
+    described = reevaluation_text.describe(data, lambda value: value)
+    view = data.get("reevaluation")
+    raw = view.get("rows") if type(view) is dict else None
+    if described is None or type(raw) is not list or not raw:
+        return True
+    return (len(raw) > 12 or len(described.rows) != len(raw)
+            or any(_too_long(f"{label}: {text}", _REEVALUATION_ROW_CHARS)
+                   for label, text in described.rows)
+            or any(_too_long(note, 200) for note in described.notes))
+
+
+def _incomplete(data: dict, change: dict) -> bool:
+    """カードに出せない・読めない項目があるか (agent の申告の切り詰めは数えない)。"""
+    name = change.get("name")
+    base = data.get("base_check")
+    return (change.get("reason") is not None
+            or change.get("kind") not in KIND_LABELS
+            or change.get("classification") not in _SHOWN_CLASSES
+            or type(name) is not str or _NAME.fullmatch(name) is None
+            or _params_incomplete(change)
+            or (_reevaluation_incomplete(data) if reevaluation_text.is_reevaluation(data)
+                else _performance_incomplete(change))
+            or _warnings_incomplete(data)
+            or bool(data.get("gate_unreadable")) or bool(data.get("quality_matches_omitted"))
+            or (type(base) is dict and base.get("state") == base_text.STATE_UNREADABLE))
+
+
+def approval_blocks(approval_id: int, detail: object) -> tuple[bool, bool]:
+    """(承認を外すか, 却下を外すか)。本文と同じ組立てで決める。"""
+    _text, incomplete = _approval_card(approval_id, detail)
+    hidden = incomplete or findings_hidden(detail)
+    return hidden, hidden and reevaluation_text.is_reevaluation(detail)
+
+
 def render_approval(record: ApprovalRecord, detail: object | None = None) -> str:
     """承認 detail の表示許可済み投影だけを Discord 文面にする。
 
     材料は daemon が redaction 済みで返す ``change`` だけ (生の ``agent_claims``・holdout・
     ``selection_rationale`` は読まない)。detail が取れない / 旧形式のときは見出しと固定文の 2 行。
     """
+    return _approval_card(record.approval_id, detail)[0]
+
+
+def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
+    """本文と、読めない・省いた項目があるか。"""
     data, code = _detail_parts(detail)
     if code is not None:
-        return _fallback(record.approval_id, code, data)
+        return _fallback(approval_id, code, data), True
     change = data["change"]
     reason = change.get("reason")
     if reason is not None and type(reason) is not str:
-        return _fallback(record.approval_id, "legacy_payload", data)
+        return _fallback(approval_id, "legacy_payload", data), True
     if any(type(change.get(key)) is not str for key in ("kind", "classification")
            if change.get(key) is not None):
-        return _fallback(record.approval_id, "legacy_payload", data)
+        return _fallback(approval_id, "legacy_payload", data), True
     expires = _moment(data.get("expires_at"), zone_of(data))
     reeval = reevaluation_text.is_reevaluation(data)
-    parts = [(_heading(record.approval_id, change, reeval), 0)]
+    parts = [(_heading(approval_id, change, reeval), 0)]
     warnings = warning_lines(data)
     if warnings:
         parts.append(("\n".join(warnings), 0))
     if findings_hidden(data):
-        parts.append((FINDINGS_HIDDEN_NOTE.format(id=record.approval_id), 0))
+        parts.append((FINDINGS_HIDDEN_NOTE.format(id=approval_id), 0))
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))
@@ -390,8 +495,15 @@ def render_approval(record: ApprovalRecord, detail: object | None = None) -> str
     parts += _reevaluation_parts(data, zone_of(data))
     parts += _summary_parts(change, performance=not reeval)
     parts.append((f"期限: {expires}" if expires is not None else "期限: なし", 1))
-    parts.append((_guide(record.approval_id), 0))
-    return _assemble(parts)
+    parts.append((_guide(approval_id), 0))
+    # rank 4 は agent の申告。申告だけが落ちるのは省いた項目に数えない
+    incomplete = (_incomplete(data, change)
+                  or len("\n\n".join(text for text, rank in parts if rank < 4)) > BODY_CHARS)
+    note = None
+    if incomplete or (reeval and findings_hidden(data)):
+        note = MATERIALS_HIDDEN_REEVALUATION_NOTE if reeval else MATERIALS_HIDDEN_NOTE
+        parts.insert(1, (note.format(id=approval_id), 0))
+    return _assemble(parts), incomplete
 
 
 def _summary_parts(change: dict, *, performance: bool = True) -> list[tuple[str, int]]:
@@ -454,16 +566,17 @@ def render_terminal(record: ApprovalRecord, detail: object | None) -> str | None
 
 
 def primary_view(record: ApprovalRecord) -> ViewModel:
-    reject = ViewComponent(encode_custom_id("reject", record.approval_id), "Reject",
-                           "destructive")
-    if record.approve_blocked:
-        # Retry も同じ配備に進むので、承認と一緒に外す
-        return ViewModel((reject,))
-    return ViewModel((
-        ViewComponent(encode_custom_id("approve", record.approval_id), "Approve", "positive"),
-        reject,
-        ViewComponent(encode_custom_id("retry", record.approval_id), "Retry"),
-    ))
+    key = record.approval_id
+    components: list[ViewComponent] = []
+    if not record.approve_blocked:
+        components.append(ViewComponent(encode_custom_id("approve", key), "Approve", "positive"))
+    if not record.reject_blocked:
+        components.append(ViewComponent(encode_custom_id("reject", key), "Reject",
+                                        "destructive"))
+    # Retry も同じ配備に進むので、承認と一緒に外す。依頼にはやり直しが無い
+    if not record.approve_blocked and not is_request(key):
+        components.append(ViewComponent(encode_custom_id("retry", key), "Retry"))
+    return ViewModel(tuple(components))
 
 
 def confirm_view(record: ApprovalRecord) -> ViewModel:
@@ -565,9 +678,32 @@ def _route_suffix(event: dict) -> str:
     return f" (経路: {route or '不明'})"
 
 
+REQUEST_KIND_WORDS = {"strategy_stop": "戦略の停止", "policy_add": "取引方針の追加",
+                      "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の切替"}
+_REQUEST_EVENT_ENDINGS = {
+    "waiting": "が承認待ちです。", "done": "を実行しました。", "failed": "の実行に失敗しました。",
+    "rejected": "は却下されました。", "withdrawn": "は取り下げられました。",
+    "expired": "は期限切れになりました。",
+    "invalidated": "は対象が変わったため、実行せず無効にしました。",
+    "unknown": "の結果が不明です。対象の今の状態を確かめてください。",
+}
+
+
+def _request_event_text(payload: dict[str, object]) -> str:
+    state = _event_value(payload.get("state"))
+    ending = _REQUEST_EVENT_ENDINGS.get(state)
+    if ending is None:
+        return _generic_event(payload)
+    kind = REQUEST_KIND_WORDS.get(_event_value(payload.get("kind")))
+    subject = f"依頼 r{int(payload['ref'].split(':', 1)[1])}" + (f" ({kind})" if kind else "")
+    return f"{subject} {ending}"
+
+
 def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
                          approval_id: int | None, *, integer_limit: int = 18) -> str:
     code = payload["code"]
+    if code == "request_state_changed":
+        return _request_event_text(payload)
     if code == "plugin_deploy_changed":
         action = _DEPLOY_ACTIONS.get(_event_value(payload.get("action")))
         name = plugin_name_or_none(payload.get("plugin"))
@@ -637,8 +773,9 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
 OPS_EVENT_SPECS = {
     "approval_state_changed": (True, _event_text_for_code),
     "plugin_deploy_changed": (True, _event_text_for_code),
-    # 依頼は専用の表示ができるまで、全部を出す設定のときだけ汎用の文で出す
-    "request_state_changed": (False, _event_text_for_code),
+    # 中身と決定はカードが持つ。ここは状態の知らせ (承認の通知と同じく mention が付く)
+    "request_state_changed": (lambda payload: payload.get("state") in _REQUEST_EVENT_ENDINGS,
+                              _event_text_for_code),
     "job_state_changed": (lambda payload: payload.get("state") in {"failed", "cancelled", "shutdown"}, _event_text_for_code),
     "guard_state_changed": (True, _event_text_for_code),
     "service_health_changed": (True, _event_text_for_code),

@@ -489,6 +489,17 @@ class BotClient(_Client):
         接続から本文の読込までの合計をこれで打ち切る。"""
         return self._get(f"/v1/improve/runs/{_int_id(mission_id)}", deadline=deadline)
 
+    def supervise_request(self, request_id: int, *, timeout: float | None = None) -> Reply:
+        """依頼 1 件と確認の材料。"""
+        return self._get(f"/v1/supervise/requests/{_int_id(request_id)}", timeout=timeout)
+
+    def decide_request(self, actor: Actor, request_id: int, decision: str, *,
+                       digest: str) -> "Decision":
+        if decision not in ("approve", "reject"):
+            raise ValueError("decision")
+        return self._accepted(actor, f"/v1/requests/{_int_id(request_id)}/decide",
+                              {"decision": decision, "digest": digest})
+
     def approve(self, actor: Actor, approval_id: int, *, payload_sha256: str) -> "Decision":
         return self._decide(actor, "approve", approval_id, {"payload_sha256": payload_sha256})
 
@@ -516,10 +527,12 @@ class BotClient(_Client):
         return self._send(_build(self._token, method, path, None, body, actor))
 
     def _decide(self, actor: Actor, kind: str, approval_id: int, body: dict) -> "Decision":
+        return self._accepted(actor, f"/v1/approvals/{_int_id(approval_id)}/{kind}", body)
+
+    def _accepted(self, actor: Actor, path: str, body: dict) -> "Decision":
         if not isinstance(actor, Actor):
             raise ApiError("invalid_actor")
-        reply = self._call_as(actor, "POST", f"/v1/approvals/{_int_id(approval_id)}/{kind}",
-                              body=body)
+        reply = self._call_as(actor, "POST", path, body=body)
         job_id = reply.data.get("job_id") if reply.data else None
         job = (DecisionJob(job_id, actor) if isinstance(job_id, str)
                and _JOB_ID.fullmatch(job_id) else None)

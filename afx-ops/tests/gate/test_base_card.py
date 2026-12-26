@@ -106,6 +106,8 @@ def test_ac14_the_warning_outlives_the_performance_when_the_card_is_too_long(mon
     assert "成績 (in-sample)" in full and "agent の申告" in full
     # 申告を省けばちょうど収まる上限。警告を足すと成績も省かないと収まらない
     budget = len(render_approval(RECORD, _detail(None, change=dict(change, summary=None)))) + 1
+    # 読めない土台では、ボタンを外した理由の段落が足される
+    budget += len(render.MATERIALS_HIDDEN_NOTE.format(id=7)) + 2
     monkeypatch.setattr(render, "BODY_CHARS", budget)
     shown = render_approval(RECORD, _detail(UNREADABLE, change=change))
     assert len(shown) <= budget

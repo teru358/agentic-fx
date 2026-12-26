@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from .render import footer, footer_identity, primary_view, render_approval
+from .render import footer, footer_identity, footer_number, primary_view
+from .request_card import render_card
 from .state import ApprovalRecord, BotState
 from .types import SideEffect
 
@@ -62,7 +63,7 @@ def record_reposted(state: BotState, approval_id: int, message_id: int, *,
 
 def _matches(record: ApprovalRecord, message: MessageMetadata) -> bool:
     # 本文の出し直しが済んでいない投稿の footer は古い hash なので、承認の番号だけで照合する
-    identity = (f"afx-approval:{record.approval_id}:" if record.content_pending
+    identity = (footer_number(record.approval_id) if record.content_pending
                 else footer_identity(record.approval_id, record.payload_sha256))
     return (message.author_is_bot and message.guild_id == record.guild_id
             and message.channel_id == record.channel_id
@@ -101,7 +102,7 @@ def plan_reconcile(state: BotState, messages: tuple[MessageMetadata, ...]) -> Re
         message = next((item for item in messages if _matches(record, item)), None)
         if message is None:
             effects.append(SideEffect("repost", approval_id=record.approval_id,
-                                      content=render_approval(record),
+                                      content=render_card(record, None),
                                       footer=footer(record.approval_id, record.payload_sha256,
                                                     record.display_generation + 1),
                                       view=primary_view(record)))

@@ -33,6 +33,13 @@ class StateIOError(StateError):
     reason = "bot_state_unavailable"
 
 
+def _key(value: object) -> int:
+    # 依頼のカードは負の値 (`types.is_request`)
+    if type(value) is not int or value == 0:
+        raise StateError()
+    return value
+
+
 def _id(value: object) -> int:
     if type(value) is not int or value <= 0:
         raise StateError()
@@ -64,14 +71,18 @@ class ApprovalRecord:
     approve_blocked: bool = False
     # 内容の hash は付け替えたが、投稿の本文と footer はまだ古い。反映するまで決定を受けない
     content_pending: bool = False
+    # 却下も実行につながる (再評価) か、選べない依頼なので、却下のボタンを付けない
+    reject_blocked: bool = False
 
     def __post_init__(self) -> None:
-        for value in (self.approval_id, self.message_id, self.guild_id, self.channel_id):
+        _key(self.approval_id)
+        for value in (self.message_id, self.guild_id, self.channel_id):
             _id(value)
         if (type(self.payload_sha256) is not str or _DIGEST.fullmatch(self.payload_sha256) is None
                 or type(self.display_generation) is not int or self.display_generation < 0
                 or self.state not in _STATES or type(self.edit_pending) is not bool
                 or type(self.approve_blocked) is not bool or type(self.content_pending) is not bool
+                or type(self.reject_blocked) is not bool
                 or (self.repost_generation is not None
                     and (type(self.repost_generation) is not int or self.repost_generation <= 0))):
             raise StateError()
@@ -92,6 +103,12 @@ class ApprovalRecord:
               or type(self.nonce_used) is not bool):
             raise StateError()
 
+    def blocking(self, approve_blocked: bool, reject_blocked: bool) -> "ApprovalRecord":
+        return replace(self, approve_blocked=approve_blocked, reject_blocked=reject_blocked)
+
+    def posted_as(self, message_id: int) -> "ApprovalRecord":
+        return replace(self, message_id=message_id)
+
     def fresh(self) -> "ApprovalRecord":
         return replace(self, state="fresh", actor=None, action=None, nonce=None, expiry=None,
                        confirm_message_id=None, nonce_used=True, job_id=None)
@@ -105,6 +122,9 @@ class BotState:
     # false の間は cursor と high watermark に意味が無く、event を配送しない。最初の正常な
     # /events 応答で cursor と同じ保存で true になる。snapshot の不在と保存済みの cursor=0 を分ける
     event_cursor_initialized: bool = False
+    # 承認待ちの event を受けたが、まだカードを出していない依頼の番号。bot は待ちの依頼を
+    # 一覧できないので、cursor を進めるのと同じ保存で覚える
+    requests_owed: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if (type(self.cursor) is not int or self.cursor < 0 or type(self.high_watermark) is not int
@@ -112,6 +132,10 @@ class BotState:
                 or type(self.event_cursor_initialized) is not bool
                 or (not self.event_cursor_initialized
                     and (self.cursor != 0 or self.high_watermark != 0))):
+            raise StateError()
+        if (type(self.requests_owed) is not tuple
+                or any(type(one) is not int or one <= 0 for one in self.requests_owed)
+                or len(self.requests_owed) != len(set(self.requests_owed))):
             raise StateError()
         ids = [record.approval_id for record in self.approvals]
         messages = [record.message_id for record in self.approvals]
@@ -160,6 +184,17 @@ def advance_event(state: BotState, event_id: int, *, high_watermark: int | None 
     return replace(state, cursor=event_id, high_watermark=high)
 
 
+def owe_request(state: BotState, request_id: int) -> BotState:
+    if request_id in state.requests_owed or state.record(-request_id) is not None:
+        return state
+    return replace(state, requests_owed=(*state.requests_owed, request_id))
+
+
+def paid_request(state: BotState, request_id: int) -> BotState:
+    return replace(state, requests_owed=tuple(one for one in state.requests_owed
+                                              if one != request_id))
+
+
 def observe_high(state: BotState, high_watermark: int) -> BotState:
     if not isinstance(state, BotState) or type(high_watermark) is not int:
         raise StateError()
@@ -178,7 +213,7 @@ def initialize_event_cursor(state: BotState, high_watermark: int) -> BotState:
 
 
 # 立っているときだけ書く欄。無い snapshot はそのまま読める
-_OPTIONAL_KEYS = ("approve_blocked", "content_pending")
+_OPTIONAL_KEYS = ("approve_blocked", "content_pending", "reject_blocked")
 
 
 def _record_object(record: ApprovalRecord) -> dict[str, object]:
@@ -215,7 +250,9 @@ def migrate_v4(obj: object) -> dict[str, object]:
 def _from_object(obj: object) -> BotState:
     if type(obj) is dict and obj.get("version") == PREVIOUS_VERSION:
         obj = migrate_v4(obj)
-    if type(obj) is not dict or set(obj) != {*_KEYS_V4, "event_cursor_initialized"}:
+    if (type(obj) is not dict
+            or set(obj) - {"requests_owed"} != {*_KEYS_V4, "event_cursor_initialized"}
+            or type(obj.get("requests_owed", [])) is not list):
         raise StateError()
     if obj["version"] != SNAPSHOT_VERSION or type(obj["approvals"]) is not list:
         raise StateError()
@@ -227,7 +264,8 @@ def _from_object(obj: object) -> BotState:
                         if type(item) is dict and set(item) - set(_OPTIONAL_KEYS) == keys
                         else (_ for _ in ()).throw(StateError()) for item in obj["approvals"])
         return BotState(cursor=obj["cursor"], high_watermark=obj["high_watermark"], approvals=records,
-                        event_cursor_initialized=obj["event_cursor_initialized"])
+                        event_cursor_initialized=obj["event_cursor_initialized"],
+                        requests_owed=tuple(obj.get("requests_owed", [])))
     except (TypeError, StateError):
         raise StateError() from None
 
@@ -249,6 +287,8 @@ def save(dir_fd: int, state: BotState) -> None:
            "high_watermark": state.high_watermark,
            "event_cursor_initialized": state.event_cursor_initialized,
            "approvals": [_record_object(record) for record in state.approvals]}
+    if state.requests_owed:
+        obj["requests_owed"] = list(state.requests_owed)
     try:
         write_snapshot(dir_fd, SNAPSHOT_NAME, obj)
     except SnapshotIOError:

@@ -17,6 +17,7 @@ from afx_ops.gate.render import footer
 from afx_ops.gate.service import GateService
 from afx_ops.gate.state import ApprovalRecord, BotState
 from afx_ops.gate.types import DecisionPlan, GateResult, encode_custom_id
+from _readable import READABLE
 
 GUILD = 12345678901234567
 CHANNEL = 12345678901234568
@@ -114,7 +115,7 @@ class _Client:
         self.listed = listed
 
     def approval(self, approval_id: int, *, timeout=None) -> Reply:
-        return Reply(200, {"status": "pending", "payload_sha256": DIGEST}, None)
+        return Reply(200, {"status": "pending", **READABLE, "payload_sha256": DIGEST}, None)
 
     def approvals(self, *, limit: int) -> Reply:
         return Reply(200, {"approvals": [{"id": i} for i in self.listed]}, None)
@@ -468,7 +469,7 @@ def test_an_approval_post_never_pings_the_configured_role_or_users_even_with_the
     adapter, channel, _ = harness(_record())
     adapter.settings = BotSettings(guild_id=GUILD, channel_id=CHANNEL, mention_role_id=ROLE,
                                    mention_user_ids=(USER,))
-    hostile = {"status": "pending", "payload_sha256": DIGEST, "change": {
+    hostile = {"status": "pending", **READABLE, "payload_sha256": DIGEST, "change": {
         "name": "sma_cross", "kind": "strategy", "classification": "new",
         "params": {"items": []}, "performance": {"in_sample": []},
         "summary": f"<@&{ROLE}> <@{USER}> @everyone"}}
@@ -848,8 +849,8 @@ class _Changed(_Client):
             self.fail_reads -= 1
             return Reply(503, None, None)
         return Reply(200, {
-            "status": "pending", "payload_sha256": "b" * 64,
-            "change": {"name": "cand", "kind": "indicator", "classification": "new"},
+            "status": "pending", **READABLE, "payload_sha256": "b" * 64,
+            **READABLE,
             "rejudge_findings": [{"name": n, "kind": "duplicate"} for n in self.findings],
             "warnings": [{"code": "rejudge_finding", "text": f"警告: {n} " + "x" * 450}
                          for n in self.findings]}, None)

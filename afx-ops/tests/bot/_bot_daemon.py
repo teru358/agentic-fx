@@ -8,7 +8,8 @@ usage: _bot_daemon.py <socket_path> <lock_dir> <script_json> <record_file>
    "detail_delay": 秒 (approval detail の応答前に待つ),
    "decide": {"status": 202, "job_id": "<32 hex>" | null, "drop": bool,
               "settles": bool (受けた決定で承認を approved にする)},
-   "job": {"state": "done"}}
+   "job": {"state": "done"},
+   "requests": {"<id>": 依頼の詳細}} (決定を受けたら state は done)
 応答の形は本体 daemon (agentic_fx.ops.service) と同じ: detail は ``status``、job は ``state``。
 各要求の method / path / query / actor header / 受信時刻を record_file に 1 行ずつ JSON で追記する。
 """
@@ -72,7 +73,12 @@ def _answer(method: str, target: str, headers: dict, script: Path, record: Path)
         item = approvals.get(parts[2])
         if item is None:
             return _reply(404, {"ok": False, "error": {"code": "not_found"}})
-        return _ok({"id": int(parts[2]), "kind": "plugin", "status": item["status"],
+        # 欠けの無い材料 (終端の投稿は固定の代替文のままにしたいので、待ちの間だけ)
+        change = ({"change": {"name": "cand", "kind": "indicator", "classification": "new",
+                              "reason": None,
+                              "performance": {"in_sample": [], "holdout": []}}}
+                  if item["status"] == "pending" else {})
+        return _ok({**change, "id": int(parts[2]), "kind": "plugin", "status": item["status"],
                     "parent_facts": {"note": "free text that must not be rendered"},
                     "agent_claims": "claim text that must not be rendered",
                     "facts_lines": [], "in_sample": None, "holdout": None,
@@ -87,6 +93,17 @@ def _answer(method: str, target: str, headers: dict, script: Path, record: Path)
                 _DECIDED.add(parts[2])
         data = {"job_id": decide["job_id"], "state": "queued"} if decide.get("job_id") else {}
         return _ok(data, decide.get("status", 202))
+    if len(parts) == 4 and parts[:3] == ["v1", "supervise", "requests"] and method == "GET":
+        item = conf.get("requests", {}).get(parts[3])
+        if item is None:
+            return _reply(404, {"ok": False, "error": {"code": "not_found"}})
+        if f"r{parts[3]}" in _DECIDED:
+            item = {**item, "state": "done", "choices": [], "decided_via": "discord"}
+        return _ok(item)
+    if len(parts) == 4 and parts[:2] == ["v1", "requests"] and method == "POST":
+        with _LOCK:
+            _DECIDED.add(f"r{parts[2]}")
+        return _ok({"job_id": "c" * 32, "state": "queued"}, 202)
     if len(parts) == 3 and parts[:2] == ["v1", "jobs"]:
         job = conf.get("job", {"state": "done"})
         return _ok({"id": parts[2], "kind": "approve", "state": job["state"], "result": None,
