@@ -34,7 +34,8 @@ class FakeDaemon:
                             "result": {"outcome": "deployed", "status": "approved"}}
         self.on_read = None
 
-    def request(self, method, path, *, body=None, params=None, idempotent=False):
+    def request(self, method, path, *, body=None, params=None, idempotent=False,
+                resend=True):
         if method == "POST":
             self.posts.append((path, body, idempotent))
             answer = self.post_reply
