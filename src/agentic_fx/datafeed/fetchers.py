@@ -10,6 +10,7 @@ parse 結果であって、ソース全体の成否 (ネットワーク層の例
 """
 from __future__ import annotations
 
+import io
 import logging
 import re
 from dataclasses import dataclass
@@ -191,7 +192,8 @@ def fetch_feed(url: str, source_name: str, *, timeout_sec: float) -> list[Articl
 
 
 def parse_feed(content: bytes, headers: dict, source_name: str) -> list[Article]:
-    parsed = feedparser.parse(content, response_headers=headers)
+    # bytes のまま渡すと、本文を手元の file の名前として開こうとする
+    parsed = feedparser.parse(io.BytesIO(content), response_headers=headers)
     if getattr(parsed, "bozo", False):
         reason = _bozo_reason(getattr(parsed, "bozo_exception", None))
         if not parsed.entries:

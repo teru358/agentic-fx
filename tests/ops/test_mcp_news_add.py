@@ -62,12 +62,14 @@ def test_the_screen_shows_the_whole_url_and_what_was_checked(wide):
     question = _question(_add_detail(), wide=wide)
     text = "".join(question.screens)
     assert mcp_requests.APPROVE_REQUEST in question.choices, text
-    for part in ("依頼 r12 ニュース源の追加", "対象: ニュース源「example」(取得方式 feed)",
-                 "変更前: なし → 変更後: 有効", "記事 3 件 (本文あり 2 件)",
-                 "最も新しい記事: 不明", "影響: 次の収集から使う。取引判断と改善の材料になる",
+    for part in ("依頼 r12 ニュース源の追加", "対象: ニュース源「example」(取得方式 feed) を有効で追加",
+                 "記事 3 件 (本文あり 2 件)、最新 不明", "影響: 次の収集から使う。取引判断と改善の材料になる",
                  "外部の文(見出し)「見出し 1」", "書いた文(理由)「利用者の依頼」"):
         assert part in text
     assert "転送先" not in text
+    assert text.index("URL「") < text.index("影響")
+    assert "取得を確かめた時刻: 20" in question.screens[-1] and "期限: 20" in question.screens[-1]
+    assert len(question.screens) <= (2 if wide else 4)
 
 
 def test_a_long_url_is_split_and_nothing_is_changed_or_lost():

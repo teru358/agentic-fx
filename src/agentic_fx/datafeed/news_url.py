@@ -77,13 +77,16 @@ def fold_url(url: str) -> str:
 
 _SECRET_WORDS = frozenset({"auth", "authorization", "bearer", "credential", "credentials", "jwt",
                            "pass", "pwd", "sig", "sid"})
-_SECRET_ENDINGS = ("key", "token", "secret", "password", "passwd", "signature")
+_SECRET_ENDINGS = ("key", "pwd")
+_SECRET_PARTS = re.compile(r"token|secret|passw|apikey|accesskey|credential|signature|"
+                           r"^auth(?!or(?!i[sz]))")
 
 
 def _names_secret(name: str) -> bool:
     """鍵を表す名前か。keyword・author・design のような語は鍵としない。"""
     words = re.findall(r"[a-z]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower())
-    return any(word in _SECRET_WORDS or word.endswith(_SECRET_ENDINGS) for word in words)
+    return any(word in _SECRET_WORDS or word.endswith(_SECRET_ENDINGS)
+               or _SECRET_PARTS.search(word) for word in words)
 
 
 def _looks_random(value: str) -> bool:
@@ -95,6 +98,14 @@ def _looks_random(value: str) -> bool:
                for part in re.split(r"[-_.]", value))
 
 
+def _value_looks_random(value: str) -> bool:
+    """query の値。`/` や `+` を含む Base64 も見る。"""
+    if any(_looks_random(part) for part in re.split(r"[/ ]", value)):
+        return True
+    return (re.fullmatch(r"[A-Za-z0-9+/]{20,}={0,2}", value) is not None
+            and all(re.search(kind, value) for kind in ("[A-Z]", "[a-z]", "[0-9]")))
+
+
 def looks_secret(url: str) -> bool:
     """鍵のように見える部分があるか。迷うものと読めないものは真 (端末で足せる)。"""
     try:
@@ -103,7 +114,7 @@ def looks_secret(url: str) -> bool:
             return True
         if any(_looks_random(unquote(part)) for part in parts.path.split("/")):
             return True
-        return any(_names_secret(name) or _looks_random(value)
+        return any(_names_secret(name) or _value_looks_random(value)
                    for name, value in parse_qsl(parts.query, keep_blank_values=True))
     except (ValueError, TypeError):
         return True

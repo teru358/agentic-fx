@@ -1498,8 +1498,15 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str,
     更新されない。列追加は PRAGMA で検査して ALTER する必要がある。
     """
     cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-    if column not in cols:
+    if column in cols:
+        return
+    try:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+    except sqlite3.OperationalError:
+        # 検査の後で、同時に開いた別の process が足していれば済んでいる
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            raise
 
 
 def _migrate_backtest_runs_outcome(conn: sqlite3.Connection) -> None:

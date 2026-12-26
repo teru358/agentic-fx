@@ -18,8 +18,8 @@ from agentic_fx.plugin import loader
 
 from . import client, redactor
 from .mcp_confirm import (HOLD, INTERRUPTED, NARROW_COLUMNS, NO_SCREEN, NOT_SENT, REJECT,
-                          UPDATE_NEEDED, WIDE_CHARS, Question, _oversize, _safe, ask_screens,
-                          numbered, paginate)
+                          UPDATE_NEEDED, WIDE_CHARS, _SEPARATOR, Question, _oversize, _safe,
+                          ask_screens, numbered, paginate)
 
 _log = logging.getLogger(__name__)
 
@@ -229,21 +229,20 @@ def _new_source_lines(detail: dict, target: dict, before: dict, after: dict
     if type(articles) is not int or type(with_body) is not int:
         return None
 
-    def when(value: object) -> str:
-        try:
-            datetime.fromisoformat(value)
-        except (TypeError, ValueError):
-            return "不明"
-        return client._when(value, client._tz_of(detail))
-
-    lines = [f"対象: ニュース源「{name}」(取得方式 {fetcher})"]
+    lines = [f"対象: ニュース源「{name}」(取得方式 {fetcher}) を有効で追加"]
     if final != host:
         lines.append(f"転送先の host: {final}")
     return lines + [
-        "変更前: なし → 変更後: 有効",
-        f"afx が確かめた時刻: {when(checked.get('at'))}",
-        f"確かめた結果: 記事 {articles} 件 (本文あり {with_body} 件)",
-        f"最も新しい記事: {when(checked.get('latest'))}"]
+        f"取得できた記事 {articles} 件 (本文あり {with_body} 件)、"
+        f"最新 {_time(detail, checked.get('latest'))}"]
+
+
+def _time(detail: dict, value: object) -> str:
+    try:
+        datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return "不明"
+    return client._when(value, client._tz_of(detail))
 
 
 def _materials(number: int, detail: dict) -> tuple[_Material, str]:
@@ -258,6 +257,7 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
         material.block(BAD_MATERIAL)
     for line in lines or ():
         material.add(line)
+    after_target = len(material.items)
     effect_words = ({**_EFFECT_WORDS, **_ADD_EFFECT_WORDS} if kind == "news_source_add"
                     else _EFFECT_WORDS)
     for key, head, plain, counted in (("effects", "影響", effect_words, _COUNT_EFFECTS),
@@ -300,17 +300,26 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     if not needed <= set(found):
         material.block(BAD_MATERIAL)
     if "url" in found:
+        # 決めるときに最も要るので、対象のすぐ後に置く
+        rest = material.items[after_target:]
+        del material.items[after_target:]
         material.url(found["url"])
+        material.items += rest
     for key in _HEADLINE_LABELS:
         if key in found:
             material.headline(found[key])
     for key in _WRITTEN_LABELS:
         if key in found:
             material.written(_WRITTEN_LABELS[key], found[key])
-    expires = detail.get("expires_at")
-    material.add("期限: " + (client._when(expires, client._tz_of(detail))
-                             if isinstance(expires, str) else "なし"))
+    if kind != "news_source_add":
+        material.add(_expires(detail))
     return material, title
+
+
+def _expires(detail: dict) -> str:
+    expires = detail.get("expires_at")
+    return "期限: " + (client._when(expires, client._tz_of(detail))
+                     if isinstance(expires, str) else "なし")
 
 
 def build_question(number: int, detail: dict, *, wide: bool) -> Question:
@@ -337,6 +346,11 @@ def build_question(number: int, detail: dict, *, wide: bool) -> Question:
     last = f"依頼 {label(number)} ({title}) をどうしますか"
     if APPROVE_REQUEST not in choices:
         last += " (承認は選べません)"
+    if detail.get("kind") == "news_source_add":
+        # 時刻だけの画面を作らない
+        checked = detail.get("checked")
+        at = checked.get("at") if isinstance(checked, dict) else None
+        last += f"{_SEPARATOR}取得を確かめた時刻: {_time(detail, at)}{_SEPARATOR}{_expires(detail)}"
     return Question(numbered(screens + [last]), tuple(choices), "")
 
 

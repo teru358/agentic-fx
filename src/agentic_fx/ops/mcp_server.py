@@ -936,11 +936,11 @@ def build_registry(reader: Reader) -> ToolRegistry:
         ToolDef(REQUEST_TOOL,
                 "利用者の確認を待つ依頼の一覧 (list)・作成 (create)・取下げ (withdraw) と、"
                 "確認なしの作業 (backlog_add・backlog_reject は合わせて 24 時間に 20 件、"
-                "reevaluate は 3 件)。create の kind と引数: strategy_stop (name)・"
-                "policy_add (text)・policy_remove (policy_id)・news_source_set "
-                "(source_id, enabled)・news_source_add (name, url, fetcher。fetcher は "
-                "feed か web で既定は feed。afx が 1 回取得して確かめてから作る。鍵を含む "
-                "URL は受けない)。どれにも reason が要る。依頼を作っても何も変わらず、"
+                "reevaluate は 3 件)。create の kind と引数: 新しいニュース源の追加は "
+                "news_source_add (name, url, fetcher。fetcher は feed か web で既定は feed。"
+                "afx が 1 回取得して確かめてから作る。鍵を含む URL は受けない)、"
+                "登録済みの源の切替は news_source_set (source_id, enabled)、ほかに "
+                "strategy_stop (name)・policy_add (text)・policy_remove (policy_id)。どれにも reason が要る。依頼を作っても何も変わらず、"
                 "決めるのは利用者 (afx_confirm。ニュース源の追加のほかは Discord でも)。"
                 "作れたら続けて afx_confirm を呼ぶ。結果が不明なら送り直さず list で確かめる "
                 "(取得の確認は checks)",

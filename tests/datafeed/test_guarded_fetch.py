@@ -13,6 +13,14 @@ from agentic_fx.datafeed import guarded_fetch, news_url
     ('https://example.com/?accessToken=abc', True),
     ('https://example.com/?q=aB9xY7zQ3mN8pR2tW4vK', True),
     ('https://example.com/?sig=abc', True),
+    ('https://example.com/?authcode=abc', True),
+    ('https://example.com/?tokenid=abc', True),
+    ('https://example.com/?authorization_code=abc', True),
+    ('https://example.com/?q=aB9x/Y7zQ3mN/8pR2tW4v/KcD5eF==', True),
+    ('https://example.com/?q=aB9xY7zQ3mN8pR2tW4vKcD5+eF', True),
+    ('https://example.com/?authority=boj&authors=x', False),
+    ('https://example.com/?q=dollar+yen+outlook+2026+december', False),
+    ('https://example.com/?path=/markets/2026/12/fx', False),
     ('https://user:pw@example.com/', True),
     ('https://example.com/?keyword=fx&author=a&design=b', False),
     ('https://example.com/war-breaks-out-in-europe-2026', False),
@@ -148,6 +156,18 @@ def test_download_loopback_with_pinned_address(monkeypatch):
     finally:
         thread.join(timeout=12)
         server.server_close()
+
+
+def test_a_feed_body_is_never_opened_as_a_file(tmp_path):
+    from agentic_fx.datafeed import fetchers
+    local = tmp_path / 'local.xml'
+    local.write_text('<rss version="2.0"><channel><item><title>local</title>'
+                     '<link>https://e.test/1</link></item></channel></rss>')
+    try:
+        articles = fetchers.parse_feed(str(local).encode(), {}, 'x')
+    except fetchers.FeedFetchError:
+        articles = []
+    assert articles == []
 
 
 def _reply(monkeypatch, status, headers, body=b''):

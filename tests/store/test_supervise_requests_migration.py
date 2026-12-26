@@ -141,3 +141,25 @@ def test_a_new_database_accepts_the_new_kind_and_is_not_rebuilt(tmp_path):
     conn.set_trace_callback(None)
     assert not any("supervise_requests_new" in statement for statement in seen)
     assert _next_id(conn) == 1
+
+
+def test_two_processes_that_add_the_same_column_both_finish(tmp_path):
+    first, second = db.connect(tmp_path / "a.db"), db.connect(tmp_path / "a.db")
+    first.execute("CREATE TABLE t (id INTEGER)")
+
+    class Late:
+        """列が無いと見た直後に、もう一方が足す。"""
+        def execute(self, sql, *args):
+            rows = second.execute(sql, *args) if not sql.startswith("ALTER") else None
+            if rows is None:
+                first.execute("ALTER TABLE t ADD COLUMN extra TEXT")
+                return second.execute(sql, *args)
+            return rows
+
+    db._ensure_column(Late(), "t", "extra", "extra TEXT")
+
+    assert [r["name"] for r in second.execute("PRAGMA table_info(t)")] == ["id", "extra"]
+    with pytest.raises(sqlite3.OperationalError):
+        db._ensure_column(second, "missing_table", "extra", "extra TEXT")
+    first.close()
+    second.close()
