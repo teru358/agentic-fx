@@ -34,8 +34,11 @@ fixture が届かない)。そこで `WorkerRunner.run` = 起動引数が確定�
 """
 from __future__ import annotations
 
+import functools
+import gc
 import os
 import pwd
+import re
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -123,6 +126,24 @@ def _no_real_clock_reading(monkeypatch):
     from agentic_fx.core import clock_sync
 
     monkeypatch.setattr(clock_sync, "_adjtimex", lambda buf: 0)
+
+
+_COUNTS_FDS = re.compile(r"/proc/self/fd|\b_?(?:open_)?fd(?:s|_set|_count)\(\)")
+
+
+@functools.lru_cache(maxsize=None)
+def _counts_fds(path: str) -> bool:
+    return _COUNTS_FDS.search(Path(path).read_text(encoding="utf-8")) is not None
+
+
+@pytest.fixture(autouse=True)
+def _collect_garbage_before_counting_fds(request):
+    """開いている fd を前後で比べる test の前に、先の test が残した循環参照を回収する。
+
+    測っている間に回収されると、その test と無関係な fd が減って比較が外れる。
+    """
+    if _counts_fds(str(request.path)):
+        gc.collect()
 
 
 @pytest.fixture(autouse=True, scope="session")

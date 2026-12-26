@@ -61,9 +61,10 @@ def test_limit_503_lingering_is_bounded_for_a_client_that_keeps_sending():
         idle = [connect_client(proxy) for _ in range(px.MAX_TUNNELS)]
         try:
             assert wait_until(lambda: proxy.active_tunnels() == px.MAX_TUNNELS)
+            # 猶予は接続を受けた時から数えられるので、接続の前から測る
+            start = time.monotonic()
             c = connect_client(proxy, timeout=5.0)
             with c:
-                start = time.monotonic()
                 c.sendall(request())
                 closed_at = None
                 while time.monotonic() - start < 4.0:
