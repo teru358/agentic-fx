@@ -33,7 +33,7 @@ def test_collect_fetches_enabled_sources(tmp_path):
                      added_by="user", now=NOW, enabled=True)
     news_sources.add(conn, name="s2", fetcher="feed", url="https://ex.com/off",
                      added_by="user", now=NOW, enabled=False)
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                return_value=[ART]) as f:
         total = col.collect()
     f.assert_called_once_with("https://ex.com/rss", "s1", timeout_sec=10)  # 引数の順序・enabled のみ
@@ -54,9 +54,9 @@ def test_collect_sums_across_multiple_sources(tmp_path):
                      added_by="user", now=NOW, enabled=True)
     art2 = Article(url="https://ex.com/a2", title="t2", body="b2",
                    published=None, source_name="s2")
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                return_value=[ART]), \
-         patch("agentic_fx.datafeed.news_collector.fetch_web",
+         patch("agentic_fx.datafeed.fetchers.fetch_web",
                return_value=[art2]):
         total = col.collect()
     assert total == 2
@@ -67,8 +67,8 @@ def test_collect_skips_unknown_fetcher(tmp_path):
     conn, rag, col = _env(tmp_path)
     news_sources.add(conn, name="weird", fetcher="bogus", url="https://ex.com/x",
                      added_by="agent", now=NOW, enabled=True)
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed") as ff, \
-         patch("agentic_fx.datafeed.news_collector.fetch_web") as fw:
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed") as ff, \
+         patch("agentic_fx.datafeed.fetchers.fetch_web") as fw:
         total = col.collect()
     ff.assert_not_called()
     fw.assert_not_called()
@@ -82,9 +82,9 @@ def test_collect_survives_source_failure(tmp_path):
                      added_by="user", now=NOW, enabled=True)
     news_sources.add(conn, name="good", fetcher="web", url="https://good",
                      added_by="user", now=NOW, enabled=True)
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                side_effect=OSError("down")), \
-         patch("agentic_fx.datafeed.news_collector.fetch_web",
+         patch("agentic_fx.datafeed.fetchers.fetch_web",
                return_value=[ART]):
         total = col.collect()
     assert total == 1  # bad はスキップ
@@ -101,7 +101,7 @@ def test_unknown_fetcher_is_recorded_in_activity_with_source_name(tmp_path):
                      added_by="agent", now=NOW, enabled=True)
     news_sources.add(conn, name="ok", fetcher="feed", url="https://ex.com/rss",
                      added_by="user", now=NOW, enabled=True)
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                return_value=[ART]):
         total = col.collect()
     assert total == 1                      # スキップして次のソースへ (fail-open)
@@ -121,7 +121,7 @@ def test_source_fetch_failure_is_recorded_in_activity(tmp_path):
     news_sources.add(conn, name="bad", fetcher="feed",
                      url="https://bad.example/rss?apikey=SECRET_KEY_123",
                      added_by="user", now=NOW, enabled=True)
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                side_effect=OSError(
                    "down https://bad.example/rss?apikey=SECRET_KEY_123")):
         total = col.collect()
@@ -145,7 +145,7 @@ def test_collect_calls_cleanup_and_writes_activity(tmp_path):
     conn, rag, col = _env(tmp_path)
     news_sources.add(conn, name="s1", fetcher="feed", url="https://ex.com/rss",
                      added_by="user", now=NOW, enabled=True)
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                return_value=[ART]), \
          patch.object(rag, "cleanup_news", wraps=rag.cleanup_news) as cleanup:
         col.collect()
@@ -168,7 +168,7 @@ def test_collect_error_message_does_not_leak_url(tmp_path):
     news_sources.add(conn, name="bad", fetcher="web",
                      url="https://bad.example/feed?apikey=SECRET123",
                      added_by="user", now=NOW, enabled=True)
-    with patch("agentic_fx.datafeed.news_collector.fetch_web",
+    with patch("agentic_fx.datafeed.fetchers.fetch_web",
                side_effect=RuntimeError(
                    "boom https://bad.example/feed?apikey=SECRET123")), \
          patch("agentic_fx.datafeed.news_collector._log") as mock_log:
@@ -204,7 +204,7 @@ def test_collect_records_dead_feed_as_failure_and_continues(tmp_path, caplog):
     dead_parsed = MagicMock(bozo=True, entries=[],
                             bozo_exception=URLError("Connection refused"))
     with patch("feedparser.parse", return_value=dead_parsed), \
-         patch("agentic_fx.datafeed.news_collector.fetch_web",
+         patch("agentic_fx.datafeed.fetchers.fetch_web",
                return_value=[ART]), \
          caplog.at_level(logging.WARNING, logger="agentic_fx.news"):
         total = col.collect()
@@ -241,7 +241,7 @@ def test_source_with_retry_after_is_skipped_until_it_elapses(tmp_path):
             raise _too_many_requests("5400")
         return [ART]
 
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", fake_feed):
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", fake_feed):
         col.collect()
         assert calls == ["fxstreet", "other"]
         col.clock = FixedClock(NOW + timedelta(minutes=30))
@@ -249,7 +249,7 @@ def test_source_with_retry_after_is_skipped_until_it_elapses(tmp_path):
     # 2 回目は fxstreet を叩かず、他のソースは叩く
     assert calls == ["fxstreet", "other", "other"]
     assert "news_source_skipped" in (tmp_path / "a.log").read_text()
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", fake_feed):
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", fake_feed):
         col.clock = FixedClock(NOW + timedelta(minutes=90))
         col.collect()
     assert calls[-2:] == ["fxstreet", "other"]
@@ -264,7 +264,7 @@ def test_skipped_source_is_reported_once_per_deadline(tmp_path):
     def fake_feed(url, name, *, timeout_sec):
         raise _too_many_requests("86400")
 
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", fake_feed):
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", fake_feed):
         col.collect()
         for minutes in (30, 60, 90):
             col.clock = FixedClock(NOW + timedelta(minutes=minutes))
@@ -291,7 +291,7 @@ def test_source_failure_without_retry_after_is_not_blocked(tmp_path):
     conn, rag, col = _env(tmp_path)
     news_sources.add(conn, name="s1", fetcher="feed", url="https://ex.com/rss",
                      added_by="user", now=NOW, enabled=True)
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed",
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                side_effect=OSError("down")) as f:
         col.collect()
         col.collect()
@@ -307,8 +307,19 @@ def test_feed_with_duplicate_items_is_stored_without_store_failure(tmp_path):
                      published=None, source_name="s1") for i in range(48)]
     feed = items[:10] + [items[3]] + items[10:30] + [items[20]] + items[30:]
     assert len(feed) == 50
-    with patch("agentic_fx.datafeed.news_collector.fetch_feed", return_value=feed):
+    with patch("agentic_fx.datafeed.fetchers.fetch_feed", return_value=feed):
         total = col.collect()
     assert total == 48
     assert rag.count_news() == 48
     assert "news_store_failed" not in (tmp_path / "a.log").read_text()
+
+
+def test_collect_request_source_uses_guarded_fetch(tmp_path, monkeypatch):
+    from agentic_fx.datafeed import guarded_fetch
+    conn, rag, col = _env(tmp_path)
+    news_sources.add(conn, name='s1', fetcher='feed', url='https://ex.com/rss',
+                     added_by='request', now=NOW, enabled=True)
+    calls = []
+    monkeypatch.setattr(guarded_fetch, 'fetch_articles', lambda *args: calls.append(args) or [ART])
+    assert col.collect() == 1
+    assert calls == [('feed', 'https://ex.com/rss', 's1')]

@@ -41,7 +41,7 @@ def test_add_and_enable_succeed_while_a_collector_cycle_is_running(tmp_path, mon
     started, release = threading.Event(), threading.Event()
     errors: list[BaseException] = []
 
-    def slow_fetch(url, name, *, timeout_sec):
+    def slow_fetch(_row, *, timeout_sec):
         started.set()
         assert release.wait(WAIT)
         raise raised_status(500)
@@ -53,7 +53,7 @@ def test_add_and_enable_succeed_while_a_collector_cycle_is_running(tmp_path, mon
             errors.append(exc)
 
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", slow_fetch)
+        patch.setattr("agentic_fx.datafeed.news_collector.fetch_source", slow_fetch)
         worker = threading.Thread(target=cycle)
         worker.start()
         assert started.wait(WAIT)
@@ -239,7 +239,7 @@ def test_cli_disable_then_enable_during_a_fetch_keeps_the_fresh_health_record(tm
             errors.append(exc)
 
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         worker = threading.Thread(target=cycle)
         worker.start()
         assert reached.wait(WAIT)

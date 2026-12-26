@@ -21,6 +21,7 @@ import httpx
 
 from agentic_fx._retry_after import retry_after_from
 from agentic_fx.datafeed import fetchers
+from agentic_fx.datafeed.guarded_fetch import GuardedFetchError
 from agentic_fx.datafeed.news_url import (  # noqa: F401 - re-exported
     MAX_URL_CHARS, NewsInputError, fold_url, normalize_url, validate_name, validate_url,
 )
@@ -84,6 +85,10 @@ def classify_failure(exc: BaseException, now: datetime) -> FailureClass:
     kind is "refusal" only for 429/503 with a positive Retry-After; every other
     failure is "failure".  now must be timezone-aware.
     """
+    if isinstance(exc, GuardedFetchError):
+        if exc.retry_after is not None:
+            return FailureClass(exc.reason, "refusal", timedelta(seconds=exc.retry_after))
+        return FailureClass(exc.reason, "failure", None)
     if isinstance(exc, httpx.HTTPStatusError):
         wait = retry_after_from(exc, now)
         return FailureClass(f"HTTP {exc.response.status_code}",

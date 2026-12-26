@@ -41,7 +41,7 @@ def test_deadline_after_nth_consecutive_failure(tmp_path, monkeypatch, failures,
         _put_health(conn, news_health.Health(consecutive_failures=failures - 1))
     fetch = Scripted([raised_status(404)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     record = _health(conn).record
     assert record.consecutive_failures == failures
@@ -54,7 +54,7 @@ def test_huge_stored_counter_still_waits_a_day(tmp_path, monkeypatch):
     _put_health(conn, news_health.Health(consecutive_failures=10**9 - 1))
     fetch = Scripted([raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     assert _health(conn).record.backoff_until == T0 + 24 * H
 
@@ -74,7 +74,7 @@ def test_waiting_cycles_do_not_fetch_and_report_skip_once(tmp_path, monkeypatch)
     _put_health(conn, news_health.Health(consecutive_failures=2))
     fetch = Scripted([raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()                      # third failure: waits one hour
         until = _health(conn).record.backoff_until
         assert until == T0 + H
@@ -91,7 +91,7 @@ def test_first_cycle_one_second_after_the_deadline_fetches(tmp_path, monkeypatch
     _put_health(conn, news_health.Health(consecutive_failures=2))
     fetch = Scripted([raised_status(500), raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
         clock.t = T0 + H - timedelta(seconds=1)
         col.collect()
@@ -109,7 +109,7 @@ def test_success_clears_state_and_next_failure_starts_over(tmp_path, monkeypatch
                                          backoff_until=T0 - H, backoff_cause="failures"))
     fetch = Scripted([[article()], raised_status(404)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
         ok = _health(conn).record
         assert (ok.consecutive_failures, ok.retry_after_streak, ok.backoff_until) == (0, 0, None)
@@ -133,7 +133,7 @@ def test_skip_message_names_each_cause(tmp_path, monkeypatch):
     fetch_attempts.record_attempt(conn, fetch_attempts.news_source_key("c"), T0)
     fetch_attempts.record_retry_after(conn, fetch_attempts.news_source_key("c"), T0, 2 * H)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", Scripted([[]], clock))
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", Scripted([[]], clock))
         col.collect()
     assert sorted(activity_details(tmp_path, "news_source_skipped")) == [
         "a: 連続 3 回失敗のため 2026-10-25T14:00:00Z まで待つ",
@@ -151,7 +151,7 @@ def test_new_collector_instance_keeps_waiting(tmp_path, monkeypatch):
     restarted = NewsCollector(conn, rag, ActivityLog(tmp_path / "b.log"), clock, timeout_sec=10)
     fetch = Scripted([[article()]], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         restarted.collect()
     assert fetch.calls == []
 
@@ -197,7 +197,7 @@ def test_single_outcome_counting(tmp_path, monkeypatch, label, outcome, f, s, la
     add_source(conn)
     fetch = Scripted([outcome], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     record = _health(conn).record
     assert (record.consecutive_failures, record.retry_after_streak) == (f, s)
@@ -211,7 +211,7 @@ def test_empty_success_counts_as_success(tmp_path, monkeypatch):
     add_source(conn)
     _put_health(conn, news_health.Health(consecutive_failures=2))
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", Scripted([[]], clock))
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", Scripted([[]], clock))
         col.collect()
     record = _health(conn).record
     assert (record.consecutive_failures, record.last_outcome, record.last_count) == (0, "ok", 0)
@@ -223,8 +223,8 @@ def test_unknown_fetcher_leaves_no_health_row_and_uses_fixed_word(tmp_path, monk
     add_source(conn, "weird", fetcher="bogus")
     fetch = Scripted([[]], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_web", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_web", fetch)
         col.collect()
     assert fetch.calls == []
     assert _health(conn, "weird").raw is None
@@ -238,7 +238,7 @@ def test_refusal_streak_resets_on_other_failure_or_success(tmp_path, monkeypatch
     fetch = Scripted([ra, ra, raised_status(404), ra, ra, [article()]], clock)
     seen = []
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         for _ in range(6):
             # a long step so no wait is ever in force between observations
             clock.advance(timedelta(hours=30))
@@ -253,7 +253,7 @@ def test_cause_follows_the_larger_counter(tmp_path, monkeypatch):
     add_source(conn)
     _put_health(conn, news_health.Health(consecutive_failures=4, retry_after_streak=3))
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed",
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed",
                       Scripted([raised_status(429, {"Retry-After": "5"})], clock))
         col.collect()
     r = _health(conn).record
@@ -261,7 +261,7 @@ def test_cause_follows_the_larger_counter(tmp_path, monkeypatch):
     assert r.backoff_until == T0 + 2 * H
     clock.t = T0 + 5 * H
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed",
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed",
                       Scripted([raised_status(429, {"Retry-After": "5"})], clock))
         col.collect()
     r = _health(conn).record
@@ -352,7 +352,7 @@ def test_corrupt_health_means_no_wait_and_is_rewritten(tmp_path, monkeypatch, ra
     _raw_row(conn, "src", raw)
     fetch = Scripted([raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     assert len(fetch.calls) == 1
     read = _health(conn)
@@ -367,7 +367,7 @@ def test_rewound_clock_deadline_is_capped_and_saved_once(tmp_path, monkeypatch):
                                          backoff_cause="failures"))
     fetch = Scripted([[article()]], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
         assert _health(conn).record.backoff_until == T0 + 24 * H
         clock.advance(H)
@@ -396,7 +396,7 @@ def test_rewound_clock_retry_after_wait_is_capped_at_a_day_from_now(tmp_path, mo
     assert news_health.read_effective_wait(conn, "src", T0) == (T0 + 24 * H, "directive")
     fetch = Scripted([[article()]], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     assert fetch.calls == []
     assert activity_details(tmp_path, "news_source_skipped") == ["src: 先方の指示により 2026-10-26T12:00:00Z まで待つ"]
@@ -410,7 +410,7 @@ def test_corrupt_fetch_attempt_value_means_no_wait(tmp_path, monkeypatch):
     conn.commit()
     fetch = Scripted([[article()]], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     assert len(fetch.calls) == 1
 
@@ -426,7 +426,7 @@ def test_unreadable_state_skips_fetch_without_noise(tmp_path, monkeypatch, caplo
         raise sqlite3.OperationalError("disk I/O error")
 
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         if target == "health":
             real = news_health.read
             patch.setattr(news_health, "read",
@@ -461,7 +461,7 @@ def test_recovered_state_warns_again_on_the_next_outage(tmp_path, monkeypatch, c
         return real(c, n)
 
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         patch.setattr(news_health, "read", flaky)
         with caplog.at_level(logging.WARNING, logger="agentic_fx.news"):
             col.collect()
@@ -493,7 +493,7 @@ def test_write_failure_does_not_stop_rag_or_failure_record(tmp_path, monkeypatch
         return [article()]
 
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         _failing_writes(patch)
         with caplog.at_level(logging.WARNING, logger="agentic_fx.news"):
             assert col.collect() == 1
@@ -531,7 +531,7 @@ def test_memory_record_is_dropped_when_the_db_row_changes(tmp_path, monkeypatch)
     add_source(conn)
     fetch = Scripted([raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         real = news_health.write_if_unchanged
         _failing_writes(patch)
         for _ in range(3):
@@ -560,7 +560,7 @@ def test_memory_record_is_dropped_by_the_next_successful_write(tmp_path, monkeyp
     real = news_health.write_if_unchanged
     fetch = Scripted([raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         _failing_writes(patch)
         col.collect()
         assert "src" in col._health_overlay
@@ -577,7 +577,7 @@ def test_memory_record_is_dropped_when_a_conditional_write_loses(tmp_path, monke
     real = news_health.write_if_unchanged
     fetch = Scripted([raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         _failing_writes(patch)
         col.collect()
         assert "src" in col._health_overlay
@@ -601,7 +601,7 @@ def test_control_character_name_is_skipped_not_fatal(tmp_path, monkeypatch):
     add_source(conn, "fine", url="https://example.invalid/y")
     fetch = Scripted([[article()]], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     assert len(fetch.calls) == 1
 
@@ -612,7 +612,7 @@ def test_uppercase_and_long_legacy_names_are_tracked(tmp_path, monkeypatch):
     add_source(conn, name)
     fetch = Scripted([raised_status(500)], clock)
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     assert _health(conn, name).record.consecutive_failures == 1
 
@@ -636,7 +636,7 @@ def test_rag_write_failure_is_not_counted_against_the_source(tmp_path, monkeypat
     before = _health(conn)
     fetch = Scripted([[article(1)]], clock)
     with monkeypatch.context() as patch, caplog.at_level(logging.DEBUG):
-        patch.setattr("agentic_fx.datafeed.news_collector.fetch_feed", fetch)
+        patch.setattr("agentic_fx.datafeed.fetchers.fetch_feed", fetch)
         col.collect()
     lines = activity_lines(tmp_path)
     assert not any("news_source_failed" in line for line in lines)

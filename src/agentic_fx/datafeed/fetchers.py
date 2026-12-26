@@ -187,7 +187,11 @@ def fetch_feed(url: str, source_name: str, *, timeout_sec: float) -> list[Articl
     response = httpx.get(url, timeout=timeout_sec, follow_redirects=True,
                          headers={"User-Agent": user_agent()})
     response.raise_for_status()
-    parsed = feedparser.parse(response.content, response_headers=dict(response.headers))
+    return parse_feed(response.content, dict(response.headers), source_name)
+
+
+def parse_feed(content: bytes, headers: dict, source_name: str) -> list[Article]:
+    parsed = feedparser.parse(content, response_headers=headers)
     if getattr(parsed, "bozo", False):
         reason = _bozo_reason(getattr(parsed, "bozo_exception", None))
         if not parsed.entries:
@@ -238,10 +242,14 @@ def fetch_web(url: str, source_name: str, *, timeout_sec: float) -> list[Article
     r = httpx.get(url, timeout=timeout_sec, follow_redirects=True,
                   headers={"User-Agent": user_agent()})
     r.raise_for_status()
-    body = trafilatura.extract(r.text, include_comments=False)
+    return parse_web(r.text, url, source_name)
+
+
+def parse_web(text: str, url: str, source_name: str) -> list[Article]:
+    body = trafilatura.extract(text, include_comments=False)
     if not body:
         return []
-    meta = trafilatura.extract_metadata(r.text)
+    meta = trafilatura.extract_metadata(text)
     title = meta.title if meta and meta.title else source_name
     parts = urlsplit(url)
     display_url = urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))

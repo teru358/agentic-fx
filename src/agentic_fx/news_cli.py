@@ -261,7 +261,7 @@ def _set_enabled(args, root: Path, conn: sqlite3.Connection, enabled: bool) -> i
 
 
 def _test(args, root: Path, conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT name, fetcher, url FROM news_sources WHERE name=?", (args.name,)).fetchone()
+    row = conn.execute("SELECT name, fetcher, url, added_by FROM news_sources WHERE name=?", (args.name,)).fetchone()
     if row is None:
         raise _Stop(1, f"ニュース源 {_plain(args.name)} はありません。")
     timeout = _timeout(root)
@@ -271,9 +271,11 @@ def _test(args, root: Path, conn: sqlite3.Connection) -> int:
         tz = read_display_timezone(root / "config" / "settings.yaml")
         print(f"この源は {_when_text(until, tz)} まで待機中です ({_WAIT_LABELS[cause]}、収集器は取得しません)。")
     try:
-        result = news_probe.probe(row["fetcher"], row["url"], row["name"], timeout_sec=timeout)
-    except (news_probe.ProbeFailure, NewsInputError) as exc:
-        reason = exc.reason if isinstance(exc, news_probe.ProbeFailure) else news_probe.REASON_OTHER
+        from agentic_fx.datafeed.news_fetch import fetch_source
+        articles = fetch_source(row, timeout_sec=timeout)
+        result = news_probe.ProbeResult(len(articles), sum(bool(a.body) for a in articles))
+    except Exception as exc:
+        reason = news_probe.classify_failure(exc, _now()).reason
         raise _Stop(1, f"取得に失敗しました: {reason}") from None
     _print_result(result)
     return 0
