@@ -730,6 +730,7 @@ class BotAdapter:
             return GateResult(FINDINGS_HIDDEN_NOTE.format(id=approval_id))
         if action != "reject" and blocks(approval_id, data)[0]:
             self.gate.release_claim(approval_id)
+            self._renew_record(approval_id, reply)
             return GateResult(MATERIALS_HIDDEN_NOTE.format(id=approval_id))
         lines = warning_lines(data)
         line = base_text.warning_line(data.get("base_check"))
@@ -768,6 +769,7 @@ class BotAdapter:
             return unknown
         if blocks(approval_id, data)[1]:
             self.gate.release_claim(approval_id)
+            self._renew_record(approval_id, reply)
             return GateResult(MATERIALS_HIDDEN_REEVALUATION_NOTE.format(id=approval_id))
         view = data.get("reevaluation") if type(data.get("reevaluation")) is dict else {}
         change = data.get("change") if type(data.get("change")) is dict else {}

@@ -439,7 +439,8 @@ class GateService:
             # 確認の後に材料が読めなくなることがある (hash は依頼の payload だけを見る)
             approve_blocked, reject_blocked = blocks(plan.approval_id, detail.data)
             if reject_blocked if plan.action == "reject" else approve_blocked:
-                self._replace(state, _refreshed(current))
+                self._replace(state, replace(_refreshed(current), approve_blocked=approve_blocked,
+                                             reject_blocked=reject_blocked, content_pending=True))
                 return GateResult(BUTTON_HIDDEN_NOTE)
         actor = Actor(plan.actor)
         try:

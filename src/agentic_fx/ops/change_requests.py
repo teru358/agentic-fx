@@ -430,7 +430,7 @@ def recover(conn: sqlite3.Connection, now: datetime,
     """前の process が実行中のまま残した依頼を、配備操作の記録から決める。やり直さない。
 
     起動時は配備操作の回復の後に呼び、決められなかった分は定期の処理がもう一度呼ぶ。
-    ``started_here`` はこの process が実行を始めた番号で、触らない。1 件の失敗で残りを止めない。"""
+    ``started_here`` はこの process がいま実行している番号で、触らない。1 件の失敗で残りを止めない。"""
     recovered = []
     for row in store.running(conn):
         request_id = row["id"]

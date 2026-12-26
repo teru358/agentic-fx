@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 
 import discord
@@ -541,6 +542,23 @@ def test_a_job_lost_by_a_daemon_restart_is_decided_from_the_request(bot, after):
         assert bot.record() is None and "状態: 実行済み" in bot.card_text()
 
 
+def test_a_failed_decision_job_is_not_called_a_deploy_of_an_approval():
+    job = "0123456789abcdef" * 2
+    event = {"id": 4, "ts": "2026-10-11T00:00:00+00:00", "code": "job_state_changed",
+             "ref": f"job:{job}", "fields": {"job_kind": "request_decide", "state": "failed",
+                                             "result_code": "outcome_unknown"}}
+    for records, number in (((_record(state="in_flight", job_id=job, actor=f"discord:{USER}",
+                                     action="approve", nonce="n", expiry=9, nonce_used=True),), " r7"), ((), "")):
+        state = BotState.empty()
+        for record in records:
+            state = state.with_record(record)
+        gate = GateService(replace(state, event_cursor_initialized=True), guild_id=GUILD,
+                           channel_id=CHANNEL, allowlist_user_ids=(USER,), client=None)
+        text = gate.plan_event(event).content
+        assert f"依頼{number} の決定の処理が、完了以外で" in text
+        assert "承認 #" not in text and "失敗" not in text
+
+
 def test_the_event_notice_of_a_running_request_is_not_posted(bot):
     bot.daemon.events_list = [event("running")]
     bot.poll()
@@ -709,7 +727,11 @@ def test_material_that_became_unreadable_stops_an_old_card(tmp_path, action, dat
             client.data = data
             asked = press("confirm", 5000)
         assert asked.confirm_view is None and "ボタン" in asked.text
-        assert gate.state.record(7).state == "fresh" and not client.sent
+        record = gate.state.record(7)
+        assert record.state == "fresh" and not client.sent
+        # 押しても断るだけのボタンをカードに残さない
+        assert record.reject_blocked if action == "reject" else record.approve_blocked
+        assert record.edit_pending and record.content_pending
     finally:
         adapter.close()
         os.close(fd)

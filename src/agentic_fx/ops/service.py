@@ -863,7 +863,7 @@ class OpsService:
         self._order_uncertainty_retries = notice_sweep.Retries()
         # 待ちの event があると確かめた依頼。event が後で消えても出し直さない
         self._announced_requests: set[int] = set()
-        # この process が実行を始めた停止の依頼。前の process の残りと見分ける
+        # この process がいま実行している停止の依頼。前の process の残りと見分ける
         self._started_requests: set[int] = set()
         if self._datafeed_notices:
             # 有効化の時刻は構築時に置く。ops lane が塞がっていても、その後の記録が下限より前にならない。
@@ -2786,6 +2786,9 @@ class OpsService:
         except deploy_ops.DeployOpBlockedError:
             raise _DecisionOutcome(ErrorCode.INVALID_STATE, {
                 "outcome": "blocked", "status": supervise_requests.WAITING}) from None
+        finally:
+            # 最後の書込みに失敗して「実行中」で残ったら、定期の回復に任せる
+            self._started_requests.discard(request_id)
 
     # ------------------------------------------------ 確認なしで行う作業
 
@@ -2883,8 +2886,13 @@ class OpsService:
                 conn, name=name, plugins_root=self._plugins_root, settings=self._settings,
                 now=_aware(self._wall_clock()), activity=self._activity_log)
             _log.info("requested reevaluation finished status=%s", result.status)
-        except Exception:  # noqa: BLE001
+            if result.status == "skipped":
+                self._activity("APPROVAL", "requested_reevaluation_skipped",
+                               f"name={name} reason={result.reason}")
+        except Exception as exc:  # noqa: BLE001
             _log.warning("requested reevaluation failed", exc_info=True)
+            self._activity("APPROVAL", "requested_reevaluation_failed",
+                           f"name={name} error={type(exc).__name__}")
         finally:
             if conn is not None:
                 conn.close()

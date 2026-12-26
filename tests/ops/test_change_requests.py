@@ -1222,6 +1222,23 @@ def test_one_recovery_that_fails_is_left_for_the_tick(env, monkeypatch):
     assert env.event_states(second) == ["waiting", "unknown"]
 
 
+def test_a_stop_whose_last_write_failed_is_settled_by_the_tick(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+
+    def broken(*_args, **_kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(change_requests, "_finish", broken)
+        env.decide(request_id)
+    assert env.row(request_id)["state"] == "running"
+
+    _tick(env)
+
+    assert (env.row(request_id)["state"], env.row(request_id)["outcome"]) == ("done", "disabled")
+
+
 def test_the_tick_leaves_the_stop_this_process_is_running(env, monkeypatch):
     env.strategy()
     request_id = env.stop()["request"]["id"]
@@ -1343,6 +1360,31 @@ def test_backlog_tasks_share_a_daily_limit_that_survives_a_restart(env):
 ])
 def test_bad_task_bodies_are_refused(env, body):
     assert _code(lambda: _task(env, body)) is ErrorCode.INVALID_ARGUMENT
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+def test_a_requested_reevaluation_that_made_nothing_is_recorded(env, monkeypatch, skipped):
+    from agentic_fx.plugin import switch
+    env.strategy()
+    lines = []
+
+    def fake(conn, *, name, **_kwargs):
+        if skipped:
+            return switch.ReevaluationResult(name, "skipped", reason="no_history")
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(switch, "reevaluate_deployed", fake)
+    monkeypatch.setattr(env.service, "_activity", lambda *line: lines.append(line))
+
+    assert _task(env, {"action": "reevaluate", "name": "alpha"})["applied"]
+    assert env.service._reevaluation_slot.acquire(timeout=10)
+    env.service._reevaluation_slot.release()
+
+    assert [line for line in lines if line[0] == "APPROVAL"] == [
+                     ("APPROVAL", "requested_reevaluation_skipped",
+                      "name=alpha reason=no_history") if skipped else
+                     ("APPROVAL", "requested_reevaluation_failed",
+                      "name=alpha error=RuntimeError")]
 
 
 def test_reevaluation_runs_in_the_background_three_times_a_day(env, monkeypatch):

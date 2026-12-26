@@ -736,6 +736,11 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
         if kind is None: return _generic_event(payload)
         labels = {"failed": "失敗しました", "cancelled": "取り消されました", "shutdown": "停止で中断しました", "done": "完了しました", "queued": "受け付けられました", "running": "実行中です"}
         suffix = f" (理由 code: {escape_discord(reason)})" if reason else ""
+        if kind == "request_decide" and state == "failed":
+            # 変更できていて反映だけ待つ形も failed で終わるので、結果は言い切らない
+            number = f" r{-approval_id}" if approval_id is not None and is_request(approval_id) else ""
+            return (f"依頼{number} の決定の処理が、完了以外で終わりました{suffix}。"
+                    "今の状態は依頼のカードか確認画面で確かめてください。")
         if approval_id is not None and state == "failed": return f"承認 #{approval_id} の配備ジョブが失敗しました{suffix}。"
         return f"ジョブ {escape_discord(kind)} が{labels.get(state, '状態が変わりました')}{suffix if state in {'failed', 'cancelled', 'shutdown'} else ''}。"
     if code == "guard_state_changed":
