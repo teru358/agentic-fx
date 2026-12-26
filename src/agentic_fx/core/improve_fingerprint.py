@@ -53,8 +53,8 @@ from pathlib import Path
 #: 2026-10-11 登録 (最終 E2E: 3 backend の実 improve mission が隔離下で完走):
 SUPPORTED_FINGERPRINTS: frozenset[str] = frozenset({
     # codex (vendor native ELF 0.166.0、path_fd。npm の再インストールや隔離 source の変更で
-    # 集合外になる。2026-11-07 の本番起動行から再登録)
-    "f795bc60821e16e4f0247262c9505472b24dcc983ba89ea3c791b0aca9ebab8a",
+    # 集合外になる。2026-12-26 の本番起動行から再登録)
+    "f5057223f87ff9dba81c5f6bd75fc34a2fb7db67a58d62e7669de646ccd9448e",
     # claude (2.1.296、native_elf)
     "28fb9fa7d8626fd012374cb8920d7dd120cc774ce6ccca4d25d7ade61ceec23a",
     # opencode (native_elf)
