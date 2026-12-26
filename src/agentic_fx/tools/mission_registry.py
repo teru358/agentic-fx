@@ -47,6 +47,7 @@ def build_mission_registry(
         counters: MissionToolCounters | None = None,
         on_tool_result: "Callable[[str, bool, str | None], None] | None" = None,
         inventory_view: dict | None = None,
+        work_dir: "Path | None" = None,
         ) -> ToolRegistry:
     """`loop == "improve"` は 7-E (プラン10 Task 7) で分岐するようになった
     (M-3, 検収是正 — 旧 docstring は「本プランでは分岐しない」としていたが
@@ -108,7 +109,8 @@ def build_mission_registry(
             settings=settings.improve.research, counters=counters))
         registry.register_all(improve_staging_tools.build_improve_staging_tooldefs(
             staging_dir=staging_dir, source_snapshot_dir=source_snapshot_dir,
-            counters=counters, budget=budget, inventory_view=inventory_view))
+            counters=counters, budget=budget, inventory_view=inventory_view,
+            settings=settings, work_dir=work_dir))
         registry.register_all(improve_rpc_tools.build_improve_rpc_tooldefs(
             ledger=ledger, run_backtest_handler=rpc_handlers["run_backtest"],
             analyze_corr_handler=rpc_handlers["analyze_corr"],

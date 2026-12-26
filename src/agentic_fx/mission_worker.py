@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from agentic_fx.core import improve_isolation
 from agentic_fx.core import landlock
+from agentic_fx.core import worker_limits
 from agentic_fx.core import mission_cleanup as MC
 from agentic_fx.core.landlock import _assert_allowlist_excludes_data_dir
 from agentic_fx.core.mission_protocol import (
@@ -366,6 +367,8 @@ def _bootstrap_improve_profile(
         read_only + [workdir, staging_path] + extra_rw_paths
         + execute_dirs + execute_files,
         guarded_data_dir=_guarded_data_dir())
+    # 試験の process の thread 数の上限に使う。掛けた後は `/proc` を読めない backend がある
+    worker_limits.remember_thread_total()
     try:
         # `/dev` は directory で許さず、landlock 側の固定表の file 規則だけ
         # (ABI 8 未満はここで起動拒否)
@@ -657,7 +660,7 @@ def _build_improve_registry(*, settings: Any, workdir: Path, staging_dir: Path,
         # tests/test_mission_worker.py::test_every_improve_rpc_crosses_child_frame_and_parent_wrapper
         rpc_handlers={"run_backtest": lambda a: rpc_client("run_backtest", a),
                      "analyze_corr": lambda a: rpc_client("analyze_corr", {"request": a})},
-        counters=counters, inventory_view=inventory_view)
+        counters=counters, inventory_view=inventory_view, work_dir=workdir)
     return registry, counters
 
 

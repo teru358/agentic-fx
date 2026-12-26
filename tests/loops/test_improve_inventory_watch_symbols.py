@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 from agentic_fx.config import load_settings
 from agentic_fx.loops.improve_loop import build_inventory_view
@@ -79,7 +80,8 @@ def test_the_tool_returns_the_watch_list_and_the_booleans_only(tmp_path):
             "reference_symbols": ["USDJPY", "JP225", "US500"],
             "history_available": {"JP225": True, "US500": False}, "history_range": ["2019", "2025"]}
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, inventory_view=view)}
+        staging_dir=staging, source_snapshot_dir=source, inventory_view=view,
+        settings=MagicMock())}
     assert tools["list_deployed_plugins"].func() == {
         "plugins": [], "pin_broken_strategies": [], "watch_symbols": ["JP225", "US500"],
         "reference_symbols": ["USDJPY", "JP225", "US500"],

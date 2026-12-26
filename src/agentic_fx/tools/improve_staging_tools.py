@@ -9,11 +9,10 @@ from __future__ import annotations
 
 import difflib
 import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agentic_fx.plugin import gate_pytest
 from agentic_fx.plugin import loader as plugin_loader
 from agentic_fx.plugin import resolve as plugin_resolve
 from agentic_fx.tools.registry import (
@@ -22,7 +21,7 @@ from agentic_fx.tools.registry import (
 )
 
 if TYPE_CHECKING:
-    from agentic_fx.config import ImproveToolBudgetSettings
+    from agentic_fx.config import ImproveToolBudgetSettings, Settings
     from agentic_fx.tools.mission_counters import MissionToolCounters
 
 # [indicator-consumption-wiring] 段 0 r2 (裁定 6、2026-09-19): plugin 名の
@@ -31,6 +30,8 @@ if TYPE_CHECKING:
 # 時点で属性参照する** (別名束縛にしない — 束縛すると正本の差し替えに
 # 追随せず、同一性 pin も `re` のキャッシュのせいで常に緑になる)。
 _ALLOWED_REL = frozenset({"plugin.py", "config.yaml", "test_plugin.py"})
+# self-test の時間の上限。gate の設定値がこれより短ければそちら
+_SELF_TEST_TIMEOUT_SEC = 120.0
 
 BUDGET_EXHAUSTED_DIRECTIVE = (
     "予算を使い切りました。現状の候補で提出するか、observation で理由を残して最終出力を出してください。")
@@ -111,6 +112,7 @@ def _safe_join(root: Path, name: str, rel: str | None = None) -> Path | None:
 
 def build_improve_staging_tooldefs(
         *, staging_dir: Path, source_snapshot_dir: Path,
+        settings: "Settings", work_dir: Path | None = None,
         counters: "MissionToolCounters | None" = None,
         budget: "ImproveToolBudgetSettings | None" = None,
         inventory_view: dict | None = None) -> list[ToolDef]:
@@ -365,10 +367,17 @@ def build_improve_staging_tooldefs(
         base = _safe_join(staging_dir, name)
         if base is None or not base.is_dir():
             return staging_not_found()
-        if not (base / "test_plugin.py").is_file():
+        test_file = base / "test_plugin.py"
+        if not test_file.is_file() and not test_file.is_symlink():
             return {"error": "not found", "fault": FAULT_ARGUMENTS,
                     "hint": "test_plugin.py がありません。"
                             "write_staging_file で書いてください"}
+        try:
+            gate_pytest.check_candidate_snapshot(base)
+        except (gate_pytest.CandidateSnapshotError, OSError) as exc:
+            return {"error": "invalid candidate files", "fault": FAULT_ARGUMENTS,
+                    "hint": "候補 dir は plugin.py・config.yaml・test_plugin.py の "
+                            f"3 つの通常ファイルにしてください: {exc}"}
         if counters is not None:
             meta, _ = plugin_loader.discover_one_with_reason(base, name)
             is_strategy = meta is not None and meta.kind == "strategy"
@@ -387,51 +396,42 @@ def build_improve_staging_tooldefs(
                 return {"error": "run_backtest_required_first",
                         "fault": FAULT_BUDGET,
                         "directive": RUN_BACKTEST_FIRST_DIRECTIVE}
-        # 実機 E2E 是正 (2026-08-30 mission #9): (a) rootdir/confcutdir を
-        # 候補 dir に固定し cwd も候補 dir にする — 未指定だと pytest の
-        # rootdir 探索が Landlock allowlist 外 (リポジトリ root の
-        # pyproject.toml 等) へ遡り PermissionError で収集前に死ぬ
-        # (メモリ pytest-under-landlock-pitfalls)。(b) stderr も tail に
-        # 含める — 収集前の死因は stderr にしか出ず、旧実装は
-        # `stdout_tail:""` の盲目デバッグをモデルに強いていた。
-        # `-c` 未指定では `locate_config()` が祖先の pyproject.toml を開き、
-        # Landlock 下で EACCES になる (mission m20/m22 で実測)。
-        # /code-review 2 周目 (2026-09-07): 予約 (reserve_self_test) の後に
-        # 例外で抜けると予約だけ消費して結果が届かない。TimeoutExpired と
-        # OSError (fork/exec 失敗) はどちらも「実行できなかった 1 回」として
-        # 通常の失敗応答にし、署名は assert 失敗と別 (NO_TESTS/TIMEOUT) に
-        # 保って directive も実行不能向けにする。
-        ran = False   # pytest が実際に走ったか (timeout / 起動失敗は False)
+        # 予約の後に例外で抜けると予約だけ消費して結果が届かないので、どの失敗も
+        # 通常の失敗応答にする。時間切れと実行不能は assert 失敗と別の署名にして、
+        # directive も実行不能向けにする。例外の文は agent に渡さない。
+        ran = False   # pytest が実際に走ったか (時間切れ・起動失敗は False)
         explanation: dict = {}   # passed=False の原因が分かるときの欄
+        limit = min(_SELF_TEST_TIMEOUT_SEC, settings.plugin.pytest_timeout_sec)
+        gate_settings = settings.model_copy(update={"plugin": settings.plugin.model_copy(
+            update={"pytest_timeout_sec": limit})})
         try:
-            result = subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:logging",
-                 "-p", "no:cacheprovider", "-c", "/dev/null",
-                 # gate と同じ使えない fixture を、提出の前に見えるようにする
-                 "-p", "no:tmpdir", "--capture=sys",
-                 "-p", "agentic_fx.plugin.unusable_fixtures",
-                 "--rootdir", str(base), "--confcutdir", str(base),
-                 str(base / "test_plugin.py")],
-                capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                cwd=str(base), timeout=120)
-        except subprocess.TimeoutExpired:
-            passed, combined, signature = False, "pytest timeout (120s)", TIMEOUT_SIGNATURE
-            # 時間切れは機械の負荷でも起きるので、原因 (fault) は付けない
-        except OSError as exc:
-            passed, combined = False, f"pytest could not start: {exc!r}"
+            result = gate_pytest.run_gate_pytest(
+                base, settings=gate_settings, worker_dir=work_dir)
+        except gate_pytest.CandidateSnapshotError:
+            passed, signature = False, NO_TESTS_SIGNATURE
+            combined = ("[gate_pytest] candidate files changed after the call "
+                        "started — rejecting")
+        except (gate_pytest.GateEnvironmentError, OSError):
+            passed, combined = False, "pytest could not start"
             signature = NO_TESTS_SIGNATURE
             explanation = harness_fault(
                 retryable=True,
                 next_action="もう一度だけ run_plugin_tests を試し、続くなら "
                             "self-test に頼らず提出か observation にしてください")
         else:
-            ran = True
-            combined = result.stdout + (
-                ("\n[stderr]\n" + result.stderr) if result.stderr else "")
-            passed = result.returncode == 0
-            signature = _failure_signature(combined) if not passed else None
-            if result.returncode in _CANDIDATE_PYTEST_EXIT_CODES:
-                explanation = {"fault": FAULT_CANDIDATE}
+            if result.stop_reason == "timeout":
+                # 時間切れは機械の負荷でも起きるので、原因 (fault) は付けない
+                passed, signature = False, TIMEOUT_SIGNATURE
+                combined = f"pytest timeout ({limit:g}s)"
+            else:
+                ran = result.worker_ready
+                combined = result.stdout_tail
+                passed = result.passed
+                signature = _failure_signature(combined) if not passed else None
+                if (not passed and not result.hash_changed
+                        and result.stop_reason is None
+                        and result.pytest_exit in _CANDIDATE_PYTEST_EXIT_CODES):
+                    explanation = {"fault": FAULT_CANDIDATE}
         out = {"passed": passed, "stdout_tail": combined[-2000:], **explanation}
         if counters is None:
             return out

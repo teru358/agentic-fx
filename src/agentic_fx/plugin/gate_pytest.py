@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import resource
 import selectors
 import signal
 import stat
@@ -27,11 +28,11 @@ from typing import TYPE_CHECKING
 
 from agentic_fx.core import worker_limits
 from agentic_fx.core.landlock import is_available
-from agentic_fx.plugin.loader import (
-    REQUIRED_FILES, artifact_hash_bytes, content_hash as _content_hash,
-)
+from agentic_fx.core.plugin_files import content_hash_bytes
+from agentic_fx.plugin.loader import REQUIRED_FILES, artifact_hash_bytes
 from agentic_fx.plugin.loader import _MAX_FILE_BYTES
 from agentic_fx.plugin.sandbox import _SINGLE_THREAD_ENV
+from agentic_fx.plugin.worker_isolation import PluginLoadError, read_plugin_file_bounded
 from agentic_fx.runners.launcher import build_launcher_argv
 
 if TYPE_CHECKING:
@@ -114,7 +115,9 @@ def check_candidate_snapshot(plugin_dir: Path) -> None:
             raise CandidateSnapshotError(f"missing required files: {missing}")
         for name in REQUIRED_FILES:
             try:
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+                # O_NONBLOCK: FIFO に差し替えられた名前の open で止まらない
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=dir_fd)
             except OSError as exc:
                 raise CandidateSnapshotError(
                     f"{name}: symlink or unreadable member "
@@ -136,16 +139,26 @@ def check_candidate_snapshot(plugin_dir: Path) -> None:
         os.close(dir_fd)
 
 
+class CandidateReadError(OSError):
+    """候補の file を、上限内の通常ファイルとして読めない。"""
+
+
 def hashes_of(plugin_dir: Path) -> tuple[str, str]:
-    """`(content_hash, artifact_hash)` を返す。`content_hash` は
-    `plugin/loader.content_hash` をそのまま再利用 (定義の二重実装をしない
-    — loader.py が正)。`artifact_hash` は 3 本フルの
-    `artifact_hash_bytes` を候補ディレクトリの現在の内容で計算する。"""
-    plugin_py = (plugin_dir / "plugin.py").read_bytes()
-    config_yaml = (plugin_dir / "config.yaml").read_bytes()
-    test_plugin = (plugin_dir / "test_plugin.py").read_bytes()
-    return (_content_hash(plugin_dir),
-           artifact_hash_bytes(plugin_py, config_yaml, test_plugin))
+    """`(content_hash, artifact_hash)` を返す。候補の現在の内容を、symlink を追わず、
+    通常ファイルだけ、大きさの上限つきで読む (plugin worker の読取りと同じ)。
+    読めないものは `OSError`。"""
+    dir_fd = os.open(str(plugin_dir),
+                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        plugin_py, config_yaml, test_plugin = (
+            read_plugin_file_bounded(dir_fd, name, limit=_MAX_FILE_BYTES)
+            for name in ("plugin.py", "config.yaml", "test_plugin.py"))
+    except PluginLoadError as exc:
+        raise CandidateReadError(str(exc)) from exc
+    finally:
+        os.close(dir_fd)
+    return (content_hash_bytes(plugin_py, config_yaml),
+            artifact_hash_bytes(plugin_py, config_yaml, test_plugin))
 
 
 @dataclass(frozen=True)
@@ -287,19 +300,29 @@ class _WorkerRun:
         return self.returncode == 0 and self.pytest_exit == 0
 
 
-def _run_worker(plugin_dir: Path, *, settings: "Settings") -> _WorkerRun:
+def _lowered_to_hard(name: str, value: int) -> int:
+    hard = resource.getrlimit(getattr(resource, name))[1]
+    return value if hard == resource.RLIM_INFINITY else min(value, hard)
+
+
+def _run_worker(plugin_dir: Path, *, settings: "Settings",
+                worker_dir: Path | None = None) -> _WorkerRun:
     """候補 1 件を隔離した子で回す。起こせない・`worker_ready` が届かないときは
-    `GateEnvironmentError`。"""
+    `GateEnvironmentError`。`worker_dir` は `run_gate_pytest` を参照。"""
     rlimits = {
         "RLIMIT_AS": (settings.plugin.sandbox_memory_mb * 1024 * 1024,) * 2,
         "RLIMIT_NOFILE": (settings.plugin.sandbox_nofile,) * 2,
         "RLIMIT_FSIZE": (settings.plugin.sandbox_fsize_mb * 1024 * 1024,) * 2,
     }
+    if worker_dir is not None:
+        # 改善 worker の上限より上には上げられない
+        rlimits = {name: (_lowered_to_hard(name, value),) * 2
+                   for name, (value, _) in rlimits.items()}
     nproc = worker_limits.nproc_limit()
     if nproc is not None:
         rlimits["RLIMIT_NPROC"] = (nproc, nproc)
     plugin_dir = plugin_dir.resolve()
-    # cwd は `run_plugin_tests` と同じ候補 dir
+    # cwd は候補 dir
     argv = build_launcher_argv(
         os.getpid(),
         [sys.executable, "-m", "agentic_fx.plugin.gate_pytest_worker",
@@ -406,7 +429,8 @@ _sample_passed = False
 _sample_lock = threading.Lock()
 
 
-def _ensure_sample_passed(settings: "Settings") -> None:
+def _ensure_sample_passed(settings: "Settings",
+                          worker_dir: Path | None = None) -> None:
     global _sample_passed
     if _sample_passed:
         return
@@ -414,20 +438,21 @@ def _ensure_sample_passed(settings: "Settings") -> None:
         if _sample_passed:
             return
         try:
-            _check_sample(settings)
+            _check_sample(settings, worker_dir)
         except OSError as exc:
             raise GateEnvironmentError(
                 f"gate pytest sample could not be prepared: {exc}") from exc
         _sample_passed = True
 
 
-def _check_sample(settings: "Settings") -> None:
-    with tempfile.TemporaryDirectory(prefix="afx-gate-sample-") as sample_s:
+def _check_sample(settings: "Settings", worker_dir: Path | None) -> None:
+    with tempfile.TemporaryDirectory(prefix="afx-gate-sample-",
+                                     dir=worker_dir) as sample_s:
         sample = Path(sample_s)
         (sample / "plugin.py").write_text(_SAMPLE_PLUGIN, encoding="utf-8")
         (sample / "config.yaml").write_text("kind: indicator\n", encoding="utf-8")
         (sample / "test_plugin.py").write_text(_SAMPLE_TEST, encoding="utf-8")
-        run = _run_worker(sample, settings=settings)
+        run = _run_worker(sample, settings=settings, worker_dir=worker_dir)
     if (run.returncode != 1 or run.pytest_exit != 1
             or not re.search(r"\b1 failed, 2 passed\b", run.output)):
         logger.warning("gate pytest sample did not behave as expected "
@@ -438,29 +463,57 @@ def _check_sample(settings: "Settings") -> None:
             "no candidate was judged")
 
 
-def run_gate_pytest(plugin_dir: Path, *, settings: "Settings") -> GateResult:
+def _readable_hashes(plugin_dir: Path) -> tuple[str, str] | None:
+    try:
+        return hashes_of(plugin_dir)
+    except (OSError, ValueError):
+        return None
+
+
+def _changed_result(run: _WorkerRun | None, duration: float) -> GateResult:
+    """試験の前後で候補が読めない・変わったときの不合格。`run` が None なら子は
+    評価していない。"""
+    output = run.output if run is not None else ""
+    return GateResult(
+        passed=False, returncode=run.returncode if run is not None else -1,
+        stdout_tail=output + "\n[gate_pytest] candidate content changed during test run "
+                             "(hash mismatch) — rejecting",
+        duration_sec=duration,
+        worker_ready=run.worker_ready if run is not None else False,
+        pytest_exit=run.pytest_exit if run is not None else None,
+        hash_changed=True,
+        stop_reason=run.stop_reason if run is not None else None)
+
+
+def run_gate_pytest(plugin_dir: Path, *, settings: "Settings",
+                    worker_dir: Path | None = None) -> GateResult:
+    """候補の test を隔離した子で回す。
+
+    `worker_dir` は改善 worker の中から呼ぶときの作業 dir。与えると見本をそこに作り、
+    子の資源の上限を今の process の hard 上限以下に下げる。"""
     if not is_available():
         raise GateEnvironmentError(
             "Landlock is not available on this kernel/architecture — "
             "gate pytest refuses to run without it (fail closed)")
 
     check_candidate_snapshot(plugin_dir)
-    _ensure_sample_passed(settings)
-    before_content, before_artifact = hashes_of(plugin_dir)
+    _ensure_sample_passed(settings, worker_dir)
+    before = _readable_hashes(plugin_dir)
+    if before is None:
+        return _changed_result(None, 0.0)
 
     started = time.monotonic()
-    run = _run_worker(plugin_dir, settings=settings)
+    try:
+        run = _run_worker(plugin_dir, settings=settings, worker_dir=worker_dir)
+    except GateEnvironmentError:
+        # 候補の file が消えても子は隔離に失敗する。それは環境の失敗ではない
+        if _readable_hashes(plugin_dir) == before:
+            raise
+        return _changed_result(None, time.monotonic() - started)
     duration = time.monotonic() - started
 
-    after_content, after_artifact = hashes_of(plugin_dir)
-    if after_content != before_content or after_artifact != before_artifact:
-        return GateResult(passed=False, returncode=run.returncode,
-                          stdout_tail=run.output + "\n[gate_pytest] candidate "
-                                      "content changed during test run "
-                                      "(hash mismatch) — rejecting",
-                          duration_sec=duration, worker_ready=run.worker_ready,
-                          pytest_exit=run.pytest_exit, hash_changed=True,
-                          stop_reason=run.stop_reason)
+    if _readable_hashes(plugin_dir) != before:
+        return _changed_result(run, duration)
 
     return GateResult(passed=run.passed, returncode=run.returncode,
                       stdout_tail=run.output, duration_sec=duration,

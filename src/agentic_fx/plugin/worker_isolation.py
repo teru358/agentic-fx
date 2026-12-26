@@ -81,6 +81,7 @@ PLUGIN_LOAD_REASONS = ("open_failed", "not_regular_file", "file_too_large",
 
 # x86_64 の keyctl と、その操作番号
 _SYS_KEYCTL = 250
+_PR_GET_SECCOMP = 21
 _KEYCTL_GET_KEYRING_ID = 0
 _KEYCTL_JOIN_SESSION_KEYRING = 1
 _KEY_SPEC_SESSION_KEYRING = -3
@@ -317,6 +318,21 @@ def _check_inherited_filter(status_fd: int) -> None:
             "inherited_seccomp_filter", f"Seccomp_filters={value.decode('ascii', 'replace')}")
 
 
+def _seccomp_mode() -> int:
+    """`prctl(PR_GET_SECCOMP)` の戻り値。0 が「filter なし」、失敗は -1。"""
+    libc = ctypes.CDLL(None, use_errno=True)
+    zero = ctypes.c_ulong(0)
+    return libc.prctl(_PR_GET_SECCOMP, zero, zero, zero, zero)
+
+
+def _check_no_seccomp_mode() -> None:
+    """gate の process 向けの継承 filter の確認。`/proc` を読めない親 (改善 worker) の
+    下でも使える。継承の取り違えに気づくためのもので、成功を偽る filter は相手にしない。"""
+    mode = _seccomp_mode()
+    if mode != 0:
+        raise IsolationStageError("inherited_seccomp_filter", f"PR_GET_SECCOMP={mode}")
+
+
 def _keyctl(op: int, *args: int) -> int:
     libc = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
@@ -347,11 +363,15 @@ def _apply_sandbox(plugin_dirs: Sequence[str], *, status_fd: int,
                    progress: list[str],
                    apply_ruleset: Callable[..., landlock.AppliedRuleset] | None = None,
                    apply_filter: Callable[[], object] | None = None,
+                   check_inherited: Callable[[], None] | None = None,
                    ) -> landlock.AppliedRuleset:
     """手順 4〜9。継承 filter の検査 → ABI と匿名 keyring → Landlock → seccomp。
     規則用 fd は `apply_plugin_ruleset` が閉じ、plugin dir fd だけが残る。"""
     progress[0] = "inherited_seccomp_filter"
-    _check_inherited_filter(status_fd)
+    if check_inherited is None:
+        _check_inherited_filter(status_fd)
+    else:
+        check_inherited()
     progress[0] = "landlock_abi"
     landlock.plan_for_abi(landlock.landlock_abi())
     progress[0] = "keyring"
@@ -501,15 +521,13 @@ def isolate_for_selftest() -> dict:
 
 def apply_gate_sandbox(plugin_dir: str) -> None:
     """gate の pytest の process を隔離する。順序と部品は plugin worker と同じで、
-    Landlock の規則と seccomp の表だけが gate 用。失敗は例外のまま上げる。"""
-    status_fd = os.open("/proc/self/status", os.O_RDONLY | os.O_CLOEXEC)
-    try:
-        applied = _apply_sandbox([plugin_dir], status_fd=status_fd, repo_root=None,
-                                 home=None, progress=["start"],
-                                 apply_ruleset=landlock.apply_gate_ruleset,
-                                 apply_filter=seccomp.apply_gate)
-    finally:
-        _close_quietly(status_fd)
+    Landlock の規則と seccomp の表、継承 filter の確認の手段が gate 用。
+    失敗は例外のまま上げる。"""
+    applied = _apply_sandbox([plugin_dir], status_fd=-1, repo_root=None,
+                             home=None, progress=["start"],
+                             apply_ruleset=landlock.apply_gate_ruleset,
+                             apply_filter=seccomp.apply_gate,
+                             check_inherited=_check_no_seccomp_mode)
     for fd in set(applied.plugin_dir_fds.values()):
         _close_quietly(fd)
 

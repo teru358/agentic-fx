@@ -1,5 +1,6 @@
 """plugin の test で使えない fixture を、理由を書いた失敗に置き換える pytest plugin。
-gate と `run_plugin_tests` の両方が `-p` で読み、同じ失敗が先に見えるようにする。
+gate の pytest が `-p` で読む。改善中の `run_plugin_tests` も同じ入口なので、提出の前に
+同じ失敗が見える。
 """
 from __future__ import annotations
 

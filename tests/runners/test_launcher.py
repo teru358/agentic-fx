@@ -235,3 +235,22 @@ def test_launcher_module_does_not_use_preexec_fn():
         for node in ast.walk(tree):
             if isinstance(node, ast.keyword) and node.arg == "preexec_fn":
                 raise AssertionError(f"{mod.__name__} uses preexec_fn keyword argument")
+
+
+_FAKE_PRCTL = (
+    "import ctypes\n"
+    "class _Libc:\n"
+    "    def __init__(self, *a, **k): pass\n"
+    "    def prctl(self, *a): return {rc}\n"
+    "ctypes.CDLL = _Libc\n")
+
+
+@pytest.mark.parametrize("rc,starts", [(0, True), (-1, False)])
+def test_launcher_does_not_start_when_pdeathsig_cannot_be_set(rc, starts):
+    argv = build_launcher_argv(os.getpid(), [sys.executable, "-c", "print('ran')"])
+    argv[2] = _FAKE_PRCTL.format(rc=rc) + argv[2]
+
+    res = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+
+    assert (res.stdout.strip() == "ran") is starts, res.stderr
+    assert (res.returncode == 0) is starts

@@ -299,6 +299,11 @@ OUTER_LANDLOCK_SOURCES = {
     "mission_worker.py:_exec_closure_for",
     "mission_worker.py:ExecClosure",
     "runners/cli_runner.py:_TRANSCRIPT_DIR_DEFAULT",
+    # 掛ける前に覚える thread 数 (規則は決めないが、bootstrap から呼ぶので辿られる)
+    "core/worker_limits.py:LOADAVG_PATH",
+    "core/worker_limits.py:_remembered_total",
+    "core/worker_limits.py:remember_thread_total",
+    "core/worker_limits.py:_read_thread_total",
 }
 
 
@@ -332,7 +337,8 @@ def test_outer_landlock_changes_with_each_source(key, tmp_path):
         seg = _segment_of(path, name)
         assert text.count(seg) == 1
         # 区間の 2 行目の前に注釈行を 1 つ足す (区間の中だけを変える)
-        changed = seg.replace("\n", "\n#\n", 1)
+        # 1 行の定数は式を変える (行末の注釈は区間に入らない)
+        changed = seg.replace("\n", "\n#\n", 1) if "\n" in seg else seg + " | 0"
         path.write_text(text.replace(seg, changed), encoding="utf-8")
         assert _segment_of(path, name) == changed
     else:

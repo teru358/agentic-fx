@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import json
-import subprocess
-from types import SimpleNamespace
 import shutil
 from pathlib import Path
 
 import pytest
 
-from agentic_fx.config import ImproveToolBudgetSettings
+from agentic_fx.config import ImproveToolBudgetSettings, load_settings
+from agentic_fx.plugin import gate_pytest as gate_mod
 from agentic_fx.tools import improve_staging_tools
 from agentic_fx.tools.improve_staging_tools import (
     BUDGET_EXHAUSTED_DIRECTIVE, NO_TESTS_SIGNATURE, TIMEOUT_SIGNATURE,
@@ -19,13 +18,46 @@ from agentic_fx.tools.mission_counters import MissionToolCounters
 from agentic_fx.tools.registry import ToolRegistry
 
 
+SETTINGS = load_settings(
+    Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
+
+
+def _write_candidate(staging, name, test_py="def test_x(): pass\n",
+                     plugin_py="V = 1\n"):
+    d = staging / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "plugin.py").write_text(plugin_py)
+    (d / "config.yaml").write_text("kind: indicator\n")
+    (d / "test_plugin.py").write_text(test_py)
+    return d
+
+
+def _stub_gate(monkeypatch, outcome):
+    """gate の結果 (または例外) を固定する。"""
+    def fake(plugin_dir, *, settings, worker_dir=None):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+    monkeypatch.setattr(gate_mod, "run_gate_pytest", fake)
+
+
+def _gate_result(**kw):
+    base = dict(passed=False, returncode=1, stdout_tail="", duration_sec=0.1,
+                worker_ready=True, pytest_exit=1)
+    return gate_mod.GateResult(**{**base, **kw})
+
+
+_TIMED_OUT = _gate_result(returncode=-1, pytest_exit=None, stop_reason="timeout")
+_NOT_STARTED = gate_mod.GateEnvironmentError("could not be run")
+
+
 def _build(tmp_path):
     staging_dir = tmp_path / "staging"
     staging_dir.mkdir()
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     tools = build_improve_staging_tooldefs(
-        staging_dir=staging_dir, source_snapshot_dir=source_dir)
+        staging_dir=staging_dir, source_snapshot_dir=source_dir, settings=SETTINGS)
     return {t.name: t for t in tools}, staging_dir, source_dir
 
 
@@ -87,7 +119,7 @@ def test_safe_join_rejects_circular_symlink(tmp_path):
     loop_dir = staging_dir / "loopy"
     loop_dir.symlink_to(loop_dir, target_is_directory=True)  # 自己参照
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging_dir, source_snapshot_dir=source_dir)}
+        staging_dir=staging_dir, source_snapshot_dir=source_dir, settings=SETTINGS)}
     out = tools["read_staging_file"].func(name="loopy", rel="plugin.py")
     assert "error" in out
 
@@ -221,7 +253,7 @@ def test_example_tools_are_registered(tmp_path):
     source_dir.mkdir()
     registry = ToolRegistry()
     registry.register_all(build_improve_staging_tooldefs(
-        staging_dir=staging_dir, source_snapshot_dir=source_dir))
+        staging_dir=staging_dir, source_snapshot_dir=source_dir, settings=SETTINGS))
 
     assert "list_examples" in registry.names()
     assert "read_example_plugin" in registry.names()
@@ -229,7 +261,7 @@ def test_example_tools_are_registered(tmp_path):
 
 def test_run_plugin_tests_reports_participant_result(tmp_path):
     tools, staging_dir, _ = _build(tmp_path)
-    (staging_dir / "ok_case").mkdir()
+    _write_candidate(staging_dir, "ok_case")
     (staging_dir / "ok_case" / "test_plugin.py").write_text(
         "def test_x():\n    assert 1 == 1\n")
     out = tools["run_plugin_tests"].func(name="ok_case")
@@ -241,7 +273,7 @@ def test_run_plugin_tests_ignores_ancestor_pytest_config(tmp_path):
         "[tool.pytest.ini_options]\n"
         'addopts = "--this-flag-does-not-exist"\n')
     tools, staging_dir, _ = _build(tmp_path)
-    (staging_dir / "isolated_case").mkdir()
+    _write_candidate(staging_dir, "isolated_case")
     (staging_dir / "isolated_case" / "test_plugin.py").write_text(
         "def test_x():\n    assert True\n")
 
@@ -252,7 +284,7 @@ def test_run_plugin_tests_ignores_ancestor_pytest_config(tmp_path):
 
 def test_run_plugin_tests_reports_failure_without_raising(tmp_path):
     tools, staging_dir, _ = _build(tmp_path)
-    (staging_dir / "bad_case").mkdir()
+    _write_candidate(staging_dir, "bad_case")
     (staging_dir / "bad_case" / "test_plugin.py").write_text(
         "def test_x():\n    assert 1 == 2\n")
     out = tools["run_plugin_tests"].func(name="bad_case")
@@ -263,7 +295,7 @@ def test_run_plugin_tests_truncates_stdout_to_2000_chars(tmp_path):
     """L20: `run_plugin_tests` の `stdout[-2000:]` 切り詰めが未検証。
     2000 文字超を出す test_plugin.py で `len(stdout_tail) == 2000` を確認。"""
     tools, staging_dir, _ = _build(tmp_path)
-    (staging_dir / "verbose_case").mkdir()
+    _write_candidate(staging_dir, "verbose_case")
     body = "\n".join(
         f"def test_x{i}():\n    assert 'x' * 200 == ''" for i in range(20))
     (staging_dir / "verbose_case" / "test_plugin.py").write_text(body + "\n")
@@ -285,7 +317,7 @@ def test_staging_tools_return_single_layer_json_via_registry(tmp_path):
 
     registry = ToolRegistry()
     registry.register_all(build_improve_staging_tooldefs(
-        staging_dir=staging_dir, source_snapshot_dir=source_dir))
+        staging_dir=staging_dir, source_snapshot_dir=source_dir, settings=SETTINGS))
     names = registry.names()
 
     calls = {
@@ -314,7 +346,7 @@ def test_write_staging_file_rejects_symlinked_candidate_dir(tmp_path):
     (staging_dir / "evil").symlink_to(outside, target_is_directory=True)
 
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging_dir, source_snapshot_dir=source_dir)}
+        staging_dir=staging_dir, source_snapshot_dir=source_dir, settings=SETTINGS)}
     out = tools["write_staging_file"].func(
         name="evil", rel="plugin.py", content="PWNED")
     assert "error" in out, out
@@ -327,71 +359,12 @@ def test_run_plugin_tests_includes_stderr_in_tail(tmp_path):
     出ないのに旧実装は stdout だけ返し `stdout_tail:""` の盲目デバッグに
     なっていた。stderr も tail に含めること。"""
     tools, staging_dir, _ = _build(tmp_path)
-    (staging_dir / "crash_case").mkdir()
+    _write_candidate(staging_dir, "crash_case")
     (staging_dir / "crash_case" / "test_plugin.py").write_text(
         "import nonexistent_module_xyz\n")
     out = tools["run_plugin_tests"].func(name="crash_case")
     assert out["passed"] is False
     assert "nonexistent_module_xyz" in out["stdout_tail"]
-
-
-def test_run_plugin_tests_confines_pytest_to_candidate_dir(tmp_path):
-    """同上: rootdir/confcutdir 未指定だと pytest が候補 dir の外
-    (リポジトリ root の pyproject.toml 等、Landlock allowlist 外) へ遡って
-    PermissionError で死ぬ。--rootdir と --confcutdir を候補 dir に固定し、
-    cwd も候補 dir にすることを argv/cwd で pin する。"""
-    import subprocess as _subprocess
-    captured = {}
-    orig_run = _subprocess.run
-
-    def spy_run(argv, **kw):
-        captured["argv"] = argv
-        captured["cwd"] = kw.get("cwd")
-        return orig_run(argv, **kw)
-
-    tools, staging_dir, _ = _build(tmp_path)
-    (staging_dir / "pin_case").mkdir()
-    (staging_dir / "pin_case" / "test_plugin.py").write_text(
-        "def test_x():\n    assert True\n")
-    import agentic_fx.tools.improve_staging_tools as mod
-    orig = mod.subprocess.run
-    mod.subprocess.run = spy_run
-    try:
-        out = tools["run_plugin_tests"].func(name="pin_case")
-    finally:
-        mod.subprocess.run = orig
-    assert out["passed"] is True
-    joined = " ".join(map(str, captured["argv"]))
-    assert "--rootdir" in joined
-    assert "--confcutdir" in joined or captured["cwd"] is not None
-
-
-def test_failure_signature_uses_real_outputs_and_ignores_assert_values():
-    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "selftest_loop"
-    m60 = [_failure_signature((fixtures / f"m60_run_plugin_tests_{i}.txt").read_text())
-           for i in range(28)]
-    m58 = _failure_signature((fixtures / "m58_run_plugin_tests_0.txt").read_text())
-    assert len(set(m60)) == 1
-    assert m58 != m60[0]
-    assert _failure_signature(
-        (fixtures / "m58_run_plugin_tests_1.txt").read_text()) == NO_TESTS_SIGNATURE
-
-
-@pytest.mark.parametrize("output", ["", "Traceback\nImportError: broken\n"])
-def test_failure_signature_without_failed_lines_is_stable(output):
-    assert _failure_signature(output) == NO_TESTS_SIGNATURE
-
-
-def test_failure_signature_takes_first_custom_exception_per_failure_block():
-    output = """___ test_one ___
-E       Boom: first
-E       ValueError: chained
-___ test_two ___
-E       SystemExit: second
-FAILED test_plugin.py::test_one
-FAILED test_plugin.py::test_two
-"""
-    assert _failure_signature(output)[1] == ("Boom", "SystemExit")
 
 
 def test_write_staging_file_rejects_only_after_budget_is_used(tmp_path):
@@ -400,7 +373,7 @@ def test_write_staging_file_rejects_only_after_budget_is_used(tmp_path):
     counters = MissionToolCounters()
     budget = ImproveToolBudgetSettings(max_writes=2)
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS,
         counters=counters, budget=budget)}
     assert tools["write_staging_file"].func("a", "plugin.py", "x") == {"ok": True}
     assert tools["write_staging_file"].func("a", "plugin.py", "y") == {"ok": True}
@@ -411,15 +384,12 @@ def test_write_staging_file_rejects_only_after_budget_is_used(tmp_path):
 
 def test_run_plugin_tests_timeout_is_counted(monkeypatch, tmp_path):
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("def test_x(): pass\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "def test_x(): pass\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS,
         counters=counters, budget=ImproveToolBudgetSettings())}
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("pytest", 120)))
+    _stub_gate(monkeypatch, _TIMED_OUT)
     assert tools["run_plugin_tests"].func("a") == {
         "passed": False, "stdout_tail": "pytest timeout (120s)",
         "remaining_budget": {"self_tests": 11}}
@@ -428,15 +398,13 @@ def test_run_plugin_tests_timeout_is_counted(monkeypatch, tmp_path):
 
 def test_repeated_timeouts_include_repeated_failure(monkeypatch, tmp_path):
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "broken").mkdir()
-    (staging / "broken" / "test_plugin.py").write_text("def test_x(): pass\n")
+    staging.mkdir(); source.mkdir()
+    _write_candidate(staging, "broken")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(self_test_warn_after=3))}
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("pytest", 120)))
+    _stub_gate(monkeypatch, _TIMED_OUT)
     for _ in range(2):
         assert "repeated_failure" not in tools["run_plugin_tests"].func("broken")
     out = tools["run_plugin_tests"].func("broken")
@@ -457,7 +425,7 @@ def test_strategy_self_test_requires_successful_backtest_before_repeating(tmp_pa
         f.write("\ndef test_deliberate_failure():\n    assert 'hold' == 'open'\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings())}
 
     assert tools["run_plugin_tests"].func("candidate")["passed"] is False
@@ -481,7 +449,7 @@ def test_strategy_name_rotation_cannot_evade_pre_backtest_budget(tmp_path):
     example = Path(__file__).resolve().parents[2] / "docs/examples/plugins/sma_cross"
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(max_self_tests_before_backtest=3))}
     for name in ("one", "two", "three", "four"):
         shutil.copytree(example, staging / name)
@@ -498,9 +466,10 @@ def test_loader_rejected_candidate_is_not_subject_to_backtest_order(tmp_path):
     candidate = staging / "broken"; candidate.mkdir()
     (candidate / "plugin.py").write_text("this is invalid python")
     (candidate / "test_plugin.py").write_text("def test_x(): assert False\n")
+    (candidate / "config.yaml").write_text("kind: indicator\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings())}
     assert tools["run_plugin_tests"].func("broken")["passed"] is False
     assert tools["run_plugin_tests"].func("broken")["passed"] is False
@@ -524,16 +493,13 @@ def test_run_plugin_tests_rejects_exactly_at_max_self_test_runs(monkeypatch, tmp
     """M2 pin: max_self_test_runs=2 なら 3 回目が budget exhausted (off-by-one)。
     strategy でない候補 (plugin.py 無し → loader 不成立) で Tier B を外す。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("def test_x(): pass\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "def test_x(): pass\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(max_self_test_runs=2, self_test_warn_after=1,
                                          max_self_tests_before_backtest=1))}
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("pytest", 120)))
+    _stub_gate(monkeypatch, _TIMED_OUT)
     assert tools["run_plugin_tests"].func("a")["passed"] is False
     assert tools["run_plugin_tests"].func("a")["passed"] is False
     third = tools["run_plugin_tests"].func("a")
@@ -552,7 +518,7 @@ def test_indicator_candidate_is_not_subject_to_backtest_order(tmp_path):
     shutil.copytree(example, staging / "rsi_v2")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(max_self_tests_before_backtest=1))}
     for _ in range(3):
         out = tools["run_plugin_tests"].func("rsi_v2")
@@ -565,15 +531,12 @@ def test_repeated_failure_directive_reports_configured_count(monkeypatch, tmp_pa
     """codex 1 周目 Minor 4: directive の回数は設定 (self_test_warn_after) に従い、
     固定の「3 回」ではない。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("def test_x(): pass\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "def test_x(): pass\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(self_test_warn_after=2))}
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("pytest", 120)))
+    _stub_gate(monkeypatch, _TIMED_OUT)
     tools["run_plugin_tests"].func("a")
     second = tools["run_plugin_tests"].func("a")
     assert "2 回続けて" in second["repeated_failure"]["directive"]
@@ -596,15 +559,12 @@ def test_repeated_failure_last_values_are_capped_at_five(monkeypatch, tmp_path):
     踏まない。失敗 assert が多い候補で tool 応答が肥大するのを防ぐ枠なので
     上限そのものを pin する。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("def test_x(): assert 0\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "def test_x(): assert 0\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(self_test_warn_after=1))}
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: SimpleNamespace(returncode=1, stdout=_MANY_ASSERTS, stderr=""))
+    _stub_gate(monkeypatch, _gate_result(stdout_tail=_MANY_ASSERTS))
 
     out = tools["run_plugin_tests"].func("a")
     assert out["passed"] is False
@@ -645,7 +605,7 @@ def test_staging_builder_rejects_half_wiring(tmp_path, kwargs):
     静かに無効化される配線ミスなので ValueError (fail closed)。"""
     with pytest.raises(ValueError):
         build_improve_staging_tooldefs(
-            staging_dir=tmp_path, source_snapshot_dir=tmp_path, **kwargs)
+            staging_dir=tmp_path, source_snapshot_dir=tmp_path, settings=SETTINGS, **kwargs)
 
 
 
@@ -656,11 +616,10 @@ def test_collection_error_repeated_failure_lists_sentinel_not_characters(monkeyp
     ['<no-tests>'] であって文字分割 ['<','n','o',...] ではない。directive は
     実行不能向け。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("import nonexistent_module_xyz\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "import nonexistent_module_xyz\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(self_test_warn_after=2))}
     tools["run_plugin_tests"].func("a")
     out = tools["run_plugin_tests"].func("a")
@@ -672,39 +631,33 @@ def test_collection_error_repeated_failure_lists_sentinel_not_characters(monkeyp
 def test_timeout_and_collection_error_are_distinct_signatures(monkeypatch, tmp_path):
     """#3: timeout と収集エラーは別署名 — 交互に起きても連続回数が積み上がらない。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("import nonexistent_module_xyz\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "import nonexistent_module_xyz\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings(self_test_warn_after=2))}
-    real_run = subprocess.run
+    real_run = gate_mod.run_gate_pytest
     tools["run_plugin_tests"].func("a")                      # 収集エラー (1)
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("pytest", 120)))
+    _stub_gate(monkeypatch, _TIMED_OUT)
     out = tools["run_plugin_tests"].func("a")                # timeout (1)
     assert "repeated_failure" not in out
-    monkeypatch.setattr("agentic_fx.tools.improve_staging_tools.subprocess.run", real_run)
+    monkeypatch.setattr(gate_mod, "run_gate_pytest", real_run)
     out = tools["run_plugin_tests"].func("a")                # 収集エラー (1)
     assert "repeated_failure" not in out
     assert counters.self_test_runs == 3
 
 
 def test_oserror_from_pytest_launch_is_a_delivered_failure(monkeypatch, tmp_path):
-    """#2: subprocess.run が OSError を投げても、予約を消費した 1 回として
+    """起動できなくても、予約を消費した 1 回として
     通常の失敗応答 (passed=False + stdout_tail) を返す — registry の汎用
     error で結果が届かないまま予約だけ燃える形にしない。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("def test_x(): pass\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "def test_x(): pass\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
         budget=ImproveToolBudgetSettings())}
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: (_ for _ in ()).throw(OSError(12, "Cannot allocate memory")))
+    _stub_gate(monkeypatch, _NOT_STARTED)
     out = tools["run_plugin_tests"].func("a")
     assert out["passed"] is False
     assert "could not start" in out["stdout_tail"]
@@ -719,7 +672,7 @@ def test_write_budget_refusal_counts_toward_terminal_streak(tmp_path):
     budget = ImproveToolBudgetSettings(max_writes=1, max_refusal_streak=3)
     counters = MissionToolCounters(budget=budget)
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS,
         counters=counters, budget=budget)}
     assert tools["write_staging_file"].func("a", "plugin.py", "x") == {"ok": True}
     for _ in range(3):
@@ -746,7 +699,7 @@ def test_pre_backtest_rejection_feeds_the_recoverable_streak(tmp_path):
     budget = ImproveToolBudgetSettings(max_refusal_streak=3)
     counters = MissionToolCounters(budget=budget)
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS,
         counters=counters, budget=budget)}
     assert "error" not in tools["run_plugin_tests"].func("cand")
     key = ("cand", "run_backtest_required_first")
@@ -762,12 +715,10 @@ def test_pre_backtest_rejection_feeds_the_recoverable_streak(tmp_path):
     assert counters.abort_trigger == "recoverable_refusals:cand"
 
 
-@pytest.mark.parametrize("exc", [
-    subprocess.TimeoutExpired("pytest", 120),
-    OSError(12, "Cannot allocate memory"),
-])
+@pytest.mark.parametrize("outcome", [_TIMED_OUT, _NOT_STARTED],
+                         ids=["timeout", "not_started"])
 def test_unrun_self_test_does_not_reset_the_terminal_refusal_streak(
-        monkeypatch, tmp_path, exc):
+        monkeypatch, tmp_path, outcome):
     """ローカル 1 周目 #4 (muse c4 / qwen c4): terminal streak のリセットは
     「pytest が実際に走った」応答のみ (設計 §1)。`if 'result' in locals():`
     を外して無条件に `record_progress` する変異が全スイート green で生存
@@ -775,20 +726,17 @@ def test_unrun_self_test_does_not_reset_the_terminal_refusal_streak(
     すると timeout ループが毎回 streak を 0 に戻し abort が永久に発火しない。"""
     staging = tmp_path / "staging"; staging.mkdir()
     source = tmp_path / "source"; source.mkdir()
-    (staging / "a").mkdir()
-    (staging / "a" / "test_plugin.py").write_text("def test_x(): pass\n")
+    _write_candidate(staging, "a", "def test_x(): pass\n")
     budget = ImproveToolBudgetSettings(max_writes=1, max_refusal_streak=10)
     counters = MissionToolCounters(budget=budget)
     tools = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source,
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS,
         counters=counters, budget=budget)}
     assert tools["write_staging_file"].func("a", "plugin.py", "x") == {"ok": True}
     assert tools["write_staging_file"].func("a", "plugin.py", "y")["error"] == \
         "budget exhausted"
     assert counters.terminal_refusal_streak == 1
-    monkeypatch.setattr(
-        "agentic_fx.tools.improve_staging_tools.subprocess.run",
-        lambda *a, **k: (_ for _ in ()).throw(exc))
+    _stub_gate(monkeypatch, outcome)
     assert tools["run_plugin_tests"].func("a")["passed"] is False
     assert counters.terminal_refusal_streak == 1
 
@@ -807,7 +755,7 @@ def test_tier_b_stays_armed_after_unevaluable_backtest(tmp_path):
     budget = ImproveToolBudgetSettings()
     counters = MissionToolCounters(budget=budget)
     st = {t.name: t for t in build_improve_staging_tooldefs(
-        staging_dir=staging, source_snapshot_dir=source, counters=counters, budget=budget)}
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters, budget=budget)}
     replies = [{"metrics": {"trades": 0, "evaluable": False}},
                {"metrics": {"trades": 4, "evaluable": False}}]   # 4 本 = 低頻度でも実行された
     rpc = {t.name: t for t in build_improve_rpc_tooldefs(
@@ -838,7 +786,7 @@ _VIEW = {
 
 def _tools(tmp_path, view=_VIEW):
     defs = improve_staging_tools.build_improve_staging_tooldefs(
-        staging_dir=tmp_path / "staging",
+        staging_dir=tmp_path / "staging", settings=SETTINGS,
         source_snapshot_dir=tmp_path / "snap", inventory_view=view)
     return {d.name: d.func for d in defs}
 

@@ -819,7 +819,8 @@ def test_staging_file_tools_cannot_read_the_cache_even_through_symlinks(tmp_path
     (staging / "evil2" / "plugin.py").symlink_to(secret)
     (source / "evil3").symlink_to(cache.cache_dir(data), target_is_directory=True)
     tools = {t.name: t for t in build_improve_staging_tooldefs(staging_dir=staging,
-                                                               source_snapshot_dir=source)}
+                                                               source_snapshot_dir=source,
+                                                               settings=None)}
     results = [
         tools["read_staging_file"].func(name="evil", rel="plugin.py"),
         tools["read_staging_file"].func(name="evil2", rel="plugin.py"),

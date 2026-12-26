@@ -28,7 +28,8 @@ try:
     libc = ctypes.CDLL(None, use_errno=True)
     PR_SET_PDEATHSIG = 1
     SIGKILL = 9
-    libc.prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0)
+    if libc.prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0:
+        os._exit(1)
 except Exception:
     os._exit(1)
 

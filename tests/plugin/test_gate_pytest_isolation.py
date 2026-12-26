@@ -369,7 +369,7 @@ def test_a_failed_sample_is_an_environment_error_and_is_not_remembered(
 ])
 def test_every_condition_of_the_sample_is_required(
         settings, monkeypatch, unprimed, returncode, pytest_exit, output):
-    monkeypatch.setattr(gate_mod, "_run_worker", lambda d, *, settings:
+    monkeypatch.setattr(gate_mod, "_run_worker", lambda d, *, settings, worker_dir:
                         gate_mod._WorkerRun(output, returncode, True, pytest_exit))
     with pytest.raises(gate_mod.GateEnvironmentError, match="sample"):
         gate_mod._ensure_sample_passed(settings)
@@ -447,7 +447,7 @@ def test_concurrent_first_gates_run_the_sample_one_at_a_time(
     calls, running, peak = [], [0], [0]
     healthy = [succeeds]
 
-    def fake_run(sample, *, settings):
+    def fake_run(sample, *, settings, worker_dir):
         with lock:
             calls.append(1)
             running[0] += 1
@@ -682,3 +682,147 @@ def test_cli_says_the_candidate_was_not_evaluated(
     err = capsys.readouterr().err.strip()
     assert len(err.splitlines()) == 1 and "評価していません" in err
     assert "Traceback" not in err
+
+
+# --- 継承した filter の確認 (/proc を読まない) -----------------------------------------
+
+@pytest.mark.parametrize("mode", [2, 1, -1])
+def test_a_nonzero_or_failed_seccomp_mode_is_refused(monkeypatch, mode):
+    from agentic_fx.plugin import worker_isolation as wi
+
+    monkeypatch.setattr(wi, "_seccomp_mode", lambda: mode)
+    with pytest.raises(wi.IsolationStageError) as e:
+        wi._check_no_seccomp_mode()
+    assert e.value.reason == "inherited_seccomp_filter"
+
+
+def test_the_gate_sandbox_applies_without_reading_proc_status(tmp_path):
+    d = _candidate(tmp_path, test_py=_PASSING)
+    res = _child(
+        "import os, sys\n"
+        "from agentic_fx.plugin import worker_isolation as W\n"
+        "real = os.open\n"
+        "def deny(path, *a, **k):\n"
+        "    if str(path) == '/proc/self/status':\n"
+        "        raise PermissionError(13, 'denied')\n"
+        "    return real(path, *a, **k)\n"
+        "os.open = deny\n"
+        "W.apply_gate_sandbox(sys.argv[1])\n"
+        "print('ok')\n", str(d))
+    assert res.stdout.strip() == "ok", res.stderr
+
+
+# --- 改善 worker の中から呼ぶときの上限と見本の場所 ----------------------------------------
+
+def _spy_rlimits(monkeypatch):
+    seen = []
+    real = gate_mod.build_launcher_argv
+
+    def spy(parent, argv, *, rlimits=None):
+        seen.append(rlimits)
+        return real(parent, argv)  # 起動はするが上限は掛けない
+
+    monkeypatch.setattr(gate_mod, "build_launcher_argv", spy)
+    return seen
+
+
+def test_the_limits_are_lowered_to_the_hard_limit_only_inside_a_worker(
+        tmp_path, settings, monkeypatch, primed):
+    seen = _spy_rlimits(monkeypatch)
+    monkeypatch.setattr(gate_mod.resource, "getrlimit", lambda _r: (64, 128))
+    d = _candidate(tmp_path, test_py=_PASSING)
+
+    run_gate_pytest(d, settings=settings)
+    run_gate_pytest(d, settings=settings, worker_dir=tmp_path)
+
+    mb = 1024 * 1024
+    raw = {"RLIMIT_AS": settings.plugin.sandbox_memory_mb * mb,
+           "RLIMIT_NOFILE": settings.plugin.sandbox_nofile,
+           "RLIMIT_FSIZE": settings.plugin.sandbox_fsize_mb * mb}
+    for name, value in raw.items():
+        assert seen[0][name] == (value, value)
+        assert seen[1][name] == (min(value, 128),) * 2
+
+
+def test_an_unlimited_hard_limit_keeps_the_gate_setting(
+        tmp_path, settings, monkeypatch, primed):
+    seen = _spy_rlimits(monkeypatch)
+    infinity = gate_mod.resource.RLIM_INFINITY
+    monkeypatch.setattr(gate_mod.resource, "getrlimit",
+                        lambda _r: (infinity, infinity))
+
+    run_gate_pytest(_candidate(tmp_path, test_py=_PASSING), settings=settings,
+                    worker_dir=tmp_path)
+
+    assert seen[0]["RLIMIT_NOFILE"] == (settings.plugin.sandbox_nofile,) * 2
+
+
+def test_the_sample_is_made_in_the_worker_dir(tmp_path, settings, monkeypatch, unprimed):
+    made = []
+    real = gate_mod.tempfile.TemporaryDirectory
+
+    def spy(*a, **k):
+        out = real(*a, **k)
+        made.append(Path(out.name).parent)
+        return out
+
+    monkeypatch.setattr(gate_mod.tempfile, "TemporaryDirectory", spy)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    run_gate_pytest(_candidate(tmp_path, test_py=_PASSING), settings=settings,
+                    worker_dir=work)
+
+    assert made == [work]
+
+
+# --- hash の読取り ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["device", "fifo", "huge", "missing", "dir_symlink"])
+def test_hashes_of_refuses_anything_but_bounded_regular_files(tmp_path, kind):
+    d = _candidate(tmp_path, test_py=_PASSING)
+    target = d / "test_plugin.py"
+    if kind == "device":
+        target.unlink()
+        target.symlink_to("/dev/null")
+    elif kind == "fifo":
+        target.unlink()
+        os.mkfifo(target)
+    elif kind == "huge":
+        target.write_bytes(b"#" * (1024 * 1024 + 1))
+    elif kind == "missing":
+        target.unlink()
+    else:
+        link = tmp_path / "link"
+        link.symlink_to(d, target_is_directory=True)
+        d = link
+
+    with pytest.raises(OSError):
+        gate_mod.hashes_of(d)
+
+
+def test_an_environment_failure_with_unchanged_files_is_still_an_error(
+        tmp_path, settings, monkeypatch, primed):
+    def boom(*a, **k):
+        raise gate_mod.GateEnvironmentError("broken")
+
+    monkeypatch.setattr(gate_mod, "_run_worker", boom)
+    with pytest.raises(gate_mod.GateEnvironmentError):
+        run_gate_pytest(_candidate(tmp_path, test_py=_PASSING), settings=settings)
+
+
+def test_the_snapshot_check_does_not_wait_on_a_fifo(tmp_path):
+    d = _candidate(tmp_path, test_py=_PASSING)
+    (d / "config.yaml").unlink()
+    os.mkfifo(d / "config.yaml")
+    res = subprocess.run(
+        [sys.executable, "-c",
+         "import sys\n"
+         "from pathlib import Path\n"
+         "from agentic_fx.plugin import gate_pytest as g\n"
+         "try:\n"
+         "    g.check_candidate_snapshot(Path(sys.argv[1]))\n"
+         "except g.CandidateSnapshotError as e:\n"
+         "    print(e)\n", str(d)],
+        capture_output=True, text=True, timeout=20)
+    assert "not a regular file" in res.stdout, res.stderr

@@ -6,15 +6,17 @@ import inspect
 import json
 import os
 import re
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from agentic_fx.config import ImproveToolBudgetSettings, ResearchSettings
+from agentic_fx.config import (
+    ImproveToolBudgetSettings, ResearchSettings, load_settings,
+)
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.plugin import gate_pytest
 from agentic_fx.tools import (
     improve_rpc_tools, improve_staging_tools, research_tools,
 )
@@ -46,10 +48,31 @@ class _Backend:
         return self.status, "body"
 
 
+_SETTINGS = load_settings(
+    Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
+
+
 def _settings(budget=None, research=None):
-    return SimpleNamespace(improve=SimpleNamespace(
-        tool_budget=budget or ImproveToolBudgetSettings(),
-        research=research or ResearchSettings()))
+    improve = _SETTINGS.improve.model_copy(update={
+        "tool_budget": budget or ImproveToolBudgetSettings(),
+        "research": research or ResearchSettings()})
+    return _SETTINGS.model_copy(update={"improve": improve})
+
+
+def _stub_gate(monkeypatch, outcome):
+    """gate の結果 (または例外) を固定する。"""
+    def fake(plugin_dir, *, settings, worker_dir=None):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+    monkeypatch.setattr(gate_pytest, "run_gate_pytest", fake)
+
+
+def _gate_result(exit_code, **kw):
+    base = dict(passed=exit_code == 0, returncode=exit_code,
+                stdout_tail="FAILED t.py::t - x", duration_sec=0.1,
+                worker_ready=True, pytest_exit=exit_code if exit_code >= 0 else None)
+    return gate_pytest.GateResult(**{**base, **kw})
 
 
 def _improve(tmp_path, monkeypatch, *, budget=None, research=None, status=200,
@@ -229,9 +252,7 @@ def test_budget_refusals_count_as_refused_and_not_as_errors(
 def test_backtest_required_first_is_a_budget_refusal(tmp_path, monkeypatch):
     registry, counters, staging = _improve(tmp_path, monkeypatch)
     _candidate(staging, "cand")
-    monkeypatch.setattr(
-        improve_staging_tools.subprocess, "run",
-        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    _stub_gate(monkeypatch, _gate_result(0))
     assert _call(registry, "run_plugin_tests", {"name": "cand"})["passed"] is True
     out = _call(registry, "run_plugin_tests", {"name": "cand"})
     assert out["error"] == "run_backtest_required_first"
@@ -248,19 +269,18 @@ def _raise(exc):
 @pytest.mark.parametrize("outcome,fault", [
     (1, "candidate"), (2, "candidate"), (5, "candidate"),
     (3, None), (4, None), (-9, None),
-    (subprocess.TimeoutExpired("pytest", 120), None),
-    (OSError("fork failed"), "harness"),
+    ("timeout", None),
+    (gate_pytest.GateEnvironmentError("fork failed"), "harness"),
 ])
 def test_self_test_failure_has_a_fault_and_no_error(
         tmp_path, monkeypatch, outcome, fault):
     registry, counters, staging = _improve(tmp_path, monkeypatch)
     _candidate(staging, "cand")
-    if isinstance(outcome, Exception):
-        run = _raise(outcome)
-    else:
-        run = lambda *a, **k: SimpleNamespace(
-            returncode=outcome, stdout="FAILED t.py::t - x", stderr="")
-    monkeypatch.setattr(improve_staging_tools.subprocess, "run", run)
+    if outcome == "timeout":
+        outcome = _gate_result(-1, stop_reason="timeout")
+    elif isinstance(outcome, int):
+        outcome = _gate_result(outcome)
+    _stub_gate(monkeypatch, outcome)
 
     out = _call(registry, "run_plugin_tests", {"name": "cand"})
 
@@ -425,7 +445,8 @@ def test_budget_refusals_still_stop_the_mission_across_a_self_test(
         tmp_path, monkeypatch):
     """予算の拒否 9 回 → self-test → 同じ拒否 1 回で止まる (本番の組み立て)。"""
     budget = ImproveToolBudgetSettings(max_writes=1, max_refusal_streak=10)
-    registry, counters, _ = _improve(tmp_path, monkeypatch, budget=budget)
+    registry, counters, staging = _improve(tmp_path, monkeypatch, budget=budget)
+    _candidate(staging, "cand")
     write = {"name": "cand", "rel": "test_plugin.py",
              "content": "def test_ok():\n    assert True\n"}
     assert _call(registry, "write_staging_file", write) == {"ok": True}
