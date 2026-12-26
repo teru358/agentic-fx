@@ -1,6 +1,7 @@
 """依頼のカードと daemon の契約: 本物の材料・決定・job を、bot の gate に通す。"""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -16,8 +17,12 @@ from afx_ops.gate.service import GateService  # noqa: E402
 from afx_ops.gate.state import ApprovalRecord, BotState  # noqa: E402
 from afx_ops.gate.types import Interaction, encode_custom_id  # noqa: E402
 
-from .conftest import wait_job  # noqa: E402
+from ._change_fixtures import (approval_payload, insert_approval, make_live,  # noqa: E402
+                               make_staging, make_version)
+from .conftest import OPERATOR, wait_job  # noqa: E402
 from .test_change_requests import BOT, env  # noqa: E402,F401
+from .test_reevaluation_decision_lane import fx  # noqa: E402,F401
+from .test_reevaluation_display import _with_comparison  # noqa: E402
 
 USER = 12345678901234567
 GUILD = 22345678901234567
@@ -105,3 +110,56 @@ def test_a_press_on_the_card_decides_the_real_request(env, kind, decision, state
     assert env.row(request_id)["decided_via"] == "discord"
     assert gate.state.record(-request_id).state == "done", result.text
     assert f"依頼 r{request_id}" in result.text and "経路: Discord" in result.text
+
+
+def test_a_stale_card_after_another_route_decided_applies_nothing(env):
+    request_id = _create(env, "policy_add")
+    record, _data = _record(env, request_id)
+    gate = GateService(BotState.empty().with_record(record), guild_id=GUILD,
+                       channel_id=CHANNEL, allowlist_user_ids=(USER,), client=_Daemon(env))
+    asked = gate.handle(Interaction(encode_custom_id("claim", -request_id), GUILD, CHANNEL,
+                                    USER, 101, 1), now=1)
+    assert asked.confirm_view is not None and gate.bind_confirm(-request_id, 201)
+    env.decide(request_id, "reject")
+
+    pressed = gate.handle(Interaction(encode_custom_id("confirm", -request_id), GUILD, CHANNEL,
+                                      USER, 201, 1), now=1)
+    result = gate.perform(pressed.decision)
+
+    assert env.row(request_id)["state"] == "rejected"
+    assert env.conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0] == 0
+    assert "却下" in result.text and "経路: MCP" in result.text
+
+
+# ------------------------------------------------------------------ 実物の承認の詳細
+
+NAME = "sma_cross"
+CONFIG = "kind: {kind}\nparams:\n  period: {period}\n"
+
+
+def _detail(env, approval_id):
+    return json.loads(json.dumps(env.service().approval_detail(OPERATOR, approval_id)))
+
+
+@pytest.mark.parametrize("kind,updated", [("strategy", False), ("strategy", True),
+                                          ("indicator", False), ("indicator", True)])
+def test_a_real_approval_detail_keeps_every_button(ops_env, kind, updated):
+    plugins = ops_env.plugins_root
+    if updated:
+        old = make_version(plugins, NAME, plugin_py="x = 1\n",
+                           config=CONFIG.format(kind=kind, period=14))
+        make_live(plugins, NAME, old)
+    digest = make_staging(plugins, 7, NAME, plugin_py="x = 2\n",
+                          config=CONFIG.format(kind=kind, period=10))
+    approval_id = insert_approval(ops_env, approval_payload(NAME, kind=kind, digest=digest))
+    detail = _detail(ops_env, approval_id)
+
+    assert blocks(approval_id, detail) == (False, False), detail
+
+
+def test_a_real_reevaluation_detail_keeps_every_button(fx, ops_env):  # noqa: F811
+    _with_comparison(fx, ops_env)
+    detail = _detail(ops_env, fx.approval_id)
+
+    assert detail["candidate_origin"] == "reevaluation"
+    assert blocks(fx.approval_id, detail) == (False, False), detail

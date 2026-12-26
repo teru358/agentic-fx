@@ -496,10 +496,11 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     parts += _summary_parts(change, performance=not reeval)
     parts.append((f"期限: {expires}" if expires is not None else "期限: なし", 1))
     parts.append((_guide(approval_id), 0))
-    # rank 4 は agent の申告。申告だけが落ちるのは省いた項目に数えない
+    # rank 4 は agent の申告。申告だけが落ちるのは省いた項目に数えない。ほかの段落は、組み上げた
+    # 本文にそのまま残っていることを確かめる (省略の印の分でも段落が落ちる)
+    body = _assemble(parts)
     incomplete = (_incomplete(data, change)
-                  or len("\n\n".join(text for text, rank in parts if rank < 4)) > BODY_CHARS)
-    note = None
+                  or any(text not in body for text, rank in parts if rank < 4))
     if incomplete or (reeval and findings_hidden(data)):
         note = MATERIALS_HIDDEN_REEVALUATION_NOTE if reeval else MATERIALS_HIDDEN_NOTE
         parts.insert(1, (note.format(id=approval_id), 0))

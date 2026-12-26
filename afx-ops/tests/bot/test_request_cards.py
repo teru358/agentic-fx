@@ -626,6 +626,17 @@ def test_an_approval_that_does_not_fit_in_one_post_cannot_be_approved():
     assert cards.blocks(7, data) == (True, False)
 
 
+@pytest.mark.parametrize("over,blocked", [(0, False), (1, True), (8, True)])
+def test_a_paragraph_dropped_to_make_room_for_the_omission_mark_counts(monkeypatch, over,
+                                                                       blocked):
+    data = _with_change(summary=None)
+    fits = len(render.render_approval(_record(approval_id=7), data))
+    # 申告があると、申告を落として省略の印を足した本文が上限に収まるかで決まる
+    mark = len("\n\n" + render.OMITTED_NOTE)
+    monkeypatch.setattr(render, "BODY_CHARS", fits + mark - over)
+    assert cards.blocks(7, _with_change(summary="申" * 200)) == (blocked, False)
+
+
 def test_the_agent_claim_being_cut_is_not_an_omission():
     assert cards.blocks(7, _with_change(summary="申" * 900)) == (False, False)
 
