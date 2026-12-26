@@ -25,6 +25,7 @@ from agentic_fx.store import supervise_requests as store
 
 from . import redactor
 from .contracts import ErrorCode, OpsError
+from .events import request_state_announced
 
 _log = logging.getLogger(__name__)
 
@@ -234,6 +235,17 @@ def emit_state(conn: sqlite3.Connection, events, request_id: int) -> None:
     row = store.get(conn, request_id)
     events.emit_best_effort("request_state_changed", f"request:{request_id}", {
         "kind": row["kind"], "state": row["state"], "origin": row["origin"]})
+
+
+def announce_waiting(conn: sqlite3.Connection, events, request_id: int) -> None:
+    """待ちの依頼をまだ知らせていなければ知らせる。照合と保存を 1 つの transaction で行うので、
+    別の thread が同時に呼んでも 1 回だけになる。"""
+    with store.transaction(conn):
+        row = store.get(conn, request_id)
+        if (row["state"] == store.WAITING
+                and not request_state_announced(conn, request_id, store.WAITING)):
+            events.insert("request_state_changed", f"request:{request_id}", {
+                "kind": row["kind"], "state": row["state"], "origin": row["origin"]})
 
 
 def public(row: sqlite3.Row) -> dict:

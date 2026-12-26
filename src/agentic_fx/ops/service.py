@@ -2493,15 +2493,7 @@ class OpsService:
         for request_id in waiting:
             if request_id in self._announced_requests:
                 continue
-            with supervise_requests.transaction(self._conn):
-                row = supervise_requests.get(self._conn, request_id)
-                if (row["state"] == supervise_requests.WAITING
-                        and not events_mod.request_state_announced(
-                            self._conn, request_id, supervise_requests.WAITING)):
-                    self.events.insert(
-                        "request_state_changed", f"request:{request_id}",
-                        {"kind": row["kind"], "state": row["state"],
-                         "origin": row["origin"]})
+            change_requests.announce_waiting(self._conn, self.events, request_id)
             self._announced_requests.add(request_id)
 
     def _retry_policy_file_in_lane(self) -> None:
@@ -2889,6 +2881,9 @@ class OpsService:
             if result.status == "skipped":
                 self._activity("APPROVAL", "requested_reevaluation_skipped",
                                f"name={name} reason={result.reason}")
+            elif result.status == "existing":
+                self._activity("APPROVAL", "requested_reevaluation_existing",
+                               f"name={name} approval={result.approval_id}")
         except Exception as exc:  # noqa: BLE001
             _log.warning("requested reevaluation failed", exc_info=True)
             self._activity("APPROVAL", "requested_reevaluation_failed",

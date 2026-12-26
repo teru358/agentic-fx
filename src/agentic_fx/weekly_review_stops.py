@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -19,6 +20,8 @@ from agentic_fx.plugin import read_model, switch
 from agentic_fx.plugin.read_model import ReadInputs
 from agentic_fx.store import supervise_requests as requests
 from agentic_fx.store import weekly_review as store
+
+_log = logging.getLogger(__name__)
 
 
 def _candidates(conn: sqlite3.Connection, now: datetime) -> tuple[str | None, list[dict]]:
@@ -99,6 +102,12 @@ def propose_stops(conn: sqlite3.Connection, *, plugins_root: Path,
                     # 一意の鍵は評価した版の世代。配備の操作の番号は失敗した停止でも進む
                     generation=list(row["generation"])))
         events = EventStore(conn, wall_clock=clock)
-        for request_id in (*expired, *created):
+        for request_id in expired:
             change_requests.emit_state(conn, events, request_id)
+        for request_id in created:
+            try:
+                change_requests.announce_waiting(conn, events, request_id)
+            except Exception as exc:  # noqa: BLE001 -- 欠けた知らせは定期の処理が出す
+                _log.warning("weekly stop notice deferred id=%s error=%s", request_id,
+                             type(exc).__name__)
     return created

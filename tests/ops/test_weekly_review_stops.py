@@ -126,10 +126,28 @@ def test_a_stop_candidate_becomes_a_weekly_request_for_seven_days(env):
     assert env.live()
 
 
+def test_a_tick_between_the_proposal_and_its_notice_does_not_notify_twice(env, monkeypatch):
+    _candidate(env)
+    original = weekly_review_stops.EventStore
+
+    def tick_first(*args, **kwargs):
+        env.service.emit_pending_notices(improve_enabled=False)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(weekly_review_stops, "EventStore", tick_first)
+
+    (request_id,) = env.propose()
+
+    assert env.event_states(request_id) == ["waiting"]
+
+
 def test_a_proposal_whose_event_was_lost_is_announced_by_the_tick(env, monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("disk")
+
     _candidate(env)
     with monkeypatch.context() as patch:
-        patch.setattr(weekly_review_stops.change_requests, "emit_state", lambda *args: None)
+        patch.setattr(weekly_review_stops.change_requests, "announce_waiting", broken)
         (request_id,) = env.propose()
     assert env.event_states(request_id) == []
     for _ in range(2):

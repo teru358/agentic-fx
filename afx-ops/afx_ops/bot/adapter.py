@@ -724,9 +724,12 @@ class BotAdapter:
                 status = getattr(reply, "status", 0)
         if not (200 <= status < 300 and type(data) is dict) or warnings_unreadable(data):
             self.gate.release_claim(approval_id)
+            if 200 <= status < 300 and type(data) is dict:
+                self._renew_record(approval_id, reply)
             return GateResult(WARNINGS_NOT_FETCHED)
         if action != "reject" and findings_hidden(data):
             self.gate.release_claim(approval_id)
+            self._renew_record(approval_id, reply)
             return GateResult(FINDINGS_HIDDEN_NOTE.format(id=approval_id))
         if action != "reject" and blocks(approval_id, data)[0]:
             self.gate.release_claim(approval_id)

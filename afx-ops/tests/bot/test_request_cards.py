@@ -10,7 +10,7 @@ import discord
 import pytest
 
 from afx_ops.api_client import Decision, DecisionJob, Reply
-from afx_ops.bot.adapter import BotAdapter, BotSettings
+from afx_ops.bot.adapter import WARNINGS_NOT_FETCHED, BotAdapter, BotSettings
 from afx_ops.gate import render, request_card as cards
 from afx_ops.gate import state as gate_state
 from afx_ops.gate.service import BUTTON_HIDDEN_NOTE, REQUEST_UNKNOWN, GateService
@@ -703,6 +703,8 @@ class _ApprovalClient:
 
 @pytest.mark.parametrize("action,data", [
     ("approve", _with_change(reason="too_large")),
+    ("approve", approval(warnings="broken")),
+    ("approve", approval(rejudge_findings=None)),
     ("retry", _params(omitted=1)),
     ("reject", reevaluation([])),
 ])
@@ -726,7 +728,8 @@ def test_material_that_became_unreadable_stops_an_old_card(tmp_path, action, dat
             assert gate.bind_confirm(7, 5000)
             client.data = data
             asked = press("confirm", 5000)
-        assert asked.confirm_view is None and "ボタン" in asked.text
+        assert asked.confirm_view is None
+        assert "ボタン" in asked.text or asked.text == WARNINGS_NOT_FETCHED
         record = gate.state.record(7)
         assert record.state == "fresh" and not client.sent
         # 押しても断るだけのボタンをカードに残さない
