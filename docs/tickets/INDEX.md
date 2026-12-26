@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 65 件。完了分は closed/。
+未完了: 67 件。完了分は closed/。
 
 ## 実装中 (3)
 
@@ -32,7 +32,7 @@
 |---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 
-## 裁定待ち (1)
+## 裁定待ち (2)
 
 ### 不具合 (1)
 
@@ -40,12 +40,19 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (59)
-
-### 不具合 (23)
+### 機能 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [news-source-add-request](open/news-source-add-request.md) | 高 | 2026-12-26 | ニュース源の追加を頼んだその場で承認まで進める |
+
+## 設計待ち (60)
+
+### 不具合 (24)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [news-collection-holds-core-lock](open/news-collection-holds-core-lock.md) | 高 | 2026-12-26 | ニュースと指標の収集が資金保護と同じ排他の中で待つ |
 | [improve-new-candidate-metric-reference-set-freeze](open/improve-new-candidate-metric-reference-set-freeze.md) | 中 | 2026-10-22 | 方向性指標の「新規候補」の参照集合を観測開始時点で凍結する |
 | [reference-daily-session-completeness](open/reference-daily-session-completeness.md) | 中 | 2026-11-14 | 非24時間銘柄の1d参照を取引セッションに沿って確定する |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
