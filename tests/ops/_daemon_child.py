@@ -31,6 +31,7 @@ from agentic_fx import service as service_mod  # noqa: E402
 from agentic_fx.datafeed.econ_calendar import CalendarFetch  # noqa: E402
 from agentic_fx.runners import worker_runner  # noqa: E402
 from agentic_fx.runners.fake_runner import FakeRunner  # noqa: E402
+from tests import inline_fetch  # noqa: E402
 from tests.store.test_rag import FakeEmbedding  # noqa: E402
 
 PEER = Path(__file__).with_name("_daemon_peer.py")
@@ -54,6 +55,8 @@ def _peer_probe(root: Path, out: Path) -> None:
 
 
 def main() -> int:
+    # 子 process では下の patch が効かない
+    inline_fetch.install()
     root = Path(sys.argv[1])
     original_build = service_mod.build_app
 

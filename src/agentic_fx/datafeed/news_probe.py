@@ -86,8 +86,11 @@ def classify_failure(exc: BaseException, now: datetime) -> FailureClass:
     failure is "failure".  now must be timezone-aware.
     """
     if isinstance(exc, GuardedFetchError):
-        if exc.retry_after is not None:
-            return FailureClass(exc.reason, "refusal", timedelta(seconds=exc.retry_after))
+        # 日時の指定は、呼び出し側の時刻から数え直す
+        seconds = exc.retry_after if exc.retry_at is None \
+            else min(exc.retry_at - now.timestamp(), 86400.0)
+        if seconds is not None and seconds > 0:
+            return FailureClass(exc.reason, "refusal", timedelta(seconds=seconds))
         return FailureClass(exc.reason, "failure", None)
     if isinstance(exc, httpx.HTTPStatusError):
         wait = retry_after_from(exc, now)

@@ -46,6 +46,25 @@ from urllib.parse import urlsplit
 import _pytest.tmpdir
 import pytest
 
+from agentic_fx.datafeed import guarded_fetch
+from tests import inline_fetch
+
+# 取得の子 process は起こさない (子には差し替えも外部通信の遮断も届かない)。
+# 実の子を使うのは `real_fetch_child` を付けた test だけ。
+_REAL_FETCH_EXECUTE = guarded_fetch._execute
+inline_fetch.install()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_fetch_child: 取得の子 process を実際に起こす (接続先は loopback だけにする)")
+
+
+@pytest.fixture(autouse=True)
+def _real_fetch_child(request, monkeypatch):
+    if request.node.get_closest_marker("real_fetch_child") is not None:
+        monkeypatch.setattr(guarded_fetch, "_execute", _REAL_FETCH_EXECUTE)
+
 
 def _new_untracked(before: "set[str] | None", after: "set[str] | None") -> set[str]:
     """検収是正 C3 (test-hygiene 2026-09-12):

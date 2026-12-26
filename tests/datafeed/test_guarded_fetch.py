@@ -60,6 +60,7 @@ def test_reject_non_public(addr):
     assert not guarded_fetch._public(ipaddress.ip_address(addr))
 
 
+@pytest.mark.real_fetch_child
 def test_child_rejects_loopback_and_classifies():
     from datetime import datetime, timezone
     from agentic_fx.datafeed.news_probe import classify_failure
@@ -98,11 +99,12 @@ def test_retrieval_call_sites_are_fixed():
                 found.extend((str(path.relative_to(root)), alias.name) for alias in node.names
                              if alias.name in {'fetch_feed', 'fetch_web'})
     assert sorted(found) == [
-        ('datafeed/news_fetch.py', 'fetch_feed'), ('datafeed/news_fetch.py', 'fetch_web'),
+        ('datafeed/_guarded_child.py', 'fetch_feed'), ('datafeed/_guarded_child.py', 'fetch_web'),
         ('datafeed/news_probe.py', 'fetch_feed'), ('datafeed/news_probe.py', 'fetch_web'),
         ('news_cli.py', 'probe'), ('setup/wizard.py', 'probe')]
 
 
+@pytest.mark.real_fetch_child
 def test_parent_limits_output_and_clears_environment(monkeypatch):
     import subprocess
     import sys
@@ -121,6 +123,7 @@ def test_parent_limits_output_and_clears_environment(monkeypatch):
     assert children[0].poll() is not None
 
 
+@pytest.mark.real_fetch_child
 def test_parent_kills_stalled_child(monkeypatch):
     import subprocess
     import sys
@@ -280,6 +283,7 @@ def test_large_japanese_articles_fit_in_what_the_parent_accepts(monkeypatch):
     assert child._encode({'t': '\ud800'}) == b'{"t": "?"}'
 
 
+@pytest.mark.real_fetch_child
 def test_an_unknown_host_reads_as_a_connection_failure(monkeypatch):
     prelude = ("import socket\n"
                "def fail(*a, **k): raise socket.gaierror(-2, 'x')\n"

@@ -12,6 +12,8 @@ from agentic_fx.store import news_sources
 from .conftest import wait_job
 from .test_change_requests import SUP, env  # noqa: F401
 
+pytestmark = pytest.mark.real_fetch_child
+
 FEED = """<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
 <item><title>ドル円の見通し</title><link>https://news.example.test/1</link>
 <description>本文</description><pubDate>Fri, 02 Oct 2026 09:00:00 GMT</pubDate></item>

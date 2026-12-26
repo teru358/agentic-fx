@@ -1,10 +1,11 @@
-"""Child entry point; the parent installs the alarm before importing this module."""
+"""子 process の入口。親が渡す起動の文が、この module の import より前に alarm を張る。"""
 import json
 import socket
 import sys
 import zlib
 from dataclasses import asdict
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpcore
@@ -13,7 +14,7 @@ import httpx
 from agentic_fx._retry_after import retry_after_from
 from agentic_fx.datafeed import fetchers
 from agentic_fx.datafeed.guarded_fetch import (
-    CONNECT_REASON, MAX_OUTPUT, TIMEOUT_REASON, GuardedFetchError, _resolve_public)
+    CONNECT_REASON, MAX_OUTPUT, REQUEST_MODES, TIMEOUT_REASON, GuardedFetchError, _resolve_public)
 from agentic_fx.datafeed.news_probe import classify_failure
 from agentic_fx.datafeed.news_url import validate_url
 from agentic_fx.datafeed.user_agent import user_agent
@@ -138,31 +139,82 @@ def main(request):
                 'latest': max(dates).isoformat() if dates else None,
                 'headlines': [a.title[:80] for a in articles[:3]],
                 'final_host': urlsplit(final_url).hostname}
-    rows, size = [], 0
+    rows = []
     for a in articles[:500]:
-        row = asdict(a)
+        row = _row(a)
         row['url'] = row['url'][:2048]
         row['title'] = row['title'][:500]
         row['body'] = row['body'][:20000]
-        row['published'] = a.published.isoformat() if a.published else None
+        rows.append(row)
+    return _fitting(rows)
+
+
+def _row(article):
+    row = asdict(article)
+    row['published'] = article.published.isoformat() if article.published else None
+    return row
+
+
+def _fitting(rows):
+    """親が受け取れる量に収まる先頭の分。"""
+    size = 0
+    for count, row in enumerate(rows):
         size += len(_encode(row)) + 2
         if size > OUTPUT_LIMIT:
-            break
-        rows.append(row)
+            return rows[:count]
     return rows
 
 
-if __name__ == '__main__':
+def _plain(request):
+    """依頼で追加していない源と経済指標。取得の関数は呼ぶ時点の module の属性から引く。"""
+    timeout_sec = request['timeout_sec']
+    if request['mode'] == 'econ':
+        # pandas を引くので、ニュースの子では読み込まない
+        from agentic_fx.datafeed import econ_calendar
+        fetched = econ_calendar.fetch_ff_calendar(timeout_sec=timeout_sec)
+        return {'events': [{**event, 'ts': event['ts'].isoformat()} for event in fetched.events],
+                'dropped': fetched.dropped}
+    if request['mode'] != 'plain' or request['fetcher'] not in ('feed', 'web'):
+        raise ValueError('mode')
+    fetch = fetchers.fetch_feed if request['fetcher'] == 'feed' else fetchers.fetch_web
+    return _fitting([_row(a) for a in fetch(request['url'], request['name'], timeout_sec=timeout_sec)])
+
+
+def _retry_at(exc):
+    """429・503 の Retry-After が日時なら、その epoch 秒。秒数の指定や読めない値は None。"""
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in (429, 503):
+        return None
+    raw = exc.response.headers.get('Retry-After', '').strip()
     try:
-        result = main(json.load(sys.stdin))
+        float(raw)
+        return None
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def handle(request):
+    """依頼 1 件の結果。失敗は例外にせず、決まった語と待つ秒数にする。"""
+    restricted = request['mode'] in REQUEST_MODES
+    try:
+        return main(request) if restricted else _plain(request)
     except GuardedFetchError as exc:
-        result = {'error': [exc.code, exc.reason, exc.retry_after]}
+        return {'error': [exc.code, exc.reason, exc.retry_after]}
     except Exception as exc:
-        if isinstance(exc, httpcore.TimeoutException):
-            reason = TIMEOUT_REASON
-        elif isinstance(exc, (httpcore.NetworkError, socket.gaierror)):
-            reason = CONNECT_REASON
-        else:
-            reason = classify_failure(exc, datetime.now(timezone.utc)).reason
-        result = {'error': ['fetch_failed', reason]}
-    sys.stdout.buffer.write(_encode(result))
+        now = datetime.now(timezone.utc)
+        if restricted and isinstance(exc, httpcore.TimeoutException):
+            return {'error': ['fetch_failed', TIMEOUT_REASON]}
+        if restricted and isinstance(exc, (httpcore.NetworkError, socket.gaierror)):
+            return {'error': ['fetch_failed', CONNECT_REASON]}
+        failure = classify_failure(exc, now)
+        wait = failure.retry_after.total_seconds() if failure.retry_after else None
+        return {'error': ['fetch_failed', failure.reason, wait,
+                          None if restricted else _retry_at(exc)]}
+
+
+if __name__ == '__main__':
+    sys.stdout.buffer.write(_encode(handle(json.load(sys.stdin))))
