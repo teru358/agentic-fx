@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -493,3 +494,29 @@ def test_param_only_variant_is_still_not_a_noop(tmp_path):
     assert find_noop_copy(cand, source_snapshot_dir=snapshot,
                           examples_dir=snapshot / "_examples",
                           name="rsi_pullback", inventory=inventory) is None
+
+
+@pytest.mark.parametrize("target", ["dir", "file"])
+@pytest.mark.parametrize("broken", ["check_candidate_snapshot", "hashes_of"])
+def test_environment_read_error_before_pytest_is_not_blamed_on_the_candidate(
+        tmp_path, loop_min, monkeypatch, target, broken):
+    from agentic_fx.loops import improve_loop
+
+    d = _write_candidate(tmp_path, "myind")
+    real, real_open = getattr(improve_loop, broken), os.open
+
+    def failing_open(path, *a, **k):
+        if str(path) == (str(d) if target == "dir" else "plugin.py"):
+            raise OSError(errno.EMFILE, "too many open files")
+        return real_open(path, *a, **k)
+
+    def call(path):
+        with monkeypatch.context() as m:
+            m.setattr(os, "open", failing_open)
+            return real(path)
+
+    monkeypatch.setattr(improve_loop, broken, call)
+    verdict = loop_min._run_plugin_gate(
+        d, name="myind", source_snapshot_dir=_source_snapshot(tmp_path))
+
+    assert (verdict.passed, verdict.code) == (False, "sandbox_unavailable")

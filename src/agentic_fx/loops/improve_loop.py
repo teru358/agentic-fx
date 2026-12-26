@@ -79,7 +79,8 @@ from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.runners.base import is_tool_budget_abort
 from agentic_fx.loops.summary import IMPROVE_OUTPUT_SCHEMA  # precheck 2026-08-22 wave2: T10-B12
 from agentic_fx.plugin.gate_pytest import (
-    CandidateReadError, CandidateSnapshotError, check_candidate_snapshot, hashes_of,
+    CandidateReadError, CandidateSnapshotError, check_candidate_snapshot,
+    environment_read_error, hashes_of,
     run_gate_pytest,
 )
 from agentic_fx.plugin import loader as plugin_loader
@@ -2332,7 +2333,12 @@ class ImproveLoop:
         try:
             check_candidate_snapshot(plugin_dir)
             content_hash_before, artifact_hash_before = hashes_of(plugin_dir)
-        except (CandidateSnapshotError, CandidateReadError) as exc:
+        except (CandidateSnapshotError, OSError) as exc:
+            if environment_read_error(exc) is not None:
+                return _PluginGateVerdict(
+                    passed=False, reason=str(exc), code="sandbox_unavailable")
+            if not isinstance(exc, (CandidateSnapshotError, CandidateReadError)):
+                raise
             return _PluginGateVerdict(
                 passed=False, reason=str(exc), code="snapshot_rejected")
 

@@ -244,6 +244,40 @@ def test_stop_is_kept_when_a_later_step_raises(tmp_path):
     assert tuple(row) == ("pending", 0, None, None)
 
 
+@pytest.mark.parametrize("trigger", ["cron", "signal"])
+def test_stop_status_is_kept_when_a_later_step_raises(tmp_path, trigger):
+    conn, loop, _, _ = _loop(tmp_path, [_STOPPED])
+    if trigger == "signal":
+        _add_signal(conn)
+
+    def end(mission_id):
+        raise RuntimeError("watch")
+
+    loop.watch.end = end
+    try:
+        loop.run_once(trigger)
+    except RuntimeError:
+        pass
+
+    assert [r[0] for r in conn.execute("SELECT status FROM missions")] == ["stopped"]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_the_notice_names_why_the_signal_ended(tmp_path, linked):
+    conn, loop, _, _ = _loop(tmp_path, [])
+    signal_id = _add_signal(conn)
+    conn.execute("UPDATE signals SET status='claimed', requeue_count=99 WHERE id=?",
+                 (signal_id,))
+    if linked:
+        deploy_ops.link_signals(
+            conn, _insert_direct(conn, phase="done"), [(signal_id, "claimed")])
+    conn.commit()
+
+    message, _ = loop._requeue_signal({"id": signal_id, "plugin": "p"})
+
+    assert ("配備の変更" in message, "上限超過" in message) == (linked, not linked)
+
+
 @pytest.mark.parametrize("status", ["timeout", "failed"])
 def test_a_failure_without_a_stop_still_counts(tmp_path, status):
     row = _signal_run(tmp_path, MissionResult(status, None, []))

@@ -149,9 +149,17 @@ _ENVIRONMENT_ERRNOS = frozenset({
     errno.EMFILE, errno.ENFILE, errno.EIO, errno.ENOMEM, errno.EINTR})
 
 
-def _raise_read_error(exc: Exception) -> NoReturn:
+def environment_read_error(exc: Exception) -> OSError | None:
+    """候補と関係なく起きた読取りの失敗なら、その `OSError` を返す。"""
     cause = exc if isinstance(exc, OSError) else exc.__cause__
     if isinstance(cause, OSError) and cause.errno in _ENVIRONMENT_ERRNOS:
+        return cause
+    return None
+
+
+def _raise_read_error(exc: Exception) -> NoReturn:
+    cause = environment_read_error(exc)
+    if cause is not None:
         raise cause
     raise CandidateReadError(str(exc)) from exc
 

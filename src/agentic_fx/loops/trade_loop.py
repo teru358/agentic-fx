@@ -211,6 +211,7 @@ class TradeLoop:
 
         mid: int | None = None
         finalized = False
+        result = MissionResult("failed", None, [])
         try:
             # ---- prepare (core_lock 保持) ----
             with self._core_lock:
@@ -452,7 +453,8 @@ class TradeLoop:
             if mid is not None and not finalized:
                 with self._core_lock:
                     finalize_mission(self.conn, self.activity, self.clock,
-                                     mid, MissionResult("failed", None, []))
+                                     mid, MissionResult("failed", None, []),
+                                     status=_stopped_status(result))
 
     def _run_signal_mission(self, signal_max_id: int | None) -> dict | None:
         """専用 signal 採否経路。採否 transaction が確定するまで発注しない。"""
@@ -735,7 +737,8 @@ class TradeLoop:
             if mid is not None and not finalized:
                 with self._core_lock:
                     finalize_mission(self.conn, self.activity, self.clock, mid,
-                                     MissionResult("failed", None, []))
+                                     MissionResult("failed", None, []),
+                                     status=_stopped_status(result))
             if terminal is not None and claimed is not None:
                 self._report_signal_terminal(int(claimed["id"]), terminal)
 
@@ -935,8 +938,13 @@ class TradeLoop:
                 max_requeue=self.settings.plugin.signal_requeue_max,
                 count_attempt=count_attempt)
             if status == "abandoned":
+                reason = self.conn.execute(
+                    "SELECT abandon_reason FROM signals WHERE id=?",
+                    (claimed["id"],)).fetchone()[0]
+                why = ("配備の変更" if reason == signals.REASON_DEPLOY_LINKED
+                       else "requeue 上限超過")
                 return (f"[agentic-fx] signal #{claimed['id']} "
-                        f"({claimed['plugin']}) は requeue 上限超過のため "
+                        f"({claimed['plugin']}) は {why}のため "
                         "abandoned になりました", None)
         except Exception:  # noqa: BLE001 — 保守処理の失敗で本流を止めない
             _log.exception("signal requeue failed for signal_id=%s",

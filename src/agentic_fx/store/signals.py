@@ -29,7 +29,8 @@ SQLite の ``datetime()`` はこれを受理するが返す文字列はスペー
 **requeue / reclaim_expired の上限判定**: 「現在の requeue_count が
 max_requeue 以上なら abandoned (増分しない)、未満なら pending へ戻し
 requeue_count を +1」。reclaim_expired (lease 切れの回収) も同じ判定を
-通す — lease 回収が上限を迂回しない (codex R1 I5)。
+通す — lease 回収が上限を迂回しない (codex R1 I5)。daemon の停止で打ち切った
+判断を戻すとき (``count_attempt=False``) だけは、回数も上限も使わない。
 
 **原子性の範囲 (fix round 1 F4)**: claim/requeue/reclaim_expired の原子性は
 「単一 Connection 上の単一 SQL 文 + SQLite の書き込み直列化」で成立する。
