@@ -416,8 +416,8 @@ def test_child_article_and_check_limits(monkeypatch):
     from agentic_fx.datafeed import _guarded_child as child
     from agentic_fx.datafeed.fetchers import Article
     articles = [Article('https://example.test/' + 'u' * 3000, 't' * 600, 'b' * 21000,
-                        datetime(2026, 1, 1, tzinfo=timezone.utc), 'x')]
-    articles += [Article('https://example.test/1', 't', 'b', None, 'x')] * 500
+                        datetime(2026, 1, 1, tzinfo=timezone.utc), 'x')] * 3
+    articles += [Article('https://example.test/1', 't', 'b', None, 'x')] * 498
     monkeypatch.setattr(child, '_download', lambda url: (b'', {}, 'https://final.test/'))
     monkeypatch.setattr(child.fetchers, 'parse_feed', lambda *args: articles)
     req = {'url': 'https://example.test/', 'fetcher': 'feed', 'name': 'x', 'mode': 'check'}
