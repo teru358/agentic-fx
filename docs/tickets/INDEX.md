@@ -1,16 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 67 件。完了分は closed/。
+未完了: 65 件。完了分は closed/。
 
-## 実装中 (5)
-
-### 不具合 (2)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [stop-consumes-retry-counts](open/stop-consumes-retry-counts.md) | 低 | 2026-12-25 | daemon の停止で打ち切った判断と振り返りが再試行の回数を使う |
-| [environment-read-failure-blamed-on-candidate](open/environment-read-failure-blamed-on-candidate.md) | 低 | 2026-12-26 | 候補の読取りに環境の都合で失敗すると候補の変更と扱う所が残る |
+## 実装中 (3)
 
 ### 機能 (1)
 

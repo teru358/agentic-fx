@@ -186,6 +186,8 @@ class ReflectionCycle:
                 result = self.runner.run(mission)
                 if not isinstance(result, MissionResult):
                     result = MissionResult("failed", None, [])
+                # 後の例外で抜けても、停止の打ち切りを試行に数えない
+                self._stopped = result.stopped
             except Exception:  # noqa: BLE001
                 _log.exception("reflection runner raised")
                 result = MissionResult("failed", None, [])
@@ -220,7 +222,6 @@ class ReflectionCycle:
 
             if result.status != "completed" and result.stopped:
                 # 停止の打ち切りは order のせいではないので、試行を使わない
-                self._stopped = True
                 try:
                     self.activity.write(
                         Category.AGGREGATE, "mission_stopped",
@@ -329,8 +330,10 @@ class ReflectionCycle:
                 # 想定外例外 (watch.begin/end 等) で mission が running のまま
                 # 残らないようにする (TradeLoop の finally と同じ形 — Task 15)。
                 with self._core_lock:
-                    finalize_mission(self.conn, self.activity, self.clock,
-                                     mid, MissionResult("failed", None, []))
+                    finalize_mission(
+                        self.conn, self.activity, self.clock, mid,
+                        MissionResult("failed", None, []),
+                        status=missions.STATUS_STOPPED if self._stopped else None)
                 # (Task 15) 台帳へ刻む — `_consume_attempt`。想定外例外で
                 # finalize_mission に一度も到達しなかった経路 (watch.end が
                 # 例外を投げ続ける等) は、上の 3 箇所の bump がどれも通ら
@@ -339,7 +342,8 @@ class ReflectionCycle:
                 # 再試行され続ける — 例外中なのでこの消費自体の失敗も
                 # 隔離する。
                 try:
-                    self._consume_attempt(row["id"], "aborted before finalize")
+                    if not self._stopped:
+                        self._consume_attempt(row["id"], "aborted before finalize")
                 except Exception:  # noqa: BLE001
                     _log.exception(
                         "failed to consume attempt in outer finally for #%s",

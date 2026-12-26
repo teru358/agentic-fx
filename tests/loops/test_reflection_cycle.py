@@ -954,6 +954,20 @@ def test_stop_ends_the_round_even_if_the_record_cannot_be_written(tmp_path):
     assert _attempt_rows(conn) == 0
 
 
+def test_stop_is_kept_when_a_later_step_raises(tmp_path):
+    watch = MagicMock(spec=MissionWatch)
+    watch.end.side_effect = RuntimeError("watch")
+    conn, rag, cyc = _cycle(tmp_path, [
+        MissionResult("failed", None, [], stopped=True)], watch=watch)
+    for _ in range(3):
+        _closed_order(conn)
+
+    assert cyc.run_pending() == 0
+
+    assert _reflection_missions(conn) == ["stopped"]
+    assert _attempt_rows(conn) == 0
+
+
 @pytest.mark.parametrize("status", ["failed", "timeout"])
 def test_failure_without_a_stop_uses_an_attempt_and_goes_on(tmp_path, status):
     conn, rag, cyc = _cycle(tmp_path, [MissionResult(status, None, [])] * 3)

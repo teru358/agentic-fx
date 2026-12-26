@@ -462,7 +462,6 @@ class TradeLoop:
         finalized = False
         consumed = False
         terminal: str | None = None
-        stopped = False
         deferred_notifications: list[str] = []
         result = MissionResult("failed", None, [])
         try:
@@ -514,7 +513,6 @@ class TradeLoop:
                                          result, status=_stopped_status(result))
                     finalized = True
                     if result.stopped:
-                        stopped = True
                         self._record_mission_stopped(mid)
                     else:
                         self._record_signal_mission_failure(mid, result)
@@ -726,7 +724,7 @@ class TradeLoop:
                 with self._core_lock:
                     message, requeue_terminal = self._requeue_signal(
                         claimed, abandon_if_stale=True,
-                        count_attempt=not stopped)
+                        count_attempt=not result.stopped)
                 if terminal is None and requeue_terminal is not None:
                     terminal = requeue_terminal
                 if message:

@@ -232,6 +232,18 @@ def test_stop_returns_a_signal_at_the_requeue_limit_to_pending(tmp_path):
     assert tuple(row) == ("pending", limit, None, None)
 
 
+def test_stop_is_kept_when_a_later_step_raises(tmp_path):
+    def break_watch(conn, loop, signal_id):
+        def end(mission_id):
+            raise RuntimeError("watch")
+
+        loop.watch.end = end
+
+    row = _signal_run(tmp_path, _STOPPED, during=break_watch)
+
+    assert tuple(row) == ("pending", 0, None, None)
+
+
 @pytest.mark.parametrize("status", ["timeout", "failed"])
 def test_a_failure_without_a_stop_still_counts(tmp_path, status):
     row = _signal_run(tmp_path, MissionResult(status, None, []))
