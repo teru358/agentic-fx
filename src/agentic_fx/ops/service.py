@@ -743,8 +743,9 @@ def _has_secret(text: str) -> bool:
     marker = redactor.REDACTED
     # 句点の直後の英字 (「1h。PF」) は、句点が host の区切りに読まれて接続先に見える
     spaced = text.replace("。", "。 ")
+    # 値の全体が伏せられると印は 1 つに減るので、文に元からある印は先に除いて有無だけを見る
     return (safe_text(text) != text
-            or redactor.redact_strict(spaced).count(marker) > text.count(marker))
+            or marker in redactor.redact_strict(spaced.replace(marker, " ")))
 
 
 def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
@@ -1737,7 +1738,8 @@ class OpsService:
                     "improve_run_changed", f"improve:{mission_id}",
                     {"state": "finished", "trigger": row["trigger"],
                      "result_code": row["result_code"], "reason_code": row["reason_code"],
-                     "tool_calls": row["tool_calls"]})
+                     "tool_calls": row["tool_calls"],
+                     **improve_directives.notice_fields(self._conn, mission_id)})
             except EventSchemaError:
                 _log.error("improve_notice_skipped reason=schema")
                 continue

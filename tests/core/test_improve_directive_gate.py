@@ -145,6 +145,22 @@ def test_the_deadline_is_checked_before_the_first_run(tmp_path):
     assert _state(path, directive_id) == ("ended", "deadline")
 
 
+def test_the_first_run_does_not_start_after_the_call_itself_has_run_out(tmp_path):
+    path, clock, sup, loop, directive_id = _setup(tmp_path)
+    mono = Mono()
+    admit = sup._admit_manual
+
+    def waits_too_long(check):
+        mono.advance(ir.MAX_DURATION_SEC)
+        return admit(check)
+
+    sup._admit_manual = waits_too_long
+    outcome = _call(sup, path, directive_id, clock=clock, mono=mono)
+
+    assert (outcome.stop_reason, outcome.runs, _missions(path)) == ("deadline", 0, 0)
+    assert _state(path, directive_id) == ("active", None)
+
+
 def test_a_deadline_that_passes_while_waiting_for_the_slot_stops_the_run(tmp_path):
     path = init_db(tmp_path, slots=1)
     clock = Clock()

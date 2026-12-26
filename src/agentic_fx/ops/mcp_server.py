@@ -400,10 +400,12 @@ class Reader:
                                    resend=False)
         except ClientError as err:
             for key, reason in (("unauthenticated", "rejected_key"), ("forbidden", "forbidden"),
-                                ("peer_rejected", "forbidden"), ("unavailable", "busy")):
+                                ("peer_rejected", "forbidden")):
                 if err.message == MESSAGES[key]:
                     raise _Failed(reason) from None
-            if err.rc == RC_UNREACHABLE and err.message != MESSAGES["lost"]:
+            # 混雑や停止中の返事は、記録した後の読取で起きたものと区別できないので結果不明にする
+            if (err.rc == RC_UNREACHABLE
+                    and err.message not in (MESSAGES["lost"], MESSAGES["unavailable"])):
                 raise _Failed("daemon_unreachable") from None
             return None
         if reply.data is None:

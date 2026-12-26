@@ -872,7 +872,7 @@ class ImproveSupervisor:
         よいかの判定にだけ使う (1 回目は見ない)。
 
         `gate` を渡すと、順番が来て mission を作る前に回を予約し、終わったら結果を書く。
-        予約できないときと書けないときは、次の mission を始めない。"""
+        予約できないときと書けないときは、次の mission を始めない。期限は 1 回目も見る。"""
         if duration_sec is None and max_runs is None:
             raise ValueError("duration or max runs is required")
         limit = ir.MAX_RUNS if max_runs is None else ir.validate_max_runs(max_runs)
@@ -897,6 +897,10 @@ class ImproveSupervisor:
                 _log.warning("improve_repeat_progress_failed")
 
         def stop_check(runs: int, consecutive: int) -> "str | None":
+            if (gate is not None and runs == 0 and not cancel_event.is_set()
+                    and not self._stop_event.is_set() and monotonic() >= deadline_mono):
+                # 指示の回は、順番待ちだけで呼び出しの長さの上限を過ぎたら始めない
+                return ir.STOP_DEADLINE
             return ir.decide_next(
                 runs=runs, max_runs=limit, mono_now=monotonic(),
                 deadline_mono=deadline_mono, consecutive_failures=consecutive,

@@ -4,6 +4,7 @@ supervisor は本物、loop は DB に実行の行を書く差し替え。"""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from datetime import timedelta
@@ -304,6 +305,7 @@ def test_ordinary_objectives_are_not_taken_for_secrets(env, objective):
     ("objective", "sk-" + CANARY + "0123456789"),
     ("note", "token=" + CANARY),
     ("objective", "Basic " + CANARY),
+    ("objective", "[redacted] api%5fkey%3D" + CANARY),
 ])
 def test_secret_shaped_text_is_refused_and_recorded_nowhere(env, ops_env, caplog, key, text):
     body = ({**_START, "objective": text} if key == "objective"
@@ -331,7 +333,8 @@ def test_the_run_view_has_stages_and_verdicts_but_no_figures(ops_env):
     conn.execute("DROP TRIGGER improve_run_summaries_no_update")
     conn.execute("DROP TRIGGER improve_run_notices_no_update")
     conn.execute("UPDATE improve_run_notices SET observation_text=? WHERE mission_id=?",
-                 ("次は短い足を試す PF 1.23 password=" + CANARY, first))
+                 ("us500 の 1h で次を試す PF 1.23 最大ドローダウン 17.3% Sharpe比 2.34 "
+                  "ＰＦ ４.５６ 連敗 9 回 password=" + CANARY, first))
     items = {"tried": {"plugin": "vol_x", "kind": "strategy", "origin": "new", "indicators": []},
              "floor": {"thresholds": {"min_pf": 1.0, "require_positive_avg_r": True,
                                       "require_holdout_evaluable": True,
@@ -349,6 +352,9 @@ def test_the_run_view_has_stages_and_verdicts_but_no_figures(ops_env):
         {"name": "vol_x", "kind": "strategy", "stage": "holdout", "passed": False}]
     assert oldest["candidates"] == [] and len(oldest["handover"]) == 1
     text = json.dumps(env.read()["runs"], ensure_ascii=False)
+    shown = oldest["handover"][0]
+    assert "us500 の 1h で次を試す" in shown
+    assert re.sub("us500|1h", "", shown) == re.sub(r"us500|1h|\d", "", shown)
     assert "1.23" not in text and CANARY not in text and "min_pf" not in text
 
 

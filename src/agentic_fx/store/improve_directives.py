@@ -104,6 +104,19 @@ def runs(conn: sqlite3.Connection, directive_id: int) -> list[sqlite3.Row]:
         (directive_id,)).fetchall()
 
 
+def notice_fields(conn: sqlite3.Connection, mission_id: int) -> dict:
+    """指示から始まった mission の通知に添える、指示の残り。指示が無ければ空。"""
+    row = conn.execute(
+        "SELECT d.max_runs - r.no AS remaining, d.deadline_at FROM improve_directive_runs r "
+        "JOIN improve_directives d ON d.id = r.directive_id WHERE r.mission_id=?",
+        (mission_id,)).fetchone()
+    if row is None:
+        return {}
+    return {"directive_remaining_runs": row["remaining"],
+            "directive_deadline_epoch": int(
+                datetime.fromisoformat(row["deadline_at"]).timestamp())}
+
+
 def consecutive_failures(conn: sqlite3.Connection, directive_id: int) -> int:
     count = 0
     for row in runs(conn, directive_id):

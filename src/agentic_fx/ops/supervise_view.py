@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from importlib import metadata
@@ -542,6 +544,15 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
             "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}
 
 
+# 小数と百分率はどこにあっても、整数は英字とつながっていないもの (`1h`・`us500` 以外) を伏せる
+_FIGURE_RE = re.compile(r"\d[\d,]*\.\d+(?:\s*%)?|\d+\s*%|(?<![A-Za-z0-9_])\d+(?![A-Za-z0-9_])")
+
+
+def _without_figures(text: str) -> str:
+    """成績の言い方は数え切れないので、語では選ばずに数そのものを伏せる。"""
+    return _FIGURE_RE.sub("***", unicodedata.normalize("NFKC", text))
+
+
 def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:
     """保存済みの要約と申し送りにあるものだけを写す。無ければ空。"""
     from agentic_fx.loops.improve_context import project_handover
@@ -570,5 +581,5 @@ def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:
         candidates.append({"name": items["tried"]["plugin"],
                            "kind": items["tried"]["kind"] or "unknown",
                            "stage": stage, "passed": passed})
-    handover = project_handover(notice["observation_text"])
+    handover = _without_figures(project_handover(notice["observation_text"]))
     return {"candidates": candidates, "handover": [handover] if handover else []}

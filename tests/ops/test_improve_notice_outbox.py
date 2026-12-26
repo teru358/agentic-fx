@@ -8,7 +8,7 @@ from datetime import timedelta, timezone
 
 import pytest
 
-from agentic_fx.store import improve_runs, improve_waves, missions
+from agentic_fx.store import improve_directives, improve_runs, improve_waves, missions
 
 from ._improve_seed import seed
 
@@ -46,6 +46,21 @@ def test_unannounced_terminal_mission_gets_one_finished_event(ops_env):
     assert finished_refs(ops_env) == [(f"improve:{mission_id}", {
         "state": "finished", "trigger": "scheduled", "result_code": "gate_failed",
         "reason_code": "unprofitable", "tool_calls": 12})]
+
+
+def test_a_mission_of_a_directive_keeps_what_was_left_of_it(ops_env):
+    mission_id = made(ops_env)
+    now = ops_env.wall()
+    deadline = now + timedelta(days=1)
+    with improve_directives.transaction(ops_env.conn):
+        directive_id = improve_directives.create(
+            ops_env.conn, objective="目的", deadline_at=deadline, max_runs=3, now=now)
+        reservation, _ = improve_directives.reserve(ops_env.conn, directive_id, now)
+        improve_directives.bind_mission(ops_env.conn, reservation.run_id, mission_id)
+    assert ops_env.service().emit_pending_improve_notices(enabled=True) == 1
+    fields = finished_refs(ops_env)[0][1]
+    assert fields["directive_remaining_runs"] == 2
+    assert fields["directive_deadline_epoch"] == int(deadline.timestamp())
 
 
 def test_a_second_start_does_not_announce_again(ops_env):
