@@ -4,6 +4,7 @@
 差し替える。成績は DB に書かず report だけに残り、warn の完走は合格にならない。"""
 from __future__ import annotations
 
+import errno
 import json
 import os
 from datetime import datetime, timedelta
@@ -14,6 +15,7 @@ from agentic_fx.backtest import history_health as hh
 from agentic_fx.backtest.history_migration import UNEVALUABLE_REASONS_V2
 from agentic_fx.plugin import history_audit as audit
 from agentic_fx.plugin import loader, switch
+from agentic_fx.plugin.gate_pytest import CandidateReadError
 from agentic_fx.store import backtest_runs as backtest_runs_store
 from tests.plugin.audit_world import NAME, TUESDAY, AuditWorld, Gate, Replay, never_block
 from tests.plugin.test_strategy_gate import _metrics
@@ -495,6 +497,95 @@ def test_a_history_epoch_change_during_the_evaluation_is_not_a_pass(make, monkey
     assert report["result"]["reason"] == "changed_during_evaluation"
     assert "history_epoch" in report["changed_during_evaluation"]
     assert world.conn.total_changes == before_changes + 1   # only the test's own insert
+
+
+def _fail_audit_reads(monkeypatch, exc, *, after_gate):
+    """監査の写しの読み直しだけを失敗させる (gate 自身の読取りは触らない)。"""
+    def broken(_dir):
+        raise exc
+
+    def arm():
+        monkeypatch.setattr(audit, "hashes_of", broken)
+
+    if not after_gate:
+        arm()
+        return switch._run_full_gate
+    real = switch._run_full_gate
+
+    def gate_then_arm(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            arm()
+
+    return gate_then_arm
+
+
+def _overall(report):
+    return report["result"]["overall"], report["result"]["reason"]
+
+
+def test_an_environment_error_reading_the_copy_is_resource_unavailable(make, monkeypatch):
+    world = make()
+    _v, target = world.stored()
+    gate_fn = _fail_audit_reads(monkeypatch, OSError(errno.EMFILE, "x"), after_gate=False)
+    report = _result(world, target, gate_fn=gate_fn).report
+    assert _overall(report) == ("unevaluable", "resource_unavailable")
+    assert report["input_checks"]["stored_version"] == "resource_unavailable"
+    assert world.gate.calls == 0
+
+
+def test_a_candidate_error_reading_the_copy_is_not_resource_unavailable(make, monkeypatch):
+    world = make()
+    _v, target = world.stored()
+    gate_fn = _fail_audit_reads(monkeypatch, CandidateReadError("x"), after_gate=False)
+    report = _result(world, target, gate_fn=gate_fn).report
+    assert _overall(report) == ("unevaluable", "failed")
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_an_environment_error_in_the_final_recheck_is_not_a_change(make, monkeypatch, passed):
+    world = make() if passed else make(gate=Gate(passed=False, returncode=1))
+    _v, target = world.stored()
+    gate_fn = _fail_audit_reads(monkeypatch, OSError(errno.EIO, "x"), after_gate=True)
+    report = _result(world, target, gate_fn=gate_fn).report
+    assert _overall(report) == ("unevaluable", "resource_unavailable")
+    assert report["changed_during_evaluation"] == []
+
+
+def test_an_unreadable_copy_at_the_end_keeps_an_already_unevaluable_reason(make, monkeypatch):
+    world = make(gate=Gate(passed=False, returncode=1, hash_changed=True))
+    _v, target = world.stored()
+    gate_fn = _fail_audit_reads(monkeypatch, OSError(errno.EIO, "x"), after_gate=True)
+    report = _result(world, target, gate_fn=gate_fn).report
+    assert _overall(report) == ("unevaluable", "changed_during_evaluation")
+    assert report["changed_during_evaluation"] == []
+
+
+def test_a_real_change_outranks_an_unreadable_copy_at_the_end(make, monkeypatch):
+    world = make()
+    _v, target = world.stored()
+    broken_gate = _fail_audit_reads(monkeypatch, OSError(errno.EIO, "x"), after_gate=True)
+
+    def gate_and_new_epoch(*args, **kwargs):
+        result = broken_gate(*args, **kwargs)
+        world.conn.execute("INSERT INTO data_migrations(name, applied_at) VALUES (?, ?)",
+                           ("time_repair_x", TUESDAY.isoformat()))
+        world.conn.commit()
+        return result
+
+    report = world.run(target, clock=lambda: TUESDAY, gate_fn=gate_and_new_epoch).report
+    assert _overall(report) == ("unevaluable", "changed_during_evaluation")
+    assert report["changed_during_evaluation"] == ["history_epoch"]
+
+
+def test_a_candidate_error_in_the_final_recheck_is_a_change(make, monkeypatch):
+    world = make()
+    _v, target = world.stored()
+    gate_fn = _fail_audit_reads(monkeypatch, CandidateReadError("x"), after_gate=True)
+    report = _result(world, target, gate_fn=gate_fn).report
+    assert _overall(report) == ("unevaluable", "changed_during_evaluation")
+    assert report["changed_during_evaluation"] == ["copy_hash"]
 
 
 # ---- 記録先と副作用 ------------------------------------------------------------------

@@ -914,3 +914,53 @@ def test_consume_attempt_abandons_when_attempts_exceed_lowered_max(tmp_path):
     cyc._consume_attempt(oid, "x")
     text = (tmp_path / "a.log").read_text(encoding="utf-8")
     assert text.count("reflection_abandoned") == 1
+
+
+def _reflection_missions(conn):
+    return [r["status"] for r in conn.execute(
+        "SELECT status FROM missions WHERE loop='reflection' ORDER BY id")]
+
+
+def _attempt_rows(conn):
+    return conn.execute("SELECT COUNT(*) FROM reflection_attempts").fetchone()[0]
+
+
+@pytest.mark.parametrize("status", ["failed", "timeout"])
+def test_stop_ends_the_round_without_using_an_attempt(tmp_path, status):
+    conn, rag, cyc = _cycle(tmp_path, [
+        MissionResult(status, None, [], stopped=True)])
+    for _ in range(3):
+        _closed_order(conn)
+
+    assert cyc.run_pending() == 0
+
+    assert _reflection_missions(conn) == ["stopped"]
+    assert _attempt_rows(conn) == 0
+    log = (tmp_path / "a.log").read_text(encoding="utf-8")
+    assert "mission_stopped" in log and "reflection_mission_failed" not in log
+
+
+def test_stop_ends_the_round_even_if_the_record_cannot_be_written(tmp_path):
+    conn, rag, cyc = _cycle(tmp_path, [
+        MissionResult("failed", None, [], stopped=True)])
+    cyc.activity = MagicMock()
+    cyc.activity.write.side_effect = OSError("disk full")
+    for _ in range(3):
+        _closed_order(conn)
+
+    assert cyc.run_pending() == 0
+
+    assert _reflection_missions(conn) == ["stopped"]
+    assert _attempt_rows(conn) == 0
+
+
+@pytest.mark.parametrize("status", ["failed", "timeout"])
+def test_failure_without_a_stop_uses_an_attempt_and_goes_on(tmp_path, status):
+    conn, rag, cyc = _cycle(tmp_path, [MissionResult(status, None, [])] * 3)
+    for _ in range(3):
+        _closed_order(conn)
+
+    cyc.run_pending()
+
+    assert _reflection_missions(conn) == [status] * 3
+    assert _attempt_rows(conn) == 3

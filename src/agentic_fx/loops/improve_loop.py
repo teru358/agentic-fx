@@ -2457,7 +2457,14 @@ class ImproveLoop:
                 f"self_test_too_thin_collected:{collected_count}<{minimum}",
                 code="self_test_too_thin")
 
-        content_hash_after, artifact_hash_after = self._final_hashes(plugin_dir)
+        try:
+            content_hash_after, artifact_hash_after = hashes_of(plugin_dir)
+        except (CandidateReadError, ValueError):
+            content_hash_after = artifact_hash_after = None
+        except OSError as exc:
+            # 環境の読取り失敗。候補は未判定なので、後で試し直せる終わり方にする
+            return _PluginGateVerdict(
+                passed=False, reason=str(exc), code="sandbox_unavailable")
         if (content_hash_after is None
                 or content_hash_after != content_hash_before
                 or artifact_hash_after != artifact_hash_before):

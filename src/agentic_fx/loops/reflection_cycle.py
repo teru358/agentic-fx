@@ -74,6 +74,7 @@ class ReflectionCycle:
         self.clock = clock
         self._core_lock = core_lock
         self.watch = watch if watch is not None else MissionWatch()
+        self._stopped = False
 
     def _consume_attempt(self, order_id: int, reason: str | None) -> None:
         """失敗台帳を 1 消費し、上限到達なら abandon activity を書く
@@ -122,7 +123,11 @@ class ReflectionCycle:
                 {"max": self.settings.reflection.max_attempts, "limit": max_items},
             ).fetchall()
         created = 0
+        self._stopped = False
         for row in rows:
+            # 停止の後に残りを始めると、それぞれの試行を使う
+            if self._stopped:
+                break
             try:
                 if self._reflect_one(dict(row)):
                     created += 1
@@ -200,8 +205,9 @@ class ReflectionCycle:
                     raise
 
             with self._core_lock:
-                finalize_ok = finalize_mission(self.conn, self.activity,
-                                               self.clock, mid, result)
+                finalize_ok = finalize_mission(
+                    self.conn, self.activity, self.clock, mid, result,
+                    status=missions.STATUS_STOPPED if result.stopped else None)
             # **(レビュー 1 周目 F1 の副作用への対処)** `finalized` は
             # 「finalize_mission を試みたか」を表す (TradeLoop と同じ意味 —
             # 外側 finally の二重 finalize 抑止用)。`finalize_ok` (戻り値)
@@ -211,6 +217,17 @@ class ReflectionCycle:
             # 「まだ finalize していない」と誤認して `missions.finish` を
             # 二重に呼んでしまう (実測で発見・修正)。
             finalized = True
+
+            if result.status != "completed" and result.stopped:
+                # 停止の打ち切りは order のせいではないので、試行を使わない
+                self._stopped = True
+                try:
+                    self.activity.write(
+                        Category.AGGREGATE, "mission_stopped",
+                        "停止で打ち切り", ref_id=str(mid))
+                except Exception:  # noqa: BLE001
+                    _log.exception("failed to record mission_stopped for %s", mid)
+                return False
 
             if result.status != "completed":
                 # プラン 9 Task 4: reflection Mission の失敗を可視化する。

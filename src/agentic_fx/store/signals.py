@@ -138,15 +138,17 @@ _REQUEUE_RULES = (
 )
 
 
-def _requeue_set_sql(rules=_REQUEUE_RULES) -> str:
+def _requeue_set_sql(rules=_REQUEUE_RULES, *, count_attempt: bool = True) -> str:
     """規則表から requeue / reclaim_expired の SET 句を作る。"""
     any_rule = " OR ".join(sql for _, sql, _ in rules)
     reason = "CASE " + " ".join(
         f"WHEN {sql} THEN '{name}'" for name, sql, _ in rules) + " END"
+    counter = (f"requeue_count = CASE WHEN {any_rule} "
+               "THEN requeue_count ELSE requeue_count + 1 END, "
+               if count_attempt else "")
     return (
         f"status = CASE WHEN {any_rule} THEN 'abandoned' ELSE 'pending' END, "
-        f"requeue_count = CASE WHEN {any_rule} "
-        "THEN requeue_count ELSE requeue_count + 1 END, "
+        f"{counter}"
         f"abandon_reason = {reason}, "
         f"abandoned_at = CASE WHEN {any_rule} THEN :abandoned_at END, "
         "claimed_by_mission_id=NULL, claimed_at=NULL"
@@ -154,6 +156,10 @@ def _requeue_set_sql(rules=_REQUEUE_RULES) -> str:
 
 
 _REQUEUE_SET = _requeue_set_sql()
+# 回数を使わない戻し方は、上限の規則も当てない
+_UNCOUNTED_REQUEUE_SET = _requeue_set_sql(
+    tuple(rule for rule in _REQUEUE_RULES if rule[0] != REASON_RETRY_EXHAUSTED),
+    count_attempt=False)
 
 REASON_INELIGIBLE_CLEANUP = "ineligible_cleanup"
 
@@ -418,16 +424,20 @@ def consume(conn: sqlite3.Connection, signal_id: int, *, mission_id: int,
 
 
 def requeue(conn: sqlite3.Connection, signal_id: int, *, now: datetime,
-            max_requeue: int) -> str:
+            max_requeue: int, count_attempt: bool = True) -> str:
     """claimed の行を pending に戻す (上限超過なら abandoned)。
 
     上限判定: 現在の requeue_count が max_requeue 以上なら abandoned
     (増分なし)、未満なら pending + requeue_count+1。対象が claimed で
     なければ ValueError (fail closed)。abandoned にしたときは ``now`` を
     ``abandoned_at`` に書く。
+
+    ``count_attempt=False`` は回数も上限も使わない (deploy に結ばれた行の
+    終端は同じ)。
     """
+    assignments = _REQUEUE_SET if count_attempt else _UNCOUNTED_REQUEUE_SET
     cur = conn.execute(
-        f"UPDATE signals SET {_REQUEUE_SET} "
+        f"UPDATE signals SET {assignments} "
         "WHERE id=:id AND status='claimed' "
         "RETURNING status",
         {"id": signal_id, "max_requeue": max_requeue,

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import threading
 import time
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock
 
@@ -17,7 +18,9 @@ import agentic_fx.runners.worker_runner as wr_mod
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.runners.base import MissionResult
 from agentic_fx.runners.worker_runner import WorkerRunner
+from agentic_fx.store import plugin_deploy_ops as deploy_ops
 from agentic_fx.store.db import connect, init_db
+from tests.store.test_plugin_deploy_ops import _insert_direct
 from tests.loops.test_trade_loop import NOW, SETTINGS, _loop
 from tests.loops.test_trade_loop_signal import _add_signal, _status
 
@@ -184,7 +187,7 @@ def test_real_timeout_stays_timeout(tmp_path, monkeypatch, hanging_llm):
     assert notices
 
 
-def test_stopped_signal_decision_requeues_the_signal_as_before(
+def test_stopped_signal_decision_requeues_the_signal_without_counting(
         tmp_path, monkeypatch, hanging_llm):
     url, requested = hanging_llm
     conn, loop, stop, _, notices = _real_loop(tmp_path, monkeypatch, url)
@@ -195,7 +198,64 @@ def test_stopped_signal_decision_requeues_the_signal_as_before(
     _assert_stopped(conn, tmp_path, notices)
     row = _status(conn, signal_id)
     assert (row["status"], row["requeue_count"], row["claimed_by_mission_id"]) == (
-        "pending", 1, None)
+        "pending", 0, None)
+
+
+_STOPPED = MissionResult("timeout", None, [], stopped=True)
+
+
+def _signal_run(tmp_path, result, *, count=0, during=None):
+    """claim 済みの signal を持ったまま `result` で終わる判断を 1 回走らせる。"""
+    conn, loop, runner, _ = _loop(tmp_path, [result])
+    signal_id = _add_signal(conn)
+    conn.execute("UPDATE signals SET requeue_count=? WHERE id=?", (count, signal_id))
+    conn.commit()
+    if during is not None:
+        real = runner.run
+
+        def run(mission):
+            during(conn, loop, signal_id)
+            return real(mission)
+
+        runner.run = run
+    loop.run_once("signal")
+    return conn.execute(
+        "SELECT status, requeue_count, abandon_reason, claimed_by_mission_id "
+        "FROM signals WHERE id=?", (signal_id,)).fetchone()
+
+
+def test_stop_returns_a_signal_at_the_requeue_limit_to_pending(tmp_path):
+    limit = SETTINGS.plugin.signal_requeue_max
+
+    row = _signal_run(tmp_path, _STOPPED, count=limit)
+
+    assert tuple(row) == ("pending", limit, None, None)
+
+
+@pytest.mark.parametrize("status", ["timeout", "failed"])
+def test_a_failure_without_a_stop_still_counts(tmp_path, status):
+    row = _signal_run(tmp_path, MissionResult(status, None, []))
+
+    assert tuple(row) == ("pending", 1, None, None)
+
+
+def test_stop_does_not_revive_a_signal_that_went_stale(tmp_path):
+    def later(conn, loop, signal_id):
+        loop.clock = FixedClock(NOW + timedelta(days=10))
+
+    row = _signal_run(tmp_path, _STOPPED, during=later)
+
+    assert tuple(row) == ("abandoned", 0, "freshness_expired", None)
+
+
+def test_stop_does_not_revive_a_deploy_linked_signal(tmp_path):
+    def link(conn, loop, signal_id):
+        deploy_ops.link_signals(
+            conn, _insert_direct(conn, phase="done"), [(signal_id, "claimed")])
+
+    row = _signal_run(tmp_path, _STOPPED, during=link)
+
+    assert tuple(row) == ("abandoned", 0, "deploy_linked", None)
 
 
 def test_a_timeout_returned_before_the_stop_is_not_relabelled(tmp_path):
@@ -255,3 +315,24 @@ def test_stopped_mission_is_not_a_dispatch_time_sample(tmp_path):
         now_fn=lambda: NOW)
 
     assert evaluator._dispatch_seconds(NOW - timedelta(days=1)) == [100.0]
+
+
+def test_a_dispatch_with_a_stopped_reflection_is_not_a_sample(tmp_path):
+    from agentic_fx.signal_admission import WaitBudgetEvaluator
+    from agentic_fx.store import missions
+
+    conn = connect(tmp_path / "t.db")
+    init_db(conn)
+    for loop, offset, status, seconds in (
+            ("trade", 0, "completed", 100), ("reflection", 110, "completed", 40),
+            ("trade", 600, "completed", 200), ("reflection", 810, "completed", 20),
+            ("reflection", 840, "stopped", 3)):
+        started = NOW + timedelta(seconds=offset)
+        mid = missions.start(conn, loop, "local", "m", started)
+        missions.finish(conn, mid, status, None, [],
+                        started + timedelta(seconds=seconds))
+    evaluator = WaitBudgetEvaluator(
+        conn=conn, settings=SETTINGS, strategies_fn=list, activity=MagicMock(),
+        now_fn=lambda: NOW)
+
+    assert evaluator._dispatch_seconds(NOW - timedelta(days=1)) == [150.0]

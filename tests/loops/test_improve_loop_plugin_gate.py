@@ -1,12 +1,13 @@
 """commit() 手順3: plugin ゲート (設計書 §4.2-3、プラン §8.1-9/10 参照)。"""
 from __future__ import annotations
 
+import errno
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from agentic_fx.plugin.gate_pytest import GateResult
+from agentic_fx.plugin.gate_pytest import CandidateReadError, GateResult
 from agentic_fx.plugin.noop_gate import (
     count_self_test_functions, find_noop_copy, normalized_plugin_ast,
 )
@@ -319,6 +320,56 @@ def test_hash_changed_after_pytest_is_rejected_even_if_pytest_passed(
         d, name="myind", source_snapshot_dir=_source_snapshot(tmp_path))
     assert verdict.passed is False
     assert "hash" in verdict.reason.lower()
+
+
+def _verdict_when_rehash_fails(tmp_path, loop_min, monkeypatch, after_pytest):
+    """pytest が通った後の読み直しだけを `after_pytest` で壊す。"""
+    from agentic_fx.loops import improve_loop
+
+    d = _write_candidate(
+        tmp_path, "myind",
+        test_plugin=b"def test_a(): pass\ndef test_b(): pass\ndef test_c(): pass\n")
+
+    def _fake_gate(plugin_dir, *, settings):
+        after_pytest(monkeypatch, improve_loop, plugin_dir)
+        return GateResult(passed=True, returncode=0, stdout_tail="3 passed in 0.12s",
+                          duration_sec=0.1)
+
+    monkeypatch.setattr(
+        "agentic_fx.loops.improve_loop.run_gate_pytest", _fake_gate)
+    return loop_min._run_plugin_gate(
+        d, name="myind", source_snapshot_dir=_source_snapshot(tmp_path))
+
+
+def _raising(exc):
+    def arrange(monkeypatch, module, plugin_dir):
+        def broken(_dir):
+            raise exc
+
+        monkeypatch.setattr(module, "hashes_of", broken)
+
+    return arrange
+
+
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.ENFILE, errno.EIO,
+                                  errno.ENOMEM, errno.EINTR])
+def test_environment_read_error_after_pytest_is_not_blamed_on_the_candidate(
+        tmp_path, loop_min, monkeypatch, code):
+    verdict = _verdict_when_rehash_fails(
+        tmp_path, loop_min, monkeypatch, _raising(OSError(code, "boom")))
+
+    assert (verdict.passed, verdict.code) == (False, "sandbox_unavailable")
+
+
+@pytest.mark.parametrize("arrange", [
+    _raising(CandidateReadError("unreadable")),
+    lambda monkeypatch, module, plugin_dir: (plugin_dir / "config.yaml").unlink(),
+])
+def test_candidate_read_error_after_pytest_stays_a_rejection(
+        tmp_path, loop_min, monkeypatch, arrange):
+    verdict = _verdict_when_rehash_fails(tmp_path, loop_min, monkeypatch, arrange)
+
+    assert (verdict.passed, verdict.code) == (False, "self_test_mutated")
 
 
 # --- [indicator-consumption-wiring] T4b Step 4-6: P4 (noop の pin 除去比較) ---

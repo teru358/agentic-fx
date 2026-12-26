@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import errno
 import json
 import re
 import subprocess
@@ -249,3 +250,44 @@ def test_commit_gate_without_isolation_fails_the_mission_and_keeps_the_candidate
     assert all(s[1] is None or "sandbox" not in s[1] for s in statuses)
     # 候補の staging は残す
     assert ctx.staging_dir.exists()
+
+
+def test_commit_gate_that_cannot_reread_the_candidate_keeps_it_for_a_retry(
+        monkeypatch, tmp_path):
+    from agentic_fx.loops import improve_loop
+    from agentic_fx.plugin.gate_pytest import GateResult
+    from tests.fixtures.wiring_envs import (
+        completed_result as _completed_result, mission_for as _mission)
+
+    loop, conn, ctx, activity = _arrange(tmp_path, _HOLD, test_py=_MIN3_TEST_PY)
+
+    def broken(_dir):
+        raise OSError(errno.EMFILE, "too many open files")
+
+    def pytest_passes_then_reads_fail(plugin_dir, *, settings):
+        monkeypatch.setattr(improve_loop, "hashes_of", broken)
+        return GateResult(passed=True, returncode=0,
+                          stdout_tail="3 passed in 0.1s", duration_sec=0.1)
+
+    monkeypatch.setattr(improve_loop, "run_gate_pytest", pytest_passes_then_reads_fail)
+    artifact = {
+        "discoveries": [{"idea": "idea for probe", "source": "agent",
+                         "evidence": "test evidence", "kind": "task"}],
+        "selected": {"backlog_id": None, "idea": "idea for probe"},
+        "artifact": {"type": "plugin", "name": "probe", "kind": "strategy",
+                     "self_test": "passed", "summary": "probe candidate"},
+        "selection_rationale": "test rationale"}
+
+    loop.commit(mission=_mission(ctx), ctx=ctx, result=_completed_result(artifact),
+                now=fx.NOW)
+
+    text = _activity_text(activity)
+    assert "gate_failed" not in text
+    assert "reason=gate_worker_sandbox_unavailable" in text
+    assert conn.execute("SELECT status FROM missions WHERE id=?",
+                        (ctx.mission_id,)).fetchone()[0] == "failed"
+    statuses = conn.execute(
+        "SELECT status, last_result FROM improvement_backlog").fetchall()
+    assert [tuple(row) for row in statuses] == [("open", None)]
+    assert (ctx.staging_dir / "probe" / "plugin.py").is_file()
+    assert conn.execute("SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 0

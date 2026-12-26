@@ -558,6 +558,7 @@ class WaitBudgetEvaluator:
         reflection は capacity 1 の直列性により、対象 trade の終了以後かつ次の trade
         の開始より前に始まったものを、その trade に結ぶ。skipped (LLM を呼ばない) と
         stopped (途中で打ち切り、所要時間にならない) は標本に入れないが、次の trade の開始の境界には使う。
+        結ばれた reflection が stopped の回も標本に入れない。
         """
         margin = (since - timedelta(days=1)).isoformat()
         trades = []
@@ -569,13 +570,13 @@ class WaitBudgetEvaluator:
             if started is not None:
                 trades.append((started, status, _aware(finished_raw)))
         reflections = []
-        for started_raw, finished_raw in self._conn.execute(
-                "SELECT started_at, finished_at FROM missions "
+        for status, started_raw, finished_raw in self._conn.execute(
+                "SELECT status, started_at, finished_at FROM missions "
                 "WHERE loop='reflection' AND started_at >= ? ORDER BY started_at, id",
                 (margin,)):
             started = _aware(started_raw)
             if started is not None:
-                reflections.append((started, _aware(finished_raw)))
+                reflections.append((started, status, _aware(finished_raw)))
         out: list[float] = []
         for index, (started, status, finished) in enumerate(trades):
             if (started < since or finished is None
@@ -583,15 +584,17 @@ class WaitBudgetEvaluator:
                 continue
             next_start = trades[index + 1][0] if index + 1 < len(trades) else None
             end = finished
-            for r_start, r_finish in reflections:
+            stopped = False
+            for r_start, r_status, r_finish in reflections:
                 if r_start < finished:
                     continue
                 if next_start is not None and r_start >= next_start:
                     break
+                stopped = stopped or r_status == missions.STATUS_STOPPED
                 if r_finish is not None and r_finish > end:
                     end = r_finish
             seconds = (end - started).total_seconds()
-            if seconds >= 0:
+            if seconds >= 0 and not stopped:
                 out.append(seconds)
         return out
 

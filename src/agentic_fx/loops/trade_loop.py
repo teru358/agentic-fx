@@ -462,6 +462,7 @@ class TradeLoop:
         finalized = False
         consumed = False
         terminal: str | None = None
+        stopped = False
         deferred_notifications: list[str] = []
         result = MissionResult("failed", None, [])
         try:
@@ -513,6 +514,7 @@ class TradeLoop:
                                          result, status=_stopped_status(result))
                     finalized = True
                     if result.stopped:
+                        stopped = True
                         self._record_mission_stopped(mid)
                     else:
                         self._record_signal_mission_failure(mid, result)
@@ -723,7 +725,8 @@ class TradeLoop:
             if claimed is not None and not consumed:
                 with self._core_lock:
                     message, requeue_terminal = self._requeue_signal(
-                        claimed, abandon_if_stale=True)
+                        claimed, abandon_if_stale=True,
+                        count_attempt=not stopped)
                 if terminal is None and requeue_terminal is not None:
                     terminal = requeue_terminal
                 if message:
@@ -901,7 +904,8 @@ class TradeLoop:
             f"- payload: {json.dumps(payload, ensure_ascii=False)}\n")
 
     def _requeue_signal(self, claimed: dict, *,
-                        abandon_if_stale: bool = False
+                        abandon_if_stale: bool = False,
+                        count_attempt: bool = True
                         ) -> tuple[str | None, str | None]:
         """claim した signal を pending へ戻す (**core_lock 保持中に呼ぶ** —
         signals.requeue は conn_core を書き込むため)。
@@ -930,7 +934,8 @@ class TradeLoop:
                 return message, terminal
             status = signals.requeue(
                 self.conn, claimed["id"], now=self.clock.now(),
-                max_requeue=self.settings.plugin.signal_requeue_max)
+                max_requeue=self.settings.plugin.signal_requeue_max,
+                count_attempt=count_attempt)
             if status == "abandoned":
                 return (f"[agentic-fx] signal #{claimed['id']} "
                         f"({claimed['plugin']}) は requeue 上限超過のため "

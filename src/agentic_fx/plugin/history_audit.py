@@ -32,7 +32,8 @@ from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.plugin import loader, strategy_gate, switch
 from agentic_fx.plugin.gate_pytest import (
-    CandidateSnapshotError, _is_ignored_entry, check_candidate_snapshot, hashes_of)
+    CandidateReadError, CandidateSnapshotError, _is_ignored_entry, check_candidate_snapshot,
+    hashes_of)
 from agentic_fx.plugin.loader import _MAX_FILE_BYTES, REQUIRED_FILES
 from agentic_fx.plugin.resolve import IndicatorResolutionError, resolve_indicator_deps
 from agentic_fx.store import approvals as approvals_store
@@ -195,7 +196,13 @@ def copy_exact_version(plugins_root: Path, name: str, artifact_hash: str, dest: 
             check_candidate_snapshot(dest)
         except CandidateSnapshotError as exc:
             raise VersionCopyError("invalid_snapshot", "the copy failed the snapshot check") from exc
-        if hashes_of(dest) != (content_hash, artifact_hash):
+        try:
+            copied = hashes_of(dest)
+        except CandidateReadError:
+            raise
+        except OSError as exc:
+            raise VersionCopyError("resource_unavailable", "the copy cannot be read back") from exc
+        if copied != (content_hash, artifact_hash):
             raise VersionCopyError("hash_mismatch", "the copy does not match the recorded hashes")
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
@@ -470,6 +477,7 @@ class _Trial:
         self.policy = None
         self.decision = None
         self.changed: list[str] = []
+        self.recheck_unreadable = False
 
     def stop(self, overall: str, reason: str) -> None:
         self.overall, self.reason = overall, reason
@@ -654,9 +662,10 @@ def _run_gate(conn, target, trial, copy_dir, gate, collector, plugins_root, sett
 
 
 def _copy_differs(copy_dir: Path, target: AuditTarget) -> bool:
+    """環境の読取り失敗は、変わったかどうか分からないので `OSError` のまま返す。"""
     try:
         return hashes_of(copy_dir) != (target.content_hash, target.artifact_hash)
-    except OSError:
+    except CandidateReadError:
         return True
 
 
@@ -670,8 +679,11 @@ def _end_recheck(conn, target, trial, copy_dir, plugins_root, settings, lock_wai
                 changed.append("approval_row")
             if _latest_decision(conn, target) != trial.decision:
                 changed.append("latest_decision")
-            if _copy_differs(copy_dir, target):
-                changed.append("copy_hash")
+            try:
+                if _copy_differs(copy_dir, target):
+                    changed.append("copy_hash")
+            except OSError:
+                trial.recheck_unreadable = True
             if trial.meta is not None:
                 ok, _why = _check_dependencies(conn, plugins_root, settings, trial.meta, target)
                 if not ok:
@@ -746,6 +758,9 @@ def _build_report(target, trial_id, started, finished, trial: _Trial, settings,
         overall, reason = _judge_success(trial, scopes, pairs, history, settings, plugins_root)
     if trial.changed and overall in (PASS, FAIL):
         overall, reason = UNEVALUABLE, "changed_during_evaluation"
+    if trial.recheck_unreadable and overall in (PASS, FAIL):
+        # 写しを確かめられないので合否を出さない。先に決まった理由は残す
+        overall, reason = UNEVALUABLE, "resource_unavailable"
     if overall not in (PASS, FAIL, UNEVALUABLE) or (
             overall == UNEVALUABLE and reason not in UNEVALUABLE_REASONS_V2):
         overall, reason = UNEVALUABLE, "failed"
