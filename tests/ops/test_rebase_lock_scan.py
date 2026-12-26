@@ -27,6 +27,8 @@ CORE_ACQUISITION_SITES = [
     "loops/trade_loop.py:TradeLoop._notify_gate_reject_streak",
     "loops/trade_loop.py:TradeLoop._run_once_impl",
     "loops/trade_loop.py:TradeLoop._run_signal_mission",
+    # 停止のとき、scheduler と mission の thread が終わった後に 1 回だけ
+    "service.py:_receive_econ_on_stop",
     "service.py:_scheduler_tick_body",
 ]
 
@@ -235,6 +237,10 @@ UNRESOLVED_CALLS = [
     "loops/trade_loop.py:TradeLoop._run_signal_mission str(claimed['id']) (with)",
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(mid) (with)',
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(signal_id) (with) x4',
+    "service.py:_receive_econ_on_stop _log.exception('econ result was not stored on stop') (acquire)",
+    'service.py:_receive_econ_on_stop app.core_lock.release() (acquire)',
+    'service.py:_receive_econ_on_stop app.scheduler.executor.clock.now() (acquire)',
+    'service.py:_receive_econ_on_stop receive(app.scheduler.executor.clock.now()) (acquire)',
     'service.py:_scheduler_tick_body app.ingest.commit(app.conn_core) (with)',
     "service.py:_scheduler_tick_body getattr(app.scheduler, 'settle_residual', None) (with)",
     'service.py:_scheduler_tick_body settle(now) (with)',
