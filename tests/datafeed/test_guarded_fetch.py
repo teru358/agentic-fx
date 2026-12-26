@@ -13,6 +13,13 @@ from agentic_fx.datafeed import guarded_fetch, news_url
     ('https://example.com/?accessToken=abc', True),
     ('https://example.com/?q=aB9xY7zQ3mN8pR2tW4vK', True),
     ('https://example.com/?sig=abc', True),
+    ('https://example.com/feed?k=AbCdEfGh1+IjKlMnOp2+QrSt3', True),
+    ('https://example.com/feed?abcdef1234567890abcdef12', True),
+    ('https://example.com/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/rss', True),
+    ('https://example.com/feed;token=abc', True),
+    ('https://news.example.com/rss/search?q=USD+JPY+Outlook+2026+News&hl=ja', False),
+    ('https://news.example.com/rss/search?q=\u30c9\u30eb\u5186&hl=ja&gl=JP&ceid=JP:ja', False),
+    ('https://example.com/Markets/2026/12/Asia/Tokyo-Open', False),
     ('https://example.com/?authcode=abc', True),
     ('https://example.com/?tokenid=abc', True),
     ('https://example.com/?authorization_code=abc', True),
@@ -147,7 +154,7 @@ def test_download_loopback_with_pinned_address(monkeypatch):
     original = child.PinnedBackend.connect_tcp
     monkeypatch.setattr(child, '_resolve_public', lambda host, port: ['8.8.8.8'])
     def connect(self, host, port, **kwargs):
-        self.ip = '127.0.0.1'
+        self.ips = ['127.0.0.1']
         return original(self, host, server.server_port, **kwargs)
     monkeypatch.setattr(child.PinnedBackend, 'connect_tcp', connect)
     thread.start()
@@ -193,6 +200,84 @@ def _reply(monkeypatch, status, headers, body=b''):
     monkeypatch.setattr(child, '_resolve_public', lambda host, port: ['8.8.8.8'])
     monkeypatch.setattr(child.httpcore, 'ConnectionPool', Pool)
     return child
+
+
+def test_a_url_with_japanese_is_sent_in_ascii(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from agentic_fx.datafeed import _guarded_child as child
+    sent, resolved = [], []
+    replies = [SimpleNamespace(status=301, iter_stream=lambda: [], headers=[
+                   (b'Location', '/\u6b21?q=\u5186#latest'.encode())]),
+               SimpleNamespace(status=200, headers=[], iter_stream=lambda: [b'ok'])]
+
+    class Pool:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        @contextmanager
+        def stream(self, _method, url, **_kwargs):
+            url.encode('ascii')
+            sent.append(url)
+            yield replies.pop(0)
+
+    monkeypatch.setattr(child, '_resolve_public',
+                        lambda host, port: resolved.append(host) or ['8.8.8.8'])
+    monkeypatch.setattr(child.httpcore, 'ConnectionPool', Pool)
+    assert child._download('https://\u4f8b\u3048.jp/rss?q=\u30c9\u30eb&x=%20')[0] == b'ok'
+    assert resolved == ['xn--r8jz45g.jp'] * 2
+    assert sent == ['https://xn--r8jz45g.jp/rss?q=%E3%83%89%E3%83%AB&x=%20',
+                    'https://xn--r8jz45g.jp/%E6%AC%A1?q=%E5%86%86']
+
+
+def test_the_next_checked_address_is_tried(monkeypatch):
+    from agentic_fx.datafeed import _guarded_child as child
+    tried = []
+
+    def connect(self, host, port, **_kwargs):
+        tried.append(host)
+        if host == '8.8.8.8':
+            raise child.httpcore.ConnectError()
+        return 'stream'
+
+    monkeypatch.setattr(child.httpcore.SyncBackend, 'connect_tcp', connect)
+    backend = child.PinnedBackend(['8.8.8.8', '9.9.9.9'])
+    assert backend.connect_tcp('example.test', 443) == 'stream'
+    assert tried == ['8.8.8.8', '9.9.9.9']
+    with pytest.raises(child.httpcore.ConnectError):
+        child.PinnedBackend(['8.8.8.8']).connect_tcp('example.test', 443)
+
+
+def test_large_japanese_articles_fit_in_what_the_parent_accepts(monkeypatch):
+    from agentic_fx.datafeed import _guarded_child as child
+    from agentic_fx.datafeed.fetchers import Article
+    articles = [Article('https://e.test/1', '\u5186', '\u5186' * 20000, None, 'x')
+                for _ in range(300)]
+    monkeypatch.setattr(child, '_download', lambda url: (b'', {}, url))
+    monkeypatch.setattr(child.fetchers, 'parse_feed', lambda *args: articles)
+    rows = child.main({'url': 'https://e.test/', 'fetcher': 'feed', 'name': 'x',
+                       'mode': 'articles'})
+    assert 100 < len(rows) < 300
+    assert len(child._encode(rows)) <= guarded_fetch.MAX_OUTPUT
+    assert child._encode({'t': '\ud800'}) == b'{"t": "?"}'
+
+
+def test_an_unknown_host_reads_as_a_connection_failure(monkeypatch):
+    prelude = ("import socket\n"
+               "def fail(*a, **k): raise socket.gaierror(-2, 'x')\n"
+               "socket.getaddrinfo = fail\n")
+    before, run = guarded_fetch.CHILD_BOOTSTRAP.split('import runpy;')
+    monkeypatch.setattr(guarded_fetch, 'CHILD_BOOTSTRAP',
+                        f'{before.strip()}\n{prelude}import runpy;{run}')
+    with pytest.raises(guarded_fetch.GuardedFetchError) as exc:
+        guarded_fetch.check_source('feed', 'https://typo.example.test/', 'x')
+    assert exc.value.reason == guarded_fetch.CONNECT_REASON
 
 
 def test_a_compressed_page_is_read_once(monkeypatch):
@@ -331,7 +416,8 @@ def test_child_article_and_check_limits(monkeypatch):
     from agentic_fx.datafeed import _guarded_child as child
     from agentic_fx.datafeed.fetchers import Article
     articles = [Article('https://example.test/' + 'u' * 3000, 't' * 600, 'b' * 21000,
-                        datetime(2026, 1, 1, tzinfo=timezone.utc), 'x') for _ in range(501)]
+                        datetime(2026, 1, 1, tzinfo=timezone.utc), 'x')]
+    articles += [Article('https://example.test/1', 't', 'b', None, 'x')] * 500
     monkeypatch.setattr(child, '_download', lambda url: (b'', {}, 'https://final.test/'))
     monkeypatch.setattr(child.fetchers, 'parse_feed', lambda *args: articles)
     req = {'url': 'https://example.test/', 'fetcher': 'feed', 'name': 'x', 'mode': 'check'}

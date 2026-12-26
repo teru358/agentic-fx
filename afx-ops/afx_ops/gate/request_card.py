@@ -108,15 +108,15 @@ def _target(data: dict) -> _Lines:
         name, fetcher, host, final = (target.get(k) for k in ("name", "fetcher", "host", "final_host"))
         def valid_host(value: object) -> bool:
             return (type(value) is str and 0 < len(value) <= 253
-                    and all(c.isascii() and (c.isalnum() or c in ".-") for c in value))
+                    and all(c.isascii() and (c.isalnum() or c in ".-_") for c in value))
         if (type(name) is not str or not name or fetcher not in ("feed", "web")
                 or not valid_host(host) or not valid_host(final)
                 or before.get("exists") is not False or after.get("enabled") is not True):
             return bad
         lines = [f"対象: ニュース源 {render.cut_escaped(name, 100)}",
-                 f"取得方式: {fetcher}", f"host: {host}"]
+                 f"取得方式: {fetcher}", f"host: {render.escape_discord(host)}"]
         if final != host:
-            lines.append(f"転送先 host: {final}")
+            lines.append(f"転送先 host: {render.escape_discord(final)}")
         lines.append("変更: なし → 有効")
         return _Lines(lines, len(render.escape_discord(name)) <= 100)
     if kind == "strategy_stop":

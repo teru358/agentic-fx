@@ -7,7 +7,7 @@ a source URL can carry a secret in its path or query.
 from __future__ import annotations
 
 import re
-from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 MAX_URL_CHARS = 2048
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -89,21 +89,27 @@ def _names_secret(name: str) -> bool:
                or _SECRET_PARTS.search(word) for word in words)
 
 
+def _mixed(part: str) -> bool:
+    return re.search(r"[A-Za-z]", part) is not None and re.search(r"[0-9]", part) is not None
+
+
 def _looks_random(value: str) -> bool:
-    """英字と数字の混ざった 20 文字以上の並びか。区切ると語と数に分かれる題名は除く。"""
-    if (len(value) < 20 or re.fullmatch(r"[A-Za-z0-9_\-=+.~]+", value) is None
-            or not re.search(r"[A-Za-z]", value) or not re.search(r"[0-9]", value)):
-        return False
-    return any(re.search(r"[A-Za-z]", part) and re.search(r"[0-9]", part) or len(part) >= 20
-               for part in re.split(r"[-_.]", value))
+    """英字と数字の混ざった 20 文字以上の並びを含むか。区切ると語と数に分かれる題名は除く。"""
+    for run in re.findall(r"[A-Za-z0-9_\-=+.~]{20,}", value):
+        if _mixed(run) and any(_mixed(part) or len(part) >= 20
+                               for part in re.split(r"[-_.+]", run)):
+            return True
+    # `/` や `+` を含む Base64。検索の語を `+` でつないだものは、混ざった長い部分が無い
+    return any(all(re.search(kind, run) for kind in ("[A-Z]", "[a-z]", "[0-9]"))
+               and any(len(part) >= 6 and _mixed(part) for part in re.split(r"[+/]", run))
+               for run in re.findall(r"[A-Za-z0-9+/]{20,}", value) if "+" in run or "/" in run)
 
 
-def _value_looks_random(value: str) -> bool:
-    """query の値。`/` や `+` を含む Base64 も見る。"""
-    if any(_looks_random(part) for part in re.split(r"[/ ]", value)):
-        return True
-    return (re.fullmatch(r"[A-Za-z0-9+/]{20,}={0,2}", value) is not None
-            and all(re.search(kind, value) for kind in ("[A-Z]", "[a-z]", "[0-9]")))
+def _piece_is_secret(piece: str) -> bool:
+    """``名前=値`` か、値だけの部分。"""
+    name, equals, value = piece.partition("=")
+    return bool(equals and _names_secret(unquote(name))) or _looks_random(unquote(piece)) \
+        or _looks_random(unquote(value))
 
 
 def looks_secret(url: str) -> bool:
@@ -112,9 +118,10 @@ def looks_secret(url: str) -> bool:
         parts = urlsplit(url)
         if parts.username is not None or parts.password is not None or "#" in url:
             return True
-        if any(_looks_random(unquote(part)) for part in parts.path.split("/")):
-            return True
-        return any(_names_secret(name) or _value_looks_random(value)
-                   for name, value in parse_qsl(parts.query, keep_blank_values=True))
+        # path の `/` は区切りなので、部分ごとに見る。query は `+` を空白に変えずに見る
+        pieces = [piece for segment in parts.path.split("/")
+                  for piece in re.split(r"[;,:&]", segment)]
+        pieces += re.split(r"[&;]", parts.query)
+        return any(_piece_is_secret(piece) for piece in pieces)
     except (ValueError, TypeError):
         return True

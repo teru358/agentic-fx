@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+
 from agentic_fx._safe_error import safe_text
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, EntryType
 from agentic_fx.datafeed import news_url
@@ -297,7 +299,8 @@ def create_news_request(conn: sqlite3.Connection, request: NewRequest, found,
                         now: datetime) -> int:
     """取得の確認の結果から依頼を作る。transaction の中で呼ぶ。"""
     target = {"name": request.name, "fetcher": request.fetcher,
-              "host": urlsplit(request.url).hostname,
+              # 取得の側と同じ ASCII の形 (似た字の host 名も見分けられる)
+              "host": httpx.URL(request.url).raw_host.decode("ascii"),
               "final_host": one_line(found.final_host)}
     lines = [headline(text) for text in found.headlines[:HEADLINE_LIMIT]]
     snapshot = {
