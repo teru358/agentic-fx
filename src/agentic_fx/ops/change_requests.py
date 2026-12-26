@@ -458,10 +458,10 @@ def apply_change(conn: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> N
         conn.execute("DELETE FROM ops_policies WHERE id=?", (target["policy_id"],))
     elif row["kind"] == store.KIND_NEWS_SOURCE_ADD:
         # 取得の library を読み込むので、使うときだけ import する
+        from agentic_fx import news_cli
         from agentic_fx.datafeed import guarded_fetch
-        news_sources.add(conn, name=target["name"], fetcher=target["fetcher"], url=row["body"],
-                         added_by=guarded_fetch.ADDED_BY_REQUEST, now=now, enabled=True,
-                         commit=False)
+        news_cli.add_requested_source(conn, target["name"], target["fetcher"], row["body"],
+                                      guarded_fetch.ADDED_BY_REQUEST, now)
     else:
         # 取得の library を読み込むので、使うときだけ import する
         from agentic_fx import news_cli
