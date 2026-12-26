@@ -41,11 +41,11 @@ def test_mission_reference_slippage(tmp_path, trigger, direction, shift, expecte
     assert json.loads(row[0])["ref_price"] == (QUOTE.ask if direction == "long" else QUOTE.bid)
 
 
-@pytest.mark.parametrize("trigger", ["cron", "signal"])
-@pytest.mark.parametrize("kind,expected", [("market", "rejected"), ("limit", "pending"), ("hold", "hold")])
+@pytest.mark.parametrize("trigger,kind,expected", [
+    ("cron", "market", "rejected"), ("cron", "limit", "pending"), ("cron", "hold", "hold"),
+    ("signal", "market", "rejected"), ("signal", "limit", "pending"),
+])
 def test_failed_start_quote(tmp_path, trigger, kind, expected):
-    if trigger == "signal" and kind == "hold":
-        pytest.skip("signal decision has no hold")
     payload = {"action": "open", "pair": "USDJPY", "direction": "long",
                "entry_type": kind, "horizon": "day", "stop_loss": 147.0,
                "take_profit": 151.5, "ref_price": 148.51}
