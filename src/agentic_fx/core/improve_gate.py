@@ -48,6 +48,11 @@ class DirectiveGate:
     @staticmethod
     def _result(conn, outcome: "ir.MissionOutcome") -> "tuple[str, str | None]":
         if outcome.status == ir.STATUS_SHUTDOWN:
+            done = conn.execute("SELECT 1 FROM missions WHERE id=? AND status='completed'",
+                                (outcome.mission_id,)).fetchone()
+            if done is not None:
+                # 停止が始まっても、最後まで終わった mission は失敗に数えない
+                return store.COMPLETED, None
             return store.INTERRUPTED, ir.STATUS_SHUTDOWN
         if outcome.status == "completed":
             return store.COMPLETED, None

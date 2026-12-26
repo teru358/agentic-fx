@@ -86,7 +86,7 @@ _IMPROVE_RUN_SCHEMA = {
         "max_runs": _RUNS, "runs": _RUNS, "note": {"type": "string"}}}
 # 指示の状態のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける
 _IMPROVE_KEYS = frozenset({
-    "fetched_at", "seq", "directive", "running", "requested_runs", "manual_runs_24h",
+    "fetched_at", "seq", "directive", "running", "requested_runs", "last_stop_reason", "manual_runs_24h",
     "manual_runs_24h_limit", "runs", "value", "reason"})
 _DIRECTIVE_KEYS = frozenset({
     "id", "state", "end_reason", "created_at", "deadline_at", "ended_at", "max_runs",
@@ -132,7 +132,8 @@ _WRITE_FAILURES = {
         "引数が受け付けられません",
         "形と範囲を直してください。start は objective・deadline_at・max_runs・runs、"
         "continue は runs (note は任意)、cancel は seq だけです。"
-        "目的と補足に鍵などの秘密に見える文があると断られます"),
+        "目的と補足に鍵・URL・path・長い番号に見える部分があると断られます。普通の文でも "
+        "`+/-` や `5%/PF` の `/` は path に見えるので、言い換えてください"),
 }
 RESULT_UNKNOWN = "受け付けられたか不明。もう一度送らず `afx_improve` で確かめる"
 # server が列挙した値を載せる欄。高エントロピーの判定だけを掛けない

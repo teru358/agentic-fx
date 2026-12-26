@@ -740,10 +740,8 @@ class _DirectiveRequest:
 
 def _has_secret(text: str) -> bool:
     """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
-    # 句点の直後の英字 (「1h。PF」) は、句点が host の区切りに読まれて接続先に見える
-    spaced = text.replace("。", "。 ")
     # 印の数では比べない (値の全体が伏せられると減る)。元から印のある文も断る
-    return safe_text(text) != text or redactor.REDACTED in redactor.redact_strict(spaced)
+    return safe_text(text) != text or redactor.REDACTED in redactor.redact_strict(text)
 
 
 def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
@@ -764,7 +762,8 @@ def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
                 fields[key] = ir.validate_max_runs(body[key])
         for key in ("objective", "note"):
             if key in body:
-                fields[key] = ir.normalize_comment(body[key])
+                fields[key] = supervise_view.space_after_stop(
+                    ir.normalize_comment(body[key]))
         if "deadline_at" in body:
             deadline_at = datetime.fromisoformat(body["deadline_at"])
             if (deadline_at.tzinfo is None
@@ -2038,9 +2037,19 @@ class OpsService:
         if not isinstance(job_id, str) or not job_id:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         # 申告主体の不一致は受理前に断る (監査行を作らない)。照合は registry の一か所。
-        self.jobs.check_owner(job_id, principal, actor)
+        directive_job = (self._directive_job[0] if self._directive_job is not None
+                         and self._directive_job[0].id == job_id
+                         and principal in (Principal.OPERATOR, Principal.APPROVER) else None)
+        if directive_job is None:
+            self.jobs.check_owner(job_id, principal, actor)
 
         def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
+            if directive_job is not None:
+                # 監理が始めた改善も、利用者は端末から止められる。続きも始まらないよう指示ごと終える
+                self._cancel_directive_of(directive_job)
+                return {"id": directive_job.id, "state": directive_job.state.value,
+                        "stop_requested": bool(
+                            (directive_job.result or {}).get("stop_requested"))}
             job = self.jobs.cancel(job_id, principal, actor)
             if job.state is JobState.CANCELLED and job.audit_id is not None:
                 self._finish_job_audit(job, self.audit, self.events)
@@ -2281,10 +2290,20 @@ class OpsService:
         _authorize(principal, "supervise_improve")
         deadline = self._deadline(deadline)
         with self._supervise_slot():
-            # 誰も回を始めないまま期限を過ぎた指示は、読むときに終える
-            with self._ops_lane(deadline):
-                with improve_directives.transaction(self._conn):
-                    improve_directives.expire(self._conn, _aware(self._wall_clock()))
+            view = self._improve_directive_view(deadline)
+            directive = view.get("directive")
+            now = _aware(self._wall_clock())
+            if (directive is None or directive["state"] != improve_directives.ACTIVE
+                    or now < datetime.fromisoformat(directive["deadline_at"])):
+                return view
+            # 誰も回を始めないまま期限を過ぎた指示は、読むときに終える。書けなければ次に任せる
+            try:
+                with self._ops_lane(deadline):
+                    with improve_directives.transaction(self._conn):
+                        self._expire_directive(now)
+            except OpsError:
+                _log.warning("improve_directive_expiry_deferred")
+                return view
             return self._improve_directive_view(deadline)
 
     def _improve_directive_view(self, deadline: float) -> dict:
@@ -2297,6 +2316,8 @@ class OpsService:
         running = current is not None and self.jobs.is_active(current[0])
         return {"fetched_at": fetched_at.isoformat(), **stored, "running": running,
                 "requested_runs": current[1] if running else None,
+                "last_stop_reason": (None if current is None or running
+                                     else (current[0].result or {}).get("stop_reason")),
                 "manual_runs_24h_limit": improve_directives.MANUAL_RUNS_LIMIT}
 
     def supervise_improve_write(self, principal: Caller, idempotency_key: str, body: dict, *,
@@ -2311,10 +2332,12 @@ class OpsService:
 
         def action(deadline: float, _accepted: AcceptedRequest) -> dict:
             reason, launch = self._apply_directive_request(request)
+            if launch is not None:
+                # 記録した指示は、応答用の読取が失敗しても走らせる
+                self._start_directive_job(principal, *launch)
             response = {"applied": reason is None, "reason": reason,
                         "state": self._improve_directive_view(deadline)}
             if launch is not None:
-                self._start_directive_job(principal, *launch)
                 response["state"].update(running=True, requested_runs=launch[1])
             return response
 
@@ -2326,7 +2349,7 @@ class OpsService:
         conn = self._conn
         now = _aware(self._wall_clock())
         with improve_directives.transaction(conn):
-            improve_directives.expire(conn, now)
+            self._expire_directive(now)
             if request.seq != improve_directives.seq(conn):
                 return "seq_mismatch", None
             latest = improve_directives.latest(conn)
@@ -2359,10 +2382,27 @@ class OpsService:
             comment = objective
             if request.note is not None:
                 comment = f"{objective}{_NOTE_SEPARATOR}{request.note}"
-                # 目的と補足を合わせて一時指示の上限に収める。切り詰めずに断る。
-                if len(comment) > ir.COMMENT_MAX_CHARS:
-                    raise OpsError(ErrorCode.INVALID_ARGUMENT)
+            # 目的と補足を合わせて一時指示の上限に収める。切り詰めずに断る。
+            if len(comment) > ir.COMMENT_MAX_CHARS:
+                raise OpsError(ErrorCode.INVALID_ARGUMENT)
         return None, (directive_id, request.runs, min(request.runs, remaining), comment)
+
+    def _cancel_directive_of(self, job: Job) -> None:
+        if not self.jobs.is_active(job):
+            return
+        now = _aware(self._wall_clock())
+        with improve_directives.transaction(self._conn):
+            latest = improve_directives.latest(self._conn)
+            improve_directives.cancel(self._conn, latest["id"], now)
+        self.jobs.request_stop(job)
+
+    def _expire_directive(self, now: datetime) -> None:
+        """transaction の中で呼ぶ。終わった指示の job は、順番待ちのまま枠を塞がないよう止める。"""
+        improve_directives.expire(self._conn, now)
+        latest = improve_directives.latest(self._conn)
+        if (self._directive_job is not None and latest is not None
+                and latest["state"] != improve_directives.ACTIVE):
+            self.jobs.request_stop(self._directive_job[0])
 
     def _start_directive_job(self, principal: Caller, directive_id: int, requested: int,
                              max_runs: int, comment: str) -> None:

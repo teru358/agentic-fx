@@ -262,13 +262,24 @@ def test_a_failed_write_transaction_leaves_nothing(tmp_path):
 
 def test_a_run_cut_off_by_the_daemon_stopping_is_interrupted(tmp_path):
     path, clock, sup, loop, directive_id = _setup(
-        tmp_path, [{"run": lambda ctx: sup._stop_event.set()}])
+        tmp_path, [{"run": lambda ctx: sup._stop_event.set(), **FAIL}])
 
     outcome = _call(sup, path, directive_id, clock=clock)
 
     assert (outcome.stop_reason, outcome.runs) == ("shutdown", 1)
     assert [(state, failure) for state, _, failure in _runs(path, directive_id)] == [
         ("interrupted", "shutdown")]
+
+
+def test_a_run_that_completed_while_the_daemon_was_stopping_is_not_a_failure(tmp_path):
+    path, clock, sup, loop, directive_id = _setup(
+        tmp_path, [FAIL, {"run": lambda ctx: sup._stop_event.set()}])
+
+    outcome = _call(sup, path, directive_id, clock=clock)
+
+    assert (outcome.stop_reason, outcome.runs) == ("shutdown", 2)
+    assert [state for state, _, _ in _runs(path, directive_id)] == ["failed", "completed"]
+    assert _state(path, directive_id) == ("active", None)
 
 
 def test_only_one_directive_can_be_active(tmp_path):

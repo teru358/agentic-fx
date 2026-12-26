@@ -39,7 +39,7 @@ def test_a_directive_runs_from_start_to_the_last_run_through_the_tools(live, ops
     empty = _call(root, "afx_improve")
     assert (empty["seq"], empty["directive"], empty["runs"]) == (0, None, [])
 
-    start = {"action": "start", "seq": 0, "objective": "出来高の指標を軸にする",
+    start = {"action": "start", "seq": 0, "objective": "出来高の指標を軸にする。PF を重視",
              "deadline_at": (NOW + timedelta(days=1)).isoformat(), "max_runs": 2, "runs": 1}
     started = _call(root, "afx_improve_run", start)
     assert started["applied"] is True and started["state"]["running"] is True
@@ -48,7 +48,8 @@ def test_a_directive_runs_from_start_to_the_last_run_through_the_tools(live, ops
     seen = _call(root, "afx_improve")
     assert seen["directive"]["remaining_runs"] == 1 and seen["running"] is False
     assert [run["state"] for run in seen["runs"]] == ["completed"]
-    assert seen["untrusted_text"]["objective"] == "出来高の指標を軸にする"
+    # 表示の正規化で句点は「.」になるが、文は欠けない
+    assert seen["untrusted_text"]["objective"] == "出来高の指標を軸にする. PF を重視"
 
     stale = _call(root, "afx_improve_run", {"action": "continue", "seq": 0, "runs": 1})
     assert (stale["applied"], stale["reason"]) == (False, "seq_mismatch")

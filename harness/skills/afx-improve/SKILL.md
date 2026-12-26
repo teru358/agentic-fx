@@ -52,6 +52,7 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 `afx_improve` で次を見る。
 
 - `running` と `requested_runs`。走行中なら、結果はまだ出揃っていない。
+- `last_stop_reason`。頼んだ分が止まった理由。回が増えていないときに見る。`clock_rewound` (時計が記録より前)・`gate_error` (記録に失敗) は送り直さず、利用者に伝える。`daily_limit` は時間を置く。
 - `directive`: `state`・`end_reason`・`remaining_runs`・`consecutive_failures`・`deadline_at`。
 - `runs` (新しい順): `state` (`reserved`・`running`・`completed`・`failed`・`interrupted`)、`failure` (固定語)、`candidates` (名前・種類・段・合否)。
 - `untrusted_text.handover`: 回ごとの申し送り。次に何を試したかの参考にする。

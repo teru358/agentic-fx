@@ -543,13 +543,21 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
             "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}
 
 
-# 小数と百分率はどこにあっても、整数は英字とつながっていないもの (`1h`・`us500` 以外) を伏せる
-_FIGURE_RE = re.compile(r"\d[\d,]*\.\d+(?:\s*%)?|\d+\s*%|(?<![A-Za-z0-9_])\d+(?![A-Za-z0-9_])")
+# 残すのは、英字に続く整数 (`us500`) と時間足 (`1h`・`15m`) だけ
+_FIGURE_RE = re.compile(
+    r"\d[\d,]*\.\d+(?:\s*%)?|\d+\s*%"
+    r"|(?<![A-Za-z0-9_])\d+(?!\d|(?:min|[mhdw])(?![A-Za-z0-9_]))")
+_STOP_RE = re.compile(r"。(?=[A-Za-z0-9])")
+
+
+def space_after_stop(text: str) -> str:
+    """「1h。PF」は、句点が host の区切りに読まれて接続先に見える。空白を挟んで避ける。"""
+    return _STOP_RE.sub("。 ", text)
 
 
 def _without_figures(text: str) -> str:
     """成績の言い方は数え切れないので、語では選ばずに数そのものを伏せる。"""
-    return _FIGURE_RE.sub("***", text)
+    return space_after_stop(_FIGURE_RE.sub("***", text))
 
 
 def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:
