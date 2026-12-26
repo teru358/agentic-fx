@@ -1,9 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 67 件。完了分は closed/。
+未完了: 68 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (4)
 
 ### 機能 (1)
 
@@ -11,10 +11,11 @@
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 
-### 保守 (2)
+### 保守 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
@@ -32,7 +33,7 @@
 |---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 
-## 裁定待ち (2)
+## 裁定待ち (1)
 
 ### 不具合 (1)
 
@@ -40,18 +41,13 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-### 保守 (1)
+## 設計待ち (61)
+
+### 不具合 (25)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [cross-cutting-invariant-review](open/cross-cutting-invariant-review.md) | 高 | 2026-11-14 | 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合) |
-
-## 設計待ち (60)
-
-### 不具合 (24)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
+| [live-broker-order-state-preconditions](open/live-broker-order-state-preconditions.md) | 高 | 2026-12-26 | 凍結: 実発注へ進む前に、注文の照合と保護の順を直す |
 | [improve-new-candidate-metric-reference-set-freeze](open/improve-new-candidate-metric-reference-set-freeze.md) | 中 | 2026-10-22 | 方向性指標の「新規候補」の参照集合を観測開始時点で凍結する |
 | [reference-daily-session-completeness](open/reference-daily-session-completeness.md) | 中 | 2026-11-14 | 非24時間銘柄の1d参照を取引セッションに沿って確定する |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |

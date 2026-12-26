@@ -1,7 +1,7 @@
 ---
 id: cross-cutting-invariant-review
 title: 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合)
-status: 裁定待ち
+status: 実装中
 priority: 高
 kind: 保守
 opened: 2026-11-14
@@ -10,7 +10,7 @@ related: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations]
 ---
 # [cross-cutting-invariant-review] 横断の不変条件の再確認 (資金保護・隔離・秘密・状態の整合)
 
-**状態**: 裁定待ち / **優先**: 高 / **種別**: 保守
+**状態**: 実装中 / **優先**: 高 / **種別**: 保守
 
 ## 現象
 
@@ -44,3 +44,4 @@ related: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations]
 - 2026-12-24: 優先: 高、関連: [code-impact-map, killswitch-reset-hwm-rebase, harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: 資金・隔離・秘密・状態の横断の確認
 - 2026-12-26: 計画の了承を得て 4 分野を確認し、結果と直す範囲の案をまとめた。
 - 2026-12-26: 状態: 裁定待ち — 直す範囲の案を利用者へ提示
+- 2026-12-26: 状態: 実装中 — 5 件の修正・設計と、実発注の前提の起票を利用者が了承
