@@ -2493,17 +2493,15 @@ class OpsService:
         for request_id in waiting:
             if request_id in self._announced_requests:
                 continue
-            if not events_mod.request_state_announced(
-                    self._conn, request_id, supervise_requests.WAITING):
-                with supervise_requests.transaction(self._conn):
-                    row = supervise_requests.get(self._conn, request_id)
-                    if (row["state"] == supervise_requests.WAITING
-                            and not events_mod.request_state_announced(
-                                self._conn, request_id, supervise_requests.WAITING)):
-                        self.events.insert(
-                            "request_state_changed", f"request:{request_id}",
-                            {"kind": row["kind"], "state": row["state"],
-                             "origin": row["origin"]})
+            with supervise_requests.transaction(self._conn):
+                row = supervise_requests.get(self._conn, request_id)
+                if (row["state"] == supervise_requests.WAITING
+                        and not events_mod.request_state_announced(
+                            self._conn, request_id, supervise_requests.WAITING)):
+                    self.events.insert(
+                        "request_state_changed", f"request:{request_id}",
+                        {"kind": row["kind"], "state": row["state"],
+                         "origin": row["origin"]})
             self._announced_requests.add(request_id)
 
     def _retry_policy_file_in_lane(self) -> None:

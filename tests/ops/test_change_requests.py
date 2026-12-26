@@ -1058,6 +1058,50 @@ def test_a_request_that_runs_out_of_time_during_the_decision_is_expired(
     assert env.conn.execute("SELECT enabled FROM news_sources").fetchone()[0] == 1
 
 
+def test_running_out_of_time_wins_over_changed_materials(env, monkeypatch):
+    env.strategy()
+    stop, policy = env.stop()["request"]["id"], env.policy()["request"]["id"]
+    digest = env.view(policy)["digest"]
+
+    def change():
+        _order(env.env, "pending_fill", entry_type="limit", intent_id=_intent(env.env, "alpha"))
+        env.wall.advance(days=1)
+
+    _on_plugin_lock(monkeypatch, change)
+    assert env.decide(stop)["result"] == {"outcome": "expired", "status": "expired"}
+
+    env.env.wall.advance(days=-1)
+    original = env.service._request_row
+
+    def late(conn, wanted):
+        row = original(conn, wanted)
+        if conn is env.service._decide_conn:
+            _seed_policy(env, "件数が変わる別の方針")
+            env.wall.advance(days=1)
+        return row
+
+    monkeypatch.setattr(env.service, "_request_row", late)
+    assert env.decide(policy, "reject", digest)["result"] == {
+        "outcome": "expired", "status": "expired"}
+
+
+def test_a_refusal_after_another_route_decided_does_not_claim_the_result(env, monkeypatch):
+    env.strategy()
+    request_id = env.stop()["request"]["id"]
+
+    def refused(*args, **kwargs):
+        other = env.env.connect()
+        with store.transaction(other):
+            store.set_state(other, request_id, store.WITHDRAWN, env.wall(), outcome="withdrawn")
+        other.close()
+        raise deploy_ops.StateChangedError("changed")
+
+    monkeypatch.setattr(deploy_disable, "disable_plugin", refused)
+    job = env.decide(request_id)
+    assert job["result_code"] == "already_decided"
+    assert job["result"] == {"outcome": "withdrawn", "status": "withdrawn"}
+
+
 def test_a_refusal_that_arrives_after_the_deadline_is_expired(env, monkeypatch):
     env.strategy()
     request_id = env.stop()["request"]["id"]
@@ -1138,6 +1182,10 @@ def test_only_waiting_requests_are_announced(env, monkeypatch):
     request_id = _silent_create(env, monkeypatch)
     with store.transaction(env.conn):
         store.set_state(env.conn, request_id, store.WITHDRAWN, env.wall())
+    _tick(env)
+    assert env.event_states(request_id) == []
+    # 一覧を読んだ直後に別の経路が決めた形
+    monkeypatch.setattr(store, "waiting_ids", lambda _conn: [request_id])
     _tick(env)
     assert env.event_states(request_id) == []
 
