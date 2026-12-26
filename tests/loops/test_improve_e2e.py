@@ -1372,7 +1372,7 @@ def test_strategy_profitability_floor_reroutes_to_gate_failed_unprofitable(
         f"max_trades_per_eval_bar={g.max_trades_per_eval_bar}", "", 1)
     assert "trades" not in stripped  # 許容は設定値つきの閾値 kv 1 個だけ
     assert "per_eval_bar" not in stripped
-    assert "40" not in stripped  # trades の canary 値
+    assert "40" not in stripped.split("\t", 1)[1]  # trades の canary 値 (先頭は時刻)
     for word in ("drawdown_too_deep", "too_frequent"):
         assert word not in line
     assert not re.search(r"(?<!min_)pf=", line)  # 閾値の min_pf= だけ許容
@@ -1486,7 +1486,7 @@ def test_f2_6_f4_series_holdout_only_failure_marks_all_gate_rows_unprofitable(
         f"max_trades_per_eval_bar={g.max_trades_per_eval_bar}", "", 1)
     assert "trades" not in stripped  # 許容は設定値つきの閾値 kv 1 個だけ
     assert "per_eval_bar" not in stripped
-    assert "40" not in stripped  # trades の canary 値
+    assert "40" not in stripped.split("\t", 1)[1]  # trades の canary 値 (先頭は時刻)
     for word in ("drawdown_too_deep", "too_frequent"):
         assert word not in line
     assert not re.search(r"(?<!min_)pf=", line)  # 閾値の min_pf= だけ許容

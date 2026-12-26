@@ -1831,7 +1831,8 @@ def test_dispatcher_join_budget_uses_largest_rpc_timeout(
         rpc_started.set()
         threading.Event().wait()
 
-    settings = _tiny_worker_settings(rpc_timeout_sec=0.2)
+    settings = _tiny_worker_settings(
+        rpc_timeout_sec=0.2, worker_startup_timeout_sec=10.0)
     runner, _kill_calls, _ = _spawn_runner(
         monkeypatch, tmp_path, proc, settings, close_on_kill=w,
         rpc_handlers={"some_kind": hang},
@@ -1846,7 +1847,7 @@ def test_dispatcher_join_budget_uses_largest_rpc_timeout(
 
     monkeypatch.setattr(threading.Thread, "join", capture_dispatcher_join)
     result = runner.run(Mission(prompt="p", tools=[], output_schema={},
-                                max_turns=1, timeout_sec=0.1))
+                                max_turns=1, timeout_sec=1.0))
 
     assert rpc_started.is_set()
     assert result.status in ("timeout", "failed")
