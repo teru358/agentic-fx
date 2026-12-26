@@ -325,3 +325,19 @@ def test_a_stop_ends_the_wait_for_a_turn(tmp_path, monkeypatch):
         worker.join(WAIT)
     assert not worker.is_alive()
     assert fetched == [] and _dump(other) == [] and activity_lines(tmp_path) == []
+
+
+def test_a_stop_before_the_cleanup_skips_it_and_the_record(tmp_path):
+    _sources(tmp_path)
+    stop = threading.Event()
+    stop.set()
+    cleaned = []
+
+    class Rag(FakeRag):
+        def cleanup_news(self, now, hours=48):
+            cleaned.append(1)
+            return 0
+
+    collector, _ = _collector(tmp_path, rag=Rag(), stop_event=stop)
+    collector.collect()
+    assert cleaned == [] and activity_lines(tmp_path) == []

@@ -406,7 +406,7 @@ class Scheduler:
             return pending
         self._cron_cursor_failure_logged_this_tick.clear()
         # 書込み要求フラグは DB に書く範囲だけ立てる。決定論ブロックの間は立て、
-        # ネットワーク hook (news / econ の取得) と cache prune の間は下ろす。
+        # cache prune の間は下ろす。
         hold = _FlagHold(self._writer_scope())
         hold.up()
         try:

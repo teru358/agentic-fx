@@ -1,4 +1,4 @@
-"""NewsCollector — news_sources を回して RAG へ。scheduler の on_news_cycle 実装。
+"""NewsCollector — news_sources を回して RAG へ。scheduler が起こす裏の thread で走る。
 
 ニュースは価格と違い、取れなくても取引を止める種類のデータではない
 (グローバル制約)。1 ソースの失敗で collector 全体を落とさず、取れた
