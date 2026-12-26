@@ -113,6 +113,44 @@ def test_a_press_on_the_card_decides_the_real_request(env, kind, decision, state
     assert f"依頼 r{request_id}" in result.text and "経路: Discord" in result.text
 
 
+def test_a_card_for_a_new_source_shows_the_check_and_offers_only_a_reject(env, monkeypatch):
+    from . import _news_fake
+    _news_fake.install(monkeypatch)
+    reply = env.create({"kind": "news_source_add", "name": "example", "fetcher": "feed",
+                        "url": "https://news.example.com/private-path/feed", "reason": "依頼"})
+    request_id = wait_job(env.service, reply["job_id"])["result"]["request_id"]
+    record, data = _record(env, request_id)
+
+    text = render_card(record, data)
+
+    assert blocks(-request_id, data) == (True, False), text
+    assert "host: news.example.com" in text and "記事: 3 件 (本文あり: 2 件)" in text
+    assert "afx_confirm" in text
+    assert "private-path" not in text and "見出し 1" not in text
+
+    gate = GateService(BotState.empty().with_record(record), guild_id=GUILD,
+                       channel_id=CHANNEL, allowlist_user_ids=(USER,), client=_Daemon(env))
+    # ボタンは出ないが、信号を直接送られても登録しない
+    gate.handle(Interaction(encode_custom_id("claim", -request_id), GUILD, CHANNEL,
+                            USER, 101, 1), now=1)
+    if gate.bind_confirm(-request_id, 201):
+        forged = gate.handle(Interaction(encode_custom_id("confirm", -request_id), GUILD, CHANNEL,
+                                         USER, 201, 1), now=1)
+        gate.perform(forged.decision)
+    assert env.row(request_id)["state"] == "waiting"
+    assert env.conn.execute("SELECT COUNT(*) FROM news_sources").fetchone()[0] == 0
+
+    gate = GateService(BotState.empty().with_record(record), guild_id=GUILD,
+                       channel_id=CHANNEL, allowlist_user_ids=(USER,), client=_Daemon(env))
+    asked = gate.handle(Interaction(encode_custom_id("reject", -request_id), GUILD, CHANNEL,
+                                    USER, 101, 1), now=1)
+    assert asked.confirm_view is not None and gate.bind_confirm(-request_id, 201)
+    pressed = gate.handle(Interaction(encode_custom_id("confirm", -request_id), GUILD, CHANNEL,
+                                      USER, 201, 1), now=1)
+    gate.perform(pressed.decision)
+    assert env.row(request_id)["state"] == "rejected"
+
+
 def test_a_stale_card_after_another_route_decided_applies_nothing(env):
     request_id = _create(env, "policy_add")
     record, _data = _record(env, request_id)
