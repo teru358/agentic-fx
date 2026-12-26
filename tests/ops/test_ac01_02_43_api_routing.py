@@ -319,7 +319,7 @@ _EXPECTED_TABLE = {
     "supervise_improve": ("GET", "/v1/supervise/improve", Scope.SUPERVISE_READ),
     "supervise_improve_write": ("POST", "/v1/supervise/improve", Scope.SUPERVISE_IMPROVE),
     "request_list": ("GET", "/v1/supervise/requests", Scope.SUPERVISE_READ),
-    "request_get": ("GET", "/v1/supervise/requests/{id}", Scope.SUPERVISE_READ),
+    "request_get": ("GET", "/v1/supervise/requests/{id}", Scope.APPROVALS_DETAIL),
     "request_create": ("POST", "/v1/supervise/requests", Scope.SUPERVISE_REQUEST),
     "request_withdraw": ("POST", "/v1/supervise/requests/{id}/withdraw",
                          Scope.SUPERVISE_REQUEST),

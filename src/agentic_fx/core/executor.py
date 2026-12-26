@@ -1313,7 +1313,7 @@ class Executor:
         result = "closed" if final == S.CLOSED else "unknown"
         return {"result": result, "order_id": row["id"], "reasons": []}
 
-    def cancel_order(self, row: dict, reason: str) -> S:
+    def cancel_order(self, row: dict, reason: str, *, note: str | None = None) -> S:
         """取消の共通経路 (LLM cancel / 期限切れ / 予約維持 / クローズ移行)。
         戻り値は遷移後の状態。"""
         now = self.clock.now()
@@ -1327,7 +1327,8 @@ class Executor:
             transitions.transition(self.conn, row["id"], S.CANCELLED, now,
                                    close_reason=reason)
             self.activity.write(Category.TRADE, "limit_cancelled",
-                                f"{row['pair']} ({reason})",
+                                f"{row['pair']} ({reason})"
+                                + (f" {note}" if note else ""),
                                 ref_id=str(row["id"]))
             return S.CANCELLED
         if br.status == "rejected":

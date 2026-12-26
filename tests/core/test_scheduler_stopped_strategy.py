@@ -1,5 +1,6 @@
 """配備されていない戦略の未約定の指値は tick が取り消し、確かめられない間は約定させない。"""
 import contextlib
+import json
 import threading
 from datetime import timedelta
 from functools import partial
@@ -13,11 +14,13 @@ from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.plugin import deploy_disable, deploy_retire, switch
-from agentic_fx.plugin.source_state import deployment_standing
+from agentic_fx.plugin.source_state import deployment_standing, indicator_names
 from agentic_fx.runners.base import MissionResult
 from agentic_fx.store import missions, order_protection, order_sources, orders, plugin_deploy_ops
+from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import signals as signals_store
 from agentic_fx.store.state import StateStore
+from agentic_fx.tools.plugin_loader import approved_plugins
 
 from tests.core.test_scheduler_protection import M, T, World
 from tests.loops.test_trade_loop import NOW, SETTINGS, _loop
@@ -45,6 +48,19 @@ class Real:
     def __init__(self, tmp_path, plugins):
         self.world = plugins
         self.root, self.conn = plugins.root, plugins.conn
+        deploy = plugins.deploy
+
+        def deploy_with_deps(*args, **kwargs):
+            # 本番の承認は、使う指標が無くても依存の欄を持つ
+            done = deploy(*args, **kwargs)
+            self.conn.execute(
+                "UPDATE approval_requests SET payload_json="
+                "json_set(payload_json,'$.indicator_deps',json('{}')) "
+                "WHERE kind='plugin' AND json_type(payload_json,'$.indicator_deps') IS NULL")
+            self.conn.commit()
+            return done
+
+        plugins.deploy = deploy_with_deps
         self.conn_, self.loop, self.runner, _ = _loop(tmp_path, [], conn=self.conn)
         self.loop._plugins_root = self.root
         self.bars = {}
@@ -56,7 +72,8 @@ class Real:
                 "shutdown", checked_at=0.0),
             on_news_cycle=lambda: None, on_econ_cycle=lambda: None,
             fill_quotes=CONFIGURED_SPREAD_ONLY,
-            strategy_standing=partial(deployment_standing, self.conn, self.root))
+            strategy_standing=partial(deployment_standing, self.conn, self.root),
+            indicator_deps=partial(indicator_names, self.conn))
         _room(self.sched, self.loop.executor)
 
     def strategy(self, name, tag="a", minute=2):
@@ -482,6 +499,7 @@ class Stale(World):
         self.plugins = Plugins(tmp_path / "p")
         self.answer: dict[str, str] = {}
         self.sched.strategy_standing = lambda name: self.answer.get(name, "deployed")
+        self.sched.indicator_deps = lambda name, content_hash: frozenset()
         _room(self.sched, self.executor)
 
     def limit(self, name=None, **kw):
@@ -661,3 +679,297 @@ def test_a_broker_other_than_paper_is_left_as_before(w):
     w.add(T + M, 148.3, low=148.1)
     w.tick(T + 2 * M)
     assert w.row(oid)["status"] == "open"
+
+
+# ---- 戦略が使う指標の停止 ------------------------------------------------------
+
+IND = "ind"
+
+
+def _stamp(real, aid, refs):
+    """承認の記録の依存を書き換える。"""
+    payload = json.loads(real.conn.execute(
+        "SELECT payload_json FROM approval_requests WHERE id=?", (aid,)).fetchone()[0])
+    payload["indicator_deps"] = refs
+    _sql(real, "UPDATE approval_requests SET payload_json=? WHERE id=?",
+         json.dumps(payload), aid)
+
+
+def _indicator(real, name=IND, tag="i", previous=None, minute=1):
+    version = real.world.version(name, tag)
+    real.world.deploy(name, version, previous, minute)
+    return version
+
+
+def _using(real, indicator_version, *, name="sma", tag="a", indicator=IND,
+           previous=None, minute=2):
+    """指標を使う戦略を配備する。承認の記録の依存は実際の解決の形で書く。"""
+    version = real.world.version(name, tag, kind="strategy", indicator=indicator,
+                                 pin=content_of(indicator_version))
+    aid = real.world.deploy(name, version, previous, minute)
+    built = approved_plugins(real.conn, real.root, settings=PLUGIN_SETTINGS)
+    _stamp(real, aid, built.resolved[(name, content_of(version))].pin_object())
+    return version, aid
+
+
+def placed_using(real, *, name="sma", tag="a", indicator=IND):
+    ind = _indicator(real, indicator, tag=f"i-{indicator}")
+    version, aid = _using(real, ind, name=name, tag=tag, indicator=indicator)
+    return real.signal_limit(name, content_of(version)), version, aid, ind
+
+
+def _log(real):
+    return (real.root.parent / "a.log").read_text(encoding="utf-8")
+
+
+def _still_deployed(real, name="sma"):
+    assert deployment_standing(real.conn, real.root, name) == "deployed"
+
+
+def _force_disable(real, name=IND):
+    done = deploy_disable.disable_plugin(
+        real.conn, real.root, name, revoke=False, force=True, now=at(60),
+        settings=PLUGIN_SETTINGS)
+    assert done.outcome == "disabled"
+
+
+def test_a_forced_disable_of_an_indicator_cancels_the_limits_of_its_users(real):
+    oid, *_ = placed_using(real)
+    other, _ = placed(real, OTHER, "o")
+    own = real.cron_limit()
+    real.tick(1)
+    assert real.status(oid) == PENDING
+    _force_disable(real)
+    _still_deployed(real)
+    real.tick(2)
+    assert [real.status(o) for o in (oid, other, own)] == [CANCELLED, PENDING, PENDING]
+    assert "(strategy_stopped) indicator: ind" in _log(real)
+    real.tick(3, low=148.10)
+    real.tick(4, low=148.10)
+    assert [real.status(o)[0] for o in (other, own)] == ["open", "open"]
+
+
+def test_a_forced_retirement_of_a_plain_indicator_cancels_the_limit(real):
+    ind = real.world.version(IND, "plain")
+    real.world.approve(IND, ind)
+    content = content_of(ind)
+    ind.rename(real.root / IND)
+    version = real.world.version("sma", "a", kind="strategy", indicator=IND, pin=content)
+    aid = real.world.deploy("sma", version, None, 2)
+    built = approved_plugins(real.conn, real.root, settings=PLUGIN_SETTINGS)
+    _stamp(real, aid, built.resolved[("sma", content_of(version))].pin_object())
+    oid = real.signal_limit("sma", content_of(version))
+    real.tick(1)
+    assert real.status(oid) == PENDING
+    done = deploy_retire.retire_plugin(
+        real.conn, real.root, IND, force=True, now=at(60), settings=PLUGIN_SETTINGS)
+    assert done.outcome == "done"
+    _still_deployed(real)
+    real.tick(2, low=148.10)
+    assert real.status(oid) == CANCELLED
+
+
+def test_a_replaced_indicator_version_keeps_the_limit(real):
+    oid, _, _, ind = placed_using(real)
+    _indicator(real, tag="newer", previous=ind, minute=30)
+    real.tick(1, low=148.10)
+    assert real.status(oid)[0] == "open"
+
+
+@pytest.mark.parametrize("stopped,expected", [(IND, "cancelled"), ("ind2", "open")])
+def test_the_indicators_of_the_version_that_placed_the_order_count(real, stopped, expected):
+    oid, first, _, _ = placed_using(real)
+    ind2 = _indicator(real, "ind2", tag="j", minute=3)
+    _using(real, ind2, tag="b", indicator="ind2", previous=first, minute=4)
+    _force_disable(real, stopped)
+    real.tick(1, low=148.10)
+    assert real.status(oid)[0] == expected
+
+
+def test_orders_of_two_versions_are_judged_separately(real):
+    oid, first, _, _ = placed_using(real)
+    ind2 = _indicator(real, "ind2", tag="j", minute=3)
+    second, _ = _using(real, ind2, tag="b", indicator="ind2", previous=first, minute=4)
+    newer = real.signal_limit("sma", content_of(second), bar_minute=1)
+    _force_disable(real)
+    real.tick(1, low=148.10)
+    assert real.status(oid) == CANCELLED
+    assert real.status(newer)[0] == "open"
+
+
+def test_a_position_stays_when_its_indicator_stops(real):
+    oid, *_ = placed_using(real)
+    real.tick(1, low=148.10)
+    _force_disable(real)
+    real.tick(2, low=148.10)
+    assert real.status(oid)[0] == "open"
+
+
+def _no_record(real, aid):
+    _sql(real, "DELETE FROM approval_requests WHERE id=?", aid)
+
+
+def _rejected_only(real, aid):
+    _sql(real, "UPDATE approval_requests SET status='rejected' WHERE id=?", aid)
+
+
+def _broken_payload(real, aid):
+    _sql(real, "UPDATE approval_requests SET payload_json='[' WHERE id=?", aid)
+
+
+def _naive_decision_time(real, aid):
+    _sql(real, "UPDATE approval_requests SET decided_at='2026-01-01T00:00:00' WHERE id=?",
+         aid)
+
+
+def _refs(refs):
+    return lambda real, aid: _stamp(real, aid, refs)
+
+
+@pytest.mark.parametrize("damage", [
+    _no_record, _rejected_only, _broken_payload, _naive_decision_time,
+    _refs(None), _refs([]), _refs({"fast": "ind"}), _refs({"fast": {}}),
+    _refs({"fast": {"plugin": 1}}), _refs({"fast": {"plugin": "../ind"}}),
+    _refs({"fast": {"plugin": "ind"}, "slow": {}})])
+def test_unreadable_dependencies_neither_cancel_nor_fill_until_readable(real, damage):
+    oid, _, aid, _ = placed_using(real)
+    saved = dict(real.conn.execute(
+        "SELECT * FROM approval_requests WHERE id=?", (aid,)).fetchone())
+    damage(real, aid)
+    real.tick(1, low=148.10)
+    assert real.status(oid) == PENDING
+    assert order_protection.get(real.conn, oid) is None
+    assert "strategy deployment unconfirmed (sma)" in _log(real)
+    assert "stopped_limit_error" not in _log(real)
+    _sql(real, "DELETE FROM approval_requests WHERE id=?", aid)
+    _sql(real, f"INSERT INTO approval_requests({','.join(saved)}) "
+               f"VALUES ({','.join('?' * len(saved))})", *saved.values())
+    _force_disable(real)
+    real.tick(2, low=148.10)
+    assert real.status(oid) == CANCELLED
+
+
+def test_a_record_without_the_dependency_key_is_unconfirmed(real):
+    oid, _ = placed(real)
+    _sql(real, "UPDATE approval_requests SET "
+               "payload_json=json_remove(payload_json,'$.indicator_deps')")
+    real.tick(1, low=148.10)
+    assert real.status(oid) == PENDING
+
+
+def test_a_revocation_does_not_hide_the_dependencies(real):
+    oid, version, _, _ = placed_using(real)
+    approvals_store.append_revocation(real.conn, "sma", content_of(version), now=at(50))
+    _force_disable(real)
+    real.tick(1, low=148.10)
+    assert real.status(oid) == CANCELLED
+
+
+def test_the_latest_approval_of_the_same_content_is_read(real):
+    oid, version, aid, _ = placed_using(real)
+    _stamp(real, aid, {})
+    later = real.world.approve("sma", version, 40)
+    _stamp(real, later, {"fast": {"plugin": IND}})
+    _force_disable(real)
+    real.tick(1, low=148.10)
+    assert real.status(oid) == CANCELLED
+
+
+def _dangle(real, name):
+    (real.root / name).unlink()
+    (real.root / name).symlink_to("nowhere")
+
+
+def test_an_unconfirmed_indicator_neither_cancels_nor_fills_and_recovers(real):
+    oid, _, _, ind = placed_using(real)
+    _dangle(real, IND)
+    real.tick(1, low=148.10)
+    assert real.status(oid) == PENDING and order_protection.get(real.conn, oid) is None
+    real.world.link(IND, ind)
+    real.tick(2, low=148.10)
+    assert real.status(oid)[0] == "open"
+
+
+def test_a_busy_indicator_lock_is_not_waited_for(real):
+    oid, *_ = placed_using(real)
+    _force_disable(real)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with switch._plugin_locks(real.root, {IND}):
+            held.set()
+            release.wait(5)
+
+    other = threading.Thread(target=hold, daemon=True)
+    other.start()
+    assert held.wait(5)
+    real.tick(1, low=148.10)
+    release.set()
+    other.join(10)
+    assert real.status(oid) == PENDING
+    real.tick(2)
+    assert real.status(oid) == CANCELLED
+
+
+@pytest.mark.parametrize("own", ["deployed", "unknown"])
+@pytest.mark.parametrize("second,expected", [
+    ("deployed", "cancelled"), ("unknown", "cancelled")])
+def test_one_stopped_indicator_is_enough(w, own, second, expected):
+    oid = w.limit("sma")
+    w.sched.indicator_deps = lambda name, content_hash: frozenset({"a", "b"})
+    w.answer.update(sma=own, a=second, b="stopped")
+    w.tick(T + M)
+    assert w.row(oid)["status"] == expected
+
+
+@pytest.mark.parametrize("own,used", [
+    ("unknown", "deployed"), ("deployed", "unknown")])
+def test_any_unconfirmed_part_holds_the_limit(w, own, used):
+    oid = w.limit("sma")
+    w.sched.indicator_deps = lambda name, content_hash: frozenset({"a"})
+    w.answer.update(sma=own, a=used)
+    w.add(T + M, 148.3, low=148.1)
+    w.tick(T + 3 * M)
+    assert w.row(oid)["status"] == "pending_fill" and w.mark(oid) is None
+
+
+@pytest.mark.parametrize("second,expected", [
+    ("own", "pending_fill"), (IND, "cancelled")])
+def test_two_strategies_are_stopped_through_indicators_only_together(
+        real, second, expected):
+    oid, _, _, ind = placed_using(real)
+    if second == IND:
+        _using(real, ind, name=OTHER, tag="o", minute=3)
+    else:
+        real.strategy(OTHER, "o")
+    _second_strategy(real, oid, OTHER)
+    # 2 つ目の採否の signal は hash が "x" なので、同じ依存の承認の記録を足す
+    aid = approvals_store.create(real.conn, "plugin", {
+        "name": OTHER, "content_hash": "x",
+        "indicator_deps": {"fast": {"plugin": IND}} if second == IND else {}}, at(5))
+    approvals_store.apply_decision(real.conn, aid, "approved", decided_by="human",
+                                   now=at(5))
+    _force_disable(real)
+    real.tick(1)
+    assert real.status(oid)[0] == expected
+
+
+def test_each_name_is_looked_at_once_a_tick_and_dependencies_are_remembered(w):
+    for name in ("sma", "other", "sma"):
+        w.limit(name)
+    seen, read = [], []
+
+    def standing(name):
+        seen.append(name)
+        return "deployed"
+
+    def deps(name, content_hash):
+        read.append(name)
+        return None if name == "other" else frozenset({"shared", "sma"})
+
+    w.sched.strategy_standing = standing
+    w.sched.indicator_deps = deps
+    w.tick(T + M)
+    assert sorted(seen) == ["other", "shared", "sma"]
+    w.tick(T + 2 * M)
+    assert read.count("sma") == 1 and read.count("other") == 2

@@ -15,6 +15,7 @@ class OrderSource:
 
     strategies: tuple[str, ...] = ()
     unknown: str | None = None
+    versions: tuple[tuple[str, str], ...] = ()   # signal を出した (戦略名, content_hash)
 
 
 def order_source(conn: sqlite3.Connection, intent_id: int | None) -> OrderSource:
@@ -25,13 +26,17 @@ def order_source(conn: sqlite3.Connection, intent_id: int | None) -> OrderSource
         "LEFT JOIN missions m ON m.id=i.mission_id WHERE i.id=?", (intent_id,)).fetchone()
     if intent is None:
         return OrderSource(unknown="no_intent_record")
-    names = [row["plugin"] for row in conn.execute(
-        "SELECT s.plugin FROM signal_decisions d LEFT JOIN signals s ON s.id=d.signal_id "
-        "WHERE d.trade_intent_id=?", (intent_id,))]
+    rows = conn.execute(
+        "SELECT s.plugin,s.content_hash FROM signal_decisions d "
+        "LEFT JOIN signals s ON s.id=d.signal_id WHERE d.trade_intent_id=?",
+        (intent_id,)).fetchall()
+    names = [row["plugin"] for row in rows]
     if names:
         if not all(isinstance(name, str) and name for name in names):
             return OrderSource(unknown="signal_record_missing")
-        return OrderSource(strategies=tuple(sorted(set(names))))
+        return OrderSource(
+            strategies=tuple(sorted(set(names))),
+            versions=tuple(sorted({(row["plugin"], row["content_hash"]) for row in rows})))
     try:
         payload = json.loads(intent["payload_json"])
     except (TypeError, ValueError, RecursionError):

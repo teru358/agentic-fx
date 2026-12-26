@@ -213,7 +213,8 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("supervise_improve_write", "POST /v1/supervise/improve", Scope.SUPERVISE_IMPROVE,
              True, idempotent=True),
     Endpoint("request_list", "GET /v1/supervise/requests", Scope.SUPERVISE_READ, False),
-    Endpoint("request_get", "GET /v1/supervise/requests/{id}", Scope.SUPERVISE_READ, False),
+    # 決める経路 (bot を含む) が材料を読めるよう、承認の詳細と同じ権限にする
+    Endpoint("request_get", "GET /v1/supervise/requests/{id}", Scope.APPROVALS_DETAIL, False),
     Endpoint("request_create", "POST /v1/supervise/requests", Scope.SUPERVISE_REQUEST,
              True, idempotent=True),
     Endpoint("request_withdraw", "POST /v1/supervise/requests/{id}/withdraw",
