@@ -288,7 +288,9 @@ def test_refusal_has_message_and_next_step(reason):
 
 def _refusal(tmp_path, monkeypatch, reason, data):
     monkeypatch.setattr(mcp_server.Reader, "request_write", lambda self, path, body: (
-        {"created": False, "reason": reason, "detail": data}, None))
+        {"job_id": "0" * 32, "state": "queued"}, None))
+    _get(monkeypatch, {"state": "done", "result": {
+        "created": False, "reason": reason, "detail": data, "request_id": None}})
     return _call(tmp_path, "afx_request", {"action": "create", "kind": "settings_apply",
                                            "reason": "依頼"})["detail"]
 
@@ -317,13 +319,16 @@ def test_request_sends_changes(monkeypatch, tmp_path, changes):
 
     def write(self, path, body):
         seen.append(body)
-        return {"created": True}, None
+        return {"job_id": "0" * 32, "state": "queued"}, None
 
     monkeypatch.setattr(mcp_server.Reader, "request_write", write)
+    _get(monkeypatch, {"state": "done", "result": {
+        "created": True, "reason": None, "detail": {}, "request_id": 12}})
     args = {"action": "create", "kind": "settings_apply", "reason": "依頼"}
     if changes is not None:
         args["changes"] = changes
-    assert _call(tmp_path, "afx_request", args)["applied"] is True
+    made = _call(tmp_path, "afx_request", args)
+    assert (made["applied"], made["request"]["id"]) == (True, "r12")
     assert seen[0]["changes"] == changes
 
 

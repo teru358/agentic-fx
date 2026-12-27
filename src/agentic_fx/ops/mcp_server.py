@@ -17,6 +17,7 @@ import select
 import signal
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -164,6 +165,9 @@ _REQUEST_DEFAULTS = {"news_source_add": {"fetcher": "feed"}, "settings_apply": {
 # 取得の確認の job を待つ長さと間隔
 NEWS_WAIT_SECONDS = 25.0
 NEWS_POLL_SECONDS = 0.25
+# 設定の反映の検査は 60 秒で打ち切られる。書込みの順番待ちの分を足す
+SETTINGS_WAIT_SECONDS = 90.0
+SETTINGS_POLL_SECONDS = 0.5
 # action ごとの引数。create は種類で決まる
 _REQUEST_ARGUMENTS = {
     "list": (), "create": None, "withdraw": ("id",), "backlog_add": ("text",),
@@ -273,6 +277,11 @@ NEWS_UNKNOWN = ("依頼を作れたか分かりません。もう一度送らず
                 "checks で確かめる")
 NEWS_STILL_CHECKING = ("取得の確認が終わっていません。もう一度送らず、少し置いて "
                        "`afx_request` の action=list の checks で確かめる")
+SETTINGS_UNKNOWN = ("設定の反映の依頼を作れたか分かりません。もう一度送らず、`afx_request` の "
+                    "action=list に settings_apply の依頼があるか確かめる")
+SETTINGS_STILL_CHECKING = ("設定の検査がまだ終わっていません。もう一度送らず、少し置いて "
+                           "`afx_request` の action=list に settings_apply の依頼があるか確かめる。"
+                           "2 分たっても無ければ断られているので、頼み直せる")
 _REQUEST_FAILURES = {
     "invalid_argument": ("引数が受け付けられません",
                          "action ごとの引数を確かめてください。文は短くし、鍵や長い番号に"
@@ -793,19 +802,52 @@ def _new_source_result(reader: Reader, request_id: int) -> dict:
     return out
 
 
-def _add_news_source(reader: Reader, body: dict) -> dict:
-    """依頼を 1 回だけ送り、取得の確認の job を待って 1 回の応答にまとめる。"""
-    give_up = time.monotonic() + NEWS_WAIT_SECONDS
+def _settings_refusal(reason: object, detail: object = None) -> dict:
+    return _request_result("create", {"created": False, "reason": reason,
+                                      "detail": detail or None})
+
+
+def _new_settings_result(request_id: int) -> dict:
+    return {"fetched_at": _now(), "applied": True, "message": _REQUEST_CREATED,
+            "request": {"id": mcp_requests.label(request_id), "kind": "settings_apply"}}
+
+
+@dataclass(frozen=True)
+class _Checked:
+    """検査の job を待ってから結果が決まる依頼の、待つ長さと言い方。"""
+    wait_sec: float
+    poll_sec: float
+    unknown: str
+    still_checking: str
+    refused: Callable[..., dict]
+    created: Callable[[int], dict]
+
+
+def _checked_kind(reader: Reader, body: dict) -> _Checked | None:
+    if body["kind"] == "news_source_add":
+        return _Checked(NEWS_WAIT_SECONDS, NEWS_POLL_SECONDS, NEWS_UNKNOWN, NEWS_STILL_CHECKING,
+                        lambda reason, detail=None: _news_refusal(
+                            reason, body["fetcher"], detail),
+                        lambda request_id: _new_source_result(reader, request_id))
+    if body["kind"] == "settings_apply":
+        return _Checked(SETTINGS_WAIT_SECONDS, SETTINGS_POLL_SECONDS, SETTINGS_UNKNOWN,
+                        SETTINGS_STILL_CHECKING, _settings_refusal, _new_settings_result)
+    return None
+
+
+def _create_checked(reader: Reader, body: dict, kind: _Checked) -> dict:
+    """依頼を 1 回だけ送り、検査の job を待って 1 回の応答にまとめる。"""
+    give_up = time.monotonic() + kind.wait_sec
     data, refused = reader.request_write(REQUESTS_PATH, body)
     if refused is not None:
         return _request_refused("old_daemon" if refused == "not_found" else refused)
     if data is None:
-        return _request_unknown(NEWS_UNKNOWN)
+        return _request_unknown(kind.unknown)
     job_id = data.get("job_id")
     if job_id is None:
         if data.get("created") is not False:
-            return _request_unknown(NEWS_UNKNOWN)
-        out = _news_refusal(data.get("reason"), body["fetcher"])
+            return _request_unknown(kind.unknown)
+        out = kind.refused(data.get("reason"))
         if data.get("request") is not None:
             out["request"], written = request_view(data["request"])
             if written is not None:
@@ -819,19 +861,19 @@ def _add_news_source(reader: Reader, body: dict) -> dict:
             if job.get("state") in _TERMINAL_JOB_STATES:
                 break
             if time.monotonic() >= give_up:
-                return _request_unknown(NEWS_STILL_CHECKING)
-            time.sleep(NEWS_POLL_SECONDS)
+                return _request_unknown(kind.still_checking)
+            time.sleep(kind.poll_sec)
         result = job["result"] if job.get("state") == "done" else None
         if result is None:
-            return _request_unknown(NEWS_UNKNOWN)
+            return _request_unknown(kind.unknown)
         if result["created"] is True and type(result["request_id"]) is int:
-            return _new_source_result(reader, result["request_id"])
+            return kind.created(result["request_id"])
         if result["created"] is False:
-            return _news_refusal(result["reason"], body["fetcher"], result.get("detail"))
-        return _request_unknown(NEWS_UNKNOWN)
+            return kind.refused(result["reason"], result.get("detail"))
+        return _request_unknown(kind.unknown)
     except Exception:  # noqa: BLE001 - 送った後なので「失敗」と言わない
-        _log.warning("mcp news check result unavailable", exc_info=True)
-        return _request_unknown(NEWS_UNKNOWN)
+        _log.warning("mcp request check result unavailable", exc_info=True)
+        return _request_unknown(kind.unknown)
 
 
 def _check_views(checks: object) -> list[dict]:
@@ -968,14 +1010,15 @@ def build_registry(reader: Reader) -> ToolRegistry:
             return _request_refused("invalid_argument")
         if action == "list":
             return guarded(request_list)()
-        if action == "create" and given["kind"] == "news_source_add":
+        checked = _checked_kind(reader, given) if action == "create" else None
+        if checked is not None:
             try:
-                return _add_news_source(reader, given)
+                return _create_checked(reader, given, checked)
             except _Failed as exc:
                 return _request_refused(exc.reason, action)
             except Exception:  # noqa: BLE001 - 送った後かもしれないので「失敗」と言わない
-                _log.warning("mcp news request failed", exc_info=True)
-                return _request_unknown(NEWS_UNKNOWN)
+                _log.warning("mcp checked request failed", exc_info=True)
+                return _request_unknown(checked.unknown)
         if action == "create":
             path, body = REQUESTS_PATH, given
         elif action == "withdraw":
