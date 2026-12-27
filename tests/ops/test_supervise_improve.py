@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -506,7 +507,6 @@ def test_choice_requires_settings_view(env):
 
 
 def test_choice_checks_order_and_seq(env, monkeypatch):
-    from types import SimpleNamespace
     from agentic_fx.ops import service as module
     from agentic_fx.setup import checks
 
@@ -530,7 +530,6 @@ def test_choice_checks_order_and_seq(env, monkeypatch):
 
 
 def test_choice_unknown_listing_and_claude_are_accepted(env, monkeypatch):
-    from types import SimpleNamespace
     view = _listing_view()
     env.service._settings_view = view
     env.service._settings = SimpleNamespace()
@@ -549,7 +548,6 @@ def test_continue_check_limit(env):
 
 @pytest.mark.parametrize("listing", ["missing", "truncated"])
 def test_choice_incomplete_listing_passes(env, listing):
-    from types import SimpleNamespace
     from agentic_fx.setup.checks import CheckResult
     rows = {} if listing == "missing" else {"codex": CheckResult(
         "codex_models", "ok", None, NOW, {"models": [], "truncated": True})}
@@ -560,7 +558,6 @@ def test_choice_incomplete_listing_passes(env, listing):
 
 
 def test_choice_is_in_audit_digest(env):
-    from types import SimpleNamespace
     from agentic_fx.ops.audit import _digest
     env.service._settings_view = _listing_view()
     env.service._settings = SimpleNamespace()
@@ -571,3 +568,14 @@ def test_choice_is_in_audit_digest(env):
     env.settle()
     row = env.ops.conn.execute("SELECT body_sha256 FROM ops_requests WHERE phase='accepted' ORDER BY id DESC LIMIT 1").fetchone()
     assert row["body_sha256"] == _digest(body)
+
+
+def test_the_listing_wait_leaves_time_to_record_the_directive(env):
+    view = _listing_view()
+    waits = []
+    view.refresh = waits.append
+    env.service._settings_view = view
+    env.service._settings = SimpleNamespace()
+    assert env.start(backend="claude", model="sonnet")["applied"]
+    env.settle()
+    assert 0 < waits[0] <= env.service.limits.request_deadline_seconds / 2

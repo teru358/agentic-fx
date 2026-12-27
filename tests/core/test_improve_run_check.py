@@ -152,6 +152,10 @@ def world(tmp_path, monkeypatch):
     return World(tmp_path, monkeypatch)
 
 
+def store_runs(world):
+    return world.write(lambda c: store.runs(c, world.id))
+
+
 def until_cut(ctx):
     """返事をしないモデル。合図でだけ終わる。"""
     end = time.monotonic() + 10
@@ -452,11 +456,36 @@ def test_the_market_opening_during_the_check_stops_before_the_reservation(
     assert world.failures == (0, None) and world.used == (0, 0)
 
 
-def test_the_second_run_only_needs_time_for_itself(tmp_path, monkeypatch, llama):
+def test_the_second_run_also_leaves_time_to_check_again(tmp_path, monkeypatch, llama):
     world = opencode(tmp_path, monkeypatch, CLOSED)
+    need = (improve_choice.improve_ceiling_sec(world.settings) + improve_choice.CHECK_LIMIT_SEC
+            + improve_choice.CHECK_CLEANUP_SEC)
     world.loop.script.append({"run": lambda ctx: setattr(
-        world.clock, "value", OPENING - timedelta(seconds=3601))})
-    assert world.run(max_runs=2).runs == 2
+        world.clock, "value", OPENING - timedelta(seconds=need - 1))})
+    result = world.run(max_runs=2)
+    assert (result.stop_reason, result.runs) == (improve_choice.STOP_MARKET_OPEN, 1)
+    assert len(world.selftests) == 1
+
+
+def test_an_intake_closed_after_the_check_starts_nothing(world, monkeypatch):
+    allows = improve_run_check.improve_choice.market_allows
+
+    def closing(*args, checked, **kwargs):
+        if checked:
+            world.sup.close_intake("settings")
+        return allows(*args, checked=checked, **kwargs)
+
+    monkeypatch.setattr(improve_run_check.improve_choice, "market_allows", closing)
+    assert world.run().stop_reason == ir.STOP_SETTINGS_RESTART
+    assert store_runs(world) == []
+
+
+def test_a_pass_that_arrives_after_the_limit_is_counted(world, monkeypatch):
+    monkeypatch.setattr(improve_choice, "CHECK_LIMIT_SEC", 0.05)
+    monkeypatch.setattr(improve_run_check, "_POLL_SEC", 30.0)
+    monkeypatch.setattr(improve_run_check.RunCheck, "_check",
+                        lambda self: time.sleep(0.1) or SimpleNamespace())
+    assert world.run().stop_reason == improve_choice.STOP_MODEL_CHECK_FAILED
 
 
 def test_the_cut_also_follows_the_service_stop():

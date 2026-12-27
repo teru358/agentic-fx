@@ -93,7 +93,6 @@ class RunCheck:
             canary=lambda ctx: improve_canary.run_canary(ctx, settings=ctx.settings, root=root),
             selftest=self._selftest,
             supported=frozenset, stop_event=self._cut)
-        self.passed = False
 
     def _selftest(self, ctx) -> improve_admission.ProbeOutcome:
         from agentic_fx.core import improve_canary
@@ -134,13 +133,12 @@ class RunCheck:
         stopped = outside[0] if outside else external()
         if stopped is not None:
             return CheckResult(stopped=stopped)
-        if failure is None and self._cut.is_set():
+        if failure is None and (self._cut.is_set() or limit.left() <= 0):
             # 合格と同時に期限が切れた。切れた部品では、回の中の判定が通らない
             failure = improve_choice.STOP_MODEL_CHECK_FAILED
         if failure is not None:
             _log.warning("improve run check failed: backend=%s reason=%s", self._backend, failure)
             return CheckResult(failure=failure)
-        self.passed = True
         return CheckResult(selection=selection)
 
     def _check(self) -> RunSelection:
@@ -223,7 +221,8 @@ class RunPreparation:
         if refused is not None:
             return None, refused
         backend, model = chosen
-        if not self._market_allows(backend, checked=self._check is not None and self._check.passed):
+        # 2 回目以降も、CLI が変わっていれば試験をやり直すので、その分の時間を見込む
+        if not self._market_allows(backend, checked=False):
             return None, improve_choice.STOP_MARKET_OPEN
         if self._check is None:
             self._check = RunCheck(settings=self._settings, root=self._root, backend=backend,
@@ -245,6 +244,9 @@ class RunPreparation:
             return None, self._gate.record_check_failure(result.failure) or result.failure
         if not self._market_allows(backend, checked=True):
             return None, improve_choice.STOP_MARKET_OPEN
+        stopped = external()
+        if stopped is not None:
+            return None, stopped
         return result.selection, None
 
     def _market_allows(self, backend: str, *, checked: bool) -> bool:

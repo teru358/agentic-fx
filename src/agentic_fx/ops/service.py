@@ -2399,7 +2399,9 @@ class OpsService:
         _authorize(principal, "supervise_improve_write")
         # 形・範囲・秘密の検査は受理の前。断った本文は監査にも log にも残らない。
         request = _parse_directive_request(body, _aware(self._wall_clock()))
-        choice_reason = None if request.backend is None else self._choice_refusal(request)
+        deadline = self._deadline(deadline)
+        choice_reason = (None if request.backend is None
+                         else self._choice_refusal(request, deadline))
         # 監査の本文 (digest) に補足は入れない。有無だけを写す。
         recorded = {k: v for k, v in body.items() if k != "note"}
         if "note" in body:
@@ -2419,7 +2421,7 @@ class OpsService:
         return self._mutate(principal, ENDPOINTS["supervise_improve_write"], recorded,
                             "improve_directive", action, key=idempotency_key, deadline=deadline)
 
-    def _choice_refusal(self, request: "_DirectiveRequest") -> str | None:
+    def _choice_refusal(self, request: "_DirectiveRequest", deadline: float) -> str | None:
         """選んだ backend とモデルを断る理由。一覧の取得を待つので、列に入る前に呼ぶ。"""
         settings, view = self._settings, self._settings_view
         if settings is None or view is None:
@@ -2435,7 +2437,9 @@ class OpsService:
         if not improve_choice.market_allows(settings, backend, _aware(self._wall_clock()),
                                             checked=False):
             return "market_open"
-        if view.model_availability(backend, model).status == "unavailable":
+        # 一覧の待ちで期限を使い切ると、その後の記録が間に合わない
+        wait_sec = max(0.0, deadline - self._monotonic()) / 2
+        if view.model_availability(backend, model, wait_sec=wait_sec).status == "unavailable":
             return "model_not_found"
         return None
 
