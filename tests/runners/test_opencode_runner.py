@@ -486,16 +486,20 @@ def test_opencode_argv_writes_self_contained_mcp_provider_config(tmp_path):
     見えず起動不能になるため、生成済み設定と argv の両方を pin する。
     `tools` 節 (組み込み tool 無効化) を落とす変異は、bash/read 等での
     project 外境界越え・徘徊 (probe 実証済み、2026-08-30) を再度許してしまう
-    ため、開けるのが afx の道具だけであることも pin する。"""
+    ため、無効化する tool の完全な集合も pin する。"""
     runner, workdir = _runner(tmp_path)
     argv = runner._build_argv(_mission(), mcp_spool=workdir / "afx-spool" / "spool")
     config = json.loads((workdir / "home/.config/opencode/opencode.json").read_text())
-    assert argv == ["/opt/opencode", "run", "reply", "--format", "json",
-                    "--standalone", "-m", "llama-swap/qwen-test"]
+    assert argv == ["/opt/opencode", "run", "reply", "--format", "json", "--pure",
+                    "-m", "llama-swap/qwen-test", "--dir", str(workdir)]
     assert config["provider"]["llama-swap"]["options"]["baseURL"] == "http://localhost:8080/v1"
     assert config["provider"]["llama-swap"]["models"]["qwen-test"]["limit"] == {"context": 65536, "output": 8192}
     assert config["mcp"]["afx"]["command"] == [sys.executable, "-m", "agentic_fx.tools.mcp_shim", str(workdir / "afx-spool" / "spool")]
-    assert config["tools"] == {"*": False, "afx_*": True}
+    assert config["tools"] == {
+        "bash": False, "read": False, "write": False, "edit": False, "patch": False,
+        "glob": False, "grep": False, "list": False, "webfetch": False,
+        "websearch": False, "task": False, "todowrite": False, "question": False,
+        "skill": False}
 
 
 def test_opencode_env_is_minimal_and_output_is_last_text_json(tmp_path):
