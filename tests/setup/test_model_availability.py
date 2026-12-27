@@ -98,10 +98,12 @@ for req in requests():
 def test_argv_and_initialize_before_model_list(tmp_path):
     result = listing(tmp_path, '''
 assert sys.argv[1:] == ["app-server"]
-first = json.loads(sys.stdin.readline())
-assert first["method"] == "initialize"
 import select
-assert not select.select([sys.stdin], [], [], 0.3)[0]  # 応答の前に次は来ない
+received = os.read(0, 65536)  # readline は先まで読み込むので、生で読む
+assert received.count(b"\\n") == 1
+first = json.loads(received)
+assert first["method"] == "initialize"
+assert not select.select([0], [], [], 0.3)[0]  # 応答の前に次は来ない
 send(first["id"], {})
 for req in requests():
     send(req["id"], page("first"))
