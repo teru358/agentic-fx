@@ -281,7 +281,8 @@ SETTINGS_UNKNOWN = ("設定の反映の依頼を作れたか分かりません�
                     "action=list に settings_apply の依頼があるか確かめる")
 SETTINGS_STILL_CHECKING = ("設定の検査がまだ終わっていません。もう一度送らず、少し置いて "
                            "`afx_request` の action=list に settings_apply の依頼があるか確かめる。"
-                           "2 分たっても無ければ断られているので、頼み直せる")
+                           "2 分たっても無ければ、理由は分からないが頼み直せる "
+                           "(まだ検査中なら busy と断られ、二重にはならない)")
 _REQUEST_FAILURES = {
     "invalid_argument": ("引数が受け付けられません",
                          "action ごとの引数を確かめてください。文は短くし、鍵や長い番号に"
