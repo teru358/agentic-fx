@@ -163,7 +163,7 @@ def _schema_path(parts: Iterable) -> list[str]:
             model = (annotation if isinstance(annotation, type)
                      and issubclass(annotation, BaseModel) else None)
         else:
-            found.append(str(part) if isinstance(part, int) else "*")
+            found.append("*")  # 数字の key も利用者が付けた名前
             model = PairRule if found[:-1] == ["risk", "pair_rules"] else None
     return found
 

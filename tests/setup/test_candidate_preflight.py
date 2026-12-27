@@ -223,6 +223,21 @@ LEAKS = [
 ]
 
 
+NUMBER = 123456789012
+
+
+@pytest.mark.parametrize("path", [(), ("risk", "pair_rules"), ("datafeed", "retention"),
+                                  ("datafeed", "retention", "yfinance")])
+def test_candidate_report_drops_a_number_used_as_a_key(tmp_path, path):
+    raw = yaml.safe_load(TEXT)
+    node = raw
+    for part in path:
+        node = node.setdefault(part, {})
+    node[NUMBER] = "x"
+    report = run_check(tmp_path, settings_text=yaml.safe_dump(raw, sort_keys=False))
+    assert not report.ok and str(NUMBER) not in repr(report)
+
+
 @pytest.mark.parametrize("where,text", LEAKS)
 def test_candidate_report_names_the_field_but_not_the_value(tmp_path, where, text):
     report = run_check(tmp_path, settings_text=text)
