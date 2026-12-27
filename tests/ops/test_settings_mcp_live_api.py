@@ -87,6 +87,34 @@ def test_a_change_goes_from_the_tool_to_the_restart(tools):
     assert (row["state"], row["stage"], row["decided_via"]) == ("running", "handed_off", "mcp")
 
 
+def test_the_answer_arrives_before_an_immediate_restart(tools, live):  # noqa: F811
+    """待つものが無い反映は、承認の答えを読む側より先に API を閉じうる。"""
+    def restart():
+        live.server.stop(5.0)
+        tools.restarted.set()
+
+    object.__setattr__(tools.apply.parts, "request_restart", restart)
+    label = tools.ask(changes={ALERT: 7})["request"]["id"]
+    _shown, result = _confirm(tools.root, label, mcp_requests.APPROVE_REQUEST)
+    assert (result["sent"], result["message"]) == (True, mcp_requests.ACCEPTED_APPLY)
+    assert tools.restarted.wait(10)
+
+
+@pytest.mark.parametrize("broken", ["api:\n  socket_path: {sock}\nrisk:\n  rr_min: .inf\n",
+                                    "api:\n  socket_path: {sock}\n  socket_path: {sock}\n"])
+def test_an_unreadable_direct_edit_is_told_with_its_reason(tools, live, broken):  # noqa: F811
+    text = broken.format(sock=live.server.socket_path.relative_to(tools.root))
+    config = tools.root / "config" / "settings.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(text)
+    tools.path.write_text(text)
+    out = tools.ask()
+    assert (out["applied"], out["reason"]) == (False, "check_failed"), out
+    assert out["detail"]["findings"], out
+    assert _call(tools.root, "afx_health").get("reason") != "daemon_unreachable"
+    assert tools.rows() == 0
+
+
 def test_direct_edits_are_requested_without_changes(tools):
     tools.path.write_text(tools.parts.text.replace(
         "consecutive_gate_reject: 10", "consecutive_gate_reject: 8"))

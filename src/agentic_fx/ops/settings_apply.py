@@ -58,6 +58,8 @@ class Parts:
     swap_in: Callable[..., exchange.Swap] = exchange.swap_in
     swap_out: Callable[..., str | None] = exchange.swap_out
     monotonic: Callable[[], float] = time.monotonic
+    #: 承認の答えを読む側に残す時間。待つものが無い反映は、その前に API を閉じてしまう
+    answer_sec: float = 2.0
     probes: requests.Probes = field(default_factory=requests.Probes)
 
 
@@ -237,6 +239,9 @@ class SettingsApply:
         self._check_stop()
         if not self._improve.close_intake(owner):
             return _End(store.FAILED, "internal_error")
+        # file を変える前に待つ。変えた後だと、入れ替わったまま動く時間が延びる
+        self._stop.wait(parts.answer_sec)
+        self._check_stop()
         if not self._wait_until(self._improve.intake_idle, parts.improve_wait_sec):
             return _End(store.FAILED, "improve_wait_timeout")
         if "improve" in roles and not self._model_works(parts.try_improve_model, candidate):

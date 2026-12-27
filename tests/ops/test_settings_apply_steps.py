@@ -125,7 +125,7 @@ class Rig:
         parts = dict(
             try_improve_model=self.trial("improve"), try_trade_model=self.trial("trade"),
             request_restart=lambda: self.restarts.append(1), improve_wait_sec=100,
-            trade_wait_sec=50, swap_in=self.swap_in, monotonic=lambda: self.stop.now,
+            trade_wait_sec=50, answer_sec=0, swap_in=self.swap_in, monotonic=lambda: self.stop.now,
             probes=R.Probes(check_restart=lambda: self.hook(
                 "check_unit", ua.RestartCheck(self.refusal, True))))
         parts.update(over)

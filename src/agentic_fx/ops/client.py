@@ -422,6 +422,19 @@ def _cause_chain(exc: BaseException):
 
 # --------------------------------------------------------------- 要求
 
+def _raw_socket_path(path: Path) -> str:
+    """全体としては読めない設定から、接続先だけを拾う。拾えなければ既定。
+
+    つなぐ相手は接続のときに照合するので、ここでは確かめない。"""
+    import yaml
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        found = raw["api"]["socket_path"]
+    except (OSError, ValueError, yaml.YAMLError, RecursionError, LookupError, TypeError):
+        return DEFAULT_SOCKET
+    return found if isinstance(found, str) and found and "\0" not in found else DEFAULT_SOCKET
+
+
 @dataclass
 class Reply:
     status: int
@@ -448,6 +461,10 @@ class ApiClient:
         try:
             return self.root / load_settings(path).api.socket_path
         except ConfigError:
+            # 動いている daemon は前の設定のままなので、file が壊れていてもつながる
+            found = self.root / _raw_socket_path(path)
+            if os.path.lexists(found):
+                return found
             raise ClientError(RC_UNREACHABLE, MESSAGES["config"].format(path=path)) from None
 
     def _read_token(self) -> str:
