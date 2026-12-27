@@ -27,3 +27,4 @@ opencode 2.x では改善が走らない。1.x の引数 --pure・--dir が無�
 ## 経緯
 
 - 2026-12-27: 起票。
+- 2026-12-27: 合わせて直すもの — `opencode --version` の確認が TMPDIR に `.bun-*.so` と `opencode/` を残す。`settings.yaml.example` の opencode の文脈長の説明が実際と違う (llama-swap の `--ctx-size` でなく 1 スロットの n_ctx。MCP の設定反映では変えられない)

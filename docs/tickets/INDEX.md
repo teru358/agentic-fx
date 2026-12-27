@@ -1,22 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 67 件。完了分は closed/。
+未完了: 66 件。完了分は closed/。
 
-## 実装中 (5)
+## 実装中 (3)
 
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [improve-selftest-counts-trade-worker](open/improve-selftest-counts-trade-worker.md) | 中 | 2026-12-27 | 改善の隔離の自己試験が、動いている取引判断の子を数えて不合格になる |
-
-### 機能 (2)
+### 機能 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
-| [improve-runner-choice](open/improve-runner-choice.md) | 中 | 2026-11-08 | 改善の実行ごとに backend とモデルを選べるようにする (codex・claude・opencode) |
 
 ### 保守 (2)
 
@@ -41,7 +34,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (60)
+## 設計待ち (61)
 
 ### 不具合 (25)
 
@@ -96,7 +89,7 @@
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 凍結: 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (17)
+### 保守 (18)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -116,5 +109,6 @@
 | [rd-b7-auto-disable](open/rd-b7-auto-disable.md) | 低 | 2026-12-05 | 不合格版の自動 disable |
 | [rd-x-decision-watermark](open/rd-x-decision-watermark.md) | 低 | 2026-12-05 | 凍結: 判断水位駆動の signal producer |
 | [rd-x-maintenance-refactor](open/rd-x-maintenance-refactor.md) | 低 | 2026-12-05 | 凍結: 保守リファクタ (重複実装・ハードコードの整理) |
+| [codex-model-list-reaches-github](open/codex-model-list-reaches-github.md) | 低 | 2026-12-27 | 隔離の外で起こす codex が github.com へ接続しようとする |
 | [opencode-node-modules-copytree](open/opencode-node-modules-copytree.md) | 低 |  | 凍結: mission ごとに node_modules を丸ごと複製する |
 

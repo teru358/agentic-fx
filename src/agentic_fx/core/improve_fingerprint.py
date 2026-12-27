@@ -54,7 +54,7 @@ from pathlib import Path
 SUPPORTED_FINGERPRINTS: frozenset[str] = frozenset({
     # codex (vendor native ELF 0.180.0、path_fd。npm の再インストールや隔離 source の変更で
     # 集合外になる。2026-12-27 の本番起動行から再登録)
-    "bf7ac6f656a42d286ccd8a37e094e1660b09c159d8737ed79e171b215eefd6be",
+    "8b3c5c54360c7b178133eb006d5905379cc4dfc0d2049430c1267bc3661486a3",
     # claude (2.1.296、native_elf)
     "28fb9fa7d8626fd012374cb8920d7dd120cc774ce6ccca4d25d7ade61ceec23a",
     # opencode (native_elf)
