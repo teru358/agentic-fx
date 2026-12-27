@@ -100,6 +100,8 @@ class SettingsApply:
         self._cycle: tuple[bool, bool] | None = None
         self._leftovers_read = False
         self._started_here: set[int] = set()
+        #: 承認の記録が誤りで終わり、進行役を始めなかった依頼
+        self._never_started: set[int] = set()
         self._flush_lock = threading.Lock()
 
     @property
@@ -129,6 +131,7 @@ class SettingsApply:
 
         誤りを返した commit が書けていることもある。次の定期の処理が、実行中の行があれば終わらせる。"""
         self._started_here.discard(request_id)
+        self._never_started.add(request_id)
         self._leftovers_read = False
 
     def start(self, request_id: int) -> None:
@@ -327,6 +330,9 @@ class SettingsApply:
         self._awaiting_cycle.clear()
         for row in store.running(conn):
             if row["kind"] != store.KIND_SETTINGS_APPLY or row["id"] in self._started_here:
+                continue
+            if row["id"] in self._never_started:
+                self._remember(row["id"], _End(store.FAILED, "internal_error"))
                 continue
             snapshot = json.loads(row["snapshot_json"])
             if self.running.sha256 == snapshot["candidate_sha256"]:

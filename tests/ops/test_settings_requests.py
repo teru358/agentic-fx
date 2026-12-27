@@ -274,7 +274,7 @@ def test_an_approval_committed_with_an_error_does_not_stay_running(rig, monkeypa
     monkeypatch.setattr(ops_service.supervise_requests, "transaction", real)
     rig.service._recover_requests_in_lane()
     row = rig.env.row(request_id)
-    assert (row["state"], row["outcome"]) == ("failed", "stopped_before_apply")
+    assert (row["state"], row["outcome"]) == ("failed", "internal_error")
 
 
 @pytest.mark.parametrize("what, outcome", [("file", "file_changed"), ("order", "target_changed")])
@@ -335,6 +335,47 @@ def test_a_url_that_cannot_be_shown_cannot_be_approved(rig):
     assert view["changes"][0]["new"] == '"http://history.example:9000/a"'
     assert view["unreadable"] == ["changes"] and view["choices"] == ["reject"]
     assert "hunter2" not in json.dumps(view)
+
+
+def can_write_now(rig):
+    """ほかの接続が今すぐ書けるか。この process が書込みの transaction を持っていれば書けない。"""
+    other = sqlite3.connect(rig.env.env.db_path, timeout=0)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        other.rollback()
+        return True
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("decision, state", [("approve", "running"), ("reject", "rejected")])
+def test_the_improve_gate_is_never_waited_for_while_writing(rig, decision, state):
+    """週次の改善は gate の lock を持ったまま DB に書く。逆の順で待つと、どちらも進まない。"""
+    request_id, seen = rig.make(), []
+
+    def intake_view():
+        seen.append(can_write_now(rig))
+        return False, False
+    rig.apply._improve.intake_view = intake_view
+    digest = rig.env.view(request_id)["digest"]
+    assert seen == [True]
+    rig.env.decide(request_id, decision, digest=digest)
+    assert rig.env.row(request_id)["state"] == state
+    assert seen == [True, True]
+
+
+def test_other_requests_do_not_look_at_the_improve_gate(rig):
+    rig.env.strategy()
+
+    def intake_view():
+        raise AssertionError("設定の反映のほかは読まない")
+    rig.apply._improve.intake_view = intake_view
+    for made, decision in ((rig.env.policy(), "approve"), (rig.env.policy("別の方針"), "reject"),
+                           (rig.env.stop(), "approve")):
+        request_id = made["request"]["id"]
+        assert rig.env.decide(request_id, decision)["state"] == "done"
 
 
 def test_approval_with_stale_material_is_refused(rig):

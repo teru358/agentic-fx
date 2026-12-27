@@ -2589,7 +2589,7 @@ class OpsService:
 
         def build() -> dict:
             row = self._request_row(self._conn, request_id)
-            view = self._request_materials(self._conn, row)
+            view = self._request_materials(self._conn, row, self._improve_state_for(row))
             return {**change_requests.public(row),
                     **change_requests.shown_to(principal, row, view)}
 
@@ -2601,11 +2601,18 @@ class OpsService:
         with self._ops_lane(self._deadline(None)):
             apply.flush(self._conn)
 
-    def _request_materials(self, conn, row) -> dict:
+    def _improve_state_for(self, row) -> tuple[bool, bool] | None:
+        """材料に要る改善の状態。書込みの transaction の前に呼ぶ。
+
+        改善は受付の lock を持ったまま DB に書くので、逆の順で待つと互いに進まない。"""
         apply = self._settings_apply
+        if apply is None or row["kind"] != supervise_requests.KIND_SETTINGS_APPLY:
+            return None
+        return apply.improve_state()
+
+    def _request_materials(self, conn, row, improve: tuple[bool, bool] | None = None) -> dict:
         return change_requests.materials(
-            conn, self._plugins_root, row, now=_aware(self._wall_clock()),
-            improve=None if apply is None else apply.improve_state())
+            conn, self._plugins_root, row, now=_aware(self._wall_clock()), improve=improve)
 
     def request_create(self, principal: Caller, idempotency_key: str, body: dict, *,
                        deadline: float | None = None) -> dict:
@@ -2903,9 +2910,10 @@ class OpsService:
             raise _DecisionOutcome(ErrorCode.INVALID_STATE, outcome_of(row))
         return run
 
-    def _check_materials(self, row, decision: str, digest: str) -> None:
+    def _check_materials(self, row, decision: str, digest: str,
+                         improve: tuple[bool, bool] | None = None) -> None:
         """見せた材料と今の材料が同じで、選んだ答えが選択肢にあるか。"""
-        view = self._request_materials(self._decide_conn, row)
+        view = self._request_materials(self._decide_conn, row, improve)
         if digest != view["digest"]:
             raise OpsError(ErrorCode.PAYLOAD_CHANGED)
         if decision not in view["choices"]:
@@ -2923,6 +2931,7 @@ class OpsService:
             self.regenerate_policy()
         decided = {"decided_by": _decided_by(principal),
                    "decided_via": _DECIDED_VIA.get(principal)}
+        improve = self._improve_state_for(row)
         with supervise_requests.transaction(conn):
             row = supervise_requests.get(conn, row["id"])
             if row["state"] != supervise_requests.WAITING:
@@ -2939,7 +2948,7 @@ class OpsService:
                 if approve and not change_requests.target_matches(conn, row):
                     state, outcome = supervise_requests.INVALIDATED, "target_changed"
                 else:
-                    self._check_materials(row, decision, digest)
+                    self._check_materials(row, decision, digest, improve)
             moved = supervise_requests.set_state(conn, row["id"], state, now,
                                                  outcome=outcome, **decided)
             if moved and state == supervise_requests.DONE:
@@ -2982,6 +2991,7 @@ class OpsService:
         decided = {"decided_by": _decided_by(principal),
                    "decided_via": _DECIDED_VIA.get(principal)}
         state, outcome = supervise_requests.RUNNING, None
+        improve = self._improve_state_for(row)
         apply.expect(row["id"])
         try:
             with supervise_requests.transaction(conn):
@@ -2994,7 +3004,7 @@ class OpsService:
                     if outcome is not None:
                         state = supervise_requests.INVALIDATED
                     else:
-                        self._check_materials(row, "approve", digest)
+                        self._check_materials(row, "approve", digest, improve)
                 moved = supervise_requests.set_state(conn, row["id"], state, now,
                                                      outcome=outcome, **decided)
                 if moved and state == supervise_requests.RUNNING:
