@@ -276,14 +276,16 @@ def _settings_text(root: Path) -> tuple[str, str | None]:
 def _parse_settings(state: str, raw: str | None) -> tuple[str, Any | None]:
     if raw is None:
         return state, None
+    from agentic_fx.setup import candidate_logs
     from agentic_fx.setup.settings_migrate import classify_schema_version
-    version_state, _ = classify_schema_version(raw)
-    if version_state == "old":
-        return "settings_schema_old", None
-    if version_state == "new":
-        return "settings_schema_new", None
     try:
-        return "ok", load_settings_text(raw)
+        version_state, _ = classify_schema_version(raw)
+        if version_state == "old":
+            return "settings_schema_old", None
+        if version_state == "new":
+            return "settings_schema_new", None
+        with candidate_logs.withheld():  # daemon が使っていない file かもしれない
+            return "ok", load_settings_text(raw)
     except Exception:  # noqa: BLE001 - validation is display-only
         return "invalid", None
 

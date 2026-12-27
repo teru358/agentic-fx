@@ -15,6 +15,7 @@ from agentic_fx.core import time_cutover
 from agentic_fx.core.unit_admission import RestartCheck
 from agentic_fx.ops import client
 from agentic_fx.ops.contracts import Principal
+from agentic_fx import status
 from agentic_fx.setup import last_good as L
 from agentic_fx.setup.preflight import PreflightFailure
 from agentic_fx.setup.running_settings import RunningSettings
@@ -150,6 +151,19 @@ def test_the_client_reaches_the_daemon_when_the_file_cannot_be_read(root):
     (run / "record.sock").touch()
     path(root).chmod(0)
     assert api._configured_socket() == run / "record.sock"
+
+
+def test_the_client_and_the_status_keep_the_values_of_the_file_out_of_the_log(root, caplog):
+    path(root).write_text(TEXT.replace("drawdown_kill_pct: 2.0", "drawdown_kill_pct: 98.7654"))
+    client.ApiClient(root, Principal.OPERATOR)
+    assert status._settings(root)[0] == "ok"
+    assert "98.7654" not in caplog.text
+
+
+@pytest.mark.parametrize("file", RAISED)
+def test_the_status_survives_a_file_the_parser_cannot_finish(root, file):
+    path(root).write_bytes(FILES[file])
+    assert status._settings(root) == ("invalid", None)
 
 
 def test_the_record_and_the_mark_are_private_files_and_replaced_whole(root):

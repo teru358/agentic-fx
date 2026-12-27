@@ -464,8 +464,10 @@ class ApiClient:
         if not path.exists():
             return self._recorded_socket() or self.root / DEFAULT_SOCKET
         from agentic_fx.config import ConfigError, load_settings
+        from agentic_fx.setup import candidate_logs
         try:
-            found = self.root / load_settings(path).api.socket_path
+            with candidate_logs.withheld():  # daemon が使っていない file かもしれない
+                found = self.root / load_settings(path).api.socket_path
             return found if os.path.lexists(found) else self._recorded_socket() or found
         except (ConfigError, OSError, ValueError, RecursionError):
             # 動いている daemon は前の設定のままなので、file が壊れていてもつながる

@@ -524,6 +524,12 @@ def test_a_refused_model_name_is_only_in_the_answer(rig, caplog):
     assert _holders(rig, "canary-model-8842") == set() and "canary-model" not in caplog.text
 
 
+@pytest.mark.parametrize("extra", ["x: 2026-13-01", "x: " + "[" * 3000 + "]" * 3000])
+def test_named_changes_to_a_file_the_parser_cannot_finish_are_refused(rig, extra):
+    rig.path.write_text(TEXT + f"\n{extra}\n")
+    assert refused(rig, {ALERT: 7})[0] == "edit_refused"
+
+
 def test_a_file_the_parser_cannot_finish_is_refused_as_unusable(rig):
     from agentic_fx.setup import preflight
 
