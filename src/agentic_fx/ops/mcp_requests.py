@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime
 from urllib.parse import quote
@@ -32,7 +33,7 @@ WRITTEN_COLUMNS = 66
 
 KIND_WORDS = {"strategy_stop": "戦略の停止", "policy_add": "取引方針の追加",
               "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の有効・無効",
-              "news_source_add": "ニュース源の追加"}
+              "news_source_add": "ニュース源の追加", "settings_apply": "設定の反映"}
 STATE_WORDS = {"waiting": "待ち", "running": "実行中", "done": "完了", "failed": "失敗",
                "rejected": "却下", "withdrawn": "取下げ", "expired": "期限切れ",
                "invalidated": "無効", "unknown": "結果不明"}
@@ -66,6 +67,17 @@ UNSHOWABLE_HEADLINE = "表示できない見出し"
 _SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _HOST_NAME = re.compile(r"[A-Za-z0-9._-]{1,253}")
 _OUTCOME_WORDS = {
+    "applied_protected": "設定を反映し、保護が正常に動いていることを確かめました",
+    "applied_unverified": "設定を反映しましたが、保護は確認できていません",
+    "file_changed": "設定 file が承認の後に変わったので、反映していません",
+    "improve_wait_timeout": "改善が時間内に終わらなかったので、反映していません",
+    "trade_wait_timeout": "取引判断が時間内に終わらなかったので、反映していません",
+    "model_check_failed": "モデルの動作確認に通らなかったので、反映していません",
+    "exchange_failed": "設定 file を入れ替えられなかったので、反映していません",
+    "unit_not_restarting": "unit の再起動の設定が足りないので、反映していません",
+    "stopped_before_apply": "反映の前に afx が止まったので、反映していません",
+    "internal_error": "内部の失敗で反映できませんでした",
+    "outcome_unknown": "反映できたか確かめられません",
     "applied": "反映しました",
     "applied_file_pending": "変更しましたが、方針の file にはまだ反映できていません。"
                             "自動でやり直します",
@@ -90,6 +102,42 @@ BAD_MATERIAL = "材料を読めません"
 UNREADABLE = "読めない材料があります"
 REDACTED_TEXT = "伏せ字にした所があります"
 TOO_LONG = f"材料が {MAX_REQUEST_SCREENS} 画面を超えます"
+UNSHOWABLE_TEXT = "そのまま表示できない字があります"
+# 承認を確認画面に限る依頼 (Discord は却下だけ)
+_SCREEN_ONLY_KINDS = frozenset({"news_source_add", "settings_apply"})
+NO_SCREEN_APPROVAL = ("このハーネスは確認画面に対応していません。この依頼を承認できるのは確認画面の"
+                      "あるハーネスだけです (Discord は却下だけ)。対応するハーネスで決めるよう"
+                      "利用者に伝えてください。" + NOT_SENT)
+ACCEPTED_APPLY = ("受け付けた。改善が終わるのを待ってから再起動する。"
+                  "結果は `afx_health` か `afx_request` の一覧で見る")
+STILL_RUNNING = "実行中です。結果は `afx_request` の一覧で確かめてください"
+
+_SETTINGS_EFFECTS = {
+    "restarts_afx": "承認すると afx を再起動する",
+    "protection_pause_seconds=40": "保護が止まるのは約 40 秒",
+    "waits_for_improve": "この改善が終わってから再起動する",
+    "ends_improve_repeat_after_run": "改善の繰り返しは今の回で終わる。残りは再開を頼む",
+    "checks_model_before_apply": "承認の後にモデルの動作を確かめ、通れば反映する",
+}
+_SETTINGS_COUNTS = {"open_positions": "建玉 {} 件"}
+_SETTINGS_WARNINGS = {
+    "no_failure_alert": "起動できなかったときに知らせが届かない",
+    "includes_direct_edits": "file を直接編集した未反映の変更も一緒に反映する",
+}
+_ROLE_WORDS = {"trade": "取引判断", "improve": "改善"}
+# 一覧で有無を確かめられなかった理由
+_LISTED_REASONS = {
+    "no_catalogue": "この backend は一覧を使わない",
+    "truncated": "一覧が途中で切れている",
+    "model_list_unavailable": "一覧を取れない",
+    "model_not_found": "一覧が空",
+    "connect_error": "一覧の取得先に接続できない",
+    "auth_unsupported": "一覧の取得に認証が要る",
+}
+# 語の中の ``_`` は装飾にならないので、項目名やモデル名のまま見せる
+_INNER_UNDERSCORE = re.compile(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])")
+# モデル名・項目名・時刻などの形。伏せ字の部品はこれを hostname や token と取り違える
+_SETTINGS_NAME = re.compile(r"[A-Za-z0-9._:/@+-]{1,128}")
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _COUNT = re.compile(r"([a-z_]+)=([0-9]{1,9})")
@@ -102,6 +150,17 @@ _PLAIN = str.maketrans({"*": "＊", "_": "＿", "~": "～", "`": "'", "|": "｜"
 
 def label(number: int) -> str:
     return f"r{number}"
+
+
+def has_key(text: str) -> bool:
+    """知られた形の鍵を含むか。全角などで書いた形も見る。"""
+    return redactor.has_known_key(unicodedata.normalize("NFKC", text))
+
+
+def is_settings_name(value: object) -> bool:
+    """伏せ字に通さずに出してよい設定の名前か。"""
+    return (isinstance(value, str) and _SETTINGS_NAME.fullmatch(value) is not None
+            and not has_key(value))
 
 
 def _plain(text: str) -> str:
@@ -166,6 +225,32 @@ class _Material:
         if redactor.REDACTED.translate(_PLAIN) in text and redactor.REDACTED not in value:
             self.block(REDACTED_TEXT)
         self._marked(head, text)
+
+    def _joined(self, head: str, *parts: str) -> None:
+        """1 行に入らなければ区切りごとに行を分け、名前が途中で切れないようにする。"""
+        line = ""
+        for part in parts:
+            if line and _display_width(head + line + part + "」") > WRITTEN_COLUMNS:
+                self._marked(head, line)
+                line = ""
+            line += part
+        self._marked(head, line)
+
+    def exact(self, value: object) -> str:
+        """設定の項目名と値。実際と違う字になるか鍵を含むものは、見せずに承認を止める。
+        設定の差は接続先や長い名前を含むので、高エントロピーなどの伏せ字は掛けない。"""
+        if value is None:
+            return "なし"
+        if not isinstance(value, str) or not value or _oversize(value):
+            self.block(BAD_MATERIAL)
+            return "読めない値"
+        if _safe(value, str) != value:
+            self.block(UNSHOWABLE_TEXT)
+            return "表示できない値"
+        if has_key(value):
+            self.block(REDACTED_TEXT)
+            return redactor.REDACTED.translate(_PLAIN)
+        return "_".join(part.translate(_PLAIN) for part in _INNER_UNDERSCORE.split(value))
 
 
 def _word_line(word: object, plain: dict, counted: dict) -> str | None:
@@ -247,6 +332,79 @@ def _time(detail: dict, value: object) -> str:
         return "不明"
     return client._when(value, client._tz_of(detail))
 
+def _settings_changes(material: _Material, detail: dict) -> None:
+    changes = detail.get("changes")
+    if not isinstance(changes, list) or not changes:
+        material.block(BAD_MATERIAL)
+        return
+    rows = [row for row in changes
+            if isinstance(row, dict) and {"path", "old", "new"} <= set(row)
+            and isinstance(row["path"], str) and type(row.get("financial")) is bool]
+    if len(rows) != len(changes):
+        material.block(BAD_MATERIAL)
+    financial = [row for row in rows if row["financial"]]
+    others = [row for row in rows if not row["financial"]]
+    if not financial:
+        material.add("資金と取引に関わる項目の変更: なし")
+    for heading, group in (("資金と取引に関わる項目", financial), ("その他の項目", others)):
+        if not group:
+            continue
+        material.add(heading)
+        for row in group:
+            path, old, new = (material.exact(row[key]) for key in ("path", "old", "new"))
+            material._joined("項目「", f"{path}: ", f"{old} → ", new)
+
+
+def _model_line(material: _Material, row: object) -> tuple[str, ...] | None:
+    """モデル 1 件の行の区切り。形か語が違えば None。"""
+    keys = {"role", "backend", "model", "cli_version", "listed", "listed_reason"}
+    if not isinstance(row, dict) or not keys <= set(row):
+        return None
+    role, listed, reason = row["role"], row["listed"], row["listed_reason"]
+    if not (isinstance(role, str) and role in _ROLE_WORDS and isinstance(reason, str)):
+        return None
+    if listed == "available" and not reason:
+        found = "一覧にある"
+    elif listed == "unknown" and reason in _LISTED_REASONS:
+        found = f"一覧では確かめられない: {_LISTED_REASONS[reason]}"
+    else:
+        return None
+    backend, model = material.exact(row["backend"]), material.exact(row["model"])
+    version = row["cli_version"]
+    version = "" if version is None else f" (CLI の版 {material.exact(version)})"
+    return f"{_ROLE_WORDS[role]}: {backend} の ", model, version, f"、{found}"
+
+
+def _settings_models(material: _Material, detail: dict) -> None:
+    models, effects = detail.get("models"), detail.get("effects")
+    if not isinstance(models, list):
+        material.block(BAD_MATERIAL)
+        return
+    for row in models:
+        line = _model_line(material, row)
+        if line is None:
+            material.block(BAD_MATERIAL)
+        else:
+            material._joined("モデル「", *line)
+    if models and not (isinstance(effects, list) and "checks_model_before_apply" in effects):
+        material.block(BAD_MATERIAL)
+
+
+def _settings_effect(detail: dict, word: object) -> str | None:
+    if isinstance(word, str) and word.startswith("next_improve_at="):
+        when = _time(detail, word.removeprefix("next_improve_at="))
+        return None if when == "不明" else "次に改善が始まる時刻 " + when
+    return _word_line(word, _SETTINGS_EFFECTS, _SETTINGS_COUNTS)
+
+
+def _settings_required(material: _Material, detail: dict) -> None:
+    """再起動・建玉の件数・保護の止まる時間が無ければ、承認させない。"""
+    words = detail.get("effects")
+    words = [w for w in words if isinstance(w, str)] if isinstance(words, list) else []
+    if not ({"restarts_afx", "protection_pause_seconds=40"} <= set(words)
+            and any(w.startswith("open_positions=") for w in words)):
+        material.block(BAD_MATERIAL)
+
 
 def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     material = _Material()
@@ -255,7 +413,13 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     title = KIND_WORDS.get(kind, "種類不明")
     origin = _ORIGIN_WORDS.get(detail.get("origin"), "不明")
     material.add(f"依頼 {label(number)} {title} (作成: {origin})")
-    lines = None if kind is None else _target_lines(kind, detail)
+    settings = kind == "settings_apply"
+    if settings:
+        _settings_changes(material, detail)
+        _settings_required(material, detail)
+        lines = []
+    else:
+        lines = None if kind is None else _target_lines(kind, detail)
     if lines is None or detail.get("id") != number:
         material.block(BAD_MATERIAL)
     for line in lines or ():
@@ -264,7 +428,10 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     effect_words = ({**_EFFECT_WORDS, **_ADD_EFFECT_WORDS} if kind == "news_source_add"
                     else _EFFECT_WORDS)
     for key, head, plain, counted in (("effects", "影響", effect_words, _COUNT_EFFECTS),
-                                      ("warnings", "警告", {}, _COUNT_WARNINGS)):
+                                      ("warnings", "警告",
+                                       _SETTINGS_WARNINGS if settings else {}, _COUNT_WARNINGS)):
+        if settings and key == "warnings":
+            _settings_models(material, detail)
         words = detail.get(key)
         if not isinstance(words, list):
             material.block(BAD_MATERIAL)
@@ -272,7 +439,8 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
         if key == "warnings" and not words:
             material.add("警告: なし")
         for word in words:
-            line = _word_line(word, plain, counted)
+            line = (_settings_effect(detail, word) if settings and key == "effects"
+                    else _word_line(word, plain, counted))
             if line is None:
                 material.block(BAD_MATERIAL)
                 line = "この版が知らない語 " + _plain(display_text(word, 80))
@@ -370,6 +538,8 @@ def outcome_text(state: object, result: object) -> str:
     outcome = result.get("outcome") if isinstance(result, dict) else None
     status = result.get("status") if isinstance(result, dict) else None
     happened = _OUTCOME_WORDS.get(outcome) if isinstance(outcome, str) else None
+    if outcome is None and status == "running":
+        happened = "反映の途中です"
     happened = happened or f"結果の語 {display_text(outcome, 40)}"
     now = STATE_WORDS.get(status) if isinstance(status, str) else None
     return f"{happened} (依頼の状態: {now or display_text(status, 40)})"
@@ -415,6 +585,10 @@ def send_decision(api: client.ApiClient, number: int, decision: str,
         before = outcome_text(job.get("state"), result) if isinstance(result, dict) else None
         tail = "" if before is None else f"。その結果: {before}"
         return True, f"先に別の経路で決まっていて、今回の答えは使っていません{tail}"
+    # 設定の反映は、結果が出る前に「実行中」で返る
+    if (decision == "approve" and isinstance(result, dict) and result.get("status") == "running"
+            and result.get("outcome") is None):
+        return True, ACCEPTED_APPLY
     if isinstance(result, dict) and "outcome" in result:
         return True, outcome_text(job.get("state"), result)
     if job.get("state") == "failed" and isinstance(code, str) and code in _NOT_RUN:
@@ -438,6 +612,8 @@ def confirm(number: int, *, read: Callable[[], dict],
     if state != "waiting":
         return not_sent("この依頼は待ちではありません (決定済みなど)", status=display_text(state))
     if not channel.elicits:
+        if detail.get("kind") in _SCREEN_ONLY_KINDS:
+            return out(NO_SCREEN_APPROVAL, status=state)
         return out(NO_SCREEN.replace("か端末 (`afx ctl`) ", " "), status=state)
     digest = detail.get("digest")
     if not (isinstance(digest, str) and _HEX64.fullmatch(digest)):
@@ -462,6 +638,8 @@ def confirm(number: int, *, read: Callable[[], dict],
 
     sent, message = decide(number, "approve" if decision == APPROVE_REQUEST else "reject",
                            digest)
+    if message == ACCEPTED_APPLY and detail.get("kind") != "settings_apply":
+        message = STILL_RUNNING
     if sent is not None:
         return out(message if sent else f"{message}。{NOT_SENT}", sent)
     try:

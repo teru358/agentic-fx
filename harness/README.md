@@ -12,8 +12,8 @@ claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と
 
 ## 依頼
 
-`afx_request` は、戦略の停止・取引方針の追加と削除・ニュース源の追加と有効・無効の依頼を作る。作っただけでは何も
-変わらない。頼まれて作った依頼は、続けて確認画面を開く。利用者は確認画面か Discord で決める (ニュース源の追加の承認は確認画面だけ)。
+`afx_request` は、戦略の停止・取引方針の追加と削除・ニュース源の追加と有効・無効・設定の反映の依頼を作る。作っただけでは何も
+変わらない。頼まれて作った依頼は、続けて確認画面を開く。利用者は確認画面か Discord で決める (ニュース源の追加と設定の反映の承認は確認画面だけ)。
 ニュース源の追加は、afx が URL を 1 回取得して確かめてから依頼にする。鍵の付いた URL は受けないので、会話に貼らず端末の `afx news add` で足す。課題の追加と取下げ (合わせて 24 時間に 20 件)、配備中の戦略の
 再評価 (3 件) は確認なしで行う。対象は `afx_config` (方針・ニュース源・課題。URL は出ない) と `afx_strategies` で選ぶ。
 
@@ -86,9 +86,9 @@ AFX_ROOT=<root> claude --plugin-dir <repository>/harness
 |---|---|
 | claude の `--plugin-dir` | `claude --help` |
 | claude の plugin manifest | `claude plugin validate` |
-| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、手順書 2 本。後から足した手順書は未確認)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
+| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、当時は手順書 2 本。現在の 4 本のうち後から足した手順書は未確認)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
 | claude の `.mcp.json` の起動、道具の呼び出し | 未確認 (`mcp list` は folder の信用前は起動を確かめない) |
-| claude の `--scope user` の登録と symlink の手順書 | 新しい session で状態を聞き、`afx_health`・`afx_positions` の応答と手順書 2 本の認識を確かめた |
+| claude の `--scope user` の登録と symlink の手順書 | 新しい session で状態を聞き、`afx_health`・`afx_positions` の応答と当時の手順書 2 本の認識を確かめた (現在は 4 本) |
 | 3 つのハーネスの確認画面 (`afx_confirm`) | 隔離した環境で承認・却下・取消しを確かめた。手順書は入れていない |
 | 3 つのハーネスの依頼の画面 | 隔離した環境で確かめた。方針の追加の承認は 3 つとも、戦略の停止の承認は claude、却下は codex、取消しは opencode |
 | 番号を数か `r12` で受ける形への変更後の承認の画面 | 隔離した環境で、却下は claude、承認は codex と opencode で確かめた |

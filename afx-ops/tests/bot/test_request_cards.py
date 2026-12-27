@@ -807,3 +807,34 @@ def test_news_add_same_host_and_unknown_latest():
                                                     "with_body": 0, "latest": None}, unreadable=[]))
     assert card.text.count("example.org") == 1 and "最新" in card.text and "不明" in card.text
     assert not card.approve and card.reject
+
+
+def settings_material(**changes):
+    return material(**{
+        "kind": "settings_apply",
+        "target": {"mode": "changes", "paths": ["runner.trade.model", "risk.pct_per_trade"]},
+        "changes": [], "models": [], "effects": ["restarts_afx"],
+        "written": [{"label": "reason", "text": "理由の文"}], **changes})
+
+
+def test_settings_apply_is_only_approved_in_harness():
+    card = cards.request_card(-7, settings_material())
+    assert not card.approve and card.reject
+    for part in ("設定の反映", "runner.trade.model", "risk.pct", "理由の文", "期限", "ハーネス"):
+        assert part in card.text
+    assert "読め" not in card.text
+
+
+def test_settings_apply_card_stays_within_the_limit():
+    card = cards.request_card(-7, settings_material(
+        written=[{"label": "reason", "text": "理由" * 2000}], choices=[]))
+    assert len(card.text) <= render.BODY_CHARS and not card.reject
+
+
+@pytest.mark.parametrize("outcome", [
+    "applied_protected", "applied_unverified", "file_changed", "target_changed",
+    "improve_wait_timeout", "trade_wait_timeout", "model_check_failed", "exchange_failed",
+    "unit_not_restarting", "stopped_before_apply", "internal_error", "outcome_unknown"])
+def test_settings_apply_terminal(outcome):
+    text = cards.request_terminal(-7, settings_material(state="failed", outcome=outcome))
+    assert "結果: " in text and "runner.trade.model" in text and "読め" not in text
