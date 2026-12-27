@@ -3288,6 +3288,9 @@ class OpsService:
             try:
                 if self._improve_supervisor is None:
                     raise OpsError(ErrorCode.INVALID_STATE)
+                # 始まらないと分かっているものを「受理した」と答えない
+                if self._settings_apply is not None and self._settings_apply.improve_closed:
+                    raise OpsError(ErrorCode.SETTINGS_RESTART)
                 if repeat:
                     job = self._enqueue_repeat(principal, actor, job_id, accepted.audit_id,
                                                duration_sec, max_runs, holder,

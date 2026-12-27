@@ -120,6 +120,10 @@ class SettingsApply:
     def improve_state(self) -> tuple[bool, bool]:
         return self._improve.intake_view()
 
+    @property
+    def improve_closed(self) -> bool:
+        return self._improve.intake_closed
+
     # ---------------------------------------------------------------- 進行
 
     def expect(self, request_id: int) -> None:

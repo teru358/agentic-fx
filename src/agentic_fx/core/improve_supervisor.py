@@ -356,6 +356,11 @@ class ImproveSupervisor:
             return (self._intake_owner is not None and not self._owned_slots
                     and not self._oneshot_running and not self._repeat_running)
 
+    @property
+    def intake_closed(self) -> bool:
+        """受付が閉じているか。答える時の目安で、始めてよいかは gate の lock の中で決める。"""
+        return self._intake_owner is not None
+
     def intake_view(self) -> tuple[bool, bool]:
         """(改善が残っているか, 繰り返しが続いているか)。受付の状態は変えない。"""
         with self._gate:

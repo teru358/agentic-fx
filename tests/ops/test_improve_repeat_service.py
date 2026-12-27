@@ -653,3 +653,28 @@ def test_a_one_shot_refused_by_the_closed_intake_names_the_reason(ops_env, caplo
     sup.submit_manual = lambda **kwargs: 21
     again = wait_job(service, service.improve(OPERATOR, "k1")["job_id"])
     assert again["state"] == "done"
+
+
+@pytest.mark.parametrize("given", [{}, {"max_runs": 2}])
+def test_the_closed_intake_is_answered_at_the_request(ops_env, tmp_path, given):
+    from types import SimpleNamespace
+
+    from agentic_fx.core.improve_supervisor import ImproveSupervisor
+    from agentic_fx.ops.settings_apply import SettingsApply
+
+    real = ImproveSupervisor.__new__(ImproveSupervisor)
+    real._gate, real._intake_owner = threading.Condition(threading.Lock()), None
+    sup = FakeSupervisor()
+    service = _service(ops_env, sup)
+    service.attach_settings(SettingsApply(
+        tmp_path, SimpleNamespace(sha256="x"), improve=real, trade=None, connect=None,
+        clock=ops_env.wall, stop_event=None, parts=None, activity=None), None)
+    assert real.close_intake("settings_apply:1")
+    with pytest.raises(OpsError) as refused:
+        service.improve(OPERATOR, "k1", **given)
+    assert refused.value.code is ErrorCode.SETTINGS_RESTART
+    assert not service.jobs.has_active("improve")
+    assert sup.manual_calls == sup.repeat_calls == []
+    # 開いた後は同じ key で送り直せる
+    assert real.open_intake("settings_apply:1")
+    assert wait_job(service, service.improve(OPERATOR, "k1", **given)["job_id"])["state"] == "done"

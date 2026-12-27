@@ -71,6 +71,7 @@ def add_policy_directive(conn, policy_path: Path, activity: ActivityLog, text: s
 
 
 _LEGACY_IMPROVE_ADD_NOTICE = "improve add は旧名です。backlog add を使ってください。"
+_IMPROVE_INTAKE_CLOSED = "設定の反映で再起動するため、improve を始められません"
 
 
 def add_backlog_idea(conn: sqlite3.Connection, activity: ActivityLog, text: str, now: datetime,
@@ -214,12 +215,17 @@ class Commands:
                 if self.improve_supervisor is None:
                     return "improve backend が未配線です"
                 if self.ops_service is not None:
-                    reply = self.ops_service.improve(ShellCaller.SHELL, uuid.uuid4().hex)
+                    try:
+                        reply = self.ops_service.improve(ShellCaller.SHELL, uuid.uuid4().hex)
+                    except OpsError as e:
+                        if e.code is ErrorCode.SETTINGS_RESTART:
+                            return _IMPROVE_INTAKE_CLOSED
+                        raise
                     return f"improve job {reply['job_id']} を受理しました"
                 try:
                     mission_id = self.improve_supervisor.submit_manual()
                 except ImproveIntakeClosed:
-                    return "設定の反映で再起動するため、improve を始められません"
+                    return _IMPROVE_INTAKE_CLOSED
                 return f"improve mission #{mission_id} を起動しました"
             if cmd in ("backlog", "improve") and args[:1] == ["add"]:
                 notice = _LEGACY_IMPROVE_ADD_NOTICE + "\n" if cmd == "improve" else ""

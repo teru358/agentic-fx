@@ -538,3 +538,22 @@ def test_improve_command_says_why_the_closed_intake_refused(commands):
     cmds.improve_supervisor = _Closed()
 
     assert cmds.dispatch("improve") == "設定の反映で再起動するため、improve を始められません"
+
+
+@pytest.mark.parametrize("code, reply", [
+    ("settings_restart", "設定の反映で再起動するため、improve を始められません"),
+    ("improve_running", None),
+])
+def test_improve_through_the_service_says_why_it_was_refused(commands, code, reply):
+    from agentic_fx.ops.contracts import ErrorCode, OpsError
+
+    cmds, _conn, _root = commands
+
+    class _Refusing:
+        def improve(self, *_args):
+            raise OpsError(ErrorCode(code))
+
+    cmds.improve_supervisor, cmds.ops_service = object(), _Refusing()
+    said = cmds.dispatch("improve")
+    assert "受理しました" not in said
+    assert reply is None or said == reply
