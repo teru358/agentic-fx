@@ -37,11 +37,13 @@ from typing import Callable
 from agentic_fx.core.app_state_health import (
     MISSING, OK as APP_STATE_OK, UNOBSERVED, UNREADABLE, classify_state_failure)
 from agentic_fx.core import improve_repeat as ir
+from agentic_fx.core import improve_choice
 from agentic_fx.core import market_hours
 from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
 from agentic_fx.plugin import base_identity, deploy_ops, history_reasons, switch
+from agentic_fx.setup import checks, settings_change
 from agentic_fx.store import improve_directives, supervise_requests
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import signal_decisions as _sig_dec
@@ -744,7 +746,7 @@ def _in_sample_of(payload: dict) -> object:
 _NOTE_SEPARATOR = " / 今回の補足: "
 _DIRECTIVE_KEYS = {
     "start": (frozenset({"action", "seq", "objective", "deadline_at", "max_runs", "runs"}),
-              frozenset()),
+              frozenset({"backend", "model"})),
     "continue": (frozenset({"action", "seq", "runs"}), frozenset({"note"})),
     "cancel": (frozenset({"action", "seq"}), frozenset()),
 }
@@ -759,6 +761,8 @@ class _DirectiveRequest:
     max_runs: int | None = None
     runs: int | None = None
     note: str | None = None
+    backend: str | None = None
+    model: str | None = None
 
 
 def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
@@ -770,7 +774,17 @@ def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
     required, optional = _DIRECTIVE_KEYS[action]
     if not required <= set(body) <= required | optional:
         raise invalid
+    if ("backend" in body) != ("model" in body):
+        raise invalid
+    if "backend" in body:
+        model = body["model"]
+        if (not isinstance(body["backend"], str) or body["backend"] not in improve_choice.BACKENDS
+                or not checks.is_model_name(model)
+                or settings_change.model_carries_secret(model)):
+            raise invalid
     fields: dict = {"action": action, "seq": body["seq"]}
+    if "backend" in body:
+        fields.update(backend=body["backend"], model=body["model"])
     if type(fields["seq"]) is not int or fields["seq"] < 0:
         raise invalid
     try:
@@ -2385,13 +2399,14 @@ class OpsService:
         _authorize(principal, "supervise_improve_write")
         # 形・範囲・秘密の検査は受理の前。断った本文は監査にも log にも残らない。
         request = _parse_directive_request(body, _aware(self._wall_clock()))
+        choice_reason = None if request.backend is None else self._choice_refusal(request)
         # 監査の本文 (digest) に補足は入れない。有無だけを写す。
         recorded = {k: v for k, v in body.items() if k != "note"}
         if "note" in body:
             recorded["has_note"] = True
 
         def action(deadline: float, _accepted: AcceptedRequest) -> dict:
-            reason, launch = self._apply_directive_request(request)
+            reason, launch = self._apply_directive_request(request, choice_reason)
             if launch is not None:
                 # 記録した指示は、応答用の読取が失敗しても走らせる
                 self._start_directive_job(principal, *launch)
@@ -2404,7 +2419,28 @@ class OpsService:
         return self._mutate(principal, ENDPOINTS["supervise_improve_write"], recorded,
                             "improve_directive", action, key=idempotency_key, deadline=deadline)
 
-    def _apply_directive_request(self, request: "_DirectiveRequest") -> tuple:
+    def _choice_refusal(self, request: "_DirectiveRequest") -> str | None:
+        """選んだ backend とモデルを断る理由。一覧の取得を待つので、列に入る前に呼ぶ。"""
+        settings, view = self._settings, self._settings_view
+        if settings is None or view is None:
+            raise OpsError(ErrorCode.INVALID_STATE)
+        backend, model = request.backend, request.model
+        if checks.model_availability(backend, model, listing=None).reason == "external_model":
+            return "external_model"
+        if backend == "opencode":
+            if not settings.improve.llama_swap_verified:
+                return "opencode_unverified"
+            if not improve_choice.opencode_endpoint_matches(settings):
+                return "opencode_endpoint"
+        if not improve_choice.market_allows(settings, backend, _aware(self._wall_clock()),
+                                            checked=False):
+            return "market_open"
+        if view.model_availability(backend, model).status == "unavailable":
+            return "model_not_found"
+        return None
+
+    def _apply_directive_request(self, request: "_DirectiveRequest",
+                                 choice_reason: str | None = None) -> tuple:
         """照合と記録を 1 つの transaction で行う。戻りは (断る理由, 走らせる job の材料)。"""
         conn = self._conn
         now = _aware(self._wall_clock())
@@ -2419,6 +2455,11 @@ class OpsService:
                     return "active_directive_exists", None
             elif not active:
                 return ("no_active_directive" if latest is None else "directive_ended"), None
+            if choice_reason is not None:
+                return choice_reason, None
+            if (request.action == "continue"
+                    and latest["check_failures"] >= improve_directives.CHECK_FAILURE_LIMIT):
+                return "check_limit", None
             if request.action == "cancel":
                 improve_directives.cancel(conn, latest["id"], now)
                 if self._directive_job is not None:
@@ -2434,7 +2475,8 @@ class OpsService:
             if request.action == "start":
                 directive_id = improve_directives.create(
                     conn, objective=request.objective, deadline_at=request.deadline_at,
-                    max_runs=request.max_runs, now=now)
+                    max_runs=request.max_runs, now=now, backend=request.backend,
+                    model=request.model)
                 objective, remaining = request.objective, request.max_runs
             else:
                 directive_id, objective = latest["id"], latest["objective"]

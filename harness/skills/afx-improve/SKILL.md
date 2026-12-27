@@ -29,6 +29,15 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 
 目的・期限・回数は後から変えられない。変えるには中止して作り直す。
 
+### backend とモデル
+
+毎回は聞かない。省けば設定の値で走る。利用者が言ったときだけ `afx_config` の一覧で名前を確かめ、`backend` (`codex`・`claude`・`opencode`) と `model` を両方渡す。名前が曖昧なら候補を示して聞く。claude のモデルには一覧が無い。
+
+- 選んだ値は指示に固定される。変えるには中止して作り直す。
+- claude は、利用者の Claude Code と同じ枠を使う。始める前に伝える。
+- opencode は、取引判断もローカルのモデルなら閉場中しか走らない。始める前に伝える。
+- 枠切れや失敗でも、自分から別の backend に替えない。
+
 ## 始め方と続け方
 
 - 開始: `action=start`、`seq`、`objective`、`deadline_at`、`max_runs` (指示の回数)、`runs` (今走らせる回数)。最初の `runs` は 1〜2 にして、結果を見てから増やすのを基本にする。利用者が「任せる」「まとめて回して」と言えば多くしてよい。
@@ -53,6 +62,16 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 
 - `running` と `requested_runs`。走行中なら、結果はまだ出揃っていない。
 - `last_stop_reason`。頼んだ分が止まった理由。回が増えていないときに見る。`clock_rewound` (時計が記録より前)・`gate_error` (記録に失敗) は送り直さず、利用者に伝える。`daily_limit` は時間を置く。
+- `last_stop_reason` のうち、選んだモデルの確認で止まったもの。改善の回数は減っていない。再起動の後は `directive.check_failure` で読む。
+
+  | 語 | 意味と次の一手 |
+  |---|---|
+  | `backend_unavailable` | CLI・認証・文脈長のどれかを確かめられない。利用者に直してもらってから続ける |
+  | `model_check_failed` | 選んだモデルが試験を通らない。続けるのは 1 度だけ。また落ちたら、中止して選び直すかを利用者に聞く |
+  | `sandbox_unavailable` | 隔離が使えない。週次の改善も止まっていて、直すには再起動が要ることがある。続けずに利用者に伝える |
+  | `market_open` | 市場が開くので opencode を始めなかった。次の閉場中に続ける |
+
+  確認に 3 回落ちた指示 (`check_failures`) は続けられない。
 - `directive`: `state`・`end_reason`・`remaining_runs`・`consecutive_failures`・`deadline_at`。
 - `runs` (新しい順): `state` (`reserved`・`running`・`completed`・`failed`・`interrupted`)、`failure` (固定語)、`candidates` (名前・種類・段・合否)。
 - `untrusted_text.handover`: 回ごとの申し送り。次に何を試したかの参考にする。

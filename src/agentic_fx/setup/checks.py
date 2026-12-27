@@ -636,6 +636,10 @@ class ModelAvailability:
 _CATALOGUES = {"local": "llama_swap", "opencode": "llama_swap", "codex": "codex_models"}
 
 
+def is_model_name(value: object) -> bool:
+    return isinstance(value, str) and _MODEL_ID_RE.fullmatch(value) is not None
+
+
 def _is_external_model(backend: str, model: str) -> bool:
     # opencode の外部モデルは内容が外へ送られる
     return backend == "opencode" and model.startswith("opencode/")
