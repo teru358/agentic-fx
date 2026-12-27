@@ -43,6 +43,7 @@ from agentic_fx.core.app_state_health import UNREADABLE, AppStateHealth
 from agentic_fx.core import mission_ceiling, model_trial, unit_admission
 from agentic_fx.core import time_cutover
 from agentic_fx.core import transitions
+from agentic_fx.core.display_time import convert_or_raw
 from agentic_fx.core.contracts import Clock, SystemClock
 from agentic_fx.core.econ_slice_worker import CapacityMeasurer, EconSliceWorker
 from agentic_fx.core.econ_window import WindowSettings, currencies_by_pair
@@ -50,6 +51,7 @@ from agentic_fx.analytics.econ_reaction_pass import ReactionCursor
 from agentic_fx.analytics.econ_reaction_pass import run_pass as run_econ_reaction_pass
 from agentic_fx.core.executor import Executor
 from agentic_fx.core.clock_sync import ClockSyncMonitor
+from agentic_fx.core.close_only import any_may_hold
 from agentic_fx.core.close_only import resolve as resolve_close_only
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.notifier import Notifier
@@ -78,7 +80,8 @@ from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider, validate_instrument_specs
 from agentic_fx.logging_setup import setup_technical_logging
 from agentic_fx.ops import (
-    bot_health, change_requests, paper_dd_view, settings_apply, state_error_view)
+    bot_health, change_requests, paper_dd_view, settings_apply, settings_requests,
+    state_error_view)
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
@@ -106,7 +109,7 @@ from agentic_fx.signal_admission import (
     WaitBudgetEvaluator,
     FRESHNESS_ABANDON_REASONS, TERMINAL_FRESHNESS_ABANDONED, signal_due,
 )
-from agentic_fx.setup import time_limit
+from agentic_fx.setup import last_good, time_limit
 from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend,
                                      check_llama_swap, cli_candidate, is_executable_file)
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
@@ -683,6 +686,7 @@ def run_init(root: Path, *, config_file: Path | None = None) -> int:
             "commit", datetime.now(timezone.utc).isoformat(),
             hashlib.sha256(source_text.encode("utf-8")).hexdigest()))
         if not target.exists():
+            last_good.discard_if_account_differs(root, settings)
             atomic_write_settings(target, source_text)
             print(f"作成: {target} (必要に応じて編集してください)")
 
@@ -804,6 +808,8 @@ class App:
     root: Path | None = None
     # 設定の反映の進行役 (daemon の起動だけが付ける)
     settings_apply: object | None = None
+    # 正常に動いた設定を控える役 (設定 file で起動した daemon だけが付ける)
+    good_settings: object | None = None
     conn_signal: object | None = None
     # 待機上限の実測 warning の評価器が使う接続と、signal 起動に関わる観測の束
     conn_admission: object | None = None
@@ -1419,7 +1425,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
               bars_fn=None, embedding_fn=None,
               provider: PriceProvider | None = None,
               stop_event: threading.Event | None = None,
-              core_lock_factory=threading.RLock) -> App:
+              core_lock_factory=threading.RLock,
+              settings_differ: Callable[[], bool] | None = None) -> App:
     """全部品を配線して `App` を返す。
 
     quote_fn / spec_fn / bars_fn / embedding_fn は E2E テストの注入点 (None なら
@@ -1448,6 +1455,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     registry のツール挙動を注入制御する場合、`provider=` パラメータで
     カスタム PriceProvider を渡すこと (本 E2E テスト `tests/test_e2e_phase1.py`
     参照)。
+
+    `settings_differ` は控えの設定で起動したときだけ渡す。真を返す間は建玉の保護だけを行う。
     """
     root = Path(root).resolve()
     _raise_if_start_marker_present(root)
@@ -1470,7 +1479,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                        f"状態ファイルの観測: {old} -> {new}"
                        + (f" ({detail})" if detail else ""))
 
-    app_state_health = AppStateHealth(state, note=_note_app_state)
+    app_state_health = AppStateHealth(state, note=_note_app_state,
+                                      settings_differ=settings_differ)
     # 状態ファイルを読めている間だけデータ状態に従う。scheduler と executor へ同じ
     # 関数を渡し、判断起動・指値約定・新規発注・signal の消費が一度に止まる。
     # `outage` は後で構築されるので、呼び出し時に引く。
@@ -3157,10 +3167,40 @@ def _attach_settings(app: App, root: Path, running: RunningSettings,
     return view
 
 
+class _GoodSettings:
+    """設定 file の設定で正常に 1 周を終えたら、その全文を控える。控えたら見ない。"""
+
+    def __init__(self, root: Path, running: RunningSettings) -> None:
+        self._root, self._text = root, running.text
+        self.done = False
+
+    def consider(self, app: App) -> None:
+        """誤りなく終わった周の直後に、scheduler の thread が呼ぶ。"""
+        try:
+            if app.scheduler.snapshot_in_tick is True and self._healthy(app):
+                self.done = last_good.note_good(self._root, self._text, app.clock.now())
+        except Exception as exc:  # noqa: BLE001 — 控えの都合で取引を止めない
+            _log.warning("last good settings were not considered: %s", type(exc).__name__)
+
+    @staticmethod
+    def _healthy(app: App) -> bool:
+        with app.core_lock:
+            if app.scheduler.state_fn() != "ready":
+                return False
+            # 稼働中に届いた気配で spread が分かれば、保護を確かめられる
+            unknown = {pair for pair in app.protection_unverified
+                       if app.executor.last_spread_fn(pair) is None}
+            return not unknown or not any_may_hold(app.conn_core, unknown)
+
+
 def _tick_noting_first(app: App) -> None:
-    """1 周を回す。起動後の最初の周だけ、保護が働いたかを設定の反映に渡す。"""
+    """1 周を回す。起動後の最初の周は、保護が働いたかを設定の反映に渡す。
+
+    設定を控えるまでは、誤りなく終わった周のたびに、控えてよいかも見る。"""
     apply = getattr(app, "settings_apply", None)
-    if apply is None or apply.cycle_noted:
+    good = getattr(app, "good_settings", None)
+    first = apply is not None and not apply.cycle_noted
+    if not first and (good is None or good.done):
         _scheduler_tick_once(app)
         return
     finished = False
@@ -3169,10 +3209,13 @@ def _tick_noting_first(app: App) -> None:
             _scheduler_tick_once(app)
             finished = True
         finally:
-            apply.note_cycle(
-                ok=(finished and not app.protection_unverified
-                    and not events & settings_apply.PROTECTION_FAULTS),
-                marked=app.scheduler.snapshot_recorded)
+            if first:
+                apply.note_cycle(
+                    ok=(finished and not app.protection_unverified
+                        and not events & settings_apply.PROTECTION_FAULTS),
+                    marked=app.scheduler.snapshot_recorded)
+    if good is not None and not good.done and not events & settings_apply.PROTECTION_FAULTS:
+        good.consider(app)
 
 
 def _start_model_check(view: SettingsView | None) -> None:
@@ -3453,6 +3496,31 @@ def _notify_resumed(app: App, suppressed: int) -> None:
         _log.warning("resume notice failed")
 
 
+def _notify_fallback(app: App, root: Path, running: RunningSettings) -> None:
+    """控えの設定で起動したことを知らせる。設定の値は出さない。"""
+    fallback = running.fallback
+    try:
+        when = convert_or_raw(fallback.recorded_at, app.settings.display_timezone,
+                              utc_fallback=True)
+        if _settings_file_differs(root, running):
+            what = f"最後に動いた設定 ({when}) で保護だけを続けています。新しい取引は止めています"
+            ask = "file を直して「反映して」と頼んでください"
+        else:
+            what = f"最後に動いた設定 ({when}) で起動しました"
+            ask = "file は動いている設定と同じ内容に戻っているので、取引も続けます"
+        text = (f"設定 file で起動できず、{what}。"
+                f"理由: {last_good.reason_text(fallback.reasons)}。{ask}")
+        app.activity.write(Category.SYSTEM, "settings_fallback_started", text)
+        app.notifier.send(f"[agentic-fx] {text}")
+    except Exception as exc:  # noqa: BLE001 — 知らせの失敗で保護を止めない
+        _log.warning("settings fallback notice failed: %s", type(exc).__name__)
+
+
+def _settings_file_differs(root: Path, running: RunningSettings) -> bool:
+    path = settings_requests.settings_path(root)
+    return settings_requests.file_sha256(path) != running.sha256
+
+
 def run_service(root: Path, *, daemon: bool = False,
                _stop_event: threading.Event | None = None) -> int:
     """`_stop_event` はテスト用のシーム (fix round 1 F4)。省略時は内部で
@@ -3473,41 +3541,39 @@ def run_service(root: Path, *, daemon: bool = False,
     # 設定の検証は環境を変えないので、.env はここ (daemon 起動の top-level) で
     # 明示的に読む。build_app 以降の env 参照より前に置く。
     load_env_file(root / ".env")
-    settings_path = root / "config" / "settings.yaml"
-    try:
-        # 改行を変えずに読む (反映の照合は file の bytes の hash で行う)
-        settings_text = settings_path.read_bytes().decode("utf-8")
-    except (OSError, UnicodeError) as exc:
-        print(f"afx: settings_invalid: {exc}", file=sys.stderr)
+    start = last_good.choose(root)
+    if start.running is None:
+        print(start.error, file=sys.stderr)
         return 78
-    from agentic_fx.setup.settings_migrate import classify_schema_version
-    version_state, version_error = classify_schema_version(settings_text)
-    if version_state == "old":
-        print("afx: settings_schema_old: settings を afx init で移行してください", file=sys.stderr)
-        return 78
-    if version_state == "new":
-        print("afx: settings_schema_new: afx を更新してください", file=sys.stderr)
-        return 78
-    if version_state == "unreadable":
-        print(f"afx: settings_invalid: {version_error}", file=sys.stderr)
-        return 78
-    try:
-        settings = load_settings_text(settings_text)
-    except Exception as exc:
-        print(f"afx: settings_invalid: {exc}", file=sys.stderr)
-        return 78
-    try:
-        _check_settings_only(settings)
-    except PreflightFailure as exc:
-        # 技術ログを用意する前に落ちる値があるので、先に見る
-        print(f"afx: {exc.code}: {exc}", file=sys.stderr)
-        return 78
+    running = start.running
+    settings = running.settings
+    if running.fallback is not None:
+        # 使えなかった file の誤りの文は値を含みうるので、ここでは語だけを出す
+        print("afx: settings_fallback: 設定 file で起動できないため、最後に動いた設定で起動します: "
+              + last_good.reason_text(running.fallback.reasons), file=sys.stderr)
     setup_technical_logging(root / "logs", settings.logging.level,
                             daemon=daemon)
     warn_surplus_pair_rules(settings)
     stop_event = _stop_event if _stop_event is not None else threading.Event()
+    protecting = threading.Event()
     try:
-        app = build_app(root, settings=settings, stop_event=stop_event)
+        return _serve(root, running, daemon=daemon, stop_event=stop_event,
+                      protecting=protecting)
+    except Exception as exc:
+        if not protecting.is_set():
+            last_good.note_failed_start(root, running, exc, unit_admission.check_restart)
+        raise
+
+
+def _serve(root: Path, running: RunningSettings, *, daemon: bool,
+           stop_event: threading.Event, protecting: threading.Event) -> int:
+    """組み立てから停止まで。`protecting` は、保護の thread を起こし終えたら立てる。"""
+    settings = running.settings
+    # 控えで起動したときだけ渡す
+    hold = ({} if running.fallback is None else
+            {"settings_differ": functools.partial(_settings_file_differs, root, running)})
+    try:
+        app = build_app(root, settings=settings, stop_event=stop_event, **hold)
     except EnrollInProgress:
         # systemd が RestartPreventExitStatus で再起動しないよう、専用の終了コードで返す。
         print(f"afx: {ENROLL_IN_PROGRESS}", file=sys.stderr)
@@ -3517,6 +3583,7 @@ def run_service(root: Path, *, daemon: bool = False,
         return EXIT_SETUP_IN_PROGRESS
     except PreflightFailure as exc:
         print(f"afx: {exc.code}: {exc}", file=sys.stderr)
+        last_good.note_failed_start(root, running, exc, unit_admission.check_restart)
         # marker 欠落は手で直すまで直らないので、専用の終了コードで再起動を止める。
         return time_cutover.EXIT_MARKER_MISSING if exc.code == time_cutover.MARKER_MISSING else 1
 
@@ -3535,8 +3602,12 @@ def run_service(root: Path, *, daemon: bool = False,
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    settings_view = _attach_settings(
-        app, root, RunningSettings(settings_text, settings), restart, stop_event)
+    if running.fallback is not None:
+        # 前の反映の結果を決める前に残す。決めた後に止まっても、次の起動が同じ結果にできる
+        last_good.note_fallback(root, running.fallback)
+    settings_view = _attach_settings(app, root, running, restart, stop_event)
+    if running.fallback is None:
+        app.good_settings = _GoodSettings(root, running)
 
     warning = Policy(directives_path(root)).size_warning()
     if warning:
@@ -3637,7 +3708,10 @@ def run_service(root: Path, *, daemon: bool = False,
     wd = threading.Thread(target=watchdog_thread, daemon=True, name="watchdog")
     th.start()
     wd.start()
+    protecting.set()
     # 送信は最大 10 秒待つので、資金保護を起こした後に出す
+    if running.fallback is not None:
+        _notify_fallback(app, root, running)
     if resumed is not None:
         _notify_resumed(app, resumed)
     # 資金保護の scheduler と watchdog の後に起こす (worker の起動時補完は資金保護を

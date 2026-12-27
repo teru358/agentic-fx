@@ -426,11 +426,17 @@ def _raw_socket_path(path: Path) -> str:
     """全体としては読めない設定から、接続先だけを拾う。拾えなければ既定。
 
     つなぐ相手は接続のときに照合するので、ここでは確かめない。"""
+    try:
+        return _socket_in(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return DEFAULT_SOCKET
+
+
+def _socket_in(text: str) -> str:
     import yaml
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        found = raw["api"]["socket_path"]
-    except (OSError, ValueError, yaml.YAMLError, RecursionError, LookupError, TypeError):
+        found = yaml.safe_load(text)["api"]["socket_path"]
+    except (ValueError, yaml.YAMLError, RecursionError, LookupError, TypeError):
         return DEFAULT_SOCKET
     return found if isinstance(found, str) and found and "\0" not in found else DEFAULT_SOCKET
 
@@ -456,16 +462,28 @@ class ApiClient:
     def _configured_socket(self) -> Path:
         path = self.root / "config" / "settings.yaml"
         if not path.exists():
-            return self.root / DEFAULT_SOCKET
+            return self._recorded_socket() or self.root / DEFAULT_SOCKET
         from agentic_fx.config import ConfigError, load_settings
         try:
-            return self.root / load_settings(path).api.socket_path
+            found = self.root / load_settings(path).api.socket_path
+            return found if os.path.lexists(found) else self._recorded_socket() or found
         except ConfigError:
             # 動いている daemon は前の設定のままなので、file が壊れていてもつながる
             found = self.root / _raw_socket_path(path)
             if os.path.lexists(found):
                 return found
+            recorded = self._recorded_socket()
+            if recorded is not None:
+                return recorded
             raise ClientError(RC_UNREACHABLE, MESSAGES["config"].format(path=path)) from None
+
+    def _recorded_socket(self) -> Path | None:
+        """最後に動いた設定の接続先。daemon がその設定で起動していれば、ここに接続口がある。"""
+        from agentic_fx.setup import last_good
+
+        record = last_good.read_record(self.root)
+        found = None if record is None else self.root / _socket_in(record.text)
+        return found if found is not None and os.path.lexists(found) else None
 
     def _read_token(self) -> str:
         if self._token is None:

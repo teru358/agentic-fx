@@ -57,7 +57,7 @@ from agentic_fx.ops_setup.setup_lease import (
     SetupLease, SetupLeaseBusy, SetupLeaseUnsafe, acquire_setup_lease,
 )
 from agentic_fx.policy import directives_path
-from agentic_fx.setup import checks, post_start, unit as unit_module
+from agentic_fx.setup import checks, last_good, post_start, unit as unit_module
 from agentic_fx.setup.checks import CheckResult
 from agentic_fx.setup.indicators import (
     deployed_names, indicators_record_values, run_indicator_stage,
@@ -2165,6 +2165,7 @@ def _commit(sess: _Session, st: _Start, a: Answers, plan: _Plan) -> None:
                           and current is not None and prior.settings_sha256 == _sha256(current))
             if current is not None and not continuing:
                 _write_backup(settings_path, now, current)
+            last_good.discard_if_account_differs(root, plan.new_settings)
             atomic_write_settings(settings_path, plan.new_text)
         sess.written.append("settings.yaml")
         sess.hook("after_settings_replace")

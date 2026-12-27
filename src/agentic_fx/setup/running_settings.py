@@ -9,12 +9,15 @@ import hashlib
 from dataclasses import dataclass, field
 
 from agentic_fx.config import Settings
+from agentic_fx.setup.last_good import Fallback
 
 
 @dataclass(frozen=True)
 class RunningSettings:
     text: str = field(repr=False)
     settings: Settings = field(repr=False)
+    #: 設定 file でなく、最後に正常に動いた控えで起動したときだけ入る
+    fallback: Fallback | None = None
 
     @property
     def sha256(self) -> str:

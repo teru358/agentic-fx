@@ -23,6 +23,8 @@ MESSAGE = ("[agentic-fx] afx が失敗として停止しました (手で止め�
 _TIMEOUT_SEC = 10.0
 _ATTEMPTS = 3
 _RETRY_WAIT_SEC = 5.0
+#: agentic_fx.setup.last_good が書く控え
+_RECORD = Path("data") / "last-good-settings.json"
 # YAML が壊れているときに `discord:` の節の `enabled: true` だけを拾う
 _ENABLED_LINE = re.compile(
     r"^discord:[ \t]*(?:#.*)?\n(?:(?:[ \t]+.*|[ \t]*(?:#.*)?)\n)*?[ \t]+enabled:[ \t]*true\b",
@@ -34,11 +36,23 @@ def _say(word: str) -> None:
 
 
 def discord_enabled(root: Path) -> bool | None:
-    """`discord.enabled`。設定を読めなければ None。"""
+    """`discord.enabled`。設定 file から読めなければ最後に動いた設定の控えを見る。無ければ None。"""
     try:
         text = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
     except (OSError, UnicodeError):
+        found = None
+    else:
+        found = _enabled_in(text)
+    if found is not None:
+        return found
+    try:
+        text = json.loads((root / _RECORD).read_text(encoding="utf-8"))["text"]
+        return _enabled_in(text)
+    except Exception:  # noqa: BLE001 — 控えが無い・読めない
         return None
+
+
+def _enabled_in(text: str) -> bool | None:
     try:
         import yaml
         # 節や欄が無ければ、本体の設定と同じ既定の無効
