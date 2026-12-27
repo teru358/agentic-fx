@@ -219,6 +219,34 @@ def test_running_decided_elsewhere_is_readable(monkeypatch):
     assert "反映の途中" in message and "結果の語" not in message
 
 
+@pytest.mark.parametrize("kind,expected", [
+    ("settings_apply", mcp_requests.ACCEPTED_APPLY),
+    ("strategy_stop", mcp_requests.STILL_RUNNING)])
+def test_restart_is_announced_only_for_settings(kind, expected):
+    data = detail() if kind == "settings_apply" else _stop()
+
+    class Channel:
+        elicits, wide = True, True
+
+        def interrupted(self):
+            return False
+
+        def ask(self, message, schema, deadline):
+            key = next(iter(schema["properties"]))
+            answer = mcp_requests.APPROVE_REQUEST if key == "decision" else "続ける"
+            return "answer", {"action": "accept", "content": {key: answer}}
+
+    out = mcp_requests.confirm(12, read=lambda: data, channel=Channel(),
+                               decide=lambda *a: (True, mcp_requests.ACCEPTED_APPLY))
+    assert out["message"] == expected
+
+
+def test_next_improve_time_uses_display_timezone():
+    q = question(detail(display_timezone="Asia/Tokyo",
+                        effects=[*EFFECTS, "next_improve_at=2026-12-27T10:30:00+00:00"]), True)
+    assert "次に改善が始まる時刻 2026-12-27 19:30:00 +09:00" in text_of(q)
+
+
 OUTCOMES = ["applied_protected", "applied_unverified", "file_changed", "target_changed",
             "improve_wait_timeout", "trade_wait_timeout", "model_check_failed", "exchange_failed",
             "unit_not_restarting", "stopped_before_apply", "internal_error", "outcome_unknown"]

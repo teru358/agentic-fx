@@ -56,6 +56,8 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 | `plugin_deploy_needs_attention`・`plugin_deploy_state_unreadable` | 配備の後始末が残っている。利用者に `afx ctl status` の確認を依頼する |
 | `bot_not_healthy` | 通知と承認カードが届かないことがある。利用者に知らせる |
 | `guard_notice_pending` | 保護の通知がまだ出ていない。kill switch の欄を示す |
+| `settings_not_applied` | 設定 file が稼働中の設定と違う (直接編集が未反映)。利用者に知らせ、反映を頼まれたら手順書 afx-request に従う |
+| `model_unavailable` | 選んだモデル (`role`・`backend`・`model`) が使えない。利用者に知らせ、`afx_config` の一覧から選び直すか尋ねる |
 
 `anomalies.items` は `event` の名前・件数・最初と最後の時刻だけである。`anomalies.unclassified.count` は、この版が分類を知らない event の件数で、中身は分からない。原因を推測で書かない。詳しく要るときは利用者に `afx ctl activity` を依頼する。
 

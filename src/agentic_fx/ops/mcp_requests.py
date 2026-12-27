@@ -110,6 +110,7 @@ NO_SCREEN_APPROVAL = ("このハーネスは確認画面に対応していませ
                       "利用者に伝えてください。" + NOT_SENT)
 ACCEPTED_APPLY = ("受け付けた。改善が終わるのを待ってから再起動する。"
                   "結果は `afx_health` か `afx_request` の一覧で見る")
+STILL_RUNNING = "実行中です。結果は `afx_request` の一覧で確かめてください"
 
 _SETTINGS_EFFECTS = {
     "restarts_afx": "承認すると afx を再起動する",
@@ -584,7 +585,7 @@ def send_decision(api: client.ApiClient, number: int, decision: str,
         before = outcome_text(job.get("state"), result) if isinstance(result, dict) else None
         tail = "" if before is None else f"。その結果: {before}"
         return True, f"先に別の経路で決まっていて、今回の答えは使っていません{tail}"
-    # 設定の反映は、結果が出る前に「実行中」で返る (ほかの依頼は実行中では返らない)
+    # 設定の反映は、結果が出る前に「実行中」で返る
     if (decision == "approve" and isinstance(result, dict) and result.get("status") == "running"
             and result.get("outcome") is None):
         return True, ACCEPTED_APPLY
@@ -637,6 +638,8 @@ def confirm(number: int, *, read: Callable[[], dict],
 
     sent, message = decide(number, "approve" if decision == APPROVE_REQUEST else "reject",
                            digest)
+    if message == ACCEPTED_APPLY and detail.get("kind") != "settings_apply":
+        message = STILL_RUNNING
     if sent is not None:
         return out(message if sent else f"{message}。{NOT_SENT}", sent)
     try:

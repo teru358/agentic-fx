@@ -440,7 +440,9 @@ def _setting_name(value: object) -> object:
     """項目名・backend・モデル名などは名前の形ならそのまま出す。違えば伏せ字に通す。"""
     if isinstance(value, list):
         return [_setting_name(v) for v in value]
-    if not isinstance(value, str) or mcp_requests.is_settings_name(value):
+    if not isinstance(value, str):
+        return clean(value)
+    if mcp_requests.is_settings_name(value):
         return value
     return redactor.redact_strict(value)
 
@@ -453,7 +455,9 @@ def _fixed_text(value: object) -> object:
         return [_fixed_text(v) for v in value]
     if not isinstance(value, str):
         return value
-    return redactor.REDACTED if mcp_requests.has_key(value) else approval_facts.display_text(value, 500)
+    if mcp_requests.has_key(value):
+        return redactor.REDACTED
+    return approval_facts.display_text(value, 500)
 
 
 def settings_view(settings: object) -> object:
