@@ -199,6 +199,16 @@ def test_a_directive_without_a_choice_and_a_single_run_are_not_checked(tmp_path,
     assert world.canaries == world.selftests == []
 
 
+def test_the_weekly_run_keeps_the_settings_while_a_choice_exists(world):
+    from agentic_fx.store import improve_waves
+
+    from ._improve_repeat_helpers import PERIOD
+    world.write(lambda c: improve_waves.create_wave_and_slots(
+        c, period_key=PERIOD, now=NOW, expected=1, commit=False))
+    world.sup._launch_slot(PERIOD, 0)
+    assert world.loop.selections == [None] and world.selftests == []
+
+
 @pytest.mark.parametrize("break_it, reason", [
     (lambda w: setattr(w, "selftest", lambda ctx: admission.ProbeOutcome(False)),
      "model_check_failed"),
