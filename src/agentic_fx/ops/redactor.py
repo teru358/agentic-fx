@@ -36,6 +36,8 @@ import unicodedata
 import urllib.parse
 from collections import Counter
 
+from agentic_fx._safe_error import safe_text
+
 from .change_limits import (ACCOUNT_MIN_DIGITS, HOST_TLDS, MAX_REDACT_VALUE_BYTES, PLUGIN_FILES,
                             REDACTED, TOKEN_MIN_ENTROPY, TOKEN_MIN_ENTROPY_NO_DIGIT,
                             TOKEN_MIN_LENGTH)
@@ -310,6 +312,12 @@ def redact(text: str, spans=None, *, entropy: bool = True, embedded: bool = Fals
         if scanned is None or scanned != "".join(part for part, _ in segments):
             return REDACTED
     return REDACTED if _has_percent(segments) else out
+
+
+def has_secret(text: str) -> bool:
+    """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
+    # 印の数では比べない (値の全体が伏せられると減る)。元から印のある文も断る
+    return safe_text(text) != text or REDACTED in redact_strict(text)
 
 
 _ODD_LINE_CHARS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")

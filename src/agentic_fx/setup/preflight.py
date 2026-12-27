@@ -208,8 +208,10 @@ def _shell_secret_note(settings) -> list[str]:
     return []
 
 
-def run_check(root: Path, *, unit_env: bool = False) -> CheckReport:
+def run_check(root: Path, *, unit_env: bool = False, settings_text: str | None = None) -> CheckReport:
     """設定と実行環境だけで決まる起動前検査を、書き込みなしで実行する。
+
+    `settings_text` を渡すと、file の代わりにその全文 (反映前の候補) を検査する。
 
     サービスの初期 env の検査 (秘密らしい変数名) は、unit の環境で呼ばれたとき
     (`unit_env`) だけ fatal に数える。手動実行では自分のシェルの env を見て注意を出す。"""
@@ -217,7 +219,9 @@ def run_check(root: Path, *, unit_env: bool = False) -> CheckReport:
 
     root = Path(root)
     try:
-        text = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
+        text = settings_text
+        if text is None:
+            text = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
         from agentic_fx.setup.settings_migrate import classify_schema_version
         version_state, version_error = classify_schema_version(text)
         if version_state == "old":

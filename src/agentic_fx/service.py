@@ -73,7 +73,7 @@ from agentic_fx.datafeed.econ_fetch import fetch_calendar
 from agentic_fx.datafeed.econ_calendar import EconCalendar
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
-from agentic_fx.datafeed.price_provider import PriceProvider
+from agentic_fx.datafeed.price_provider import PriceProvider, validate_instrument_specs
 from agentic_fx.logging_setup import setup_technical_logging
 from agentic_fx.ops import bot_health, change_requests, paper_dd_view, state_error_view
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
@@ -901,6 +901,29 @@ def _validate_cache_retention(settings) -> None:
                     f"{interval!r} を外してください")
 
 
+# sqlite に渡せる整数の上限
+_SQLITE_MAX_INT = 2**63 - 1
+
+
+def _check_settings_only(settings) -> None:
+    """型の検証を通っても、値だけで起動が落ちる項目。起動はこれを部品を作る前にも呼ぶ。"""
+    try:
+        validate_instrument_specs(settings.pairs)
+    except DataUnhealthy as e:
+        raise PreflightFailure("settings_invalid", f"pairs: {e}") from e
+    if settings.logging.level.upper() not in logging.getLevelNamesMapping():
+        raise PreflightFailure(
+            "settings_invalid", f"logging.level: unknown level {settings.logging.level!r}")
+    try:
+        timedelta(seconds=settings.datafeed.closed_bar_grace_sec)
+    except OverflowError as e:
+        raise PreflightFailure(
+            "settings_invalid", "datafeed.closed_bar_grace_sec: 値が大きすぎます") from e
+    for name in ("signal_lease_min", "signal_requeue_max"):
+        if getattr(settings.plugin, name) > _SQLITE_MAX_INT:
+            raise PreflightFailure("settings_invalid", f"plugin.{name}: 値が大きすぎます")
+
+
 def _validate_startup(settings) -> None:
     """起動時ガード (上書き 4): pairs 非空 + 実使用 schema の構文検証。
 
@@ -910,6 +933,7 @@ def _validate_startup(settings) -> None:
     if not settings.pairs:
         raise PreflightFailure(
             "pairs_empty", "settings.pairs が空です (pairs に通貨ペアを 1 つ以上指定してください)")
+    _check_settings_only(settings)
     schemas = (trade_intent_schema(settings.pairs), ANSWER_SCHEMA,
               reflection_cycle._SCHEMA)
     for schema in schemas:
@@ -1403,6 +1427,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     """
     root = Path(root).resolve()
     _raise_if_start_marker_present(root)
+    _check_settings_only(settings)
     supplied_provider = provider is not None
     # 注入された quote_fn / provider は期限の検査を受ける口を持たない
     supplied_quote_source = supplied_provider or quote_fn is not None
@@ -3330,6 +3355,12 @@ def run_service(root: Path, *, daemon: bool = False,
         settings = load_settings_text(settings_text)
     except Exception as exc:
         print(f"afx: settings_invalid: {exc}", file=sys.stderr)
+        return 78
+    try:
+        _check_settings_only(settings)
+    except PreflightFailure as exc:
+        # 技術ログを用意する前に落ちる値があるので、先に見る
+        print(f"afx: {exc.code}: {exc}", file=sys.stderr)
         return 78
     setup_technical_logging(root / "logs", settings.logging.level,
                             daemon=daemon)

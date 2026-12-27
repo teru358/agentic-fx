@@ -244,6 +244,7 @@ class WizardDeps:
 
     fetch: Callable[..., Any] = httpx.get
     run: Callable[..., Any] = subprocess.run
+    popen: Callable[..., Any] = subprocess.Popen
     which: Callable[[str], str | None] = shutil.which
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ)
     now: Callable[[], datetime] = _utc_now
@@ -1355,7 +1356,7 @@ def _codex_model(sess: _Session, a: Answers, configured_bin: str, cli_ok: bool) 
         bin_value = a.codex_bin or configured_bin
         listing = checks.list_codex_models(
             bin_path=checks.cli_candidate(bin_value, which=deps.which) or bin_value,
-            run=deps.run, now=deps.now)
+            popen=deps.popen, now=deps.now)
         ids = list(listing.params.get("models", ())) if listing.result == "ok" else []
         listed = listing.result == "ok"
         if not listed:

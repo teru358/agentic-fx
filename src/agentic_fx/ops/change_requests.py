@@ -18,7 +18,6 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from agentic_fx._safe_error import safe_text
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, EntryType
 from agentic_fx.datafeed import news_url
 from agentic_fx.plugin import deploy_disable, deploy_ops, loader, switch
@@ -30,6 +29,7 @@ from agentic_fx.store import supervise_requests as store
 from . import redactor
 from .contracts import ErrorCode, OpsError, Principal
 from .events import request_state_announced
+from .redactor import has_secret
 
 _log = logging.getLogger(__name__)
 
@@ -101,12 +101,6 @@ def sha(text: str) -> str:
 def one_line(text: str) -> str:
     """改行で見出しや警告に似せられないように 1 行にする。"""
     return " ".join(redactor.strip_controls(text).split())
-
-
-def has_secret(text: str) -> bool:
-    """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
-    # 印の数では比べない (値の全体が伏せられると減る)。元から印のある文も断る
-    return safe_text(text) != text or redactor.REDACTED in redactor.redact_strict(text)
 
 
 def body_has_secret(text: str) -> bool:

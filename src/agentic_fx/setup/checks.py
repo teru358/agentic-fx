@@ -5,8 +5,10 @@ import importlib.util
 import json
 import os
 import re
+import selectors
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -61,6 +63,7 @@ _MAX_SYMBOL_BYTES = 32
 _PARAM_OWNER = {
     "model_count": ("llama_swap",),
     "models": ("llama_swap", "codex_models", "opencode_models"),
+    "truncated": ("llama_swap", "codex_models"),
     "server_time": ("bridge",),
     "symbols": ("bridge_symbols",),
     "backend": ("cli_backend",),
@@ -106,6 +109,10 @@ class CheckResult:
             if key == "model_count":
                 if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                     raise ValueError("model_count must be a non-negative int")
+                clean[key] = value
+            elif key == "truncated":
+                if not isinstance(value, bool):
+                    raise ValueError("truncated must be a bool")
                 clean[key] = value
             elif key == "models":
                 if (not isinstance(value, (list, tuple)) or len(value) > _MAX_LISTED_MODELS
@@ -185,11 +192,14 @@ def list_llama_swap_models(base_url: str, *, fetch: Callable[..., Any], timeout:
         ids = [item.get("id") for item in items if isinstance(item, dict)]
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError, TypeError, AttributeError):
         return _result("llama_swap", "unverified", CheckReason.CONNECT_ERROR, now=now)
-    names = [m for m in ids if isinstance(m, str) and _MODEL_ID_RE.fullmatch(m)][:_MAX_LISTED_MODELS]
+    valid = [m for m in ids if isinstance(m, str) and _MODEL_ID_RE.fullmatch(m)]
+    names = valid[:_MAX_LISTED_MODELS]
+    truncated = len(names) != len(items)  # 落とした項目があれば「無い」と言えない
     if not names:
         return _result("llama_swap", "unverified", CheckReason.MODEL_NOT_FOUND,
                        params={"model_count": 0}, now=now)
-    return _result("llama_swap", "ok", params={"model_count": len(names), "models": list(names)}, now=now)
+    return _result("llama_swap", "ok", params={"model_count": len(names), "models": names,
+                                               "truncated": truncated}, now=now)
 
 
 class _BridgeFailure(Exception):
@@ -461,9 +471,8 @@ def check_afx_ops(*, resolve: Callable[[], Any],
     return _result("afx_ops", "ok", now=now)
 
 
-_CODEX_HANDSHAKE = (
-    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"agentic-fx","version":"1.0"}}}\n'
-    '{"jsonrpc":"2.0","id":2,"method":"model/list","params":{}}\n')
+_CODEX_MAX_LINE_BYTES = 1 << 20
+_CODEX_MAX_PAGES = 200
 
 
 def _output_text(value: Any) -> str:
@@ -486,49 +495,152 @@ def _listing(kind: str, ids: list[str], now: Callable[[], datetime] | None) -> C
     return _result(kind, "ok", params={"models": ids}, now=now)
 
 
-def list_codex_models(*, bin_path: str | Path, run: Callable[..., Any] = subprocess.run,
-                      timeout: float = 10, now: Callable[[], datetime] | None = None) -> CheckResult:
-    """Read the model catalogue from ``codex app-server`` (``initialize`` then ``model/list``).
+def _codex_requests(proc: subprocess.Popen, selector: selectors.BaseSelector,
+                    deadline: float) -> Callable[[int, str, dict], dict]:
+    """要求を 1 つ送り、同じ id の応答の `result` を返す関数を作る。"""
+    buffer = bytearray()
 
-    Hidden entries are dropped; only identifiers are kept. Any failure is
-    ``model_list_unavailable`` and keeps no output.
+    def read_line() -> bytes:
+        while (end := buffer.find(b"\n")) < 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk or len(buffer) + len(chunk) > _CODEX_MAX_LINE_BYTES:
+                raise ValueError("invalid output")
+            buffer.extend(chunk)
+        line = bytes(buffer[:end])
+        del buffer[:end + 1]
+        return line
+
+    def request(number: int, method: str, params: dict) -> dict:
+        message = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        proc.stdin.write((json.dumps(message) + "\n").encode())
+        while True:
+            try:
+                reply = json.loads(read_line())
+            except (json.JSONDecodeError, UnicodeError):
+                continue
+            if isinstance(reply, dict) and reply.get("id") == number:
+                if "error" in reply or not isinstance(reply.get("result"), dict):
+                    raise ValueError("invalid response")
+                return reply["result"]
+
+    return request
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    """応答の後も app-server は終わらないので、止めて回収する。"""
+    try:
+        proc.stdin.close()
+    except OSError:
+        pass
+    proc.terminate()
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    proc.stdout.close()
+
+
+def list_codex_models(*, bin_path: str | Path, popen: Callable[..., Any] = subprocess.Popen,
+                      timeout: float = 10, now: Callable[[], datetime] | None = None) -> CheckResult:
+    """``codex app-server`` のモデル一覧を読む (``initialize`` の応答を受けてから ``model/list``)。
+
+    stdin を閉じると応答の前に終わるので、読み終えるまで開けておく。隠しモデルは落とし、
+    名前だけを残す。途中の page で失敗したら、そこまでを ``truncated`` として返す。
     """
     kind = "codex_models"
+    ids: list[str] = []
+    complete = False
+    skipped = False
     try:
-        completed = run([str(bin_path), "app-server"], input=_CODEX_HANDSHAKE, capture_output=True,
-                        text=True, timeout=timeout)
-        if getattr(completed, "returncode", 1) != 0:
-            return _result(kind, "unverified", CheckReason.MODEL_LIST_UNAVAILABLE, now=now)
-        stdout = _output_text(getattr(completed, "stdout", ""))
-    except subprocess.TimeoutExpired as expired:
-        # app-server は stdin が閉じても直ぐには終わらないことがある。応答が先に出ていれば読む。
-        stdout = _output_text(expired.stdout)
+        proc = popen([str(bin_path), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=subprocess.DEVNULL, bufsize=0)
     except (OSError, subprocess.SubprocessError):
         return _result(kind, "unverified", CheckReason.MODEL_LIST_UNAVAILABLE, now=now)
-    handshake: dict[str, Any] | None = None
-    listing: dict[str, Any] | None = None
-    for line in stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(message, dict):
-            continue
-        if message.get("id") == 1 and handshake is None:
-            handshake = message
-        elif message.get("id") == 2 and listing is None:
-            listing = message
-    if handshake is None or "error" in handshake or not isinstance(handshake.get("result"), dict):
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            request = _codex_requests(proc, selector, time.monotonic() + timeout)
+            request(1, "initialize", {"clientInfo": {"name": "agentic-fx", "version": "1.0"}})
+            cursor = None
+            seen: set[str] = set()
+            for number in range(2, 2 + _CODEX_MAX_PAGES):
+                page = request(number, "model/list", {"cursor": cursor} if cursor else {})
+                data = page.get("data")
+                if not isinstance(data, list):
+                    raise ValueError("invalid data")
+                for entry in data:
+                    if isinstance(entry, dict) and entry.get("hidden") is True:
+                        continue
+                    name = entry.get("id") if isinstance(entry, dict) else None
+                    if not isinstance(name, str) or not _MODEL_ID_RE.fullmatch(name):
+                        skipped = True
+                    elif name not in ids:
+                        ids.append(name)
+                cursor = page.get("nextCursor")
+                if cursor is None:
+                    complete = True
+                    break
+                if not isinstance(cursor, str) or cursor in seen or len(ids) >= _MAX_LISTED_MODELS:
+                    break
+                seen.add(cursor)
+    except (OSError, ValueError, RecursionError):
+        pass  # 時間切れ (TimeoutError) は OSError
+    finally:
+        _reap(proc)
+    if not ids:
         return _result(kind, "unverified", CheckReason.MODEL_LIST_UNAVAILABLE, now=now)
-    if listing is None or "error" in listing:
-        return _result(kind, "unverified", CheckReason.MODEL_LIST_UNAVAILABLE, now=now)
-    result = listing.get("result")
-    data = result.get("data") if isinstance(result, dict) else None
-    ids: list[Any] = []
-    if isinstance(data, list):
-        ids = [entry.get("id") for entry in data
-               if isinstance(entry, dict) and entry.get("hidden") is not True]
-    return _listing(kind, _model_ids(ids), now)
+    truncated = not complete or skipped or len(ids) > _MAX_LISTED_MODELS
+    return _result(kind, "ok", params={"models": ids[:_MAX_LISTED_MODELS], "truncated": truncated},
+                   now=now)
+
+
+@dataclass(frozen=True)
+class ModelAvailability:
+    """モデルが使えるか。`unavailable` は一覧を全部読めたときだけ。"""
+    status: Literal["available", "unavailable", "unknown"]
+    models: tuple[str, ...] = ()
+    reason: str = ""
+
+
+_CATALOGUES = {"local": "llama_swap", "opencode": "llama_swap", "codex": "codex_models"}
+
+
+def _is_external_model(backend: str, model: str) -> bool:
+    # opencode の外部モデルは内容が外へ送られる
+    return backend == "opencode" and model.startswith("opencode/")
+
+
+def model_availability(backend: str, model: str, *, listing: CheckResult | None) -> ModelAvailability:
+    if _is_external_model(backend, model):
+        return ModelAvailability("unavailable", reason="external_model")
+    if backend == "claude":
+        return ModelAvailability("unknown", reason="no_catalogue")
+    if listing is None or listing.kind != _CATALOGUES.get(backend) or listing.result != "ok":
+        code = listing.reason_code if listing is not None else None
+        return ModelAvailability("unknown", reason=code.value if code else "model_list_unavailable")
+    models = tuple(listing.params.get("models", ()))
+    if model in models:
+        return ModelAvailability("available", models)
+    if listing.params.get("truncated", False):
+        return ModelAvailability("unknown", models, "truncated")
+    return ModelAvailability("unavailable", models, "model_not_found")
+
+
+def check_model_availability(backend: str, model: str, *, base_url: str = "",
+                             bin_path: str | Path = "codex", fetch: Callable[..., Any] = httpx.get,
+                             timeout: float = 10) -> ModelAvailability:
+    """backend の一覧を取り、`model_availability` で判定する。"""
+    listing = None
+    if not _is_external_model(backend, model):
+        if _CATALOGUES.get(backend) == "llama_swap":
+            listing = list_llama_swap_models(base_url, fetch=fetch, timeout=timeout)
+        elif _CATALOGUES.get(backend) == "codex_models":
+            listing = list_codex_models(bin_path=bin_path, timeout=timeout)
+    return model_availability(backend, model, listing=listing)
 
 
 def list_opencode_models(*, bin_path: str | Path, run: Callable[..., Any] = subprocess.run,
