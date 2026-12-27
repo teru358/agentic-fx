@@ -2763,6 +2763,8 @@ class OpsService:
                         root=apply.root, now=_aware(self._wall_clock()))
                 self._emit_request(conn, self.events, request_id)
         except settings_requests.Refused as refused:
+            if self.stop_event.is_set():
+                raise OpsError(ErrorCode.UNAVAILABLE) from None
             return {"created": False, "reason": refused.reason, "detail": refused.detail,
                     "request_id": None}
         return {"created": True, "reason": None, "detail": {}, "request_id": request_id}

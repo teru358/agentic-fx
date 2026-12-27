@@ -44,7 +44,7 @@ URL_FIELDS = frozenset({
 })
 # モデル名は長い英数字の列になり、token の判定に当たる。知られた鍵の形だけを見る
 MODEL_FIELDS = frozenset({"runner.trade.model", "runner.improve.model"})
-# model_dump に出ない項目。値は見せず、変わったことだけを出す
+# model_dump に出ない項目。鍵を持てる形の値は見せず、変わったことだけを出す
 HIDDEN_FIELDS = frozenset({"datafeed.mt5.history_executor_url"})
 HIDDEN = "(非表示)"
 
@@ -143,11 +143,10 @@ def _walk(old: Any, new: Any, parts: tuple[str, ...], secret_key: bool) -> Itera
         keys = sorted(before.keys() | after.keys(), key=str)
         if keys:
             for key in keys:
-                # 利用者が足し引きできる key は、名前そのものも画面に出る
-                added = key not in before or key not in after
+                # 利用者が付けた key は、名前そのものも画面に出る
                 yield from _walk(before.get(key, MISSING), after.get(key, MISSING),
                                  parts + (str(key),),
-                                 secret_key or (added and _has_secret(str(key))))
+                                 secret_key or _has_secret(str(key)))
             return
     elif _holds_containers(old) or _holds_containers(new):
         before = old if isinstance(old, list) else []
@@ -162,13 +161,27 @@ def _walk(old: Any, new: Any, parts: tuple[str, ...], secret_key: bool) -> Itera
         yield _change(parts, old, new, secret_key=secret_key)
 
 
+def _shown_url(url: str | None) -> Any:
+    """鍵を持てない形の URL を scheme・host・port・path で組み直す。ほかは出さない。"""
+    if url is None:
+        return MISSING
+    if _url_carries_secret(url) or _has_known_key(url):
+        return HIDDEN
+    parts = urlsplit(url)
+    if not parts.hostname:
+        return HIDDEN
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    port = "" if parts.port is None else f":{parts.port}"
+    return f"{parts.scheme}://{host}{port}{parts.path}"
+
+
 def _history_executor_change(current: Settings, candidate: Settings) -> Iterable[Change]:
     old = current.datafeed.mt5.history_executor()
     new = candidate.datafeed.mt5.history_executor()
     if old == new:
         return
     path = "datafeed.mt5.history_executor_url"
-    yield Change(path, MISSING if old is None else HIDDEN, MISSING if new is None else HIDDEN,
+    yield Change(path, _shown_url(old), _shown_url(new),
                  financial=True, secret=_is_secret(path, new))
 
 

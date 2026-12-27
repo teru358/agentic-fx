@@ -360,7 +360,8 @@ def public(row: sqlite3.Row) -> dict:
         target = {key: target[key] for key in ("name", "fetcher")}
     shown = {**{key: row[key] for key in keys}, "target": target}
     if row["kind"] == store.KIND_SETTINGS_APPLY:
-        shown.update(stage=row["stage"], detail=json.loads(row["detail_json"] or "{}"))
+        shown["stage"] = row["stage"]
+        shown["detail"] = json.loads(row["detail_json"] or "{}")
     return shown
 
 

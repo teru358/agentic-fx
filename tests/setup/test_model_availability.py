@@ -88,8 +88,9 @@ for req in requests():
     if req["method"] == "initialize":
         send(req["id"], {})
     elif req["params"].get("cursor") == "next":
+        with open(sys.argv[0] + ".seen", "w") as out:  # 応えた後は、いつ止められてもよい
+            out.write(json.dumps(seen))
         send(req["id"], page("second"))
-        open(sys.argv[0] + ".seen", "w").write(json.dumps(seen))
     else:
         send(req["id"], page("first", cursor="next"))
 ''')

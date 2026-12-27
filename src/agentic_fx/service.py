@@ -106,6 +106,7 @@ from agentic_fx.signal_admission import (
     WaitBudgetEvaluator,
     FRESHNESS_ABANDON_REASONS, TERMINAL_FRESHNESS_ABANDONED, signal_due,
 )
+from agentic_fx.setup import time_limit
 from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend,
                                      check_llama_swap, cli_candidate, is_executable_file)
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
@@ -340,7 +341,7 @@ def _check_cli_version(bin_path: Path) -> None:
     import subprocess
 
     try:
-        r = subprocess.run([str(bin_path), "--version"],
+        r = time_limit.run([str(bin_path), "--version"],
                            capture_output=True, timeout=15,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:

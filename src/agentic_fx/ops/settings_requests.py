@@ -10,6 +10,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -19,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from agentic_fx.config import ConfigError, Settings, load_settings_text
 from agentic_fx.core import unit_admission
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES
-from agentic_fx.setup import candidate_logs, settings_change
+from agentic_fx.setup import candidate_logs, settings_change, time_limit
 from agentic_fx.setup import settings_exchange as exchange
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import improve_waves
@@ -37,7 +38,12 @@ PROTECTION_PAUSE_SECONDS = 40
 MAX_CHANGES = 100
 MAX_CHANGES_BYTES = 16 * 1024
 _MAX_LISTED_MODELS = 50
+#: 依頼を作る前の検査の全体の上限
+PREPARE_LIMIT_SEC = 60.0
 _POSITION_STATUSES = ("open", "protection_pending", "closing", "close_unknown")
+
+
+LIMIT_MESSAGE = "検査が時間内に終わりませんでした"
 
 
 class Refused(Exception):
@@ -54,9 +60,10 @@ class Prepared:
     target: dict
     snapshot: dict
     body: str = field(repr=False)
+    limit: time_limit.Limit
 
 
-def cli_version(bin_value: str, *, run: Callable[..., Any] = subprocess.run) -> str | None:
+def cli_version(bin_value: str, *, run: Callable[..., Any] = time_limit.run) -> str | None:
     """CLI の `--version` の 1 行目。読めなければ None。"""
     # checks は端末の client に読ませない。client は ops の package を読む
     from agentic_fx.setup import checks
@@ -107,8 +114,9 @@ def settings_path(root: Path) -> Path:
 
 
 def file_sha256(path: Path) -> str | None:
+    """今の file の hash。読めないか、普通の file でなければ None (どの設定とも同じでない)。"""
     try:
-        return exchange.digest(path.read_bytes())
+        return exchange.digest(exchange.read_settings(path))
     except OSError:
         return None
 
@@ -170,12 +178,14 @@ def _changed_roles(changes: Iterable[settings_change.Change]) -> list[str]:
             if {f"runner.{role}.backend", f"runner.{role}.model"} & paths]
 
 
-def _models(candidate: Settings, roles: Iterable[str], probes: Probes) -> list[dict]:
+def _models(candidate: Settings, roles: Iterable[str], probes: Probes,
+            limit: time_limit.Limit) -> list[dict]:
     found = []
     for role in roles:
         choice = getattr(candidate.runner, role)
         backend, model = choice.backend, choice.model
         listed = probes.availability(candidate, backend, model)
+        limit.check()
         if listed.status == "unavailable":
             if listed.reason == "external_model":
                 raise Refused("external_model")
@@ -185,32 +195,42 @@ def _models(candidate: Settings, roles: Iterable[str], probes: Probes) -> list[d
                 "truncated": len(listed.models) > _MAX_LISTED_MODELS})
         version = (None if backend == "local"
                    else probes.version(getattr(candidate.runner, backend).bin))
+        limit.check()
         found.append({"role": role, "backend": backend, "model": model, "cli_version": version,
                       "listed": listed.status, "listed_reason": listed.reason})
     return found
 
 
 def prepare(root: Path, running: RunningSettings, changes: dict[str, Any] | None, *,
-            pairs: Iterable[str], probes: Probes) -> Prepared:
+            pairs: Iterable[str], probes: Probes, stop: threading.Event | None = None,
+            limit_sec: float = PREPARE_LIMIT_SEC) -> Prepared:
     """候補を作って検査する。作れなければ `Refused`。DB も設定 file も書かない。"""
-    with candidate_logs.withheld():
-        return _prepare(root, running, changes, tuple(pairs), probes)
+    limit = time_limit.Limit(limit_sec, stop)
+    try:
+        with candidate_logs.withheld(), time_limit.within(limit):
+            return _prepare(root, running, changes, tuple(pairs), probes, limit)
+    except time_limit.LimitReached:
+        raise _limit_reached() from None
 
 
-def _prepare(root, running, changes, pairs, probes) -> Prepared:
+def _limit_reached() -> Refused:
+    return Refused("check_failed", {"findings": [
+        {"code": "startup_check_failed", "message": LIMIT_MESSAGE}]})
+
+
+def _prepare(root, running, changes, pairs, probes, limit) -> Prepared:
     if changes is not None:
         _allowed_changes(changes)
     refusal, alerts = unit_refusal(probes)
+    limit.check()
     if refusal is not None:
         raise Refused(refusal)
     path = settings_path(root)
     if changes is not None and not probes.exchange_supported(path):
         raise Refused("exchange_unsupported")
     try:
-        data = path.read_bytes()
+        data = exchange.read_settings(path)
         text = data.decode("utf-8")
-        if len(data) > exchange.MAX_BYTES:
-            raise OSError
     except (OSError, UnicodeError):
         from agentic_fx.setup.preflight import FATAL_CODES
 
@@ -234,10 +254,12 @@ def _prepare(root, running, changes, pairs, probes) -> Prepared:
     if (len(shown) > MAX_CHANGES
             or len(json.dumps(shown, ensure_ascii=False).encode()) > MAX_CHANGES_BYTES):
         raise Refused("diff_too_large")
-    report = probes.run_check(root, unit_env=True, settings_text=body)
+    report = probes.run_check(root, unit_env=True, settings_text=body,
+                              running_bridge_url=running.settings.datafeed.mt5.bridge_url)
+    limit.check()  # 打ち切られた検査は、ほかの失敗に見える
     if not report.ok:
         raise _check_failed(report)
-    models = _models(candidate, _changed_roles(diff), probes)
+    models = _models(candidate, _changed_roles(diff), probes, limit)
     paths = [change["path"] for change in shown]
     warnings = [] if alerts else ["no_failure_alert"]
     if changes is not None and set(paths) - set(changes):
@@ -252,7 +274,7 @@ def _prepare(root, running, changes, pairs, probes) -> Prepared:
                   "base_sha256": exchange.digest(data), "running_sha256": running.sha256,
                   "pairs": list(candidate.pairs), "changes": shown, "models": models,
                   "warnings": warnings, "schedule": schedule},
-        body=body)
+        body=body, limit=limit)
 
 
 def admission_refusal(conn: sqlite3.Connection, now: datetime) -> tuple[str | None, int | None]:
@@ -270,6 +292,8 @@ def admission_refusal(conn: sqlite3.Connection, now: datetime) -> tuple[str | No
 def create(conn: sqlite3.Connection, prepared: Prepared, reason_text: str, *,
            running: RunningSettings, root: Path, now: datetime) -> int:
     """transaction の中で呼ぶ。検査の間に前提が変わっていれば `Refused`。"""
+    if prepared.limit.left() <= 0:  # 検査の後、書込みの順番を待つ間に切れることがある
+        raise _limit_reached()
     reason, _existing = admission_refusal(conn, now)
     if reason is not None:
         raise Refused(reason)
@@ -341,6 +365,10 @@ def material_parts(conn: sqlite3.Connection, row: sqlite3.Row, *, now: datetime,
             unreadable.append("next_improve")
         else:
             effects.append(f"next_improve_at={coming}")
+    # 値の表示は JSON の書き方なので、同じ文の値とは取り違えない
+    if any(settings_change.HIDDEN in (change["old"], change["new"])
+           for change in snapshot["changes"]):
+        unreadable.append("changes")
     if snapshot["models"]:
         effects.append("checks_model_before_apply")
     return {"effects": effects, "warnings": list(snapshot["warnings"]),

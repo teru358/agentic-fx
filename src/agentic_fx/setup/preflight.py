@@ -17,13 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-import httpx
 import yaml
 from pydantic import BaseModel, ValidationError
 
 from agentic_fx.config import ConfigError, PairRule, Settings, load_settings_text
-from agentic_fx.setup import candidate_logs, checks
+from agentic_fx.setup import candidate_logs, checks, time_limit
 from agentic_fx.setup.checks import CheckReason
+from agentic_fx.setup.settings_exchange import ExchangeUnsupported, read_settings
 from agentic_fx.store.setup_record import read_setup_record
 
 FATAL_CODES: dict[str, str] = {
@@ -208,16 +208,14 @@ def _redacted_report(findings: list[Finding], notes: list[str] | None = None) ->
     return report
 
 
-def _candidate_bridge_headers(settings, root: Path) -> dict[str, str]:
-    """候補の宛先が今の file と同じで、鍵を送ってよい形のときだけ鍵を付ける。"""
-    url = settings.datafeed.mt5.bridge_url or ""
-    try:
-        text = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
-        if yaml.safe_load(text)["datafeed"]["mt5"]["bridge_url"] != url:
-            return {}
-        return checks.bridge_key_headers(url, root, os.environ)
-    except Exception:  # noqa: BLE001 - 確かめられないときは鍵を付けない
+def _candidate_bridge_headers(settings, root: Path, running_url: str | None) -> dict[str, str]:
+    """候補の宛先が稼働中と同じで、鍵を送ってよい形のときだけ鍵を付ける。
+
+    file の宛先は、承認の前に誰でも書き換えられるので信じない。"""
+    url = settings.datafeed.mt5.bridge_url
+    if not url or url != running_url:
         return {}
+    return checks.bridge_key_headers(url, root, os.environ)
 
 
 def _config_findings(exc: ConfigError) -> list[Finding]:
@@ -293,22 +291,25 @@ def _shell_secret_note(settings) -> list[str]:
     return []
 
 
-def run_check(root: Path, *, unit_env: bool = False, settings_text: str | None = None) -> CheckReport:
+def run_check(root: Path, *, unit_env: bool = False, settings_text: str | None = None,
+              running_bridge_url: str | None = None) -> CheckReport:
     """設定と実行環境だけで決まる起動前検査を、書き込みなしで実行する。
 
     `settings_text` を渡すと、file の代わりにその全文 (反映前の候補) を検査する。
     候補は承認の前なので、結果に値を入れず、bridge への問合せは稼働中の観測に記録せず、
-    新しい宛先へは鍵を送らない。
+    稼働中の宛先 (`running_bridge_url`) と違う所へは鍵を送らない。
 
     サービスの初期 env の検査 (秘密らしい変数名) は、unit の環境で呼ばれたとき
     (`unit_env`) だけ fatal に数える。手動実行では自分のシェルの env を見て注意を出す。"""
     if settings_text is None:
-        return _run_check(root, unit_env=unit_env, settings_text=None)
+        return _run_check(root, unit_env=unit_env, settings_text=None, running_bridge_url=None)
     with candidate_logs.withheld():
-        return _run_check(root, unit_env=unit_env, settings_text=settings_text)
+        return _run_check(root, unit_env=unit_env, settings_text=settings_text,
+                          running_bridge_url=running_bridge_url)
 
 
-def _run_check(root: Path, *, unit_env: bool, settings_text: str | None) -> CheckReport:
+def _run_check(root: Path, *, unit_env: bool, settings_text: str | None,
+               running_bridge_url: str | None) -> CheckReport:
     from agentic_fx import service
 
     root = Path(root)
@@ -317,7 +318,7 @@ def _run_check(root: Path, *, unit_env: bool, settings_text: str | None) -> Chec
     try:
         text = settings_text
         if text is None:
-            text = (root / "config" / "settings.yaml").read_text(encoding="utf-8")
+            text = read_settings(root / "config" / "settings.yaml").decode("utf-8")
         from agentic_fx.setup.settings_migrate import classify_schema_version
         version_state, version_error = classify_schema_version(text)
         if version_state == "old":
@@ -332,6 +333,10 @@ def _run_check(root: Path, *, unit_env: bool, settings_text: str | None) -> Chec
         return report((_redacted_config_findings if candidate else _config_findings)(exc))
     except FileNotFoundError:
         return _report([Finding("settings_invalid", f"settings file not found: {root / 'config' / 'settings.yaml'}")])
+    except ExchangeUnsupported:
+        return _report([Finding("settings_invalid",
+                                "settings file is not a plain file of this user, or is too large: "
+                                f"{root / 'config' / 'settings.yaml'}")])
     except UnicodeError:
         return _report([Finding("settings_invalid",
                                 f"settings file is not valid UTF-8: {root / 'config' / 'settings.yaml'}")])
@@ -344,7 +349,7 @@ def _run_check(root: Path, *, unit_env: bool, settings_text: str | None) -> Chec
         findings.append(Finding(exc.code, str(exc), exc.field))
         plugins = []
     if candidate:
-        headers = _candidate_bridge_headers(settings, root)
+        headers = _candidate_bridge_headers(settings, root, running_bridge_url)
     else:
         headers = checks.bridge_key_headers(settings.datafeed.mt5.bridge_url or "", root,
                                             os.environ, check_destination=False)
@@ -352,7 +357,7 @@ def _run_check(root: Path, *, unit_env: bool, settings_text: str | None) -> Chec
         _NullActivity(), plugins, findings, check_secret_env=unit_env, query_bridge=True,
         bridge_api_key=headers.get("X-Bridge-Api-Key"),
         # 既定の取得は稼働中の観測に記録するので、候補には使わない
-        bridge_fetch=httpx.get if candidate else None)
+        bridge_fetch=time_limit.get if candidate else None)
     for check in service.STARTUP_CHECKS:
         try:
             settings = check(settings, context)

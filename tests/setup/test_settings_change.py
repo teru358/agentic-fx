@@ -206,6 +206,28 @@ def test_secrets_inside_lists_and_dicts_are_refused(path, value):
     assert reason(old, changed(old, path, value)) == "secret"
 
 
+def test_a_secret_as_the_name_of_an_entry_whose_value_changes_is_refused():
+    old = settings()
+    rules = dict(old.risk.pair_rules)
+    rule = rules[TOKEN] = next(iter(rules.values()))
+    old = changed(old, "risk.pair_rules", rules)
+    moved = rule.model_copy(update={"assumed_spread_pips": rule.assumed_spread_pips + 1})
+    assert reason(old, changed(old, "risk.pair_rules", {**rules, TOKEN: moved})) == "secret"
+    # 変わらない項目の名前は画面に出ない
+    assert reason(old, changed(old, "alert.consecutive_gate_reject", 3)) is None
+
+
+def test_no_name_of_the_schema_looks_like_a_secret():
+    from agentic_fx.setup.settings_change import _has_secret
+
+    def names(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield str(key)
+                yield from names(item)
+    assert [name for name in names(settings().model_dump()) if _has_secret(name)] == []
+
+
 def test_a_secret_as_the_name_of_an_added_entry_is_refused():
     old = settings()
     rules = dict(old.risk.pair_rules)
@@ -222,14 +244,22 @@ def with_history_url(url):
     return load_settings_text(text)
 
 
-def test_hidden_url_change_is_reported_without_its_value():
+def test_a_url_that_may_carry_a_key_is_reported_without_its_value():
     old = settings()
     new = with_history_url("http://history.example:9000")
     [change] = diff_settings(old, new)
     assert (change.path, change.old, change.new, change.financial, change.secret) == (
-        "datafeed.mt5.history_executor_url", MISSING, HIDDEN, True, False)
-    [moved] = diff_settings(new, with_history_url("http://other.example:9000"))
-    assert (moved.old, moved.new) == (HIDDEN, HIDDEN)
+        "datafeed.mt5.history_executor_url", MISSING, "http://history.example:9000", True, False)
+    [moved] = diff_settings(new, with_history_url("https://[::1]/a/b"))
+    assert (moved.old, moved.new) == ("http://history.example:9000", "https://[::1]/a/b")
+    for url in ("http://u:hunter2@history.example", "http://history.example/?k=v",
+                "http://history.example/#v", "http://history.example/sk-ant-" + "a" * 40,
+                "http:///path", "http://history.example:bad"):
+        closed = with_history_url(url)
+        [change] = diff_settings(closed, new)
+        assert (change.old, change.new) == (HIDDEN, "http://history.example:9000"), url
+        [change] = diff_settings(closed, old)
+        assert (change.old, change.new) == (HIDDEN, MISSING), url
     assert reason(old, with_history_url("http://u:hunter2@history.example")) == "secret"
 
 

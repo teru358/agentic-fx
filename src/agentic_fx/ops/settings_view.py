@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from agentic_fx.setup import checks, settings_change
+from agentic_fx.setup import checks, settings_change, time_limit
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import alert_state
 
@@ -25,16 +25,20 @@ _log = logging.getLogger(__name__)
 LISTING_FRESH_SEC = 300.0
 #: 設定の応答が、取り直しを待つ上限。health は待たない
 CONFIG_WAIT_SEC = 5.0
+_FETCH_LIMIT_SEC = 15.0
 _MAX_SHOWN = 50
 _CATALOGUE = {"local": "llama_swap", "opencode": "llama_swap", "codex": "codex"}
 
 
 def _fetch(settings, catalogue: str) -> checks.CheckResult:
-    if catalogue == "llama_swap":
-        return checks.list_llama_swap_models(settings.llama_swap.base_url)
-    bin_value = settings.runner.codex.bin
-    return checks.list_codex_models(
-        bin_path=checks.cli_candidate(bin_value, which=shutil.which) or bin_value)
+    # 少しずつ届く応答で、裏の thread が次の取り直しを塞がないようにする
+    with time_limit.within(time_limit.Limit(_FETCH_LIMIT_SEC)):
+        if catalogue == "llama_swap":
+            return checks.list_llama_swap_models(settings.llama_swap.base_url,
+                                                 fetch=time_limit.get)
+        bin_value = settings.runner.codex.bin
+        return checks.list_codex_models(
+            bin_path=checks.cli_candidate(bin_value, which=shutil.which) or bin_value)
 
 
 class SettingsView:

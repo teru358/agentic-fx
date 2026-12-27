@@ -1,4 +1,5 @@
 """起動前検査に候補の全文を渡す場合と、値だけで起動が落ちる項目。"""
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -95,6 +96,14 @@ def test_run_service_stops_before_logging_and_build(tmp_path, monkeypatch, capsy
     assert "settings_invalid" in capsys.readouterr().err
 
 
+def test_a_settings_file_that_is_no_plain_file_is_fatal_and_does_not_block(tmp_path):
+    (tmp_path / "config").mkdir()
+    os.mkfifo(tmp_path / "config" / "settings.yaml")
+    report = run_check(tmp_path)
+    assert report.fatal == ["settings_invalid"]
+    assert "plain file" in report.messages["settings_invalid"]
+
+
 # ---- 候補の bridge への問合せ ------------------------------------------------
 
 LOCAL_BRIDGE = "http://localhost:8812"
@@ -135,9 +144,8 @@ def sent_headers(bridge):
 
 
 @pytest.mark.parametrize("url", [LOCAL_BRIDGE, "https://bridge.example"])
-def test_candidate_sends_the_key_only_to_the_current_destination(bridge, url):
-    current(bridge, url)
-    run_check(bridge.root, settings_text=mt5_text(url))
+def test_candidate_sends_the_key_only_to_the_running_destination(bridge, url):
+    run_check(bridge.root, settings_text=mt5_text(url), running_bridge_url=url)
     assert sent_headers(bridge) == {"X-Bridge-Api-Key": "bridge-key-value"}
 
 
@@ -147,15 +155,13 @@ def test_candidate_sends_the_key_only_to_the_current_destination(bridge, url):
     ("http://lan.example:8812", "http://lan.example:8812"),  # 平文の外部は今の宛先でも送らない
 ])
 def test_candidate_withholds_the_key(bridge, now, candidate):
-    current(bridge, now)
-    run_check(bridge.root, settings_text=mt5_text(candidate))
+    current(bridge, candidate)  # file を書き換えても、稼働中の宛先にはならない
+    run_check(bridge.root, settings_text=mt5_text(candidate), running_bridge_url=now)
     assert sent_headers(bridge) == {}
 
 
-@pytest.mark.parametrize("content", [None, "datafeed: [", "datafeed: {}"])
-def test_candidate_withholds_the_key_when_the_current_value_is_unknown(bridge, content):
-    if content is not None:
-        (bridge.root / "config" / "settings.yaml").write_text(content)
+def test_candidate_withholds_the_key_when_the_running_value_is_unknown(bridge):
+    current(bridge, LOCAL_BRIDGE)
     run_check(bridge.root, settings_text=mt5_text())
     assert sent_headers(bridge) == {}
 

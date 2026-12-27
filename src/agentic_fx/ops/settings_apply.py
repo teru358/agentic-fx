@@ -103,7 +103,7 @@ class SettingsApply:
 
     def prepare(self, changes: dict | None, pairs: list[str]) -> requests.Prepared:
         return requests.prepare(self.root, self.running, changes, pairs=pairs,
-                                probes=self.parts.probes)
+                                probes=self.parts.probes, stop=self._stop)
 
     def mismatch(self, conn: sqlite3.Connection, row: sqlite3.Row) -> str | None:
         return requests.current_mismatch(conn, row, running=self.running, root=self.root)

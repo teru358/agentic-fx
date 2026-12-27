@@ -1,6 +1,7 @@
 """健康状態と設定の応答に出す、未反映の印・使えるモデル・起動の後の確認。"""
 from __future__ import annotations
 
+import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,6 +99,15 @@ def test_file_that_differs_from_the_running_settings(rig):
     assert view.config()["applied"] is False
     path.unlink()
     assert view.faults() == [{"code": "settings_not_applied"}]
+
+
+def test_a_file_that_is_no_plain_file_is_not_applied_and_does_not_block(rig):
+    view = rig.view()
+    path = rig.root / "config/settings.yaml"
+    path.unlink()
+    os.mkfifo(path)
+    assert view.faults() == [{"code": "settings_not_applied"}]
+    assert view.config()["applied"] is False
 
 
 def test_config_shows_listings_and_allowed_values(rig):

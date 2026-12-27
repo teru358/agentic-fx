@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,8 +46,8 @@ class Rig:
         self.supported, self.improve, self.during = True, (False, False), lambda: None
         self.started, self.checked = [], []
 
-        def run_check(root, *, unit_env, settings_text):
-            assert unit_env is True
+        def run_check(root, *, unit_env, settings_text, running_bridge_url):
+            assert unit_env is True and running_bridge_url == RUNNING.datafeed.mt5.bridge_url
             self.checked.append(settings_text)
             self.during()
             return self.report
@@ -243,6 +244,50 @@ def test_approval_after_a_change_is_invalidated(rig, what, outcome):
     rig.env.decide(request_id, digest=digest)
     row = rig.env.row(request_id)
     assert (row["state"], row["outcome"], rig.started) == ("invalidated", outcome, [])
+
+
+def swap_file(rig, kind):
+    """普通の file だったものを、読むと待つか別の実体に効くものに替える。"""
+    text = rig.path.read_text()
+    rig.path.unlink()
+    if kind == "fifo":
+        os.mkfifo(rig.path)
+    elif kind == "symlink":
+        (rig.root / "other").write_text(text)
+        rig.path.symlink_to(rig.root / "other")
+    else:
+        with rig.path.open("w") as out:
+            out.write(text)
+            out.truncate(2 * 1024 * 1024)
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink", "large"])
+def test_a_file_that_is_no_plain_file_ends_the_approval_at_once(rig, kind):
+    request_id = rig.make()
+    digest = rig.env.view(request_id)["digest"]
+    swap_file(rig, kind)
+    rig.env.decide(request_id, digest=digest)
+    row = rig.env.row(request_id)
+    assert (row["state"], row["outcome"]) == ("invalidated", "file_changed")
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink", "large"])
+def test_a_file_that_is_no_plain_file_makes_no_request(rig, kind):
+    swap_file(rig, kind)
+    assert refused(rig)[0] == "check_failed"
+
+
+def test_a_url_that_cannot_be_shown_cannot_be_approved(rig):
+    def with_url(url):
+        return TEXT.replace("  mt5:        {enabled: false",
+                            f'  mt5:        {{history_executor_url: "{url}", enabled: false', 1)
+    old = with_url("http://history.example/?k=hunter2")
+    rig.apply.running = RunningSettings(old, load_settings_text(old))
+    rig.path.write_text(with_url("http://history.example:9000/a"))
+    view = rig.env.view(rig.result(None)["request_id"])
+    assert view["changes"][0]["new"] == '"http://history.example:9000/a"'
+    assert view["unreadable"] == ["changes"] and view["choices"] == ["reject"]
+    assert "hunter2" not in json.dumps(view)
 
 
 def test_approval_with_stale_material_is_refused(rig):

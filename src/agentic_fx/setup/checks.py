@@ -25,6 +25,7 @@ import httpx
 
 from agentic_fx.core import market_hours
 from agentic_fx.core.cli_bin import resolve_cli_bin
+from agentic_fx.setup import time_limit
 
 
 class CheckReason(StrEnum):
@@ -477,6 +478,7 @@ def check_afx_ops(*, resolve: Callable[[], Any],
 
 _CODEX_MAX_LINE_BYTES = 1 << 20
 _CODEX_MAX_PAGES = 200
+_CODEX_POLL_SEC = 0.2
 
 
 def _output_text(value: Any) -> str:
@@ -505,10 +507,10 @@ def _codex_requests(proc: subprocess.Popen, selector: selectors.BaseSelector,
     buffer = bytearray()
 
     def check_deadline() -> float:
-        remaining = deadline - time.monotonic()
+        remaining = min(deadline - time.monotonic(), time_limit.left())
         if remaining <= 0:
             raise TimeoutError
-        return remaining
+        return min(remaining, _CODEX_POLL_SEC)  # 待つ間にも停止を見る
 
     def write(data: bytes) -> None:
         # 子が読まなくなっても期限で抜けられるよう、書けるのを待ちながら送る
@@ -519,14 +521,14 @@ def _codex_requests(proc: subprocess.Popen, selector: selectors.BaseSelector,
         ready.register(fd, select.POLLOUT)
         while view:
             if not ready.poll(check_deadline() * 1000):
-                raise TimeoutError
+                continue
             view = view[os.write(fd, view):]
 
     def read_line() -> bytes:
         check_deadline()  # 受け取り済みの行を読み進める間も見る
         while (end := buffer.find(b"\n")) < 0:
             if not selector.select(check_deadline()):
-                raise TimeoutError
+                continue
             chunk = os.read(proc.stdout.fileno(), 65536)
             if not chunk or len(buffer) + len(chunk) > _CODEX_MAX_LINE_BYTES:
                 raise ValueError("invalid output")
@@ -656,7 +658,7 @@ def model_availability(backend: str, model: str, *, listing: CheckResult | None)
 
 
 def check_model_availability(backend: str, model: str, *, base_url: str = "",
-                             bin_path: str | Path = "codex", fetch: Callable[..., Any] = httpx.get,
+                             bin_path: str | Path = "codex", fetch: Callable[..., Any] = time_limit.get,
                              timeout: float = 10) -> ModelAvailability:
     """backend の一覧を取り、`model_availability` で判定する。"""
     listing = None

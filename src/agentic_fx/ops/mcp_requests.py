@@ -57,6 +57,8 @@ _COUNT_WARNINGS = {"orders_of_unknown_source":
                    "出所の分からない注文が {} 件あり、この戦略のものか分かりません"}
 _UNREADABLE_WORDS = {"target": "対象の今の状態", "orders": "注文の件数",
                      "policy_text": "方針の本文 (鍵のように見える部分があります)",
+                   "changes": "変わる項目の値 (鍵を含みうるので出せません)",
+                   "improve_state": "改善の今の状態", "next_improve": "次の改善の時刻",
                    "url": "URL", "omitted_for_channel": "URL (この画面には出ません)"}
 _WRITTEN_LABELS = {"policy_text": "方針", "reason": "理由"}
 _HEADLINE_LABELS = ("headline_1", "headline_2", "headline_3")

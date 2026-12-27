@@ -189,7 +189,7 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
         ("src/agentic_fx/ops/service.py", "OpsService.supervise_improve_write.action",
          ("requested_runs", "running"), 0),
         ("src/agentic_fx/ops/mcp_server.py", "fit",
-         ("narrow_by", "total_items", "truncated"), 0),
+         ("narrow_by", "shown_items", "total_items", "truncated"), 0),
         ("src/agentic_fx/store/run_marker.py", "mark_started",
          ("notified_at", "suppressed"), 0),
         ("src/agentic_fx/store/run_marker.py", "mark_started",
