@@ -269,7 +269,7 @@ def test_ac52_reflected_order_is_not_requeued(ops_env):
 
 _TRANSIENT = [ErrorCode.DATABASE_BUSY, ErrorCode.REQUEST_TIMEOUT, ErrorCode.UNAVAILABLE,
               ErrorCode.MISSION_BUSY, ErrorCode.DECISION_IN_PROGRESS,
-              ErrorCode.IMPROVE_RUNNING, ErrorCode.PLUGIN_BUSY]
+              ErrorCode.IMPROVE_RUNNING, ErrorCode.PLUGIN_BUSY, ErrorCode.SETTINGS_RESTART]
 
 
 @pytest.mark.parametrize("code", _TRANSIENT)

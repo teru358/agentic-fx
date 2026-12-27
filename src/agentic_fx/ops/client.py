@@ -121,6 +121,7 @@ _ERROR_TEXT = {
     "plugin_busy": "plugin が別の処理で使用中です。少し待ってから再実行してください",
     "mission_busy": "mission が実行中のため受け付けられません",
     "improve_running": "improve が既に実行中です",
+    "settings_restart": "設定の反映で再起動するため受け付けられません",
     "decision_in_progress": "同じ approval の決定が進行中です",
     "generation_mismatch": "kill switch のラッチが更新されたので status を確認してから"
                            "もう一度実行してください",
@@ -2059,6 +2060,7 @@ _STOP_REASON_TEXT = {
     "consecutive_failures": "mission が連続して失敗したため終了しました",
     "resource_exhausted": "利用枠などの上限で mission を続けられないため終了しました",
     "shutdown": "daemon の停止により終了しました",
+    "settings_restart": "設定の反映で再起動するため終了しました",
 }
 
 

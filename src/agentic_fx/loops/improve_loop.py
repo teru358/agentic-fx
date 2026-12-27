@@ -63,7 +63,7 @@ from agentic_fx.loops import improve_quality
 from agentic_fx.improve_notice_codes import (
     INDICATOR_LAST_RESULT_CODES, NOTICE_APPROVAL_TX_FAILED, NOTICE_BACKTEST_DATA_UNAVAILABLE,
     NOTICE_COMMIT_CRASHED, NOTICE_DEMOTED_RECOVERED, NOTICE_DUPLICATE_SKIPPED,
-    NOTICE_INDICATOR_UNRESOLVED,
+    NOTICE_INDICATOR_UNRESOLVED, NOTICE_INTERRUPTED,
     NOTICE_LAUNCH_CRASHED, NOTICE_LOADER_REJECTED,
     NOTICE_MAX_TURNS, NOTICE_OBSERVATION,
     NOTICE_OBSERVATION_NOT_SUBMITTED, NOTICE_SAME_NAME_CONTRACT_CHANGED,
@@ -629,10 +629,13 @@ class _FailedMissionClass:
     writes_note: bool
 
 
-def _classify_failed_mission(status: str, reason: str | None
-                             ) -> _FailedMissionClass:
+def _classify_failed_mission(status: str, reason: str | None, *,
+                             stopped: bool = False) -> _FailedMissionClass:
     """優先順位は timeout → max_turns → (failed かつ tool 予算 abort) →
     その他の failed。文面は使わず、閉じた集合の固定語だけを返す。"""
+    if stopped:
+        # 停止の打ち切りは status によらず先に分ける。時間切れとして申し送らない
+        return _FailedMissionClass(NOTICE_INTERRUPTED, False)
     if status == "timeout":
         return _FailedMissionClass(NOTICE_TIMEOUT, True)
     if status == "max_turns":
@@ -912,7 +915,9 @@ class ImproveLoop:
     def __init__(self, *, root: Path, settings: "Settings", clock: "Clock",
                  db_write_conn_factory: Callable[[], sqlite3.Connection],
                  db_readonly_conn_factory: Callable[[], sqlite3.Connection],
-                 activity: "ActivityLog", rag: "Rag") -> None:
+                 activity: "ActivityLog", rag: "Rag",
+                 stop_event: threading.Event | None = None) -> None:
+        self._stop_event = stop_event
         self._root = root
         self._settings = settings
         self._clock = clock
@@ -2153,7 +2158,7 @@ class ImproveLoop:
             rpc_timeout_sec_by_kind=self._improve_rpc_timeout_sec_by_kind(),
             on_rpc_begin=on_rpc_begin, on_rpc_accepted=on_rpc_accepted,
             on_rpc_released=release, on_rpc_failed=on_rpc_failed,
-            rpc_slot=ctx.rpc_slot,
+            rpc_slot=ctx.rpc_slot, stop_event=self._stop_event,
             **choice.worker_options)
 
     def _improve_rpc_timeout_sec_by_kind(self) -> dict[str, float]:
@@ -4670,14 +4675,24 @@ class ImproveLoop:
         原因の一つ。`result.reason` (runner が診断した失敗理由、無ければ
         `-`) を添えて `mission_failed` を書く。"""
         reason_text = "-" if result.reason is None else str(result.reason)[:500]
-        # duck-typed な独自 Result スタブ (`tool_calls` 属性を持たない) を
-        # 渡すテストがあるため getattr で読む。
-        self._activity.write(
-            Category.IMPROVE, "mission_failed",
-            f"mission={ctx.mission_id} status={result.status} "
-            f"reason={reason_text}"
-            f"{_tool_calls_suffix(getattr(result, 'tool_calls', None))}")
-        failed_class = _classify_failed_mission(result.status, result.reason)
+        # duck-typed な独自 Result スタブ (`tool_calls` / `stopped` 属性を持たない)
+        # を渡すテストがあるため getattr で読む。
+        stopped = getattr(result, "stopped", False)
+        if stopped:
+            # 停止の打ち切りは異常でないので、失敗の記録も agent への申し送りも残さない
+            self._activity.write(
+                Category.IMPROVE, "mission_stopped",
+                f"mission={ctx.mission_id} 停止で打ち切り")
+            mission_status = missions_store.STATUS_STOPPED
+        else:
+            self._activity.write(
+                Category.IMPROVE, "mission_failed",
+                f"mission={ctx.mission_id} status={result.status} "
+                f"reason={reason_text}"
+                f"{_tool_calls_suffix(getattr(result, 'tool_calls', None))}")
+            mission_status = "failed"
+        failed_class = _classify_failed_mission(
+            result.status, result.reason, stopped=stopped)
         self._delete_staging(ctx)
         prepared = self._prepare_summary(ctx, run_summary.PLAN_CLAIMS)
         conn.execute("BEGIN IMMEDIATE")
@@ -4727,7 +4742,7 @@ class ImproveLoop:
             missions_store.finish_improve_mission(
                 conn, mission_id=ctx.mission_id, run_id=ctx.run_id,
                 slot_key=ctx.slot_key if slot_terminalize else None,
-                mission_status="failed",
+                mission_status=mission_status,
                 run_result=None, now=now, backlog_transition=None,
                 notice=failed_class.notice,
                 tool_calls=getattr(result, "tool_calls", None),

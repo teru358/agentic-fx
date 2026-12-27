@@ -18,6 +18,7 @@ from agentic_fx.core.display_time import (
 from agentic_fx.core.contracts import Clock
 from agentic_fx.display_tz import region_name_warning
 from agentic_fx.core.idea_check import idea_looks_unintended, normalize_idea_display
+from agentic_fx.core.improve_supervisor import ImproveIntakeClosed
 from agentic_fx.ops import paper_dd_view, state_error_view
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.core.health_latch import HealthLatch
@@ -215,7 +216,10 @@ class Commands:
                 if self.ops_service is not None:
                     reply = self.ops_service.improve(ShellCaller.SHELL, uuid.uuid4().hex)
                     return f"improve job {reply['job_id']} を受理しました"
-                mission_id = self.improve_supervisor.submit_manual()
+                try:
+                    mission_id = self.improve_supervisor.submit_manual()
+                except ImproveIntakeClosed:
+                    return "設定の反映で再起動するため、improve を始められません"
                 return f"improve mission #{mission_id} を起動しました"
             if cmd in ("backlog", "improve") and args[:1] == ["add"]:
                 notice = _LEGACY_IMPROVE_ADD_NOTICE + "\n" if cmd == "improve" else ""

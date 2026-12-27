@@ -13,7 +13,7 @@ from datetime import timezone
 
 import pytest
 
-from agentic_fx.core.improve_supervisor import RepeatResult
+from agentic_fx.core.improve_supervisor import ImproveIntakeClosed, RepeatResult
 from agentic_fx.ops import ErrorCode, OpsError
 from agentic_fx.ops.jobs import JobState
 
@@ -633,3 +633,23 @@ def test_a_refused_request_clears_the_holder(ops_env):
         ir.CommentHolder = real
         release.set()
     assert created and all(h.get() is None for h in created)
+
+
+# ---- 受付を閉じている間 ----
+
+def test_a_one_shot_refused_by_the_closed_intake_names_the_reason(ops_env, caplog):
+    def refuse(**kwargs):
+        raise ImproveIntakeClosed()
+
+    sup = FakeSupervisor()
+    sup.submit_manual = refuse
+    service = _service(ops_env, sup)
+
+    job = wait_job(service, service.improve(OPERATOR, "k1")["job_id"])
+
+    assert (job["state"], job["result_code"]) == ("failed", "settings_restart")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    # 開いた後は同じ key で送り直せる
+    sup.submit_manual = lambda **kwargs: 21
+    again = wait_job(service, service.improve(OPERATOR, "k1")["job_id"])
+    assert again["state"] == "done"

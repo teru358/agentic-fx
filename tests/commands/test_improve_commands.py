@@ -10,6 +10,7 @@ import pytest
 from agentic_fx.activity import ActivityLog
 from agentic_fx import commands as commands_module
 from agentic_fx.commands import Commands
+from agentic_fx.core.improve_supervisor import ImproveIntakeClosed
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.policy_projection import inspect_policy_file
 from agentic_fx.store import backlog, db as db_mod
@@ -525,3 +526,15 @@ def test_policy_text_limit_is_one_constant_shared_by_shell_and_api():
 
     assert commands_module.POLICY_TEXT_LIMIT is policy_projection.POLICY_TEXT_LIMIT
     assert ops_service_module.POLICY_TEXT_LIMIT is policy_projection.POLICY_TEXT_LIMIT
+
+
+def test_improve_command_says_why_the_closed_intake_refused(commands):
+    cmds, _conn, _root = commands
+
+    class _Closed:
+        def submit_manual(self):
+            raise ImproveIntakeClosed()
+
+    cmds.improve_supervisor = _Closed()
+
+    assert cmds.dispatch("improve") == "設定の反映で再起動するため、improve を始められません"

@@ -30,10 +30,11 @@ class SubmitResult:
     `MissionSupervisor._lock` の中で 1 回に読んだ値の組。
 
     reason: "queued" = 受理済みで dispatch 前 / "running" = dispatch 中
-    (busy_since あり) / "shutdown" = 停止中で新規を受けない。
+    (busy_since あり) / "shutdown" = 停止中で新規を受けない / "closed" =
+    受付を閉じている (開き直せるので、呼び出し元は忙しいときと同じに扱う)。
     """
     accepted: bool
-    reason: Literal["queued", "running", "shutdown"] | None
+    reason: Literal["queued", "running", "shutdown", "closed"] | None
     busy_since: float | None
     checked_at: float
     future: Future | None
@@ -50,7 +51,7 @@ class SubmitResult:
         return cls(True, None, None, checked_at, future)
 
     @classmethod
-    def rejected(cls, reason: Literal["queued", "running", "shutdown"], *,
+    def rejected(cls, reason: Literal["queued", "running", "shutdown", "closed"], *,
                  busy_since: float | None = None,
                  checked_at: float) -> "SubmitResult":
         return cls(False, reason, busy_since, checked_at, None)
@@ -75,6 +76,8 @@ class MissionSupervisor:
         # dispatch 中。遷移は self._lock の中だけで行い、busy_since と組で
         # 読み書きする (running なのに busy_since が None の区間を作らない)。
         self._phase: Literal["idle", "queued", "running"] = "idle"
+        # 受付を閉じた持ち主。None なら開いている。self._lock の中で読み書きする。
+        self._intake_owner: object | None = None
         self._queue: "queue.Queue[tuple[str, dict, Future] | None]" = \
             queue.Queue(maxsize=1)
         self._thread: threading.Thread | None = None
@@ -105,6 +108,8 @@ class MissionSupervisor:
             # C2 fix: shutdown 後は新規受付を停止する
             if self._stop_event.is_set():
                 return SubmitResult.rejected("shutdown", checked_at=checked_at)
+            if self._intake_owner is not None:
+                return SubmitResult.rejected("closed", checked_at=checked_at)
             if self._phase != "idle":
                 return SubmitResult.rejected(
                     self._phase, busy_since=self.busy_since,
@@ -113,6 +118,25 @@ class MissionSupervisor:
             future: Future = Future()
             self._queue.put((kind, kwargs, future))
             return SubmitResult.accepted_with(future, checked_at=checked_at)
+
+    def try_close_intake(self, owner: object) -> bool:
+        """空いていれば受付を閉じる。空いていないとき、停止中、別の持ち主が
+        閉じているときは、何も変えず False。空きの確認と閉鎖は `try_submit` と
+        同じ lock で決めるので、True の後に job は始まらない。"""
+        with self._lock:
+            if (self._stop_event.is_set() or self._phase != "idle"
+                    or self._intake_owner not in (None, owner)):
+                return False
+            self._intake_owner = owner
+            return True
+
+    def open_intake(self, owner: object) -> bool:
+        """閉じた持ち主だけが開ける。"""
+        with self._lock:
+            if self._intake_owner is None or self._intake_owner != owner:
+                return False
+            self._intake_owner = None
+            return True
 
     def shutdown(self, *, drain_exc: Exception) -> None:
         """新規受付停止 + queue 内の未着手ジョブを例外完了させる (ブロック

@@ -702,7 +702,6 @@ class WorkerRunner(AgentRunner):
             except queue.Empty as e:
                 # 起動の失敗で自分から終わっていた子は、停止の打ち切りにしない
                 stopped = (isinstance(e, _Stopped)
-                           and self._worker_profile == "trade"
                            and proc.poll() in (None, -signal.SIGTERM)
                            and not self._broken_before_stop(done_queue))
                 ready = self._refused_before_stop(ready_queue) if stopped else None
@@ -781,8 +780,11 @@ class WorkerRunner(AgentRunner):
                 finish_cleanup(MC.TRIGGER_WORKER_REQUEST)
                 kind, payload = _take_until(done_queue, issuer.deadline)
             except queue.Empty as e:
-                stopped = isinstance(e, _Stopped) and self._worker_profile == "trade"
-                finished = self._finished_before_stop(done_queue) if stopped else None
+                stopped = isinstance(e, _Stopped)
+                # 改善の completed は執行に進まないので、届いていれば採る
+                finished = (self._finished_before_stop(
+                    done_queue, keep_completed=self._worker_profile == "improve")
+                    if stopped else None)
                 if finished is None:
                     if cleanup is None:
                         self._escalate_kill(proc, w)
@@ -840,8 +842,7 @@ class WorkerRunner(AgentRunner):
                 stderr_fatal = None
                 failure_class = None
                 # protocol 違反・読取りの例外は、停止と重なっても故障として残す
-                stopped = (kind == "eof" and self._worker_profile == "trade"
-                           and self._terminated_by_stop(proc))
+                stopped = kind == "eof" and self._terminated_by_stop(proc)
             return MissionResult(status, output, transcript, reason=reason,
                                  recovered=recovered, tool_calls=tool_calls,
                                  market_tool_calls=market_tool_calls,
@@ -937,13 +938,16 @@ class WorkerRunner(AgentRunner):
         return None if ready.get("ok", False) else ready
 
     @staticmethod
-    def _finished_before_stop(q: queue.Queue) -> tuple[str, object] | None:
-        """停止の時点で届いていた終端。completed は採らない (停止中に判断を執行へ進めない)。"""
+    def _finished_before_stop(q: queue.Queue, *, keep_completed: bool = False
+                              ) -> tuple[str, object] | None:
+        """停止の時点で届いていた終端。completed は `keep_completed` のときだけ採る
+        (停止中に判断を執行へ進めない)。"""
         try:
             kind, payload = q.get_nowait()
         except queue.Empty:
             return None
-        if kind == "result" and payload.get("status") == "completed":
+        if (not keep_completed and kind == "result"
+                and payload.get("status") == "completed"):
             return None
         return kind, payload
 

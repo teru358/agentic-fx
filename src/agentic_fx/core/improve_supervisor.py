@@ -48,6 +48,13 @@ _POLL_SEC = 0.5
 STOP_GATE_ERROR = "gate_error"
 
 
+class ImproveIntakeClosed(RuntimeError):
+    """設定の反映のために受付を閉じていて、改善を始められない。"""
+
+    def __init__(self) -> None:
+        super().__init__(ir.STOP_SETTINGS_RESTART)
+
+
 @dataclass(frozen=True)
 class RepeatResult:
     stop_reason: str
@@ -220,6 +227,11 @@ class ImproveSupervisor:
         self._manual_active = False
         self._owned_slots: set[tuple[str, int]] = set()
         self._weekly_waiting = 0
+        # 受付を閉じた持ち主 (None なら開いている) と、走っている手動の単発・繰り返しの数。
+        # どれも gate の lock の中で書く。
+        self._intake_owner: object | None = None
+        self._oneshot_running = 0
+        self._repeat_running = 0
         self._poll_sec = _POLL_SEC
         self._wait_fn: Callable[[threading.Event, float], object] = (
             lambda event, timeout: event.wait(timeout))
@@ -268,6 +280,9 @@ class ImproveSupervisor:
             # wave / slot の作成と所有登録を同じ lock の中で行い、繰り返し側から
             # 「slot はあるが所有登録が無い」窓を見せない。
             with self._gate:
+                # wave を作る前に見る。作らなければ期は消費されず、後の tick が作る。
+                if self._intake_owner is not None:
+                    return
                 created = improve_waves.create_wave_and_slots(
                     conn, period_key=period_key, now=now, expected=m,
                     commit=True)
@@ -300,9 +315,46 @@ class ImproveSupervisor:
         させる (§8.1-該当、9.7 節「improve」コマンドから呼ばれる)。
         wave slot が無いため on_ready コールバックは不要 (mark_running する
         対象が無い) — `prepare(on_ready=)` を省略すると既定 `None` になる。
-        admission gate は通らない。例外は従来どおり呼び出し元へ再送出する。"""
-        return self._execute_mission(
-            comment=comment, on_prepared=on_prepared, reraise=True).mission_id
+        他の改善の終わりは待たない。受付を閉じている間は `ImproveIntakeClosed`。
+        例外は従来どおり呼び出し元へ再送出する。"""
+        with self._gate:
+            if self._intake_owner is not None:
+                raise ImproveIntakeClosed()
+            self._oneshot_running += 1
+        try:
+            return self._execute_mission(
+                comment=comment, on_prepared=on_prepared, reraise=True).mission_id
+        finally:
+            with self._gate:
+                self._oneshot_running -= 1
+
+    # ---- 受付の開け閉め ------------------------------------------------
+
+    def close_intake(self, owner: object) -> bool:
+        """新しい改善 (週次の wave・手動・繰り返しの次の回) を止める。走っている
+        ものと予約済みの枠は最後まで進む。別の持ち主が閉じていれば False。"""
+        with self._gate:
+            if self._intake_owner not in (None, owner):
+                return False
+            self._intake_owner = owner
+            self._gate.notify_all()
+            return True
+
+    def open_intake(self, owner: object) -> bool:
+        """閉じた持ち主だけが開ける。"""
+        with self._gate:
+            if self._intake_owner is None or self._intake_owner != owner:
+                return False
+            self._intake_owner = None
+            self._gate.notify_all()
+            return True
+
+    def intake_idle(self) -> bool:
+        """受付が閉じていて、改善が何も残っていない。True の後は開けるまで何も始まらない。
+        週次の枠は予約から後始末の終わりまで所有登録に残る。"""
+        with self._gate:
+            return (self._intake_owner is not None and not self._owned_slots
+                    and not self._oneshot_running and not self._repeat_running)
 
     def _execute_mission(self, *, comment: str | None = None,
                          on_prepared: "Callable[[int], None] | None" = None,
@@ -837,6 +889,9 @@ class ImproveSupervisor:
             if reason is not None:
                 return reason
             with self._gate:
+                # 次の回を始めるかはこの lock の中で決める (指示の回の予約より前)。
+                if self._intake_owner is not None:
+                    return ir.STOP_SETTINGS_RESTART
                 if not self._manual_active and self._weekly_waiting == 0:
                     if need_db:
                         busy = self._weekly_busy_locked(warned)
@@ -901,18 +956,23 @@ class ImproveSupervisor:
                     and not self._stop_event.is_set() and monotonic() >= deadline_mono):
                 # 指示の回は、順番待ちだけで呼び出しの長さの上限を過ぎたら始めない
                 return ir.STOP_DEADLINE
-            return ir.decide_next(
+            reason = ir.decide_next(
                 runs=runs, max_runs=limit, mono_now=monotonic(),
                 deadline_mono=deadline_mono, consecutive_failures=consecutive,
                 last_resource_exhausted=False,
                 stop_requested=cancel_event.is_set(),
                 daemon_stopping=self._stop_event.is_set())
+            if reason is None and self._intake_owner is not None:
+                return ir.STOP_SETTINGS_RESTART
+            return reason
 
         runs = 0
         consecutive = 0
         last_mission_id: "int | None" = None
         reason: "str | None" = None
         progress(phase="waiting_slot", runs=0, deadline_at=deadline_at)
+        with self._gate:
+            self._repeat_running += 1
         try:
             while True:
                 reason = stop_check(runs, consecutive)
@@ -1023,6 +1083,8 @@ class ImproveSupervisor:
                         f"reason={final_reason} runs={runs}")
                 except Exception:  # noqa: BLE001
                     _log.warning("improve_repeat_activity_failed")
+            with self._gate:
+                self._repeat_running -= 1
         return RepeatResult(reason, runs, last_mission_id)
 
     def _backoff(self, seconds: float, cancel_event: threading.Event,

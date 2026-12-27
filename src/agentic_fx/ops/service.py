@@ -1011,9 +1011,12 @@ class OpsService:
 
     @staticmethod
     def _map_exception(exc: BaseException) -> ErrorCode | None:
+        from agentic_fx.core.improve_supervisor import ImproveIntakeClosed
         from agentic_fx.store.state import StateLockCancelled, StateLockTimeout
         if isinstance(exc, (OpsError, _DecisionOutcome)):
             return exc.code
+        if isinstance(exc, ImproveIntakeClosed):
+            return ErrorCode.SETTINGS_RESTART
         if isinstance(exc, StateLockTimeout):
             return ErrorCode.REQUEST_TIMEOUT
         if isinstance(exc, StateLockCancelled):

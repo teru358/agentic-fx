@@ -50,7 +50,7 @@ def test_constants_are_fixed():
             ir.WAIT_RECHECK_SEC) == (86400, 24, 1000, 2, 300, 30)
     assert set(ir.STOP_REASONS) == {
         "deadline", "max_runs", "stopped", "consecutive_failures",
-        "resource_exhausted", "shutdown"}
+        "resource_exhausted", "shutdown", "settings_restart"}
 
 
 # ---- comment ----

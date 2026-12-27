@@ -277,3 +277,71 @@ def test_secret_and_number_canaries_stay_out_of_every_sink(improve_env, caplog):
         assert NUMBER not in text, name
     assert [f["state"] for _, f in _events(conn)] == [
         "started", "finished", "started", "finished"]
+
+
+# ---- 停止の打ち切り ----
+
+@pytest.mark.parametrize("stopped,expected", [
+    (True, ("stopped", "interrupted", True, False, 0)),
+    (False, ("failed", "timeout", False, True, 1)),
+])
+def test_a_mission_cut_off_by_the_stop_is_recorded_as_stopped(
+        improve_env, stopped, expected):
+    app, root = improve_env
+    conn = app.conn_core
+    sup = _supervisor(app, root, _loop(app, root))
+    result = MissionResult("timeout", None, [], tool_calls=2, stopped=stopped)
+
+    mission_id = _drive(sup, result)
+
+    status = conn.execute("SELECT status FROM missions WHERE id=?",
+                          (mission_id,)).fetchone()[0]
+    reason = conn.execute("SELECT reason_code FROM improve_run_notices WHERE mission_id=?",
+                          (mission_id,)).fetchone()[0]
+    log = (root / "logs" / "activity.log").read_text(encoding="utf-8")
+    events = [line.split("\t")[2] for line in log.splitlines()]
+    notes = conn.execute("SELECT COUNT(*) FROM improvement_backlog").fetchone()[0]
+    assert (status, reason, "mission_stopped" in events, "mission_failed" in events,
+            notes) == expected
+
+
+def test_a_weekly_slot_cut_off_by_the_stop_ends_failed_without_a_second_claim(improve_env):
+    app, root = improve_env
+    conn = app.conn_core
+    sup = _supervisor(app, root, _loop(app, root))
+    built = []
+
+    class _Stopping(FakeImproveWorkerRunner):
+        def run(self, mission):
+            sup.shutdown()
+            return super().run(mission)
+
+    def build(**kw):
+        built.append(kw)
+        return _Stopping(result=MissionResult("failed", None, [], stopped=True), **kw)
+
+    improve_waves.create_wave_and_slots(
+        conn, period_key="2026-W35", now=NOW, expected=1, commit=True)
+    with patch("agentic_fx.runners.worker_runner.WorkerRunner", build):
+        sup._run_slot_thread("2026-W35", 0)
+
+    assert len(built) == 1
+    assert conn.execute("SELECT status FROM missions").fetchone()[0] == "stopped"
+    assert conn.execute("SELECT status FROM improve_wave_slots").fetchone()[0] == "failed"
+
+
+def test_the_improve_loop_receives_the_daemon_stop_flag(improve_env):
+    app, root = improve_env
+    loop = app.improve_supervisor._improve_loop
+    assert loop._stop_event is app.stop_event
+    built = []
+
+    def build(**kw):
+        built.append(kw)
+        return FakeImproveWorkerRunner(
+            result=MissionResult("failed", None, []), **kw)
+
+    with patch("agentic_fx.runners.worker_runner.WorkerRunner", build):
+        app.improve_supervisor.submit_manual()
+
+    assert built[0]["stop_event"] is app.stop_event

@@ -1807,7 +1807,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 root / "data" / "agentic.db"),
             db_readonly_conn_factory=lambda: connect_readonly(
                 root / "data" / "agentic.db"),
-            activity=activity, rag=rag)
+            activity=activity, rag=rag, stop_event=stop_event)
         improve_supervisor._improve_loop = improve_loop
 
         # F-1 是正 (検収 task12、§7.1-6): 改善レーンの report outbox 版

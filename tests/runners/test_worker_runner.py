@@ -5560,10 +5560,10 @@ def test_escalate_kill_leaves_no_child_that_ignores_sigterm(tmp_path):
     ("trade", 30.0, True),
     # 起動の期限が切れていれば、合図があっても打ち切りではない
     ("trade", 0.0, False),
-    # 改善の mission の結果は変えない
-    ("improve", 30.0, False),
+    ("improve", 30.0, True),
+    ("improve", 0.0, False),
 ])
-def test_stop_flag_marks_only_an_unexpired_trade_wait(
+def test_stop_flag_marks_only_an_unexpired_wait(
         tmp_path, monkeypatch, profile, startup_sec, stopped):
     settings = _tiny_worker_settings(worker_startup_timeout_sec=startup_sec)
     proc, w, _th = _silent_child_proc(tmp_path)
@@ -5613,12 +5613,11 @@ def test_child_that_exited_by_itself_before_stop_is_not_marked_stopped(
 
 @pytest.mark.parametrize("profile,expected", [
     ("trade", ("failed", "boom", False)),
-    # 改善の mission は、停止の合図が先なら届いた result を拾わない
-    ("improve", ("timeout", None, False)),
+    ("improve", ("failed", "boom", False)),
 ])
 def test_failed_result_delivered_before_the_stop_is_noticed_is_kept(
         tmp_path, monkeypatch, profile, expected):
-    """result が届いた後で停止の合図が立っても、取引判断はその終わり方のまま返す。"""
+    """result が届いた後で停止の合図が立っても、mission はその終わり方のまま返す。"""
     proc, w, _th = _silent_child_proc(tmp_path)
     child_out = os.fdopen(os.dup(w), "wb")
     write_frame(child_out, {"type": "ready", "seq": 1, "ok": True})
@@ -5657,8 +5656,8 @@ class _StopSeenOnlyByWait(threading.Event):
         return True
 
 
-@pytest.mark.parametrize("profile,stopped", [("trade", True), ("improve", False)])
-def test_child_terminated_by_stop_marks_only_a_trade_mission(
+@pytest.mark.parametrize("profile,stopped", [("trade", True), ("improve", True)])
+def test_child_terminated_by_stop_marks_the_mission(
         tmp_path, monkeypatch, profile, stopped):
     proc, w, _th = _silent_child_proc(tmp_path)
     proc.wait = lambda timeout=None: -signal.SIGTERM
