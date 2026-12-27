@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -139,7 +141,14 @@ def test_material_names_what_the_restart_does(rig):
     assert {"open_positions=1", "waits_for_improve", "ends_improve_repeat_after_run",
             "checks_model_before_apply"} <= set(effects)
     assert any(e.startswith("next_improve_at=") and e.endswith("+00:00") for e in effects)
+    coming = datetime.fromisoformat(
+        next(e for e in effects if e.startswith("next_improve_at=")).split("=")[1])
+    assert coming <= rig.env.wall(), "今の期の分がまだなので、起動の直後に始まる"
+    with patch.object(R, "_next_improve", return_value="T"):
+        assert "next_improve_at=T" not in rig.service.request_get(
+            BOT, view["id"])["effects"], "時刻は設定の値から決まる"
     model, = view["models"]
+    assert model["listed_reason"] == ""
     assert (model["role"], model["model"], model["listed"]) == (
         "improve", "other-model", "available")
 
@@ -213,6 +222,7 @@ def test_approval_records_draining_and_starts_the_worker(rig):
     request_id = rig.make()
     job = rig.env.decide(request_id)
     assert job["state"] == "done", job
+    assert job["result"] == {"outcome": None, "status": "running"}
     row = rig.env.row(request_id)
     assert (row["state"], row["stage"], rig.started) == ("running", "draining", [request_id])
     rig.service._recover_requests_in_lane()
@@ -293,3 +303,20 @@ def test_cli_version_is_one_safe_line(tmp_path):
     cli.chmod(0o755)
     assert R.cli_version(str(cli)) == "cli 1.2 (x)"
     assert R.cli_version(str(tmp_path / "none")) is None
+
+
+def test_the_next_improve_is_the_coming_one_once_this_period_ran(rig):
+    from datetime import timezone
+
+    from agentic_fx.core.scheduler import latest_scheduled_occurrence, period_key_of
+
+    schedule = {"cadence": "daily", "at": "01:23", "display_timezone": "UTC"}
+    now = datetime(2026, 12, 27, 3, tzinfo=timezone.utc)
+    latest = latest_scheduled_occurrence(now, **schedule)
+    assert R._next_improve(rig.conn, schedule, now) == "2026-12-27T01:23:00+00:00"
+
+    class Ran:
+        def execute(self, _sql, args):
+            assert args == (period_key_of(latest, cadence="daily"),)
+            return SimpleNamespace(fetchone=lambda: (1,))
+    assert R._next_improve(Ran(), schedule, now) == "2026-12-28T01:23:00+00:00"

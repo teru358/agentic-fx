@@ -286,8 +286,10 @@ def current_mismatch(conn: sqlite3.Connection, row: sqlite3.Row, *,
 
 # ------------------------------------------------------------------ 確認の材料
 
-def _next_improve(conn: sqlite3.Connection, schedule: dict, now: datetime) -> tuple[str, bool]:
-    """(次の予定の時刻, 起動の直後に今の期の改善が始まるか)。"""
+def _next_improve(conn: sqlite3.Connection, schedule: dict, now: datetime) -> str:
+    """次に改善が始まる予定の時刻。
+
+    今の期の分がまだなら、起動の直後に始まる。先の時刻を見せると誤るので、過ぎた予定を返す。"""
     from agentic_fx.core.scheduler import latest_scheduled_occurrence, period_key_of
 
     step = timedelta(days=1 if schedule["cadence"] == "daily" else 7)
@@ -296,7 +298,7 @@ def _next_improve(conn: sqlite3.Connection, schedule: dict, now: datetime) -> tu
     key = period_key_of(latest, cadence=schedule["cadence"])
     consumed = conn.execute("SELECT 1 FROM improve_waves WHERE period_key=?",
                             (key,)).fetchone() is not None
-    return coming.astimezone(timezone.utc).isoformat(), not consumed
+    return (coming if consumed else latest).astimezone(timezone.utc).isoformat()
 
 
 def material_parts(conn: sqlite3.Connection, row: sqlite3.Row, *, now: datetime,
@@ -317,11 +319,10 @@ def material_parts(conn: sqlite3.Connection, row: sqlite3.Row, *, now: datetime,
         effects += ["ends_improve_repeat_after_run"] if repeating else []
     if snapshot["schedule"] is not None:
         try:
-            coming, at_once = _next_improve(conn, snapshot["schedule"], now)
+            coming = _next_improve(conn, snapshot["schedule"], now)
         except (sqlite3.Error, ValueError):
             unreadable.append("next_improve")
         else:
-            effects += ["improve_starts_after_restart"] if at_once else []
             effects.append(f"next_improve_at={coming}")
     if snapshot["models"]:
         effects.append("checks_model_before_apply")

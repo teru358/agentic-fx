@@ -462,7 +462,9 @@ def shown_to(principal, row: sqlite3.Row, view: dict) -> dict:
     if row["kind"] not in FULL_VIEW_KINDS or principal in FULL_VIEW:
         return view
     view = {key: value for key, value in view.items() if key not in ("changes", "models")}
-    return {**view, "written": [w for w in view["written"] if w["label"] == "reason"],
+    # 予定の時刻は設定の値から決まる
+    effects = [word for word in view["effects"] if not word.startswith("next_improve_at=")]
+    return {**view, "effects": effects, "written": [w for w in view["written"] if w["label"] == "reason"],
             "unreadable": [*view["unreadable"], "omitted_for_channel"],
             "choices": ["reject"] if view["choices"] else []}
 
