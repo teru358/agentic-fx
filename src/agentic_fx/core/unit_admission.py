@@ -348,11 +348,89 @@ def admit_unit(*, main_pid: int | None = None, library: str = LIBSYSTEMD,
     return UnitAdmission(unit=unit, properties=props)
 
 
+# ------------------------------------------------------------------ 設定の反映の再起動
+
+#: 設定を反映するために自分から終わるときの終了コード
+EXIT_SETTINGS_RESTART = 77
+NOT_UNDER_SYSTEMD = "not_under_systemd"
+UNIT_NOT_RESTARTING = "unit_not_restarting"
+RESTART_PROPERTIES = ("MainPID", "Restart", "RestartPreventExitStatus", "SuccessExitStatus",
+                      "OnFailure")
+#: 終了コード 77 の数値と、systemd が受け付ける名前
+_RESTART_STATUS_TOKENS = frozenset({str(EXIT_SETTINGS_RESTART), "NOPERM"})
+_STATUS_TOKEN = re.compile(r"[0-9]{1,3}|[A-Z][A-Z0-9+-]*")
+
+
+@dataclass(frozen=True)
+class RestartCheck:
+    """終了コード 77 で終わったときに起こし直されるか。`refusal` が None なら起こされる。"""
+    refusal: str | None
+    alerts: bool = False
+
+
+def restart_argv(path: str, unit: str) -> list[str]:
+    argv = [path, "--user", "--no-pager", "show"]
+    for prop in RESTART_PROPERTIES:
+        argv += ["-p", prop]
+    return argv + ["--", unit]
+
+
+def _parse_restart_output(raw: bytes) -> dict[str, str]:
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise _delegation("show の出力が UTF-8 でない") from None
+    props: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in RESTART_PROPERTIES or key in props:
+            raise _delegation("show の出力の形式外")
+        props[key] = value.strip()
+    if "MainPID" not in props or "Restart" not in props:
+        raise _delegation("show の出力に key が無い")
+    return props
+
+
+def judge_restart(props: dict[str, str], main_pid: int) -> RestartCheck:
+    """空の一覧は行ごと省かれることがあるので、無い key は空とみなす。読めない値は断る。"""
+    alerts = bool(props.get("OnFailure", ""))
+    if props["MainPID"] != str(main_pid):
+        return RestartCheck(NOT_UNDER_SYSTEMD, alerts)
+    blocked = [props.get("RestartPreventExitStatus", "")]
+    if props["Restart"] == "on-failure":
+        blocked.append(props.get("SuccessExitStatus", ""))
+    elif props["Restart"] != "always":
+        return RestartCheck(UNIT_NOT_RESTARTING, alerts)
+    tokens = [token for value in blocked for token in value.split()]
+    if (any(_STATUS_TOKEN.fullmatch(token) is None for token in tokens)
+            or _RESTART_STATUS_TOKENS & set(tokens)):
+        return RestartCheck(UNIT_NOT_RESTARTING, alerts)
+    return RestartCheck(None, alerts)
+
+
+def check_restart(*, main_pid: int | None = None,
+                  identify: Callable[[], str] = identify_user_unit,
+                  locate: Callable[[], str] = locate_systemctl,
+                  run: Callable[[list[str], dict[str, str]], bytes] = run_show) -> RestartCheck:
+    """自分の user unit が、終了コード 77 の後に起こし直す設定かを確かめる。"""
+    try:
+        unit = identify()
+    except AdmissionError:
+        return RestartCheck(NOT_UNDER_SYSTEMD)
+    try:
+        props = _parse_restart_output(run(restart_argv(locate(), unit), sanitized_env()))
+    except AdmissionError:
+        # unit の中には居るが設定を読めない。起こし直されると言えないので断る
+        return RestartCheck(UNIT_NOT_RESTARTING)
+    return judge_restart(props, os.getpid() if main_pid is None else main_pid)
+
+
 __all__ = [
-    "ADMISSION_REASONS", "AdmissionError", "REASON_DELEGATION_MISSING",
+    "ADMISSION_REASONS", "AdmissionError", "EXIT_SETTINGS_RESTART", "NOT_UNDER_SYSTEMD", "REASON_DELEGATION_MISSING",
     "REASON_STOP_POLICY_UNSUPPORTED", "REASON_TOPOLOGY_UNSUPPORTED", "SHOW_PROPERTIES",
-    "SHOW_STDOUT_LIMIT", "SHOW_TIMEOUT_SEC", "SYSTEMCTL_CANDIDATES", "UnitAdmission",
-    "admit_unit", "check_systemctl_executable", "identify_user_unit", "is_service_unit_name",
-    "judge_properties", "locate_systemctl", "parse_show_output", "parse_timespan_usec",
-    "run_show", "sanitized_env", "show_argv", "unit_name_from_result",
+    "RESTART_PROPERTIES", "RestartCheck", "SHOW_STDOUT_LIMIT", "SHOW_TIMEOUT_SEC",
+    "SYSTEMCTL_CANDIDATES", "UNIT_NOT_RESTARTING", "UnitAdmission", "admit_unit", "check_restart",
+    "check_systemctl_executable", "identify_user_unit", "is_service_unit_name",
+    "judge_properties", "judge_restart", "locate_systemctl", "parse_show_output", "parse_timespan_usec",
+    "restart_argv", "run_show", "sanitized_env", "show_argv", "unit_name_from_result",
 ]

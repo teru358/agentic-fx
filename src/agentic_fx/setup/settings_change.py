@@ -179,7 +179,14 @@ def diff_settings(current: Settings, candidate: Settings) -> list[Change]:
     return changes
 
 
-def refusal(changes: list[Change], *, candidate: Settings,
+def drops_open_pair(current: Settings, candidate: Settings, open_pairs: Iterable[str]) -> bool:
+    """稼働中の `pairs` にあり、終わっていない注文が残る通貨を候補が外すか。
+
+    稼働中の `pairs` に既に無い通貨は決済だけで守っているので、ほかの変更を妨げない。"""
+    return bool(set(open_pairs) & set(current.pairs) - set(candidate.pairs))
+
+
+def refusal(changes: list[Change], *, current: Settings, candidate: Settings,
             open_pairs: Iterable[str]) -> Refusal | None:
     """依頼を作らない理由。`open_pairs` は終わっていない注文の通貨。"""
     paths = {change.path for change in changes}
@@ -187,7 +194,7 @@ def refusal(changes: list[Change], *, candidate: Settings,
         return "account_currency"
     if "paper.starting_balance" in paths:
         return "starting_balance"
-    if set(open_pairs) - set(candidate.pairs):
+    if drops_open_pair(current, candidate, open_pairs):
         return "open_pair_missing"
     if any(change.secret for change in changes):
         return "secret"

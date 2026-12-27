@@ -29,7 +29,7 @@ def changed(base, path, value):
 
 
 def reason(old, new):
-    return refusal(diff_settings(old, new), candidate=new, open_pairs=())
+    return refusal(diff_settings(old, new), current=old, candidate=new, open_pairs=())
 
 
 def field_of(path):
@@ -125,7 +125,17 @@ def test_fixed_fields_are_refused(path, value, expected):
 def test_open_pairs_and_no_changes():
     old = settings()
     assert reason(old, old) == "no_changes"
-    assert refusal([], candidate=old, open_pairs=("MISSING",)) == "open_pair_missing"
+    dropped, kept = old.pairs[0], old.pairs[1:]
+    new = old.model_copy(update={"pairs": kept})
+    assert refusal(diff_settings(old, new), current=old, candidate=new,
+                   open_pairs=(dropped,)) == "open_pair_missing"
+
+
+def test_close_only_pair_does_not_block_other_changes():
+    old = settings()
+    new = changed(old, "alert.consecutive_gate_reject", 7)
+    assert refusal(diff_settings(old, new), current=old, candidate=new,
+                   open_pairs=("MISSING",)) is None
 
 
 TOKEN = "sk-abcdefghijklmnopqrstuvwxyz0123456789"

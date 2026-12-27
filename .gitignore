@@ -12,6 +12,7 @@ wheels/
 # Secrets / personal config
 .env
 config/settings.yaml
+config/settings.yaml.apply-*
 policy/directives.md
 # 人が無足を認める日の一覧 (broker の休場の確認結果。個人の運用値)
 config/history-no-bars.yaml
