@@ -308,7 +308,7 @@ def test_improve_runner_records_the_failure_with_masking(
         mission_id=7, ledger=ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
         rpc_handlers={"run_backtest": _raiser(RuntimeError(text)),
                       "analyze_corr": _raiser(RuntimeError(text))},
-        staging_dir=staging, rpc_slot=RpcSlot())
+        staging_dir=staging, rpc_slot=RpcSlot(), selection=None)
     monkeypatch.setattr(
         "agentic_fx.core.improve_admission.choose_for_mission",
         lambda *a: SimpleNamespace(refusal=None, worker_options={}))

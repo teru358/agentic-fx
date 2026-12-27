@@ -25,6 +25,8 @@ from agentic_fx import improve_notice_codes
 from agentic_fx._safe_error import one_line_error
 from agentic_fx.activity import Category
 from agentic_fx.core import improve_repeat as ir
+from agentic_fx.core.improve_gate import STOP_GATE_ERROR
+from agentic_fx.core.improve_run_check import RunPreparation, RunSelection
 from agentic_fx.core.scheduler import scheduled_period
 from agentic_fx.store import db as db_mod
 from agentic_fx.store import improve_directives as store_directives
@@ -43,9 +45,6 @@ _MAX_SPAWN_ATTEMPTS = 2  # 初回 + 再試行 1 回 (設計書 §3.1 手順⑥)
 
 #: 待ちの刻み (秒)。停止系と期限をこの間隔で見直す。
 _POLL_SEC = 0.5
-
-#: 関所の読み書きが失敗したときの停止の理由
-STOP_GATE_ERROR = "gate_error"
 
 
 class ImproveIntakeClosed(RuntimeError):
@@ -371,7 +370,8 @@ class ImproveSupervisor:
                          on_prepared: "Callable[[int], None] | None" = None,
                          reraise: bool = True, repeat: dict | None = None,
                          repeat_finished: "Callable[[], dict] | None" = None,
-                         on_created: "Callable | None" = None) -> ir.MissionOutcome:
+                         on_created: "Callable | None" = None,
+                         selection: RunSelection | None = None) -> ir.MissionOutcome:
         """1 mission の実行 (prepare -> run -> commit・補償)。
 
         `reraise` が真なら従来の手動実行と同じく例外を呼び出し元へ再送出する。
@@ -385,6 +385,8 @@ class ImproveSupervisor:
             kwargs["oneoff_comment"] = comment
         if on_created is not None:
             kwargs["on_created"] = on_created
+        if selection is not None:
+            kwargs["selection"] = selection
         if reraise:
             mission, ctx, runner = self._prepare(
                 repeat=repeat, repeat_finished=repeat_finished, **kwargs)
@@ -938,7 +940,8 @@ class ImproveSupervisor:
         よいかの判定にだけ使う (1 回目は見ない)。
 
         `gate` を渡すと、順番が来て mission を作る前に回を予約し、終わったら結果を書く。
-        予約できないときと書けないときは、次の mission を始めない。期限は 1 回目も見る。"""
+        予約できないときと書けないときは、次の mission を始めない。期限は 1 回目も見る。
+        指示に backend とモデルが選んであれば、予約の前に確かめ、その回だけに使う。"""
         if duration_sec is None and max_runs is None:
             raise ValueError("duration or max runs is required")
         limit = ir.MAX_RUNS if max_runs is None else ir.validate_max_runs(max_runs)
@@ -981,6 +984,10 @@ class ImproveSupervisor:
         consecutive = 0
         last_mission_id: "int | None" = None
         reason: "str | None" = None
+        preparation = None
+        if gate is not None:
+            preparation = RunPreparation(gate=gate, settings=self._settings, root=self._root,
+                                         clock=self._clock, stop_event=self._stop_event)
         progress(phase="waiting_slot", runs=0, deadline_at=deadline_at)
         with self._gate:
             self._repeat_running += 1
@@ -1002,7 +1009,12 @@ class ImproveSupervisor:
                     started = False
                     reservation = None
                     on_created = None
+                    selection = None
                     if gate is not None:
+                        selection, reason = preparation.select(
+                            lambda: stop_check(runs, consecutive))
+                        if reason is not None:
+                            break
                         try:
                             reservation, reason = gate.reserve()
                         except Exception:  # noqa: BLE001
@@ -1038,7 +1050,7 @@ class ImproveSupervisor:
                     outcome = self._execute_mission(
                         comment=comment, on_prepared=on_prepared, reraise=False,
                         repeat=context, repeat_finished=repeat_finished,
-                        on_created=on_created)
+                        on_created=on_created, selection=selection)
                 finally:
                     self._release_manual()
                 if not started:

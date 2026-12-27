@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     from agentic_fx.activity import ActivityLog
     from agentic_fx.config import Settings
     from agentic_fx.core.contracts import Clock
+    from agentic_fx.core.improve_run_check import RunSelection
     from agentic_fx.runners.worker_runner import WorkerRunner
     from agentic_fx.store.rag import Rag  # precheck 2026-08-22 wave2: T10-B10
 
@@ -936,14 +937,15 @@ class ImproveLoop:
                on_claimed: Callable[[], None] | None = None,
                oneoff_comment: str | None = None,
                on_created: Callable | None = None,
+               selection: "RunSelection | None" = None,
                ) -> tuple[Mission, ImproveRunContext, "WorkerRunner"]:
+        chosen = self._run_settings(selection).runner.improve
         conn = self._db_write_conn_factory()
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 mission_id = missions_store.start(
-                    conn, "improve", self._settings.runner.improve.backend,
-                    self._settings.runner.improve.model, now=now, commit=False)
+                    conn, "improve", chosen.backend, chosen.model, now=now, commit=False)
                 run_id = improve_runs_store.start(
                     conn, backlog_id=None, mission_id=mission_id, now=now,
                     trigger=(TRIGGER_MANUAL if slot_key is None
@@ -1026,7 +1028,7 @@ class ImproveLoop:
                 baseline_replay_wall_clock_max_sec=(
                     self._settings.improve.baseline_replay_wall_clock_max_sec),
                 indicator_duplicate_mode="warn",
-                priority_user_ids=priority_ids)
+                priority_user_ids=priority_ids, selection=selection)
 
             # precheck 2026-08-22: T8-B8 追随 -- root= が欠落し戻り値キー
             # `prompt_text` も非実在だった (build_improve_context は
@@ -1078,6 +1080,11 @@ class ImproveLoop:
         if getattr(self, "_conn_for_test", None) is None:
             conn.close()
         return mission, ctx, runner
+
+    def _run_settings(self, selection: "RunSelection | None") -> "Settings":
+        """この回の backend・モデル・CLI の設定。違うのは `runner` だけなので、gate や
+        資金などは今までどおり `self._settings` から読む。"""
+        return self._settings if selection is None else selection.settings
 
     def _prepare_summary(self, ctx, plan: "run_summary.SummaryPlan"
                          ) -> "run_summary.PreparedSummary":
@@ -2090,7 +2097,10 @@ class ImproveLoop:
 
         # CLI 隔離の判定。admission を通った runner には cleanup protocol と isolation field を渡す。
         # 判定を通らなければ CLI を起こさずに失敗する runner を返す (隔離なしに落とさない)
-        choice = improve_admission.choose_for_mission(self._settings, self._root)
+        settings = self._run_settings(ctx.selection)
+        choice = improve_admission.choose_for_mission(
+            settings, self._root,
+            **({} if ctx.selection is None else {"admission": ctx.selection.admission}))
         if choice.refusal is not None:
             return improve_admission.RefusedRunner(choice.refusal)
 
@@ -2151,7 +2161,7 @@ class ImproveLoop:
                 f"error={one_line_error(error, 300)}")
 
         return WorkerRunner(
-            root=self._root, settings=self._settings, clock=self._clock,
+            root=self._root, settings=settings, clock=self._clock,
             rag=self._rag, worker_profile="improve",
             run_context=ctx, on_ready=on_ready,
             rpc_handlers=build_rpc_handlers(ctx.rpc_handlers, ctx.staging_dir),
@@ -3952,7 +3962,7 @@ class ImproveLoop:
                 self._activity.write(
                     Category.IMPROVE, "cli_stderr_fatal",
                     f"mission={ctx.mission_id} "
-                    f"backend={self._settings.runner.improve.backend} "
+                    f"backend={self._run_settings(ctx.selection).runner.improve.backend} "
                     f"{stderr_fatal}")
 
             raw_output = getattr(result, "output", None)
