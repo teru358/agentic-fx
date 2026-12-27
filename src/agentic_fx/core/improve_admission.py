@@ -86,6 +86,8 @@ class AdmissionContext:
     host: Any
     #: canary / 自己試験の WorkerRunner を組む settings (判定を求めた呼び出しのもの)
     settings: Any = None
+    #: afx の停止の合図。長い試験は走行中にこれで打ち切る
+    stop_event: threading.Event | None = None
 
 
 @dataclass(frozen=True)
@@ -268,7 +270,7 @@ class ImproveAdmission:
         admitted_transition = None
         try:
             decision = self._decide(AdmissionContext(backend, artifact_path, artifact, fp, host,
-                                                     settings))
+                                                     settings, self._stop))
         finally:
             with self._lock:
                 try:
@@ -475,7 +477,7 @@ def startup(settings: Any, root: Path, *, deadline: float, enabled: bool | None 
             technical_log: Callable[[str], None] | None = None) -> str:
     """afx の起動時に 1 回。admission の技術ログ 1 行を返す。`technical_log` があれば、
     自己試験の不合格 detail を別行で渡す。`stop_event` は afx の停止の合図で、同じ
-    fingerprint の判定の終わりを待つ間に見る。
+    fingerprint の判定の終わりを待つ間に見て、走行中の自己試験も打ち切る (canary は切らない)。
 
     有効なら mission cgroup host を起こし (unit の admission、afx の `supervisor/` への自己移動、
     前回の `m-*` の回収)、設定の backend を eager に判定する。無効なら読むだけの診断
