@@ -655,20 +655,40 @@ def test_a_one_shot_refused_by_the_closed_intake_names_the_reason(ops_env, caplo
     assert again["state"] == "done"
 
 
-@pytest.mark.parametrize("given", [{}, {"max_runs": 2}])
-def test_the_closed_intake_is_answered_at_the_request(ops_env, tmp_path, given):
-    from types import SimpleNamespace
-
+def _attach_intake(service, env, root):
+    """受付の開け閉めは本物。改善を走らせる側だけを差し替えたままにする。"""
     from agentic_fx.core.improve_supervisor import ImproveSupervisor
     from agentic_fx.ops.settings_apply import SettingsApply
 
     real = ImproveSupervisor.__new__(ImproveSupervisor)
     real._gate, real._intake_owner = threading.Condition(threading.Lock()), None
+    service.attach_settings(SettingsApply(
+        root, types.SimpleNamespace(sha256="x"), improve=real, trade=None, connect=None,
+        clock=env.wall, stop_event=None, parts=None, activity=None), None)
+    return real
+
+
+def test_the_closed_intake_is_a_plain_refusal_over_http(ops_env, tmp_path):
+    from agentic_fx.ops.contracts import Principal
+
+    from ._api import make_api
+
+    api = make_api(ops_env)
+    try:
+        assert _attach_intake(api.service, ops_env, tmp_path).close_intake("settings_apply:1")
+        reply = api.client(Principal.OPERATOR).post(
+            "/v1/improve/runs", json={}, headers={"Idempotency-Key": "k1"})
+        assert (reply.status_code, reply.json()["error"]["code"]) == (409, "settings_restart")
+        assert api.improve.calls == 0
+    finally:
+        api.server.stop(5.0)
+
+
+@pytest.mark.parametrize("given", [{}, {"max_runs": 2}])
+def test_the_closed_intake_is_answered_at_the_request(ops_env, tmp_path, given):
     sup = FakeSupervisor()
     service = _service(ops_env, sup)
-    service.attach_settings(SettingsApply(
-        tmp_path, SimpleNamespace(sha256="x"), improve=real, trade=None, connect=None,
-        clock=ops_env.wall, stop_event=None, parts=None, activity=None), None)
+    real = _attach_intake(service, ops_env, tmp_path)
     assert real.close_intake("settings_apply:1")
     with pytest.raises(OpsError) as refused:
         service.improve(OPERATOR, "k1", **given)

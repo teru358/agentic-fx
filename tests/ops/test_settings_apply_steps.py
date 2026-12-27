@@ -200,6 +200,18 @@ def test_only_changed_roles_are_tried_and_file_mode_does_not_swap(tmp_path):
     assert rig.restarts == [1]
 
 
+def test_a_linked_file_edited_by_hand_is_applied_and_stays_linked(tmp_path):
+    rig = Rig(tmp_path, mode="file")
+    rig.path.rename(rig.root / "real.yaml")
+    rig.path.symlink_to(rig.root / "real.yaml")
+    assert rig.run() == ("running", "handed_off", None)
+    assert rig.path.is_symlink() and rig.restarts == [1]
+    rig.next_start()
+    rig.apply.note_cycle(ok=True, marked=True)
+    rig.apply.flush(rig.conn)
+    assert rig.row == ("done", "handed_off", "applied_protected")
+
+
 def boom():
     raise RuntimeError("secret value")
 

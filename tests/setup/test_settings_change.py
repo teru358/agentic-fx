@@ -207,7 +207,9 @@ def test_secret_values_are_refused(path, value):
 ])
 def test_usual_urls_pass(url):
     for path in URL_FIELDS - HIDDEN_FIELDS:
-        value = f"agent {url}" if path.endswith("user_agent") else url
+        # port の直後の ")" は port の一部に見えて断られるので、path のある URL だけを囲む
+        agent = f"agent (+{url})" if url.count("/") > 2 else f"agent {url}"
+        value = agent if path.endswith("user_agent") else url
         assert _is_secret(path, value) is False, (path, value)
     [change] = diff_settings(with_history_url("http://other.example"), with_history_url(url))
     assert (change.new, change.secret) == (url, False)
