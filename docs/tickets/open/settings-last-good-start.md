@@ -1,7 +1,7 @@
 ---
 id: settings-last-good-start
 title: 起動できない設定のとき、最後に動いた設定で起動する
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 機能
 opened: 2026-12-27
@@ -10,7 +10,7 @@ related: [rd-x-config-reload]
 ---
 # [settings-last-good-start] 起動できない設定のとき、最後に動いた設定で起動する
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
+**状態**: 実装中 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [rd-x-config-reload]
 
 - 2026-12-27: 起票。
 - 2026-12-27: 設計 `2026-12-27-settings-last-good-design.md` (版 3) を利用者が了承。記録の設定で動く間は保護だけにする。実装へ。
+- 2026-12-27: 状態: 実装中 — 実装を始めた

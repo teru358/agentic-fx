@@ -3,13 +3,14 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 66 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (4)
 
-### 機能 (1)
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
+| [settings-last-good-start](open/settings-last-good-start.md) | 中 | 2026-12-27 | 起動できない設定のとき、最後に動いた設定で起動する |
 
 ### 保守 (2)
 
@@ -34,7 +35,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (61)
+## 設計待ち (60)
 
 ### 不具合 (25)
 
@@ -66,7 +67,7 @@
 | [graceful-stop-waits-mission](open/graceful-stop-waits-mission.md) | 低 |  | graceful stop が走行中 improve mission の timeout (最大 60 分) を待つ … |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (19)
+### 機能 (18)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -74,7 +75,6 @@
 | [backtest-dedup-cache](open/backtest-dedup-cache.md) | 中 | 2026-09-08 | 同一 (候補, config) の backtest 再実行で予算を消費しない (run6: 6 枠中 3 枠がビット… |
 | [improve-runner-choice](open/improve-runner-choice.md) | 中 | 2026-11-08 | 改善の実行ごとに backend とモデルを選べるようにする (codex・claude・opencode) |
 | [trade-decision-structured-reasons](open/trade-decision-structured-reasons.md) | 中 | 2026-12-26 | 取引判断の記録に否定条件・失敗の見込み・見送りの種類を足す |
-| [settings-last-good-start](open/settings-last-good-start.md) | 中 | 2026-12-27 | 起動できない設定のとき、最後に動いた設定で起動する |
 | [pine-script-to-plugin](open/pine-script-to-plugin.md) | 低 | 2026-09-12 | Pine script を plugin に変換する手段が無い |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
 | [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 凍結: 判断足と無関係な足を根拠にした OPEN を gate が弾かない |
