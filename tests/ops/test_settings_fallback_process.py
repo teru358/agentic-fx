@@ -63,7 +63,7 @@ def test_a_broken_file_starts_the_last_good_settings_and_only_protects(root):
     assert fault["code"] == "settings_fallback" and fault["new_trades_stopped"] is True
     assert fault["recorded_at"] == NOW.isoformat()
     assert "alert.consecutive_gate_reject" in fault["reason"]
-    assert shown(result, "RELEASED") == [False] * 3
+    assert shown(result, "RELEASED") == ["ready"] * 3
     assert last_good.read_mark(root).sha256 == digest(broken)
     log = (root / "logs" / "activity.log").read_text()
     assert "保護だけを続けています" in log and "alert.consecutive_gate_reject" in log

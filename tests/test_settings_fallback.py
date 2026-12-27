@@ -275,3 +275,23 @@ def test_the_scheduler_tells_whether_this_tick_took_a_snapshot(tmp_path):
     assert env.sched.snapshot_in_tick is True
     env.sched.tick(SAT)
     assert (env.sched.snapshot_in_tick, env.sched.snapshot_recorded) == (False, True)
+
+
+def test_the_real_app_records_after_a_real_cycle(tmp_path, monkeypatch, caplog):
+    """控える役は例外を出さないので、本物の部品がそろっていることを確かめる。"""
+    from tests.test_app_state_wiring import _build, _ready_account
+    app = _build(tmp_path)
+    try:
+        monkeypatch.setattr(type(app.outage), "state", property(lambda self: "ready"))
+        monkeypatch.setattr(app.scheduler, "_trade_mission_due", lambda _now: None)
+        for name in ("on_news_cycle", "on_econ_cycle", "on_improve_tick"):
+            assert hasattr(app.scheduler, name)
+            monkeypatch.setattr(app.scheduler, name, None)
+        _ready_account(app)
+        app.good_settings = service_mod._GoodSettings(tmp_path, FROM_FILE)
+        app.protection_unverified = ("EURUSD",)
+        service_mod._tick_noting_first(app)
+        assert "were not considered" not in caplog.text
+        assert L.read_record(tmp_path) == L.Record(TEXT, digest(TEXT), app.clock.now())
+    finally:
+        app.close()

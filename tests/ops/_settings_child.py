@@ -82,7 +82,7 @@ def _show_fallback(app, root: Path) -> None:
     print("FAULTS", json.dumps(app.ops._settings_view.faults()), flush=True)
     (root / "config" / "settings.yaml").write_text(last_good.read_record(root).text)
     _until(lambda: gates[0]() != "settings_fallback")
-    print("RELEASED", json.dumps(["settings_fallback" == gate() for gate in gates]), flush=True)
+    print("RELEASED", json.dumps([gate() for gate in gates]), flush=True)
 
 
 def _drive(app, root: Path, mode: str) -> None:
@@ -176,6 +176,9 @@ def main() -> int:
         app = original_build(root_, settings=settings, runner=FakeRunner([]),
                              embedding_fn=FakeEmbedding(), stop_event=stop_event, **kwargs)
         app.scheduler.on_improve_tick = None
+        if mode == "fallback":
+            # 価格を取れない子 process では、データの停止が先に見える
+            app.outage.state_from = lambda _conn: "ready"
         if mode == "sigterm":
             app.improve_supervisor.intake_idle = lambda: False
         if mode == "hang":

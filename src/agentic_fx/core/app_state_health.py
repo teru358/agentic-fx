@@ -68,7 +68,9 @@ class AppStateHealth:
         def fn() -> str:
             if not self.ok:
                 return UNAVAILABLE_STATE
-            return SETTINGS_HOLD_STATE if self._settings_hold else data_state()
+            # 止まる理由が両方あれば、データの停止を伝える
+            state = data_state()
+            return SETTINGS_HOLD_STATE if state == "ready" and self._settings_hold else state
         return fn
 
     def _observe_settings(self) -> None:

@@ -417,6 +417,8 @@ def test_settings_hold_starts_held_and_follows_the_file_once_a_tick(tmp_path):
 def test_settings_hold_does_not_hide_or_weaken_the_other_gates(tmp_path):
     env = Env(tmp_path)
     health = _fallback(env, data_state="outage")
+    health.observe()
+    assert env.sched.state_fn() == "outage"
     env.differs = False
     health.observe()
     assert env.sched.state_fn() == "outage"
