@@ -488,7 +488,7 @@ def _check_cli_backend(settings, *, which: str,
     key = (backend, which)
     if verified is not None and key in verified:
         for failure in verified[key]:
-            _log.warning("%s+%s backend は未確認のまま起動します (%s): %s",
+            _log.warning("%s+%s backend を確認できませんでした (%s): %s",
                          which, backend, failure.code, failure)
     else:
         failures: list[PreflightFailure] = []
@@ -502,7 +502,7 @@ def _check_cli_backend(settings, *, which: str,
             if not is_warning(failure.code):
                 raise failure
         for failure in failures:
-            _log.warning("%s+%s backend は未確認のまま起動します (%s): %s",
+            _log.warning("%s+%s backend を確認できませんでした (%s): %s",
                          which, backend, failure.code, failure)
             if findings is not None:
                 findings.append(Finding(failure.code, str(failure)))
