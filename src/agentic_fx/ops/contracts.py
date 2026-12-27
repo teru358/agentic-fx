@@ -23,6 +23,7 @@ class ErrorCode(StrEnum):
     PLUGIN_BUSY = "plugin_busy"
     MISSION_BUSY = "mission_busy"
     IMPROVE_RUNNING = "improve_running"
+    SETTINGS_RESTART = "settings_restart"
     DECISION_IN_PROGRESS = "decision_in_progress"
     GENERATION_MISMATCH = "generation_mismatch"
     NOT_LATCHED = "not_latched"

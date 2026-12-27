@@ -107,9 +107,13 @@ def test_a_comment_reaches_every_mission_prompt_input(rig):
 
 def test_a_comment_only_request_passes_it_to_one_mission_without_the_gate(rig):
     r = rig([OK])
+    # 繰り返しの回が走っていて週次も待っている間でも、単発は順番を待たない。
+    # (受付の開閉を見る lock だけは取るので、lock そのものは持たない)
     with r.sup._gate:
-        reply = r.service.improve(OPERATOR, "k1", comment="一回だけ")
-        job = wait_job(r.service, reply["job_id"])
+        r.sup._manual_active = True
+        r.sup._weekly_waiting = 1
+    reply = r.service.improve(OPERATOR, "k1", comment="一回だけ")
+    job = wait_job(r.service, reply["job_id"])
     assert job["state"] == "done"
     assert r.loop.comments == ["一回だけ"]
     assert job["result"] == {"mission_id": r.loop.prepared[0].mission_id}

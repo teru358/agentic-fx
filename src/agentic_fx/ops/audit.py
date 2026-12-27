@@ -17,7 +17,7 @@ TRANSIENT_FAILURES = frozenset({
     ErrorCode.DATABASE_BUSY.value, ErrorCode.REQUEST_TIMEOUT.value,
     ErrorCode.UNAVAILABLE.value, ErrorCode.MISSION_BUSY.value,
     ErrorCode.DECISION_IN_PROGRESS.value, ErrorCode.IMPROVE_RUNNING.value,
-    ErrorCode.PLUGIN_BUSY.value})
+    ErrorCode.PLUGIN_BUSY.value, ErrorCode.SETTINGS_RESTART.value})
 
 
 def _digest(body: object) -> str:

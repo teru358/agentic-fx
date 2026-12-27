@@ -492,3 +492,74 @@ def test_accepted_with_and_rejected_require_checked_at_explicitly():
     assert accepted.checked_at == 0.0
     rejected = SubmitResult.rejected("shutdown", checked_at=0.0)
     assert rejected.checked_at == 0.0
+
+
+# ---- 受付の開け閉め ----
+
+def _quiet_supervisor(calls=None):
+    calls = calls if calls is not None else []
+    return MissionSupervisor(
+        trade_fn=lambda trigger, **kw: calls.append("trade"),
+        reflection_fn=lambda: calls.append("reflection"),
+        ask_fn=lambda q: calls.append("ask"))
+
+
+def test_idle_intake_closes_and_rejects_until_the_owner_reopens_it():
+    calls: list = []
+    sup = _quiet_supervisor(calls)
+    assert sup.try_close_intake("a") is True
+    assert sup.try_close_intake("a") is True
+    for kind, kwargs in (("trade", {"trigger": "cron"}), ("ask", {"question": "q"})):
+        rejected = sup.try_submit(kind, **kwargs)
+        assert (rejected.accepted, rejected.reason) == (False, "closed")
+    assert sup.try_close_intake("b") is False
+    assert sup.open_intake("b") is False
+    assert sup.open_intake("a") is True
+    assert sup.open_intake("a") is False
+    assert sup.try_submit("trade", trigger="cron").accepted is True
+    assert calls == []
+
+
+def test_busy_intake_is_left_open():
+    sup = _quiet_supervisor()
+    assert sup.try_submit("trade", trigger="cron").accepted
+    assert sup.try_close_intake("a") is False  # queued
+    with sup._lock:
+        sup._phase = "running"
+    assert sup.try_close_intake("a") is False
+    assert sup.try_submit("ask", question="q").reason == "running"
+
+
+def test_intake_is_not_closed_after_shutdown():
+    sup = _quiet_supervisor()
+    sup.shutdown(drain_exc=RuntimeError("stop"))
+    assert sup.try_close_intake("a") is False
+    assert sup.try_submit("ask", question="q").reason == "shutdown"
+
+
+def test_close_waits_for_a_submit_that_is_being_accepted():
+    """受付の lock の中で job を積んでいる最中に閉じようとしても、割り込めず
+    False になる。"""
+    sup = _quiet_supervisor()
+    inside, release = threading.Event(), threading.Event()
+    real_put = sup._queue.put
+
+    def parked_put(item, *a, **kw):
+        inside.set()
+        assert release.wait(5)
+        return real_put(item, *a, **kw)
+
+    sup._queue.put = parked_put
+    submitted, closed = [], []
+    submit = threading.Thread(
+        target=lambda: submitted.append(sup.try_submit("trade", trigger="cron")))
+    submit.start()
+    assert inside.wait(5)
+    assert sup._lock.acquire(blocking=False) is False
+    closer = threading.Thread(target=lambda: closed.append(sup.try_close_intake("a")))
+    closer.start()
+    release.set()
+    submit.join(5)
+    closer.join(5)
+
+    assert submitted[0].accepted is True and closed == [False]
