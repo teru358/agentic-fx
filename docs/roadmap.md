@@ -13,11 +13,11 @@
 | 3 | 済み (2026-12-24) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
-| 8 | 進行中 | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `worker-deadline-select-fd-limit` `startup-error-shows-settings-line` `codex-model-list-reaches-github` |
+| 6 | 次に進める。`rd-b12-auto-recovery-of-routine-failures` から (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b12-auto-recovery-of-routine-failures` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` `hard-reference-bars-starved-by-failing-pair` |
+| 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `worker-deadline-select-fd-limit` `startup-error-shows-settings-line` `codex-model-list-reaches-github` |
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
-| 6 | 再開できる (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b12-auto-recovery-of-routine-failures` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` `hard-reference-bars-starved-by-failing-pair` |
 | 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` |
 | 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
@@ -50,3 +50,4 @@
 | 2026-12-27 | 順 8 に startup-error-shows-settings-line を足した | 控えでの起動の受入で見つかった。控えがあれば出ず、以前からの動きなので後にする |
 | 2026-12-27 | 順 7 を済みにし、settings-last-good-start と graceful-stop-waits-mission を完了として外した | 段 C-2 を配備した |
 | 2026-12-27 | 順 7b を済みにし、7c (opencode 2.x) を足した | 7b を配備した。opencode 2.x は今の隔離で動かない |
+| 2026-12-27 | 順 6 を順 8・7c の前に移し、`rd-b12-auto-recovery-of-routine-failures` から再開する | 残りの中で優先が高く、実装の途中のため。順 8 の残りはどれも優先が低い (利用者が了承) |
