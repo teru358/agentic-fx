@@ -1,6 +1,7 @@
 """本物の daemon での反映: 終了コード・正常終了の印・次の起動での決着。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -63,6 +64,34 @@ def test_an_applied_change_exits_77_and_is_settled_by_the_next_start(root):
     assert (row_state, running) == ("done", False)
     assert outcome in ("applied_protected", "applied_unverified")
     assert not (root / "config" / "settings.yaml.apply-1").exists()
+
+
+def test_changed_models_are_run_with_the_candidate_before_the_file_changes(root):
+    result = run(root, "models")
+    assert result.returncode == 77, result.stdout + result.stderr
+    tried = [line for line in result.stdout.splitlines() if line.startswith("TRIED")]
+    assert tried == ["TRIED improve new-improve", "TRIED trade new-trade"]
+    runner = load_settings(root / "config" / "settings.yaml").runner
+    assert (runner.trade.model, runner.improve.model) == ("new-trade", "new-improve")
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_the_running_text_matches_the_file_whatever_its_newlines(root, newline):
+    path = root / "config" / "settings.yaml"
+    path.write_bytes(path.read_text().replace("\n", newline).encode())
+    seen = []
+
+    class Enough(Exception):
+        pass
+
+    def attach(_app, _root, running, *_args):
+        seen.append(running.sha256)
+        raise Enough
+    with patch.object(service_mod, "build_app", lambda *_a, **_kw: None), \
+         patch.object(service_mod.signal, "signal"), \
+         patch.object(service_mod, "_attach_settings", attach), pytest.raises(Enough):
+        service_mod.run_service(root, daemon=True)
+    assert seen == [hashlib.sha256(path.read_bytes()).hexdigest()]
 
 
 def test_a_stop_while_waiting_is_an_ordinary_stop(root):

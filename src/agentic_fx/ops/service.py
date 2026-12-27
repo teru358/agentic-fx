@@ -1371,11 +1371,13 @@ class OpsService:
         _authorize(principal, "supervise_config")
         deadline = self._deadline(deadline)
         build = functools.partial(supervise_view.config, text=_backlog_text)
+        if self._settings_view is not None:
+            # 枠の外で待つ。枠を持って待つと、その間の health などが受けられない
+            self._settings_view.refresh(deadline - self._monotonic() - 1.0)
         with self._supervise_slot():
             view = supervise_view.read(self._db_path, self._interrupt_at(deadline), build)
             if self._settings_view is not None:
-                view = {**view, "settings": self._settings_view.config(
-                    deadline - self._monotonic() - 1.0)}
+                view = {**view, "settings": self._settings_view.config()}
             return {"fetched_at": self._wall_clock().isoformat(), **view}
 
     def _deploy_ops_status(self, deadline: float) -> dict | None:
@@ -2875,7 +2877,11 @@ class OpsService:
                     self._approve_strategy_stop(job, principal, row, digest)
                 elif (decision == "approve"
                         and row["kind"] == supervise_requests.KIND_SETTINGS_APPLY):
-                    self._approve_settings_apply(principal, row, digest)
+                    if self._approve_settings_apply(principal, row, digest):
+                        # 進行役は、答えを読む前に終わることがある。受け付けたことだけを返す
+                        self._emit_request(conn, self._decide_events, request_id)
+                        self._settings_apply.start(request_id)
+                        return {"outcome": None, "status": supervise_requests.RUNNING}
                 else:
                     self._decide_in_one_transaction(principal, row, decision, digest)
             except change_requests.NotWaiting:
@@ -2886,10 +2892,7 @@ class OpsService:
             if row["outcome"] == supervise_requests.APPLIED_FILE_PENDING:
                 # 端末の方針の操作と同じ code。依頼は完了で、結果の語が反映待ちを表す
                 raise _DecisionOutcome(ErrorCode.OUTCOME_UNKNOWN, outcome_of(row))
-            if (row["state"] in (supervise_requests.DONE, supervise_requests.REJECTED)
-                    # 反映は承認の後に進行役が行う。ここでは受け付けたことだけを返す
-                    or (row["kind"] == supervise_requests.KIND_SETTINGS_APPLY
-                        and row["state"] == supervise_requests.RUNNING)):
+            if row["state"] in (supervise_requests.DONE, supervise_requests.REJECTED):
                 return outcome_of(row)
             raise _DecisionOutcome(ErrorCode.INVALID_STATE, outcome_of(row))
         return run
@@ -2965,8 +2968,8 @@ class OpsService:
                 "news_source_enabled" if target["enabled"] else "news_source_disabled",
                 f"name={target['name']} request={row['id']}")
 
-    def _approve_settings_apply(self, principal: Caller, row, digest: str) -> None:
-        """前提を照合して「実行中」にし、進行役を起こして返る。待つのは進行役の thread。"""
+    def _approve_settings_apply(self, principal: Caller, row, digest: str) -> bool:
+        """前提を照合して「実行中」にする。進行役を起こしてよければ True。"""
         conn, apply = self._decide_conn, self._settings_apply
         if apply is None:
             raise OpsError(ErrorCode.INVALID_STATE)
@@ -2992,8 +2995,7 @@ class OpsService:
                     conn, row["id"], supervise_requests.STAGE_DRAINING, after=None)
         if not moved:
             raise change_requests.NotWaiting()
-        if state == supervise_requests.RUNNING:
-            apply.start(row["id"])
+        return state == supervise_requests.RUNNING
 
     def _approve_strategy_stop(self, job: Job, principal: Caller, row, digest: str) -> None:
         conn = self._decide_conn

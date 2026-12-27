@@ -65,10 +65,13 @@ class SettingsView:
                           "model": choice.model})
         return found
 
-    def config(self, wait_sec: float = CONFIG_WAIT_SEC) -> dict:
+    def refresh(self, wait_sec: float = CONFIG_WAIT_SEC) -> None:
+        """古い一覧を裏で取り直し、上限まで待つ。"""
         thread = self._refresh_if_old()
         if thread is not None:
             thread.join(max(0.0, min(wait_sec, CONFIG_WAIT_SEC)))
+
+    def config(self) -> dict:
         with self._lock:
             listings = dict(self._listings)
         return {"applied": self._applied(), "values": self._values(),

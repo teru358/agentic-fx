@@ -14,6 +14,7 @@ from agentic_fx.core import improve_admission as admission
 from agentic_fx.core import model_trial
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops import verify_backend as VB
+from agentic_fx.runners import worker_runner
 from agentic_fx.runners.base import MissionResult
 
 TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text()
@@ -26,6 +27,9 @@ def settings(role="improve", backend="local", **improve):
     return base.model_copy(update={
         "runner": base.runner.model_copy(update={role: choice}),
         "improve": base.improve.model_copy(update=improve)})
+
+
+REAL_RESOLVED = model_trial._resolved
 
 
 @pytest.fixture(autouse=True)
@@ -166,3 +170,46 @@ def test_trade_trial_is_cut_by_stop_and_by_the_limit(by):
 def test_trade_trial_needs_a_valid_answer(answer, passed):
     factory = lambda **_kw: SimpleNamespace(run=lambda mission: answer)  # noqa: E731
     assert trade(threading.Event(), factory=factory) is passed
+
+
+@pytest.mark.parametrize("which", ["improve", "trade"])
+def test_real_resolution_keeps_local_and_survives_a_missing_cli(which, tmp_path):
+    local = settings(which)
+    assert REAL_RESOLVED(local, which) is local
+    missing = settings(which, "claude")
+    missing = missing.model_copy(update={"runner": missing.runner.model_copy(update={
+        "claude": missing.runner.claude.model_copy(
+            update={"bin": str(tmp_path / "no-such-cli")})})})
+    assert REAL_RESOLVED(missing, which).runner.claude.bin == str(tmp_path / "no-such-cli")
+
+
+@pytest.mark.parametrize("cli, works", [("missing", False), ("answers", True), ("fails", False)])
+def test_the_trade_trial_runs_the_real_worker(tmp_path, monkeypatch, cli, works):
+    """本物の WorkerRunner と子 process で、CLI だけを替え玉にする。"""
+    from agentic_fx.store import db
+
+    (tmp_path / "data").mkdir()
+    conn = db.connect(tmp_path / "data" / "agentic.db")
+    db.init_db(conn)
+    conn.close()
+    monkeypatch.setattr(model_trial, "_resolved", REAL_RESOLVED)
+    real_env = worker_runner._mission_worker_env
+    monkeypatch.setattr(worker_runner, "_mission_worker_env", lambda profile: {
+        **real_env(profile), "AGENTIC_FX_MISSION_TRANSCRIPTS_DIR": str(tmp_path / "transcripts")})
+    credentials = tmp_path / "credentials.json"
+    credentials.write_text("{}")
+    credentials.chmod(0o600)
+    path = tmp_path / "claude"
+    if cli != "missing":
+        answer = '{"type":"result","structured_output":{"ok":true}}'
+        path.write_text("#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n"
+                        "cat >/dev/null\n" + (f"echo '{answer}'\n" if cli == "answers"
+                                               else "exit 1\n"))
+        path.chmod(0o755)
+    base = settings("trade", "claude")
+    base = base.model_copy(update={
+        "llama_swap": base.llama_swap.model_copy(update={"base_url": "http://127.0.0.1:1/v1"}),
+        "runner": base.runner.model_copy(update={"claude": base.runner.claude.model_copy(
+            update={"bin": str(path), "credentials_file": str(credentials)})})})
+    assert model_trial.trade_trial(tmp_path, base, clock=CLOCK, stop_event=threading.Event(),
+                                   limit_sec=60) is works

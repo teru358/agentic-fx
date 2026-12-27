@@ -364,7 +364,7 @@ def test_applied_settings_finish_after_the_first_cycle(rig, ok, marked, position
     rig.run()
     assert rig.next_start() == ("running", "handed_off", None)
     rig.apply.note_cycle(ok=ok, marked=marked)
-    rig.apply.note_cycle(ok=not ok, marked=not marked)  # 2 周目は数えない
+    rig.apply.note_cycle(ok=not ok, marked=not marked)  # 最初の周だけを数える
     rig.apply.flush(rig.conn)
     assert rig.row == ("done", "handed_off", outcome)
     assert rig.files() == {"settings.yaml": rig.candidate}, "承認した時の古い file は消す"

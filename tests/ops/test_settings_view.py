@@ -102,7 +102,9 @@ def test_file_that_differs_from_the_running_settings(rig):
 
 def test_config_shows_listings_and_allowed_values(rig):
     rig.models = [f"m{i}" for i in range(60)]
-    shown = rig.view(model="m1").config()
+    view = rig.view(model="m1")
+    view.refresh()
+    shown = view.config()
     assert set(shown["values"]) == settings_change.MCP_FIELDS
     assert shown["values"]["runner.improve.model"] == "m1"
     models = shown["models"]
@@ -115,14 +117,15 @@ def test_config_shows_listings_and_allowed_values(rig):
 
 def test_listing_is_reused_until_old_and_failure_is_shown(rig):
     view = rig.view()
-    view.config()
-    view.config()
+    view.refresh()
+    view.refresh()
     assert rig.fetched == ["llama_swap", "codex"]
     rig.now = 301.0
-    view.config()
+    view.refresh()
     assert len(rig.fetched) == 4
-    rig.models = None
-    assert rig.view(fetch=lambda *_a: 1 / 0).config()["models"]["codex"] == {
+    broken = rig.view(fetch=lambda *_a: 1 / 0)
+    broken.refresh()
+    assert broken.config()["models"]["codex"] == {
         "status": "unavailable", "models": [], "truncated": False}
 
 
@@ -134,7 +137,8 @@ def test_health_does_not_wait_and_config_waits_at_most_its_limit(rig):
         return rig.fetch(settings, catalogue)
     view = rig.view(fetch=slow)
     try:
-        assert view.config(wait_sec=0.0)["models"]["codex"]["status"] == "unavailable"
+        view.refresh(wait_sec=0.0)
+        assert view.config()["models"]["codex"]["status"] == "unavailable"
         assert view.faults() == []
     finally:
         release.set()
@@ -164,5 +168,19 @@ def test_a_partial_list_neither_clears_the_fault_nor_counts_as_checked(rig):
     view.check_after_start()
     assert view.faults() == MISSING, "途中までの一覧で確かめ済みにしない"
     view._fetch = partial
-    view.config()
+    view.refresh()
     assert view.faults() == MISSING
+
+
+def test_config_waits_for_the_listing_without_holding_a_slot(ops_env, rig):
+    service, held = ops_env.service(), []
+    view = rig.view()
+
+    def refresh(_wait):
+        held.append(service._supervise_slots._value)
+    view.refresh = refresh
+    before = service._supervise_slots._value
+    service._settings_view = view
+    service.supervise_config(SUP)
+    service._settings_view = None
+    assert held == [before]

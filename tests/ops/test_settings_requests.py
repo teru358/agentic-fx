@@ -332,3 +332,45 @@ def test_setup_modules_can_be_imported_first(module):
     done = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True,
                           text=True, timeout=60)
     assert done.returncode == 0, done.stderr
+
+
+def test_a_worker_that_ends_at_once_does_not_change_the_answer(rig):
+    def start(request_id):
+        store.set_state(rig.conn, request_id, "failed", rig.env.env.wall(),
+                        outcome="internal_error")
+        rig.conn.commit()
+    rig.apply.start = start
+    request_id = rig.make()
+    job = rig.env.decide(request_id)
+    assert (job["state"], job["result"]) == ("done", {"outcome": None, "status": "running"})
+    assert rig.env.row(request_id)["state"] == "failed"
+    assert rig.env.event_states(request_id) == ["waiting", "running"]
+
+
+def _holders(rig, canary):
+    found = set()
+    for table, in rig.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        for row in rig.conn.execute(f'SELECT * FROM "{table}"').fetchall():
+            found |= {(table, key) for key in row.keys() if canary in str(row[key])}
+    return found
+
+
+def test_changed_values_stay_in_the_request_row(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    request_id = rig.make({"runner.improve.model": "canary-model-8842"})
+    assert "canary-model-8842" in json.dumps(rig.env.view(request_id))
+    assert "canary-model-8842" not in json.dumps(rig.service.request_get(BOT, request_id))
+    rig.env.decide(request_id)
+    assert _holders(rig, "canary-model-8842") == {
+        ("supervise_requests", "body"), ("supervise_requests", "snapshot_json")}
+    log = rig.env.env.activity_path
+    assert "canary-model-8842" not in caplog.text + json.dumps(rig.service.request_list(SUP)) + (
+        log.read_text() if log.exists() else "")
+
+
+def test_a_refused_model_name_is_only_in_the_answer(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    rig.listed = ModelAvailability("unavailable", models=("known-model",))
+    _reason, detail = refused(rig, {"runner.improve.model": "canary-model-8842"})
+    assert detail["model"] == "canary-model-8842"
+    assert _holders(rig, "canary-model-8842") == set() and "canary-model" not in caplog.text

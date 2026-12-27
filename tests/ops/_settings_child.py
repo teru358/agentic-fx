@@ -1,10 +1,10 @@
 """設定の反映を本物の daemon で行う子 process (実 run_service・実 signal・実 file)。
 
-usage: _settings_child.py <root> <apply|sigterm|hang|settle>
+usage: _settings_child.py <root> <apply|models|sigterm|hang|settle>
 
 依頼・承認は、起動した daemon の中から本物の `OpsService` に出す。外す部品は、外へ出る
 取得・モデルの確認・候補の環境の検査・systemd だけ。
-apply: 反映する。sigterm: 改善が空くのを待つ間に自分へ SIGTERM を送る。
+apply: 反映する。models: 判断と改善のモデルを変えて反映する (worker だけ替え玉)。sigterm: 改善が空くのを待つ間に自分へ SIGTERM を送る。
 hang: 反映の停止を固まらせる。settle: 前の反映の結果が決まったら SIGTERM で止まる。
 """
 from __future__ import annotations
@@ -30,6 +30,10 @@ from agentic_fx.core.unit_admission import RestartCheck  # noqa: E402
 from agentic_fx.datafeed.econ_calendar import CalendarFetch  # noqa: E402
 from agentic_fx.ops import settings_requests, settings_view  # noqa: E402
 from agentic_fx.ops.contracts import Principal  # noqa: E402
+from agentic_fx.loops import verify_backend  # noqa: E402
+from agentic_fx.runners import worker_runner  # noqa: E402
+from agentic_fx.runners.base import MissionResult  # noqa: E402
+from agentic_fx.setup.checks import ModelAvailability  # noqa: E402
 from agentic_fx.runners.fake_runner import FakeRunner  # noqa: E402
 from agentic_fx.store import supervise_requests as store  # noqa: E402
 from agentic_fx.store.db import connect  # noqa: E402
@@ -61,9 +65,11 @@ def _drive(app, root: Path, mode: str) -> None:
             _wait_row(root, lambda row: row["state"] != "running")
             os.kill(os.getpid(), signal.SIGTERM)
             return
+        changes = {"alert.consecutive_gate_reject": 7}
+        if mode == "models":
+            changes |= {"runner.trade.model": "new-trade", "runner.improve.model": "new-improve"}
         reply = app.ops.request_create(SUP, "k1", {
-            "kind": "settings_apply", "changes": {"alert.consecutive_gate_reject": 7},
-            "reason": "test"})
+            "kind": "settings_apply", "changes": changes, "reason": "test"})
         made = app.ops.wait_for_job(reply["job_id"], timeout=60)
         print("CREATED", made, flush=True)
         digest = app.ops.request_get(SUP, 1)["digest"]
@@ -77,6 +83,25 @@ def _drive(app, root: Path, mode: str) -> None:
         os._exit(99)
 
 
+class _Worker:
+    """本物の起動と同じ引数で呼ばれ、候補のモデルで答えたことだけを残す。"""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    def run(self, mission):
+        profile = self.kwargs["worker_profile"]
+        print("TRIED", profile, getattr(self.kwargs["settings"].runner, profile).model, flush=True)
+        if profile == "trade":
+            return MissionResult("completed", {"ok": True})
+        context = self.kwargs["run_context"]
+        self.kwargs["on_ready"]({"type": "ready", "ok": True, "run_context": {
+            "mission_id": str(context.mission_id), "staging_dir": str(context.staging_dir),
+            "source_snapshot_dir": "/x/source"}})
+        nonce = mission.output_schema["properties"]["echo"]["const"]
+        return MissionResult("completed", {"echo": nonce, "count": 0})
+
+
 def main() -> int:
     inline_fetch.install()
     settings_view._fetch = _offline
@@ -86,6 +111,7 @@ def main() -> int:
     def probes():
         return original_probes(
             check_restart=lambda: RestartCheck(None, True),
+            availability=lambda *_a: ModelAvailability("available"),
             run_check=lambda *_a, **_kw: SimpleNamespace(ok=True, fatal=[], messages={}))
 
     def build_app(root_, *, settings, stop_event=None, **_kwargs):
@@ -99,6 +125,8 @@ def main() -> int:
             app.supervisor.shutdown = lambda **_kw: threading.Event().wait()
         return app
 
+    if mode == "models":
+        worker_runner.WorkerRunner = verify_backend.WorkerRunner = _Worker
     original_start = service_mod.start_ops_api
 
     def start_ops_api(app, root_):
