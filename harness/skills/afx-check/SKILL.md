@@ -56,6 +56,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 | `plugin_deploy_needs_attention`・`plugin_deploy_state_unreadable` | 配備の後始末が残っている。利用者に `afx ctl status` の確認を依頼する |
 | `bot_not_healthy` | 通知と承認カードが届かないことがある。利用者に知らせる |
 | `guard_notice_pending` | 保護の通知がまだ出ていない。kill switch の欄を示す |
+| `settings_fallback` | 設定 file で起動できず、最後に動いた設定で動いている。建玉の保護は続き、新しい取引は止まっている。`reason` を伝え、file を直してもらってから反映を頼まれたら手順書 afx-request に従う |
 | `settings_not_applied` | 設定 file が稼働中の設定と違う (直接編集が未反映)。利用者に知らせ、反映を頼まれたら手順書 afx-request に従う |
 | `model_unavailable` | 選んだモデル (`role`・`backend`・`model`) が使えない。利用者に知らせ、`afx_config` の一覧から選び直すか尋ねる |
 

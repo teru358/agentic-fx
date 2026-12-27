@@ -17,12 +17,20 @@ afx ctl status
 
 起動ガードは、ops の有効化が途中なら rc 75、初期設定の確定途中なら rc 76 でサービスを停止します。marker を残した操作を同じ入口から再実行して収束させてください。
 
+## 設定 file で起動できないとき
+
+正常に 1 周動いた設定は `data/last-good-settings.json` に控えます。`config/settings.yaml` が読めない・検査に通らない・その内容で前の起動に失敗したときは、この控えで起動します。控えが無いか使えなければ、これまでどおり止まります (設定の誤りは 78)。
+
+- 控えで動く間は、SL・TP・期限などの建玉の保護だけを続け、新しい取引は始めません。Discord と `afx_health` の障害 `settings_fallback` で、日時と理由を知らせます。
+- 直すには、`config/settings.yaml` を直して「反映して」と頼みます。控えと同じ内容に戻せば、再起動しなくても取引を再開します。コメントや空白だけが違うと反映は「変更なし」になるので、`systemctl --user restart afx` で起動し直します。
+- 起動に失敗した file の印は `data/settings-start-failed.json` です。同じ内容をもう一度試すには、反映を頼むか、この file を消して起動し直します。
+
 ## 止まったときの知らせ
 
 `afx init` は `afx.service` と一緒に `~/.config/systemd/user/afx-alert.service` を置きます。
 
 - 異常終了は `RestartMode=direct` で自動的に再起動し、途中では知らせません。再起動しない終了 (75・76・78) と、30 分に 20 回を超えて起動を繰り返して止まったときだけ、`OnFailure=` が Discord の webhook へ 1 行送ります。`systemctl --user stop` でも、後始末が時間内に終われば送りません。停止の待ちが時間切れになると、手で止めた場合にも 1 行送ります。`systemctl --user restart` でも同じで、afx はそのまま起動します。systemd が 254 未満 (または版を確認できない) ときは、`RestartMode` と `OnFailure` を置かず、この知らせは出ません (`afx init` の結果に注記します)。
-- 送り先は daemon の通知と同じで、`config/settings.yaml` の `discord.enabled` と `DISCORD_WEBHOOK_URL` (環境変数、無ければ `.env`) です。結果は `journalctl --user -u afx-alert` に固定語 (`sent` / `send_failed` / `webhook_disabled` / `webhook_not_set` / `config_unreadable`) で残ります。
+- 送り先は daemon の通知と同じで、`config/settings.yaml` の `discord.enabled` と `DISCORD_WEBHOOK_URL` (環境変数、無ければ `.env`) です。設定 file から `discord.enabled` を読めなければ、最後に動いた設定の控えの値を使います。結果は `journalctl --user -u afx-alert` に固定語 (`sent` / `send_failed` / `webhook_disabled` / `webhook_not_set` / `config_unreadable`) で残ります。
 - scheduler の処理が 10 分以上進まないと、daemon は自分で異常終了して再起動します。異常終了の後の起動では「異常終了の後に再開しました」と通知します (1 時間に 1 回まで)。停止要求 (signal・対話の終了) で止まって致命的エラーが無ければ、停止が時間切れでも通知しません。
 - 起動の回数が上限に達した後に手で起動するには、先に `systemctl --user reset-failed afx` を実行します。
 - webhook へ送れないときと、機械の電源断は知らせられません。
