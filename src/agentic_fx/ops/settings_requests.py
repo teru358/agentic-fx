@@ -185,7 +185,6 @@ def _models(candidate: Settings, roles: Iterable[str], probes: Probes,
         choice = getattr(candidate.runner, role)
         backend, model = choice.backend, choice.model
         listed = probes.availability(candidate, backend, model)
-        limit.check()
         if listed.status == "unavailable":
             if listed.reason == "external_model":
                 raise Refused("external_model")
@@ -222,7 +221,6 @@ def _prepare(root, running, changes, pairs, probes, limit) -> Prepared:
     if changes is not None:
         _allowed_changes(changes)
     refusal, alerts = unit_refusal(probes)
-    limit.check()
     if refusal is not None:
         raise Refused(refusal)
     path = settings_path(root)

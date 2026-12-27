@@ -278,9 +278,8 @@ def test_a_trickling_answer_ends_the_check_by_limit_and_by_stop(rig, monkeypatch
         assert job["result"]["detail"]["findings"] == [
             {"code": "startup_check_failed", "message": R.LIMIT_MESSAGE}]
     assert rig.env.conn.execute("SELECT COUNT(*) FROM supervise_requests").fetchone()[0] == 0
-    names = [t for t in threading.enumerate() if t.name == "afx-limited-get"]
-    server.close()
-    for thread in names:
+    # server は届け続けている
+    for thread in [t for t in threading.enumerate() if t.name == "afx-limited-get"]:
         thread.join(10)
         assert not thread.is_alive(), "閉じた接続を読み続けない"
 
@@ -332,9 +331,11 @@ def test_a_check_that_used_up_its_time_makes_no_request(rig, monkeypatch):
 def test_the_candidate_address_stays_out_of_the_log(parts, caplog):
     from agentic_fx.setup import candidate_logs
 
-    caplog.set_level(logging.DEBUG)
+    # 本体は httpx の記録を止めているが、止まっていなくても出さない
+    caplog.set_level(logging.DEBUG, logger="httpx")
     with candidate_logs.withheld(), time_limit.within(time_limit.Limit(10)):
         assert time_limit.get(f"{parts.server.url}/v1/models").status_code == 200
+    assert candidate_logs.WITHHELD in caplog.text
     assert parts.server.url not in caplog.text and "/v1/models" not in caplog.text
 
 

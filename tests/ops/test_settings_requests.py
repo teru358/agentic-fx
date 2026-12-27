@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,6 +175,15 @@ def test_refusals_before_the_check(rig):
         rig.restart = ua.RestartCheck(word, True)
         assert refused(rig) == (word, {})
     assert rig.checked == []
+
+
+def test_a_check_cut_by_the_limit_is_not_reported_as_its_own_failure(rig, monkeypatch):
+    original = R.prepare
+    monkeypatch.setattr(R, "prepare", lambda *a, **kw: original(*a, limit_sec=0.2, **kw))
+    rig.report = SimpleNamespace(ok=False, fatal=["cli_not_elf"], messages={})
+    rig.during = lambda: time.sleep(0.3)
+    reason, detail = refused(rig)
+    assert reason == "check_failed" and detail["findings"][0]["message"] == R.LIMIT_MESSAGE
 
 
 def test_failed_check_returns_fixed_messages_only(rig):
