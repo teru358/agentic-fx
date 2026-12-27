@@ -7,10 +7,10 @@ from datetime import timedelta
 import pytest
 
 from agentic_fx.core.app_state_health import (
-    MISSING, OK, UNAVAILABLE_STATE, UNOBSERVED, UNREADABLE, AppStateHealth,
+    MISSING, OK, SETTINGS_HOLD_STATE, UNAVAILABLE_STATE, UNOBSERVED, UNREADABLE, AppStateHealth,
     classify_state_failure)
-from agentic_fx.core.contracts import Bar
-from agentic_fx.store import orders
+from agentic_fx.core.contracts import Bar, Origin, TradeIntent
+from agentic_fx.store import missions, orders
 from agentic_fx.store.state import (
     AppState, LockUnavailable, StateError, StateLockCancelled, StateLockTimeout,
     StateMissing, StateStore)
@@ -376,3 +376,122 @@ def test_replay_does_not_use_the_health_or_must_exist():
     source = inspect.getsource(runner)
     assert "app_state_health" not in source
     assert "must_exist" not in source
+
+
+# ---- 控えの設定で動く間 --------------------------------------------------
+
+def _fallback(env, *, data_state="ready"):
+    """控えの設定で動いているときの配線。`env.differs` が、設定 file が違うかの答え。"""
+    _wire(env)
+    env.compared = 0
+    env.differs = True
+
+    def differ():
+        env.compared += 1
+        if isinstance(env.differs, Exception):
+            raise env.differs
+        return env.differs
+    health = AppStateHealth(env.state, settings_differ=differ)
+    fn = health.gate(lambda: data_state)
+    env.sched.state_fn = env.executor.state_fn = fn
+    env.sched.app_state_health = health
+    return health
+
+
+def test_settings_hold_starts_held_and_follows_the_file_once_a_tick(tmp_path):
+    env = Env(tmp_path)
+    health = _fallback(env)
+    env.differs = False
+    health._value = OK
+    assert env.sched.state_fn() == SETTINGS_HOLD_STATE, "比べる前は止める"
+    _tick(env, 1)
+    assert env.sched.state_fn() == "ready" and env.compared == 1
+    env.differs = True
+    _tick(env, 2)
+    assert env.executor.state_fn() == SETTINGS_HOLD_STATE and env.compared == 2
+    env.differs = OSError("x")
+    health.observe()
+    assert env.sched.state_fn() == SETTINGS_HOLD_STATE, "比べられなければ止めたまま"
+
+
+def test_settings_hold_does_not_hide_or_weaken_the_other_gates(tmp_path):
+    env = Env(tmp_path)
+    health = _fallback(env, data_state="outage")
+    env.differs = False
+    health.observe()
+    assert env.sched.state_fn() == "outage"
+    _break(env, "missing")
+    health.observe()
+    assert env.sched.state_fn() == UNAVAILABLE_STATE
+
+
+def test_no_decision_starts_while_settings_are_held(tmp_path):
+    env = Env(tmp_path, seed_cron_bar=False, signal_due_fn=lambda now: True)
+    _fallback(env)
+    _seed_decision_bar(env, WED - timedelta(hours=1))
+    env.sched.tick(WED + timedelta(seconds=1))
+    assert env.trade_calls == 0
+    env.differs = False
+    env.sched.tick(WED + timedelta(seconds=31))
+    assert env.trade_calls == 1
+
+
+def test_new_order_is_refused_with_its_own_reason_while_settings_are_held(tmp_path):
+    env = Env(tmp_path)
+    health = _fallback(env)
+    health.observe()
+    intent = TradeIntent.from_llm_dict(
+        {"action": "open", "pair": "USDJPY", "direction": "long", "entry_type": "market",
+         "horizon": "day", "stop_loss": 147.80, "take_profit": 149.00, "reasoning": "t"},
+        origin=Origin.SCHEDULER)
+    mission = missions.start(env.conn, "trade", "local", "m", WED)
+    with env.lock:
+        result = env.executor.handle_intent(intent, mission)
+    assert result["reasons"] == ["settings file is not in effect (fail closed)"]
+    assert env.conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
+
+
+def test_pending_limit_waits_and_protection_runs_while_settings_are_held(tmp_path):
+    env = Env(tmp_path)
+    health = _fallback(env)
+    env.differs = False
+    health.observe()
+    waiting = env.place_limit(price=148.20)
+    env.differs = True
+    _tick(env, 1)
+    _tick(env, 2)
+    assert _status(env, waiting) == "pending_fill"
+    env.differs = False
+    _tick(env, 3)
+    _tick(env, 4)
+    assert _status(env, waiting) == "open"
+
+
+@pytest.mark.parametrize("bar,reason", [
+    (dict(o=148.0, h=148.05, l=147.5, c=147.6), "sl"),
+    (dict(o=148.9, h=149.2, l=148.8, c=149.1), "tp")])
+def test_close_and_expiry_keep_running_while_settings_are_held(tmp_path, bar, reason):
+    env = Env(tmp_path)
+    health = _fallback(env)
+    env.differs = False
+    health.observe()
+    open_id = _swing_open(env)
+    expiring = env.place_limit(price=148.20, hours=1)
+    env.differs = True
+    env.bars["USDJPY"] = _bar(WED + timedelta(hours=2), **bar)
+    env.sched.tick(WED + timedelta(hours=2))
+    assert orders.get(env.conn, open_id)["close_reason"] == reason
+    assert _status(env, expiring) == "expired"
+
+
+def test_closed_market_flattening_still_closes_while_settings_are_held(tmp_path):
+    env = Env(tmp_path, base=FRI)
+    _fallback(env)
+    day = orders.insert(
+        env.conn, pair="USDJPY", direction="long", entry_type="market", horizon="day",
+        status="open", now=FRI, quantity=0.1, avg_fill_price=148.20, stop_loss=147.80,
+        take_profit=149.00)
+    at = FRI.replace(hour=20, minute=59)
+    env.bars["USDJPY"] = _bar(at)
+    env.sched.tick(at)
+    assert orders.get(env.conn, day)["status"] in ("closing", "closed")

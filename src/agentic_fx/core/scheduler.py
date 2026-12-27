@@ -271,6 +271,8 @@ class Scheduler:
         # この tick で約定させてよいと確かめた指値。None なら絞らない
         self._source_cleared: set[int] | None = None
         self._snapshot_at: datetime | None = None
+        #: 直近の tick が時価評価を記録したか
+        self.snapshot_in_tick = False
         self._day_close_window: tuple[datetime, bool, object] | None = None
         self._day_close_deferred: set[tuple[int, datetime]] = set()
         # `app.outage` (OutageStateMachine) の観測結果を Scheduler へ
@@ -393,6 +395,7 @@ class Scheduler:
 
     def _tick_body(self, now: datetime) -> list[Callable[[], None]]:
         pending: list[Callable[[], None]] = []
+        self.snapshot_in_tick = False
         # 約定を許すと確かめ終えるまでは、許していない扱いにする。未確定の transaction・閉場・
         # 時計の逆行・途中の失敗で tick を抜けたときも、次に許した時刻から数え直すため。
         fills_open_since, self._fills_open_since = self._fills_open_since, None
@@ -1436,6 +1439,7 @@ class Scheduler:
                         "口座記録の故障 (DD 記録を含む) — 新規 open・指値約定を止める")
             return not residual
         self._snapshot_at = now
+        self.snapshot_in_tick = True
         if health is not None:
             if health.record_valid(now) == "restored":
                 self._note_health(

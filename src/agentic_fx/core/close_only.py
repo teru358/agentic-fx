@@ -30,6 +30,11 @@ def close_only_pairs(conn: sqlite3.Connection, settings,
     return tuple(sorted(held - set(settings.pairs)))
 
 
+def any_may_hold(conn: sqlite3.Connection, pairs) -> bool:
+    """`pairs` のどれかに、建玉か、建玉になりうる処理中の注文があるか。"""
+    return any(row["pair"] in pairs for row in orders.list_by_status(conn, *_MAY_HOLD))
+
+
 class LastSpreads:
     """`pair_rules` の無い通貨の、実際の spread (価格単位)。起動時は記録の最後の値で、
     稼働中は受け取った気配で更新する。"""

@@ -1,6 +1,7 @@
 """稼働中の daemon が状態ファイルを読めているかの観測結果。
 
 読めない間は新規発注・指値約定・判断の起動を止める側に倒す (`state_fn` へ合流する)。
+最後に正常に動いた設定の控えで起動し、設定 file がそれと違う間も、同じ所で止める。
 建玉の保護・決済・期限切れ・取消は state を読まないので止めない。
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ UNREADABLE = "unreadable"
 
 # `state_fn` が ok 以外のときに返す値。データ停止の語彙とは分ける。
 UNAVAILABLE_STATE = "app_state_unavailable"
+SETTINGS_HOLD_STATE = "settings_fallback"
 
 
 def classify_state_failure(exc: Exception, previous: str) -> str:
@@ -42,9 +44,13 @@ class AppStateHealth:
     """状態ファイルの観測値。tick が書き、sweep・status 等の別 thread が読む。"""
 
     def __init__(self, store: StateStore, *,
-                 note: Callable[[str, str, str], None] | None = None) -> None:
+                 note: Callable[[str, str, str], None] | None = None,
+                 settings_differ: Callable[[], bool] | None = None) -> None:
         self._store = store
         self._note = note
+        #: 控えで起動したときだけ渡す。設定 file が動いている設定と違うか
+        self._settings_differ = settings_differ
+        self._settings_hold = settings_differ is not None
         self._lock = threading.Lock()
         self._value = UNOBSERVED
 
@@ -60,11 +66,23 @@ class AppStateHealth:
     def gate(self, data_state: Callable[[], str]) -> Callable[[], str]:
         """`ok` なら `data_state()`、それ以外 (観測前を含む) は停止を返す関数。"""
         def fn() -> str:
-            return data_state() if self.ok else UNAVAILABLE_STATE
+            if not self.ok:
+                return UNAVAILABLE_STATE
+            return SETTINGS_HOLD_STATE if self._settings_hold else data_state()
         return fn
+
+    def _observe_settings(self) -> None:
+        if self._settings_differ is None:
+            return
+        try:
+            self._settings_hold = bool(self._settings_differ())
+        except Exception as e:  # noqa: BLE001 — 比べられなければ止めたままにする
+            self._settings_hold = True
+            _log.warning("settings comparison failed: %s", type(e).__name__)
 
     def observe(self) -> str:
         """lock を待たずに 1 回読み、観測値を更新して返す。例外は外へ出さない。"""
+        self._observe_settings()
         try:
             self._store.load(deadline=self._store._monotonic())
             new = OK
