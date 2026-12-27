@@ -14,17 +14,21 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentic_fx.config import ConfigError, Settings, load_settings_text
 from agentic_fx.core import unit_admission
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES
-from agentic_fx.setup import candidate_logs, checks, preflight, settings_change
+from agentic_fx.setup import candidate_logs, settings_change
 from agentic_fx.setup import settings_exchange as exchange
 from agentic_fx.setup.running_settings import RunningSettings
+from agentic_fx.store import improve_waves
 from agentic_fx.store import supervise_requests as store
 
 from . import redactor
+
+if TYPE_CHECKING:
+    from agentic_fx.setup import checks, preflight
 
 ROLES = ("trade", "improve")
 #: 停止・`RestartSec` の待ち・起動を合わせた、保護が止まる見込みの秒数
@@ -54,6 +58,9 @@ class Prepared:
 
 def cli_version(bin_value: str, *, run: Callable[..., Any] = subprocess.run) -> str | None:
     """CLI の `--version` の 1 行目。読めなければ None。"""
+    # checks は端末の client に読ませない。client は ops の package を読む
+    from agentic_fx.setup import checks
+
     path = checks.cli_candidate(bin_value, which=shutil.which)
     if path is None:
         return None
@@ -70,17 +77,26 @@ def cli_version(bin_value: str, *, run: Callable[..., Any] = subprocess.run) -> 
 
 
 def listing_of(settings: Settings, backend: str, model: str) -> checks.ModelAvailability:
+    from agentic_fx.setup import checks
+
     return checks.check_model_availability(
         backend, model, base_url=settings.llama_swap.base_url,
         bin_path=(checks.cli_candidate(settings.runner.codex.bin, which=shutil.which)
                   or settings.runner.codex.bin))
 
 
+def _run_check(*args: Any, **kwargs: Any) -> "preflight.CheckReport":
+    # preflight は読み込む途中で ops を読むので、使うときに読む
+    from agentic_fx.setup import preflight
+
+    return preflight.run_check(*args, **kwargs)
+
+
 @dataclass(frozen=True)
 class Probes:
     """環境を見る部品。どれも時間の上限を持つ。"""
     check_restart: Callable[[], unit_admission.RestartCheck] = unit_admission.check_restart
-    run_check: Callable[..., preflight.CheckReport] = preflight.run_check
+    run_check: Callable[..., preflight.CheckReport] = _run_check
     availability: Callable[[Settings, str, str], checks.ModelAvailability] = listing_of
     version: Callable[[str], str | None] = cli_version
     exchange_supported: Callable[[Path], bool] = exchange.check_supported
@@ -196,9 +212,11 @@ def _prepare(root, running, changes, pairs, probes) -> Prepared:
         if len(data) > exchange.MAX_BYTES:
             raise OSError
     except (OSError, UnicodeError):
+        from agentic_fx.setup.preflight import FATAL_CODES
+
         raise Refused("check_failed", {"findings": [
             {"code": "settings_invalid",
-             "message": preflight.FATAL_CODES["settings_invalid"]}]}) from None
+             "message": FATAL_CODES["settings_invalid"]}]}) from None
     edited = settings_change.candidate_text(text, changes)
     if not edited.ok:
         raise Refused("edit_refused", {"code": edited.code})
@@ -296,8 +314,7 @@ def _next_improve(conn: sqlite3.Connection, schedule: dict, now: datetime) -> st
     latest, coming = (latest_scheduled_occurrence(moment, **schedule)
                       for moment in (now, now + step))
     key = period_key_of(latest, cadence=schedule["cadence"])
-    consumed = conn.execute("SELECT 1 FROM improve_waves WHERE period_key=?",
-                            (key,)).fetchone() is not None
+    consumed = improve_waves.period_consumed(conn, period_key=key)
     return (coming if consumed else latest).astimezone(timezone.utc).isoformat()
 
 

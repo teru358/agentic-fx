@@ -70,3 +70,22 @@ def test_unanswered_question_refuses():
         raise ua.AdmissionError(ua.REASON_DELEGATION_MISSING, "timeout")
     assert ua.check_restart(main_pid=PID, identify=lambda: "afx.service",
                             locate=lambda: "x", run=broken).refusal == ua.UNIT_NOT_RESTARTING
+
+
+def test_show_works_when_the_daemon_holds_more_than_1024_files():
+    """動き続けた daemon から呼ぶので、新しい fd の番号は select の上限を超えうる。"""
+    import os
+    import resource
+    import sys
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard < 1200:
+        pytest.skip("開ける file の上限が小さい")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1200), hard))
+    held = [os.open(os.devnull, os.O_RDONLY) for _ in range(1030)]
+    try:
+        assert ua.run_show([sys.executable, "-c", "print('A=1')"], dict(os.environ)) == b"A=1\n"
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))

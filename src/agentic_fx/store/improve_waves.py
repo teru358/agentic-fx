@@ -71,6 +71,12 @@ def consume_scheduled_period(conn: sqlite3.Connection, settings: Settings, *,
     return ConsumedPeriod(period_key=period_key, inserted=cur.rowcount == 1)
 
 
+def period_consumed(conn: sqlite3.Connection, *, period_key: str) -> bool:
+    """その期の改善が、もう始まらないか (枠の無い消費印も数える)。"""
+    return conn.execute("SELECT 1 FROM improve_waves WHERE period_key=?",
+                        (period_key,)).fetchone() is not None
+
+
 def list_slots(conn: sqlite3.Connection, *, period_key: str) -> list[dict]:
     return [dict(r) for r in conn.execute(
         "SELECT * FROM improve_wave_slots WHERE wave_period_key=? ORDER BY k",

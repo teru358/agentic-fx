@@ -138,6 +138,7 @@ def test_wave_table_readers_are_limited_to_the_consumption_allowlist():
             "revert_to_reserved",
         },
         "loops/improve_loop.py": {"claim_slot", "list_slots"},
+        "ops/settings_requests.py": {"period_consumed"},
         "setup/wizard.py": {"consume_scheduled_period"},
         "store/missions.py": {"mark_terminal", "recover_stale_slots"},
     }, (

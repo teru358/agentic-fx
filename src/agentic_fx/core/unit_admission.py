@@ -213,6 +213,9 @@ def run_show(argv: list[str], env: dict[str, str], *, timeout: float = SHOW_TIME
         raise _delegation(f"systemctl を起こせない ({e.strerror})") from None
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
+    # 長く動くプロセスは fd が 1024 を超えるので select は使わない
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
     chunks: list[bytes] = []
     total = 0
     try:
@@ -220,8 +223,7 @@ def run_show(argv: list[str], env: dict[str, str], *, timeout: float = SHOW_TIME
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _delegation(f"systemctl が {timeout} 秒の timeout 内に終わらない")
-            ready, _, _ = select.select([fd], [], [], remaining)
-            if not ready:
+            if not poller.poll(remaining * 1000):
                 continue
             chunk = os.read(fd, limit + 1 - total)
             if not chunk:

@@ -320,3 +320,15 @@ def test_the_next_improve_is_the_coming_one_once_this_period_ran(rig):
             assert args == (period_key_of(latest, cadence="daily"),)
             return SimpleNamespace(fetchone=lambda: (1,))
     assert R._next_improve(Ran(), schedule, now) == "2026-12-28T01:23:00+00:00"
+
+
+@pytest.mark.parametrize("module", ["agentic_fx.setup.preflight", "agentic_fx.store.setup_record",
+                                    "agentic_fx.setup.unit", "agentic_fx.ops_setup.interactive"])
+def test_setup_modules_can_be_imported_first(module):
+    """setup と ops は互いを読む。どちらから読み始めても動くこと。"""
+    import subprocess
+    import sys
+
+    done = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True,
+                          text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
