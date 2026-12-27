@@ -91,10 +91,18 @@ class RunCheck:
         # 登録済みの fingerprint でも、選んだモデルは必ず 1 度動かす
         self._admission = improve_admission.ImproveAdmission(
             canary=lambda ctx: improve_canary.run_canary(ctx, settings=ctx.settings, root=root),
-            selftest=lambda ctx: improve_canary.run_selftest(ctx, settings=ctx.settings,
-                                                             root=root),
+            selftest=self._selftest,
             supported=frozenset, stop_event=self._cut)
         self.passed = False
+
+    def _selftest(self, ctx) -> improve_admission.ProbeOutcome:
+        from agentic_fx.core import improve_canary
+
+        outcome = improve_canary.run_selftest(ctx, settings=ctx.settings, root=self._root)
+        if not outcome.ok and outcome.transient and not self._cut.is_set():
+            # 道具を呼ばずに答えただけのことがあるので、設定の反映の試し呼びと同じく 1 度だけ試し直す
+            outcome = improve_canary.run_selftest(ctx, settings=ctx.settings, root=self._root)
+        return outcome
 
     def run(self, external: Callable[[], str | None]) -> CheckResult:
         """`external` は外からの打ち切りの理由。期限切れと重なれば、外を優先する。"""

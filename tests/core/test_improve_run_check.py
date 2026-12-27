@@ -465,3 +465,18 @@ def test_the_cut_also_follows_the_service_stop():
     assert not cut.is_set()
     stop.set()
     assert cut.is_set()
+
+
+@pytest.mark.parametrize("transient, attempts, reason", [
+    (True, 2, ir.STOP_MAX_RUNS), (False, 1, improve_choice.STOP_MODEL_CHECK_FAILED)])
+def test_a_passing_failure_is_tried_once_more(world, transient, attempts, reason):
+    world.selftest = lambda ctx: admission.ProbeOutcome(len(world.selftests) > 1, transient)
+    assert world.run().stop_reason == reason
+    assert len(world.selftests) == attempts
+
+
+def test_two_passing_failures_count_once(world):
+    world.selftest = lambda ctx: admission.ProbeOutcome(False, True)
+    assert world.run().stop_reason == improve_choice.STOP_MODEL_CHECK_FAILED
+    assert len(world.selftests) == 2
+    assert world.write(lambda c: store.get(c, world.id)["check_failures"]) == 1
