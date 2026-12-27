@@ -27,6 +27,7 @@ related: [cross-cutting-invariant-review, live-kill-switch-unified-release]
 | 3 | 発注が broker に届いた後、記録の前に落ちると、照合の「注文なし」で拒否扱いになり、broker 側の建玉だけが残りうる | `Scheduler._recover_stranded`・`_resolve_unknowns` |
 | 4 | 照合と決済の再送が建玉の保護より前にあり、broker の応答を待つ間、全部の建玉の保護が止まる | `Scheduler._tick_body` |
 | 5 | DD のラッチは新規の判断を断ったときだけ書かれる。DD の間に判断が無いと、戻った後にラッチなしで通る。正本 §6.3 は自動で解除しないと定める | `Executor._evaluate_and_execute_open` |
+| 6 | 起動時の指値の取消しに broker が「約定済み」と答えると、建玉になる。通貨が `pairs` に無いと、その通貨の足は次の起動まで取られない | `core/close_only.py` の `_MAY_HOLD`、`Scheduler.cancel_close_only_limits` |
 
 ## 処置案・裁定
 
@@ -34,6 +35,7 @@ related: [cross-cutting-invariant-review, live-kill-switch-unified-release]
 
 - 1〜3: 照合が「未約定・約定済み・決済済み・不明」を分けて答えることと、再送しても 1 回しか効かない識別子を、broker の契約にする。
 - 4: broker への通信を排他の外へ出すか、保護を先にして応答に期限を付ける。`tick-quote-fetch-holds-core-lock` と合わせて見る。
+- 6: 取消しの結果で建玉になった通貨を、その場で価格の取得と監視の対象に足す。
 - 5: tick の DD の判定でラッチを書く。`live-kill-switch-unified-release` と一緒に決める。
 
 ## 修正内容
@@ -41,3 +43,4 @@ related: [cross-cutting-invariant-review, live-kill-switch-unified-release]
 ## 経緯
 
 - 2026-12-26: 起票。
+- 2026-12-27: 6 を追加。
