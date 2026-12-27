@@ -36,6 +36,7 @@ from agentic_fx.runners import worker_runner  # noqa: E402
 from agentic_fx.runners.base import MissionResult  # noqa: E402
 from agentic_fx.setup.checks import ModelAvailability  # noqa: E402
 from agentic_fx.runners.fake_runner import FakeRunner  # noqa: E402
+from agentic_fx.store import rag  # noqa: E402
 from agentic_fx.store import supervise_requests as store  # noqa: E402
 from agentic_fx.store.db import connect  # noqa: E402
 from tests import inline_fetch  # noqa: E402
@@ -154,6 +155,8 @@ def main() -> int:
 
     if mode == "models":
         worker_runner.WorkerRunner = verify_backend.WorkerRunner = _Worker
+        # 既定の埋め込みは、手元に無い model を外から取りに行く
+        rag.DefaultEmbeddingFunction = FakeEmbedding
     if mode == "deaf_trial":
         service_mod.model_trial.improve_trial = _deaf_trial
     original_start = service_mod.start_ops_api
