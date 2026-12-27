@@ -8,6 +8,7 @@ from enum import Enum
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from agentic_fx._safe_error import safe_text
 from agentic_fx.config import Settings
 from agentic_fx.setup.settings_edit import EditResult, edit_settings
 
@@ -41,11 +42,15 @@ URL_FIELDS = frozenset({
     "datafeed.mt5.history_executor_url",
     "improve.research.user_agent",
 })
+# モデル名は長い英数字の列になり、token の判定に当たる。知られた鍵の形だけを見る
+MODEL_FIELDS = frozenset({"runner.trade.model", "runner.improve.model"})
 # model_dump に出ない項目。値は見せず、変わったことだけを出す
 HIDDEN_FIELDS = frozenset({"datafeed.mt5.history_executor_url"})
 HIDDEN = "(非表示)"
 
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>\"']+")
+
+_KEY_PREFIX = re.compile(r"\b(?:sk-|gh[pousr]_|github_pat_|xox[a-z]-|AKIA|AIza|hf_|eyJ)")
 
 
 class _Missing(Enum):
@@ -100,6 +105,8 @@ def _is_secret(path: str, value: Any) -> bool:
         return any(_is_secret(path, item) for item in value)
     if not isinstance(value, str):
         return False
+    if path in MODEL_FIELDS:
+        return safe_text(value) != value or _KEY_PREFIX.search(value) is not None
     # "/" の無い path の値は、普通の文字列と同じに見る
     if path in URL_FIELDS or (path in PATH_FIELDS and "/" in value):
         urls = _URL.findall(value)

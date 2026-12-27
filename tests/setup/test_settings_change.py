@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from agentic_fx.config import Settings, load_settings_text
 from agentic_fx.setup.settings_change import (
+    _is_secret,
     HIDDEN, HIDDEN_FIELDS, MCP_FIELDS, MISSING, PATH_FIELDS, URL_FIELDS,
     candidate_text, diff_settings, refusal,
 )
@@ -220,6 +221,18 @@ def test_hidden_url_change_is_reported_without_its_value():
     [moved] = diff_settings(new, with_history_url("http://other.example:9000"))
     assert (moved.old, moved.new) == (HIDDEN, HIDDEN)
     assert reason(old, with_history_url("http://u:hunter2@history.example")) == "secret"
+
+
+@pytest.mark.parametrize("model,refused", [
+    ("claude-opus-4-5-20261101", False),
+    ("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Q4_K_M", False),
+    ("sk-ant-api03-AbCdEf0123456789abcdefghijklmnop", True),
+    ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", True),
+    ("https://user:pass@host/model", True),
+])
+@pytest.mark.parametrize("path", ["runner.trade.model", "runner.improve.model"])
+def test_long_model_names_pass_and_keys_do_not(path, model, refused):
+    assert _is_secret(path, model) is refused
 
 
 def test_import_does_not_load_change_requests():
