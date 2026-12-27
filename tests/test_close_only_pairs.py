@@ -300,7 +300,7 @@ def test_a_limit_that_could_not_be_cancelled_never_fills_and_is_retried(mt5, mon
 
 # ---- spread ----------------------------------------------------------------
 
-def record_spread(world, pips, event_at: datetime, source="quote"):
+def record_spread(world, pips, event_at: datetime, source="quote", pair="EURUSD"):
     conn = connect(world.root / "data" / "agentic.db")
     try:
         text = event_at.isoformat()
@@ -311,7 +311,7 @@ def record_spread(world, pips, event_at: datetime, source="quote"):
             "INSERT INTO ohlcv_slice_sets (event_id,pair,range_start,range_end,expected_rows,"
             "state,created_at,rule_version,spread_pips,spread_source) "
             "VALUES (?,?,?,?,1,'awaiting',?,1,?,?)",
-            (eid, "EURUSD", text, (event_at + M).isoformat(), text, pips, source))
+            (eid, pair, text, (event_at + M).isoformat(), text, pips, source))
         conn.commit()
     finally:
         conn.close()
@@ -335,6 +335,7 @@ def test_without_a_rule_the_last_received_spread_is_used_and_warned(mt5):
     assert app.scheduler._spread_for("EURUSD") == pytest.approx(0.0003)
     assert "close_only_rule_missing" in mt5.log()
     assert "設定の値が無い" in build_splash(app)
+    assert "記録に残っている最後の実際の spread" in build_splash(app)
 
     # 稼働中に受け取った気配で更新する
     app.executor.quote_fn("EURUSD")
@@ -369,3 +370,82 @@ def test_without_any_spread_the_protection_is_reported_as_unverified(world):
     assert app.scheduler._spread_for("EURUSD") == 0.0
     assert "close_only_protection_unverified" in world.log()
     assert "保護は未確認" in build_splash(app)
+
+
+def test_an_unreadable_spread_record_is_treated_as_no_record(world, monkeypatch):
+    from agentic_fx.store import ohlcv_slices
+
+    def broken(conn, pair):
+        raise RuntimeError("bad row")
+    monkeypatch.setattr(ohlcv_slices, "latest_quoted_spread_pips", broken)
+    oid = world.order()
+    app = world.start(rule=False)
+
+    assert app.scheduler._spread_for("EURUSD") == 0.0
+    assert "保護は未確認" in build_splash(app) and "RuntimeError" in build_splash(app)
+    assert "close_only_protection_unverified" in world.log()
+    world.step()
+    world.touch("EURUSD", 1.0900)
+    world.step()
+    assert world.row(oid)["status"] == "closed"
+
+
+def test_unreadable_orders_still_stop_the_start(mt5, monkeypatch):
+    from agentic_fx.core import close_only
+
+    def broken(conn, settings):
+        raise RuntimeError("orders unreadable")
+    monkeypatch.setattr(close_only, "close_only_pairs", broken)
+    with pytest.raises(RuntimeError, match="orders unreadable"):
+        mt5.start()
+
+
+@pytest.mark.parametrize("status", ["open", "pending_fill", "protection_pending", "closing"])
+def test_an_order_of_an_unsupported_pair_does_not_stop_the_others(world, status):
+    """定義の無い通貨の注文が残っていても起動し、ほかの通貨の SL は効く。"""
+    odd_values = dict(requested_price=9.0, stop_loss=8.0, take_profit=12.0)
+    if status in ("protection_pending", "closing"):
+        odd_values.update(avg_fill_price=9.0, filled_quantity=0.01,
+                            filled_at=(world.clock.now() - 10 * M).isoformat())
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(PRICE, "AUDXXX", 9.0)
+        odd = world.order(status, pair="AUDXXX", **odd_values,
+                          entry_type="limit" if status == "pending_fill" else "market")
+    record_spread(world, 3.0, world.clock.now() - timedelta(days=1), pair="AUDXXX")
+    # 先に処理される注文が未対応でも、後の注文の保護へ進む
+    held = world.order(), world.order(pair="USDJPY")
+    app = world.start(rule=False)
+
+    assert ("AUDXXX", "1m") in app.ingest.keys
+    assert "AUDXXX: " in build_splash(app) and "DataUnhealthy" in build_splash(app)
+    world.step()
+    world.touch("EURUSD", 1.0900)
+    world.touch("USDJPY", 147.0)
+    world.step()
+    assert [world.row(oid)["close_reason"] for oid in held] == ["sl", "sl"]
+    assert world.row(odd)["status"] == ("cancelled" if status == "pending_fill" else
+                                        "open" if status == "protection_pending" else status)
+
+
+# ---- 取得の失敗を持ち込まない -----------------------------------------------
+
+def test_a_pair_that_keeps_timing_out_does_not_hold_back_another_stop(mt5, monkeypatch):
+    """EURUSD が毎回予算を使い切っても、USDJPY の足は届き SL で決済される。"""
+    mt5.order()
+    held = mt5.order(pair="USDJPY")
+    app = mt5.start()
+    elapsed = [0.0]
+    app.ingest.monotonic = lambda: elapsed[0]
+    real = sources.mt5_bars_range
+
+    def fetch(url, pair, interval, start, end, timeout=30):
+        if pair == "EURUSD":
+            elapsed[0] += timeout
+            raise TimeoutError("slow")
+        return real(url, pair, interval, start, end, timeout=timeout)
+    monkeypatch.setattr(sources, "mt5_bars_range", fetch)
+    mt5.step()                        # 最初の失敗だけは予算を使い切る
+    mt5.step()
+    mt5.touch("USDJPY", 147.0)
+    mt5.step()
+    assert mt5.row(held)["close_reason"] == "sl"

@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from agentic_fx.core.contracts import Bar
 from agentic_fx.datafeed.ingest import Ingest
@@ -361,3 +362,76 @@ def test_api_key_in_a_failed_request_url_is_not_logged_or_kept(tmp_path, caplog)
     for text in (caplog.text, str(ingest.last_errors), str(report.failed)):
         assert "FAKEKEY123" not in text
         assert "429" in text
+
+
+class _SlowSource:
+    """`down` の key は、渡された時間切れまで待ってから失敗する。"""
+
+    def __init__(self, down):
+        self.down, self.elapsed, self.calls = set(down), 0.0, []
+
+    def __call__(self, pair, interval, start, end, *, timeout):
+        self.calls.append((pair, interval))
+        if (pair, interval) in self.down:
+            self.elapsed += timeout
+            raise TimeoutError("slow")
+        width = timedelta(minutes=1 if interval == "1m" else 60)
+        at = end.replace(second=0, microsecond=0)
+        if interval == "1h":
+            at = at.replace(minute=0)
+        return [Bar(pair, interval, at - width, 1, 1, 1, 1, 1)]
+
+
+def _slow_ingest(tmp_path, down, *, pairs, close_only=()):
+    conn = connect(tmp_path / "bars.db")
+    init_db(conn)
+    settings = _settings()
+    settings.pairs = list(pairs)
+    source = _SlowSource(down)
+    ingest = Ingest(settings, fetch=source, monotonic=lambda: source.elapsed,
+                    close_only_pairs=close_only)
+    return conn, source, ingest
+
+
+def _minutes(ingest, conn, source, count, start=0):
+    """1 分ごとに tick を進め、tick ごとの (成功, 試した順) を返す。"""
+    out = []
+    for i in range(start, start + count):
+        source.calls.clear()
+        _, report = ingest.prepare(NOW + timedelta(minutes=i, seconds=40), conn)
+        ingest.commit(conn)
+        out.append((report.succeeded, list(source.calls)))
+    return out
+
+
+@pytest.mark.parametrize("pairs, close_only", [
+    (["USDJPY"], ["AUDUSD", "EURUSD"]),          # 決済だけの通貨が失敗する
+    (["AUDUSD", "EURUSD", "USDJPY"], []),        # 設定の通貨が失敗する
+])
+@pytest.mark.parametrize("intervals", [("1m",), ("1m", "1h")])
+def test_pairs_that_keep_timing_out_do_not_starve_a_healthy_pair(
+        tmp_path, pairs, close_only, intervals):
+    down = [(p, i) for p in ("AUDUSD", "EURUSD") for i in intervals]
+    conn, source, ingest = _slow_ingest(tmp_path, down, pairs=pairs, close_only=close_only)
+    _minutes(ingest, conn, source, 2)            # 初めての失敗は 1 回ずつ予算を使い切る
+    for succeeded, _calls in _minutes(ingest, conn, source, 8, start=2):
+        assert ("USDJPY", "1m") in succeeded
+    assert conn.execute("SELECT COUNT(*) FROM ohlcv_cache WHERE symbol='USDJPY' "
+                        "AND interval='1h'").fetchone()[0] > 0
+    conn.close()
+
+
+def test_failing_pairs_take_turns_and_a_recovered_one_returns_to_the_normal_order(tmp_path):
+    conn, source, ingest = _slow_ingest(
+        tmp_path, [("AUDUSD", "1m"), ("EURUSD", "1m")], pairs=["USDJPY"],
+        close_only=["AUDUSD", "EURUSD"])
+    _minutes(ingest, conn, source, 3)
+    tried = [calls[-1][0] for _, calls in _minutes(ingest, conn, source, 4, start=3)]
+    assert set(tried[:2]) == {"AUDUSD", "EURUSD"} and tried[:2] == tried[2:]
+
+    source.down.clear()
+    _minutes(ingest, conn, source, 1, start=7)
+    [(succeeded, calls)] = _minutes(ingest, conn, source, 1, start=8)
+    assert calls == [("AUDUSD", "1m"), ("EURUSD", "1m"), ("USDJPY", "1m")]
+    assert ("AUDUSD", "1m") in ingest.last_errors    # 残る記録を順番に使っていない
+    conn.close()

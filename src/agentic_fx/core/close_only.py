@@ -4,14 +4,18 @@
 注文が終わっても、次の起動までは外さない。"""
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, Quote
 from agentic_fx.store import ohlcv_slices, orders
+
+_log = logging.getLogger("agentic_fx.close_only")
 
 
 def close_only_pairs(conn: sqlite3.Connection, settings) -> tuple[str, ...]:
@@ -20,7 +24,8 @@ def close_only_pairs(conn: sqlite3.Connection, settings) -> tuple[str, ...]:
 
 
 class LastSpreads:
-    """`pair_rules` の無い通貨の、最後に受け取った実際の spread (価格単位)。"""
+    """`pair_rules` の無い通貨の、実際の spread (価格単位)。起動時は記録の最後の値で、
+    稼働中は受け取った気配で更新する。"""
 
     def __init__(self, known: Mapping[str, float | None]) -> None:
         self._last = dict(known)
@@ -62,16 +67,22 @@ def resolve(conn: sqlite3.Connection, settings, activity: ActivityLog,
     for pair in pairs:
         if pair in settings.risk.pair_rules:
             continue
-        pips = ohlcv_slices.latest_quoted_spread_pips(conn, pair)
-        if pips is None:
-            known[pair] = None
-            notices.append(f"{pair}: risk.pair_rules に設定の値が無く、実際の spread の記録も無い。"
+        spread, cause = None, "実際の spread の記録も無い"
+        try:
+            pips = ohlcv_slices.latest_quoted_spread_pips(conn, pair)
+            if pips is not None:
+                spread = pips * pip_size_fn(pair)
+        except Exception as e:  # noqa: BLE001 — 1 通貨の補助の値で、全通貨の保護の開始を止めない
+            cause = f"実際の spread も復元できない ({type(e).__name__})"
+            _log.warning("last spread unavailable for %s: %s", pair, safe_error_text(e))
+        known[pair] = spread
+        if spread is None:
+            notices.append(f"{pair}: risk.pair_rules に設定の値が無く、{cause}。"
                            "spread 0 で計算する — 保護は未確認")
             activity.write(Category.SYSTEM, "close_only_protection_unverified",
                            notices[-1], ref_id=pair)
         else:
-            known[pair] = pips * pip_size_fn(pair)
-            notices.append(f"{pair}: risk.pair_rules に設定の値が無い。最後に受け取った実際の "
-                           f"spread ({pips:.1f} pips) を使う")
+            notices.append(f"{pair}: risk.pair_rules に設定の値が無い。記録に残っている最後の"
+                           f"実際の spread ({pips:.1f} pips) を使う")
             activity.write(Category.SYSTEM, "close_only_rule_missing", notices[-1], ref_id=pair)
     return CloseOnly(pairs, LastSpreads(known), tuple(notices))

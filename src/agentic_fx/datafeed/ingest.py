@@ -83,6 +83,9 @@ class Ingest:
         self._late: list = []
         self._late_detected_at: datetime | None = None
         self._deferred: list[tuple[str, str]] = []
+        # 直前の試行が失敗した hard key と、前の tick で予算切れになった 1 分足 (取得の順番だけに使う)
+        self._failing: set[tuple[str, str]] = set()
+        self._deferred_ones: set[tuple[str, str]] = set()
         self._soft_deferred: list[tuple[str, str]] = []
         self._soft_last_attempt: dict[tuple[str, str], int] = {}
         self._soft_last_request_at: dict[tuple[str, str], datetime] = {}
@@ -113,13 +116,21 @@ class Ingest:
         return 1 if interval in self.settings.datafeed.primary_intervals else 2
 
     def _ordered_hard_keys(self):
+        """予算切れの判断足、1 分足、判断足、その他の順。失敗が続く通貨は、残りの予算を
+        使い切っても他の通貨の 1 分足を止めないよう、正常な 1 分足の後に回す。"""
         normal = sorted((key for key in self.keys if self._is_hard(key)),
                         key=lambda key: (self._priority(key), key))
-        ones = [key for key in normal if self._priority(key) == 0]
+        failing_pairs = {pair for pair, _ in self._failing}
+        ones = sorted((key for key in normal if self._priority(key) == 0),
+                      key=lambda key: (key in self._failing, key[0] in failing_pairs,
+                                       key not in self._deferred_ones, key))
         decisions = [key for key in normal if self._priority(key) == 1]
         others = [key for key in normal if self._priority(key) == 2]
         deferred_decisions = [key for key in self._deferred if key in decisions]
-        return tuple(dict.fromkeys([*deferred_decisions, *ones, *decisions, *others]))
+        return tuple(dict.fromkeys([
+            *(key for key in deferred_decisions if key[0] not in failing_pairs),
+            *(key for key in ones if key not in self._failing),
+            *deferred_decisions, *ones, *decisions, *others]))
 
     def _ordered_soft_keys(self):
         """Previously deferred keys first, then the least recently attempted."""
@@ -203,6 +214,7 @@ class Ingest:
         self._last_now = now if self._last_now is None else max(self._last_now, now)
         grace = timedelta(seconds=self.settings.datafeed.closed_bar_grace_sec)
         deferred = []
+        deferred_ones: set[tuple[str, str]] = set()
         attempted: set[tuple[str, str]] = set()
         succeeded: set[tuple[str, str]] = set()
         empty: set[tuple[str, str]] = set()
@@ -231,6 +243,8 @@ class Ingest:
                     self._soft_state[key] = "budget_deferred"
                 elif self._priority(key) == 1:
                     deferred.append(key)
+                elif self._priority(key) == 0:
+                    deferred_ones.add(key)
                 continue
             pair, interval = key
             if soft and not self._reference_symbol_allowed(pair):
@@ -278,6 +292,7 @@ class Ingest:
                 self._pending[key] = bars
                 self.last_request_count += 1
                 (soft_succeeded if soft else succeeded).add(key)
+                self._failing.discard(key)
                 if not bars:
                     (soft_empty if soft else empty).add(key)
                 newest = max((b.ts for b in bars), default=watermark)
@@ -338,8 +353,10 @@ class Ingest:
                 else:
                     self.next_probe_at[key] = now
                     failed_errors[key] = text
+                    self._failing.add(key)
                 _log.warning("ingest failed for %s %s: %s", pair, interval, text)
         self._deferred = deferred
+        self._deferred_ones = deferred_ones
         self._soft_deferred = soft_deferred
         self.reference_fetch_state = MappingProxyType(
             {key: state for key, state in self._soft_state.items() if key in soft_keys})
