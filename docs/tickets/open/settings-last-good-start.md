@@ -25,3 +25,4 @@ related: [rd-x-config-reload]
 ## 経緯
 
 - 2026-12-27: 起票。
+- 2026-12-27: 設計 `2026-12-27-settings-last-good-design.md` (版 3) を利用者が了承。記録の設定で動く間は保護だけにする。実装へ。
