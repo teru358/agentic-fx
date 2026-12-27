@@ -514,8 +514,11 @@ def _codex_requests(proc: subprocess.Popen, selector: selectors.BaseSelector,
         # 子が読まなくなっても期限で抜けられるよう、書けるのを待ちながら送る
         view = memoryview(data)
         fd = proc.stdin.fileno()
+        # 長く動くプロセスは fd が 1024 を超えるので select は使わない
+        ready = select.poll()
+        ready.register(fd, select.POLLOUT)
         while view:
-            if not select.select([], [fd], [], check_deadline())[1]:
+            if not ready.poll(check_deadline() * 1000):
                 raise TimeoutError
             view = view[os.write(fd, view):]
 

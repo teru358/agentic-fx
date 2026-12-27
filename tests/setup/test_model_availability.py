@@ -1,6 +1,7 @@
 """`codex app-server` の一覧の取得と、モデルが使えるかの判定。"""
 import json
 import os
+import resource
 import subprocess
 import sys
 import time
@@ -233,6 +234,21 @@ sys.stdin.readline()
 send(3, page("second"))
 ''')
     assert_models(result, "first", "second")
+
+
+def test_works_when_descriptors_are_beyond_the_select_limit(tmp_path):
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 4096), hard))
+    held = []
+    try:
+        while not held or held[-1] < 1100:
+            held.append(os.open(os.devnull, os.O_RDONLY))
+        result = listing(tmp_path, answering('page("first")'))
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    assert_models(result, "first")
 
 
 def test_the_limit_is_checked_between_lines_already_received(tmp_path, monkeypatch):
