@@ -45,9 +45,21 @@ def _insert(conn, request_id, kind="policy_add", state="done", key=None):
         (request_id, kind, state, key or f"k{request_id}", f"body{request_id}"))
 
 
+# ニュース源の追加までを受け、設定の反映を知らない形
+_NEWS_DDL = _OLD_DDL.replace("'news_source_set'", "'news_source_set','news_source_add'")
+
+
+_current = {"ddl": _OLD_DDL}
+
+
+@pytest.fixture(params=[_OLD_DDL, _NEWS_DDL], ids=["before_news", "before_settings"], autouse=True)
+def old_ddl(request, monkeypatch):
+    monkeypatch.setitem(_current, "ddl", request.param)
+
+
 def _old_db(path, *, rows=True, sequence=None):
     conn = sqlite3.connect(path)
-    conn.executescript(_OLD_DDL)
+    conn.executescript(_current["ddl"])
     if rows:
         _insert(conn, 3)
         _insert(conn, 7, state="waiting", key="same")
@@ -61,7 +73,10 @@ def _old_db(path, *, rows=True, sequence=None):
 
 
 def _rows(conn):
-    return [dict(row) for row in conn.execute("SELECT * FROM supervise_requests ORDER BY id")]
+    """作り直しで足す列は、元の行では必ず空。"""
+    rows = [dict(row) for row in conn.execute("SELECT * FROM supervise_requests ORDER BY id")]
+    assert all(row.pop(name, None) is None for row in rows for name in ("stage", "detail_json"))
+    return rows
 
 
 def _indexes(conn):
@@ -69,7 +84,7 @@ def _indexes(conn):
 
 
 def _next_id(conn):
-    _insert(conn, None, kind="news_source_add")
+    _insert(conn, None, kind="settings_apply")
     return conn.execute("SELECT MAX(id) FROM supervise_requests").fetchone()[0]
 
 

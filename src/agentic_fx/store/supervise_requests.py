@@ -31,6 +31,14 @@ KIND_POLICY_ADD = "policy_add"
 KIND_POLICY_REMOVE = "policy_remove"
 KIND_NEWS_SOURCE_SET = "news_source_set"
 KIND_NEWS_SOURCE_ADD = "news_source_add"
+KIND_SETTINGS_APPLY = "settings_apply"
+
+# 設定の反映の段。handed_off の後は、必ず停止へ進む
+STAGE_DRAINING = "draining"
+STAGE_HANDED_OFF = "handed_off"
+# unit の開始の上限を使い切らないための、設定の反映の回数
+APPLY_LIMIT = 3
+APPLY_WINDOW = timedelta(minutes=30)
 
 WAITING_LIMIT = 5
 TTL = {SUPERVISOR: timedelta(hours=24), WEEKLY: timedelta(days=7)}
@@ -51,7 +59,7 @@ _SOURCES = {
     REJECTED: (WAITING,),
     WITHDRAWN: (WAITING,),
     EXPIRED: (WAITING,),
-    INVALIDATED: (WAITING,),
+    INVALIDATED: (WAITING, RUNNING),
     UNKNOWN: (RUNNING,),
 }
 
@@ -68,7 +76,7 @@ def is_due(row: sqlite3.Row, now: datetime) -> bool:
 
 def set_state(conn: sqlite3.Connection, request_id: int, state: str, now: datetime, *,
               outcome: str | None = None, decided_by: str | None = None,
-              decided_via: str | None = None) -> bool:
+              decided_via: str | None = None, detail: dict | None = None) -> bool:
     """許された遷移元にある行だけを書き換える。書き換えなければ False。
 
     期限を過ぎた待ちは、どの遷移を頼まれても期限切れにして False を返す。呼び出し元は
@@ -82,6 +90,8 @@ def set_state(conn: sqlite3.Connection, request_id: int, state: str, now: dateti
     columns: dict = {"state": state}
     if outcome is not None:
         columns["outcome"] = outcome
+    if detail:
+        columns["detail_json"] = json.dumps(detail, ensure_ascii=False)
     if decided_by is not None:
         columns.update(decided_by=decided_by, decided_via=decided_via, decided_at=_iso(now))
     if state != RUNNING:
@@ -139,6 +149,29 @@ def listing(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def running(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute("SELECT * FROM supervise_requests WHERE state=? ORDER BY id",
                         (RUNNING,)).fetchall()
+
+
+def open_settings_apply(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """待ちか実行中の設定の反映。合わせて 1 件まで。"""
+    return conn.execute(
+        "SELECT * FROM supervise_requests WHERE kind=? AND state IN (?,?) ORDER BY id LIMIT 1",
+        (KIND_SETTINGS_APPLY, WAITING, RUNNING)).fetchone()
+
+
+def recent_applies(conn: sqlite3.Connection, now: datetime) -> int:
+    """直近に再起動まで進んだ設定の反映の数。"""
+    return conn.execute(
+        "SELECT COUNT(*) FROM supervise_requests WHERE kind=? AND stage=? AND "
+        "(finished_at IS NULL OR julianday(finished_at) > julianday(?))",
+        (KIND_SETTINGS_APPLY, STAGE_HANDED_OFF, _iso(now - APPLY_WINDOW))).fetchone()[0]
+
+
+def set_stage(conn: sqlite3.Connection, request_id: int, stage: str, *,
+              after: str | None) -> bool:
+    """実行中の依頼の段を 1 つ進める。書き換えなければ False。"""
+    return conn.execute(
+        "UPDATE supervise_requests SET stage=? WHERE id=? AND state=? AND stage IS ?",
+        (stage, request_id, RUNNING, after)).rowcount == 1
 
 
 def expire(conn: sqlite3.Connection, now: datetime) -> list[int]:

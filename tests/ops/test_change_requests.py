@@ -827,7 +827,7 @@ def test_a_second_answer_is_refused_while_the_first_waits_in_the_queue(env, monk
 @pytest.mark.parametrize("state,allowed", [
     ("waiting", {"running", "done", "failed", "rejected", "withdrawn", "expired",
                  "invalidated"}),
-    ("running", {"done", "failed", "unknown"}),
+    ("running", {"done", "failed", "invalidated", "unknown"}),
     *[(state, set()) for state in ("done", "failed", "rejected", "withdrawn", "expired",
                                    "invalidated", "unknown")],
 ])

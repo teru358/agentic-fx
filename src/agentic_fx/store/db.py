@@ -1141,14 +1141,15 @@ _SUPERVISE_REQUEST_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS supervise_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL CHECK(kind IN ('strategy_stop','policy_add','policy_remove',
-                                    'news_source_set','news_source_add')),
+                                    'news_source_set','news_source_add',
+                                    'settings_apply')),
   origin TEXT NOT NULL CHECK(origin IN ('supervisor','weekly')),
   state TEXT NOT NULL CHECK(state IN ('waiting','running','done','failed','rejected',
                                       'withdrawn','expired','invalidated','unknown')),
   target_key TEXT NOT NULL,
   target_json TEXT NOT NULL,
   snapshot_json TEXT NOT NULL,     -- 作成の時点の対象の状態 (決定のときに照合する)
-  body TEXT,                       -- 方針の本文、追加するニュース源の URL
+  body TEXT,                       -- 方針の本文、追加するニュース源の URL、設定の候補の全文
   reason_text TEXT NOT NULL,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
@@ -1156,7 +1157,9 @@ CREATE TABLE IF NOT EXISTS supervise_requests (
   decided_via TEXT CHECK(decided_via IN ('mcp','discord')),
   finished_at TEXT,
   outcome TEXT,
-  week TEXT, name TEXT, content_hash TEXT, generation TEXT
+  week TEXT, name TEXT, content_hash TEXT, generation TEXT,
+  stage TEXT CHECK(stage IN ('draining','handed_off')),  -- 設定の反映の段
+  detail_json TEXT                 -- 結果の補足 (画面に出してよいものだけ)
 );
 """
 
@@ -2861,7 +2864,7 @@ def _rebuild_supervise_requests(conn: sqlite3.Connection) -> None:
     def outdated() -> bool:
         row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' "
                            "AND name='supervise_requests'").fetchone()
-        return "'news_source_add'" not in row["sql"]
+        return "'settings_apply'" not in row["sql"]
 
     if not outdated():
         return
