@@ -95,6 +95,7 @@ class VerifyBackendResult:
     reaped: bool | None = None
     refusal: object = None
     blocking: object = None
+    failure_class: str | None = None
 
     @property
     def tool_not_called(self) -> bool:
@@ -248,14 +249,15 @@ def _failure_result(*, backend: str, provider: Literal["chatgpt"] | None, gate: 
                     status: object, reason: object = None, watch: object | None = None,
                     unreaped: object | None = None, refusal: object = None,
                     blocking: object = None, cli_child_seen: bool | None = None,
-                    reaped: bool | None = None, operator_detail: str) -> VerifyBackendResult:
+                    reaped: bool | None = None, failure_class: str | None = None,
+                    operator_detail: str) -> VerifyBackendResult:
     return VerifyBackendResult(
         ok=False, backend=backend, provider=provider, fingerprint=None,
         detail=selftest_failure_detail(gate, status=status, reason=reason, watch=watch,
                                        unreaped=unreaped, refusal=refusal, blocking=blocking),
         operator_detail=operator_detail, gate=gate, status=status, reason=reason, watch=watch,
         unreaped=unreaped, refusal=refusal, blocking=blocking,
-        cli_child_seen=cli_child_seen, reaped=reaped)
+        cli_child_seen=cli_child_seen, reaped=reaped, failure_class=failure_class)
 
 
 def _watch_progress(watch: object | None) -> str:
@@ -720,6 +722,7 @@ def verify_backend(
             # 自己試験は echo と MCP の両方が揃って初めて成功 (CLI の最終出力だけでは足りない)
             return _failure_result(
                 backend=backend, provider=effective_provider, gate="incomplete",
+                failure_class=getattr(result, "failure_class", None),
                 status=result.status, reason=result.reason, watch=watch,
                 cli_child_seen=cli_child_seen, reaped=reaped,
                 operator_detail=(f"mission did not complete: status={result.status} "
@@ -727,6 +730,7 @@ def verify_backend(
         if not echoed and (result.status != "completed" or not result.output):
             return _failure_result(
                 backend=backend, provider=effective_provider, gate="incomplete",
+                failure_class=getattr(result, "failure_class", None),
                 status=result.status, reason=result.reason,
                 operator_detail=(f"mission did not complete: status={result.status} "
                                  f"reason={result.reason}{progress}"))

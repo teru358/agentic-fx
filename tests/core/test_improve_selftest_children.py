@@ -58,6 +58,8 @@ class Runner:
     reaps: list = []
     calls = 1
 
+    exhausted = False
+
     def __init__(self, **kwargs):
         self.kwargs = kwargs
 
@@ -75,6 +77,11 @@ class Runner:
         worker("tools/list", ["list_staging"])
         for _ in range(Runner.calls):
             worker("tools/call", ["list_staging"])
+        if Runner.exhausted:
+            cleanup = self.kwargs["cleanup_protocol"]
+            cleanup.record("reaped")
+            return MissionResult("failed", None, [], reason="usage limit",
+                                 failure_class="resource_exhausted")
         nonce = mission.output_schema["properties"]["echo"]["const"]
         answer = json.dumps({"echo": nonce, "count": 0})
         observe({"message": {"type": "event", "message": {"content": json.dumps(
@@ -150,3 +157,9 @@ def test_an_earlier_reap_does_not_cover_a_later_worker():
     cleanup.record("reaped")
     assert VB._left_running(cleanup, 0) == []
     assert VB._left_running(cleanup, len(cleanup.events)) == ["worker"]
+
+
+def test_an_exhausted_quota_reaches_the_selftest_outcome(world, trade_worker, monkeypatch):
+    monkeypatch.setattr(Runner, "exhausted", True)
+    outcome = world.selftest()
+    assert (outcome.ok, outcome.exhausted) == (False, True)

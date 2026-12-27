@@ -43,7 +43,6 @@ from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
 from agentic_fx.plugin import base_identity, deploy_ops, history_reasons, switch
-from agentic_fx.setup import checks, settings_change
 from agentic_fx.store import improve_directives, supervise_requests
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import signal_decisions as _sig_dec
@@ -778,13 +777,15 @@ def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
         raise invalid
     if "backend" in body:
         model = body["model"]
+        # 端末の client もこの module を読むので、設定の道具は使うときに読む
+        from agentic_fx.setup import checks, settings_change
         if (not isinstance(body["backend"], str) or body["backend"] not in improve_choice.BACKENDS
                 or not checks.is_model_name(model)
                 or settings_change.model_carries_secret(model)):
             raise invalid
     fields: dict = {"action": action, "seq": body["seq"]}
     if "backend" in body:
-        fields.update(backend=body["backend"], model=body["model"])
+        fields["backend"], fields["model"] = body["backend"], body["model"]
     if type(fields["seq"]) is not int or fields["seq"] < 0:
         raise invalid
     try:
@@ -2423,6 +2424,8 @@ class OpsService:
 
     def _choice_refusal(self, request: "_DirectiveRequest", deadline: float) -> str | None:
         """選んだ backend とモデルを断る理由。一覧の取得を待つので、列に入る前に呼ぶ。"""
+        from agentic_fx.setup import checks
+
         settings, view = self._settings, self._settings_view
         if settings is None or view is None:
             raise OpsError(ErrorCode.INVALID_STATE)

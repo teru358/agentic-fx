@@ -535,6 +535,7 @@ def run_selftest(ctx, *, settings: Any, root: Path):
     probe) 走らせる。schema の往復、終了後の cgroup の片付け、gate が開いたままを確かめる。"""
     from agentic_fx.core import improve_admission as IA
     from agentic_fx.core.contracts import SystemClock
+    from agentic_fx.core.improve_repeat import FAILURE_RESOURCE_EXHAUSTED
     from agentic_fx.loops.verify_backend import (
         selftest_detail_or_default,
         selftest_failure_detail,
@@ -564,7 +565,8 @@ def run_selftest(ctx, *, settings: Any, root: Path):
                                        blocking=host.blocking_reasons()))
         return IA.ProbeOutcome(False, _transient(res.status, res.operator_detail)
                                or res.tool_not_called,
-                               selftest_detail_or_default(res.detail))
+                               selftest_detail_or_default(res.detail),
+                               exhausted=res.failure_class == FAILURE_RESOURCE_EXHAUSTED)
     if not host.mission_allowed():
         return IA.ProbeOutcome(False, False,
                                selftest_failure_detail("cgroup_gate", status="completed",

@@ -509,3 +509,26 @@ def test_two_passing_failures_count_once(world):
     assert world.run().stop_reason == improve_choice.STOP_MODEL_CHECK_FAILED
     assert len(world.selftests) == 2
     assert world.write(lambda c: store.get(c, world.id)["check_failures"]) == 1
+
+
+def test_a_passing_canary_failure_is_tried_once_more(world):
+    world.canary = lambda ctx: admission.ProbeOutcome(len(world.canaries) > 1, True)
+    assert world.run().stop_reason == ir.STOP_MAX_RUNS
+    assert len(world.canaries) == 2
+
+
+def test_an_exhausted_quota_has_its_own_word_and_is_not_retried(world):
+    world.selftest = lambda ctx: admission.ProbeOutcome(False, True, exhausted=True)
+    assert world.run().stop_reason == improve_choice.STOP_QUOTA_EXHAUSTED
+    assert len(world.selftests) == 1
+    assert world.write(lambda c: store.get(c, world.id)["check_failure"]) == "quota_exhausted"
+
+
+def test_opencode_is_refused_when_the_endpoint_changed_after_the_start(
+        tmp_path, monkeypatch, llama):
+    world = opencode(tmp_path, monkeypatch, CLOSED)
+    world.sup._settings = world.settings.model_copy(update={
+        "llama_swap": world.settings.llama_swap.model_copy(
+            update={"base_url": "http://127.0.0.1:9999/v1"})})
+    assert world.run().stop_reason == improve_choice.STOP_BACKEND_UNAVAILABLE
+    assert world.selftests == []

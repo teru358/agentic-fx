@@ -73,6 +73,8 @@ class ProbeOutcome:
     ok: bool
     transient: bool = False
     detail: str = ""
+    #: CLI の利用枠が切れていた
+    exhausted: bool = False
 
 
 @dataclass(frozen=True)

@@ -83,24 +83,27 @@ class RunCheck:
 
     def __init__(self, *, settings: "Settings", root: Path, backend: str, model: str,
                  stop_event: threading.Event) -> None:
-        from agentic_fx.core import improve_canary
-
         self._settings, self._root = settings, root
         self._backend, self._model = backend, model
         self._cut = _Cut(stop_event)
+        self._exhausted = False
         # 登録済みの fingerprint でも、選んだモデルは必ず 1 度動かす
         self._admission = improve_admission.ImproveAdmission(
-            canary=lambda ctx: improve_canary.run_canary(ctx, settings=ctx.settings, root=root),
-            selftest=self._selftest,
+            canary=lambda ctx: self._probe("run_canary", ctx),
+            selftest=lambda ctx: self._probe("run_selftest", ctx),
             supported=frozenset, stop_event=self._cut)
 
-    def _selftest(self, ctx) -> improve_admission.ProbeOutcome:
+    def _probe(self, name: str, ctx) -> improve_admission.ProbeOutcome:
+        """canary か自己試験。起動の失敗や、道具を呼ばずに答えただけのことがあるので、
+        一時の不合格なら 1 度だけ試し直す。"""
         from agentic_fx.core import improve_canary
 
-        outcome = improve_canary.run_selftest(ctx, settings=ctx.settings, root=self._root)
-        if not outcome.ok and outcome.transient and not self._cut.is_set():
-            # 道具を呼ばずに答えただけのことがあるので、設定の反映の試し呼びと同じく 1 度だけ試し直す
-            outcome = improve_canary.run_selftest(ctx, settings=ctx.settings, root=self._root)
+        probe = getattr(improve_canary, name)
+        outcome = probe(ctx, settings=ctx.settings, root=self._root)
+        if (not outcome.ok and outcome.transient and not outcome.exhausted
+                and not self._cut.is_set()):
+            outcome = probe(ctx, settings=ctx.settings, root=self._root)
+        self._exhausted = outcome.exhausted
         return outcome
 
     def run(self, external: Callable[[], str | None]) -> CheckResult:
@@ -173,6 +176,10 @@ class RunCheck:
             raise PreflightFailure(findings[0].code, findings[0].message)
         runner = settings.runner.model_dump()
         if self._backend == "opencode":
+            if not improve_choice.opencode_endpoint_matches(settings):
+                # 指示を作った後に設定が変わることがある
+                raise PreflightFailure(
+                    "connect_error", "llama_swap.base_url differs from the isolated endpoint")
             context = service._fetch_model_ctx(policy.LLAMA_SWAP_URL, self._model,
                                                service._COLD_LOAD_TIMEOUT, get=_limited_get)
             if context is None:
@@ -180,12 +187,13 @@ class RunCheck:
             runner["opencode"]["context_limit"] = context
         return _with_runner(settings, type(base).model_validate(runner))
 
-    @staticmethod
-    def _refusal_reason(refusal: str) -> str:
+    def _refusal_reason(self, refusal: str) -> str:
         host = improve_admission.current_host()
         if host is None or not host.mission_allowed():
             # 後始末の失敗は自己試験の不合格としても出るので、先に見る
             return improve_choice.STOP_SANDBOX_UNAVAILABLE
+        if refusal == improve_admission.REASON_SELFTEST and self._exhausted:
+            return improve_choice.STOP_QUOTA_EXHAUSTED
         if refusal in (improve_admission.REASON_SELFTEST, improve_admission.REASON_STOPPING):
             # 合図による中断は期限切れだけがここまで来る (外からの打ち切りは呼び出し元が先に採る)
             return improve_choice.STOP_MODEL_CHECK_FAILED

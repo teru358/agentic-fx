@@ -22,6 +22,8 @@ CHECK_CLEANUP_SEC = 120.0
 # 回を始めずに job を止める理由。`market_open` 以外は、確認の不合格として数える
 STOP_BACKEND_UNAVAILABLE = "backend_unavailable"
 STOP_MODEL_CHECK_FAILED = "model_check_failed"
+#: 選んだ backend の利用枠が切れている
+STOP_QUOTA_EXHAUSTED = "quota_exhausted"
 STOP_SANDBOX_UNAVAILABLE = "sandbox_unavailable"
 STOP_MARKET_OPEN = "market_open"
 
