@@ -551,7 +551,8 @@ def run_selftest(ctx, *, settings: Any, root: Path):
     try:
         res = verify_backend(root, settings, backend=ctx.backend, provider=None,
                              clock=SystemClock(), isolation_options=options,
-                             stop_on_echo=True)
+                             stop_on_echo=True,
+                             stop_event=getattr(ctx, "stop_event", None))
     except Exception:  # noqa: BLE001
         return IA.ProbeOutcome(False, True,
                                selftest_failure_detail("spawn", status="failed"))

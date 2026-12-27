@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -959,3 +960,42 @@ def test_denied_admission_status_requires_string_reason():
     for reason in (None, ""):
         with pytest.raises(ValueError):
             IA._admission_status_line("codex", False, "fingerprint", reason)
+
+
+def test_stop_cuts_the_running_selftest_through_the_default_admission(tmp_path, monkeypatch):
+    """afx の停止は走行中の自己試験の mission まで届き、切れた判定は覚えない。
+    差し替えるのは canary と WorkerRunner だけで、配線は本番の組み立てを通す。"""
+    from agentic_fx.core import improve_canary
+    from agentic_fx.loops import verify_backend as VB
+    from agentic_fx.runners.base import MissionResult
+
+    entered, stop = threading.Event(), threading.Event()
+    cut: list[bool] = []
+
+    class BlockingRunner:
+        def __init__(self, **kwargs):
+            self._stop = kwargs["stop_event"]
+
+        def run(self, mission):
+            entered.set()
+            # 上限 (mission.timeout_sec) の代わりの短い待ち。配線が切れればここを使い切る
+            cut.append(self._stop.wait(5.0))
+            return MissionResult("timeout", None, [], stopped=cut[-1])
+
+    monkeypatch.setattr(VB, "WorkerRunner", BlockingRunner)
+    monkeypatch.setattr(improve_canary, "run_canary", lambda ctx, **_kw: OK)
+    monkeypatch.setattr(IA, "_ADMISSION", None)
+    adm = IA.default_admission(tmp_path, stop_event=stop)
+    adm._kernel_probe = lambda: KERNEL
+    settings = _settings("claude", _elf(tmp_path))
+    choices: list[IA.MissionChoice] = []
+    thread = threading.Thread(target=lambda: choices.append(IA.choose_for_mission(
+        settings, tmp_path, enabled=True, host=Host())), daemon=True)
+    thread.start()
+    assert entered.wait(30.0)
+    stop.set()
+    thread.join(30.0)
+
+    assert cut == [True]
+    assert choices[0].refusal == "service_stopping" and choices[0].decision.retryable
+    assert adm._cache == {} and adm._running == {}
