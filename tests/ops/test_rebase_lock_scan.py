@@ -28,6 +28,7 @@ CORE_ACQUISITION_SITES = [
     "loops/trade_loop.py:TradeLoop._run_once_impl",
     "loops/trade_loop.py:TradeLoop._run_signal_mission",
     # 停止のとき、scheduler と mission の thread が終わった後に 1 回だけ
+    "service.py:_GoodSettings._healthy",
     "service.py:_receive_econ_on_stop",
     "service.py:_scheduler_tick_body",
 ]
@@ -237,6 +238,8 @@ UNRESOLVED_CALLS = [
     "loops/trade_loop.py:TradeLoop._run_signal_mission str(claimed['id']) (with)",
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(mid) (with)',
     'loops/trade_loop.py:TradeLoop._run_signal_mission str(signal_id) (with) x4',
+    'service.py:_GoodSettings._healthy app.executor.last_spread_fn(pair) (with)',
+    'service.py:_GoodSettings._healthy app.scheduler.state_fn() (with)',
     "service.py:_receive_econ_on_stop _log.exception('econ result was not stored on stop') (acquire)",
     'service.py:_receive_econ_on_stop app.core_lock.release() (acquire)',
     'service.py:_receive_econ_on_stop app.scheduler.executor.clock.now() (acquire)',

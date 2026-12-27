@@ -110,8 +110,8 @@ def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
             return _failure(f"行 {line_number} に tab があります。手で編集してください。", "tab")
     try:
         duplicates = find_duplicate_keys(text)
-    except RecursionError:
-        return _failure("入れ子が深すぎて読めません。手で編集してください。", "mismatch")
+    except Exception as error:  # noqa: BLE001 -- 解釈器は、値によって違う型の例外を出す
+        return _failure(f"読めません ({type(error).__name__})。手で編集してください。", "mismatch")
     if duplicates:
         details = "; ".join(
             f"{key} (行 " + " と ".join(map(str, lines)) + ")"
@@ -153,7 +153,7 @@ def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
             mapping = flow_mappings.get(parent_entry.line_index)
             if mapping is None:
                 mapping = yaml.safe_load(scalar)
-        except (yaml.YAMLError, ValueError, RecursionError):
+        except Exception:  # noqa: BLE001
             mapping = None
         if not isinstance(mapping, dict) or child not in mapping:
             return _failure(f"{dotted}: 所定の block がありません。手で編集してください。", "missing_line")
@@ -168,7 +168,7 @@ def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
     updated = "".join(replacements.get(index, line) for index, line in enumerate(lines))
     try:
         raw = yaml.safe_load(updated) or {}
-    except (yaml.YAMLError, ValueError, RecursionError) as error:  # 不正な日付は ValueError
+    except Exception as error:  # noqa: BLE001
         return _failure(f"意味的照合に失敗しました: {error}", "mismatch")
     for dotted, wanted in changes.items():
         try:

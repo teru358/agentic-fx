@@ -436,7 +436,7 @@ def _socket_in(text: str) -> str:
     import yaml
     try:
         found = yaml.safe_load(text)["api"]["socket_path"]
-    except (ValueError, yaml.YAMLError, RecursionError, LookupError, TypeError):
+    except Exception:  # noqa: BLE001 -- 解釈器は、値によって違う型の例外を出す
         return DEFAULT_SOCKET
     return found if isinstance(found, str) and found and "\0" not in found else DEFAULT_SOCKET
 
@@ -463,13 +463,13 @@ class ApiClient:
         path = self.root / "config" / "settings.yaml"
         if not path.exists():
             return self._recorded_socket() or self.root / DEFAULT_SOCKET
-        from agentic_fx.config import ConfigError, load_settings
+        from agentic_fx.config import load_settings
         from agentic_fx.setup import candidate_logs
         try:
             with candidate_logs.withheld():  # daemon が使っていない file かもしれない
                 found = self.root / load_settings(path).api.socket_path
             return found if os.path.lexists(found) else self._recorded_socket() or found
-        except (ConfigError, OSError, ValueError, RecursionError):
+        except Exception:  # noqa: BLE001 -- YAML の解釈器は、値によって違う型の例外を出す
             # 動いている daemon は前の設定のままなので、file が壊れていてもつながる
             found = self.root / _raw_socket_path(path)
             if os.path.lexists(found):

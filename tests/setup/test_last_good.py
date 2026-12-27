@@ -28,7 +28,7 @@ from tests.setup.wizard_support import (
     ScriptedWizardIO, fresh_responder, make_deps, make_root)
 
 TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text()
-GOOD = "# 控え\n" + TEXT
+GOOD = "# 控え\n" + TEXT.replace("consecutive_gate_reject: 10", "consecutive_gate_reject: 11")
 NOW = datetime(2026, 12, 27, 3, 0, tzinfo=timezone.utc)
 CANARY = "canary-value-7f3a"
 REASON = (L.Reason("llm_unreachable", "runner.trade"),)
@@ -63,11 +63,12 @@ FILES = {
     # YAML の解釈器が、YAML の誤りでない例外で落ちる
     "bad_date": TEXT.encode() + f"\n{CANARY}: 2026-13-01\n".encode(),
     "too_deep": TEXT.encode() + b"\nx: " + b"[" * 3000 + b"]" * 3000 + b"\n",
+    "bad_tag": TEXT.encode() + b"\nx: !!bool maybe\n",
     # 検証の途中の警告が値を含む
     "warned": bad("level: INFO", f"level: {CANARY}").replace(
         b"drawdown_kill_pct: 2.0", b"drawdown_kill_pct: 98.7654"),
 }
-RAISED = {"bad_date": ValueError, "too_deep": RecursionError}
+RAISED = {"bad_date": ValueError, "bad_tag": KeyError, "too_deep": RecursionError}
 ERRORS = {"valid": "", "missing": "afx: settings_invalid: ", "not_utf8": "afx: settings_invalid: ",
           "not_yaml": "afx: settings_invalid: ", "old": "afx: settings_schema_old: ",
           "new": "afx: settings_schema_new: ", "bad_value": "afx: settings_invalid: ",
@@ -139,6 +140,24 @@ def test_which_settings_are_used(root, file, record, mark, caplog, capfd):
 def test_the_file_in_use_still_gives_its_warnings(root, caplog):
     path(root).write_text(TEXT.replace("drawdown_kill_pct: 2.0", "drawdown_kill_pct: 98.7654"))
     assert L.choose(root).running.settings.risk.drawdown_kill_pct == 98.7654
+    assert "98.7654" in caplog.text
+
+
+def test_a_record_that_only_differs_in_comments_does_not_replace_the_file(root):
+    path(root).write_text(TEXT)
+    L.write_record(root, "# 前の注\n" + TEXT, NOW)
+    L.write_mark(root, digest(TEXT), REASON)
+    running = L.choose(root).running
+    assert (running.text, running.fallback) == (TEXT, None)
+    L.clear_mark(root)
+    L.note_failed_start(root, running, RuntimeError(), lambda: RestartCheck(None, True))
+    assert L.read_mark(root) is None
+
+
+def test_the_record_in_use_gives_its_warnings(root, caplog):
+    path(root).write_text("broken: [\n")
+    L.write_record(root, TEXT.replace("drawdown_kill_pct: 2.0", "drawdown_kill_pct: 98.7654"), NOW)
+    assert L.choose(root).running.fallback is not None
     assert "98.7654" in caplog.text
 
 
@@ -351,7 +370,7 @@ def test_the_client_falls_back_to_the_socket_of_the_record(root):
     assert api._configured_socket() == run / "file.sock", "どちらも無ければ前と同じ"
     (run / "record.sock").touch()
     assert api._configured_socket() == run / "record.sock"
-    for text in ("broken: [\n", "x: 2026-13-01\n", None):
+    for text in ("broken: [\n", "x: 2026-13-01\n", "x: !!bool maybe\n", None):
         path(root).unlink() if text is None else path(root).write_text(text)
         assert api._configured_socket() == run / "record.sock"
     path(root).write_text(socket_text("file"))

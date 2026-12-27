@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agentic_fx.config import ConfigError, Settings, load_settings_text
+from agentic_fx.config import Settings, load_settings_text
 from agentic_fx.core import unit_admission
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES
 from agentic_fx.setup import candidate_logs, settings_change, time_limit
@@ -282,7 +282,7 @@ def _prepare(root, running, changes, pairs, probes, limit) -> Prepared:
     body = edited.text
     try:
         candidate = load_settings_text(body)
-    except (ConfigError, ValueError, RecursionError):  # 解釈器が落ちる file もある
+    except Exception:  # noqa: BLE001 -- 解釈器は、値によって違う型の例外を出す
         raise _check_failed(probes.run_check(root, unit_env=True, settings_text=body)) from None
     diff = settings_change.diff_settings(running.settings, candidate)
     reason = settings_change.refusal(diff, current=running.settings, candidate=candidate,

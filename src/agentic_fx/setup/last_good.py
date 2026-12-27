@@ -271,6 +271,14 @@ def usable_record(root: Path) -> tuple[Record, object] | None:
         return None
 
 
+def _helps(found: tuple[Record, object] | None, sha256: str | None, settings) -> bool:
+    """控えに替えると、file と違う設定で起動できるか。コメントだけの違いは同じとみなす。"""
+    from agentic_fx.setup.settings_change import diff_settings
+
+    return (found is not None and found[0].sha256 != sha256
+            and (settings is None or bool(diff_settings(settings, found[1]))))
+
+
 def choose(root: Path) -> Start:
     """設定 file・控え・印から、起動に使う設定を決める。
 
@@ -288,14 +296,14 @@ def choose(root: Path) -> Start:
     usable = file.settings is not None
     failed_before = mark is not None and mark.sha256 == file.sha256
     found = None if usable and not failed_before else usable_record(root)
-    if found is None or found[0].sha256 == file.sha256:
+    if not _helps(found, file.sha256, file.settings):
         if file.raised is not None:
             raise file.raised
         # 使う設定の警告は出す
         return Start(RunningSettings(file.text, load_settings_text(file.text)) if usable else None,
                      file.error)
-    record, settings = found
-    return Start(RunningSettings(record.text, settings, Fallback(
+    record = found[0]
+    return Start(RunningSettings(record.text, load_settings_text(record.text), Fallback(
         file.sha256, mark.reasons if usable else file.reasons, record.at)))
 
 
@@ -322,7 +330,7 @@ def note_failed_start(root: Path, running: RunningSettings, exc: Exception,
         if running.fallback is not None or _unrelated(exc):
             return
         found = usable_record(root)
-        if (found is None or found[0].sha256 == running.sha256
+        if (not _helps(found, running.sha256, running.settings)
                 or check_restart().refusal is not None):
             return
         code = getattr(exc, "code", None)

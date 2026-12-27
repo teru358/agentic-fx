@@ -663,7 +663,7 @@ def _attach_intake(service, env, root):
     real = ImproveSupervisor.__new__(ImproveSupervisor)
     real._gate, real._intake_owner = threading.Condition(threading.Lock()), None
     service.attach_settings(SettingsApply(
-        root, types.SimpleNamespace(sha256="x"), improve=real, trade=None, connect=None,
+        root, types.SimpleNamespace(sha256="x", fallback=None), improve=real, trade=None, connect=None,
         clock=env.wall, stop_event=None, parts=None, activity=None), None)
     return real
 
