@@ -229,3 +229,29 @@ def test_the_tool_shows_the_reason_of_the_fallback_as_it_is():
     row = mcp_server._settings_row({"state": "failed", "outcome": "start_failed",
                                     "detail": {"start_error": reason}})
     assert row["start_error"] == reason and "起動できなかった" in row["outcome_message"]
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_a_file_that_only_differs_in_comments_has_nothing_to_apply(rig, fallback):
+    """反映しても「変更なし」と断られる違いで、障害も新しい取引の停止も残さない。"""
+    from agentic_fx.ops import settings_requests as requests
+
+    path = rig.root / "config/settings.yaml"
+    failed = last_good.Fallback(None, (), NOW) if fallback else None
+    running = RunningSettings(TEXT, load_settings_text(TEXT), failed)
+    file = requests.FileComparison(path, running)
+    view = SettingsView(rig.root, running, connect=rig.connect, clock=lambda: NOW)
+    assert running.settings.alert.consecutive_gate_reject != 99
+    cases = [("# 直した\n" + TEXT + "\n", False), ("broken: [\n", True), (TEXT, False),
+             (TEXT.replace("schema_version: 9", "schema_version: 8"), True),
+             (settings_change.candidate_text(
+                 TEXT, {"alert.consecutive_gate_reject": 99}).text, True), (TEXT, False)]
+    assert cases[3][0] != TEXT
+    for text, differs in cases:
+        path.write_text(text)
+        assert file.differs() is differs and (view.faults() == []) is not differs, text[:40]
+        assert view.config()["applied"] is not differs
+    path.write_bytes(b"\xff")
+    assert file.differs()
+    path.unlink()
+    assert file.differs()

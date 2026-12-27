@@ -46,7 +46,8 @@ class SettingsView:
                  connect: Callable[[], sqlite3.Connection], clock: Callable[[], datetime],
                  fetch=None, version=requests.cli_version,
                  monotonic: Callable[[], float] = time.monotonic) -> None:
-        self._path, self._running = requests.settings_path(Path(root)), running
+        self._running = running
+        self._file = requests.FileComparison(requests.settings_path(Path(root)), running)
         self._connect, self._clock = connect, clock
         self._fetch, self._version, self._monotonic = fetch or _fetch, version, monotonic
         self._lock = threading.Lock()
@@ -68,8 +69,8 @@ class SettingsView:
         return found
 
     def _file_faults(self) -> list[dict]:
-        current, fallback = requests.file_sha256(self._path), self._running.fallback
-        if current == self._running.sha256:
+        (current, differs), fallback = self._file.observe(), self._running.fallback
+        if not differs:
             return []
         if fallback is None:
             return [{"code": "settings_not_applied"}]
@@ -94,7 +95,7 @@ class SettingsView:
                            for backend in ("local", "codex", "opencode", "claude")}}
 
     def _applied(self) -> bool:
-        return requests.file_sha256(self._path) == self._running.sha256
+        return not self._file.differs()
 
     def _values(self) -> dict:
         values = {}

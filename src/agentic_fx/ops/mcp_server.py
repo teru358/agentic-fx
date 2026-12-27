@@ -219,9 +219,7 @@ _REQUEST_NOT_APPLIED = {
         "値は会話に貼らず、鍵は .env に置いて設定から除くよう利用者に伝えてから頼み直してください"),
     "no_changes": (
         "稼働中の設定との違いがありません",
-        "afx_config で今の値を利用者に伝えてください。file を直した場合は保存されたか確かめてもらってください。"
-        "afx_health の障害に new_trades_stopped があれば、コメントか空白だけが違います。"
-        "利用者に systemctl --user restart afx を頼んでください"),
+        "afx_config で今の値を利用者に伝えてください。file を直した場合は保存されたか確かめてもらってください"),
     "edit_refused": (
         "changes では設定 file を書き換えられません (理由の語は detail.code)",
         "file_changed なら検査の間に file が変わったので、もう一度頼んでください。ほかは "

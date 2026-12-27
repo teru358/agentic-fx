@@ -22,7 +22,7 @@ afx ctl status
 正常に 1 周動いた設定は `data/last-good-settings.json` に控えます。`config/settings.yaml` が読めない・検査に通らない・その内容で前の起動に失敗したときは、この控えで起動します。控えが無いか使えなければ、これまでどおり止まります (設定の誤りは 78)。
 
 - 控えで動く間は、SL・TP・期限などの建玉の保護だけを続け、新しい取引は始めません。Discord と `afx_health` の障害 `settings_fallback` で、日時と理由を知らせます。
-- 直すには、`config/settings.yaml` を直して「反映して」と頼みます。控えと同じ内容に戻せば、再起動しなくても取引を再開します。コメントや空白だけが違うと反映は「変更なし」になるので、`systemctl --user restart afx` で起動し直します。
+- 直すには、`config/settings.yaml` を直して「反映して」と頼みます。控えと同じ内容に戻せば、再起動しなくても取引を再開します。コメントや空白だけの違いは、同じ内容とみなします。
 - 起動に失敗した file の印は `data/settings-start-failed.json` です。同じ内容をもう一度試すには、反映を頼むか、この file を消して起動し直します。
 
 ## 止まったときの知らせ

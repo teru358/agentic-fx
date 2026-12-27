@@ -15,6 +15,7 @@ from agentic_fx.config import load_settings_text
 from agentic_fx.core import time_cutover
 from agentic_fx.core.unit_admission import RestartCheck
 from agentic_fx.setup import last_good as L
+from agentic_fx.setup import settings_change
 from agentic_fx.setup.preflight import PreflightFailure
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.setup.settings_exchange import digest
@@ -24,7 +25,7 @@ from agentic_fx.store.instance_lock import InstanceAlreadyRunning
 from agentic_fx.store.setup_marker import SetupInProgress
 
 TEXT = (Path(__file__).parent / "fixtures/settings_examples/v9.yaml").read_text()
-GOOD = "# 控え\n" + TEXT
+GOOD = settings_change.candidate_text(TEXT, {"alert.consecutive_gate_reject": 99}).text
 NOW = datetime(2026, 12, 27, 3, 0, tzinfo=timezone.utc)
 FROM_FILE = RunningSettings(TEXT, load_settings_text(TEXT))
 
@@ -138,7 +139,7 @@ def test_a_start_from_the_file_builds_exactly_as_before(root):
 
 @pytest.mark.parametrize("same, word", [(False, "新しい取引は止めています"), (True, "取引も続けます")])
 def test_the_notice_tells_what_is_running(root, same, word):
-    running = RunningSettings(GOOD, FROM_FILE.settings,
+    running = RunningSettings(GOOD, load_settings_text(GOOD),
                               L.Fallback(digest("x"), (L.Reason("settings_invalid", "a.b"),), NOW))
     if same:
         (root / "config" / "settings.yaml").write_text(GOOD)

@@ -120,6 +120,47 @@ def file_sha256(path: Path) -> str | None:
         return None
 
 
+class FileComparison:
+    """設定 file が、動いている設定と違うか。
+
+    コメントや空白だけの違いは反映するものが無いので、同じとみなす。読めない・検証に通らない
+    file は違うとみなす。同じ内容は一度だけ解釈する。"""
+
+    def __init__(self, path: Path, running: RunningSettings) -> None:
+        self._path, self._running = path, running
+        self._seen: tuple[str, bool] | None = None
+
+    def differs(self) -> bool:
+        return self.observe()[1]
+
+    def observe(self) -> tuple[str | None, bool]:
+        """(file の hash か None, 違うか)。どちらも同じ 1 回の読取りから決める。"""
+        try:
+            data = exchange.read_settings(self._path)
+        except OSError:
+            return None, True
+        sha256 = exchange.digest(data)
+        if sha256 == self._running.sha256:
+            return sha256, False
+        seen = self._seen
+        if seen is None or seen[0] != sha256:
+            self._seen = seen = (sha256, self._content_differs(data))
+        return seen
+
+    def _content_differs(self, data: bytes) -> bool:
+        from agentic_fx.setup.settings_migrate import classify_schema_version
+
+        try:
+            with candidate_logs.withheld():
+                text = data.decode("utf-8")
+                if classify_schema_version(text)[0] != "match":
+                    return True
+                return bool(settings_change.diff_settings(
+                    self._running.settings, load_settings_text(text)))
+        except Exception:  # noqa: BLE001 -- 解釈できない file は、動いている設定と同じと言えない
+            return True
+
+
 def open_pairs(conn: sqlite3.Connection) -> list[str]:
     """終わっていない注文がある通貨。"""
     marks = ",".join("?" * len(NON_TERMINAL_STATUSES))

@@ -3502,7 +3502,7 @@ def _notify_fallback(app: App, root: Path, running: RunningSettings) -> None:
     try:
         when = convert_or_raw(fallback.recorded_at, app.settings.display_timezone,
                               utc_fallback=True)
-        if _settings_file_differs(root, running):
+        if _settings_file(root, running).differs():
             what = f"最後に動いた設定 ({when}) で保護だけを続けています。新しい取引は止めています"
             ask = "file を直して「反映して」と頼んでください"
         else:
@@ -3516,9 +3516,8 @@ def _notify_fallback(app: App, root: Path, running: RunningSettings) -> None:
         _log.warning("settings fallback notice failed: %s", type(exc).__name__)
 
 
-def _settings_file_differs(root: Path, running: RunningSettings) -> bool:
-    path = settings_requests.settings_path(root)
-    return settings_requests.file_sha256(path) != running.sha256
+def _settings_file(root: Path, running: RunningSettings) -> settings_requests.FileComparison:
+    return settings_requests.FileComparison(settings_requests.settings_path(root), running)
 
 
 def run_service(root: Path, *, daemon: bool = False,
@@ -3571,7 +3570,7 @@ def _serve(root: Path, running: RunningSettings, *, daemon: bool,
     settings = running.settings
     # 控えで起動したときだけ渡す
     hold = ({} if running.fallback is None else
-            {"settings_differ": functools.partial(_settings_file_differs, root, running)})
+            {"settings_differ": _settings_file(root, running).differs})
     try:
         app = build_app(root, settings=settings, stop_event=stop_event, **hold)
     except EnrollInProgress:
