@@ -532,3 +532,14 @@ def test_opencode_is_refused_when_the_endpoint_changed_after_the_start(
             update={"base_url": "http://127.0.0.1:9999/v1"})})
     assert world.run().stop_reason == improve_choice.STOP_BACKEND_UNAVAILABLE
     assert world.selftests == []
+
+
+@pytest.mark.parametrize("version, reason", [
+    ("1.18.25", ir.STOP_MAX_RUNS), ("2.6.7", improve_choice.STOP_BACKEND_UNAVAILABLE),
+    ("v2.0.0", improve_choice.STOP_BACKEND_UNAVAILABLE),
+    ("opencode 10.1.0", improve_choice.STOP_BACKEND_UNAVAILABLE)])
+def test_only_opencode_1_runs_under_the_isolation(tmp_path, monkeypatch, llama, version, reason):
+    world = opencode(tmp_path, monkeypatch, CLOSED)
+    monkeypatch.setattr(service, "_check_cli_version", lambda path: version.encode())
+    assert world.run().stop_reason == reason
+    assert bool(world.selftests) is (reason == ir.STOP_MAX_RUNS)

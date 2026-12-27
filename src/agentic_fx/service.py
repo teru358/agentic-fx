@@ -342,7 +342,7 @@ def _resolve_cli_bin(bin_value: str, *, require_elf: bool) -> Path:
     return path
 
 
-def _check_cli_version(bin_path: Path) -> None:
+def _check_cli_version(bin_path: Path) -> bytes | str | None:
     import subprocess
 
     try:
@@ -354,6 +354,19 @@ def _check_cli_version(bin_path: Path) -> None:
         raise PreflightFailure(
             "version_check_failed",
             f"runner CLI --version exited {r.returncode} for {bin_path}")
+    return r.stdout
+
+
+def _check_opencode_version(bin_path: Path) -> None:
+    """v2 は、隔離の下で起動できない (自分自身を子の server として起こす) ので断る。"""
+    out = _check_cli_version(bin_path)
+    text = out.decode("utf-8", "replace") if isinstance(out, bytes) else out or ""
+    major = re.match(r"\s*(?:opencode\s+)?v?(\d+)\.", text)
+    if major is not None and int(major[1]) >= 2:
+        raise PreflightFailure(
+            "version_check_failed",
+            f"opencode {major[1]}.x is not supported by the isolated improve runner "
+            f"(use 1.x): {bin_path}")
 
 
 def _check_credentials_file(path_str: str, *, label: str) -> None:
@@ -566,7 +579,7 @@ def _check_cli_backend_steps(settings, backend: str):
         settings = settings.model_copy(update={"runner": settings.runner.model_copy(
             update={"opencode": settings.runner.opencode.model_copy(
                 update={"bin": str(bin_path)})})})
-        failures = _after_resolve((lambda: _check_cli_version(bin_path),))
+        failures = _after_resolve((lambda: _check_opencode_version(bin_path),))
     else:
         failures = []
     return settings, failures
