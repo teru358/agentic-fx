@@ -5,7 +5,7 @@ import logging
 import math
 import os
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 
 from agentic_fx._safe_error import safe_error_text as _safe_error_text
@@ -22,6 +22,7 @@ from agentic_fx.datafeed.health import (
     DataUnhealthy, validate_bars, validate_conversion_skew, validate_quote,
 )
 from agentic_fx.store import ohlcv
+from agentic_fx.symbols import priced_pairs
 
 _log = logging.getLogger("agentic_fx.price")
 
@@ -72,9 +73,11 @@ _SPECS = {
 class PriceProvider:
     def __init__(self, conn: sqlite3.Connection, settings: Settings,
                  clock: Clock, readonly: bool = False,
-                 activity: ActivityLog | None = None) -> None:
+                 activity: ActivityLog | None = None,
+                 close_only_pairs: Collection[str] = ()) -> None:
         self.conn = conn
         self.settings = settings
+        self._price_pairs = frozenset(priced_pairs(settings, close_only_pairs))
         self.clock = clock
         # 明示 fallback (datafeed.fallbacks) に落ちたことの通知先。None なら
         # 通知を出さない (readonly provider や init 時の疎通確認など、
@@ -352,7 +355,7 @@ class PriceProvider:
 
     def _is_raw_watch(self, pair: str) -> bool:
         """取引 pair ではなく参照銘柄 (broker の raw 名) として扱う名前か。"""
-        return pair not in self.settings.pairs and pair in self.settings.datafeed.watch_symbols
+        return pair not in self._price_pairs and pair in self.settings.datafeed.watch_symbols
 
     def _mt5_bars(self, pair: str, interval: str, lookback_days: float) -> list[Bar]:
         """取引 pair は論理名 → vendor 名の表を通し、参照銘柄は broker の raw 名のまま取る。"""

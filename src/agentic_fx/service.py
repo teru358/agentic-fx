@@ -49,6 +49,7 @@ from agentic_fx.analytics.econ_reaction_pass import ReactionCursor
 from agentic_fx.analytics.econ_reaction_pass import run_pass as run_econ_reaction_pass
 from agentic_fx.core.executor import Executor
 from agentic_fx.core.clock_sync import ClockSyncMonitor
+from agentic_fx.core.close_only import resolve as resolve_close_only
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.core.paper_broker import PaperBroker
@@ -824,6 +825,8 @@ class App:
     history_reference_tick: object | None = None
     # ニュースと経済指標の裏の取得。停止はこれらの終了を待つ
     fetches: tuple = ()
+    # 決済だけの通貨について起動画面に出す文
+    close_only_notices: tuple[str, ...] = ()
 
     def close(self, *, busy_resources: frozenset[str] = frozenset()) -> list[str]:
         skipped: list[str] = []
@@ -1503,6 +1506,11 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # PRAGMA は使わない (プロセス内の別接続からは無効化されうるため)。
         conn_supervisor = connect_readonly(root / "data" / "agentic.db")
 
+        # spec は定義表を引くだけなので、provider を作る前でも使える
+        close_only = resolve_close_only(
+            conn_core, settings, activity,
+            lambda pair: PriceProvider.spec(provider, pair).pip_size)
+
         if provider is not None:
             # provider と quote_fn/spec_fn/bars_fn は排他的: provider が指定されたら
             # 他の注入点は併用不可 (fail closed: 混合による silent の誤動作を防止)。
@@ -1521,7 +1529,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             spec_fn = provider.spec
             bars_fn = provider.latest_1m_bar
         else:
-            provider = PriceProvider(conn_core, settings, clock, activity=activity)
+            provider = PriceProvider(conn_core, settings, clock, activity=activity,
+                                     close_only_pairs=close_only.pairs)
             # 注入された quote_fn/spec_fn/bars_fn は provider 自身の束縛メソッドにも
             # 反映する (Task 8 E2E で実測)。実際に内部 self-call が存在するのは
             # `self.get_quote` だけ (`PriceProvider._rate_of` および `healthcheck`
@@ -1550,6 +1559,10 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 provider.latest_1m_bar = bars_fn
             else:
                 bars_fn = provider.latest_1m_bar
+
+        quote_fn = close_only.spreads.watch(quote_fn)
+        if not supplied_provider:
+            provider.get_quote = quote_fn
 
         def rate_fn(ccy: str, account_ccy: str, now: datetime, *,
                     deadline_check: Callable[[str], None] | None = None):
@@ -1586,7 +1599,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                             dd_policy=dd_policy,
                             paper_dd_health=paper_dd_health,
                             quote_fn=quote_fn, spec_fn=spec_fn, rate_fn=rate_fn,
-                            state_fn=gate_state_fn)
+                            state_fn=gate_state_fn,
+                            last_spread_fn=close_only.spreads.get)
 
         plugins_dir = root / "plugins"
 
@@ -1731,7 +1745,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # 通らない場合は保存済み 1m から cache(1m→1h derived) として復元される。
         # readonly Mission provider はこの二段構えの書き手ではない。
         healthcheck_provider = PriceProvider(conn_supervisor, settings,
-                                             clock, readonly=True)
+                                             clock, readonly=True,
+                                             close_only_pairs=close_only.pairs)
         # RO と stub 尊重を両立させる: `provider` (388-420 行) に適用した
         # のと同じ注入バインドを healthcheck_provider にも適用する。この
         # 時点で quote_fn/spec_fn/bars_fn は (注入されていれば呼び出し元の
@@ -1922,8 +1937,10 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             wait_budget=wait_budget, calendar_notice=calendar_notice,
             suppressed_limits_fn=lambda: scheduler.suppressed_limit_count)
 
-        requirement_registry = build_registry(settings, approved)
-        ingest = Ingest(settings, approved, read_conn=conn_supervisor)
+        ingest = Ingest(settings, approved, read_conn=conn_supervisor,
+                        close_only_pairs=close_only.pairs)
+        # 取得と監視の対象が食い違わないよう、同じものを使う
+        requirement_registry = ingest.registry
         # scheduler thread が書く不変 snapshot を、同じ thread の producer が読む
         signal_producer.reference_state = (
             lambda key: ingest.reference_fetch_state.get(key))
@@ -2052,9 +2069,13 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                               progress=progress,
                               strategy_standing=functools.partial(
                                   deployment_standing, conn_core, plugins_dir),
-                              indicator_deps=functools.partial(indicator_names, conn_core))
+                              indicator_deps=functools.partial(indicator_names, conn_core),
+                              close_only_pairs=close_only.pairs)
         scheduler.unlocked_state_fn = app_state_health.gate(
             lambda: outage.state_from(app.conn_signal))
+
+        # 判断の対象から外れた通貨に、新しい建玉を作らせない
+        scheduler.cancel_close_only_limits()
 
         # 起動時の補完: 対象 event × pair の set 台帳を保存済みの event に揃える。
         # 失敗しても取引は止めない。
@@ -2212,7 +2233,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                    econ_status_cache=econ_status_cache, weekly_review_tick=weekly_tick,
                    history_promote_tick=promote_tick,
                    history_reference_tick=reference_tick,
-                   fetches=(news_fetching, econ_fetching))
+                   fetches=(news_fetching, econ_fetching),
+                   close_only_notices=close_only.notices)
         wait_budget.evaluate_wait_budget(clock.now(), trigger="startup")
         return app
     except BaseException:
@@ -2680,12 +2702,15 @@ def build_splash(app: App) -> str:
                    if failure is None and not record_only
                    and app.state.reconcile_marker() is not None else "")
     failure_lines = "".join(line + "\n" for line in state_error_view.detail_lines(failure))
+    close_only_lines = "".join(line + "\n"
+                               for line in getattr(app, "close_only_notices", ()))
     return (
         "=== agentic-fx ===\n"
         f"kill switch: {kill_switch_word}\n"
         f"{failure_lines}"
         f"{marker_line}"
         f"pairs: {', '.join(app.settings.pairs)}\n"
+        f"{close_only_lines}"
         f"runner: {app.settings.runner.trade.backend}"
         f" ({app.settings.runner.trade.model})\n"
         f"risk: {app.settings.risk.risk_per_trade_pct}%/trade,"

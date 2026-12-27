@@ -77,7 +77,8 @@ def find_duplicate_keys(text: str) -> dict[str, list[int]]:
 
 
 class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # 無限大と非数は `gt` などの下限を通り、上限の検査を無効にする
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 class PairRule(_Strict):
@@ -866,8 +867,8 @@ def warn_surplus_pair_rules(settings: "Settings") -> list[str]:
     surplus = sorted(p for p in settings.risk.pair_rules if p not in settings.pairs)
     if surplus:
         _log.warning(
-            "risk.pair_rules has rules for pairs not in `pairs` (ignored, "
-            "they do not make the pair tradable): %s", surplus)
+            "risk.pair_rules has rules for pairs not in `pairs` "
+            "(they do not make the pair tradable): %s", surplus)
     return surplus
 
 

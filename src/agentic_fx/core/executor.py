@@ -44,6 +44,10 @@ _UNKNOWN = (S.SUBMIT_UNKNOWN, S.CANCEL_UNKNOWN, S.CLOSE_UNKNOWN, S.CLOSING,
             S.SUBMITTING, S.SUBMITTED, S.CANCELLING)
 
 
+# pair -> 最後に受け取った実際の spread (価格単位)。無ければ None
+LastSpreadFn = Callable[[str], float | None]
+
+
 def _always_ready() -> str:
     return "ready"
 
@@ -57,9 +61,25 @@ def order_risk(row: dict, *, entry: float, spread: float, spec: InstrumentSpec,
         + risk.commission_per_lot * qty
 
 
+def _no_last_spread(_pair: str) -> float | None:
+    return None
+
+
+def protection_spread(pair: str, spec: InstrumentSpec, risk,
+                      last_spread_fn: LastSpreadFn) -> float:
+    """既存の注文に使う spread (価格単位)。設定値が無ければ最後に受け取った実際の値、
+    それも無ければ 0。"""
+    rule = risk.pair_rules.get(pair)
+    if rule is not None:
+        return rule.assumed_spread_pips * spec.pip_size
+    last = last_spread_fn(pair)
+    return 0.0 if last is None else last
+
+
 def open_risk_and_notional(
         conn: sqlite3.Connection, spec_fn: Callable[[str], InstrumentSpec],
         risk, rate_fn: Callable[[str], ConversionRate],
+        last_spread_fn: LastSpreadFn = _no_last_spread,
 ) -> tuple[float, float, int]:
     """既存の予約・建玉の総リスク・総 notional (いずれも口座通貨建て)。
 
@@ -75,8 +95,7 @@ def open_risk_and_notional(
     rows = orders.list_by_status(conn, *_EXPOSURE)
     for r in rows:
         spec = spec_fn(r["pair"])
-        rule = risk.pair_rules.get(r["pair"])
-        spread = rule.assumed_spread_pips * spec.pip_size if rule else 0.0
+        spread = protection_spread(r["pair"], spec, risk, last_spread_fn)
         entry = r["avg_fill_price"] or r["requested_price"] or 0.0
         qty = r["quantity"] or 0.0
         quote_rate = rate_fn(spec.quote_currency)
@@ -153,7 +172,8 @@ class CloseSnapshot:
 
 def open_risk_and_notional_from_snapshot(
         conn: sqlite3.Connection, risk,
-        snapshot: ExecutionSnapshot) -> tuple[float, float, int]:
+        snapshot: ExecutionSnapshot,
+        last_spread_fn: LastSpreadFn = _no_last_spread) -> tuple[float, float, int]:
     """`open_risk_and_notional` の DB-only 版 (commit-core 専用 — 外部
     I/O を一切行わない)。exposure 行の pair/通貨がスナップショットに
     無ければ `SnapshotCoverageError` (N4-2)。"""
@@ -171,8 +191,7 @@ def open_risk_and_notional_from_snapshot(
             raise SnapshotCoverageError(
                 f"currency for pair {pair!r} is not covered by the "
                 "execution snapshot (exposure grew after commit-pre — N4-2)")
-        rule = risk.pair_rules.get(pair)
-        spread = rule.assumed_spread_pips * spec.pip_size if rule else 0.0
+        spread = protection_spread(pair, spec, risk, last_spread_fn)
         entry = r["avg_fill_price"] or r["requested_price"] or 0.0
         qty = r["quantity"] or 0.0
         quote_rate = snapshot.rates[spec.quote_currency]
@@ -247,8 +266,10 @@ class Executor:
                  rate_fn: RateFn,
                  state_fn: Callable[[], str] = _always_ready,
                  paper_dd_health: PaperDDHealth | None = None,
+                 last_spread_fn: LastSpreadFn = _no_last_spread,
                  ) -> None:
         self.conn = conn
+        self.last_spread_fn = last_spread_fn
         self.broker = broker
         self.dd_policy = validate_policy(dd_policy, broker)
         if (self.dd_policy is DDPolicy.RECORD_ONLY) != (
@@ -703,7 +724,8 @@ class Executor:
         cycle_rate = self.cycle_rate_fn(now)
         try:
             risk_total, notional, count = open_risk_and_notional(
-                self.conn, self.spec_fn, self.settings.risk, cycle_rate)
+                self.conn, self.spec_fn, self.settings.risk, cycle_rate,
+                self.last_spread_fn)
             quote_to_account = cycle_rate(spec.quote_currency)
             base_to_account = cycle_rate(spec.base_currency)
         except DataUnhealthy as e:
@@ -989,7 +1011,7 @@ class Executor:
 
         try:
             risk_total, notional, count = open_risk_and_notional_from_snapshot(
-                self.conn, self.settings.risk, snapshot)
+                self.conn, self.settings.risk, snapshot, self.last_spread_fn)
         except SnapshotCoverageError as e:
             # N4-2: commit-pre と commit-core の間に新規 exposure が確定
             # した。lock 内で再取得せず intent 拒否 (次周期の判断へ送る)。

@@ -400,6 +400,20 @@ def spread_candidates(conn: sqlite3.Connection, *, now: datetime) -> list[dict]:
         (STATE_AWAITING, utc_iso(now + EVENT_SPREAD_LEAD)))]
 
 
+def latest_quoted_spread_pips(conn: sqlite3.Connection, pair: str) -> float | None:
+    """`pair` の気配から記録した実際の spread のうち、最も新しいもの。無ければ None。"""
+    row = conn.execute(
+        "SELECT spread_pips FROM ("
+        "SELECT ss.spread_pips, julianday(e.ts) AS at FROM ohlcv_slice_sets ss "
+        "JOIN econ_events e ON e.id=ss.event_id WHERE ss.pair=? AND ss.spread_source=? "
+        "UNION ALL "
+        "SELECT sh.spread_pips, julianday(sh.created_at) FROM signal_shadow sh "
+        "JOIN signals s ON s.id=sh.signal_id WHERE s.pair=? AND sh.spread_source=?"
+        ") ORDER BY at DESC LIMIT 1",
+        (pair, signal_shadow.SPREAD_QUOTE, pair, signal_shadow.SPREAD_QUOTE)).fetchone()
+    return None if row is None else row[0]
+
+
 def record_event_spread(conn: sqlite3.Connection, set_id: int, *,
                         spread_pips: float, spread_source: str,
                         begin: Begin = begin_immediate,

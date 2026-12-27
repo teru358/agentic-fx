@@ -8,7 +8,7 @@ from agentic_fx.plugin.reference_time import (
     DEFAULT_MAX_AGE_FACTOR, PLUGIN_TIMEFRAMES, canonical_duration_seconds,
     nominal_reference_bars, timeframe_seconds,
 )
-from agentic_fx.symbols import readable_symbols
+from agentic_fx.symbols import priced_pairs, readable_symbols
 
 
 REFERENCE_REASONS = frozenset({"reference", "reference_pair"})
@@ -107,13 +107,16 @@ class RequirementRegistry:
         return frozenset(native_interval(entry.interval) for entry in self.entries)
 
 
-def build_registry(settings, deployed_plugins) -> RequirementRegistry:
+def build_registry(settings, deployed_plugins, *, close_only_pairs=()
+                   ) -> RequirementRegistry:
+    """`close_only_pairs` は保護に要る 1 分足だけを求める。判断足は求めない。"""
     registry = RequirementRegistry()
     pairs = tuple(settings.pairs)
+    priced = priced_pairs(settings, close_only_pairs)
     readable: frozenset[str] | None = None
-    registry.register("paper", pairs, "1m", 1, hard=True, reason="paper")
-    registry.register("mtm", pairs, "1m", 1, hard=True, reason="mtm")
-    registry.register("hwm", pairs, "1m", 1, hard=True, reason="hwm")
+    registry.register("paper", priced, "1m", 1, hard=True, reason="paper")
+    registry.register("mtm", priced, "1m", 1, hard=True, reason="mtm")
+    registry.register("hwm", priced, "1m", 1, hard=True, reason="hwm")
     for interval in settings.datafeed.primary_intervals:
         registry.register("health", pairs, interval, 1, hard=True, reason="freshness")
 

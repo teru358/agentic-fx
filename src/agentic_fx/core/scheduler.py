@@ -12,7 +12,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Collection, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from agentic_fx.core.failure_backoff import FailureBackoff
@@ -30,7 +30,8 @@ from agentic_fx.core.contracts import (
 from agentic_fx.datafeed.health import validate_quote, validate_rate_snapshot
 from agentic_fx.core.late_bars import KIND_LIMIT
 from agentic_fx.core.executor import (
-    Executor, has_unresolved_unknown, open_risk_and_notional, order_risk)
+    Executor, has_unresolved_unknown, open_risk_and_notional, order_risk,
+    protection_spread)
 from agentic_fx.core.fill_quotes import ConfiguredSpreadOnly, PrefetchedQuotes
 from agentic_fx.core.econ_window import WindowSettings
 from agentic_fx.core.order_protection import (
@@ -167,8 +168,10 @@ class Scheduler:
                  app_state_health: AppStateHealth | None = None,
                  strategy_standing: Callable[[str], str] | None = None,
                  indicator_deps: Callable[[str, str], frozenset[str] | None] | None = None,
+                 close_only_pairs: Collection[str] = (),
                  ) -> None:
         self.conn = conn
+        self.close_only_pairs = frozenset(close_only_pairs)
         if not isinstance(dd_policy, DDPolicy):
             raise TypeError(f"dd_policy must be DDPolicy, got {dd_policy!r}")
         if dd_policy is not executor.dd_policy:
@@ -419,6 +422,9 @@ class Scheduler:
                 self._protect_held(now)
                 if not self.settle_residual(now):
                     return pending
+                self.cancel_close_only_limits()
+                if not self.settle_residual(now):
+                    return pending
                 self._cancel_stopped_limits()
                 if not self.settle_residual(now):
                     return pending
@@ -453,6 +459,9 @@ class Scheduler:
             if not self.settle_residual(now):
                 return pending
             # 時価評価で tick を抜ける場合と、予約の見直し・約定より前に行う
+            self.cancel_close_only_limits()
+            if not self.settle_residual(now):
+                return pending
             self._cancel_stopped_limits()
             if not self.settle_residual(now):
                 return pending
@@ -2028,7 +2037,8 @@ class Scheduler:
         ok = True
         while True:
             total_risk, notional, count = open_risk_and_notional(
-                self.conn, self.executor.spec_fn, risk, cycle_rate)
+                self.conn, self.executor.spec_fn, risk, cycle_rate,
+                self.executor.last_spread_fn)
             within = (total_risk <= equity * risk.max_total_risk_pct / 100
                       and notional / equity <= risk.max_leverage
                       and count <= risk.max_positions)
@@ -2363,6 +2373,20 @@ class Scheduler:
         price = q.bid if row["direction"] == "long" else q.ask
         self._close_by_rule(row, look, Close(REASON_DAY, price, q.ts, BASIS_QUOTE), now)
 
+    def cancel_close_only_limits(self) -> None:
+        """決済だけの通貨の、約定待ちの指値を取り消す。取り消せなければ次の tick でまた試す。"""
+        if not self.close_only_pairs:
+            return
+        try:
+            pending = [row for row in orders.list_by_status(self.conn, S.PENDING_FILL)
+                       if row["pair"] in self.close_only_pairs]
+        except Exception as e:  # noqa: BLE001 — 保護を止めない
+            _log.warning("close-only limits unreadable: %s", safe_error_text(e))
+            return
+        self._cancel_listed_pending(
+            pending, reason="close_only_pair", event="close_only_cancel_pending",
+            why="pairs に無い決済だけの通貨")
+
     def _cancel_stopped_limits(self) -> None:
         """配備されていない戦略と、使う指標の配備が無い戦略の指値を取り消し、この tick で
         約定させてよい指値を決める。
@@ -2548,6 +2572,9 @@ class Scheduler:
 
     def _fill_reject_reasons(self, row: dict, filled_at: datetime, price: float,
                              now: datetime) -> list[str]:
+        # 取消しに失敗して残った指値からも、新しい建玉を作らない
+        if row["pair"] in self.close_only_pairs:
+            return ["close-only pair"]
         risk, horizon = self.settings.risk, Horizon(row["horizon"])
         if self._unsettled_fill is not None:
             return ["another limit filled and the account snapshot does not include it yet"]
@@ -2755,9 +2782,8 @@ class Scheduler:
     def _spread_for(self, pair: str) -> float:
         """想定 spread (価格単位)。バーは方向非依存の系列なので、約定判定は
         long は ask 側 / short は bid 側へ half spread ずらして保守的に扱う。"""
-        rule = self.settings.risk.pair_rules.get(pair)
-        spec = self.executor.spec_fn(pair)
-        return rule.assumed_spread_pips * spec.pip_size if rule else 0.0
+        return protection_spread(pair, self.executor.spec_fn(pair), self.settings.risk,
+                                 self.executor.last_spread_fn)
 
 
 _WEEKDAY_NAMES = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4,

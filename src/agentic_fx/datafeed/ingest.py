@@ -19,6 +19,7 @@ from agentic_fx.datafeed.requirements import build_registry
 from agentic_fx.datafeed import sources
 from agentic_fx.store import outage_facts
 from agentic_fx.store.ohlcv import upsert_cache_bars
+from agentic_fx.symbols import priced_pairs
 
 _log = logging.getLogger("agentic_fx.ingest")
 
@@ -62,11 +63,15 @@ class Ingest:
     """Fetch required native bars before the core critical section, then save them."""
 
     def __init__(self, settings, deployed_plugins=(), *, fetch=None, planner=None,
-                 monotonic=time.monotonic, read_conn=None) -> None:
+                 monotonic=time.monotonic, read_conn=None,
+                 close_only_pairs=()) -> None:
         self.settings = settings
+        # 同じ名前の参照銘柄があっても、建玉の保護に使う価格として取る
+        self.price_pairs = frozenset(priced_pairs(settings, close_only_pairs))
         self.source = settings.datafeed.primary
         self.storage_source = "mt5-live" if self.source == "mt5" else self.source
-        self.registry = build_registry(settings, deployed_plugins)
+        self.registry = build_registry(settings, deployed_plugins,
+                                       close_only_pairs=close_only_pairs)
         self.planner = planner or RequirementPlanner()
         self.fetch = fetch or self._fetch_primary
         self.monotonic = monotonic
@@ -391,7 +396,7 @@ class Ingest:
         # planner's bounded calendar window and are normalized above.
         source = self.source
         if source == "mt5":
-            if pair not in self.settings.pairs:
+            if pair not in self.price_pairs:
                 if not self._reference_symbol_allowed(pair):
                     raise ValueError("reference symbol rejected")
                 return sources.mt5_raw_bars_range(

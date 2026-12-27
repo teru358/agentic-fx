@@ -1,0 +1,77 @@
+"""決済だけの通貨。終わっていない注文があるのに `settings.pairs` に無い通貨を、起動時に 1 回決める。
+
+価格の取得・監視・保護はこれを `pairs` に足して動く。新しい注文・判断・戦略は `pairs` だけを使う。
+注文が終わっても、次の起動までは外さない。"""
+from __future__ import annotations
+
+import math
+import sqlite3
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+from agentic_fx.activity import ActivityLog, Category
+from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, Quote
+from agentic_fx.store import ohlcv_slices, orders
+
+
+def close_only_pairs(conn: sqlite3.Connection, settings) -> tuple[str, ...]:
+    held = {row["pair"] for row in orders.list_by_status(conn, *NON_TERMINAL_STATUSES)}
+    return tuple(sorted(held - set(settings.pairs)))
+
+
+class LastSpreads:
+    """`pair_rules` の無い通貨の、最後に受け取った実際の spread (価格単位)。"""
+
+    def __init__(self, known: Mapping[str, float | None]) -> None:
+        self._last = dict(known)
+
+    def get(self, pair: str) -> float | None:
+        return self._last.get(pair)
+
+    def watch(self, quote_fn: Callable[..., Quote]) -> Callable[..., Quote]:
+        """`quote_fn` が返す気配を見て、対象の通貨の実測を覚える。対象が無ければそのまま返す。"""
+        if not self._last:
+            return quote_fn
+
+        def quote(pair: str, *args, **kwargs) -> Quote:
+            got = quote_fn(pair, *args, **kwargs)
+            seen = got.observed_spread
+            if pair in self._last and seen is not None and math.isfinite(seen) and seen >= 0:
+                self._last[pair] = seen
+            return got
+        return quote
+
+
+@dataclass(frozen=True, slots=True)
+class CloseOnly:
+    pairs: tuple[str, ...]
+    spreads: LastSpreads
+    notices: tuple[str, ...]
+
+
+def resolve(conn: sqlite3.Connection, settings, activity: ActivityLog,
+            pip_size_fn: Callable[[str], float]) -> CloseOnly:
+    """決済だけの通貨を決め、activity に知らせる。`notices` は起動画面に出す文。"""
+    pairs = close_only_pairs(conn, settings)
+    known: dict[str, float | None] = {}
+    notices = []
+    if pairs:
+        notices.append(f"決済だけの通貨: {', '.join(pairs)} (pairs に無いが、終わっていない注文がある。"
+                       "価格の取得と保護は続け、新しい注文は断る)")
+        activity.write(Category.SYSTEM, "close_only_pairs_added", notices[-1])
+    for pair in pairs:
+        if pair in settings.risk.pair_rules:
+            continue
+        pips = ohlcv_slices.latest_quoted_spread_pips(conn, pair)
+        if pips is None:
+            known[pair] = None
+            notices.append(f"{pair}: risk.pair_rules に設定の値が無く、実際の spread の記録も無い。"
+                           "spread 0 で計算する — 保護は未確認")
+            activity.write(Category.SYSTEM, "close_only_protection_unverified",
+                           notices[-1], ref_id=pair)
+        else:
+            known[pair] = pips * pip_size_fn(pair)
+            notices.append(f"{pair}: risk.pair_rules に設定の値が無い。最後に受け取った実際の "
+                           f"spread ({pips:.1f} pips) を使う")
+            activity.write(Category.SYSTEM, "close_only_rule_missing", notices[-1], ref_id=pair)
+    return CloseOnly(pairs, LastSpreads(known), tuple(notices))
