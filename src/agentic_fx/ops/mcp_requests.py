@@ -393,7 +393,7 @@ def _settings_models(material: _Material, detail: dict) -> None:
 def _settings_effect(detail: dict, word: object) -> str | None:
     if isinstance(word, str) and word.startswith("next_improve_at="):
         when = _time(detail, word.removeprefix("next_improve_at="))
-        return None if when == "不明" else "次に改善が始まる時刻 " + when
+        return None if when == "不明" else f"次に改善が始まる時刻 {when} (過ぎていれば再起動の直後)"
     return _word_line(word, _SETTINGS_EFFECTS, _SETTINGS_COUNTS)
 
 
