@@ -1,10 +1,12 @@
 """Side-effect boundaries for first-run environment checks."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
 import re
+import select
 import selectors
 import shutil
 import subprocess
@@ -195,6 +197,8 @@ def list_llama_swap_models(base_url: str, *, fetch: Callable[..., Any], timeout:
     valid = [m for m in ids if isinstance(m, str) and _MODEL_ID_RE.fullmatch(m)]
     names = valid[:_MAX_LISTED_MODELS]
     truncated = len(names) != len(items)  # 落とした項目があれば「無い」と言えない
+    if items and not names:  # 読めない項目だけの一覧は「無い」と言えない
+        return _result("llama_swap", "unverified", CheckReason.MODEL_LIST_UNAVAILABLE, now=now)
     if not names:
         return _result("llama_swap", "unverified", CheckReason.MODEL_NOT_FOUND,
                        params={"model_count": 0}, now=now)
@@ -500,10 +504,25 @@ def _codex_requests(proc: subprocess.Popen, selector: selectors.BaseSelector,
     """要求を 1 つ送り、同じ id の応答の `result` を返す関数を作る。"""
     buffer = bytearray()
 
+    def check_deadline() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return remaining
+
+    def write(data: bytes) -> None:
+        # 子が読まなくなっても期限で抜けられるよう、書けるのを待ちながら送る
+        view = memoryview(data)
+        fd = proc.stdin.fileno()
+        while view:
+            if not select.select([], [fd], [], check_deadline())[1]:
+                raise TimeoutError
+            view = view[os.write(fd, view):]
+
     def read_line() -> bytes:
+        check_deadline()  # 受け取り済みの行を読み進める間も見る
         while (end := buffer.find(b"\n")) < 0:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
+            if not selector.select(check_deadline()):
                 raise TimeoutError
             chunk = os.read(proc.stdout.fileno(), 65536)
             if not chunk or len(buffer) + len(chunk) > _CODEX_MAX_LINE_BYTES:
@@ -515,7 +534,7 @@ def _codex_requests(proc: subprocess.Popen, selector: selectors.BaseSelector,
 
     def request(number: int, method: str, params: dict) -> dict:
         message = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
-        proc.stdin.write((json.dumps(message) + "\n").encode())
+        write((json.dumps(message) + "\n").encode())
         while True:
             try:
                 reply = json.loads(read_line())
@@ -532,16 +551,18 @@ def _codex_requests(proc: subprocess.Popen, selector: selectors.BaseSelector,
 def _reap(proc: subprocess.Popen) -> None:
     """応答の後も app-server は終わらないので、止めて回収する。"""
     try:
-        proc.stdin.close()
-    except OSError:
-        pass
-    proc.terminate()
-    try:
-        proc.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-    proc.stdout.close()
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+        proc.terminate()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            # kill が効かない子を待ち続けない
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+    finally:
+        proc.stdout.close()
 
 
 def list_codex_models(*, bin_path: str | Path, popen: Callable[..., Any] = subprocess.Popen,
@@ -561,6 +582,7 @@ def list_codex_models(*, bin_path: str | Path, popen: Callable[..., Any] = subpr
     except (OSError, subprocess.SubprocessError):
         return _result(kind, "unverified", CheckReason.MODEL_LIST_UNAVAILABLE, now=now)
     try:
+        os.set_blocking(proc.stdin.fileno(), False)
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             request = _codex_requests(proc, selector, time.monotonic() + timeout)

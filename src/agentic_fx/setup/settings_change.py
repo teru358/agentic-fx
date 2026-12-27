@@ -50,8 +50,6 @@ HIDDEN = "(非表示)"
 
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>\"']+")
 
-_KEY_PREFIX = re.compile(r"\b(?:sk-|gh[pousr]_|github_pat_|xox[a-z]-|AKIA|AIza|hf_|eyJ)")
-
 
 class _Missing(Enum):
     VALUE = "missing"
@@ -89,6 +87,12 @@ def _has_secret(text: str) -> bool:
     return has_secret(text)
 
 
+def _has_known_key(text: str) -> bool:
+    from agentic_fx.ops.redactor import has_known_key
+
+    return has_known_key(text)
+
+
 def _url_carries_secret(url: str) -> bool:
     try:
         parts = urlsplit(url)
@@ -105,8 +109,11 @@ def _is_secret(path: str, value: Any) -> bool:
         return any(_is_secret(path, item) for item in value)
     if not isinstance(value, str):
         return False
+    # path・URL・モデル名は判定を緩めるので、知られた鍵の形は先に断る
+    if path in MODEL_FIELDS | PATH_FIELDS | URL_FIELDS and _has_known_key(value):
+        return True
     if path in MODEL_FIELDS:
-        return safe_text(value) != value or _KEY_PREFIX.search(value) is not None
+        return safe_text(value) != value
     # "/" の無い path の値は、普通の文字列と同じに見る
     if path in URL_FIELDS or (path in PATH_FIELDS and "/" in value):
         urls = _URL.findall(value)

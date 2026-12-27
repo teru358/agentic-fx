@@ -6,6 +6,7 @@ graceful shutdown を担う (Phase 1 プラン 5)。
 """
 from __future__ import annotations
 
+import dataclasses
 import faulthandler
 import functools
 import logging
@@ -910,18 +911,21 @@ def _check_settings_only(settings) -> None:
     try:
         validate_instrument_specs(settings.pairs)
     except DataUnhealthy as e:
-        raise PreflightFailure("settings_invalid", f"pairs: {e}") from e
+        raise PreflightFailure("settings_invalid", f"pairs: {e}", "pairs") from e
     if settings.logging.level.upper() not in logging.getLevelNamesMapping():
         raise PreflightFailure(
-            "settings_invalid", f"logging.level: unknown level {settings.logging.level!r}")
+            "settings_invalid", f"logging.level: unknown level {settings.logging.level!r}",
+            "logging.level")
     try:
         timedelta(seconds=settings.datafeed.closed_bar_grace_sec)
     except OverflowError as e:
         raise PreflightFailure(
-            "settings_invalid", "datafeed.closed_bar_grace_sec: 値が大きすぎます") from e
+            "settings_invalid", "datafeed.closed_bar_grace_sec: 値が大きすぎます",
+            "datafeed.closed_bar_grace_sec") from e
     for name in ("signal_lease_min", "signal_requeue_max"):
         if getattr(settings.plugin, name) > _SQLITE_MAX_INT:
-            raise PreflightFailure("settings_invalid", f"plugin.{name}: 値が大きすぎます")
+            raise PreflightFailure("settings_invalid", f"plugin.{name}: 値が大きすぎます",
+                                   f"plugin.{name}")
 
 
 def _validate_startup(settings) -> None:
@@ -941,7 +945,7 @@ def _validate_startup(settings) -> None:
             jsonschema.Draft202012Validator.check_schema(schema)
         except jsonschema.exceptions.SchemaError as e:
             raise PreflightFailure(
-                "settings_invalid", f"invalid tool/output schema: {e}") from e
+                "settings_invalid", f"invalid tool/output schema: {e}", "pairs") from e
     if settings.datafeed.primary not in ohlcv.KNOWN_OHLCV_SOURCES:
         raise PreflightFailure(
             "datafeed_primary_unknown",
@@ -1044,7 +1048,8 @@ def _check_mission_ceilings(settings, activity) -> None:
             f"判断足 {timeframe} ({width_sec:.0f} 秒) に対し worker 1 回の上限 "
             f"Cw {cw.total:.0f} 秒 ({cw.breakdown_text()}) が足幅以上です。"
             "1 確定足に 1 回の判断が成立しません。判断足を 15m 以上にするか "
-            "llama_swap.timeout_sec を下げてください")
+            "llama_swap.timeout_sec を下げてください",
+            "datafeed.decision_timeframes llama_swap.timeout_sec")
     lease_min = settings.plugin.signal_lease_min
     lease_sec = lease_min * 60
     lease_threshold = cw.total + LEASE_COMMIT_MARGIN_SEC
@@ -1056,7 +1061,8 @@ def _check_mission_ceilings(settings, activity) -> None:
             f"上限 {cw.total:.0f} 秒 + commit-pre のネットワーク呼出し分の"
             f"余白 {LEASE_COMMIT_MARGIN_SEC:.0f} 秒 = {lease_threshold:.0f} "
             "秒以下です。lease 切れで判断が捨てられるので signal_lease_min を"
-            f" {suggested_min} 分以上にしてください")
+            f" {suggested_min} 分以上にしてください",
+            "plugin.signal_lease_min")
     cd = mission_ceiling.dispatch_ceiling_sec(settings)
     explicit = settings.worker.dispatch_ceiling_sec
     if explicit is not None and explicit < cd:
@@ -1065,7 +1071,8 @@ def _check_mission_ceilings(settings, activity) -> None:
             f"worker.dispatch_ceiling_sec={explicit:g} は dispatch 全体の上限 "
             f"Cd {cd:.0f} 秒未満です。正常な dispatch の途中で watchdog が"
             f"サービスを止め得るため、{cd:.0f} 以上にするか未設定 (自動導出) に"
-            "してください")
+            "してください",
+            "worker.dispatch_ceiling_sec")
     if cd >= width_sec:
         activity.write(
             Category.SYSTEM, "mission_ceiling_dispatch_warning",
@@ -1136,7 +1143,7 @@ def _startup_plugin_retention(settings, ctx: StartupContext):
         ctx.plugins = _startup_plugin_dispositions(settings, ctx.plugins, ctx.activity)
     except ValueError as exc:
         raise PreflightFailure("settings_invalid", str(exc).splitlines()[0] if str(exc) else
-                               "retention の設定が不正です") from exc
+                               "retention の設定が不正です", "datafeed.retention") from exc
     return settings
 
 
@@ -1157,9 +1164,17 @@ def _startup_signal_capacity(settings, ctx: StartupContext):
 
 def _startup_cli_backend(which: str):
     def check(settings, ctx: StartupContext):
-        settings = _check_cli_backend(settings, which=which, findings=ctx.findings,
-                                      verified=ctx.cli_verified,
-                                      check_secret_env=ctx.check_secret_env)
+        before = len(ctx.findings or ())
+        try:
+            settings = _check_cli_backend(settings, which=which, findings=ctx.findings,
+                                          verified=ctx.cli_verified,
+                                          check_secret_env=ctx.check_secret_env)
+        except PreflightFailure as exc:
+            exc.field = exc.field or f"runner.{which}"
+            raise
+        if ctx.findings is not None:
+            ctx.findings[before:] = [dataclasses.replace(f, field=f"runner.{which}")
+                                     for f in ctx.findings[before:]]
         if getattr(settings.runner, which).backend != "local":
             if not ctx.cli_verified.get((getattr(settings.runner, which).backend, which)):
                 ctx.cli_ok.add(which)

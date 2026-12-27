@@ -1,7 +1,9 @@
 """`codex app-server` の一覧の取得と、モデルが使えるかの判定。"""
 import json
 import os
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -206,6 +208,110 @@ for req in requests():
     drip({"id": req["id"], "result": {} if req["id"] == 1 else page("first")})
 ''')
     assert_models(result, "first")
+
+
+def test_a_child_that_stops_reading_cannot_block_the_write(tmp_path):
+    started = time.monotonic()
+    result = listing(tmp_path, '''
+sys.stdin.readline()
+send(1, {})
+send(2, page("first", cursor="c" * 500000))
+time.sleep(30)
+''', timeout=1)
+    assert time.monotonic() - started < 10
+    assert_models(result, "first", truncated=True)
+
+
+def test_a_request_larger_than_the_pipe_waits_for_the_child(tmp_path):
+    result = listing(tmp_path, '''
+sys.stdin.readline()
+send(1, {})
+sys.stdin.readline()
+send(2, page("first", cursor="c" * 500000))
+time.sleep(0.3)
+sys.stdin.readline()
+send(3, page("second"))
+''')
+    assert_models(result, "first", "second")
+
+
+def test_the_limit_is_checked_between_lines_already_received(tmp_path, monkeypatch):
+    # 受け取り済みの行を読み進める途中で期限が来た形
+    clock = [0.0]
+    read = os.read
+
+    def late_read(fd, size):
+        data = read(fd, size)
+        if b"notice" in data:  # Popen 自身の read では進めない
+            clock[0] = 1000.0
+        return data
+
+    script = server(tmp_path, '''
+sys.stdin.readline()
+send(1, {})
+sys.stdin.readline()
+reply = json.dumps({"id": 2, "result": page("first")}).encode()
+os.write(1, b'{"method": "notice"}\\n' * 3 + reply + b"\\n")
+time.sleep(30)
+''')
+    monkeypatch.setattr(checks.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(checks.os, "read", late_read)
+    assert_unavailable(list_codex_models(bin_path=script, timeout=10))
+    assert_reaped(script)
+
+
+@pytest.mark.parametrize("broken", ["stdin", "terminate", "wait"])
+def test_cleanup_closes_the_pipes_and_never_waits_forever(broken):
+    calls = []
+
+    class Pipe:
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            calls.append(f"close {self.name}")
+            if broken == self.name:
+                raise OSError("broken")
+
+    class Child:
+        stdin = Pipe("stdin")
+        stdout = Pipe("stdout")
+
+        def terminate(self):
+            if broken == "terminate":
+                raise PermissionError("no")
+
+        def kill(self):
+            calls.append("kill")
+
+        def wait(self, timeout=None):
+            assert timeout is not None
+            raise subprocess.TimeoutExpired("codex", timeout)
+
+    try:
+        checks._reap(Child())
+    except OSError:
+        assert broken == "terminate"
+    assert {"close stdin", "close stdout"} <= set(calls)
+
+
+@pytest.mark.parametrize("items,reason", [
+    ([{"id": "bad id"}, "text"], CheckReason.MODEL_LIST_UNAVAILABLE),
+    ([], CheckReason.MODEL_NOT_FOUND),
+])
+def test_a_llama_swap_list_with_only_odd_items_is_not_a_missing_model(items, reason):
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": items}
+
+    listed = checks.list_llama_swap_models("http://x", fetch=lambda *a, **k: Response())
+    assert listed.reason_code is reason
+    assert model_availability("local", "other", listing=listed).status == "unknown"
 
 
 def test_model_availability_handles_partial_and_external():

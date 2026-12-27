@@ -235,6 +235,21 @@ def test_long_model_names_pass_and_keys_do_not(path, model, refused):
     assert _is_secret(path, model) is refused
 
 
+@pytest.mark.parametrize("path,value", [
+    ("llama_swap.base_url", f"http://host/{TOKEN}"),
+    ("datafeed.mt5.bridge_url", f"https://host/a_{TOKEN}"),
+    ("improve.research.user_agent", f"agent (+https://example.com/{TOKEN})"),
+    ("runner.codex.bin", f"/opt/{TOKEN}/codex"),
+    ("runner.claude.credentials_file", "~/.claude/ghu_abcdefghijklmnop0123"),
+    ("api.socket_path", "data/hf_abcdefghijklmnop0123/api.sock"),
+    ("runner.trade.model", "ghr_abcdefghijklmnop0123"),
+    ("runner.improve.model", "org/hf_abcdefghijklmnop0123"),
+])
+def test_known_key_shapes_are_refused_in_paths_urls_and_models(path, value):
+    old = settings()
+    assert reason(old, changed(old, path, value)) == "secret"
+
+
 def test_import_does_not_load_change_requests():
     code = ("import sys, agentic_fx.setup.settings_change\n"
             "assert 'agentic_fx.ops.change_requests' not in sys.modules\n")
