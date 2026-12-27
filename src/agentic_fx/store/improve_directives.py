@@ -20,6 +20,8 @@ from agentic_fx.core import improve_repeat as ir
 MANUAL_RUNS_LIMIT = 24
 MANUAL_RUNS_WINDOW = timedelta(hours=24)
 MAX_DEADLINE = timedelta(days=7)
+#: 1 つの指示で、回の前の確認に落ちてよい回数。達したら続きを断る
+CHECK_FAILURE_LIMIT = 3
 
 ACTIVE = "active"
 ENDED = "ended"
@@ -82,9 +84,10 @@ def _set_state(conn: sqlite3.Connection, table: str, row_id: int,
 # ------------------------------------------------------------------ 読取
 
 def seq(conn: sqlite3.Connection) -> int:
-    """指示の作成・終了、回の予約・終了のたびに 1 増える通し番号。"""
+    """指示の作成・終了、回の予約・終了、回の前の確認の不合格のたびに 1 増える通し番号。"""
     return conn.execute(
-        "SELECT (SELECT COUNT(*) + COUNT(ended_at) FROM improve_directives)"
+        "SELECT (SELECT COUNT(*) + COUNT(ended_at) + COALESCE(SUM(check_failures), 0)"
+        " FROM improve_directives)"
         " + (SELECT COUNT(*) + COUNT(finished_at) FROM improve_directive_runs)").fetchone()[0]
 
 
@@ -95,6 +98,13 @@ def latest(conn: sqlite3.Connection) -> sqlite3.Row | None:
 def get(conn: sqlite3.Connection, directive_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM improve_directives WHERE id=?",
                         (directive_id,)).fetchone()
+
+
+def choice(conn: sqlite3.Connection, directive_id: int) -> tuple[str, str] | None:
+    """指示に選んだ (backend, モデル)。設定に従う指示なら None。"""
+    row = conn.execute("SELECT backend, model FROM improve_directives WHERE id=?",
+                       (directive_id,)).fetchone()
+    return None if row is None or row["backend"] is None else (row["backend"], row["model"])
 
 
 def runs(conn: sqlite3.Connection, directive_id: int) -> list[sqlite3.Row]:
@@ -184,17 +194,27 @@ def expire(conn: sqlite3.Connection, now: datetime) -> None:
 
 
 def create(conn: sqlite3.Connection, *, objective: str, deadline_at: datetime,
-           max_runs: int, now: datetime) -> int:
+           max_runs: int, now: datetime, backend: str | None = None,
+           model: str | None = None) -> int:
     """有効な指示が既にあれば DB の一意制約で失敗する。"""
+    if (backend is None) != (model is None):
+        raise ValueError("backend and model must be given together")
     return conn.execute(
-        "INSERT INTO improve_directives (state, objective, created_at, deadline_at, max_runs) "
-        "VALUES (?,?,?,?,?)",
-        (ACTIVE, objective, _iso(now), _iso(deadline_at), max_runs)).lastrowid
+        "INSERT INTO improve_directives (state, objective, created_at, deadline_at, max_runs, "
+        "backend, model) VALUES (?,?,?,?,?,?,?)",
+        (ACTIVE, objective, _iso(now), _iso(deadline_at), max_runs, backend, model)).lastrowid
 
 
 def cancel(conn: sqlite3.Connection, directive_id: int, now: datetime) -> bool:
     return _set_state(conn, "improve_directives", directive_id, (ACTIVE,), ENDED,
                       end_reason=END_CANCELLED, ended_at=_iso(now))
+
+
+def record_check_failure(conn: sqlite3.Connection, directive_id: int, reason: str) -> bool:
+    """回の前の確認の不合格を数える。回数は消費しない。終わった指示には書かない。"""
+    return conn.execute(
+        "UPDATE improve_directives SET check_failures=check_failures+1, check_failure=? "
+        "WHERE id=? AND state=?", (reason, directive_id, ACTIVE)).rowcount == 1
 
 
 def reserve(conn: sqlite3.Connection, directive_id: int,

@@ -1,7 +1,7 @@
 ---
 id: improve-selftest-counts-trade-worker
 title: 改善の隔離の自己試験が、動いている取引判断の子を数えて不合格になる
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 不具合
 opened: 2026-12-27
@@ -10,7 +10,7 @@ related: [improve-runner-choice]
 ---
 # [improve-selftest-counts-trade-worker] 改善の隔離の自己試験が、動いている取引判断の子を数えて不合格になる
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [improve-runner-choice]
 ## 経緯
 
 - 2026-12-27: 起票。
+- 2026-12-27: 状態: 実装中 — improve-runner-choice と一緒に直す

@@ -1119,7 +1119,11 @@ CREATE TABLE IF NOT EXISTS improve_directives (
   created_at TEXT NOT NULL,
   deadline_at TEXT NOT NULL,
   ended_at TEXT,
-  max_runs INTEGER NOT NULL CHECK(max_runs BETWEEN 1 AND 24)
+  max_runs INTEGER NOT NULL CHECK(max_runs BETWEEN 1 AND 24),
+  backend TEXT,
+  model TEXT,
+  check_failures INTEGER NOT NULL DEFAULT 0,
+  check_failure TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_improve_directives_active
   ON improve_directives(state) WHERE state='active';
@@ -2855,6 +2859,11 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     for column, kind in (("job_id", "TEXT"), ("outcome", "TEXT"), ("request_id", "INTEGER")):
         _ensure_column(conn, "supervise_tasks", column, f"{column} {kind}")
     _rebuild_supervise_requests(conn)
+    # 指示に選んだ backend とモデル (空は設定に従う)、回の前の確認に落ちた回数と最後の理由
+    for column, kind in (("backend", "TEXT"), ("model", "TEXT"),
+                         ("check_failures", "INTEGER NOT NULL DEFAULT 0"),
+                         ("check_failure", "TEXT")):
+        _ensure_column(conn, "improve_directives", column, f"{column} {kind}")
     conn.commit()
 
 
