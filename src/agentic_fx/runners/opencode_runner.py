@@ -99,14 +99,15 @@ class OpencodeRunner(CliRunner):
             "models": {self._model: {"name": self._model, "limit": {"context": self._context_limit, "output": 8192}}}}},
             "mcp": {"afx": {"type": "local", "command": [sys.executable, "-m", "agentic_fx.tools.mcp_shim", str(mcp_spool)], "enabled": True,
                             "timeout": self._mcp_timeout_ms}},
-            # 組み込み tool は afx MCP 以外の全部を無効化 (実測: probe で bash が
-            # tool_use イベント自体を出さなくなることを確認済み)。MCP 側は
-            # "<server>_<tool>" (例: afx_list_staging) の別名前空間のため巻き込まれない。
-            "tools": {"bash": False, "read": False, "write": False, "edit": False, "patch": False,
-                      "glob": False, "grep": False, "list": False, "webfetch": False,
-                      "websearch": False, "task": False, "todowrite": False, "question": False,
-                      "skill": False}}), encoding="utf-8")
-        return [str(self._bin_path), "run", mission.prompt, "--format", "json", "--pure", "-m", f"llama-swap/{self._model}", "--dir", str(self._workdir)]
+            # 使える道具は afx MCP ("<server>_<tool>") だけ。CLI の版で組み込みの道具が
+            # 増えても開かないよう、名前を並べず全部を閉じてから開ける。
+            "tools": {"*": False, "afx_*": True}}), encoding="utf-8")
+        return self._run_argv(mission.prompt)
+
+    def _run_argv(self, prompt: str) -> list[str]:
+        # `--standalone` が無いと、利用者の常駐 service につなぎに行く
+        return [str(self._bin_path), "run", prompt, "--format", "json", "--standalone",
+                "-m", f"llama-swap/{self._model}"]
 
     def _build_env(self, mission: Mission) -> dict[str, str]:
         return {"PATH": "/usr/bin:/bin", "HOME": str(self._workdir / "home"), "TMPDIR": str(self._workdir / "tmp"), "TERM": "dumb", "PYTHONPATH": "", "PYTHONSAFEPATH": "1"}
@@ -216,9 +217,7 @@ class OpencodeRunner(CliRunner):
         if session_id is None:
             return None
         _disable_mcp_for_recovery(self._workdir)
-        argv = [str(self._bin_path), "run", _RESUME_PROMPT, "--format", "json",
-                "--pure", "-m", f"llama-swap/{self._model}", "--dir", str(self._workdir),
-                "-s", session_id]
+        argv = [*self._run_argv(_RESUME_PROMPT), "-s", session_id]
         env = self._build_env(mission)
         resume_timeout = min(_RESUME_TIMEOUT_SEC, recovery_timeout_sec)
         cause, rc, resume_lines, stderr_chunks = self._run_cli_process(
