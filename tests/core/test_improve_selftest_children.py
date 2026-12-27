@@ -125,9 +125,13 @@ def test_a_running_trade_worker_does_not_fail_the_selftest(world, trade_worker, 
 
 
 @pytest.mark.parametrize("entry", ["verify", "selftest", "trial"])
-def test_the_selftest_fails_when_its_own_worker_remains(world, entry):
+def test_the_selftest_fails_when_its_own_worker_remains(world, trade_worker, entry):
+    # 子が 1 つも居ないと「CLI が起きなかった」で落ちてしまうので、別の子を置く
     Runner.reaps = [False]
-    assert getattr(world, entry)().ok is False
+    result = getattr(world, entry)()
+    assert result.ok is False
+    if entry == "verify":
+        assert result.gate == "not_reaped"
     assert world.host.reasons == ["worker_not_reaped"]
 
 

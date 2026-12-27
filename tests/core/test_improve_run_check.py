@@ -308,7 +308,9 @@ def test_a_reopened_intake_still_counts_as_an_outside_cut(world):
 def test_running_out_of_time_is_counted_once(world, monkeypatch):
     monkeypatch.setattr(improve_choice, "CHECK_LIMIT_SEC", 0.5)
     world.selftest = until_cut
+    started = time.monotonic()
     assert world.run().stop_reason == "model_check_failed"
+    assert time.monotonic() - started < 5
     assert world.failures == (1, "model_check_failed") and world.used == (0, 0)
     world.assert_released()
 
