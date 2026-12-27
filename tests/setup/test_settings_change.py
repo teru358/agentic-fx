@@ -264,3 +264,12 @@ def test_import_does_not_load_change_requests():
     code = ("import sys, agentic_fx.setup.settings_change\n"
             "assert 'agentic_fx.ops.change_requests' not in sys.modules\n")
     subprocess.run([sys.executable, "-c", code], check=True, cwd=REPO)
+
+
+@pytest.mark.parametrize("path,value", [
+    ("llama_swap.base_url", "http://host/sk-%61bcdefghijklmnopqrstuvwxyz"),
+    ("runner.codex.bin", "/opt/%73k-abcdefghijklmnopqrstuvwxyz/codex"),
+    ("runner.trade.model", "xoxc-1234567890-abcdefghijkl"),
+])
+def test_encoded_and_session_keys_are_refused(path, value):
+    assert _is_secret(path, value) is True

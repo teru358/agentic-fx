@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from agentic_fx._safe_error import safe_text
 from agentic_fx.config import Settings
@@ -90,7 +90,8 @@ def _has_secret(text: str) -> bool:
 def _has_known_key(text: str) -> bool:
     from agentic_fx.ops.redactor import has_known_key
 
-    return has_known_key(text)
+    # URL の %xx で書いた鍵も見る
+    return has_known_key(text) or has_known_key(unquote(text))
 
 
 def _url_carries_secret(url: str) -> bool:

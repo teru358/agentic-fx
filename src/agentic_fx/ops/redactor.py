@@ -69,7 +69,7 @@ _WIN_PATH = re.compile(r"(?i)(?<![\w])[a-z]:\\[^\s'\"<>|]*")
 # hf_ は識別子 (hf_hub_download など) と区別するため、英数字が続く形だけにする
 _PREFIXED_TOKEN = re.compile(
     r"\b(?:sk-|pk-|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|hf_(?=[A-Za-z0-9]{12})"
-    r"|xox[abprs]-|AKIA|ASIA|AIza|glpat-|eyJ)"
+    r"|xox[a-z]-|AKIA|ASIA|AIza|glpat-|eyJ)"
     r"[A-Za-z0-9_\-.]{12,}")
 _TOKEN = re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_=-]{%d,}(?![A-Za-z0-9+/_=-])"
                     % TOKEN_MIN_LENGTH)
