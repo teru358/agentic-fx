@@ -59,11 +59,18 @@ FILES = {
     "new": bad("schema_version: 9", "schema_version: 10"),
     "bad_value": bad("consecutive_gate_reject: 10", f"consecutive_gate_reject: {CANARY}"),
     "bad_check": bad("level: INFO", f"level: {CANARY}"),
+    # YAML の解釈器が、YAML の誤りでない例外で落ちる
+    "bad_date": TEXT.encode() + f"\n{CANARY}: 2026-13-01\n".encode(),
+    "too_deep": TEXT.encode() + b"\nx: " + b"[" * 3000 + b"]" * 3000 + b"\n",
+    # 検証の途中の警告が値を含む
+    "warned": bad("level: INFO", f"level: {CANARY}").replace(
+        b"drawdown_kill_pct: 2.0", b"drawdown_kill_pct: 98.7654"),
 }
+RAISED = {"bad_date": ValueError, "too_deep": RecursionError}
 ERRORS = {"valid": "", "missing": "afx: settings_invalid: ", "not_utf8": "afx: settings_invalid: ",
           "not_yaml": "afx: settings_invalid: ", "old": "afx: settings_schema_old: ",
           "new": "afx: settings_schema_new: ", "bad_value": "afx: settings_invalid: ",
-          "bad_check": "afx: "}
+          "bad_check": "afx: ", "warned": "afx: "}
 
 
 def set_record(root, how, file):
@@ -104,6 +111,10 @@ def test_which_settings_are_used(root, file, record, mark, caplog, capfd):
         (root / "data" / L.MARK_NAME).write_text('{"sha256": 1}')
     before = {p.name: p.read_bytes() for p in (root / "data").iterdir()}
 
+    if file in RAISED and record != "good":
+        with pytest.raises(RAISED[file]):
+            L.choose(root)
+        return
     start = L.choose(root)
 
     if record == "good" and (file != "valid" or mark == "this"):
@@ -114,13 +125,31 @@ def test_which_settings_are_used(root, file, record, mark, caplog, capfd):
         if file == "valid":
             assert fallback.reasons == REASON
         assert CANARY not in repr(start) + L.reason_text(fallback.reasons)
-        assert CANARY not in caplog.text + "".join(capfd.readouterr())
+        written = caplog.text + "".join(capfd.readouterr())
+        assert CANARY not in written and "98.7654" not in written
     elif file == "valid":
         assert start == L.Start(start.running, "")
         assert (start.running.text, start.running.fallback) == (TEXT, None)
     else:
         assert start.running is None and start.error.startswith(ERRORS[file])
     assert before == {p.name: p.read_bytes() for p in (root / "data").iterdir()}, "決めるだけ"
+
+
+def test_the_file_in_use_still_gives_its_warnings(root, caplog):
+    path(root).write_text(TEXT.replace("drawdown_kill_pct: 2.0", "drawdown_kill_pct: 98.7654"))
+    assert L.choose(root).running.settings.risk.drawdown_kill_pct == 98.7654
+    assert "98.7654" in caplog.text
+
+
+def test_the_client_reaches_the_daemon_when_the_file_cannot_be_read(root):
+    api = client.ApiClient(root, Principal.OPERATOR)
+    run = root / "data" / "run"
+    run.mkdir()
+    path(root).write_text(socket_text("file"))
+    L.write_record(root, socket_text("record"), NOW)
+    (run / "record.sock").touch()
+    path(root).chmod(0)
+    assert api._configured_socket() == run / "record.sock"
 
 
 def test_the_record_and_the_mark_are_private_files_and_replaced_whole(root):
@@ -308,7 +337,7 @@ def test_the_client_falls_back_to_the_socket_of_the_record(root):
     assert api._configured_socket() == run / "file.sock", "どちらも無ければ前と同じ"
     (run / "record.sock").touch()
     assert api._configured_socket() == run / "record.sock"
-    for text in ("broken: [\n", None):
+    for text in ("broken: [\n", "x: 2026-13-01\n", None):
         path(root).unlink() if text is None else path(root).write_text(text)
         assert api._configured_socket() == run / "record.sock"
     path(root).write_text(socket_text("file"))

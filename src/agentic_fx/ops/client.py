@@ -467,7 +467,7 @@ class ApiClient:
         try:
             found = self.root / load_settings(path).api.socket_path
             return found if os.path.lexists(found) else self._recorded_socket() or found
-        except ConfigError:
+        except (ConfigError, OSError, ValueError, RecursionError):
             # 動いている daemon は前の設定のままなので、file が壊れていてもつながる
             found = self.root / _raw_socket_path(path)
             if os.path.lexists(found):

@@ -524,6 +524,16 @@ def test_a_refused_model_name_is_only_in_the_answer(rig, caplog):
     assert _holders(rig, "canary-model-8842") == set() and "canary-model" not in caplog.text
 
 
+def test_a_file_the_parser_cannot_finish_is_refused_as_unusable(rig):
+    from agentic_fx.setup import preflight
+
+    rig.path.write_text(TEXT + "\nx: 2026-13-01\n")
+    probes = replace(rig.apply.parts.probes, run_check=preflight.run_check)
+    with pytest.raises(R.Refused) as refusal:
+        R.prepare(rig.root, rig.apply.running, None, pairs=(), probes=probes)
+    assert refusal.value.reason == "check_failed"
+
+
 @pytest.mark.parametrize("changes, told", [({"alert.consecutive_gate_reject": 7}, True),
                                            (None, False)])
 def test_an_unreadable_file_must_be_repaired_before_named_changes(rig, changes, told):

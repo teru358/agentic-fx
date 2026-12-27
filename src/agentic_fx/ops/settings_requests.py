@@ -282,7 +282,7 @@ def _prepare(root, running, changes, pairs, probes, limit) -> Prepared:
     body = edited.text
     try:
         candidate = load_settings_text(body)
-    except ConfigError:
+    except (ConfigError, ValueError, RecursionError):  # 解釈器が落ちる file もある
         raise _check_failed(probes.run_check(root, unit_env=True, settings_text=body)) from None
     diff = settings_change.diff_settings(running.settings, candidate)
     reason = settings_change.refusal(diff, current=running.settings, candidate=candidate,

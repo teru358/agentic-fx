@@ -79,6 +79,8 @@ class _File:
     settings: object | None = field(default=None, repr=False)
     error: str = ""
     reasons: tuple[Reason, ...] = ()
+    #: 解釈の途中で出た、設定の誤りとして扱っていない例外。控えが無ければそのまま送出する
+    raised: Exception | None = field(default=None, repr=False)
 
 
 def reason_text(reasons: tuple[Reason, ...]) -> str:
@@ -219,7 +221,10 @@ def _read_file(root: Path) -> _File:
         why = ("設定 file がありません" if isinstance(exc, FileNotFoundError) else
                "設定 file を読めません" if isinstance(exc, OSError) else "UTF-8 ではありません")
         return _unusable(sha256, f"settings_invalid: {exc}", Reason("settings_invalid", why))
-    version, error = classify_schema_version(text)
+    try:
+        version, error = classify_schema_version(text)
+    except Exception as exc:  # noqa: BLE001 -- 解釈器が落ちる file も、起動できない設定として扱う
+        return _File(sha256, reasons=(Reason("settings_invalid", type(exc).__name__),), raised=exc)
     if version == "old":
         return _unusable(sha256, "settings_schema_old: settings を afx init で移行してください",
                          Reason("settings_schema_old"))
@@ -269,20 +274,26 @@ def usable_record(root: Path) -> tuple[Record, object] | None:
 def choose(root: Path) -> Start:
     """設定 file・控え・印から、起動に使う設定を決める。
 
+    使わないと決まるまで、file の検証の警告は伏せる (設定の値を含む)。
+
     控えを使うのは、file が使えないか、前にその内容で起動に失敗した印があるとき。
     控えが無いか file と同じ内容なら、替えても救えないので file のとおりにする。"""
+    from agentic_fx.config import load_settings_text
+    from agentic_fx.setup import candidate_logs
     from agentic_fx.setup.running_settings import RunningSettings
 
     root = Path(root)
-    file, mark = _read_file(root), read_mark(root)
+    with candidate_logs.withheld():
+        file, mark = _read_file(root), read_mark(root)
     usable = file.settings is not None
-    from_file = Start(RunningSettings(file.text, file.settings) if usable else None, file.error)
     failed_before = mark is not None and mark.sha256 == file.sha256
-    if usable and not failed_before:
-        return from_file
-    found = usable_record(root)
+    found = None if usable and not failed_before else usable_record(root)
     if found is None or found[0].sha256 == file.sha256:
-        return from_file
+        if file.raised is not None:
+            raise file.raised
+        # 使う設定の警告は出す
+        return Start(RunningSettings(file.text, load_settings_text(file.text)) if usable else None,
+                     file.error)
     record, settings = found
     return Start(RunningSettings(record.text, settings, Fallback(
         file.sha256, mark.reasons if usable else file.reasons, record.at)))
