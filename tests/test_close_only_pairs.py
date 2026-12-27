@@ -258,12 +258,12 @@ def test_a_strategy_reference_to_the_pair_stays_soft_beside_the_protected_bars(m
 
 # ---- 未約定の指値 ----------------------------------------------------------
 
-def limits(world):
+def limits(world, *, other=True):
     keep = {"entry_type": "limit",
             "expires_at": (world.clock.now() + timedelta(hours=4)).isoformat()}
     return (world.order("pending_fill", **keep),
             world.order("pending_fill", pair="USDJPY", requested_price=147.0,
-                        stop_loss=146.5, take_profit=149.0, **keep))
+                        stop_loss=146.5, take_profit=149.0, **keep) if other else None)
 
 
 def test_limits_of_the_pair_are_cancelled_at_startup_and_others_stay(world):
@@ -275,8 +275,13 @@ def test_limits_of_the_pair_are_cancelled_at_startup_and_others_stay(world):
     assert "close_only_cancel_pending" in world.log()
 
 
-def test_a_limit_that_could_not_be_cancelled_never_fills_and_is_retried(mt5, monkeypatch):
-    oid, _ = limits(mt5)
+@pytest.mark.parametrize("held", [True, False])
+def test_a_limit_that_could_not_be_cancelled_never_fills_and_is_retried(
+        mt5, monkeypatch, held):
+    """建玉もあって足を取り続ける通貨でも、指値だけで足を取らない通貨でも約定しない。"""
+    oid, _ = limits(mt5, other=not held)    # 建玉と合わせて件数の上限を超えない
+    if held:
+        mt5.order()
     from agentic_fx.core.executor import Executor
     real = Executor.cancel_order
 
@@ -291,11 +296,88 @@ def test_a_limit_that_could_not_be_cancelled_never_fills_and_is_retried(mt5, mon
         mt5.step()
     assert app.scheduler._fills_open_since is not None    # 約定そのものは許している
     assert mt5.row(oid)["status"] == "pending_fill"
-    assert "close-only pair" in mt5.log()
+    assert (("EURUSD", "1m") in app.ingest.keys) is held
+    if held:
+        assert "close-only pair" in mt5.log()
 
     monkeypatch.setattr(Executor, "cancel_order", real)
     mt5.step()
     assert mt5.row(oid)["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("status", NON_TERMINAL_STATUSES)
+def test_only_a_pair_with_nothing_but_unfilled_limits_is_not_priced(mt5, status):
+    mt5.order(status)
+    app = mt5.start()
+    priced = status != "pending_fill"
+    assert app.scheduler.close_only_pairs == {"EURUSD"}
+    assert (("EURUSD", "1m") in app.ingest.keys) is priced
+    assert (("EURUSD", "1m") in app.outage.hard_keys) is priced
+    assert ("EURUSD" in app.provider._price_pairs) is priced
+
+
+def test_a_pair_with_both_a_position_and_a_limit_stays_priced(mt5):
+    gone, _ = limits(mt5)
+    held = mt5.order()
+    app = mt5.start()
+    assert ("EURUSD", "1m") in app.outage.hard_keys
+    assert mt5.row(gone)["status"] == "cancelled"
+    mt5.step()
+    mt5.touch("EURUSD", 1.0900)
+    mt5.step()
+    assert mt5.row(held)["close_reason"] == "sl"
+
+
+@pytest.mark.parametrize("pair", ["EURUSD", "AUDXXX"])
+def test_an_unobtainable_pair_with_only_limits_does_not_stop_the_others(
+        world, monkeypatch, pair):
+    with monkeypatch.context() as mp:
+        mp.setitem(PRICE, pair, 9.0)
+        gone = world.order("pending_fill", pair=pair, entry_type="limit")
+    monkeypatch.delitem(PRICE, pair, raising=False)    # 取得は必ず失敗する
+    app = world.start(rule=False)
+    for _ in range(4):
+        world.step()
+    assert world.row(gone)["status"] == "cancelled"
+    assert app.outage.state == "ready"
+    assert not [call for call in world.market.calls if call[1] == pair]
+
+
+def test_the_notice_tells_a_priced_pair_from_one_whose_limits_are_only_cancelled(mt5):
+    limits(mt5)
+    app = mt5.start(rule=False)
+    splash = build_splash(app)
+    assert "指値を取り消すだけの通貨: EURUSD" in splash
+    assert "決済だけの通貨: " not in splash and "保護は未確認" not in splash
+    assert "close_only_limits_only" in mt5.log()
+    assert "close_only_pairs_added" not in mt5.log()
+    assert "close_only_protection_unverified" not in mt5.log()
+
+
+@pytest.mark.parametrize("rule", [True, False])
+def test_a_limit_left_uncancelled_is_still_counted_without_errors(mt5, monkeypatch, rule):
+    """足を取らない通貨の指値が残っても、総リスクと換算は成り立ち、例外で止まらない。"""
+    from agentic_fx.core.executor import Executor, open_risk_and_notional
+    limits(mt5)
+    record_spread(mt5, 3.0, mt5.clock.now() - timedelta(days=1))
+
+    def broken(self, row, reason, **kw):
+        raise RuntimeError("disk")
+    monkeypatch.setattr(Executor, "cancel_order", broken)
+    app = mt5.start(rule=rule)
+    app.scheduler.strategy_standing = None
+    for _ in range(3):
+        mt5.step()
+    ex = app.executor
+    risk, notional, count = open_risk_and_notional(
+        ex.conn, ex.spec_fn, ex.settings.risk, ex.cycle_rate_fn(mt5.clock.now()),
+        ex.last_spread_fn)
+    assert (count, risk > 0, notional > 0) == (2, True, True)
+    assert app.scheduler._reservation.total_risk == pytest.approx(risk)
+    log = mt5.log()
+    assert "maintain_reservations_error" not in log and "mark_to_market_error" not in log
+    assert app.outage.state == "ready"
+    assert mt5.open_intent("USDJPY")["reasons"] == [EXPOSURE_NOT_TRADABLE_REASON]
 
 
 # ---- spread ----------------------------------------------------------------
@@ -416,8 +498,10 @@ def test_an_order_of_an_unsupported_pair_does_not_stop_the_others(world, status)
     held = world.order(), world.order(pair="USDJPY")
     app = world.start(rule=False)
 
-    assert ("AUDXXX", "1m") in app.ingest.keys
-    assert "AUDXXX: " in build_splash(app) and "DataUnhealthy" in build_splash(app)
+    priced = status != "pending_fill"    # 指値だけなら価格は要らない
+    assert (("AUDXXX", "1m") in app.ingest.keys) is priced
+    assert ("AUDXXX: " in build_splash(app)) is priced
+    assert ("DataUnhealthy" in build_splash(app)) is priced
     world.step()
     world.touch("EURUSD", 1.0900)
     world.touch("USDJPY", 147.0)

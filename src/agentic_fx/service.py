@@ -1530,7 +1530,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             bars_fn = provider.latest_1m_bar
         else:
             provider = PriceProvider(conn_core, settings, clock, activity=activity,
-                                     close_only_pairs=close_only.pairs)
+                                     close_only_pairs=close_only.priced)
             # 注入された quote_fn/spec_fn/bars_fn は provider 自身の束縛メソッドにも
             # 反映する (Task 8 E2E で実測)。実際に内部 self-call が存在するのは
             # `self.get_quote` だけ (`PriceProvider._rate_of` および `healthcheck`
@@ -1746,7 +1746,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # readonly Mission provider はこの二段構えの書き手ではない。
         healthcheck_provider = PriceProvider(conn_supervisor, settings,
                                              clock, readonly=True,
-                                             close_only_pairs=close_only.pairs)
+                                             close_only_pairs=close_only.priced)
         # RO と stub 尊重を両立させる: `provider` (388-420 行) に適用した
         # のと同じ注入バインドを healthcheck_provider にも適用する。この
         # 時点で quote_fn/spec_fn/bars_fn は (注入されていれば呼び出し元の
@@ -1938,7 +1938,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             suppressed_limits_fn=lambda: scheduler.suppressed_limit_count)
 
         ingest = Ingest(settings, approved, read_conn=conn_supervisor,
-                        close_only_pairs=close_only.pairs)
+                        close_only_pairs=close_only.priced)
         # 取得と監視の対象が食い違わないよう、同じものを使う
         requirement_registry = ingest.registry
         # scheduler thread が書く不変 snapshot を、同じ thread の producer が読む
