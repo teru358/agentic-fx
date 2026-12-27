@@ -834,7 +834,7 @@ def test_settings_apply_card_stays_within_the_limit():
 @pytest.mark.parametrize("outcome", [
     "applied_protected", "applied_unverified", "file_changed", "target_changed",
     "improve_wait_timeout", "trade_wait_timeout", "model_check_failed", "exchange_failed",
-    "unit_not_restarting", "stopped_before_apply", "internal_error", "outcome_unknown"])
+    "unit_not_restarting", "stopped_before_apply", "internal_error", "start_failed", "outcome_unknown"])
 def test_settings_apply_terminal(outcome):
     text = cards.request_terminal(-7, settings_material(state="failed", outcome=outcome))
     assert "結果: " in text and "runner.trade.model" in text and "読め" not in text

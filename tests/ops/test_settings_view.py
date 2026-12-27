@@ -10,9 +10,10 @@ import pytest
 
 from agentic_fx.config import load_settings_text
 from agentic_fx.ops.settings_view import SettingsView
-from agentic_fx.setup import settings_change
+from agentic_fx.setup import last_good, settings_change
 from agentic_fx.setup.checks import CheckResult
 from agentic_fx.setup.running_settings import RunningSettings
+from agentic_fx.setup.settings_exchange import digest
 from agentic_fx.store import db
 
 from .test_change_requests import SUP
@@ -201,3 +202,30 @@ def test_config_waits_for_the_listing_without_holding_a_slot(ops_env, rig):
     service.supervise_config(SUP)
     service._settings_view = None
     assert held == [before]
+
+
+@pytest.mark.parametrize("failed", ["broken: [\n", None])
+def test_a_start_on_the_last_good_settings_is_a_fault_until_the_file_matches(rig, failed):
+    path = rig.root / "config/settings.yaml"
+    path.unlink() if failed is None else path.write_text(failed)
+    view = rig.view()
+    view._running = RunningSettings(TEXT, view._running.settings, last_good.Fallback(
+        None if failed is None else digest(failed),
+        (last_good.Reason("settings_schema_old"),), NOW))
+    assert view.faults() == [{
+        "code": "settings_fallback", "new_trades_stopped": True, "recorded_at": NOW.isoformat(),
+        "reason": "設定の版が古いです。afx init で移行してください"}]
+    path.write_text("# 直した\n" + TEXT)
+    assert view.faults() == [{"code": "settings_not_applied", "new_trades_stopped": True}]
+    path.write_text(TEXT)
+    assert view.faults() == []
+
+
+def test_the_tool_shows_the_reason_of_the_fallback_as_it_is():
+    from agentic_fx.ops import mcp_server
+    reason = "settings を読めません: runner.improve.model, risk.pair_rules.USDJPY.assumed_spread_pips"
+    fault = {"code": "settings_fallback", "reason": reason, "new_trades_stopped": True}
+    assert mcp_server.health_view({"current_faults": [fault]})["current_faults"] == [fault]
+    row = mcp_server._settings_row({"state": "failed", "outcome": "start_failed",
+                                    "detail": {"start_error": reason}})
+    assert row["start_error"] == reason and "起動できなかった" in row["outcome_message"]

@@ -223,17 +223,18 @@ def _prepare(root, running, changes, pairs, probes, limit) -> Prepared:
     if refusal is not None:
         raise Refused(refusal)
     path = settings_path(root)
-    if changes is not None and not probes.exchange_supported(path):
-        raise Refused("exchange_unsupported")
     try:
         data = exchange.read_settings(path)
         text = data.decode("utf-8")
     except (OSError, UnicodeError):
         from agentic_fx.setup.preflight import FATAL_CODES
 
+        first = "" if changes is None else "。先に config/settings.yaml を直してください"
         raise Refused("check_failed", {"findings": [
             {"code": "settings_invalid",
-             "message": FATAL_CODES["settings_invalid"]}]}) from None
+             "message": FATAL_CODES["settings_invalid"] + first}]}) from None
+    if changes is not None and not probes.exchange_supported(path):
+        raise Refused("exchange_unsupported")
     edited = settings_change.candidate_text(text, changes)
     if not edited.ok:
         raise Refused("edit_refused", {"code": edited.code})

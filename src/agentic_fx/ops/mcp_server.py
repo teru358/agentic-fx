@@ -219,7 +219,9 @@ _REQUEST_NOT_APPLIED = {
         "値は会話に貼らず、鍵は .env に置いて設定から除くよう利用者に伝えてから頼み直してください"),
     "no_changes": (
         "稼働中の設定との違いがありません",
-        "afx_config で今の値を利用者に伝えてください。file を直した場合は保存されたか確かめてもらってください"),
+        "afx_config で今の値を利用者に伝えてください。file を直した場合は保存されたか確かめてもらってください。"
+        "afx_health の障害に new_trades_stopped があれば、コメントか空白だけが違います。"
+        "利用者に systemctl --user restart afx を頼んでください"),
     "edit_refused": (
         "changes では設定 file を書き換えられません (理由の語は detail.code)",
         "file_changed なら検査の間に file が変わったので、もう一度頼んでください。ほかは "
@@ -497,6 +499,8 @@ def health_view(data: dict) -> dict:
                 for key in ("role", "backend", "model"):
                     if key in fault:
                         shown[key] = _setting_name(fault[key])
+            if isinstance(fault, dict) and fault.get("code") == "settings_fallback":
+                shown["reason"] = _fixed_text(fault.get("reason"))
     return out
 
 
@@ -514,6 +518,8 @@ def _settings_row(row: dict) -> dict:
     detail = row.get("detail")
     if isinstance(detail, dict) and detail.get("kept_file") is not None:
         out["kept_file"] = _setting_name(detail["kept_file"])
+    if isinstance(detail, dict) and detail.get("start_error") is not None:
+        out["start_error"] = _fixed_text(detail["start_error"])
     return out
 
 
@@ -1103,7 +1109,9 @@ def build_registry(reader: Reader) -> ToolRegistry:
     registry.register_all([
         ToolDef("afx_health",
                 "afx の稼働・データ・口座記録・直近の取引判断・今の障害・時間内の異常の集計・直近の決定。"
-                "障害の settings_not_applied は設定 file が未反映、model_unavailable は選んだモデルが使えない",
+                "障害の settings_not_applied は設定 file が未反映、model_unavailable は選んだモデルが使えない、"
+                "settings_fallback は設定 file で起動できず、最後に動いた設定で動いている。"
+                "new_trades_stopped が true なら新しい取引を止め、建玉の保護だけを続けている",
                 schema(hours={"type": "integer", "minimum": 1, "maximum": 168}), guarded(health)),
         ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP、保護の進み具合、元の戦略",
                 schema(pair={"type": "string", "maxLength": 16}), guarded(positions)),

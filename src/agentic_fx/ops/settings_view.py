@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from agentic_fx.setup import checks, settings_change, time_limit
+from agentic_fx.setup import checks, last_good, settings_change, time_limit
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import alert_state
 
@@ -58,9 +58,7 @@ class SettingsView:
     # ---------------------------------------------------------------- 応答
 
     def faults(self) -> list[dict]:
-        found = []
-        if not self._applied():
-            found.append({"code": "settings_not_applied"})
+        found = self._file_faults()
         with self._lock:
             missing = [role for role in requests.ROLES if self._missing.get(role)]
         for role in missing:
@@ -68,6 +66,18 @@ class SettingsView:
             found.append({"code": "model_unavailable", "role": role, "backend": choice.backend,
                           "model": choice.model})
         return found
+
+    def _file_faults(self) -> list[dict]:
+        current, fallback = requests.file_sha256(self._path), self._running.fallback
+        if current == self._running.sha256:
+            return []
+        if fallback is None:
+            return [{"code": "settings_not_applied"}]
+        if current != fallback.failed_sha256:
+            return [{"code": "settings_not_applied", "new_trades_stopped": True}]
+        return [{"code": "settings_fallback", "new_trades_stopped": True,
+                 "reason": last_good.reason_text(fallback.reasons),
+                 "recorded_at": fallback.recorded_at.isoformat()}]
 
     def refresh(self, wait_sec: float = CONFIG_WAIT_SEC) -> None:
         """古い一覧を裏で取り直し、上限まで待つ。"""

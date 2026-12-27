@@ -40,6 +40,7 @@ _OUTCOMES = {"applied": "変更しました",
              "unit_not_restarting": "unit の再起動の設定が足りず、反映していません",
              "stopped_before_apply": "反映の前に afx が止まりました",
              "internal_error": "内部の失敗で反映できませんでした",
+             "start_failed": "反映した設定で起動できず、反映していません",
              "outcome_unknown": "反映できたか確かめられません"}
 _EFFECTS = {
     "stops_new_signals": "新しい signal を作りません",

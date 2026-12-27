@@ -18,6 +18,7 @@ from agentic_fx.config import load_settings_text
 from agentic_fx.core import unit_admission as ua
 from agentic_fx.ops import settings_apply as A
 from agentic_fx.ops import settings_requests as R
+from agentic_fx.setup import last_good as L
 from agentic_fx.setup import settings_exchange as X
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import db
@@ -420,6 +421,100 @@ def test_edit_between_handoff_and_start_is_unknown(rig):
     assert rig.next_start() == ("unknown", "handed_off", "outcome_unknown")
     assert rig.files() == {"settings.yaml": HUMAN, KEPT: TEXT}
     assert rig.detail == {"kept_file": KEPT}
+
+
+def failed_start(rig, text=None):
+    """`text` での起動が落ち、次の process が控えで起動するときの印と、その process の設定。"""
+    (rig.root / "data").mkdir(exist_ok=True)
+    sha256 = X.digest(rig.candidate if text is None else text)
+    reasons = (L.Reason("start_failed", "RuntimeError"),)
+    L.write_mark(rig.root, sha256, reasons)
+    return RunningSettings(TEXT, load_settings_text(TEXT), L.Fallback(sha256, reasons, NOW))
+
+
+def start_on(rig, running):
+    rig.apply = rig.build(running)
+    rig.apply.flush(rig.conn)
+    return rig.row
+
+
+CAUSE = {"start_error": "起動の途中で失敗しました: RuntimeError"}
+
+
+def test_a_candidate_that_did_not_start_is_failed_and_the_file_is_put_back(rig):
+    rig.run()
+    assert start_on(rig, failed_start(rig)) == ("failed", "handed_off", "start_failed")
+    assert rig.files() == {"settings.yaml": TEXT} and rig.detail == CAUSE
+    assert store.recent_applies(rig.conn, NOW) == 1, "短い間の回数に数える"
+
+
+def test_a_stop_between_the_put_back_and_the_result_gives_the_same_result(rig):
+    rig.run()
+    running = failed_start(rig)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(A.SettingsApply, "_remember", lambda *_a: boom())
+        with pytest.raises(RuntimeError):
+            start_on(rig, running)
+    assert rig.files() == {"settings.yaml": TEXT}
+    assert rig.row == ("running", "handed_off", None)
+    # 戻した file で普通に起動する
+    assert rig.next_start() == ("failed", "handed_off", "start_failed")
+    assert rig.detail == CAUSE
+
+
+def test_a_stop_before_the_hand_off_was_recorded_is_treated_the_same(rig):
+    X.swap_in(rig.path, rig.candidate.encode(), base_sha256=X.digest(TEXT), request_id=rig.id)
+    assert start_on(rig, failed_start(rig)) == ("failed", "handed_off", "start_failed")
+    assert rig.files() == {"settings.yaml": TEXT}
+
+
+def test_a_human_edit_after_the_failed_start_is_not_touched(rig):
+    rig.run()
+    save(rig)()
+    assert start_on(rig, failed_start(rig)) == ("failed", "handed_off", "start_failed")
+    assert rig.files() == {"settings.yaml": HUMAN, KEPT: TEXT}
+    assert rig.detail == {**CAUSE, "kept_file": KEPT}
+
+
+def test_an_edited_old_file_is_not_put_back(rig):
+    rig.run()
+    (rig.path.parent / KEPT).write_text(HUMAN)
+    start_on(rig, failed_start(rig))
+    assert rig.files() == {"settings.yaml": rig.candidate, KEPT: HUMAN}
+    assert rig.detail["kept_file"] == KEPT
+
+
+def test_a_file_the_user_wrote_stays_when_it_did_not_start(tmp_path):
+    rig = Rig(tmp_path, mode="file")
+    rig.run()
+    assert start_on(rig, failed_start(rig)) == ("failed", "handed_off", "start_failed")
+    assert rig.files() == {"settings.yaml": rig.candidate} and rig.detail == CAUSE
+
+
+def test_a_mark_of_another_file_changes_nothing(rig):
+    rig.run()
+    running = failed_start(rig, HUMAN)
+    save(rig)()
+    assert start_on(rig, running) == ("unknown", "handed_off", "outcome_unknown")
+
+
+@pytest.mark.parametrize("mode", ["changes", "file"])
+def test_hand_off_clears_only_the_mark_of_the_candidate(tmp_path, mode):
+    rig = Rig(tmp_path, mode=mode)
+    failed_start(rig)
+    rig.run()
+    assert L.read_mark(rig.root) is None
+
+
+def test_hand_off_keeps_the_mark_of_another_file(rig):
+    failed_start(rig, HUMAN)
+    rig.run()
+    assert L.read_mark(rig.root).sha256 == X.digest(HUMAN)
+
+
+def test_a_mark_that_cannot_be_cleared_does_not_stop_the_hand_off(rig, monkeypatch):
+    monkeypatch.setattr(L, "clear_mark", lambda *_a, **_kw: boom())
+    assert rig.run() == ("running", "handed_off", None) and rig.restarts == [1]
 
 
 def test_candidate_left_by_a_crash_before_the_exchange_is_removed(rig):

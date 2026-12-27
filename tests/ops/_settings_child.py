@@ -1,15 +1,18 @@
 """設定の反映を本物の daemon で行う子 process (実 run_service・実 signal・実 file)。
 
-usage: _settings_child.py <root> <apply|models|deaf_trial|sigterm|hang|settle>
+usage: _settings_child.py <root> <apply|models|deaf_trial|sigterm|hang|settle|crash|fallback>
 
 依頼・承認は、起動した daemon の中から本物の `OpsService` に出す。外す部品は、外へ出る
 取得・モデルの確認・候補の環境の検査・systemd だけ。
 apply: 反映する。models: 判断と改善のモデルを変えて反映する (worker だけ替え玉)。sigterm: 改善が空くのを待つ間に自分へ SIGTERM を送る。
 deaf_trial: 停止を聞かない試験の間に、自分へ SIGTERM を送る。
 hang: 反映の停止を固まらせる。settle: 前の反映の結果が決まったら SIGTERM で止まる。
+crash: 反映した値 (7) の設定なら、組み立てで落ちる。fallback: 控えで起動した様子を出し、
+設定 file を控えと同じ内容に戻して、止めていた取引が解けるのを見てから SIGTERM で止まる。
 """
 from __future__ import annotations
 
+import json
 import os
 import resource
 import signal
@@ -36,6 +39,7 @@ from agentic_fx.runners import worker_runner  # noqa: E402
 from agentic_fx.runners.base import MissionResult  # noqa: E402
 from agentic_fx.setup.checks import ModelAvailability  # noqa: E402
 from agentic_fx.runners.fake_runner import FakeRunner  # noqa: E402
+from agentic_fx.setup import last_good  # noqa: E402
 from agentic_fx.store import rag  # noqa: E402
 from agentic_fx.store import supervise_requests as store  # noqa: E402
 from agentic_fx.store.db import connect  # noqa: E402
@@ -61,8 +65,32 @@ def _wait_row(root: Path, wanted) -> None:
         conn.close()
 
 
+def _until(check) -> None:
+    end = time.monotonic() + 60
+    while not check():
+        if time.monotonic() > end:
+            raise AssertionError("timed out")
+        time.sleep(0.05)
+
+
+def _show_fallback(app, root: Path) -> None:
+    log = root / "logs" / "activity.log"
+    _until(lambda: "\tsettings_fallback_started\t" in log.read_text(encoding="utf-8"))
+    gates = (app.scheduler.state_fn, app.scheduler.unlocked_state_fn, app.executor.state_fn)
+    _until(lambda: app.scheduler.app_state_health.ok)
+    print("GATES", json.dumps([gate() for gate in gates]), flush=True)
+    print("FAULTS", json.dumps(app.ops._settings_view.faults()), flush=True)
+    (root / "config" / "settings.yaml").write_text(last_good.read_record(root).text)
+    _until(lambda: gates[0]() != "settings_fallback")
+    print("RELEASED", json.dumps(["settings_fallback" == gate() for gate in gates]), flush=True)
+
+
 def _drive(app, root: Path, mode: str) -> None:
     try:
+        if mode == "fallback":
+            _show_fallback(app, root)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
         if mode == "settle":
             _wait_row(root, lambda row: row["state"] != "running")
             os.kill(os.getpid(), signal.SIGTERM)
@@ -142,9 +170,11 @@ def main() -> int:
             availability=lambda *_a: ModelAvailability("available"),
             run_check=lambda *_a, **_kw: SimpleNamespace(ok=True, fatal=[], messages={}))
 
-    def build_app(root_, *, settings, stop_event=None, **_kwargs):
+    def build_app(root_, *, settings, stop_event=None, **kwargs):
+        if mode == "crash" and settings.alert.consecutive_gate_reject == 7:
+            raise RuntimeError(os.environ["AFX_TEST_CANARY"])
         app = original_build(root_, settings=settings, runner=FakeRunner([]),
-                             embedding_fn=FakeEmbedding(), stop_event=stop_event)
+                             embedding_fn=FakeEmbedding(), stop_event=stop_event, **kwargs)
         app.scheduler.on_improve_tick = None
         if mode == "sigterm":
             app.improve_supervisor.intake_idle = lambda: False
@@ -173,6 +203,8 @@ def main() -> int:
          patch.object(yfinance, "download", _offline), \
          patch.object(yfinance, "Ticker", _offline), \
          patch.object(service_mod, "TICK_INTERVAL_SEC", 1.0), \
+         patch.object(service_mod.unit_admission, "check_restart",
+                      lambda: RestartCheck(None, True)), \
          patch.object(service_mod.settings_apply, "Parts",
                       lambda **kw: original_parts(probes=probes(), **kw)), \
          patch.object(service_mod, "start_ops_api", start_ops_api), \

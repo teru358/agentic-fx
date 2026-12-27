@@ -522,3 +522,17 @@ def test_a_refused_model_name_is_only_in_the_answer(rig, caplog):
     _reason, detail = refused(rig, {"runner.improve.model": "canary-model-8842"})
     assert detail["model"] == "canary-model-8842"
     assert _holders(rig, "canary-model-8842") == set() and "canary-model" not in caplog.text
+
+
+@pytest.mark.parametrize("changes, told", [({"alert.consecutive_gate_reject": 7}, True),
+                                           (None, False)])
+def test_an_unreadable_file_must_be_repaired_before_named_changes(rig, changes, told):
+    rig.path.unlink()
+    rig.supported = False  # 無い file は交換できない
+    if changes is None:
+        result = rig.result(None)
+        reason, detail = result["reason"], result["detail"]
+    else:
+        reason, detail = refused(rig, changes)
+    assert reason == "check_failed"
+    assert ("先に config/settings.yaml を直して" in detail["findings"][0]["message"]) is told

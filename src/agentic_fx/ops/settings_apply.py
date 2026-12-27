@@ -20,7 +20,7 @@ from pathlib import Path
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import Settings, load_settings_text
 from agentic_fx.core import unit_admission
-from agentic_fx.setup import candidate_logs
+from agentic_fx.setup import candidate_logs, last_good
 from agentic_fx.setup import settings_exchange as exchange
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import supervise_requests as store
@@ -68,10 +68,13 @@ class _End:
     state: str
     outcome: str
     kept: str | None = None
+    #: 候補で起動できなかった理由 (固定の文と項目名だけ)
+    cause: str | None = None
 
     @property
     def detail(self) -> dict | None:
-        return {"kept_file": self.kept} if self.kept else None
+        found = {"kept_file": self.kept, "start_error": self.cause}
+        return {key: value for key, value in found.items() if value} or None
 
 
 class _HandOff(Enum):
@@ -105,6 +108,13 @@ class SettingsApply:
         #: 承認の記録が誤りで終わり、進行役を始めなかった依頼
         self._never_started: set[int] = set()
         self._flush_lock = threading.Lock()
+        #: 起動できなかった file の hash と理由。印は後で消えるので、始めに読んでおく
+        self._failed_starts: dict[str, tuple[last_good.Reason, ...]] = {}
+        mark, fallback = last_good.read_mark(self.root), running.fallback
+        if mark is not None:
+            self._failed_starts[mark.sha256] = mark.reasons
+        if fallback is not None and fallback.failed_sha256 is not None:
+            self._failed_starts[fallback.failed_sha256] = fallback.reasons
 
     @property
     def path(self) -> Path:
@@ -258,9 +268,11 @@ class SettingsApply:
         mismatch = self.mismatch(conn, row)
         if mismatch is not None:
             return _End(store.INVALIDATED, mismatch)
+        candidate_sha256 = snapshot["candidate_sha256"]
         if json.loads(row["target_json"])["mode"] == "file":
             return (_End(store.FAILED, "internal_error")
-                    if self._hand_off(conn, request_id) is _HandOff.NOT_RECORDED else None)
+                    if self._hand_off(conn, request_id, candidate_sha256)
+                    is _HandOff.NOT_RECORDED else None)
         swap = parts.swap_in(self.path, row["body"].encode("utf-8"),
                              base_sha256=snapshot["base_sha256"], request_id=request_id)
         if swap.status != "exchanged":
@@ -269,12 +281,24 @@ class SettingsApply:
                         "file_changed" if changed else "exchange_failed", swap.kept)
         # 確かめられないときに戻すと、記録した後に動き続けることになりうる。停止へ進み、
         # 次の起動が読んだ設定で決める
-        if self._hand_off(conn, request_id) is not _HandOff.NOT_RECORDED:
+        if self._hand_off(conn, request_id, candidate_sha256) is not _HandOff.NOT_RECORDED:
             return None
         return _End(store.FAILED, "internal_error", parts.swap_out(
-            self.path, candidate_sha256=snapshot["candidate_sha256"], request_id=request_id))
+            self.path, candidate_sha256=candidate_sha256, request_id=request_id))
 
-    def _hand_off(self, conn: sqlite3.Connection, request_id: int) -> "_HandOff":
+    def _hand_off(self, conn: sqlite3.Connection, request_id: int,
+                  candidate_sha256: str) -> "_HandOff":
+        handed = self._record_hand_off(conn, request_id)
+        if handed is _HandOff.RECORDED:
+            # 利用者が承認したので、前に起動できなかった内容でももう一度試す
+            try:
+                last_good.clear_mark(self.root, only=candidate_sha256)
+            except Exception as exc:  # noqa: BLE001 -- 記録の後は、必ず停止へ進む
+                _log.warning("failed start mark was not cleared id=%s error=%s", request_id,
+                             type(exc).__name__)
+        return handed
+
+    def _record_hand_off(self, conn: sqlite3.Connection, request_id: int) -> "_HandOff":
         # 先に始まった停止は反映の停止ではない。入れ替えた file は次の起動が読む
         self._check_stop()
         try:
@@ -352,6 +376,11 @@ class SettingsApply:
                                         after=store.STAGE_DRAINING)
                 self._awaiting_cycle.append(row["id"])
                 continue
+            if self._candidate_did_not_start(conn, row, snapshot):
+                self._remember(row["id"], _End(
+                    store.FAILED, "start_failed", self._put_back(row, snapshot),
+                    last_good.reason_text(self._failed_starts[snapshot["candidate_sha256"]])))
+                continue
             # 反映していないので、元の file は残す。消すのは自分が書いた候補だけ
             kept = exchange.settle_kept(self.path, request_id=row["id"],
                                         removable={snapshot["candidate_sha256"]})
@@ -360,6 +389,34 @@ class SettingsApply:
                            if handed_off else
                            _End(store.FAILED, "stopped_before_apply", kept))
         self._leftovers_read = True
+
+    def _candidate_did_not_start(self, conn: sqlite3.Connection, row: sqlite3.Row,
+                                 snapshot: dict) -> bool:
+        """候補の内容で起動できなかったか。"""
+        if snapshot["candidate_sha256"] not in self._failed_starts:
+            return False
+        if row["stage"] == store.STAGE_HANDED_OFF:
+            return True
+        # 入れ替えた後、記録の前に止まった。候補で起動を試したので、記録した時と同じに扱う
+        if (json.loads(row["target_json"])["mode"] == "file"
+                or requests.file_sha256(self.path) != snapshot["candidate_sha256"]):
+            return False
+        with store.transaction(conn):
+            store.set_stage(conn, row["id"], store.STAGE_HANDED_OFF, after=store.STAGE_DRAINING)
+        return True
+
+    def _put_back(self, row: sqlite3.Row, snapshot: dict) -> str | None:
+        """入れ替えた file を反映の前の内容に戻し、別名に残った file の名前を返す。
+
+        本来の名前が候補のままで、別名が元の file のときだけ戻す。結果を DB に書く前に
+        止まっても、次の起動がもう一度呼ぶ。何度呼んでもよい。"""
+        request_id, candidate = row["id"], snapshot["candidate_sha256"]
+        if json.loads(row["target_json"])["mode"] != "file":
+            alias = self.path.parent / exchange.kept_name(request_id)
+            if requests.file_sha256(alias) == snapshot["base_sha256"]:
+                self.parts.swap_out(self.path, candidate_sha256=candidate,
+                                    request_id=request_id)
+        return exchange.settle_kept(self.path, request_id=request_id, removable={candidate})
 
     @property
     def cycle_noted(self) -> bool:

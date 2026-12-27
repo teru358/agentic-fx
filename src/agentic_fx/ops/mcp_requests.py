@@ -79,6 +79,7 @@ _OUTCOME_WORDS = {
     "unit_not_restarting": "unit の再起動の設定が足りないので、反映していません",
     "stopped_before_apply": "反映の前に afx が止まったので、反映していません",
     "internal_error": "内部の失敗で反映できませんでした",
+    "start_failed": "反映した設定で起動できなかったので、反映していません",
     "outcome_unknown": "反映できたか確かめられません",
     "applied": "反映しました",
     "applied_file_pending": "変更しましたが、方針の file にはまだ反映できていません。"
