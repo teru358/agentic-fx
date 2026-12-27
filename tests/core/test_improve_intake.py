@@ -401,3 +401,15 @@ def test_an_accepted_one_shot_counts_before_it_creates_its_mission(tmp_path):
 
     assert seen == [(False, 0)]
     assert sup.intake_idle() is True
+
+
+def test_the_view_tells_running_and_repeating_without_touching_the_intake(tmp_path):
+    db, sup, loop = _sup(tmp_path)
+    assert sup.intake_view() == (False, False)
+    with sup._gate:
+        sup._owned_slots.add((PERIOD, 0))
+    assert sup.intake_view() == (True, False)
+    with sup._gate:
+        sup._repeat_running += 1
+    assert sup.intake_view() == (True, True)
+    assert sup.open_intake(OWNER) is False and sup.close_intake(OWNER)

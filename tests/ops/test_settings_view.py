@@ -154,3 +154,15 @@ def test_health_and_config_answers_carry_the_view(ops_env, rig):
     service.attach_settings(Apply(), rig.view())
     assert {"code": "settings_not_applied"} in service.supervise_health(SUP)["current_faults"]
     assert service.supervise_config(SUP)["settings"]["applied"] is False
+
+
+def test_a_partial_list_neither_clears_the_fault_nor_counts_as_checked(rig):
+    partial = lambda *_a: listing(["m2"], truncated=True)  # noqa: E731
+    assert start(rig, fetch=partial) == []
+    rig.models = ["m2"]
+    view = rig.view()
+    view.check_after_start()
+    assert view.faults() == MISSING, "途中までの一覧で確かめ済みにしない"
+    view._fetch = partial
+    view.config()
+    assert view.faults() == MISSING
