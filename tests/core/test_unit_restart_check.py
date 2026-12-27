@@ -44,6 +44,12 @@ def test_shipped_unit_values_restart():
     ({"RestartPreventExitStatus": "NOPERM"}, ua.UNIT_NOT_RESTARTING),
     ({"RestartPreventExitStatus": "{ 75 }"}, ua.UNIT_NOT_RESTARTING),
     ({"SuccessExitStatus": "77"}, ua.UNIT_NOT_RESTARTING),
+    # 停止が固まると、期限で 1 を返して終わる
+    ({"RestartPreventExitStatus": "1"}, ua.UNIT_NOT_RESTARTING),
+    ({"RestartPreventExitStatus": "75 FAILURE"}, ua.UNIT_NOT_RESTARTING),
+    ({"Restart": "always", "RestartPreventExitStatus": "1"}, ua.UNIT_NOT_RESTARTING),
+    ({"SuccessExitStatus": "1"}, ua.UNIT_NOT_RESTARTING),
+    ({"SuccessExitStatus": "143", "RestartPreventExitStatus": "11"}, None),
     ({"Restart": "no"}, ua.UNIT_NOT_RESTARTING),
     ({"Restart": "on-abnormal"}, ua.UNIT_NOT_RESTARTING),
     ({"Restart": None}, ua.UNIT_NOT_RESTARTING),

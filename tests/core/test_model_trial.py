@@ -15,6 +15,7 @@ from agentic_fx.core import model_trial
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops import verify_backend as VB
 from agentic_fx.runners import worker_runner
+from agentic_fx.setup import time_limit
 from agentic_fx.runners.base import MissionResult
 
 TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text()
@@ -30,6 +31,8 @@ def settings(role="improve", backend="local", **improve):
 
 
 REAL_RESOLVED = model_trial._resolved
+#: local の確認を止めてから、回収が終わるまでに残す秒数
+END_RESERVE = 23.0
 
 
 @pytest.fixture(autouse=True)
@@ -145,7 +148,7 @@ def test_stopped_or_refused_improve_trial_does_not_run(isolated):
     assert isolated.calls == []
 
 
-def trade(stop, limit=10.0, factory=Runner):
+def trade(stop, limit=60.0, factory=Runner):
     return model_trial.trade_trial(Path("/nonexistent"), settings("trade"), clock=CLOCK,
                                    stop_event=stop, limit_sec=limit, runner_factory=factory)
 
@@ -154,8 +157,8 @@ def trade(stop, limit=10.0, factory=Runner):
 def test_trade_trial_is_cut_by_stop_and_by_the_limit(by):
     stop, started = threading.Event(), time.monotonic()
     if by == "stop":
-        stop.set()
-    assert trade(stop, limit=0.1 if by == "limit" else 60) is False
+        threading.Timer(0.2, stop.set).start()
+    assert trade(stop, limit=END_RESERVE + 0.5 if by == "limit" else 60) is False
     assert time.monotonic() - started < 5
     runner, = Runner.made
     assert runner.kwargs["worker_profile"] == "trade" and runner.mission.tools == []
@@ -213,3 +216,52 @@ def test_the_trade_trial_runs_the_real_worker(tmp_path, monkeypatch, cli, works)
             update={"bin": str(path), "credentials_file": str(credentials)})})})
     assert model_trial.trade_trial(tmp_path, base, clock=CLOCK, stop_event=threading.Event(),
                                    limit_sec=60) is works
+
+
+def test_the_trade_trial_ends_within_its_limit_whatever_the_candidate_says(tmp_path, monkeypatch):
+    """終わらない CLI を、候補の長い猶予でも、回収まで含めて上限の中で終わらせる。"""
+    from agentic_fx.store import db
+
+    (tmp_path / "data").mkdir()
+    conn = db.connect(tmp_path / "data" / "agentic.db")
+    db.init_db(conn)
+    conn.close()
+    monkeypatch.setattr(model_trial, "_resolved", REAL_RESOLVED)
+    real_env = worker_runner._mission_worker_env
+    monkeypatch.setattr(worker_runner, "_mission_worker_env", lambda profile: {
+        **real_env(profile), "AGENTIC_FX_MISSION_TRANSCRIPTS_DIR": str(tmp_path / "transcripts")})
+    credentials = tmp_path / "credentials.json"
+    credentials.write_text("{}")
+    credentials.chmod(0o600)
+    path, note = tmp_path / "claude", tmp_path / "cli.pid"
+    path.write_text("#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n"
+                    f"trap '' TERM\necho $$ > {note}\nwhile :; do sleep 0.2; done\n")
+    path.chmod(0o755)
+    base = settings("trade", "claude")
+    base = base.model_copy(update={
+        "llama_swap": base.llama_swap.model_copy(update={"base_url": "http://127.0.0.1:1/v1"}),
+        "worker": base.worker.model_copy(update={
+            "worker_terminate_grace_sec": 300.0, "rpc_timeout_sec": 300.0,
+            "worker_grace_sec": 300.0, "worker_startup_timeout_sec": 300.0}),
+        "runner": base.runner.model_copy(update={
+            "cli_terminate_grace_sec": 300.0,
+            "claude": base.runner.claude.model_copy(
+                update={"bin": str(path), "credentials_file": str(credentials)})})})
+    started = time.monotonic()
+    assert model_trial.trade_trial(tmp_path, base, clock=CLOCK, stop_event=threading.Event(),
+                                   limit_sec=40) is False
+    assert time.monotonic() - started < 40
+    assert note.exists(), "CLI まで動いた"
+    assert not Path(f"/proc/{note.read_text().strip()}").exists()
+
+
+def test_a_slow_resolution_counts_in_the_limit(monkeypatch):
+    seen = []
+
+    def slow(settings, which):
+        seen.append(time_limit.left())
+        time.sleep(0.4)
+        return settings
+    monkeypatch.setattr(model_trial, "_resolved", slow)
+    assert trade(threading.Event(), limit=END_RESERVE + 0.3) is False
+    assert 0 < seen[0] <= 0.3 and Runner.made == []

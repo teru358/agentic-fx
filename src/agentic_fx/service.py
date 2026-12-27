@@ -834,6 +834,8 @@ class App:
     fetches: tuple = ()
     # 決済だけの通貨について起動画面に出す文
     close_only_notices: tuple[str, ...] = ()
+    # 起動の時点で、保護を確かめられないと分かっている通貨
+    protection_unverified: tuple[str, ...] = ()
 
     def close(self, *, busy_resources: frozenset[str] = frozenset()) -> list[str]:
         skipped: list[str] = []
@@ -2280,7 +2282,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                    history_promote_tick=promote_tick,
                    history_reference_tick=reference_tick,
                    fetches=(news_fetching, econ_fetching),
-                   close_only_notices=close_only.notices)
+                   close_only_notices=close_only.notices,
+                   protection_unverified=close_only.unverified)
         wait_budget.evaluate_wait_budget(clock.now(), trigger="startup")
         return app
     except BaseException:
@@ -3094,18 +3097,30 @@ def _exit_after(seconds: float) -> None:
 
 
 class _SettingsRestart:
-    """設定の反映による停止。先に始まった別の停止を、反映の停止と言わない。"""
+    """設定の反映による停止。先に始まった別の停止を、反映の停止と言わない。
+
+    理由は最初の 1 つだけが残る。signal の handler は main thread の途中に割り込むので、
+    lock でなく、割り込まれない 1 回の `dict.setdefault` で決める。"""
 
     def __init__(self, stop_event: threading.Event) -> None:
         self._stop_event = stop_event
-        self._lock = threading.Lock()
-        self.claimed = False
+        self._first: dict[str, tuple[str, object]] = {}
+
+    def _decide(self, reason: str) -> bool:
+        mark = (reason, object())
+        return self._first.setdefault("reason", mark) is mark
+
+    @property
+    def claimed(self) -> bool:
+        return self._first.get("reason", ("",))[0] == "settings"
+
+    def ordinary_stop(self) -> None:
+        """利用者の停止。先に決まっていれば、その理由のままにする。"""
+        self._decide("ordinary")
 
     def request(self) -> None:
-        with self._lock:
-            if self.claimed or self._stop_event.is_set():
-                return
-            self.claimed = True
+        if self._stop_event.is_set() or not self._decide("settings"):
+            return
         # 自分から止まるときは systemd の停止の上限が働かない。固まっても必ず終わらせる
         try:
             _arm_stall_exit()
@@ -3157,7 +3172,8 @@ def _tick_noting_first(app: App) -> None:
             finished = True
         finally:
             apply.note_cycle(
-                ok=finished and not events & settings_apply.PROTECTION_FAULTS,
+                ok=(finished and not app.protection_unverified
+                    and not events & settings_apply.PROTECTION_FAULTS),
                 marked=app.scheduler.snapshot_recorded)
 
 
@@ -3512,14 +3528,15 @@ def run_service(root: Path, *, daemon: bool = False,
     # 対話でも同じく停止要求で、停止処理の途中の 2 回目は無視して後始末を最後まで行う。
     # 利用者が止めたか。内部の故障でも stop_event は立つので、別に持つ。
     requested = threading.Event()
+    restart = _SettingsRestart(stop_event)
 
     def request_stop(*_args) -> None:
+        restart.ordinary_stop()
         requested.set()
         stop_event.set()
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    restart = _SettingsRestart(stop_event)
     settings_view = _attach_settings(
         app, root, RunningSettings(settings_text, settings), restart, stop_event)
 
@@ -3674,6 +3691,7 @@ def run_service(root: Path, *, daemon: bool = False,
         else:
             from agentic_fx.shell import run_shell
             if run_shell(app.commands, stop_event):
+                restart.ordinary_stop()
                 requested.set()
             if stop_event.is_set() and app.fatal_reason is not None:
                 print("警告: システムスレッドの異常を検出したため停止します。")

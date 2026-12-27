@@ -274,15 +274,20 @@ def test_order_on_a_dropped_pair_invalidates(rig):
 
 class Broken:
     """段の記録だけを、書く前か commit の後に落とす。"""
-    def __init__(self, conn, *, after_commit):
+    def __init__(self, conn, *, after_commit, blind=False):
         self._conn, self._after, self._armed = conn, after_commit, False
+        #: 落ちた後の読み直しも落とす
+        self._blind, self._broken = blind, False
 
     def __getattr__(self, name):
         return getattr(self._conn, name)
 
     def execute(self, sql, *args):
+        if self._broken and sql.startswith("SELECT"):
+            raise sqlite3.OperationalError("disk I/O error")
         if sql.startswith("UPDATE supervise_requests SET stage"):
             if not self._after:
+                self._broken = self._blind
                 raise sqlite3.OperationalError("disk I/O error")
             self._armed = True
         return self._conn.execute(sql, *args)
@@ -290,7 +295,7 @@ class Broken:
     def commit(self):
         self._conn.commit()
         if self._armed:
-            self._armed = False
+            self._armed, self._broken = False, self._blind
             raise sqlite3.OperationalError("disk I/O error")
 
 
@@ -310,6 +315,21 @@ def test_recorded_handoff_restarts_even_if_the_commit_reports_an_error(rig):
     rig.apply._connect = lambda: Broken(rig.connect(), after_commit=True)
     assert rig.run() == ("running", "handed_off", None)
     assert rig.restarts == [1] and rig.improve.owner and rig.trade.owner
+
+
+@pytest.mark.parametrize("mode", ["changes", "file"])
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_a_handoff_that_cannot_be_read_back_goes_on_to_the_restart(tmp_path, mode, after_commit):
+    rig = Rig(tmp_path, mode=mode)
+    rig.apply._connect = lambda: Broken(rig.connect(), after_commit=after_commit, blind=True)
+    state = rig.run()
+    assert state == ("running", "handed_off" if after_commit else "draining", None)
+    assert rig.restarts == [1] and rig.improve.owner and rig.trade.owner
+    assert rig.path.read_text() == rig.candidate, "file は戻さない"
+    rig.next_start()
+    rig.apply.note_cycle(ok=True, marked=True)
+    rig.apply.flush(rig.conn)
+    assert rig.row[0] == "done"
 
 
 @pytest.mark.parametrize("moment", ["wait_improve", "try_improve", "try_trade", "check_unit",
@@ -341,9 +361,10 @@ def test_result_that_could_not_be_written_is_written_later(rig):
     assert rig.apply.flush(rig.conn) == []
 
 
-def test_thread_that_cannot_start_does_not_block_the_only_slot(rig, monkeypatch):
+@pytest.mark.parametrize("error", [RuntimeError, MemoryError])
+def test_thread_that_cannot_start_does_not_block_the_only_slot(rig, monkeypatch, error):
     monkeypatch.setattr(threading.Thread, "start",
-                        lambda self: (_ for _ in ()).throw(RuntimeError("no threads")))
+                        lambda self: (_ for _ in ()).throw(error("no threads")))
     rig.apply.start(rig.id)
     rig.apply.flush(rig.conn)
     assert rig.row == ("failed", "draining", "internal_error")

@@ -61,6 +61,8 @@ class CloseOnly:
     priced: tuple[str, ...]
     spreads: LastSpreads
     notices: tuple[str, ...]
+    # `priced` のうち、spread が分からず保護を確かめられない通貨
+    unverified: tuple[str, ...] = ()
 
 
 def resolve(conn: sqlite3.Connection, settings, activity: ActivityLog,
@@ -70,7 +72,7 @@ def resolve(conn: sqlite3.Connection, settings, activity: ActivityLog,
     priced = close_only_pairs(conn, settings, _MAY_HOLD) if pairs else ()
     limits_only = [pair for pair in pairs if pair not in priced]
     known: dict[str, float | None] = {}
-    notices = []
+    notices, unverified = [], []
     if priced:
         notices.append(f"決済だけの通貨: {', '.join(priced)} (pairs に無いが、建玉か処理中の注文がある。"
                        "価格の取得と保護は続け、新しい注文は断る)")
@@ -94,6 +96,7 @@ def resolve(conn: sqlite3.Connection, settings, activity: ActivityLog,
         if pair in limits_only:
             continue            # 守る建玉が無い
         if spread is None:
+            unverified.append(pair)
             notices.append(f"{pair}: risk.pair_rules に設定の値が無く、{cause}。"
                            "spread 0 で計算する — 保護は未確認")
             activity.write(Category.SYSTEM, "close_only_protection_unverified",
@@ -102,4 +105,5 @@ def resolve(conn: sqlite3.Connection, settings, activity: ActivityLog,
             notices.append(f"{pair}: risk.pair_rules に設定の値が無い。記録に残っている最後の"
                            f"実際の spread ({pips:.1f} pips) を使う")
             activity.write(Category.SYSTEM, "close_only_rule_missing", notices[-1], ref_id=pair)
-    return CloseOnly(pairs, priced, LastSpreads(known), tuple(notices))
+    return CloseOnly(pairs, priced, LastSpreads(known), tuple(notices),
+                     tuple(unverified))

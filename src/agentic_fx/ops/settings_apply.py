@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 from agentic_fx.activity import ActivityLog, Category
@@ -71,6 +72,12 @@ class _End:
         return {"kept_file": self.kept} if self.kept else None
 
 
+class _HandOff(Enum):
+    RECORDED = "recorded"
+    NOT_RECORDED = "not_recorded"
+    UNKNOWN = "unknown"
+
+
 class _Stopped(Exception):
     """反映と関係のない停止が始まった。行は draining のまま残し、次の起動で決める。"""
 
@@ -117,6 +124,13 @@ class SettingsApply:
         """「実行中」にする前に呼ぶ。前の process の残りと間違えないため。"""
         self._started_here.add(request_id)
 
+    def not_started(self, request_id: int) -> None:
+        """承認の記録が誤りで終わり、進行役を始めない。
+
+        誤りを返した commit が書けていることもある。次の定期の処理が、実行中の行があれば終わらせる。"""
+        self._started_here.discard(request_id)
+        self._leftovers_read = False
+
     def start(self, request_id: int) -> None:
         """承認の transaction の commit の後に呼ぶ。すぐ返る。"""
         self.expect(request_id)
@@ -125,7 +139,9 @@ class SettingsApply:
         self._thread = thread
         try:
             thread.start()
-        except RuntimeError:
+        except Exception as exc:  # noqa: BLE001 -- 進行役のいない依頼を「実行中」に残さない
+            _log.error("settings apply could not start id=%s error=%s", request_id,
+                       type(exc).__name__)
             self._thread = None
             self._remember(request_id, _End(store.FAILED, "internal_error"))
 
@@ -204,7 +220,7 @@ class SettingsApply:
         return works
 
     def _drive(self, conn: sqlite3.Connection, request_id: int, owner: str) -> _End | None:
-        """終わりの結果。`handed_off` を記録したら None。"""
+        """終わりの結果。`handed_off` を記録したか、していないと言えなければ None。"""
         parts = self.parts
         row = store.get(conn, request_id)
         snapshot = json.loads(row["snapshot_json"])
@@ -231,34 +247,38 @@ class SettingsApply:
         if mismatch is not None:
             return _End(store.INVALIDATED, mismatch)
         if json.loads(row["target_json"])["mode"] == "file":
-            return None if self._hand_off(conn, request_id) else _End(
-                store.FAILED, "internal_error")
+            return (_End(store.FAILED, "internal_error")
+                    if self._hand_off(conn, request_id) is _HandOff.NOT_RECORDED else None)
         swap = parts.swap_in(self.path, row["body"].encode("utf-8"),
                              base_sha256=snapshot["base_sha256"], request_id=request_id)
         if swap.status != "exchanged":
             changed = swap.status == "changed"
             return _End(store.INVALIDATED if changed else store.FAILED,
                         "file_changed" if changed else "exchange_failed", swap.kept)
-        if self._hand_off(conn, request_id):
+        # 確かめられないときに戻すと、記録した後に動き続けることになりうる。停止へ進み、
+        # 次の起動が読んだ設定で決める
+        if self._hand_off(conn, request_id) is not _HandOff.NOT_RECORDED:
             return None
         return _End(store.FAILED, "internal_error", parts.swap_out(
             self.path, candidate_sha256=snapshot["candidate_sha256"], request_id=request_id))
 
-    def _hand_off(self, conn: sqlite3.Connection, request_id: int) -> bool:
+    def _hand_off(self, conn: sqlite3.Connection, request_id: int) -> "_HandOff":
         # 先に始まった停止は反映の停止ではない。入れ替えた file は次の起動が読む
         self._check_stop()
         try:
             with store.transaction(conn):
-                return store.set_stage(conn, request_id, store.STAGE_HANDED_OFF,
-                                       after=store.STAGE_DRAINING)
-        except Exception as exc:  # noqa: BLE001 -- 何で失敗しても、入れ替えた file を戻す側へ進む
+                moved = store.set_stage(conn, request_id, store.STAGE_HANDED_OFF,
+                                        after=store.STAGE_DRAINING)
+            return _HandOff.RECORDED if moved else _HandOff.NOT_RECORDED
+        except Exception as exc:  # noqa: BLE001 -- 何で失敗しても、書けたかを確かめる
             _log.warning("settings apply hand-off not recorded id=%s error=%s", request_id,
                          type(exc).__name__)
             # commit の失敗は、書けた後のこともある。書けていれば戻さず停止へ進む
             try:
-                return store.get(conn, request_id)["stage"] == store.STAGE_HANDED_OFF
+                recorded = store.get(conn, request_id)["stage"] == store.STAGE_HANDED_OFF
             except Exception:  # noqa: BLE001
-                return False
+                return _HandOff.UNKNOWN
+            return _HandOff.RECORDED if recorded else _HandOff.NOT_RECORDED
 
     # ---------------------------------------------------------------- 結果の記録
 

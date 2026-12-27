@@ -358,14 +358,14 @@ NOT_UNDER_SYSTEMD = "not_under_systemd"
 UNIT_NOT_RESTARTING = "unit_not_restarting"
 RESTART_PROPERTIES = ("MainPID", "Restart", "RestartPreventExitStatus", "SuccessExitStatus",
                       "OnFailure")
-#: 終了コード 77 の数値と、systemd が受け付ける名前
-_RESTART_STATUS_TOKENS = frozenset({str(EXIT_SETTINGS_RESTART), "NOPERM"})
+#: 反映の停止が返しうる終了コード (77 と、停止が固まって期限で終わったときの 1) の数値と名前
+_RESTART_STATUS_TOKENS = frozenset({str(EXIT_SETTINGS_RESTART), "NOPERM", "1", "FAILURE"})
 _STATUS_TOKEN = re.compile(r"[0-9]{1,3}|[A-Z][A-Z0-9+-]*")
 
 
 @dataclass(frozen=True)
 class RestartCheck:
-    """終了コード 77 で終わったときに起こし直されるか。`refusal` が None なら起こされる。"""
+    """反映のために終わったときに起こし直されるか。`refusal` が None なら起こされる。"""
     refusal: str | None
     alerts: bool = False
 
@@ -414,7 +414,7 @@ def check_restart(*, main_pid: int | None = None,
                   identify: Callable[[], str] = identify_user_unit,
                   locate: Callable[[], str] = locate_systemctl,
                   run: Callable[[list[str], dict[str, str]], bytes] = run_show) -> RestartCheck:
-    """自分の user unit が、終了コード 77 の後に起こし直す設定かを確かめる。"""
+    """自分の user unit が、反映の停止の後に起こし直す設定かを確かめる。"""
     try:
         unit = identify()
     except AdmissionError:

@@ -7,17 +7,22 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 
 from agentic_fx.config import Settings
 from agentic_fx.core.contracts import Clock
+from agentic_fx.core.mission_ceiling import worker_ceiling
+from agentic_fx.setup import time_limit
 
 _log = logging.getLogger(__name__)
 
 IMPROVE_MISSION_TIMEOUT_SEC = 600.0
+#: 判断の確認の、解決・準備・実行・回収を合わせた上限
 TRADE_TRIAL_LIMIT_SEC = 120.0
+#: 回収の猶予。候補の値が大きくても、確認を延ばさない
+_END_GRACE_SEC = 2.0
+_RPC_SEC = 1.0
 _POLL_SEC = 0.2
 _IMPROVE_ATTEMPTS = 2
 
@@ -70,22 +75,40 @@ def improve_trial(root: Path, settings: Settings, *, clock: Clock,
     return False
 
 
+def _quick_to_end(settings: Settings) -> Settings:
+    """道具を使わない 1 回の確認なので、回収と RPC の待ちだけを短くする。"""
+    worker, runner = settings.worker, settings.runner
+    return settings.model_copy(update={
+        "worker": worker.model_copy(update={
+            "worker_terminate_grace_sec": min(worker.worker_terminate_grace_sec, _END_GRACE_SEC),
+            "rpc_timeout_sec": min(worker.rpc_timeout_sec, _RPC_SEC)}),
+        "runner": runner.model_copy(update={
+            "cli_terminate_grace_sec": min(runner.cli_terminate_grace_sec, _END_GRACE_SEC)})})
+
+
 def trade_trial(root: Path, settings: Settings, *, clock: Clock, stop_event: threading.Event,
                 limit_sec: float = TRADE_TRIAL_LIMIT_SEC,
                 runner_factory: Callable | None = None) -> bool:
     from agentic_fx.runners.base import Mission
     from agentic_fx.runners.worker_runner import WorkerRunner
 
-    settings = _resolved(settings, "trade")
-    # worker の起動や猶予の時間も含めて上限に収めるため、期限も停止と同じ合図で打ち切る
+    settings = _quick_to_end(settings)
+    ceiling = worker_ceiling(settings)
+    # 止めてから回収が終わるまでの最長を、上限の中に残しておく
+    limit = time_limit.Limit(limit_sec - (ceiling.total - ceiling.startup - ceiling.deadline),
+                             stop_event)
+    with time_limit.within(limit):
+        settings = _resolved(settings, "trade")
+    if limit.left() <= 0:
+        return False
+    # 起動の待ちにも効くよう、期限も停止と同じ合図で打ち切る
     cut, done = threading.Event(), threading.Event()
-    deadline = time.monotonic() + limit_sec
 
     def watch() -> None:
-        while not done.wait(_POLL_SEC):
-            if stop_event.is_set() or time.monotonic() >= deadline:
-                cut.set()
+        while limit.left() > 0:
+            if done.wait(_POLL_SEC):
                 return
+        cut.set()
 
     runner = (runner_factory or WorkerRunner)(
         root=root, settings=settings, clock=clock, rag=None, worker_profile="trade",

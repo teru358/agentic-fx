@@ -2880,8 +2880,12 @@ class OpsService:
                 elif (decision == "approve"
                         and row["kind"] == supervise_requests.KIND_SETTINGS_APPLY):
                     if self._approve_settings_apply(principal, row, digest):
+                        try:
+                            self._emit_request(conn, self._decide_events, request_id)
+                        except Exception as exc:  # noqa: BLE001 -- 知らせより先へ進むことが大事
+                            _log.warning("request event failed id=%s error=%s", request_id,
+                                         type(exc).__name__)
                         # 進行役は、答えを読む前に終わることがある。受け付けたことだけを返す
-                        self._emit_request(conn, self._decide_events, request_id)
                         self._settings_apply.start(request_id)
                         return {"outcome": None, "status": supervise_requests.RUNNING}
                 else:
@@ -2979,22 +2983,28 @@ class OpsService:
                    "decided_via": _DECIDED_VIA.get(principal)}
         state, outcome = supervise_requests.RUNNING, None
         apply.expect(row["id"])
-        with supervise_requests.transaction(conn):
-            row = supervise_requests.get(conn, row["id"])
-            if row["state"] != supervise_requests.WAITING:
-                raise change_requests.NotWaiting()
-            now = _aware(self._wall_clock())
-            if not supervise_requests.is_due(row, now):
-                outcome = apply.mismatch(conn, row)
-                if outcome is not None:
-                    state = supervise_requests.INVALIDATED
-                else:
-                    self._check_materials(row, "approve", digest)
-            moved = supervise_requests.set_state(conn, row["id"], state, now,
-                                                 outcome=outcome, **decided)
-            if moved and state == supervise_requests.RUNNING:
-                supervise_requests.set_stage(
-                    conn, row["id"], supervise_requests.STAGE_DRAINING, after=None)
+        try:
+            with supervise_requests.transaction(conn):
+                row = supervise_requests.get(conn, row["id"])
+                if row["state"] != supervise_requests.WAITING:
+                    raise change_requests.NotWaiting()
+                now = _aware(self._wall_clock())
+                if not supervise_requests.is_due(row, now):
+                    outcome = apply.mismatch(conn, row)
+                    if outcome is not None:
+                        state = supervise_requests.INVALIDATED
+                    else:
+                        self._check_materials(row, "approve", digest)
+                moved = supervise_requests.set_state(conn, row["id"], state, now,
+                                                     outcome=outcome, **decided)
+                if moved and state == supervise_requests.RUNNING:
+                    supervise_requests.set_stage(
+                        conn, row["id"], supervise_requests.STAGE_DRAINING, after=None)
+        except (change_requests.NotWaiting, OpsError):
+            raise
+        except BaseException:
+            apply.not_started(row["id"])
+            raise
         if not moved:
             raise change_requests.NotWaiting()
         return state == supervise_requests.RUNNING

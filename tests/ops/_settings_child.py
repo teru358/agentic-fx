@@ -1,10 +1,11 @@
 """設定の反映を本物の daemon で行う子 process (実 run_service・実 signal・実 file)。
 
-usage: _settings_child.py <root> <apply|models|sigterm|hang|settle>
+usage: _settings_child.py <root> <apply|models|deaf_trial|sigterm|hang|settle>
 
 依頼・承認は、起動した daemon の中から本物の `OpsService` に出す。外す部品は、外へ出る
 取得・モデルの確認・候補の環境の検査・systemd だけ。
 apply: 反映する。models: 判断と改善のモデルを変えて反映する (worker だけ替え玉)。sigterm: 改善が空くのを待つ間に自分へ SIGTERM を送る。
+deaf_trial: 停止を聞かない試験の間に、自分へ SIGTERM を送る。
 hang: 反映の停止を固まらせる。settle: 前の反映の結果が決まったら SIGTERM で止まる。
 """
 from __future__ import annotations
@@ -66,7 +67,7 @@ def _drive(app, root: Path, mode: str) -> None:
             os.kill(os.getpid(), signal.SIGTERM)
             return
         changes = {"alert.consecutive_gate_reject": 7}
-        if mode == "models":
+        if mode in ("models", "deaf_trial"):
             changes |= {"runner.trade.model": "new-trade", "runner.improve.model": "new-improve"}
         reply = app.ops.request_create(SUP, "k1", {
             "kind": "settings_apply", "changes": changes, "reason": "test"})
@@ -81,6 +82,32 @@ def _drive(app, root: Path, mode: str) -> None:
     except BaseException as exc:  # noqa: BLE001 -- 親に見せて、待たせずに終える
         print("DRIVER FAILED", repr(exc), flush=True)
         os._exit(99)
+
+
+def _deaf_trial(root: Path, settings, *, clock, stop_event) -> bool:
+    """本物の WorkerRunner に停止の合図を渡さず、起動の答えを返さない子を待たせる。"""
+    from agentic_fx.runners.base import Mission
+
+    note = root / "worker.pid"
+    fake = root / "deaf-worker"
+    fake.write_text(f"#!/bin/sh\necho $$ > {note}\nexec sleep 100\n")
+    fake.chmod(0o755)
+    settings = settings.model_copy(update={"worker": settings.worker.model_copy(
+        update={"worker_startup_timeout_sec": 100.0})})
+    runner = worker_runner.WorkerRunner(root=root, settings=settings, clock=clock, rag=None,
+                                        worker_profile="trade")
+
+    def stop_when_running() -> None:
+        while not (note.exists() and note.read_text().strip()):
+            time.sleep(0.05)
+        print("WORKER", note.read_text().strip(), flush=True)
+        print("STOPPED_AT", time.monotonic(), flush=True)
+        os.kill(os.getpid(), signal.SIGTERM)
+    threading.Thread(target=stop_when_running, daemon=True).start()
+    with patch.object(worker_runner, "sys", SimpleNamespace(executable=str(fake))):
+        runner.run(Mission(prompt="x", tools=[], output_schema={"type": "object"},
+                           max_turns=1, timeout_sec=100))
+    return False
 
 
 class _Worker:
@@ -127,6 +154,8 @@ def main() -> int:
 
     if mode == "models":
         worker_runner.WorkerRunner = verify_backend.WorkerRunner = _Worker
+    if mode == "deaf_trial":
+        service_mod.model_trial.improve_trial = _deaf_trial
     original_start = service_mod.start_ops_api
 
     def start_ops_api(app, root_):

@@ -452,6 +452,7 @@ def test_without_any_spread_the_protection_is_reported_as_unverified(world):
     assert app.scheduler._spread_for("EURUSD") == 0.0
     assert "close_only_protection_unverified" in world.log()
     assert "保護は未確認" in build_splash(app)
+    assert app.protection_unverified == ("EURUSD",), "設定の反映の結果に使う"
 
 
 def test_an_unreadable_spread_record_is_treated_as_no_record(world, monkeypatch):

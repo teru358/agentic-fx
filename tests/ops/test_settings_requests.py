@@ -4,9 +4,11 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -228,6 +230,41 @@ def test_approval_records_draining_and_starts_the_worker(rig):
     assert (row["state"], row["stage"], rig.started) == ("running", "draining", [request_id])
     rig.service._recover_requests_in_lane()
     assert rig.env.row(request_id)["state"] == "running", "残りの回復に取られない"
+
+
+def test_a_failed_notice_still_starts_the_worker(rig, monkeypatch):
+    request_id = rig.make()
+    digest = rig.env.view(request_id)["digest"]
+
+    def broken(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(rig.service, "_emit_request", broken)
+    job = rig.env.decide(request_id, digest=digest)
+    assert job["result"] == {"outcome": None, "status": "running"}
+    assert rig.started == [request_id]
+
+
+def test_an_approval_committed_with_an_error_does_not_stay_running(rig, monkeypatch):
+    """commit が書けた後に誤りを返すと進行役は始まらない。次の定期の処理が終わらせる。"""
+    from agentic_fx.ops import service as ops_service
+
+    request_id = rig.make()
+    digest = rig.env.view(request_id)["digest"]
+    real = store.transaction
+
+    @contextlib.contextmanager
+    def transaction(conn):
+        with real(conn):
+            yield
+        if store.get(conn, request_id)["state"] == "running":
+            raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(ops_service.supervise_requests, "transaction", transaction)
+    assert rig.env.decide(request_id, digest=digest)["state"] != "done"
+    assert rig.started == [] and rig.env.row(request_id)["state"] == "running"
+    monkeypatch.setattr(ops_service.supervise_requests, "transaction", real)
+    rig.service._recover_requests_in_lane()
+    row = rig.env.row(request_id)
+    assert (row["state"], row["outcome"]) == ("failed", "stopped_before_apply")
 
 
 @pytest.mark.parametrize("what, outcome", [("file", "file_changed"), ("order", "target_changed")])
