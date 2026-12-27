@@ -22,7 +22,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from agentic_fx.config import ConfigError, PairRule, Settings, load_settings_text
-from agentic_fx.setup import checks
+from agentic_fx.setup import candidate_logs, checks
 from agentic_fx.setup.checks import CheckReason
 from agentic_fx.store.setup_record import read_setup_record
 
@@ -302,6 +302,13 @@ def run_check(root: Path, *, unit_env: bool = False, settings_text: str | None =
 
     サービスの初期 env の検査 (秘密らしい変数名) は、unit の環境で呼ばれたとき
     (`unit_env`) だけ fatal に数える。手動実行では自分のシェルの env を見て注意を出す。"""
+    if settings_text is None:
+        return _run_check(root, unit_env=unit_env, settings_text=None)
+    with candidate_logs.withheld():
+        return _run_check(root, unit_env=unit_env, settings_text=settings_text)
+
+
+def _run_check(root: Path, *, unit_env: bool, settings_text: str | None) -> CheckReport:
     from agentic_fx import service
 
     root = Path(root)

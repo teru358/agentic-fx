@@ -272,3 +272,41 @@ def test_check_of_the_file_still_shows_the_value(tmp_path):
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "settings.yaml").write_text(with_value("logging.level", "VERBOSE"))
     assert "VERBOSE" in run_check(tmp_path).messages["settings_invalid"]
+
+
+@pytest.mark.parametrize("path", ["display_timezone", "runner.improve.model", "runner.codex.bin"])
+def test_candidate_values_do_not_reach_any_logger(tmp_path, caplog, monkeypatch, path):
+    """起動と共通の検査が警告に値を書いても、候補の間は log に残らない。"""
+    marker = "Etc/GMT-9" if path == "display_timezone" else "/nonexistent/marker-9f31"
+    data = yaml.safe_load(TEXT)
+    target = data
+    *heads, leaf = path.split(".")
+    for head in heads:
+        target = target[head]
+    target[leaf] = marker
+    if path == "runner.codex.bin":
+        data["runner"]["improve"].update(backend="codex", model="some-model")
+
+    def shouting(settings, context):
+        import logging
+        for name in ("agentic_fx.service", "agentic_fx.service.child", "httpx"):
+            logging.getLogger(name).warning("value %s", marker)
+            try:
+                raise ValueError(marker)
+            except ValueError:
+                logging.getLogger(name).exception("failed")
+        return settings
+    monkeypatch.setattr(service, "STARTUP_CHECKS", (*service.STARTUP_CHECKS, shouting))
+    with caplog.at_level("DEBUG"):
+        run_check(tmp_path, settings_text=yaml.safe_dump(data))
+    assert len(caplog.records) >= 6
+    assert marker not in caplog.text
+
+
+def test_logs_outside_the_candidate_check_are_unchanged(caplog):
+    import logging
+    from agentic_fx.setup import candidate_logs
+    with candidate_logs.withheld():
+        logging.getLogger("x").warning("inside %s", 1)
+    logging.getLogger("x").warning("outside %s", 2)
+    assert [r.getMessage() for r in caplog.records] == [candidate_logs.WITHHELD, "outside 2"]
