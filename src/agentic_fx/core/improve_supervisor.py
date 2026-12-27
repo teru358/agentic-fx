@@ -356,6 +356,12 @@ class ImproveSupervisor:
             return (self._intake_owner is not None and not self._owned_slots
                     and not self._oneshot_running and not self._repeat_running)
 
+    def intake_view(self) -> tuple[bool, bool]:
+        """(改善が残っているか, 繰り返しが続いているか)。受付の状態は変えない。"""
+        with self._gate:
+            repeating = bool(self._repeat_running)
+            return bool(repeating or self._owned_slots or self._oneshot_running), repeating
+
     def _execute_mission(self, *, comment: str | None = None,
                          on_prepared: "Callable[[int], None] | None" = None,
                          reraise: bool = True, repeat: dict | None = None,

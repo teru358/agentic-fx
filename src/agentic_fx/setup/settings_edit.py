@@ -23,7 +23,8 @@ _KEY_LINE = re.compile(r"^(?P<indent>[ ]*)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):(?P<v
 class EditResult:
     ok: bool
     text: str | None = None
-    reason: str = ""
+    reason: str = ""  # 値を含みうるので、端末の外へは出さない
+    code: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,21 +99,21 @@ def _get_path(raw: Any, dotted: str) -> Any:
     return value
 
 
-def _failure(reason: str) -> EditResult:
-    return EditResult(ok=False, reason=reason)
+def _failure(reason: str, code: str) -> EditResult:
+    return EditResult(ok=False, reason=reason, code=code)
 
 
 def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
     """Apply scalar changes without reformatting unrelated settings lines."""
     for line_number, line in enumerate(text.splitlines(), 1):
         if "\t" in line:
-            return _failure(f"行 {line_number} に tab があります。手で編集してください。")
+            return _failure(f"行 {line_number} に tab があります。手で編集してください。", "tab")
     duplicates = find_duplicate_keys(text)
     if duplicates:
         details = "; ".join(
             f"{key} (行 " + " と ".join(map(str, lines)) + ")"
             for key, lines in duplicates.items())
-        return _failure(f"重複キーがあります: {details}。手で編集してください。")
+        return _failure(f"重複キーがあります: {details}。手で編集してください。", "duplicate_keys")
 
     lines = text.splitlines(keepends=True)
     entries = {".".join(entry.path): entry for entry in _entries(text)}
@@ -125,11 +126,11 @@ def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
             if not scalar.strip() or scalar.lstrip().startswith(("|", ">")):
                 return _failure(
                     f"{dotted} (行 {entry.line_number}) は複数行または block の形です。"
-                    "手で編集してください。")
+                    "手で編集してください。", "unsupported_form")
             try:
                 rendered = _dump_scalar(wanted)
             except ValueError as error:
-                return _failure(f"{dotted} は {error} のため手で編集してください。")
+                return _failure(f"{dotted} は {error} のため手で編集してください。", "unsupported_form")
             newline = "\r\n" if lines[entry.line_index].endswith("\r\n") else ("\n" if lines[entry.line_index].endswith("\n") else "")
             prefix = " " * entry.indent + entry.path[-1] + ": "
             gap = _comment_gap(entry.value, rendered, comment)
@@ -139,12 +140,12 @@ def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
         parent, _, child = dotted.rpartition(".")
         parent_entry = entries.get(parent)
         if parent_entry is None:
-            return _failure(f"{dotted}: 所定の block がありません。手で編集してください。")
+            return _failure(f"{dotted}: 所定の block がありません。手で編集してください。", "missing_line")
         scalar, comment = _split_comment(parent_entry.value)
         if not scalar.lstrip().startswith("{"):
             return _failure(
                 f"{dotted} (行 {parent_entry.line_number}) は書き換えられない形です。"
-                "手で編集してください。")
+                "手で編集してください。", "unsupported_form")
         try:
             mapping = flow_mappings.get(parent_entry.line_index)
             if mapping is None:
@@ -152,7 +153,7 @@ def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
         except yaml.YAMLError:
             mapping = None
         if not isinstance(mapping, dict) or child not in mapping:
-            return _failure(f"{dotted}: 所定の block がありません。手で編集してください。")
+            return _failure(f"{dotted}: 所定の block がありません。手で編集してください。", "missing_line")
         mapping[child] = wanted
         flow_mappings[parent_entry.line_index] = mapping
         rendered = _dump_scalar(mapping)
@@ -165,19 +166,19 @@ def edit_settings(text: str, changes: dict[str, Any]) -> EditResult:
     try:
         raw = yaml.safe_load(updated) or {}
     except yaml.YAMLError as error:
-        return _failure(f"意味的照合に失敗しました: {error}")
+        return _failure(f"意味的照合に失敗しました: {error}", "mismatch")
     for dotted, wanted in changes.items():
         try:
             if _get_path(raw, dotted) != wanted:
-                return _failure(f"意味的照合に失敗しました: {dotted} が意図した値になっていません。")
+                return _failure(f"意味的照合に失敗しました: {dotted} が意図した値になっていません。", "mismatch")
         except KeyError:
-            return _failure(f"意味的照合に失敗しました: {dotted} が見つかりません。")
+            return _failure(f"意味的照合に失敗しました: {dotted} が見つかりません。", "mismatch")
     try:
         Settings.model_validate(raw)
     except ValidationError as error:
-        return _failure(f"型検証に失敗しました: {format_settings_validation_error(error, raw)}")
+        return _failure(f"型検証に失敗しました: {format_settings_validation_error(error, raw)}", "invalid_value")
     except Exception as error:
-        return _failure(f"型検証に失敗しました: {error}")
+        return _failure(f"型検証に失敗しました: {error}", "invalid_value")
     return EditResult(ok=True, text=updated)
 
 

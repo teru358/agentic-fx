@@ -521,6 +521,7 @@ def verify_backend(
     clock: "Clock",
     isolation_options: WorkerIsolationOptions | _OperatorShellNoIsolation | None = None,
     stop_on_echo: bool = False,
+    stop_event: threading.Event | None = None,
 ) -> VerifyBackendResult:
     """`isolation_options` は CLI 隔離の WorkerRunner の引数。
     省略時は改善 mission と同じ admission を通り、通らなければ
@@ -529,7 +530,9 @@ def verify_backend(
 
     `stop_on_echo` (隔離の互換性自己試験が立てる): assistant の本文の echo 一致と、MCP の
     `tools/list` が tool を 1 つ以上返した観測の両方が揃った時点を成功とし、mission は通常の停止経路 (stop_event) で終える。その後に CLI が tool を呼び続けても
-    成功は覆らない。失敗したときは echo 未到達と step 数を detail に残す。"""
+    成功は覆らない。失敗したときは echo 未到達と step 数を detail に残す。
+
+    `stop_event` は呼び出し元の停止の合図で、立てば mission を打ち切る (成功にはならない)。"""
     now = clock.now()
     nonce = secrets.token_hex(16)
 
@@ -638,7 +641,9 @@ def verify_backend(
         rag = Rag(scratch_root / "rag")
         stop = threading.Event()
         watch = _EchoWatch(nonce, stop, backend) if stop_on_echo else None
-        extra = {"stop_event": stop, "on_event": watch.observe} if watch is not None else {}
+        extra: dict = {"stop_event": stop, "on_event": watch.observe} if watch is not None else {}
+        if watch is None and stop_event is not None:
+            extra = {"stop_event": stop_event}
         runner = WorkerRunner(
             root=root, settings=scoped_settings, clock=clock, rag=rag,
             worker_profile="improve", run_context=ctx, on_ready=on_ready,
@@ -669,6 +674,9 @@ def verify_backend(
         if watch is not None:
             def _grace_loop() -> None:
                 while not grace_done.wait(0.2):
+                    if stop_event is not None and stop_event.is_set():
+                        stop.set()
+                        return
                     if watch.check_grace():
                         return
             grace_thread = threading.Thread(target=_grace_loop, daemon=True)

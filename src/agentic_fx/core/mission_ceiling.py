@@ -70,6 +70,18 @@ def dispatch_ceiling_sec(settings) -> float:
     return cw * (1 + REFLECTIONS_PER_DISPATCH) + DISPATCH_MARGIN_SEC
 
 
+def improve_ceiling_sec(settings) -> float:
+    """改善 1 回が、実行の上限と後始末・検査まで含めて枠を占め得る秒数。"""
+    w, improve = settings.worker, settings.improve
+    rpc = max(w.rpc_timeout_sec, improve.backtest_rpc_timeout_sec)
+    return float(
+        w.worker_startup_timeout_sec + improve.mission_timeout_sec + w.worker_grace_sec
+        + w.worker_terminate_grace_sec + 2 * KILL_WAIT_SEC + READER_JOIN_SEC
+        + rpc + DISPATCHER_JOIN_MARGIN_SEC + settings.runner.cli_terminate_grace_sec
+        + improve.accept_drain_sec + improve.baseline_replay_wall_clock_max_sec
+        + improve.indicator_fixture_wall_clock_max_sec + WATCHDOG_MARGIN_SEC)
+
+
 def watchdog_ceiling_sec(settings) -> float:
     explicit = settings.worker.dispatch_ceiling_sec
     if explicit is not None:

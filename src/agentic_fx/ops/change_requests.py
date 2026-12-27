@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass, field
@@ -26,7 +27,7 @@ from agentic_fx.store import news_sources, order_sources
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import supervise_requests as store
 
-from . import redactor
+from . import redactor, settings_requests
 from .contracts import ErrorCode, OpsError, Principal
 from .events import request_state_announced
 from .redactor import has_secret
@@ -41,11 +42,15 @@ _FIELDS = {
     store.KIND_POLICY_REMOVE: frozenset({"kind", "policy_id", "reason"}),
     store.KIND_NEWS_SOURCE_SET: frozenset({"kind", "source_id", "enabled", "reason"}),
     store.KIND_NEWS_SOURCE_ADD: frozenset({"kind", "name", "url", "fetcher", "reason"}),
+    store.KIND_SETTINGS_APPLY: frozenset({"kind", "changes", "reason"}),
 }
+_CHANGES_LIMIT = 32
+_CHANGE_VALUE_CHARS = 200
 NEWS_FETCHERS = ("feed", "web")
-# 追加するニュース源の URL と見出しを含む材料をそのまま返す相手。ほかの鍵 (bot・web) には
-# 返さず、承認も選ばせない
+# 追加するニュース源の URL・見出しと、設定の値を含む材料をそのまま返す相手。ほかの鍵
+# (bot・web) には返さず、承認も選ばせない
 FULL_VIEW = frozenset({Principal.SUPERVISOR, Principal.APPROVER, Principal.OPERATOR})
+FULL_VIEW_KINDS = frozenset({store.KIND_NEWS_SOURCE_ADD, store.KIND_SETTINGS_APPLY})
 HEADLINE_LIMIT = 3
 _HEADLINE_CHARS = 80
 UNSHOWABLE_HEADLINE = "表示できない見出し"
@@ -78,6 +83,8 @@ class NewRequest:
     fetcher: str | None = None
     # 正規化した URL。repr に出さない
     url: str | None = field(default=None, repr=False)
+    # 設定の変更 (項目と値)。None は今の file をそのまま反映。値は repr に出さない
+    changes: dict | None = field(default=None, repr=False)
     # 形は正しいが受けない理由 (固定の語)
     refusal: str | None = None
 
@@ -91,6 +98,8 @@ class NewRequest:
             return f"policy_remove:{self.policy_id}"
         if self.kind == store.KIND_NEWS_SOURCE_ADD:
             return f"news_source_add:{sha(self.url)}"
+        if self.kind == store.KIND_SETTINGS_APPLY:
+            return store.KIND_SETTINGS_APPLY
         return f"news_source_set:{self.source_id}"
 
 
@@ -145,12 +154,29 @@ def parse(body: object, has_secret: Callable[[str], bool]) -> NewRequest:
         fields["policy_id"] = positive_id(body["policy_id"])
     elif kind == store.KIND_NEWS_SOURCE_ADD:
         fields.update(_news_fields(body))
+    elif kind == store.KIND_SETTINGS_APPLY:
+        fields["changes"] = _settings_changes(body["changes"])
     else:
         fields["source_id"] = positive_id(body["source_id"])
         if type(body["enabled"]) is not bool:
             raise invalid
         fields["enabled"] = body["enabled"]
     return NewRequest(**fields)
+
+
+def _settings_changes(value: object) -> dict | None:
+    """項目名と 1 つの値の組。どの項目を変えてよいかは後で決める。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not 1 <= len(value) <= _CHANGES_LIMIT:
+        raise OpsError(ErrorCode.INVALID_ARGUMENT)
+    for path, item in value.items():
+        if (not isinstance(path, str) or not 0 < len(path) <= _CHANGE_VALUE_CHARS
+                or type(item) not in (str, int, float, bool)
+                or (isinstance(item, str) and len(item) > _CHANGE_VALUE_CHARS)
+                or (isinstance(item, float) and not math.isfinite(item))):
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
+    return dict(value)
 
 
 def _news_fields(body: dict) -> dict:
@@ -332,7 +358,10 @@ def public(row: sqlite3.Row) -> dict:
     if row["kind"] == store.KIND_NEWS_SOURCE_ADD:
         # 宛先は host までも一覧や応答の控えに広げない (確認の材料にだけ出す)
         target = {key: target[key] for key in ("name", "fetcher")}
-    return {**{key: row[key] for key in keys}, "target": target}
+    shown = {**{key: row[key] for key in keys}, "target": target}
+    if row["kind"] == store.KIND_SETTINGS_APPLY:
+        shown.update(stage=row["stage"], detail=json.loads(row["detail_json"] or "{}"))
+    return shown
 
 
 # ------------------------------------------------------------------ 確認の材料
@@ -356,7 +385,10 @@ def _order_effects(conn: sqlite3.Connection, name: str) -> tuple[int, int, int]:
     return positions, limits, unknown
 
 
-def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.Row) -> dict:
+def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.Row, *,
+              now: datetime | None = None,
+              improve: tuple[bool, bool] | None = None) -> dict:
+    """``now`` と ``improve`` (走行中か, 続くか) は、設定の反映の材料だけが使う。"""
     target = json.loads(row["target_json"])
     before: dict = {}
     after: dict = {}
@@ -390,6 +422,11 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
         before = {"enabled": not target["enabled"]}
         after = {"enabled": target["enabled"]}
         effects = ["starts_news_collection" if target["enabled"] else "stops_news_collection"]
+    elif kind == store.KIND_SETTINGS_APPLY:
+        parts = settings_requests.material_parts(conn, row, now=now, improve=improve)
+        effects, warnings, unreadable = (
+            parts["effects"], parts["warnings"], parts["unreadable"])
+        extra = parts["extra"]
     elif kind == store.KIND_NEWS_SOURCE_ADD:
         snapshot = json.loads(row["snapshot_json"])
         before, after = {"exists": False}, {"enabled": True}
@@ -422,8 +459,9 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
 
 def shown_to(principal, row: sqlite3.Row, view: dict) -> dict:
     """読む鍵に返してよい形にする。``digest`` は全部の材料のまま変えない。"""
-    if row["kind"] != store.KIND_NEWS_SOURCE_ADD or principal in FULL_VIEW:
+    if row["kind"] not in FULL_VIEW_KINDS or principal in FULL_VIEW:
         return view
+    view = {key: value for key, value in view.items() if key not in ("changes", "models")}
     return {**view, "written": [w for w in view["written"] if w["label"] == "reason"],
             "unreadable": [*view["unreadable"], "omitted_for_channel"],
             "choices": ["reject"] if view["choices"] else []}
@@ -556,7 +594,8 @@ def recover(conn: sqlite3.Connection, now: datetime,
     recovered = []
     for row in store.running(conn):
         request_id = row["id"]
-        if request_id in started_here:
+        # 設定の反映は、起動の時に読んだ設定から決める
+        if request_id in started_here or row["kind"] == store.KIND_SETTINGS_APPLY:
             continue
         try:
             state, outcome = _record_result(conn, request_id) or (store.UNKNOWN, "no_record")
