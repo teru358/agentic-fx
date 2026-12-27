@@ -14,7 +14,7 @@
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
 | 8 | 進行中 | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `worker-deadline-select-fd-limit` |
-| 7 | 設計中 | 段 C: 設定の反映。先に直す不具合 2 件は直した | `wizard-codex-model-list-fetch-failed` `rd-x-config-reload` `graceful-stop-waits-mission` |
+| 7 | 進行中。設定の反映 (C-1) は 2026-12-27 に配備済み、残りは C-2 | 段 C: 設定の反映。C-2 は、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-restart-design.md`) | `settings-last-good-start` `graceful-stop-waits-mission` |
 | 7b | 未着手 | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude・opencode)。隔離の再確認の仕組みは順 7 と共通 | `improve-runner-choice` |
 | 6 | 中断中。順 7b の後に再開 (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b12-auto-recovery-of-routine-failures` `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `pine-script-to-plugin` `rd-b7-auto-disable` `hard-reference-bars-starved-by-failing-pair` |
 | 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` |
@@ -45,3 +45,4 @@
 | 2026-12-26 | 順 8 から活動記録の切り替え (activity-log-grows-without-rotation) を外した | 実測で増え方が小さく、利用者が見送りを了承した |
 | 2026-12-26 | 順 8 の stop-consumes-retry-counts と environment-read-failure-blamed-on-candidate を完了として外した | 直した。残る 1 件は着手の条件を待つ |
 | 2026-12-27 | 順 7 から先に直す不具合 2 件 (removed-pair-stops-position-protection・settings-accept-infinite-limits) を完了として外し、順 6 の末尾に hard-reference-bars-starved-by-failing-pair を足した | 直した。足した 1 件はレビューで見つかった。以前からの動きで、停止の側に倒れるので後にする |
+| 2026-12-27 | 順 7 の rd-x-config-reload と wizard-codex-model-list-fetch-failed を完了として外し、settings-last-good-start を足した | 設定の反映を配備した。残りの段 C-2 をチケットにした |
