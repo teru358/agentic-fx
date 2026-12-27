@@ -36,6 +36,8 @@ import unicodedata
 import urllib.parse
 from collections import Counter
 
+from agentic_fx._safe_error import safe_text
+
 from .change_limits import (ACCOUNT_MIN_DIGITS, HOST_TLDS, MAX_REDACT_VALUE_BYTES, PLUGIN_FILES,
                             REDACTED, TOKEN_MIN_ENTROPY, TOKEN_MIN_ENTROPY_NO_DIGIT,
                             TOKEN_MIN_LENGTH)
@@ -64,8 +66,10 @@ _IPV6 = re.compile(
 _UNIX_PATH = re.compile(r"(?<![\w.)\]}/~-])(?:~|\.\.?)?/[\w.@+~%=-]+(?:/[\w.@+~%=-]*)*")
 _HOME_PATH = re.compile(r"(?<![\w.])~/[\w.@+~%=/-]*")
 _WIN_PATH = re.compile(r"(?i)(?<![\w])[a-z]:\\[^\s'\"<>|]*")
+# hf_ は識別子 (hf_hub_download など) と区別するため、英数字が続く形だけにする
 _PREFIXED_TOKEN = re.compile(
-    r"\b(?:sk-|pk-|ghp_|gho_|ghs_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|glpat-|eyJ)"
+    r"\b(?:sk-|pk-|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|hf_(?=[A-Za-z0-9]{12})"
+    r"|xox[abprs]-|AKIA|ASIA|AIza|glpat-|eyJ)"
     r"[A-Za-z0-9_\-.]{12,}")
 _TOKEN = re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_=-]{%d,}(?![A-Za-z0-9+/_=-])"
                     % TOKEN_MIN_LENGTH)
@@ -312,6 +316,12 @@ def redact(text: str, spans=None, *, entropy: bool = True, embedded: bool = Fals
     return REDACTED if _has_percent(segments) else out
 
 
+def has_secret(text: str) -> bool:
+    """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
+    # 印の数では比べない (値の全体が伏せられると減る)。元から印のある文も断る
+    return safe_text(text) != text or REDACTED in redact_strict(text)
+
+
 _ODD_LINE_CHARS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _FSTRING_START = getattr(tokenize, "FSTRING_START", None)
 _FSTRING_END = getattr(tokenize, "FSTRING_END", None)
@@ -374,6 +384,11 @@ _EMBEDDED_TOKEN = re.compile(r"(?<![A-Za-z0-9])" + _PREFIXED_TOKEN.pattern.remov
 def redact_strict(value: object, *, entropy: bool = True) -> str:
     """``redact_value`` に加えて、``_`` でつないだ語の中の接頭辞つき token も伏せる。"""
     return redact_value(value, entropy=entropy, embedded=True)
+
+
+def has_known_key(text: str) -> bool:
+    """知られた接頭辞を持つ鍵の形を含むか。path や URL のように長い文字列でも使える。"""
+    return _EMBEDDED_TOKEN.search(text) is not None
 
 
 def redact_identifier(value: object) -> str:

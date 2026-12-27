@@ -70,6 +70,18 @@ _SPECS = {
 }
 
 
+def instrument_spec(pair: str) -> InstrumentSpec:
+    try:
+        return _SPECS[pair]
+    except KeyError:
+        raise DataUnhealthy(f"no instrument spec for {pair}") from None
+
+
+def validate_instrument_specs(pairs) -> None:
+    for pair in pairs:
+        instrument_spec(pair)
+
+
 class PriceProvider:
     def __init__(self, conn: sqlite3.Connection, settings: Settings,
                  clock: Clock, readonly: bool = False,
@@ -460,10 +472,7 @@ class PriceProvider:
     # ---- misc -----------------------------------------------------------
 
     def spec(self, pair: str) -> InstrumentSpec:
-        try:
-            return _SPECS[pair]
-        except KeyError:
-            raise DataUnhealthy(f"no instrument spec for {pair}") from None
+        return instrument_spec(pair)
 
     def healthcheck(self, pair: str) -> str:
         """quote と primary_intervals の全バーを検証する。

@@ -125,3 +125,17 @@ def test_attribute_access_and_slices_in_python_code_are_not_taken_for_hosts(text
 ])
 def test_hostnames_in_host_contexts_are_redacted(text):
     assert L.REDACTED in R.redact(text)
+
+
+@pytest.mark.parametrize("prefix", ["ghu_", "ghr_", "hf_"])
+def test_more_known_key_prefixes_are_redacted(prefix):
+    token = prefix + "abcdefghijkl"
+    assert token not in R.redact(f"see {token} here", entropy=False)
+    assert R.has_known_key(f"a_{token}")
+    assert not R.has_known_key(f"x{token}")
+
+
+def test_identifiers_starting_with_hf_are_not_keys():
+    text = "call hf_hub_download here"
+    assert R.redact(text, entropy=False) == text
+    assert not R.has_known_key(text)

@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import stat
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -145,6 +147,17 @@ class Fetch:
         return [url for url, _ in self.calls if url.endswith(suffix)]
 
 
+_REPLAY = """
+import json, sys
+replies = {json.loads(line)["id"]: line for line in sys.argv[1].splitlines()}
+for request in sys.stdin:
+    number = json.loads(request)["id"]
+    if number not in replies:
+        break
+    print(replies[number], flush=True)
+"""
+
+
 @dataclass
 class Completed:
     returncode: int = 0
@@ -190,6 +203,11 @@ class Run:
                     raise reply
                 return reply
         raise AssertionError(f"unscripted subprocess call: {argv}")
+
+    def popen(self, argv, **kwargs):
+        """台本の stdout を、要求の id ごとに返す子を起こす (`codex app-server` の形)。"""
+        reply = self(argv, **kwargs)
+        return subprocess.Popen([sys.executable, "-c", _REPLAY, reply.stdout], **kwargs)
 
     def matching(self, *prefix: str) -> list[list[str]]:
         return [call for call in self.calls if tuple(call[: len(prefix)]) == prefix]
@@ -252,7 +270,7 @@ def make_deps(tmp_path: Path, **overrides: Any) -> tuple[WizardDeps, Calls, Fetc
         return object()
 
     values: dict[str, Any] = dict(
-        fetch=fetch, run=run, which=lambda name: None, environ={}, now=lambda: NOW,
+        fetch=fetch, run=run, popen=run.popen, which=lambda name: None, environ={}, now=lambda: NOW,
         clock=lambda: 0.0, sleep=lambda seconds: None, unit_dir=tmp_path / "units",
         landlock_available=lambda: True, landlock_abi=lambda: 8, find_spec=lambda name: object(),
         local_timezone=lambda: "Asia/Tokyo", yf_quote=yf_quote,
