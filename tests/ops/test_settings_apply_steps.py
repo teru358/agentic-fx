@@ -326,10 +326,12 @@ def test_a_handoff_that_cannot_be_read_back_goes_on_to_the_restart(tmp_path, mod
     assert state == ("running", "handed_off" if after_commit else "draining", None)
     assert rig.restarts == [1] and rig.improve.owner and rig.trade.owner
     assert rig.path.read_text() == rig.candidate, "file は戻さない"
-    rig.next_start()
+    assert store.recent_applies(rig.conn, NOW) == int(after_commit)
+    assert rig.next_start() == ("running", "handed_off", None), "候補を読んだので再起動はした"
     rig.apply.note_cycle(ok=True, marked=True)
     rig.apply.flush(rig.conn)
     assert rig.row[0] == "done"
+    assert store.recent_applies(rig.conn, NOW) == 1
 
 
 @pytest.mark.parametrize("moment", ["wait_improve", "try_improve", "try_trade", "check_unit",
@@ -344,12 +346,12 @@ def test_a_stop_before_handoff_leaves_the_result_to_the_next_start(rig, moment):
     assert rig.restarts == [], "人の停止を反映の再起動にしない"
     swapped = moment == "after_swap"
     assert rig.path.read_text() == (rig.candidate if swapped else TEXT)
-    assert rig.next_start() == (("running", "draining", None) if swapped else
+    assert rig.next_start() == (("running", "handed_off", None) if swapped else
                                 ("failed", "draining", "stopped_before_apply"))
     if swapped:
         rig.apply.note_cycle(ok=True, marked=True)
         rig.apply.flush(rig.conn)
-        assert rig.row == ("done", "draining", "applied_protected")
+        assert rig.row == ("done", "handed_off", "applied_protected")
 
 
 def test_result_that_could_not_be_written_is_written_later(rig):

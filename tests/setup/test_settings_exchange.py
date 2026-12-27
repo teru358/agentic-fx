@@ -130,10 +130,27 @@ def test_unusual_files_are_refused(path, kind):
         path.mkdir()
     else:
         os.mkfifo(path)
+    if kind in ("symlink", "hardlink"):
+        assert X.read_settings(path) == BASE, "読むだけなら、起動と同じに読める"
+    else:
+        with pytest.raises(OSError):
+            X.read_settings(path)
     assert X.check_supported(path) is False
     assert swap(path) == X.Swap("failed")
     assert real.read_bytes() == BASE
     assert {item.name for item in path.parent.iterdir()} == {"settings.yaml", "real.yaml"}
+
+
+def test_a_file_of_another_user_is_read_but_not_exchanged(path, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: path.stat().st_uid + 1)
+    assert X.read_settings(path) == BASE
+    assert X.check_supported(path) is False and swap(path) == X.Swap("failed")
+
+
+def test_a_settings_file_over_the_limit_is_not_read(path, monkeypatch):
+    monkeypatch.setattr(X, "MAX_BYTES", len(BASE) - 1)
+    with pytest.raises(X.SettingsUnreadable):
+        X.read_settings(path)
 
 
 def test_support_probe_leaves_no_file(path):

@@ -23,7 +23,7 @@ from pydantic import BaseModel, ValidationError
 from agentic_fx.config import ConfigError, PairRule, Settings, load_settings_text
 from agentic_fx.setup import candidate_logs, checks, time_limit
 from agentic_fx.setup.checks import CheckReason
-from agentic_fx.setup.settings_exchange import ExchangeUnsupported, read_settings
+from agentic_fx.setup.settings_exchange import SettingsUnreadable, read_settings
 from agentic_fx.store.setup_record import read_setup_record
 
 FATAL_CODES: dict[str, str] = {
@@ -333,9 +333,9 @@ def _run_check(root: Path, *, unit_env: bool, settings_text: str | None,
         return report((_redacted_config_findings if candidate else _config_findings)(exc))
     except FileNotFoundError:
         return _report([Finding("settings_invalid", f"settings file not found: {root / 'config' / 'settings.yaml'}")])
-    except ExchangeUnsupported:
+    except SettingsUnreadable:
         return _report([Finding("settings_invalid",
-                                "settings file is not a plain file of this user, or is too large: "
+                                "settings file is not a regular file, or is too large: "
                                 f"{root / 'config' / 'settings.yaml'}")])
     except UnicodeError:
         return _report([Finding("settings_invalid",

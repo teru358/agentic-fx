@@ -101,6 +101,13 @@ def test_file_that_differs_from_the_running_settings(rig):
     assert view.faults() == [{"code": "settings_not_applied"}]
 
 
+def test_a_linked_file_with_the_running_settings_is_applied(rig):
+    path = rig.root / "config/settings.yaml"
+    path.rename(rig.root / "real.yaml")
+    path.symlink_to(rig.root / "real.yaml")
+    assert rig.view().faults() == [] and rig.view().config()["applied"] is True
+
+
 def test_a_file_that_is_no_plain_file_is_not_applied_and_does_not_block(rig):
     view = rig.view()
     path = rig.root / "config/settings.yaml"

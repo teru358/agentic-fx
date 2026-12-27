@@ -10,6 +10,7 @@ import logging
 import os
 import sqlite3
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from agentic_fx.core import unit_admission as ua
 from agentic_fx.ops import settings_apply as A
 from agentic_fx.ops import settings_requests as R
 from agentic_fx.ops.contracts import ErrorCode, OpsError
+from agentic_fx.setup import settings_exchange as X
 from agentic_fx.setup.checks import ModelAvailability
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import supervise_requests as store
@@ -308,7 +310,7 @@ def swap_file(rig, kind):
             out.truncate(2 * 1024 * 1024)
 
 
-@pytest.mark.parametrize("kind", ["fifo", "symlink", "large"])
+@pytest.mark.parametrize("kind", ["fifo", "large"])
 def test_a_file_that_is_no_plain_file_ends_the_approval_at_once(rig, kind):
     request_id = rig.make()
     digest = rig.env.view(request_id)["digest"]
@@ -318,10 +320,23 @@ def test_a_file_that_is_no_plain_file_ends_the_approval_at_once(rig, kind):
     assert (row["state"], row["outcome"]) == ("invalidated", "file_changed")
 
 
-@pytest.mark.parametrize("kind", ["fifo", "symlink", "large"])
+@pytest.mark.parametrize("kind", ["fifo", "large"])
 def test_a_file_that_is_no_plain_file_makes_no_request(rig, kind):
     swap_file(rig, kind)
     assert refused(rig)[0] == "check_failed"
+
+
+def test_a_symlinked_file_is_only_refused_when_it_must_be_exchanged(rig):
+    swap_file(rig, "symlink")
+    probes = rig.apply.parts.probes
+    rig.apply.parts = replace(rig.apply.parts, probes=replace(
+        probes, exchange_supported=X.check_supported))
+    assert refused(rig) == ("exchange_unsupported", {})
+    rig.path.write_text(TEXT.replace("consecutive_gate_reject: 10", "consecutive_gate_reject: 8"))
+    request_id = rig.result(None)["request_id"]
+    assert rig.env.decide(request_id)["state"] == "done"
+    assert (rig.env.row(request_id)["state"], rig.started) == ("running", [request_id])
+    assert rig.path.is_symlink()
 
 
 def test_a_url_that_cannot_be_shown_cannot_be_approved(rig):

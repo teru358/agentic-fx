@@ -100,7 +100,10 @@ def _url_carries_secret(url: str) -> bool:
         parts.port  # userinfo に "/" があると port が壊れて出る
     except ValueError:
         return True
-    return "@" in parts.netloc or "?" in url or "#" in url
+    if "@" in parts.netloc or "?" in url or "#" in url:
+        return True
+    # path の全体は、普通の path でも token の判定に当たる
+    return any(_has_secret(segment) for segment in parts.path.split("/"))
 
 
 def _is_secret(path: str, value: Any) -> bool:

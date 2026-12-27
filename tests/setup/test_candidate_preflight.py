@@ -96,12 +96,20 @@ def test_run_service_stops_before_logging_and_build(tmp_path, monkeypatch, capsy
     assert "settings_invalid" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("link", [os.symlink, os.link])
+def test_a_linked_settings_file_is_checked_like_the_start_reads_it(tmp_path, link):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "real.yaml").write_text(TEXT)
+    link(tmp_path / "real.yaml", tmp_path / "config" / "settings.yaml")
+    assert run_check(tmp_path).fatal == run_check(tmp_path, settings_text=TEXT).fatal
+
+
 def test_a_settings_file_that_is_no_plain_file_is_fatal_and_does_not_block(tmp_path):
     (tmp_path / "config").mkdir()
     os.mkfifo(tmp_path / "config" / "settings.yaml")
     report = run_check(tmp_path)
     assert report.fatal == ["settings_invalid"]
-    assert "plain file" in report.messages["settings_invalid"]
+    assert "regular file" in report.messages["settings_invalid"]
 
 
 # ---- 候補の bridge への問合せ ------------------------------------------------

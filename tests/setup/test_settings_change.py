@@ -13,6 +13,8 @@ from agentic_fx.setup.settings_change import (
 )
 
 REPO = Path(__file__).resolve().parents[2]
+# 知られた接頭辞の無い token
+BARE = "f3a91c07" * 2 + "Bd42e6" * 3
 TEXT = (REPO / "tests/fixtures/settings_examples/v9.yaml").read_text()
 
 
@@ -184,6 +186,11 @@ def getattr_path(value, path):
     ("llama_swap.base_url", "http://localhost:8080/v1?key=abc"),
     ("datafeed.mt5.bridge_url", "http://localhost:8812/#abc"),
     ("datafeed.mt5.bridge_url", TOKEN),
+    ("datafeed.mt5.bridge_url", f"http://localhost:8812/{BARE}"),
+    ("datafeed.mt5.bridge_url", f"http://localhost:8812/v1/{BARE}/symbols"),
+    ("llama_swap.base_url", f"http://localhost:8080/{BARE[:8]}%{ord(BARE[8]):x}{BARE[9:]}/v1"),
+    ("llama_swap.base_url", f"http://localhost:8080/a%2F{BARE}"),
+    ("improve.research.user_agent", f"agent (+https://example.com/{BARE})"),
     ("improve.research.user_agent", "agent (+https://u:p@example.com/a)"),
     ("improve.research.user_agent", f"agent {TOKEN} (+https://example.com/a)"),
     ("runner.codex.bin", TOKEN),
@@ -192,6 +199,18 @@ def getattr_path(value, path):
 def test_secret_values_are_refused(path, value):
     old = settings()
     assert reason(old, changed(old, path, value)) == "secret"
+
+
+@pytest.mark.parametrize("url", [
+    "http://localhost:8812", "http://localhost:8812/", "http://localhost:8080/v1",
+    "http://bridge.local:8812/api/v1/history-executor/", "https://github.com/someone/agentic-fx",
+])
+def test_usual_urls_pass(url):
+    for path in URL_FIELDS - HIDDEN_FIELDS:
+        value = f"agent {url}" if path.endswith("user_agent") else url
+        assert _is_secret(path, value) is False, (path, value)
+    [change] = diff_settings(with_history_url("http://other.example"), with_history_url(url))
+    assert (change.new, change.secret) == (url, False)
 
 
 @pytest.mark.parametrize("path,value", [
@@ -253,7 +272,8 @@ def test_a_url_that_may_carry_a_key_is_reported_without_its_value():
     [moved] = diff_settings(new, with_history_url("https://[::1]/a/b"))
     assert (moved.old, moved.new) == ("http://history.example:9000", "https://[::1]/a/b")
     for url in ("http://u:hunter2@history.example", "http://history.example/?k=v",
-                "http://history.example/#v", "http://history.example/sk-ant-" + "a" * 40,
+                "http://history.example/#v", f"http://history.example/{BARE}",
+                f"http://history.example/v1/{BARE}/x", "http://history.example/sk-ant-" + "a" * 40,
                 "http:///path", "http://history.example:bad"):
         closed = with_history_url(url)
         [change] = diff_settings(closed, new)

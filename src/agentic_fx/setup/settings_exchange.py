@@ -23,6 +23,10 @@ MAX_BYTES = 1024 * 1024
 _RENAME_EXCHANGE = 2
 
 
+class SettingsUnreadable(OSError):
+    """通常の file でないか、大きすぎる。"""
+
+
 class ExchangeUnsupported(OSError):
     """この file か file system では、入れ替えられない。"""
 
@@ -64,21 +68,27 @@ def _directory(path: Path) -> Iterator[int]:
         os.close(fd)
 
 
+def _read_all(fd: int) -> tuple[bytes, os.stat_result]:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise SettingsUnreadable("not a regular file")
+    chunks, size = [], 0
+    while chunk := os.read(fd, 65536):
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > MAX_BYTES:
+            raise SettingsUnreadable("file is too large")
+    return b"".join(chunks), info
+
+
 def _read(dir_fd: int, name: str) -> tuple[bytes, os.stat_result]:
-    """通常の file だけを読む。symlink・hardlink・他人の file は、交換すると別の実体に効く。"""
+    """交換してよい file だけを読む。symlink・hardlink・他人の file は、交換すると別の実体に効く。"""
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or info.st_uid != os.geteuid() or info.st_size > MAX_BYTES):
+        data, info = _read_all(fd)
+        if info.st_nlink != 1 or info.st_uid != os.geteuid():
             raise ExchangeUnsupported("not a plain file of this user")
-        chunks, size = [], 0
-        while chunk := os.read(fd, 65536):
-            chunks.append(chunk)
-            size += len(chunk)
-            if size > MAX_BYTES:
-                raise ExchangeUnsupported("file is too large")
-        return b"".join(chunks), info
+        return data, info
     finally:
         os.close(fd)
 
@@ -117,9 +127,14 @@ def _write_new(dir_fd: int, name: str, data: bytes, like: os.stat_result) -> Non
 
 
 def read_settings(path: Path) -> bytes:
-    """入れ替えられる形の設定 file だけを読む。"""
-    with _directory(path.parent) as dir_fd:
-        return _read(dir_fd, path.name)[0]
+    """設定 file を読む。交換しないので、起動と同じく link や他人の file も読む。
+
+    FIFO で止まったり、際限なく読んだりはしない。"""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        return _read_all(fd)[0]
+    finally:
+        os.close(fd)
 
 
 def check_supported(path: Path, *,

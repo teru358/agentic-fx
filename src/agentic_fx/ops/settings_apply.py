@@ -336,6 +336,11 @@ class SettingsApply:
                 continue
             snapshot = json.loads(row["snapshot_json"])
             if self.running.sha256 == snapshot["candidate_sha256"]:
+                # 再起動はしたので、短い間の回数に数える
+                if row["stage"] == store.STAGE_DRAINING:
+                    with store.transaction(conn):
+                        store.set_stage(conn, row["id"], store.STAGE_HANDED_OFF,
+                                        after=store.STAGE_DRAINING)
                 self._awaiting_cycle.append(row["id"])
                 continue
             # 反映していないので、元の file は残す。消すのは自分が書いた候補だけ
