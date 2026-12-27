@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import httpx
@@ -102,14 +102,14 @@ def get(url: str, *, timeout: float = 5, headers: dict[str, str] | None = None) 
     return outcome[0]
 
 
-def run(argv: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
-    """出力を集める `subprocess.run`。期限が来たら、子が起こした process も終わらせる。"""
+def run(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess:
+    """入力を渡さず出力を集める。期限が来たら、子が起こした process も終わらせる。"""
     if _active.get() is None:
-        return subprocess.run(argv, timeout=timeout, **kwargs)
-    kwargs.pop("capture_output", None)
+        return subprocess.run(argv, capture_output=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          start_new_session=True, **kwargs) as proc:
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as proc:
         while True:
             remaining = min(deadline - time.monotonic(), left())
             if remaining <= 0:

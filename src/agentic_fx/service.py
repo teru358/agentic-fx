@@ -341,9 +341,7 @@ def _check_cli_version(bin_path: Path) -> None:
     import subprocess
 
     try:
-        r = time_limit.run([str(bin_path), "--version"],
-                           capture_output=True, timeout=15,
-                           stdin=subprocess.DEVNULL)
+        r = time_limit.run([str(bin_path), "--version"], timeout=15)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise PreflightFailure(
             "version_check_failed", f"runner CLI --version check failed: {e}") from e

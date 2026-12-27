@@ -72,8 +72,7 @@ def cli_version(bin_value: str, *, run: Callable[..., Any] = time_limit.run) -> 
     if path is None:
         return None
     try:
-        done = run([path, "--version"], capture_output=True, timeout=15,
-                   stdin=subprocess.DEVNULL)
+        done = run([path, "--version"], timeout=15)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
