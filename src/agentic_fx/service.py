@@ -195,7 +195,7 @@ _COLD_LOAD_TIMEOUT = 120   # smoke 本体と、smoke 前の improve `/props`
 _PROPS_TIMEOUT_HOT = 5     # smoke 直後の trade `/props`。既にロード済み
 
 
-def _fetch_model_ctx(base: str, model: str, timeout: float) -> int | None:
+def _fetch_model_ctx(base: str, model: str, timeout: float, *, get=None) -> int | None:
     """`GET /props?model=<model>` から `default_generation_settings.n_ctx`
     を取得する。**例外境界を限定する** (codex I2) — 取得・形状のいずれかの
     失敗でも None を返し、想定外例外は伝播させて init を落とす。
@@ -203,14 +203,16 @@ def _fetch_model_ctx(base: str, model: str, timeout: float) -> int | None:
     `timeout` に既定値は置かない。呼び出し側が cold / hot のどちらを踏むか
     を必ず意識させるため (既定値を置くと第 3 の呼び出し点が黙って cold に
     5 秒を割り当てて同じ欠陥が再発する)。
+
+    `get` は `httpx.get` の代わり (途中で打ち切りたい呼び出し元が渡す)。
     """
     import httpx
     try:
         api_root = base.rstrip("/")
         if api_root.endswith("/v1"):
             api_root = api_root[:-3]
-        r = httpx.get(f"{api_root}/props", params={"model": model},
-                      timeout=timeout)
+        r = (get or httpx.get)(f"{api_root}/props", params={"model": model},
+                               timeout=timeout)
         r.raise_for_status()
         n_ctx = r.json()["default_generation_settings"]["n_ctx"]
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError,

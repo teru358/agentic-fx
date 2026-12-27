@@ -65,9 +65,7 @@ def improve_trial(root: Path, settings: Settings, *, clock: Clock,
         result = verify_backend(
             root, settings, backend=backend, provider=None, clock=clock,
             isolation_options=options, stop_on_echo=backend != "local", stop_event=stop_event)
-        # 「子が残った」は同時に動いている判断の子も数える。隔離した子の回収は cgroup の側で決まる
-        passed = result.ok or (backend != "local" and result.gate == "not_reaped")
-        if passed:
+        if result.ok:
             return backend == "local" or host.mission_allowed()
         _log.warning("settings model trial failed: %s", result.detail)
         if not result.tool_not_called:

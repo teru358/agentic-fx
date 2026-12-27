@@ -19,6 +19,12 @@ CHECK_LIMIT_SEC = 600.0
 #: 期限で切ってから、確認の worker の回収が終わるまでの見込み
 CHECK_CLEANUP_SEC = 120.0
 
+# 回を始めずに job を止める理由。`market_open` 以外は、確認の不合格として数える
+STOP_BACKEND_UNAVAILABLE = "backend_unavailable"
+STOP_MODEL_CHECK_FAILED = "model_check_failed"
+STOP_SANDBOX_UNAVAILABLE = "sandbox_unavailable"
+STOP_MARKET_OPEN = "market_open"
+
 
 def opencode_endpoint_matches(settings: "Settings") -> bool:
     """設定の llama-swap が、隔離した opencode のつなぐ先と同じか。"""

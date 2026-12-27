@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.loops.improve_run_summary import SummaryMaterial
 from agentic_fx.plugin.resolve import ApprovedInventory, InventoryBuildResult
+
+if TYPE_CHECKING:
+    from agentic_fx.core.improve_run_check import RunSelection
 
 
 def _empty_inventory_result() -> InventoryBuildResult:
@@ -57,3 +60,5 @@ class ImproveRunContext:
     rpc_slot: RpcSlot = field(default_factory=RpcSlot)
     # 先に扱う利用者の課題。prepare で決め、prompt と選択後の記録が同じ集合を見る
     priority_user_ids: frozenset[int] = frozenset()
+    # この回だけの backend とモデル。None なら起動時の設定で走る
+    selection: "RunSelection | None" = None

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
 
 # mission を作れなかった回の固定語
 FAILURE_NOT_STARTED = "mission_not_started"
+#: 関所の読み書きが失敗したときの停止の理由
+STOP_GATE_ERROR = "gate_error"
 
 
 class DirectiveGate:
@@ -24,6 +27,52 @@ class DirectiveGate:
         self._directive_id = directive_id
         self._db_path = db_path
         self._clock = clock
+        self._deadline_at: datetime | None = None
+
+    def choice(self) -> "tuple[str, str] | None":
+        """指示に選んだ (backend, モデル)。設定に従う指示なら None。"""
+        conn = db_mod.connect(self._db_path)
+        try:
+            directive = store.get(conn, self._directive_id)
+            if directive is not None:
+                self._deadline_at = datetime.fromisoformat(directive["deadline_at"])
+            return store.choice(conn, self._directive_id)
+        finally:
+            conn.close()
+
+    def past_deadline(self) -> bool:
+        """`choice` で読んだ指示の期限を過ぎたか。期限は後から変わらないので DB を読まない。"""
+        return self._deadline_at is not None and self._clock.now() >= self._deadline_at
+
+    def refusal(self) -> str | None:
+        """今予約したら断られる理由。予約と同じ規則を通し、予約そのものは残さない。"""
+        conn = db_mod.connect(self._db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                reservation, reason = store.reserve(conn, self._directive_id, self._clock.now())
+                if reservation is None:
+                    # 期限などで指示を終えた場合があるので残す
+                    conn.commit()
+                return reason
+            finally:
+                if conn.in_transaction:
+                    conn.rollback()
+        finally:
+            conn.close()
+
+    def record_check_failure(self, reason: str) -> str | None:
+        """回の前の確認の不合格を数える。その間に指示が終わっていれば、数えずに理由を返す。"""
+        conn = db_mod.connect(self._db_path)
+        try:
+            with store.transaction(conn):
+                if store.record_check_failure(conn, self._directive_id, reason):
+                    return None
+                directive = store.get(conn, self._directive_id)
+                return (store.REFUSED_ENDED if directive is None
+                        else directive["end_reason"] or store.REFUSED_ENDED)
+        finally:
+            conn.close()
 
     def reserve(self) -> "tuple[store.Reservation | None, str | None]":
         conn = db_mod.connect(self._db_path)

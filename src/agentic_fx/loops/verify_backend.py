@@ -17,7 +17,7 @@ rpc_handlers=...)`) をそのまま流用する — 独自に `build_runner`/
 接続性プローブに単純化する (report-task13.md B-1 の裁定)。親ゲートは
 (a) `ready` フレームの run_context echo 一致 (b) nonce 往復 schema 一致
 (c) `backend != "local"` のとき実 CLI 子プロセスの起動観測 (d) 同じく
-run() 完了後の子孫プロセス 0 件 (pgid 回収) — の 4 点。
+run() 完了後に試験の子が残っていないこと (`_left_running`) — の 4 点。
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ from agentic_fx.tools.improve_rpc_tools import build_ledger_wrapped_rpc_handlers
 
 if TYPE_CHECKING:
     from agentic_fx.config import Settings
+    from agentic_fx.core.mission_cleanup import CleanupProtocol
     from agentic_fx.core.contracts import Clock
 
 _log = logging.getLogger("agentic_fx.loops.verify_backend")
@@ -301,6 +302,18 @@ def _descendant_pids(pid: int) -> set[int]:
                 result.add(c)
                 frontier.append(c)
     return result
+
+
+def _left_running(cleanup: "CleanupProtocol | None", events_before: int) -> list[object]:
+    """run() の後に残っている、試験の子。
+
+    隔離した試験は、自分の worker の回収の記録で決める (daemon の子には、同時に動いている
+    取引判断の worker も居る)。CLI の側は mission cgroup の後始末が受け持ち、失敗すれば
+    host の gate が閉じるので、呼び出し元がそれを見る。隔離しない確認は自分の子孫を数える。"""
+    if cleanup is None:
+        return sorted(_descendant_pids(os.getpid()))
+    reaped = any(event["event"] == "reaped" for event in cleanup.events[events_before:])
+    return [] if reaped else ["worker"]
 
 
 class _DescendantWatcher:
@@ -638,6 +651,8 @@ def verify_backend(
         else:
             raise ValueError("isolation_options must be admission options or "
                              "OPERATOR_SHELL_NO_ISOLATION")
+        cleanup = isolation_options.get("cleanup_protocol")
+        events_before = 0 if cleanup is None else len(cleanup.events)
         rag = Rag(scratch_root / "rag")
         stop = threading.Event()
         watch = _EchoWatch(nonce, stop, backend) if stop_on_echo else None
@@ -689,7 +704,7 @@ def verify_backend(
             if grace_thread is not None:
                 # _grace_loop は grace_done.wait(0.2) で必ず抜けるので、join は有限時間で終わる
                 grace_thread.join()
-        after_descendants = _descendant_pids(os.getpid())
+        left_running = _left_running(cleanup, events_before)
 
         if not ready_frames:
             return _failure_result(
@@ -701,7 +716,7 @@ def verify_backend(
         echoed = watch is not None and watch.ok
         if watch is not None and not watch.ok:
             cli_child_seen = backend == "local" or watcher.saw_any_descendant()
-            reaped = backend == "local" or not after_descendants
+            reaped = backend == "local" or not left_running
             # 自己試験は echo と MCP の両方が揃って初めて成功 (CLI の最終出力だけでは足りない)
             return _failure_result(
                 backend=backend, provider=effective_provider, gate="incomplete",
@@ -727,13 +742,13 @@ def verify_backend(
                 status=result.status, reason=result.reason,
                 operator_detail=("no CLI child process was observed during the run "
                                  "(cli_started gate)"))
-        if backend != "local" and after_descendants:
+        if backend != "local" and left_running:
             return _failure_result(
                 backend=backend, provider=effective_provider, gate="not_reaped",
-                status=result.status, reason=result.reason, unreaped=len(after_descendants),
+                status=result.status, reason=result.reason, unreaped=len(left_running),
                 operator_detail=("CLI child process(es) were not reaped after the "
                                  "mission completed (pgid recovery gate): "
-                                 f"{sorted(after_descendants)}"))
+                                 f"{left_running}"))
 
         model = scoped_settings.runner.improve.model
         fingerprint = hashlib.sha256(

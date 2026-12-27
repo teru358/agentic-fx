@@ -121,7 +121,7 @@ def test_unregistered_fingerprint_runs_the_canary_first(isolated):
 
 @pytest.mark.parametrize("results, allowed, passed, calls", [
     ([result(gate="incomplete")], True, False, 1),
-    ([result(gate="not_reaped")], True, True, 1),
+    ([result(gate="not_reaped")], True, False, 1),
     ([result(gate="not_reaped")], False, False, 1),
     ([result(ok=True)], False, False, 1),
     ([result(gate="incomplete", tool_not_called=True), result(ok=True)], True, True, 2),
