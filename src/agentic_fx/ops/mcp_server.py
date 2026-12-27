@@ -26,6 +26,7 @@ import jsonschema
 
 from agentic_fx.loops import approval_facts
 from agentic_fx.plugin import loader
+from agentic_fx.setup.settings_change import MCP_FIELDS
 from agentic_fx.tools.mcp_shim import _SUPPORTED_PROTOCOL_VERSIONS, McpShimDispatcher
 from agentic_fx.tools.registry import ToolDef, ToolRegistry
 
@@ -156,9 +157,10 @@ _REQUEST_KINDS = {
     "policy_remove": ("policy_id",),
     "news_source_set": ("source_id", "enabled"),
     "news_source_add": ("name", "url"),
+    "settings_apply": (),
 }
 # 省ける引数と、省いたときの値
-_REQUEST_DEFAULTS = {"news_source_add": {"fetcher": "feed"}}
+_REQUEST_DEFAULTS = {"news_source_add": {"fetcher": "feed"}, "settings_apply": {"changes": None}}
 # 取得の確認の job を待つ長さと間隔
 NEWS_WAIT_SECONDS = 25.0
 NEWS_POLL_SECONDS = 0.25
@@ -176,9 +178,10 @@ _REQUEST_SCHEMA = {
         "name": {"type": "string"}, "text": {"type": "string"}, "reason": {"type": "string"},
         "policy_id": _POSITIVE, "source_id": _POSITIVE, "enabled": {"type": "boolean"},
         "url": {"type": "string"}, "fetcher": {"type": "string", "enum": ["feed", "web"]},
+        "changes": {"type": ["object", "null"]},
         "backlog_id": _POSITIVE, "id": _REQUEST_ID}}
 _REQUEST_KEYS = ("kind", "state", "origin", "created_at", "expires_at", "decided_at",
-                 "decided_via", "finished_at", "outcome", "target")
+                 "decided_via", "finished_at", "outcome", "target", "stage")
 _REQUEST_NOT_APPLIED = {
     "already_waiting": ("同じ対象の依頼がすでに待っています。新しくは作っていません",
                         "request の id を利用者に伝えてください"),
@@ -193,6 +196,55 @@ _REQUEST_NOT_APPLIED = {
     "daily_limit": ("24 時間の件数の上限です", "時間を置く必要があることを利用者に伝えてください"),
     "invalid_state": ("今の状態ではできません", "対象の状態を確かめて利用者に伝えてください"),
     "busy": ("別の再評価が走っています", "終わってから呼び直してください"),
+    "not_allowed": (
+        "MCP からは変えられない項目があるので、依頼を作っていません",
+        "detail.paths の項目は config/settings.yaml を利用者に直接直してもらい、"
+        "changes なしで頼んでください。changes で変えられる項目は detail.allowed です"),
+    "account_currency": (
+        "口座の通貨はこの方法では変えられません",
+        "利用者に伝え、config/settings.yaml の account_currency を元の値に戻してもらってください"),
+    "starting_balance": (
+        "開始残高はこの方法では変えられません",
+        "利用者に伝え、config/settings.yaml の paper.starting_balance を元の値に戻してもらってください"),
+    "open_pair_missing": (
+        "終わっていない注文がある通貨は pairs から外せません",
+        "その通貨の注文が終わってから頼み直してください。今ほかの変更を反映するなら、"
+        "利用者に pairs へ戻してもらってください"),
+    "secret": (
+        "鍵の形をした値があるので、依頼を作っていません",
+        "値は会話に貼らず、鍵は .env に置いて設定から除くよう利用者に伝えてから頼み直してください"),
+    "no_changes": (
+        "稼働中の設定との違いがありません",
+        "afx_config で今の値を利用者に伝えてください。file を直した場合は保存されたか確かめてもらってください"),
+    "edit_refused": (
+        "changes では設定 file を書き換えられません (理由の語は detail.code)",
+        "config/settings.yaml を利用者に直接直してもらい、changes なしで頼んでください"),
+    "check_failed": (
+        "この内容では起動の検査に通らないので、依頼を作っていません",
+        "detail.findings の指摘を利用者に伝え、直してから頼み直してください"),
+    "model_not_found": (
+        "指定のモデルは使えるモデルの一覧にありません",
+        "detail.models を利用者に示して選び直してもらってください "
+        "(detail.truncated が true なら一覧は途中まで)"),
+    "external_model": (
+        "opencode の外部モデル (opencode/…) は内容が外へ送られるので受けません",
+        "afx_config の settings.models にあるモデルを利用者に選んでもらってください"),
+    "not_under_systemd": (
+        "afx が afx.service として動いていないので、ここからは反映できません",
+        "利用者に設定 file を直して afx を起動し直してもらってください"),
+    "unit_not_restarting": (
+        "afx.service が反映の後に起こし直される設定になっていません",
+        "利用者に unit の Restart・RestartPreventExitStatus・SuccessExitStatus を直してもらい、"
+        "systemctl --user daemon-reload の後に頼み直してください"),
+    "too_many_applies": (
+        "設定の反映は 30 分に 3 回までです",
+        "時間を置いてから頼み直す必要があることを利用者に伝えてください"),
+    "diff_too_large": (
+        "差分が大きすぎて、確認画面に全部を出せません",
+        "changes の項目を分けて頼んでください。file の直接編集は、一部ずつ直して反映してもらってください"),
+    "exchange_unsupported": (
+        "この file system では changes で設定 file を入れ替えられません",
+        "config/settings.yaml を利用者に直接直してもらい、changes なしで頼んでください"),
 }
 _REQUEST_CREATED = ("依頼を作りました。まだ何も変わっていません。決めるのは利用者です。"
                     "続けて afx_confirm に id を渡し、利用者に選んでもらってください")
@@ -378,6 +430,78 @@ def improve_view(state: object) -> tuple[dict, dict]:
     return out, untrusted
 
 
+# ------------------------------------------------------------ settings
+
+_STAGE_WORDS = {"draining": "改善と取引判断が終わるのを待っている",
+                "handed_off": "設定を確定し、再起動に入った"}
+
+
+def _setting_name(value: object) -> object:
+    """項目名・backend・モデル名などは名前の形ならそのまま出す。違えば伏せ字に通す。"""
+    if isinstance(value, list):
+        return [_setting_name(v) for v in value]
+    if not isinstance(value, str) or mcp_requests.is_settings_name(value):
+        return value
+    return redactor.redact_strict(value)
+
+
+def _fixed_text(value: object) -> object:
+    """候補の値を含まない固定の文と項目名。知られた形の鍵だけを伏せる。"""
+    if isinstance(value, dict):
+        return {_fixed_text(k): _fixed_text(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_fixed_text(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    return redactor.REDACTED if mcp_requests.has_key(value) else approval_facts.display_text(value, 500)
+
+
+def settings_view(settings: object) -> object:
+    """``afx_config`` の ``settings``。全部の文字列を名前として扱う。"""
+    if not isinstance(settings, dict):
+        return clean(settings, "settings")
+    out = clean(settings)
+    values, models = settings.get("values"), settings.get("models")
+    if isinstance(values, dict):
+        out["values"] = {_setting_name(k): _setting_name(v) for k, v in values.items()}
+    if isinstance(models, dict):
+        out["models"] = {
+            backend: ({**clean(row), "models": _setting_name(row["models"])}
+                      if isinstance(row, dict) and isinstance(row.get("models"), list)
+                      else clean(row))
+            for backend, row in models.items()}
+    return out
+
+
+def health_view(data: dict) -> dict:
+    out = clean(data)
+    faults = data.get("current_faults")
+    if isinstance(faults, list):
+        for shown, fault in zip(out["current_faults"], faults):
+            if isinstance(fault, dict) and fault.get("code") == "model_unavailable":
+                for key in ("role", "backend", "model"):
+                    if key in fault:
+                        shown[key] = _setting_name(fault[key])
+    return out
+
+
+def _settings_row(row: dict) -> dict:
+    """一覧の設定の反映の行に足す欄。"""
+    target, stage, outcome = row.get("target"), row.get("stage"), row.get("outcome")
+    out: dict = {}
+    if isinstance(target, dict):
+        out["target"] = {key: _setting_name(value) for key, value in target.items()}
+    if row.get("state") == "running" and stage in _STAGE_WORDS:
+        out["stage_message"] = _STAGE_WORDS[stage]
+    if outcome is not None:
+        out["outcome_message"] = mcp_requests.outcome_text(
+            row.get("state"), {"outcome": outcome, "status": row.get("state")})
+    detail = row.get("detail")
+    if isinstance(detail, dict) and detail.get("kept_file") is not None:
+        out["kept_file"] = _setting_name(detail["kept_file"])
+    return out
+
+
 # ------------------------------------------------------------ size
 
 def _size(payload: dict) -> int:
@@ -421,7 +545,9 @@ def fit(payload: dict, lists: tuple[str, ...], narrow: str,
     found = {path: items for path in lists
              if (items := _container(payload, path)) is not None}
     totals = payload.get("total_items") or {path: len(items) for path, items in found.items()}
-    payload.update(truncated=True, narrow_by=narrow, total_items=totals)
+    # 後で足すと上限を超えて欄ごと落ちるので、表示数の欄は省く前から数に入れる
+    payload.update(truncated=True, narrow_by=narrow, total_items=totals,
+                   shown_items={path: len(items) for path, items in found.items()})
     while _size(payload) > MAX_RESPONSE_BYTES and any(found.values()):
         max(found.values(), key=lambda items: len(json.dumps(items, ensure_ascii=False))).pop()
     payload["shown_items"] = {path: len(items) for path, items in found.items()}
@@ -596,6 +722,8 @@ def request_view(row: object) -> tuple[dict, dict | None]:
     number = mcp_requests.label(row["id"])
     out = {"id": number,
            **{key: clean(row.get(key), key) for key in _REQUEST_KEYS}}
+    if row.get("kind") == "settings_apply":
+        out |= _settings_row(row)
     reason = row.get("reason_text")
     written = None if reason is None else {
         "id": number, "reason": clean(reason, "reason_text", trusted=False)}
@@ -734,6 +862,11 @@ def _request_result(action: str, data: dict) -> dict:
             happened, next_step = _REQUEST_NOT_APPLIED.get(
                 reason if isinstance(reason, str) else "", _NOT_APPLIED_OTHER)
             out |= {"reason": clean(reason), "message": happened, "next": next_step}
+            if isinstance(data.get("detail"), dict):
+                out["detail"] = _fixed_text(data["detail"])
+                for key in ("model", "models"):
+                    if key in data["detail"]:
+                        out["detail"][key] = _setting_name(data["detail"][key])
         elif action == "create":
             out["message"] = _REQUEST_CREATED
         if data.get("request") is not None:
@@ -742,7 +875,7 @@ def _request_result(action: str, data: dict) -> dict:
             out["ref"] = clean(data["ref"])
     if written is not None:
         out["untrusted_text"] = {"reasons": [written]}
-    return out
+    return fit(out, ("detail.models", "detail.paths"), "一覧は途中までです")
 
 
 class _Registry(ToolRegistry):
@@ -761,7 +894,7 @@ def _now() -> str:
 
 def build_registry(reader: Reader) -> ToolRegistry:
     def health(hours: int = 24) -> dict:
-        data = clean(_supervise(reader, "/v1/supervise/health", {"hours": hours}))
+        data = health_view(_supervise(reader, "/v1/supervise/health", {"hours": hours}))
         return fit(data, ("anomalies.items", "current_faults", "recent_decisions.items"),
                    "afx_health の hours を小さくしてください")
 
@@ -881,14 +1014,27 @@ def build_registry(reader: Reader) -> ToolRegistry:
             if key in ("policies", "backlog") and isinstance(value, list):
                 written[key] = clean(value, key, trusted=False)
                 totals[f"untrusted_text.{key}"] = data.get(f"{key}_total")
+            elif key == "settings":
+                out[key] = settings_view(value)
             elif not key.endswith("_total"):
                 out[key] = clean(value, key)
         if written:
             out["untrusted_text"] = written
         if "news_sources" in out:
             totals["news_sources"] = data.get("news_sources_total")
-        return fit(out, ("untrusted_text.backlog", "untrusted_text.policies", "news_sources"),
-                   "全部は利用者の端末の `afx ctl` と `afx news list` で確かめてください", totals)
+        settings = out.get("settings")
+        backends = settings.get("models") if isinstance(settings, dict) else None
+        model_lists = {f"settings.models.{name}.models": len(row["models"])
+                       for name, row in (backends or {}).items()
+                       if isinstance(row, dict) and isinstance(row.get("models"), list)}
+        out = fit(out, ("untrusted_text.backlog", "untrusted_text.policies", "news_sources",
+                        *model_lists),
+                  "全部は利用者の端末の `afx ctl` と `afx news list` で確かめてください", totals)
+        for path, total in model_lists.items():
+            shown = _container(out, path)
+            if shown is not None and len(shown) < total:
+                out["settings"]["models"][path.split(".")[2]]["truncated"] = True
+        return out
 
     def guarded(func):
         def call(**arguments):
@@ -907,7 +1053,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
     registry = _Registry()
     registry.register_all([
         ToolDef("afx_health",
-                "afx の稼働・データ・口座記録・直近の取引判断・今の障害・時間内の異常の集計・直近の決定",
+                "afx の稼働・データ・口座記録・直近の取引判断・今の障害・時間内の異常の集計・直近の決定。"
+                "障害の settings_not_applied は設定 file が未反映、model_unavailable は選んだモデルが使えない",
                 schema(hours={"type": "integer", "minimum": 1, "maximum": 168}), guarded(health)),
         ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP、保護の進み具合、元の戦略",
                 schema(pair={"type": "string", "maxLength": 16}), guarded(positions)),
@@ -931,7 +1078,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "seq は直前に見た値を添える。結果が不明なら送り直さず afx_improve で確かめる",
                 _IMPROVE_RUN_SCHEMA, improve_run),
         ToolDef("afx_config",
-                "取引方針・ニュース源 (URL は出ない)・改善の課題の今の内容。依頼の対象を選ぶために読む",
+                "取引方針・ニュース源 (URL は出ない)・改善の課題の今の内容と、settings (file が反映済みか、"
+                "変えてよい項目の稼働中の値、backend ごとのモデル一覧)。依頼の対象を選ぶために読む",
                 schema(), guarded(config)),
         ToolDef(REQUEST_TOOL,
                 "利用者の確認を待つ依頼の一覧 (list)・作成 (create)・取下げ (withdraw) と、"
@@ -940,8 +1088,13 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "news_source_add (name, url, fetcher。fetcher は feed か web で既定は feed。"
                 "afx が 1 回取得して確かめてから作る。鍵を含む URL は受けない)、"
                 "登録済みの源の切替は news_source_set (source_id, enabled)、ほかに "
-                "strategy_stop (name)・policy_add (text)・policy_remove (policy_id)。どれにも reason が要る。依頼を作っても何も変わらず、"
-                "決めるのは利用者 (afx_confirm。ニュース源の追加のほかは Discord でも)。"
+                "strategy_stop (name)・policy_add (text)・policy_remove (policy_id)。"
+                "設定の反映は settings_apply (changes は項目と値の object。省略か null で、"
+                "直接編集した file をそのまま反映する)。changes で変えられる項目は "
+                + "・".join(sorted(MCP_FIELDS))
+                + "。risk と pairs は file を直接直してから changes なしで頼む。"
+                "どれにも reason が要る。依頼を作っても何も変わらず、決めるのは利用者 "
+                "(afx_confirm。ニュース源の追加と設定の反映のほかは Discord でも)。"
                 "作れたら続けて afx_confirm を呼ぶ。結果が不明なら送り直さず list で確かめる "
                 "(取得の確認は checks)",
                 _REQUEST_SCHEMA, request),

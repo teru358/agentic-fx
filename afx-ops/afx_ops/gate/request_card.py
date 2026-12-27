@@ -29,7 +29,18 @@ _OUTCOMES = {"applied": "変更しました",
              "needs_retry": "取引は止まりましたが、配備の後始末が残っています",
              "foreign": "配備の置き場が想定と違います", "incomplete": "停止の操作が完了していません",
              "no_record": "停止の操作の記録がありません", "withdrawn": "依頼した側が取り下げました",
-             "error": "実行中に失敗しました", "expired": "返事が無いまま期限を過ぎました"}
+             "error": "実行中に失敗しました", "expired": "返事が無いまま期限を過ぎました",
+             "applied_protected": "設定を反映し、保護を確かめました",
+             "applied_unverified": "設定を反映しましたが、保護は確認できていません",
+             "file_changed": "設定 file が変わったので反映していません",
+             "improve_wait_timeout": "改善が時間内に終わらず、反映していません",
+             "trade_wait_timeout": "取引判断が時間内に終わらず、反映していません",
+             "model_check_failed": "モデルの動作確認に通らず、反映していません",
+             "exchange_failed": "設定 file を入れ替えられず、反映していません",
+             "unit_not_restarting": "unit の再起動の設定が足りず、反映していません",
+             "stopped_before_apply": "反映の前に afx が止まりました",
+             "internal_error": "内部の失敗で反映できませんでした",
+             "outcome_unknown": "反映できたか確かめられません"}
 _EFFECTS = {
     "stops_new_signals": "新しい signal を作りません",
     "discards_pending_signals": "待ちの signal は捨てます",
@@ -50,6 +61,8 @@ _POLICY_KINDS = frozenset({"policy_add", "policy_remove"})
 WRITTEN_MARK = "> 【書いた文】"
 _WRITTEN_LINE_CHARS = 80
 UNREADABLE_NOTE = "読めない項目があるため、承認のボタンを出していません。MCP の確認画面で確かめてください"
+SETTINGS_NOTE = ("設定の差分と影響はここに全部出せません。承認はハーネスの確認画面 (afx_confirm) で"
+                 "確かめてください")
 LONG_NOTE = "長くて全部を見せられないため、承認のボタンを外しています。MCP の確認画面で確かめてください"
 _CONTINUED = "…(続きがあります)"
 
@@ -102,6 +115,12 @@ def _target(data: dict) -> _Lines:
     kind, target = data.get("kind"), data.get("target")
     before, after = data.get("before"), data.get("after")
     bad = _Lines(["対象: 読めません"], False)
+    if kind == "settings_apply":
+        paths = target.get("paths") if type(target) is dict else None
+        if type(paths) is not list or not all(type(path) is str for path in paths):
+            return bad
+        names = "、".join(paths)
+        return _Lines([f"対象: 設定 {render.cut_escaped(names, 300)}"], True)
     if type(target) is not dict or type(before) is not dict or type(after) is not dict:
         return bad
     if kind == "news_source_add":
@@ -238,6 +257,8 @@ def request_card(key: int, data: object) -> RequestCard:
             + (f" (作成: {_ORIGINS[origin]})" if type(origin) is str and origin in _ORIGINS else "")]
     if data.get("state") != "waiting":
         head.append(f"状態: {state_word(data.get('state'))}")
+    if data.get("kind") == "settings_apply":
+        return _settings_card(data, head, choices)
     target = _target(data)
     checked = _checked(data)
     effects = _fixed("影響", data.get("effects"))
@@ -274,6 +295,17 @@ def request_card(key: int, data: object) -> RequestCard:
             room -= len(line) + 1
         body = "\n".join([*top, LONG_NOTE, *shown, _CONTINUED, *tail])[:render.BODY_CHARS]
     return RequestCard(body, approve, "reject" in choices)
+
+
+def _settings_card(data: dict, head: list[str], choices: list) -> RequestCard:
+    """差分の値と影響はここに出し切れないので、承認のボタンは出さない。"""
+    expires = render._moment(data.get("expires_at"), zone_of(data))
+    tail = [f"期限: {expires}" if expires is not None else "期限: 不明"]
+    top = [*head, *_target(data).lines, SETTINGS_NOTE]
+    body = "\n".join([*top, *_written(data).lines, *tail])
+    if len(body) > render.BODY_CHARS:
+        body = "\n".join([*top, _CONTINUED, *tail])[:render.BODY_CHARS]
+    return RequestCard(body, False, "reject" in choices)
 
 
 def request_terminal(key: int, data: object) -> str | None:
