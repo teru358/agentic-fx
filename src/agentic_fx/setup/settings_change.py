@@ -127,6 +127,10 @@ def _is_secret(path: str, value: Any) -> bool:
     return _has_secret(value)
 
 
+def model_carries_secret(model: str) -> bool:
+    return _is_secret("runner.improve.model", model)
+
+
 def _change(parts: tuple[str, ...], old: Any, new: Any, *, secret_key: bool = False) -> Change:
     path = ".".join(parts)
     return Change(path, old, new, financial=parts[0] in _FINANCIAL_SECTIONS,

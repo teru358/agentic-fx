@@ -86,6 +86,13 @@ class SettingsView:
         if thread is not None:
             thread.join(max(0.0, min(wait_sec, CONFIG_WAIT_SEC)))
 
+    def model_availability(self, backend: str, model: str) -> checks.ModelAvailability:
+        """`afx_config` と同じ一覧で、モデルが使えるかを見る。"""
+        self.refresh()
+        with self._lock:
+            listing = self._listings.get(_CATALOGUE.get(backend))
+        return checks.model_availability(backend, model, listing=listing)
+
     def config(self) -> dict:
         with self._lock:
             listings = dict(self._listings)

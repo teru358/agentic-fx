@@ -568,14 +568,18 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
         directive = {
             **{key: latest[key] for key in (
                 "id", "state", "end_reason", "objective", "created_at", "deadline_at",
-                "ended_at", "max_runs")},
+                "ended_at", "max_runs", "backend", "model", "check_failures", "check_failure")},
             "used_runs": len(rows), "remaining_runs": latest["max_runs"] - len(rows),
             "consecutive_failures": improve_directives.consecutive_failures(conn, latest["id"])}
     runs = []
     for row in rows:
         check()
+        mission = conn.execute("SELECT runner, model FROM missions WHERE id=?",
+                               (row["mission_id"],)).fetchone()
         runs.append({**{key: row[key] for key in (
             "no", "state", "mission_id", "started_at", "finished_at", "failure")},
+            "backend": mission["runner"] if mission else None,
+            "model": mission["model"] if mission else None,
             **_run_outcome(conn, row["mission_id"])})
     return {"seq": improve_directives.seq(conn), "directive": directive, "runs": runs,
             "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}

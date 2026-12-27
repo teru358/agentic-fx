@@ -79,7 +79,7 @@ IMPROVE_PATH = "/v1/supervise/improve"
 IMPROVE_RUN_TOOL = "afx_improve_run"
 # action ごとの引数: (必須, 任意)。action と seq はどれにも要る
 _IMPROVE_ARGUMENTS = {
-    "start": (("objective", "deadline_at", "max_runs", "runs"), ()),
+    "start": (("objective", "deadline_at", "max_runs", "runs"), ("backend", "model")),
     "continue": (("runs",), ("note",)),
     "cancel": ((), ()),
 }
@@ -90,22 +90,45 @@ _IMPROVE_RUN_SCHEMA = {
         "action": {"type": "string", "enum": list(_IMPROVE_ARGUMENTS)},
         "seq": {"type": "integer", "minimum": 0, "maximum": 2 ** 63 - 1},
         "objective": {"type": "string"}, "deadline_at": {"type": "string"},
-        "max_runs": _RUNS, "runs": _RUNS, "note": {"type": "string"}}}
+        "max_runs": _RUNS, "runs": _RUNS, "note": {"type": "string"},
+        "backend": {"type": "string", "enum": ["codex", "claude", "opencode"]},
+        "model": {"type": "string"}}}
 # 指示の状態のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける
 _IMPROVE_KEYS = frozenset({
     "fetched_at", "seq", "directive", "running", "requested_runs", "last_stop_reason", "manual_runs_24h",
     "manual_runs_24h_limit", "runs", "value", "reason"})
 _DIRECTIVE_KEYS = frozenset({
     "id", "state", "end_reason", "created_at", "deadline_at", "ended_at", "max_runs",
-    "used_runs", "remaining_runs", "consecutive_failures", "value", "reason"})
+    "used_runs", "remaining_runs", "consecutive_failures", "backend", "model",
+    "check_failures", "check_failure", "value", "reason"})
 _RUN_KEYS = frozenset({
-    "no", "state", "mission_id", "started_at", "finished_at", "failure", "candidates"})
+    "no", "state", "mission_id", "started_at", "finished_at", "failure", "candidates",
+    "backend", "model"})
 _CANDIDATE_KEYS = frozenset({"name", "kind", "stage", "passed"})
 _UNKNOWN_KEYS = frozenset({"value", "reason"})
 _OLDER_RUNS_OMITTED = "新しい回から順に載せています。古い回は省きました"
 
 # 何もしなかったと daemon が返したときの固定語: (何が起きているか, 次にすること)
 _NOT_APPLIED = {
+    "external_model": (
+        "opencode の外部のモデルは選べません (内容が外へ送られるため)",
+        "afx_config の一覧にあるローカルのモデルを選んでください"),
+    "opencode_unverified": (
+        "opencode の動作がまだ確かめられていません (improve.llama_swap_verified が false)",
+        "端末での確認と設定を利用者に依頼するか、別の backend を選んでもらってください"),
+    "opencode_endpoint": (
+        "設定の llama_swap.base_url が、隔離した opencode のつなぐ先 (127.0.0.1:8080) と違います",
+        "設定を利用者に確認するか、別の backend を選んでもらってください"),
+    "market_open": (
+        "取引判断もローカルのモデルを使うので、opencode の改善は閉場中しか始めません。"
+        "次に市場が開くまでに終えられないので、始めていません",
+        "閉場した後に始め直すか、別の backend を選ぶかを利用者に聞いてください"),
+    "model_not_found": (
+        "そのモデルは一覧にありません",
+        "afx_config の一覧で名前を確かめ、利用者に選び直してもらってください"),
+    "check_limit": (
+        "選んだモデルの確認に 3 回落ちたので、この指示は続けられません",
+        "check_failure の理由を利用者に伝え、action=cancel で中止して選び直すかを聞いてください"),
     "seq_mismatch": (
         "見た後に指示か回の状態が変わりました。何もしていません",
         "この state を読み、前に送った開始や続きが反映されていないかを確かめてください。"
@@ -137,8 +160,8 @@ _WRITE_FAILURES = {
                    "afx の更新と再起動を利用者に依頼してください"),
     "invalid_argument": (
         "引数が受け付けられません",
-        "形と範囲を直してください。start は objective・deadline_at・max_runs・runs、"
-        "continue は runs (note は任意)、cancel は seq だけです。"
+        "形と範囲を直してください。start は objective・deadline_at・max_runs・runs "
+        "(backend と model は両方を渡すか、両方省く)、continue は runs (note は任意)、cancel は seq だけです。"
         "目的と補足に鍵・URL・path・長い番号に見える部分があると断られます。普通の文でも "
         "`+/-` や `5%/PF` の `/` は path に見えるので、言い換えてください"),
 }
@@ -378,7 +401,8 @@ def improve_view(state: object) -> tuple[dict, dict]:
         kept = {}
         for key, value in row.items():
             if key in trusted:
-                kept[key] = clean(value, key)
+                kept[key] = (_setting_name(value) if key in ("backend", "model")
+                             else clean(value, key))
             else:
                 extra[redactor.redact_strict(prefix + key)] = clean(value, key, trusted=False)
         return kept
@@ -1126,6 +1150,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
         ToolDef(IMPROVE_RUN_TOOL,
                 "改善の監理の開始 (start)・続き (continue)・中止 (cancel)。"
                 "開始は利用者が範囲 (目的・期限・回数) を決めたときだけ呼ぶ。"
+                "backend (codex・claude・opencode) と model は、利用者が選んだときだけ両方渡す。"
+                "省けば設定の値で走る。選んだ値は指示に固定され、設定と週次の改善は変わらない。"
                 "目的は 1,000 字まで、期限は 7 日以内で offset 付きの ISO 8601、"
                 "max_runs (指示の回数) と runs (今走らせる回数) は 1〜24。"
                 "有効な指示は 1 件で、目的・期限・回数は後から変えられない。"

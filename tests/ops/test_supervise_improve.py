@@ -477,3 +477,97 @@ def test_an_unreadable_database_is_reported_as_unknown(env, monkeypatch):
     env.service._db_path = None
     state = env.service._improve_directive_view(env.service._deadline(None))
     assert state["value"] == "不明" and state["fetched_at"]
+
+
+def _listing_view(listings=None):
+    """一覧の取得だけを止めた、本物の設定の view。"""
+    from agentic_fx.ops.settings_view import SettingsView
+
+    view = SettingsView.__new__(SettingsView)
+    view._lock, view._listings = threading.Lock(), listings or {}
+    view.refresh = lambda wait_sec=0: None
+    return view
+
+
+def test_choice_request_validation(env):
+    for fields in ({"backend": "codex"}, {"model": "sample"},
+                   {"backend": "local", "model": "sample"},
+                   {"backend": "codex", "model": "bad model"},
+                   {"backend": "codex", "model": "sk-" + "a" * 40}):
+        with pytest.raises(OpsError) as err:
+            env.start(**fields)
+        assert err.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+def test_choice_requires_settings_view(env):
+    with pytest.raises(OpsError) as err:
+        env.start(backend="codex", model="sample/model:v1")
+    assert err.value.code is ErrorCode.INVALID_STATE
+
+
+def test_choice_checks_order_and_seq(env, monkeypatch):
+    from types import SimpleNamespace
+    from agentic_fx.ops import service as module
+    from agentic_fx.setup import checks
+
+    view = _listing_view()
+    env.service._settings_view = view
+    env.service._settings = SimpleNamespace(improve=SimpleNamespace(llama_swap_verified=False))
+    monkeypatch.setattr(module.improve_choice, "opencode_endpoint_matches", lambda _: False)
+    monkeypatch.setattr(module.improve_choice, "market_allows", lambda *a, **k: False)
+    assert env.start(backend="opencode", model="opencode/example")["reason"] == "external_model"
+    assert env.start(backend="opencode", model="example")["reason"] == "opencode_unverified"
+    env.service._settings.improve.llama_swap_verified = True
+    assert env.start(backend="opencode", model="example")["reason"] == "opencode_endpoint"
+    monkeypatch.setattr(module.improve_choice, "opencode_endpoint_matches", lambda _: True)
+    assert env.start(backend="opencode", model="example")["reason"] == "market_open"
+    monkeypatch.setattr(module.improve_choice, "market_allows", lambda *a, **k: True)
+    env.service._settings_view = _listing_view({"llama_swap": checks.CheckResult(
+        "llama_swap", "ok", None, NOW, {"models": ["other"]})})
+    assert env.start(backend="opencode", model="example")["reason"] == "model_not_found"
+    assert env.start(backend="opencode", model="example", seq=99)["reason"] == "seq_mismatch"
+    assert env.read()["directive"] is None
+
+
+def test_choice_unknown_listing_and_claude_are_accepted(env, monkeypatch):
+    from types import SimpleNamespace
+    view = _listing_view()
+    env.service._settings_view = view
+    env.service._settings = SimpleNamespace()
+    assert env.start(backend="claude", model="vendor/model:v1")["applied"]
+    env.settle()
+    assert env.read()["directive"]["model"] == "vendor/model:v1"
+
+
+def test_continue_check_limit(env):
+    env.start(max_runs=3)
+    env.settle()
+    with sqlite3.connect(env.ops.db_path) as conn:
+        conn.execute("UPDATE improve_directives SET check_failures=3")
+    assert env.post({"action": "continue", "seq": env.read()["seq"], "runs": 1})["reason"] == "check_limit"
+
+
+@pytest.mark.parametrize("listing", ["missing", "truncated"])
+def test_choice_incomplete_listing_passes(env, listing):
+    from types import SimpleNamespace
+    from agentic_fx.setup.checks import CheckResult
+    rows = {} if listing == "missing" else {"codex": CheckResult(
+        "codex_models", "ok", None, NOW, {"models": [], "truncated": True})}
+    env.service._settings_view = _listing_view(rows)
+    env.service._settings = SimpleNamespace()
+    assert env.start(backend="codex", model="vendor/model:v1")["applied"]
+    env.settle()
+
+
+def test_choice_is_in_audit_digest(env):
+    from types import SimpleNamespace
+    from agentic_fx.ops.audit import _digest
+    env.service._settings_view = _listing_view()
+    env.service._settings = SimpleNamespace()
+    body = {"action": "start", "seq": 0, "objective": "指標の改善",
+            "deadline_at": (env.ops.wall() + timedelta(days=1)).isoformat(),
+            "max_runs": 2, "runs": 1, "backend": "claude", "model": "vendor/model:v1"}
+    assert env.post(body)["applied"]
+    env.settle()
+    row = env.ops.conn.execute("SELECT body_sha256 FROM ops_requests WHERE phase='accepted' ORDER BY id DESC LIMIT 1").fetchone()
+    assert row["body_sha256"] == _digest(body)

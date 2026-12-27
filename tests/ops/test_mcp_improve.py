@@ -321,3 +321,11 @@ def test_an_unreadable_list_of_runs_stays_unknown(tmp_path, daemon):
     daemon(_state(runs={"value": "不明", "reason": "database_unreadable"}))
     out = _call(tmp_path, "afx_improve")
     assert out["runs"] == {"value": "不明", "reason": "database_unreadable"}
+
+
+def test_improve_model_names_are_preserved():
+    from agentic_fx.ops import mcp_server
+    state, untrusted = mcp_server.improve_view({"directive": {"backend": "codex", "model": "vendor/model:v1", "check_failures": 1, "check_failure": "model_check_failed"}, "runs": [{"no": 1, "backend": "codex", "model": "vendor/model:v1"}]})
+    assert state["directive"]["model"] == "vendor/model:v1"
+    assert state["runs"][0]["model"] == "vendor/model:v1"
+    assert not untrusted
