@@ -1324,6 +1324,11 @@ class Scheduler:
         except Exception as e:  # noqa: BLE001
             _log.warning("%s notification failed: %s", event, safe_error_text(e))
 
+    @property
+    def snapshot_recorded(self) -> bool:
+        """起動してから時価評価を記録したか (建玉の保護が追いつき、価格もそろった印)。"""
+        return self._snapshot_at is not None
+
     def _note_protection_behind(self) -> None:
         """未判定の足が残る tick。時価評価の記録を見送る。"""
         self.activity.write(Category.SYSTEM, "snapshot_protection_behind_skip",

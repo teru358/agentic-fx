@@ -52,7 +52,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
 
 from . import base_view, evaluated_until_view, redactor
 from . import approval_warnings
-from . import change_requests
+from . import change_requests, settings_requests
 from .change_requests import has_secret as _has_secret
 from . import decision_notices
 from . import datafeed_notices as notice_sweep
@@ -834,6 +834,9 @@ class OpsService:
                  datafeed_notices: bool = False,
                  paper_dd_health=None,
                  app_state_health=None) -> None:
+        # 設定の反映の進行役と、健康状態・設定の欄を作る部品 (daemon の起動だけが付ける)
+        self._settings_apply = None
+        self._settings_view = None
         self.stop_event = stop_event or threading.Event()
         self._owns_decide_conn = decide_conn is None
         raw_decide = decide_conn if decide_conn is not None else self._open_peer(conn)
@@ -1329,6 +1332,8 @@ class OpsService:
                                                   fetched_at)
         if "reason" in stored:
             sections["current_faults"].append({"code": "database_unreadable"})
+        if self._settings_view is not None:
+            sections["current_faults"].extend(self._settings_view.faults())
         return {"fetched_at": fetched_at.isoformat(),
                 "market_open": market_hours.is_market_open(fetched_at),
                 "service": {"state": "running", "version": supervise_view.version()},
@@ -1367,8 +1372,11 @@ class OpsService:
         deadline = self._deadline(deadline)
         build = functools.partial(supervise_view.config, text=_backlog_text)
         with self._supervise_slot():
-            return {"fetched_at": self._wall_clock().isoformat(),
-                    **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
+            view = supervise_view.read(self._db_path, self._interrupt_at(deadline), build)
+            if self._settings_view is not None:
+                view = {**view, "settings": self._settings_view.config(
+                    deadline - self._monotonic() - 1.0)}
+            return {"fetched_at": self._wall_clock().isoformat(), **view}
 
     def _deploy_ops_status(self, deadline: float) -> dict | None:
         """Blocking deploy ops and ops needing attention, or an ``unavailable`` marker."""
@@ -2491,6 +2499,8 @@ class OpsService:
         for request_id in change_requests.recover(
                 self._conn, _aware(self._wall_clock()), self._started_requests):
             self._emit_request(self._conn, self.events, request_id)
+        if self._settings_apply is not None:
+            self._settings_apply.flush(self._conn)
 
     def _announce_requests_in_lane(self) -> None:
         """作成の commit と event の間で落ちた待ちの依頼を知らせる。
@@ -2577,11 +2587,23 @@ class OpsService:
 
         def build() -> dict:
             row = self._request_row(self._conn, request_id)
-            view = change_requests.materials(self._conn, self._plugins_root, row)
+            view = self._request_materials(self._conn, row)
             return {**change_requests.public(row),
                     **change_requests.shown_to(principal, row, view)}
 
         return self._read_requests(deadline, build)
+
+    def attach_settings(self, apply, view) -> None:
+        """listener を開く前に呼ぶ。付けない構成では設定の反映の依頼を断る。"""
+        self._settings_apply, self._settings_view = apply, view
+        with self._ops_lane(self._deadline(None)):
+            apply.flush(self._conn)
+
+    def _request_materials(self, conn, row) -> dict:
+        apply = self._settings_apply
+        return change_requests.materials(
+            conn, self._plugins_root, row, now=_aware(self._wall_clock()),
+            improve=None if apply is None else apply.improve_state())
 
     def request_create(self, principal: Caller, idempotency_key: str, body: dict, *,
                        deadline: float | None = None) -> dict:
@@ -2589,8 +2611,15 @@ class OpsService:
         # 形と秘密の検査は受理の前。監査に残るのは本文の hash だけ。
         request = change_requests.parse(body, _has_secret)
         if request.kind == supervise_requests.KIND_NEWS_SOURCE_ADD:
-            return self._request_news_source(principal, idempotency_key, body, request,
-                                             deadline)
+            return self._request_with_check(
+                principal, idempotency_key, body, deadline,
+                admit=lambda: self._admit_news_check(request),
+                check=lambda job: self._check_and_create(job, request), task="news_check")
+        if request.kind == supervise_requests.KIND_SETTINGS_APPLY:
+            return self._request_with_check(
+                principal, idempotency_key, body, deadline,
+                admit=self._admit_settings_check,
+                check=lambda job: self._prepare_settings_apply(request))
 
         def action(_deadline: float, _accepted: AcceptedRequest) -> dict:
             self._expire_requests(self._conn, self.events)
@@ -2606,12 +2635,12 @@ class OpsService:
         return self._mutate(principal, ENDPOINTS["request_create"], body, "request",
                             action, key=idempotency_key, deadline=deadline)
 
-    # ------------------------------------------------ ニュース源の追加の依頼
+    # ------------------------------------------------ 検査に時間がかかる依頼
 
-    def _request_news_source(self, principal: Caller, idempotency_key: str, body: dict,
-                             request: change_requests.NewRequest,
-                             deadline: float | None) -> dict:
-        """``ask`` と同じ非同期の受付。取得は job の thread が lane の外で行う。
+    def _request_with_check(self, principal: Caller, idempotency_key: str, body: dict,
+                            deadline: float | None, *, admit: Callable[[], tuple],
+                            check: Callable[[Job], dict], task: str | None = None) -> dict:
+        """``ask`` と同じ非同期の受付。検査は job の thread が lane の外で行う。
         受けない理由がここで分かるものは、job を作らずにそのまま返す。"""
         endpoint = ENDPOINTS["request_create"]
         self._ensure_accepting()
@@ -2624,17 +2653,18 @@ class OpsService:
             if isinstance(accepted, IdempotencyReplay):
                 return self._replay(accepted)
             try:
-                reason, existing = self._admit_news_check(request)
+                reason, existing = admit()
                 if reason is None:
                     job = self.jobs.enqueue_single(
-                        principal, None, endpoint.code, self._news_check_action(request),
+                        principal, None, endpoint.code, self._check_action(check),
                         deadline_seconds=self.limits.request_deadline_seconds,
                         busy_code=ErrorCode.MISSION_BUSY, job_id=job_id,
                         audit_id=accepted.audit_id)
                     try:
-                        with supervise_requests.transaction(self._conn):
-                            supervise_requests.record_task(
-                                self._conn, "news_check", _aware(self._wall_clock()), job_id)
+                        if task is not None:
+                            with supervise_requests.transaction(self._conn):
+                                supervise_requests.record_task(
+                                    self._conn, task, _aware(self._wall_clock()), job_id)
                         self._start_thread(job)
                     except BaseException:
                         # 走らない job が 1 つの枠を塞がないようにする
@@ -2667,14 +2697,14 @@ class OpsService:
             return "busy", None
         return None, None
 
-    def _news_check_action(self, request: change_requests.NewRequest) -> Callable[[Job], dict]:
+    def _check_action(self, check: Callable[[Job], dict]) -> Callable[[Job], dict]:
         def run(job: Job) -> dict:
             try:
-                return self._check_and_create(job, request)
-            except Exception as exc:  # noqa: BLE001 -- 例外の文は URL を含み得るので残さない
+                return check(job)
+            except Exception as exc:  # noqa: BLE001 -- 文は URL や設定の値を含み得るので残さない
                 code = self._map_exception(exc)
                 if code is None:
-                    _log.warning("news check job failed error=%s", type(exc).__name__)
+                    _log.warning("request check job failed error=%s", type(exc).__name__)
                 raise OpsError(code or ErrorCode.INTERNAL) from None
         return run
 
@@ -2699,6 +2729,41 @@ class OpsService:
                 self._emit_request(conn, self.events, request_id)
         return {"created": request_id is not None, "reason": word, "detail": detail,
                 "request_id": request_id}
+
+    def _admit_settings_check(self) -> tuple:
+        """lane の中で呼ぶ。DB だけで分かる断る理由を、検査の前に返す。"""
+        self._expire_requests(self._conn, self.events)
+        if self._settings_apply is None:
+            return "not_under_systemd", None
+        reason, existing = settings_requests.admission_refusal(
+            self._conn, _aware(self._wall_clock()))
+        if reason is None and self.jobs.has_active("request_create"):
+            reason = "busy"
+        return reason, (None if existing is None else change_requests.public(
+            supervise_requests.get(self._conn, existing)))
+
+    def _prepare_settings_apply(self, request: change_requests.NewRequest) -> dict:
+        """候補の検査は lane の外で行い、作る直前に短い transaction で前提を照合する。"""
+        apply = self._settings_apply
+        request_id = None
+        try:
+            with self._ops_lane(self._monotonic() + self.limits.ops_lock_wait_seconds):
+                pairs = settings_requests.open_pairs(self._conn)
+            prepared = apply.prepare(request.changes, pairs)
+            with self._ops_lane(self._monotonic() + self.limits.ops_lock_wait_seconds):
+                if not self._accepting or self.stop_event.is_set():
+                    raise OpsError(ErrorCode.UNAVAILABLE)
+                conn = self._conn
+                self._expire_requests(conn, self.events)
+                with supervise_requests.transaction(conn):
+                    request_id = settings_requests.create(
+                        conn, prepared, request.reason, running=apply.running,
+                        root=apply.root, now=_aware(self._wall_clock()))
+                self._emit_request(conn, self.events, request_id)
+        except settings_requests.Refused as refused:
+            return {"created": False, "reason": refused.reason, "detail": refused.detail,
+                    "request_id": None}
+        return {"created": True, "reason": None, "detail": {}, "request_id": request_id}
 
     def _check_news(self, request: change_requests.NewRequest) -> tuple:
         """戻りは (確認の結果, 断る語, 取得できない理由の固定語)。"""
@@ -2766,9 +2831,9 @@ class OpsService:
                 row = self._request_row(self._conn, request_id)
                 if row["state"] != supervise_requests.WAITING:
                     raise OpsError(ErrorCode.ALREADY_DECIDED)
-                # URL を見せていない鍵の承認は受けない (画面の表示だけに頼らない)
+                # 材料を伏せて見せた鍵の承認は受けない (画面の表示だけに頼らない)
                 if (decision == "approve"
-                        and row["kind"] == supervise_requests.KIND_NEWS_SOURCE_ADD
+                        and row["kind"] in change_requests.FULL_VIEW_KINDS
                         and principal not in change_requests.FULL_VIEW):
                     raise OpsError(ErrorCode.FORBIDDEN)
                 job = self.jobs.enqueue_decision(
@@ -2808,6 +2873,9 @@ class OpsService:
                 if (decision == "approve"
                         and row["kind"] == supervise_requests.KIND_STRATEGY_STOP):
                     self._approve_strategy_stop(job, principal, row, digest)
+                elif (decision == "approve"
+                        and row["kind"] == supervise_requests.KIND_SETTINGS_APPLY):
+                    self._approve_settings_apply(principal, row, digest)
                 else:
                     self._decide_in_one_transaction(principal, row, decision, digest)
             except change_requests.NotWaiting:
@@ -2818,14 +2886,17 @@ class OpsService:
             if row["outcome"] == supervise_requests.APPLIED_FILE_PENDING:
                 # 端末の方針の操作と同じ code。依頼は完了で、結果の語が反映待ちを表す
                 raise _DecisionOutcome(ErrorCode.OUTCOME_UNKNOWN, outcome_of(row))
-            if row["state"] in (supervise_requests.DONE, supervise_requests.REJECTED):
+            if (row["state"] in (supervise_requests.DONE, supervise_requests.REJECTED)
+                    # 反映は承認の後に進行役が行う。ここでは受け付けたことだけを返す
+                    or (row["kind"] == supervise_requests.KIND_SETTINGS_APPLY
+                        and row["state"] == supervise_requests.RUNNING)):
                 return outcome_of(row)
             raise _DecisionOutcome(ErrorCode.INVALID_STATE, outcome_of(row))
         return run
 
     def _check_materials(self, row, decision: str, digest: str) -> None:
         """見せた材料と今の材料が同じで、選んだ答えが選択肢にあるか。"""
-        view = change_requests.materials(self._decide_conn, self._plugins_root, row)
+        view = self._request_materials(self._decide_conn, row)
         if digest != view["digest"]:
             raise OpsError(ErrorCode.PAYLOAD_CHANGED)
         if decision not in view["choices"]:
@@ -2893,6 +2964,36 @@ class OpsService:
                 "SYSTEM",
                 "news_source_enabled" if target["enabled"] else "news_source_disabled",
                 f"name={target['name']} request={row['id']}")
+
+    def _approve_settings_apply(self, principal: Caller, row, digest: str) -> None:
+        """前提を照合して「実行中」にし、進行役を起こして返る。待つのは進行役の thread。"""
+        conn, apply = self._decide_conn, self._settings_apply
+        if apply is None:
+            raise OpsError(ErrorCode.INVALID_STATE)
+        decided = {"decided_by": _decided_by(principal),
+                   "decided_via": _DECIDED_VIA.get(principal)}
+        state, outcome = supervise_requests.RUNNING, None
+        apply.expect(row["id"])
+        with supervise_requests.transaction(conn):
+            row = supervise_requests.get(conn, row["id"])
+            if row["state"] != supervise_requests.WAITING:
+                raise change_requests.NotWaiting()
+            now = _aware(self._wall_clock())
+            if not supervise_requests.is_due(row, now):
+                outcome = apply.mismatch(conn, row)
+                if outcome is not None:
+                    state = supervise_requests.INVALIDATED
+                else:
+                    self._check_materials(row, "approve", digest)
+            moved = supervise_requests.set_state(conn, row["id"], state, now,
+                                                 outcome=outcome, **decided)
+            if moved and state == supervise_requests.RUNNING:
+                supervise_requests.set_stage(
+                    conn, row["id"], supervise_requests.STAGE_DRAINING, after=None)
+        if not moved:
+            raise change_requests.NotWaiting()
+        if state == supervise_requests.RUNNING:
+            apply.start(row["id"])
 
     def _approve_strategy_stop(self, job: Job, principal: Caller, row, digest: str) -> None:
         conn = self._decide_conn
@@ -3620,6 +3721,8 @@ class OpsService:
             if thread is threading.current_thread():
                 continue
             thread.join(max(0.0, deadline - self._monotonic()))
+        if self._settings_apply is not None:
+            self._settings_apply.join(deadline - self._monotonic())
         try:
             self._rejections.shutdown()
         except Exception:

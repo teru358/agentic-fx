@@ -61,3 +61,21 @@ def test_worker_ceiling_breakdown_text_lists_every_term():
         "起動待ち 30 + 実行 deadline 330 + SIGTERM 猶予 10"
         " + SIGKILL 後 wait 5 + wait 再実行 5 + reader.join 5"
         " + dispatcher.join 20 + CLI 回収 10")
+
+
+def test_improve_ceiling_covers_the_run_and_what_follows_it():
+    from pathlib import Path
+
+    from agentic_fx.config import load_settings_text
+    from agentic_fx.core.mission_ceiling import improve_ceiling_sec
+
+    settings = load_settings_text(
+        (Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text())
+    improve, worker = settings.improve, settings.worker
+    assert improve_ceiling_sec(settings) > (
+        improve.mission_timeout_sec + worker.worker_startup_timeout_sec
+        + improve.accept_drain_sec + improve.baseline_replay_wall_clock_max_sec
+        + improve.indicator_fixture_wall_clock_max_sec)
+    longer = settings.model_copy(update={"improve": improve.model_copy(
+        update={"mission_timeout_sec": improve.mission_timeout_sec + 100})})
+    assert improve_ceiling_sec(longer) == improve_ceiling_sec(settings) + 100

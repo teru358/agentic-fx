@@ -147,6 +147,18 @@ def _no_real_clock_reading(monkeypatch):
     monkeypatch.setattr(clock_sync, "_adjtimex", lambda buf: 0)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_model_listing(monkeypatch):
+    """モデルの一覧は、実 llama-swap と CLI に聞かない。"""
+    from agentic_fx.ops import settings_view
+
+    monkeypatch.setattr(settings_view, "_fetch", _offline_listing)
+
+
+def _offline_listing(*_args):
+    raise ConnectionError("network is disabled in tests")
+
+
 _COUNTS_FDS = re.compile(r"/proc/self/fd|\b_?(?:open_)?fd(?:s|_set|_count)\(\)")
 
 

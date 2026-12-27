@@ -40,7 +40,7 @@ from agentic_fx.config import (
 )
 from agentic_fx.core import landlock
 from agentic_fx.core.app_state_health import UNREADABLE, AppStateHealth
-from agentic_fx.core import mission_ceiling
+from agentic_fx.core import mission_ceiling, model_trial, unit_admission
 from agentic_fx.core import time_cutover
 from agentic_fx.core import transitions
 from agentic_fx.core.contracts import Clock, SystemClock
@@ -77,13 +77,15 @@ from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider, validate_instrument_specs
 from agentic_fx.logging_setup import setup_technical_logging
-from agentic_fx.ops import bot_health, change_requests, paper_dd_view, state_error_view
+from agentic_fx.ops import (
+    bot_health, change_requests, paper_dd_view, settings_apply, state_error_view)
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
 from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.ops.events import EventStore
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
+from agentic_fx.ops.settings_view import SettingsView
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
 from agentic_fx import weekly_review, weekly_review_report, weekly_review_stops
 from agentic_fx.loops import econ_signal_report, reflection_cycle
@@ -107,6 +109,7 @@ from agentic_fx.signal_admission import (
 from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend,
                                      check_llama_swap, cli_candidate, is_executable_file)
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
+from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.setup.settings_edit import atomic_write_settings
 from agentic_fx.store import run_marker
 from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
@@ -800,6 +803,8 @@ class App:
     api: object | None = None
     # build_app が解決した root (起動時表示が記録を読むために使う)。
     root: Path | None = None
+    # 設定の反映の進行役 (daemon の起動だけが付ける)
+    settings_apply: object | None = None
     conn_signal: object | None = None
     # 待機上限の実測 warning の評価器が使う接続と、signal 起動に関わる観測の束
     conn_admission: object | None = None
@@ -3087,6 +3092,85 @@ def _exit_after(seconds: float) -> None:
     os._exit(1)
 
 
+class _SettingsRestart:
+    """設定の反映による停止。先に始まった別の停止を、反映の停止と言わない。"""
+
+    def __init__(self, stop_event: threading.Event) -> None:
+        self._stop_event = stop_event
+        self._lock = threading.Lock()
+        self.claimed = False
+
+    def request(self) -> None:
+        with self._lock:
+            if self.claimed or self._stop_event.is_set():
+                return
+            self.claimed = True
+        # 自分から止まるときは systemd の停止の上限が働かない。固まっても必ず終わらせる
+        try:
+            _arm_stall_exit()
+        finally:
+            self._stop_event.set()
+
+
+def _attach_settings(app: App, root: Path, running: RunningSettings,
+                     restart: _SettingsRestart, stop_event: threading.Event) -> SettingsView | None:
+    """設定の反映の部品を ops に付ける。付けられなくても取引と資金保護は続ける。"""
+    if not isinstance(app.ops, OpsService):
+        return None
+
+    def open_conn():
+        return connect(root / "data" / "agentic.db")
+
+    settings = running.settings
+    parts = settings_apply.Parts(
+        try_improve_model=lambda candidate, stop: model_trial.improve_trial(
+            root, candidate, clock=app.clock, stop_event=stop),
+        try_trade_model=lambda candidate, stop: model_trial.trade_trial(
+            root, candidate, clock=app.clock, stop_event=stop),
+        request_restart=restart.request,
+        improve_wait_sec=mission_ceiling.improve_ceiling_sec(settings),
+        trade_wait_sec=mission_ceiling.dispatch_ceiling_sec(settings))
+    apply = settings_apply.SettingsApply(
+        root, running, improve=app.improve_supervisor, trade=app.supervisor,
+        connect=open_conn, clock=app.clock.now, stop_event=stop_event, parts=parts,
+        activity=app.activity)
+    view = SettingsView(root, running, connect=open_conn, clock=app.clock.now)
+    try:
+        app.ops.attach_settings(apply, view)
+    except Exception as exc:  # noqa: BLE001 — 前の反映の後始末は、定期の処理がやり直す
+        _log.warning("settings apply recovery deferred: %s", type(exc).__name__)
+    app.settings_apply = apply
+    return view
+
+
+def _tick_noting_first(app: App) -> None:
+    """1 周を回す。起動後の最初の周だけ、保護が働いたかを設定の反映に渡す。"""
+    apply = getattr(app, "settings_apply", None)
+    if apply is None or apply.cycle_noted:
+        _scheduler_tick_once(app)
+        return
+    finished = False
+    with app.activity.recording() as events:
+        try:
+            _scheduler_tick_once(app)
+            finished = True
+        finally:
+            apply.note_cycle(
+                ok=finished and not events & settings_apply.PROTECTION_FAULTS,
+                marked=app.scheduler.snapshot_recorded)
+
+
+def _start_model_check(view: SettingsView | None) -> None:
+    """一覧の取得は CLI と通信を使う。起動も停止も待たせない。"""
+    if view is None:
+        return
+    try:
+        threading.Thread(target=view.check_after_start, daemon=True,
+                         name="afx-model-check").start()
+    except RuntimeError as exc:
+        _log.warning("model check could not start: %s", exc)
+
+
 def _watchdog_check(app: App, scheduler_thread_obj: threading.Thread,
                     stop_event: threading.Event, *,
                     heartbeat_grace_sec: float = 30.0,
@@ -3376,7 +3460,8 @@ def run_service(root: Path, *, daemon: bool = False,
     load_env_file(root / ".env")
     settings_path = root / "config" / "settings.yaml"
     try:
-        settings_text = settings_path.read_text(encoding="utf-8")
+        # 改行を変えずに読む (反映の照合は file の bytes の hash で行う)
+        settings_text = settings_path.read_bytes().decode("utf-8")
     except (OSError, UnicodeError) as exc:
         print(f"afx: settings_invalid: {exc}", file=sys.stderr)
         return 78
@@ -3433,6 +3518,9 @@ def run_service(root: Path, *, daemon: bool = False,
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
+    restart = _SettingsRestart(stop_event)
+    settings_view = _attach_settings(
+        app, root, RunningSettings(settings_text, settings), restart, stop_event)
 
     warning = Policy(directives_path(root)).size_warning()
     if warning:
@@ -3473,7 +3561,7 @@ def run_service(root: Path, *, daemon: bool = False,
                 if stop_event.is_set():
                     break  # 停止フェーズ: 新しい tick を開始しない
                 try:
-                    _scheduler_tick_once(app)
+                    _tick_noting_first(app)
                 except Exception:  # noqa: BLE001
                     _log.exception("tick failed")
                 finally:
@@ -3569,6 +3657,7 @@ def run_service(root: Path, *, daemon: bool = False,
                                safe_error_text(exc))
         # 起動時回復 (build_app 内) の後に listener を開く。tick の起動は待たせない。
         start_ops_api(app, root)
+        _start_model_check(settings_view)
         print(splash_footer(app, daemon=daemon), flush=True)
         if daemon:
             while not stop_event.is_set():
@@ -3715,9 +3804,10 @@ def run_service(root: Path, *, daemon: bool = False,
         exit_code = _exit_code(app, th.is_alive(), app.supervisor.is_alive(),
                                app.improve_supervisor.is_alive(), report_still_busy,
                                econ_still_busy, fetch_still_busy)
-        # 利用者が止めて致命的エラーが無ければ、待ちの時間切れは異常終了と知らせない
+        # 利用者か設定の反映が止めて致命的エラーが無ければ、待ちの時間切れは異常終了と知らせない
         if waited and (exit_code == 0
-                       or (requested.is_set() and app.fatal_reason is None)):
+                       or ((requested.is_set() or restart.claimed)
+                           and app.fatal_reason is None)):
             _mark_run_clean(app, root, run_id)
         skipped = app.close(busy_resources=_busy_resources_after_join(
             scheduler_still_busy, supervisor_still_busy,
@@ -3741,4 +3831,4 @@ def run_service(root: Path, *, daemon: bool = False,
         print("警告: 停止タイムアウト。実行中の処理が残っている可能性があります。")
         return 1
     print("停止しました。")
-    return 0
+    return unit_admission.EXIT_SETTINGS_RESTART if restart.claimed else 0

@@ -1,0 +1,156 @@
+"""健康状態と設定の応答に出す、未反映の印・使えるモデル・起動の後の確認。"""
+from __future__ import annotations
+
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from agentic_fx.config import load_settings_text
+from agentic_fx.ops.settings_view import SettingsView
+from agentic_fx.setup import settings_change
+from agentic_fx.setup.checks import CheckResult
+from agentic_fx.setup.running_settings import RunningSettings
+from agentic_fx.store import db
+
+from .test_change_requests import SUP
+
+TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text()
+NOW = datetime(2026, 12, 27, tzinfo=timezone.utc)
+
+
+def listing(models, truncated=False):
+    return CheckResult(kind="codex_models", result="ok", reason_code=None, at=NOW,
+                       params={"models": models, "truncated": truncated})
+
+
+class Rig:
+    def __init__(self, tmp_path):
+        self.root = tmp_path / "daemon"
+        (self.root / "config").mkdir(parents=True)
+        (self.root / "config/settings.yaml").write_text(TEXT)
+        conn = self.connect()
+        db.init_db(conn)
+        conn.close()
+        self.models, self.version, self.fetched, self.now = ["m1"], "cli 1", [], 0.0
+
+    def connect(self):
+        return db.connect(self.root / "a.db")
+
+    def fetch(self, _settings, catalogue):
+        self.fetched.append(catalogue)
+        if self.models is None:
+            raise ConnectionError("x")
+        return listing(self.models) if catalogue == "codex" else CheckResult(
+            kind="llama_swap", result="ok", reason_code=None, at=NOW,
+            params={"models": ["l1"]})
+
+    def view(self, backend="codex", model="m1", **kw):
+        settings = load_settings_text(TEXT)
+        choice = lambda b, m: settings.runner.trade.model_copy(  # noqa: E731
+            update={"backend": b, "model": m})
+        settings = settings.model_copy(update={"runner": settings.runner.model_copy(update={
+            "trade": choice("claude", "c"), "improve": choice(backend, model)})})
+        return SettingsView(self.root, RunningSettings(TEXT, settings), connect=self.connect,
+                            clock=lambda: NOW, fetch=kw.get("fetch", self.fetch),
+                            version=lambda _bin: self.version, monotonic=lambda: self.now)
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return Rig(tmp_path)
+
+
+def start(rig, **kw):
+    view = rig.view(**kw)
+    view.check_after_start()
+    return view.faults()
+
+
+MISSING = [{"code": "model_unavailable", "role": "improve", "backend": "codex", "model": "m1"}]
+
+
+def test_models_are_checked_again_only_when_the_cli_changed(rig):
+    assert start(rig) == [] and rig.fetched == ["codex"]
+    assert start(rig) == [] and rig.fetched == ["codex"], "版が同じなら取り直さない"
+    rig.version, rig.models = "cli 2", ["m2"]
+    assert start(rig) == MISSING
+    assert start(rig) == MISSING, "無い間は、次の起動でも知らせる"
+    rig.models = ["m1"]
+    assert start(rig) == []
+    assert len(rig.fetched) == 4
+
+
+def test_unreadable_list_is_not_a_missing_model(rig):
+    rig.models = None
+    assert start(rig) == []
+    rig.models = ["m2"]
+    assert start(rig) == MISSING, "取れなかった版を確かめ済みにしない"
+
+
+def test_file_that_differs_from_the_running_settings(rig):
+    path = rig.root / "config/settings.yaml"
+    view = rig.view()
+    assert view.faults() == []
+    path.write_text(TEXT + "\n")
+    assert view.faults() == [{"code": "settings_not_applied"}]
+    assert view.config()["applied"] is False
+    path.unlink()
+    assert view.faults() == [{"code": "settings_not_applied"}]
+
+
+def test_config_shows_listings_and_allowed_values(rig):
+    rig.models = [f"m{i}" for i in range(60)]
+    shown = rig.view(model="m1").config()
+    assert set(shown["values"]) == settings_change.MCP_FIELDS
+    assert shown["values"]["runner.improve.model"] == "m1"
+    models = shown["models"]
+    assert models["local"] == models["opencode"] == {
+        "status": "listed", "models": ["l1"], "truncated": False}
+    assert (models["codex"]["status"], len(models["codex"]["models"]),
+            models["codex"]["truncated"]) == ("listed", 50, True)
+    assert models["claude"] == {"status": "not_listed", "models": [], "truncated": False}
+
+
+def test_listing_is_reused_until_old_and_failure_is_shown(rig):
+    view = rig.view()
+    view.config()
+    view.config()
+    assert rig.fetched == ["llama_swap", "codex"]
+    rig.now = 301.0
+    view.config()
+    assert len(rig.fetched) == 4
+    rig.models = None
+    assert rig.view(fetch=lambda *_a: 1 / 0).config()["models"]["codex"] == {
+        "status": "unavailable", "models": [], "truncated": False}
+
+
+def test_health_does_not_wait_and_config_waits_at_most_its_limit(rig):
+    release = threading.Event()
+
+    def slow(settings, catalogue):
+        release.wait(30)
+        return rig.fetch(settings, catalogue)
+    view = rig.view(fetch=slow)
+    try:
+        assert view.config(wait_sec=0.0)["models"]["codex"]["status"] == "unavailable"
+        assert view.faults() == []
+    finally:
+        release.set()
+        view._refreshing.join(10)
+
+
+def test_health_and_config_answers_carry_the_view(ops_env, rig):
+    class Apply:
+        def flush(self, conn):
+            return []
+
+        def join(self, timeout):
+            pass
+    service = ops_env.service()
+    assert "settings" not in service.supervise_config(SUP)
+    (rig.root / "config/settings.yaml").write_text(TEXT + "\n")
+    service.attach_settings(Apply(), rig.view())
+    assert {"code": "settings_not_applied"} in service.supervise_health(SUP)["current_faults"]
+    assert service.supervise_config(SUP)["settings"]["applied"] is False

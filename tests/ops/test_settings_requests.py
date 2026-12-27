@@ -1,0 +1,295 @@
+"""設定の反映の依頼: 作る前の検査・確認の材料・承認の照合・値を出さない所。
+
+進行役は起こさず (`start` を差し替える)、DB・file・API の service は本物を通す。
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agentic_fx.config import load_settings_text
+from agentic_fx.core import unit_admission as ua
+from agentic_fx.ops import settings_apply as A
+from agentic_fx.ops import settings_requests as R
+from agentic_fx.ops.contracts import ErrorCode, OpsError
+from agentic_fx.setup.checks import ModelAvailability
+from agentic_fx.setup.running_settings import RunningSettings
+from agentic_fx.store import supervise_requests as store
+
+from .conftest import wait_job
+from .test_change_requests import BOT, SUP, _Env, env  # noqa: F401
+
+CANARY = "canary-private-comment-5519"
+TEXT = ((Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text()
+        .replace("pairs: [USDJPY]", "pairs: [USDJPY, EURUSD]") + f"\n# {CANARY}\n")
+RUNNING = load_settings_text(TEXT)
+ALERT = "alert.consecutive_gate_reject"
+
+
+class Rig:
+    def __init__(self, env, tmp_path):  # noqa: F811
+        self.env, self.conn = env, env.conn
+        self.root = tmp_path / "daemon"
+        (self.root / "config").mkdir(parents=True)
+        self.path = R.settings_path(self.root)
+        self.path.write_text(TEXT)
+        self.restart = ua.RestartCheck(None, True)
+        self.report = SimpleNamespace(ok=True, fatal=[], messages={})
+        self.listed = ModelAvailability("available")
+        self.supported, self.improve, self.during = True, (False, False), lambda: None
+        self.started, self.checked = [], []
+
+        def run_check(root, *, unit_env, settings_text):
+            assert unit_env is True
+            self.checked.append(settings_text)
+            self.during()
+            return self.report
+
+        parts = A.Parts(
+            try_improve_model=None, try_trade_model=None, request_restart=None,
+            improve_wait_sec=1, trade_wait_sec=1, probes=R.Probes(
+                check_restart=lambda: self.restart, run_check=run_check,
+                availability=lambda settings, backend, model: self.listed,
+                version=lambda path: "cli 1.0", exchange_supported=lambda path: self.supported))
+        self.apply = A.SettingsApply(
+            self.root, RunningSettings(TEXT, RUNNING),
+            improve=SimpleNamespace(intake_view=lambda: self.improve), trade=None,
+            connect=None, clock=env.env.wall, stop_event=None, parts=parts,
+            activity=SimpleNamespace(write=lambda *a: None))
+        self.apply.start = self.started.append
+        env.service = self.service = env.env.service()
+        self.service.attach_settings(self.apply, None)
+
+    def ask(self, changes=None, reason="利用者の依頼"):
+        return self.env.create({"kind": "settings_apply", "reason": reason, "changes": changes})
+
+    def result(self, changes=None):
+        reply = self.ask(changes)
+        if "job_id" not in reply:
+            return reply
+        job = wait_job(self.service, reply["job_id"])
+        assert job["state"] == "done", job
+        return job["result"]
+
+    def make(self, changes=None):
+        result = self.result({ALERT: 7} if changes is None else changes)
+        assert result["created"] is True, result
+        return result["request_id"]
+
+    def order(self, pair, status="open"):
+        self.conn.execute(
+            "INSERT INTO orders (pair,direction,entry_type,horizon,status,created_at,updated_at) "
+            "VALUES (?,'long','market','day',?,'t','t')", (pair, status))
+        self.conn.commit()
+
+    def edit(self, old, new):
+        assert old in TEXT
+        self.path.write_text(TEXT.replace(old, new, 1))
+
+
+@pytest.fixture
+def rig(env, tmp_path):  # noqa: F811
+    return Rig(env, tmp_path)
+
+
+def test_a_checked_change_waits_with_its_material(rig):
+    request_id = rig.make()
+    row = rig.env.row(request_id)
+    assert row["state"] == "waiting" and row["body"] == rig.checked[0]
+    assert load_settings_text(row["body"]).alert.consecutive_gate_reject == 7
+    assert rig.path.read_text() == TEXT, "依頼では file を書かない"
+    view = rig.env.view(request_id)
+    assert view["target"] == {"mode": "changes", "paths": [ALERT]}
+    assert view["changes"] == [{"path": ALERT, "old": "10", "new": "7", "financial": False}]
+    assert view["models"] == [] and view["warnings"] == [] and view["unreadable"] == []
+    assert view["effects"] == ["restarts_afx", "open_positions=0", "protection_pause_seconds=40"]
+    assert view["choices"] == ["approve", "reject"] and view["stage"] is None
+
+
+def test_file_mode_takes_the_direct_edits_with_financial_first(rig):
+    old = f"consecutive_gate_reject: {RUNNING.alert.consecutive_gate_reject}"
+    rig.edit(old, "consecutive_gate_reject: 8")
+    text = rig.path.read_text()
+    key = next(line for line in TEXT.splitlines() if "max_positions" in line)
+    rig.path.write_text(text.replace(key, key.split(":")[0] + ": 1", 1))
+    view = rig.env.view(rig.result(None)["request_id"])
+    assert view["target"]["mode"] == "file"
+    assert [c["financial"] for c in view["changes"]] == [True, False]
+    assert view["changes"][1]["path"] == ALERT
+
+
+def test_direct_edits_mixed_into_a_request_are_warned(rig):
+    rig.edit("consecutive_gate_reject: 10", "consecutive_gate_reject: 8")
+    rig.restart = ua.RestartCheck(None, False)
+    view = rig.env.view(rig.make({"notify.trade_events": not RUNNING.notify.trade_events}))
+    assert view["warnings"] == ["no_failure_alert", "includes_direct_edits"]
+
+
+def test_material_names_what_the_restart_does(rig):
+    rig.order("USDJPY")
+    rig.improve = (True, True)
+    view = rig.env.view(rig.make({
+        "runner.improve.model": "other-model",
+        "schedule.improve_at": "01:23" if RUNNING.schedule.improve == "daily" else "Mon 01:23"}))
+    effects = view["effects"]
+    assert {"open_positions=1", "waits_for_improve", "ends_improve_repeat_after_run",
+            "checks_model_before_apply"} <= set(effects)
+    assert any(e.startswith("next_improve_at=") and e.endswith("+00:00") for e in effects)
+    model, = view["models"]
+    assert (model["role"], model["model"], model["listed"]) == (
+        "improve", "other-model", "available")
+
+
+def refused(rig, changes=None):
+    result = rig.result({ALERT: 7} if changes is None else changes)
+    assert result["created"] is False and rig.conn.execute(
+        "SELECT COUNT(*) FROM supervise_requests").fetchone()[0] == 0
+    return result["reason"], result["detail"]
+
+
+def test_refusals_before_the_check(rig):
+    reason, detail = refused(rig, {"risk.max_positions": 9})
+    assert reason == "not_allowed" and detail["paths"] == ["risk.max_positions"]
+    assert ALERT in detail["allowed"]
+    assert refused(rig, {ALERT: 10}) == ("no_changes", {})
+    rig.supported = False
+    assert refused(rig) == ("exchange_unsupported", {})
+    for word in (ua.NOT_UNDER_SYSTEMD, ua.UNIT_NOT_RESTARTING):
+        rig.restart = ua.RestartCheck(word, True)
+        assert refused(rig) == (word, {})
+    assert rig.checked == []
+
+
+def test_failed_check_returns_fixed_messages_only(rig):
+    rig.report = SimpleNamespace(ok=False, fatal=["x"], messages={"x": "固定の文"})
+    assert refused(rig) == ("check_failed", {"findings": [{"code": "x", "message": "固定の文"}]})
+
+
+@pytest.mark.parametrize("listed, expected", [
+    (ModelAvailability("unavailable", models=tuple(f"m{i}" for i in range(60))),
+     "model_not_found"),
+    (ModelAvailability("unavailable", reason="external_model"), "external_model"),
+])
+def test_missing_model_is_refused(rig, listed, expected):
+    rig.listed = listed
+    reason, detail = refused(rig, {"runner.improve.model": "typo"})
+    assert reason == expected
+    if reason == "model_not_found":
+        assert detail["model"] == "typo" and detail["role"] == "improve"
+        assert len(detail["models"]) == 50 and detail["truncated"] is True
+
+
+def test_file_or_order_changed_during_the_check_is_refused(rig):
+    rig.during = lambda: rig.path.write_text(TEXT + "# x\n")
+    assert refused(rig) == ("edit_refused", {"code": "file_changed"})
+
+
+def test_dropping_a_pair_with_an_order_is_refused_even_if_opened_during_the_check(rig):
+    rig.edit("pairs: [USDJPY, EURUSD]", "pairs: [USDJPY]")
+    rig.during = lambda: rig.order("EURUSD")
+    result = rig.result(None)
+    assert (result["created"], result["reason"]) == (False, "open_pair_missing")
+
+
+def test_only_one_request_and_three_applies_in_the_window(rig):
+    request_id = rig.make()
+    reply = rig.ask({ALERT: 8})
+    assert (reply["reason"], reply["request"]["id"]) == ("already_waiting", request_id)
+    for _ in range(store.APPLY_LIMIT):
+        rig.env.decide(request_id)
+        rig.conn.execute("UPDATE supervise_requests SET state='failed', outcome='x', "
+                         "stage='handed_off'")
+        rig.conn.commit()
+        if len(rig.started) < store.APPLY_LIMIT:
+            request_id = rig.make()
+    assert rig.ask({ALERT: 8})["reason"] == "too_many_applies"
+
+
+def test_approval_records_draining_and_starts_the_worker(rig):
+    request_id = rig.make()
+    job = rig.env.decide(request_id)
+    assert job["state"] == "done", job
+    row = rig.env.row(request_id)
+    assert (row["state"], row["stage"], rig.started) == ("running", "draining", [request_id])
+    rig.service._recover_requests_in_lane()
+    assert rig.env.row(request_id)["state"] == "running", "残りの回復に取られない"
+
+
+@pytest.mark.parametrize("what, outcome", [("file", "file_changed"), ("order", "target_changed")])
+def test_approval_after_a_change_is_invalidated(rig, what, outcome):
+    request_id = rig.make()
+    digest = rig.env.view(request_id)["digest"]
+    if what == "file":
+        rig.path.write_text(TEXT + "# x\n")
+    else:
+        snapshot = json.loads(rig.env.row(request_id)["snapshot_json"])
+        rig.conn.execute("UPDATE supervise_requests SET snapshot_json=?",
+                         (json.dumps({**snapshot, "pairs": ["XXXYYY"]}),))
+        rig.order(RUNNING.pairs[0])
+    rig.env.decide(request_id, digest=digest)
+    row = rig.env.row(request_id)
+    assert (row["state"], row["outcome"], rig.started) == ("invalidated", outcome, [])
+
+
+def test_approval_with_stale_material_is_refused(rig):
+    request_id = rig.make()
+    digest = rig.env.view(request_id)["digest"]
+    rig.improve = (True, False)
+    rig.env.decide(request_id, digest=digest)
+    assert (rig.env.row(request_id)["state"], rig.started) == ("waiting", [])
+
+
+def test_bot_cannot_see_values_nor_approve(rig):
+    request_id = rig.make()
+    view = rig.service.request_get(BOT, request_id)
+    assert "changes" not in view and "models" not in view
+    assert view["choices"] == ["reject"]
+    with pytest.raises(OpsError) as caught:
+        rig.env.decide(request_id, principal=BOT, digest=view["digest"])
+    assert caught.value.code is ErrorCode.FORBIDDEN
+
+
+def test_candidate_text_stays_in_its_row(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    request_id = rig.make()
+    rig.env.decide(request_id)
+    assert CANARY in rig.env.row(request_id)["body"]
+    shown = [rig.service.request_list(SUP), rig.env.view(request_id)]
+    assert CANARY not in json.dumps(shown, ensure_ascii=False) + caplog.text
+    listed, = shown[0]["items"]
+    assert "changes" not in listed and listed["stage"] == "draining"
+    for table, in rig.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        for row in rig.conn.execute(f'SELECT * FROM "{table}"').fetchall():
+            held = [k for k in row.keys() if CANARY in str(row[k])]
+            assert held == (["body"] if table == "supervise_requests" else []), table
+
+
+def test_without_the_worker_the_kind_is_refused(env):  # noqa: F811
+    reply = env.create({"kind": "settings_apply", "changes": None, "reason": "r"})
+    assert (reply["created"], reply["reason"]) == (False, "not_under_systemd")
+
+
+@pytest.mark.parametrize("changes", [{}, [], {ALERT: None}, {ALERT: [1]}, {ALERT: float("inf")},
+                                     {"a" * 201: 1}, {ALERT: "x" * 201}])
+def test_malformed_changes(rig, changes):
+    with pytest.raises(OpsError) as caught:
+        rig.ask(changes)
+    assert caught.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+@pytest.mark.parametrize("value, shown", [("a\u202eb", '"a\\u202eb"'), ("日本", '"日本"'),
+                                          (None, "null"), (1.5, "1.5")])
+def test_invisible_characters_are_shown_as_codes(value, shown):
+    assert R._shown(value) == shown
+
+
+def test_cli_version_is_one_safe_line(tmp_path):
+    cli = tmp_path / "cli"
+    cli.write_text("#!/bin/sh\necho 'cli 1.2 (x)'\necho more\n")
+    cli.chmod(0o755)
+    assert R.cli_version(str(cli)) == "cli 1.2 (x)"
+    assert R.cli_version(str(tmp_path / "none")) is None

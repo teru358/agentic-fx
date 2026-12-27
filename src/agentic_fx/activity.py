@@ -4,7 +4,9 @@ from __future__ import annotations
 import errno
 import logging
 import os
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
@@ -46,7 +48,18 @@ class ActivityLog:
                  on_write_failure: Callable[[Exception], None] | None = None) -> None:
         self._path = path
         self._on_write_failure = on_write_failure
+        self._recording: tuple[int, set[str]] | None = None
         path.parent.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def recording(self) -> Iterator[set[str]]:
+        """この thread が書いた event の名前を集める。同時に使うのは 1 か所だけ。"""
+        events: set[str] = set()
+        self._recording = (threading.get_ident(), events)
+        try:
+            yield events
+        finally:
+            self._recording = None
 
     def write(self, category: Category | str, event: str, summary: str,
               ref_id: str | None = None) -> None:
@@ -68,6 +81,9 @@ class ActivityLog:
         契約に反して例外が伝播していた (レビュアー実測)。
         """
         try:
+            recording = self._recording
+            if recording is not None and recording[0] == threading.get_ident():
+                recording[1].add(event)
             ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
             clean = " ".join(summary.split())
             cat_value = Category(category).value

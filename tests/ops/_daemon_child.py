@@ -29,6 +29,7 @@ import yfinance  # noqa: E402
 
 from agentic_fx import service as service_mod  # noqa: E402
 from agentic_fx.datafeed.econ_calendar import CalendarFetch  # noqa: E402
+from agentic_fx.ops import settings_view  # noqa: E402
 from agentic_fx.runners import worker_runner  # noqa: E402
 from agentic_fx.runners.fake_runner import FakeRunner  # noqa: E402
 from tests import inline_fetch  # noqa: E402
@@ -57,6 +58,7 @@ def _peer_probe(root: Path, out: Path) -> None:
 def main() -> int:
     # 子 process では下の patch が効かない
     inline_fetch.install()
+    settings_view._fetch = _offline
     root = Path(sys.argv[1])
     original_build = service_mod.build_app
 

@@ -7,6 +7,8 @@ GATE_REJECT_STREAK_KEY = "gate_reject.last_notified_streak_id"
 LIMIT_SUPPRESS_PREFIX = "limit_suppress."
 # service の実行中の印と、異常終了の知らせの間引き: JSON {"running", "run_id", "notified_at", "suppressed"}
 SERVICE_RUN_KEY = "service_run.state"
+# 使えると確かめたモデルと CLI の版: JSON {role: [backend, model, version]}
+MODEL_CHECK_KEY = "model_check.state"
 # 親 report hook の最後に起動した取引日: JSON {"day", "done"}
 DAILY_REPORT_KEY = "daily_report.state"
 # 稼働 warning の dedupe と直近の評価結果 (JSON)
@@ -38,7 +40,8 @@ _KNOWN_KEYS = frozenset({
     GATE_REJECT_STREAK_KEY, DAILY_REPORT_KEY, WAIT_BUDGET_NOTIFIED_KEY,
     WAIT_BUDGET_SNAPSHOT_KEY, CALENDAR_FRESHNESS_KEY, DATAFEED_NOTICE_PRODUCER_KEY,
     DECISION_NOTICE_PRODUCER_KEY, WEEKLY_REVIEW_START_KEY, HISTORY_PROMOTE_STATE_KEY,
-    HISTORY_REFERENCE_STATE_KEY, SERVICE_RUN_KEY, CLOCK_SYNC_NOTIFIED_KEY})
+    HISTORY_REFERENCE_STATE_KEY, SERVICE_RUN_KEY, CLOCK_SYNC_NOTIFIED_KEY,
+    MODEL_CHECK_KEY})
 _KNOWN_PREFIXES = (LIMIT_SUPPRESS_PREFIX, WAIT_BUDGET_NOTIFIED_PREFIX,
                    WEEKLY_REVIEW_ATTEMPT_PREFIX)
 
