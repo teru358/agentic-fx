@@ -1782,7 +1782,7 @@ def _silent_child_proc(tmp_path):
 def _rpc_hang_child_proc(tmp_path, *, name="search_news"):
     """`ready` 応答の直後に `tool_rpc` を投げたきり、以後は一切応答しない
     子 (measurements.md #1 シナリオ C 相当)。`poll()` は常に `None` =
-    SIGTERM を無視し続ける子を模す。参照は `kept` で保持し、GC による
+    SIGTERM を無視し続ける子を模す。読む側の参照は `kept` で保持し、GC による
     fd の early close を防ぐ (`_silent_child_proc` と同じ理由)。
     """
     r, w = os.pipe()
@@ -1792,8 +1792,9 @@ def _rpc_hang_child_proc(tmp_path, *, name="search_news"):
     def child_thread_fn():
         child_in = os.fdopen(r2, "rb")
         kept.append(child_in)
-        child_out = os.fdopen(w, "wb")
-        kept.append(child_out)
+        # w は呼び出し元が閉じる。ここで閉じると、子が死んだ扱いになるか、
+        # 同じ番号で開き直された別の fd を閉じてしまう
+        child_out = os.fdopen(w, "wb", closefd=False)
         child_in.readline()  # handshake を読み捨てる
         write_frame(child_out, {"type": "ready", "seq": 1, "ok": True})
         write_frame(child_out, {"type": "tool_rpc", "seq": 2, "rpc_id": "1",
@@ -2029,8 +2030,9 @@ def _silent_child_with_cli_started_proc(tmp_path, cli_pgid=987_654):
     def consume_handshake_then_cli_started():
         child_in = os.fdopen(r2, "rb")
         kept.append(child_in)
-        child_out = os.fdopen(w, "wb")
-        kept.append(child_out)
+        # w は呼び出し元が閉じる。ここで閉じると、子が死んだ扱いになるか、
+        # 同じ番号で開き直された別の fd を閉じてしまう
+        child_out = os.fdopen(w, "wb", closefd=False)
         child_in.readline()          # handshake を読み捨てる
         write_frame(child_out, {"type": "cli_started", "seq": 1,
                                 "pgid": cli_pgid})
