@@ -934,3 +934,17 @@ def test_consume_wrapper_commits_so_a_later_rollback_keeps_it(tmp_path):
     conn.rollback()
     assert conn.execute("SELECT status FROM signals WHERE id=?", (sid,)
                         ).fetchone()[0] == "consumed"
+
+
+def test_a_decided_bar_does_not_stop_a_plugin_that_only_informs(tmp_path):
+    """同じ名前の plugin が、採否を伴わない kind='signal' に変わった場合。"""
+    conn = connect(tmp_path / "informs.db")
+    init_db(conn)
+    key = {"plugin": "sig", "pair": "USDJPY", "timeframe": "1h",
+           "bar_ts": "2026-07-22T12:00:00+00:00", "payload": {},
+           "now": datetime(2026, 7, 22, 13, 1, tzinfo=timezone.utc)}
+    first = signals.add(conn, content_hash="old", kind="strategy", **key)
+    conn.execute("UPDATE signals SET status='consumed' WHERE id=?", (first,))
+    conn.commit()
+    assert signals.add(conn, content_hash="new", kind="strategy", **key) is None
+    assert signals.add(conn, content_hash="new", kind="signal", **key) is not None

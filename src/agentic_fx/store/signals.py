@@ -312,7 +312,7 @@ def add(conn: sqlite3.Connection, *, plugin: str, content_hash: str,
     """signal を 1 件追加する。重複キー (plugin, content_hash, pair,
     timeframe, bar_ts) は INSERT OR IGNORE で無視し None を返す。
 
-    (plugin, pair, timeframe, bar_ts) に採否済み (consumed) の行があるときも、
+    kind='strategy' で (plugin, pair, timeframe, bar_ts) に採否済み (consumed) の行があるときも、
     版が違っても追加せず None を返す (同じ足を 2 回採否しない)。未採否と
     abandoned の行は妨げない。どちらの None かは
     `decided_by_other_version` で分ける。
@@ -337,7 +337,7 @@ def add(conn: sqlite3.Connection, *, plugin: str, content_hash: str,
         "payload_json, created_at, contract_version) "
         "SELECT :plugin, :content_hash, :pair, :timeframe, :bar_ts, :kind, "
         ":payload_json, :created_at, :contract_version "
-        f"WHERE NOT {_DECIDED_BAR_EXISTS}",
+        f"WHERE NOT (:kind='strategy' AND {_DECIDED_BAR_EXISTS})",
         {"plugin": plugin, "content_hash": content_hash, "pair": pair,
          "timeframe": timeframe, "bar_ts": bar_ts, "kind": kind,
          "payload_json": json.dumps(payload, ensure_ascii=False),
