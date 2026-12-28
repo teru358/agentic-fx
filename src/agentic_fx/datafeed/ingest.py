@@ -38,6 +38,10 @@ EXTENSION_RETRY_AFTER = timedelta(minutes=5)
 
 # 失敗が続く足に、予算と同じ長さの時間を渡して試す間隔
 FULL_TRY_AFTER = timedelta(minutes=5)
+
+# 起動の後、必要な本数が保存より多いときに備えて、範囲を広げて取る間隔と回数
+BACKFILL_INTERVAL = timedelta(hours=1)
+BACKFILL_ATTEMPTS = 3
 _NOT_WAITING = datetime.max.replace(tzinfo=timezone.utc)
 UNVERIFIED_ALERT_AFTER = timedelta(seconds=300)
 UNVERIFIED_ERROR_TEXT = "bridge time rule unverified while market open"
@@ -94,6 +98,10 @@ class Ingest:
         self._waiting_ones: dict[tuple[str, str], datetime] = {}
         # 失敗が続く通貨の 1 分足と判断足を、次に予算と同じ長さで試せる時刻
         self._full_try_at: dict[tuple[str, str], datetime] = {}
+        # 範囲を広げて取った回数、次に広げてよい時刻、失敗の後に普段の範囲で取り直すもの
+        self._backfill_count: dict[tuple[str, str], int] = {}
+        self._backfill_at: dict[tuple[str, str], datetime] = {}
+        self._backfill_recovery: set[tuple[str, str]] = set()
         # 予算が足りず取れなかった、取引通貨のその他の足 (古い順) と、予算を延ばして次に試せる時刻
         self._deferred_others: list[tuple[str, str]] = []
         self._extension_retry_at: dict[tuple[str, str], datetime] = {}
@@ -247,6 +255,7 @@ class Ingest:
             self._extension_retry_at.clear()
             self._waiting_ones.clear()
             self._full_try_at.clear()
+            self._backfill_at.clear()
             self._unverified_since.clear()
             self._last_now = now
         self._last_now = now if self._last_now is None else max(self._last_now, now)
@@ -254,6 +263,7 @@ class Ingest:
         deferred = []
         full_try_key = self._next_full_try(now)
         asked = False                        # この tick で先に別の要求をしたか
+        one_asked = False                    # この tick で 1 分足を要求したか
         deferred_others: list[tuple[str, str]] = []
         attempted: set[tuple[str, str]] = set()
         succeeded: set[tuple[str, str]] = set()
@@ -324,6 +334,16 @@ class Ingest:
                         else timedelta(minutes=sources.INTERVAL_MIN[interval]))
             start = (now - timedelta(days=plan.days) if watermark is None
                      else watermark - lookback)
+            early_decision = (not soft and self._priority(key) == 1
+                              and key in self._deferred and not one_asked)
+            wide = (interval != "1m" and key not in self._backfill_recovery
+                    and self._backfill_count.get(key, 0) < BACKFILL_ATTEMPTS
+                    and self._backfill_at.get(key, now) <= now
+                    and not early_decision and not full_try)
+            if wide:
+                start = min(start, now - timedelta(days=plan.days))
+            # 保存が空なら従来どおり広く取る。優先取得でもその要求を数える。
+            counted = interval != "1m" and (wide or watermark is None)
             if full_try:
                 self._full_try_at[key] = now + FULL_TRY_AFTER
                 remaining = budget
@@ -338,12 +358,18 @@ class Ingest:
                 self._soft_last_attempt[key] = self._attempt_serial
                 self._soft_last_request_at[key] = now
             width = timedelta(minutes=sources.INTERVAL_MIN[interval])
+            if counted:
+                self._backfill_count[key] = self._backfill_count.get(key, 0) + 1
+                self._backfill_at[key] = now + BACKFILL_INTERVAL
+            if one:
+                one_asked = True
             try:
                 raw = self._request(pair, interval, start, now, timeout)
                 self._unverified_since.pop(key, None)
                 self._unverified_reported.discard(key)
                 bars = normalize_closed_range(raw, interval=interval, start=start,
                                               end=now, cutoff=now, grace=grace)
+                self._backfill_recovery.discard(key)
                 if window_key:
                     cached = (set() if watermark is None
                               else self._cached_times(conn, key, start, watermark))
@@ -388,6 +414,8 @@ class Ingest:
                     delay = min(sources.INTERVAL_MIN[interval] * 60, 2 ** attempt)
                     self.next_probe_at[key] = now + timedelta(seconds=delay)
             except Exception as exc:  # one broken key must not suppress protection
+                if counted:
+                    self._backfill_recovery.add(key)
                 if isinstance(exc, sources.BridgeTimeUnverified):
                     (soft_attempted if soft else attempted).discard(key)
                     attempt = self._backoff.get(key, 0) + 1
