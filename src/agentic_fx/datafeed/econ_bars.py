@@ -100,7 +100,8 @@ def normalize_1m(conn: sqlite3.Connection, pair: str, start: datetime,
         if not values or mismatch:
             row = ohlcv_slices.SliceRow(
                 minute, None, None, None, None, None, _MARKER_SOURCE,
-                ohlcv_slices.QUALITY_OUTAGE)
+                ohlcv_slices.QUALITY_OUTAGE,
+                "conflict" if conflict else "invalid" if minute in invalid else "missing")
             if conflict:
                 conflicts.append(minute)
             elif minute in invalid:

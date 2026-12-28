@@ -98,6 +98,7 @@ EXPECTED = (
     ('history repair-time', G.MARKET, "LOCAL", 'afx history repair-time …', None, "CHANGE", True, False, None, None, False, 'apply は daemon 停止中'),
     ('history compare', G.MARKET, "LOCAL", 'afx history compare …', None, "READ", False, False, None, None, False, None),
     ('history coverage', G.MARKET, "LOCAL", 'afx history coverage …', None, "READ", False, False, None, None, False, None),
+    ('score', G.RESEARCH, 'LOCAL', 'afx score [--yes]', None, 'CHANGE', False, False, None, None, False, 'daemon 停止中のみ'),
     ('backtest run', G.RESEARCH, "LOCAL", 'afx backtest run …', None, "CHANGE", False, False, None, None, False, None),
     ('analyze corr', G.RESEARCH, "LOCAL", 'afx analyze corr …', None, "CHANGE", False, False, None, None, False, None),
     ('ctl ask', G.GUIDANCE, "CTL", 'afx ctl ask <question>', 'ask <質問>', "CHANGE", False, False, 'operate', 'ask', True, None),

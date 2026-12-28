@@ -68,6 +68,9 @@ class LimitEntrySelection:
     entry_price: float | None
     range_end: datetime
     indeterminate: bool = False
+    insufficient_reason: str | None = None
+    gap_bars: int = 0
+    gap_longest: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +83,9 @@ class ShadowResolution:
     exit_at: datetime | None
     range_end: datetime
     pnl_pips: float | None = None
+    insufficient_reason: str | None = None
+    gap_bars: int = 0
+    gap_longest: int = 0
 
 
 def _utc(dt: datetime) -> datetime:
@@ -99,6 +105,28 @@ def _is_marker(row) -> bool:
     return (not isinstance(row, Bar)
             and row.quality == ohlcv_slices.QUALITY_OUTAGE)
 
+
+
+class _Gaps:
+    def __init__(self, bars=0, longest=0):
+        self.bars, self.longest, self.pending = bars, longest, 0
+
+    def visit(self, row):
+        if _is_marker(row):
+            reason = getattr(row, "gap_reason", None)
+            if reason == "missing":
+                self.pending += 1
+                return None
+            return {"conflict": signal_shadow.INSUFFICIENT_CONFLICT,
+                    "invalid": signal_shadow.INSUFFICIENT_INVALID}.get(
+                        reason, signal_shadow.INSUFFICIENT_UNKNOWN_GAP)
+        self.bars += self.pending
+        self.longest = max(self.longest, self.pending)
+        self.pending = 0
+        return None
+
+    def end_reason(self):
+        return signal_shadow.INSUFFICIENT_DEADLINE_GAP if self.pending else None
 
 def day_close_deadline(origin: datetime) -> datetime:
     """起点の次の rollover から day close の buffer を引いた時刻 (shadow の期限)。"""
@@ -163,27 +191,34 @@ def select_limit_entry(rows: Sequence, *, t0: datetime, requested_price: float,
             raise ValueError(f"duplicate minute {at.isoformat()}")
         by_minute[at] = row
     order = {"direction": direction, "requested_price": requested_price}
+    gaps = _Gaps()
     for at in ohlcv_slices.open_minutes(t0, expiry):
         if covered_until is not None and at >= covered_until:
             raise ValueError("normalized range does not cover requested interval")
         row = by_minute.get(at)
         if row is None:
             raise ValueError(f"missing open minute {at.isoformat()}")
+        reason = gaps.visit(row)
+        if reason:
+            return LimitEntrySelection(None, None, expiry, True, reason, gaps.bars, gaps.longest)
         if _is_marker(row):
-            return LimitEntrySelection(None, None, expiry, True)
+            continue
         price = check_limit_fill(order, _as_bar(row), price_offsets(getattr(row, "source", ""), spread))
         if price is not None:
             deadline = day_close_deadline(at)
             bar_end = at + timedelta(minutes=1)
             return LimitEntrySelection(row, price,
-                                       bar_end if bar_end > deadline else deadline)
-    return LimitEntrySelection(None, None, expiry)
+                                       bar_end if bar_end > deadline else deadline,
+                                       gap_bars=gaps.bars, gap_longest=gaps.longest)
+    reason = gaps.end_reason()
+    return LimitEntrySelection(None, None, expiry, bool(reason), reason, gaps.bars, gaps.longest)
 
 
 def _result(result_code: str, *, direction: str, entry_price: float | None,
             entry_at: datetime | None, exit_price: float | None,
             exit_at: datetime | None, range_end: datetime,
-            pip_size: float) -> ShadowResolution:
+            pip_size: float, insufficient_reason: str | None = None,
+            gap_bars: int = 0, gap_longest: int = 0) -> ShadowResolution:
     pnl = None
     if exit_price is not None and entry_price is not None:
         pnl = signal_shadow.pnl_pips(direction, entry=entry_price,
@@ -191,15 +226,17 @@ def _result(result_code: str, *, direction: str, entry_price: float | None,
     state = (signal_shadow.STATE_EXPIRED if result_code == signal_shadow.RESULT_NO_FILL
              else signal_shadow.STATE_RESOLVED)
     return ShadowResolution(state, result_code, entry_price, entry_at,
-                            exit_price, exit_at, range_end, pnl)
+                            exit_price, exit_at, range_end, pnl, insufficient_reason, gap_bars, gap_longest)
 
 
 def _insufficient(direction: str, pip_size: float, range_end: datetime, *,
                   entry_price: float | None = None,
-                  entry_at: datetime | None = None) -> ShadowResolution:
+                  entry_at: datetime | None = None, reason: str = signal_shadow.INSUFFICIENT_UNKNOWN_GAP,
+                  gap_bars: int = 0, gap_longest: int = 0) -> ShadowResolution:
     return _result(signal_shadow.RESULT_DATA_INSUFFICIENT, direction=direction,
                    entry_price=entry_price, entry_at=entry_at, exit_price=None,
-                   exit_at=None, range_end=range_end, pip_size=pip_size)
+                   exit_at=None, range_end=range_end, pip_size=pip_size,
+                   insufficient_reason=reason, gap_bars=gap_bars, gap_longest=gap_longest)
 
 
 def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
@@ -229,87 +266,87 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
                day_close_deadline(t0) if kind == "market" else t0 + timedelta(hours=4))
         return _insufficient(direction, pip_size, end,
                              entry_price=None if stored_entry is None else stored_entry[0],
-                             entry_at=None if stored_entry is None else stored_entry[1])
-    raw_rows = rows.rows if hasattr(rows, "rows") else rows
-    ordered = sorted(raw_rows, key=lambda row: _utc(
-        row.ts if isinstance(row, Bar) else row.bar_time))
+                             entry_at=None if stored_entry is None else stored_entry[1],
+                             reason=signal_shadow.INSUFFICIENT_NOT_RETAINED)
     times = lambda row: _utc(row.ts if isinstance(row, Bar) else row.bar_time)
-    marker_times = {times(row) for row in ordered if _is_marker(row)}
-
+    gaps = _Gaps()
     entry_row = None
     entry_price = None
     if stored_entry is not None:
-        entry_price, stored_at = stored_entry
-        stored_at = _utc(stored_at)
-        deadline = max(day_close_deadline(stored_at), stored_at + timedelta(minutes=1))
-        ordered = sorted(_range_rows(rows, t0, deadline), key=times)
-        marker_times = {times(row) for row in ordered if _is_marker(row)}
-        entry_row = next((row for row in ordered if times(row) == stored_at), None)
-        if entry_row is None:
-            # 何度やり直しても同じ結果になるので、ここで確定する
-            return _insufficient(direction, pip_size, deadline,
-                                 entry_price=entry_price, entry_at=stored_at)
-    elif kind == "market":
-        deadline = day_close_deadline(t0)
-        ordered = sorted(_range_rows(rows, t0, deadline), key=times)
-        marker_times = {times(row) for row in ordered if _is_marker(row)}
-        for row in ordered:
-            at = times(row)
-            if at < t0 or at >= deadline:
-                continue
-            if at in marker_times:
-                return _insufficient(direction, pip_size, deadline)
-            entry_row = row
-            bid, ask = price_offsets(getattr(row, "source", ""), spread)
-            bar = _as_bar(row)
-            entry_price = bar.open + (ask if direction == "long" else bid)
-            break
-        if entry_row is None:
-            return _result(signal_shadow.RESULT_NO_FILL, direction=direction,
-                           entry_price=None, entry_at=None, exit_price=None,
-                           exit_at=None, range_end=deadline, pip_size=pip_size)
-    else:
-        selection = select_limit_entry(rows, t0=t0,
-                                       requested_price=requested_price,
+        entry_price, entry_at = stored_entry
+        entry_at = _utc(entry_at)
+        deadline = max(day_close_deadline(entry_at), entry_at + timedelta(minutes=1))
+    elif kind == "limit":
+        selection = select_limit_entry(rows, t0=t0, requested_price=requested_price,
                                        direction=direction, spread=spread)
+        gaps = _Gaps(selection.gap_bars, selection.gap_longest)
         if selection.indeterminate:
-            return _insufficient(direction, pip_size, selection.range_end)
+            return _insufficient(direction, pip_size, selection.range_end,
+                                 reason=selection.insufficient_reason,
+                                 gap_bars=gaps.bars, gap_longest=gaps.longest)
         if selection.fill_bar is None:
             return _result(signal_shadow.RESULT_NO_FILL, direction=direction,
-                           entry_price=None, entry_at=None, exit_price=None,
-                           exit_at=None, range_end=selection.range_end,
-                           pip_size=pip_size)
+                           entry_price=None, entry_at=None, exit_price=None, exit_at=None,
+                           range_end=selection.range_end, pip_size=pip_size,
+                           gap_bars=gaps.bars, gap_longest=gaps.longest)
         entry_row, entry_price = selection.fill_bar, selection.entry_price
+        entry_at = times(entry_row)
         deadline = selection.range_end
-        ordered = sorted(_range_rows(rows, t0, deadline), key=times)
-        marker_times = {times(row) for row in ordered if _is_marker(row)}
-
-    entry_at = times(entry_row)
+    else:
+        entry_at = None
+        deadline = day_close_deadline(t0)
+    ordered = sorted(_range_rows(rows, t0, deadline), key=times)
+    if stored_entry is not None and not any(times(row) == entry_at for row in ordered):
+        return _insufficient(direction, pip_size, deadline, entry_price=entry_price,
+                             entry_at=entry_at)
     order = {"direction": direction, "requested_price": requested_price,
              "stop_loss": stop_loss, "take_profit": take_profit}
-    eligible = [row for row in ordered if entry_at <= times(row) < deadline
-                and times(row) + timedelta(minutes=1) <= deadline]
-    if entry_row not in eligible:
-        eligible.insert(0, entry_row)
-    for index, row in enumerate(eligible):
+    last = None
+    for row in ordered:
         at = times(row)
-        if at in marker_times:
+        if at + timedelta(minutes=1) > deadline:
+            continue
+        if entry_at is not None and at < entry_at:
+            continue
+        # 指値の入り以前は選択時に集計済み。
+        if kind == "limit" and stored_entry is None and at == entry_at:
+            reason = None
+        else:
+            reason = gaps.visit(row)
+        if reason:
             return _insufficient(direction, pip_size, deadline,
-                                 entry_price=entry_price, entry_at=entry_at)
+                                 entry_price=entry_price, entry_at=entry_at,
+                                 reason=reason, gap_bars=gaps.bars, gap_longest=gaps.longest)
+        if _is_marker(row):
+            continue
+        if entry_at is None:
+            entry_row, entry_at = row, at
+            bid, ask = price_offsets(getattr(row, "source", ""), spread)
+            entry_price = _as_bar(row).open + (ask if direction == "long" else bid)
+        last = row
         hit = check_exit(order, _as_bar(row), price_offsets(getattr(row, "source", ""), spread),
-                         entry_same_bar=(index == 0 and kind == "limit"))
+                         entry_same_bar=(at == entry_at and kind == "limit"))
         if hit is not None:
             code, price = hit
             return _result(code, direction=direction, entry_price=entry_price,
                            entry_at=entry_at, exit_price=price,
-                           exit_at=at + timedelta(minutes=1),
-                           range_end=deadline, pip_size=pip_size)
-    last = eligible[-1]
+                           exit_at=at + timedelta(minutes=1), range_end=deadline,
+                           pip_size=pip_size, gap_bars=gaps.bars, gap_longest=gaps.longest)
+    if gaps.end_reason():
+        return _insufficient(direction, pip_size, deadline, entry_price=entry_price,
+                             entry_at=entry_at, reason=gaps.end_reason(),
+                             gap_bars=gaps.bars, gap_longest=gaps.longest)
+    if last is None:
+        if stored_entry is not None:
+            return _insufficient(direction, pip_size, deadline, entry_price=entry_price,
+                                 entry_at=entry_at, gap_bars=gaps.bars, gap_longest=gaps.longest)
+        return _result(signal_shadow.RESULT_NO_FILL, direction=direction, entry_price=None,
+                       entry_at=None, exit_price=None, exit_at=None, range_end=deadline,
+                       pip_size=pip_size, gap_bars=gaps.bars, gap_longest=gaps.longest)
     close = _as_bar(last).close
     bid, ask = price_offsets(getattr(last, "source", ""), spread)
     close_price = close + (bid if direction == "long" else ask)
     return _result(signal_shadow.RESULT_DAY_CLOSE, direction=direction,
-                   entry_price=entry_price, entry_at=entry_at,
-                   exit_price=close_price,
-                   exit_at=times(last) + timedelta(minutes=1),
-                   range_end=deadline, pip_size=pip_size)
+                   entry_price=entry_price, entry_at=entry_at, exit_price=close_price,
+                   exit_at=times(last) + timedelta(minutes=1), range_end=deadline,
+                   pip_size=pip_size, gap_bars=gaps.bars, gap_longest=gaps.longest)

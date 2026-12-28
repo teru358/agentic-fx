@@ -261,6 +261,9 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.MARKET, Lane.LOCAL, "history coverage", "afx history coverage …", Label.READ,
             "履歴データの範囲を表示する", "backtest/cli.py", exposed=True),
 
+    _record(Group.RESEARCH, Lane.LOCAL, "score", "afx score [--yes]", Label.CHANGE,
+            "過去の採点をやり直す (--yes が無ければ対象数のみ)", "entry.py", condition="daemon 停止中のみ", exposed=True),
+
     _record(Group.RESEARCH, Lane.LOCAL, "backtest run", "afx backtest run …", Label.CHANGE,
             "バックテストを実行する", "backtest/cli.py", exposed=True),
     _record(Group.RESEARCH, Lane.LOCAL, "analyze corr", "afx analyze corr …", Label.CHANGE,

@@ -207,7 +207,7 @@ def _main(args_list: list[str]) -> int:
                         help="systemd 用 (コマンド受付なし)")
     parser.add_argument("--root", metavar="DIR",
                         help="作業 root (未指定なら AFX_ROOT、無ければ上位の config/settings.yaml)")
-    sub = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
     init_parser = sub.add_parser("init", help=parser_help("init"),
                                  description=parser_description("init"), epilog=render_epilog("init"),
                                  formatter_class=HelpFormatter)
@@ -288,14 +288,16 @@ def _main(args_list: list[str]) -> int:
                    epilog=render_epilog("status"), formatter_class=HelpFormatter)
     sub.add_parser("mcp", help=parser_help("mcp"), description=parser_description("mcp"),
                    epilog=render_epilog("mcp"), formatter_class=HelpFormatter)
+    rescore_parser = sub.add_parser("score", help=leaf_help("score"),
+                                    description=parser_description("score"), formatter_class=HelpFormatter)
+    rescore_parser.add_argument("--yes", action="store_true", help="採点をやり直して保存する")
     help_parser = sub.add_parser("help", help=parser_help("help"),
                                  description=parser_description("help"),
                                  epilog=render_epilog("help"), formatter_class=HelpFormatter)
     help_parser.add_argument("topic", nargs="?", choices=("all",),
                              help="all で全件の help を出す")
     backtest_cli.register_subparsers(sub)
-    parser.usage = wrapped_choices_usage(parser.prog, list(sub.choices),
-                                         "[-h] [--daemon] [--root DIR]")
+    parser.usage = f"{parser.prog} [-h] [--daemon] [--root DIR]\n{{{','.join(sub.choices)}}} ..."
     try:
         args = parser.parse_args(args_list)
     except _OpsOptionError as error:
@@ -324,6 +326,9 @@ def _main(args_list: list[str]) -> int:
     except RootError as error:
         print(error, file=sys.stderr)
         return 2
+    if args.command == "score":
+        from agentic_fx.store.signal_rescore import run_command
+        return run_command(root, yes=args.yes)
     if args.command == "mcp":
         # stdout は JSON-RPC だけにする。.env は読まず、記録先の file も作らない。
         from agentic_fx.ops import mcp_server

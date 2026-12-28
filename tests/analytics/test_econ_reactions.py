@@ -243,3 +243,13 @@ def test_agent_view_hides_below_floor_and_exposes_at_floor_for_pair_currencies()
                for item in adequate)
     with pytest.raises(ValueError):
         reactions.agent_view(stats, pair="GBPJPY", pair_currencies=PAIR_CURRENCIES)
+
+
+def test_gap_reason_does_not_change_reaction_values():
+    from dataclasses import replace
+    ts = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+    base = _rows(ts, 240, marker_at=ts + timedelta(minutes=30))
+    expected = reactions.window_values(base, event_ts=ts, pip_size=PIP, spread_pips=1.0, set_state='complete')
+    for reason in ('missing', 'conflict', 'invalid'):
+        changed = [replace(row, gap_reason=reason) if row.quality == 'datafeed_outage_gap' else row for row in base]
+        assert reactions.window_values(changed, event_ts=ts, pip_size=PIP, spread_pips=1.0, set_state='complete') == expected
