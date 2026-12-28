@@ -230,6 +230,32 @@ def _blas_entry(i: int, j: int) -> float:
     return float(((i * 7 + j * 3) % 11) - 5)
 
 
+def _wire_workload(idx) -> dict:
+    """親と worker の受け渡しを、実際の両端の関数で往復させる。"""
+    import pandas as pd
+
+    from agentic_fx.plugin.sandbox import _df_to_wire
+    from agentic_fx.plugin.worker import _wire_to_df
+
+    def round_trip(df):
+        return _wire_to_df(json.loads(json.dumps(_df_to_wire(df), allow_nan=False)))
+
+    bars = pd.DataFrame({"open": [1.0, 2.0], "high": [3.0, 4.0], "low": [0.5, 1.5],
+                         "close": [2.0, 3.0], "volume": [10.0, 20.0]}, index=idx[:2])
+    got = round_trip(bars.assign(spread=[0.004, math.nan]))
+    filled = round_trip(bars)
+
+    def column(frame):
+        return [str(frame["spread"].dtype),
+                [None if pd.isna(v) else float(v) for v in frame["spread"]]]
+
+    return {
+        "wire_columns": list(got.columns),
+        "wire_spread": column(got),
+        "wire_filled_spread": column(filled),
+    }
+
+
 def representative_workload() -> dict:
     """隔離下で走らせる代表計算。numpy / pandas はここで初めて import する。"""
     import numpy as np
@@ -290,6 +316,7 @@ def representative_workload() -> dict:
         "blas_corner": float(c[0, _BLAS_N - 1]),
         "thread_parts": sorted(parts),
         "threads_off_main": bool(idents) and main_ident not in idents,
+        **_wire_workload(idx),
     }
 
 
@@ -338,6 +365,9 @@ def _oracle() -> dict:
         "blas_corner": corner,
         "thread_parts": sorted(sum(range(t * 1000, (t + 1) * 1000)) for t in range(4)),
         "threads_off_main": True,
+        "wire_columns": ["open", "high", "low", "close", "volume", "spread"],
+        "wire_spread": ["float64", [0.004, None]],
+        "wire_filled_spread": ["float64", [None, None]],
     }
 
 

@@ -241,5 +241,5 @@ def load_closed_frame(conn: sqlite3.Connection, symbol: str, timeframe: str,
     if timeframe != base_interval:
         df = resample(df, pandas_rule(timeframe))
         width = timedelta(minutes=TF_MINUTES[timeframe])
-        df = df[df.index + width <= cutoff_utc]
+        df = df[df.index + width + grace <= cutoff_utc]
     return df.tail(required_bars)

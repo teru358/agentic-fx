@@ -964,3 +964,21 @@ def test_waiting_for_a_key_lock_held_elsewhere_times_out(tmp_path):
         _finish(child, release)
     assert issubclass(cache.IndicatorCacheLockTimeout, cache.IndicatorCacheError)
     assert cache.DEFAULT_LOCK_TIMEOUT_SEC == 120.0
+
+
+def test_gc_leaves_names_of_unknown_shapes_and_removes_the_shapeless_old_form(tmp_path):
+    build(tmp_path, key(data=D1))
+    d = cache.cache_dir(tmp_path)
+    unknown = ["notes-data-1h-backup.npz", "notes-data-1h-backup.lock",
+               f"{H}-{D1}-1h-in9.npz", f"{H}-{D2}-1h-in9.npz",
+               f"{H}-{D1}-1h-in9.tmp-1-ab"]
+    for name in unknown:
+        (d / name).write_text("keep me")
+    os.utime(d / unknown[-1], (0, 0))
+    old = [f"{H}-{D2}-1h.npz", f"{H}-{D1}-1h.npz"]
+    for name in old:
+        (d / name).write_text("old form")
+    removed = cache.gc_stale(tmp_path, D2)
+    assert set(unknown) <= set(os.listdir(d))
+    assert set(old) <= set(removed)
+    assert key(data=D1).filename in removed

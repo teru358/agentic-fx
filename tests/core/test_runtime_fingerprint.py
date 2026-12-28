@@ -556,3 +556,65 @@ def test_selftest_child_uses_the_env_given_explicitly(tmp_path, monkeypatch):
     child_env = json.loads(out_file.read_text())
     assert child_env["AFX_TEST_EXPLICIT"] == "given"
     assert "AFX_TEST_SECRET_TOKEN" not in child_env
+
+
+# --- worker との受け渡し (6 列の wire) --------------------------------------
+
+def _zero_null(real):
+    return lambda wire: real({**wire, "spread": [v or 0.0 for v in wire["spread"]]})
+
+
+def _reorder(real):
+    return lambda wire: real(wire).iloc[:, ::-1]
+
+
+def _narrow(real):
+    return lambda wire: real(wire).astype({"spread": "float32"})
+
+
+def _keep_none(real):
+    def broken(wire):
+        frame = real(wire)
+        frame["spread"] = frame["spread"].astype(object).where(frame["spread"].notna(), None)
+        return frame
+    return broken
+
+
+@pytest.mark.parametrize("damage", [_zero_null, _reorder, _narrow, _keep_none])
+def test_workload_checks_what_the_worker_restores(monkeypatch, damage):
+    from agentic_fx.plugin import worker
+
+    monkeypatch.setattr(worker, "_wire_to_df", damage(worker._wire_to_df))
+    mismatch = F.compare_with_oracle(F.representative_workload())
+    assert mismatch is not None and mismatch.startswith("oracle_mismatch:wire_")
+
+
+def test_workload_checks_the_fill_of_a_missing_spread_column(monkeypatch):
+    from agentic_fx.plugin import sandbox
+
+    real = sandbox._df_to_wire
+
+    def zero_fill(df):
+        wire = real(df)
+        if "spread" not in df.columns:
+            wire["spread"] = [0.0] * len(df)
+        return wire
+
+    monkeypatch.setattr(sandbox, "_df_to_wire", zero_fill)
+    mismatch = F.compare_with_oracle(F.representative_workload())
+    assert mismatch == "oracle_mismatch:wire_filled_spread"
+
+
+def test_selftest_under_isolation_detects_a_broken_spread_restore(tmp_path):
+    env = _hook_module(tmp_path, """
+        import selftest_isolation_hooks as H
+        from agentic_fx.plugin import worker
+        def apply():
+            out = H.isolate()
+            real = worker._wire_to_df
+            worker._wire_to_df = lambda wire: real(
+                {**wire, "spread": [v or 0.0 for v in wire["spread"]]})
+            return out
+    """)
+    out = F.run_representative_selftest(isolation_hook="afx_selftest_hook:apply", env=env)
+    assert out.ok is False and out.detail.startswith("oracle_mismatch:wire_"), out.detail

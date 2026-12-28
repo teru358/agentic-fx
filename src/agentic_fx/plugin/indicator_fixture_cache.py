@@ -28,6 +28,9 @@ SCHEMA = 1
 # 固定データを plugin へ渡すときの列の形の版。形が変われば出力も変わり得るので、
 # 鍵に含めて旧い出力を使い回さない
 INPUT_SHAPE = "in2"
+# 掃除してよい名前の形の版。None は版の付かない旧い名前。版を上げたら前の版も残して足す。
+# ここに無い形の名前は、このコードが作ったと言えないので消さない
+_KNOWN_SHAPES = (None, "in2")
 CACHE_DIR_NAME = "indicator_fixture_cache"
 MAX_FILE_BYTES = 64 * 1024 * 1024
 _SUFFIX = ".npz"
@@ -355,7 +358,10 @@ def _split_name(name: str) -> tuple[str, str] | None:
         stem, kind = name[: -len(_LOCK_SUFFIX)], "lock"
     else:
         return None
-    return (stem, kind) if _NAME_RE.fullmatch(stem) else None
+    match = _NAME_RE.fullmatch(stem)
+    if match is None or match["shape"] not in _KNOWN_SHAPES:
+        return None
+    return (stem, kind)
 
 
 def _unlink(dir_fd: int, name: str, removed: list[str]) -> None:
