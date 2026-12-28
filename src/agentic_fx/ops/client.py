@@ -14,6 +14,7 @@ socket の ``SO_PEERCRED`` uid、``data/instance.lock`` の保持者 pid と pee
 from __future__ import annotations
 
 import errno
+import math
 import os
 import re
 import select
@@ -640,7 +641,11 @@ class Terminal:
         while not data.endswith(b"\n"):
             if deadline is not None:
                 left = max(0.0, deadline - time.monotonic())
-                if not select.select([self._fd], [], [], left)[0]:
+                # select.select は fd 番号が 1024 以上で ValueError になる。EOF・エラーでも
+                # 戻り、次の read がそれを返す
+                poller = select.poll()
+                poller.register(self._fd, select.POLLIN)
+                if not poller.poll(math.ceil(left * 1000)):
                     return None
             chunk = os.read(self._fd, 1)
             if not chunk:

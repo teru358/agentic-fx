@@ -8,6 +8,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 
 import httpx
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from agentic_fx.ops import client, keys
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
+from tests._highfd import HIGH_FD, dup_high, high_fd_limit
 
 from ._ctl import FakeServer, ctl_api, run_ctl, run_pty  # noqa: F401
 
@@ -1369,3 +1371,25 @@ def test_every_command_the_pending_causes_name_exists_in_the_command_table():
 def test_retired_data_resume_is_not_parsed(args):
     with pytest.raises(client.ClientError):
         client.parse(args)
+
+
+@pytest.mark.parametrize("fd_range", ["low", "high"])
+def test_ask_with_timeout_works_at_any_fd_number(fd_range):
+    """時間切れ・1 行・相手が閉じた、の 3 つ。fd 番号が 1024 以上でも同じ。"""
+    ours, peer = socket.socketpair()
+    with high_fd_limit():
+        fd = dup_high(ours.fileno()) if fd_range == "high" else os.dup(ours.fileno())
+        ours.close()
+        terminal = client.Terminal(fd)
+        try:
+            assert (fd >= HIGH_FD) is (fd_range == "high")
+            started = time.monotonic()
+            assert terminal.ask("? ", timeout=0.3) is None
+            assert time.monotonic() - started >= 0.25
+            peer.sendall(b"yes\n")
+            assert terminal.ask("? ", timeout=5) == "yes"
+            peer.shutdown(socket.SHUT_WR)
+            assert terminal.ask("? ", timeout=5) is None
+        finally:
+            terminal.close()
+            peer.close()

@@ -19,6 +19,8 @@ mode:
 - `F3b`: ACK と cleanup 開始の後に blocking syscall で止まる (watchdog が動ける)
 - `stdin_full`: go の後は stdin を読まず、大きな応答の `tool_rpc` を送って blocking syscall で
   止まる (親の stdin の pipe が満杯になり、応答を書く dispatcher が lock を持ったまま詰まる)
+- `deaf`: go の後は stdin を読まず、何も送らずに blocking syscall で止まる (親の lock は空いた
+  まま、pipe を満杯にできる)
 - `request_before_ready`: ready を返す前に cleanup 要求を出し、ACK の後に exit する
 - `request_then_ready`: cleanup 要求の直後に ready を返し、go を待たず ACK の後に exit する
 - `request_then_result`: cleanup 要求の直後に (deadline を待たずに) result を送る
@@ -113,7 +115,7 @@ def main() -> None:
                  seq=frame.get("seq"))
             if frame.get("type") == "go":
                 go.set()
-                if MODE == "stdin_full":
+                if MODE in ("stdin_full", "deaf"):
                     note("stdin_abandoned")
                     return
             elif frame.get("type") == "tool_rpc_result":
@@ -141,6 +143,9 @@ def main() -> None:
 
     if MODE == "exit":
         os._exit(0)
+    if MODE == "deaf":
+        note("hang", where="deaf")
+        hang_syscall()
     if MODE == "F1":
         note("hang", where="before_request")
         hang_gil()
