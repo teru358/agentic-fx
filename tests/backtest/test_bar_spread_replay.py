@@ -46,7 +46,7 @@ def test_spread_counts_cover_evaluation_once_including_no_trade_and_missing_bars
     assert m['spread_fallback_runs'] == 2
     assert m['spread_fallback_first_at'] == WED.isoformat()
     assert m['spread_fallback_last_at'] == (WED + 6 * M).isoformat()
-    assert m['spread_configured'] == .01
+    assert m['spread_configured_pips'] == 1.0
     assert m['fallback_spread_used'] is True
     assert m['replay_rules'] == 6
     assert result.orders == []
@@ -72,3 +72,28 @@ def test_replay_bucket_preserves_minimum_spread_and_missingness(tmp_path, values
     feed = BarFeed(conn, 'USDJPY', dataset=HistoryDataset('mt5', '1m'), start=WED, end=WED + 2 * M)
     result = _aggregate_bucket(feed, 'USDJPY', '2m', WED, 2 * M)
     assert result.spread == want
+
+
+def test_fallback_run_is_not_split_by_the_weekend(tmp_path):
+    from agentic_fx.core import market_hours
+    conn = _conn(tmp_path)
+    close = market_hours.next_rollover(WED + timedelta(days=2))
+    reopen = market_hours.next_expected_trading_time(close - M, M)
+    assert reopen - close > timedelta(days=1)
+    rows = [_row_at(ts, o=148.5, h=149, l=148, c=148.5, spread=None)
+            for ts in (close - 2 * M, close - M, reopen, reopen + M)]
+    ohlcv.import_history_bars(conn, rows, source='mt5')
+    result = run_replay(SETTINGS, symbol='USDJPY', dataset=HistoryDataset('mt5', '1m'), start=close - 2 * M,
+                        end=reopen + 2 * M, intent_source=lambda _: None, eval_timeframe='1h', history_conn=conn)
+    m = compute_metrics(result)
+    assert m['spread_fallback_bars'] == 4
+    assert m['spread_fallback_runs'] == 1
+
+
+def test_a_pair_without_a_rule_records_no_configured_spread(tmp_path):
+    conn = _conn(tmp_path)
+    ohlcv.import_history_bars(conn, [_row_at(WED, o=148.5, h=149, l=148, c=148.5)], source='mt5')
+    settings = SETTINGS.model_copy(update={"risk": SETTINGS.risk.model_copy(update={"pair_rules": {}})})
+    result = run_replay(settings, symbol='USDJPY', dataset=HistoryDataset('mt5', '1m'), start=WED,
+                        end=WED + M, intent_source=lambda _: None, eval_timeframe='1m', history_conn=conn)
+    assert compute_metrics(result)['spread_configured_pips'] is None

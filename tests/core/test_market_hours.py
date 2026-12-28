@@ -229,3 +229,27 @@ def test_session_start_raises_when_no_transition_is_found(monkeypatch):
     monkeypatch.setattr(market_hours, "is_market_open", lambda now: False)
     with pytest.raises(ValueError, match="no closed-to-open transition"):
         market_hours.session_start(datetime(2026, 9, 24, 12, 0, tzinfo=_U))
+
+
+_W = timedelta(minutes=5)
+_FRI_CLOSE = next_rollover(_dt(2026, 7, 24, 12))              # 金曜の閉場
+_REOPEN = next_expected_trading_time(_FRI_CLOSE - _W, _W)     # 週明けの最初の足
+
+
+def test_a_run_of_bars_continues_across_the_weekend():
+    assert market_hours.continues_run(_FRI_CLOSE - _W, _REOPEN, _W)
+    assert not market_hours.continues_run(_FRI_CLOSE - 2 * _W, _REOPEN, _W)    # 金曜の最後の足が無い
+    assert not market_hours.continues_run(_FRI_CLOSE - _W, _REOPEN + _W, _W)   # 週明けの最初の足が無い
+
+
+def test_a_run_of_bars_continues_across_a_holiday():
+    close = next_rollover(_dt(2026, 12, 24, 12))              # 12/25 の取引日の始まり
+    assert market_hours.continues_run(
+        close - _W, next_expected_trading_time(close - _W, _W), _W)
+
+
+def test_a_run_of_bars_does_not_continue_across_a_hole_in_open_hours():
+    at = _dt(2026, 7, 22, 12)
+    assert market_hours.continues_run(at, at + _W, _W)
+    assert not market_hours.continues_run(at, at + 2 * _W, _W)
+    assert not market_hours.continues_run(at, at, _W)

@@ -169,7 +169,7 @@ def test_a_reevaluation_on_substituted_spreads_can_still_be_decided(ops_env, fx)
     metrics = {**_no_trades(), "trades": 1234, "pf": 1.2345, "avg_r": 0.1234,
                "max_drawdown": 0.0123, "spread_fallback_bars": 123456,
                "spread_configured_bars": 123456, "spread_observed_bars": 123456,
-               "spread_fallback_runs": 1234, "spread_configured": 0.0123,
+               "spread_fallback_runs": 1234, "spread_configured_pips": 123.456,
                "spread_fallback_first_at": "2025-01-01T00:00:00+00:00",
                "spread_fallback_last_at": "2026-12-28T00:00:00+00:00"}
     results = {"USDJPY": metrics, "EURUSD": metrics}

@@ -123,7 +123,7 @@ def test_strategy_row_hides_spread_details_from_agent_metrics(tmp_path):
         metrics={"trades": 40, "fallback_spread_used": True,
                  "spread_fallback_bars": 2, "spread_configured_bars": 1,
                  "spread_observed_bars": 3, "spread_fallback_runs": 1,
-                 "spread_configured": 0.01,
+                 "spread_configured_pips": 1.0,
                  "spread_fallback_first_at": "2026-01-03T12:00:00+00:00",
                  "spread_fallback_last_at": "2026-01-03T21:59:00+00:00"},
         settings_hash="s", core_commit="c", initial_balance=1e6, now=NOW)

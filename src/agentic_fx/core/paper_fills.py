@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import math
 from typing import Sequence
 
-from agentic_fx.core.contracts import Bar
+from agentic_fx.core.contracts import BID_ASK_SOURCES, Bar
 from agentic_fx.core import market_hours
 from agentic_fx.store import ohlcv_slices, signal_shadow
 
@@ -16,7 +16,7 @@ PriceOffsets = tuple[float, float]
 
 def price_offsets(source: str, spread: float) -> PriceOffsets:
     """源の価格から bid・ask への差。未知の源は中間値とみなす。"""
-    return (0.0, spread) if source in ("mt5", "mt5-live") else (-spread / 2, spread / 2)
+    return (0.0, spread) if source in BID_ASK_SOURCES else (-spread / 2, spread / 2)
 
 
 def check_limit_fill(order: dict, bar: Bar, offsets: PriceOffsets = (0.0, 0.0)) -> float | None:

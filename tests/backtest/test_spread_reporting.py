@@ -9,7 +9,7 @@ from tests.backtest.factories import SETTINGS, WED, DATASET_1M, _conn, _row_at
 from agentic_fx.store import ohlcv
 
 SPREAD = {'spread_fallback_bars': 2, 'spread_configured_bars': 1, 'spread_observed_bars': 3,
-          'spread_fallback_runs': 1, 'spread_configured': .01,
+          'spread_fallback_runs': 1, 'spread_configured_pips': 1.0,
           'spread_fallback_first_at': '2025-01-02T00:00:00+00:00',
           'spread_fallback_last_at': '2025-01-02T00:01:00+00:00'}
 
@@ -41,7 +41,7 @@ def test_spread_coverage_is_saved_and_shown_but_times_do_not_reach_improvement(t
                scope='in_sample')
     assert payload['USDJPY']['spread_fallback_first_at'] == SPREAD['spread_fallback_first_at']
     line = Commands._metrics_lines('in_sample', payload)[0]
-    assert 'spread 足3/設定1/代用2本 設定値0.01 代用1区間' in line
+    assert 'spread 足3/設定1/代用2本 設定値1pips 代用1区間' in line
     assert SPREAD['spread_fallback_first_at'][:10] in line
     assert 'spread_fallback_first_at' not in public
     gated = holdout.run_holdout_gate(SETTINGS, history_conn=conn, symbol='USDJPY', dataset=DATASET_1M,

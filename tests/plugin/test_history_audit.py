@@ -667,7 +667,7 @@ def test_the_report_holds_only_allowed_fields(make):
         "local_row_id", "db_run_id", "scope", "pair", "trades", "pf", "win_rate", "avg_r",
         "max_drawdown", "evaluable", "eval_bars", "dd_trips", "replay_rules", "period",
         "spread_fallback_bars", "spread_configured_bars", "spread_observed_bars",
-        "spread_fallback_runs", "spread_configured", "spread_fallback_first_at",
+        "spread_fallback_runs", "spread_configured_pips", "spread_fallback_first_at",
         "spread_fallback_last_at"}
 
 

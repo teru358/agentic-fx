@@ -5,7 +5,9 @@ import math
 from dataclasses import dataclass
 
 from agentic_fx.config import RiskSettings
-from agentic_fx.core.contracts import Bar, ConversionRate, Horizon, InstrumentSpec, Quote
+from agentic_fx.core.contracts import (
+    BID_ASK_SOURCES, Bar, ConversionRate, Horizon, InstrumentSpec, Quote,
+)
 
 SPREAD_MEASURED = "measured"
 SPREAD_CONFIGURED = "configured"
@@ -42,6 +44,23 @@ def select_spread(observed: float | None, rule, spec: InstrumentSpec) -> tuple[f
             and observed - configured > spec.pip_size * _SPREAD_TOLERANCE_PIPS:
         return observed, SPREAD_MEASURED
     return configured, SPREAD_CONFIGURED
+
+
+def fill_sides(quote: Quote, rule, spec: InstrumentSpec) -> tuple[float, float]:
+    """約定価格に使う (bid, ask)。中間値だけの気配は、設定値の半分ずつを両側に足す。
+
+    rule の無い銘柄と、実際の売値・買値を持つ源の気配 (同値でも) はそのまま。"""
+    if (rule is None or quote.observed_spread is not None or quote.bid != quote.ask
+            or quote.source in BID_ASK_SOURCES):
+        return quote.bid, quote.ask
+    half = rule.assumed_spread_pips * spec.pip_size / 2
+    return quote.bid - half, quote.ask + half
+
+
+def exit_price(quote: Quote, direction: str, rule, spec: InstrumentSpec) -> float:
+    """建玉を気配で閉じるときの価格。"""
+    bid, ask = fill_sides(quote, rule, spec)
+    return bid if direction == "long" else ask
 
 
 def bar_spread(bar: Bar, rule, spec: InstrumentSpec, *, fallback: float = 0.0

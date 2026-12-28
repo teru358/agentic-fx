@@ -274,7 +274,7 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         "spread_fallback_bars": 0, "spread_configured_bars": 0,
         "spread_observed_bars": 0, "spread_fallback_runs": 0,
         "spread_fallback_first_at": None, "spread_fallback_last_at": None,
-        "spread_configured": 0.0 if rule is None else rule.assumed_spread_pips * spec.pip_size,
+        "spread_configured_pips": None if rule is None else rule.assumed_spread_pips,
     }
     previous_fallback = None
     for bar in feed._ordered:
@@ -283,7 +283,8 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         _, selected = sizing.bar_spread(bar, rule, spec)
         if bar.spread is None:
             spread_metrics["spread_fallback_bars"] += 1
-            if previous_fallback is None or bar.ts != previous_fallback + dataset.width:
+            if previous_fallback is None or not market_hours.continues_run(
+                    previous_fallback, bar.ts, dataset.width):
                 spread_metrics["spread_fallback_runs"] += 1
             spread_metrics["spread_fallback_first_at"] = (
                 spread_metrics["spread_fallback_first_at"] or bar.ts.isoformat())

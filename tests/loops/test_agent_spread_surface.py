@@ -13,7 +13,7 @@ from tests.loops.test_improve_loop_rpc_handlers import _NOW, _patch_strategy_loo
 
 SPREAD = {
     "spread_fallback_bars": 600, "spread_configured_bars": 1, "spread_observed_bars": 3,
-    "spread_fallback_runs": 1, "spread_configured": 0.01,
+    "spread_fallback_runs": 1, "spread_configured_pips": 1.0,
     "spread_fallback_first_at": "2026-01-03T12:00:00+00:00",
     "spread_fallback_last_at": "2026-01-03T21:59:00+00:00",
 }

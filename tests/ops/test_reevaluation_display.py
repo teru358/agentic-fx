@@ -419,7 +419,7 @@ def test_the_wording_in_afx_ops_matches_the_daemon_side():
                     {"trades": 7 * 10 ** 250, "max_drawdown": None},
                     {"spread_fallback_bars": 2, "spread_configured_bars": 3,
                      "spread_observed_bars": 4, "spread_fallback_runs": 1,
-                     "spread_configured": .01}):
+                     "spread_configured_pips": 1.0}):
         assert other._cells(metrics) == reevaluation_view._cells(metrics)
     from agentic_fx.loops import approval_facts
     assert other._CELL_LIMIT == approval_facts.FIELD_DISPLAY_LIMIT
@@ -448,7 +448,7 @@ def test_build_view_marks_a_previous_result_of_another_replay_rule():
 def test_reevaluation_keeps_and_displays_spread_coverage():
     metrics = {'trades': 3, 'pf': 1.1, 'avg_r': .2, 'max_drawdown': .01,
                'spread_fallback_bars': 2, 'spread_configured_bars': 1, 'spread_observed_bars': 3,
-               'spread_fallback_runs': 1, 'spread_configured': .01,
+               'spread_fallback_runs': 1, 'spread_configured_pips': 1.0,
                'spread_fallback_first_at': '2026-01-01T00:00:00+00:00',
                'spread_fallback_last_at': '2026-01-01T00:01:00+00:00'}
     picked = reevaluation_view._pick(metrics)
