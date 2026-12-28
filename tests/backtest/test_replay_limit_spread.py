@@ -1,7 +1,4 @@
-"""指値が約定する再生の結果は、履歴の spread が広くても無くても変わらない。
-
-固定値は実 spread の検査を入れる前の source で同じ再生を回して得た。再生が履歴の
-spread を指値の発注・約定前の検査に使い始めると、ここが赤になる。"""
+"""再生の指値も足の spread と設定値の大きいほうを検査し、TP で費用を重ねない。"""
 from datetime import timedelta
 
 import pytest
@@ -65,13 +62,13 @@ def _run(tmp_path, monkeypatch, spread):
 
 # 3 件とも同じ中身で、約定した時間だけが違う
 EXPECTED_ORDERS = [
-    ("closed", 0.12, 148.2, 148.2, 148.995, "tp", 9540.00000000019,
+    ("closed", 0.12, 148.2, 148.2, 149.0, "tp", 9600.000000000136,
      f"2026-07-22T{hour}:03:00+00:00", f"2026-07-22T{hour}:04:00+00:00")
     for hour in (13, 14, 15)]
 EXPECTED_METRICS = {
-    "trades": 3, "pf": None, "win_rate": 1.0, "avg_r": 1.9875000000001524,
-    "max_drawdown": 0.0, "total_pnl": 28620.000000000568, "evaluable": False,
-    "dd_trips": 0, "replay_rules": 5, "eval_bars": 3}
+    "trades": 3, "pf": None, "win_rate": 1.0, "avg_r": 2.000000000000142,
+    "max_drawdown": 0.0, "total_pnl": 28800.000000000407, "evaluable": False,
+    "dd_trips": 0, "replay_rules": 6, "eval_bars": 3}
 # 発注ごとに 1 回。指値の約定前の検査は要求しない
 EXPECTED_QUOTE_CALLS = 3
 
@@ -79,7 +76,16 @@ EXPECTED_QUOTE_CALLS = 3
 @pytest.mark.parametrize("spread", [0.10, None], ids=["wide", "missing"])
 def test_replay_with_limit_fills_is_pinned(tmp_path, monkeypatch, spread):
     orders, metrics, fallback, quote_calls = _run(tmp_path, monkeypatch, spread)
-    assert orders == EXPECTED_ORDERS
-    assert {key: metrics[key] for key in EXPECTED_METRICS} == EXPECTED_METRICS
+    if spread is None:
+        assert orders == EXPECTED_ORDERS
+        assert {key: metrics[key] for key in EXPECTED_METRICS} == EXPECTED_METRICS
+        assert metrics['spread_fallback_bars'] == 240
+    else:
+        assert orders == []
+        assert {key: metrics[key] for key in EXPECTED_METRICS} == {
+            'trades': 0, 'pf': None, 'win_rate': None, 'avg_r': None,
+            'max_drawdown': 0., 'total_pnl': 0., 'evaluable': False,
+            'dd_trips': 0, 'replay_rules': 6, 'eval_bars': 3}
+        assert metrics['spread_observed_bars'] == 240
     assert fallback is (spread is None)
     assert quote_calls == EXPECTED_QUOTE_CALLS

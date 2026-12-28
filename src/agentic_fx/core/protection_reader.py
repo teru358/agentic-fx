@@ -13,6 +13,7 @@ from agentic_fx.core import market_hours
 from agentic_fx.core.contracts import Bar
 from agentic_fx.core.late_bars import Difference
 from agentic_fx.core.late_bars import late_differences as compare_late_bars
+from agentic_fx.core.paper_fills import PriceOffsets
 from agentic_fx.core.order_protection import Plan, plan_late, plan_open, plan_pending
 from agentic_fx.store import order_protection
 
@@ -54,14 +55,14 @@ def _utc(text: str) -> datetime:
 
 class ProtectionReader:
     def __init__(self, *, conn: sqlite3.Connection, bars_from_fn: BarsFrom,
-                 spread_fn: Callable[[str], float], width: timedelta,
+                 offsets_fn: Callable[[Bar], PriceOffsets], width: timedelta,
                  rollover_fn: Callable[[datetime, datetime], datetime],
                  late_fn: Callable[[str], Sequence[Bar]] | None = None) -> None:
         """`rollover_fn(約定の有効時刻, now)` は、day の建玉を閉じる日境界。`late_fn(pair)` は、
         まだ消費していない後着足 (無い構成では None)。"""
         self._conn = conn
         self._bars_from = bars_from_fn
-        self._spread = spread_fn
+        self._offsets = offsets_fn
         self._rollover = rollover_fn
         self._late = late_fn
         self.width = width
@@ -89,7 +90,7 @@ class ProtectionReader:
                 late_unread = True
         if late and applied is not None:
             close = plan_late(row, late, width=self.width,
-                              spread=self._spread(row["pair"]), first=first,
+                              offsets_fn=self._offsets, first=first,
                               applied_through=applied, deadline=deadline,
                               fill_bar_time=fill_bar)
             if close is not None:
@@ -97,7 +98,7 @@ class ProtectionReader:
         # 約定より前の水位は、約定待ちの間に進めたもの
         start = first if applied is None or applied < first else applied + self.width
         bars, more = self._bars(row["pair"], start, now)
-        plan = plan_open(row, bars, width=self.width, spread=self._spread(row["pair"]),
+        plan = plan_open(row, bars, width=self.width, offsets_fn=self._offsets,
                          deadline=deadline, fill_bar_time=fill_bar, after=start - self.width)
         progress = self._progress(plan)
         if plan.missing_bars:
@@ -115,7 +116,7 @@ class ProtectionReader:
             fill_bar, first, deadline = self._held_times(row, mark, now)
         except (TypeError, ValueError, OverflowError):
             fill_bar = first = deadline = None    # 時刻を読めない注文は、比べずに不明とする
-        return compare_late_bars(row, bars, width=self.width, spread=self._spread(row["pair"]),
+        return compare_late_bars(row, bars, width=self.width, offsets_fn=self._offsets,
                                  first=first, deadline=deadline, fill_bar_time=fill_bar,
                                  mark=mark)
 
@@ -146,7 +147,7 @@ class ProtectionReader:
         start = (_ceil(_utc(row["created_at"]), self.width) if applied is None
                  else applied + self.width)
         bars, more = self._bars(row["pair"], start, now)
-        plan = plan_pending(row, bars, width=self.width, spread=self._spread(row["pair"]),
+        plan = plan_pending(row, bars, width=self.width, offsets_fn=self._offsets,
                             expires_at=expires_at, may_fill=may_fill,
                             after=start - self.width)
         return Look(plan, more, plan.applied_through or applied, None, self._progress(plan))

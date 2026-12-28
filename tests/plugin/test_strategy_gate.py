@@ -548,6 +548,9 @@ def test_no_strategy_row_copies_identity_and_replaces_metrics_only(
 
     def _fake_run_in_sample(*a, record_fn=None, **kw):
         row = _no_strategy_row_kwargs(pair=kw.get("symbol", "USDJPY"))
+        row["metrics"].update({"spread_fallback_bars": 2, "spread_configured_bars": 3,
+                               "spread_observed_bars": 4, "spread_fallback_runs": 1,
+                               "spread_configured": .01, "fallback_spread_used": True})
         if record_fn is not None:
             record_fn(row)
         captured_rows.append(row)
@@ -586,6 +589,12 @@ def test_no_strategy_row_copies_identity_and_replaces_metrics_only(
     # candidate 行の dict 自体は破壊されていないこと (shallow copy pin)
     assert candidate_row["plugin_ref"] == "plugins/brand_new_strategy"
 
+
+    stored = json.loads(row["metrics_json"])
+    assert stored["spread_fallback_bars"] == 2
+    assert stored["spread_configured_bars"] == 3
+    assert stored["spread_observed_bars"] == 4
+    assert stored["fallback_spread_used"] is True
 
 # ---- [profitability-floor] T1 Step 1-2 (2026-09-12) --------------------
 

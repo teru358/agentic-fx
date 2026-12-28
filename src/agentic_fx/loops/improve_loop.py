@@ -36,6 +36,7 @@ from agentic_fx.activity import Category
 from agentic_fx.backtest.dataset import (
     HISTORY_SOURCE_UNCONFIGURED_REASON, reference_history_missing_error,
 )
+from agentic_fx.store import backtest_runs
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.backtest.runner import UnsupportedPairError
@@ -4340,7 +4341,8 @@ class ImproveLoop:
                     # 1 つなら metrics dict そのもの、複数なら pair→metrics
                     # の dict (`_build_approval_payload` が期待する形、
                     # ブリーフの明示指定どおり)。
-                    gate_metrics["in_sample"] = strategy_verdict.candidate_metrics
+                    gate_metrics["in_sample"] = backtest_runs.metrics_for_display(
+                        strategy_verdict.candidate_metrics, candidate_rows, scope="in_sample")
                     holdout_by_pair = {
                         row["pair"]: row["metrics"] for row in candidate_rows
                         if row.get("scope") == "holdout_gate"}

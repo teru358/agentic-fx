@@ -23,7 +23,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Sequence
 
@@ -134,6 +134,7 @@ class _ShadowPlan:
     take_profit: float | None
     spread: float
     pip_size: float
+    stored_entry: tuple[float, datetime] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -720,7 +721,8 @@ class EconSliceWorker:
             staged, direction=plan.direction,
             kind=plan.kind, requested_price=plan.requested_price,
             stop_loss=plan.stop_loss, take_profit=plan.take_profit,
-            spread=plan.spread, t0=plan.t0, pip_size=plan.pip_size)
+            spread=plan.spread, t0=plan.t0, pip_size=plan.pip_size,
+            stored_entry=plan.stored_entry)
         if again != plan.resolution:
             self._discard_counted(set_id, self._generation)
             return False
@@ -739,12 +741,14 @@ class EconSliceWorker:
         spread = row["spread_pips"] * pip_size
         pair = row["pair"]
         t0 = signal_shadow.observation_start(_parse(row["decided_at"]))
+        stored_entry = ((row["entry_price"], _parse(row["entry_at"]))
+                        if row["state"] == signal_shadow.STATE_FILLED else None)
 
         def resolve(rows):
             return resolve_shadow(
                 rows, direction=direction, kind=kind, requested_price=requested,
                 stop_loss=stop_loss, take_profit=take_profit, spread=spread,
-                t0=t0, pip_size=pip_size)
+                t0=t0, pip_size=pip_size, stored_entry=stored_entry)
 
         def plan(inp: NormalizedBars, end: datetime) -> _ShadowPlan:
             res = resolve(inp)
@@ -752,22 +756,27 @@ class EconSliceWorker:
                 raise ValueError(
                     f"resolution range_end {res.range_end} != planned {end}")
             rows = inp.rows
+            outcome = _outcome(res)
+            if stored_entry is not None:
+                outcome = replace(outcome, entry_price=None, entry_at=None)
             built = _ShadowPlan(
-                t0, end, res, _outcome(res),
+                t0, end, res, outcome,
                 tuple(r for r in rows if r.bar_time < end),
                 inp.unrecoverable, kind, direction, requested, stop_loss,
-                take_profit, spread, pip_size)
+                take_profit, spread, pip_size, stored_entry)
             self._shadow_plans.put(shadow_id, ((t0, end), built))
             return built
 
         def kept_plan(end: datetime):
             kept = self._shadow_plans.get(shadow_id)
-            if kept is not None and kept[0] == (t0, end):
+            if (kept is not None and kept[0] == (t0, end)
+                    and kept[1].stored_entry == stored_entry):
                 return kept[1]
             return None
 
-        if kind == "market":
-            end = day_close_deadline(t0)
+        if kind == "market" or stored_entry is not None:
+            end = (day_close_deadline(t0) if stored_entry is None else
+                   max(day_close_deadline(stored_entry[1]), stored_entry[1] + timedelta(minutes=1)))
             if t0 >= end:
                 return _EmptyPlan(signal_shadow.ShadowOutcome.no_fill())
             if now < end + FINALIZE_GRACE:

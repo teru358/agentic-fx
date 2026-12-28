@@ -5,6 +5,8 @@ status と日次 report が同じ集計を使う。agent の prompt・tool・wor
 """
 from __future__ import annotations
 
+from agentic_fx.store import signal_shadow
+
 import copy
 import logging
 import os
@@ -328,11 +330,20 @@ def shadow_status(conn: sqlite3.Connection) -> list[dict]:
     """shadow を decision 種別 × 状態 × 結果に分けた件数と pnl_pips の平均。"""
     rows = conn.execute(
         "SELECT decision, actor, reject_code, state, result_code, COUNT(*) AS n, "
-        "AVG(pnl_pips) AS avg_pnl_pips FROM signal_shadow "
+        "AVG(pnl_pips) AS avg_pnl_pips, SUM(CASE WHEN rule_version <> ? "
+        "AND state IN ('resolved','expired') THEN 1 ELSE 0 END) AS legacy_rule_count "
+        "FROM signal_shadow "
         "GROUP BY decision, actor, reject_code, state, result_code "
-        "ORDER BY decision, actor, reject_code, state, result_code").fetchall()
-    return [dict(zip(("decision", "actor", "reject_code", "state", "result_code",
-                      "n", "avg_pnl_pips"), tuple(row))) for row in rows]
+        "ORDER BY decision, actor, reject_code, state, result_code",
+        (signal_shadow.RULE_VERSION,)).fetchall()
+    mixed = conn.execute("SELECT COUNT(DISTINCT rule_version) FROM signal_shadow "
+                         "WHERE state IN ('resolved','expired')").fetchone()[0] > 1
+    result = [dict(zip(("decision", "actor", "reject_code", "state", "result_code",
+                        "n", "avg_pnl_pips", "legacy_rule_count"), tuple(row))) for row in rows]
+    if not mixed:
+        for row in result:
+            row.pop("legacy_rule_count")
+    return result
 
 
 _REACTION_COUNTS = ("n", "unique_ts_n", "unresolvable_n")
@@ -448,7 +459,8 @@ def format_econ_lines(econ: dict | None, tz: str = "UTC") -> list[str]:
     shadow = econ.get("shadow")
     if shadow is not None:
         lines.append("  shadow: " + (", ".join(
-            f"{_shadow_label(row)}={_fmt(row.get('n'))}" for row in shadow) or "none"))
+            f"{_shadow_label(row)}={_fmt(row.get('n'))}"
+            + (f" (旧規則 {row['legacy_rule_count']}件)" if "legacy_rule_count" in row else "") for row in shadow) or "none"))
         omitted = econ.get("shadow_omitted")
         if type(omitted) is int and omitted > 0:
             lines.append(f"  shadow: 省略 {omitted} 組")
@@ -557,6 +569,8 @@ def _forward_values(series: dict) -> str:
     """N と、母数が足りるときだけ平均 R・PF。5 件未満は「–」、30 件未満は参考。"""
     level = series["level"]
     head = (f"N={series['n']} 勝/負/分={series['wins']}/{series['losses']}/{series['flats']}")
+    if "legacy_rule_count" in series:
+        head += f" (採点規則が混在、旧規則 {series['legacy_rule_count']}件)"
     if series["r_unknown"]:
         head += f" R不明={series['r_unknown']}"
     if level == signal_forward.LEVEL_NONE:
@@ -595,6 +609,8 @@ def _forward_lines(forward, unreadable_entries: int = 0) -> list[str]:
         if row["state"] != signal_forward.STATE_OK:
             lines.append(f"判定不能 ({row['reason']})")
             continue
+        if "legacy_rule_count" in row:
+            lines.append(f"- 採点の規則が混在 (旧規則 {row['legacy_rule_count']}件)")
         gen, win = row["generation"], row["window"]
         dec, holes = row["decisions"], row["holes"]
         aband = ", ".join(f"{k}={v}" for k, v in holes["abandoned"].items()) or "なし"

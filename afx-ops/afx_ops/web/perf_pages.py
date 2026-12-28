@@ -722,7 +722,10 @@ def _forward_series(row: Mapping[str, object], key: str) -> dict:
 
 
 def _forward_win_loss(series: Mapping[str, object]) -> str:
-    return _esc(" / ".join(_count(series.get(k)) for k in ("wins", "losses", "flats")))
+    text = " / ".join(_count(series.get(k)) for k in ("wins", "losses", "flats"))
+    if "legacy_rule_count" in series:
+        text += f" (旧規則 {_count(series['legacy_rule_count'])}件)"
+    return _esc(text)
 
 
 def _forward_average_r(series: Mapping[str, object], limits) -> str:

@@ -551,6 +551,7 @@ class Commands:
                 cells.append(f"{key}={approval_facts.num_text(v)}")
             else:
                 return f"{display_text(prefix)}: {approval_facts.INVALID_FORMAT_TEXT}"
+        cells += metric_words.metric_items({k: v for k, v in metrics.items() if k.startswith("spread_")})
         return f"{display_text(prefix)}: " + " ".join(cells)
 
     @classmethod

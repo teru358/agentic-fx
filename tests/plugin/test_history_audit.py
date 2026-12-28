@@ -665,7 +665,10 @@ def test_the_report_holds_only_allowed_fields(make):
         "result", "rows"}
     assert set(report["rows"][0]) == {
         "local_row_id", "db_run_id", "scope", "pair", "trades", "pf", "win_rate", "avg_r",
-        "max_drawdown", "evaluable", "eval_bars", "dd_trips", "replay_rules", "period"}
+        "max_drawdown", "evaluable", "eval_bars", "dd_trips", "replay_rules", "period",
+        "spread_fallback_bars", "spread_configured_bars", "spread_observed_bars",
+        "spread_fallback_runs", "spread_configured", "spread_fallback_first_at",
+        "spread_fallback_last_at"}
 
 
 def test_a_report_is_published_once_and_never_overwritten(make, tmp_path):
@@ -720,8 +723,8 @@ def test_the_conditions_carry_the_replay_rules(make, monkeypatch):
     world = make()
     _v, target = world.stored()
     one = world.run(target, clock=lambda: TUESDAY).report["evaluation"]
-    assert one["replay_rules"] == 5
-    monkeypatch.setattr(audit, "REPLAY_RULES", 6)
+    assert one["replay_rules"] == 6
+    monkeypatch.setattr(audit, "REPLAY_RULES", 7)
     two = world.run(target, clock=lambda: TUESDAY).report["evaluation"]
     assert one["conditions_digest"] != two["conditions_digest"]
 

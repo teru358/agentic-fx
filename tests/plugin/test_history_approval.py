@@ -86,7 +86,7 @@ def _versions(case):
 def test_an_untampered_request_deploys_and_carries_the_gates_evidence(case, monkeypatch):
     approval_id = _submit(case, monkeypatch)
     assert _payload(case, approval_id)["history_guard"]["verdict"] == "ready"
-    assert _payload(case, approval_id)["replay_rules"] == 5
+    assert _payload(case, approval_id)["replay_rules"] == 6
     assert _approve(case, approval_id).outcome == "deployed"
 
 

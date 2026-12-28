@@ -1712,7 +1712,9 @@ def submit_candidate(
             "candidate_path": candidate_path,
             "content_hash": content_hash, "artifact_hash": artifact_hash,
             "base": base,
-            "metrics": outcome.metrics, "evaluable": outcome.evaluable,
+            "metrics": backtest_runs_store.metrics_for_display(
+                outcome.metrics, outcome.gate_rows, scope="in_sample"),
+            "evaluable": outcome.evaluable,
             "eval_source": (settings.backtest.eval_source
                             if meta.kind == "strategy" else None),
             "base_interval": (settings.backtest.dataset().base_interval
@@ -3114,7 +3116,9 @@ def bless_candidate(
             "candidate_path": f"plugins/_human/{name}",
             "content_hash": content_hash, "artifact_hash": artifact_hash,
             "base": dict(base_identity.UNCHECKED_BY_BLESS),
-            "metrics": outcome.metrics, "evaluable": outcome.evaluable,
+            "metrics": backtest_runs_store.metrics_for_display(
+                outcome.metrics, outcome.gate_rows, scope="in_sample"),
+            "evaluable": outcome.evaluable,
             "eval_source": (settings.backtest.eval_source
                             if meta.kind == "strategy" else None),
             "base_interval": (settings.backtest.dataset().base_interval
@@ -3663,8 +3667,10 @@ def _store_reevaluation(conn, snapshot: _Snapshot, verdict, rows: list, *, setti
             "candidate_origin": REEVALUATION_ORIGIN,
             "candidate_path": f"plugins/.versions/{name}/{meta.artifact_hash}",
             "pairs": pairs,
-            "in_sample": verdict.candidate_metrics or {},
-            "holdout": verdict.holdout_metrics or {},
+            "in_sample": backtest_runs_store.metrics_for_display(
+                verdict.candidate_metrics or {}, rows, scope="in_sample"),
+            "holdout": backtest_runs_store.metrics_for_display(
+                verdict.holdout_metrics or {}, rows, scope="holdout_gate"),
             "run_ids": run_ids,
             "history_epoch": snapshot.history_epoch,
             "replay_rules": REPLAY_RULES,

@@ -5,14 +5,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from agentic_fx.core.contracts import Bar
 from agentic_fx.core.order_protection import (
     BASIS_BAR, BASIS_DEADLINE, BASIS_LATE, BASIS_QUOTE, close_at_open)
-from agentic_fx.core.paper_fills import check_exit, check_limit_fill, exit_hits
+from agentic_fx.core.paper_fills import PriceOffsets, check_exit, check_limit_fill, exit_hits
 
 KIND_BOTH, KIND_LIMIT = "both", "limit"
 KIND_DEADLINE, KIND_UNKNOWN = "deadline", "unknown"
@@ -51,7 +51,7 @@ def _finite(value) -> bool:
             and math.isfinite(value))
 
 
-def late_differences(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: float,
+def late_differences(order: dict, bars: Sequence[Bar], *, width: timedelta, offsets_fn: Callable[[Bar], PriceOffsets],
                      first: datetime | None, deadline: datetime | None,
                      fill_bar_time: datetime | None, mark: dict) -> list[Difference]:
     """指値の約定前と決済まで、それぞれ最初に食い違う足だけを返す。
@@ -106,7 +106,7 @@ def late_differences(order: dict, bars: Sequence[Bar], *, width: timedelta, spre
         placed = created - (created - _EPOCH) % width
         placed = placed if placed == created else placed + width
         touched = next((bar for bar in bars if bar.ts >= placed and waiting(bar)
-                        and check_limit_fill(order, bar, spread) is not None), None)
+                        and check_limit_fill(order, bar, offsets_fn(bar)) is not None), None)
         if touched is not None:
             result.append(found(touched, KIND_LIMIT, order.get("avg_fill_price"), filled))
 
@@ -128,14 +128,14 @@ def late_differences(order: dict, bars: Sequence[Bar], *, width: timedelta, spre
         if bar.ts + width > decided_at if whole else bar.ts >= decided_at:
             continue
         entry = bar.ts == fill_bar_time
-        hit = check_exit(order, bar, spread, entry_same_bar=entry)
+        hit = check_exit(order, bar, offsets_fn(bar), entry_same_bar=entry)
         if hit is not None:
-            both = all(exit_hits(order, bar, spread)) and not entry
+            both = all(exit_hits(order, bar, offsets_fn(bar))) and not entry
             return result + [found(bar, KIND_BOTH if both else hit[0], price, decided_at)]
     if deadline is not None and basis in (BASIS_LATE, BASIS_QUOTE):
         bar = next((bar for bar in bars if deadline <= bar.ts < decided_at), None)
         if bar is not None:
-            due = close_at_open(order, bar, spread, deadline, width)
+            due = close_at_open(order, bar, offsets_fn(bar), deadline, width)
             if (due.price, due.reason) != (price, mark.get("close_reason")):
                 kind = due.reason if due.reason in ("sl", "tp") else KIND_DEADLINE
                 result.append(found(bar, kind, price, decided_at))

@@ -10,6 +10,8 @@ report は 4 軸 (実行完了 / 床合否 / 履歴検証 / 未実行 scope) を
 合格ではなく、評価できなかったものは成功に数えない。"""
 from __future__ import annotations
 
+from agentic_fx.backtest.metrics import SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS
+
 import hashlib
 import json
 import math
@@ -53,7 +55,7 @@ FLOOR_PASS, FLOOR_FAIL, FLOOR_INDETERMINATE, FLOOR_NOT_RUN = (
 SCOPES = ("in_sample", "holdout")
 _ROW_SCOPE = {"in_sample": "in_sample", "holdout_gate": "holdout"}
 _METRIC_KEYS = ("trades", "pf", "win_rate", "avg_r", "max_drawdown", "evaluable", "eval_bars",
-                "dd_trips", "replay_rules")
+                "dd_trips", "replay_rules") + tuple(sorted(SPREAD_METRIC_KEYS))
 
 
 class VersionCopyError(Exception):
@@ -301,7 +303,9 @@ def _number(value):
 
 def _metrics_entry(row: dict) -> dict:
     metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
-    entry = {key: _number(metrics.get(key)) for key in _METRIC_KEYS}
+    entry = {key: (metrics.get(key) if key in SPREAD_TIME_KEYS
+                   and isinstance(metrics.get(key), str) else _number(metrics.get(key)))
+             for key in _METRIC_KEYS}
     period = row.get("period")
     if isinstance(period, (tuple, list)) and len(period) == 2:
         entry["period"] = [p.isoformat() if isinstance(p, datetime) else None for p in period]

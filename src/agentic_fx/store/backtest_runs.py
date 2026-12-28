@@ -32,7 +32,7 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from agentic_fx.backtest.metrics import METRIC_KEYS
+from agentic_fx.backtest.metrics import METRIC_KEYS, SPREAD_COUNT_KEYS, SPREAD_TIME_KEYS
 from agentic_fx.store.db import values_match
 
 _log = logging.getLogger("agentic_fx.store.backtest_runs")
@@ -51,7 +51,7 @@ _SCALAR_TYPES = (int, float, bool, str, type(None))
 
 # 型規則を持つキー。値が規則に合わなければキーごと落とす (未計測として読ませる)。
 # bool は int の部分型なので別に弾く。
-_COUNT_KEYS = frozenset({"eval_bars"})
+_COUNT_KEYS = frozenset({"eval_bars"}) | SPREAD_COUNT_KEYS
 
 
 def _is_count(value: Any) -> bool:
@@ -441,3 +441,21 @@ def core_commit() -> str:
     if result.returncode != 0:
         return "unknown"
     return result.stdout.strip()
+
+
+def metrics_for_display(metrics: dict | None, rows, *, scope: str) -> dict | None:
+    """承認の表示だけに、同じ評価で保存する代用の時刻を戻す。"""
+    if not isinstance(metrics, dict):
+        return metrics
+    by_pair = {row["pair"]: row.get("metrics", {}) for row in rows
+               if row.get("scope") == scope and row.get("variant", "candidate") == "candidate"}
+
+    def attach(pair, value):
+        if not isinstance(value, dict):
+            return value
+        saved = by_pair.get(pair, {})
+        return {**value, **{key: saved[key] for key in SPREAD_TIME_KEYS if key in saved}}
+
+    if "trades" in metrics:
+        return attach(next(iter(by_pair), None), metrics) if len(by_pair) == 1 else dict(metrics)
+    return {pair: attach(pair, value) for pair, value in metrics.items()}

@@ -73,3 +73,18 @@ def test_dd_trips_are_shown_as_record_only_and_old_latches_still_read():
     assert "kill switch 2回" in metric_items({"kill_switch_latches": 2})
     assert metric_items({"win_rate": 0.5}) == ["勝率 50.0%"]
     assert metric_items({"dd_trips": True}) == []
+
+
+def test_spread_coverage_words_match_in_both_packages():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ops_metric_words', AFX_OPS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    metrics = {'spread_fallback_bars': 2, 'spread_configured_bars': 3,
+               'spread_observed_bars': 4, 'spread_fallback_runs': 1, 'spread_configured': .01,
+               'spread_fallback_first_at': '2026-01-01T00:00:00+00:00',
+               'spread_fallback_last_at': '2026-01-01T00:01:00+00:00'}
+    expected = ['spread 代用 2本 / 設定値 3本 / 足の値 4本', '連続 1区間',
+                '代用 2026-01-01T00:00:00+00:00 〜 2026-01-01T00:01:00+00:00', 'spread 設定 0.01']
+    assert words.metric_items(metrics) == expected
+    assert module.metric_items(metrics) == expected

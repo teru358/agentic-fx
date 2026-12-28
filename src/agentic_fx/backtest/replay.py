@@ -6,6 +6,7 @@ import sqlite3
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta, timezone
 
+from agentic_fx.core.paper_fills import price_offsets
 from agentic_fx.core.contracts import Bar, Quote
 from agentic_fx.backtest.dataset import HistoryDataset
 
@@ -109,7 +110,7 @@ class BarFeed:
                 high=row["high"],
                 low=row["low"],
                 close=row["close"],
-                volume=row["volume"]
+                volume=row["volume"], spread=row["spread"]
             )
             self._bars[normalized_key] = bar
 
@@ -180,29 +181,21 @@ class BarFeed:
         return self._spreads.get(normalized_key)
 
 
-def quote_from_bar(bar: Bar, spread: float) -> Quote:
-    """Create a Quote from a Bar with bid/ask derived from spread.
+def quote_from_bar(bar: Bar, spread: float, *, source: str = "") -> Quote:
+    """足の終値を、源に応じた bid・ask に換算する。"""
 
-    Args:
-        bar: Bar to convert.
-        spread: Bid-ask spread (ask - bid). Must be a finite non-negative number.
-                Raises ValueError if None, NaN, infinite, or negative.
-
-    Returns:
-        Quote with bid = close - spread/2, ask = close + spread/2.
-    """
     if spread is None:
         raise ValueError("spread must not be None")
     if not math.isfinite(spread):
         raise ValueError("spread must be finite")
     if spread < 0:
         raise ValueError("spread must not be negative")
+    bid, ask = price_offsets(source, spread)
     return Quote(
         symbol=bar.symbol,
-        bid=bar.close - spread / 2,
-        ask=bar.close + spread / 2,
+        bid=bar.close + bid,
+        ask=bar.close + ask,
         ts=bar.ts,
         source="backtest",
-        # 再生の検査は設定値で行う
-        observed_spread=None,
+        observed_spread=bar.spread,
     )
