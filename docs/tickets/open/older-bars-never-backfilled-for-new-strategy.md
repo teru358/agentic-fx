@@ -1,7 +1,7 @@
 ---
 id: older-bars-never-backfilled-for-new-strategy
 title: 新しい戦略に要る過去の足を取りに行かず、貯まるまで動かない
-status: 設計待ち
+status: 裁定待ち
 priority: 中
 kind: 不具合
 opened: 2026-12-28
@@ -10,7 +10,7 @@ related: [deployed-strategy-never-evaluated-notice]
 ---
 # [older-bars-never-backfilled-for-new-strategy] 新しい戦略に要る過去の足を取りに行かず、貯まるまで動かない
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 裁定待ち / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -27,3 +27,4 @@ datafeed/ingest.py の prepare が、開始時刻を「保存が空なら計画�
 ## 経緯
 
 - 2026-12-28: 起票。
+- 2026-12-28: 状態: 裁定待ち — 設計 C3 を書いた。codex のレビュー 3 回を反映
