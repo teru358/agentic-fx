@@ -1767,6 +1767,8 @@ def _silent_child_proc(tmp_path):
         stdin = os.fdopen(w2, "wb")
         stdout = os.fdopen(r, "rb")
         returncode = None
+        # child の thread が終わると closure ごと消えるので、ここで持ち続ける
+        kept_open = kept
 
         def poll(self):
             return None          # 常に生存 = SIGTERM を無視する子
@@ -1807,6 +1809,8 @@ def _rpc_hang_child_proc(tmp_path, *, name="search_news"):
         stdin = os.fdopen(w2, "wb")
         stdout = os.fdopen(r, "rb")
         returncode = None
+        # child の thread が終わると closure ごと消えるので、ここで持ち続ける
+        kept_open = kept
 
         def poll(self):
             return None          # SIGTERM を無視し続ける子を模す
@@ -1850,7 +1854,7 @@ def test_dispatcher_join_budget_uses_largest_rpc_timeout(
                                 max_turns=1, timeout_sec=1.0))
 
     assert rpc_started.is_set()
-    assert result.status in ("timeout", "failed")
+    assert result.status == "timeout"
     assert join_timeouts == [pytest.approx(expected_timeout)]
 
 
@@ -1902,7 +1906,12 @@ def test_rpc_dispatcher_join_budget_dominates_real_elapsed_when_rpc_handler_hang
 
     monkeypatch.setattr(threading.Thread, "join", spy_join)
 
+    runs: list[str] = []
+
     def trade_fn(trigger):
+        runs.append(trigger)
+        if len(runs) > 1:
+            raise RuntimeError("only the first mission runs")
         return runner.run(Mission(prompt="p", tools=[], output_schema={},
                                   max_turns=1, timeout_sec=1.0))
 
@@ -1941,7 +1950,12 @@ def test_rpc_dispatcher_join_budget_dominates_real_elapsed_when_rpc_handler_hang
             assert r is not None, (
                 "try_submit が戻らない (busy 判定が壊れて queue.put が"
                 "満杯のままブロックした可能性)")
-            assert not r.accepted and r.reason == "running", (
+            if r.accepted:
+                # 直前の確認の後に dispatcher が終わったときだけ、受理は正しい
+                assert dispatcher_ended.is_set(), (
+                    f"dispatcher 終了前に受理された (経路が想定と異なる): {r}")
+                break
+            assert r.reason == "running", (
                 f"dispatcher 終了前に受理された (経路が想定と異なる): {r}")
             polled_at_least_once = True
         assert polled_at_least_once, "running での拒否を一度も観測できなかった"
@@ -2030,6 +2044,8 @@ def _silent_child_with_cli_started_proc(tmp_path, cli_pgid=987_654):
         stdin = os.fdopen(w2, "wb")
         stdout = os.fdopen(r, "rb")
         returncode = None
+        # child の thread が終わると closure ごと消えるので、ここで持ち続ける
+        kept_open = kept
 
         def poll(self):
             return None          # 常に生存 = SIGTERM を無視する子
