@@ -311,3 +311,23 @@ def test_purged_complete_set_is_skipped(db):
     db.execute('UPDATE ohlcv_slice_sets SET purged_at=? WHERE id=1', (T.isoformat(),))
     db.commit()
     assert rescore(db).skipped == {'no_bars': 1}
+
+
+def test_command_reports_the_broken_score_and_writes_nothing(db, tmp_path, capsys):
+    from agentic_fx.entry import main
+    from agentic_fx.store.db import connect_readonly
+    add(db, 1)
+    add(db, 2)
+    live(db, 'ohlcv_cache', T)
+    db.execute("UPDATE signal_decisions SET decided_at='broken' WHERE id=2")
+    db.commit()
+    db.close()
+    data = tmp_path / 'data'
+    data.mkdir()
+    (tmp_path / 'test.db').rename(data / 'agentic.db')
+    assert main(['--root', str(tmp_path), 'history', 'rescore', '--yes']) == 1
+    err = capsys.readouterr().err
+    assert '採点 id=2' in err and 'Traceback' not in err
+    c = connect_readonly(data / 'agentic.db')
+    assert c.execute('SELECT COUNT(*) FROM signal_score_revisions').fetchone()[0] == 0
+    c.close()

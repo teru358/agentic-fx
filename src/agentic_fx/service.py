@@ -116,7 +116,7 @@ from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.setup.settings_edit import atomic_write_settings
-from agentic_fx.store import run_marker
+from agentic_fx.store import run_marker, signal_rescore
 from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
                              outage_facts, order_uncertainties, improve_directives)
 from agentic_fx.store.db import connect, connect_readonly, init_db
@@ -1524,6 +1524,11 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     try:
         conn_core = connect(root / "data" / "agentic.db")
         init_db(conn_core, root=root)
+        pending_scores = signal_rescore.pending_count(conn_core)
+        if pending_scores:
+            _log.warning("前の版の規則の採点が %d 件あり、成績と週次の判定に入りません。停止して "
+                         "`afx history rescore --yes` でやり直してください (足が残っていないものは残ります)",
+                         pending_scores)
         # broker の種類から DD の方針を 1 回だけ決める (以後の配線はこの値を渡す)。
         broker = PaperBroker(conn_core, settings, clock)
         dd_policy = dd_policy_for(broker)

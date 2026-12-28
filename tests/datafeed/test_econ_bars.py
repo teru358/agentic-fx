@@ -173,6 +173,7 @@ def test_gap_reasons_distinguish_missing_conflict_and_invalid(tmp_path):
     conn = _conn(tmp_path)
     _put(conn, 'ohlcv_cache', 'mt5-live', start, 150)
     _put(conn, 'ohlcv_cache', 'mt5-live', start + timedelta(minutes=2), 150)
+    _put(conn, 'ohlcv_cache', 'yfinance', start - timedelta(minutes=5), 150)
     _put(conn, 'ohlcv_cache', 'yfinance', start + timedelta(minutes=2), 152)
     conn.execute("INSERT INTO ohlcv_cache (symbol,interval,bar_time,open,high,low,close,volume,source) VALUES ('USDJPY','1m',?,?,?,?,?,?,?)", ((start + timedelta(minutes=3)).isoformat(), 150, 149, 151, 150, 1, 'mt5-live'))
     result = normalize_1m(conn, 'USDJPY', start, start + timedelta(minutes=4))
@@ -202,8 +203,20 @@ def test_a_long_gap_reads_the_stored_span_only_once(tmp_path):
         result = normalize_1m(conn, "USDJPY", start, start + timedelta(minutes=minutes))
         conn.set_trace_callback(None)
         assert [r.gap_reason for r in result.rows[1:]] == ["missing"] * (minutes - 1)
-        return sum("ORDER BY bar_time DESC" in sql for sql in seen)
+        return sum("MIN(bar_time) AS oldest" in sql for sql in seen)
 
     assert span_reads(120) == span_reads(2) > 0
     _put(conn, "ohlcv_cache", "mt5-live", start + timedelta(minutes=1), 150)
     assert span_reads(1) == 0                # 欠けが無ければ読まない
+
+
+def test_only_the_retained_cache_proves_a_missing_minute(tmp_path):
+    start = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+    conn = _conn(tmp_path)
+    for at in (start - timedelta(days=100), start + timedelta(days=100)):
+        _put(conn, "ohlcv_history", "mt5", at, 150)      # 間は履歴の穴
+    _put(conn, "ohlcv_cache", "yfinance", start - timedelta(days=9), 150)
+    _put(conn, "ohlcv_cache", "mt5-live", start + timedelta(minutes=1), 150)
+    rows = normalize_1m(conn, "USDJPY", start, start + timedelta(minutes=4)).rows
+    # 残る足より後は、後の足がまだ無くても欠けと言える
+    assert [r.gap_reason for r in rows] == [None, None, "missing", "missing"]

@@ -62,34 +62,30 @@ def _oldest(conn: sqlite3.Connection, pair: str) -> datetime | None:
 class MissingMinutes:
     """足の無い分のうち、元から足ができなかったと言える分を見分ける。
 
-    1 分足の系列 (表と source) のどれか 1 つの最古から最新までの間にあり、どの表にも行が
-    無い分だけを欠けとする。系列の間の穴は、整理で消えた分かもしれないので欠けにしない。
-    範囲は最初に尋ねられた時に 1 回だけ読む。
+    `ohlcv_cache` に残る最も古い 1 分足以後で、どの表にも行が無い分だけを欠けとする。
+    cache は古い方から順に消すので、それより前は整理で消えた分かもしれない。履歴は途中に
+    穴があり得るので根拠にしない。source が複数あれば、残り方の短い方に合わせる。
     """
 
     def __init__(self, conn: sqlite3.Connection, pair: str) -> None:
         self._conn, self._pair = conn, pair
-        self._spans: list[tuple[datetime, datetime]] | None = None
+        self._since: datetime | None = None
+        self._read = False
 
-    def _read_spans(self) -> list[tuple[datetime, datetime]]:
-        spans = []
-        for table, sources in (("ohlcv_cache", ohlcv.LIVE_SOURCES),
-                               ("ohlcv_history", ohlcv.IMPORT_SOURCES)):
-            for source in sorted(sources):
-                # 端は索引の並び順に探す (MIN と MAX を 1 文に書くと全部を読む)
-                ends = [self._conn.execute(
-                    f"SELECT bar_time FROM {table} WHERE symbol=? AND interval='1m' "
-                    f"AND source=? ORDER BY bar_time {order} LIMIT 1",
-                    (self._pair, source)).fetchone() for order in ("ASC", "DESC")]
-                if ends[0] is not None:
-                    spans.append(tuple(_utc(datetime.fromisoformat(r[0])) for r in ends))
-        return spans
+    def _retained_since(self) -> datetime | None:
+        """cache の source ごとの最古のうち、最も新しいもの。最初に尋ねられた時だけ読む。"""
+        if not self._read:
+            row = self._conn.execute(
+                "SELECT MAX(oldest) FROM (SELECT MIN(bar_time) AS oldest FROM ohlcv_cache "
+                "WHERE symbol=? AND interval='1m' GROUP BY source)", (self._pair,)).fetchone()
+            self._since = None if row[0] is None else _utc(datetime.fromisoformat(row[0]))
+            self._read = True
+        return self._since
 
     def __call__(self, minute: datetime) -> bool:
+        since = self._retained_since()
         minute = _utc(minute)
-        if self._spans is None:
-            self._spans = self._read_spans()
-        if not any(first <= minute <= last for first, last in self._spans):
+        if since is None or minute < since:
             return False
         stamp = minute.isoformat()
         return not any(self._conn.execute(

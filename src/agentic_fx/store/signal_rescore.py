@@ -15,6 +15,10 @@ from agentic_fx.store.instance_lock import acquire_instance_lock, InstanceAlread
 from agentic_fx.store.ohlcv_slices import SliceRow, open_minutes, QUALITY_OUTAGE
 
 
+class RescoreError(RuntimeError):
+    """1 件の採点を計算できず、全部を取り消した。"""
+
+
 @dataclass
 class RescoreResult:
     target: int
@@ -63,6 +67,20 @@ def _classify(conn, set_id, pair, rows):
             r = replace(r, gap_reason='missing')
         out.append(r)
     return out, updates
+
+
+def pending_count(conn):
+    """やり直していない前の版の採点の数。移行前の DB でも読める。"""
+    has_revisions = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='signal_score_revisions'").fetchone()
+    query = ("SELECT COUNT(*) FROM signal_shadow sh "
+             "WHERE state IN ('resolved','expired') AND rule_version < ?")
+    if has_revisions:
+        query += (" AND NOT EXISTS (SELECT 1 FROM signal_score_revisions r "
+                  "WHERE r.shadow_id=sh.id AND r.rule_version=?)")
+    params = (signal_shadow.RULE_VERSION,) * (2 if has_revisions else 1)
+    return conn.execute(query, params).fetchone()[0]
 
 
 def _targets(conn):
@@ -157,7 +175,7 @@ def rescore(conn):
                     continue
                 _write_result(conn, ident, target[7], result, updates)
             except Exception as exc:
-                raise RuntimeError(f'採点 id={ident}: {exc}') from exc
+                raise RescoreError(f'採点 id={ident}: {exc}') from exc
             done += 1
             if old != result.result_code:
                 changed[(old, result.result_code)] += 1
@@ -184,20 +202,13 @@ def run_command(root, *, yes):
             if yes:
                 init_db(conn)
             if not yes:
-                has_revisions = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' "
-                    "AND name='signal_score_revisions'").fetchone()
-                query = """SELECT COUNT(*) FROM signal_shadow sh
-                    WHERE state IN ('resolved','expired') AND rule_version < ?
-                    """
-                if has_revisions:
-                    query += (" AND NOT EXISTS (SELECT 1 FROM signal_score_revisions r "
-                              "WHERE r.shadow_id=sh.id AND r.rule_version=?)")
-                params = (signal_shadow.RULE_VERSION,) * (2 if has_revisions else 1)
-                count = conn.execute(query, params).fetchone()[0]
-                print(f'対象: {count} 件 (--yes で実行)')
+                print(f'対象: {pending_count(conn)} 件 (--yes で実行)')
             else:
-                result = rescore(conn)
+                try:
+                    result = rescore(conn)
+                except RescoreError as exc:
+                    print(f'やり直しを中止しました (何も書いていません): {exc}', file=sys.stderr)
+                    return 1
                 print(f'対象: {result.target} 件、やり直し: {result.rescored} 件、'
                       f'結果の変更: {sum(result.changed.values())} 件')
                 for (before, after), number in sorted(result.changed.items()):

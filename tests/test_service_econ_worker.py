@@ -14,8 +14,11 @@ from agentic_fx.core.contracts import FixedClock
 from agentic_fx.ops.contracts import ShellCaller
 from agentic_fx.core.econ_slice_worker import CapacityMeasurer, EconSliceWorker
 from agentic_fx.runners.fake_runner import FakeRunner
+from agentic_fx.store import signal_shadow
+from agentic_fx.store.db import connect
 from agentic_fx.store.instance_lock import (
     InstanceAlreadyRunning, acquire_instance_lock)
+from agentic_fx import service
 from agentic_fx.service import (
     _busy_resources_after_join, build_app, run_service)
 from tests.store.test_rag import FakeEmbedding
@@ -578,3 +581,25 @@ def test_status_shows_the_measurers_last_outcome_and_age(tmp_path):
         assert cap["slice_bytes_stale"] is True
     finally:
         app.close()
+
+
+@pytest.mark.parametrize("version_offset, warned", [(-1, True), (0, False)])
+def test_startup_warns_about_scores_of_an_older_rule(
+        tmp_path, monkeypatch, version_offset, warned):
+    _build(tmp_path).close()
+    conn = connect(tmp_path / "data" / "agentic.db")
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute(
+        "INSERT INTO signal_shadow (decision_id,signal_id,decision,actor,state,result_code,"
+        "pip_size,spread_pips,spread_source,rule_version,created_at,updated_at) VALUES "
+        "(1,1,'accept','llm','resolved','data_insufficient',.01,1,'quote',?,?,?)",
+        (signal_shadow.RULE_VERSION + version_offset, NOW.isoformat(), NOW.isoformat()))
+    conn.commit()
+    conn.close()
+    seen = []
+    monkeypatch.setattr(service._log, "warning",
+                        lambda text, *args, **kw: seen.append(text % args if args else text))
+    app = build_app(tmp_path, settings=_build_app_settings(tmp_path / "config" / "settings.yaml"),
+                    runner=FakeRunner([]), clock=FixedClock(NOW), embedding_fn=FakeEmbedding())
+    app.close()
+    assert any("1 件" in text and "history rescore" in text for text in seen) is warned
