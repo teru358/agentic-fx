@@ -1,16 +1,16 @@
 ---
 id: worker-deadline-select-fd-limit
 title: worker への片付け期限の送信が、fd 番号 1024 以上で失敗する
-status: 設計待ち
+status: 是正済
 priority: 低
 kind: 不具合
 opened: 2026-12-27
-closed: null
+closed: 2026-12-28
 related: []
 ---
 # [worker-deadline-select-fd-limit] worker への片付け期限の送信が、fd 番号 1024 以上で失敗する
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -22,6 +22,9 @@ related: []
 
 ## 修正内容
 
+- 2026-12-28: select.select を poll に替えた。同じ形の ops/client.py の入力待ちも直した
+
 ## 経緯
 
 - 2026-12-27: 起票。
+- 2026-12-28: 是正内容 — select.select を poll に替えた。同じ形の ops/client.py の入力待ちも直した

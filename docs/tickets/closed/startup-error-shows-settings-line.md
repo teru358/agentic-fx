@@ -1,16 +1,16 @@
 ---
 id: startup-error-shows-settings-line
 title: 控えが無いとき、起動できない設定 file の行の値が journal に出る
-status: 設計待ち
+status: 是正済
 priority: 低
 kind: 不具合
 opened: 2026-12-27
-closed: null
+closed: 2026-12-28
 related: [settings-last-good-start]
 ---
 # [startup-error-shows-settings-line] 控えが無いとき、起動できない設定 file の行の値が journal に出る
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -26,6 +26,9 @@ related: [settings-last-good-start]
 
 ## 修正内容
 
+- 2026-12-28: 起動の失敗の文を、理由の種類・項目名・行と列だけで組み立てる。解釈器の例外も同じ形にし、終了コードは 78 にそろえた
+
 ## 経緯
 
 - 2026-12-27: 起票。
+- 2026-12-28: 是正内容 — 起動の失敗の文を、理由の種類・項目名・行と列だけで組み立てる。解釈器の例外も同じ形にし、終了コードは 78 にそろえた

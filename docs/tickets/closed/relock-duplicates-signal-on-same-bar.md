@@ -1,16 +1,16 @@
 ---
 id: relock-duplicates-signal-on-same-bar
 title: 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性
-status: 実装中
+status: 是正済
 priority: 低
 kind: 不具合
 opened: 2026-12-28
-closed: null
+closed: 2026-12-28
 related: [rd-x-plugin-deploy]
 ---
 # [relock-duplicates-signal-on-same-bar] 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性
 
-**状態**: 実装中 / **優先**: 低 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -28,8 +28,11 @@ related: [rd-x-plugin-deploy]
 
 ## 修正内容
 
+- 2026-12-28: 採否済みの足には、版が違っても戦略の signal を作らない。再現の test で注文が 1 本になることを確かめた
+
 ## 経緯
 
 - 2026-12-28: 起票。
 - 2026-12-28: 状態: 裁定待ち — 下調べを終え、案を書いた
 - 2026-12-28: 状態: 実装中 — 利用者が案を了承 (2026-12-28)
+- 2026-12-28: 是正内容 — 採否済みの足には、版が違っても戦略の signal を作らない。再現の test で注文が 1 本になることを確かめた

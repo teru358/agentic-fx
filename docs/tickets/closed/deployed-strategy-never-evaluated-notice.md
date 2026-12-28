@@ -1,16 +1,16 @@
 ---
 id: deployed-strategy-never-evaluated-notice
 title: 配備したのに一度も判定できていない戦略を知らせる
-status: 実装中
+status: 是正済
 priority: 中
 kind: 機能
 opened: 2026-12-28
-closed: null
+closed: 2026-12-28
 related: [rd-b6-v2-identity-weekly-judgment, rd-b11-notice-and-current-state]
 ---
 # [deployed-strategy-never-evaluated-notice] 配備したのに一度も判定できていない戦略を知らせる
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 機能
+**状態**: 是正済 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -26,8 +26,11 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b11-notice-and-current-state]
 
 ## 修正内容
 
+- 2026-12-28: 戦略の一覧 (afx_strategies) に、通貨ごとの最後に判定した時刻と判定できない理由、再起動待ち・起動時の除外を出す。通知は、足の補充の後も待つ戦略が残るなら改めて起票する
+
 ## 経緯
 
 - 2026-12-28: 起票。
 - 2026-12-28: 状態: 裁定待ち — 下調べを終え、案を書いた
 - 2026-12-28: 状態: 実装中 — 利用者が案を了承 (2026-12-28)
+- 2026-12-28: 是正内容 — 戦略の一覧 (afx_strategies) に、通貨ごとの最後に判定した時刻と判定できない理由、再起動待ち・起動時の除外を出す。通知は、足の補充の後も待つ戦略が残るなら改めて起票する

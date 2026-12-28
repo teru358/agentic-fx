@@ -1,16 +1,16 @@
 ---
 id: older-bars-never-backfilled-for-new-strategy
 title: 新しい戦略に要る過去の足を取りに行かず、貯まるまで動かない
-status: 実装中
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-12-28
-closed: null
+closed: 2026-12-28
 related: [deployed-strategy-never-evaluated-notice]
 ---
 # [older-bars-never-backfilled-for-new-strategy] 新しい戦略に要る過去の足を取りに行かず、貯まるまで動かない
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -24,8 +24,11 @@ datafeed/ingest.py の prepare が、開始時刻を「保存が空なら計画�
 
 ## 修正内容
 
+- 2026-12-28: 1 分足以外の足を、起動の後の 3 回だけ必要な日数の範囲で取る。広い取得の失敗は故障に数えず、次の tick に普段の範囲で取り直す。設計: 2026-12-28-older-bars-backfill-design.md (C4)
+
 ## 経緯
 
 - 2026-12-28: 起票。
 - 2026-12-28: 状態: 裁定待ち — 設計 C3 を書いた。codex のレビュー 3 回を反映
 - 2026-12-28: 状態: 実装中 — 利用者が案を了承 (2026-12-28)
+- 2026-12-28: 是正内容 — 1 分足以外の足を、起動の後の 3 回だけ必要な日数の範囲で取る。広い取得の失敗は故障に数えず、次の tick に普段の範囲で取り直す。設計: 2026-12-28-older-bars-backfill-design.md (C4)

@@ -1,16 +1,16 @@
 ---
 id: one-minute-bars-starved-when-pairs-exceed-budget
 title: 1 分足の取得の合計が予算を超えると、片方の通貨が取れなくなる
-status: 裁定待ち
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-12-28
-closed: null
+closed: 2026-12-28
 related: [hard-reference-bars-starved-by-failing-pair, price-fetch-has-no-total-time-limit]
 ---
 # [one-minute-bars-starved-when-pairs-exceed-budget] 1 分足の取得の合計が予算を超えると、片方の通貨が取れなくなる
 
-**状態**: 裁定待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -22,7 +22,10 @@ related: [hard-reference-bars-starved-by-failing-pair, price-fetch-has-no-total-
 
 ## 修正内容
 
+- 2026-12-28: 時間が足りないための打ち切りを故障に数えず、1 分足を待ち始めた順に取る。失敗が続く足には 5 分に 1 回、予算と同じ長さで試す。設計: 2026-12-28-one-minute-fetch-rotation-design.md (C5)
+
 ## 経緯
 
 - 2026-12-28: 起票。
 - 2026-12-28: 状態: 裁定待ち — 設計 C2 (2026-12-28-one-minute-fetch-rotation-design.md)。codex のレビュー 2 回。了承待ち
+- 2026-12-28: 是正内容 — 時間が足りないための打ち切りを故障に数えず、1 分足を待ち始めた順に取る。失敗が続く足には 5 分に 1 回、予算と同じ長さで試す。設計: 2026-12-28-one-minute-fetch-rotation-design.md (C5)
