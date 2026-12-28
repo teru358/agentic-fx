@@ -435,3 +435,168 @@ def test_failing_pairs_take_turns_and_a_recovered_one_returns_to_the_normal_orde
     assert calls == [("AUDUSD", "1m"), ("EURUSD", "1m"), ("USDJPY", "1m")]
     assert ("AUDUSD", "1m") in ingest.last_errors    # 残る記録を順番に使っていない
     conn.close()
+
+
+_REFERENCE = ("USDJPY", "15m")
+_WIDTH = {"1m": 1, "15m": 15, "1h": 60}
+
+
+class _TimedSource:
+    """key ごとに決めた秒数をかけて答える。`down` の key は時間切れまで待って失敗する。"""
+
+    def __init__(self):
+        self.elapsed, self.cost, self.down, self.calls = 0.0, {}, set(), []
+
+    def __call__(self, pair, interval, start, end, *, timeout):
+        self.calls.append(((pair, interval), timeout))
+        cost = self.cost.get((pair, interval), 0.0)
+        if (pair, interval) in self.down or cost > timeout:
+            self.elapsed += timeout
+            raise TimeoutError("slow")
+        self.elapsed += cost
+        width = _WIDTH[interval]
+        at = (end - timedelta(seconds=30)).replace(second=0, microsecond=0)
+        at -= timedelta(minutes=(at.hour * 60 + at.minute) % width + width)
+        return [Bar(pair, interval, at, 1, 1, 1, 1, 1)]
+
+
+def _reference_ingest(tmp_path, pairs=("EURUSD", "USDJPY"), references=(_REFERENCE,)):
+    """1h の戦略が、取引通貨を名指しして別の足を読む構成。その足は必須になる。"""
+    conn = connect(tmp_path / "bars.db")
+    init_db(conn)
+    settings = _settings()
+    settings.pairs = list(pairs)
+    settings.datafeed.intervals = list(_WIDTH)
+    settings.datafeed.closed_bar_grace_sec = 30
+    settings.datafeed.watch_symbols = []
+    strategy = SimpleNamespace(
+        kind="strategy", name="s", pairs=(pairs[-1],), timeframe="1h", max_bars=5,
+        indicators=tuple(SimpleNamespace(plugin="x", params={}, symbol=symbol, timeframe=interval,
+                                         max_age=None, alias=f"a{i}", pin=None)
+                         for i, (symbol, interval) in enumerate(references)))
+    source = _TimedSource()
+    ingest = Ingest(settings, (strategy,), fetch=source, monotonic=lambda: source.elapsed)
+    assert set(references) <= ingest.registry.hard_keys()
+    return conn, source, ingest
+
+
+def _run_minutes(ingest, conn, source, minutes):
+    """tick ごとの [(key, 渡された時間切れ), …] を返す。"""
+    out = []
+    for i in minutes:
+        source.calls = []
+        ingest.prepare(NOW + timedelta(minutes=i, seconds=40), conn)
+        ingest.commit(conn)
+        out.append(source.calls)
+    return out
+
+
+@pytest.mark.parametrize("down", [set(), {("EURUSD", "1m")}])
+def test_a_required_reference_bar_is_fetched_although_the_one_minute_bars_use_the_budget(
+        tmp_path, down):
+    """1 分足が遅いまま成功し続けても、失敗し続けても、必須の参照足は取れる。"""
+    conn, source, ingest = _reference_ingest(tmp_path)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {("EURUSD", "1m"): 5.0, ("USDJPY", "1m"): 5.0}
+    source.down = down
+    ticks = _run_minutes(ingest, conn, source, range(5, 50))
+    fetched = [i for i, calls in enumerate(ticks, 5) if _REFERENCE in dict(calls)]
+    # 足が確定してから (15・30・45 分)、遅くとも 2 tick 後までに取る
+    assert [i // 15 for i in fetched] == [1, 2, 3]
+    assert all(i % 15 <= 2 for i in fetched)
+    conn.close()
+
+
+def test_a_slow_reference_bar_leaves_the_one_minute_bars_half_the_budget(tmp_path):
+    conn, source, ingest = _reference_ingest(tmp_path)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {("EURUSD", "1m"): 5.0, ("USDJPY", "1m"): 5.0, _REFERENCE: 99.0}
+    ticks = _run_minutes(ingest, conn, source, range(5, 50))
+    ahead = [calls for calls in ticks if calls and calls[0][0] == _REFERENCE]
+    assert ahead and all(calls[0][1] == 5.0 for calls in ahead)
+    assert all(any(key[1] == "1m" for key, _ in calls) for calls in ahead)
+    conn.close()
+
+
+def test_one_minute_bars_put_off_by_a_reference_bar_go_first_on_the_next_tick(tmp_path):
+    references = (_REFERENCE, ("EURUSD", "15m"))
+    conn, source, ingest = _reference_ingest(tmp_path, references=references)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {("EURUSD", "1m"): 5.0, ("USDJPY", "1m"): 5.0,
+                   **{key: 5.0 for key in references}}
+    ticks = _run_minutes(ingest, conn, source, range(5, 50))
+    tried = [[key for key, _ in calls] for calls in ticks]
+    assert any(key in references for keys in tried for key in keys)
+    for before, after in zip(tried, tried[1:]):
+        assert sum(key in references for key in before) <= 1
+        missed = {("EURUSD", "1m"), ("USDJPY", "1m")} - set(before)
+        # 1 分足を続けて 2 回は飛ばさない
+        assert missed <= set(after)
+        if missed:
+            assert after[0] in missed
+    conn.close()
+
+
+def test_a_reference_bar_that_failed_ahead_is_tried_again_but_not_at_once(tmp_path):
+    conn, source, ingest = _reference_ingest(tmp_path)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {("EURUSD", "1m"): 5.0, ("USDJPY", "1m"): 5.0}
+    source.down = {_REFERENCE}
+    ticks = _run_minutes(ingest, conn, source, range(5, 28))
+    tried = [i for i, calls in enumerate(ticks, 5) if _REFERENCE in dict(calls)]
+    assert len(tried) >= 2 and all(b - a >= 5 for a, b in zip(tried, tried[1:]))
+    source.down = set()
+    ticks = _run_minutes(ingest, conn, source, range(28, 35))
+    assert any(_REFERENCE in dict(calls) for calls in ticks)
+    assert conn.execute("SELECT COUNT(*) FROM ohlcv_cache WHERE symbol='USDJPY' "
+                        "AND interval='15m'").fetchone()[0] >= 2
+    conn.close()
+
+
+def test_a_failing_reference_bar_does_not_put_its_own_one_minute_bar_last(tmp_path):
+    """参照足が失敗しても、その通貨の 1 分足は他の通貨と交代で取れる。"""
+    conn, source, ingest = _reference_ingest(tmp_path, pairs=("AUDUSD", "EURUSD", "USDJPY"))
+    source.down = {_REFERENCE}
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {(pair, "1m"): 5.0 for pair in ("AUDUSD", "EURUSD", "USDJPY")}
+    ticks = _run_minutes(ingest, conn, source, range(5, 50))
+    seen = [i for i, calls in enumerate(ticks) if ("USDJPY", "1m") in dict(calls)]
+    assert seen and seen[0] <= 2 and max(b - a for a, b in zip(seen, seen[1:])) <= 3
+    conn.close()
+
+
+def test_a_reference_bar_waits_while_the_one_minute_bar_of_its_pair_fails(tmp_path):
+    """通じない通貨の参照足を先頭に置いて、他の通貨の 1 分足の時間を削らない。"""
+    conn, source, ingest = _reference_ingest(tmp_path)
+    _run_minutes(ingest, conn, source, range(5))
+    source.down = {("USDJPY", "1m"), _REFERENCE}
+    source.cost = {("EURUSD", "1m"): 5.0}
+    for calls in _run_minutes(ingest, conn, source, range(5, 50)):
+        assert calls[0][0] == ("EURUSD", "1m")
+    conn.close()
+
+
+def test_setting_the_clock_back_does_not_keep_a_failed_reference_bar_waiting(tmp_path):
+    conn, source, ingest = _reference_ingest(tmp_path)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {("EURUSD", "1m"): 5.0, ("USDJPY", "1m"): 5.0}
+    source.down = {_REFERENCE}
+    _run_minutes(ingest, conn, source, range(5, 18))
+    source.down = set()
+    ticks = _run_minutes(ingest, conn, source, range(-120, -115))
+    assert any(calls[0][0] == _REFERENCE for calls in ticks)
+    conn.close()
+
+
+def test_waiting_reference_bars_are_taken_oldest_first(tmp_path):
+    """先頭に置けるのは 1 度に 1 本なので、待つ足が多くても同じ足ばかりにしない。"""
+    pairs = tuple(sorted(f"{a}{b}" for a in ("AUD", "EUR", "GBP", "NZD") for b in ("CAD", "CHF", "JPY")))
+    references = tuple((pair, "15m") for pair in pairs)
+    conn, source, ingest = _reference_ingest(tmp_path, pairs=pairs, references=references)
+    _run_minutes(ingest, conn, source, range(4))
+    source.cost = {**{(pair, "1m"): 10.0 / len(pairs) for pair in pairs},
+                   **{key: 5.0 for key in references}}
+    ticks = _run_minutes(ingest, conn, source, range(4, 100))
+    counts = [sum(key in dict(calls) for calls in ticks) for key in references]
+    assert min(counts) >= 3
+    conn.close()

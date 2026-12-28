@@ -33,6 +33,8 @@ SOFT_BACKOFF_BASE_SEC = 60
 # 取得前水位以前で cache に無い足 (後着) の検出は、この固定窓の内側に限る
 LATE_WINDOW = timedelta(minutes=10)
 
+# 先頭で取って失敗した必須の足に、1 分足の予算を毎回は使わせない
+AHEAD_RETRY_AFTER = timedelta(minutes=5)
 UNVERIFIED_ALERT_AFTER = timedelta(seconds=300)
 UNVERIFIED_ERROR_TEXT = "bridge time rule unverified while market open"
 
@@ -86,6 +88,11 @@ class Ingest:
         # 直前の試行が失敗した hard key と、前の tick で予算切れになった 1 分足 (取得の順番だけに使う)
         self._failing: set[tuple[str, str]] = set()
         self._deferred_ones: set[tuple[str, str]] = set()
+        # 予算切れで取れなかった、判断足でない必須の足 (古い順)
+        self._deferred_required: list[tuple[str, str]] = []
+        # この tick で 1 分足より先に取る必須の足と、先に取って失敗した足を次に先頭へ置ける時刻
+        self._ahead: tuple[str, str] | None = None
+        self._ahead_retry_at: dict[tuple[str, str], datetime] = {}
         self._soft_deferred: list[tuple[str, str]] = []
         self._soft_last_attempt: dict[tuple[str, str], int] = {}
         self._soft_last_request_at: dict[tuple[str, str], datetime] = {}
@@ -115,9 +122,20 @@ class Ingest:
             return 0
         return 1 if interval in self.settings.datafeed.primary_intervals else 2
 
+    def _required_key_ahead(self, now: datetime):
+        """1 分足より先に取る、前の tick で取れなかった必須の足 (1 本だけ)。
+
+        1 分足だけで予算を使い切る間も、いつかは取れるようにする。建玉の保護は 1 分足で
+        行うので、前の tick で 1 分足を後回しにしていれば選ばない。"""
+        if self._deferred_ones:
+            return None
+        return next((key for key in self._deferred_required
+                     if (key[0], "1m") not in self._failing
+                     and self._ahead_retry_at.get(key, now) <= now), None)
+
     def _ordered_hard_keys(self):
-        """予算切れの判断足、1 分足、判断足、その他の順。失敗が続く通貨は、残りの予算を
-        使い切っても他の通貨の 1 分足を止めないよう、正常な 1 分足の後に回す。"""
+        """予算切れの判断足、予算切れの必須の足 1 本、1 分足、判断足、その他の順。失敗が続く
+        通貨は、残りの予算を使い切っても他の通貨の 1 分足を止めないよう、正常な 1 分足の後に回す。"""
         normal = sorted((key for key in self.keys if self._is_hard(key)),
                         key=lambda key: (self._priority(key), key))
         failing_pairs = {pair for pair, _ in self._failing}
@@ -129,6 +147,7 @@ class Ingest:
         deferred_decisions = [key for key in self._deferred if key in decisions]
         return tuple(dict.fromkeys([
             *(key for key in deferred_decisions if key[0] not in failing_pairs),
+            *([self._ahead] if self._ahead is not None else []),
             *(key for key in ones if key not in self._failing),
             *deferred_decisions, *ones, *decisions, *others]))
 
@@ -209,12 +228,15 @@ class Ingest:
             # 小さな揺れでは消さない (消すと tick ごとに要求が飛ぶ)
             self.next_probe_at.clear()
             self._backoff.clear()
+            self._ahead_retry_at.clear()
             self._unverified_since.clear()
             self._last_now = now
         self._last_now = now if self._last_now is None else max(self._last_now, now)
         grace = timedelta(seconds=self.settings.datafeed.closed_bar_grace_sec)
         deferred = []
         deferred_ones: set[tuple[str, str]] = set()
+        deferred_required: list[tuple[str, str]] = []
+        ahead = self._ahead = self._required_key_ahead(now)
         attempted: set[tuple[str, str]] = set()
         succeeded: set[tuple[str, str]] = set()
         empty: set[tuple[str, str]] = set()
@@ -245,6 +267,8 @@ class Ingest:
                     deferred.append(key)
                 elif self._priority(key) == 0:
                     deferred_ones.add(key)
+                elif self.registry.is_hard(*key):
+                    deferred_required.append(key)
                 continue
             pair, interval = key
             if soft and not self._reference_symbol_allowed(pair):
@@ -269,7 +293,7 @@ class Ingest:
             start = (now - timedelta(days=plan.days) if watermark is None
                      else watermark - lookback)
             remaining = max(0.01, budget - (self.monotonic() - started))
-            timeout = min(remaining, max(0.01, budget / 2)) if soft else remaining
+            timeout = min(remaining, max(0.01, budget / 2)) if soft or key == ahead else remaining
             if soft:
                 self._attempt_serial += 1
                 self._soft_last_attempt[key] = self._attempt_serial
@@ -353,10 +377,16 @@ class Ingest:
                 else:
                     self.next_probe_at[key] = now
                     failed_errors[key] = text
-                    self._failing.add(key)
+                    if self._priority(key) < 2:
+                        self._failing.add(key)
+                    if key == ahead:
+                        self._ahead_retry_at[key] = now + AHEAD_RETRY_AFTER
                 _log.warning("ingest failed for %s %s: %s", pair, interval, text)
         self._deferred = deferred
         self._deferred_ones = deferred_ones
+        waited = {key: n for n, key in enumerate(self._deferred_required)}
+        self._deferred_required = sorted(
+            deferred_required, key=lambda key: waited.get(key, len(waited)))
         self._soft_deferred = soft_deferred
         self.reference_fetch_state = MappingProxyType(
             {key: state for key, state in self._soft_state.items() if key in soft_keys})
