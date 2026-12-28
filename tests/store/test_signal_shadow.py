@@ -336,3 +336,18 @@ def test_legacy_pending_row_is_stamped_with_resolving_rule_in_transaction(tmp_pa
                              expected_updated_at=before['updated_at'],
                              outcome=_OUTCOMES['sl+entry'], now=NOW + timedelta(days=3))
     assert ss.get(conn, shadow_id) == after
+
+
+@pytest.mark.parametrize('outcome', [
+    ShadowOutcome(ss.STATE_EXPIRED, ss.RESULT_NO_FILL, insufficient_reason='conflict'),
+    ShadowOutcome(ss.STATE_RESOLVED, ss.RESULT_DATA_INSUFFICIENT, insufficient_reason='bad'),
+    ShadowOutcome(ss.STATE_EXPIRED, ss.RESULT_NO_FILL, gap_bars=1),
+    ShadowOutcome(ss.STATE_EXPIRED, ss.RESULT_NO_FILL, gap_bars=1, gap_longest=2),
+])
+def test_transition_rejects_invalid_gap_metadata(tmp_path, outcome):
+    conn = _conn(tmp_path)
+    ident = _decided(conn).shadow_id
+    row = _shadow(conn, ident)
+    with pytest.raises(ss.ShadowTransitionError):
+        ss.transition_in_tx(conn, ident, expected_state='pending_entry',
+                            expected_updated_at=row['updated_at'], outcome=outcome, now=NOW)

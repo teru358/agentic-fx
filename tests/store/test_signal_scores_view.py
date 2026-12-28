@@ -68,3 +68,13 @@ def test_an_older_database_gets_the_columns_and_the_view_once(tmp_path):
     before = conn.execute("PRAGMA schema_version").fetchone()[0]
     db.init_db(conn)
     assert conn.execute("PRAGMA schema_version").fetchone()[0] == before
+
+
+def test_stale_view_is_replaced(tmp_path):
+    conn = _conn(tmp_path)
+    conn.execute('DROP VIEW signal_scores')
+    conn.execute('CREATE VIEW signal_scores AS SELECT id FROM signal_shadow')
+    conn.commit()
+    db.init_db(conn)
+    _revise(conn, 3, 5)
+    assert _score(conn)['pnl_pips'] == 5

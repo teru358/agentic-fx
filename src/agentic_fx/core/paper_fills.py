@@ -106,8 +106,8 @@ def _is_marker(row) -> bool:
             and row.quality == ohlcv_slices.QUALITY_OUTAGE)
 
 
-
 class _Gaps:
+    """開場中の欠けの本数と最長連続を集計する。"""
     def __init__(self, bars=0, longest=0):
         self.bars, self.longest, self.pending = bars, longest, 0
 
@@ -127,6 +127,7 @@ class _Gaps:
 
     def end_reason(self):
         return signal_shadow.INSUFFICIENT_DEADLINE_GAP if self.pending else None
+
 
 def day_close_deadline(origin: datetime) -> datetime:
     """起点の次の rollover から day close の buffer を引いた時刻 (shadow の期限)。"""

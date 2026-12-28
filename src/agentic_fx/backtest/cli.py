@@ -61,7 +61,7 @@ from agentic_fx.plugin.resolve import (
     IndicatorResolutionError, resolve_indicator_deps,
 )
 from agentic_fx.service import ensure_initialized
-from agentic_fx.store import backtest_runs, history_import, ohlcv
+from agentic_fx.store import backtest_runs, history_import, ohlcv, signal_rescore
 from agentic_fx.ops import approval_warnings
 from agentic_fx.store.db import connect, connect_existing_rw, connect_observer_readonly, init_db
 from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
@@ -140,6 +140,9 @@ def register_subparsers(sub: "argparse._SubParsersAction") -> None:
     repair.add_argument("--apply", action="store_true")
     repair.add_argument("--plan", type=Path)
     repair.add_argument("--confirm")
+
+    rescore = history_sub.add_parser("rescore", **_surface_parser_kw("history rescore", leaf=True))
+    rescore.add_argument("--yes", action="store_true", help="採点をやり直して保存する")
 
     history_sync_cli.register(history_sub, _surface_parser_kw)
 
@@ -1219,6 +1222,8 @@ def verify_backend_command(root: Path, args: argparse.Namespace) -> int:
 
 
 def dispatch(args: argparse.Namespace, root: Path) -> int:
+    if args.command == "history" and args.history_command == "rescore":
+        return signal_rescore.run_command(root, yes=args.yes)
     plugin_view = args.command == "plugin" and getattr(args, "plugin_command", None) in {"versions", "list"}
     if args.command in {"backtest", "history", "news", "plugin", "analyze"} and not plugin_view:
         try:

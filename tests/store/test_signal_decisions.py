@@ -11,6 +11,7 @@ import pytest
 from agentic_fx.store import signal_decisions as sd
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.signal_shadow import ShadowSpread
+from agentic_fx.store import signal_shadow
 
 NOW = datetime(2026, 10, 30, 13, 0, 7, tzinfo=timezone.utc)
 SPREAD = ShadowSpread(pip_size=0.01, spread_pips=1.2, source="quote")
@@ -101,7 +102,7 @@ def test_system_reject_writes_decision_shadow_consume_and_system_filtered(tmp_pa
             sh["actor"], sh["reject_code"], sh["state"], sh["pip_size"],
             sh["spread_pips"], sh["spread_source"], sh["rule_version"]) == (
         result.shadow_id, result.decision_id, sid, "reject", "system",
-        "econ_window", "pending_entry", 0.01, 1.2, "quote", 2)
+        "econ_window", "pending_entry", 0.01, 1.2, "quote", signal_shadow.RULE_VERSION)
     assert _state(conn, mid, sid) == ("system_filtered", "consumed")
     assert _count(conn, "trade_intents") == 0
 

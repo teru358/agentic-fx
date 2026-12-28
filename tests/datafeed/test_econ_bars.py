@@ -177,3 +177,33 @@ def test_gap_reasons_distinguish_missing_conflict_and_invalid(tmp_path):
     conn.execute("INSERT INTO ohlcv_cache (symbol,interval,bar_time,open,high,low,close,volume,source) VALUES ('USDJPY','1m',?,?,?,?,?,?,?)", ((start + timedelta(minutes=3)).isoformat(), 150, 149, 151, 150, 1, 'mt5-live'))
     result = normalize_1m(conn, 'USDJPY', start, start + timedelta(minutes=4))
     assert [row.gap_reason for row in result.rows] == [None, 'missing', 'conflict', 'invalid']
+
+
+def test_outside_series_keeps_event_markers_and_unrecoverable_status(tmp_path):
+    start = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+    conn = _conn(tmp_path)
+    _put(conn, 'ohlcv_history', 'dukascopy', start - timedelta(days=100), 150)
+    _put(conn, 'ohlcv_cache', 'mt5-live', start + timedelta(hours=10), 150)
+    result = normalize_1m(conn, 'USDJPY', start, start + timedelta(minutes=3))
+    assert not result.unrecoverable
+    assert result.has_markers and result.missing_minutes == tuple(start + timedelta(minutes=i) for i in range(3))
+    assert [row.gap_reason for row in result.rows] == [None, None, None]
+
+
+def test_a_long_gap_reads_the_stored_span_only_once(tmp_path):
+    start = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+    conn = _conn(tmp_path)
+    _put(conn, "ohlcv_cache", "mt5-live", start, 150)
+    _put(conn, "ohlcv_cache", "mt5-live", start + timedelta(minutes=121), 150)
+
+    def span_reads(minutes):
+        seen = []
+        conn.set_trace_callback(seen.append)
+        result = normalize_1m(conn, "USDJPY", start, start + timedelta(minutes=minutes))
+        conn.set_trace_callback(None)
+        assert [r.gap_reason for r in result.rows[1:]] == ["missing"] * (minutes - 1)
+        return sum("ORDER BY bar_time DESC" in sql for sql in seen)
+
+    assert span_reads(120) == span_reads(2) > 0
+    _put(conn, "ohlcv_cache", "mt5-live", start + timedelta(minutes=1), 150)
+    assert span_reads(1) == 0                # 欠けが無ければ読まない

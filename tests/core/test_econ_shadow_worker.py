@@ -3296,3 +3296,34 @@ def test_worker_records_deadline_gap_reason(world):
     _worker(world, _Clock(LATE)).run_cycle()
     row = ss.get(world.db, shadow)
     assert (row['result_code'], row['insufficient_reason'], row['gap_bars'], row['gap_longest'], row['rule_version']) == ('data_insufficient', 'deadline_gap', 0, 0, 3)
+
+
+def test_worker_and_rescore_match_all_result_columns(world):
+    from agentic_fx.store.signal_rescore import rescore
+    _seed(world.db)
+    world.db.execute("UPDATE ohlcv_cache SET source='yfinance' WHERE CAST(strftime('%M',bar_time) AS INTEGER) % 2 = 0")
+    world.db.commit()
+    ids = [
+        _shadow(world.db, 0, direction='long', take_profit=150.15),
+        _shadow(world.db, 1, direction='short', stop_loss=151, take_profit=149.9),
+        _shadow(world.db, 2, direction='long', entry_type='limit', limit_price=150.15, take_profit=150.15),
+        _shadow(world.db, 3, direction='short', entry_type='limit', limit_price=150.05, stop_loss=151, take_profit=149.9),
+    ]
+    w = _worker(world, _Clock(LATE))
+    w.run_cycle()
+    columns = 'state,result_code,entry_price,entry_at,exit_price,pnl_pips,resolved_at,insufficient_reason,gap_bars,gap_longest'
+    before = [tuple(world.db.execute(f'SELECT {columns} FROM signal_shadow WHERE id=?', (i,)).fetchone()) for i in ids]
+    world.db.execute('UPDATE signal_shadow SET rule_version=1')
+    world.db.commit()
+    assert rescore(world.db).rescored == len(ids)
+    after = [tuple(world.db.execute(f'SELECT {columns} FROM signal_score_revisions WHERE shadow_id=?', (i,)).fetchone()) for i in ids]
+    assert after == before
+
+
+def test_worker_empty_plan_records_zero_gaps(world):
+    decided = datetime(2026, 11, 2, 21, 56, tzinfo=timezone.utc)
+    ident = _shadow(world.db, 0, decided=decided)
+    w = _worker(world, _Clock(LATE))
+    w.run_cycle()
+    row = ss.get(world.db, ident)
+    assert (row['state'], row['result_code'], row['gap_bars'], row['gap_longest']) == ('expired', 'no_fill', 0, 0)

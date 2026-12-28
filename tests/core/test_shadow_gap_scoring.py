@@ -146,3 +146,50 @@ def test_limit_entry_rejects_non_missing_markers(reason, expected):
     rs[0] = marker(rs[0].ts, reason)
     r = score(rs, 'limit')
     assert (r.result_code, r.insufficient_reason, r.gap_bars, r.gap_longest) == ('data_insufficient', expected, 0, 0)
+
+
+@pytest.mark.parametrize('index,reason,expected,bars', [
+    (0, 'missing', 'day_close', 0),
+    (0, 'conflict', 'day_close', 0),
+    (2, 'missing', 'day_close', 1),
+    (3, 'missing', 'day_close', 1),
+    (3, 'conflict', 'data_insufficient', 0),
+])
+def test_stored_entry_gap_positions(index, reason, expected, bars):
+    rs = rows()
+    rs[index] = marker(rs[index].ts, reason)
+    r = score(rs, stored_entry=(150, T0 + timedelta(minutes=2)))
+    assert (r.result_code, r.gap_bars) == (expected, bars)
+
+
+def test_stored_limit_entry_bar_cannot_take_profit():
+    rs = rows()
+    rs[2] = bar(rs[2].ts, h=151)
+    r = resolve_shadow(rs, direction='long', kind='limit', requested_price=150,
+                       stop_loss=149, take_profit=150.5, spread=0, t0=T0,
+                       pip_size=.01, stored_entry=(150, T0 + timedelta(minutes=2)))
+    assert r.result_code == 'day_close'
+
+
+@pytest.mark.parametrize('start', [
+    datetime(2026, 11, 2, 21, 50, tzinfo=timezone.utc),
+    datetime(2026, 11, 2, 22, 1, tzinfo=timezone.utc),
+    datetime(2026, 11, 1, 21, 55, tzinfo=timezone.utc),
+])
+@pytest.mark.parametrize('direction', ['long', 'short'])
+@pytest.mark.parametrize('stored', [False, True])
+def test_legacy_matches_across_rollover_and_weekend(start, direction, stored):
+    spec = importlib.util.spec_from_file_location('legacy_extra', Path(__file__).with_name('legacy_paper_fills_v2.py'))
+    old = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = old
+    spec.loader.exec_module(old)
+    minutes = open_minutes(start, start + timedelta(hours=28))
+    rs = [bar(t) for t in minutes]
+    args = dict(direction=direction, kind='market', requested_price=None,
+                stop_loss=149 if direction == 'long' else 151,
+                take_profit=None, spread=.02, t0=start, pip_size=.01,
+                stored_entry=(150, minutes[0]) if stored else None)
+    a, b = resolve_shadow(rs, **args), old.resolve_shadow(rs, **args)
+    for name in ('state', 'result_code', 'entry_price', 'entry_at', 'exit_price',
+                 'exit_at', 'range_end', 'pnl_pips'):
+        assert getattr(a, name) == getattr(b, name)

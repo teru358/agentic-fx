@@ -59,6 +59,46 @@ def _oldest(conn: sqlite3.Connection, pair: str) -> datetime | None:
     return min(stamps) if stamps else None
 
 
+class MissingMinutes:
+    """足の無い分のうち、元から足ができなかったと言える分を見分ける。
+
+    1 分足の系列 (表と source) のどれか 1 つの最古から最新までの間にあり、どの表にも行が
+    無い分だけを欠けとする。系列の間の穴は、整理で消えた分かもしれないので欠けにしない。
+    範囲は最初に尋ねられた時に 1 回だけ読む。
+    """
+
+    def __init__(self, conn: sqlite3.Connection, pair: str) -> None:
+        self._conn, self._pair = conn, pair
+        self._spans: list[tuple[datetime, datetime]] | None = None
+
+    def _read_spans(self) -> list[tuple[datetime, datetime]]:
+        spans = []
+        for table, sources in (("ohlcv_cache", ohlcv.LIVE_SOURCES),
+                               ("ohlcv_history", ohlcv.IMPORT_SOURCES)):
+            for source in sorted(sources):
+                # 端は索引の並び順に探す (MIN と MAX を 1 文に書くと全部を読む)
+                ends = [self._conn.execute(
+                    f"SELECT bar_time FROM {table} WHERE symbol=? AND interval='1m' "
+                    f"AND source=? ORDER BY bar_time {order} LIMIT 1",
+                    (self._pair, source)).fetchone() for order in ("ASC", "DESC")]
+                if ends[0] is not None:
+                    spans.append(tuple(_utc(datetime.fromisoformat(r[0])) for r in ends))
+        return spans
+
+    def __call__(self, minute: datetime) -> bool:
+        minute = _utc(minute)
+        if self._spans is None:
+            self._spans = self._read_spans()
+        if not any(first <= minute <= last for first, last in self._spans):
+            return False
+        stamp = minute.isoformat()
+        return not any(self._conn.execute(
+            f"SELECT 1 FROM {table} WHERE {key}=? AND interval='1m' "
+            "AND bar_time=? LIMIT 1", (self._pair, stamp)).fetchone()
+            for table, key in (("ohlcv_cache", "symbol"), ("ohlcv_history", "symbol"),
+                               ("datafeed_late_bars", "pair")))
+
+
 def normalize_1m(conn: sqlite3.Connection, pair: str, start: datetime,
                  end: datetime) -> NormalizedBars:
     """Return one observed bar or outage marker per open minute in [start,end)."""
@@ -88,6 +128,7 @@ def normalize_1m(conn: sqlite3.Connection, pair: str, start: datetime,
                     continue
                 by_minute.setdefault(at, []).append((priority, source, bar))
 
+    is_missing = MissingMinutes(conn, pair)
     rows = []
     conflicts = []
     invalid_minutes = []
@@ -101,7 +142,8 @@ def normalize_1m(conn: sqlite3.Connection, pair: str, start: datetime,
             row = ohlcv_slices.SliceRow(
                 minute, None, None, None, None, None, _MARKER_SOURCE,
                 ohlcv_slices.QUALITY_OUTAGE,
-                "conflict" if conflict else "invalid" if minute in invalid else "missing")
+                "conflict" if conflict else "invalid" if minute in invalid else
+                "missing" if is_missing(minute) else None)
             if conflict:
                 conflicts.append(minute)
             elif minute in invalid:

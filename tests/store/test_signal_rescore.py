@@ -40,14 +40,15 @@ def live(c, table, at):
     if table == 'datafeed_late_bars':
         c.execute("INSERT INTO datafeed_late_bars(pair,interval,source,bar_time,open,high,low,close,volume,detected_at) VALUES('USDJPY','1m','z',?,150,150,150,150,1,?)", (at.isoformat(),at.isoformat()))
     else:
-        c.execute(f"INSERT INTO {table}(symbol,interval,source,bar_time,open,high,low,close,volume) VALUES('USDJPY','1m','z',?,150,150,150,150,1)", (at.isoformat(),))
+        source = 'mt5' if table == 'ohlcv_history' else 'mt5-live'
+        c.execute(f"INSERT INTO {table}(symbol,interval,source,bar_time,open,high,low,close,volume) VALUES('USDJPY','1m',?,?,150,150,150,150,1)", (source, at.isoformat()))
     c.commit()
 
 
 def test_rescore_idempotent_and_original_preserved(db):
     from agentic_fx.store.signal_rescore import rescore
     add(db,1); add(db,2,gap=False,version=2)
-    live(db,'ohlcv_cache',T)
+    live(db,'ohlcv_cache',T); live(db,'ohlcv_cache',T+timedelta(minutes=2))
     before = db.execute('SELECT * FROM signal_shadow ORDER BY id').fetchall()
     result = rescore(db)
     assert (result.target, result.rescored) == (2,2)
@@ -105,7 +106,7 @@ def test_command(db, tmp_path, capsys):
     data = tmp_path / 'data'
     data.mkdir()
     (tmp_path / 'test.db').rename(data / 'agentic.db')
-    args = ['--root', str(tmp_path), 'score']
+    args = ['--root', str(tmp_path), 'history', 'rescore']
     held = acquire_instance_lock(data)
     try:
         assert main(args) != 0
@@ -123,7 +124,7 @@ def test_command_with_data(db, tmp_path, capsys):
     db.close()
     data = tmp_path / 'data'; data.mkdir()
     (tmp_path / 'test.db').rename(data / 'agentic.db')
-    args = ['--root', str(tmp_path), 'score']
+    args = ['--root', str(tmp_path), 'history', 'rescore']
     assert main(args) == 0
     assert '対象: 1 件' in capsys.readouterr().out
     c = connect_readonly(data / 'agentic.db')
@@ -176,7 +177,137 @@ def test_unchanged_result_is_still_revised(db):
 def test_score_help(capsys):
     from agentic_fx.entry import main
     with pytest.raises(SystemExit) as exited:
-        main(['score', '--help'])
+        main(['history', 'rescore', '--help'])
     assert exited.value.code == 0
     out = capsys.readouterr().out
     assert '--yes' in out and '採点' in out
+
+
+def test_gap_between_retained_series_is_unknown(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1)
+    live(db, 'ohlcv_history', T - timedelta(days=100))
+    live(db, 'ohlcv_cache', T + timedelta(days=20))
+    rescore(db)
+    assert db.execute('SELECT insufficient_reason FROM signal_scores').fetchone() == ('unknown_gap',)
+    assert db.execute("SELECT gap_reason FROM ohlcv_slices WHERE quality='datafeed_outage_gap'").fetchone() == (None,)
+
+
+def test_missing_database_does_not_create_data_dir(tmp_path):
+    from agentic_fx.store.signal_rescore import run_command
+    assert run_command(tmp_path, yes=True) == 1
+    assert not (tmp_path / 'data').exists()
+
+
+def test_market_after_deadline_needs_no_bars(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1)
+    late = T.replace(hour=21, minute=56)
+    db.execute('DELETE FROM ohlcv_slices WHERE set_id=1')
+    db.execute('DELETE FROM ohlcv_slice_sets WHERE id=1')
+    db.execute('UPDATE signal_decisions SET decided_at=? WHERE id=1', (late.isoformat(),))
+    db.commit()
+    assert rescore(db).rescored == 1
+    assert db.execute('SELECT result_code, gap_bars FROM signal_scores').fetchone() == ('no_fill', 0)
+
+
+def test_pre_migration_command_dry_run_and_apply(db, tmp_path, capsys):
+    from agentic_fx.store.signal_rescore import run_command
+    add(db, 1, gap=False)
+    db.execute('DROP VIEW signal_scores')
+    db.execute('DROP TABLE signal_score_revisions')
+    for column in ('insufficient_reason', 'gap_bars', 'gap_longest'):
+        db.execute(f'ALTER TABLE signal_shadow DROP COLUMN {column}')
+    db.execute('ALTER TABLE ohlcv_slices DROP COLUMN gap_reason')
+    db.commit()
+    db.close()
+    data = tmp_path / 'data'
+    data.mkdir()
+    (tmp_path / 'test.db').rename(data / 'agentic.db')
+    assert run_command(tmp_path, yes=False) == 0
+    assert '対象: 1 件' in capsys.readouterr().out
+    import sqlite3
+    c = sqlite3.connect(data / 'agentic.db')
+    assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='signal_score_revisions'").fetchone()
+    c.close()
+    assert run_command(tmp_path, yes=True) == 0
+    assert 'やり直し: 1 件' in capsys.readouterr().out
+
+
+def test_error_identifies_shadow_and_rolls_back(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1, gap=False)
+    add(db, 2, gap=False)
+    db.execute('UPDATE signal_decisions SET decided_at=? WHERE id=2', ('invalid timestamp',))
+    db.commit()
+    with pytest.raises(RuntimeError, match='id=2'):
+        rescore(db)
+    assert db.execute('SELECT COUNT(*) FROM signal_score_revisions').fetchone()[0] == 0
+
+
+def test_expired_conflict_and_z_timestamp(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1)
+    db.execute("UPDATE signal_shadow SET state='expired', result_code='no_fill' WHERE id=1")
+    db.execute("UPDATE signal_decisions SET decided_at=? WHERE id=1", (T.isoformat().replace('+00:00', 'Z'),))
+    db.execute("UPDATE ohlcv_slices SET gap_reason='conflict' WHERE quality='datafeed_outage_gap'")
+    db.commit()
+    live(db, 'ohlcv_cache', T - timedelta(minutes=1))
+    live(db, 'ohlcv_cache', T + timedelta(minutes=2))
+    assert rescore(db).rescored == 1
+    assert db.execute('SELECT insufficient_reason FROM signal_scores').fetchone() == ('conflict',)
+    assert db.execute("SELECT gap_reason FROM ohlcv_slices WHERE quality='datafeed_outage_gap'").fetchone() == ('conflict',)
+
+
+def test_unrecoverable_set_is_skipped(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1)
+    db.execute("UPDATE ohlcv_slice_sets SET state='unrecoverable' WHERE id=1")
+    db.commit()
+    assert rescore(db).skipped == {'no_bars': 1}
+
+
+def test_invalid_numeric_payload_is_skipped(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1, payload=json.dumps(dict(direction='long', entry_type='market', stop_loss=-1)))
+    assert rescore(db).skipped == {'payload': 1}
+
+
+def test_transaction_is_immediate(db):
+    from agentic_fx.store.signal_rescore import rescore
+    statements = []
+    db.set_trace_callback(statements.append)
+    rescore(db)
+    assert any(s.upper() == 'BEGIN IMMEDIATE' for s in statements)
+
+
+def test_incomplete_slice_is_not_reconstructed(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1, gap=False)
+    db.execute('DELETE FROM ohlcv_slices WHERE set_id=1 AND bar_time=?', ((T + timedelta(minutes=1)).isoformat(),))
+    db.commit()
+    assert rescore(db).skipped == {'insufficient_range': 1}
+
+
+def test_late_bar_does_not_establish_retention(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1)
+    live(db, 'datafeed_late_bars', T)
+    live(db, 'datafeed_late_bars', T + timedelta(minutes=2))
+    assert rescore(db).rescored == 1
+    assert db.execute('SELECT insufficient_reason FROM signal_scores').fetchone() == ('unknown_gap',)
+
+
+def test_limit_short_range_without_fill_is_skipped(db):
+    from agentic_fx.store.signal_rescore import rescore
+    payload = json.dumps(dict(direction='long', entry_type='limit', limit_price=140, stop_loss=139))
+    add(db, 1, gap=False, payload=payload, end=T + timedelta(minutes=4))
+    assert rescore(db).skipped == {'insufficient_range': 1}
+
+
+def test_purged_complete_set_is_skipped(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1)
+    db.execute('UPDATE ohlcv_slice_sets SET purged_at=? WHERE id=1', (T.isoformat(),))
+    db.commit()
+    assert rescore(db).skipped == {'no_bars': 1}

@@ -256,13 +256,12 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
     _record(Group.MARKET, Lane.LOCAL, "history repair-time", "afx history repair-time …", Label.CHANGE,
             "DST の誤ラベルを修復する", "backtest/cli.py", confirm=True,
             condition="apply は daemon 停止中", exposed=True),
+    _record(Group.MARKET, Lane.LOCAL, "history rescore", "afx history rescore [--yes]", Label.CHANGE,
+            "過去の採点を再計算 (既定は件数のみ)", "backtest/cli.py", condition="daemon 停止中のみ", exposed=True),
     _record(Group.MARKET, Lane.LOCAL, "history compare", "afx history compare …", Label.READ,
             "履歴データを比較する", "backtest/cli.py", exposed=True),
     _record(Group.MARKET, Lane.LOCAL, "history coverage", "afx history coverage …", Label.READ,
             "履歴データの範囲を表示する", "backtest/cli.py", exposed=True),
-
-    _record(Group.RESEARCH, Lane.LOCAL, "score", "afx score [--yes]", Label.CHANGE,
-            "過去の採点をやり直す (--yes が無ければ対象数のみ)", "entry.py", condition="daemon 停止中のみ", exposed=True),
 
     _record(Group.RESEARCH, Lane.LOCAL, "backtest run", "afx backtest run …", Label.CHANGE,
             "バックテストを実行する", "backtest/cli.py", exposed=True),
