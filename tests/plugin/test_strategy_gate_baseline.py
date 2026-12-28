@@ -252,7 +252,7 @@ def test_comparison_payload_schema(monkeypatch):
             "fallback_spread_used",
             # 代用の時刻は比較の材料に無いので並ばない
             "spread_fallback_bars", "spread_configured_bars", "spread_observed_bars",
-            "spread_fallback_runs", "spread_configured"}
+            "spread_fallback_runs", "spread_configured_pips"}
         assert set(entry["deployed"]) == set(entry["candidate"])
     import json
     json.dumps(c)

@@ -550,7 +550,7 @@ def test_no_strategy_row_copies_identity_and_replaces_metrics_only(
         row = _no_strategy_row_kwargs(pair=kw.get("symbol", "USDJPY"))
         row["metrics"].update({"spread_fallback_bars": 2, "spread_configured_bars": 3,
                                "spread_observed_bars": 4, "spread_fallback_runs": 1,
-                               "spread_configured": .01, "fallback_spread_used": True})
+                               "spread_configured_pips": 1.0, "fallback_spread_used": True})
         if record_fn is not None:
             record_fn(row)
         captured_rows.append(row)

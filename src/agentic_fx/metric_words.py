@@ -32,9 +32,9 @@ def spread_item(metrics: dict) -> str | None:
         return None
     text = (f"spread 足{metrics.get('spread_observed_bars', 0)}"
             f"/設定{metrics.get('spread_configured_bars', 0)}/代用{fallback}本")
-    configured = metrics.get("spread_configured")
+    configured = metrics.get("spread_configured_pips")
     if type(configured) in (int, float) and math.isfinite(configured):
-        text += f" 設定値{configured:g}"
+        text += f" 設定値{configured:g}pips"
     if fallback:
         text += f" 代用{metrics.get('spread_fallback_runs', 0)}区間"
         first, last = metrics.get("spread_fallback_first_at"), metrics.get("spread_fallback_last_at")

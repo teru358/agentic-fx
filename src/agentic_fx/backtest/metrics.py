@@ -24,12 +24,12 @@ SPREAD_COUNT_KEYS = frozenset({
     "spread_fallback_runs",
 })
 SPREAD_TIME_KEYS = frozenset({"spread_fallback_first_at", "spread_fallback_last_at"})
-SPREAD_METRIC_KEYS = SPREAD_COUNT_KEYS | SPREAD_TIME_KEYS | {"spread_configured"}
+SPREAD_METRIC_KEYS = SPREAD_COUNT_KEYS | SPREAD_TIME_KEYS | {"spread_configured_pips"}
 # 保存し、人の画面・承認の材料に出す key。代用の時刻は保存だけに留める。
 METRIC_KEYS = frozenset({
     "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
     "evaluable", "fallback_spread_used", "kill_switch_latches", "eval_bars",
-    "dd_trips", "replay_rules", "spread_configured",
+    "dd_trips", "replay_rules", "spread_configured_pips",
 }) | SPREAD_COUNT_KEYS
 PUBLIC_METRIC_KEYS = METRIC_KEYS | SPREAD_TIME_KEYS
 # 改善と判断の agent に見せてよい key。代用の時刻・件数と足の本数は期間の端と
@@ -141,7 +141,7 @@ def compute_metrics(result: BacktestResult) -> dict:
 
     spread_metrics = {
         **{key: 0 for key in SPREAD_COUNT_KEYS},
-        **{key: None for key in SPREAD_TIME_KEYS}, "spread_configured": None,
+        **{key: None for key in SPREAD_TIME_KEYS}, "spread_configured_pips": None,
         **result.spread_metrics,
     }
     if trades == 0:

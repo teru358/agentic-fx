@@ -69,7 +69,7 @@ def test_zero_trades_returns_none_metrics_but_not_evaluable():
         "eval_bars": 0,
         "spread_fallback_bars": 0, "spread_configured_bars": 0, "spread_observed_bars": 0,
         "spread_fallback_runs": 0, "spread_fallback_first_at": None,
-        "spread_fallback_last_at": None, "spread_configured": None,
+        "spread_fallback_last_at": None, "spread_configured_pips": None,
     }
 
 

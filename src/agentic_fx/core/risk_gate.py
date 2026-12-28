@@ -13,7 +13,7 @@ from agentic_fx.core.contracts import (
 from agentic_fx.core.market_hours import is_friday_after
 from agentic_fx.core.sizing import (
     SPREAD_CONFIGURED, SizeResult, SizingError, compute_size, effective_spread,
-    with_spread)
+    fill_sides, with_spread)
 from agentic_fx.core.accounting import drawdown_kill_reached, drawdown_pct
 from agentic_fx.core.paper_dd import DDPolicy
 from agentic_fx.core.timeutil import as_utc
@@ -199,11 +199,14 @@ def evaluate(intent: TradeIntent, ctx: GateContext,
         reasons.append(reason)
     # entry 価格
     if intent.entry_type is EntryType.MARKET:
-        entry = ctx.quote.ask if intent.direction is Direction.LONG \
-            else ctx.quote.bid
+        is_long = intent.direction is Direction.LONG
+        bid, ask = fill_sides(ctx.quote, risk.pair_rules.get(intent.pair), ctx.spec)
+        entry = ask if is_long else bid
         # 同じ気配で判断と約定を行う経路では参照価格を省略する。
         if intent.ref_price is not None:
-            slippage_pct = abs(entry - intent.ref_price) / intent.ref_price * 100
+            # 参照価格は気配そのものなので、足した費用を含めずに比べる
+            quoted = ctx.quote.ask if is_long else ctx.quote.bid
+            slippage_pct = abs(quoted - intent.ref_price) / intent.ref_price * 100
             if slippage_pct > risk.max_slippage_pct:
                 reasons.append(f"slippage {slippage_pct:.3f}% > "
                                f"{risk.max_slippage_pct}%")

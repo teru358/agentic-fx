@@ -44,6 +44,7 @@ from agentic_fx.backtest.runner import ReplayAccountError, run_replay
 from agentic_fx.config import ConfigError, load_env_file, load_settings
 from agentic_fx.cli_surface import (HelpFormatter, argument_help, leaf_help, parser_description, parser_help,
                                     render_epilog, wrapped_choices_usage)
+from agentic_fx.core import market_hours
 from agentic_fx.core.contracts import Bar, Origin, TradeIntent
 from agentic_fx.datafeed import history_request
 from agentic_fx.datafeed.sources import BridgeTimeRuleMismatch, BridgeTimeUnverified
@@ -383,7 +384,7 @@ def _history_import(conn, settings, args: argparse.Namespace, *,
         if missing:
             start = previous = missing[0]
             for current in missing[1:]:
-                if current != previous + width:
+                if not market_hours.continues_run(previous, current, width):
                     print(f"空の区間 [{start.isoformat()}, {(previous + width).isoformat()})")
                     start = current
                 previous = current

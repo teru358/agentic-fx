@@ -1691,8 +1691,12 @@ class Scheduler:
         mark = order_protection.get(self.conn, row["id"])
         if mark is not None and mark["close_price"] is not None:
             return mark["close_price"]
-        q = self.executor.quote_fn(row["pair"])
-        return q.bid if row["direction"] == "long" else q.ask
+        return self._exit_price_from(self.executor.quote_fn(row["pair"]), row)
+
+    def _exit_price_from(self, quote: Quote, row: dict) -> float:
+        return sizing.exit_price(
+            quote, row["direction"], self.settings.risk.pair_rules.get(row["pair"]),
+            self.executor.spec_fn(row["pair"]))
 
     def _retry_close(self, row: dict, now: datetime) -> None:
         """CLOSING の再試行。失敗は記録と通知に出し、他の注文と建玉の保護は続ける。
@@ -2376,6 +2380,7 @@ class Scheduler:
             q = self.executor.quote_fn(row["pair"])
             if q.ts < look.deadline:
                 raise ValueError(f"quote is older than the deadline: {q.ts.isoformat()}")
+            price = self._exit_price_from(q, row)
         except Exception as e:  # noqa: BLE001 — 架空価格・期限より前の価格で閉じない
             key = (row["id"], look.deadline)
             if key not in self._day_close_deferred:
@@ -2384,7 +2389,6 @@ class Scheduler:
                                     f"{row['pair']}: {safe_error_text(e)}",
                                     ref_id=str(row["id"]))
             return
-        price = q.bid if row["direction"] == "long" else q.ask
         self._close_by_rule(row, look, Close(REASON_DAY, price, q.ts, BASIS_QUOTE), now)
 
     def cancel_close_only_limits(self) -> None:

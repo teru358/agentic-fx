@@ -9,6 +9,10 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 
+# 足の値段が bid で、気配が実際の売値・買値である価格源
+BID_ASK_SOURCES = ("mt5", "mt5-live")
+
+
 class Action(StrEnum):
     OPEN = "open"
     CLOSE = "close"

@@ -76,6 +76,14 @@ def open_time_between(start: datetime, end: datetime) -> timedelta:
     return total
 
 
+def continues_run(previous: datetime, current: datetime, width: timedelta) -> bool:
+    """`current` の足が `previous` の足と同じ並びか。間がすべて閉場なら続きとみなす。"""
+    expected = previous + width
+    # 隣り合う足が大半なので、暦を引くのは間が空いたときだけにする
+    return current == expected or (
+        current > expected and not open_time_between(expected, current))
+
+
 def session_start(now: datetime) -> datetime:
     """Return the most recent closed-to-open boundary, including holidays."""
     boundary = trading_day_start(now)
