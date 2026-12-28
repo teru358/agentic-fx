@@ -79,8 +79,6 @@ class _File:
     settings: object | None = field(default=None, repr=False)
     error: str = ""
     reasons: tuple[Reason, ...] = ()
-    #: 解釈の途中で出た、設定の誤りとして扱っていない例外。控えが無ければそのまま送出する
-    raised: Exception | None = field(default=None, repr=False)
 
 
 def reason_text(reasons: tuple[Reason, ...]) -> str:
@@ -205,6 +203,63 @@ def _unusable(sha256: str | None, error: str, *reasons: Reason) -> _File:
     return _File(sha256, error=f"afx: {error}", reasons=reasons)
 
 
+def _location(mark) -> str:
+    return f"行 {mark.line + 1}, 列 {mark.column + 1}"
+
+
+def _yaml_location(text: str) -> str:
+    import yaml
+
+    try:
+        yaml.safe_load(text)
+    except Exception as exc:  # noqa: BLE001 -- 例外の文や入力値は表示しない
+        mark = getattr(exc, "context_mark", None) or getattr(exc, "problem_mark", None)
+        # YAML の誤りでない例外は位置を持たないので、解釈中だった値の位置を取る
+        tb = None if mark is not None else exc.__traceback__
+        while tb is not None:
+            node = tb.tb_frame.f_locals.get("node")
+            if isinstance(node, yaml.Node):
+                mark = node.start_mark
+            tb = tb.tb_next
+        return _location(mark) if mark is not None else ""
+    return ""
+
+
+def _config_location(text: str, exc: Exception) -> str:
+    import yaml
+    from agentic_fx.config import find_duplicate_keys
+
+    try:
+        duplicates = find_duplicate_keys(text)
+        if duplicates:
+            lines = sorted({line for group in duplicates.values() for line in group})
+            return ", ".join(f"行 {line}" for line in lines)
+        node = yaml.compose(text)
+        marks = []
+        for loc, _message, _type in getattr(exc, "validation_errors", None) or ():
+            current = node
+            for part in loc:
+                if isinstance(current, yaml.MappingNode):
+                    current = next((value for key, value in current.value
+                                     if isinstance(key, yaml.ScalarNode) and key.value == part), None)
+                elif isinstance(current, yaml.SequenceNode) and isinstance(part, int):
+                    current = current.value[part] if 0 <= part < len(current.value) else None
+                else:
+                    current = None
+                if current is None:
+                    break
+            if current is not None:
+                marks.append(_location(current.start_mark))
+        return ", ".join(dict.fromkeys(marks))
+    except Exception:  # noqa: BLE001 -- 位置を特定できなくても失敗として返す
+        return ""
+
+
+def _diagnostic(kind: str, location: str = "", reasons: tuple[Reason, ...] = ()) -> str:
+    fields = ", ".join(dict.fromkeys(r.field for r in reasons if r.field))
+    return kind + (f": {fields}" if fields else "") + (f" ({location})" if location else "")
+
+
 def _read_file(root: Path) -> _File:
     from agentic_fx import service
     from agentic_fx.config import ConfigError, load_settings_text
@@ -220,11 +275,16 @@ def _read_file(root: Path) -> _File:
     except (OSError, UnicodeError) as exc:
         why = ("設定 file がありません" if isinstance(exc, FileNotFoundError) else
                "設定 file を読めません" if isinstance(exc, OSError) else "UTF-8 ではありません")
-        return _unusable(sha256, f"settings_invalid: {exc}", Reason("settings_invalid", why))
+        location = ""
+        if isinstance(exc, UnicodeDecodeError):
+            prefix = data[:exc.start].decode("utf-8")
+            location = f"行 {prefix.count(chr(10)) + 1}, 列 {len(prefix.rsplit(chr(10), 1)[-1]) + 1}"
+        return _unusable(sha256, f"settings_invalid: {_diagnostic(why, location)}", Reason("settings_invalid", why))
     try:
-        version, error = classify_schema_version(text)
+        version, _error = classify_schema_version(text)
     except Exception as exc:  # noqa: BLE001 -- 解釈器が落ちる file も、起動できない設定として扱う
-        return _File(sha256, reasons=(Reason("settings_invalid", type(exc).__name__),), raised=exc)
+        return _unusable(sha256, f"settings_invalid: {_diagnostic('YAML を読めません', _yaml_location(text))}",
+                         Reason("settings_invalid", type(exc).__name__))
     if version == "old":
         return _unusable(sha256, "settings_schema_old: settings を afx init で移行してください",
                          Reason("settings_schema_old"))
@@ -232,20 +292,22 @@ def _read_file(root: Path) -> _File:
         return _unusable(sha256, "settings_schema_new: afx を更新してください",
                          Reason("settings_schema_new"))
     if version == "unreadable":
-        return _unusable(sha256, f"settings_invalid: {error}",
+        return _unusable(sha256, f"settings_invalid: {_diagnostic(preflight._unreadable_field(text), _yaml_location(text))}",
                          Reason("settings_invalid", preflight._unreadable_field(text)))
     try:
         settings = load_settings_text(text)
     except ConfigError as exc:
-        return _unusable(sha256, f"settings_invalid: {exc}", *(
-            Reason(f.code, f.field) for f in preflight._redacted_config_findings(exc)))
+        reasons = tuple(Reason(f.code, f.field) for f in preflight._redacted_config_findings(exc))
+        shown = _diagnostic("設定の検証に失敗しました", _config_location(text, exc), reasons)
+        return _unusable(sha256, f"settings_invalid: {shown}", *reasons)
     except Exception as exc:  # noqa: BLE001 -- 読めない設定は起動できない設定として扱う
-        return _unusable(sha256, f"settings_invalid: {exc}",
+        return _unusable(sha256, f"settings_invalid: {_diagnostic('設定を読めません', _yaml_location(text))}",
                          Reason("settings_invalid", type(exc).__name__))
     try:
         service._check_settings_only(settings)
     except preflight.PreflightFailure as exc:
-        return _unusable(sha256, f"{exc.code}: {exc}", Reason(exc.code, exc.field))
+        return _unusable(sha256, f"{exc.code}: " + _diagnostic(
+            "設定の検査に失敗しました", reasons=(Reason(exc.code, exc.field),)), Reason(exc.code, exc.field))
     return _File(sha256, text, settings)
 
 
@@ -297,8 +359,6 @@ def choose(root: Path) -> Start:
     failed_before = mark is not None and mark.sha256 == file.sha256
     found = None if usable and not failed_before else usable_record(root)
     if not _helps(found, file.sha256, file.settings):
-        if file.raised is not None:
-            raise file.raised
         # 使う設定の警告は出す
         return Start(RunningSettings(file.text, load_settings_text(file.text)) if usable else None,
                      file.error)
