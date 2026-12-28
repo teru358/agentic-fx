@@ -3241,11 +3241,13 @@ def bless_candidate(
                 # [switch-ops-hardening] T13 (設計書 §3.7.3): bless は自分の
                 # 未完行を閉じない (設計どおりの残余 — `_revert_one` の呼び出し
                 # 元を 6 箇所目に増やさない選択、§5 残余 5)。
-                # この分岐は switch_required=0 (recorded 止まり) の枝でのみ
-                # `_advance_to_decided` が False を返す — switch_live は呼ばれて
-                # いないので、文言に "after switch" (切替後) を含めない。
+                # `_advance_to_decided` が False を返すのは、版の置き場が plugins の
+                # 外にある (preparing 止まり) か、switch_required=0 で中身が合わない
+                # (recorded 止まり) とき — どちらも switch_live は呼ばれていないので、
+                # 文言に "after switch" (切替後) を含めない。
                 raise VersionHashMismatchError(
-                    f"plugin {name!r}: 版 dir の content_hash mismatch "
+                    f"plugin {name!r}: 版 dir の content_hash mismatch、または版の置き場が "
+                    "plugins の外 "
                     f"(expected content_hash={content_hash} "
                     f"artifact_hash={artifact_hash})")
             return approval_id

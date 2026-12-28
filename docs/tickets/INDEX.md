@@ -1,9 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 66 件。完了分は closed/。
+未完了: 67 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (2)
 
 ### 機能 (1)
 
@@ -11,11 +11,10 @@
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 
-### 保守 (2)
+### 保守 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [rd-x-plugin-deploy](open/rd-x-plugin-deploy.md) | 中 | 2026-12-05 | plugin 配備まわり (再ロック・命名・切替の整理) |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
 ## 実装待ち (2)
@@ -35,9 +34,9 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (60)
+## 設計待ち (62)
 
-### 不具合 (26)
+### 不具合 (27)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -65,10 +64,11 @@
 | [startup-error-shows-settings-line](open/startup-error-shows-settings-line.md) | 低 | 2026-12-27 | 控えが無いとき、起動できない設定 file の行の値が journal に出る |
 | [worker-deadline-select-fd-limit](open/worker-deadline-select-fd-limit.md) | 低 | 2026-12-27 | worker への片付け期限の送信が、fd 番号 1024 以上で失敗する |
 | [price-fetch-has-no-total-time-limit](open/price-fetch-has-no-total-time-limit.md) | 低 | 2026-12-28 | 価格の取得 1 回の全体の時間に上限が無い |
+| [relock-duplicates-signal-on-same-bar](open/relock-duplicates-signal-on-same-bar.md) | 低 | 2026-12-28 | 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性 |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (17)
+### 機能 (18)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -89,6 +89,7 @@
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 凍結: 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 凍結: 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
+| [plugin-naming-and-retention-policy](open/plugin-naming-and-retention-policy.md) | 低 | 2026-12-28 | 凍結: plugin の命名・由来の表示・保有上限の方針 |
 
 ### 保守 (17)
 
