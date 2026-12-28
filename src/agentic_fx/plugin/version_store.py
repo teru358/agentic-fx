@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import logging
 import os
 import sqlite3
 from pathlib import Path
@@ -19,6 +20,14 @@ from pathlib import Path
 # 定義は core.plugin_files にある (worker が pandas を読まずに使えるように)。
 # 互換のため `version_store.content_hash_bytes` の名前は残す
 from agentic_fx.core.plugin_files import content_hash_bytes  # noqa: F401
+
+
+_log = logging.getLogger(__name__)
+
+
+def is_inside_store(version_dir: Path) -> bool:
+    """`.versions/<name>/<版>` の途中がリンクでなく、版が置き場の中に在るか。"""
+    return not (version_dir.parent.is_symlink() or version_dir.parent.parent.is_symlink())
 
 
 def artifact_hash_bytes(plugin_py: bytes, config_yaml: bytes,
@@ -73,11 +82,17 @@ def create_version_dir(root: Path, name: str, artifact_hash: str, *,
     fsync し、0400/0500 に落として rename で
     `plugins/.versions/<name>/<artifact_hash>/` へ。既に同 artifact_hash の
     版があれば作り直さず、tmp を作った場合はそれを削除して既存版を返す
-    (冪等 — §5.1 手順 4)。
+    (冪等 — §5.1 手順 4)。版がリンクなら、リンクだけを外して作り直す。置き場の
+    途中がリンクなら、外に書かないよう OSError にする。
     """
     name_dir = root / ".versions" / name
-    name_dir.mkdir(parents=True, exist_ok=True)
     final_dir = name_dir / artifact_hash
+    if not is_inside_store(final_dir):
+        raise OSError(f"version store is a symlink: {name_dir}")
+    name_dir.mkdir(parents=True, exist_ok=True)
+    if final_dir.is_symlink():
+        _log.warning("version dir was a symlink and is rebuilt: %s", final_dir)
+        final_dir.unlink()
     if final_dir.is_dir():
         return final_dir
 

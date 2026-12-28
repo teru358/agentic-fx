@@ -282,19 +282,38 @@ def test_reject_restores_the_deployment_only_when_nobody_else_changed_it(
     assert ("switch_revert_unrecognized_live_target" in _activity_text(root)) == untouched
 
 
+def _snapshot(directory):
+    """dir とその中のファイルの権限と中身。"""
+    return (stat.S_IMODE(directory.stat().st_mode),
+            {p.name: (stat.S_IMODE(p.stat().st_mode), p.read_bytes())
+             for p in directory.iterdir()})
+
+
+def _replace_with_link(path, outside):
+    """`path` の dir を外へ移し、元の場所をそこへのリンクにする。"""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    path.chmod(0o700)
+    os.rename(path, outside)
+    outside.chmod(mode)
+    path.symlink_to(outside)
+
+
 @pytest.mark.slow
-def test_a_version_directory_replaced_by_a_link_is_rebuilt_when_resuming(tmp_path, monkeypatch):
-    """中身が同じでも、版の置き場の外を指すリンクのまま承認しない。リンク先は変えない。"""
+@pytest.mark.parametrize("already_live", [False, True])
+def test_a_version_directory_replaced_by_a_link_is_rebuilt(tmp_path, monkeypatch, already_live):
+    """中身が同じでも、版の置き場の外を指すリンクのまま承認しない。リンク先は変えない。
+
+    `already_live=False` は切替の後で止まった再開、True は切替の要らない最初の承認。"""
     root, conn, row = _stopped_at_switched(tmp_path, monkeypatch)
     plugins_root = root / "plugins"
     version_dir = plugins_root / row["new_target"]
-    outside = tmp_path / "outside"
-    shutil.copytree(version_dir, outside)
-    outside.chmod(0o500)
-    version_dir.chmod(0o700)
-    shutil.rmtree(version_dir)
-    version_dir.symlink_to(outside)
-    _retarget(root, row["new_target"])           # 切替は済み、決定の前で止まった
+    _replace_with_link(version_dir, tmp_path / "outside")
+    before = _snapshot(tmp_path / "outside")
+    if already_live:
+        conn.execute("UPDATE plugin_switch_journal SET phase='reverted' WHERE op_id=?",
+                     (row["op_id"],))
+        conn.commit()
+    _retarget(root, row["new_target"])
 
     outcome = plugin_switch.retry_approval(
         conn, row["approval_id"], decided_by="human", now=NOW, plugins_root=plugins_root,
@@ -302,9 +321,34 @@ def test_a_version_directory_replaced_by_a_link_is_rebuilt_when_resuming(tmp_pat
 
     assert outcome.outcome == "deployed" and _status(conn, row["approval_id"]) == "approved"
     assert version_dir.is_dir() and not version_dir.is_symlink()
-    assert sorted(p.name for p in outside.iterdir()) == ["config.yaml", "plugin.py", "test_plugin.py"]
-    assert stat.S_IMODE(outside.stat().st_mode) == 0o500
-    assert "switch_reverify_version_mismatch" in _activity_text(root)
+    assert _snapshot(tmp_path / "outside") == before
+    if not already_live:
+        assert "switch_reverify_version_mismatch" in _activity_text(root)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("level", ["name", "store"])
+@pytest.mark.parametrize("tampered", [False, True])
+def test_a_version_store_that_is_a_link_is_neither_approved_nor_modified(
+        tmp_path, monkeypatch, level, tampered):
+    root, conn, row = _stopped_at_switched(tmp_path, monkeypatch)
+    plugins_root = root / "plugins"
+    store = plugins_root / ".versions"
+    _replace_with_link(store / "sma" if level == "name" else store, tmp_path / "outside")
+    real = (plugins_root / row["new_target"]).resolve()
+    if tampered:
+        (real / "plugin.py").chmod(0o600)
+        (real / "plugin.py").write_text("changed = 1\n")
+    before = _snapshot(real)
+    _retarget(root, row["new_target"])
+
+    outcome = plugin_switch.retry_approval(
+        conn, row["approval_id"], decided_by="human", now=NOW, plugins_root=plugins_root,
+        settings=SETTINGS, activity=_activity(root))
+
+    assert outcome.outcome == "still_pending" and _status(conn, row["approval_id"]) == "pending"
+    assert _rows(conn) == [(row["op_id"], "reverted")]
+    assert _snapshot(real) == before
 
 
 @pytest.mark.slow

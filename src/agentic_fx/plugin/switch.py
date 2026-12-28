@@ -1958,7 +1958,8 @@ def _version_dir_hashes_ok(version_dir: Path, *, content_hash: str | None,
     resume 経路だけが artifact_hash 2 値 + dir 名照合を持つ非対称だった)。
     `actual` は呼び出し側が既に計算した実体の hash で、渡せば再計算しない。"""
     # リンクは、中身が合っていても版の置き場の外を指せるので認めない
-    if version_dir.is_symlink() or not version_dir.is_dir():
+    if (version_dir.is_symlink() or not version_store.is_inside_store(version_dir)
+            or not version_dir.is_dir()):
         return False
     try:
         actual_content, actual_artifact = (
@@ -2022,9 +2023,11 @@ def _reverify_switched_journal(
         # 存在するが中身が改変されている場合、`create_version_dir` は
         # 冪等の早期 return (`final_dir.is_dir(): return final_dir`) で
         # 上書きしない (版ストア不変の設計と整合)。ここまで到達したのは
-        # `_new_target_hash_ok()` が False (中身が壊れている) と分かって
+        # `_new_target_hash_ok()` が False (中身が壊れているかリンク) と分かって
         # いる場合のみなので、候補から再作成する前に stale な版を掃除する。
         version_dir = plugins_root / new_target
+        if not version_store.is_inside_store(version_dir):
+            raise ValueError(f"plugin {name!r}: version store is a symlink")
         if version_dir.is_symlink() or version_dir.is_dir():
             # advisor 指摘: in-place 編集の検出は設計 §2.3 が loader 側に
             # 要求する `plugin_artifact_hash_mismatch` ERROR と対称の記録を
@@ -2036,9 +2039,7 @@ def _reverify_switched_journal(
                     f"version_dir={version_dir} expected_artifact_hash="
                     f"{expected_artifact_hash} — 版ディレクトリの内容が "
                     "in-place 編集されていた可能性 (candidate から再構築する)")
-            if version_dir.is_symlink():
-                version_dir.unlink()
-            else:
+            if not version_dir.is_symlink():
                 _make_version_dir_removable(version_dir)
                 shutil.rmtree(version_dir)
         version_store.create_version_dir(
