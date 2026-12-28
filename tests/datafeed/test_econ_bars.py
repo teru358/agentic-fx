@@ -220,3 +220,16 @@ def test_only_the_retained_cache_proves_a_missing_minute(tmp_path):
     rows = normalize_1m(conn, "USDJPY", start, start + timedelta(minutes=4)).rows
     # 残る足より後は、後の足がまだ無くても欠けと言える
     assert [r.gap_reason for r in rows] == [None, None, "missing", "missing"]
+
+
+def test_other_pairs_and_bar_widths_do_not_prove_a_missing_minute(tmp_path):
+    start = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+    conn = _conn(tmp_path)
+    _put(conn, "ohlcv_history", "mt5", start - timedelta(days=100), 150)
+    _put(conn, "ohlcv_cache", "mt5-live", start - timedelta(days=9), 150)
+    conn.execute("UPDATE ohlcv_cache SET interval='1h'")
+    _put(conn, "ohlcv_cache", "mt5-live", start - timedelta(days=8), 150)
+    conn.execute("UPDATE ohlcv_cache SET symbol='EURUSD' WHERE interval='1m'")
+    _put(conn, "ohlcv_cache", "mt5-live", start + timedelta(minutes=1), 150)
+    rows = normalize_1m(conn, "USDJPY", start, start + timedelta(minutes=3)).rows
+    assert [r.gap_reason for r in rows] == [None, None, "missing"]

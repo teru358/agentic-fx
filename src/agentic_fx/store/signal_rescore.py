@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import sqlite3
 import sys
 
 from agentic_fx.core.paper_fills import (ShadowResolution, day_close_deadline,
@@ -69,8 +70,10 @@ def _classify(conn, set_id, pair, rows):
     return out, updates
 
 
-def pending_count(conn):
-    """やり直していない前の版の採点の数。移行前の DB でも読める。"""
+def pending_count(conn, *, with_bars=False):
+    """やり直していない前の版の採点の数。移行前の DB でも読める。
+
+    `with_bars` なら、退避した足が残っていてやり直せるものだけを数える。"""
     has_revisions = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' "
         "AND name='signal_score_revisions'").fetchone()
@@ -79,6 +82,9 @@ def pending_count(conn):
     if has_revisions:
         query += (" AND NOT EXISTS (SELECT 1 FROM signal_score_revisions r "
                   "WHERE r.shadow_id=sh.id AND r.rule_version=?)")
+    if with_bars:
+        query += (" AND EXISTS (SELECT 1 FROM ohlcv_slice_sets x WHERE x.shadow_id=sh.id "
+                  "AND x.state='complete' AND x.purged_at IS NULL)")
     params = (signal_shadow.RULE_VERSION,) * (2 if has_revisions else 1)
     return conn.execute(query, params).fetchone()[0]
 
@@ -217,6 +223,10 @@ def run_command(root, *, yes):
                                       ('insufficient_range', '範囲が足りない'),
                                       ('payload', 'payload が読めない')]:
                     print(f'  {label}: {result.skipped.get(reason, 0)} 件')
+        except sqlite3.OperationalError as exc:
+            print(f'DB を使えません (何も書いていません)。他の処理が終わってから'
+                  f'実行してください: {exc}', file=sys.stderr)
+            return 1
         finally:
             conn.close()
     finally:

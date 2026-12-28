@@ -64,7 +64,7 @@ def test_rescore_idempotent_and_original_preserved(db):
 @pytest.mark.parametrize('table', ['ohlcv_cache','ohlcv_history','datafeed_late_bars'])
 def test_existing_bar_keeps_unknown(db, table):
     from agentic_fx.store.signal_rescore import rescore
-    add(db,1); live(db,table,T); live(db,table,T+timedelta(minutes=1))
+    add(db,1); live(db,'ohlcv_cache',T); live(db,table,T+timedelta(minutes=1))
     rescore(db)
     assert db.execute('SELECT insufficient_reason FROM signal_scores').fetchone() == ('unknown_gap',)
     assert db.execute("SELECT gap_reason FROM ohlcv_slices WHERE quality='datafeed_outage_gap'").fetchone() == (None,)
@@ -331,3 +331,36 @@ def test_command_reports_the_broken_score_and_writes_nothing(db, tmp_path, capsy
     c = connect_readonly(data / 'agentic.db')
     assert c.execute('SELECT COUNT(*) FROM signal_score_revisions').fetchone()[0] == 0
     c.close()
+
+
+def test_the_pending_count_matches_what_a_rescore_handles(db):
+    from agentic_fx.store.signal_rescore import pending_count, rescore
+    for n in (1, 2, 3):
+        add(db, n)
+    live(db, 'ohlcv_cache', T)
+    db.execute("UPDATE signal_shadow SET state='expired', result_code='no_fill' WHERE id=2")
+    db.execute("UPDATE ohlcv_slice_sets SET purged_at=? WHERE shadow_id=3", (T.isoformat(),))
+    db.commit()
+    assert (pending_count(db), pending_count(db, with_bars=True)) == (3, 2)
+    result = rescore(db)
+    assert (result.target, result.rescored) == (3, 2)
+    # 足の無いものは残るが、やり直せるものとしては数えない
+    assert (pending_count(db), pending_count(db, with_bars=True)) == (1, 0)
+
+
+def test_command_reports_a_locked_database(db, tmp_path, capsys, monkeypatch):
+    import sqlite3
+    from agentic_fx.entry import main
+    from agentic_fx.store import signal_rescore
+    db.close()
+    data = tmp_path / 'data'
+    data.mkdir()
+    (tmp_path / 'test.db').rename(data / 'agentic.db')
+
+    def locked(conn):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(signal_rescore, 'init_db', locked)
+    assert main(['--root', str(tmp_path), 'history', 'rescore', '--yes']) == 1
+    err = capsys.readouterr().err
+    assert 'database is locked' in err and 'Traceback' not in err

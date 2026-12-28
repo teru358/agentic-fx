@@ -108,6 +108,7 @@ def _is_marker(row) -> bool:
 
 class _Gaps:
     """開場中の欠けの本数と最長連続を集計する。"""
+
     def __init__(self, bars=0, longest=0):
         self.bars, self.longest, self.pending = bars, longest, 0
 

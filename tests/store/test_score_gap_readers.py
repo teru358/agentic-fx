@@ -127,6 +127,16 @@ def test_a_revision_that_closes_later_than_the_original_time_is_already_counted(
     assert out["series"]["all"]["n"] == 1 and out["holes"]["unterminated"] == 0
 
 
+def test_an_original_score_counts_only_from_the_time_it_closed(conn, make):
+    shadow_id = make.decide(at=NOW - timedelta(days=1), result="tp")
+    conn.execute("UPDATE signal_shadow SET resolved_at=? WHERE id=?",
+                 ((NOW + timedelta(minutes=5)).isoformat(), shadow_id))
+    conn.commit()
+    assert summary(conn)["outcomes"]["tp"] == 0
+    later = NOW + timedelta(minutes=5)
+    assert sf.forward_summary(conn, target(), now=later)["outcomes"]["tp"] == 1
+
+
 def three_worlds(conn, make, versions):
     for i, version in enumerate(versions):
         shadow_id = make.decide(at=NOW - timedelta(days=i + 1), pnl=-100.0 if version == OLD

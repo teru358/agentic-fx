@@ -583,9 +583,10 @@ def test_status_shows_the_measurers_last_outcome_and_age(tmp_path):
         app.close()
 
 
-@pytest.mark.parametrize("version_offset, warned", [(-1, True), (0, False)])
+@pytest.mark.parametrize("version_offset, purged, warned", [
+    (-1, None, True), (-1, NOW.isoformat(), False), (0, None, False)])
 def test_startup_warns_about_scores_of_an_older_rule(
-        tmp_path, monkeypatch, version_offset, warned):
+        tmp_path, monkeypatch, version_offset, purged, warned):
     _build(tmp_path).close()
     conn = connect(tmp_path / "data" / "agentic.db")
     conn.execute("PRAGMA foreign_keys=OFF")
@@ -594,6 +595,12 @@ def test_startup_warns_about_scores_of_an_older_rule(
         "pip_size,spread_pips,spread_source,rule_version,created_at,updated_at) VALUES "
         "(1,1,'accept','llm','resolved','data_insufficient',.01,1,'quote',?,?,?)",
         (signal_shadow.RULE_VERSION + version_offset, NOW.isoformat(), NOW.isoformat()))
+    conn.execute(
+        "INSERT INTO ohlcv_slice_sets (shadow_id,pair,range_start,range_end,expected_rows,state,"
+        "created_at,completed_at,rule_version,purged_at) VALUES "
+        "(1,'USDJPY',?,?,1,'complete',?,?,1,?)",
+        (NOW.isoformat(), (NOW + timedelta(minutes=1)).isoformat(),
+         NOW.isoformat(), NOW.isoformat(), purged))
     conn.commit()
     conn.close()
     seen = []

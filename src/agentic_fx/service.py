@@ -1524,11 +1524,10 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
     try:
         conn_core = connect(root / "data" / "agentic.db")
         init_db(conn_core, root=root)
-        pending_scores = signal_rescore.pending_count(conn_core)
+        pending_scores = signal_rescore.pending_count(conn_core, with_bars=True)
         if pending_scores:
             _log.warning("前の版の規則の採点が %d 件あり、成績と週次の判定に入りません。停止して "
-                         "`afx history rescore --yes` でやり直してください (足が残っていないものは残ります)",
-                         pending_scores)
+                         "`afx history rescore --yes` でやり直してください", pending_scores)
         # broker の種類から DD の方針を 1 回だけ決める (以後の配線はこの値を渡す)。
         broker = PaperBroker(conn_core, settings, clock)
         dd_policy = dd_policy_for(broker)
