@@ -364,8 +364,9 @@ def test_the_bridge_key_goes_only_to_the_running_address(rig, monkeypatch):
     rig.result(None)
     assert ("/symbols", None) in server.asked
     server.asked.clear()
-    rig.env.conn.execute("DELETE FROM supervise_requests")
-    rig.env.conn.commit()
+    with rig.service._ops_lock:      # job の完了を知らせた後の event の書込みと、同じ接続を使う
+        rig.env.conn.execute("DELETE FROM supervise_requests")
+        rig.env.conn.commit()
     rig.apply.running = RunningSettings(text, load_settings_text(text))
     assert rig.result({"alert.consecutive_gate_reject": 7})["created"] is True
     assert ("/symbols", "bridge-key-value") in server.asked
