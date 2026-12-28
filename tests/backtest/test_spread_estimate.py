@@ -14,6 +14,7 @@ from agentic_fx.backtest.timeframes import load_resampled_frame
 from agentic_fx.core import sizing
 from agentic_fx.core.contracts import Bar, Quote
 from agentic_fx.datafeed.price_provider import _SPECS
+from agentic_fx.loops.summary import build_spread_section
 from agentic_fx.store import backtest_runs, ohlcv
 from tests.backtest.factories import SETTINGS, WED, _conn, _row_at
 from tests.core.test_scheduler_fill_recheck import pending
@@ -142,6 +143,8 @@ SCENARIOS = {
     "short_deadline": (_open("short", 149.0, 147.0), {}),
     # ask だけが損切りに届く
     "short_stop": (_open("short", 148.62, 148.1), {70: (148.59, 148.45)}),
+    # ask だけが利確に届かなくなる
+    "short_target": (_open("short", 148.65, 148.1), {70: (148.55, 148.07)}),
     # 安値の ask が指値に届くかが spread で変わる
     "limit": (_open("long", 147.8, 149.0, entry_type="limit", limit_price=148.2,
                     expires_in="6h"), {70: (148.55, 148.17)}),
@@ -209,7 +212,27 @@ def test_the_limit_recheck_counts_the_estimate_in_the_total_risk(tmp_path, estim
         assert "estimated" not in w.log()
 
 
+def test_an_estimated_recheck_that_stays_under_the_cap_fills(tmp_path):
+    w = World(tmp_path)
+    exact_cap(w, .1)
+    oid = pending(w, quantity=.1)
+    w.add(T, 148.1)                  # 指値より有利に約定し、損切りまでが縮む
+    w.series[-1] = replace(w.series[-1], spread_estimate=.02)
+    w.tick(T + M)
+    assert w.row(oid)["status"] == "open"
+    assert w.row(oid)["avg_fill_price"] < 148.2
+
+
 # --- 費用の計算の外に出さない ---
+
+def test_the_trade_prompt_does_not_show_an_estimate(tmp_path):
+    quote = Quote("USDJPY", 148.48, 148.52, WED, "mt5", None, spread_estimate=.0437)
+    text = build_spread_section(
+        _conn(tmp_path), {"USDJPY": quote}, pair_rules=SETTINGS.risk.pair_rules,
+        spec_fn=_SPECS.__getitem__, now=WED, grace=M)
+    assert "spread 実測なし" in text
+    assert "4.4" not in text and "0437" not in text
+
 
 def test_signal_and_plugin_inputs_and_history_never_see_the_estimate(tmp_path):
     conn = _conn(tmp_path)
