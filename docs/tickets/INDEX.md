@@ -1,9 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 63 件。完了分は closed/。
+未完了: 62 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (2)
 
 ### 機能 (1)
 
@@ -11,11 +11,10 @@
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 
-### 保守 (2)
+### 保守 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [rd-x-real-spread](open/rd-x-real-spread.md) | 中 | 2026-12-05 | 実 spread の保持と risk gate / plugin への供給 |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
 ## 実装待ち (2)

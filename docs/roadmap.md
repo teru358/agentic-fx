@@ -18,7 +18,7 @@
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
-| 9 | 進行中。次は `rd-x-real-spread` の残り (足ごとの保存と plugin への供給) | 評価の正しさ | `rd-x-real-spread` `backtest-avg-r-currency-mismatch` |
+| 9 | 進行中。残りは延期した通貨の換算だけなので、次は順 10 | 評価の正しさ | `backtest-avg-r-currency-mismatch` |
 | 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `shadow-score-voided-by-one-missing-minute` `strategy-overlap-and-buy-hold-comparison` `rd-b12-auto-recovery-of-routine-failures` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定。先に確認画面の選ぶ回数を減らす | `confirm-screen-too-many-steps` `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計) | |
@@ -28,7 +28,7 @@
 | 内容 | いつ | チケット |
 |---|---|---|
 | 状態と証跡の控え (電源断が続いたため) | 2 の後、間に入れる | `rd-b13-evidence-retention-backup` |
-| 実 spread を発注と指値の約定前の検査に使う (記録は既存の保存で足りた) | 済み (2026-12-25)。足ごとの保存と plugin への供給は順 9 | `rd-x-real-spread` |
+| 実 spread を発注と指値の約定前の検査に使う (記録は既存の保存で足りた) | 済み (2026-12-25)。足ごとの保存と、約定・再生・plugin・判断への適用も済み (2026-12-28) | — |
 | test の整理と並列化 | 手が空いたとき | `rd-x-test-infra` |
 
 ## 変更の記録

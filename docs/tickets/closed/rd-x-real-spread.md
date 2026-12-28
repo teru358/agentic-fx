@@ -1,16 +1,16 @@
 ---
 id: rd-x-real-spread
 title: 実 spread の保持と risk gate / plugin への供給
-status: 実装中
+status: 是正済
 priority: 中
 kind: 保守
 opened: 2026-12-05
-closed: null
+closed: 2026-12-28
 related: [rd-b9-data-outage-protection-replay]
 ---
 # [rd-x-real-spread] 実 spread の保持と risk gate / plugin への供給
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 保守
+**状態**: 是正済 / **優先**: 中 / **種別**: 保守
 
 ## 現象
 
@@ -35,6 +35,8 @@ related: [rd-b9-data-outage-protection-replay]
 
 ## 修正内容
 
+- 2026-12-28: 足ごとの spread を保存し、約定・SL/TP・再生・採点・plugin・判断 mission に使う (設計 2026-12-28-bar-spread-design.md C8)。過去分は MT5 が返せる範囲まで埋め、それより古い足は再生で時間帯別の平均で推定する。2026-12-28 に配備し、起動の条件の判定に合格、取引判断の材料に実測の spread が入ることを確かめた
+
 ## 経緯
 
 - 2026-12-05: 起票。
@@ -43,3 +45,4 @@ related: [rd-b9-data-outage-protection-replay]
 - 2026-12-25: 状態: 実装中 — 設計 C3 を利用者が了承 (2026-12-25、作業用 branch での実装)。
 - 2026-12-25: 状態: 設計待ち — 新規と指値の約定前の検査で、実測と設定値の大きいほうを使う実装を終えた (設計 2026-12-25-real-spread-design.md)。残りは足ごとの spread の保存と、約定・SL/TP・バックテストへの適用、plugin・判断 mission への供給
 - 2026-12-28: 状態: 実装中 — 設計 2026-12-28-bar-spread-design.md C2 を利用者が了承 (2026-12-28、作業用 branch での実装)。足の spread の保存、約定・SL/TP・再生への適用、plugin・判断への供給
+- 2026-12-28: 是正内容 — 足ごとの spread を保存し、約定・SL/TP・再生・採点・plugin・判断 mission に使う (設計 2026-12-28-bar-spread-design.md C8)。過去分は MT5 が返せる範囲まで埋め、それより古い足は再生で時間帯別の平均で推定する。2026-12-28 に配備し、起動の条件の判定に合格、取引判断の材料に実測の spread が入ることを確かめた
