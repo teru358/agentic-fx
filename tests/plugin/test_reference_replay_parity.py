@@ -51,7 +51,7 @@ def _seed(conn, symbol, hours):
         for m in range(60):
             minute_rows.append((symbol, "1m", (t + timedelta(minutes=m)).isoformat(),
                                 price, price + 1, price - 1, price, 1.0, 0.01))
-        hour_bars.append(Bar(symbol, "1h", t, price, price + 1, price - 1, price, 60.0))
+        hour_bars.append(Bar(symbol, "1h", t, price, price + 1, price - 1, price, 60.0, 0.01))
     ohlcv_store.import_history_bars(conn, minute_rows, source="dukascopy")
     ohlcv_store.upsert_cache_bars(conn, hour_bars, source=SOURCE)
 

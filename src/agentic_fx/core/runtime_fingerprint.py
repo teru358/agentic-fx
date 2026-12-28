@@ -31,7 +31,7 @@ from agentic_fx.core import seccomp
 from agentic_fx.core.plugin_files import write_all as _write_all
 
 #: worker の隔離 profile の版。seccomp・Landlock・protocol のどれかを変えたら上げる
-SANDBOX_PROFILE_VERSION = "plugin-worker/6"
+SANDBOX_PROFILE_VERSION = "plugin-worker/7"
 
 #: 集合外で自己試験に失敗したときの固定 reason
 SELFTEST_FAILED_REASON = "runtime_fingerprint_selftest_failed"
@@ -188,7 +188,7 @@ _SUPPORTED = (
             name="pandas", version="3.0.5", generator="meson",
             tags=("cp313-cp313-manylinux_2_24_x86_64", "cp313-cp313-manylinux_2_28_x86_64"),
             record_sha256="e9ba5610142346491f808af3ed84b371105e227ddb43d5b761bff583c2c990f3"),
-        sandbox_profile="plugin-worker/6",
+        sandbox_profile="plugin-worker/7",
         seccomp_profile="allow/6",
     ),
 )
