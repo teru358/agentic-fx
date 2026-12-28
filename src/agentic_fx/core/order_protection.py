@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from agentic_fx.core import market_hours
 from agentic_fx.core.contracts import Bar
-from agentic_fx.core.paper_fills import check_exit, check_limit_fill
+from agentic_fx.core.paper_fills import PriceOffsets, check_exit, check_limit_fill
 
 REASON_DAY = "day_rollover"
 BASIS_BAR = "bar"
@@ -86,7 +86,7 @@ class _Progress:
         return Plan(action, self.applied, self.missing, self.missing_from)
 
 
-def plan_open(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: float,
+def plan_open(order: dict, bars: Sequence[Bar], *, width: timedelta, offsets_fn: Callable[[Bar], PriceOffsets],
               deadline: datetime | None, fill_bar_time: datetime | None = None,
               after: datetime | None = None) -> Plan:
     """保有中の注文。`deadline` は日次決済の期限 (無ければ None)、`after` は前回までの水位。
@@ -97,16 +97,16 @@ def plan_open(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: flo
     for bar in bars:
         progress.enter(bar)
         if deadline is not None and bar.ts >= deadline:
-            return progress.plan(close_at_open(order, bar, spread, deadline, width))
+            return progress.plan(close_at_open(order, bar, offsets_fn(bar), deadline, width))
         if deadline is None or bar.ts + width <= deadline:
-            hit = check_exit(order, bar, spread, entry_same_bar=bar.ts == fill_bar_time)
+            hit = check_exit(order, bar, offsets_fn(bar), entry_same_bar=bar.ts == fill_bar_time)
             if hit is not None:
                 return progress.plan(Close(*hit, bar.ts, BASIS_BAR))
         progress.done(bar)
     return progress.plan(None)
 
 
-def plan_late(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: float,
+def plan_late(order: dict, bars: Sequence[Bar], *, width: timedelta, offsets_fn: Callable[[Bar], PriceOffsets],
               first: datetime, applied_through: datetime | None,
               deadline: datetime | None, fill_bar_time: datetime | None) -> Close | None:
     """保有中の注文に、水位が通り過ぎた後に届いた足を当てる。水位より新しい足は `plan_open` が見る。"""
@@ -117,17 +117,18 @@ def plan_late(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: flo
             continue
         if deadline is not None and bar.ts + width > deadline:
             continue
-        hit = check_exit(order, bar, spread, entry_same_bar=bar.ts == fill_bar_time)
+        hit = check_exit(order, bar, offsets_fn(bar), entry_same_bar=bar.ts == fill_bar_time)
         if hit is not None:
             return Close(*hit, bar.ts, BASIS_BAR)
     return None
 
 
-def close_at_open(order: dict, bar: Bar, spread: float, deadline: datetime,
+def close_at_open(order: dict, bar: Bar, offsets: PriceOffsets, deadline: datetime,
                   width: timedelta) -> Close:
     """期限以後の最初の足の open で決済する。open が SL/TP を越えていれば理由だけが変わる。"""
     long = order["direction"] == "long"
-    price = bar.open - spread / 2 if long else bar.open + spread / 2
+    bid, ask = offsets
+    price = bar.open + (bid if long else ask)
     sl, tp = order["stop_loss"], order["take_profit"]
     if price <= sl if long else price >= sl:
         reason = "sl"
@@ -139,7 +140,7 @@ def close_at_open(order: dict, bar: Bar, spread: float, deadline: datetime,
     return Close(reason, price, bar.ts, basis)
 
 
-def plan_pending(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: float,
+def plan_pending(order: dict, bars: Sequence[Bar], *, width: timedelta, offsets_fn: Callable[[Bar], PriceOffsets],
                  expires_at: datetime | None, may_fill: Callable[[Bar, float], bool],
                  after: datetime | None = None) -> Plan:
     """約定待ちの指値。`may_fill` は指値に届いた足についてだけ、約定を許すかを尋ねる。"""
@@ -148,7 +149,7 @@ def plan_pending(order: dict, bars: Sequence[Bar], *, width: timedelta, spread: 
         progress.enter(bar)
         if expires_at is not None and bar.ts + width > expires_at:
             return progress.plan(Expire())
-        price = check_limit_fill(order, bar, spread)
+        price = check_limit_fill(order, bar, offsets_fn(bar))
         if price is not None and may_fill(bar, price):
             return progress.plan(Fill(bar, price))
         progress.done(bar)

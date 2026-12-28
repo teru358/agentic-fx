@@ -485,6 +485,8 @@ def _econ_shadow(raw: object) -> list | None:
         item = {key: _econ_known(row.get(key), allowed)
                 for key, allowed in _ECON_SHADOW_WORDS.items()}
         item["n"] = _econ_int(row.get("n"))
+        if "legacy_rule_count" in row:
+            item["legacy_rule_count"] = _econ_int(row["legacy_rule_count"])
         avg = row.get("avg_pnl_pips")
         item["avg_pnl_pips"] = avg if type(avg) in (int, float) and math.isfinite(avg) else None
         rows.append(item)

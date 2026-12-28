@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
+from agentic_fx.backtest.metrics import METRIC_KEYS, PUBLIC_METRIC_KEYS, compute_metrics
 
 # 新しい結果が返す key (旧規則の kill_switch_latches は読むだけ)
-_NEW_KEYS = METRIC_KEYS - {"kill_switch_latches"}
+_NEW_KEYS = PUBLIC_METRIC_KEYS - {"kill_switch_latches"}
 from agentic_fx.backtest.runner import BacktestResult
 
 from tests.backtest.factories import H
@@ -65,14 +65,17 @@ def test_zero_trades_returns_none_metrics_but_not_evaluable():
     assert m == {
         "trades": 0, "pf": None, "win_rate": None, "avg_r": None,
         "total_pnl": 0.0, "max_drawdown": 0.0, "evaluable": False,
-        "fallback_spread_used": True, "dd_trips": 0, "replay_rules": 5,
+        "fallback_spread_used": True, "dd_trips": 0, "replay_rules": 6,
         "eval_bars": 0,
+        "spread_fallback_bars": 0, "spread_configured_bars": 0, "spread_observed_bars": 0,
+        "spread_fallback_runs": 0, "spread_fallback_first_at": None,
+        "spread_fallback_last_at": None, "spread_configured_pips": None,
     }
 
 
 def test_dd_trips_and_replay_rules_are_exposed_for_nonzero_trades():
     m = compute_metrics(_result_with_closed([100.0], dd_trips=2))
-    assert m["dd_trips"] == 2 and m["replay_rules"] == 5
+    assert m["dd_trips"] == 2 and m["replay_rules"] == 6
     assert "kill_switch_latches" not in m
 
 

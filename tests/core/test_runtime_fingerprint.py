@@ -77,7 +77,7 @@ def test_supported_set_is_the_single_spec_entry_with_both_record_hashes():
     assert s.pandas == F.DistIdentity("pandas", "3.0.5", "meson",
                                       ("cp313-cp313-manylinux_2_24_x86_64",
                                        "cp313-cp313-manylinux_2_28_x86_64"), SPEC_PANDAS_RECORD)
-    assert (s.sandbox_profile, s.seccomp_profile) == ("plugin-worker/6", "allow/6")
+    assert (s.sandbox_profile, s.seccomp_profile) == ("plugin-worker/7", "allow/6")
     norm = s.normalized()
     assert SPEC_NUMPY_RECORD in norm and SPEC_PANDAS_RECORD in norm
 
@@ -99,7 +99,7 @@ def _variants(base: F.RuntimeFingerprint):
     yield "glibc_build", dataclasses.replace(base, glibc_build="Ubuntu GLIBC 2.43-2ubuntu2.5")
     yield "python_version", dataclasses.replace(base, python_version="3.13.15")
     yield "python_build", dataclasses.replace(base, python_build=("main", "Jul 1 2026 00:00:00"))
-    yield "sandbox_profile", dataclasses.replace(base, sandbox_profile="plugin-worker/7")
+    yield "sandbox_profile", dataclasses.replace(base, sandbox_profile="plugin-worker/8")
     yield "seccomp_profile", dataclasses.replace(base, seccomp_profile="allow/7")
     for which, ident in (("numpy", np_), ("pandas", pd_)):
         yield f"{which}.version", dataclasses.replace(
@@ -131,7 +131,7 @@ def test_compute_fingerprint_on_this_host_takes_landlock_abi_from_the_caller():
     fp5 = F.compute_fingerprint(landlock_abi=5)
     assert (fp8.landlock_abi, fp5.landlock_abi) == (8, 5)
     assert dataclasses.replace(fp5, landlock_abi=8) == fp8
-    assert fp8.sandbox_profile == "plugin-worker/6"
+    assert fp8.sandbox_profile == "plugin-worker/7"
     assert fp8.seccomp_profile == S.SECCOMP_PROFILE
     assert fp8.numpy.name == "numpy" and fp8.pandas.name == "pandas"
     assert len(fp8.numpy.record_sha256) == 64
@@ -556,3 +556,65 @@ def test_selftest_child_uses_the_env_given_explicitly(tmp_path, monkeypatch):
     child_env = json.loads(out_file.read_text())
     assert child_env["AFX_TEST_EXPLICIT"] == "given"
     assert "AFX_TEST_SECRET_TOKEN" not in child_env
+
+
+# --- worker との受け渡し (6 列の wire) --------------------------------------
+
+def _zero_null(real):
+    return lambda wire: real({**wire, "spread": [v or 0.0 for v in wire["spread"]]})
+
+
+def _reorder(real):
+    return lambda wire: real(wire).iloc[:, ::-1]
+
+
+def _narrow(real):
+    return lambda wire: real(wire).astype({"spread": "float32"})
+
+
+def _keep_none(real):
+    def broken(wire):
+        frame = real(wire)
+        frame["spread"] = frame["spread"].astype(object).where(frame["spread"].notna(), None)
+        return frame
+    return broken
+
+
+@pytest.mark.parametrize("damage", [_zero_null, _reorder, _narrow, _keep_none])
+def test_workload_checks_what_the_worker_restores(monkeypatch, damage):
+    from agentic_fx.plugin import worker
+
+    monkeypatch.setattr(worker, "_wire_to_df", damage(worker._wire_to_df))
+    mismatch = F.compare_with_oracle(F.representative_workload())
+    assert mismatch is not None and mismatch.startswith("oracle_mismatch:wire_")
+
+
+def test_workload_checks_the_fill_of_a_missing_spread_column(monkeypatch):
+    from agentic_fx.plugin import sandbox
+
+    real = sandbox._df_to_wire
+
+    def zero_fill(df):
+        wire = real(df)
+        if "spread" not in df.columns:
+            wire["spread"] = [0.0] * len(df)
+        return wire
+
+    monkeypatch.setattr(sandbox, "_df_to_wire", zero_fill)
+    mismatch = F.compare_with_oracle(F.representative_workload())
+    assert mismatch == "oracle_mismatch:wire_filled_spread"
+
+
+def test_selftest_under_isolation_detects_a_broken_spread_restore(tmp_path):
+    env = _hook_module(tmp_path, """
+        import selftest_isolation_hooks as H
+        from agentic_fx.plugin import worker
+        def apply():
+            out = H.isolate()
+            real = worker._wire_to_df
+            worker._wire_to_df = lambda wire: real(
+                {**wire, "spread": [v or 0.0 for v in wire["spread"]]})
+            return out
+    """)
+    out = F.run_representative_selftest(isolation_hook="afx_selftest_hook:apply", env=env)
+    assert out.ok is False and out.detail.startswith("oracle_mismatch:wire_"), out.detail

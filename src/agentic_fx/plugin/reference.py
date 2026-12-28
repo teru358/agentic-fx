@@ -100,7 +100,8 @@ def complete_reference_buckets(native: pd.DataFrame, *, effective_timeframe: str
     if native.index.has_duplicates:
         raise ValueError("native reference index must not contain duplicates")
 
-    source = native.loc[:, list(required_columns)].copy(deep=True)
+    columns = [*required_columns, *(c for c in ("spread",) if c in native.columns)]
+    source = native.loc[:, columns].copy(deep=True)
     source.index = source.index.tz_convert("UTC")
     source = source.sort_index()
     required_rows = native_reference_bars(1, effective_timeframe, "1h")
@@ -123,17 +124,21 @@ def complete_reference_buckets(native: pd.DataFrame, *, effective_timeframe: str
         if usable.get(bucket) != len(group):
             continue
         labels.append(bucket)
-        rows.append({"open": group["open"].iloc[0],
-                     "high": group["high"].max(),
-                     "low": group["low"].min(),
-                     "close": group["close"].iloc[-1],
-                     "volume": group["volume"].sum()})
+        row = {"open": group["open"].iloc[0],
+               "high": group["high"].max(),
+               "low": group["low"].min(),
+               "close": group["close"].iloc[-1],
+               "volume": group["volume"].sum()}
+        if "spread" in columns:
+            # 1 本でも欠ければ束の最小値は分からない
+            row["spread"] = group["spread"].min(skipna=False)
+        rows.append(row)
     if not rows:
         return pd.DataFrame({column: pd.Series(dtype="float64")
-                             for column in required_columns},
+                             for column in columns},
                             index=pd.DatetimeIndex([], tz="UTC"))
     return pd.DataFrame(rows, index=pd.DatetimeIndex(labels, tz="UTC"),
-                        columns=list(required_columns))
+                        columns=columns)
 
 
 @dataclass(frozen=True, slots=True)

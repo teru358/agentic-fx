@@ -36,8 +36,9 @@ from agentic_fx.activity import Category
 from agentic_fx.backtest.dataset import (
     HISTORY_SOURCE_UNCONFIGURED_REASON, reference_history_missing_error,
 )
+from agentic_fx.store import backtest_runs
 from agentic_fx.backtest import history_evidence
-from agentic_fx.backtest.metrics import REPLAY_RULES
+from agentic_fx.backtest.metrics import REPLAY_RULES, agent_metrics
 from agentic_fx.backtest.runner import UnsupportedPairError
 from agentic_fx.backtest.runner import ReplayAbandoned
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
@@ -280,8 +281,7 @@ def _backtest_reply_from_save_kwargs(
         "pair": save_kwargs["pair"],
         "timeframe": save_kwargs["timeframe"],
         "source": save_kwargs["source"],
-        "metrics": {key: value for key, value in save_kwargs["metrics"].items()
-                    if key != "eval_bars"},
+        "metrics": agent_metrics(save_kwargs["metrics"]),
         "trial_count": 1,
     }
     if submission_blocked is not None:
@@ -2024,9 +2024,7 @@ class ImproveLoop:
                     test_plugin=test_plugin, metadata={
                         "name": meta.name, "content_hash": meta.content_hash,
                         "artifact_hash": artifact_hash, "pair": args["pair"],
-                        "metrics": {key: value for key, value
-                                    in save_kwargs["metrics"].items()
-                                    if key != "eval_bars"},
+                        "metrics": agent_metrics(save_kwargs["metrics"]),
                         "created_at": self._clock.now().isoformat(),
                     })
             except Exception as exc:
@@ -3155,7 +3153,9 @@ class ImproveLoop:
                 name=entry["params"]["name"],
                 content_hash=summary["content_hash"],
                 artifact_hash=artifact_hash, archive_path=relative_path,
-                pair=summary["pair"], metrics=summary["metrics"], now=now,
+                pair=summary["pair"],
+                metrics=agent_metrics(summary["metrics"]),
+                now=now,
                 logic_hash=logic_hash, family_key=family_key,
                 commit=False)
 
@@ -4340,7 +4340,8 @@ class ImproveLoop:
                     # 1 つなら metrics dict そのもの、複数なら pair→metrics
                     # の dict (`_build_approval_payload` が期待する形、
                     # ブリーフの明示指定どおり)。
-                    gate_metrics["in_sample"] = strategy_verdict.candidate_metrics
+                    gate_metrics["in_sample"] = backtest_runs.metrics_for_display(
+                        strategy_verdict.candidate_metrics, candidate_rows, scope="in_sample")
                     holdout_by_pair = {
                         row["pair"]: row["metrics"] for row in candidate_rows
                         if row.get("scope") == "holdout_gate"}

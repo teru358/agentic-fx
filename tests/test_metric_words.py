@@ -73,3 +73,23 @@ def test_dd_trips_are_shown_as_record_only_and_old_latches_still_read():
     assert "kill switch 2回" in metric_items({"kill_switch_latches": 2})
     assert metric_items({"win_rate": 0.5}) == ["勝率 50.0%"]
     assert metric_items({"dd_trips": True}) == []
+
+
+def test_spread_coverage_words_match_in_both_packages():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ops_metric_words', AFX_OPS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    metrics = {'spread_fallback_bars': 2, 'spread_configured_bars': 3,
+               'spread_observed_bars': 4, 'spread_fallback_runs': 1, 'spread_configured_pips': 1.0,
+               'spread_fallback_first_at': '2026-01-01T00:00:00+00:00',
+               'spread_fallback_last_at': '2026-01-01T00:01:00+00:00'}
+    expected = ['spread 足4/設定3/代用2本 設定値1pips 代用1区間 2026-01-01〜2026-01-01(UTC)']
+    assert words.metric_items(metrics) == expected
+    assert module.metric_items(metrics) == expected
+    assert words.spread_short(metrics) == 'spread代用2本'
+
+
+def test_the_configured_spread_is_left_out_when_the_pair_has_none():
+    text = words.spread_item({"spread_fallback_bars": 0, "spread_configured_pips": None})
+    assert "設定値" not in text

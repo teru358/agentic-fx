@@ -67,9 +67,10 @@ stdin/stdout の JSON 1 行ずつで `call()` を繰り返せる。`run_plugin` 
 
 - request (call() のたびに親が送る 1 行): `{"df": <df wire>, "params": {...}, "id": "<hex>"}`
   - df wire (DataFrame の JSON 安全な表現。**index は UTC の ISO8601
-    文字列**、カラムは OHLCV の 5 本固定):
+    文字列**、カラムは OHLCV と spread の 6 本固定。spread は価格単位の足の中の
+    最小値で、値の無い足は null。渡す df に列が無ければ全部 null):
     `{"index": [iso8601 str, ...], "open": [...], "high": [...],
-      "low": [...], "close": [...], "volume": [...]}`
+      "low": [...], "close": [...], "volume": [...], "spread": [...]}`
     float は Python の json エンコード/デコードが shortest-roundtrip
     表現 (repr アルゴリズム) であるため、往復させても bit-exact に一致
     する — 精度劣化を心配してカスタムシリアライザを書く必要はない。
@@ -1995,6 +1996,8 @@ def _df_to_wire(df: "pd.DataFrame") -> dict[str, Any]:
         if col not in df.columns:
             raise SandboxError(f"df missing required column: {col!r}")
         wire[col] = df[col].tolist()
+    spread = df["spread"].tolist() if "spread" in df.columns else [None] * len(index)
+    wire["spread"] = [None if pd.isna(v) else float(v) for v in spread]
     return wire
 
 

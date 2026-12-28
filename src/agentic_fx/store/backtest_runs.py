@@ -16,7 +16,7 @@ issued_by='human_cli' 固定、CLI 用)。issuer を呼び出し引数として�
 fix round 1 F1 (codex Important): metrics dict は save_harness_run の
 任意入力なので、"period_start"/"period_end" 等を metrics に混入されると
 列遮断を metrics_json 経由で密輸できてしまう。``in_sample_view`` は
-``agentic_fx.backtest.metrics.METRIC_KEYS`` で読み側の白リスト濾過を行う
+``agentic_fx.backtest.metrics.AGENT_METRIC_KEYS_WITH_EVAL_BARS`` で読み側の白リスト濾過を行う
 (このモジュールは store 配下だが backtest.metrics に依存する — 依存の
 向きが逆転しているように見えるが、遮断境界を「metrics 返却キーの定義元」
 に一元化するための意図的な選択。import 方向は store-first/backtest-first
@@ -32,7 +32,9 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from agentic_fx.backtest.metrics import METRIC_KEYS
+from agentic_fx.backtest.metrics import (
+    AGENT_METRIC_KEYS_WITH_EVAL_BARS, SPREAD_TIME_KEYS,
+)
 from agentic_fx.store.db import values_match
 
 _log = logging.getLogger("agentic_fx.store.backtest_runs")
@@ -59,10 +61,10 @@ def _is_count(value: Any) -> bool:
 
 
 def _filter_metrics(raw_metrics: dict) -> dict:
-    """METRIC_KEYS 白リスト濾過 + スカラー値限定 (fix round 1 F1)。
+    """許可する key の白リスト濾過 + スカラー値限定 (fix round 1 F1)。
     ``_COUNT_KEYS`` は bool を除く非負 int だけを通す。"""
     return {k: v for k, v in raw_metrics.items()
-            if k in METRIC_KEYS and isinstance(v, _SCALAR_TYPES)
+            if k in AGENT_METRIC_KEYS_WITH_EVAL_BARS and isinstance(v, _SCALAR_TYPES)
             and (k not in _COUNT_KEYS or _is_count(v))}
 
 _VIEW_COLUMNS = (
@@ -199,7 +201,7 @@ def in_sample_view(conn: sqlite3.Connection, *,
         # fix round 1 F1 (codex Important): metrics dict は save_harness_run
         # の任意入力なので、"period_start"/"period_end" 等を metrics に
         # 混入されると列遮断 (holdout 遮断 1) を密輸できてしまう。読み側で
-        # METRIC_KEYS の白リスト濾過 (+ スカラー値限定) をかける
+        # 許可する key の白リスト濾過 (+ スカラー値限定) をかける
         # (遮断境界は view 側)。
         d["metrics"] = _filter_metrics(raw_metrics)
         result.append(d)
@@ -290,7 +292,7 @@ def latest_in_sample_metrics(conn: sqlite3.Connection, content_hash: str, *,
     キーワード引数にして WHERE に含める (timeframe は D5 裁定: 評価 tf は
     宣言 tf 固定のため絞り不要)。
 
-    ``in_sample_view`` と同じ理由 (fix round 1 F1) で ``METRIC_KEYS`` の
+    ``in_sample_view`` と同じ理由 (fix round 1 F1) で許可する key の
     白リスト濾過 (+ スカラー値限定) を通す — metrics dict は
     save_harness_run の任意入力なので、濾過なしでは period_start 等の
     密輸経路になる。該当行が無ければ None (未計測)。
@@ -441,3 +443,22 @@ def core_commit() -> str:
     if result.returncode != 0:
         return "unknown"
     return result.stdout.strip()
+
+
+def metrics_for_display(metrics: dict | None, rows, *, scope: str) -> dict | None:
+    """承認の表示だけに、同じ評価で保存する代用の時刻を戻す。"""
+    if not isinstance(metrics, dict):
+        return metrics
+    by_pair = {row["pair"]: row.get("metrics", {}) for row in rows
+               if row.get("scope") == scope and row.get("variant", "candidate") == "candidate"}
+
+    def attach(pair, value):
+        if not isinstance(value, dict):
+            return value
+        saved = by_pair.get(pair, {})
+        return {**value, **{key: saved[key] for key in SPREAD_TIME_KEYS
+                          if saved.get(key) is not None}}
+
+    if "trades" in metrics:
+        return attach(next(iter(by_pair), None), metrics) if len(by_pair) == 1 else dict(metrics)
+    return {pair: attach(pair, value) for pair, value in metrics.items()}

@@ -113,6 +113,25 @@ def test_strategy_row_hides_eval_bars_from_agent_metrics(tmp_path):
     assert metrics == {"trades": 40, "pf": 1.3}
 
 
+def test_strategy_row_hides_spread_details_from_agent_metrics(tmp_path):
+    conn = _conn(tmp_path)
+    _add_signal(conn, hours_ago=1, kind="strategy", content_hash="spread")
+    backtest_runs.save_harness_run(
+        conn, scope="in_sample", plugin_ref="p.py", content_hash="spread",
+        kind="strategy", pair="USDJPY", timeframe="1h", source="dukascopy",
+        base_interval="1m", period=(NOW, NOW),
+        metrics={"trades": 40, "fallback_spread_used": True,
+                 "spread_fallback_bars": 2, "spread_configured_bars": 1,
+                 "spread_observed_bars": 3, "spread_fallback_runs": 1,
+                 "spread_configured_pips": 1.0,
+                 "spread_fallback_first_at": "2026-01-03T12:00:00+00:00",
+                 "spread_fallback_last_at": "2026-01-03T21:59:00+00:00"},
+        settings_hash="s", core_commit="c", initial_balance=1e6, now=NOW)
+    expected = {"trades": 40, "fallback_spread_used": True}
+    assert _tool(conn).func(pair="USDJPY")[0]["in_sample_metrics"] == expected
+    assert backtest_runs.in_sample_view(conn)[0]["metrics"] == expected
+
+
 def test_strategy_row_uses_dataset_derived_source_and_base_interval(
         tmp_path):
     """段階 2 レビュー是正 c4b-1: `latest_in_sample_metrics` へ渡す

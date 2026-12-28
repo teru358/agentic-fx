@@ -90,7 +90,7 @@ def test_a_stop_touched_while_stopped_closes_at_the_price_of_that_bar(w):
     w.add(T + 2 * M, 148.0, low=147.7)
     w.add(T + 3 * M, *[148.3] * 300)
     w.tick(T + 303 * M)
-    assert closed(w.row(oid)) == ("closed", "sl", pytest.approx(147.8 - HALF))
+    assert closed(w.row(oid)) == ("closed", "sl", pytest.approx(147.8))
     mark = w.mark(oid)
     assert (mark["applied_through"], mark["close_price_at"], mark["close_basis"]) \
         == (T + M, T + 2 * M, "bar")
@@ -172,12 +172,18 @@ def test_a_clock_that_went_back_still_judges_the_bars_it_can_tell_are_finished(w
 def test_a_failed_close_is_retried_from_the_same_bar(w):
     oid = w.held()
     w.add(T, 148.2, 147.5)
-    spec, w.executor.spec_fn = w.executor.spec_fn, None
-    w.sched._spread_for = lambda _pair: 0.0
+    real, attempts = w.executor.close_order, []
+
+    def broken(row, price, **kw):
+        attempts.append(price)
+        raise RuntimeError("close unavailable")
+    w.executor.close_order = broken
+    w.sched.protection._offsets = lambda _bar: (0.0, 0.0)
     w.tick(T + 2 * M)
+    assert attempts == [147.5]                       # 足の判定を経て決済まで届いた
     assert w.row(oid)["status"] == "open" and w.mark(oid) is None
     assert w.executor.protection_behind is True
-    w.executor.spec_fn = spec
+    w.executor.close_order = real
     w.add(T + 2 * M, 148.5)
     w.tick(T + 3 * M)
     assert closed(w.row(oid)) == ("closed", "sl", 147.5)

@@ -12,6 +12,8 @@ import sqlite3
 from collections.abc import Callable
 
 from agentic_fx.loops import approval_facts
+from agentic_fx import metric_words
+from agentic_fx.backtest.metrics import SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS
 
 ORIGIN = "reevaluation"
 SOURCES = ("payload", "run", "unknown")
@@ -71,7 +73,11 @@ def _number(value: object) -> bool:
 def _pick(metrics: object) -> dict | None:
     if not isinstance(metrics, dict):
         return None
-    return {key: metrics[key] for key in METRIC_KEYS if _number(metrics.get(key))}
+    picked = {key: metrics[key] for key in METRIC_KEYS if _number(metrics.get(key))}
+    picked.update({key: metrics[key] for key in SPREAD_METRIC_KEYS
+                   if _number(metrics.get(key))
+                   or (key in SPREAD_TIME_KEYS and isinstance(metrics.get(key), str))})
+    return picked
 
 
 def _pair_metrics(value: object, pair: str, pair_count: int) -> object:
@@ -196,8 +202,12 @@ def _rounded(value: object) -> str | None:
 def _cells(metrics: dict | None) -> str:
     if metrics is None:
         return "不明"
-    return " ".join(f"{key}={approval_facts.num_text(_rounded(metrics.get(key)))}"
-                    for key in METRIC_KEYS)
+    cells = [f"{key}={approval_facts.num_text(_rounded(metrics.get(key)))}"
+             for key in METRIC_KEYS]
+    coverage = metric_words.spread_short(metrics)
+    if coverage is not None:
+        cells.append(coverage)
+    return " ".join(cells)
 
 
 def row_text(row: dict) -> str:

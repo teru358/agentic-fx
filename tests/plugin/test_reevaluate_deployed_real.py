@@ -58,7 +58,10 @@ def test_the_request_holds_exactly_what_the_shared_gate_gives_for_the_same_now(w
     for scope, key in (("in_sample", "in_sample"), ("holdout_gate", "holdout")):
         row = runs[payload["run_ids"][key]["USDJPY"]]
         assert (row["scope"], row["mission_outcome"]) == (scope, "reevaluation")
-        assert json.loads(row["metrics_json"]) == payload[key]["USDJPY"]
+        saved = json.loads(row["metrics_json"])
+        # 代用が無いので、時刻は保存した行にだけ空で残る
+        assert saved.pop("spread_fallback_first_at") is saved.pop("spread_fallback_last_at") is None
+        assert saved == payload[key]["USDJPY"]
     assert payload["eval_now"] == "2026-11-08T03:15:00+00:00"
     # the deployment is the same version, still live
     assert (world.root / NAME).is_symlink()

@@ -101,7 +101,7 @@ def test_isolation_succeeds_with_exact_attestation_and_filter_on_every_task(tmp_
     assert list(ready) == ["phase", "ok", "pid", *wi.ATTESTED_FIELDS]
     assert ready == {
         "phase": "sandbox_ready", "ok": True, "pid": res.pid,
-        "sandbox_profile_version": "plugin-worker/6", "landlock_fs_abi": min(abi, 8),
+        "sandbox_profile_version": "plugin-worker/7", "landlock_fs_abi": min(abi, 8),
         "landlock_tsync": "applied" if abi >= 8 else "single_task", "seccomp": "allow/6",
         "keyring": "anonymous", "network": "applied", "scope": "applied", "nonce": NONCE}
     # 隔離前から居た thread を含む全 task に NoNewPrivs 1 / Seccomp 2 / filter 1 本

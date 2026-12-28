@@ -307,7 +307,8 @@ def test_run_backtest_does_not_expose_period_or_datetime_keys():
 # 直接検出できる。
 _EXPECTED_FORBIDDEN_KEYS = (
     "period_start", "period_end", "start", "end", "window", "timestamps",
-    "period", "now", "in_sample_until")
+    "period", "now", "in_sample_until",
+    "spread_fallback_first_at", "spread_fallback_last_at")
 
 
 def test_forbidden_keys_literal_matches_source_set():

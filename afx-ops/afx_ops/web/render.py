@@ -520,7 +520,9 @@ def _econ_section(data: Mapping[str, object], tz: str = "UTC") -> str:
             label = "/".join(_text(row.get(k)) or "-" for k in
                              ("decision", "actor", "reject_code", "state", "result_code"))
             pairs.append((f"shadow {label}",
-                          f"n={_count_text(row.get('n'))} avg_pnl_pips={_num(row.get('avg_pnl_pips'))}"))
+                          f"n={_count_text(row.get('n'))} avg_pnl_pips={_num(row.get('avg_pnl_pips'))}"
+                          + (f" (旧規則 {_count_text(row['legacy_rule_count'])}件)"
+                             if "legacy_rule_count" in row else "")))
         omitted = (econ.get("shadow_omitted") if type(econ.get("shadow_omitted")) is int
                    else 0) + max(0, len(shadow) - MAX_ITEMS)
         if omitted > 0:

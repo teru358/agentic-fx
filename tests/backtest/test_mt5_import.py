@@ -55,10 +55,7 @@ def test_import_mt5_pages_daily_and_imports(tmp_path):
     assert len(calls) == 4 and len(set(calls)) == 2
     for u in calls:
         assert "/ohlcv/USDJPY?" in u and "interval=1m" in u
-    # MT5 は bid 系列を mid 近似として保存する — spread は必ず None (0.0 等の
-    # 既知値を装うと「spread 不明」と「spread ゼロ」の区別が消え、バックテスト
-    # のコストモデルが無料取引を読み込む実害になる。Task 4 の source パラメータ
-    # 変異と同種の無音故障源)。
+    # 古い bridge の応答に欄が無いときは未観測のまま保存する。
     assert ohlcv.load_history_spread(conn, "USDJPY", "1m", H.isoformat(),
                              source="mt5") is None
 
@@ -744,14 +741,13 @@ def test_import_mt5_isolated_conflict_is_recorded_and_import_continues(tmp_path)
     assert conn.execute("SELECT COUNT(*) FROM history_conflicts").fetchone()[0] == 1
 
 
-def test_import_mt5_spread_only_conflict_is_recorded(tmp_path):
+def test_import_mt5_spread_only_difference_is_unchanged(tmp_path):
     conn = _conn(tmp_path)
     _seed_mt5(conn, _mt5_row(H, spread=0.001))
     out = _import_mt5(conn, "USDJPY", H, H + timedelta(minutes=1),
                       base_url="http://x", fetch=lambda _url: _payload(_bar(H)))
-    assert out.conflicted_new == 1
-    assert out.conflict_lines[0].existing == (148.0, 148.2, 147.9, 148.1, 10.0, 0.001)
-    assert out.conflict_lines[0].incoming == (148.0, 148.2, 147.9, 148.1, 10, None)
+    assert (out.unchanged, out.conflicted_new) == (1, 0)
+    assert ohlcv.load_history_spread(conn, "USDJPY", "1m", H.isoformat(), source="mt5") == 0.001
 
 
 def test_import_mt5_mixed_new_and_conflicting_rows_records_only_the_conflict(tmp_path):
@@ -1159,3 +1155,79 @@ def test_the_default_wait_before_a_second_read_is_five_seconds(tmp_path, monkeyp
     _import_mt5(_conn(tmp_path), "USDJPY", H, H + timedelta(minutes=5), base_url="http://x",
                 fetch=fetch)
     assert slept == [5.0]
+
+
+def test_import_mt5_saves_positive_spread_and_ignores_invalid(tmp_path):
+    conn = _conn(tmp_path)
+    bars = [_bar(H + timedelta(minutes=i), spread=value)
+            for i, value in enumerate((0.004, 0, -1, None, float('nan')))]
+    result = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=5),
+                         base_url='http://x', fetch=lambda _url: _payload(*bars))
+    assert result.inserted == 5
+    assert [b.spread for b in ohlcv.load_history_bars(conn, 'USDJPY', '1m', source='mt5')] == [0.004, None, None, None, None]
+
+
+def test_fill_spread_only_updates_matching_empty_values_and_can_resume(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_mt5(conn, _mt5_row(H))
+    _seed_mt5(conn, _mt5_row(H + timedelta(minutes=1), spread=0.009))
+    rows = [_bar(H, spread=0.004), _bar(H + timedelta(minutes=1), spread=0.003)]
+    kwargs = dict(base_url='http://x', fetch=lambda _url: _payload(*rows), fill_spread=True)
+    first = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=2), **kwargs)
+    second = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=2), **kwargs)
+    assert first.status == second.status == 'ok'
+    assert (first.spread_filled, second.spread_filled) == (1, 0)
+    assert [b.spread for b in ohlcv.load_history_bars(conn, 'USDJPY', '1m', source='mt5')] == [0.004, 0.009]
+
+
+def test_fill_spread_refuses_when_replay_v6_exists_without_writes(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_mt5(conn, _mt5_row(H))
+    conn.execute("INSERT INTO backtest_runs (plugin_ref,content_hash,kind,pair,timeframe,source,base_interval,period_start,period_end,scope,issued_by,metrics_json,settings_hash,core_commit,initial_balance,created_at) VALUES ('p','h','k','USDJPY','1m','mt5','1m','a','b','human_custom','human_cli',?, 'h','c',1,'now')", ('{"replay_rules":6}',))
+    conn.commit()
+    out = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=1), base_url='http://x',
+                      fetch=lambda _url: _payload(_bar(H, spread=0.004)), fill_spread=True)
+    assert out.status == 'failed'
+    assert out.failure == 'replay_rules_v6_exists'
+    assert ohlcv.load_history_spread(conn, 'USDJPY', '1m', H.isoformat(), source='mt5') is None
+
+
+def test_fill_spread_circuit_blocks_every_write(tmp_path):
+    conn = _conn(tmp_path)
+    for i in range(30):
+        _seed_mt5(conn, _mt5_row(H + timedelta(minutes=i)))
+    rows = [_bar(H + timedelta(minutes=i), spread=0.004, **({'close': 148.15} if i < 29 else {})) for i in range(30)]
+    result = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=30), base_url='http://x', fetch=lambda _url: _payload(*rows), fill_spread=True)
+    assert result.status == 'conflict_circuit_open'
+    assert conn.execute('SELECT count(*) FROM ohlcv_history WHERE spread IS NOT NULL').fetchone()[0] == 0
+    assert conn.execute('SELECT count(*) FROM history_conflicts').fetchone()[0] == 0
+
+
+def test_fill_spread_rechecks_replay_version_in_each_write_transaction(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_mt5(conn, _mt5_row(H))
+    def fetch(_url):
+        conn.execute("INSERT INTO backtest_runs (plugin_ref,content_hash,kind,pair,timeframe,source,base_interval,period_start,period_end,scope,issued_by,metrics_json,settings_hash,core_commit,initial_balance,created_at) VALUES ('p','h','k','USDJPY','1m','mt5','1m','a','b','human_custom','human_cli',?, 'h','c',1,'now')", ('{\"replay_rules\":6}',))
+        conn.commit()
+        return _payload(_bar(H, spread=0.004), _bar(H + timedelta(minutes=1)))
+    out = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=1), base_url='http://x', fetch=fetch, fill_spread=True)
+    assert out.failure == 'replay_rules_v6_exists'
+    assert ohlcv.load_history_spread(conn, 'USDJPY', '1m', H.isoformat(), source='mt5') is None
+
+
+def test_fill_spread_retries_after_a_failed_batch(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_mt5(conn, _mt5_row(H))
+    _seed_mt5(conn, _mt5_row(H + timedelta(minutes=1)))
+    bars = [_bar(H, spread=0.004), _bar(H + timedelta(minutes=1), spread=0.003)]
+    calls = []
+    def fail_second(_conn, progress):
+        calls.append(progress)
+        if len(calls) == 2:
+            raise RuntimeError('injected')
+    kwargs = dict(base_url='http://x', fetch=lambda _url: _payload(*bars), fill_spread=True, max_rows=1)
+    first = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=2), on_batch=fail_second, **kwargs)
+    assert (first.status, first.spread_filled) == ('partial', 1)
+    second = _import_mt5(conn, 'USDJPY', H, H + timedelta(minutes=2), **kwargs)
+    assert (second.status, second.spread_filled) == ('ok', 1)
+    assert [b.spread for b in ohlcv.load_history_bars(conn, 'USDJPY', '1m', source='mt5')] == [0.004, 0.003]

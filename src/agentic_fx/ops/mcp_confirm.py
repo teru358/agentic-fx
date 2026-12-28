@@ -305,6 +305,13 @@ def _covers_every_row(rows: list[dict], results: tuple[object, ...]) -> bool:
             and {(pair, scope) for pair in pairs for scope in scopes} <= set(keys))
 
 
+def _without_spread(value: object) -> object:
+    if not isinstance(value, dict):
+        return value
+    return {key: _without_spread(item) for key, item in value.items()
+            if not str(key).startswith("spread_")}
+
+
 def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
     if kind in ("indicator", "signal"):
         material.add("成績: 対象外 (取引の成績はありません)")
@@ -313,7 +320,9 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
     value = detail.get("in_sample")
     if not _metrics_readable(value):
         material.block(BAD_METRICS)
-    for line in Commands._metrics_lines("in_sample", value):
+    # 再評価は比較の行に spread の代用の本数が出るので、ここでは繰り返さない
+    for line in Commands._metrics_lines(
+            "in_sample", _without_spread(value) if reevaluation else value):
         material.add("成績 " + line)
     if reevaluation:
         # 比較は holdout の数値も出す
@@ -325,8 +334,11 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
         if not (isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows)
                 and _covers_every_row(rows, (value, holdout))):
             material.block(BAD_REEVALUATION)
+        warned = {text for text, _ in material.items}
         for line in reevaluation_view.lines(view, lambda v: client._when(v, tz)):
-            material.add(line)
+            # 警告として出した文は繰り返さない (画面の数に上限がある)
+            if _safe("警告: " + line, redactor.redact_identifier) not in warned:
+                material.add(line)
 
 
 def _claims(detail: dict) -> list[str]:

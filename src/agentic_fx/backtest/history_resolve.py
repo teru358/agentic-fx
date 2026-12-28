@@ -174,7 +174,8 @@ def _write_replace(conn, conflict_id: int, reason: str, stamp: str, hook):
         if current_digest != row["existing_digest"]:
             raise ResolveError("existing_changed")
         incoming = json.loads(row["incoming_json"])
-        values = tuple(incoming[name] for name in _VALUE_COLUMNS)
+        values = tuple(incoming[name] for name in _VALUE_COLUMNS[:5]) + (
+            incoming.get("spread") if incoming.get("spread") is not None else current["spread"],)
         cur = conn.execute(
             "INSERT INTO history_revisions (kind, source, interval, symbol, bar_time, "
             "history_epoch, conflict_id, actor, created_at, reason_ref) "

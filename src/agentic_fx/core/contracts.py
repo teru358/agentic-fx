@@ -9,6 +9,10 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 
+# 足の値段が bid で、気配が実際の売値・買値である価格源
+BID_ASK_SOURCES = ("mt5", "mt5-live")
+
+
 class Action(StrEnum):
     OPEN = "open"
     CLOSE = "close"
@@ -82,6 +86,8 @@ class Quote:
     # 源が実測した spread (価格単位)。測っていなければ None。
     # 既定値は置かない (渡し忘れが設定値として静かに通るため)
     observed_spread: float | None
+    # 再生が費用の計算にだけ使う推定値 (価格単位)。実測ではない
+    spread_estimate: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +100,10 @@ class Bar:
     low: float
     close: float
     volume: float
+    # 足の中の最小の spread (価格単位)。源が返さなければ None
+    spread: float | None = None
+    # spread の無い足の推定値。再生だけが入れる
+    spread_estimate: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

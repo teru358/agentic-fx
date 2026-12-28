@@ -52,7 +52,7 @@ def test_init_purges_pre_closed_cache_once_and_preserves_history(tmp_path):
         CREATE TABLE ohlcv_history (
           symbol TEXT, interval TEXT, bar_time TEXT, open REAL, high REAL,
           low REAL, close REAL, volume REAL, source TEXT);
-        INSERT INTO ohlcv_cache VALUES ('USDJPY','1m','2026-09-21T09:00:00+00:00',1,1,1,1,0,'yfinance');
+        INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES ('USDJPY','1m','2026-09-21T09:00:00+00:00',1,1,1,1,0,'yfinance');
         INSERT INTO ohlcv_history VALUES ('USDJPY','1m','2026-09-21T09:00:00+00:00',1,1,1,1,0,'dukascopy');
     """)
     history_before = tuple(conn.execute("SELECT * FROM ohlcv_history").fetchone())
@@ -62,7 +62,7 @@ def test_init_purges_pre_closed_cache_once_and_preserves_history(tmp_path):
     assert tuple(conn.execute("SELECT * FROM ohlcv_history").fetchone()) == history_before
     assert "ohlcv_cache_purge_pre_closed_v1" in {
         row[0] for row in conn.execute("SELECT name FROM data_migrations")}
-    conn.execute("INSERT INTO ohlcv_cache VALUES ('USDJPY','1m','x',1,1,1,1,0,'yfinance')")
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES ('USDJPY','1m','x',1,1,1,1,0,'yfinance')")
     conn.commit()
     init_db(conn)
     assert conn.execute("SELECT COUNT(*) FROM ohlcv_cache").fetchone()[0] == 1
@@ -84,7 +84,7 @@ def test_closed_cache_purge_and_marker_roll_back_together(tmp_path, monkeypatch)
         CREATE TABLE ohlcv_cache (
           symbol TEXT, interval TEXT, bar_time TEXT, open REAL, high REAL,
           low REAL, close REAL, volume REAL, source TEXT);
-        INSERT INTO ohlcv_cache VALUES ('USDJPY','1m','x',1,1,1,1,0,'yfinance');
+        INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES ('USDJPY','1m','x',1,1,1,1,0,'yfinance');
     """)
     conn.execute("CREATE TABLE data_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
     original = conn.execute
@@ -462,7 +462,7 @@ def test_init_db_migrates_legacy_v1_ohlcv_into_cache_table(tmp_path):
              conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "ohlcv" not in names and "ohlcv_v1" not in names
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(ohlcv_cache)")}
-    assert "source" in cols and "spread" not in cols
+    assert {"source", "spread"} <= cols
     assert conn.execute("SELECT COUNT(*) FROM ohlcv_cache").fetchone()[0] == 0
     assert "ohlcv_cache_purge_pre_closed_v1" in {
         row[0] for row in conn.execute("SELECT name FROM data_migrations")}
@@ -857,7 +857,7 @@ def test_migrate_ohlcv_split_raises_on_value_conflict(tmp_path):
         "close REAL NOT NULL, volume REAL NOT NULL DEFAULT 0, "
         "source TEXT NOT NULL, "
         "PRIMARY KEY (symbol, interval, bar_time, source));")
-    conn.execute("INSERT INTO ohlcv_cache VALUES ('USDJPY','1m',"
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES ('USDJPY','1m',"
                  "'2026-07-22T12:00:00+00:00',999,2,0.5,1.5,100,'yfinance')")
     conn.commit()
 
@@ -940,7 +940,7 @@ def test_migrate_ohlcv_split_rolls_back_partial_writes_on_conflict(tmp_path):
                  "'2026-07-22T12:01:00+00:00',1,2,0.5,1.5,100,'yfinance',NULL)")
     conn.commit()
     conn.executescript(db_module._OHLCV_CACHE_DDL + db_module._OHLCV_HISTORY_DDL)
-    conn.execute("INSERT INTO ohlcv_cache VALUES ('USDJPY','1m',"
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES ('USDJPY','1m',"
                  "'2026-07-22T12:01:00+00:00',999,2,0.5,1.5,100,'yfinance')")
     conn.commit()
 

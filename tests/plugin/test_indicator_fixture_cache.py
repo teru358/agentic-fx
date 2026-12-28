@@ -289,15 +289,15 @@ def test_gc_removes_only_other_fixture_generations(tmp_path):
     build(tmp_path, key(data=D2))
     d = cache.cache_dir(tmp_path)
     (d / "notes.txt").write_text("keep me")
-    stale_tmp = d / f"{H}-{D1}-1h.tmp-1-ab"
+    stale_tmp = d / f"{key(data=D1).stem}.tmp-1-ab"
     stale_tmp.write_bytes(b"x")
     removed = cache.gc_stale(tmp_path, D2)
     names = set(os.listdir(d))
     assert key(data=D2).filename in names
-    assert f"{H}-{D2}-1h.lock" in names
+    assert f"{key(data=D2).stem}.lock" in names
     assert not [n for n in names if f"-{D1}-" in n]
     assert "notes.txt" in names
-    assert set(removed) >= {key(data=D1).filename, f"{H}-{D1}-1h.lock", stale_tmp.name}
+    assert set(removed) >= {key(data=D1).filename, f"{key(data=D1).stem}.lock", stale_tmp.name}
 
 
 def test_cache_directory_is_under_data_and_named_for_the_cache(tmp_path):
@@ -354,7 +354,7 @@ def test_key_length_and_character_limits_are_exact():
         cache.CacheKey(H, D1, "t" * 17)
     with pytest.raises(ValueError):
         cache.CacheKey(H, D1, "a-b")
-    assert cache.CacheKey(H, D1, "m_5").stem.endswith("-m_5")
+    assert cache.CacheKey(H, D1, "m_5").stem.endswith(f"-m_5-{cache.INPUT_SHAPE}")
 
 
 # --- stand-ins for the os module, to observe or change one call ---------------------------
@@ -770,7 +770,7 @@ def test_gc_leaves_a_key_that_another_process_is_building_and_collects_the_rest(
     try:
         removed = cache.gc_stale(tmp_path, D2)
         names = set(os.listdir(d))
-        assert f"{H}-{D1}-1h.lock" in names and f"{H}-{D1}-1h.tmp-1-ab" in names
+        assert f"{key(data=D1).stem}.lock" in names and f"{key(data=D1).stem}.tmp-1-ab" in names
         assert not [r for r in removed if r.startswith(H)]
         assert idle.filename in removed and idle.filename not in names
     finally:
@@ -964,3 +964,21 @@ def test_waiting_for_a_key_lock_held_elsewhere_times_out(tmp_path):
         _finish(child, release)
     assert issubclass(cache.IndicatorCacheLockTimeout, cache.IndicatorCacheError)
     assert cache.DEFAULT_LOCK_TIMEOUT_SEC == 120.0
+
+
+def test_gc_leaves_names_of_unknown_shapes_and_removes_the_shapeless_old_form(tmp_path):
+    build(tmp_path, key(data=D1))
+    d = cache.cache_dir(tmp_path)
+    unknown = ["notes-data-1h-backup.npz", "notes-data-1h-backup.lock",
+               f"{H}-{D1}-1h-in9.npz", f"{H}-{D2}-1h-in9.npz",
+               f"{H}-{D1}-1h-in9.tmp-1-ab"]
+    for name in unknown:
+        (d / name).write_text("keep me")
+    os.utime(d / unknown[-1], (0, 0))
+    old = [f"{H}-{D2}-1h.npz", f"{H}-{D1}-1h.npz"]
+    for name in old:
+        (d / name).write_text("old form")
+    removed = cache.gc_stale(tmp_path, D2)
+    assert set(unknown) <= set(os.listdir(d))
+    assert set(old) <= set(removed)
+    assert key(data=D1).filename in removed

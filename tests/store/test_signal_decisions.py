@@ -101,7 +101,7 @@ def test_system_reject_writes_decision_shadow_consume_and_system_filtered(tmp_pa
             sh["actor"], sh["reject_code"], sh["state"], sh["pip_size"],
             sh["spread_pips"], sh["spread_source"], sh["rule_version"]) == (
         result.shadow_id, result.decision_id, sid, "reject", "system",
-        "econ_window", "pending_entry", 0.01, 1.2, "quote", 1)
+        "econ_window", "pending_entry", 0.01, 1.2, "quote", 2)
     assert _state(conn, mid, sid) == ("system_filtered", "consumed")
     assert _count(conn, "trade_intents") == 0
 

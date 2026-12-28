@@ -298,7 +298,7 @@ def test_empty_history_returns_empty_frame(tmp_path):
                              base_interval="1m",
                               until=H + timedelta(hours=1))
     assert len(df) == 0
-    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+    assert list(df.columns) == ["open", "high", "low", "close", "volume", "spread"]
 
 
 def test_source_is_filtered(tmp_path):

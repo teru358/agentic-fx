@@ -78,6 +78,7 @@ description: 人の候補として plugin を作り、afx に提出する。指�
 
 ### 書くときの約束
 
+- df の列は `open`・`high`・`low`・`close`・`volume`・`spread`。`spread` は価格単位で、足の中の最小値なので実際はこれ以上になる。値の無い足は NaN (空) で、全行が空のこともある。`dropna()` は使う列を指定する。指標の検査用の固定データには `spread` が無いので、`spread` だけから計算する指標は検査を通らない。
 - 指標は `compute(df, params)` で、`{出力の名前: pd.Series}` の dict を返す。名前は `config.yaml` の `outputs` とちょうど同じ、index は df と同じにする。足りない行は NaN にする。
 - 戦略は `evaluate(df, indicators, signals, params)` で、最後の行 (今確定した足) について `open` か `hold` を返す。`open` には `direction` (`long`・`short`)・`entry_type`・`stop_loss`・`rationale` が要る。`take_profit` は省ける。`limit` なら `limit_price` も要る。SL と TP は価格で書く。
 - 使えるのは pandas・numpy・math・statistics だけ。file・通信・乱数・時計は使えない。

@@ -14,7 +14,7 @@ def _db(tmp_path):
 
 
 def _add(conn, at, interval="1m", source="mt5-live"):
-    conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                  ("USDJPY", interval, at.isoformat(), 1, 2, .5, 1.5, 1, source))
 
 

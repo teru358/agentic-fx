@@ -243,7 +243,10 @@ def test_replay_convergence_1m_vs_5m_orders_equity_metrics_identical():
         assert ts in ec1, f"5m equity ts {ts} missing from 1m curve"
         assert ec1[ts] == val
 
-    assert compute_metrics(res1) == compute_metrics(res5)
+    m1, m5 = compute_metrics(res1), compute_metrics(res5)
+    # 件数は足の本数なので、足幅のぶんだけ違うのが正しい
+    assert (m1.pop("spread_configured_bars"), m5.pop("spread_configured_bars")) == (120, 24)
+    assert m1 == m5
 
 
 # --- (c) 非収束が正しいケース (差が出ることを pin) -----------------------
@@ -332,11 +335,11 @@ def test_nonconvergence_sl_gap_fill_price_diverges():
     o5 = [o for o in res5.orders if o["status"] == "closed"][0]
     assert o1["close_reason"] == o5["close_reason"] == "sl"
     # 到達分がバケット先頭のため 5m 側の検出は 1 バケット (最大 4 分) 遅れ、
-    # 決済価格は両経路とも SL 価格規則で同値 (147.795、gap の低値では約定しない)。
+    # 決済価格は両経路とも SL 価格規則で同値 (147.8、gap の低値では約定しない)。
     # codex 2 周目: 価格規則そのものを pin する (足中スパイクの low/open で
     # 約定させる変異は closed_at/close_reason を保ったまま通ってしまう)。
-    assert o1["close_price"] == pytest.approx(147.795)
-    assert o5["close_price"] == pytest.approx(147.795)
+    assert o1["close_price"] == pytest.approx(147.8)
+    assert o5["close_price"] == pytest.approx(147.8)
     assert o1["closed_at"] != o5["closed_at"]
 
 

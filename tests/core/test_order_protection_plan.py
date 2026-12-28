@@ -19,11 +19,11 @@ def bar(ts, o, h=None, l=None, c=None, width="1m"):
 
 
 def held(order, bars, *, deadline=D, width=M, spread=0.0, **kw):
-    return plan_open(order, bars, width=width, spread=spread, deadline=deadline, **kw)
+    return plan_open(order, bars, width=width, offsets_fn=lambda _bar: (-(spread) / 2, (spread) / 2), deadline=deadline, **kw)
 
 
 def waiting(order, bars, *, expires_at=None, width=M, spread=0.0, may_fill=lambda _b, _price: True, **kw):
-    return plan_pending(order, bars, width=width, spread=spread, expires_at=expires_at,
+    return plan_pending(order, bars, width=width, offsets_fn=lambda _bar: (-(spread) / 2, (spread) / 2), expires_at=expires_at,
                         may_fill=may_fill, **kw)
 
 
@@ -36,7 +36,7 @@ def test_the_first_touched_bar_closes_even_when_later_bars_moved_away():
     bars = [bar(t, 160.60, 160.61, 160.56), bar(t + M, 160.569, 160.570, 160.485, 160.526),
             bar(t + 2 * M, 160.526, 160.542, 160.497), bar(t + 3 * M, 160.9)]
     plan = held(order, bars, deadline=None, spread=0.01)
-    assert plan.action == Close("sl", pytest.approx(160.505), t + M, "bar")
+    assert plan.action == Close("sl", pytest.approx(160.51), t + M, "bar")
     assert plan.applied_through == t
 
 
@@ -105,37 +105,37 @@ def test_without_a_deadline_the_position_is_held_past_the_boundary():
                                                 (D - M, None), (None, None)])
 def test_late_plan_uses_only_the_inclusive_watermark_window(applied, expected):
     bars = [bar(D - M, 100, 100, 98), bar(D, 100, 100, 98), bar(D + M, 100, 100, 98)]
-    assert plan_late(LONG, bars, width=M, spread=0, first=D, applied_through=applied,
+    assert plan_late(LONG, bars, width=M, offsets_fn=lambda _bar: (-(0) / 2, (0) / 2), first=D, applied_through=applied,
                      deadline=None, fill_bar_time=None) == expected
 
 
 def test_late_plan_excludes_bar_ending_after_deadline():
     assert plan_late(LONG, [bar(D - M, 100, 100, 98), bar(D, 100, 100, 98)],
-                     width=M, spread=0, first=D - M, applied_through=D,
+                     width=M, offsets_fn=lambda _bar: (-(0) / 2, (0) / 2), first=D - M, applied_through=D,
                      deadline=D, fill_bar_time=None) == Close("sl", 99, D - M, "bar")
 
 
 def test_late_plan_never_uses_the_bar_that_crosses_the_deadline():
-    assert plan_late(LONG, [bar(D, 100, 100, 98)], width=M, spread=0, first=D - M,
+    assert plan_late(LONG, [bar(D, 100, 100, 98)], width=M, offsets_fn=lambda _bar: (-(0) / 2, (0) / 2), first=D - M,
                      applied_through=D, deadline=D, fill_bar_time=None) is None
 
 
 def test_late_plan_takes_the_earliest_bar_whatever_the_order_of_arrival():
     bars = [bar(D + M, 104, 104, 100), bar(D, 100, 100, 98)]
-    assert plan_late(LONG, bars, width=M, spread=0, first=D, applied_through=D + M,
+    assert plan_late(LONG, bars, width=M, offsets_fn=lambda _bar: (-(0) / 2, (0) / 2), first=D, applied_through=D + M,
                      deadline=None, fill_bar_time=None) == Close("sl", 99.0, D, "bar")
 
 
 @pytest.mark.parametrize("at, expected", [(D - M, None), (D, "tp"), (D + M, None)])
 def test_late_plan_has_inclusive_first_and_watermark_edges(at, expected):
     bars = [bar(at, 104, 104, 100)]
-    close = plan_late(LONG, bars, width=M, spread=0, first=D,
+    close = plan_late(LONG, bars, width=M, offsets_fn=lambda _bar: (-(0) / 2, (0) / 2), first=D,
                       applied_through=D, deadline=None, fill_bar_time=None)
     assert (close.reason if close else None) == expected
 
 
 def test_late_plan_does_not_close_on_fill_bar_for_take_profit_only():
-    assert plan_late(LONG, [bar(D, 104)], width=M, spread=0, first=D,
+    assert plan_late(LONG, [bar(D, 104)], width=M, offsets_fn=lambda _bar: (-(0) / 2, (0) / 2), first=D,
                      applied_through=D, deadline=None, fill_bar_time=D) is None
 
 

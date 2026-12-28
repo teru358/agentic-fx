@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import math
 from urllib.parse import quote
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -185,6 +186,12 @@ def mt5_quote(bridge_url: str, pair: str) -> Quote:
                  observed_spread=ask - bid if ask > bid else None)
 
 
+def _mt5_spread(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
+
+
 def mt5_bars_range(bridge_url: str, pair: str, interval: str,
                    start: datetime, end: datetime, *, timeout: float = 30) -> list[Bar]:
     """期間指定でバーを取る (bridge の本来の形。copy_rates_range ベース)。
@@ -202,7 +209,7 @@ def mt5_bars_range(bridge_url: str, pair: str, interval: str,
     # "tick_volume" を読むと全バーが 0 になる
     return [Bar(pair, interval, _to_utc(datetime.fromisoformat(x["time"]), "mt5"),
                 float(x["open"]), float(x["high"]), float(x["low"]),
-                float(x["close"]), float(x["volume"]))
+                float(x["close"]), float(x["volume"]), _mt5_spread(x.get("spread")))
             for x in payload["bars"]]
 
 
@@ -224,7 +231,7 @@ def mt5_raw_bars_range(bridge_url: str, symbol: MT5RawSymbol, interval: str,
     return [Bar(symbol.value, interval,
                 _to_utc(datetime.fromisoformat(x["time"]), "mt5"),
                 float(x["open"]), float(x["high"]), float(x["low"]),
-                float(x["close"]), float(x["volume"]))
+                float(x["close"]), float(x["volume"]), _mt5_spread(x.get("spread")))
             for x in payload["bars"]]
 
 

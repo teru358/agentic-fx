@@ -416,7 +416,10 @@ def test_the_wording_in_afx_ops_matches_the_daemon_side():
     for metrics in ({"pf": 1.0165433487012487, "trades": 40, "avg_r": float("inf"),
                      "max_drawdown": 0.14966326623788673},
                     {"pf": True, "trades": 10 ** 309, "avg_r": -0.0001234567},
-                    {"trades": 7 * 10 ** 250, "max_drawdown": None}):
+                    {"trades": 7 * 10 ** 250, "max_drawdown": None},
+                    {"spread_fallback_bars": 2, "spread_configured_bars": 3,
+                     "spread_observed_bars": 4, "spread_fallback_runs": 1,
+                     "spread_configured_pips": 1.0}):
         assert other._cells(metrics) == reevaluation_view._cells(metrics)
     from agentic_fx.loops import approval_facts
     assert other._CELL_LIMIT == approval_facts.FIELD_DISPLAY_LIMIT
@@ -440,3 +443,16 @@ def test_build_view_marks_a_previous_result_of_another_replay_rule():
     assert view["rules_differ"] is True
     payload["previous"]["in_sample"]["USDJPY"]["metrics"]["replay_rules"] = 2
     assert reevaluation_view.build_view(None, payload)["rules_differ"] is False
+
+
+def test_reevaluation_keeps_and_displays_spread_coverage():
+    metrics = {'trades': 3, 'pf': 1.1, 'avg_r': .2, 'max_drawdown': .01,
+               'spread_fallback_bars': 2, 'spread_configured_bars': 1, 'spread_observed_bars': 3,
+               'spread_fallback_runs': 1, 'spread_configured_pips': 1.0,
+               'spread_fallback_first_at': '2026-01-01T00:00:00+00:00',
+               'spread_fallback_last_at': '2026-01-01T00:01:00+00:00'}
+    picked = reevaluation_view._pick(metrics)
+    assert picked['spread_fallback_bars'] == 2
+    line = reevaluation_view.row_text({'pair': 'USDJPY', 'scope': 'in_sample',
+                                      'previous': {}, 'current': picked})
+    assert 'spread代用2本' in line

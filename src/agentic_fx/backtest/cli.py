@@ -44,6 +44,7 @@ from agentic_fx.backtest.runner import ReplayAccountError, run_replay
 from agentic_fx.config import ConfigError, load_env_file, load_settings
 from agentic_fx.cli_surface import (HelpFormatter, argument_help, leaf_help, parser_description, parser_help,
                                     render_epilog, wrapped_choices_usage)
+from agentic_fx.core import market_hours
 from agentic_fx.core.contracts import Bar, Origin, TradeIntent
 from agentic_fx.datafeed import history_request
 from agentic_fx.datafeed.sources import BridgeTimeRuleMismatch, BridgeTimeUnverified
@@ -109,6 +110,7 @@ def register_subparsers(sub: "argparse._SubParsersAction") -> None:
 
     imp = history_sub.add_parser("import", **_surface_parser_kw("history import", leaf=True))
     imp.add_argument("--source", choices=["dukascopy", "mt5"])
+    imp.add_argument("--fill-spread", action="store_true", help="mt5 履歴の空の spread を埋める")
     imp.add_argument("--symbol", required=True,
                      help=argument_help("history import", "--symbol"))
     imp.add_argument("--from", dest="from_", type=_parse_date, required=True)
@@ -292,6 +294,9 @@ def _refuse_import(settings, args: argparse.Namespace) -> int | None:
               "settings.yaml の backtest.eval_source を設定してください",
               file=sys.stderr)
         return 1
+    if getattr(args, "fill_spread", False) and source != "mt5":
+        print("--fill-spread は mt5 の履歴にのみ使えます", file=sys.stderr)
+        return 1
     if source == "dukascopy" and args.interval != "1m":
         print("エラー: dukascopy import は interval=1m のみ対応しています",
               file=sys.stderr)
@@ -330,6 +335,10 @@ def _history_import(conn, settings, args: argparse.Namespace, *,
     if refused is not None:
         return refused
     source = _import_source(settings, args)
+    fill_spread = getattr(args, "fill_spread", False)
+    if fill_spread and ohlcv.replay_v6_exists(conn):
+        print("版 6 以降の評価結果があるため spread を補完できません", file=sys.stderr)
+        return 1
     try:
         if source == "dukascopy":
             kw = {} if args.max_requests is None else {
@@ -348,17 +357,38 @@ def _history_import(conn, settings, args: argparse.Namespace, *,
             if args.from_ >= effective_end:
                 print("確定済みの取り込み対象なし (何も取得・書込みしていません)")
                 print("inserted=0 unchanged=0 conflicted=0")
+                if fill_spread:
+                    print("spread 補完=0 空のまま=0")
                 return 0
             gate = _import_gate(ready_check)
             series = import_mt5(conn, args.symbol, args.from_, args.to,
                                 base_url=bridge_url, interval=args.interval,
                                 clock=lambda: now, grace=grace, fetch=gate,
-                                reread_wait=gate.reread_wait, **history_import.MANUAL_WRITE_KW)
+                                reread_wait=gate.reread_wait, fill_spread=fill_spread, **history_import.MANUAL_WRITE_KW)
     except ImportTooLargeError as exc:
         print(f"エラー: {exc}", file=sys.stderr)
         return 2
     outcome = summarize([series])
     _print_import_outcome(outcome)
+    if fill_spread:
+        missing = [datetime.fromisoformat(row[0]) for row in conn.execute(
+            "SELECT bar_time FROM ohlcv_history WHERE source='mt5' AND symbol=? AND interval=? AND bar_time>=? AND bar_time<? AND spread IS NULL ORDER BY bar_time",
+            (args.symbol, args.interval, args.from_.isoformat(), effective_end.isoformat()))]
+        # 衝突の記録がある足は補完されないので、ほかの空と分けて数える
+        conflicted = {row[0] for row in conn.execute(
+            "SELECT DISTINCT bar_time FROM history_conflicts WHERE source='mt5' AND symbol=? AND interval=? AND state IN ('open','kept')",
+            (args.symbol, args.interval))}
+        print(f"spread 補完={series.spread_filled} 空のまま={len(missing)}"
+              f" (うち衝突の記録あり={sum(t.isoformat() in conflicted for t in missing)})")
+        width = timedelta(seconds={"1m": 60, "5m": 300, "15m": 900}[args.interval])
+        if missing:
+            start = previous = missing[0]
+            for current in missing[1:]:
+                if not market_hours.continues_run(previous, current, width):
+                    print(f"空の区間 [{start.isoformat()}, {(previous + width).isoformat()})")
+                    start = current
+                previous = current
+            print(f"空の区間 [{start.isoformat()}, {(previous + width).isoformat()})")
     return outcome.rc
 
 
@@ -397,6 +427,7 @@ CONFLICT_DISPLAY_LIMIT = 20
 CIRCUIT_DISPLAY_LIMIT = 5
 
 _FAILURE_MESSAGES = {
+    "replay_rules_v6_exists": "版 6 以降の評価結果があるため spread を補完できません",
     "time_rule_mismatch": "bridge の時刻規則が broker の時計と一致しません (time_rule_mismatch)。"
                           "取り込みを中止しました。この系列は何も書き込んでいません (0 行)。"
                           "元の --from から取り直してください",

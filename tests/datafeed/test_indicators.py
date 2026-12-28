@@ -22,7 +22,7 @@ def _bars(n=100):
 
 def test_bars_to_df_shape():
     df = bars_to_df(_bars(10))
-    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+    assert list(df.columns) == ["open", "high", "low", "close", "volume", "spread"]
     assert len(df) == 10
 
 

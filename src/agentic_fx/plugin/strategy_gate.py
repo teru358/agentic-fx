@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from agentic_fx.backtest import history_evidence, history_health, holdout
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
-from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES
+from agentic_fx.backtest.metrics import (
+    EVALUABLE_MIN_TRADES, SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
+)
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
@@ -228,7 +230,8 @@ SAME_NAME_CONTRACT_CHANGED = "same_name_contract_changed"
 _COMPARE_METRIC_KEYS = (
     "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
     "kill_switch_latches", "dd_trips", "replay_rules", "evaluable",
-    "fallback_spread_used")
+    # 比較の材料は代用の時刻を持たない返り値から作るので、時刻は並べない
+    "fallback_spread_used") + tuple(sorted(SPREAD_METRIC_KEYS - SPREAD_TIME_KEYS))
 
 CompareVerdict = Literal["improved", "not_improved", "unavailable"]
 
@@ -760,7 +763,8 @@ def _evaluate_adoption_gate(
         no_strategy_row["metrics"] = {
             "trades": 0, "pf": None, "win_rate": None, "avg_r": None,
             "max_drawdown": 0.0, "total_pnl": 0.0, "evaluable": False,
-            "fallback_spread_used": False}
+            "fallback_spread_used": row["metrics"].get("fallback_spread_used", False),
+            **{key: row["metrics"][key] for key in SPREAD_METRIC_KEYS if key in row["metrics"]}}
         if record_fn is not None:
             record_fn(no_strategy_row)
         else:

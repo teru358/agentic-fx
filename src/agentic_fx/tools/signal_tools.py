@@ -49,6 +49,7 @@ from datetime import timedelta
 
 from agentic_fx.config import Settings
 from agentic_fx.core.contracts import Clock
+from agentic_fx.backtest.metrics import agent_metrics
 from agentic_fx.store import backtest_runs, signals
 from agentic_fx.tools import market_tools
 from agentic_fx.tools.registry import ToolDef
@@ -170,7 +171,7 @@ def build(conn: sqlite3.Connection, settings: Settings,
                         base_interval=dataset.base_interval, name=row["plugin"],
                         reevaluation_cache=reevaluation_cache))
                 if item["in_sample_metrics"] is not None:
-                    item["in_sample_metrics"].pop("eval_bars", None)
+                    item["in_sample_metrics"] = agent_metrics(item["in_sample_metrics"])
                 item["note"] = _ANNOTATION
             result.append(item)
         return result

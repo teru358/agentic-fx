@@ -605,14 +605,14 @@ def test_accept_and_reject_shadows_end_with_their_stored_spread(world):
     report = w.run_cycle()
     a = ss.get(world.db, accepted)
     assert (a["state"], a["result_code"]) == ("resolved", "tp")
-    assert a["entry_price"] == pytest.approx(150.11)
-    assert a["exit_price"] == pytest.approx(150.14)
+    assert a["entry_price"] == pytest.approx(150.12)
+    assert a["exit_price"] == pytest.approx(150.15)
     assert a["pnl_pips"] == pytest.approx(3.0)
     assert _at(a["resolved_at"]) == datetime(2026, 11, 2, 12, 2, tzinfo=UTC)
     r = ss.get(world.db, rejected)
     assert (r["state"], r["result_code"]) == ("resolved", "day_close")
-    assert r["entry_price"] == pytest.approx(150.08)
-    assert r["exit_price"] == pytest.approx(150.12)
+    assert r["entry_price"] == pytest.approx(150.1)
+    assert r["exit_price"] == pytest.approx(150.14)
     assert r["pnl_pips"] == pytest.approx(-4.0)
     assert _at(r["resolved_at"]) == datetime(2026, 11, 2, 21, 55, tzinfo=UTC)
     assert [s["state"] for s in _sets(world.db)] == ["complete", "complete"]
@@ -664,8 +664,8 @@ def test_limit_shadows_end_in_two_stages_and_stage_only_their_own_range(world):
         assert (row["state"], row["result_code"]) == ("resolved", "day_close")
         assert row["entry_price"] == pytest.approx(149.9)
         assert _at(row["entry_at"]) == entry_at
-        assert row["exit_price"] == pytest.approx(150.09)
-        assert row["pnl_pips"] == pytest.approx(19.0)
+        assert row["exit_price"] == pytest.approx(150.1)
+        assert row["pnl_pips"] == pytest.approx(20.0)
         assert sets[shadow_id]["state"] == "complete"
         assert _rows_in(world.db, sets[shadow_id]["id"]) == rows
     assert _at(sets[near_close]["range_end"]) == datetime(2026, 11, 2, 21, 55,
@@ -3162,3 +3162,77 @@ def test_byte_capacity_constants_cover_the_measured_sizes_on_the_real_disk(disk_
     assert peak_bytes <= JOB_LIMIT_BYTES
     if full_scale:
         assert code_covers, (code, base_bytes, beta)
+
+
+@pytest.mark.parametrize('source,entry,exit_price', [('mt5', 150.04, 150.5),
+                                                   ('mt5-live', 150.04, 150.5),
+                                                   ('unknown', 150.02, 150.5)])
+def test_shadow_uses_row_source_and_saved_spread(source, entry, exit_price):
+    t0 = datetime(2026, 11, 2, 12, tzinfo=timezone.utc)
+    end = datetime(2026, 11, 2, 21, 55, tzinfo=timezone.utc)
+    rows = [SliceRow(b.ts, b.open, b.high, b.low, b.close, b.volume, source, 'normal')
+            for b in _span(t0, end, {t0: _bar(t0, h=151)})]
+    result = resolve_shadow(rows, direction='long', kind='market', requested_price=None,
+                            stop_loss=149, take_profit=150.5, spread=.04,
+                            t0=t0, pip_size=.01)
+    assert result.entry_price == entry
+    assert result.exit_price == exit_price
+
+
+def test_bid_shadow_limit_does_not_fill_on_bid_only_touch():
+    t0 = datetime(2026, 11, 2, 12, tzinfo=timezone.utc)
+    rows = [SliceRow(t0, 150., 150.2, 149.9, 150., 1., 'mt5', 'normal'),
+            SliceRow(t0 + timedelta(minutes=1), 150., 150.2, 149.86, 150., 1., 'mt5', 'normal')]
+    selected = select_limit_entry(rows, t0=t0, requested_price=149.9,
+                                  direction='long', spread=.04)
+    assert selected.fill_bar.bar_time == t0 + timedelta(minutes=1)
+
+
+def test_legacy_filled_shadow_keeps_entry_and_finishes_with_new_rule(world):
+    _seed(world.db)
+    shadow_id = _shadow(world.db, 0, accept=True, take_profit=150.15, spread_pips=2.)
+    world.db.execute("UPDATE signal_shadow SET state='filled', entry_price=150.11, "
+                     "entry_at=?, rule_version=1 WHERE id=?", (datetime(2026, 11, 2, 12, 1, tzinfo=UTC).isoformat(), shadow_id))
+    world.db.commit()
+    _worker(world, _Clock(LATE)).run_cycle()
+    row = ss.get(world.db, shadow_id)
+    assert row['state'] == 'resolved'
+    assert row['rule_version'] == 2
+    assert row['entry_price'] == 150.11
+    assert row['exit_price'] == 150.15
+    assert row['pnl_pips'] == pytest.approx(4.)
+
+
+def test_legacy_filled_limit_with_unrecoverable_history_is_finalized(world):
+    shadow_id = _shadow(world.db, 0, entry_type='limit', limit_price=150.1)
+    world.db.execute("UPDATE signal_shadow SET state='filled', entry_price=150.11, "
+                     "entry_at=?, rule_version=1 WHERE id=?",
+                     (datetime(2026, 11, 2, 12, 1, tzinfo=UTC).isoformat(), shadow_id))
+    world.db.commit()
+    _worker(world, _Clock(LATE)).run_cycle()
+    row = ss.get(world.db, shadow_id)
+    assert row['state'] == 'resolved'
+    assert row['result_code'] == 'data_insufficient'
+    assert row['rule_version'] == 2
+    assert row['entry_price'] == 150.11
+
+
+@pytest.mark.parametrize("stored_at", [timedelta(seconds=30), timedelta(minutes=-1)],
+                         ids=["off_grid", "before_the_observation"])
+def test_a_filled_row_without_its_entry_minute_is_settled_once(world, stored_at):
+    """保存した約定の分が足の範囲に無い行は 1 回で確定し、次の巡回で拾わない。"""
+    _seed(world.db)
+    shadow = _shadow(world.db, 0)
+    row = ss.get(world.db, shadow)
+    entry_at = ss.observation_start(DECIDED) + stored_at
+    assert ss.transition(
+        world.db, shadow, expected_state=row["state"],
+        expected_updated_at=row["updated_at"],
+        outcome=ss.ShadowOutcome.filled(entry_price=150.0, entry_at=entry_at), now=DECIDED)
+    w = _worker(world, _Clock(LATE))
+    w.run_cycle()
+    settled = ss.get(world.db, shadow)
+    assert (settled["state"], settled["result_code"]) == ("resolved", "data_insufficient")
+    assert (settled["entry_price"], _at(settled["entry_at"])) == (150.0, entry_at)
+    again = w.run_cycle()
+    assert again.owners == 0 and ss.get(world.db, shadow) == settled

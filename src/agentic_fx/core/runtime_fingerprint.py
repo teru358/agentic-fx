@@ -31,7 +31,7 @@ from agentic_fx.core import seccomp
 from agentic_fx.core.plugin_files import write_all as _write_all
 
 #: worker の隔離 profile の版。seccomp・Landlock・protocol のどれかを変えたら上げる
-SANDBOX_PROFILE_VERSION = "plugin-worker/6"
+SANDBOX_PROFILE_VERSION = "plugin-worker/7"
 
 #: 集合外で自己試験に失敗したときの固定 reason
 SELFTEST_FAILED_REASON = "runtime_fingerprint_selftest_failed"
@@ -188,7 +188,7 @@ _SUPPORTED = (
             name="pandas", version="3.0.5", generator="meson",
             tags=("cp313-cp313-manylinux_2_24_x86_64", "cp313-cp313-manylinux_2_28_x86_64"),
             record_sha256="e9ba5610142346491f808af3ed84b371105e227ddb43d5b761bff583c2c990f3"),
-        sandbox_profile="plugin-worker/6",
+        sandbox_profile="plugin-worker/7",
         seccomp_profile="allow/6",
     ),
 )
@@ -228,6 +228,32 @@ def _close(i: int) -> float:
 
 def _blas_entry(i: int, j: int) -> float:
     return float(((i * 7 + j * 3) % 11) - 5)
+
+
+def _wire_workload(idx) -> dict:
+    """親と worker の受け渡しを、実際の両端の関数で往復させる。"""
+    import pandas as pd
+
+    from agentic_fx.plugin.sandbox import _df_to_wire
+    from agentic_fx.plugin.worker import _wire_to_df
+
+    def round_trip(df):
+        return _wire_to_df(json.loads(json.dumps(_df_to_wire(df), allow_nan=False)))
+
+    bars = pd.DataFrame({"open": [1.0, 2.0], "high": [3.0, 4.0], "low": [0.5, 1.5],
+                         "close": [2.0, 3.0], "volume": [10.0, 20.0]}, index=idx[:2])
+    got = round_trip(bars.assign(spread=[0.004, math.nan]))
+    filled = round_trip(bars)
+
+    def column(frame):
+        return [str(frame["spread"].dtype),
+                [None if pd.isna(v) else float(v) for v in frame["spread"]]]
+
+    return {
+        "wire_columns": list(got.columns),
+        "wire_spread": column(got),
+        "wire_filled_spread": column(filled),
+    }
 
 
 def representative_workload() -> dict:
@@ -290,6 +316,7 @@ def representative_workload() -> dict:
         "blas_corner": float(c[0, _BLAS_N - 1]),
         "thread_parts": sorted(parts),
         "threads_off_main": bool(idents) and main_ident not in idents,
+        **_wire_workload(idx),
     }
 
 
@@ -338,6 +365,9 @@ def _oracle() -> dict:
         "blas_corner": corner,
         "thread_parts": sorted(sum(range(t * 1000, (t + 1) * 1000)) for t in range(4)),
         "threads_off_main": True,
+        "wire_columns": ["open", "high", "low", "close", "volume", "spread"],
+        "wire_spread": ["float64", [0.004, None]],
+        "wire_filled_spread": ["float64", [None, None]],
     }
 
 

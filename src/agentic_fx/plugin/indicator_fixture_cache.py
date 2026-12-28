@@ -25,6 +25,12 @@ import numpy as np
 import pandas as pd
 
 SCHEMA = 1
+# 固定データを plugin へ渡すときの列の形の版。形が変われば出力も変わり得るので、
+# 鍵に含めて旧い出力を使い回さない
+INPUT_SHAPE = "in2"
+# 掃除してよい名前の形の版。None は版の付かない旧い名前。版を上げたら前の版も残して足す。
+# ここに無い形の名前は、このコードが作ったと言えないので消さない
+_KNOWN_SHAPES = (None, "in2")
 CACHE_DIR_NAME = "indicator_fixture_cache"
 MAX_FILE_BYTES = 64 * 1024 * 1024
 _SUFFIX = ".npz"
@@ -37,7 +43,9 @@ _LOCK_POLL_SEC = 0.05
 # every file name (temp name included) well under the 255-byte limit.
 _HASH_RE = re.compile(r"[0-9A-Za-z]{1,64}")
 _TF_RE = re.compile(r"[0-9A-Za-z_]{1,16}")
-_NAME_RE = re.compile(r"(?P<content>[0-9A-Za-z]{1,64})-(?P<data>[0-9A-Za-z]{1,64})-(?P<tf>[0-9A-Za-z_]{1,16})")
+_SHAPE_RE = re.compile(r"[0-9A-Za-z]{1,8}")
+_NAME_RE = re.compile(r"(?P<content>[0-9A-Za-z]{1,64})-(?P<data>[0-9A-Za-z]{1,64})-(?P<tf>[0-9A-Za-z_]{1,16})"
+                      r"(?:-(?P<shape>[0-9A-Za-z]{1,8}))?")
 
 
 class IndicatorCacheError(Exception):
@@ -54,16 +62,18 @@ class CacheKey:
     content_hash: str
     fixture_data_hash: str
     timeframe: str
+    input_shape: str = INPUT_SHAPE
 
     def __post_init__(self) -> None:
         for value, pattern in ((self.content_hash, _HASH_RE), (self.fixture_data_hash, _HASH_RE),
-                               (self.timeframe, _TF_RE)):
+                               (self.timeframe, _TF_RE), (self.input_shape, _SHAPE_RE)):
             if not isinstance(value, str) or not pattern.fullmatch(value):
                 raise ValueError("cache key part has unexpected characters")
 
     @property
     def stem(self) -> str:
-        return f"{self.content_hash}-{self.fixture_data_hash}-{self.timeframe}"
+        return (f"{self.content_hash}-{self.fixture_data_hash}-{self.timeframe}"
+                f"-{self.input_shape}")
 
     @property
     def filename(self) -> str:
@@ -348,7 +358,10 @@ def _split_name(name: str) -> tuple[str, str] | None:
         stem, kind = name[: -len(_LOCK_SUFFIX)], "lock"
     else:
         return None
-    return (stem, kind) if _NAME_RE.fullmatch(stem) else None
+    match = _NAME_RE.fullmatch(stem)
+    if match is None or match["shape"] not in _KNOWN_SHAPES:
+        return None
+    return (stem, kind)
 
 
 def _unlink(dir_fd: int, name: str, removed: list[str]) -> None:
@@ -392,9 +405,9 @@ def _collect_stem(dir_fd: int, stem: str, names: list[str], stale_generation: bo
 
 
 def gc_stale(data_dir: Path, keep_fixture_data_hash: str) -> GcResult:
-    """Remove entries (and their lock / temp files) of other fixture generations; in
-    the current generation remove temp files older than an hour and locks that guard
-    nothing.
+    """Remove entries (and their lock / temp files) of other fixture generations or
+    input shapes; in the current generation remove temp files older than an hour and
+    locks that guard nothing.
 
     A key whose lock is held is in use and is left for the next collection; a key
     that cannot be collected is counted in ``skipped`` and the rest carry on."""
@@ -408,7 +421,8 @@ def gc_stale(data_dir: Path, keep_fixture_data_hash: str) -> GcResult:
                 stems.setdefault(parsed[0], []).append(name)
         for stem, names in sorted(stems.items()):
             match = _NAME_RE.fullmatch(stem)
-            stale_generation = match["data"] != keep_fixture_data_hash
+            stale_generation = (match["data"] != keep_fixture_data_hash
+                                or match["shape"] != INPUT_SHAPE)
             try:
                 _collect_stem(dir_fd, stem, names, stale_generation, removed)
             except (OSError, IndicatorCacheError):

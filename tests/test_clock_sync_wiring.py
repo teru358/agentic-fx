@@ -20,7 +20,7 @@ def test_the_maintenance_hook_counts_retention_from_the_tick_time(tmp_path):
         source = "mt5-live" if app.settings.datafeed.primary == "mt5" else app.settings.datafeed.primary
 
         def add(at):
-            app.conn_core.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+            app.conn_core.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                                   ("USDJPY", "1m", at.isoformat(), 1, 2, .5, 1.5, 1, source))
 
         def count():

@@ -5,9 +5,12 @@ import math
 from dataclasses import dataclass
 
 from agentic_fx.config import RiskSettings
-from agentic_fx.core.contracts import ConversionRate, Horizon, InstrumentSpec, Quote
+from agentic_fx.core.contracts import (
+    BID_ASK_SOURCES, Bar, ConversionRate, Horizon, InstrumentSpec, Quote,
+)
 
 SPREAD_MEASURED = "measured"
+SPREAD_ESTIMATED = "estimated"
 SPREAD_CONFIGURED = "configured"
 # ask - bid の小数の誤差を「超過」と見ないための許容 (1 pip に対する比)
 _SPREAD_TOLERANCE_PIPS = 1e-6
@@ -31,12 +34,50 @@ def effective_spread(quote: Quote | None, rule, spec: InstrumentSpec
     quote が None なら設定値。rule の無い pair は呼び出し先が断る。"""
     if rule is None:
         return 0.0, SPREAD_CONFIGURED
+    if quote is None:
+        return select_spread(None, rule, spec)
+    return select_spread(quote.observed_spread, rule, spec,
+                         estimate=quote.spread_estimate)
+
+
+def select_spread(observed: float | None, rule, spec: InstrumentSpec, *,
+                  estimate: float | None = None) -> tuple[float, str]:
+    """実測 (無ければ推定値) と設定値の比較を、足と気配で共有する。"""
     configured = rule.assumed_spread_pips * spec.pip_size
-    observed = None if quote is None else quote.observed_spread
-    if observed is not None \
-            and observed - configured > spec.pip_size * _SPREAD_TOLERANCE_PIPS:
-        return observed, SPREAD_MEASURED
+    value, source = ((observed, SPREAD_MEASURED) if observed is not None
+                     else (estimate, SPREAD_ESTIMATED))
+    if value is not None and value - configured > spec.pip_size * _SPREAD_TOLERANCE_PIPS:
+        return value, source
     return configured, SPREAD_CONFIGURED
+
+
+def fill_sides(quote: Quote, rule, spec: InstrumentSpec) -> tuple[float, float]:
+    """約定価格に使う (bid, ask)。中間値だけの気配は、設定値の半分ずつを両側に足す。
+
+    rule の無い銘柄と、実際の売値・買値を持つ源の気配 (同値でも) はそのまま。"""
+    if (rule is None or quote.observed_spread is not None or quote.bid != quote.ask
+            or quote.source in BID_ASK_SOURCES):
+        return quote.bid, quote.ask
+    half = rule.assumed_spread_pips * spec.pip_size / 2
+    return quote.bid - half, quote.ask + half
+
+
+def exit_price(quote: Quote, direction: str, rule, spec: InstrumentSpec) -> float:
+    """建玉を気配で閉じるときの価格。"""
+    bid, ask = fill_sides(quote, rule, spec)
+    return bid if direction == "long" else ask
+
+
+def bar_spread(bar: Bar, rule, spec: InstrumentSpec, *, fallback: float = 0.0
+               ) -> tuple[float, str]:
+    """足に使う値。設定の無い銘柄は足の値を優先し、無ければ従来の代用値。"""
+    if rule is not None:
+        return select_spread(bar.spread, rule, spec, estimate=bar.spread_estimate)
+    if bar.spread is not None:
+        return bar.spread, SPREAD_MEASURED
+    if bar.spread_estimate is not None:
+        return bar.spread_estimate, SPREAD_ESTIMATED
+    return fallback, SPREAD_CONFIGURED
 
 
 def spread_text(spread: float, source: str, spec: InstrumentSpec) -> str:

@@ -17,6 +17,8 @@ from pathlib import Path
 
 import yaml
 
+from agentic_fx.backtest.metrics import SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS
+
 from . import change_limits as L
 from . import redactor, safe_open
 
@@ -407,7 +409,17 @@ def _metric_number(value: object) -> int | float | None:
 def _metric_row(pair: object, metrics: object) -> dict | None:
     if type(metrics) is not dict:
         return None
-    return {"pair": (pair if type(pair) is str and _PAIR_RE.fullmatch(pair) else None),
+    coverage = {}
+    for key in SPREAD_METRIC_KEYS:
+        if key not in metrics:
+            continue
+        value = metrics[key]
+        if key in SPREAD_TIME_KEYS:
+            if type(value) is str:
+                coverage[key] = value
+        elif _metric_number(value) is not None:
+            coverage[key] = value
+    return {**coverage, "pair": (pair if type(pair) is str and _PAIR_RE.fullmatch(pair) else None),
             "trades": _metric_number(metrics.get("trades")),
             "pf": _metric_number(metrics.get("pf")),
             "avg_r": _metric_number(metrics.get("avg_r")),

@@ -44,7 +44,7 @@ from agentic_fx.backtest.timeframes import ceil_to_bucket, floor_to_bucket
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.activity import Category
 from agentic_fx.config import Settings
-from agentic_fx.core import market_hours
+from agentic_fx.core import market_hours, sizing
 from agentic_fx.core.accounting import drawdown_pct, record_snapshot
 from agentic_fx.core.contracts import Bar, ConversionRate, Origin, TradeIntent
 from agentic_fx.core.fill_quotes import CONFIGURED_SPREAD_ONLY
@@ -141,6 +141,7 @@ class BacktestResult:
     first_decision_at: datetime | None = None
     # intent_source を評価した回数 (確定バーがあり市場オープンの境界だけ)。
     eval_bars: int = 0
+    spread_metrics: dict = field(default_factory=dict)
 
 
 def parse_timeframe(tf: str) -> timedelta:
@@ -191,7 +192,8 @@ def _aggregate_bucket(feed: BarFeed, symbol: str, interval: str,
         symbol=symbol, interval=interval, ts=bucket_start,
         open=bars[0].open, high=max(b.high for b in bars),
         low=min(b.low for b in bars), close=bars[-1].close,
-        volume=sum(b.volume for b in bars))
+        volume=sum(b.volume for b in bars),
+        spread=None if any(b.spread is None for b in bars) else min(b.spread for b in bars))
 
 
 class ReplayAbandoned(Exception):
@@ -266,17 +268,33 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
     raise_if_abandoned(should_stop)
     feed = BarFeed(history_conn, symbol, dataset=dataset, start=preload_start, end=end)
     raise_if_abandoned(should_stop)
-    fallback_spread_used = False
     current_ts = start
-
-    def _spread(bar_ts: datetime) -> float:
-        nonlocal fallback_spread_used
-        sp = feed.spread_at(bar_ts)
-        if sp is not None:
-            return sp
-        fallback_spread_used = True
-        rule = bt_settings.risk.pair_rules[symbol]
-        return rule.assumed_spread_pips * _SPECS[symbol].pip_size
+    rule = bt_settings.risk.pair_rules.get(symbol)
+    spread_metrics = {
+        "spread_fallback_bars": 0, "spread_configured_bars": 0,
+        "spread_observed_bars": 0, "spread_fallback_runs": 0,
+        "spread_fallback_first_at": None, "spread_fallback_last_at": None,
+        "spread_configured_pips": None if rule is None else rule.assumed_spread_pips,
+    }
+    previous_fallback = None
+    for bar in feed._ordered:
+        if not start <= bar.ts < end:
+            continue
+        _, selected = sizing.bar_spread(bar, rule, spec)
+        if bar.spread is None:
+            spread_metrics["spread_fallback_bars"] += 1
+            if previous_fallback is None or not market_hours.continues_run(
+                    previous_fallback, bar.ts, dataset.width):
+                spread_metrics["spread_fallback_runs"] += 1
+            spread_metrics["spread_fallback_first_at"] = (
+                spread_metrics["spread_fallback_first_at"] or bar.ts.isoformat())
+            spread_metrics["spread_fallback_last_at"] = bar.ts.isoformat()
+            previous_fallback = bar.ts
+        else:
+            key = ("spread_observed_bars" if selected == sizing.SPREAD_MEASURED
+                   else "spread_configured_bars")
+            spread_metrics[key] += 1
+            previous_fallback = None
 
     def bars_fn(pair: str) -> Bar | None:
         if pair != symbol:
@@ -294,7 +312,8 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
             raise ValueError(
                 f"no completed {dataset.base_interval} bar for {pair} at "
                 f"{current_ts.isoformat()} (no-lookahead quote source)")
-        return quote_from_bar(bar, _spread(bar.ts))
+        spread, _ = sizing.bar_spread(bar, rule, spec)
+        return quote_from_bar(bar, spread, source=dataset.source)
 
     def spec_fn(pair: str):
         return _SPECS[pair]  # 表に無い pair は KeyError で fail closed
@@ -331,7 +350,7 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         conn=conn, executor=executor, settings=bt_settings, state_store=state,
         activity=activity, dd_policy=DDPolicy.RECORD_ONLY,
         paper_dd_health=health, bars_fn=bars_fn,
-        # 指値の約定前は設定値の spread で検査し、気配を取らない
+        # 指値の約定前は足の spread を渡し、気配を取らない。
         fill_quotes=CONFIGURED_SPREAD_ONLY,
         # バックテストは判断 mission を起こさない (in-memory DB の ohlcv_cache
         # は空で cron は due にならない)。呼ばれても受理しない。
@@ -339,7 +358,8 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
             "shutdown", checked_at=0.0),
         on_news_cycle=None, on_econ_cycle=None,
         bar_freshness=dataset.width + timedelta(minutes=1),
-        bars_from_fn=bars_from, bar_width=dataset.width, live_quote_close=False)
+        bars_from_fn=bars_from, bar_width=dataset.width, live_quote_close=False,
+        bar_source=dataset.source)
 
     equity_curve: list[tuple[str, float]] = [
         (start.isoformat(), initial_balance)]
@@ -410,7 +430,8 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
     dd_trips = conn.execute("SELECT COUNT(*) FROM paper_dd_trips").fetchone()[0]
     return BacktestResult(
         orders=order_rows, equity_curve=equity_curve, start=start, end=end,
-        source=dataset.source, fallback_spread_used=fallback_spread_used,
+        source=dataset.source, fallback_spread_used=spread_metrics["spread_fallback_bars"] > 0,
+        spread_metrics=spread_metrics,
         snapshots=snapshots, dd_trips=dd_trips,
         stale_skips=health.stale_skips,
         first_decision_at=first_decision_at, eval_bars=eval_bars)

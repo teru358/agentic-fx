@@ -19,24 +19,43 @@ from agentic_fx.datafeed.price_provider import _SPECS
 # §6: 30 取引未満は足切り／採用いずれの判定にも使わない。
 EVALUABLE_MIN_TRADES = 30
 
-# compute_metrics の返却キー一覧 (公開定数)。fix round 1 F1 (codex Important):
-# save_harness_run(metrics={...}) は任意 dict を受け取れるため、metrics に
-# "period_start"/"period_end" 等の余計なキーを混入させれば in_sample_view
-# の列遮断 (holdout 遮断 1) を metrics_json 経由で密輸できてしまう。
-# 遮断境界は「改善ループが読む唯一の面」である in_sample_view 側なので、
-# 読み側 (store/backtest_runs.py) がこの定数で白リスト濾過する。
+SPREAD_COUNT_KEYS = frozenset({
+    "spread_fallback_bars", "spread_configured_bars", "spread_observed_bars",
+    "spread_fallback_runs",
+})
+SPREAD_TIME_KEYS = frozenset({"spread_fallback_first_at", "spread_fallback_last_at"})
+SPREAD_METRIC_KEYS = SPREAD_COUNT_KEYS | SPREAD_TIME_KEYS | {"spread_configured_pips"}
+# 保存し、人の画面・承認の材料に出す key。代用の時刻は保存だけに留める。
 METRIC_KEYS = frozenset({
     "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
     "evaluable", "fallback_spread_used", "kill_switch_latches", "eval_bars",
-    "dd_trips", "replay_rules",
+    "dd_trips", "replay_rules", "spread_configured_pips",
+}) | SPREAD_COUNT_KEYS
+PUBLIC_METRIC_KEYS = METRIC_KEYS | SPREAD_TIME_KEYS
+# 改善と判断の agent に見せてよい key。代用の時刻・件数と足の本数は期間の端と
+# 長さが分かるので入れない。新しい key は、ここに足すまで agent には出ない。
+AGENT_METRIC_KEYS = frozenset({
+    "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
+    "evaluable", "fallback_spread_used", "kill_switch_latches", "dd_trips",
+    "replay_rules",
 })
+
+
+# 成績の読み出し面 (backtest_runs) は評価した足の数も持つ (agent への応答では落とす)。
+AGENT_METRIC_KEYS_WITH_EVAL_BARS = AGENT_METRIC_KEYS | {"eval_bars"}
+
+
+def agent_metrics(metrics: dict) -> dict:
+    return {key: value for key, value in metrics.items() if key in AGENT_METRIC_KEYS}
+
 
 # 再生の規則の版。key が無い結果は最も古い規則 (DD で止めて翌日解除)。
 # 2 = DD は止めずに記録のみ。
 # 3 = 加えて、保護を足の時刻順に判定し、日次決済は期限に始まる足の始値で行う。
 # 4 = 加えて、指値の約定の直前に資金の制約を見直す。
 # 5 = 加えて、参照系列の 4 時間足・日足で、市場の休みの時間を欠けとみなさない。
-REPLAY_RULES = 5
+# 6 = 足の spread と源別の決済側を使い、SL・TP に費用を重ねない。
+REPLAY_RULES = 6
 
 
 def _max_drawdown(equity_curve: list[tuple[str, float]]) -> float:
@@ -120,8 +139,14 @@ def compute_metrics(result: BacktestResult) -> dict:
     trades = len(closed)
     max_drawdown = _max_drawdown(result.equity_curve)
 
+    spread_metrics = {
+        **{key: 0 for key in SPREAD_COUNT_KEYS},
+        **{key: None for key in SPREAD_TIME_KEYS}, "spread_configured_pips": None,
+        **result.spread_metrics,
+    }
     if trades == 0:
         return {
+            **spread_metrics,
             "trades": 0,
             "pf": None,
             "win_rate": None,
@@ -142,6 +167,7 @@ def compute_metrics(result: BacktestResult) -> dict:
     avg_r = sum(r_multiples) / len(r_multiples)
 
     return {
+        **spread_metrics,
         "trades": trades,
         "pf": pf,
         "win_rate": win_rate,

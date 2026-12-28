@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import sqlite3
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from agentic_fx._safe_error import safe_error_text
-from agentic_fx.core.contracts import Clock, OrderStatus
+from agentic_fx.core.contracts import Clock, OrderStatus, Quote
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.accounting import daily_start_equity
 from agentic_fx.datafeed.econ_calendar import EconCalendar
+from agentic_fx.datafeed.sources import INTERVAL_MIN
 from agentic_fx.store import orders
 
 _log = logging.getLogger(__name__)
@@ -55,6 +57,68 @@ def trade_intent_schema(pairs: list[str]) -> dict:
     schema = copy.deepcopy(TRADE_INTENT_SCHEMA)
     schema["properties"]["pair"] = {"enum": list(pairs)}
     return schema
+
+
+_QUOTE_SOURCES = frozenset({"mt5", "twelvedata", "yfinance"})
+
+
+def _latest_bar_spread(conn: sqlite3.Connection, pair: str, now: datetime,
+                       grace: timedelta) -> tuple[float, datetime] | None:
+    """確定した足のうち終わりが最も新しいものの (spread, 終わりの時刻)。"""
+    found: tuple[float, datetime] | None = None
+    # 細かい足から見て、終わりが同じなら細かい足を残す
+    for interval, minutes in sorted(INTERVAL_MIN.items(), key=lambda item: item[1]):
+        width = timedelta(minutes=minutes)
+        row = conn.execute(
+            "SELECT bar_time, spread FROM ohlcv_cache WHERE symbol=? AND interval=? "
+            "AND bar_time<=? AND spread>0 ORDER BY bar_time DESC LIMIT 1",
+            (pair, interval,
+             (now.astimezone(timezone.utc) - width - grace).isoformat())).fetchone()
+        if row is None:
+            continue
+        end = datetime.fromisoformat(row["bar_time"]) + width
+        if found is None or end > found[1]:
+            found = (row["spread"], end)
+    return found
+
+
+def _spread_line(conn: sqlite3.Connection, pair: str, quote: Quote | None, rule,
+                 pip_size: float, now: datetime, grace: timedelta) -> str:
+    configured = ("設定値なし" if rule is None
+                  else f"設定値 {rule.assumed_spread_pips:.1f} pips")
+    if quote is None:
+        last = _latest_bar_spread(conn, pair, now, grace)
+        if last is None:
+            return f"{pair} 気配なし、spread 不明、{configured}"
+        spread, end = last
+        ago = int((now - end).total_seconds() // 60)
+        return (f"{pair} 気配なし、spread {spread / pip_size:.1f} pips "
+                f"(最後の値、{ago} 分前、足の中の最小値)、{configured}")
+    digits = max(0, round(-math.log10(pip_size))) + 1
+    source = quote.source if quote.source in _QUOTE_SOURCES else "不明"
+    stamp = f"{source}、{quote.ts.astimezone(timezone.utc):%H:%M:%S} UTC"
+    spread_text = (f"spread 実測なし ({stamp})" if not quote.observed_spread
+                   else f"spread {quote.observed_spread / pip_size:.1f} pips (実測、{stamp})")
+    return (f"{pair} bid {quote.bid:.{digits}f} / ask {quote.ask:.{digits}f}、"
+            f"{spread_text}、{configured}")
+
+
+def build_spread_section(conn: sqlite3.Connection,
+                         quotes: Mapping[str, Quote | None], *,
+                         pair_rules: Mapping, spec_fn, now: datetime,
+                         grace: timedelta) -> str:
+    """取引対象ごとに 1 行。値が分からないときは 0 にせず「不明」と書く。
+
+    足の値での代用は表示だけで、参照価格には使わない。"""
+    lines = ["## 気配と spread (システム生成)"]
+    for pair, quote in quotes.items():
+        try:
+            lines.append(_spread_line(conn, pair, quote, pair_rules.get(pair),
+                                      spec_fn(pair).pip_size, now, grace))
+        except Exception as e:  # noqa: BLE001 — 表示で Mission を止めない
+            _log.warning("spread line failed for %s: %s", pair, safe_error_text(e))
+            lines.append(f"{pair} spread 不明")
+    return "\n".join(lines)
 
 
 def build_state_summary(conn: sqlite3.Connection, broker: PaperBroker,

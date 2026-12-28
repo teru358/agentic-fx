@@ -309,3 +309,32 @@ def test_cli_uses_the_configured_grace(tmp_path, monkeypatch, capsys):
     _cli_import(tmp_path, monkeypatch, capsys, T2,
                 "2026-11-04T10:00", "2026-11-04T13:00", _bridge())
     assert seen == [timedelta(seconds=30)]
+
+
+def test_fill_spread_summary_counts_the_conflicted_bars_apart(tmp_path, monkeypatch, capsys):
+    """補完の後に空で残る足は、衝突の記録がある分を分けて出す。"""
+    start = datetime(2026, 11, 4, tzinfo=timezone.utc)
+
+    def answer(rows):
+        return lambda *a, **kw: {"symbol": "USDJPY", "interval": "1m", "bars": [
+            {"time": (start + timedelta(minutes=i)).isoformat(), "open": 148.0,
+             "high": 148.2, "low": 147.9, "close": close, "volume": 1,
+             "spread": spread} for i, (close, spread) in enumerate(rows)]}
+
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    monkeypatch.setattr(cli, "_utc_now", lambda: start + timedelta(days=1))
+    # 要求の間隔の実待ちは要らない
+    monkeypatch.setattr(cli, "_import_gate", lambda ready_check: history_request.RequestGate(
+        history_request.history_fetch, spacing=0.0, sleep=lambda seconds: None))
+    argv = ["history", "import", "--source", "mt5", "--symbol", "USDJPY", "--interval", "1m",
+            "--from", "2026-11-04T00:00+00:00", "--to", "2026-11-04T00:03+00:00"]
+    with patch("agentic_fx.backtest.cli.ensure_initialized"):
+        with patch.object(history_request, "history_fetch",
+                          side_effect=answer([(148.1, None)] * 3)):
+            assert main(argv) == 0
+        capsys.readouterr()
+        with patch.object(history_request, "history_fetch",
+                          side_effect=answer([(148.1, 0.004), (148.15, 0.004), (148.1, None)])):
+            assert main(argv + ["--fill-spread"]) == 3
+    assert "spread 補完=1 空のまま=2 (うち衝突の記録あり=1)" in capsys.readouterr().out

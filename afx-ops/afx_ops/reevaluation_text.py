@@ -73,10 +73,19 @@ def _shown(value: object) -> str:
     return text if len(text) <= _CELL_LIMIT else text[:_CELL_LIMIT] + _CUT
 
 
+def _spread_short(metrics: dict) -> str | None:
+    fallback = metrics.get("spread_fallback_bars")
+    return f"spread代用{fallback}本" if type(fallback) is int else None
+
+
 def _cells(metrics: object) -> str:
     if type(metrics) is not dict:
         return "不明"
-    return " ".join(f"{key}={_shown(metrics.get(key))}" for key in METRIC_KEYS)
+    cells = [f"{key}={_shown(metrics.get(key))}" for key in METRIC_KEYS]
+    coverage = _spread_short(metrics)
+    if coverage is not None:
+        cells.append(coverage)
+    return " ".join(cells)
 
 
 def _row_text(row: dict) -> str:

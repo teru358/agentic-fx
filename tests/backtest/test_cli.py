@@ -2612,3 +2612,63 @@ def test_repair_apply_refuses_a_plan_without_bridge_verification(tmp_path):
     with pytest.raises(time_repair.RepairError) as err:
         cli._history_repair_time(None, args, root, None)
     assert err.value.exit_code == 4
+
+
+def test_history_import_rejects_fill_spread_for_dukascopy(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    with patch('agentic_fx.backtest.cli.ensure_initialized'), patch('agentic_fx.backtest.cli.import_dukascopy') as imp:
+        rc = main(['history', 'import', '--source', 'dukascopy', '--fill-spread', '--symbol', 'USDJPY', '--from', '2026-07-01', '--to', '2026-07-02'])
+    assert rc == 1
+    assert 'mt5' in capsys.readouterr().err
+    imp.assert_not_called()
+
+
+def test_history_import_fill_spread_reports_counts_and_forwards_flag(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    with patch('agentic_fx.backtest.cli.ensure_initialized'), patch('agentic_fx.backtest.cli.import_mt5', return_value=_series(spread_filled=2)) as imp:
+        rc = main(['history', 'import', '--source', 'mt5', '--fill-spread', '--symbol', 'USDJPY', '--from', '2026-07-01', '--to', '2026-07-02'])
+    assert rc == 0
+    assert imp.call_args.kwargs['fill_spread'] is True
+    assert 'spread 補完=2 空のまま=0' in capsys.readouterr().out
+
+
+def test_history_import_fill_spread_reports_empty_effective_interval(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    monkeypatch.setattr(cli, '_utc_now', lambda: datetime(2026, 7, 1, tzinfo=timezone.utc))
+    with patch('agentic_fx.backtest.cli.ensure_initialized'), patch('agentic_fx.backtest.cli.import_mt5') as imp:
+        rc = main(['history', 'import', '--source', 'mt5', '--fill-spread', '--symbol', 'USDJPY', '--from', '2026-07-02', '--to', '2026-07-03'])
+    assert rc == 0
+    assert 'spread 補完=0 空のまま=0' in capsys.readouterr().out
+    imp.assert_not_called()
+
+
+def test_fill_spread_lists_one_empty_range_across_the_weekend(tmp_path, monkeypatch, capsys):
+    from agentic_fx.core import market_hours
+    from agentic_fx.store import ohlcv as ohlcv_store
+
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    width = timedelta(minutes=5)
+    close = market_hours.next_rollover(datetime(2026, 7, 3, 12, tzinfo=timezone.utc))
+    reopen = market_hours.next_expected_trading_time(close - width, width)
+    hole = reopen + 3 * width                       # 開場中の欠けは別の区間
+    times = [close - width, reopen, reopen + width, hole]
+
+    def fake_import(conn, *a, **k):
+        ohlcv_store.import_history_bars(
+            conn, [("USDJPY", "5m", t.isoformat(), 1.0, 1.0, 1.0, 1.0, 1.0, None) for t in times],
+            source="mt5")
+        return _series(inserted=len(times))
+
+    with patch("agentic_fx.backtest.cli.ensure_initialized"), \
+         patch("agentic_fx.backtest.cli.import_mt5", side_effect=fake_import):
+        rc = main(["history", "import", "--source", "mt5", "--fill-spread", "--interval", "5m",
+                   "--symbol", "USDJPY", "--from", "2026-07-03", "--to", "2026-07-07"])
+    assert rc == 0
+    ranges = [line for line in capsys.readouterr().out.splitlines() if line.startswith("空の区間")]
+    assert ranges == [
+        f"空の区間 [{times[0].isoformat()}, {(reopen + 2 * width).isoformat()})",
+        f"空の区間 [{hole.isoformat()}, {(hole + width).isoformat()})"]

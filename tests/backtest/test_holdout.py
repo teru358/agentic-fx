@@ -367,7 +367,9 @@ def test_save_harness_run_full_argument_wiring(tmp_path, monkeypatch):
     assert row["core_commit"] == "testcommit"
     assert row["initial_balance"] == SETTINGS.backtest.initial_balance
     assert row["created_at"] == now.isoformat()
-    assert json.loads(row["metrics_json"]) == out
+    saved = json.loads(row["metrics_json"])
+    assert saved == {**out, "spread_fallback_first_at": None, "spread_fallback_last_at": None}
+    assert "spread_fallback_first_at" not in out and "spread_fallback_last_at" not in out
 
 
 def test_run_in_sample_record_fn_sink_does_not_write_backtest_runs(

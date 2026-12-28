@@ -22,7 +22,7 @@ class World:
         init_db(self.conn)
         self.bars, self.asked = [], []
         self.reader = ProtectionReader(
-            conn=self.conn, bars_from_fn=self.bars_from, spread_fn=lambda _p: 0.0, width=M,
+            conn=self.conn, bars_from_fn=self.bars_from, offsets_fn=lambda _bar: (0.0, 0.0), width=M,
             rollover_fn=lambda at, _now: market_hours.next_rollover(at))
 
     def bars_from(self, pair, start, now, limit):
@@ -166,7 +166,7 @@ def test_held_checks_late_bars_before_reading_after_the_watermark(w):
                              filled_effective_at=D - 5 * M)
     late = Bar("USDJPY", "1m", D - 3 * M, 100, 100, 98, 99, 1)
     reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
-                              spread_fn=lambda _p: 0.0, width=M,
+                              offsets_fn=lambda _bar: (0.0, 0.0), width=M,
                               rollover_fn=lambda at, _now: market_hours.next_rollover(at),
                               late_fn=lambda pair: [late])
     look = reader.held(row, D)
@@ -183,7 +183,7 @@ def test_late_fn_none_keeps_the_existing_watermark_read(w):
     w.add(D - M, 100, low=98)
     old = w.reader.held(row, D)
     reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
-                              spread_fn=lambda _p: 0.0, width=M,
+                              offsets_fn=lambda _bar: (0.0, 0.0), width=M,
                               rollover_fn=lambda at, _now: market_hours.next_rollover(at),
                               late_fn=None)
     assert reader.held(row, D) == old
@@ -225,3 +225,21 @@ def test_late_differences_uses_persisted_limit_fill_and_expiry(w):
     order_protection.advance(w.conn, row["id"], now=D, filled_effective_at=D - 4 * M,
                              fill_bar_time=D - 5 * M)
     assert w.reader.late_differences(orders.get(w.conn, row["id"]), D) == []
+
+
+def test_reader_uses_spread_of_late_bar_even_when_current_bar_is_narrow(w):
+    row = w.order(at=D - 5 * M, horizon='swing', sl=99)
+    row['direction'] = 'short'
+    row['stop_loss'] = 100.6
+    row['take_profit'] = None
+    order_protection.advance(w.conn, row['id'], now=D, applied_through=D - 2 * M,
+                             filled_effective_at=D - 5 * M)
+    late = Bar('USDJPY', '1m', D - 3 * M, 100, 100.5, 99.5, 100, 1, spread=.2)
+    reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
+                              offsets_fn=lambda b: (0, b.spread), width=M,
+                              rollover_fn=lambda at, now: market_hours.next_rollover(at),
+                              late_fn=lambda pair: [late])
+    look = reader.held(row, D)
+    assert look.plan.action == Close('sl', 100.6, late.ts, 'bar')
+    assert look.progress == {}
+    assert w.asked == []

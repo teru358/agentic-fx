@@ -60,7 +60,7 @@ assert set(PLUGIN_TIMEFRAMES) <= set(RESAMPLE_TIMEFRAMES)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
-_COLUMNS = ("open", "high", "low", "close", "volume")
+_COLUMNS = ("open", "high", "low", "close", "volume", "spread")
 
 
 def _require_aware_utc(dt: datetime, label: str) -> datetime:
@@ -100,6 +100,16 @@ def ceil_to_bucket(ts: datetime, timeframe: str) -> datetime:
     return floor + timedelta(minutes=TF_MINUTES[timeframe])
 
 
+def _rows_to_frame(rows: list) -> pd.DataFrame:
+    df = pd.DataFrame(
+        {c: [r[c] for r in rows] for c in _COLUMNS},
+        index=pd.DatetimeIndex(pd.to_datetime(
+            [r["bar_time"] for r in rows], utc=True)), columns=list(_COLUMNS))
+    # 全行が NULL の列は object 型になるので、NaN の float に揃える
+    df["spread"] = df["spread"].astype("float64")
+    return df
+
+
 def load_resampled_frame(conn: sqlite3.Connection, symbol: str,
                          timeframe: str, *, source: str,
                          base_interval: str,
@@ -136,7 +146,7 @@ def load_resampled_frame(conn: sqlite3.Connection, symbol: str,
       ``_aggregate_bucket``・§6「バー欠損を市場クローズとみなさない」と
       同一規則 (codex R1 I7)。
     - DataFrame は ``bars_to_df`` と同一契約 (index=UTC DatetimeIndex,
-      columns=OHLCV, 昇順)。1 年分の 1m (~50 万行) を Bar オブジェクト経由
+      columns=OHLCV + spread, 昇順)。1 年分の 1m (~50 万行) を Bar オブジェクト経由
       で作るのは無駄なので SQL 行から直接構築する。
     """
     _validate_timeframe(timeframe)
@@ -167,7 +177,7 @@ def load_resampled_frame(conn: sqlite3.Connection, symbol: str,
                                        timeframe)
         lower = window_lower if lower is None else max(lower, window_lower)
 
-    q = (f"SELECT bar_time, open, high, low, close, volume FROM {_table(source)} "
+    q = (f"SELECT bar_time, open, high, low, close, volume, spread FROM {_table(source)} "
          "WHERE symbol=? AND interval=? AND source=?")
     args: list = [symbol, base_interval, source]
     if lower is not None:
@@ -183,15 +193,7 @@ def load_resampled_frame(conn: sqlite3.Connection, symbol: str,
             {c: pd.Series(dtype="float64") for c in _COLUMNS},
             index=pd.DatetimeIndex([], tz="UTC"))
 
-    df = pd.DataFrame(
-        {"open": [r["open"] for r in rows],
-         "high": [r["high"] for r in rows],
-         "low": [r["low"] for r in rows],
-         "close": [r["close"] for r in rows],
-         "volume": [r["volume"] for r in rows]},
-        index=pd.DatetimeIndex(
-            pd.to_datetime([r["bar_time"] for r in rows], utc=True)),
-        columns=list(_COLUMNS))
+    df = _rows_to_frame(rows)
 
     if timeframe != base_interval:
         df = resample(df, pandas_rule(timeframe))
@@ -228,19 +230,16 @@ def load_closed_frame(conn: sqlite3.Connection, symbol: str, timeframe: str,
     base_width = timedelta(minutes=TF_MINUTES[base_interval])
     table = _table(source)
     rows = conn.execute(
-        f"SELECT bar_time, open, high, low, close, volume FROM {table} "
+        f"SELECT bar_time, open, high, low, close, volume, spread FROM {table} "
         "WHERE symbol=? AND interval=? AND source=? ORDER BY bar_time",
         (symbol, base_interval, source)).fetchall()
     if not rows:
         return pd.DataFrame({c: pd.Series(dtype="float64") for c in _COLUMNS},
                             index=pd.DatetimeIndex([], tz="UTC"))
-    df = pd.DataFrame(
-        {c: [r[c] for r in rows] for c in _COLUMNS},
-        index=pd.DatetimeIndex(pd.to_datetime(
-            [r["bar_time"] for r in rows], utc=True)), columns=list(_COLUMNS))
+    df = _rows_to_frame(rows)
     df = df[df.index + base_width + grace <= cutoff_utc]
     if timeframe != base_interval:
         df = resample(df, pandas_rule(timeframe))
         width = timedelta(minutes=TF_MINUTES[timeframe])
-        df = df[df.index + width <= cutoff_utc]
+        df = df[df.index + width + grace <= cutoff_utc]
     return df.tail(required_bars)

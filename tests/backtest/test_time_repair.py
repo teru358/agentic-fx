@@ -84,9 +84,9 @@ def test_cache_groups_before_window_and_other_sources_are_ignored(tmp_path):
     conn = connect(tmp_path / "cache.db")
     init_db(conn)
     for interval in ("1m", "15m", "1h"):
-        conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+        conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                      ("USDJPY", interval, "2026-12-31T12:00:00+00:00", 1, 1, 1, 1, 1, "mt5-live"))
-    conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                  ("USDJPY", "1m", "2026-10-03T02:00:00+00:00", 1, 1, 1, 1, 1, "yfinance"))
     conn.commit()
     assert [item["status"] for item in time_repair._cache_status(conn)] == ["absent_before_cache_window"] * 6
@@ -95,7 +95,7 @@ def test_cache_groups_before_window_and_other_sources_are_ignored(tmp_path):
 def test_partial_cache_group_is_rejected(tmp_path):
     conn = connect(tmp_path / "cache.db")
     init_db(conn)
-    conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                  ("USDJPY", "1m", "2026-10-02T21:00:00+00:00", 1, 1, 1, 1, 1, "mt5-live"))
     conn.commit()
     with pytest.raises(time_repair.RepairError) as error:
@@ -107,7 +107,7 @@ def test_complete_cache_group_with_changed_value_is_rejected(tmp_path, monkeypat
     conn = connect(tmp_path / "cache.db")
     init_db(conn)
     values = ("USDJPY", "1m", "2026-10-02T21:00:00+00:00", 1., 1., 1., 1., 1., "mt5-live")
-    conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)", values)
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)", values)
     conn.commit()
     row = conn.execute("SELECT * FROM ohlcv_cache").fetchone()
     item = time_repair.CacheSet("C1-1m", "1m", row["bar_time"], row["bar_time"], 1,
@@ -124,7 +124,7 @@ def test_complete_cache_group_with_changed_value_is_rejected(tmp_path, monkeypat
 def test_cache_absence_inside_retained_window_is_rejected(tmp_path):
     conn = connect(tmp_path / "cache.db")
     init_db(conn)
-    conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                  ("USDJPY", "1m", "2026-10-02T12:00:00+00:00", 1, 1, 1, 1, 1, "mt5-live"))
     conn.commit()
     with pytest.raises(time_repair.RepairError) as error:
@@ -135,7 +135,7 @@ def test_cache_absence_inside_retained_window_is_rejected(tmp_path):
 def test_closed_cache_row_outside_pinned_sets_is_rejected(tmp_path, monkeypatch):
     conn = connect(tmp_path / "cache.db")
     init_db(conn)
-    conn.executemany("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)", [
+    conn.executemany("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)", [
         ("USDJPY", "1m", "2026-10-04T22:00:00+00:00", 1, 1, 1, 1, 1, "mt5-live"),
         ("USDJPY", "1m", "2026-10-03T12:00:00+00:00", 1, 1, 1, 1, 1, "mt5-live")])
     conn.commit()
@@ -172,7 +172,7 @@ def test_closed_cache_row_for_another_symbol_is_rejected(tmp_path, monkeypatch):
     conn = connect(tmp_path / "cache-symbol.db")
     init_db(conn)
     item = time_repair.CACHE_SETS[0]
-    conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                  ("EURUSD", item.interval, item.start, 1, 2, .5, 1.5, 7, "mt5-live"))
     with pytest.raises(time_repair.RepairError):
         time_repair._cache_status(conn)
@@ -354,7 +354,7 @@ def test_six_symbol_synthetic_history_repair_checks_database_invariants(tmp_path
     for interval, stamp in (("1m", "2026-11-03T12:00:00+00:00"),
                             ("15m", "2026-11-03T12:00:00+00:00"),
                             ("1h", "2026-11-03T12:00:00+00:00")):
-        conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+        conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                      ("USDJPY", interval, stamp, 1, 2, .5, 1.5, 1, "mt5-live"))
     conn.commit()
     monkeypatch.setattr(time_repair, "_anchors", lambda _: [{"week": "synthetic", "passed": True}])
@@ -378,7 +378,7 @@ def test_six_symbol_synthetic_history_repair_checks_database_invariants(tmp_path
 
 def test_apply_leaves_non_mt5_cache_sources_untouched(tmp_path, monkeypatch):
     conn, path = _db(tmp_path, monkeypatch)
-    conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                  ("USDJPY", "1m", "2026-10-03T02:00:00+00:00", 1, 2, .5, 1.5, 7, "yfinance"))
     conn.commit()
     before = conn.execute("SELECT * FROM ohlcv_cache WHERE source='yfinance'").fetchall()

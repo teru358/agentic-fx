@@ -767,3 +767,22 @@ def test_an_approval_requested_before_a_replacement_is_refused_at_approval_time(
     assert outcome.outcome == "history_epoch_changed"
     assert conn.execute("SELECT status FROM approval_requests WHERE id=?",
                         (approval_id,)).fetchone()[0] == "pending"
+
+
+@pytest.mark.parametrize('incoming_spread,expected', [(None, 0.008), (0.003, 0.003)])
+def test_replace_preserves_missing_spread_or_uses_observed(tmp_path, incoming_spread, expected):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn, incoming=NEW[:5] + (incoming_spread,))
+    conn.execute('UPDATE ohlcv_history SET spread=0.008')
+    conn.commit()
+    _resolve(conn, path, cid, 'replace-with-incoming')
+    assert _bar(conn)[-1] == expected
+
+
+def test_replace_uses_latest_reobserved_spread(tmp_path):
+    conn, path = _db(tmp_path)
+    cid = _conflict(conn)
+    _conflict(conn, incoming=NEW[:5] + (0.02,))
+    assert conn.execute('SELECT count(*) FROM history_conflicts').fetchone()[0] == 1
+    _resolve(conn, path, cid, 'replace-with-incoming')
+    assert _bar(conn)[-1] == 0.02

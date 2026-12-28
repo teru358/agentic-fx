@@ -70,10 +70,10 @@ def add_late_bars(conn: sqlite3.Connection, bars: Iterable[Bar], source: str, *,
                   detected_at: datetime) -> int:
     """未検査の後着足を足す。同じ key/source/足時刻の行は最初の検出を残す。"""
     rows = [(b.symbol, b.interval, source, _iso(b.ts), b.open, b.high, b.low, b.close,
-             b.volume, _iso(detected_at)) for b in bars]
+             b.volume, _iso(detected_at), b.spread) for b in bars]
     conn.executemany(
         "INSERT INTO datafeed_late_bars (pair, interval, source, bar_time, open, high, "
-        "low, close, volume, detected_at) VALUES (?,?,?,?,?,?,?,?,?,?) "
+        "low, close, volume, detected_at, spread) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(pair, interval, source, bar_time) DO NOTHING", rows)
     return len(rows)
 
@@ -84,7 +84,7 @@ def list_late_bars(conn: sqlite3.Connection, source: str) -> list[tuple[Bar, dat
         "SELECT * FROM datafeed_late_bars WHERE source=? "
         "ORDER BY bar_time, pair, interval", (source,)).fetchall()
     return [(Bar(r["pair"], r["interval"], datetime.fromisoformat(r["bar_time"]),
-                 r["open"], r["high"], r["low"], r["close"], r["volume"]),
+                 r["open"], r["high"], r["low"], r["close"], r["volume"], r["spread"]),
              datetime.fromisoformat(r["detected_at"])) for r in rows]
 
 

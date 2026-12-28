@@ -6,62 +6,59 @@ from datetime import datetime, timedelta, timezone
 import math
 from typing import Sequence
 
-from agentic_fx.core.contracts import Bar
+from agentic_fx.core.contracts import BID_ASK_SOURCES, Bar
 from agentic_fx.core import market_hours
 from agentic_fx.store import ohlcv_slices, signal_shadow
 
 
-def check_limit_fill(order: dict, bar: Bar, spread: float = 0.0) -> float | None:
+PriceOffsets = tuple[float, float]
+
+
+def price_offsets(source: str, spread: float) -> PriceOffsets:
+    """源の価格から bid・ask への差。未知の源は中間値とみなす。"""
+    return (0.0, spread) if source in BID_ASK_SOURCES else (-spread / 2, spread / 2)
+
+
+def check_limit_fill(order: dict, bar: Bar, offsets: PriceOffsets = (0.0, 0.0)) -> float | None:
     price = order["requested_price"]
-    half = spread / 2
+    bid, ask = offsets
     if order["direction"] == "long":
-        # long のエントリーは ask 側 (bar + half) で判定 — mid/bid 系列に対して保守側
-        if bar.open + half <= price:      # ギャップ: 有利な open で約定
-            return bar.open + half
-        if bar.low + half <= price:
+        if bar.open + ask <= price:
+            return bar.open + ask
+        if bar.low + ask <= price:
             return price
     else:
-        # short のエントリーは bid 側 (bar - half) で判定
-        if bar.open - half >= price:
-            return bar.open - half
-        if bar.high - half >= price:
+        if bar.open + bid >= price:
+            return bar.open + bid
+        if bar.high + bid >= price:
             return price
     return None
 
 
-def exit_hits(order: dict, bar: Bar, spread: float) -> tuple[bool, bool]:
+def exit_hits(order: dict, bar: Bar, offsets: PriceOffsets) -> tuple[bool, bool]:
     """この足が SL / TP の価格に届いたか (sl, tp)。決済価格は計算しない。"""
     sl, tp = order["stop_loss"], order["take_profit"]
-    half = spread / 2
+    bid, ask = offsets
     if order["direction"] == "long":
-        sl_hit = bar.low - half <= sl or bar.open - half <= sl
-        tp_hit = tp is not None and bar.high - half >= tp
+        sl_hit = bar.low + bid <= sl or bar.open + bid <= sl
+        tp_hit = tp is not None and bar.high + bid >= tp
     else:
-        sl_hit = bar.high + half >= sl or bar.open + half >= sl
-        tp_hit = tp is not None and bar.low + half <= tp
+        sl_hit = bar.high + ask >= sl or bar.open + ask >= sl
+        tp_hit = tp is not None and bar.low + ask <= tp
     return sl_hit, tp_hit
 
 
-def check_exit(order: dict, bar: Bar, spread: float, *,
+def check_exit(order: dict, bar: Bar, offsets: PriceOffsets, *,
                entry_same_bar: bool = False) -> tuple[str, float] | None:
     sl, tp = order["stop_loss"], order["take_profit"]
     long = order["direction"] == "long"
-    half = spread / 2
-    sl_hit, tp_hit = exit_hits(order, bar, spread)
-
+    bid, ask = offsets
+    sl_hit, tp_hit = exit_hits(order, bar, offsets)
     if sl_hit:
-        # ギャップ: open が SL を超えていれば open 基準で滑る
-        if long:
-            base = min(bar.open, sl)
-            return ("sl", base - half)
-        base = max(bar.open, sl)
-        return ("sl", base + half)
-    if tp_hit:
-        if entry_same_bar:
-            # 同一バー内でのエントリー成立と TP 到達の順序は判定不能
-            # (SL 未到達のためタイブレークにも該当しない) → この足では確定させない
-            return None
-        return ("tp", tp - half if long else tp + half)
+        # 始値が SL を越えたときだけ決済側の始値で滑る。
+        return ("sl", min(bar.open + bid, sl) if long else max(bar.open + ask, sl))
+    if tp_hit and not entry_same_bar:
+        return ("tp", tp)
     return None
 
 
@@ -174,7 +171,7 @@ def select_limit_entry(rows: Sequence, *, t0: datetime, requested_price: float,
             raise ValueError(f"missing open minute {at.isoformat()}")
         if _is_marker(row):
             return LimitEntrySelection(None, None, expiry, True)
-        price = check_limit_fill(order, _as_bar(row), spread)
+        price = check_limit_fill(order, _as_bar(row), price_offsets(getattr(row, "source", ""), spread))
         if price is not None:
             deadline = day_close_deadline(at)
             bar_end = at + timedelta(minutes=1)
@@ -208,7 +205,8 @@ def _insufficient(direction: str, pip_size: float, range_end: datetime, *,
 def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
                    requested_price: float | None, stop_loss: float,
                    take_profit: float | None, spread: float, t0: datetime,
-                   pip_size: float) -> ShadowResolution:
+                   pip_size: float, stored_entry: tuple[float, datetime] | None = None
+                   ) -> ShadowResolution:
     """前段 (`select_limit_entry`) は [t0,t0+4h)、解決は [t0,区間終端) の正規化結果を渡す。
 
     limit の区間終端が t0+4h より前 (約定後の day close が早い) なら、解決の入力は
@@ -226,8 +224,12 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
         raise ValueError("limit entry requires requested_price")
     unrecoverable = bool(getattr(rows, "unrecoverable", False))
     if unrecoverable:
-        end = day_close_deadline(t0) if kind == "market" else t0 + timedelta(hours=4)
-        return _insufficient(direction, pip_size, end)
+        end = (max(day_close_deadline(stored_entry[1]), stored_entry[1] + timedelta(minutes=1))
+               if stored_entry is not None else
+               day_close_deadline(t0) if kind == "market" else t0 + timedelta(hours=4))
+        return _insufficient(direction, pip_size, end,
+                             entry_price=None if stored_entry is None else stored_entry[0],
+                             entry_at=None if stored_entry is None else stored_entry[1])
     raw_rows = rows.rows if hasattr(rows, "rows") else rows
     ordered = sorted(raw_rows, key=lambda row: _utc(
         row.ts if isinstance(row, Bar) else row.bar_time))
@@ -236,7 +238,18 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
 
     entry_row = None
     entry_price = None
-    if kind == "market":
+    if stored_entry is not None:
+        entry_price, stored_at = stored_entry
+        stored_at = _utc(stored_at)
+        deadline = max(day_close_deadline(stored_at), stored_at + timedelta(minutes=1))
+        ordered = sorted(_range_rows(rows, t0, deadline), key=times)
+        marker_times = {times(row) for row in ordered if _is_marker(row)}
+        entry_row = next((row for row in ordered if times(row) == stored_at), None)
+        if entry_row is None:
+            # 何度やり直しても同じ結果になるので、ここで確定する
+            return _insufficient(direction, pip_size, deadline,
+                                 entry_price=entry_price, entry_at=stored_at)
+    elif kind == "market":
         deadline = day_close_deadline(t0)
         ordered = sorted(_range_rows(rows, t0, deadline), key=times)
         marker_times = {times(row) for row in ordered if _is_marker(row)}
@@ -247,9 +260,9 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
             if at in marker_times:
                 return _insufficient(direction, pip_size, deadline)
             entry_row = row
-            half = spread / 2
+            bid, ask = price_offsets(getattr(row, "source", ""), spread)
             bar = _as_bar(row)
-            entry_price = bar.open + half if direction == "long" else bar.open - half
+            entry_price = bar.open + (ask if direction == "long" else bid)
             break
         if entry_row is None:
             return _result(signal_shadow.RESULT_NO_FILL, direction=direction,
@@ -283,7 +296,7 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
         if at in marker_times:
             return _insufficient(direction, pip_size, deadline,
                                  entry_price=entry_price, entry_at=entry_at)
-        hit = check_exit(order, _as_bar(row), spread,
+        hit = check_exit(order, _as_bar(row), price_offsets(getattr(row, "source", ""), spread),
                          entry_same_bar=(index == 0 and kind == "limit"))
         if hit is not None:
             code, price = hit
@@ -293,8 +306,8 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
                            range_end=deadline, pip_size=pip_size)
     last = eligible[-1]
     close = _as_bar(last).close
-    half = spread / 2
-    close_price = close - half if direction == "long" else close + half
+    bid, ask = price_offsets(getattr(last, "source", ""), spread)
+    close_price = close + (bid if direction == "long" else ask)
     return _result(signal_shadow.RESULT_DAY_CLOSE, direction=direction,
                    entry_price=entry_price, entry_at=entry_at,
                    exit_price=close_price,

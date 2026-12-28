@@ -174,7 +174,9 @@ def test_canonical_values_normalizes_numbers():
     assert a == b
     assert hc.canonical_values((-0.0, 1.0, -1.0, 0.0, 0.0, None))[0].startswith('{"open":0.0,')
     assert hc.canonical_values((1, 1, 1, 1, 1, None))[0].endswith('"spread":null}')
-    assert hc.canonical_values((1, 1, 1, 1, 1, None))[1] != hc.canonical_values((1, 1, 1, 1, 1, 0.0))[1]
+    empty, wide = (hc.canonical_values((1, 1, 1, 1, 1, value)) for value in (None, 0.02))
+    assert empty[1] == wide[1] and wide[0].endswith('"spread":0.02}')
+    assert empty[1] != hc.canonical_values((1, 1, 1, 1, 2, None))[1]
     with pytest.raises(ValueError):
         hc.canonical_values((float("nan"), 1, 1, 1, 1, None))
     with pytest.raises(ValueError):
@@ -794,3 +796,32 @@ def test_conflict_canaries_do_not_reach_agent_tool_responses(tmp_path):
     blob = json.dumps(responses, ensure_ascii=False, default=str)
     for canary in canaries:
         assert canary not in blob
+
+
+def test_spread_does_not_change_identity_but_latest_observation_is_saved(tmp_path):
+    import json
+    conn = _conn(tmp_path)
+    existing = _row(0, spread=None)
+    incoming = _row(0, close=148.15, spread=0.01)
+    _seed(conn, [existing])
+    _record_known(conn, [incoming])
+    conn.execute("UPDATE ohlcv_history SET spread=0.004")
+    conn.commit()
+    incoming2 = _row(0, close=148.15, spread=0.02)
+    cls = _cls(conn, [incoming2, _row(1, spread=0.03)])
+    assert cls.entries[0].known
+    assert not cls.circuit_open
+    _apply(conn, cls)
+    record = _records(conn)[0]
+    assert json.loads(record["incoming_json"])["spread"] == 0.02
+    assert conn.execute("SELECT spread FROM ohlcv_history ORDER BY bar_time").fetchall()[1][0] == 0.03
+    assert hc.canonical_values(existing[3:])[1] == hc.canonical_values(_row(0, spread=0.04)[3:])[1]
+
+def test_overlapping_null_spreads_do_not_block_new_rows(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn, [_row(i, spread=None) for i in range(30)])
+    cls = _cls(conn, [_row(i, spread=0.01) for i in range(31)])
+    assert not cls.circuit_open
+    out = _apply(conn, cls, origin="sync")
+    assert (out.inserted, out.unchanged) == (1, 30)
+    assert conn.execute("SELECT count(*) FROM ohlcv_history WHERE spread IS NULL").fetchone()[0] == 30

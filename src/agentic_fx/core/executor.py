@@ -23,7 +23,7 @@ from agentic_fx.core.paper_broker import PaperBroker, compute_pnl
 from agentic_fx.core.protection_reader import ProtectionReader
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, validate_policy
 from agentic_fx.core.risk_gate import GateContext, evaluate
-from agentic_fx.core.sizing import spread_text
+from agentic_fx.core.sizing import exit_price, spread_text
 from agentic_fx.datafeed.health import DataUnhealthy, validate_quote
 from agentic_fx.store import intents as intents_store
 from agentic_fx.store import missions as missions_store
@@ -1170,7 +1170,8 @@ class Executor:
                                       reject_reason=None,
                                       reject_category=None)
         quote = self.quote_fn(row["pair"])
-        price = quote.bid if row["direction"] == "long" else quote.ask
+        price = exit_price(quote, row["direction"], self.settings.risk.pair_rules.get(row["pair"]),
+                           self.spec_fn(row["pair"]))
         final = self.close_order(row, price, reason="llm_close")
         result = "closed" if final == S.CLOSED else "unknown"
         return {"result": result, "order_id": row["id"], "reasons": []}
@@ -1229,9 +1230,9 @@ class Executor:
         check = self._make_deadline_checker(budget)
         pair = row["pair"]
         quote = self.quote_fn(pair)
-        price = quote.bid if row["direction"] == "long" else quote.ask
         check(f"spec:{pair}")
         spec = self.spec_fn(pair)
+        price = exit_price(quote, row["direction"], self.settings.risk.pair_rules.get(pair), spec)
         check(f"rate:{spec.quote_currency}")
         rate, degraded, degraded_reason = self.resolve_close_rate(
             spec.quote_currency, now, deadline_check=check)
