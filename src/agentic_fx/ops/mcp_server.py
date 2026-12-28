@@ -1137,7 +1137,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 schema(hours={"type": "integer", "minimum": 1, "maximum": 168}), guarded(health)),
         ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP、保護の進み具合、元の戦略",
                 schema(pair={"type": "string", "maxLength": 16}), guarded(positions)),
-        ToolDef("afx_strategies", "配備中の戦略ごとの前方成績・週次評価・直近の再評価",
+        ToolDef("afx_strategies", "配備中の戦略ごとの前方成績・週次評価・直近の再評価と、"
+                "通貨ごとの最後に判定した時刻・判定できない理由 (live_evaluation)",
                 schema(name={"type": "string", "maxLength": 64}), guarded(strategies)),
         ToolDef("afx_approvals",
                 "引数なしは承認待ちの一覧、id を指定すると 1 件の材料 (読むだけ。決定はできない)",

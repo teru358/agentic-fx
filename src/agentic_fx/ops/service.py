@@ -848,7 +848,9 @@ class OpsService:
                  improve_reports_dir: Path | None = None,
                  datafeed_notices: bool = False,
                  paper_dd_health=None,
-                 app_state_health=None) -> None:
+                 app_state_health=None, strategy_evaluation=None) -> None:
+        # 配備中の戦略を producer がどう扱っているか (daemon の起動だけが渡す)
+        self._strategy_evaluation = strategy_evaluation
         # 設定の反映の進行役と、健康状態・設定の欄を作る部品 (daemon の起動だけが付ける)
         self._settings_apply = None
         self._settings_view = None
@@ -1377,7 +1379,8 @@ class OpsService:
         deadline = self._deadline(deadline)
         now = self._wall_clock()
         build = functools.partial(supervise_view.strategies,
-                                  plugins_root=self._plugins_root, now=now, name=name)
+                                  plugins_root=self._plugins_root, now=now, name=name,
+                                  evaluation=self._strategy_evaluation)
         with self._supervise_slot():
             return {"fetched_at": now.isoformat(),
                     **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
