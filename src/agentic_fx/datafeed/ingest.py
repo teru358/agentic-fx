@@ -240,6 +240,7 @@ class Ingest:
         grace = timedelta(seconds=self.settings.datafeed.closed_bar_grace_sec)
         deferred = []
         full_try_used = False
+        asked = False                        # この tick で先に別の要求をしたか
         deferred_others: list[tuple[str, str]] = []
         attempted: set[tuple[str, str]] = set()
         succeeded: set[tuple[str, str]] = set()
@@ -313,11 +314,14 @@ class Ingest:
                      else watermark - lookback)
             if full_try:
                 full_try_used = True
+                self._full_try_at[key] = now + FULL_TRY_AFTER
                 remaining = budget
             else:
                 end = others_end if other else started + budget
                 remaining = max(0.01, end - self.monotonic())
             timeout = min(remaining, max(0.01, budget / 2)) if soft else remaining
+            # 最初の要求でも時計はわずかに進むので、時間の比較だけでは満額と見分けられない
+            shortened, asked = asked and remaining < budget, True
             if soft:
                 self._attempt_serial += 1
                 self._soft_last_attempt[key] = self._attempt_serial
@@ -404,13 +408,13 @@ class Ingest:
                 else:
                     self.next_probe_at[key] = now
                     failed_errors[key] = text
-                    cut = (one and remaining < budget * 0.99
+                    cut = (one and shortened
                            and isinstance(exc, (TimeoutError, httpx.TimeoutException)))
                     if cut and key not in self._failing:
                         self._waiting_ones.setdefault(key, now)
                     elif self._priority(key) < 2:
                         # その他の足は最後に取るので、失敗しても通貨の 1 分足を後に回す理由にならない
-                        if one and (full_try or key not in self._failing):
+                        if one and key not in self._failing:
                             self._full_try_at[key] = now + FULL_TRY_AFTER
                         self._waiting_ones.pop(key, None)
                         self._failing.add(key)

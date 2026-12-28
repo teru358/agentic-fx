@@ -225,6 +225,41 @@ def test_a_bar_whose_time_is_not_verified_yet_keeps_its_place(tmp_path):
     assert run.asked()[0] == ("EURUSD", "1m")       # AUDUSD は後から待ち始めた
 
 
+def test_a_failing_pair_whose_time_is_not_verified_does_not_keep_the_whole_budget(tmp_path):
+    run = _Run(tmp_path, _PAIRS)
+    run.cost((_DEAD, _DEAD, 2.0))
+    run.counts(range(4))
+    run.source.error[("AUDUSD", "1m")] = sources.BridgeTimeUnverified("not yet")
+    whole = []
+    for i in range(4, 24):
+        run.tick(i)
+        whole += [pair for (pair, _), timeout in run.source.calls
+                  if timeout == 10.0 and pair != "USDJPY"]
+    assert whole.count("EURUSD") >= 3 and whole.count("AUDUSD") <= 4
+
+
+@pytest.mark.parametrize("costs", _orders(0.05, 9.98))
+def test_a_pair_cut_off_just_short_of_its_time_is_taken_first_next_time(tmp_path, costs):
+    run = _Run(tmp_path, _PAIRS[:2])
+    run.cost(costs)
+    for count, longest in run.counts(range(60)).values():
+        assert count >= 30 and longest <= 2
+
+
+@pytest.mark.parametrize("costs", _orders(_DEAD, 2.0))
+def test_a_dead_pair_is_put_last_although_reading_the_clock_takes_time(tmp_path, costs):
+    run = _Run(tmp_path, _PAIRS[:2])
+    run.cost(costs)
+
+    def clock():
+        run.source.elapsed += 0.0001
+        return run.source.elapsed
+
+    run.ingest.monotonic = clock
+    count, longest = run.counts(range(60))[_PAIRS[costs.index(2.0)]]
+    assert count >= 57 and longest <= 4
+
+
 def test_new_orders_stay_stopped_while_slow_and_resume_by_themselves(tmp_path):
     run = _Run(tmp_path, _PAIRS[:2])
     outage = OutageStateMachine(
