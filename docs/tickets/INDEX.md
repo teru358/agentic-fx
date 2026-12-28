@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 66 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (2)
 
 ### 機能 (1)
 
@@ -11,20 +11,20 @@
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 
-### 保守 (2)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
-| [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
-
-## 実装待ち (1)
-
 ### 保守 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
+
+## 実装待ち (2)
+
+### 保守 (2)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
+| [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
 ## 裁定待ち (1)
 
@@ -93,6 +93,7 @@
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
 | [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 中 | 2026-12-05 | 改善材料と探索の開放 |
 | [rd-b6-v2-identity-weekly-judgment](open/rd-b6-v2-identity-weekly-judgment.md) | 中 | 2026-12-05 | V2 identity と週次判定 |
@@ -106,7 +107,6 @@
 | [history-audit-work-root-guarded-misreported](open/history-audit-work-root-guarded-misreported.md) | 低 | 2026-11-15 | 凍結: 非配備版の監査で work_root を隔離の保護領域に置くと理由が worker_failed になる |
 | [code-reuse-and-symbol-search](open/code-reuse-and-symbol-search.md) | 低 | 2026-11-17 | 凍結: コードの重複防止と source 検索の軽量化の方式を決める |
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 通知と現在状態の表示 |
-| [rd-b7-auto-disable](open/rd-b7-auto-disable.md) | 低 | 2026-12-05 | 不合格版の自動 disable |
 | [rd-x-decision-watermark](open/rd-x-decision-watermark.md) | 低 | 2026-12-05 | 凍結: 判断水位駆動の signal producer |
 | [rd-x-maintenance-refactor](open/rd-x-maintenance-refactor.md) | 低 | 2026-12-05 | 凍結: 保守リファクタ (重複実装・ハードコードの整理) |
 | [codex-model-list-reaches-github](open/codex-model-list-reaches-github.md) | 低 | 2026-12-27 | 隔離の外で起こす codex が github.com へ接続しようとする |

@@ -1,7 +1,7 @@
 # 改善の隔離の gate を、再起動なしで開き直す
 
 - 対象: `rd-b12-auto-recovery-of-routine-failures` の C14 (正本 §8.3)
-- 状態: 案 (作るか凍結するかの裁定待ち)
+- 状態: 凍結 (2026-12-28 利用者の裁定)。本番で gate が 1 度でも閉じたら着手し、版 2 の閉鎖確認から始める。チケット `improve-gate-reopen-without-restart`
 
 ## 1. 今の動き
 

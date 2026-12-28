@@ -1,16 +1,16 @@
 ---
 id: rd-b7-auto-disable
 title: 不合格版の自動 disable
-status: 設計待ち
+status: 是正済
 priority: 低
 kind: 保守
 opened: 2026-12-05
-closed: null
+closed: 2026-12-28
 related: [rd-b6-v2-identity-weekly-judgment, rd-b9-data-outage-protection-replay, harness-operations]
 ---
 # [rd-b7-auto-disable] 不合格版の自動 disable
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 保守
+**状態**: 是正済 / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -36,7 +36,10 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b9-data-outage-protection-replay
 
 ## 修正内容
 
+- 2026-12-28: 2026-12-24 の裁定 (自動では止めず、停止を提案して承認を待つ。返事が無ければ週次で出し直す) のとおり、週次の停止の提案と指値の取消しを段 6-1・6-3 で実装し、2026-12-26 に配備した (2026-12-25-supervision-and-requests-design.md 3.3・3.4)。live にするときは決め直す
+
 ## 経緯
 
 - 2026-12-05: 起票。
 - 2026-12-24: 関連: [rd-b6-v2-identity-weekly-judgment, rd-b9-data-outage-protection-replay, harness-operations] — 利用者の裁定 (2026-12-24): 自動では止めず、停止を提案して承認を待つ。返事が無ければ週次で出し直す。live にするときは決め直す
+- 2026-12-28: 是正内容 — 2026-12-24 の裁定 (自動では止めず、停止を提案して承認を待つ。返事が無ければ週次で出し直す) のとおり、週次の停止の提案と指値の取消しを段 6-1・6-3 で実装し、2026-12-26 に配備した (2026-12-25-supervision-and-requests-design.md 3.3・3.4)。live にするときは決め直す
