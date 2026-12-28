@@ -26,18 +26,26 @@
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 | [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
-## 裁定待ち (2)
+## 裁定待ち (5)
 
-### 不具合 (2)
+### 不具合 (4)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [one-minute-bars-starved-when-pairs-exceed-budget](open/one-minute-bars-starved-when-pairs-exceed-budget.md) | 中 | 2026-12-28 | 1 分足の取得の合計が予算を超えると、片方の通貨が取れなくなる |
+| [price-fetch-has-no-total-time-limit](open/price-fetch-has-no-total-time-limit.md) | 低 | 2026-12-28 | 価格の取得 1 回の全体の時間に上限が無い |
+| [relock-duplicates-signal-on-same-bar](open/relock-duplicates-signal-on-same-bar.md) | 低 | 2026-12-28 | 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性 |
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (65)
+### 機能 (1)
 
-### 不具合 (28)
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [deployed-strategy-never-evaluated-notice](open/deployed-strategy-never-evaluated-notice.md) | 中 | 2026-12-28 | 配備したのに一度も判定できていない戦略を知らせる |
+
+## 設計待ち (62)
+
+### 不具合 (26)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -65,12 +73,10 @@
 | [startup-error-shows-settings-line](open/startup-error-shows-settings-line.md) | 低 | 2026-12-27 | 控えが無いとき、起動できない設定 file の行の値が journal に出る |
 | [worker-deadline-select-fd-limit](open/worker-deadline-select-fd-limit.md) | 低 | 2026-12-27 | worker への片付け期限の送信が、fd 番号 1024 以上で失敗する |
 | [bridge-keeps-running-abandoned-requests](open/bridge-keeps-running-abandoned-requests.md) | 低 | 2026-12-28 | bridge が、切断された足の取得を最後まで続けて次を待たせる |
-| [price-fetch-has-no-total-time-limit](open/price-fetch-has-no-total-time-limit.md) | 低 | 2026-12-28 | 価格の取得 1 回の全体の時間に上限が無い |
-| [relock-duplicates-signal-on-same-bar](open/relock-duplicates-signal-on-same-bar.md) | 低 | 2026-12-28 | 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性 |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (20)
+### 機能 (19)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -78,7 +84,6 @@
 | [backtest-dedup-cache](open/backtest-dedup-cache.md) | 中 | 2026-09-08 | 同一 (候補, config) の backtest 再実行で予算を消費しない (run6: 6 枠中 3 枠がビット… |
 | [trade-decision-structured-reasons](open/trade-decision-structured-reasons.md) | 中 | 2026-12-26 | 取引判断の記録に否定条件・失敗の見込み・見送りの種類を足す |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 中 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
-| [deployed-strategy-never-evaluated-notice](open/deployed-strategy-never-evaluated-notice.md) | 中 | 2026-12-28 | 配備したのに一度も判定できていない戦略を知らせる |
 | [strategy-overlap-and-buy-hold-comparison](open/strategy-overlap-and-buy-hold-comparison.md) | 中 | 2026-12-28 | 戦略の重なりと買い続けた場合との比較を承認と週次に出す |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
 | [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 凍結: 判断足と無関係な足を根拠にした OPEN を gate が弾かない |

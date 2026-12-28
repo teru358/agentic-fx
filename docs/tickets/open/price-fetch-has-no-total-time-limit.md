@@ -1,7 +1,7 @@
 ---
 id: price-fetch-has-no-total-time-limit
 title: 価格の取得 1 回の全体の時間に上限が無い
-status: 設計待ち
+status: 裁定待ち
 priority: 低
 kind: 不具合
 opened: 2026-12-28
@@ -10,7 +10,7 @@ related: [hard-reference-bars-starved-by-failing-pair, tick-quote-fetch-holds-co
 ---
 # [price-fetch-has-no-total-time-limit] 価格の取得 1 回の全体の時間に上限が無い
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 裁定待ち / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -20,8 +20,11 @@ related: [hard-reference-bars-starved-by-failing-pair, tick-quote-fetch-holds-co
 
 ## 処置案・裁定
 
+調査の結論: 受信のたびに残り時間を見るだけでは、接続・header の待ちを止められない。全体を守るには通信層に絶対の期限を通す独自の部品が要る (製品 220〜380 行、test 300〜600 行)。本番の取得元は同じ計算機の bridge で、応答は一度に返る。細切れに遅れた記録は無い。案: 見送り。本番で予算を超えた取得が記録されたら開き直す
+
 ## 修正内容
 
 ## 経緯
 
 - 2026-12-28: 起票。
+- 2026-12-28: 状態: 裁定待ち — 下調べを終え、案を書いた
