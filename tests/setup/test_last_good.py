@@ -73,6 +73,7 @@ ERRORS = {"valid": "", "missing": "afx: settings_invalid: ", "not_utf8": "afx: s
           "not_yaml": "afx: settings_invalid: ", "old": "afx: settings_schema_old: ",
           "new": "afx: settings_schema_new: ", "bad_value": "afx: settings_invalid: ",
           "bad_check": "afx: ", "warned": "afx: "}
+ERRORS.update({name: "afx: settings_invalid: " for name in RAISED})
 
 
 def set_record(root, how, file):
@@ -113,10 +114,6 @@ def test_which_settings_are_used(root, file, record, mark, caplog, capfd):
         (root / "data" / L.MARK_NAME).write_text('{"sha256": 1}')
     before = {p.name: p.read_bytes() for p in (root / "data").iterdir()}
 
-    if file in RAISED and record != "good":
-        with pytest.raises(RAISED[file]):
-            L.choose(root)
-        return
     start = L.choose(root)
 
     if record == "good" and (file != "valid" or mark == "this"):
@@ -376,3 +373,75 @@ def test_the_client_falls_back_to_the_socket_of_the_record(root):
     path(root).write_text(socket_text("file"))
     (run / "file.sock").touch()
     assert api._configured_socket() == run / "file.sock"
+
+
+@pytest.mark.parametrize("kind", ["quote", "tab", "duplicate", "raised", "type", "utf8"])
+def test_start_failure_never_exposes_settings_values(root, monkeypatch, capsys, kind):
+    import traceback
+
+    secret = "private" + "-sample-8347"
+    if kind == "quote":
+        payload = f'schema_version: 9\nkey: "{secret}\n'.encode()
+        line = 2
+    elif kind == "tab":
+        payload = f"schema_version: 9\n\tkey: {secret}\n".encode()
+        line = 2
+    elif kind == "duplicate":
+        payload = (TEXT + f"\n{secret}: 1\n{secret}: 2\n").encode()
+        line = len(TEXT.splitlines()) + 3
+    elif kind == "raised":
+        payload = f"schema_version: 9\n{secret}: 2026-13-01\n".encode()
+        line = 2
+    elif kind == "type":
+        value = TEXT.replace("consecutive_gate_reject: 10", f"consecutive_gate_reject: {secret}")
+        payload = value.encode()
+        line = next(i for i, row in enumerate(value.splitlines(), 1) if secret in row)
+    else:
+        payload = f"schema_version: 9\nkey: {secret}".encode() + b"\xff\n"
+        line = 2
+    path(root).write_bytes(payload)
+    monkeypatch.setattr(service, "ensure_initialized", lambda _root: None)
+    monkeypatch.setattr(service, "load_env_file", lambda _path: None)
+    try:
+        result = L.choose(root)
+        error = result.error
+        assert result.running is None
+        assert service.run_service(root) == 78
+        stderr = capsys.readouterr().err
+        trace = ""
+    except Exception:
+        trace = traceback.format_exc()
+        error = stderr = ""
+    assert secret not in error + stderr + trace
+    assert not trace
+    assert f"行 {line}" in error and f"行 {line}" in stderr
+
+
+def test_parser_exception_chain_is_not_propagated(root, monkeypatch):
+    from agentic_fx.setup import settings_migrate
+
+    secret = "private" + "-sample-8347"
+    path(root).write_text(TEXT)
+
+    def fail(_text):
+        try:
+            raise ValueError(secret)
+        except ValueError as cause:
+            raise RuntimeError(secret) from cause
+
+    monkeypatch.setattr(settings_migrate, "classify_schema_version", fail)
+    result = L.choose(root)
+    assert result.running is None
+    assert secret not in result.error
+
+
+@pytest.mark.parametrize(("new", "field"), [
+    ("consecutive_gate_reject: none-such", "consecutive_gate_reject"), ("", "alert")])
+def test_start_failure_names_the_item_to_fix(root, new, field):
+    old = "consecutive_gate_reject: 10"
+    assert old in TEXT
+    path(root).write_text(TEXT.replace(old, new))
+    result = L.choose(root)
+    assert result.running is None
+    assert field in result.error and "行 " in result.error
+    assert "none-such" not in result.error
