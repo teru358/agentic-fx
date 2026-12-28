@@ -1387,3 +1387,32 @@ def test_migrated_legacy_payloads_byte_match_the_live_producer(tmp_path):
     assert failed["abandon_reason"] == "normalization_failed"
     assert failed["abandoned_at"] is not None
     assert failed["contract_version"] is None
+
+
+def test_four_hour_strategy_starts_after_ingest_backfills_and_only_fresh_signal(tmp_path):
+    from agentic_fx.datafeed.ingest import Ingest
+
+    conn = _conn(tmp_path)
+    meta = _meta(kind='strategy', timeframe='4h', max_bars=3)
+    now = H + timedelta(seconds=31)
+    hourly = [Bar('USDJPY', '1h', H - timedelta(hours=i), 100, 100, 100, 100, 1)
+              for i in range(1, 13)]
+    ohlcv_store.upsert_cache_bars(conn, hourly[:4], source=SOURCE)
+    producer = SignalProducer()
+    fake = _FakeSandbox()
+    fake.queue('sig', _open_result())
+    def evaluate():
+        return producer.evaluate_due_plugins(conn, plugins=[meta], now=now, source=SOURCE,
+                                             sandbox_run=fake, settings=SETTINGS,
+                                             resolved_by_identity=_resolved_by_identity(meta))
+    assert evaluate() == 0
+    assert not fake.calls
+    def fetch(pair, interval, start, end, *, timeout):
+        return [bar for bar in hourly if start <= bar.ts] if interval == '1h' else []
+    ingest = Ingest(SETTINGS, [meta], fetch=fetch, monotonic=lambda: 0)
+    ingest.prepare(now, conn)
+    ingest.commit(conn)
+    assert evaluate() == 1
+    rows = conn.execute('SELECT bar_ts FROM signals').fetchall()
+    assert len(rows) == 1
+    assert datetime.fromisoformat(rows[0]['bar_ts']) >= now - timedelta(hours=4 * SETTINGS.plugin.signal_freshness_bars)

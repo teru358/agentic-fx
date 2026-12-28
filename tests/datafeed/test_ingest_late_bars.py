@@ -59,11 +59,13 @@ def test_window_for_hard_1m_starts_ten_minutes_before_the_watermark(tmp_path):
     _seed(conn, [_m(0), _m(1), _m(2), _m(3)])
     _seed(conn, [_m(0, 11)], interval="1h")
     fetch, calls = _recording_fetch({})
-    Ingest(_settings(), fetch=fetch).prepare(NOW, conn)
+    ingest = Ingest(_settings(), fetch=fetch)
+    ingest.prepare(NOW, conn)
     by_interval = {interval: (start, end) for interval, start, end in calls}
     assert by_interval["1m"] == (_m(3) - timedelta(minutes=10), NOW)
-    # 他の key の下限は現行どおり水位の 1 本前
-    assert by_interval["1h"][0] == _m(0, 11) - timedelta(hours=1)
+    required = ingest.registry.required_closed_bars("USDJPY", "1h")
+    days = ingest.planner.plan(ingest.source, "1h", required).days
+    assert by_interval["1h"][0] == NOW - timedelta(days=days)
 
 
 def test_cold_start_keeps_the_planner_window_and_reports_no_late_bars(tmp_path):
