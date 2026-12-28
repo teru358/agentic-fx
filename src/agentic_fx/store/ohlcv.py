@@ -129,6 +129,7 @@ def _require_aware_utc(dt: datetime, label: str) -> datetime:
 def upsert_cache_bars(conn: sqlite3.Connection, bars: list[Bar], *,
                       source: str, commit: bool = True) -> int:
     """live キャッシュ用。形成中バーの更新があるため常に上書きする。
+    spread だけは、新しい値が無ければ前の値を残す。
 
     `source` は `LIVE_SOURCES` のいずれかでなければならない — 一括インポート
     由来の source (例: "dukascopy") をここから書くと `ohlcv_history` の
@@ -143,12 +144,13 @@ def upsert_cache_bars(conn: sqlite3.Connection, bars: list[Bar], *,
             "(一括インポート由来の source は import_history_bars を使うこと)")
     conn.executemany(
         "INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, "
-        "low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?) "
+        "low, close, volume, source, spread) VALUES (?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(symbol, interval, bar_time, source) DO UPDATE SET "
         "open=excluded.open, high=excluded.high, low=excluded.low, "
-        "close=excluded.close, volume=excluded.volume",
+        "close=excluded.close, volume=excluded.volume, "
+        "spread=COALESCE(excluded.spread, ohlcv_cache.spread)",
         [(b.symbol, b.interval, _iso_utc(b.ts), b.open, b.high, b.low,
-          b.close, b.volume, source) for b in bars])
+          b.close, b.volume, source, b.spread) for b in bars])
     if commit:
         conn.commit()
     return len(bars)
@@ -179,7 +181,8 @@ def load_cache_bars(conn: sqlite3.Connection, symbol: str, interval: str, *,
     rows = conn.execute(q, args).fetchall()
     return [Bar(r["symbol"], r["interval"],
                 datetime.fromisoformat(r["bar_time"]),
-                r["open"], r["high"], r["low"], r["close"], r["volume"])
+                r["open"], r["high"], r["low"], r["close"], r["volume"],
+                r["spread"])
             for r in rows]
 
 
@@ -196,7 +199,7 @@ def load_latest_cache_bar(conn: sqlite3.Connection, symbol: str, interval: str, 
     if r is None:
         return None
     return Bar(r["symbol"], r["interval"], datetime.fromisoformat(r["bar_time"]),
-               r["open"], r["high"], r["low"], r["close"], r["volume"])
+               r["open"], r["high"], r["low"], r["close"], r["volume"], r["spread"])
 
 
 def latest_closed_cache_bar_time(conn: sqlite3.Connection, symbol: str,
@@ -859,7 +862,8 @@ def load_history_bars(conn: sqlite3.Connection, symbol: str, interval: str,
     rows = conn.execute(q + " ORDER BY bar_time", args).fetchall()
     return [Bar(r["symbol"], r["interval"],
                 datetime.fromisoformat(r["bar_time"]),
-                r["open"], r["high"], r["low"], r["close"], r["volume"])
+                r["open"], r["high"], r["low"], r["close"], r["volume"],
+                r["spread"])
             for r in rows]
 
 

@@ -94,6 +94,8 @@ class Bar:
     low: float
     close: float
     volume: float
+    # 足の中の最小の spread (価格単位)。源が返さなければ None
+    spread: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

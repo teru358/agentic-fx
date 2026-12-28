@@ -422,12 +422,32 @@ def test_load_cache_bars_rejects_naive_since(tmp_path):
                               since=datetime(2026, 7, 22))
 
 
-def test_ohlcv_cache_table_has_no_spread_column(tmp_path):
-    """設計書 §12: ohlcv_cache は spread 列を持たない (ライブ経路は埋め
-    ないため常に NULL だった不整合そのものを消す)。"""
+def test_cache_keeps_the_bar_spread_and_an_empty_rewrite_does_not_erase_it(tmp_path):
     conn = _conn(tmp_path)
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ohlcv_cache)")}
-    assert "spread" not in cols
+    ts = datetime(2026, 7, 22, tzinfo=timezone.utc)
+
+    def write(close, spread):
+        ohlcv.upsert_cache_bars(
+            conn, [Bar("USDJPY", "1m", ts, 160.0, 161.0, 159.0, close, 1.0, spread)],
+            source="mt5-live")
+        return ohlcv.load_latest_cache_bar(conn, "USDJPY", "1m", source="mt5-live")
+
+    assert write(160.1, None).spread is None
+    assert write(160.2, 0.004).spread == 0.004
+    kept = write(160.3, None)
+    assert (kept.close, kept.spread) == (160.3, 0.004)
+    assert write(160.4, 0.003).spread == 0.003
+    assert ohlcv.load_cache_bars(conn, "USDJPY", "1m", source="mt5-live")[0].spread == 0.003
+
+
+def test_init_db_adds_the_spread_columns_to_an_existing_database(tmp_path):
+    conn = _conn(tmp_path)
+    for table in ("ohlcv_cache", "datafeed_late_bars"):
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN spread")
+    conn.commit()
+    init_db(conn)
+    for table in ("ohlcv_cache", "datafeed_late_bars"):
+        assert "spread" in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
 # ---- prune_cache ------------------------------------------------------------

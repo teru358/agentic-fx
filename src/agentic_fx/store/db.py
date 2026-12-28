@@ -349,6 +349,7 @@ CREATE TABLE IF NOT EXISTS ohlcv_cache (
   open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
   close REAL NOT NULL, volume REAL NOT NULL DEFAULT 0,
   source TEXT NOT NULL,
+  spread REAL,
   PRIMARY KEY (symbol, interval, bar_time, source)
 );
 """
@@ -928,6 +929,7 @@ CREATE TABLE IF NOT EXISTS datafeed_late_bars (
   open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
   close REAL NOT NULL, volume REAL NOT NULL DEFAULT 0,
   detected_at TEXT NOT NULL,
+  spread REAL,
   PRIMARY KEY (pair, interval, source, bar_time)
 );
 -- 接触・不明の確認待ちの参照 (注文・足時刻・種別)。価格・金額は持たない
@@ -2773,6 +2775,8 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
             _migrate_ohlcv_v2(conn)     # v1 → v2 (既存、無変更)
         _migrate_ohlcv_split(conn)      # v2 → ohlcv_cache/ohlcv_history (新設)
     _migrate_ohlcv_cache_purge_pre_closed_v1(conn)
+    _ensure_column(conn, "ohlcv_cache", "spread", "spread REAL")
+    _ensure_column(conn, "datafeed_late_bars", "spread", "spread REAL")
     _ensure_column(conn, "missions", "trigger", "trigger TEXT")
     _ensure_column(conn, "orders", "entry_quote_rate", "entry_quote_rate REAL")
     _ensure_column(conn, "history_conflicts", "bridge_verified_run_id",

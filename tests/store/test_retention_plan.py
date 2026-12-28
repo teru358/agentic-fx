@@ -13,7 +13,7 @@ def test_retention_plan_prunes_only_its_source_interval_and_not_history(tmp_path
     now = datetime(2026, 7, 10, tzinfo=timezone.utc)
     for source, interval in (("yfinance", "1m"), ("yfinance", "1h"),
                              ("twelvedata", "1m")):
-        conn.execute("INSERT INTO ohlcv_cache VALUES (?,?,?,?,?,?,?,?,?)",
+        conn.execute("INSERT INTO ohlcv_cache (symbol, interval, bar_time, open, high, low, close, volume, source) VALUES (?,?,?,?,?,?,?,?,?)",
                      ("USDJPY", interval, (now - timedelta(days=5)).isoformat(),
                       1, 2, .5, 1.5, 1, source))
     conn.execute("INSERT INTO ohlcv_history VALUES (?,?,?,?,?,?,?,?,?,?)",
