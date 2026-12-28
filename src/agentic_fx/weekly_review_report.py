@@ -69,7 +69,8 @@ def _strategy_lines(row: dict) -> list[str]:
         f"- 世代: 開始 {row['generation_started_at']} / 最初の採否 {row['first_decided_at']}",
         f"- 全採否: {econ._forward_values(series['all'])}",
         f"- accept: {econ._forward_values(series['accept'])}",
-        f"- reject: {econ._forward_values(series['reject'])}"]
+        f"- reject: {econ._forward_values(series['reject'])}",
+        *(f"- {note}" for note in econ.score_notes(series["all"], holes))]
     aband = ", ".join(f"{k}={v}" for k, v in holes.get("abandoned", {}).items()) or "なし"
     oldest = holes.get("oldest_unterminated_sec")
     lines += [

@@ -485,8 +485,9 @@ def _forward(row: dict) -> dict:
     out["series"] = {side: {key: values[key] for key in _SERIES_KEYS}
                      for side, values in row["series"].items()}
     for side, values in row["series"].items():
-        if "legacy_rule_count" in values:
-            out["series"][side]["legacy_rule_count"] = values["legacy_rule_count"]
+        for key in ("legacy_rule_count", "gap"):
+            if key in values:
+                out["series"][side][key] = values[key]
     out["holes"] = row["holes"]
     return out
 

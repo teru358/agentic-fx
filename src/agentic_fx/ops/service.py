@@ -46,6 +46,7 @@ from agentic_fx.plugin import base_identity, deploy_ops, history_reasons, switch
 from agentic_fx.store import improve_directives, supervise_requests
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import signal_decisions as _sig_dec
+from agentic_fx.store import signal_forward as _sig_forward
 from agentic_fx.store import signal_shadow as _sig_shadow
 from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnknown, insert_policy,
                                           inspect_policy_file, reconcile_policy_file,
@@ -475,6 +476,20 @@ def _econ_shadow_omitted(raw: object) -> int | None:
     return len(raw) - len(shown or [])
 
 
+def _econ_reasons(raw: object) -> dict | None:
+    """データ不足の理由の内訳。知らない語は通さず、その他にまとめる。"""
+    if type(raw) is not dict:
+        return None
+    out: dict[str, int] = {}
+    for key, value in raw.items():
+        count = _econ_int(value)
+        if count is None:
+            continue
+        word = _econ_known(key, frozenset(_sig_forward.DATA_REASON_KEYS)) or _sig_forward.REASON_OTHER
+        out[word] = out.get(word, 0) + count
+    return out
+
+
 def _econ_shadow(raw: object) -> list | None:
     if type(raw) is not list:
         return None
@@ -487,6 +502,9 @@ def _econ_shadow(raw: object) -> list | None:
         item["n"] = _econ_int(row.get("n"))
         if "legacy_rule_count" in row:
             item["legacy_rule_count"] = _econ_int(row["legacy_rule_count"])
+        reasons = _econ_reasons(row.get("insufficient_reasons"))
+        if reasons:
+            item["insufficient_reasons"] = reasons
         avg = row.get("avg_pnl_pips")
         item["avg_pnl_pips"] = avg if type(avg) in (int, float) and math.isfinite(avg) else None
         rows.append(item)

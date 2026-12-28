@@ -474,5 +474,6 @@ def test_mixed_shadow_rules_add_legacy_count_only_when_mixed(conn, make):
     assert sum(r.get('legacy_rule_count', 0) for r in shadow_status(conn)) == 1
     conn.execute('UPDATE signal_shadow SET rule_version=1')
     conn.commit()
-    assert 'legacy_rule_count' not in summary(conn)
-    assert all('legacy_rule_count' not in r for r in shadow_status(conn))
+    assert summary(conn)['legacy_rule_count'] == 2
+    assert summary(conn)['series']['all']['n'] == 0
+    assert sum(r.get('legacy_rule_count', 0) for r in shadow_status(conn)) == 2

@@ -724,7 +724,7 @@ def _forward_series(row: Mapping[str, object], key: str) -> dict:
 def _forward_win_loss(series: Mapping[str, object]) -> str:
     text = " / ".join(_count(series.get(k)) for k in ("wins", "losses", "flats"))
     if "legacy_rule_count" in series:
-        text += f" (旧規則 {_count(series['legacy_rule_count'])}件)"
+        text += f" (旧規則 {_count(series['legacy_rule_count'])}件は除く)"
     return _esc(text)
 
 
@@ -746,6 +746,25 @@ def _rate_text(part: object) -> str:
     return f"{_count(decided)} / {_count(total)} ({_ratio_percent(rate)})"
 
 
+def _forward_gap(series: Mapping[str, object]) -> str:
+    """欠けを飛ばした採点と欠けなしの件数・平均 R。欠けが無ければ空。"""
+    gap = _dict(series.get("gap"))
+    if not gap:
+        return ""
+    parts = []
+    for key, label in (("with", "欠けを飛ばした採点"), ("without", "欠けなし")):
+        group = _dict(gap.get(key))
+        level = group.get("level")
+        if level == "none":
+            avg = NONE_TEXT
+        elif level in ("reference", "normal"):
+            avg = _signed_r(group.get("avg_r")) + (" (参考)" if level == "reference" else "")
+        else:
+            avg = UNKNOWN
+        parts.append(f"{label} {_count(group.get('n'))} 件 (平均 {avg})")
+    return "、".join(parts)
+
+
 def _forward_holes(row: Mapping[str, object]) -> str:
     holes = _dict(row.get("holes"))
     parts = []
@@ -762,12 +781,18 @@ def _forward_holes(row: Mapping[str, object]) -> str:
         if type(value) is int and value == 0:
             continue
         text = f"{label} {_count(value)}"
+        if key == "data_insufficient":
+            words = render.reason_words(holes.get("data_insufficient_reasons"))
+            if words:
+                text += f" ({words})"
         if key == "unterminated" and holes.get("oldest_unterminated_sec") is not None:
             text += f" (最古 {_elapsed(holes.get('oldest_unterminated_sec'))})"
         parts.append(text)
     if "abandoned" not in holes and not parts:
         return UNKNOWN
-    return _esc(" / ".join(parts)) if parts else _esc("なし")
+    text = _esc(" / ".join(parts)) if parts else _esc("なし")
+    gap = _forward_gap(_forward_series(row, "all"))
+    return text + (f"<br>{_esc(gap)}" if gap else "")
 
 
 def _forward_concentration(row: Mapping[str, object]) -> str:
