@@ -179,6 +179,32 @@ def test_every_failing_pair_gets_its_whole_budget_however_many_there_are(tmp_pat
     assert {(pair, "1m") for pair in pairs} <= whole
 
 
+def test_decision_bars_are_fetched_too_when_many_pairs_are_failing(tmp_path):
+    pairs = tuple(f"{a}{b}" for a in ("AUD", "EUR", "GBP", "USD") for b in ("CHF", "JPY"))
+    run = _Run(tmp_path, pairs, decision="15m")
+    run.cost((*[_DEAD] * 7, 9.0))
+    run.cost([2.0] * 8, "15m")
+    run.counts(range(10))
+    taken = set()
+    for i in range(10, 60):
+        taken |= run.tick(i)[1].succeeded
+    assert {(pair, "15m") for pair in pairs} <= taken
+
+
+def test_every_failing_bar_gets_a_whole_budget_when_whole_pairs_are_dead(tmp_path):
+    pairs = tuple(f"{a}{b}" for a in ("AUD", "EUR", "GBP", "USD") for b in ("CHF", "JPY"))
+    run = _Run(tmp_path, pairs, decision="15m")
+    run.cost((*[_DEAD] * 7, 9.0))
+    run.cost((*[_DEAD] * 7, 0.0), "15m")
+    run.counts(range(20))
+    whole = set()
+    for i in range(20, 80):
+        run.tick(i)
+        # 最初の要求は、普段の枠でも予算と同じ長さになる
+        whole |= {key for key, timeout in run.source.calls[1:] if timeout == 10.0}
+    assert {(pair, interval) for pair in pairs[:7] for interval in ("1m", "15m")} <= whole
+
+
 def test_slow_decision_bars_do_not_keep_the_one_minute_bars_waiting(tmp_path):
     run = _Run(tmp_path, _PAIRS, decision="15m")
     run.cost((9.0, 9.0, 9.0))
