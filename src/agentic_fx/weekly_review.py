@@ -105,6 +105,10 @@ def judge(summary: dict, *, end: datetime) -> Judgement:
         reasons.append(REASON_DEADLINE_UNKNOWN)
     if n < MIN_SAMPLE and started is not None and end - started >= GENERATION_LIMIT:
         reasons.append(REASON_AGED_INSUFFICIENT)
+    share = summary.get("unscored_share", {})
+    u, d = share.get("unscored", 0), share.get("total", 0)
+    if d >= 5 and 5 * u >= d:
+        reasons.append("unscored_share")
     return Judgement(sign, reasons)
 
 
@@ -309,7 +313,8 @@ def _strategy_row(summary: dict, target: ForwardTarget, judgement: Judgement,
         losses=series["losses"], flats=series["flats"], r_profit=series["r_profit"],
         r_loss=series["r_loss"], series=summary["series"], holes=summary["holes"],
         decisions={**summary["decisions"], "reach": summary["reach"],
-                   "outcomes": summary["outcomes"]},
+                   "outcomes": summary["outcomes"], "sample_since": summary.get("sample_since"),
+                   "unscored_share": summary.get("unscored_share")},
         concentration=summary["concentration"],
         short_term={**summary["short_term"], "comparison": summary["comparison"]}, **base)
 

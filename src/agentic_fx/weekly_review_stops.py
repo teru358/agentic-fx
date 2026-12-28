@@ -12,7 +12,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
-from agentic_fx import weekly_review, weekly_review_report
+from agentic_fx import weekly_review, weekly_review_labels
 from agentic_fx.core import review_weeks
 from agentic_fx.loops import econ_signal_report
 from agentic_fx.ops import change_requests
@@ -56,8 +56,8 @@ def _reason_text(week: str, row: dict) -> str:
     text = (f"週次の評価 {week} で停止候補になりました。機械採点の平均 R は "
             f"{row['series']['all']['avg_r']:.2f} (採点 {row['n']} 件) で、"
             f"停止候補の線 -{weekly_review.ZERO_BAND:.2f} を下回っています。")
-    words = [weekly_review_report.REASON_WORDS[reason] for reason in row["reasons"]
-             if reason in weekly_review_report.REASON_WORDS]
+    words = [weekly_review_labels.reason_text(reason, row) for reason in row["reasons"]
+             if reason in weekly_review_labels.REASON_WORDS or reason == "unscored_share"]
     if words:
         text += f" 要確認の理由: {'、'.join(words)}。"
     series = row["series"]["all"]

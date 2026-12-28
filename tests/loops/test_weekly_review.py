@@ -319,3 +319,13 @@ def test_the_approval_time_metrics_of_the_generation_are_kept_per_pair():
         journals=(journal(5, "s", 1, END - WEEK),)), END)
     assert got.approval_metrics[("s", H)] == {
         "pairs": {"USDJPY": {"trades": 40, "pf": 1.3, "avg_r": 0.2}}}
+
+
+@pytest.mark.parametrize('avg', [-0.5, 0.2])
+def test_unscored_share_changes_only_the_reason_not_the_sign(avg):
+    value = summary(avg=avg)
+    before = wk.judge(value, end=END)
+    value['unscored_share'] = {'unscored': 8, 'total': 10}
+    after = wk.judge(value, end=END)
+    assert after.sign == before.sign
+    assert 'unscored_share' in after.reasons

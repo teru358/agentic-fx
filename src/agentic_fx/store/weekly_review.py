@@ -11,7 +11,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-RULE_VERSION = 1
+RULE_VERSION = 2
 
 STATUS_COMPLETED = "completed"
 STATUS_ABORTED = "aborted"
