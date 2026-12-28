@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass
 
 from agentic_fx.config import RiskSettings
-from agentic_fx.core.contracts import ConversionRate, Horizon, InstrumentSpec, Quote
+from agentic_fx.core.contracts import Bar, ConversionRate, Horizon, InstrumentSpec, Quote
 
 SPREAD_MEASURED = "measured"
 SPREAD_CONFIGURED = "configured"
@@ -31,12 +31,27 @@ def effective_spread(quote: Quote | None, rule, spec: InstrumentSpec
     quote が None なら設定値。rule の無い pair は呼び出し先が断る。"""
     if rule is None:
         return 0.0, SPREAD_CONFIGURED
-    configured = rule.assumed_spread_pips * spec.pip_size
     observed = None if quote is None else quote.observed_spread
+    return select_spread(observed, rule, spec)
+
+
+def select_spread(observed: float | None, rule, spec: InstrumentSpec) -> tuple[float, str]:
+    """実測と設定値の比較を、足と気配で共有する。"""
+    configured = rule.assumed_spread_pips * spec.pip_size
     if observed is not None \
             and observed - configured > spec.pip_size * _SPREAD_TOLERANCE_PIPS:
         return observed, SPREAD_MEASURED
     return configured, SPREAD_CONFIGURED
+
+
+def bar_spread(bar: Bar, rule, spec: InstrumentSpec, *, fallback: float = 0.0
+               ) -> tuple[float, str]:
+    """足に使う値。設定の無い銘柄は足の値を優先し、無ければ従来の代用値。"""
+    if rule is not None:
+        return select_spread(bar.spread, rule, spec)
+    if bar.spread is not None:
+        return bar.spread, SPREAD_MEASURED
+    return fallback, SPREAD_CONFIGURED
 
 
 def spread_text(spread: float, source: str, spec: InstrumentSpec) -> str:

@@ -3,7 +3,7 @@
 holdout の遮断はこのシステムの根幹: 改善ループ (プラン 9) には in-sample
 しか見せない。期間・端点はこのモジュールが所有し、``run_in_sample`` /
 ``run_holdout_gate`` はどちらも期間引数を取らず、返り値は
-``compute_metrics.METRIC_KEYS`` の 8 キーのみ (期間・端点は返さない —
+``compute_metrics.METRIC_KEYS`` の項目のみ (代用の時刻も保存だけに留め、期間・端点は返さない —
 §6 遮断 1)。
 
 ``run_holdout_gate`` の呼び出し元は **採用ゲート (人間承認フロー) に限る**。
@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from agentic_fx.backtest.dataset import HistoryDataset
-from agentic_fx.backtest.metrics import compute_metrics
+from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
 from agentic_fx.backtest.runner import (
     IntentSource, raise_if_abandoned, run_replay,
 )
@@ -185,7 +185,8 @@ def _run_scope(settings: Settings, *, scope: str,
         record_fn(save_kwargs)
     else:
         save_harness_run(history_conn, **save_kwargs)
-    return dict(metrics)
+    return {key: value for key, value in metrics.items()
+            if key in METRIC_KEYS}
 
 
 def run_in_sample(settings: Settings, *, history_conn: sqlite3.Connection,

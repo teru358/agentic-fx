@@ -16,7 +16,7 @@ from agentic_fx.store.short_tx import (
     Begin, Checkpoint, Conflict, TxResult, begin_immediate, short_tx)
 from agentic_fx.store.signals import utc_iso
 
-RULE_VERSION = 1
+RULE_VERSION = 2
 
 STATE_PENDING_ENTRY = "pending_entry"
 STATE_FILLED = "filled"
@@ -231,9 +231,10 @@ def transition_in_tx(conn: sqlite3.Connection, shadow_id: int, *,
     cur = conn.execute(
         "UPDATE signal_shadow SET state=:state, result_code=:code, "
         f"{entry_sql}exit_price=:exit_price, pnl_pips=:pnl, "
-        "resolved_at=:resolved_at, updated_at=:now "
+        "resolved_at=:resolved_at, updated_at=:now, rule_version=:rule_version "
         "WHERE id=:id AND state=:expected AND updated_at=:expected_at",
         {"state": outcome.state, "code": outcome.result_code,
+         "rule_version": RULE_VERSION,
          "entry_price": entry_price, "entry_at": entry_at,
          "exit_price": exit_cols[0], "pnl": exit_cols[1],
          "resolved_at": exit_cols[2], "now": utc_iso(now), "id": shadow_id,

@@ -38,6 +38,7 @@ from agentic_fx.core.order_protection import (
     BASIS_BAR, BASIS_DEADLINE, BASIS_QUOTE, REASON_DAY, Close, Expire, Fill)
 from agentic_fx.core.paper_broker import PaperBroker
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, PaperDDRecordError
+from agentic_fx.core.paper_fills import price_offsets
 from agentic_fx.core.protection_reader import BarsFrom, Look, ProtectionReader
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
@@ -159,6 +160,7 @@ class Scheduler:
                  late_bars_fn: Callable[[], Sequence[Bar]] | None = None,
                  bar_width: timedelta = _ONE_MINUTE,
                  live_quote_close: bool = True,
+                 bar_source: str | None = None,
                  state_fn: Callable[[], str] = _always_ready,
                  econ_window: WindowSettings | None = None,
                  pair_currencies: Mapping[str, tuple[str, str]] | None = None,
@@ -171,6 +173,7 @@ class Scheduler:
                  close_only_pairs: Collection[str] = (),
                  ) -> None:
         self.conn = conn
+        self.bar_source = settings.datafeed.primary if bar_source is None else bar_source
         self.close_only_pairs = frozenset(close_only_pairs)
         if not isinstance(dd_policy, DDPolicy):
             raise TypeError(f"dd_policy must be DDPolicy, got {dd_policy!r}")
@@ -251,7 +254,7 @@ class Scheduler:
         self._bars_unapplied = False    # この tick の保護で、判定していない足が残った
         self.protection = ProtectionReader(
             conn=conn, bars_from_fn=bars_from_fn or self._latest_bar_only,
-            spread_fn=lambda pair: self._spread_for(pair), width=bar_width,
+            offsets_fn=self._offsets_for, width=bar_width,
             rollover_fn=self._day_close_rollover,
             late_fn=self._late_for if late_bars_fn is not None else None)
         executor.protection = self.protection
@@ -2326,6 +2329,7 @@ class Scheduler:
 
     def _apply_protection(self, row: dict, now: datetime) -> bool:
         """到着済みの足に追いついたか。"""
+        self.executor.spec_fn(row["pair"])
         look = self.protection.held(row, now)
         if look.plan.action is not None:
             return self._close_by_rule(row, look, look.plan.action, now) is S.CLOSED
@@ -2571,7 +2575,7 @@ class Scheduler:
 
         口座の値は今のものなので、離れた時刻の足には当てない。確かめられなければ約定させない。"""
         try:
-            reasons = self._fill_reject_reasons(row, bar.ts + self.protection.width, price, now)
+            reasons = self._fill_reject_reasons(row, bar.ts + self.protection.width, price, now, bar=bar)
         except Exception as e:  # noqa: BLE001
             _log.warning("limit fill recheck failed #%s: %s", row["id"], safe_error_text(e))
             reasons = ["fill recheck unavailable"]
@@ -2580,7 +2584,7 @@ class Scheduler:
         return not reasons
 
     def _fill_reject_reasons(self, row: dict, filled_at: datetime, price: float,
-                             now: datetime) -> list[str]:
+                             now: datetime, *, bar: Bar | None = None) -> list[str]:
         # 取消しに失敗して残った指値からも、新しい建玉を作らない
         if row["pair"] in self.close_only_pairs:
             return ["close-only pair"]
@@ -2595,12 +2599,14 @@ class Scheduler:
             return ["fill bar too old"]
         spec = self.executor.spec_fn(row["pair"])
         rule = risk.pair_rules.get(row["pair"])
-        # 再生は設定値だけで検査する。本番は気配が無ければ設定値へ落とさず見送る
+        # 再生は足の値を使い、本番は先取りした気配が無ければ見送る。
         live = isinstance(self.fill_quotes, PrefetchedQuotes)
         quote = self._fill_quote(row["pair"]) if live else None
         if live and quote is None:
             return ["quote unavailable"]
-        spread, source = sizing.effective_spread(quote, rule, spec)
+        spread, source = (sizing.effective_spread(quote, rule, spec) if live else
+                          sizing.select_spread(None if bar is None else bar.spread, rule, spec)
+                          if rule is not None else (0.0, sizing.SPREAD_CONFIGURED))
 
         def noted(reason: str) -> str:
             return sizing.with_spread(reason, spread, source, spec)
@@ -2614,7 +2620,8 @@ class Scheduler:
         account = accounting.current_account(self.conn, now)
         if account is None:
             return ["no fresh account snapshot"]
-        if live:
+        reservation = None
+        if live or source == sizing.SPREAD_MEASURED:
             reservation = self._usable_reservation()
             if reservation is None or spec.quote_currency not in reservation.rates:
                 return ["reservation rates unavailable or stale"]
@@ -2788,9 +2795,15 @@ class Scheduler:
                 alert_state.delete(self.conn, key)
         return kept
 
+    def _offsets_for(self, bar: Bar) -> tuple[float, float]:
+        spec = self.executor.spec_fn(bar.symbol)
+        rule = self.settings.risk.pair_rules.get(bar.symbol)
+        spread, _ = sizing.bar_spread(
+            bar, rule, spec, fallback=self._spread_for(bar.symbol) if rule is None and bar.spread is None else 0.0)
+        return price_offsets(self.bar_source, spread)
+
     def _spread_for(self, pair: str) -> float:
-        """想定 spread (価格単位)。バーは方向非依存の系列なので、約定判定は
-        long は ask 側 / short は bid 側へ half spread ずらして保守的に扱う。"""
+        """設定の無い銘柄を保護するときの代用値 (価格単位)。"""
         return protection_spread(pair, self.executor.spec_fn(pair), self.settings.risk,
                                  self.executor.last_spread_fn)
 

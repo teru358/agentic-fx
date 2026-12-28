@@ -38,4 +38,15 @@ def metric_items(metrics: object) -> list[str]:
     trips = metrics.get("dd_trips")
     if type(trips) is int and trips >= 0:
         items.append(f"{DD_TRIPS_LABEL} {trips}{DD_TRIPS_UNIT}")
+    fallback = metrics.get("spread_fallback_bars")
+    if type(fallback) is int:
+        items.append(f"spread 代用 {fallback}本 / 設定値 {metrics.get('spread_configured_bars', 0)}本"
+                     f" / 足の値 {metrics.get('spread_observed_bars', 0)}本")
+        items.append(f"連続 {metrics.get('spread_fallback_runs', 0)}区間")
+        first, last = metrics.get("spread_fallback_first_at"), metrics.get("spread_fallback_last_at")
+        if first is not None and last is not None:
+            items.append(f"代用 {first} 〜 {last}")
+        configured = metrics.get("spread_configured")
+        if type(configured) in (int, float) and math.isfinite(configured):
+            items.append(f"spread 設定 {configured:g}")
     return items

@@ -42,7 +42,7 @@ def mark(basis="bar", at=CLOSE, price=101.0, reason="tp", **fields):
 
 
 def found(row, *bars, first=FILL, deadline=None, fill_bar=None, protection=None):
-    got = late_differences(row, bars, width=M, spread=0.0, first=first, deadline=deadline,
+    got = late_differences(row, bars, width=M, offsets_fn=lambda _bar: (-(0.0) / 2, (0.0) / 2), first=first, deadline=deadline,
                            fill_bar_time=fill_bar, mark=protection or {})
     return [(d.kind, d.bar.ts) for d in got]
 
@@ -85,7 +85,7 @@ def test_only_the_first_contact_is_reported_whatever_the_order_of_arrival():
 
 
 def test_the_decided_price_and_time_are_the_stored_ones():
-    (got,) = late_differences(order(), [bar(FILL, **SL)], width=M, spread=0.0, first=FILL,
+    (got,) = late_differences(order(), [bar(FILL, **SL)], width=M, offsets_fn=lambda _bar: (-(0.0) / 2, (0.0) / 2), first=FILL,
                               deadline=None, fill_bar_time=None, mark=mark())
     assert (got.order_id, got.pair, got.decided_price, got.decided_at) == (7, "USDJPY", 101.0, CLOSE)
 

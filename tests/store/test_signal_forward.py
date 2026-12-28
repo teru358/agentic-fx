@@ -456,3 +456,23 @@ def test_a_zoneless_creation_time_before_the_generation_start_is_counted(conn, m
                  ((begin - timedelta(days=3)).replace(tzinfo=None).isoformat(sep=" "),))
     conn.commit()
     assert summary(conn, started=begin)["holes"]["time_unreadable"] == 1
+
+
+def test_mixed_shadow_rules_add_legacy_count_only_when_mixed(conn, make):
+    from agentic_fx.loops.econ_signal_report import shadow_status
+    make.decide(at=NOW - timedelta(days=1))
+    make.decide(at=NOW - timedelta(days=2))
+    assert 'legacy_rule_count' not in summary(conn)
+    first = conn.execute('SELECT id FROM signal_shadow ORDER BY id LIMIT 1').fetchone()[0]
+    conn.execute('UPDATE signal_shadow SET rule_version=1 WHERE id=?', (first,))
+    conn.commit()
+    assert summary(conn)['legacy_rule_count'] == 1
+    series = summary(conn)['series']['all']
+    assert series['legacy_rule_count'] == 1
+    from agentic_fx.loops.econ_signal_report import _forward_values
+    assert '旧規則 1件' in _forward_values(series)
+    assert sum(r.get('legacy_rule_count', 0) for r in shadow_status(conn)) == 1
+    conn.execute('UPDATE signal_shadow SET rule_version=1')
+    conn.commit()
+    assert 'legacy_rule_count' not in summary(conn)
+    assert all('legacy_rule_count' not in r for r in shadow_status(conn))

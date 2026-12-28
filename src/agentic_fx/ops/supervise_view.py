@@ -484,6 +484,9 @@ def _forward(row: dict) -> dict:
     out["window"] = row["window"]
     out["series"] = {side: {key: values[key] for key in _SERIES_KEYS}
                      for side, values in row["series"].items()}
+    for side, values in row["series"].items():
+        if "legacy_rule_count" in values:
+            out["series"][side]["legacy_rule_count"] = values["legacy_rule_count"]
     out["holes"] = row["holes"]
     return out
 

@@ -365,3 +365,30 @@ def test_slice_bytes_measured_at_follows_the_display_zone():
     assert "  slice bytes: 7000 (measured_at=2026-11-06 10:02:03 +09:00)" in format_econ_lines(
         econ, "Asia/Tokyo")
     assert "(measured_at=-)" not in "".join(format_econ_lines(econ, "Asia/Tokyo"))
+
+
+def test_mixed_shadow_rule_count_survives_status_projection():
+    from agentic_fx.ops.service import _econ_shadow
+    rows = [{'decision': 'accept', 'actor': 'system', 'reject_code': None,
+             'state': 'resolved', 'result_code': 'tp', 'n': 3,
+             'avg_pnl_pips': 2., 'legacy_rule_count': 1}]
+    projected = _econ_shadow(rows)
+    assert projected[0]['legacy_rule_count'] == 1
+    assert '旧規則 1件' in '\n'.join(esr.format_econ_lines({'shadow': projected}))
+    del rows[0]['legacy_rule_count']
+    assert 'legacy_rule_count' not in _econ_shadow(rows)[0]
+
+
+def test_mixed_rule_count_reaches_web_shadow_and_forward_views(monkeypatch):
+    from pathlib import Path
+    from agentic_fx.ops.supervise_view import _forward
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'afx-ops'))
+    from afx_ops.web import render, perf_pages
+    html = render._econ_section({'econ_signal': {'shadow': [{'n': 3, 'legacy_rule_count': 1}]}})
+    assert '旧規則 1件' in html
+    series = {'n': 3, 'wins': 2, 'losses': 1, 'avg_r': .1, 'pf': 2.,
+              'pf_state': 'computed', 'level': 'none', 'flats': 0, 'legacy_rule_count': 1}
+    projected = _forward({'state': 'ok', 'reason': None, 'window': {}, 'holes': {},
+                          'series': {'all': series}})
+    assert projected['series']['all']['legacy_rule_count'] == 1
+    assert '旧規則 1件' in perf_pages._forward_win_loss(series)

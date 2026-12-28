@@ -312,3 +312,27 @@ def test_unresolved_candidates_skip_terminal_complete_and_young_rows(tmp_path):
     assert young not in [r["id"] for r in got]
     assert len(ss.unresolved_candidates(
         conn, decided_before=NOW - timedelta(days=1), limit=1)) == 1
+
+
+def test_legacy_pending_row_is_stamped_with_resolving_rule_in_transaction(tmp_path):
+    conn = _conn(tmp_path)
+    shadow_id = _decided(conn).shadow_id
+    conn.execute('UPDATE signal_shadow SET rule_version=1 WHERE id=?', (shadow_id,))
+    conn.commit()
+    before = ss.get(conn, shadow_id)
+    conn.execute('BEGIN')
+    assert ss.transition_in_tx(conn, shadow_id, expected_state='pending_entry',
+                              expected_updated_at=before['updated_at'],
+                              outcome=_OUTCOMES['tp+entry'], now=NOW + timedelta(days=2))
+    assert ss.get(conn, shadow_id)['rule_version'] == 2
+    conn.rollback()
+    assert ss.get(conn, shadow_id)['rule_version'] == 1
+    assert ss.transition(conn, shadow_id, expected_state='pending_entry',
+                         expected_updated_at=before['updated_at'],
+                         outcome=_OUTCOMES['tp+entry'], now=NOW + timedelta(days=2))
+    after = ss.get(conn, shadow_id)
+    assert after['rule_version'] == 2
+    assert not ss.transition(conn, shadow_id, expected_state='pending_entry',
+                             expected_updated_at=before['updated_at'],
+                             outcome=_OUTCOMES['sl+entry'], now=NOW + timedelta(days=3))
+    assert ss.get(conn, shadow_id) == after

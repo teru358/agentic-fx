@@ -112,7 +112,10 @@ def _series(rows: list[dict]) -> dict:
     else:
         pf, pf_state = profit / loss, PF_COMPUTED
     avg = sum(rs) / len(rs) if rs else None
-    return {"n": len(rs), "scored": len(scored), "r_unknown": len(scored) - len(rs),
+    versions = [row.get("rule_version") for row in rows if row["result_code"] is not None]
+    mixed = ({"legacy_rule_count": sum(v != signal_shadow.RULE_VERSION for v in versions)}
+             if len(set(versions)) > 1 else {})
+    return {**mixed, "n": len(rs), "scored": len(scored), "r_unknown": len(scored) - len(rs),
             "wins": wins, "losses": losses, "flats": len(rs) - wins - losses,
             "avg_r": avg if avg is not None and math.isfinite(avg) else None,
             "pf": pf, "pf_state": pf_state,
@@ -218,6 +221,9 @@ def summarize(decided: list[dict], population: list[dict], *, target: ForwardTar
                        "comparable": recent["rate"] is not None
                        and previous["rate"] is not None},
     }
+    versions = [r.get("rule_version") for r in decided if r["result_code"] is not None]
+    if len(set(versions)) > 1:
+        out["legacy_rule_count"] = sum(v != signal_shadow.RULE_VERSION for v in versions)
     if judgement_inputs:
         out["first_decided_at"] = (min(r["decided_at"] for r in decided).isoformat()
                                    if decided else None)
@@ -267,7 +273,7 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
     for row in conn.execute(
             "SELECT d.id AS decision_id, s.id AS signal_id, d.decision, d.decided_at, "
             "ti.gate_result, sh.result_code, sh.entry_price, sh.pnl_pips, sh.pip_size, "
-            "sh.resolved_at, sh.updated_at, sh.entry_at, s.created_at, s.payload_json "
+            "sh.resolved_at, sh.updated_at, sh.entry_at, sh.rule_version, s.created_at, s.payload_json "
             "FROM signal_decisions d JOIN signals s ON s.id = d.signal_id "
             "LEFT JOIN signal_shadow sh ON sh.decision_id = d.id "
             "LEFT JOIN trade_intents ti ON ti.id = d.trade_intent_id "
@@ -289,6 +295,7 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
         decided.append({
             "decision": row["decision"], "decided_at": when, "gate_result": row["gate_result"],
             "result_code": result, "pnl_pips": pips, "as_of_unknown": not known,
+            "rule_version": row["rule_version"],
             "deadline": _deadline(row, when) if result is None and known else None,
             "r": (r_multiple(pips, entry=row["entry_price"],
                              stop_loss=_payload_stop(row["payload_json"]),

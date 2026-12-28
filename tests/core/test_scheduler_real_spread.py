@@ -410,3 +410,40 @@ def test_the_monotonic_age_limit_of_a_quote(tmp_path, caplog, seconds, filled):
     w.tick(T + M)
     assert (w.row(oid)["status"] == "open") is filled
     assert ("past the age limit" in caplog.text) is not filled
+
+
+def test_replay_fill_replaces_reserved_risk_with_the_bar_spread(tmp_path):
+    w = World(tmp_path)
+    exact_cap(w, .1)
+    oid = pending(w, quantity=.1)
+    w.add(T, 148.25, low=148.15)
+    w.series[-1] = replace(w.series[-1], spread=.02)
+    w.tick(T + M)
+    assert w.row(oid)['status'] == 'pending_fill'
+    assert 'total risk 4200 > cap 4100' in w.log()
+    assert w.mark(oid)['applied_through'] == T
+    w.add(T + M, 148.1)
+    w.series[-1] = replace(w.series[-1], spread=.02)
+    w.tick(T + 2 * M)
+    assert w.row(oid)['status'] == 'open'
+
+
+def test_protection_source_comes_from_primary_and_late_spread(tmp_path):
+    w = World(tmp_path)
+    settings = w.sched.settings.model_copy(update={
+        'datafeed': w.sched.settings.datafeed.model_copy(update={'primary': 'mt5'})})
+    w.sched = Scheduler(conn=w.conn, executor=w.executor, settings=settings,
+                        state_store=w.state, activity=w.sched.activity,
+                        dd_policy=w.executor.dd_policy, paper_dd_health=w.health,
+                        bars_fn=w.latest, bars_from_fn=w.bars_from,
+                        on_trade_mission=w._trade, on_news_cycle=None, on_econ_cycle=None,
+                        fill_quotes=CONFIGURED_SPREAD_ONLY)
+    oid = orders.insert(w.conn, pair='USDJPY', direction='short', entry_type='market',
+                        horizon='swing', status='open', now=T, quantity=.01,
+                        avg_fill_price=148.2, stop_loss=148.3, take_profit=147,
+                        filled_at=T.isoformat())
+    w.add(T, 148.2, high=148.25)
+    w.series[-1] = replace(w.series[-1], spread=.10)
+    w.tick(T + M)
+    assert w.row(oid)['close_reason'] == 'sl'
+    assert w.row(oid)['close_price'] == pytest.approx(148.3)
