@@ -75,6 +75,11 @@ _SLASHES = str.maketrans({ch: "/" for ch in "\uff0f\u2044\u2215\u2571\u29f8"})
 # 幅の無い文字の category と、category では分からない空白状の文字
 _INVISIBLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me"})
 _FILLERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+# 絵文字か文字かの見た目だけを選ぶ印
+_EMOJI_STYLE = frozenset("\ufe0e\ufe0f")
+# 数字がそのまま同じ数字になる変換と、大きさや位置で意味を持つ数字の変換
+_SAME_DIGITS = frozenset({"<wide>", "<narrow>", "<font>"})
+_SMALL_DIGITS = frozenset({"<super>", "<sub>", "<fraction>"})
 _SEPARATOR = " ／ "
 _PREFIX_ROOM = len("999/999 ")
 _CLAIM_HEAD = "agent の申告 (未検証)"
@@ -91,10 +96,27 @@ def _safe(value: str, redact: Callable[[str], str] = redactor.redact_identifier)
     return " ".join(redact(text).translate(_SLASHES).split())
 
 
-def loses_text(value: str) -> bool:
-    """表示のときに取り除かれる文字を含むか。"""
-    return any(ch in _FILLERS or unicodedata.category(ch) in _INVISIBLE
-               for ch in unicodedata.normalize("NFC", value))
+def _spells_digit(ch: str) -> bool:
+    return any("0" <= part <= "9" for part in unicodedata.normalize("NFKC", ch))
+
+
+def misreads(value: str) -> bool:
+    """表示すると文字が消えるか、数が別の数に読めるか (1½ は 11/2、10² は 102 になる)。
+
+    句点や全角の英数のように、字の形だけが変わるものは含めない。"""
+    text = unicodedata.normalize("NFC", value)
+    for at, ch in enumerate(text):
+        if ch in _EMOJI_STYLE:
+            continue
+        if ch in _FILLERS or unicodedata.category(ch) in _INVISIBLE:
+            return True
+        form = unicodedata.decomposition(ch).partition(" ")[0]
+        if not form.startswith("<") or form in _SAME_DIGITS or not _spells_digit(ch):
+            continue
+        if form in _SMALL_DIGITS or any(map(_spells_digit, text[max(at - 1, 0):at]
+                                            + text[at + 1:at + 2])):
+            return True
+    return False
 
 
 def _oversize(value: str) -> bool:

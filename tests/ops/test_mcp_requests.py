@@ -556,9 +556,41 @@ def test_policy_invisible_character_blocks_approval():
     assert mcp_requests.UNSHOWABLE_TEXT in _text(question)
 
 
-@pytest.mark.parametrize("text", ["買い／売りは 1 件まで", "週末は持ち越さない"])
+@pytest.mark.parametrize("text", [
+    "買い／売りは 1 件まで", "週末は持ち越さない。", "①週末は持ち越さない", "全角の１０件まで",
+    "⚠️ 指標の前は控える", "か\u3099"])
 def test_a_policy_whose_letters_all_survive_can_be_approved(text):
     assert _offers(_question(_policy(text=text)))
+
+
+@pytest.mark.parametrize("text", [
+    "リスクは 1½ % まで", "½ % まで", "損失は 10² pips まで", "ATR² を使う", "手順①10 pips", "①② を守る",
+    "⒈5 % まで"])
+def test_a_policy_whose_numbers_would_be_misread_cannot_be_approved(text):
+    question = _question(_policy(text=text))
+    assert not _offers(question) and mcp_requests.UNSHOWABLE_TEXT in _text(question)
+
+
+def test_the_time_in_the_users_zone_has_no_zone_mark():
+    assert mcp_requests._expires(_stop(display_timezone="Asia/Tokyo")) == "期限 10/02 09:00"
+
+
+@pytest.mark.parametrize(("origin", "shown"), [
+    ("supervisor", ""), ("weekly", " (週次の評価が提案)"), ("new", " (作成元: 不明)")])
+def test_an_origin_other_than_the_supervisor_is_shown(origin, shown):
+    text = _text(_question(_stop(origin=origin)))
+    assert f"依頼 r12 戦略の停止{shown} ／" in text
+
+
+def test_the_reason_is_shown_when_only_rejection_is_offered():
+    question = _question(_news(choices=["reject"]), wide=True)
+    assert question.choices == (mcp_confirm.HOLD, mcp_confirm.REJECT)
+    assert f"承認は選べません: {mcp_requests.NOT_OFFERED}" in _text(question)
+
+
+def test_the_last_question_says_that_approval_is_not_offered():
+    question = _question(_stop(choices=["reject"]))
+    assert len(question.screens) > 1 and question.screens[-1].endswith("(承認は選べません)")
 
 
 def test_removing_a_policy_does_not_depend_on_its_letters():
@@ -587,7 +619,7 @@ def test_final_question_obeys_width_limit():
 
 
 def test_expiry_is_short_and_preserves_local_time():
-    assert mcp_requests._expires(_stop(expires_at='2026-10-02T00:00:00+00:00')) == '期限 10/02 00:00'
+    assert mcp_requests._expires(_stop(expires_at='2026-10-02T00:00:00+00:00')) == '期限 10/02 00:00 UTC'
 
 
 def test_effects_keep_each_phrase_intact_when_they_span_screens():
@@ -611,27 +643,19 @@ def test_all_shortened_word_mappings():
         'checks_model_before_apply': '承認の後にモデルの動作を確かめ、通れば反映する'}
 
 
-def test_shortened_phrases_preserve_the_complete_mapping():
-    mappings = {
-        'この戦略の未約定の指値を取り消す (paper)': mcp_requests._EFFECT_WORDS['cancels_pending_limit_orders'],
-        'このニュース源の取得を始める': mcp_requests._EFFECT_WORDS['starts_news_collection'],
-        'このニュース源の取得を止める': mcp_requests._EFFECT_WORDS['stops_news_collection'],
-        'この戦略の建玉 {} 件': mcp_requests._COUNT_EFFECTS['open_positions'],
-        'この戦略の未約定の指値 {} 件': mcp_requests._COUNT_EFFECTS['pending_limit_orders'],
-        '承認すると afx を再起動する': mcp_requests._SETTINGS_EFFECTS['restarts_afx'],
-    }
-    assert mappings == {
-        'この戦略の未約定の指値を取り消す (paper)': '未約定の指値を取り消す (paper)',
-        'このニュース源の取得を始める': 'ニュース源の取得を始める',
-        'このニュース源の取得を止める': 'ニュース源の取得を止める',
-        'この戦略の建玉 {} 件': '建玉 {} 件',
-        'この戦略の未約定の指値 {} 件': '未約定の指値 {} 件',
-        '承認すると afx を再起動する': 'afx を再起動',
-    }
-
-
 def test_decision_falls_on_next_screen_if_it_would_exceed_the_width():
     pages = ['a' * (NARROW - mcp_confirm._PREFIX_ROOM)] * 8
     result = mcp_confirm.with_decision(pages, '決めますか', NARROW, len)
     assert result == pages + ['決めますか']
     assert all(len(screen) <= NARROW for screen in mcp_confirm.numbered(result))
+
+
+def test_a_request_of_exactly_the_limit_can_be_approved(monkeypatch):
+    """上限は材料の画面だけで数える。問いが次の画面に移っても、承認は選べる。"""
+    detail = _policy(text="長い方針" * 80)
+    screens = _question(detail).screens
+    count = len(screens) - (" ／ " not in screens[-1])
+    monkeypatch.setattr(mcp_requests, "MAX_REQUEST_SCREENS", count)
+    assert _offers(_question(detail))
+    monkeypatch.setattr(mcp_requests, "MAX_REQUEST_SCREENS", count - 1)
+    assert not _offers(_question(detail))

@@ -129,8 +129,16 @@ def test_order_and_wording(wide):
     assert "trade" not in text.replace("runner.trade", "").replace("per_trade", "")
 
 
-def test_empty_financial_group_is_said():
-    assert "資金と取引に関わる項目" not in text_of(question(detail(changes=[change()])))
+def test_group_headings_appear_only_when_there_is_a_financial_row():
+    plain = text_of(question(detail(changes=[change()])))
+    assert "資金と取引に関わる項目" not in plain and "その他の項目" not in plain
+    both = text_of(question(detail()))
+    assert both.index("資金と取引に関わる項目") < both.index("その他の項目")
+
+
+def test_a_long_model_name_leaves_no_empty_line():
+    q = question(detail(models=[model(model="m" * 60)]))
+    assert "「」" not in "".join(q.screens)
 
 
 @pytest.mark.parametrize("reason", [

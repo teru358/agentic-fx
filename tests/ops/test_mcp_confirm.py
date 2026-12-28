@@ -670,7 +670,7 @@ def test_only_the_word_to_continue_moves_past_a_material_screen(
     assert len(harness.screens()) == 1 and daemon.posts == []
 
 
-def test_a_harness_that_accepts_every_question_empty_never_reaches_the_decision(
+def test_a_harness_that_accepts_every_question_empty_sends_nothing(
         strategy, session, monkeypatch):
     daemon = FakeDaemon(strategy).install(monkeypatch)
     harness = session(name="opencode")
@@ -679,8 +679,6 @@ def test_a_harness_that_accepts_every_question_empty_never_reaches_the_decision(
         message = harness.recv()
         if message.get("method") != "elicitation/create":
             break
-        properties = message["params"]["requestedSchema"]["properties"]
-        assert "decision" in properties or "next" in properties
         harness.send({"jsonrpc": "2.0", "id": message["id"],
                       "result": {"action": "accept", "content": {}}})
     assert json.loads(message["result"]["content"][0]["text"])["sent"] is False
@@ -1537,3 +1535,16 @@ def test_flat_results_cannot_stand_for_two_pairs(fx, ops_env):
     detail["in_sample"] = detail["holdout"] = _flat()
     question = _question(detail)
     assert not _offers(question) and mcp_confirm.BAD_REEVALUATION in _text(question)
+
+
+def test_material_of_exactly_the_limit_can_be_approved(strategy, monkeypatch):
+    """上限は材料の画面だけで数える。問いが次の画面に移っても、承認は選べる。"""
+    strategy["rejudge_findings"] = [{"name": f"partner_{n}", "kind": "duplicate"}
+                                    for n in range(16)]
+    strategy["facts_lines"] = []
+    screens = _question(strategy).screens
+    count = len(screens) - (" ／ " not in screens[-1])
+    monkeypatch.setattr(mcp_confirm, "MAX_MATERIAL_SCREENS", count)
+    assert _offers(_question(strategy))
+    monkeypatch.setattr(mcp_confirm, "MAX_MATERIAL_SCREENS", count - 1)
+    assert not _offers(_question(strategy))

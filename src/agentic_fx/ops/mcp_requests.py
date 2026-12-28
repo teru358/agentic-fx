@@ -20,7 +20,7 @@ from agentic_fx.plugin import loader
 from . import client, redactor
 from .mcp_confirm import (HOLD, INTERRUPTED, NARROW_COLUMNS, NO_SCREEN, NOT_SENT, REJECT,
                           UPDATE_NEEDED, WIDE_CHARS, Question, _oversize, _safe,
-                          ask_screens, loses_text, numbered, paginate, with_decision)
+                          ask_screens, misreads, numbered, paginate, with_decision)
 
 _log = logging.getLogger(__name__)
 
@@ -106,6 +106,7 @@ UNREADABLE = "読めない材料があります"
 REDACTED_TEXT = "伏せ字にした所があります"
 TOO_LONG = f"材料が {MAX_REQUEST_SCREENS} 画面を超えます"
 UNSHOWABLE_TEXT = "そのまま表示できない字があります"
+NOT_OFFERED = "afx が承認を受け付けない状態です"
 # 承認を確認画面に限る依頼 (Discord は却下だけ)
 _SCREEN_ONLY_KINDS = frozenset({"news_source_add", "settings_apply"})
 NO_SCREEN_APPROVAL = ("このハーネスは確認画面に対応していません。この依頼を承認できるのは確認画面の"
@@ -235,7 +236,7 @@ class _Material:
     def _joined(self, head: str, *parts: str) -> None:
         """1 行に入らなければ区切りごとに行を分け、名前が途中で切れないようにする。"""
         line = ""
-        for part in parts:
+        for part in filter(None, parts):
             if line and _display_width(head + line + part + "」") > WRITTEN_COLUMNS:
                 self._marked(head, line)
                 line = ""
@@ -331,7 +332,7 @@ def _new_source_lines(detail: dict, target: dict, before: dict, after: dict
         f"最新 {_time(detail, checked.get('latest'))}"]
 
 
-_SHOWN_TIME = re.compile(r"\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2}):\d{2} .+")
+_SHOWN_TIME = re.compile(r"\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2}):\d{2} (.+)")
 
 
 def _time(detail: dict, value: object) -> str:
@@ -356,8 +357,8 @@ def _settings_changes(material: _Material, detail: dict) -> None:
     for heading, group in (("資金と取引に関わる項目", financial), ("その他の項目", others)):
         if not group:
             continue
-        if heading == "資金と取引に関わる項目":
-            material.add(heading)
+        if financial:
+            material.add(heading)             # 資金の項目があるときだけ、境目を示す
         for row in group:
             path, old, new = (material.exact(row[key]) for key in ("path", "old", "new"))
             material._joined("項目「", f"{path}: ", f"{old} → ", new)
@@ -504,7 +505,7 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
         if key in found:
             material.written(_WRITTEN_LABELS[key], found[key])
     body = found.get("policy_text")
-    if kind == "policy_add" and isinstance(body, str) and loses_text(body):
+    if kind == "policy_add" and isinstance(body, str) and misreads(body):
         material.block(UNSHOWABLE_TEXT)       # 画面と保存される方針が食い違う
     if kind == "news_source_add":
         checked = detail.get("checked")
@@ -522,10 +523,13 @@ def _expires(detail: dict) -> str:
 
 
 def _short_time(detail: dict, value: object) -> str:
-    """利用者の時刻で月日と時分だけ。読めない時刻はそのままの形で見せる。"""
+    """利用者の時刻で月日と時分だけ。時差が 0 のときは、地元の時刻と取り違えないよう UTC と書く。"""
     shown = _time(detail, value)
     matched = _SHOWN_TIME.fullmatch(shown)
-    return "{}/{} {}".format(*matched.groups()) if matched else shown
+    if matched is None:
+        return shown
+    month, day, clock, zone = matched.groups()
+    return f"{month}/{day} {clock}" + (" UTC" if zone == "+00:00" else "")
 
 
 def build_question(number: int, detail: dict, *, wide: bool) -> Question:
@@ -538,12 +542,14 @@ def build_question(number: int, detail: dict, *, wide: bool) -> Question:
             items.insert(1, ("承認は選べません: " + "、".join(material.blockers), False))
         return paginate(items, limit, measure)
 
+    offered = detail.get("choices")
+    offered = offered if isinstance(offered, list) else []
+    if "approve" not in offered and not material.blockers:
+        material.block(NOT_OFFERED)
     screens = pages()
     if len(screens) > MAX_REQUEST_SCREENS:
         material.block(TOO_LONG)
         screens = pages()
-    offered = detail.get("choices")
-    offered = offered if isinstance(offered, list) else []
     choices = [HOLD]
     if "reject" in offered:
         choices.append(REJECT)
