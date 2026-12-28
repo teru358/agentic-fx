@@ -55,7 +55,7 @@ from agentic_fx.core.paper_dd import (
     HEALTH_FAILED, DDPolicy, PaperDDHealth)
 from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.supervisor import SubmitResult
-from agentic_fx.datafeed.price_provider import _SPECS
+from agentic_fx.datafeed.price_provider import _SPECS, instrument_spec
 from agentic_fx.store import missions, snapshots as snapshot_store
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
@@ -233,6 +233,11 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
     _require_base_grid(start, "start", dataset.width)
     _require_base_grid(end, "end", dataset.width)
     first_decision_at = ceil_to_bucket(start, eval_timeframe) + tf
+    # 換算できない組は注文のたびに拒否され、取引 0 件の成績と見分けがつかなくなる
+    quote_currency = instrument_spec(symbol).quote_currency
+    if quote_currency != settings.account_currency:
+        raise ValueError(
+            f"replay cannot convert {quote_currency} to the account currency: {symbol}")
 
     conn = connect(Path(":memory:"))
     init_db(conn)

@@ -57,7 +57,7 @@ class Fixture:
             "candidate_path": f"plugins/{self.target}",
             "in_sample": {}, "holdout": {}, "run_ids": {},
             "history_epoch": switch.history_epoch(self.conn),
-            "replay_rules": 4,
+            "replay_rules": 5,
             "eval_now": THEN.isoformat(), "reevaluates_approval_id": self.basis,
             "basis_decision_id": self.basis,
             "deploy_generation": switch.deploy_generation(self.conn, NAME),

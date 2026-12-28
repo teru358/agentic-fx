@@ -538,6 +538,35 @@ def test_a_missing_deadline_bar_is_replaced_by_the_next_bar_and_never_by_a_quote
     assert order["closed_at"].startswith("2026-07-22T21:11")
 
 
+@pytest.mark.parametrize(("symbol", "account"), [("EURUSD", "JPY"), ("USDJPY", "USD")])
+def test_a_pair_that_cannot_be_converted_fails_before_the_first_decision(
+        tmp_path, symbol, account):
+    hist = _conn(tmp_path)
+    ohlcv.import_history_bars(hist, [
+        _row_at(WED + timedelta(minutes=i), o=1.5, h=1.6, l=1.4, c=1.5, symbol=symbol)
+        for i in range(120)], source="dukascopy")
+    asked = []
+    with pytest.raises(ValueError, match="cannot convert"):
+        run_replay(SETTINGS.model_copy(update={"account_currency": account}),
+                   symbol=symbol, dataset=DATASET_1M,
+                   start=WED, end=WED + timedelta(hours=2),
+                   intent_source=asked.append, eval_timeframe="1h", history_conn=hist)
+    assert asked == []
+
+
+def test_a_pair_quoted_in_the_account_currency_is_replayed(tmp_path):
+    hist = _conn(tmp_path)
+    ohlcv.import_history_bars(hist, [
+        _row_at(WED + timedelta(minutes=i), o=1.5, h=1.6, l=1.4, c=1.5, symbol="EURUSD")
+        for i in range(120)], source="dukascopy")
+    asked = []
+    run_replay(SETTINGS.model_copy(update={"account_currency": "USD"}),
+               symbol="EURUSD", dataset=DATASET_1M,
+               start=WED, end=WED + timedelta(hours=2),
+               intent_source=asked.append, eval_timeframe="1h", history_conn=hist)
+    assert asked
+
+
 def test_end_must_be_on_minute_grid(tmp_path):
     """F3 (codex Important) — `end` も `ReplayClock`/`BarFeed` と同じ正時
     格子 (second==microsecond==0) を要求する。格子外の `end` は宣言した

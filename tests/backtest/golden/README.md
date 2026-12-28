@@ -80,7 +80,13 @@ v1〜v5 は保持する。v6 は指値約定直前に資金制約を再検査す
 
 ## golden-v6 → golden-v7 差分分類
 
-v1〜v6 は保持する。上記の生成手順は現行の `golden-v7.json` を作る。
+v1〜v6 は保持する。上記の生成手順は現行の golden を作る。
 注文に発注時の換算レート (`entry_quote_rate`) の列が増えただけで、再生規則は版 4 のまま。
 この fixture は決済通貨と口座通貨が同じなので、値はすべて 1.0。
 `tests/backtest/test_golden_diff_v6_v7.py` が、この列を除くと v6 と一致することを検証する。
+
+## golden-v7 → golden-v8 差分分類
+
+v1〜v7 は保持する。v8 は、参照系列の 4 時間足・日足で市場の休みの時間を欠けとみなさない規則 (`replay_rules: 5`)。
+この fixture は参照系列を使わないので、変わるのは `metrics.replay_rules` の 4 → 5 の 1 項目だけ。
+`tests/backtest/test_golden_diff_v7_v8.py` が、それ以外の差分が無いことを検証する。

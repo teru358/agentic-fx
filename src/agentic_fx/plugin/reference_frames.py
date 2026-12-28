@@ -62,7 +62,7 @@ def load_reference_frame(conn: sqlite3.Connection, symbol: str, *,
     least ``max_age + ref_tf`` so a row that is still fresh at ``d_last`` is
     never cut off by a short strategy window.  Only rows that
     ended by ``d_last`` and are confirmed by ``now`` are returned.  4h / 1d
-    frames are aggregated from complete UTC hours only.
+    frames hold only buckets with every hour ``symbol`` is required to trade.
     """
     native = native_interval(reference_timeframe)
     native_width = timedelta(minutes=TF_MINUTES[native])
@@ -80,7 +80,8 @@ def load_reference_frame(conn: sqlite3.Connection, symbol: str, *,
     df = df[(df.index + native_width + grace <= now_utc)
             & (df.index + native_width <= pd.Timestamp(d_last))]
     if reference_timeframe in ("4h", "1d"):
-        df = complete_reference_buckets(df, effective_timeframe=reference_timeframe)
+        df = complete_reference_buckets(
+            df, effective_timeframe=reference_timeframe, symbol=symbol, until=d_last)
     return df
 
 
@@ -97,14 +98,16 @@ def load_history_native_frame(conn: sqlite3.Connection, symbol: str, *,
                                 base_interval=base_interval, since=since, until=until)
 
 
-def history_reference_frame(native: pd.DataFrame, *, reference_timeframe: str,
-                            lower: datetime, d_last: pd.Timestamp) -> pd.DataFrame:
+def history_reference_frame(native: pd.DataFrame, *, symbol: str,
+                            reference_timeframe: str, lower: datetime,
+                            d_last: pd.Timestamp) -> pd.DataFrame:
     """The reference frame a decision at ``d_last`` sees, cut from native rows."""
     width = pd.Timedelta(minutes=TF_MINUTES[native_interval(reference_timeframe)])
     d_last = pd.Timestamp(d_last)
     df = native[(native.index >= pd.Timestamp(lower)) & (native.index + width <= d_last)]
     if reference_timeframe in ("4h", "1d"):
-        df = complete_reference_buckets(df, effective_timeframe=reference_timeframe)
+        df = complete_reference_buckets(
+            df, effective_timeframe=reference_timeframe, symbol=symbol, until=d_last)
     return df
 
 
@@ -124,8 +127,9 @@ def load_history_reference_frame(conn: sqlite3.Connection, symbol: str, *,
     native = load_history_native_frame(
         conn, symbol, reference_timeframe=reference_timeframe, source=source,
         base_interval=base_interval, since=lower, until=d_last_dt)
-    return history_reference_frame(native, reference_timeframe=reference_timeframe,
-                                   lower=lower, d_last=d_last)
+    return history_reference_frame(
+        native, symbol=symbol, reference_timeframe=reference_timeframe,
+        lower=lower, d_last=d_last)
 
 
 def judge_reference(frame: pd.DataFrame, *, bucket_start: pd.Timestamp,

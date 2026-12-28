@@ -174,12 +174,25 @@ def _hourly_frame(start: str, periods: int) -> pd.DataFrame:
                          "volume": [10] * periods}, index=index)
 
 
+def _buckets(frame, timeframe, *, symbol="USDJPY", until="2030-01-01T00:00:00Z"):
+    return complete_reference_buckets(frame, effective_timeframe=timeframe,
+                                      symbol=symbol, until=pd.Timestamp(until))
+
+
+def _without(frame, *hours):
+    return frame.drop([pd.Timestamp(hour) for hour in hours])
+
+
+def _starts(frame):
+    return [stamp.strftime("%Y-%m-%dT%H") for stamp in frame.index]
+
+
 def test_complete_reference_buckets_drops_incomplete_head_and_tail_4h():
     # 01:00 starts inside the 00:00 bucket (head is unavailable); 12:00--14:00
     # are a partial tail.  Only UTC buckets [04:00,08:00) and [08:00,12:00)
     # are valid reference rows.
     frame = _hourly_frame("2026-10-26T01:00:00Z", 13)
-    got = complete_reference_buckets(frame, effective_timeframe="4h")
+    got = _buckets(frame, "4h")
     assert list(got.index) == [pd.Timestamp("2026-10-26T04:00:00Z"),
                                pd.Timestamp("2026-10-26T08:00:00Z")]
     assert list(got["open"]) == [3, 7]
@@ -188,7 +201,118 @@ def test_complete_reference_buckets_drops_incomplete_head_and_tail_4h():
 
 def test_complete_reference_buckets_uses_utc_midnight_and_drops_partial_day():
     frame = _hourly_frame("2026-10-25T23:00:00Z", 27)
-    got = complete_reference_buckets(frame, effective_timeframe="1d")
+    got = _buckets(frame, "1d")
     assert list(got.index) == [pd.Timestamp("2026-10-26T00:00:00Z")]
     assert got.iloc[0].to_dict() == {"open": 1, "high": 25, "low": 0,
                                       "close": 24, "volume": 240}
+
+
+# New York 17:00 is 21:00 UTC in summer and 22:00 UTC in winter.
+@pytest.mark.parametrize(("day", "pause"), [("2026-07-15", 21), ("2026-12-16", 22)])
+@pytest.mark.parametrize("symbol", ["US500", "JP225", "USOIL", "XAUUSD"])
+def test_a_daily_pause_does_not_make_the_reference_day_incomplete(day, pause, symbol):
+    frame = _without(_hourly_frame(f"{day}T00:00:00Z", 24), f"{day}T{pause}:00:00Z")
+    got = _buckets(frame, "1d", symbol=symbol)
+    assert _starts(got) == [f"{day}T00"]
+    assert got.iloc[0]["volume"] == 230
+
+
+@pytest.mark.parametrize(("day", "pause"), [("2026-07-15", 21), ("2026-12-16", 22)])
+def test_any_other_missing_hour_still_drops_the_reference_day(day, pause):
+    full = _hourly_frame(f"{day}T00:00:00Z", 24)
+    for hour in set(range(24)) - {pause}:
+        frame = _without(full, f"{day}T{hour:02d}:00:00Z")
+        assert _buckets(frame, "1d", symbol="US500").empty, hour
+
+
+@pytest.mark.parametrize(("day", "pause"), [("2026-07-15", 21), ("2026-12-16", 22)])
+def test_a_currency_pair_needs_the_rollover_hour(day, pause):
+    full = _hourly_frame(f"{day}T00:00:00Z", 24)
+    assert not _buckets(full, "1d", symbol="EURUSD").empty
+    frame = _without(full, f"{day}T{pause}:00:00Z")
+    assert _buckets(frame, "1d", symbol="EURUSD").empty
+
+
+def test_a_bar_inside_the_daily_pause_is_used_when_present():
+    frame = _hourly_frame("2026-12-16T00:00:00Z", 24)
+    pause = pd.Timestamp("2026-12-16T22:00:00Z")
+    frame.loc[pause, ["high", "low"]] = [999, -999]
+    row = _buckets(frame, "1d", symbol="XAUUSD").iloc[0]
+    assert (row["high"], row["low"], row["volume"]) == (999, -999, 240)
+
+
+@pytest.mark.parametrize(("friday", "close"), [("2026-07-17", 21), ("2026-12-18", 22)])
+@pytest.mark.parametrize("symbol", ["USDJPY", "US500"])
+def test_friday_makes_a_day_and_sunday_alone_does_not(friday, close, symbol):
+    week_end = _hourly_frame(f"{friday}T00:00:00Z", close)
+    sunday = pd.Timestamp(friday, tz="UTC") + pd.Timedelta(days=2)
+    opening = _hourly_frame((sunday + pd.Timedelta(hours=close)).isoformat(), 24 - close)
+    got = _buckets(pd.concat([week_end, opening]), "1d", symbol=symbol)
+    assert _starts(got) == [f"{friday}T00"]
+
+
+@pytest.mark.parametrize(("friday", "close", "symbol", "expected"), [
+    # Only the 20:00 hour trades on a summer Friday, two hours do in winter.
+    ("2026-07-17", 21, "USDJPY", ["19T20"]),
+    ("2026-07-17", 21, "US500", ["19T20"]),
+    ("2026-12-18", 22, "USDJPY", ["18T20", "20T20"]),
+    ("2026-12-18", 22, "US500", ["18T20"]),
+])
+def test_four_hour_buckets_at_the_week_edges_need_two_trading_hours(
+        friday, close, symbol, expected):
+    start = pd.Timestamp(friday, tz="UTC")
+    last = _hourly_frame((start + pd.Timedelta(hours=20)).isoformat(), close - 20)
+    sunday = start + pd.Timedelta(days=2, hours=close)
+    first = _hourly_frame(sunday.isoformat(), 24 - close)
+    got = _buckets(pd.concat([last, first]), "4h", symbol=symbol)
+    assert _starts(got) == [f"{friday[:8]}{day}" for day in expected]
+
+
+def test_a_four_hour_bucket_across_the_daily_pause():
+    frame = _without(_hourly_frame("2026-12-16T20:00:00Z", 4), "2026-12-16T22:00:00Z")
+    assert _starts(_buckets(frame, "4h", symbol="US500")) == ["2026-12-16T20"]
+    assert _buckets(frame, "4h", symbol="USDJPY").empty
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    # US clocks change on 2026-03-08 and 2026-11-01: (day, pause) on each side.
+    (("2026-03-05", 22), ("2026-03-09", 21)),
+    (("2026-10-29", 21), ("2026-11-02", 22)),
+])
+def test_the_daily_pause_follows_new_york_across_the_clock_change(before, after):
+    for day, pause in (before, after):
+        full = _hourly_frame(f"{day}T00:00:00Z", 24)
+        kept = _buckets(_without(full, f"{day}T{pause}:00:00Z"), "1d", symbol="US500")
+        other = 43 - pause
+        dropped = _buckets(_without(full, f"{day}T{other}:00:00Z"), "1d", symbol="US500")
+        assert _starts(kept) == [f"{day}T00"] and dropped.empty
+
+
+def test_a_bucket_is_withheld_until_its_own_end():
+    # Every hour a December Friday needs has closed by 22:00.
+    frame = _hourly_frame("2026-12-18T00:00:00Z", 22)
+    assert _buckets(frame, "1d", until="2026-12-18T22:00:00Z").empty
+    assert _buckets(frame, "1d", until="2026-12-18T23:59:59Z").empty
+    assert len(_buckets(frame, "1d", until="2026-12-19T00:00:00Z")) == 1
+    assert len(_buckets(frame, "1d", until="2026-12-19T00:00:01Z")) == 1
+
+
+def test_friday_stays_fresh_until_tuesday_midnight_by_the_default_age():
+    day = _buckets(_hourly_frame("2026-12-18T00:00:00Z", 22), "1d")
+    for start, fresh in (("2026-12-21T00:00:00Z", True), ("2026-12-21T23:00:00Z", True),
+                         ("2026-12-22T00:00:00Z", False)):
+        aligned = align_reference(
+            day, strategy_start=pd.Timestamp(start), strategy_timeframe="1h",
+            reference_timeframe="1d", max_age_seconds=3 * 86400)
+        assert aligned.fresh is fresh, start
+
+
+def test_a_row_off_the_hour_grid_still_drops_the_bucket():
+    frame = _hourly_frame("2026-12-16T00:00:00Z", 24)
+    extra = frame.iloc[[3]].set_axis([pd.Timestamp("2026-12-16T03:30:00Z")])
+    assert _buckets(pd.concat([frame, extra]), "1d").empty
+
+
+@pytest.mark.parametrize("symbol", ["USDJPY", "US500"])
+def test_rows_inside_the_weekend_closure_do_not_make_a_day(symbol):
+    assert _buckets(_hourly_frame("2026-12-19T00:00:00Z", 24), "1d", symbol=symbol).empty

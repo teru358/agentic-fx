@@ -167,6 +167,30 @@ def test_history_loader_matches_the_live_loader_row_for_row(tmp_path):
     conn.close()
 
 
+@pytest.mark.parametrize("day_end", [False, True])
+def test_a_reference_friday_reaches_both_paths_only_after_the_day_has_ended(
+        tmp_path, day_end):
+    """JP225 trades until 22:00 with a daily pause, so its Friday is complete two hours
+    before the UTC day ends."""
+    conn = _conn(tmp_path)
+    thursday = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    friday = thursday + timedelta(days=1)
+    _seed(conn, "JP225", _hours(thursday, friday + timedelta(hours=22),
+                                skip=lambda t: t == thursday + timedelta(hours=22)))
+    d_last = pd.Timestamp(friday + timedelta(hours=24 if day_end else 23))
+    common = dict(reference_timeframe="1d", d_last=d_last, actual_bars=3,
+                  max_age_seconds=3 * 86400)
+    live = load_reference_frame(
+        conn, "JP225", source=SOURCE, now=d_last.to_pydatetime() + timedelta(minutes=1),
+        grace=timedelta(0), **common)
+    replay = load_history_reference_frame(
+        conn, "JP225", source="dukascopy", base_interval="1m", **common)
+    pd.testing.assert_frame_equal(replay, live, check_freq=False)
+    expected = [thursday, friday] if day_end else [thursday]
+    assert list(live.index) == [pd.Timestamp(day) for day in expected]
+    conn.close()
+
+
 def test_a_window_the_replay_stretches_past_max_bars_skips_like_live(tmp_path):
     conn = _world(tmp_path)
     meta = _meta(timeframe="1h", max_bars=3)

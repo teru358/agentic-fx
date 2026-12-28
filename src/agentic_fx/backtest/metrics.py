@@ -35,7 +35,8 @@ METRIC_KEYS = frozenset({
 # 2 = DD は止めずに記録のみ。
 # 3 = 加えて、保護を足の時刻順に判定し、日次決済は期限に始まる足の始値で行う。
 # 4 = 加えて、指値の約定の直前に資金の制約を見直す。
-REPLAY_RULES = 4
+# 5 = 加えて、参照系列の 4 時間足・日足で、市場の休みの時間を欠けとみなさない。
+REPLAY_RULES = 5
 
 
 def _max_drawdown(equity_curve: list[tuple[str, float]]) -> float:

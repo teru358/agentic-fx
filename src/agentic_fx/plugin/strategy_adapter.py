@@ -286,7 +286,8 @@ class PluginStrategyIntentSource:
             cached = (lower, upper, native)
             self._native_cache[key] = cached
         return history_reference_frame(
-            cached[2], reference_timeframe=item.timeframe, lower=lower, d_last=d_last)
+            cached[2], symbol=symbol, reference_timeframe=item.timeframe,
+            lower=lower, d_last=d_last)
 
     def _ensure_session(self) -> _SessionLike:
         if self._session is None:

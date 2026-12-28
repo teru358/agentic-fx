@@ -8,6 +8,7 @@ from datetime import timedelta
 import numpy as np
 import pandas as pd
 
+from agentic_fx.core.fx_time import NY, ROLLOVER_NY
 from agentic_fx.plugin.reference_time import (
     canonical_duration_seconds, native_reference_bars, nominal_reference_bars,
     reference_window_fits, timeframe_seconds,
@@ -59,13 +60,34 @@ def runtime_reference_window_reason(window_bars: int, *, max_bars: int) -> str |
             else "reference_window_exceeded_at_runtime")
 
 
-def complete_reference_buckets(native: pd.DataFrame, *,
-                               effective_timeframe: str) -> pd.DataFrame:
+_MAJOR_CURRENCIES = frozenset({"USD", "EUR", "JPY", "GBP", "CHF", "AUD", "NZD", "CAD"})
+
+
+def _required_hours(hours: pd.DatetimeIndex, symbol: str) -> np.ndarray:
+    """Tell which UTC hour starts must have a native row for ``symbol``.
+
+    The weekend closure (New York Friday 17:00 to Sunday 17:00) never needs one.
+    Indices, commodities and metals also pause for the New York 17:00 hour, which
+    is used when present; a currency pair trades through it, so there it is needed.
+    """
+    local = hours.tz_convert(NY)
+    weekday, hour, close = local.weekday, local.hour, ROLLOVER_NY.hour
+    needed = ~((weekday == 5) | ((weekday == 4) & (hour >= close))
+               | ((weekday == 6) & (hour < close)))
+    is_currency_pair = (len(symbol) == 6 and symbol[:3] in _MAJOR_CURRENCIES
+                        and symbol[3:] in _MAJOR_CURRENCIES)
+    return needed if is_currency_pair else needed & (hour != close)
+
+
+def complete_reference_buckets(native: pd.DataFrame, *, effective_timeframe: str,
+                               symbol: str, until: pd.Timestamp) -> pd.DataFrame:
     """Aggregate only complete UTC 1h buckets for a 4h or 1d reference frame.
 
-    A missing leading native hour leaves the corresponding effective row absent
-    (therefore unavailable to as-of alignment), and an incomplete trailing bucket
-    is likewise excluded.  This function never mutates ``native``.
+    A bucket is complete when every hour ``symbol`` is required to trade in it has
+    a row.  One with fewer required hours than half its width is never made, so a
+    Sunday opening does not pass for a day.  A bucket is returned only once its own
+    end is not after ``until``, even when its last required hour closed earlier.
+    This function never mutates ``native``.
     """
     if effective_timeframe not in ("4h", "1d"):
         raise ValueError("effective_timeframe must be 4h or 1d")
@@ -85,9 +107,20 @@ def complete_reference_buckets(native: pd.DataFrame, *,
     rows: list[dict] = []
     labels: list[pd.Timestamp] = []
     bucket_rule = "1D" if effective_timeframe == "1d" else effective_timeframe
-    for bucket, group in source.groupby(source.index.floor(bucket_rule)):
-        expected = pd.date_range(bucket, periods=required_rows, freq="1h", tz="UTC")
-        if not group.index.equals(expected):
+    bucket_of = source.index.floor(bucket_rule)
+    buckets = bucket_of.unique()
+    hours = buckets.repeat(required_rows) + pd.to_timedelta(
+        np.tile(np.arange(required_rows), len(buckets)), unit="h")
+    shape = (len(buckets), required_rows)
+    needed = _required_hours(hours, symbol).reshape(shape)
+    present = hours.isin(source.index).reshape(shape)
+    complete = ((needed.sum(axis=1) * 2 >= required_rows)
+                & (present | ~needed).all(axis=1)
+                & (buckets + pd.Timedelta(hours=required_rows) <= pd.Timestamp(until)))
+    usable = dict(zip(buckets[complete], present[complete].sum(axis=1)))
+    for bucket, group in source.groupby(bucket_of):
+        # A row off the hour grid is not an hour of the bucket.
+        if usable.get(bucket) != len(group):
             continue
         labels.append(bucket)
         rows.append({"open": group["open"].iloc[0],

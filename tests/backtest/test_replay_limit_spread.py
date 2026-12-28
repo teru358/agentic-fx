@@ -71,7 +71,7 @@ EXPECTED_ORDERS = [
 EXPECTED_METRICS = {
     "trades": 3, "pf": None, "win_rate": 1.0, "avg_r": 1.9875000000001524,
     "max_drawdown": 0.0, "total_pnl": 28620.000000000568, "evaluable": False,
-    "dd_trips": 0, "replay_rules": 4, "eval_bars": 3}
+    "dd_trips": 0, "replay_rules": 5, "eval_bars": 3}
 # 発注ごとに 1 回。指値の約定前の検査は要求しない
 EXPECTED_QUOTE_CALLS = 3
 

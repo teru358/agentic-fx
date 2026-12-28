@@ -1,16 +1,16 @@
 ---
 id: backtest-aggregates-partial-minute-bars
 title: backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る
-status: 設計待ち
+status: 見送り
 priority: 低
 opened: 2026-10-01
-closed: null
+closed: 2026-12-28
 related: []
 kind: 不具合
 ---
 # [backtest-aggregates-partial-minute-bars] backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 見送り / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -30,3 +30,4 @@ broker は tick が無かった分の 1m 足を作らない (USDJPY で 60 日�
 
 - 2026-10-01: 起票。
 - 2026-10-25: 種別: 不具合 — 種別を付与
+- 2026-12-28: 見送り理由 — 評価の土台は今 5 分足で、欠けのある 1 時間足は最大でも 1% 弱。broker の足と比べられた範囲で揃った足は全部一致し、違ったのは取り込み途中の直近だけ。欠けた足を捨てると正しい足まで失う。欠けは history_sync_gaps が日ごとに記録しており、割合が目立って増えたら改めて起票する (設計 2026-12-28-reference-daily-session-design.md 5 節、利用者の了承)
