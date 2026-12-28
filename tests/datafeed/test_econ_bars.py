@@ -166,3 +166,14 @@ def test_missing_minute_is_marked_with_or_without_outage_episode(tmp_path):
                               start + timedelta(minutes=3))
         assert result.rows[1].quality == ohlcv_slices.QUALITY_OUTAGE
         assert result.rows[1].source
+
+
+def test_gap_reasons_distinguish_missing_conflict_and_invalid(tmp_path):
+    start = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+    conn = _conn(tmp_path)
+    _put(conn, 'ohlcv_cache', 'mt5-live', start, 150)
+    _put(conn, 'ohlcv_cache', 'mt5-live', start + timedelta(minutes=2), 150)
+    _put(conn, 'ohlcv_cache', 'yfinance', start + timedelta(minutes=2), 152)
+    conn.execute("INSERT INTO ohlcv_cache (symbol,interval,bar_time,open,high,low,close,volume,source) VALUES ('USDJPY','1m',?,?,?,?,?,?,?)", ((start + timedelta(minutes=3)).isoformat(), 150, 149, 151, 150, 1, 'mt5-live'))
+    result = normalize_1m(conn, 'USDJPY', start, start + timedelta(minutes=4))
+    assert [row.gap_reason for row in result.rows] == [None, 'missing', 'conflict', 'invalid']

@@ -1432,3 +1432,16 @@ def test_short_tx_rolls_back_when_begin_raises_after_starting(tmp_path):
     with pytest.raises(RuntimeError, match="admission"):
         short_tx(conn, begin, lambda: {})
     assert not conn.in_transaction
+
+
+def test_gap_reason_validation_and_round_trip(tmp_path):
+    conn = _conn(tmp_path)
+    eid = _event(conn)
+    set_id = _event_set(conn, eid)
+    marker = SliceRow(TS, None, None, None, None, None, 'econ-normalizer', 'datafeed_outage_gap', 'missing')
+    assert os_.slice_row_problem(marker) is None
+    assert os_.slice_row_problem(replace(marker, gap_reason='other'))
+    assert os_.slice_row_problem(replace(_GOOD, gap_reason='missing'))
+    gen = os_.new_generation(conn, now=NOW)
+    _stage_event(conn, set_id=set_id, generation=gen, rows=[marker])
+    assert os_.staging_rows(conn, set_id=set_id, generation=gen) == [marker]

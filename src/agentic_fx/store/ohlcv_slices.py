@@ -60,6 +60,7 @@ class SliceRow:
     volume: float | None
     source: str
     quality: str
+    gap_reason: str | None = None
 
 
 class InvalidSliceRow(ValueError):
@@ -84,6 +85,10 @@ def slice_row_problem(row: SliceRow) -> str | None:
     if not isinstance(row.source, str) or not row.source:
         return "source is empty"
     prices = (row.open, row.high, row.low, row.close)
+    if row.gap_reason not in (None, "missing", "conflict", "invalid"):
+        return "unknown gap reason"
+    if row.quality != QUALITY_OUTAGE and row.gap_reason is not None:
+        return "observed row cannot carry a gap reason"
     if row.quality == QUALITY_OUTAGE:
         if any(v is not None for v in (*prices, row.volume)):
             return "an outage marker carries no OHLC or volume"
@@ -177,14 +182,14 @@ def _insert_rows(conn: sqlite3.Connection, set_id: int,
                  rows: Sequence[SliceRow]) -> None:
     if not rows:
         return
-    marks = ",".join(["(?,?,?,?,?,?,?,?,?)"] * len(rows))
+    marks = ",".join(["(?,?,?,?,?,?,?,?,?,?)"] * len(rows))
     params: list = []
     for r in rows:
         params.extend((set_id, utc_iso(r.bar_time), r.open, r.high, r.low,
-                       r.close, r.volume, r.source, r.quality))
+                       r.close, r.volume, r.source, r.quality, r.gap_reason))
     conn.execute(
         "INSERT INTO ohlcv_slices (set_id,bar_time,open,high,low,close,volume,"
-        f"source,quality) VALUES {marks}", params)
+        f"source,quality,gap_reason) VALUES {marks}", params)
 
 
 def _check_batch(rows: Sequence[SliceRow], max_rows: int) -> None:
@@ -197,7 +202,8 @@ def _check_batch(rows: Sequence[SliceRow], max_rows: int) -> None:
 
 def _row_from_db(r) -> SliceRow:
     return SliceRow(datetime.fromisoformat(r["bar_time"]), r["open"], r["high"],
-                    r["low"], r["close"], r["volume"], r["source"], r["quality"])
+                    r["low"], r["close"], r["volume"], r["source"], r["quality"],
+                    r["gap_reason"])
 
 
 # --- event set の台帳 --------------------------------------------------------
