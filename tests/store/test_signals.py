@@ -97,6 +97,67 @@ def test_add_different_content_hash_is_separate_row(tmp_path):
 # ---------------------------------------------------------------------
 # ③ claim_oldest が bar_ts 最古
 # ---------------------------------------------------------------------
+def _decide(conn, signal_id, status):
+    if status == "pending":
+        return
+    assert signals.claim_oldest(
+        conn, mission_id=_mid(conn), now=NOW, freshness_bars=None)["id"] == signal_id
+    if status == "consumed":
+        mid = conn.execute("SELECT claimed_by_mission_id FROM signals WHERE id=?",
+                           (signal_id,)).fetchone()[0]
+        signals.consume(conn, signal_id, mission_id=mid, now=NOW)
+    elif status == "abandoned":
+        signals.abandon_claimed(conn, signal_id, now=NOW, reason="source_inactive")
+
+
+@pytest.mark.parametrize(("status", "added"), [
+    ("pending", True), ("claimed", True), ("abandoned", True), ("consumed", False)])
+def test_add_skips_a_bar_another_version_already_decided(tmp_path, status, added):
+    conn = _conn(tmp_path)
+    bar = NOW - timedelta(hours=1)
+    _decide(conn, _add(conn, bar_ts=bar), status)
+
+    assert (_add(conn, bar_ts=bar, content_hash="h2") is not None) is added
+    assert signals.decided_by_other_version(
+        conn, plugin="p.py", content_hash="h2", pair="USDJPY",
+        timeframe="1h", bar_ts=_iso(bar)) is not added
+
+
+@pytest.mark.parametrize("change", [
+    {"plugin": "q.py"}, {"pair": "EURUSD"}, {"timeframe": "15m"},
+    {"bar_ts": _iso(NOW)}])
+def test_add_keeps_other_strategies_pairs_timeframes_and_bars(tmp_path, change):
+    conn = _conn(tmp_path)
+    bar = NOW - timedelta(hours=1)
+    _decide(conn, _add(conn, bar_ts=bar), "consumed")
+    key = {"plugin": "p.py", "content_hash": "h2", "pair": "USDJPY",
+           "timeframe": "1h", "bar_ts": _iso(bar), **change}
+
+    assert signals.add(conn, **key, kind="strategy", payload={}, now=NOW,
+                       contract_version="executable_v1") is not None
+    assert signals.decided_by_other_version(conn, **key) is False
+
+
+def test_add_compares_the_bar_as_an_instant(tmp_path):
+    conn = _conn(tmp_path)
+    bar = NOW - timedelta(hours=1)
+    _decide(conn, _add(conn, bar_ts=bar), "consumed")
+
+    assert _add(conn, bar_ts=bar.astimezone(timezone(timedelta(hours=9))),
+                content_hash="h2") is None
+
+
+def test_the_version_that_decided_the_bar_is_not_another_version(tmp_path):
+    conn = _conn(tmp_path)
+    bar = NOW - timedelta(hours=1)
+    _decide(conn, _add(conn, bar_ts=bar), "consumed")
+
+    assert _add(conn, bar_ts=bar) is None
+    assert signals.decided_by_other_version(
+        conn, plugin="p.py", content_hash="h1", pair="USDJPY",
+        timeframe="1h", bar_ts=_iso(bar)) is False
+
+
 def test_claim_oldest_picks_oldest_bar_ts_even_if_inserted_later(tmp_path):
     """新しい bar_ts を先に INSERT する (id ASC だけでは正しい行を選べない
     ことを保証する — ORDER BY datetime(bar_ts) が効いているかの killer)。"""
