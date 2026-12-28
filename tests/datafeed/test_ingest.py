@@ -543,7 +543,7 @@ def test_a_reference_bar_never_changes_how_the_protective_bars_are_fetched(
     assert history[0] == history[1]
 
 
-def test_the_extension_is_one_bar_for_at_most_half_the_budget(tmp_path):
+def test_the_extension_ends_at_half_the_budget_however_many_bars_wait(tmp_path):
     references = (_REFERENCE, ("EURUSD", "15m"))
     conn, source, ingest = _reference_ingest(tmp_path, references=references)
     _run_minutes(ingest, conn, source, range(5))
@@ -585,13 +585,13 @@ def test_setting_the_clock_back_does_not_keep_a_failed_reference_bar_waiting(tmp
 
 
 def test_waiting_reference_bars_are_taken_in_the_order_they_started_waiting(tmp_path):
-    """延長は 1 度に 1 本なので、確定し直した足が、待っている足を追い越さない。"""
+    """1 度に 1 本しか取れない遅さでも、確定し直した足が、待っている足を追い越さない。"""
     pairs = tuple(sorted(f"{a}{b}" for a in ("AUD", "EUR", "GBP", "NZD", "USD")
                          for b in ("CAD", "CHF", "JPY", "SGD")))
     references = tuple((pair, "15m") for pair in pairs)
     conn, source, ingest = _reference_ingest(tmp_path, pairs=pairs, references=references)
     _run_minutes(ingest, conn, source, range(5))
-    source.cost = {(pair, "1m"): 11.0 for pair in pairs}
+    source.cost = {**{(pair, "1m"): 11.0 for pair in pairs}, **{key: 5.0 for key in references}}
     ticks = _run_minutes(ingest, conn, source, range(5, 65))
     taken = [key for calls in ticks for key, _ in calls if key in references]
     assert taken[:len(references)] == list(references)
@@ -612,6 +612,46 @@ def test_a_reference_bar_is_not_asked_with_too_little_time_left(tmp_path, each):
         assert not report.failed
         assert (_REFERENCE in report.succeeded) == (i % 15 == 0)
         assert dict(source.calls).get(_REFERENCE, 5.0) == 5.0
+    conn.close()
+
+
+@pytest.mark.parametrize("each", [0.0, 2.6, 5.0])
+def test_fast_reference_bars_are_all_fetched_when_they_close(tmp_path, each):
+    pairs = tuple(sorted(f"{a}{b}" for a in ("AUD", "EUR", "GBP", "NZD", "USD")
+                         for b in ("CAD", "CHF", "JPY", "SGD")))
+    references = tuple((pair, "15m") for pair in pairs)
+    conn, source, ingest = _reference_ingest(tmp_path, pairs=pairs, references=references)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {**{(pair, "1m"): each for pair in pairs[:2]}, **{key: 0.1 for key in references}}
+    ticks = _run_minutes(ingest, conn, source, range(5, 50))
+    for i, calls in enumerate(ticks, 5):
+        assert {key for key, _ in calls if key in references} == (
+            set(references) if i % 15 == 0 else set())
+    conn.close()
+
+
+def test_a_reference_bar_may_use_the_whole_budget_when_the_others_are_fast(tmp_path):
+    conn, source, ingest = _reference_ingest(tmp_path)
+    source.cost = {_REFERENCE: 9.0}
+    [calls] = _run_minutes(ingest, conn, source, [0])
+    assert dict(calls)[_REFERENCE] == 10.0
+    assert conn.execute("SELECT COUNT(*) FROM ohlcv_cache WHERE interval='15m'").fetchone()[0] == 1
+    conn.close()
+
+
+def test_the_next_reference_bar_waits_when_the_time_left_is_short(tmp_path):
+    references = (("EURUSD", "15m"), _REFERENCE)
+    conn, source, ingest = _reference_ingest(tmp_path, references=references)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {("EURUSD", "1m"): 5.0, ("USDJPY", "1m"): 5.0, **{key: 3.0 for key in references}}
+    taken = []
+    for i in range(5, 35):
+        source.calls = []
+        _, report = ingest.prepare(NOW + timedelta(minutes=i, seconds=40), conn)
+        ingest.commit(conn)
+        assert not report.failed
+        taken += [(i, key) for key, _ in source.calls if key in references]
+    assert taken == [(15, references[0]), (16, references[1]), (30, references[0]), (31, references[1])]
     conn.close()
 
 
