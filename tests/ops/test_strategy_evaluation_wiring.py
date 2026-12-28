@@ -72,6 +72,22 @@ def test_a_strategy_deployed_after_startup_awaits_a_restart(tmp_path):
             app.close()
 
 
+def test_a_later_request_that_lapsed_does_not_hide_the_approval(tmp_path):
+    _install_settings(tmp_path)
+    with _no_real_network():
+        app = _build_app(tmp_path, runner=None, bars={})
+        try:
+            _submit_and_approve(tmp_path)
+            app.conn_core.execute(
+                "INSERT INTO approval_requests (kind, payload_json, status, created_at, decided_at) "
+                "SELECT kind, payload_json, 'expired', created_at, '2099-01-01T00:00:00+00:00' "
+                "FROM approval_requests WHERE status='approved' AND payload_json LIKE '%sma_cross%'")
+            app.conn_core.commit()
+            assert _row(app) == {"state": "awaiting_restart"}
+        finally:
+            app.close()
+
+
 def test_an_unapproved_version_is_not_said_to_await_a_restart(tmp_path):
     _install_settings(tmp_path)
     _write_plugin(tmp_path)

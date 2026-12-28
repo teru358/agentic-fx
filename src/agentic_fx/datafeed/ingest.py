@@ -336,14 +336,14 @@ class Ingest:
                      else watermark - lookback)
             early_decision = (not soft and self._priority(key) == 1
                               and key in self._deferred and not one_asked)
-            wide = (interval != "1m" and key not in self._backfill_recovery
-                    and self._backfill_count.get(key, 0) < BACKFILL_ATTEMPTS
-                    and self._backfill_at.get(key, now) <= now
+            due = (interval != "1m" and self._backfill_count.get(key, 0) < BACKFILL_ATTEMPTS
+                   and self._backfill_at.get(key, now) <= now)
+            wide = (due and key not in self._backfill_recovery
                     and not early_decision and not full_try)
             if wide:
                 start = min(start, now - timedelta(days=plan.days))
-            # 保存が空なら従来どおり広く取る。優先取得でもその要求を数える。
-            counted = interval != "1m" and (wide or watermark is None)
+            # 保存が空なら、広げないときも最初から広い範囲になるので数える
+            counted = due and (wide or watermark is None)
             if full_try:
                 self._full_try_at[key] = now + FULL_TRY_AFTER
                 remaining = budget
@@ -436,6 +436,15 @@ class Ingest:
                 self._unverified_since.pop(key, None)
                 self._unverified_reported.discard(key)
                 self.last_request_count += 1
+                if wide and watermark is not None and not soft:
+                    # 普段の範囲なら取れるかもしれないので、故障とせず次の tick に取り直す
+                    attempted.discard(key)
+                    self.next_probe_at[key] = now
+                    if self._priority(key) == 1:
+                        deferred.append(key)
+                    _log.warning("ingest backfill failed for %s %s: %s", pair, interval,
+                                 safe_text(str(exc)))
+                    continue
                 # 失敗した要求の URL には鍵が載りうる
                 text = safe_text(str(exc))
                 self.last_errors[key] = text

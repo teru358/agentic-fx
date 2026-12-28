@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 
 from agentic_fx.plugin.signal_producer import EvaluationStatus
-from agentic_fx.store import approvals
+from agentic_fx.tools import plugin_loader
 
 
 class StrategyEvaluation:
@@ -28,7 +28,7 @@ class StrategyEvaluation:
         if key in self._excluded:
             return {"state": "excluded_at_startup", "reason": self._excluded[key]}
         # 承認の無い版は、再起動しても読み込まれない
-        if approvals.latest_decision_status(conn, name, content_hash) != "approved":
+        if content_hash not in plugin_loader._approved_hashes_by_name(conn).get(name, ()):
             return {"state": "not_approved"}
         return {"state": "awaiting_restart"}
 

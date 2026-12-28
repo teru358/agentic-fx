@@ -129,10 +129,48 @@ def test_hard_wide_timeout_retries_normal_next_tick(tmp_path):
                 raise httpx.ReadTimeout('slow')
         return []
     ingest = Ingest(_settings(), fetch=fetch, monotonic=lambda: 0)
-    ingest.prepare(NOW, conn)
-    ingest.prepare(NOW + timedelta(minutes=1), conn)
+    _, first = ingest.prepare(NOW, conn)
+    _, second = ingest.prepare(NOW + timedelta(minutes=1), conn)
     assert starts[0] < NOW - timedelta(days=1)
     assert starts[1] == NOW - timedelta(hours=2)
+    # 補充のための失敗で、取引の停止や故障の扱いにしない
+    assert not first.failed and ('USDJPY', '1h') not in first.attempted
+    assert ('USDJPY', '1h') in second.succeeded and not ingest._failing
+
+
+def test_a_source_that_is_really_down_is_reported_on_the_next_tick(tmp_path):
+    conn = db(tmp_path)
+    seed(conn)
+    def fetch(p, i, s, e, **kw):
+        if i == '1h':
+            raise httpx.ConnectError('refused')
+        return []
+    ingest = Ingest(_settings(), fetch=fetch, monotonic=lambda: 0)
+    ingest.prepare(NOW, conn)
+    _, report = ingest.prepare(NOW + timedelta(minutes=1), conn)
+    assert dict(report.failed).keys() == {('USDJPY', '1h')}
+
+
+def test_quick_failures_on_empty_storage_do_not_use_up_the_attempts(tmp_path):
+    conn = db(tmp_path)
+    starts = []
+    def fetch(p, i, s, e, **kw):
+        if i != '1h':
+            return []
+        starts.append((s, e))
+        if len(starts) <= 5:
+            raise httpx.ConnectError('refused')
+        return [Bar(p, i, e - timedelta(hours=1), 1, 1, 1, 1, 1)]
+    ingest = Ingest(_settings(), fetch=fetch, monotonic=lambda: 0)
+    for minute in range(6):
+        ingest.prepare(NOW + timedelta(minutes=minute), conn)
+        ingest.commit(conn)
+    assert len(starts) == 6
+    for hour in (2, 3):
+        ingest.next_probe_at.clear()
+        ingest.prepare(NOW + timedelta(hours=hour), conn)
+        ingest.commit(conn)
+    assert starts[-1][0] < starts[-1][1] - timedelta(days=1)
 
 
 def test_three_failed_wide_requests_are_the_limit(tmp_path):
