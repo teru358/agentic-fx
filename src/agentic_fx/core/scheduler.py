@@ -2610,8 +2610,9 @@ class Scheduler:
         if live and quote is None:
             return ["quote unavailable"]
         spread, source = (sizing.effective_spread(quote, rule, spec) if live else
-                          sizing.select_spread(None if bar is None else bar.spread, rule, spec)
-                          if rule is not None else (0.0, sizing.SPREAD_CONFIGURED))
+                          (0.0, sizing.SPREAD_CONFIGURED) if rule is None else
+                          sizing.select_spread(None, rule, spec) if bar is None else
+                          sizing.bar_spread(bar, rule, spec))
 
         def noted(reason: str) -> str:
             return sizing.with_spread(reason, spread, source, spec)
@@ -2626,7 +2627,7 @@ class Scheduler:
         if account is None:
             return ["no fresh account snapshot"]
         reservation = None
-        if live or source == sizing.SPREAD_MEASURED:
+        if live or source != sizing.SPREAD_CONFIGURED:
             reservation = self._usable_reservation()
             if reservation is None or spec.quote_currency not in reservation.rates:
                 return ["reservation rates unavailable or stale"]
@@ -2639,7 +2640,7 @@ class Scheduler:
                 risk=risk, account_currency=self.settings.account_currency,
                 quote_to_account=rate, spread=spread):
             return [noted("per trade risk exceeds limit")]
-        if source == sizing.SPREAD_MEASURED:
+        if source != sizing.SPREAD_CONFIGURED:
             # 予約の見直しは設定値で数えているので、この予約の分を約定候補の分に差し替える
             reserved = order_risk(
                 row, entry=row["requested_price"] or 0.0,

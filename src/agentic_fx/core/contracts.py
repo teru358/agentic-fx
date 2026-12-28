@@ -86,6 +86,8 @@ class Quote:
     # 源が実測した spread (価格単位)。測っていなければ None。
     # 既定値は置かない (渡し忘れが設定値として静かに通るため)
     observed_spread: float | None
+    # 再生が費用の計算にだけ使う推定値 (価格単位)。実測ではない
+    spread_estimate: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +102,8 @@ class Bar:
     volume: float
     # 足の中の最小の spread (価格単位)。源が返さなければ None
     spread: float | None = None
+    # spread の無い足の推定値。再生だけが入れる
+    spread_estimate: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

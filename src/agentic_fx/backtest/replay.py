@@ -8,7 +8,41 @@ from datetime import datetime, timedelta, timezone
 
 from agentic_fx.core.paper_fills import price_offsets
 from agentic_fx.core.contracts import Bar, Quote
+from agentic_fx.core.fx_time import NY
 from agentic_fx.backtest.dataset import HistoryDataset
+
+
+# 推定の元にする期間と、時間帯の平均に要る本数
+_ESTIMATE_WINDOW = timedelta(days=90)
+_ESTIMATE_MIN_BARS = 12
+
+
+def _spread_by_ny_hour(conn: sqlite3.Connection, symbol: str,
+                       dataset: HistoryDataset) -> dict[int, float]:
+    """spread の無い足の代わりの値を、ニューヨーク時刻の時間ごとに返す。
+
+    元は同じ系列の、spread のある最初の足から 90 日。再生する期間では変えない。
+    spread のある足が 1 本も無ければ空。"""
+    rows = conn.execute(
+        "SELECT bar_time, spread FROM ohlcv_history WHERE symbol=? AND interval=? "
+        "AND source=? AND spread IS NOT NULL ORDER BY bar_time",
+        (symbol, dataset.base_interval, dataset.source))
+    hours: list[list[float]] = [[] for _ in range(24)]
+    end = None
+    for row in rows:
+        ts = datetime.fromisoformat(row["bar_time"])
+        if end is None:
+            end = ts + _ESTIMATE_WINDOW
+        if ts >= end:
+            break
+        hours[ts.astimezone(NY).hour].append(row["spread"])
+    values = [value for hour in hours for value in hour]
+    if not values:
+        return {}
+    overall = math.fsum(values) / len(values)
+    return {hour: math.fsum(found) / len(found) if len(found) >= _ESTIMATE_MIN_BARS
+            else overall
+            for hour, found in enumerate(hours)}
 
 
 class ReplayClock:
@@ -92,6 +126,9 @@ class BarFeed:
             (symbol, dataset.base_interval, dataset.source, start_utc.isoformat(), end_utc.isoformat())
         ).fetchall()
 
+        estimates = (_spread_by_ny_hour(conn, symbol, dataset)
+                     if any(row["spread"] is None for row in rows) else {})
+
         for row in rows:
             # Normalize bar_time to UTC for consistent keying and storage
             bar_time_dt = datetime.fromisoformat(row["bar_time"])
@@ -110,7 +147,10 @@ class BarFeed:
                 high=row["high"],
                 low=row["low"],
                 close=row["close"],
-                volume=row["volume"], spread=row["spread"]
+                volume=row["volume"], spread=row["spread"],
+                spread_estimate=(
+                    estimates.get(bar_time_utc.astimezone(NY).hour)
+                    if row["spread"] is None else None),
             )
             self._bars[normalized_key] = bar
 
@@ -198,4 +238,5 @@ def quote_from_bar(bar: Bar, spread: float, *, source: str = "") -> Quote:
         ts=bar.ts,
         source="backtest",
         observed_spread=bar.spread,
+        spread_estimate=bar.spread_estimate,
     )

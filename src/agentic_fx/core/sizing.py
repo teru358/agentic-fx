@@ -10,6 +10,7 @@ from agentic_fx.core.contracts import (
 )
 
 SPREAD_MEASURED = "measured"
+SPREAD_ESTIMATED = "estimated"
 SPREAD_CONFIGURED = "configured"
 # ask - bid の小数の誤差を「超過」と見ないための許容 (1 pip に対する比)
 _SPREAD_TOLERANCE_PIPS = 1e-6
@@ -33,16 +34,20 @@ def effective_spread(quote: Quote | None, rule, spec: InstrumentSpec
     quote が None なら設定値。rule の無い pair は呼び出し先が断る。"""
     if rule is None:
         return 0.0, SPREAD_CONFIGURED
-    observed = None if quote is None else quote.observed_spread
-    return select_spread(observed, rule, spec)
+    if quote is None:
+        return select_spread(None, rule, spec)
+    return select_spread(quote.observed_spread, rule, spec,
+                         estimate=quote.spread_estimate)
 
 
-def select_spread(observed: float | None, rule, spec: InstrumentSpec) -> tuple[float, str]:
-    """実測と設定値の比較を、足と気配で共有する。"""
+def select_spread(observed: float | None, rule, spec: InstrumentSpec, *,
+                  estimate: float | None = None) -> tuple[float, str]:
+    """実測 (無ければ推定値) と設定値の比較を、足と気配で共有する。"""
     configured = rule.assumed_spread_pips * spec.pip_size
-    if observed is not None \
-            and observed - configured > spec.pip_size * _SPREAD_TOLERANCE_PIPS:
-        return observed, SPREAD_MEASURED
+    value, source = ((observed, SPREAD_MEASURED) if observed is not None
+                     else (estimate, SPREAD_ESTIMATED))
+    if value is not None and value - configured > spec.pip_size * _SPREAD_TOLERANCE_PIPS:
+        return value, source
     return configured, SPREAD_CONFIGURED
 
 
@@ -67,9 +72,11 @@ def bar_spread(bar: Bar, rule, spec: InstrumentSpec, *, fallback: float = 0.0
                ) -> tuple[float, str]:
     """足に使う値。設定の無い銘柄は足の値を優先し、無ければ従来の代用値。"""
     if rule is not None:
-        return select_spread(bar.spread, rule, spec)
+        return select_spread(bar.spread, rule, spec, estimate=bar.spread_estimate)
     if bar.spread is not None:
         return bar.spread, SPREAD_MEASURED
+    if bar.spread_estimate is not None:
+        return bar.spread_estimate, SPREAD_ESTIMATED
     return fallback, SPREAD_CONFIGURED
 
 
