@@ -70,7 +70,7 @@ def load_reference_frame(conn: sqlite3.Connection, symbol: str, *,
     lower = window_lower(d_last_dt, reference_timeframe, actual_bars, max_age_seconds)
     now_utc = now.astimezone(timezone.utc)
     rows = conn.execute(
-        f"SELECT bar_time, open, high, low, close, volume FROM {_table(source)} "
+        f"SELECT bar_time, open, high, low, close, volume, spread FROM {_table(source)} "
         "WHERE symbol=? AND interval=? AND source=? AND bar_time>=? AND bar_time<? "
         "ORDER BY bar_time",
         (symbol, native, source, lower.isoformat(), d_last_dt.isoformat())).fetchall()

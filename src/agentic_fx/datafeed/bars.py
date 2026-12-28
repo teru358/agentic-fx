@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 from pandas.tseries.frequencies import to_offset
 from pandas.tseries.offsets import Tick
@@ -15,6 +16,7 @@ from agentic_fx.core.contracts import Bar
 _AGG = {"open": "first", "high": "max", "low": "min", "close": "last",
         "volume": "sum"}
 
+# spread は価格単位の足の中の最小値 (無ければ NaN)。足の有無の判定には使わないので含めない
 _COLUMNS = ("open", "high", "low", "close", "volume")
 
 # interval 文字列 → pandas の freq alias。**同じ文字列ではない**。
@@ -46,7 +48,7 @@ def pandas_rule(interval: str) -> str:
 
 
 def bars_to_df(bars: list[Bar]) -> pd.DataFrame:
-    """Bar 列 → DataFrame (index=ts, columns=OHLCV)。
+    """Bar 列 → DataFrame (index=ts, columns=OHLCV + spread)。
 
     naive な ts は ValueError で拒否する。pandas の `tz="UTC"` は naive を
     **無言で UTC として localize** してしまい、「naive なら UTC とみなす」
@@ -63,16 +65,18 @@ def bars_to_df(bars: list[Bar]) -> pd.DataFrame:
     df = pd.DataFrame(
         {"open": [b.open for b in bars], "high": [b.high for b in bars],
          "low": [b.low for b in bars], "close": [b.close for b in bars],
-         "volume": [b.volume for b in bars]},
+         "volume": [b.volume for b in bars],
+         "spread": np.array([b.spread for b in bars], dtype="float64")},
         index=pd.DatetimeIndex([b.ts for b in bars], tz="UTC"),
-        columns=list(_COLUMNS))
+        columns=[*_COLUMNS, "spread"])
     return df.sort_index(kind="stable")
 
 
 def df_to_bars(df: pd.DataFrame, symbol: str, interval: str) -> list[Bar]:
     return [Bar(symbol, interval, ts.to_pydatetime(),
                 float(r["open"]), float(r["high"]), float(r["low"]),
-                float(r["close"]), float(r["volume"]))
+                float(r["close"]), float(r["volume"]),
+                None if pd.isna(r.get("spread")) else float(r["spread"]))
             for ts, r in df.iterrows()]
 
 
@@ -90,6 +94,9 @@ def resample(df: pd.DataFrame, rule: str) -> pd.DataFrame:
 
     データが 1 本も無いバケットは落とす (OHLC が全て NaN になる)。部分的な
     バケット (形成中の足) は残る。
+
+    spread 列があれば束の最小値。1 本でも NaN があれば NaN (一部の足だけの
+    最小値を、束全体の最小値として渡さない)。
     """
     if isinstance(to_offset(rule), Tick):
         kwargs = {"origin": BAR_ANCHOR}
@@ -99,4 +106,8 @@ def resample(df: pd.DataFrame, rule: str) -> pd.DataFrame:
                 f"BAR_ANCHOR={BAR_ANCHOR!r} is not applied to non-Tick rule "
                 f"{rule!r} (pandas ignores origin); implement it explicitly")
         kwargs = {}
-    return df.resample(rule, **kwargs).agg(_AGG).dropna()
+    out = df.resample(rule, **kwargs).agg(_AGG).dropna()
+    if "spread" in df.columns:
+        spread = df["spread"].astype("float64").resample(rule, **kwargs)
+        out["spread"] = spread.min().where(spread.count() == spread.size())
+    return out

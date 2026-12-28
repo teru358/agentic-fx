@@ -122,7 +122,7 @@ def test_bars_to_df_empty_returns_empty_df():
     """空リストでも列構造を保った空 DataFrame を返す (呼び出し側の分岐を減らす)。"""
     df = bars_to_df([])
     assert len(df) == 0
-    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+    assert list(df.columns) == ["open", "high", "low", "close", "volume", "spread"]
 
 
 def test_bars_to_df_sorts_shuffled_input():
@@ -155,5 +155,5 @@ def test_bars_to_df_preserves_empty_structure():
     """空入力で columns と (UTC) index が維持される。"""
     df = bars_to_df([])
     assert len(df) == 0
-    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+    assert list(df.columns) == ["open", "high", "low", "close", "volume", "spread"]
     assert df.index.tz is not None  # UTC timezone preserved

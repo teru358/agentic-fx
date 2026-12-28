@@ -17,7 +17,7 @@ import contextlib
 from pathlib import Path
 from time import monotonic
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from dataclasses import replace
 
 from agentic_fx._safe_error import safe_error_text
@@ -42,7 +42,7 @@ from agentic_fx.loops.signal_decision_contract import (
 from agentic_fx.loops.mission_watch import MissionWatch
 from agentic_fx.loops.prompts_loader import load_prompt
 from agentic_fx.loops.summary import (
-    ANSWER_SCHEMA, build_state_summary, trade_intent_schema,
+    ANSWER_SCHEMA, build_spread_section, build_state_summary, trade_intent_schema,
 )
 from agentic_fx.policy import Policy
 from agentic_fx.runners.base import AgentRunner, Mission, MissionResult
@@ -213,6 +213,16 @@ class TradeLoop:
         finalized = False
         result = MissionResult("failed", None, [])
         try:
+            # ---- 気配 (core_lock 非保持) ----
+            # prompt の表示と参照価格の両方に、この 1 回の取得を使う
+            reference_quotes = {pair: self._quote_or_none(pair)
+                                for pair in self.settings.pairs}
+            spread_section = build_spread_section(
+                self._conn_supervisor, reference_quotes,
+                pair_rules=self.settings.risk.pair_rules,
+                spec_fn=self.executor.spec_fn, now=now,
+                grace=timedelta(seconds=self.settings.datafeed.closed_bar_grace_sec))
+
             # ---- prepare (core_lock 保持) ----
             with self._core_lock:
                 if trigger == "cron" and decision_bars:
@@ -222,12 +232,11 @@ class TradeLoop:
                                          self.settings.runner.trade.backend,
                                          self.settings.runner.trade.model, now,
                                          trigger=trigger)
-                prompt = self._build_prompt(load_prompt("trade_mission"), now)
+                prompt = (self._build_prompt(load_prompt("trade_mission"), now)
+                          + "\n\n" + spread_section)
                 mission = self._build_mission(prompt)
 
             # ---- run (core_lock 非保持) ----
-            reference_quotes = {pair: self._quote_or_none(pair)
-                                for pair in self.settings.pairs}
             self.watch.begin(mid, "trade", mission.timeout_sec)
             try:
                 try:

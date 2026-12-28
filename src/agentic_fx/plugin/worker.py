@@ -40,7 +40,8 @@
   indicator は任意の `"select": [出力名, ...]` を付けられ、その出力だけを返す
   (検証は全出力に対して行う。大きな出力を列群に分けて受けるための入口)。
   df wire: `{"index": [iso8601 str, ...], "open": [...], "high": [...],
-            "low": [...], "close": [...], "volume": [...]}`
+            "low": [...], "close": [...], "volume": [...], "spread": [float|null, ...]}`
+  spread は価格単位の足の中の最小値。null は NaN の float 列にして plugin へ渡す
 - response: `{"ok": true, "result": <plugin の生の戻り値>, "pid": int, "id": <要求の id>}` /
   `{"ok": false, "error": "<message>", "pid": int, "id": <要求の id>}`。
   frame 不在は `"error_code": "reference_unavailable"`、frame を使う indicator の出力が
@@ -117,10 +118,12 @@ class _ReferenceUnavailable(Exception):
 
 
 def _wire_to_df(wire: dict[str, Any]):
+    import numpy as np
     import pandas as pd
 
     index = pd.to_datetime(wire["index"], utc=True)
     data = {col: wire[col] for col in ("open", "high", "low", "close", "volume")}
+    data["spread"] = np.array(wire["spread"], dtype="float64")
     return pd.DataFrame(data, index=index)
 
 

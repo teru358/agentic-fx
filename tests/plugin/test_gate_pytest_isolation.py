@@ -523,7 +523,7 @@ def test_plugin_worker_profile_values_are_unchanged():
     assert hashlib.sha256(repr(program).encode()).hexdigest() == (
         "3c898cf55077a2aaeaefa84344e18ed1ac3debb90e3e812762f2eb9e8812c175")
     assert seccomp.SECCOMP_PROFILE == "allow/6"
-    assert runtime_fingerprint.SANDBOX_PROFILE_VERSION == "plugin-worker/6"
+    assert runtime_fingerprint.SANDBOX_PROFILE_VERSION == "plugin-worker/7"
     assert {f.seccomp_profile for f in runtime_fingerprint.supported_runtimes()} == {"allow/6"}
 
 
