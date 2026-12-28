@@ -43,7 +43,7 @@ def test_default_fetch_raises_connect_error_on_network_failure(monkeypatch):
         _default_fetch("http://example.com/unreachable")
 
 
-def test_ticks_to_1m_mid_and_mean_spread():
+def test_ticks_to_1m_mid_and_min_spread():
     ticks = [Tick(H, 148.000, 148.010),
              Tick(H.replace(second=30), 148.020, 148.040),
              Tick(H.replace(minute=1), 149.000, 149.020)]
@@ -53,7 +53,20 @@ def test_ticks_to_1m_mid_and_mean_spread():
     assert (sym, iv, ts) == ("USDJPY", "1m", H.isoformat())
     assert o == 148.005 and c == 148.030 and v == 2
     assert h == 148.030 and l == 148.005  # max and min of mids
-    assert abs(spread - 0.015) < 1e-9  # (0.010+0.020)/2
+    assert abs(spread - 0.010) < 1e-9  # min(0.010, 0.020)
+
+
+def test_reimport_keeps_the_stored_spread(tmp_path):
+    conn = _conn(tmp_path)
+    payload = _bi5([(0, 148_010, 148_000, 1, 1)])
+    run = lambda: import_dukascopy(conn, "USDJPY", H, H + timedelta(hours=1),
+                                   fetch=lambda url: payload)
+    run()
+    conn.execute("UPDATE ohlcv_history SET spread=0.5")
+    conn.commit()
+    r = run()
+    assert (r.unchanged, r.conflicted) == (1, 0)
+    assert [x["spread"] for x in conn.execute("SELECT spread FROM ohlcv_history")] == [0.5]
 
 
 def test_import_dukascopy_uses_injected_fetch_and_is_idempotent(tmp_path):

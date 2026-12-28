@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from agentic_fx.loops import trade_loop
 from agentic_fx.runners.base import MissionResult
 from tests.loops.test_trade_loop import NOW, QUOTE, SPEC, _loop
 from tests.loops.test_trade_loop_signal import _add_signal
@@ -144,3 +145,58 @@ def test_zero_measured_spread_is_not_written_as_a_value(tmp_path):
     quote = replace(MT5_QUOTE, ask=MT5_QUOTE.bid, observed_spread=0.0)
     line = _lines(_run(tmp_path, lambda pair: quote))[0]
     assert "spread 実測なし" in line and "0.0 pips" not in line
+
+
+def test_quote_is_taken_after_the_prepare_lock_wait(tmp_path, monkeypatch):
+    payload = {"action": "open", "pair": "USDJPY", "direction": "long",
+               "entry_type": "market", "horizon": "day",
+               "stop_loss": 147.0, "take_profit": 151.5}
+    conn, loop, runner, _ = _loop(
+        tmp_path, [MissionResult("completed", payload, [])])
+    moved = []
+
+    class MovingLock:
+        """取得を待つ間に気配が動く排他。"""
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            self.lock.acquire()
+            moved.append(True)
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    loop._core_lock = MovingLock(loop._core_lock)
+    calls, references = [], []
+
+    def quote(pair):
+        bid, ask = (162.801, 162.805) if moved else (162.551, 162.555)
+        if not runner.missions:
+            calls.append(pair)
+        return replace(MT5_QUOTE, bid=bid, ask=ask)
+
+    loop.executor.quote_fn = quote
+    real = loop._with_reference_price
+
+    def spy(intent, quote):
+        references.append((quote.bid, quote.ask))
+        return real(intent, quote)
+
+    monkeypatch.setattr(loop, "_with_reference_price", spy)
+    loop.run_once("cron")
+    assert calls == ["USDJPY"]
+    assert "bid 162.801 / ask 162.805" in _lines(runner.missions[0].prompt)[0]
+    assert references == [(162.801, 162.805)]
+
+
+def test_section_build_error_does_not_leave_the_mission_running(tmp_path, monkeypatch):
+    conn, loop, runner, _ = _loop(tmp_path, [HOLD])
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("broken section")
+
+    monkeypatch.setattr(trade_loop, "build_spread_section", broken)
+    assert loop.run_once("cron") is None
+    assert [r["status"] for r in conn.execute("SELECT status FROM missions")] == ["failed"]
+    assert runner.missions == [] and loop.watch.breached(-10**9) is None

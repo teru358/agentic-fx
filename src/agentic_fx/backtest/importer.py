@@ -47,7 +47,7 @@ def _default_fetch(url: str) -> bytes:
 def ticks_to_1m(ticks: list[Tick], symbol: str) -> list[tuple]:
     """Aggregate ticks to 1-minute bars.
 
-    Converts mid=(bid+ask)/2 prices to OHLC, calculates mean spread,
+    Converts mid=(bid+ask)/2 prices to OHLC, takes the minimum spread,
     and returns history row tuples.
 
     Args:
@@ -92,15 +92,14 @@ def ticks_to_1m(ticks: list[Tick], symbol: str) -> list[tuple]:
         # Volume: number of ticks
         v = len(ticks_in_minute)
 
-        # Mean spread: average of (ask - bid) for all ticks
-        spreads = [tick.ask - tick.bid for tick in ticks_in_minute]
-        mean_spread = sum(spreads) / len(spreads)
+        # Minimum spread of the minute, matching the meaning of MT5 bars
+        min_spread = min(tick.ask - tick.bid for tick in ticks_in_minute)
 
         # Bar timestamp: the minute boundary (first tick's hour:minute)
         bar_ts = ticks_in_minute[0].ts.replace(second=0, microsecond=0)
 
         # Row tuple: (symbol, interval, bar_time_iso, o, h, l, c, volume, spread)
-        row = (symbol, "1m", bar_ts.isoformat(), o, h, l, c, v, mean_spread)
+        row = (symbol, "1m", bar_ts.isoformat(), o, h, l, c, v, min_spread)
         rows.append(row)
 
     return rows
