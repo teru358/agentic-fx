@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 69 件。完了分は closed/。
+未完了: 70 件。完了分は closed/。
 
 ## 実装中 (2)
 
@@ -26,12 +26,13 @@
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 | [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
-## 裁定待ち (1)
+## 裁定待ち (2)
 
-### 不具合 (1)
+### 不具合 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [one-minute-bars-starved-when-pairs-exceed-budget](open/one-minute-bars-starved-when-pairs-exceed-budget.md) | 中 | 2026-12-28 | 1 分足の取得の合計が予算を超えると、片方の通貨が取れなくなる |
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
 ## 設計待ち (64)
@@ -44,7 +45,6 @@
 | [improve-new-candidate-metric-reference-set-freeze](open/improve-new-candidate-metric-reference-set-freeze.md) | 中 | 2026-10-22 | 方向性指標の「新規候補」の参照集合を観測開始時点で凍結する |
 | [reference-daily-session-completeness](open/reference-daily-session-completeness.md) | 中 | 2026-11-14 | 非24時間銘柄の1d参照を取引セッションに沿って確定する |
 | [replay-econ-band-ignores-bar-width](open/replay-econ-band-ignores-bar-width.md) | 中 | 2026-12-16 | 5m・15m の再生で、回避帯にかかる足でも指値が約定する |
-| [one-minute-bars-starved-when-pairs-exceed-budget](open/one-minute-bars-starved-when-pairs-exceed-budget.md) | 中 | 2026-12-28 | 1 分足の取得の合計が予算を超えると、片方の通貨が取れなくなる |
 | [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | 凍結: データの無い通貨ペアを agent に見せてしまう余地がある |
 | [backtest-aggregates-partial-minute-bars](open/backtest-aggregates-partial-minute-bars.md) | 低 | 2026-10-01 | backtest と resample が欠けた 1m 足をある分だけ集約し、部分的な足を作る |
 | [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | 凍結: runner.trade の backend の検証文言が受け付け方と食い違う |
@@ -63,6 +63,7 @@
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
 | [startup-error-shows-settings-line](open/startup-error-shows-settings-line.md) | 低 | 2026-12-27 | 控えが無いとき、起動できない設定 file の行の値が journal に出る |
 | [worker-deadline-select-fd-limit](open/worker-deadline-select-fd-limit.md) | 低 | 2026-12-27 | worker への片付け期限の送信が、fd 番号 1024 以上で失敗する |
+| [bridge-keeps-running-abandoned-requests](open/bridge-keeps-running-abandoned-requests.md) | 低 | 2026-12-28 | bridge が、切断された足の取得を最後まで続けて次を待たせる |
 | [price-fetch-has-no-total-time-limit](open/price-fetch-has-no-total-time-limit.md) | 低 | 2026-12-28 | 価格の取得 1 回の全体の時間に上限が無い |
 | [relock-duplicates-signal-on-same-bar](open/relock-duplicates-signal-on-same-bar.md) | 低 | 2026-12-28 | 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性 |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
