@@ -204,6 +204,16 @@ def test_setting_the_clock_back_does_not_keep_a_failing_pair_waiting(tmp_path):
     assert (("AUDUSD", "1m"), 10.0) in run.source.calls
 
 
+def test_only_one_failing_pair_gets_the_whole_budget_in_a_tick(tmp_path):
+    run = _Run(tmp_path, _PAIRS)
+    run.cost((_DEAD, _DEAD, 2.0))
+    run.counts(range(5))
+    run.longest = 0.0
+    run.tick(-120)                                  # 時計が戻り、2 つとも試せる時刻になる
+    dead = [timeout for (pair, _), timeout in run.source.calls if pair != "USDJPY"]
+    assert dead.count(10.0) == 1 and run.longest <= 20.0
+
+
 def test_a_bar_whose_time_is_not_verified_yet_keeps_its_place(tmp_path):
     run = _Run(tmp_path, _PAIRS)
     run.cost((9.0, 9.0, 9.0))
