@@ -1198,7 +1198,8 @@ def test_signal_mission_claims_signal_after_real_ingest(tmp_path):
         bucket 13:00 (1h) を境界ちょうどで確定済みと扱う。"""
         width = timedelta(minutes=ds.INTERVAL_MIN[interval])
         bars = []
-        t = start + width
+        # 本物の取得元と同じく、範囲の始まりがどこでも足は区切りの時刻に並ぶ
+        t = start - (start - datetime(1970, 1, 1, tzinfo=timezone.utc)) % width + width
         while t <= end:
             bars.append(Bar(pair, interval, t, 148.0, 148.1, 147.9, 148.0, 1.0))
             t += width
