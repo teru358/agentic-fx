@@ -258,9 +258,15 @@ def _atomic_symlink_swap(plugins_root: Path, live: Path, *, target: str,
 
 def _revert_one(conn: sqlite3.Connection, row: dict, *, plugins_root: Path,
                 now: datetime, activity: "ActivityLog | None" = None) -> None:
+    """切替を元に戻して記録を閉じる。live がこの切替の新旧どちらでもなければ、別の主体が
+    変えた配備なので、live には触らず記録だけを閉じる。"""
     live = plugins_root / row["name"]
     if row["phase"] == "switched" and row["switch_required"]:
-        if row["old_kind"] == "absent":
+        if classify_live(plugins_root, row) == "foreign":
+            if activity is not None:
+                activity.write(Category.APPROVAL, "switch_revert_unrecognized_live_target",
+                               f"name={row['name']} op_id={row['op_id']}")
+        elif row["old_kind"] == "absent":
             if live.is_symlink():
                 live.unlink()
         else:  # symlink
@@ -1902,9 +1908,8 @@ def _advance_to_decided(
     # 編集を無検証で approved にしてしまう。手順 8a (旧稿の切替後再照合)
     # はこの照合に合流した — 位置は switch_required=1 でも従来どおり
     # switch_live の直後 (decide の直前)。
-    resolved_after = (plugins_root / new_target).resolve()
     if not _version_dir_hashes_ok(
-            resolved_after, content_hash=content_hash, artifact_hash=artifact_hash):
+            plugins_root / new_target, content_hash=content_hash, artifact_hash=artifact_hash):
         if switch_required:
             # 行は switched。reconcile / 0d-2a の _reverify_switched_journal に
             # 自動収束経路があるので、現行どおり送出する (既存 pin)。
@@ -1927,7 +1932,7 @@ def _advance_to_decided(
 def _read_version_dir_hashes(version_dir: Path) -> tuple[str, str]:
     """版ディレクトリの実体から `(content_hash, artifact_hash)` を計算する。"""
     # `loader.content_hash` (モジュール属性参照) を直接呼ぶ — 旧稿の
-    # `_advance_to_decided` が `loader.content_hash(resolved_after)` を
+    # `_advance_to_decided` が `loader.content_hash(<版 dir>)` を
     # 直呼びしていたのと同じ経路にする (`test_approve_upgrade_
     # reverifies_content_hash_after_switch` が `monkeypatch.setattr(
     # "agentic_fx.plugin.switch.loader.content_hash", ...)` でこの
@@ -1952,7 +1957,8 @@ def _version_dir_hashes_ok(version_dir: Path, *, content_hash: str | None,
     (確定-7: 旧稿は fresh 経路が content_hash 1 値しか見ておらず、
     resume 経路だけが artifact_hash 2 値 + dir 名照合を持つ非対称だった)。
     `actual` は呼び出し側が既に計算した実体の hash で、渡せば再計算しない。"""
-    if not version_dir.is_dir():
+    # リンクは、中身が合っていても版の置き場の外を指せるので認めない
+    if version_dir.is_symlink() or not version_dir.is_dir():
         return False
     try:
         actual_content, actual_artifact = (
@@ -2019,7 +2025,7 @@ def _reverify_switched_journal(
         # `_new_target_hash_ok()` が False (中身が壊れている) と分かって
         # いる場合のみなので、候補から再作成する前に stale な版を掃除する。
         version_dir = plugins_root / new_target
-        if version_dir.is_dir():
+        if version_dir.is_symlink() or version_dir.is_dir():
             # advisor 指摘: in-place 編集の検出は設計 §2.3 が loader 側に
             # 要求する `plugin_artifact_hash_mismatch` ERROR と対称の記録を
             # 要する — ここで無言で差し替えると tampering の痕跡が残らない。
@@ -2030,8 +2036,11 @@ def _reverify_switched_journal(
                     f"version_dir={version_dir} expected_artifact_hash="
                     f"{expected_artifact_hash} — 版ディレクトリの内容が "
                     "in-place 編集されていた可能性 (candidate から再構築する)")
-            _make_version_dir_removable(version_dir)
-            shutil.rmtree(version_dir)
+            if version_dir.is_symlink():
+                version_dir.unlink()
+            else:
+                _make_version_dir_removable(version_dir)
+                shutil.rmtree(version_dir)
         version_store.create_version_dir(
             plugins_root, name, artifact_hash,
             plugin_py=(candidate_dir / "plugin.py").read_bytes(),
@@ -2881,7 +2890,8 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
         # する)。
         existing_journal = journal_store.get_open_by_name(conn, name)
         if existing_journal is not None and existing_journal["approval_id"] == approval_id:
-            _revert_one(conn, existing_journal, plugins_root=plugins_root, now=now)
+            _revert_one(conn, existing_journal, plugins_root=plugins_root, now=now,
+                        activity=activity)
             conn.commit()
 
         approvals_store.apply_decision(

@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 66 件。完了分は closed/。
 
-## 実装中 (2)
+## 実装中 (3)
 
 ### 機能 (1)
 
@@ -11,10 +11,11 @@
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 
-### 保守 (1)
+### 保守 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [rd-x-plugin-deploy](open/rd-x-plugin-deploy.md) | 中 | 2026-12-05 | plugin 配備まわり (再ロック・命名・切替の整理) |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
 ## 実装待ち (2)
@@ -34,7 +35,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (61)
+## 設計待ち (60)
 
 ### 不具合 (26)
 
@@ -89,7 +90,7 @@
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 凍結: 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 
-### 保守 (18)
+### 保守 (17)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -97,7 +98,6 @@
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
 | [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 中 | 2026-12-05 | 改善材料と探索の開放 |
 | [rd-b6-v2-identity-weekly-judgment](open/rd-b6-v2-identity-weekly-judgment.md) | 中 | 2026-12-05 | V2 identity と週次判定 |
-| [rd-x-plugin-deploy](open/rd-x-plugin-deploy.md) | 中 | 2026-12-05 | plugin 配備まわり (再ロック・命名・切替の整理) |
 | [rd-x-real-spread](open/rd-x-real-spread.md) | 中 | 2026-12-05 | 実 spread の保持と risk gate / plugin への供給 |
 | [rd-x-sandbox-false-reject](open/rd-x-sandbox-false-reject.md) | 中 | 2026-12-05 | 改善 sandbox 検査の誤拒否 |
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |

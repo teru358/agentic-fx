@@ -240,6 +240,73 @@ def _activity(root):
 
 # ---------------------------------------------------------------- AC-9 (lock / stale row)
 
+def _retarget(root, target):
+    """手で配備の向き先を変える。`target=None` は配備を消す。"""
+    live = root / "plugins" / "sma"
+    live.unlink(missing_ok=True)
+    if target is not None:
+        live.symlink_to(target)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("old_kind, live, expected", [
+    ("absent", "other", "other"),       # 手で別の版に変えた → 触らない
+    ("symlink", "other", "other"),
+    ("symlink", None, None),            # 手で配備を外した → 戻さない
+    ("absent", "new", None),            # 切替が済んでいた → 元に戻す
+    ("symlink", "new", "old"),
+    ("symlink", "old", "old"),
+])
+def test_reject_restores_the_deployment_only_when_nobody_else_changed_it(
+        tmp_path, monkeypatch, old_kind, live, expected):
+    root, conn, row = _stopped_at_switched(tmp_path, monkeypatch)
+    plugins_root = root / "plugins"
+    targets = {"new": row["new_target"], "old": f".versions/sma/{'0' * 64}",
+               "other": f".versions/sma/{'f' * 64}", None: None}
+    if old_kind == "symlink":
+        conn.execute("UPDATE plugin_switch_journal SET old_kind='symlink', old_target=? "
+                     "WHERE op_id=?", (targets["old"], row["op_id"]))
+        conn.commit()
+    _retarget(root, targets[live])
+
+    assert plugin_switch.reject_candidate(
+        conn, row["approval_id"], decided_by="human", reason="no", now=NOW,
+        plugins_root=plugins_root, activity=_activity(root))
+
+    link = plugins_root / "sma"
+    assert (link.readlink().as_posix() if link.is_symlink() else None) == targets[expected]
+    # どの場合も却下は成立し、記録が残って次の候補を塞ぐことは無い
+    assert _status(conn, row["approval_id"]) == "rejected"
+    assert _rows(conn) == [(row["op_id"], "reverted")]
+    untouched = live == "other" or (old_kind == "symlink" and live is None)
+    assert ("switch_revert_unrecognized_live_target" in _activity_text(root)) == untouched
+
+
+@pytest.mark.slow
+def test_a_version_directory_replaced_by_a_link_is_rebuilt_when_resuming(tmp_path, monkeypatch):
+    """中身が同じでも、版の置き場の外を指すリンクのまま承認しない。リンク先は変えない。"""
+    root, conn, row = _stopped_at_switched(tmp_path, monkeypatch)
+    plugins_root = root / "plugins"
+    version_dir = plugins_root / row["new_target"]
+    outside = tmp_path / "outside"
+    shutil.copytree(version_dir, outside)
+    outside.chmod(0o500)
+    version_dir.chmod(0o700)
+    shutil.rmtree(version_dir)
+    version_dir.symlink_to(outside)
+    _retarget(root, row["new_target"])           # 切替は済み、決定の前で止まった
+
+    outcome = plugin_switch.retry_approval(
+        conn, row["approval_id"], decided_by="human", now=NOW, plugins_root=plugins_root,
+        settings=SETTINGS, activity=_activity(root))
+
+    assert outcome.outcome == "deployed" and _status(conn, row["approval_id"]) == "approved"
+    assert version_dir.is_dir() and not version_dir.is_symlink()
+    assert sorted(p.name for p in outside.iterdir()) == ["config.yaml", "plugin.py", "test_plugin.py"]
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+    assert "switch_reverify_version_mismatch" in _activity_text(root)
+
+
 @pytest.mark.slow
 def test_ac9a_reconcile_revert_holds_the_plugin_lock(tmp_path, monkeypatch):
     """AC-9a: reconcile の巻き戻しは `plugins/.locks/<name>.lock` の内側。"""
