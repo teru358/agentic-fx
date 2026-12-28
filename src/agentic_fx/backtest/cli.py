@@ -1239,7 +1239,7 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
     if args.command == "news":
         from agentic_fx.news_cli import dispatch_news
         return dispatch_news(args, root)
-    if args.command == "history" and args.history_command == "rescore":
+    if args.command == "history" and getattr(args, "history_command", None) == "rescore":
         return signal_rescore.run_command(root, yes=args.yes)
     if args.command == "history" and history_sync_cli.is_readonly(args):
         return history_sync_cli.dispatch_readonly(args, root)
