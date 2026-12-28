@@ -52,13 +52,14 @@ afx が取引判断や改善のために起動するハーネスは、この登�
 
 ### 手順書
 
-道具の登録では手順書 (`skills/afx-check`・`skills/afx-improve`・`skills/afx-request`・`skills/afx-review`) は入らない。symlink にすると afx の更新に追従する。
+道具の登録では手順書 (`skills/afx-check`・`skills/afx-improve`・`skills/afx-plugin`・`skills/afx-request`・`skills/afx-review`) は入らない。symlink にすると afx の更新に追従する。
 
 ```sh
 # Claude Code (Codex は ~/.claude/skills を ~/.codex/skills に替える)
 mkdir -p ~/.claude/skills
 ln -s <repository>/harness/skills/afx-check ~/.claude/skills/afx-check
 ln -s <repository>/harness/skills/afx-improve ~/.claude/skills/afx-improve
+ln -s <repository>/harness/skills/afx-plugin ~/.claude/skills/afx-plugin
 ln -s <repository>/harness/skills/afx-request ~/.claude/skills/afx-request
 ln -s <repository>/harness/skills/afx-review ~/.claude/skills/afx-review
 ```
@@ -70,6 +71,7 @@ ln -s <repository>/harness/skills/afx-review ~/.claude/skills/afx-review
 - 「afx は正常に動いている？」と聞く → 状態・建玉・異常を読んで答える。
 - 「明日の夜まで、出来高の指標を軸に 6 回まで改善して」と頼む → 範囲を確かめて始め、次に聞かれたときに結果を見て続きを決める。
 - 「この戦略を止めて」「この方針を足して」「このニュースソースを追加して、URL: …」と頼む → 依頼を作り、続けて確認画面が出る。自分で選ぶ。
+- 「指標を更新したから戦略を再ロックして」「この Pine script を plugin にして」と頼む → 人の候補を作って提出し、承認待ちにする。道具でなく端末の `afx plugin` を使う。
 - 「承認待ちを見て」と頼む → 材料を読んで推奨を書く。「決める」と言うと確認画面が出て、自分で選ぶ。
 
 ### 登録せずに試す (Claude Code)
@@ -86,9 +88,9 @@ AFX_ROOT=<root> claude --plugin-dir <repository>/harness
 |---|---|
 | claude の `--plugin-dir` | `claude --help` |
 | claude の plugin manifest | `claude plugin validate` |
-| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、当時は手順書 2 本。現在の 4 本のうち後から足した手順書は未確認)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
+| claude の plugin が持つ MCP と手順書の認識 | `claude plugin validate` の一覧 (MCP `afx`、当時は手順書 2 本。現在の 5 本のうち後から足した手順書は未確認)、`claude --plugin-dir ... mcp list` に `plugin:afx:afx` が出る |
 | claude の `.mcp.json` の起動、道具の呼び出し | 未確認 (`mcp list` は folder の信用前は起動を確かめない) |
-| claude の `--scope user` の登録と symlink の手順書 | 新しい session で状態を聞き、`afx_health`・`afx_positions` の応答と当時の手順書 2 本の認識を確かめた (現在は 4 本) |
+| claude の `--scope user` の登録と symlink の手順書 | 新しい session で状態を聞き、`afx_health`・`afx_positions` の応答と当時の手順書 2 本の認識を確かめた (現在は 5 本) |
 | 3 つのハーネスの確認画面 (`afx_confirm`) | 隔離した環境で承認・却下・取消しを確かめた。手順書は入れていない |
 | 3 つのハーネスの依頼の画面 | 隔離した環境で確かめた。方針の追加の承認は 3 つとも、戦略の停止の承認は claude、却下は codex、取消しは opencode |
 | 番号を数か `r12` で受ける形への変更後の承認の画面 | 隔離した環境で、却下は claude、承認は codex と opencode で確かめた |
