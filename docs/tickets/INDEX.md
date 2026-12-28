@@ -1,15 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 62 件。完了分は closed/。
+未完了: 61 件。完了分は closed/。
 
-## 実装中 (3)
-
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [shadow-score-voided-by-one-missing-minute](open/shadow-score-voided-by-one-missing-minute.md) | 中 | 2026-12-28 | 1 分足が 1 本欠けるだけで、その日の採点が全部無効になる |
+## 実装中 (2)
 
 ### 機能 (1)
 
