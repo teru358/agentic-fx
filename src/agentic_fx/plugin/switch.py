@@ -261,10 +261,11 @@ def _revert_one(conn: sqlite3.Connection, row: dict, *, plugins_root: Path,
     """切替を元に戻して記録を閉じる。live がこの切替の新旧どちらでもなければ、別の主体が
     変えた配備なので、live には触らず記録だけを閉じる。"""
     live = plugins_root / row["name"]
-    event = "switch_reverted"
+    foreign = False
     if row["phase"] == "switched" and row["switch_required"]:
-        if classify_live(plugins_root, row) == "foreign":
-            event = "switch_revert_unrecognized_live_target"
+        foreign = classify_live(plugins_root, row) == "foreign"
+        if foreign:
+            pass
         elif row["old_kind"] == "absent":
             if live.is_symlink():
                 live.unlink()
@@ -273,8 +274,11 @@ def _revert_one(conn: sqlite3.Connection, row: dict, *, plugins_root: Path,
                                 temp_name=f".{row['name']}.link-{row['op_id']}")
     journal_store.set_phase(conn, row["op_id"], phase="reverted", now=now, commit=False)  # B-2
     if activity is not None:
-        activity.write(Category.APPROVAL, event,
-                       f"name={row['name']} op_id={row['op_id']}")
+        summary = f"name={row['name']} op_id={row['op_id']}"
+        if foreign:
+            activity.write(Category.APPROVAL, "switch_revert_unrecognized_live_target", summary)
+        else:
+            activity.write(Category.APPROVAL, "switch_reverted", summary)
 
 
 def _revert_under_lock(conn: sqlite3.Connection, row: dict, *, plugins_root: Path,
