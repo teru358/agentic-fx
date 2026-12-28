@@ -123,8 +123,8 @@ def _settings(sandbox=10.0, hook=30.0, ingest=10.0, rpc=15.0, name_lock=2.0):
 def test_stall_limit_is_ten_minutes_and_grows_with_the_configured_stage_limits():
     assert _scheduler_stall_limit_sec(_settings()) == 600
     assert _scheduler_stall_limit_sec(_settings(sandbox=300)) == 1082
-    assert _scheduler_stall_limit_sec(_settings(hook=400)) == 820
-    assert _scheduler_stall_limit_sec(_settings(ingest=500)) == 1060
+    assert _scheduler_stall_limit_sec(_settings(hook=400)) == 830
+    assert _scheduler_stall_limit_sec(_settings(ingest=500)) == 1560
     assert _scheduler_stall_limit_sec(_settings(rpc=400)) == 600
     assert _scheduler_stall_limit_sec(_settings(name_lock=500)) == 710
 

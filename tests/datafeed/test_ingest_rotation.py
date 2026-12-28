@@ -146,6 +146,39 @@ def test_a_failing_decision_bar_does_not_put_the_one_minute_bar_of_its_pair_last
         assert count >= 29 and longest <= 3
 
 
+@pytest.mark.parametrize("costs", _orders(9.0, 2.0))
+def test_a_decision_bar_that_failed_once_is_fetched_again_while_slow(tmp_path, costs):
+    run = _Run(tmp_path, _PAIRS[:2], decision="15m")
+    run.counts(range(3))
+    run.cost(costs)
+    key = (_PAIRS[costs.index(2.0)], "15m")
+    run.source.error[key] = httpx.ConnectError("refused")
+    run.counts(range(3, 18))
+    run.source.error.clear()
+    taken = [i for i in range(18, 60) if key in run.tick(i)[1].succeeded]
+    assert len(taken) >= 3 and taken[0] <= 25
+
+
+def test_the_decision_bar_of_a_pair_with_a_dead_one_minute_bar_is_still_fetched(tmp_path):
+    run = _Run(tmp_path, _PAIRS, decision="15m")
+    run.counts(range(3))
+    run.cost((_DEAD, 9.0, 2.0))
+    taken = [i for i in range(3, 60) if ("AUDUSD", "15m") in run.tick(i)[1].succeeded]
+    assert len(taken) >= 3
+
+
+def test_every_failing_pair_gets_its_whole_budget_however_many_there_are(tmp_path):
+    pairs = tuple(f"{a}{b}" for a in ("AUD", "EUR", "GBP", "USD") for b in ("CHF", "JPY"))
+    run = _Run(tmp_path, pairs)
+    run.cost((*[_DEAD] * 7, 2.0))
+    run.counts(range(10))
+    whole = set()
+    for i in range(10, 40):
+        run.tick(i)
+        whole |= {key for key, timeout in run.source.calls if timeout == 10.0}
+    assert {(pair, "1m") for pair in pairs} <= whole
+
+
 def test_slow_decision_bars_do_not_keep_the_one_minute_bars_waiting(tmp_path):
     run = _Run(tmp_path, _PAIRS, decision="15m")
     run.cost((9.0, 9.0, 9.0))

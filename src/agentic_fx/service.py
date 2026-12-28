@@ -3093,7 +3093,8 @@ def _scheduler_stall_limit_sec(settings) -> float:
     # plugin: 起動 30 秒 + 呼び出し・close の待ち 3 回分 + name lock。余裕を足す
     plugin = (180.0 + 3 * settings.plugin.sandbox_timeout_sec
               + worker.plugin_lock_timeout_sec)
-    network = 2 * (worker.data_hook_timeout_sec + settings.datafeed.ingest_budget_sec)
+    # 足の取得は、満額の試行とその他の足の延長で、予算の 2.5 倍まで続く
+    network = 2 * worker.data_hook_timeout_sec + 3 * settings.datafeed.ingest_budget_sec
     return max(_SCHEDULER_STALL_LIMIT_SEC, plugin, network)
 
 
