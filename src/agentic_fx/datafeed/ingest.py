@@ -88,7 +88,7 @@ class Ingest:
         # 直前の試行が失敗した hard key と、前の tick で予算切れになった 1 分足 (取得の順番だけに使う)
         self._failing: set[tuple[str, str]] = set()
         self._deferred_ones: set[tuple[str, str]] = set()
-        # 予算切れで取れなかった、取引通貨のその他の足 (古い順) と、延長で次に試せる時刻
+        # 予算が足りず取れなかった、取引通貨のその他の足 (古い順) と、延長で次に試せる時刻
         self._deferred_others: list[tuple[str, str]] = []
         self._extension_retry_at: dict[tuple[str, str], datetime] = {}
         self._soft_deferred: list[tuple[str, str]] = []
@@ -150,7 +150,7 @@ class Ingest:
     def _tick_keys(self, deferred_others, now):
         """取得する順に (key, 延長か) を返す。
 
-        延長は、取引通貨の足のうち 1 分足でも判断足でもなく、予算切れで取れなかったものから、
+        延長は、取引通貨の足のうち 1 分足でも判断足でもなく、予算の残りが半分を切って取れなかったものから、
         一番長く待っている 1 本だけ。1 分足が予算を使い切る間も、いつかは取れるようにする。
         1 分足の順番と時間を変えないよう、ほかの足が全部済んだ後に、予算とは別の時間で取る。"""
         for key in self._ordered_keys():
@@ -206,7 +206,7 @@ class Ingest:
         — 一度失敗した key が次 tick で成功すれば ``report.succeeded`` に載る。
 
         hard key (取引 pair の価格) を全て先に試し、soft key (参照系列) は残りの
-        budget だけを使う。取引通貨のその他の足が budget 切れで残れば、最後に 1 本だけ、
+        budget だけを使う。取引通貨のその他の足が budget の不足で残れば、最後に 1 本だけ、
         budget の半分までの延長で取る。soft の結果は ``report.attempted`` 以下の集合に
         入れず ``soft_*`` に分ける。
         """
@@ -261,7 +261,13 @@ class Ingest:
                 if soft:
                     soft_waiting.add(key)
                 continue
-            if not extended and self.monotonic() - started >= budget:
+            other = not soft and self._priority(key) == 2
+            left = budget - (self.monotonic() - started)
+            if other and not extended and 0 < left < budget / 2:
+                # 残りわずかの時間で要求すると、届くはずの足まで失敗になる
+                deferred_others.append(key)
+                continue
+            if not extended and left <= 0:
                 self.budget_exhausted = True
                 if soft:
                     soft_deferred.append(key)
@@ -320,6 +326,7 @@ class Ingest:
                 self._pending[key] = bars
                 self.last_request_count += 1
                 (soft_succeeded if soft else succeeded).add(key)
+                self._extension_retry_at.pop(key, None)
                 self._failing.discard(key)
                 if not bars:
                     (soft_empty if soft else empty).add(key)

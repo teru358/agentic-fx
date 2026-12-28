@@ -599,6 +599,39 @@ def test_waiting_reference_bars_are_taken_in_the_order_they_started_waiting(tmp_
     conn.close()
 
 
+@pytest.mark.parametrize("each", [2.6, 4.9])
+def test_a_reference_bar_is_not_asked_with_too_little_time_left(tmp_path, each):
+    """1 分足が予算をほぼ使い切っても、残りわずかの時間で要求して失敗させない。"""
+    conn, source, ingest = _reference_ingest(tmp_path)
+    _run_minutes(ingest, conn, source, range(5))
+    source.cost = {("EURUSD", "1m"): each, ("USDJPY", "1m"): each, _REFERENCE: 4.95}
+    for i in range(5, 50):
+        source.calls = []
+        _, report = ingest.prepare(NOW + timedelta(minutes=i, seconds=40), conn)
+        ingest.commit(conn)
+        assert not report.failed
+        assert (_REFERENCE in report.succeeded) == (i % 15 == 0)
+        assert dict(source.calls).get(_REFERENCE, 5.0) == 5.0
+    conn.close()
+
+
+def test_a_reference_bar_fetched_normally_no_longer_waits_for_the_extension(tmp_path):
+    conn, source, ingest = _reference_ingest(tmp_path)
+    slow = {("EURUSD", "1m"): 5.0, ("USDJPY", "1m"): 5.0}
+    _run_minutes(ingest, conn, source, range(5))
+    source.down = {_REFERENCE}
+    _run_minutes(ingest, conn, source, range(5, 17))
+    source.cost = dict(slow)
+    ticks = _run_minutes(ingest, conn, source, range(17, 28))
+    assert _REFERENCE in dict(ticks[-1])         # 27 分に延長で失敗し、次は 32 分
+    source.cost, source.down = {}, set()
+    _run_minutes(ingest, conn, source, [28])     # 予算が余り、通常の順で取れた
+    source.cost = dict(slow)
+    [calls] = _run_minutes(ingest, conn, source, [30])
+    assert _REFERENCE in dict(calls)
+    conn.close()
+
+
 def test_the_bar_a_strategy_runs_on_is_also_fetched_in_the_extension(tmp_path):
     conn, source, ingest = _reference_ingest(tmp_path, references=(), timeframe="15m")
     _run_minutes(ingest, conn, source, range(5))
