@@ -89,6 +89,7 @@ from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.ops.events import EventStore
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
 from agentic_fx.ops.settings_view import SettingsView
+from agentic_fx.ops.strategy_evaluation import StrategyEvaluation
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
 from agentic_fx import weekly_review, weekly_review_report, weekly_review_stops
 from agentic_fx.loops import econ_signal_report, reflection_cycle
@@ -2195,6 +2196,17 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             trade_event_sink=trade_sink, ingest=ingest, admission=admission,
             econ_health=econ_health, capacity_reader=capacity_reader,
             econ_status_cache=econ_status_cache,
+            strategy_evaluation=StrategyEvaluation(
+                signal_producer.evaluation_status,
+                loaded={(m.name, m.content_hash): m.pairs for m in approved
+                        if getattr(m, "kind", None) == "strategy"},
+                excluded={
+                    **{(r.name, r.content_hash): "indicator_unresolved"
+                       for r in inventory_result.rejected_strategies},
+                    **{(m.name, m.content_hash): "closed_bars_unavailable"
+                       for m in inventory_result.inventory.metas
+                       if getattr(m, "name", None) in startup_removed
+                       and getattr(m, "kind", None) == "strategy"}}),
             archive_usage=archive_usage, paper_dd_health=paper_dd_health,
             app_state_health=app_state_health,
             limit_fill_hold_source=lambda: scheduler.limit_fill_hold_reason,
@@ -2487,6 +2499,7 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
                        capacity_reader=None, econ_status_cache=None,
                        paper_dd_health=None, app_state_health=None,
                        limit_fill_hold_source=None, clock_sync_source=None,
+                       strategy_evaluation=None,
                        archive_usage: "list[switch.ArchiveUsage] | None" = None) -> OpsService:
     db_path = root / "data" / "agentic.db"
     status_lock = threading.Lock()
@@ -2613,7 +2626,8 @@ def _build_ops_service(root: Path, settings, clock, *, conn_ops, state, activity
         app_state_health=app_state_health,
         ask_submitter=ask_submitter, improve_supervisor=improve_supervisor,
         plugins_root=plugins_dir, settings=settings, activity_log=activity,
-        improve_reports_dir=root / "data" / "improve_reports")
+        improve_reports_dir=root / "data" / "improve_reports",
+        strategy_evaluation=strategy_evaluation)
     return service
 
 

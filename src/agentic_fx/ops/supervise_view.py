@@ -530,8 +530,22 @@ def _reevaluation(conn: sqlite3.Connection, name: str, deployed_hash: str) -> di
             "warnings": [floor] if isinstance(floor, str) and floor else []}
 
 
+def _live_evaluation(conn: sqlite3.Connection, evaluation, name: str,
+                     content_hash: str) -> dict:
+    if not content_hash:
+        return unknown("strategy_unreadable")
+    if evaluation is None:
+        return unknown("evaluation_unavailable")
+    try:
+        return evaluation.describe(conn, name, content_hash)
+    except sqlite3.OperationalError:  # busy と打ち切りは read() が扱う
+        raise
+    except Exception:  # noqa: BLE001 - 取れなくても一覧の残りは返す
+        return unknown("evaluation_unavailable")
+
+
 def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
-               now: datetime, name: str | None = None) -> dict:
+               now: datetime, name: str | None = None, evaluation=None) -> dict:
     section = performance_view._forward_section(conn, plugins_root, now, check, name=name)
     if section["state"] != "ok":
         return unknown("plugins_unreadable")
@@ -552,6 +566,8 @@ def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
             "forward": _forward(forward),
             "weekly": _weekly(week, rows, forward),
             "reevaluation": _reevaluation(conn, forward["name"], forward["content_hash"]),
+            "live_evaluation": _live_evaluation(conn, evaluation, forward["name"],
+                                                forward["content_hash"]),
         })
     return {"total": len(out) + section["omitted"], "omitted": section["omitted"],
             "unreadable_entries": section["unreadable_entries"], "strategies": out}

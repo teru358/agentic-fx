@@ -48,6 +48,7 @@ tick で plugin×pair×bucket の数だけ worker サブプロセスを起動し
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 from datetime import date, datetime, timedelta, timezone
@@ -90,6 +91,21 @@ SandboxRunFn = Callable[..., dict]
 _CallFn = Callable[[PluginMeta, dict], dict]
 
 
+@dataclass(frozen=True)
+class EvaluationStatus:
+    """戦略 1 版 × 通貨の、最後に判定した時刻と今判定できない理由 (固定の語)。
+
+    ``reason`` が無ければ直近の判定はできている。signal が出なくても判定に数える。
+    """
+
+    last_evaluated_at: datetime | None = None
+    last_bar_time: datetime | None = None
+    reason: str | None = None
+    detail: str | None = None
+    required_bars: int | None = None
+    available_bars: int | None = None
+
+
 class SignalProducer:
     """評価 cursor (メモリのみ) を保持する signal/strategy plugin 評価器。
 
@@ -118,11 +134,36 @@ class SignalProducer:
         self._failure_notices: dict[
             tuple[str, str, str, datetime, str], int] = {}
         self._paused = False
+        # (plugin, content_hash, pair) -> 状態。一覧を作る thread が読むので、
+        # 書き換えずに mapping ごと差し替える。メモリのみ。
+        self._status: dict[tuple[str, str, str], EvaluationStatus] = {}
         self._source_notices: dict[tuple[str, str, str], str] = {}
         # reference_unavailable は判断足ごとに 1 回。key ごとに最後に記録した bucket だけ持つ。
         self._reference_notices: dict[tuple[str, str, str], date] = {}
         # (strategy, pair, symbol, timeframe) -> 直近に記録した reason。None なら使える。
         self._reference_states: dict[tuple[str, str, str, str], str] = {}
+
+    def evaluation_status(self, name: str, content_hash: str,
+                          pair: str) -> EvaluationStatus | None:
+        """起動してから一度も判定を試みていなければ None。"""
+        return self._status.get((name, content_hash, pair))
+
+    def _note_judged(self, key: tuple[str, str, str], now: datetime,
+                     bar_time: datetime) -> None:
+        self._note_status(key, last_evaluated_at=now, last_bar_time=bar_time,
+                          reason=None)
+
+    def _note_status(self, key: tuple[str, str, str], *, reason: str | None,
+                     detail: str | None = None, required_bars: int | None = None,
+                     available_bars: int | None = None, **judged) -> None:
+        try:
+            record = replace(
+                self._status.get(key) or EvaluationStatus(), reason=reason,
+                detail=detail, required_bars=required_bars,
+                available_bars=available_bars, **judged)
+            self._status = {**self._status, key: record}
+        except Exception:  # noqa: BLE001 — 記録の失敗で判定を止めない
+            _log.warning("plugin %s: failed to record evaluation status", key[0])
 
     def evaluate_due_plugins(self, conn: "sqlite3.Connection", *,
                              plugins: list[PluginMeta], now: datetime,
@@ -210,6 +251,8 @@ class SignalProducer:
                     _log.warning(
                         "plugin %s: pair %s is not in settings.pairs — "
                         "skipping", meta.name, pair)
+                    self._note_status((meta.name, meta.content_hash, pair),
+                                      reason="pair_not_configured")
                     continue
                 work.append((meta, pair))
         live = {(m.name, m.content_hash, p) for m, p in work}
@@ -271,15 +314,21 @@ class SignalProducer:
             except _ReferenceUnavailable as e:
                 # plugin の失敗ではない。cursor は進めず、参照が戻れば次 tick で同じ
                 # bucket を評価する (鮮度窓を過ぎれば自然に放棄される)。
+                self._note_status(key, reason="reference_unavailable", detail=e.reason)
                 self._report_reference_unavailable(meta, pair, b, e, activity)
                 break
             except _SourceLockTimeout:
+                self._note_status(key, reason="plugin_lock_busy")
                 self._report_source_state(meta, pair, "lock_timeout", activity)
                 break
             except _SourceNotLive as e:
+                self._note_status(key, reason="not_deployed_version", detail=e.reason)
                 self._report_source_state(meta, pair, e.reason, activity)
                 break
             except _InsufficientClosedBars as e:
+                self._note_status(key, reason="insufficient_bars",
+                                  required_bars=meta.max_bars,
+                                  available_bars=e.available)
                 shortage = (meta.name, pair, source, meta.timeframe)
                 if shortage not in self._insufficient_closed:
                     self._insufficient_closed.add(shortage)
@@ -293,17 +342,27 @@ class SignalProducer:
             except _BucketDataMissing as e:
                 # 取り込みラグ等でデータが無いだけで plugin の失敗ではない。
                 # 人間向けの activity にはせず、技術ログだけに残す。
+                # 確定の猶予の間は足がまだ無くて当たり前なので、理由にしない。
+                # 丸ごと閉場だった足も同じ (開場直後に閉場中の足を見にいく)。
+                if (now >= b + width + timedelta(
+                        seconds=settings.datafeed.closed_bar_grace_sec)
+                        and (market_hours.is_market_open(b)
+                             or market_hours.is_market_open(
+                                 b + width - timedelta(seconds=1)))):
+                    self._note_status(key, reason="bars_missing_or_stale")
                 _log.warning(
                     "plugin %s (%s): evaluation failed at bucket %s (%s) — "
                     "cursor not advanced, retry next tick",
                     meta.name, pair, b.isoformat(), e)
                 break
             except Exception as e:  # noqa: BLE001 — plugin 単位で fail-open
+                self._note_status(key, reason="worker_failed", detail=_failure_result(e))
                 self._report_failure(meta, pair, b, e, activity)
                 break
             finally:
                 self.progress()
             self._cursor[key] = b
+            self._note_judged(key, now, b)
             self._source_notices.pop(key, None)
             # 成功したら、この plugin × pair の失敗の間引き状態は解除する。
             self._release_failures(meta.name, pair, hash_=meta.content_hash)

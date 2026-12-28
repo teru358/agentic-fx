@@ -871,3 +871,33 @@ def test_unconfirmed_clock_sync_is_a_current_fault_with_its_start():
               "clock_sync": {"code": "clock_sync_unconfirmed", "since": "2026-07-10T00:00:00+00:00"}}
     assert supervise_view.current_faults(status) == [
         {"code": "clock_sync_unconfirmed", "since": "2026-07-10T00:00:00+00:00"}]
+
+
+class _Evaluation:
+    def __init__(self, error=None):
+        self.error = error
+
+    def describe(self, conn, name, content_hash):
+        if self.error is not None:
+            raise self.error
+        return {"state": "loaded", "pairs": [{"pair": "USDJPY", "state": "not_yet"}]}
+
+
+@pytest.mark.parametrize("evaluation,expected", [
+    (None, {"value": "不明", "reason": "evaluation_unavailable"}),
+    (_Evaluation(RuntimeError("x")), {"value": "不明", "reason": "evaluation_unavailable"}),
+    (_Evaluation(), {"state": "loaded",
+                     "pairs": [{"pair": "USDJPY", "state": "not_yet"}]}),
+])
+def test_live_evaluation_is_unknown_when_it_cannot_be_read(
+        ops_env, forward, evaluation, expected):
+    service = ops_env.service(strategy_evaluation=evaluation)
+    row = service.supervise_strategies(Principal.SUPERVISOR)["strategies"][0]
+    assert row["live_evaluation"] == expected
+
+
+def test_live_evaluation_of_an_unreadable_strategy_is_unknown(ops_env, forward):
+    forward[0]["content_hash"] = ""
+    service = ops_env.service(strategy_evaluation=_Evaluation())
+    row = service.supervise_strategies(Principal.SUPERVISOR)["strategies"][0]
+    assert row["live_evaluation"] == {"value": "不明", "reason": "strategy_unreadable"}

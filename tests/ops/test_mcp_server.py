@@ -455,3 +455,21 @@ def test_an_encoded_token_inside_a_joined_word_is_redacted_whole(percent):
     value = "x_" + percent + "h" + "p_" + body
     assert redactor.redact_strict(value) == redactor.REDACTED
     assert redactor.redact_identifier(value) == redactor.REDACTED
+
+
+def test_live_evaluation_words_survive_the_masking(tmp_path, api_data):
+    pairs = [{"pair": "USDJPY", "state": "blocked", "last_evaluated_at": None,
+              "last_bar_time": None, "reason": "insufficient_bars",
+              "required_bars": 200, "available_bars": 191},
+             {"pair": "GBPUSD", "state": "judged",
+              "last_evaluated_at": "2026-07-22T13:00:31+00:00",
+              "last_bar_time": "2026-07-22T12:00:00+00:00"},
+             {"pair": "EURUSD", "state": "blocked", "reason": "not_deployed_version",
+              "detail": "strategy_not_live"}]
+    api_data["/v1/supervise/strategies"] = {"total": 1, "strategies": [
+        {"name": "alpha", "live_evaluation": {"state": "loaded", "pairs": pairs}},
+        {"name": "beta", "live_evaluation": {"state": "excluded_at_startup",
+                                             "reason": "closed_bars_unavailable"}},
+        {"name": "gamma", "live_evaluation": {"state": "awaiting_restart"}}]}
+    result = _call(tmp_path, "afx_strategies")
+    assert result["strategies"] == api_data["/v1/supervise/strategies"]["strategies"]
