@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 65 件。完了分は closed/。
+未完了: 66 件。完了分は closed/。
 
 ## 実装中 (3)
 
@@ -40,9 +40,9 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (59)
+## 設計待ち (60)
 
-### 不具合 (24)
+### 不具合 (25)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -68,6 +68,7 @@
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
 | [startup-error-shows-settings-line](open/startup-error-shows-settings-line.md) | 低 | 2026-12-27 | 控えが無いとき、起動できない設定 file の行の値が journal に出る |
 | [worker-deadline-select-fd-limit](open/worker-deadline-select-fd-limit.md) | 低 | 2026-12-27 | worker への片付け期限の送信が、fd 番号 1024 以上で失敗する |
+| [price-fetch-has-no-total-time-limit](open/price-fetch-has-no-total-time-limit.md) | 低 | 2026-12-28 | 価格の取得 1 回の全体の時間に上限が無い |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
