@@ -19,7 +19,7 @@
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
 | 9 | 進行中。次は `rd-x-real-spread` の残り (足ごとの保存と plugin への供給) | 評価の正しさ | `rd-x-real-spread` `backtest-avg-r-currency-mismatch` |
-| 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `strategy-overlap-and-buy-hold-comparison` `rd-b12-auto-recovery-of-routine-failures` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
+| 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `shadow-score-voided-by-one-missing-minute` `strategy-overlap-and-buy-hold-comparison` `rd-b12-auto-recovery-of-routine-failures` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定。先に確認画面の選ぶ回数を減らす | `confirm-screen-too-many-steps` `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計) | |
 
@@ -64,3 +64,4 @@
 | 2026-12-28 | 順 9 から、欠けた 1 分足からの集計の件を外した | 見送り (利用者の了承)。割合が小さく、捨てると正しい足まで失う |
 | 2026-12-28 | 順 9 から、参照系列の日足を市場の休みに合わせる件を外した | 是正済み |
 | 2026-12-28 | 順 11 の先頭に confirm-screen-too-many-steps を足した | 利用者の報告。今も設定は変えられるので、機能と優先の高い不具合の後にする (利用者の指示)。初期設定も同じ確認画面を使うので、その直前に直す |
+| 2026-12-28 | 順 10 に shadow-score-voided-by-one-missing-minute を足した | 本番の採点を数えて見つかった。週次の判定に要る標本が貯まりにくくなるので rd-b6 と一緒に設計する |
