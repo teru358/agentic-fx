@@ -18,44 +18,45 @@ from agentic_fx.entry import main as entry_main
 
 
 TOP_FULL_HELP = """usage: afx [-h] [--daemon] [--root DIR]
-    {init,check,keys,ops,completion,ctl,status,mcp,help,history,news,backtest,analyze,plugin} ...
+{init,check,keys,ops,completion,ctl,status,mcp,score,help,history,news,backtest,analyze,plugin} ...
 
 agentic-fx
 
 positional arguments:
-  {init,check,keys,ops,completion,ctl,status,mcp,help,history,news,backtest,analyze,plugin}
-    init                [変更] 初期設定 (対話。`--non-interactive` で従来の非対話)
-    check               [下位操作ごと] 設定と実行環境の検査 (`backend` は非隔離・課金ありの接続確認)
-    keys                [変更] 操作 API の鍵管理 (停止中のみ)
-    ops                 [下位操作ごと] bot / web / notify の有効化・無効化・再設定・状態表示
-    completion          [読取] シェル補完スクリプトの出力
-    ctl                 稼働中の daemon を操作 API で操作する (afx ctl help all)
-    status              [読取] オフライン状態を書き込まずに表示する
-    mcp                 [下位操作ごと] ハーネス向けの MCP server を動かす (読取と承認の確認)
-    help                [読取] 通常の help を表示する (`all` で全件)
-    history             [下位操作ごと] 履歴データ操作
-    news                [下位操作ごと] 市場ニュース源を扱う
-    backtest            [変更] バックテスト
-    analyze             [変更] 履歴分析
-    plugin              [下位操作ごと] plugin の採否・配備・表示
+  <command>
+    init        [変更] 初期設定 (対話。`--non-interactive` で従来の非対話)
+    check       [下位操作ごと] 設定と実行環境の検査 (`backend` は非隔離・課金ありの接続確認)
+    keys        [変更] 操作 API の鍵管理 (停止中のみ)
+    ops         [下位操作ごと] bot / web / notify の有効化・無効化・再設定・状態表示
+    completion  [読取] シェル補完スクリプトの出力
+    ctl         稼働中の daemon を操作 API で操作する (afx ctl help all)
+    status      [読取] オフライン状態を書き込まずに表示する
+    mcp         [下位操作ごと] ハーネス向けの MCP server を動かす (読取と承認の確認)
+    score       [変更] 過去の採点をやり直す (--yes が無ければ対象数のみ) (daemon 停止中のみ)
+    help        [読取] 通常の help を表示する (`all` で全件)
+    history     [下位操作ごと] 履歴データ操作
+    news        [下位操作ごと] 市場ニュース源を扱う
+    backtest    [変更] バックテスト
+    analyze     [変更] 履歴分析
+    plugin      [下位操作ごと] plugin の採否・配備・表示
 
 options:
-  -h, --help            show this help message and exit
-  --daemon              systemd 用 (コマンド受付なし)
-  --root DIR            作業 root (未指定なら AFX_ROOT、無ければ上位の config/settings.yaml)
+  -h, --help    show this help message and exit
+  --daemon      systemd 用 (コマンド受付なし)
+  --root DIR    作業 root (未指定なら AFX_ROOT、無ければ上位の config/settings.yaml)
 
 実行レーン:
   afx <sub>      daemon を介さない。停止中でも実行できる
   afx ctl <op>   稼働 daemon の認証・監査つき操作 API
 
-用途                     daemon 不要                稼働 daemon
-導入・接続管理           init / check / keys / ops  ctl whoami
-稼働観測・実行追跡       status / mcp               ctl status / log / activity / events / jobs
-市場入力を整える         news / history             —
-調査・評価する           backtest / analyze         —
-問い合わせ・改善運用     —                          ctl ask / improve / backlog / policy / reflect
-Plugin を採否・配備する  plugin                     ctl approval / approve / reject
-保護状態を回復する       —                          ctl killswitch
+用途                     daemon 不要                 稼働 daemon
+導入・接続管理           init / check / keys / ops   ctl whoami
+稼働観測・実行追跡       status / mcp                ctl status / log / activity / events / jobs
+市場入力を整える         news / history              —
+調査・評価する           score / backtest / analyze  —
+問い合わせ・改善運用     —                           ctl ask / improve / backlog / policy / reflect
+Plugin を採否・配備する  plugin                      ctl approval / approve / reject
+保護状態を回復する       —                           ctl killswitch
 
 ラベル: [読取] 状態を変えない  [変更] 状態を変える  [確認] 端末確認  [approver] approver 権限
 詳しい操作: afx <sub> --help / afx ctl help all
@@ -286,7 +287,7 @@ def test_help_golden_is_uncolored_narrow_and_hides_compatibility_choices(capsys,
                     for char in line)
         assert width <= 100, line
     assert "{improve" not in output
-    assert "    news                [下位操作ごと] 市場ニュース源を扱う" in output
+    assert "    news        [下位操作ごと] 市場ニュース源を扱う" in output
     assert "{list,add,enable,disable,test}" in output
     assert "reconf}" not in output
     assert "<feature> enable|disable|status" not in output
