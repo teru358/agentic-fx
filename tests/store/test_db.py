@@ -21,7 +21,7 @@ EXPECTED = {
     "ops_requests", "ops_idempotency", "ops_events", "ops_policies",
     "plugin_deploy_ops", "plugin_deploy_op_signals", "plugin_deploy_op_history_forced",
     "improve_run_notices",
-    "improve_run_summaries", "signal_decisions", "signal_shadow", "ohlcv_slice_sets", "ohlcv_slices",
+    "improve_run_summaries", "signal_decisions", "signal_shadow", "signal_score_revisions", "ohlcv_slice_sets", "ohlcv_slices",
     "ohlcv_slice_generations", "econ_reaction_keys", "econ_reaction_values",
     "kill_switch_hwm_rebases", "paper_dd_trips",
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",

@@ -31,6 +31,16 @@ RESULT_DATA_INSUFFICIENT = "data_insufficient"
 RESULT_NO_FILL = "no_fill"
 NUMERIC_RESULTS = (RESULT_SL, RESULT_TP, RESULT_DAY_CLOSE)
 
+# データ不足の理由 (`insufficient_reason`)。前からの採点は空のまま。
+INSUFFICIENT_DEADLINE_GAP = "deadline_gap"      # 期限までに後の足が無い
+INSUFFICIENT_CONFLICT = "conflict"              # 同じ分の値が源の間で食い違う
+INSUFFICIENT_INVALID = "invalid"                # 値が壊れている
+INSUFFICIENT_UNKNOWN_GAP = "unknown_gap"        # 欠けの理由が分からない
+INSUFFICIENT_NOT_RETAINED = "not_retained"      # 1 分足の保存期間より古い
+INSUFFICIENT_REASONS = (
+    INSUFFICIENT_DEADLINE_GAP, INSUFFICIENT_CONFLICT, INSUFFICIENT_INVALID,
+    INSUFFICIENT_UNKNOWN_GAP, INSUFFICIENT_NOT_RETAINED)
+
 SPREAD_QUOTE = "quote"
 SPREAD_ASSUMED = "assumed"
 

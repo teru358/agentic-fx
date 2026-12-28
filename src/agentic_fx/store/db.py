@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS signal_shadow (
   spread_source TEXT NOT NULL CHECK(spread_source IN ('quote','assumed')),
   rule_version INTEGER NOT NULL,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  insufficient_reason TEXT, gap_bars INTEGER, gap_longest INTEGER,
   FOREIGN KEY (decision_id, signal_id)
     REFERENCES signal_decisions(id, signal_id),
   CHECK ((decision='accept' AND actor='llm' AND reject_code IS NULL)
@@ -240,6 +241,49 @@ CREATE TABLE IF NOT EXISTS signal_shadow (
              AND exit_price IS NULL AND pnl_pips IS NULL AND resolved_at IS NULL))
 );
 """
+
+# 採点のやり直し。元の採点 (`signal_shadow`) は書き換えず、(採点, 版) ごとに 1 行足す。
+_SIGNAL_SCORE_REVISIONS_DDL = """
+CREATE TABLE IF NOT EXISTS signal_score_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shadow_id INTEGER NOT NULL REFERENCES signal_shadow(id),
+  rule_version INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  result_code TEXT NOT NULL,
+  entry_price REAL, entry_at TEXT,
+  exit_price REAL, pnl_pips REAL, resolved_at TEXT,
+  insufficient_reason TEXT,
+  gap_bars INTEGER NOT NULL CHECK(gap_bars >= 0),
+  gap_longest INTEGER NOT NULL CHECK(gap_longest >= 0 AND gap_longest <= gap_bars),
+  computed_at TEXT NOT NULL,
+  UNIQUE(shadow_id, rule_version),
+  CHECK ((entry_price IS NULL) = (entry_at IS NULL)),
+  CHECK ((result_code='data_insufficient') = (insufficient_reason IS NOT NULL)),
+  CHECK ((state='resolved' AND result_code IN ('sl','tp','day_close')
+          AND entry_price IS NOT NULL AND exit_price IS NOT NULL
+          AND pnl_pips IS NOT NULL AND resolved_at IS NOT NULL)
+         OR (state='resolved' AND result_code='data_insufficient'
+             AND exit_price IS NULL AND pnl_pips IS NULL AND resolved_at IS NULL)
+         OR (state='expired' AND result_code='no_fill' AND entry_price IS NULL
+             AND exit_price IS NULL AND pnl_pips IS NULL AND resolved_at IS NULL))
+);
+"""
+
+_SCORE_OVERLAY_COLUMNS = (
+    "state", "result_code", "entry_price", "entry_at", "exit_price", "pnl_pips",
+    "resolved_at", "insufficient_reason", "gap_bars", "gap_longest", "rule_version")
+# 採点を集計する側が読む唯一の面。元より新しい版のやり直しがあればそれ、無ければ元の採点。
+# `updated_at` は元のまま (過去の時点の集計にも、やり直した結果を使う)。
+_SIGNAL_SCORES_VIEW_DDL = (
+    "CREATE VIEW signal_scores AS SELECT sh.id, sh.decision_id, sh.signal_id, "
+    "sh.decision, sh.actor, sh.reject_code, sh.pip_size, sh.spread_pips, "
+    "sh.spread_source, sh.created_at, sh.updated_at, r.id AS revision_id, "
+    + ", ".join(f"CASE WHEN r.id IS NULL THEN sh.{c} ELSE r.{c} END AS {c}"
+                for c in _SCORE_OVERLAY_COLUMNS)
+    + " FROM signal_shadow sh LEFT JOIN signal_score_revisions r "
+    "ON r.shadow_id = sh.id AND r.rule_version > sh.rule_version "
+    "AND r.rule_version = (SELECT MAX(m.rule_version) FROM signal_score_revisions m "
+    "WHERE m.shadow_id = sh.id)")
 
 # slice worker の起動世代。AUTOINCREMENT なので id は再利用されず単調増加する。
 _OHLCV_SLICE_GENERATIONS_DDL = """
@@ -291,6 +335,7 @@ CREATE TABLE IF NOT EXISTS ohlcv_slices (
   source TEXT NOT NULL,
   quality TEXT NOT NULL CHECK(quality IN
     ('observed','datafeed_outage_gap')),
+  gap_reason TEXT,
   UNIQUE(set_id, bar_time),
   CHECK ((quality='datafeed_outage_gap'
           AND open IS NULL AND high IS NULL AND low IS NULL
@@ -339,7 +384,8 @@ CREATE TABLE IF NOT EXISTS econ_reaction_values (
 """
 
 _ECON_SIGNAL_TABLES_DDL = (
-    _SIGNAL_DECISIONS_DDL + _SIGNAL_SHADOW_DDL + _OHLCV_SLICE_GENERATIONS_DDL
+    _SIGNAL_DECISIONS_DDL + _SIGNAL_SHADOW_DDL + _SIGNAL_SCORE_REVISIONS_DDL
+    + _OHLCV_SLICE_GENERATIONS_DDL
     + _OHLCV_SLICE_SETS_DDL + _OHLCV_SLICES_DDL + _ECON_REACTION_KEYS_DDL
     + _ECON_REACTION_VALUES_DDL)
 
@@ -1207,8 +1253,8 @@ TABLE_NAMES = frozenset({
     "ops_requests", "ops_idempotency", "ops_events", "ops_policies",
     "plugin_deploy_ops", "plugin_deploy_op_signals", "plugin_deploy_op_history_forced",
     "improve_run_notices",
-    "improve_run_summaries", "signal_decisions", "signal_shadow", "ohlcv_slice_sets", "ohlcv_slices",
-    "ohlcv_slice_generations", "econ_reaction_keys", "econ_reaction_values",
+    "improve_run_summaries", "signal_decisions", "signal_shadow", "signal_score_revisions",
+    "ohlcv_slice_sets", "ohlcv_slices", "ohlcv_slice_generations", "econ_reaction_keys", "econ_reaction_values",
     "kill_switch_hwm_rebases", "paper_dd_trips",
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
     "improve_directives", "improve_directive_runs",
@@ -2868,7 +2914,28 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
                          ("check_failures", "INTEGER NOT NULL DEFAULT 0"),
                          ("check_failure", "TEXT")):
         _ensure_column(conn, "improve_directives", column, f"{column} {kind}")
+    for column, kind in (("insufficient_reason", "TEXT"), ("gap_bars", "INTEGER"),
+                         ("gap_longest", "INTEGER")):
+        _ensure_column(conn, "signal_shadow", column, f"{column} {kind}")
+    _ensure_column(conn, "ohlcv_slices", "gap_reason", "gap_reason TEXT")
+    _ensure_signal_scores_view(conn)
     conn.commit()
+
+
+def _ensure_signal_scores_view(conn: sqlite3.Connection) -> None:
+    """定義が今と違うときだけ作り直す (開くたびに schema を変えない)。"""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='view' "
+                       "AND name='signal_scores'").fetchone()
+    if row is not None and row[0] == _SIGNAL_SCORES_VIEW_DDL:
+        return
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DROP VIEW IF EXISTS signal_scores")
+        conn.execute(_SIGNAL_SCORES_VIEW_DDL)
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def _rebuild_supervise_requests(conn: sqlite3.Connection) -> None:

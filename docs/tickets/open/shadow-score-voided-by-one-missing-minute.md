@@ -1,7 +1,7 @@
 ---
 id: shadow-score-voided-by-one-missing-minute
 title: 1 分足が 1 本欠けるだけで、その日の採点が全部無効になる
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 不具合
 opened: 2026-12-28
@@ -10,7 +10,7 @@ related: [rd-b6-v2-identity-weekly-judgment]
 ---
 # [shadow-score-voided-by-one-missing-minute] 1 分足が 1 本欠けるだけで、その日の採点が全部無効になる
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [rd-b6-v2-identity-weekly-judgment]
 
 - 2026-12-28: 起票。
 - 2026-12-28: 状態: 設計待ち — 本番の採点 313 件のうち 23 件が該当し、欠けはどれも 1〜2 分の連続だった。期限までに後の足が届く欠けだけを飛ばす設計案を書いた (了承待ち)
+- 2026-12-28: 状態: 実装中 — 設計 2026-12-28-score-gap-design.md C2 を利用者が了承 (作業用 branch での実装)
