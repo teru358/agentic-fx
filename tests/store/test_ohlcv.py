@@ -85,7 +85,7 @@ def test_import_history_bars_returns_one_detail_for_each_conflict(tmp_path):
     )
 
 
-def test_import_history_bars_spread_null_vs_value_conflicts(tmp_path):
+def test_import_history_bars_spread_null_vs_value_is_unchanged(tmp_path):
     conn = _conn(tmp_path)
     no_spread = ROW[:8] + (None,)
     ohlcv.import_history_bars(conn, [no_spread], source="dukascopy")
@@ -93,7 +93,7 @@ def test_import_history_bars_spread_null_vs_value_conflicts(tmp_path):
     assert (r_same.inserted, r_same.unchanged, r_same.conflicted) == (0, 1, 0)
     with_spread = ROW  # spread=0.012
     r_conflict = ohlcv.import_history_bars(conn, [with_spread], source="dukascopy")
-    assert r_conflict.conflicted == 1
+    assert (r_conflict.unchanged, r_conflict.conflicted) == (1, 0)
     assert conn.execute(
         "SELECT spread FROM ohlcv_history").fetchone()[0] is None
 

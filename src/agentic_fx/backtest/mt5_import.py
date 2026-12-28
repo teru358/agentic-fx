@@ -5,8 +5,7 @@ MT5 bridge (`GET {base}/ohlcv/{sym}?from=ISO&to=ISO&interval=1m`) から
 (`store.history_import`: 事前遮断 → batch 確定) で取り込む。
 Dukascopy 等の他 source と重複期間の close 差を照合する。
 
-MT5 は bid 系列 — mid 近似としてそのまま保存する (spec §6 の但し書きどおり。
-spread=None)。照合時は `compare_sources` 側で assumed half-spread を引いて
+MT5 は bid 系列。足の値と、足の中の最小の spread をそのまま保存する。照合時は `compare_sources` 側で assumed half-spread を引いて
 Dukascopy 側 (mid 系列) と揃える。
 """
 from __future__ import annotations
@@ -28,7 +27,7 @@ from agentic_fx.datafeed import bridge_observe
 from agentic_fx.datafeed.history_request import REREAD_WAIT_SEC
 from agentic_fx.datafeed.sources import (
     BridgeTimeRuleMismatch, BridgeTimeUnverified, _mt5_headers,
-    _raise_mt5_time_rule_error)
+    _raise_mt5_time_rule_error, _mt5_spread)
 from agentic_fx.store.history_import import (
     MAX_IMPORT_ROWS, ImportTooLargeError, SeriesFetchError, SeriesOutcome, SeriesSpec,
     empty_outcome, run_series)
@@ -220,7 +219,7 @@ def _validated_window_rows(payload, *, symbol: str, interval: str,
             interval=interval, start=current, end=window_end,
             cutoff=now, grace=grace)
     }
-    rows = [(symbol, interval, bar_time_iso, o, h, low, close, volume, None)
+    rows = [(symbol, interval, bar_time_iso, o, h, low, close, volume, _mt5_spread(_bar.get("spread")))
             for _bar, bar_dt, bar_time_iso, o, h, low, close, volume in remaining
             if bar_dt in closed_times]
     return rows, right_edge_count

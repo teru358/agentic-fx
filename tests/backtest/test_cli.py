@@ -2612,3 +2612,34 @@ def test_repair_apply_refuses_a_plan_without_bridge_verification(tmp_path):
     with pytest.raises(time_repair.RepairError) as err:
         cli._history_repair_time(None, args, root, None)
     assert err.value.exit_code == 4
+
+
+def test_history_import_rejects_fill_spread_for_dukascopy(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    with patch('agentic_fx.backtest.cli.ensure_initialized'), patch('agentic_fx.backtest.cli.import_dukascopy') as imp:
+        rc = main(['history', 'import', '--source', 'dukascopy', '--fill-spread', '--symbol', 'USDJPY', '--from', '2026-07-01', '--to', '2026-07-02'])
+    assert rc == 1
+    assert 'mt5' in capsys.readouterr().err
+    imp.assert_not_called()
+
+
+def test_history_import_fill_spread_reports_counts_and_forwards_flag(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    with patch('agentic_fx.backtest.cli.ensure_initialized'), patch('agentic_fx.backtest.cli.import_mt5', return_value=_series(spread_filled=2)) as imp:
+        rc = main(['history', 'import', '--source', 'mt5', '--fill-spread', '--symbol', 'USDJPY', '--from', '2026-07-01', '--to', '2026-07-02'])
+    assert rc == 0
+    assert imp.call_args.kwargs['fill_spread'] is True
+    assert 'spread 補完=2 空のまま=0' in capsys.readouterr().out
+
+
+def test_history_import_fill_spread_reports_empty_effective_interval(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _install_settings(tmp_path)
+    monkeypatch.setattr(cli, '_utc_now', lambda: datetime(2026, 7, 1, tzinfo=timezone.utc))
+    with patch('agentic_fx.backtest.cli.ensure_initialized'), patch('agentic_fx.backtest.cli.import_mt5') as imp:
+        rc = main(['history', 'import', '--source', 'mt5', '--fill-spread', '--symbol', 'USDJPY', '--from', '2026-07-02', '--to', '2026-07-03'])
+    assert rc == 0
+    assert 'spread 補完=0 空のまま=0' in capsys.readouterr().out
+    imp.assert_not_called()

@@ -8,6 +8,8 @@ import エラーにならないよう lazy import + skeleton stub を提供す�
 """
 from __future__ import annotations
 
+import math
+
 import logging
 import sys
 import threading
@@ -709,11 +711,25 @@ class Mt5Client:
                     error_code="history_copy_failed",
                 )
 
+            try:
+                info = self._mt5.symbol_info(symbol)
+                point, digits = float(info.point), int(info.digits)
+                if point <= 0:
+                    point = None
+            except Exception:
+                point, digits = None, 0
             bars: list[dict] = []
             for r in rates:
                 # rates fields: time, open, high, low, close, tick_volume, spread, real_volume
                 # r["time"] はサーバ時刻の epoch
                 ts = server_epoch_to_utc(int(r["time"])).isoformat()
+                try:
+                    points = float(r["spread"])
+                    spread = round(points * point, digits) if point is not None and points > 0 else None
+                    if spread is not None and not math.isfinite(spread):
+                        spread = None
+                except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+                    spread = None
                 bars.append({
                     "time": ts,
                     "open": float(r["open"]),
@@ -721,6 +737,7 @@ class Mt5Client:
                     "low": float(r["low"]),
                     "close": float(r["close"]),
                     "volume": float(r["tick_volume"]),
+                    "spread": spread,
                 })
             # 取得の間に時計が進んでいても、応答時点で検査が新しいことを保つ。
             now = self._now()

@@ -48,7 +48,8 @@ REASONS = frozenset({
     "partial", "failed", "deferred", "completed_with_conflicts", "conflict_circuit_open",
     "too_large", "database_busy", "lease_unavailable", "stage_expired", "invalid_response",
     "classify_failed", "conflict_lines_failed", "fetch_failed", "epoch_changed",
-    "concurrent_change", "write_failed", "lease_budget", EXCEPTION_REASON})
+    "concurrent_change", "write_failed", "lease_budget",
+    "replay_rules_v6_exists", EXCEPTION_REASON})
 
 
 def interval_minutes(interval: str) -> int | None:
@@ -118,12 +119,12 @@ def plan_pair(conn: sqlite3.Connection, pair: str, *, live_source: str, history_
         return plan
     per_base: dict[int, list[tuple]] = {}
     for row in conn.execute(
-            "SELECT bar_time, open, high, low, close, volume FROM ohlcv_cache "
+            "SELECT bar_time, open, high, low, close, volume, spread FROM ohlcv_cache "
             "WHERE symbol=? AND interval='1m' AND source=? ORDER BY bar_time",
             (pair, live_source)):
         ts = datetime.fromisoformat(row[0]).timestamp()
         per_base.setdefault(_bucket(ts, base_min), []).append(
-            (ts, row[1], row[2], row[3], row[4], row[5]))
+            (ts, row[1], row[2], row[3], row[4], row[5], row[6]))
     if not per_base:
         return plan
     first = min(per_base)
@@ -139,7 +140,9 @@ def plan_pair(conn: sqlite3.Connection, pair: str, *, live_source: str, history_
         built = []
         for bucket in buckets:
             o, h, l, c, v = _aggregate([b[1:] for b in per_base[bucket]])  # noqa: E741
-            row = (pair, base_interval, _iso(bucket, base_min), o, h, l, c, v, None)
+            spreads = [b[6] for b in per_base[bucket]]
+            spread = min(spreads) if all(value is not None for value in spreads) else None
+            row = (pair, base_interval, _iso(bucket, base_min), o, h, l, c, v, spread)
             try:
                 _validate_row(0, row)
             except (ValueError, TypeError):

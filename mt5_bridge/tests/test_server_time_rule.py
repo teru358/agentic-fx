@@ -350,3 +350,26 @@ def test_evidence_uses_the_rule_in_force_when_the_measurement_was_accepted():
     assert info["measured_offset_sec"] == SUMMER
     assert info["expected_offset_sec"] == SUMMER
     assert info["offset_matches_rule"] is True
+
+
+def test_copy_rates_range_converts_spread_points_and_handles_missing_info():
+    now = _at(2026, 7, 28, 12)
+    rates = [dict(time=_server_epoch(now), open=1, high=2, low=0.5, close=1.5, tick_volume=7, spread=s)
+             for s in (4, 0, -1, None)]
+    rates.append({k: v for k, v in rates[0].items() if k != 'spread'})
+    client = _make_client(now, SUMMER, rates=rates)
+    client._mt5.symbol_info = lambda symbol: SimpleNamespace(point=0.001, digits=3)
+    bars = client.copy_rates_range('USDJPY', '1m', now, now)
+    assert [bar['spread'] for bar in bars] == [0.004, None, None, None, None]
+    client._mt5.symbol_info = lambda symbol: None
+    assert all(bar['spread'] is None for bar in client.copy_rates_range('USDJPY', '1m', now, now))
+
+
+def test_copy_rates_range_returns_bars_if_symbol_info_raises():
+    now = _at(2026, 7, 28, 12)
+    rate = dict(time=_server_epoch(now), open=1, high=2, low=0.5, close=1.5, tick_volume=7, spread=4)
+    client = _make_client(now, SUMMER, rates=[rate])
+    def fail(_symbol):
+        raise RuntimeError('unavailable')
+    client._mt5.symbol_info = fail
+    assert client.copy_rates_range('USDJPY', '1m', now, now)[0]['spread'] is None

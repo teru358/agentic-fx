@@ -101,6 +101,7 @@ class SeriesOutcome:
     conflict_lines: tuple[ConflictLine, ...] = ()
     generation: int = 1
     deferred_reason: str | None = None
+    spread_filled: int = 0
     mismatched: int = 0    # new_only で除いた、既にある足と値が違う足の数
 
     @property
@@ -215,7 +216,8 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                inspection_tail_bars: int | None = None, on_batch=None,
                new_only: bool = False, guard_circuit: bool = False,
                min_overlap: int | None = None, lease_wait: float = 0.0,
-               lease_budget: float | None = None, batch_gap: float = 0.0) -> SeriesOutcome:
+               lease_budget: float | None = None, batch_gap: float = 0.0,
+               fill_spread: bool = False) -> SeriesOutcome:
     """1 系列を取得 → 遮断判定 → 確定する。失敗は例外にせず結果に畳む。
 
     既定は履歴 lease を待たず、持つ時間にも batch の間にも制限を付けない。手動の同期・取込は
@@ -236,6 +238,8 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
     if conn.in_transaction:
         raise ValueError("run_series: connection must not be inside a transaction")
     op = uuid.uuid4().hex
+    if fill_spread and ohlcv.replay_v6_exists(conn):
+        return _failed(spec, op, "replay_rules_v6_exists")
     clock_now = now or (lambda: datetime.now(timezone.utc))
     try:
         rows = spec.fetch()
@@ -271,7 +275,7 @@ def run_series(conn: sqlite3.Connection, spec: SeriesSpec, *,
                 budget_seconds=budget_seconds, inspection_tail_bars=inspection_tail_bars,
                 on_batch=on_batch, new_only=new_only, guard_circuit=guard_circuit,
                 min_overlap=min_overlap, lease_started=lease_started,
-                lease_budget=lease_budget, batch_gap=batch_gap)
+                lease_budget=lease_budget, batch_gap=batch_gap, fill_spread=fill_spread)
         finally:
             conn.execute(f"PRAGMA busy_timeout={int(previous_timeout)}")
 
@@ -281,7 +285,7 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
                         max_rows, budget_seconds, inspection_tail_bars=None,
                         on_batch=None, new_only=False, guard_circuit=False,
                         min_overlap=None, lease_started=0.0, lease_budget=None,
-                        batch_gap=0.0) -> SeriesOutcome:
+                        batch_gap=0.0, fill_spread=False) -> SeriesOutcome:
     busy_spent = 0.0
 
     def stage_over() -> bool:
@@ -351,7 +355,7 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
         cutoff = spec.insert_from
         entries = [e for e in entries
                    if not (e.kind == "new" and datetime.fromisoformat(e.bar_time) < cutoff)]
-    totals = dict(inserted=0, unchanged=0, new=0, known=0)
+    totals = dict(inserted=0, unchanged=0, new=0, known=0, filled=0)
     last_committed = None
     failure = error_type = None
 
@@ -382,7 +386,8 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
             conn, sub, origin=origin, seen_at=seen_at, run_id=run_id,
             max_rows=max_rows, budget_seconds=budget_seconds,
             admission=admission, before_batch=before_batch,
-            before_commit=before_commit, on_batch=on_batch, verified_run_id=verified_run_id)
+            before_commit=before_commit, on_batch=on_batch, verified_run_id=verified_run_id, fill_spread=fill_spread)
+        totals["filled"] += res.spread_filled
         totals["inserted"] += res.inserted
         totals["unchanged"] += res.unchanged
         totals["new"] += res.conflicted_new
@@ -414,12 +419,12 @@ def _classify_and_apply(conn, spec, op, rows, *, origin, run_id, seen_at, monoto
     if failure is None:
         status = "completed_with_conflicts" if (totals["new"] + totals["known"]) else "ok"
         return SeriesOutcome(
-            status=status, inserted=totals["inserted"], unchanged=totals["unchanged"],
+            status=status, spread_filled=totals["filled"], inserted=totals["inserted"], unchanged=totals["unchanged"],
             conflicted_new=totals["new"], conflicted_known=totals["known"],
             last_committed_bar_time=last_committed, conflict_lines=lines, **common)
     committed = last_committed is not None
     return SeriesOutcome(
-        status="partial" if committed else "failed", inserted=totals["inserted"],
+        status="partial" if committed else "failed", spread_filled=totals["filled"], inserted=totals["inserted"],
         unchanged=totals["unchanged"], conflicted_new=totals["new"],
         conflicted_known=totals["known"], last_committed_bar_time=last_committed,
         resume_from=None if lines_failed and res.status == "ok"

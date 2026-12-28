@@ -363,3 +363,17 @@ def test_non_503_error_status_raises_without_parsing_the_body():
                               request=httpx.Request("GET", "http://bridge/x"))
     with pytest.raises(httpx.HTTPStatusError):
         _raise_mt5_time_rule_error(response)
+
+
+@pytest.mark.parametrize('raw', [False, True])
+def test_mt5_range_reads_only_positive_finite_spreads(raw):
+    from agentic_fx.datafeed.sources import mt5_raw_bars_range
+    rows = [dict(time=IDX[0].isoformat(), open=1, high=1, low=1, close=1, volume=1, spread=v)
+            for v in (0.004, None, 0, -1, float('nan'), float('inf'))]
+    rows.append(dict(time=IDX[0].isoformat(), open=1, high=1, low=1, close=1, volume=1))
+    response = MagicMock()
+    response.json.return_value = {'bars': rows}
+    with patch('agentic_fx.datafeed.sources.bridge_observe.bridge_get', return_value=response):
+        bars = (mt5_raw_bars_range('http://x', MT5RawSymbol.parse('USDJPY'), '1m', IDX[0], IDX[1])
+                if raw else mt5_bars_range('http://x', 'USDJPY', '1m', IDX[0], IDX[1]))
+    assert [b.spread for b in bars] == [0.004, None, None, None, None, None, None]

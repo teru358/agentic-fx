@@ -806,3 +806,13 @@ def test_a_pruned_cache_leaves_no_half_block_at_the_old_edge(rig):
     got = hp.plan_pair(rig.conn, PAIR, live_source=LIVE, history_source=HIST,
                        base_interval="5m", reconcile="1h", now=now)
     assert got.held == 0 and got.rows
+
+
+def test_promote_spread_is_minimum_only_if_every_minute_has_one(rig):
+    _full_day(rig, 1)
+    rig.conn.execute("UPDATE ohlcv_cache SET spread=0.004 WHERE interval='1m'")
+    rig.conn.execute("UPDATE ohlcv_cache SET spread=0.002 WHERE bar_time=? AND interval='1m'", ((T0 + timedelta(minutes=1)).isoformat(),))
+    rig.conn.execute("UPDATE ohlcv_cache SET spread=NULL WHERE bar_time=? AND interval='1m'", ((T0 + timedelta(minutes=6)).isoformat(),))
+    rig.conn.commit()
+    assert rig.tick().run_once()
+    assert [row[-1] for row in rig.history()] == [0.002, None, 0.004]

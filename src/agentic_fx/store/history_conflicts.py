@@ -11,7 +11,7 @@ _FIELDS = ("open", "high", "low", "close", "volume", "spread")
 
 
 def values_equal(existing, incoming):
-    return all(values_match(a, b) for a, b in zip(existing, incoming, strict=True))
+    return all(values_match(a, b) for a, b in zip(existing[:5], incoming[:5], strict=True))
 
 
 def canonical_values(values):
@@ -27,7 +27,8 @@ def canonical_values(values):
                 raise ValueError("non-finite value")
             normalized.append(0.0 if number == 0 else number)
     payload = json.dumps(dict(zip(_FIELDS, normalized)), separators=(",", ":"), allow_nan=False)
-    return payload, hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    identity = json.dumps(dict(zip(_FIELDS, [*normalized[:5], None])), separators=(",", ":"), allow_nan=False)
+    return payload, hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def upsert(conn, *, source, interval, symbol, bar_time, history_epoch,
@@ -45,6 +46,7 @@ def upsert(conn, *, source, interval, symbol, bar_time, history_epoch,
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source, interval, symbol, bar_time, history_epoch,
                     existing_digest, incoming_digest) DO UPDATE SET
+          incoming_json = excluded.incoming_json,
           last_seen_at = max(history_conflicts.last_seen_at, excluded.last_seen_at),
           seen_count = history_conflicts.seen_count + 1,
           last_origin = excluded.last_origin, last_run_id = excluded.last_run_id,
@@ -68,7 +70,7 @@ def is_kept(conn, *, source, interval, symbol, bar_time, existing, incoming):
         recorded = [json.loads(value) for value in row]
         if all(values_match(side[name], value)
                for side, values in zip(recorded, (existing, incoming), strict=True)
-               for name, value in zip(_FIELDS, values)):
+               for name, value in zip(_FIELDS[:5], values[:5])):
             return True
     return False
 

@@ -416,7 +416,6 @@ def import_history_bars(conn: sqlite3.Connection, rows: list[tuple], *,
                 and _close_enough(existing["low"], l)
                 and _close_enough(existing["close"], c)
                 and _close_enough(existing["volume"], volume)
-                and _close_enough(existing["spread"], spread)
             )
             if same:
                 unchanged += 1
@@ -549,6 +548,7 @@ class ApplyResult:
     resume_from: str | None
     failure: str | None = None
     error_type: str | None = None
+    spread_filled: int = 0
 
     @property
     def conflicted(self) -> int:
@@ -695,6 +695,10 @@ class _StopBeforeCommit(RuntimeError):
         self.code = code
 
 
+def replay_v6_exists(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM backtest_runs WHERE json_valid(metrics_json) AND CAST(json_extract(metrics_json, '$.replay_rules') AS INTEGER) >= 6 LIMIT 1").fetchone() is not None
+
+
 def apply_classified_history(conn: sqlite3.Connection,
                              classification: HistoryClassification, *,
                              origin: str, seen_at: datetime | str,
@@ -704,7 +708,8 @@ def apply_classified_history(conn: sqlite3.Connection,
                              clock=time.monotonic,
                              on_batch=None, admission=None,
                              before_batch=None, before_commit=None,
-                             verified_run_id: str | None = None) -> ApplyResult:
+                             verified_run_id: str | None = None,
+                             fill_spread: bool = False) -> ApplyResult:
     """分類済みの系列を短い BEGIN IMMEDIATE batch に分けて確定する。
 
     各 batch で履歴 INSERT と衝突 upsert を同じ transaction で確定する。
@@ -730,7 +735,7 @@ def apply_classified_history(conn: sqlite3.Connection,
     stamp = _iso_utc(seen_at) if isinstance(seen_at, datetime) else seen_at
     entries = classification.entries
     total = len(entries)
-    inserted = unchanged = new_c = known_c = 0
+    inserted = unchanged = new_c = known_c = filled = 0
     done = 0
     failure = error_type = None
     while done < total:
@@ -741,7 +746,7 @@ def apply_classified_history(conn: sqlite3.Connection,
                 break
         started = clock()
         batch_end = done
-        b_ins = b_unc = b_new = b_known = 0
+        b_ins = b_unc = b_new = b_known = b_filled = 0
         admitted = False
         try:
             if admission is not None:
@@ -751,6 +756,8 @@ def apply_classified_history(conn: sqlite3.Connection,
                     break
             else:
                 conn.execute("BEGIN IMMEDIATE")
+            if fill_spread and replay_v6_exists(conn):
+                raise _StopBeforeCommit("replay_rules_v6_exists")
             if history_epoch(conn) != classification.epoch:
                 raise _EpochChanged()
             current_values: dict = {}
@@ -778,6 +785,10 @@ def apply_classified_history(conn: sqlite3.Connection,
                     if current_values.get(key) != entry.existing:
                         raise _ConcurrentChange()
                 if entry.kind == "unchanged":
+                    if fill_spread and entry.existing[5] is None and entry.incoming[5] is not None:
+                        conn.execute("UPDATE ohlcv_history SET spread=? WHERE symbol=? AND interval=? AND source=? AND bar_time=? AND spread IS NULL",
+                                     (entry.incoming[5], entry.symbol, entry.interval, classification.source, entry.bar_time))
+                        b_filled += 1
                     b_unc += 1
                 elif entry.kind == "conflict":
                     history_conflicts.upsert(
@@ -826,6 +837,7 @@ def apply_classified_history(conn: sqlite3.Connection,
         finally:
             if admitted:
                 admission.end()
+        filled += b_filled
         inserted += b_ins
         unchanged += b_unc
         new_c += b_new
@@ -836,7 +848,7 @@ def apply_classified_history(conn: sqlite3.Connection,
         status, inserted, unchanged, new_c, known_c,
         entries[done - 1].bar_time if done else None,
         entries[done].bar_time if done < total else None,
-        failure, error_type)
+        failure, error_type, filled)
 
 
 def load_history_bars(conn: sqlite3.Connection, symbol: str, interval: str,

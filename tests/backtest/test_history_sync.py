@@ -949,3 +949,19 @@ def test_a_second_read_waits_the_floor_after_a_quick_response(tmp_path):
     assert _run(conn, settings, quick, clock=clock).ops[0].status == "ok"
     gaps = [b[1] - a[2] for a, b in zip(spans, spans[1:]) if a[0] == b[0]]
     assert gaps and all(gap == pytest.approx(5.0) for gap in gaps)
+
+
+def test_sync_overlaps_null_spreads_and_inserts_new_spreads(tmp_path):
+    conn = conn_at(tmp_path)
+    cutoff = datetime(2026, 11, 11, 9, tzinfo=UTC)
+    seed(conn, SYMBOL, B1, cutoff)
+    bridge = FakeBridge()
+    def with_spread(url):
+        payload = bridge(url)
+        for bar in payload['bars']:
+            bar['spread'] = 0.004
+        return payload
+    result = _run(conn, make_settings(), with_spread)
+    assert result.result == 'ok' and result.inserted == 10 and result.conflicted == 0
+    assert conn.execute("SELECT count(*) FROM ohlcv_history WHERE bar_time < ? AND spread IS NOT NULL", (cutoff.isoformat(),)).fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM ohlcv_history WHERE bar_time >= ? AND spread=0.004", (cutoff.isoformat(),)).fetchone()[0] == 10
