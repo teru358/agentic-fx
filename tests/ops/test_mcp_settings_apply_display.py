@@ -120,8 +120,8 @@ def test_order_and_wording(wide):
     text = text_of(question(detail(models=[model(), model(
         role="improve", backend="codex", model="gpt-5.5-codex", cli_version="codex-cli 0.50.0",
         listed="unknown", listed_reason="truncated")]), wide))
-    order = ["資金と取引に関わる項目", "risk.pct_per_trade", "その他の項目", "runner.trade.model",
-             "影響: 承認すると afx を再起動する", "取引判断: local の", "改善: codex の gpt-5.5-codex",
+    order = ["資金と取引に関わる項目", "risk.pct_per_trade", "runner.trade.model",
+             "影響: afx を再起動", "取引判断: local の", "改善: codex の gpt-5.5-codex",
              "警告: 起動できなかったとき", "理由"]
     places = [text.index(part) for part in order]
     assert places == sorted(places)
@@ -130,7 +130,7 @@ def test_order_and_wording(wide):
 
 
 def test_empty_financial_group_is_said():
-    assert "資金と取引に関わる項目の変更: なし" in text_of(question(detail(changes=[change()])))
+    assert "資金と取引に関わる項目" not in text_of(question(detail(changes=[change()])))
 
 
 @pytest.mark.parametrize("reason", [

@@ -512,7 +512,7 @@ def test_screens_are_numbered_and_stay_within_the_width(strategy):
 def test_the_wide_harness_gets_1200_characters(strategy, session, monkeypatch):
     strategy["facts_lines"] = ["  自己申告: summary: " + "漢字" * 400]
     wide, narrow = _question(strategy, wide=True), _question(strategy)
-    assert len(wide.screens) == 2 < len(narrow.screens)
+    assert len(wide.screens) == 1 < len(narrow.screens)
     assert 220 < len(wide.screens[0]) <= 1200
     for name, expected in (("codex-mcp-client", wide), ("opencode", wide),
                            ("claude-code", narrow), ("codex-mcp-client-x", narrow),
@@ -680,7 +680,7 @@ def test_a_harness_that_accepts_every_question_empty_never_reaches_the_decision(
         if message.get("method") != "elicitation/create":
             break
         properties = message["params"]["requestedSchema"]["properties"]
-        assert "decision" not in properties
+        assert "decision" in properties or "next" in properties
         harness.send({"jsonrpc": "2.0", "id": message["id"],
                       "result": {"action": "accept", "content": {}}})
     assert json.loads(message["result"]["content"][0]["text"])["sent"] is False

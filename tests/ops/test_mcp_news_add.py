@@ -47,7 +47,7 @@ def _question(detail, *, wide=False):
 
 
 def _lines(question, head):
-    return [item for screen in question.screens[:-1]
+    return [item for screen in question.screens
             for item in screen.split(" ", 1)[1].split(" ／ ") if item.startswith(head)]
 
 
@@ -68,7 +68,7 @@ def test_the_screen_shows_the_whole_url_and_what_was_checked(wide):
         assert part in text
     assert "転送先" not in text
     assert text.index("URL「") < text.index("影響")
-    assert "取得を確かめた時刻: 20" in question.screens[-1] and "期限: 20" in question.screens[-1]
+    assert "取得を確かめた時刻 10/05 00:00" in text and "期限 10/02" in text
     assert len(question.screens) <= (2 if wide else 4)
 
 

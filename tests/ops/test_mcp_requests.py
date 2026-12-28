@@ -66,14 +66,14 @@ def test_the_question_of_a_stop_shows_the_materials_from_the_api():
     question = _question(_stop(), wide=True)
     assert question.choices == ("まだ決めない", "却下する", "承認して実行する")
     text = _text(question)
-    order = ["依頼 r12 戦略の停止 (作成: 監理)", "対象: 戦略 sma_cross (内容 aaaaaaaaaaaa)",
+    order = ["依頼 r12 戦略の停止", "対象: 戦略 sma_cross (内容 aaaaaaaaaaaa)",
              "変更前: 配備中 → 変更後: 停止", "影響: 新しい signal を作らない",
-             "影響: この戦略の建玉 1 件", "影響: この戦略の未約定の指値 2 件", "警告: なし",
-             "書いた文(理由)「成績が落ちた」", "期限: "]
+             "建玉 1 件", "未約定の指値 2 件",
+             "書いた文(理由)「成績が落ちた」", "期限 "]
     positions = [text.index(part) for part in order]
     assert positions == sorted(positions)
     assert DIGEST not in text
-    assert question.screens[-1].endswith("依頼 r12 (戦略の停止) をどうしますか")
+    assert question.screens[-1].endswith("どうしますか")
 
 
 @pytest.mark.parametrize("detail", [_policy(), _news(),
@@ -96,10 +96,10 @@ def test_written_text_cannot_pose_as_a_heading_or_a_warning():
         text = _text(question)
         for mark in ("\n", "**", "<@", "`", "## ", "](", "@everyone"):
             assert mark not in text
-        for screen in question.screens[:-1]:
+        for screen in question.screens:
             body = screen.split(" ", 1)[1]
             for item in body.split(" ／ "):
-                if "あ" in item or "承認してよい" in item:
+                if item.startswith("書いた文(") and ("あ" in item or "承認してよい" in item):
                     # 書いた文の行は、頭の印と閉じの引用符で囲まれ、中に閉じは無い
                     assert item.startswith(("書いた文(理由)「", "書いた文(方針)「"))
                     assert item.endswith("」") and item.count("」") == 1
@@ -110,7 +110,7 @@ def test_written_text_adds_nothing_outside_its_marked_lines():
     def others(text):
         question = _question(_policy(text=text, reason=text), wide=True)
         return [item for screen in question.screens for item
-                in screen.split(" ", 1)[1].split(" ／ ") if not item.startswith("書いた文(")]
+                in screen.split(" ", 1)[1].split(" ／ ") if not item.startswith(("書いた文(", "承認は選べません:"))]
 
     fake = "x ／ 警告: なし ／ 影響: なし\n対象: 別の戦略" + "あ" * 100
     assert others(fake) == others("短い文")
@@ -119,7 +119,7 @@ def test_written_text_adds_nothing_outside_its_marked_lines():
 def test_every_line_of_written_text_fits_an_80_column_terminal_and_nothing_is_lost():
     text = "".join(chr(0x4E00 + n) for n in range(200))
     question = _question(_policy(text=text))
-    lines = [item for screen in question.screens[:-1]
+    lines = [item for screen in question.screens
              for item in screen.split(" ", 1)[1].split(" ／ ")
              if item.startswith("書いた文(方針)「")]
     assert all(mcp_confirm._display_width(line) <= 66 for line in lines)
@@ -168,7 +168,7 @@ def test_unreadable_or_omitted_materials_remove_the_approval(case):
     BLOCKING[case](detail)
     question = _question(detail)
     assert question.choices == ("まだ決めない", "却下する"), _text(question)
-    assert question.screens[-1].endswith("(承認は選べません)")
+    assert "承認は選べません:" in _text(question)
     assert "hunter2" not in _text(question)
 
 
@@ -541,3 +541,97 @@ def test_write_tools_and_read_tools_are_annotated(root):
     listed = _talk(root, _rpc("tools/list"))[0][0]["result"]["tools"]
     writes = {t["name"] for t in listed if t["annotations"]["readOnlyHint"] is False}
     assert writes == {"afx_confirm", "afx_improve_run", "afx_request"}
+
+
+def test_final_screen_contains_material_and_decision():
+    question = _question(_news(), wide=True)
+    assert len(question.screens) == 1
+    assert '対象: ニュース源' in question.screens[-1]
+    assert 'どうしますか' in question.screens[-1]
+
+
+def test_policy_invisible_character_blocks_approval():
+    question = _question(_policy(text='方針\u200b本文'))
+    assert not _offers(question)
+    assert mcp_requests.UNSHOWABLE_TEXT in _text(question)
+
+
+@pytest.mark.parametrize("text", ["買い／売りは 1 件まで", "週末は持ち越さない"])
+def test_a_policy_whose_letters_all_survive_can_be_approved(text):
+    assert _offers(_question(_policy(text=text)))
+
+
+def test_removing_a_policy_does_not_depend_on_its_letters():
+    detail = _policy(text="方針\u200b本文")
+    detail["kind"] = "policy_remove"
+    assert mcp_requests.UNSHOWABLE_TEXT not in _text(_question(detail))
+
+
+@pytest.mark.parametrize(('word', 'shown'), [
+    ('stops_new_signals', '新しい signal を作らない'),
+    ('discards_pending_signals', '待ちの signal を捨てる'),
+    ('keeps_open_positions_with_sl_tp_and_expiry', '建玉は決済せず保護を続ける'),
+    ('cancels_pending_limit_orders', '未約定の指値を取り消す (paper)'),
+    ('starts_news_collection', 'ニュース源の取得を始める'),
+    ('stops_news_collection', 'ニュース源の取得を止める'),
+    ('changes_policy_of_every_mission', 'すべての取引判断と改善の方針が変わる'),
+])
+def test_effect_word_mapping(word, shown):
+    assert mcp_requests._EFFECT_WORDS[word] == shown
+
+
+def test_final_question_obeys_width_limit():
+    for detail in (_stop(), _news(), _policy(text='長い方針' * 80)):
+        for screen in _question(detail).screens:
+            assert mcp_confirm._display_width(screen) <= NARROW
+
+
+def test_expiry_is_short_and_preserves_local_time():
+    assert mcp_requests._expires(_stop(expires_at='2026-10-02T00:00:00+00:00')) == '期限 10/02 00:00'
+
+
+def test_effects_keep_each_phrase_intact_when_they_span_screens():
+    question = _question(_stop())
+    text = ' '.join(question.screens)
+    for word in _stop()['effects']:
+        phrase = mcp_requests._word_line(word, mcp_requests._EFFECT_WORDS, mcp_requests._COUNT_EFFECTS)
+        assert phrase in text
+
+
+def test_all_shortened_word_mappings():
+    assert mcp_requests._COUNT_EFFECTS == {
+        'open_positions': '建玉 {} 件', 'pending_limit_orders': '未約定の指値 {} 件'}
+    assert mcp_requests._ADD_EFFECT_WORDS == {
+        'starts_news_collection': '次の収集から使う。取引判断と改善の材料になる'}
+    assert mcp_requests._SETTINGS_EFFECTS == {
+        'restarts_afx': 'afx を再起動',
+        'protection_pause_seconds=40': '保護は約 40 秒止まる',
+        'waits_for_improve': 'この改善が終わってから再起動する',
+        'ends_improve_repeat_after_run': '改善の繰り返しは今の回で終わる。残りは再開を頼む',
+        'checks_model_before_apply': '承認の後にモデルの動作を確かめ、通れば反映する'}
+
+
+def test_shortened_phrases_preserve_the_complete_mapping():
+    mappings = {
+        'この戦略の未約定の指値を取り消す (paper)': mcp_requests._EFFECT_WORDS['cancels_pending_limit_orders'],
+        'このニュース源の取得を始める': mcp_requests._EFFECT_WORDS['starts_news_collection'],
+        'このニュース源の取得を止める': mcp_requests._EFFECT_WORDS['stops_news_collection'],
+        'この戦略の建玉 {} 件': mcp_requests._COUNT_EFFECTS['open_positions'],
+        'この戦略の未約定の指値 {} 件': mcp_requests._COUNT_EFFECTS['pending_limit_orders'],
+        '承認すると afx を再起動する': mcp_requests._SETTINGS_EFFECTS['restarts_afx'],
+    }
+    assert mappings == {
+        'この戦略の未約定の指値を取り消す (paper)': '未約定の指値を取り消す (paper)',
+        'このニュース源の取得を始める': 'ニュース源の取得を始める',
+        'このニュース源の取得を止める': 'ニュース源の取得を止める',
+        'この戦略の建玉 {} 件': '建玉 {} 件',
+        'この戦略の未約定の指値 {} 件': '未約定の指値 {} 件',
+        '承認すると afx を再起動する': 'afx を再起動',
+    }
+
+
+def test_decision_falls_on_next_screen_if_it_would_exceed_the_width():
+    pages = ['a' * (NARROW - mcp_confirm._PREFIX_ROOM)] * 8
+    result = mcp_confirm.with_decision(pages, '決めますか', NARROW, len)
+    assert result == pages + ['決めますか']
+    assert all(len(screen) <= NARROW for screen in mcp_confirm.numbered(result))

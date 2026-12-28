@@ -91,6 +91,12 @@ def _safe(value: str, redact: Callable[[str], str] = redactor.redact_identifier)
     return " ".join(redact(text).translate(_SLASHES).split())
 
 
+def loses_text(value: str) -> bool:
+    """表示のときに取り除かれる文字を含むか。"""
+    return any(ch in _FILLERS or unicodedata.category(ch) in _INVISIBLE
+               for ch in unicodedata.normalize("NFC", value))
+
+
 def _oversize(value: str) -> bool:
     """伏せ字の部品が全文を伏せる長さ。"""
     return len(value.encode("utf-8", "replace")) > change_limits.MAX_REDACT_VALUE_BYTES
@@ -421,7 +427,7 @@ def _claim_items(claims: list[str], cap: int | None) -> list[tuple[str, bool]]:
 
 @dataclass(frozen=True)
 class Question:
-    screens: tuple[str, ...]  # 材料の画面の後に、決定の画面が 1 つ
+    screens: tuple[str, ...]  # 最後の画面で決定を聞く
     choices: tuple[str, ...]
     name: str
 
@@ -464,7 +470,19 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
         choices = (HOLD, REJECT)
     else:
         choices = (HOLD, REJECT, APPROVE)
-    return Question(numbered(screens + [last]), choices, name)
+    return Question(numbered(with_decision(screens, last, limit, measure)), choices, name)
+
+
+def with_decision(screens: list[str], question: str, limit: int,
+                  measure: Callable[[str], int]) -> list[str]:
+    """最後の材料に問いが入れば同じ画面に置く。"""
+    pages = list(screens)
+    text = "どうしますか" if len(pages) == 1 else question
+    if pages and measure(pages[-1] + _SEPARATOR + text) <= limit - _PREFIX_ROOM:
+        pages[-1] += _SEPARATOR + text
+    else:
+        pages.append(question)
+    return pages
 
 
 def numbered(screens: list[str]) -> tuple[str, ...]:
