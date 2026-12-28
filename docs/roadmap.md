@@ -60,4 +60,4 @@
 | 2026-12-28 | 順 8 に older-bars-never-backfilled-for-new-strategy を足し、deployed-strategy-never-evaluated-notice より先にした | 知らせる機能の下調べで、待っている原因が取得の側にあると分かった |
 | 2026-12-28 | price-fetch-has-no-total-time-limit を見送りで外した | 利用者の裁定。取得元は同じ計算機にあり、起きた記録が無い |
 | 2026-12-28 | 順 8 の 6 件 (1 分足の順番・起動の失敗の文・期限の送信・過去の足の補充・同じ足の重複・判定の状態の表示) を外した | 是正済み |
-| 2026-12-28 | 順 9 から `replay-econ-band-ignores-bar-width` を外した | 是正済み |
+| 2026-12-28 | 順 9 から、再生で回避帯の足幅を無視する件を外した | 是正済み |
