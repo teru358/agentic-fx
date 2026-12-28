@@ -72,7 +72,7 @@ class Env:
                  econ_fn=None, rate_fn=None, seed_cron_bar=True,
                  state_fn=None, signal_due_fn=None, on_signal_maintenance=None,
                  dd_policy=DDPolicy.LATCH, health_verified=True,
-                 conn_factory=None, late_bars_fn=None):
+                 conn_factory=None, late_bars_fn=None, bar_width=None):
         from agentic_fx.core.notifier import Notifier
         self.conn = (connect(tmp_path / "t.db") if conn_factory is None
                      else connect(tmp_path / "t.db", factory=conn_factory))
@@ -109,6 +109,9 @@ class Env:
         self.signal_maintenance_calls = 0
         self._on_signal_maintenance = on_signal_maintenance
         sched_kwargs = {}
+        if bar_width is not None:
+            sched_kwargs.update(bar_width=bar_width,
+                                bar_freshness=bar_width + timedelta(minutes=1))
         if state_fn is not None:
             sched_kwargs["state_fn"] = state_fn
         if signal_due_fn is not None:

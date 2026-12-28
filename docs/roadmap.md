@@ -18,7 +18,7 @@
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
-| 9 | 未着手 | 評価の正しさ | `rd-x-real-spread` `replay-econ-band-ignores-bar-width` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` |
+| 9 | 進行中。`reference-daily-session-completeness` の設計が了承待ち | 評価の正しさ | `rd-x-real-spread` `backtest-avg-r-currency-mismatch` `backtest-aggregates-partial-minute-bars` `reference-daily-session-completeness` |
 | 10 | 未着手 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `strategy-overlap-and-buy-hold-comparison` `rd-b12-auto-recovery-of-routine-failures` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計) | |
@@ -60,3 +60,4 @@
 | 2026-12-28 | 順 8 に older-bars-never-backfilled-for-new-strategy を足し、deployed-strategy-never-evaluated-notice より先にした | 知らせる機能の下調べで、待っている原因が取得の側にあると分かった |
 | 2026-12-28 | price-fetch-has-no-total-time-limit を見送りで外した | 利用者の裁定。取得元は同じ計算機にあり、起きた記録が無い |
 | 2026-12-28 | 順 8 の 6 件 (1 分足の順番・起動の失敗の文・期限の送信・過去の足の補充・同じ足の重複・判定の状態の表示) を外した | 是正済み |
+| 2026-12-28 | 順 9 から `replay-econ-band-ignores-bar-width` を外した | 是正済み |

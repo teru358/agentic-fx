@@ -1,7 +1,7 @@
 ---
 id: reference-daily-session-completeness
 title: 非24時間銘柄の1d参照を取引セッションに沿って確定する
-status: 設計待ち
+status: 裁定待ち
 priority: 中
 kind: 不具合
 opened: 2026-11-14
@@ -10,7 +10,7 @@ related: [improve-eval-window-reference-availability]
 ---
 # [reference-daily-session-completeness] 非24時間銘柄の1d参照を取引セッションに沿って確定する
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 不具合
+**状態**: 裁定待ち / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [improve-eval-window-reference-availability]
 ## 経緯
 
 - 2026-11-14: 起票。
+- 2026-12-28: 状態: 裁定待ち — 設計 2026-12-28-reference-daily-session-design.md (C2)。実測で US500・JP225・USOIL の日足は 1 日も作れていない。了承待ち

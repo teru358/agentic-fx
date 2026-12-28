@@ -2706,7 +2706,7 @@ class Scheduler:
             self._fill_skip_notices.add(key)
 
     def _suppress_fill(self, row: dict, bar: Bar, now: datetime) -> bool:
-        """足 `[bar.ts, bar.ts + 1m]` が指標回避帯と交差するなら、約定させない。
+        """足 `[bar.ts, bar.ts + 足幅]` が指標回避帯と交差するなら、約定させない。
 
         注文は cancel せず期限も延ばさない。
         帯は足の区間だけで決め、`now` を使わない。通知は order × 連結成分で 1 回
@@ -2727,7 +2727,7 @@ class Scheduler:
 
     def _judge_band(self, row: dict, bar: Bar, now: datetime, currencies) -> bool:
         components = econ_events.bar_components(
-            self.conn, bar.ts, bar.ts + _ONE_MINUTE, settings=self.econ_window,
+            self.conn, bar.ts, bar.ts + self.protection.width, settings=self.econ_window,
             currencies=currencies)
         if not components:
             return False

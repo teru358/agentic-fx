@@ -1,6 +1,6 @@
 """limit 約定の指標回避帯による抑止 (足区間基準) と、親 report の hook。
 
-帯は処理する 1m 足の閉区間 `[b, b+1m]` と inclusive な帯の交差で決め、`now` は使わない。
+帯は処理する足の閉区間 `[b, b+足幅]` と inclusive な帯の交差で決め、`now` は使わない。
 抑止は約定だけで、注文は cancel せず期限も延ばさない。SL / TP / cancel は常に通る。
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from tests.fetch_helpers import SyncFetch
 import json
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -29,8 +30,8 @@ EVENT = "limit_fill_suppressed_econ_window"
 FILL_BAR = dict(open=148.30, high=148.35, low=148.15, close=148.25, volume=100)
 
 
-def _env(tmp_path, *, before=30, after=15, importance_min=3, writer=None):
-    env = Env(tmp_path)
+def _env(tmp_path, *, before=30, after=15, importance_min=3, writer=None, **sched):
+    env = Env(tmp_path, **sched)
     env.sched.econ_window = WindowSettings(
         importance_min=importance_min, before_min=before, after_min=after)
     env.sched.pair_currencies = {"USDJPY": ("USD", "JPY")}
@@ -109,6 +110,22 @@ def test_the_band_and_the_bar_interval_are_both_closed(tmp_path, event_offset_mi
     oid = env.place_limit()
     _event(env, WED + timedelta(minutes=event_offset_min))
     _tick(env, WED)
+    assert (_status(env, oid) == "pending_fill") is suppressed
+
+
+@pytest.mark.parametrize("event_offset_min, suppressed", [
+    (35, True),     # 帯の前端 (ts-30m) が 15 分の足の途中
+    (45, True),     # 前端が足の終端にちょうど触れる
+    (46, False),    # 前端が終端の 1 分後
+])
+def test_a_wider_bar_overlaps_the_band_over_its_whole_width(tmp_path, event_offset_min,
+                                                            suppressed):
+    width = timedelta(minutes=15)
+    env = _env(tmp_path, bar_width=width)
+    oid = env.place_limit()
+    _event(env, WED + timedelta(minutes=event_offset_min))
+    env.bars["USDJPY"] = replace(_bar(WED), interval="15m")
+    env.sched.tick(WED + width)
     assert (_status(env, oid) == "pending_fill") is suppressed
 
 
