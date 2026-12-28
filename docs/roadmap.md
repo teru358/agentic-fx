@@ -13,8 +13,8 @@
 | 3 | 済み (2026-12-24) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
-| 6 | 進行中。手順書の 2 節 (指標の更新後の再ロック、Pine script) は 2026-12-28 に書いた。次は `hard-reference-bars-starved-by-failing-pair` (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` `hard-reference-bars-starved-by-failing-pair` |
-| 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `price-fetch-has-no-total-time-limit` `worker-deadline-select-fd-limit` `startup-error-shows-settings-line` `codex-model-list-reaches-github` |
+| 6 | 進行中。手順書の 2 節 (指標の更新後の再ロック、Pine script) は 2026-12-28 に書いた。必須の参照足の飢餓は 2026-12-28 に直した (配備は次とまとめる)。次は `rd-x-plugin-deploy` (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b11-notice-and-current-state` `rd-x-plugin-deploy` |
+| 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `one-minute-bars-starved-when-pairs-exceed-budget` `tick-quote-fetch-holds-core-lock` `price-fetch-has-no-total-time-limit` `worker-deadline-select-fd-limit` `startup-error-shows-settings-line` `codex-model-list-reaches-github` |
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
@@ -53,4 +53,4 @@
 | 2026-12-27 | 順 6 を順 8・7c の前に移し、`rd-b12-auto-recovery-of-routine-failures` から再開する | 残りの中で優先が高く、実装の途中のため。順 8 の残りはどれも優先が低い (利用者が了承) |
 | 2026-12-28 | 順 6 から rd-b7-auto-disable を完了として外し、rd-b12-auto-recovery-of-routine-failures を順 10 の rd-b6 の後へ移した。隔離 gate の自動回復 (improve-gate-reopen-without-restart) は分けて凍結した | 停止の提案は配備済み。rd-b12 の残りは rd-b6 が前提。gate が閉じた実績は 0 件 (利用者が了承) |
 | 2026-12-28 | 順 6 から pine-script-to-plugin を完了として外した。手順書は既存の 4 本に足さず afx-plugin を新しく作った | 候補を作って提出する仕事が、どの手順書の役割にも合わなかった |
-| 2026-12-28 | 順 8 に price-fetch-has-no-total-time-limit を足した | 参照足の取得のレビューで見つかった。以前からの動きで、本番で起きた記録は無い |
+| 2026-12-28 | 順 8 に one-minute-bars-starved-when-pairs-exceed-budget と price-fetch-has-no-total-time-limit を足した | 参照足の取得のレビューで見つかった。以前からの動きで、本番で起きた記録は無い |
