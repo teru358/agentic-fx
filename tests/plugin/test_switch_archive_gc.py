@@ -758,3 +758,15 @@ def test_sweep_orphans_continues_past_unlistable_version_names(env):
     log = (tmp_path / "activity.log").read_text()
     assert f"path={versions / 'a-file'} " in log
     assert f"path={unreadable} " in log
+
+
+def test_sweep_removes_a_finished_but_unpublished_version(env):
+    """書き終えて読み取り専用にした後に落ちた残骸も消す。"""
+    root, plugins_dir, conn = env[:3]
+    left = plugins_dir / ".versions" / "sma" / f"{'a' * 64}.tmp-1"
+    left.mkdir(parents=True)
+    (left / "plugin.py").write_text("x = 1\n")
+    (left / "plugin.py").chmod(0o400)
+    left.chmod(0o500)
+    switch.sweep_orphans(conn, plugins_root=plugins_dir, now=NOW)
+    assert not left.exists()

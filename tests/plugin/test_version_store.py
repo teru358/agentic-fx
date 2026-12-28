@@ -165,3 +165,44 @@ def test_create_version_dir_rename_onto_nonempty_final_dir_is_idempotent(tmp_pat
     # 掃除 (tmp_path の後始末)
     import shutil
     shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _create(root, op="1"):
+    artifact = version_store.artifact_hash_bytes(PLUGIN_PY, CONFIG_YAML, TEST_PY)
+    return version_store.create_version_dir(
+        root, "sma", artifact, plugin_py=PLUGIN_PY, config_yaml=CONFIG_YAML,
+        test_plugin=TEST_PY, op_identity=op)
+
+
+def test_a_linked_version_stays_readable_when_rebuilding_it_fails(tmp_path, monkeypatch):
+    version_dir = _create(tmp_path)
+    version_dir.chmod(0o700)
+    version_dir.rename(tmp_path / "moved")
+    version_dir.symlink_to(tmp_path / "moved")
+
+    def full(*_args):
+        raise OSError("disk full")
+    with monkeypatch.context() as patch:
+        patch.setattr(version_store, "_write_ro_file", full)
+        with pytest.raises(OSError, match="disk full"):
+            _create(tmp_path, op="2")
+    assert (version_dir / "plugin.py").read_bytes() == PLUGIN_PY
+
+    assert _create(tmp_path, op="2") == version_dir and not version_dir.is_symlink()
+    assert (tmp_path / "moved" / "plugin.py").read_bytes() == PLUGIN_PY
+
+
+def test_a_version_left_finished_but_not_published_can_be_created_again(tmp_path, monkeypatch):
+    """書き終えて読み取り専用にした後、公開の前に落ちた場合。"""
+    def killed(*_args):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as patch:
+        patch.setattr(version_store.os, "rename", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _create(tmp_path)
+    [left] = (tmp_path / ".versions" / "sma").iterdir()
+    assert stat.S_IMODE(left.stat().st_mode) == 0o500
+
+    version_dir = _create(tmp_path)
+    assert (version_dir / "plugin.py").read_bytes() == PLUGIN_PY
+    assert [p.name for p in version_dir.parent.iterdir()] == [version_dir.name]

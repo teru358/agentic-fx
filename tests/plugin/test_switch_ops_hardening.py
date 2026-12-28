@@ -279,7 +279,9 @@ def test_reject_restores_the_deployment_only_when_nobody_else_changed_it(
     assert _status(conn, row["approval_id"]) == "rejected"
     assert _rows(conn) == [(row["op_id"], "reverted")]
     untouched = live == "other" or (old_kind == "symlink" and live is None)
-    assert ("switch_revert_unrecognized_live_target" in _activity_text(root)) == untouched
+    text = _activity_text(root)
+    assert ("switch_revert_unrecognized_live_target" in text) == untouched
+    assert ("switch_reverted" in text) == (not untouched)     # 戻していないのに戻したと書かない
 
 
 def _snapshot(directory):
@@ -322,15 +324,15 @@ def test_a_version_directory_replaced_by_a_link_is_rebuilt(tmp_path, monkeypatch
     assert outcome.outcome == "deployed" and _status(conn, row["approval_id"]) == "approved"
     assert version_dir.is_dir() and not version_dir.is_symlink()
     assert _snapshot(tmp_path / "outside") == before
-    if not already_live:
-        assert "switch_reverify_version_mismatch" in _activity_text(root)
+    assert "switch_reverify_version_mismatch" in _activity_text(root)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("level", ["name", "store"])
 @pytest.mark.parametrize("tampered", [False, True])
-def test_a_version_store_that_is_a_link_is_neither_approved_nor_modified(
-        tmp_path, monkeypatch, level, tampered):
+@pytest.mark.parametrize("already_live", [False, True])
+def test_a_version_store_outside_the_plugins_directory_is_neither_approved_nor_modified(
+        tmp_path, monkeypatch, level, tampered, already_live):
     root, conn, row = _stopped_at_switched(tmp_path, monkeypatch)
     plugins_root = root / "plugins"
     store = plugins_root / ".versions"
@@ -340,6 +342,10 @@ def test_a_version_store_that_is_a_link_is_neither_approved_nor_modified(
         (real / "plugin.py").chmod(0o600)
         (real / "plugin.py").write_text("changed = 1\n")
     before = _snapshot(real)
+    if already_live:
+        conn.execute("UPDATE plugin_switch_journal SET phase='reverted' WHERE op_id=?",
+                     (row["op_id"],))
+        conn.commit()
     _retarget(root, row["new_target"])
 
     outcome = plugin_switch.retry_approval(
@@ -347,8 +353,21 @@ def test_a_version_store_that_is_a_link_is_neither_approved_nor_modified(
         settings=SETTINGS, activity=_activity(root))
 
     assert outcome.outcome == "still_pending" and _status(conn, row["approval_id"]) == "pending"
-    assert _rows(conn) == [(row["op_id"], "reverted")]
+    # 未完の記録を残さない (残すと、その名前の次の承認が塞がる)
+    assert {phase for _op, phase in _rows(conn)} == {"reverted"}
     assert _snapshot(real) == before
+
+
+@pytest.mark.slow
+def test_a_version_store_linked_inside_the_plugins_directory_is_accepted(tmp_path, monkeypatch):
+    root, conn, row = _stopped_at_switched(tmp_path, monkeypatch)
+    plugins_root = root / "plugins"
+    _replace_with_link(plugins_root / ".versions" / "sma", plugins_root / "_moved")
+    _retarget(root, row["new_target"])
+    outcome = plugin_switch.retry_approval(
+        conn, row["approval_id"], decided_by="human", now=NOW, plugins_root=plugins_root,
+        settings=SETTINGS, activity=_activity(root))
+    assert outcome.outcome == "deployed"
 
 
 @pytest.mark.slow

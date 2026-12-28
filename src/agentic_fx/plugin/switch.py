@@ -261,11 +261,10 @@ def _revert_one(conn: sqlite3.Connection, row: dict, *, plugins_root: Path,
     """切替を元に戻して記録を閉じる。live がこの切替の新旧どちらでもなければ、別の主体が
     変えた配備なので、live には触らず記録だけを閉じる。"""
     live = plugins_root / row["name"]
+    event = "switch_reverted"
     if row["phase"] == "switched" and row["switch_required"]:
         if classify_live(plugins_root, row) == "foreign":
-            if activity is not None:
-                activity.write(Category.APPROVAL, "switch_revert_unrecognized_live_target",
-                               f"name={row['name']} op_id={row['op_id']}")
+            event = "switch_revert_unrecognized_live_target"
         elif row["old_kind"] == "absent":
             if live.is_symlink():
                 live.unlink()
@@ -274,7 +273,7 @@ def _revert_one(conn: sqlite3.Connection, row: dict, *, plugins_root: Path,
                                 temp_name=f".{row['name']}.link-{row['op_id']}")
     journal_store.set_phase(conn, row["op_id"], phase="reverted", now=now, commit=False)  # B-2
     if activity is not None:
-        activity.write(Category.APPROVAL, "switch_reverted",
+        activity.write(Category.APPROVAL, event,
                        f"name={row['name']} op_id={row['op_id']}")
 
 
@@ -691,6 +690,11 @@ def _sweep_orphans_locked(
     # ③ gc_roots に含まれない版ディレクトリの削除
     for version_dir in _version_entries(plugins_root / ".versions", activity):
         if ".tmp-" in version_dir.name:
+            # 書き終えた後に落ちた残骸は読み取り専用になっている
+            try:
+                version_store.chmod_tree_writable(version_dir)
+            except OSError:
+                pass
             shutil.rmtree(version_dir, ignore_errors=True)
             continue
         if version_dir.resolve() not in roots:
@@ -1852,6 +1856,7 @@ def _advance_to_decided(
     conn: sqlite3.Connection, approval_id: int, *, op_id: int, name: str,
     plugins_root: Path, candidate_dir: Path, content_hash: str,
     artifact_hash: str, switch_required: bool, decided_by: str, now: datetime,
+    activity: "ActivityLog | None" = None,
 ) -> bool:
     """preparing 済みジャーナルを versioned → recorded → (switched →
     切替) → decided まで進める (P2 手順 5〜9 / P3 手順 6A〜11A の共有部)。
@@ -1877,6 +1882,15 @@ def _advance_to_decided(
             "— 新しい操作は新しい journal 行に載せること (設計書 §3.2)")
     current_idx = _PHASE_ORDER.index(entry_row["phase"])
 
+    version_dir = plugins_root / ".versions" / name / artifact_hash
+    if not version_store.is_inside_store(version_dir):
+        # 例外にすると記録が閉じられず、その名前の承認が塞がる
+        _log.warning("plugin %r: version store is outside the plugins directory", name)
+        return False
+    if version_dir.is_symlink() and activity is not None:
+        activity.write(Category.APPROVAL, "switch_reverify_version_mismatch",
+                       f"name={name} op_id={op_id} version_dir={version_dir} "
+                       "はリンクなので候補から作り直す")
     version_dir = version_store.create_version_dir(
         plugins_root, name, artifact_hash,
         plugin_py=(candidate_dir / "plugin.py").read_bytes(),
@@ -1908,7 +1922,7 @@ def _advance_to_decided(
     # 編集を無検証で approved にしてしまう。手順 8a (旧稿の切替後再照合)
     # はこの照合に合流した — 位置は switch_required=1 でも従来どおり
     # switch_live の直後 (decide の直前)。
-    if not _version_dir_hashes_ok(
+    if not _approvable_version_ok(
             plugins_root / new_target, content_hash=content_hash, artifact_hash=artifact_hash):
         if switch_required:
             # 行は switched。reconcile / 0d-2a の _reverify_switched_journal に
@@ -1957,9 +1971,7 @@ def _version_dir_hashes_ok(version_dir: Path, *, content_hash: str | None,
     (確定-7: 旧稿は fresh 経路が content_hash 1 値しか見ておらず、
     resume 経路だけが artifact_hash 2 値 + dir 名照合を持つ非対称だった)。
     `actual` は呼び出し側が既に計算した実体の hash で、渡せば再計算しない。"""
-    # リンクは、中身が合っていても版の置き場の外を指せるので認めない
-    if (version_dir.is_symlink() or not version_store.is_inside_store(version_dir)
-            or not version_dir.is_dir()):
+    if not version_dir.is_dir():
         return False
     try:
         actual_content, actual_artifact = (
@@ -1968,6 +1980,16 @@ def _version_dir_hashes_ok(version_dir: Path, *, content_hash: str | None,
         return False
     return (actual_content == content_hash and actual_artifact == artifact_hash
             and version_dir.name == artifact_hash)
+
+
+def _approvable_version_ok(version_dir: Path, *, content_hash: str | None,
+                           artifact_hash: str | None) -> bool:
+    """承認を確定してよい版か。中身に加えて、版が置き場の中の実体であることを求める
+    (リンクは、中身が合っていても置き場の外を指せて、後から差し替わる)。配備の停止や
+    再評価では使わない (リンクの版で動いている配備も止められるように)。"""
+    return (not version_dir.is_symlink() and version_store.is_inside_store(version_dir)
+            and _version_dir_hashes_ok(version_dir, content_hash=content_hash,
+                                       artifact_hash=artifact_hash))
 
 
 def _reverify_switched_journal(
@@ -2001,7 +2023,7 @@ def _reverify_switched_journal(
         # test_plugin.py だけの改変を見逃し、approved だが起動時ロード
         # 不能という不収束状態を作れた。確定-7: `_advance_to_decided` と
         # 実装を共有する (`_version_dir_hashes_ok`)。
-        return _version_dir_hashes_ok(
+        return _approvable_version_ok(
             plugins_root / new_target, content_hash=expected_content_hash,
             artifact_hash=expected_artifact_hash)
 
@@ -2027,7 +2049,7 @@ def _reverify_switched_journal(
         # いる場合のみなので、候補から再作成する前に stale な版を掃除する。
         version_dir = plugins_root / new_target
         if not version_store.is_inside_store(version_dir):
-            raise ValueError(f"plugin {name!r}: version store is a symlink")
+            raise ValueError(f"plugin {name!r}: version store is outside the plugins directory")
         if version_dir.is_symlink() or version_dir.is_dir():
             # advisor 指摘: in-place 編集の検出は設計 §2.3 が loader 側に
             # 要求する `plugin_artifact_hash_mismatch` ERROR と対称の記録を
@@ -2048,7 +2070,7 @@ def _reverify_switched_journal(
             config_yaml=(candidate_dir / "config.yaml").read_bytes(),
             test_plugin=(candidate_dir / "test_plugin.py").read_bytes(),
             op_identity=str(journal_row["op_id"]))
-    except (CandidateMissingError, ValueError, OSError):
+    except (CandidateMissingError, ValueError, OSError) as exc:
         _revert_one(conn, journal_row, plugins_root=plugins_root, now=now, activity=activity)
         conn.commit()
         if activity is not None:
@@ -2056,7 +2078,7 @@ def _reverify_switched_journal(
                 Category.APPROVAL, "switch_reverify_failed",
                 f"name={name} op_id={journal_row['op_id']} "
                 "new_target 版が欠損/hash 不一致で候補からの再作成も不可 "
-                "— reverted で閉じた (§5.1-1 (a))")
+                f"— reverted で閉じた (§5.1-1 (a)) cause={safe_error_text(exc)}")
         return False
 
     return _new_target_hash_ok()
@@ -2717,7 +2739,7 @@ def approve_candidate(
                 conn, approval_id, op_id=op_id, name=name, plugins_root=plugins_root,
                 candidate_dir=candidate_dir, content_hash=content_hash,
                 artifact_hash=artifact_hash, switch_required=switch_required,
-                decided_by=decided_by, now=now):
+                decided_by=decided_by, now=now, activity=activity):
             # [switch-ops-hardening] T13 (設計書 §3.7.2): switch_required=0
             # で版 dir の照合が不成立 — 自分の未完行を閉じて pending 留置する
             # (reconcile は非 switched 行を飛ばすので、閉じないと名前が凍る)。
@@ -3215,7 +3237,7 @@ def bless_candidate(
                     conn, approval_id, op_id=op_id, name=name, plugins_root=plugins_root,
                     candidate_dir=human_dir, content_hash=content_hash,
                     artifact_hash=artifact_hash, switch_required=switch_required,
-                    decided_by=decided_by, now=written_at):
+                    decided_by=decided_by, now=written_at, activity=activity):
                 # [switch-ops-hardening] T13 (設計書 §3.7.3): bless は自分の
                 # 未完行を閉じない (設計どおりの残余 — `_revert_one` の呼び出し
                 # 元を 6 箇所目に増やさない選択、§5 残余 5)。

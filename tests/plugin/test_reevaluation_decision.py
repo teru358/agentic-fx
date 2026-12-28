@@ -506,6 +506,18 @@ def test_reject_unlink_failure_leaves_a_retryable_op_and_still_rejects(case, mon
     assert deploy_store.get_by_id(case.conn, outcome.op_id)["phase"] == "done"
 
 
+def test_reject_stops_a_deployment_whose_version_directory_is_a_link(case):
+    """承認では認めない形でも、動いている配備は止められる。"""
+    version_dir = case.root / ".versions" / NAME / case.artifact
+    moved = case.root / "_moved"
+    version_dir.chmod(0o700)
+    version_dir.rename(moved)
+    version_dir.symlink_to(moved)
+    outcome = case.reject()
+    assert (outcome.outcome, outcome.deploy_phase) == ("rejected", "done")
+    assert not (case.root / NAME).exists()
+
+
 def test_reject_reports_a_foreign_live_without_unlinking(case, monkeypatch):
     monkeypatch.setattr(deploy_ops, "live_matches_from", lambda *_a, **_k: False)
     outcome = case.reject()

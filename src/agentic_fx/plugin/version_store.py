@@ -26,8 +26,9 @@ _log = logging.getLogger(__name__)
 
 
 def is_inside_store(version_dir: Path) -> bool:
-    """`.versions/<name>/<版>` の途中がリンクでなく、版が置き場の中に在るか。"""
-    return not (version_dir.parent.is_symlink() or version_dir.parent.parent.is_symlink())
+    """`<plugins_root>/.versions/<name>/<版>` の置き場が、実体でも plugins_root の中か。
+    loader と同じく、中に収まるリンクは認める。"""
+    return version_dir.parent.resolve().is_relative_to(version_dir.parents[2].resolve())
 
 
 def artifact_hash_bytes(plugin_py: bytes, config_yaml: bytes,
@@ -82,25 +83,24 @@ def create_version_dir(root: Path, name: str, artifact_hash: str, *,
     fsync し、0400/0500 に落として rename で
     `plugins/.versions/<name>/<artifact_hash>/` へ。既に同 artifact_hash の
     版があれば作り直さず、tmp を作った場合はそれを削除して既存版を返す
-    (冪等 — §5.1 手順 4)。版がリンクなら、リンクだけを外して作り直す。置き場の
-    途中がリンクなら、外に書かないよう OSError にする。
+    (冪等 — §5.1 手順 4)。版がリンクなら、新しい版を書き終えてから
+    入れ替える。置き場の実体が `root` の外なら、外に書かないよう OSError にする。
     """
     name_dir = root / ".versions" / name
     final_dir = name_dir / artifact_hash
     if not is_inside_store(final_dir):
-        raise OSError(f"version store is a symlink: {name_dir}")
+        raise OSError(f"version store is outside the plugins directory: {name_dir}")
     name_dir.mkdir(parents=True, exist_ok=True)
-    if final_dir.is_symlink():
-        _log.warning("version dir was a symlink and is rebuilt: %s", final_dir)
-        final_dir.unlink()
-    if final_dir.is_dir():
+    if final_dir.is_dir() and not final_dir.is_symlink():
         return final_dir
 
     tmp_dir = name_dir / f"{artifact_hash}.tmp-{op_identity}"
     if tmp_dir.exists():
         # 同一 op_identity での再試行 (再起動後の頭からの冪等再実行) —
         # 内容を作り直す (中途半端な内容の可能性があるため削除してやり直す)
+        # 書き終えた後に落ちた残骸は読み取り専用になっている
         import shutil
+        chmod_tree_writable(tmp_dir)
         shutil.rmtree(tmp_dir)
     # precheck 2026-08-22 wave2: T11-M2
     tmp_dir.mkdir(mode=0o700)
@@ -110,6 +110,10 @@ def create_version_dir(root: Path, name: str, artifact_hash: str, *,
         _write_ro_file(tmp_dir / "test_plugin.py", test_plugin)
         _fsync_dir(tmp_dir)
         os.chmod(tmp_dir, 0o500)
+        if final_dir.is_symlink():
+            # 失敗しても元の配備が読めるよう、書き終えるまで外さない
+            _log.warning("version dir was a symlink and is rebuilt: %s", final_dir)
+            final_dir.unlink()
         try:
             os.rename(tmp_dir, final_dir)
         except OSError as e:
