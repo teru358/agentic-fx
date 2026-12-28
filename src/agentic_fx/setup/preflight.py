@@ -182,10 +182,10 @@ def _validation_field(loc: tuple, message: str) -> str:
 def _unreadable_field(text: str) -> str:
     """schema_version を読めないとき、YAML の構文と版の値のどちらを直すか。"""
     try:
-        yaml.safe_load(text)
+        data = yaml.safe_load(text)
     except (yaml.YAMLError, ValueError, RecursionError):
         return "YAML を読めません"
-    return "schema_version"
+    return "schema_version" if isinstance(data, dict) else "項目がありません"
 
 
 def _redacted_config_findings(exc: ConfigError) -> list[Finding]:

@@ -445,3 +445,43 @@ def test_start_failure_names_the_item_to_fix(root, new, field):
     assert result.running is None
     assert field in result.error and "行 " in result.error
     assert "none-such" not in result.error
+
+
+def _failure(root, text):
+    path(root).write_text(text)
+    result = L.choose(root)
+    assert result.running is None
+    return result.error
+
+
+def test_a_wrong_indent_is_shown_at_the_line_that_is_wrong(root):
+    assert "(行 6, 列 " in _failure(root, "a: 1\nb: 2\nc:\n  d: 1\n  e: 2\n f: 3\n")
+
+
+def test_an_unclosed_quote_is_shown_with_the_line_where_it_starts(root):
+    error = _failure(root, 'schema_version: 9\nkey: "abc\nother: 1\n')
+    assert "始まり: 行 2, 列 6" in error
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n", "- a\n- b\n", "word\n"])
+def test_a_file_without_items_is_not_blamed_on_the_version(root, text):
+    error = _failure(root, text)
+    assert "項目がありません" in error and "schema_version" not in error
+
+
+def test_a_check_across_items_does_not_point_at_the_first_line(root):
+    import yaml
+
+    data = yaml.safe_load(TEXT)
+    data["risk"]["pair_rules"] = {}
+    error = _failure(root, yaml.safe_dump(data))
+    assert "pair_rules" in error and "行 1," not in error
+
+
+def test_a_value_the_start_check_refuses_is_shown_with_its_line(root):
+    import re
+
+    text = re.sub(r"(?m)^logging:.*(?:\n[ \t].*)*", "", TEXT) + "\nlogging:\n  level: NONE-SUCH\n"
+    error = _failure(root, text)
+    line = text.splitlines().index("  level: NONE-SUCH") + 1
+    assert "logging.level" in error and f"行 {line}," in error and "NONE-SUCH" not in error

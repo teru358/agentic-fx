@@ -205,6 +205,33 @@ def test_every_failing_bar_gets_a_whole_budget_when_whole_pairs_are_dead(tmp_pat
     assert {(pair, interval) for pair in pairs[:7] for interval in ("1m", "15m")} <= whole
 
 
+def test_a_decision_bar_that_was_never_tried_gets_its_turn_among_many_dead_pairs(tmp_path):
+    pairs = tuple(f"{a}{b}" for a in ("AUD", "EUR", "GBP", "USD") for b in ("CHF", "JPY"))
+    run = _Run(tmp_path, pairs, decision="15m")
+    run.counts(range(3))
+    run.cost((*[_DEAD] * 6, 6.0, 6.0))
+    taken = set()
+    for i in range(3, 80):
+        taken |= run.tick(i)[1].succeeded
+    assert {(pair, "15m") for pair in pairs} <= taken
+
+
+def test_a_late_decision_bar_of_a_failing_pair_uses_a_whole_budget_only_every_five_minutes(tmp_path):
+    run = _Run(tmp_path, _PAIRS[:2], decision="15m")
+    run.cost((_DEAD, 1.0))
+    run.counts(range(10))
+    tried = {}
+    for i in range(10, 40):
+        run.tick(i)
+        run.ingest.next_probe_at.pop(("AUDUSD", "15m"), None)   # 足がまだ届かず、続けて試す状態
+        for key, timeout in run.source.calls[1:]:
+            if timeout == 10.0:
+                tried.setdefault(key, []).append(i)
+    for key, at in tried.items():
+        assert all(b - a >= 5 for a, b in zip(at, at[1:])), (key, at)
+    assert ("AUDUSD", "15m") in tried
+
+
 def test_slow_decision_bars_do_not_keep_the_one_minute_bars_waiting(tmp_path):
     run = _Run(tmp_path, _PAIRS, decision="15m")
     run.cost((9.0, 9.0, 9.0))

@@ -213,19 +213,42 @@ def _yaml_location(text: str) -> str:
     try:
         yaml.safe_load(text)
     except Exception as exc:  # noqa: BLE001 -- 例外の文や入力値は表示しない
-        mark = getattr(exc, "context_mark", None) or getattr(exc, "problem_mark", None)
+        start, mark = getattr(exc, "context_mark", None), getattr(exc, "problem_mark", None)
+        if mark is not None:
+            began = start is not None and start.line != mark.line
+            return _location(mark) + (f"。始まり: {_location(start)}" if began else "")
         # YAML の誤りでない例外は位置を持たないので、解釈中だった値の位置を取る
-        tb = None if mark is not None else exc.__traceback__
+        tb = exc.__traceback__
         while tb is not None:
             node = tb.tb_frame.f_locals.get("node")
             if isinstance(node, yaml.Node):
-                mark = node.start_mark
+                start = node.start_mark
             tb = tb.tb_next
-        return _location(mark) if mark is not None else ""
+        return _location(start) if start is not None else ""
     return ""
 
 
-def _config_location(text: str, exc: Exception) -> str:
+def _item_location(root, loc) -> str:
+    """項目の位置。項目が無ければ、辿れた一番深い親の位置。項目を特定しない誤りは空。"""
+    import yaml
+
+    found = None
+    node = root
+    for part in loc:
+        if isinstance(node, yaml.MappingNode):
+            node = next((value for key, value in node.value
+                         if isinstance(key, yaml.ScalarNode) and key.value == str(part)), None)
+        elif isinstance(node, yaml.SequenceNode) and isinstance(part, int):
+            node = node.value[part] if 0 <= part < len(node.value) else None
+        else:
+            node = None
+        if node is None:
+            break
+        found = node
+    return _location(found.start_mark) if found is not None else ""
+
+
+def _config_location(text: str, locs) -> str:
     import yaml
     from agentic_fx.config import find_duplicate_keys
 
@@ -234,23 +257,8 @@ def _config_location(text: str, exc: Exception) -> str:
         if duplicates:
             lines = sorted({line for group in duplicates.values() for line in group})
             return ", ".join(f"行 {line}" for line in lines)
-        node = yaml.compose(text)
-        marks = []
-        for loc, _message, _type in getattr(exc, "validation_errors", None) or ():
-            current = node
-            for part in loc:
-                if isinstance(current, yaml.MappingNode):
-                    current = next((value for key, value in current.value
-                                     if isinstance(key, yaml.ScalarNode) and key.value == part), None)
-                elif isinstance(current, yaml.SequenceNode) and isinstance(part, int):
-                    current = current.value[part] if 0 <= part < len(current.value) else None
-                else:
-                    current = None
-                if current is None:
-                    break
-            if current is not None:
-                marks.append(_location(current.start_mark))
-        return ", ".join(dict.fromkeys(marks))
+        root = yaml.compose(text)
+        return ", ".join(dict.fromkeys(filter(None, (_item_location(root, loc) for loc in locs))))
     except Exception:  # noqa: BLE001 -- 位置を特定できなくても失敗として返す
         return ""
 
@@ -298,7 +306,8 @@ def _read_file(root: Path) -> _File:
         settings = load_settings_text(text)
     except ConfigError as exc:
         reasons = tuple(Reason(f.code, f.field) for f in preflight._redacted_config_findings(exc))
-        shown = _diagnostic("設定の検証に失敗しました", _config_location(text, exc), reasons)
+        shown = _diagnostic("設定の検証に失敗しました", _config_location(
+            text, [loc for loc, _message, _type in exc.validation_errors or ()]), reasons)
         return _unusable(sha256, f"settings_invalid: {shown}", *reasons)
     except Exception as exc:  # noqa: BLE001 -- 読めない設定は起動できない設定として扱う
         return _unusable(sha256, f"settings_invalid: {_diagnostic('設定を読めません', _yaml_location(text))}",
@@ -306,8 +315,10 @@ def _read_file(root: Path) -> _File:
     try:
         service._check_settings_only(settings)
     except preflight.PreflightFailure as exc:
-        return _unusable(sha256, f"{exc.code}: " + _diagnostic(
-            "設定の検査に失敗しました", reasons=(Reason(exc.code, exc.field),)), Reason(exc.code, exc.field))
+        reason = Reason(exc.code, exc.field)
+        shown = _diagnostic("設定の検査に失敗しました",
+                            _config_location(text, [exc.field.split(".")]), (reason,))
+        return _unusable(sha256, f"{exc.code}: {shown}", reason)
     return _File(sha256, text, settings)
 
 

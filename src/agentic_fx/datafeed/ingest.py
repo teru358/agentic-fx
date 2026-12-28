@@ -155,7 +155,9 @@ class Ingest:
                    else self._priority(key) == 1 and key[0] in failing_pairs)
                and self.next_probe_at.get(key, now) <= now
                and self._full_try_at.get(key, now) <= now]
-        return min(due, key=lambda key: self._full_try_at.get(key, now), default=None)
+        # まだ試していない足を先にする。試した足だけで枠を回し続けない
+        return min(due, key=lambda key: (key in self._full_try_at,
+                                         self._full_try_at.get(key, now)), default=None)
 
     def _ordered_soft_keys(self):
         """Previously deferred keys first, then the least recently attempted."""
@@ -356,7 +358,6 @@ class Ingest:
                 self._extension_retry_at.pop(key, None)
                 self._failing.discard(key)
                 self._waiting_ones.pop(key, None)
-                self._full_try_at.pop(key, None)
                 if not bars:
                     (soft_empty if soft else empty).add(key)
                 newest = max((b.ts for b in bars), default=watermark)
