@@ -13,6 +13,7 @@ class OhlcvBar(BaseModel):
     low: float
     close: float
     volume: float
+    spread: float | None = None
 
 
 class OhlcvResponse(BaseModel):
