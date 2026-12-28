@@ -114,6 +114,19 @@ def test_a_revision_is_shown_as_of_the_time_of_the_original_score(conn, make):
 
 # ---------------------------------------------------------------- 版
 
+def test_a_revision_that_closes_later_than_the_original_time_is_already_counted(conn, make):
+    at = NOW - timedelta(days=1)
+    shadow_id = make.decide(at=at, result="data_insufficient")
+    set_score(conn, shadow_id, version=OLD)
+    revise_to_tp(conn, shadow_id, at=at)
+    scored = datetime.fromisoformat(conn.execute(
+        "SELECT updated_at FROM signal_shadow WHERE id=?", (shadow_id,)).fetchone()[0])
+    conn.execute("UPDATE signal_score_revisions SET resolved_at=?",
+                 ((scored + timedelta(hours=5)).isoformat(),))
+    out = sf.forward_summary(conn, target(), now=scored + timedelta(minutes=1))
+    assert out["series"]["all"]["n"] == 1 and out["holes"]["unterminated"] == 0
+
+
 def three_worlds(conn, make, versions):
     for i, version in enumerate(versions):
         shadow_id = make.decide(at=NOW - timedelta(days=i + 1), pnl=-100.0 if version == OLD
@@ -172,6 +185,17 @@ def test_old_rule_decisions_do_not_fill_the_required_span(conn, make, monkeypatc
     set_score(conn, make.decide(at=NOW - timedelta(days=60), pnl=100.0), version=OLD)
     done = judged_week(conn, monkeypatch)
     assert (done.strategies[0].n, done.strategies[0].sign) == (31, "insufficient")
+
+
+def test_an_old_score_with_an_unreadable_time_does_not_start_the_span(conn, make):
+    shadow_id = make.decide(at=NOW - timedelta(days=60), result="data_insufficient")
+    set_score(conn, shadow_id, version=OLD)
+    conn.execute("UPDATE signal_shadow SET updated_at='unreadable' WHERE id=?", (shadow_id,))
+    recent = NOW - timedelta(days=2)
+    make.decide(at=recent, result="sl")
+    out = summary(conn, judgement_inputs=True)
+    assert out["holes"]["as_of_unknown"] == 1
+    assert datetime.fromisoformat(out["sample_since"]) == recent
 
 
 def test_a_newer_rule_turns_todays_scores_into_old_ones(conn, make, monkeypatch):

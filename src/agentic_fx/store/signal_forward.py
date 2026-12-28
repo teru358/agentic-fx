@@ -271,9 +271,8 @@ def summarize(decided: list[dict], population: list[dict], *, target: ForwardTar
         out["first_decided_at"] = (min(r["decided_at"] for r in decided).isoformat()
                                    if decided else None)
         # 合否が期間を測る起点。前の版の終端は標本に入らないので、起点にもしない
-        sample = [r["decided_at"] for r in decided
-                  if r["result_code"] is None
-                  or r.get("rule_version") == signal_shadow.RULE_VERSION]
+        # (評価時刻より後の終端や、時刻を読めない終端も同じ)
+        sample = [r["decided_at"] for r in decided if not r.get("old_terminal")]
         out["sample_since"] = min(sample).isoformat() if sample else None
         out["recent_decisions"] = sum(1 for r in decided if r["decided_at"] > two_weeks)
         short = _series([r for r in decided if r["decided_at"] > recent_from])
@@ -322,7 +321,7 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
             "SELECT d.id AS decision_id, s.id AS signal_id, d.decision, d.decided_at, "
             "ti.gate_result, sh.result_code, sh.entry_price, sh.pnl_pips, sh.pip_size, "
             "sh.resolved_at, sh.updated_at, sh.entry_at, sh.rule_version, sh.insufficient_reason, "
-            "sh.gap_bars, s.created_at, s.payload_json "
+            "sh.gap_bars, sh.revision_id, s.created_at, s.payload_json "
             "FROM signal_decisions d JOIN signals s ON s.id = d.signal_id "
             "LEFT JOIN signal_scores sh ON sh.decision_id = d.id "
             "LEFT JOIN trade_intents ti ON ti.id = d.trade_intent_id "
@@ -346,6 +345,8 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
             "result_code": result, "pnl_pips": pips, "as_of_unknown": not known,
             "rule_version": row["rule_version"], "gap_bars": row["gap_bars"],
             "insufficient_reason": row["insufficient_reason"],
+            "old_terminal": (row["result_code"] is not None
+                             and row["rule_version"] != signal_shadow.RULE_VERSION),
             "deadline": _deadline(row, when) if result is None and known else None,
             "r": (r_multiple(pips, entry=row["entry_price"],
                              stop_loss=_payload_stop(row["payload_json"]),
@@ -406,7 +407,8 @@ def _result_as_of(row: sqlite3.Row, end: datetime) -> tuple[str | None, bool]:
     """shadow の終端を、評価時刻の時点の姿にする。(結果, 時点を決められたか)。
 
     終端が評価時刻より後なら、その時点ではまだ終端していない (結果なし)。終端の時刻が
-    読めないものは時点に戻せないので、結果なし・時点不明にする。"""
+    読めないものは時点に戻せないので、結果なし・時点不明にする。やり直した採点は、元の
+    採点の時刻だけで決める (やり直した決済の時刻で、過去の標本の数を変えない)。"""
     result = row["result_code"]
     if result is None:
         return None, True
@@ -417,6 +419,8 @@ def _result_as_of(row: sqlite3.Row, end: datetime) -> tuple[str | None, bool]:
     if updated is None or (resolved is None and (
             row["resolved_at"] is not None or result in _NUMERIC)):
         return None, False
+    if row["revision_id"] is not None:
+        resolved = None
     stamps = [s.astimezone(timezone.utc) for s in (updated, resolved) if s is not None]
     return (result if max(stamps) <= end else None), True
 
