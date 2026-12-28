@@ -89,6 +89,7 @@ from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.ops.events import EventStore
 from agentic_fx.ops.service import OpsLimits, OpsService, plan_kill_switch_notice
 from agentic_fx.ops.settings_view import SettingsView
+from agentic_fx.ops.strategy_evaluation import StrategyEvaluation
 from agentic_fx.ops.trade_event_sink import BUSY_RETRY_SEC, TradeEventEmitter, TradeEventSink
 from agentic_fx import weekly_review, weekly_review_report, weekly_review_stops
 from agentic_fx.loops import econ_signal_report, reflection_cycle
@@ -99,7 +100,6 @@ from agentic_fx.loops.trade_loop import _TRADE_TOOLS, TradeLoop
 from agentic_fx.plugin import deploy_reconcile, read_model_inputs, switch
 from agentic_fx.plugin.sandbox import reap_orphans, startup_diagnostics
 from agentic_fx.plugin.signal_producer import SignalProducer
-from agentic_fx.ops.strategy_evaluation import StrategyEvaluation
 from agentic_fx.plugin.source_state import deployment_standing, indicator_names
 from agentic_fx.policy import Policy, directives_path
 from agentic_fx.runners.base import AgentRunner

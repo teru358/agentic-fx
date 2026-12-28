@@ -83,6 +83,27 @@ def test_an_unapproved_version_is_not_said_to_await_a_restart(tmp_path):
             app.close()
 
 
+def test_a_strategy_whose_indicator_is_unresolved_at_startup_is_reported(
+        tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    shutil.copytree(e2e._SMA_CROSS_DIR, source)
+    config = source / "config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + "indicators:\n  missing: {plugin: no_such_indicator, pin: '" + "0" * 64 + "'}\n",
+        encoding="utf-8")
+    monkeypatch.setattr(e2e, "_SMA_CROSS_DIR", source)
+    _install_settings(tmp_path)
+    _submit_and_approve(tmp_path)
+    with _no_real_network():
+        app = _build_app(tmp_path, runner=None, bars={})
+        try:
+            assert _row(app) == {"state": "excluded_at_startup",
+                                 "reason": "indicator_unresolved"}
+        finally:
+            app.close()
+
+
 def test_a_strategy_removed_at_startup_is_reported(tmp_path, monkeypatch):
     # 保持の期間 (20 日) には収まらない本数を要る版にする
     source = tmp_path / "source"

@@ -1,7 +1,7 @@
 """producer が戦略と通貨ごとに持つ、最後の判定と判定できない理由。"""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -79,6 +79,19 @@ def test_a_bar_still_inside_the_grace_is_not_reported_as_missing(tmp_path):
     assert SETTINGS.datafeed.closed_bar_grace_sec > 0
     _run(producer, conn, meta, H + timedelta(hours=2))
     assert _status(producer, meta).reason is None
+
+
+def test_closed_market_buckets_seen_after_the_open_are_not_reported(tmp_path):
+    conn = _conn(tmp_path)
+    friday = datetime(2026, 9, 25, 19, 0, tzinfo=timezone.utc)
+    _seed_flat(conn, friday - timedelta(hours=2), 3 * 60)
+    meta = _meta()
+    producer = SignalProducer()
+    _run(producer, conn, meta, friday + timedelta(hours=1, seconds=40))
+    judged = _status(producer, meta)
+    assert judged.last_bar_time == friday
+    _run(producer, conn, meta, datetime(2026, 9, 27, 21, 0, 40, tzinfo=timezone.utc))
+    assert _status(producer, meta) == judged
 
 
 def test_abandoned_buckets_record_nothing(tmp_path):

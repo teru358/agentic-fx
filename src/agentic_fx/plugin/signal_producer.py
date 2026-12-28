@@ -343,8 +343,12 @@ class SignalProducer:
                 # 取り込みラグ等でデータが無いだけで plugin の失敗ではない。
                 # 人間向けの activity にはせず、技術ログだけに残す。
                 # 確定の猶予の間は足がまだ無くて当たり前なので、理由にしない。
-                if now >= b + width + timedelta(
-                        seconds=settings.datafeed.closed_bar_grace_sec):
+                # 丸ごと閉場だった足も同じ (開場直後に閉場中の足を見にいく)。
+                if (now >= b + width + timedelta(
+                        seconds=settings.datafeed.closed_bar_grace_sec)
+                        and (market_hours.is_market_open(b)
+                             or market_hours.is_market_open(
+                                 b + width - timedelta(seconds=1)))):
                     self._note_status(key, reason="bars_missing_or_stale")
                 _log.warning(
                     "plugin %s (%s): evaluation failed at bucket %s (%s) — "
