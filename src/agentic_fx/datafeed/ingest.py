@@ -35,6 +35,10 @@ LATE_WINDOW = timedelta(minutes=10)
 
 # 予算を延ばして取って失敗した足を、次に予算を延ばして試すまでの間隔
 EXTENSION_RETRY_AFTER = timedelta(minutes=5)
+
+# 失敗が続く 1 分足に、予算と同じ長さの時間を渡して試す間隔
+FULL_TRY_AFTER = timedelta(minutes=5)
+_NOT_WAITING = datetime.max.replace(tzinfo=timezone.utc)
 UNVERIFIED_ALERT_AFTER = timedelta(seconds=300)
 UNVERIFIED_ERROR_TEXT = "bridge time rule unverified while market open"
 
@@ -85,9 +89,11 @@ class Ingest:
         self._late: list = []
         self._late_detected_at: datetime | None = None
         self._deferred: list[tuple[str, str]] = []
-        # 直前の試行が失敗した hard key と、前の tick で予算切れになった 1 分足 (取得の順番だけに使う)
+        # 失敗が続く hard key と、時間が足りず取れていない 1 分足が待ち始めた時刻 (取得の順番だけに使う)
         self._failing: set[tuple[str, str]] = set()
-        self._deferred_ones: set[tuple[str, str]] = set()
+        self._waiting_ones: dict[tuple[str, str], datetime] = {}
+        # 失敗が続く 1 分足を、次に予算と同じ長さで試せる時刻
+        self._full_try_at: dict[tuple[str, str], datetime] = {}
         # 予算が足りず取れなかった、取引通貨のその他の足 (古い順) と、予算を延ばして次に試せる時刻
         self._deferred_others: list[tuple[str, str]] = []
         self._extension_retry_at: dict[tuple[str, str], datetime] = {}
@@ -122,14 +128,15 @@ class Ingest:
 
     def _ordered_hard_keys(self):
         """予算切れの判断足、1 分足、判断足、その他の順。失敗が続く通貨は、残りの予算を
-        使い切っても他の通貨の 1 分足を止めないよう、正常な 1 分足の後に回す。その他の足は、
-        長く待っているものを先にする。"""
+        使い切っても他の通貨の 1 分足を止めないよう、正常な 1 分足の後に回す。1 分足と
+        その他の足は、長く待っているものを先にする。"""
         normal = sorted((key for key in self.keys if self._is_hard(key)),
                         key=lambda key: (self._priority(key), key))
         failing_pairs = {pair for pair, _ in self._failing}
         ones = sorted((key for key in normal if self._priority(key) == 0),
-                      key=lambda key: (key in self._failing, key[0] in failing_pairs,
-                                       key not in self._deferred_ones, key))
+                      key=lambda key: (key in self._failing,
+                                       self._waiting_ones.get(key, _NOT_WAITING),
+                                       key[0] in failing_pairs, key))
         decisions = [key for key in normal if self._priority(key) == 1]
         others = [key for key in normal if self._priority(key) == 2]
         deferred_decisions = [key for key in self._deferred if key in decisions]
@@ -197,6 +204,10 @@ class Ingest:
         取引通貨の足のうち 1 分足でも判断足でもないものは、1 分足と判断足が済んだ後に
         取る。1 分足が budget を使い切る間も取れるよう、そこから budget の半分までは
         budget を超えてよい。1 分足の順番と時間は変えない。
+
+        時間が足りずに打ち切られた 1 分足は、失敗が続く足に数えず、待った順に次の tick で
+        取る。失敗が続く 1 分足は最後に回し、ときどき 1 つだけ budget と同じ長さで試す。
+        残り時間だけで試し続けると、時間のかかる通貨が直っても戻れない。
         """
         conn = conn or self.read_conn
         if conn is None:
@@ -221,12 +232,14 @@ class Ingest:
             self.next_probe_at.clear()
             self._backoff.clear()
             self._extension_retry_at.clear()
+            self._waiting_ones.clear()
+            self._full_try_at.clear()
             self._unverified_since.clear()
             self._last_now = now
         self._last_now = now if self._last_now is None else max(self._last_now, now)
         grace = timedelta(seconds=self.settings.datafeed.closed_bar_grace_sec)
         deferred = []
-        deferred_ones: set[tuple[str, str]] = set()
+        full_try_used = False
         deferred_others: list[tuple[str, str]] = []
         attempted: set[tuple[str, str]] = set()
         succeeded: set[tuple[str, str]] = set()
@@ -252,6 +265,9 @@ class Ingest:
                     soft_waiting.add(key)
                 continue
             other = not soft and self._priority(key) == 2
+            one = not soft and self._priority(key) == 0
+            full_try = (one and key in self._failing and not full_try_used
+                        and self._full_try_at.get(key, now) <= now)
             if other:
                 clock = self.monotonic()
                 if others_end is None:
@@ -263,7 +279,7 @@ class Ingest:
                     self.budget_exhausted = True
                     deferred_others.append(key)
                     continue
-            elif self.monotonic() - started >= budget:
+            elif not full_try and self.monotonic() - started >= budget:
                 self.budget_exhausted = True
                 if soft:
                     soft_deferred.append(key)
@@ -271,7 +287,7 @@ class Ingest:
                 elif self._priority(key) == 1:
                     deferred.append(key)
                 else:
-                    deferred_ones.add(key)
+                    self._waiting_ones.setdefault(key, now)
                 continue
             pair, interval = key
             if soft and not self._reference_symbol_allowed(pair):
@@ -295,8 +311,12 @@ class Ingest:
                         else timedelta(minutes=sources.INTERVAL_MIN[interval]))
             start = (now - timedelta(days=plan.days) if watermark is None
                      else watermark - lookback)
-            end = others_end if other else started + budget
-            remaining = max(0.01, end - self.monotonic())
+            if full_try:
+                full_try_used = True
+                remaining = budget
+            else:
+                end = others_end if other else started + budget
+                remaining = max(0.01, end - self.monotonic())
             timeout = min(remaining, max(0.01, budget / 2)) if soft else remaining
             if soft:
                 self._attempt_serial += 1
@@ -322,6 +342,8 @@ class Ingest:
                 (soft_succeeded if soft else succeeded).add(key)
                 self._extension_retry_at.pop(key, None)
                 self._failing.discard(key)
+                self._waiting_ones.pop(key, None)
+                self._full_try_at.pop(key, None)
                 if not bars:
                     (soft_empty if soft else empty).add(key)
                 newest = max((b.ts for b in bars), default=watermark)
@@ -382,14 +404,20 @@ class Ingest:
                 else:
                     self.next_probe_at[key] = now
                     failed_errors[key] = text
-                    # その他の足は最後に取るので、失敗しても通貨の 1 分足を後に回す理由にならない
-                    if self._priority(key) < 2:
+                    cut = (one and remaining < budget * 0.99
+                           and isinstance(exc, (TimeoutError, httpx.TimeoutException)))
+                    if cut and key not in self._failing:
+                        self._waiting_ones.setdefault(key, now)
+                    elif self._priority(key) < 2:
+                        # その他の足は最後に取るので、失敗しても通貨の 1 分足を後に回す理由にならない
+                        if one and (full_try or key not in self._failing):
+                            self._full_try_at[key] = now + FULL_TRY_AFTER
+                        self._waiting_ones.pop(key, None)
                         self._failing.add(key)
                     if other and extended:
                         self._extension_retry_at[key] = now + EXTENSION_RETRY_AFTER
                 _log.warning("ingest failed for %s %s: %s", pair, interval, text)
         self._deferred = deferred
-        self._deferred_ones = deferred_ones
         self._deferred_others = deferred_others
         self._soft_deferred = soft_deferred
         self.reference_fetch_state = MappingProxyType(

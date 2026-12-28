@@ -426,12 +426,13 @@ def test_failing_pairs_take_turns_and_a_recovered_one_returns_to_the_normal_orde
         tmp_path, [("AUDUSD", "1m"), ("EURUSD", "1m")], pairs=["USDJPY"],
         close_only=["AUDUSD", "EURUSD"])
     _minutes(ingest, conn, source, 3)
-    tried = [calls[-1][0] for _, calls in _minutes(ingest, conn, source, 4, start=3)]
-    assert set(tried[:2]) == {"AUDUSD", "EURUSD"} and tried[:2] == tried[2:]
+    ticks = [[pair for pair, _ in calls if pair != "USDJPY"]
+             for _, calls in _minutes(ingest, conn, source, 12, start=3)]
+    assert all({*a, *b} == {"AUDUSD", "EURUSD"} for a, b in zip(ticks, ticks[1:]))
 
     source.down.clear()
-    _minutes(ingest, conn, source, 1, start=7)
-    [(succeeded, calls)] = _minutes(ingest, conn, source, 1, start=8)
+    _minutes(ingest, conn, source, 1, start=15)
+    [(succeeded, calls)] = _minutes(ingest, conn, source, 1, start=16)
     assert calls == [("AUDUSD", "1m"), ("EURUSD", "1m"), ("USDJPY", "1m")]
     assert ("AUDUSD", "1m") in ingest.last_errors    # 残る記録を順番に使っていない
     conn.close()
