@@ -11,6 +11,7 @@ max_turns) に in-band で乗る (呼び出し元は他の AgentRunner 実装と
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import select
@@ -350,8 +351,11 @@ class WorkerRunner(AgentRunner):
                 seq = out_seq_holder["n"] + 2
                 data = encode_frame({"type": CLEANUP_DEADLINE, "seq": seq, "deadline": deadline})
                 fd = proc.stdin.fileno()
-                _, writable, _ = select.select([], [fd], [], _DEADLINE_SEND_WAIT_SEC)
-                if not writable:
+                # select.select は fd 番号が 1024 以上で ValueError になる。読み手が居ない
+                # (POLLERR) ・fd が無効 (POLLNVAL) でも戻り、下の操作が理由を返す
+                poller = select.poll()
+                poller.register(fd, select.POLLOUT)
+                if not poller.poll(math.ceil(_DEADLINE_SEND_WAIT_SEC * 1000)):
                     return "stdin_full"
                 blocking = os.get_blocking(fd)
                 os.set_blocking(fd, False)

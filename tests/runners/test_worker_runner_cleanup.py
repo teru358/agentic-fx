@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -30,6 +31,7 @@ from agentic_fx.core import mission_protocol as MP
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.runners.base import Mission
 from agentic_fx.runners.worker_runner import WorkerRunner
+from tests._highfd import HIGH_FD, dup_high, high_fd_limit
 
 REPO = Path(__file__).resolve().parents[2]
 SETTINGS = load_settings(REPO / "config" / "settings.yaml.example")
@@ -302,6 +304,110 @@ def test_parent_seq_follows_write_order_across_writers(tmp_path, monkeypatch):
     assert types.index(MP.CLEANUP_DEADLINE) < types.index("tool_rpc_result"), got
     seqs = [n["seq"] for n in got]
     assert seqs == list(range(2, 2 + len(seqs))), got
+
+
+@contextmanager
+def _run_with_stdin_fd(tmp_path, mode: str, fd_range: str, **kw):
+    """`fd_range="high"` なら、親が worker へ書く口を 1024 以上の fd に差し替える。"""
+    with high_fd_limit():
+        r = Run(tmp_path, mode, **kw)
+        try:
+            if fd_range == "high":
+                old = r.proc.stdin
+                r.proc.stdin = os.fdopen(dup_high(old.fileno()), "wb")
+                old.close()
+                assert r.proc.stdin.fileno() >= HIGH_FD
+            yield r
+        finally:
+            if r.proc.returncode is None:
+                r.proc.kill()
+                r.proc.wait(10)
+            for stream in (r.proc.stdin, r.proc.stdout):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+def _fill_pipe(fd: int) -> None:
+    blocking = os.get_blocking(fd)
+    os.set_blocking(fd, False)
+    try:
+        for chunk in (b"x" * 4096, b"x"):
+            try:
+                while True:
+                    os.write(fd, chunk)
+            except BlockingIOError:
+                pass
+    finally:
+        os.set_blocking(fd, blocking)
+
+
+def _after_hang(r: Run, action: Callable[[], None]) -> threading.Thread:
+    def wait_then_act() -> None:
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            try:
+                if any(n["event"] == "hang" for n in r.notes()):
+                    action()
+                    return
+            except ValueError:  # 書きかけの行
+                pass
+            time.sleep(0.02)
+
+    t = threading.Thread(target=wait_then_act, daemon=True)
+    t.start()
+    return t
+
+
+def _sent(r: Run) -> list[tuple[bool, str | None]]:
+    return [(e["ok"], e.get("why")) for e in r.events("deadline_sent")]
+
+
+@pytest.mark.parametrize("fd_range", ["low", "high"])
+def test_deadline_reaches_worker(tmp_path, fd_range):
+    with _run_with_stdin_fd(tmp_path, "silent", fd_range) as r:
+        r.run()
+        assert _sent(r) == [(True, None)]
+        frames = _deadline_frames(r.notes())
+        assert [f["deadline"] for f in frames] == [r.events("issued")[0]["deadline"]]
+
+
+@pytest.mark.parametrize("fd_range", ["low", "high"])
+def test_deadline_to_full_stdin_reports_stdin_full(tmp_path, monkeypatch, fd_range):
+    """lock は空いていて pipe だけが満杯のとき。書込み可を上限まで待ってから諦める。"""
+    monkeypatch.setattr(sys.modules[__name__], "MISSION_TIMEOUT_SEC", 30.0)
+    stop = threading.Event()
+    with _run_with_stdin_fd(tmp_path, "deaf", fd_range, stop_event=stop) as r:
+        def fill_and_stop() -> None:
+            _fill_pipe(r.proc.stdin.fileno())
+            stop.set()
+
+        t = _after_hang(r, fill_and_stop)
+        r.run()
+        t.join(30)
+        assert _sent(r) == [(False, "stdin_full")]
+        issued, sent = r.events("issued")[0], r.events("deadline_sent")[0]
+        assert 0.4 <= sent["t"] - issued["t"] < 10
+
+
+@pytest.mark.parametrize("fd_range", ["low", "high"])
+@pytest.mark.parametrize("filled", [False, True], ids=["empty", "full"])
+def test_deadline_to_closed_stdin_reports_broken_pipe(tmp_path, monkeypatch, fd_range, filled):
+    """worker が死んで読み手が居ないとき。pipe が満杯のまま閉じていても「満杯」にはしない。"""
+    monkeypatch.setattr(sys.modules[__name__], "MISSION_TIMEOUT_SEC", 30.0)
+    with _run_with_stdin_fd(tmp_path, "deaf" if filled else "exit", fd_range) as r:
+        t = None
+        if filled:
+            def fill_and_kill() -> None:
+                _fill_pipe(r.proc.stdin.fileno())
+                r.proc.kill()
+
+            t = _after_hang(r, fill_and_kill)
+        r.run()
+        if t is not None:
+            t.join(30)
+        assert _sent(r) == [(False, "BrokenPipeError")]
 
 
 def test_deadline_issue_does_not_block_on_full_stdin(tmp_path):
