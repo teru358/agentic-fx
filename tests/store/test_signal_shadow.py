@@ -324,14 +324,14 @@ def test_legacy_pending_row_is_stamped_with_resolving_rule_in_transaction(tmp_pa
     assert ss.transition_in_tx(conn, shadow_id, expected_state='pending_entry',
                               expected_updated_at=before['updated_at'],
                               outcome=_OUTCOMES['tp+entry'], now=NOW + timedelta(days=2))
-    assert ss.get(conn, shadow_id)['rule_version'] == 2
+    assert ss.get(conn, shadow_id)['rule_version'] == 3
     conn.rollback()
     assert ss.get(conn, shadow_id)['rule_version'] == 1
     assert ss.transition(conn, shadow_id, expected_state='pending_entry',
                          expected_updated_at=before['updated_at'],
                          outcome=_OUTCOMES['tp+entry'], now=NOW + timedelta(days=2))
     after = ss.get(conn, shadow_id)
-    assert after['rule_version'] == 2
+    assert after['rule_version'] == 3
     assert not ss.transition(conn, shadow_id, expected_state='pending_entry',
                              expected_updated_at=before['updated_at'],
                              outcome=_OUTCOMES['sl+entry'], now=NOW + timedelta(days=3))

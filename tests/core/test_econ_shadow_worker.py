@@ -3197,7 +3197,7 @@ def test_legacy_filled_shadow_keeps_entry_and_finishes_with_new_rule(world):
     _worker(world, _Clock(LATE)).run_cycle()
     row = ss.get(world.db, shadow_id)
     assert row['state'] == 'resolved'
-    assert row['rule_version'] == 2
+    assert row['rule_version'] == 3
     assert row['entry_price'] == 150.11
     assert row['exit_price'] == 150.15
     assert row['pnl_pips'] == pytest.approx(4.)
@@ -3213,7 +3213,7 @@ def test_legacy_filled_limit_with_unrecoverable_history_is_finalized(world):
     row = ss.get(world.db, shadow_id)
     assert row['state'] == 'resolved'
     assert row['result_code'] == 'data_insufficient'
-    assert row['rule_version'] == 2
+    assert row['rule_version'] == 3
     assert row['entry_price'] == 150.11
 
 
@@ -3236,3 +3236,63 @@ def test_a_filled_row_without_its_entry_minute_is_settled_once(world, stored_at)
     assert (settled["entry_price"], _at(settled["entry_at"])) == (150.0, entry_at)
     again = w.run_cycle()
     assert again.owners == 0 and ss.get(world.db, shadow) == settled
+
+
+def test_shadow_gap_staged_and_scored_with_metadata(world):
+    _seed(world.db)
+    gap = ss.observation_start(DECIDED) + timedelta(minutes=2)
+    world.db.execute('DELETE FROM ohlcv_cache WHERE bar_time=?', (gap.isoformat(),))
+    world.db.commit()
+    shadow = _shadow(world.db, 0)
+    w = _worker(world, _Clock(LATE))
+    w.run_cycle()
+    row = ss.get(world.db, shadow)
+    assert (row['result_code'], row['insufficient_reason'], row['gap_bars'], row['gap_longest'], row['rule_version']) == ('day_close', None, 1, 1, 3)
+    staged = _sets(world.db)[0]
+    saved = os_.complete_rows(world.db, staged['id'])
+    assert next(r for r in saved if r.bar_time == gap).gap_reason == 'missing'
+
+
+def test_old_staging_without_gap_reason_is_rebuilt(world):
+    _seed(world.db)
+    gap = ss.observation_start(DECIDED) + timedelta(minutes=2)
+    world.db.execute('DELETE FROM ohlcv_cache WHERE bar_time=?', (gap.isoformat(),))
+    world.db.commit()
+    shadow = _shadow(world.db, 0)
+    w = _worker(world, _Clock(LATE), cls=_CrashingWorker)
+    w.crash_after = 1
+    with pytest.raises(_Crash):
+        w.run_cycle()
+    w.crash_after = None
+    staged = next(s for s in _sets(world.db) if s['shadow_id'] == shadow)
+    world.db.execute('UPDATE ohlcv_slices SET gap_reason=NULL WHERE set_id=? AND bar_time=?', (staged['id'], gap.isoformat()))
+    world.db.commit()
+    w.run_cycle()
+    w.run_cycle()
+    row = ss.get(world.db, shadow)
+    assert (row['result_code'], row['insufficient_reason'], row['gap_bars'], row['gap_longest'], row['rule_version']) == ('day_close', None, 1, 1, 3)
+    staged = next(s for s in _sets(world.db) if s['shadow_id'] == shadow)
+    assert next(r for r in os_.complete_rows(world.db, staged['id']) if r.bar_time == gap).gap_reason == 'missing'
+
+
+def test_limit_worker_skips_missing_before_fill(world):
+    _seed(world.db)
+    start = ss.observation_start(DECIDED)
+    world.db.execute('DELETE FROM ohlcv_cache WHERE bar_time=?', (start.isoformat(),))
+    world.db.commit()
+    shadow = _shadow(world.db, 0, entry_type='limit', limit_price=150.2)
+    _worker(world, _Clock(LATE)).run_cycle()
+    row = ss.get(world.db, shadow)
+    assert (row['result_code'], row['insufficient_reason'], row['gap_bars'], row['gap_longest'], row['rule_version']) == ('day_close', None, 1, 1, 3)
+    assert _at(row['entry_at']) == start + timedelta(minutes=1)
+
+
+def test_worker_records_deadline_gap_reason(world):
+    _seed(world.db)
+    end = datetime(2026, 11, 2, 21, 55, tzinfo=UTC)
+    world.db.execute('DELETE FROM ohlcv_cache WHERE bar_time=?', ((end - timedelta(minutes=1)).isoformat(),))
+    world.db.commit()
+    shadow = _shadow(world.db, 0)
+    _worker(world, _Clock(LATE)).run_cycle()
+    row = ss.get(world.db, shadow)
+    assert (row['result_code'], row['insufficient_reason'], row['gap_bars'], row['gap_longest'], row['rule_version']) == ('data_insufficient', 'deadline_gap', 0, 0, 3)

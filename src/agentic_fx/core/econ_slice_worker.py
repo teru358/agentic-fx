@@ -145,14 +145,17 @@ class _EmptyPlan:
 
 def _outcome(res: ShadowResolution) -> signal_shadow.ShadowOutcome:
     if res.state == signal_shadow.STATE_EXPIRED:
-        return signal_shadow.ShadowOutcome.no_fill()
-    if res.result_code == signal_shadow.RESULT_DATA_INSUFFICIENT:
-        return signal_shadow.ShadowOutcome.data_insufficient(
+        outcome = signal_shadow.ShadowOutcome.no_fill()
+    elif res.result_code == signal_shadow.RESULT_DATA_INSUFFICIENT:
+        outcome = signal_shadow.ShadowOutcome.data_insufficient(
             entry_price=res.entry_price, entry_at=res.entry_at)
-    return signal_shadow.ShadowOutcome.resolved(
-        res.result_code, exit_price=res.exit_price, pnl_pips=res.pnl_pips,
-        resolved_at=res.exit_at, entry_price=res.entry_price,
-        entry_at=res.entry_at)
+    else:
+        outcome = signal_shadow.ShadowOutcome.resolved(
+            res.result_code, exit_price=res.exit_price, pnl_pips=res.pnl_pips,
+            resolved_at=res.exit_at, entry_price=res.entry_price,
+            entry_at=res.entry_at)
+    return replace(outcome, insufficient_reason=res.insufficient_reason,
+                   gap_bars=res.gap_bars, gap_longest=res.gap_longest)
 
 
 def _classify(staged: Sequence[SliceRow], want: Sequence[SliceRow]) -> str:
@@ -778,7 +781,8 @@ class EconSliceWorker:
             end = (day_close_deadline(t0) if stored_entry is None else
                    max(day_close_deadline(stored_entry[1]), stored_entry[1] + timedelta(minutes=1)))
             if t0 >= end:
-                return _EmptyPlan(signal_shadow.ShadowOutcome.no_fill())
+                return _EmptyPlan(replace(signal_shadow.ShadowOutcome.no_fill(),
+                                          gap_bars=0, gap_longest=0))
             if now < end + FINALIZE_GRACE:
                 return None
             return kept_plan(end) or plan(

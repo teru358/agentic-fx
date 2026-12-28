@@ -16,7 +16,7 @@ from agentic_fx.store.short_tx import (
     Begin, Checkpoint, Conflict, TxResult, begin_immediate, short_tx)
 from agentic_fx.store.signals import utc_iso
 
-RULE_VERSION = 2
+RULE_VERSION = 3
 
 STATE_PENDING_ENTRY = "pending_entry"
 STATE_FILLED = "filled"
@@ -155,6 +155,9 @@ class ShadowOutcome:
     exit_price: float | None = None
     pnl_pips: float | None = None
     resolved_at: datetime | None = None
+    insufficient_reason: str | None = None
+    gap_bars: int | None = None
+    gap_longest: int | None = None
 
     @classmethod
     def filled(cls, *, entry_price: float, entry_at: datetime) -> "ShadowOutcome":
@@ -234,6 +237,15 @@ def transition_in_tx(conn: sqlite3.Connection, shadow_id: int, *,
             raise ShadowTransitionError(
                 f"{outcome.state}/{outcome.result_code} has no exit values")
         exit_cols = (None, None, None)
+    if outcome.insufficient_reason is not None and (
+            outcome.result_code != RESULT_DATA_INSUFFICIENT
+            or outcome.insufficient_reason not in INSUFFICIENT_REASONS):
+        raise ShadowTransitionError("invalid insufficient reason")
+    if ((outcome.gap_bars is None) != (outcome.gap_longest is None)
+            or (outcome.gap_bars is not None and (
+                type(outcome.gap_bars) is not int or type(outcome.gap_longest) is not int
+                or not 0 <= outcome.gap_longest <= outcome.gap_bars))):
+        raise ShadowTransitionError("invalid gap counts")
     if checkpoint is not None:
         checkpoint()
     entry_sql = ("" if fill == "kept"
@@ -241,10 +253,12 @@ def transition_in_tx(conn: sqlite3.Connection, shadow_id: int, *,
     cur = conn.execute(
         "UPDATE signal_shadow SET state=:state, result_code=:code, "
         f"{entry_sql}exit_price=:exit_price, pnl_pips=:pnl, "
-        "resolved_at=:resolved_at, updated_at=:now, rule_version=:rule_version "
+        "resolved_at=:resolved_at, updated_at=:now, rule_version=:rule_version, "
+        "insufficient_reason=:reason, gap_bars=:gap_bars, gap_longest=:gap_longest "
         "WHERE id=:id AND state=:expected AND updated_at=:expected_at",
         {"state": outcome.state, "code": outcome.result_code,
-         "rule_version": RULE_VERSION,
+         "rule_version": RULE_VERSION, "reason": outcome.insufficient_reason,
+         "gap_bars": outcome.gap_bars, "gap_longest": outcome.gap_longest,
          "entry_price": entry_price, "entry_at": entry_at,
          "exit_price": exit_cols[0], "pnl": exit_cols[1],
          "resolved_at": exit_cols[2], "now": utc_iso(now), "id": shadow_id,
