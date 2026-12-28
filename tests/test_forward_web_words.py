@@ -67,3 +67,13 @@ def test_the_fields_the_page_reads_exist_in_a_real_row():
         for key in path:
             assert key in node, path
             node = node[key]
+
+
+def test_the_copied_shortage_reason_words_match_the_daemon():
+    from agentic_fx.loops import econ_signal_report as esr
+    tree = ast.parse((PAGES.parent / "render.py").read_text(encoding="utf-8"))
+    words = next(ast.literal_eval(node.value) for node in tree.body
+                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                 and node.targets[0].id == "DATA_REASON_WORDS")
+    assert words == esr.DATA_REASON_WORDS
+    assert list(words) == list(sf.DATA_REASON_KEYS)

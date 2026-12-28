@@ -54,6 +54,11 @@ _WEEK = timedelta(weeks=1)
 RECENT_DECISION_WEEKS = 2
 _LIMIT_WINDOW = timedelta(hours=4)
 
+# データ不足の理由。記録が無いものと、知らない語はまとめる
+REASON_UNRECORDED = "unrecorded"
+REASON_OTHER = "other"
+DATA_REASON_KEYS = (*signal_shadow.INSUFFICIENT_REASONS, REASON_UNRECORDED, REASON_OTHER)
+
 
 @dataclass(frozen=True, slots=True)
 class ForwardTarget:
@@ -97,9 +102,41 @@ def _level(n: int) -> str:
     return LEVEL_NORMAL if n >= REFERENCE_COUNT else LEVEL_REFERENCE
 
 
+def data_reason_key(value: object) -> str:
+    if value is None or value == "":
+        return REASON_UNRECORDED
+    return value if value in signal_shadow.INSUFFICIENT_REASONS else REASON_OTHER
+
+
+def _is_scored(row: dict) -> bool:
+    """成績と合否に入れるのは、今の版の数値終端だけ。"""
+    return (row["result_code"] in _NUMERIC
+            and row.get("rule_version") == signal_shadow.RULE_VERSION)
+
+
+def _old_terminals(rows: list[dict]) -> int:
+    return sum(1 for row in rows if row["result_code"] is not None
+               and row.get("rule_version") != signal_shadow.RULE_VERSION)
+
+
+def _gap_split(scored: list[dict]) -> dict | None:
+    """欠けを飛ばした採点と欠けの無い採点。飛ばした本数の記録が無い行はどちらにも入れない。"""
+    with_gap = [row for row in scored if (row.get("gap_bars") or 0) > 0]
+    if not with_gap:
+        return None
+    out = {}
+    for key, rows in (("with", with_gap),
+                      ("without", [row for row in scored if row.get("gap_bars") == 0])):
+        rs = [row["r"] for row in rows if row["r"] is not None]
+        avg = sum(rs) / len(rs) if rs else None
+        out[key] = {"n": len(rows), "level": _level(len(rs)),
+                    "avg_r": avg if avg is not None and math.isfinite(avg) else None}
+    return out
+
+
 def _series(rows: list[dict]) -> dict:
-    """数値終端の行から、R の値 (既知の行だけ) と pips を集計する。"""
-    scored = [row for row in rows if row["result_code"] in _NUMERIC]
+    """今の版の数値終端の行から、R の値 (既知の行だけ) と pips を集計する。"""
+    scored = [row for row in rows if _is_scored(row)]
     rs = [row["r"] for row in scored if row["r"] is not None]
     wins = sum(1 for r in rs if r > 0)
     losses = sum(1 for r in rs if r < 0)
@@ -112,10 +149,10 @@ def _series(rows: list[dict]) -> dict:
     else:
         pf, pf_state = profit / loss, PF_COMPUTED
     avg = sum(rs) / len(rs) if rs else None
-    versions = [row.get("rule_version") for row in rows if row["result_code"] is not None]
-    mixed = ({"legacy_rule_count": sum(v != signal_shadow.RULE_VERSION for v in versions)}
-             if len(set(versions)) > 1 else {})
-    return {**mixed, "n": len(rs), "scored": len(scored), "r_unknown": len(scored) - len(rs),
+    old = _old_terminals(rows)
+    # `legacy_excluded` は、保存済みの週のうち前の版を成績に含めたものと区別する印
+    legacy = {"legacy_rule_count": old, "legacy_excluded": True} if old else {}
+    return {**legacy, "n": len(rs), "scored": len(scored), "r_unknown": len(scored) - len(rs),
             "wins": wins, "losses": losses, "flats": len(rs) - wins - losses,
             "avg_r": avg if avg is not None and math.isfinite(avg) else None,
             "pf": pf, "pf_state": pf_state,
@@ -163,7 +200,9 @@ def summarize(decided: list[dict], population: list[dict], *, target: ForwardTar
     `evaluated_at` は shadow の終端を数える時刻で、窓の終端以後。省略すると窓の終端。
     `judgement_inputs` は、週次の判定が使う項目 (最初の採否・直近の採否・短期表示) も返す。"""
     evaluated = end if evaluated_at is None else evaluated_at
-    scored = [row for row in decided if row["result_code"] in _NUMERIC]
+    scored = [row for row in decided if _is_scored(row)]
+    shortage = Counter(data_reason_key(row.get("insufficient_reason")) for row in decided
+                       if row["result_code"] == signal_shadow.RESULT_DATA_INSUFFICIENT)
     abandoned = Counter(row["abandon_reason"] for row in population
                         if row["status"] == "abandoned" and not row["abandon_unknown"])
     abandon_unknown = sum(1 for row in population if row["abandon_unknown"])
@@ -221,12 +260,21 @@ def summarize(decided: list[dict], population: list[dict], *, target: ForwardTar
                        "comparable": recent["rate"] is not None
                        and previous["rate"] is not None},
     }
-    versions = [r.get("rule_version") for r in decided if r["result_code"] is not None]
-    if len(set(versions)) > 1:
-        out["legacy_rule_count"] = sum(v != signal_shadow.RULE_VERSION for v in versions)
+    if _old_terminals(decided):
+        out["legacy_rule_count"] = _old_terminals(decided)
+    gap = _gap_split(scored)
+    if gap is not None:
+        out["series"]["all"]["gap"] = gap
+    if shortage:
+        out["holes"]["data_insufficient_reasons"] = dict(sorted(shortage.items()))
     if judgement_inputs:
         out["first_decided_at"] = (min(r["decided_at"] for r in decided).isoformat()
                                    if decided else None)
+        # 合否が期間を測る起点。前の版の終端は標本に入らないので、起点にもしない
+        sample = [r["decided_at"] for r in decided
+                  if r["result_code"] is None
+                  or r.get("rule_version") == signal_shadow.RULE_VERSION]
+        out["sample_since"] = min(sample).isoformat() if sample else None
         out["recent_decisions"] = sum(1 for r in decided if r["decided_at"] > two_weeks)
         short = _series([r for r in decided if r["decided_at"] > recent_from])
         out["short_term"] = {"weeks": RECENT_WEEKS,
@@ -273,9 +321,10 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
     for row in conn.execute(
             "SELECT d.id AS decision_id, s.id AS signal_id, d.decision, d.decided_at, "
             "ti.gate_result, sh.result_code, sh.entry_price, sh.pnl_pips, sh.pip_size, "
-            "sh.resolved_at, sh.updated_at, sh.entry_at, sh.rule_version, s.created_at, s.payload_json "
+            "sh.resolved_at, sh.updated_at, sh.entry_at, sh.rule_version, sh.insufficient_reason, "
+            "sh.gap_bars, s.created_at, s.payload_json "
             "FROM signal_decisions d JOIN signals s ON s.id = d.signal_id "
-            "LEFT JOIN signal_shadow sh ON sh.decision_id = d.id "
+            "LEFT JOIN signal_scores sh ON sh.decision_id = d.id "
             "LEFT JOIN trade_intents ti ON ti.id = d.trade_intent_id "
             "WHERE s.plugin = :name AND s.content_hash = :hash "
             "ORDER BY d.decided_at, d.id", args):
@@ -295,7 +344,8 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
         decided.append({
             "decision": row["decision"], "decided_at": when, "gate_result": row["gate_result"],
             "result_code": result, "pnl_pips": pips, "as_of_unknown": not known,
-            "rule_version": row["rule_version"],
+            "rule_version": row["rule_version"], "gap_bars": row["gap_bars"],
+            "insufficient_reason": row["insufficient_reason"],
             "deadline": _deadline(row, when) if result is None and known else None,
             "r": (r_multiple(pips, entry=row["entry_price"],
                              stop_loss=_payload_stop(row["payload_json"]),

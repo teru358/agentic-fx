@@ -84,7 +84,7 @@ def judge(summary: dict, *, end: datetime) -> Judgement:
         return Judgement(SIGN_INDETERMINATE)
     series = summary["series"]["all"]
     n, avg = series["n"], series["avg_r"]
-    first = _time(summary.get("first_decided_at"))
+    first = _time(summary.get("sample_since", summary.get("first_decided_at")))
     started = _time(summary["generation"]["started_at"])
     if n < MIN_SAMPLE or first is None or end - first < MIN_SPAN:
         sign = SIGN_INSUFFICIENT

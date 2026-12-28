@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
+from collections import Counter
 import stat
 import threading
 import time
@@ -327,22 +328,34 @@ def mission_status_counts(conn: sqlite3.Connection, *, since: datetime,
 
 
 def shadow_status(conn: sqlite3.Connection) -> list[dict]:
-    """shadow を decision 種別 × 状態 × 結果に分けた件数と pnl_pips の平均。"""
+    """shadow を decision 種別 × 状態 × 結果に分けた件数と、今の版の pnl_pips の平均。
+    前の版の終端があればその件数、データ不足の行には理由の内訳も持つ。"""
+    version = signal_shadow.RULE_VERSION
     rows = conn.execute(
         "SELECT decision, actor, reject_code, state, result_code, COUNT(*) AS n, "
-        "AVG(pnl_pips) AS avg_pnl_pips, SUM(CASE WHEN rule_version <> ? "
+        "AVG(CASE WHEN rule_version = ? THEN pnl_pips END) AS avg_pnl_pips, "
+        "SUM(CASE WHEN rule_version <> ? "
         "AND state IN ('resolved','expired') THEN 1 ELSE 0 END) AS legacy_rule_count "
-        "FROM signal_shadow "
+        "FROM signal_scores "
         "GROUP BY decision, actor, reject_code, state, result_code "
         "ORDER BY decision, actor, reject_code, state, result_code",
-        (signal_shadow.RULE_VERSION,)).fetchall()
-    mixed = conn.execute("SELECT COUNT(DISTINCT rule_version) FROM signal_shadow "
-                         "WHERE state IN ('resolved','expired')").fetchone()[0] > 1
+        (version, version)).fetchall()
     result = [dict(zip(("decision", "actor", "reject_code", "state", "result_code",
                         "n", "avg_pnl_pips", "legacy_rule_count"), tuple(row))) for row in rows]
-    if not mixed:
-        for row in result:
+    reasons: dict[tuple, Counter] = {}
+    for *key, reason, count in conn.execute(
+            "SELECT decision, actor, reject_code, state, result_code, insufficient_reason, "
+            "COUNT(*) FROM signal_scores WHERE result_code = ? "
+            "GROUP BY decision, actor, reject_code, state, result_code, insufficient_reason",
+            (signal_shadow.RESULT_DATA_INSUFFICIENT,)):
+        reasons.setdefault(tuple(key), Counter())[signal_forward.data_reason_key(reason)] += count
+    for row in result:
+        if not row["legacy_rule_count"]:
             row.pop("legacy_rule_count")
+        found = reasons.get(tuple(row[k] for k in (
+            "decision", "actor", "reject_code", "state", "result_code")))
+        if found:
+            row["insufficient_reasons"] = dict(sorted(found.items()))
     return result
 
 
@@ -460,7 +473,9 @@ def format_econ_lines(econ: dict | None, tz: str = "UTC") -> list[str]:
     if shadow is not None:
         lines.append("  shadow: " + (", ".join(
             f"{_shadow_label(row)}={_fmt(row.get('n'))}"
-            + (f" (旧規則 {row['legacy_rule_count']}件)" if "legacy_rule_count" in row else "") for row in shadow) or "none"))
+            + (f" (旧規則 {row['legacy_rule_count']}件)" if "legacy_rule_count" in row else "")
+            + (f" (理由: {reason_words(row['insufficient_reasons'])})"
+               if row.get("insufficient_reasons") else "") for row in shadow) or "none"))
         omitted = econ.get("shadow_omitted")
         if type(omitted) is int and omitted > 0:
             lines.append(f"  shadow: 省略 {omitted} 組")
@@ -565,12 +580,50 @@ _FORWARD_NOTE = ("戦略別。機械採点は採否時点からの仮想成績�
                  "採否に至らなかった signal は含みません (穴として件数だけ数えます)。")
 
 
+DATA_REASON_WORDS = {
+    signal_shadow.INSUFFICIENT_DEADLINE_GAP: "期限まで後の足なし",
+    signal_shadow.INSUFFICIENT_CONFLICT: "値の食い違い",
+    signal_shadow.INSUFFICIENT_INVALID: "値の破損",
+    signal_shadow.INSUFFICIENT_UNKNOWN_GAP: "欠けの理由が不明",
+    signal_shadow.INSUFFICIENT_NOT_RETAINED: "保存期間より古い",
+    signal_forward.REASON_UNRECORDED: "記録なし",
+    signal_forward.REASON_OTHER: "その他"}
+
+
+def reason_words(reasons: Mapping) -> str:
+    """データ不足の理由の内訳。定義の順に、件数のあるものだけ。"""
+    return "、".join(f"{word} {reasons[key]} 件" for key, word in DATA_REASON_WORDS.items()
+                    if reasons.get(key))
+
+
+def _gap_average(group: dict) -> str:
+    if group["level"] == signal_forward.LEVEL_NONE or group["avg_r"] is None:
+        return "–"
+    mark = " 参考" if group["level"] == signal_forward.LEVEL_REFERENCE else ""
+    return f"{group['avg_r']:+.2f}R{mark}"
+
+
+def score_notes(series_all: Mapping, holes: Mapping) -> list[str]:
+    """欠けを飛ばした採点と、データ不足の理由。該当が無ければ何も返さない。"""
+    out = []
+    gap = series_all.get("gap")
+    if gap:
+        out.append(f"欠けを飛ばした採点 {gap['with']['n']} 件 (平均 {_gap_average(gap['with'])})、"
+                   f"欠けなし {gap['without']['n']} 件 (平均 {_gap_average(gap['without'])})")
+    reasons = holes.get("data_insufficient_reasons")
+    if reasons:
+        out.append(f"データ不足の理由: {reason_words(reasons)}")
+    return out
+
+
 def _forward_values(series: dict) -> str:
     """N と、母数が足りるときだけ平均 R・PF。5 件未満は「–」、30 件未満は参考。"""
     level = series["level"]
     head = (f"N={series['n']} 勝/負/分={series['wins']}/{series['losses']}/{series['flats']}")
     if "legacy_rule_count" in series:
-        head += f" (採点規則が混在、旧規則 {series['legacy_rule_count']}件)"
+        head += (f" (旧規則 {series['legacy_rule_count']}件は除く)"
+                 if series.get("legacy_excluded")
+                 else f" (採点規則が混在、旧規則 {series['legacy_rule_count']}件)")
     if series["r_unknown"]:
         head += f" R不明={series['r_unknown']}"
     if level == signal_forward.LEVEL_NONE:
@@ -610,7 +663,7 @@ def _forward_lines(forward, unreadable_entries: int = 0) -> list[str]:
             lines.append(f"判定不能 ({row['reason']})")
             continue
         if "legacy_rule_count" in row:
-            lines.append(f"- 採点の規則が混在 (旧規則 {row['legacy_rule_count']}件)")
+            lines.append(f"- 旧規則の採点 {row['legacy_rule_count']}件は成績に含めません")
         gen, win = row["generation"], row["window"]
         dec, holes = row["decisions"], row["holes"]
         aband = ", ".join(f"{k}={v}" for k, v in holes["abandoned"].items()) or "なし"
@@ -624,6 +677,7 @@ def _forward_lines(forward, unreadable_entries: int = 0) -> list[str]:
             f"- 全採否: {_forward_values(row['series']['all'])}",
             f"- accept: {_forward_values(row['series']['accept'])}",
             f"- reject: {_forward_values(row['series']['reject'])}",
+            *(f"- {note}" for note in score_notes(row["series"]["all"], holes)),
             f"- 穴: abandoned: {aband} / no_fill={holes['no_fill']} / "
             f"data_insufficient={holes['data_insufficient']} / 未終端={holes['unterminated']}"
             f" (最古 {'–' if oldest is None else f'{oldest / 3600:.1f} 時間'}) / "

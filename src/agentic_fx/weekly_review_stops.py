@@ -14,6 +14,7 @@ from pathlib import Path
 
 from agentic_fx import weekly_review, weekly_review_report
 from agentic_fx.core import review_weeks
+from agentic_fx.loops import econ_signal_report
 from agentic_fx.ops import change_requests
 from agentic_fx.ops.events import EventStore
 from agentic_fx.plugin import read_model, switch
@@ -59,6 +60,11 @@ def _reason_text(week: str, row: dict) -> str:
              if reason in weekly_review_report.REASON_WORDS]
     if words:
         text += f" 要確認の理由: {'、'.join(words)}。"
+    series = row["series"]["all"]
+    if series.get("legacy_excluded"):
+        text += f" 旧規則の採点 {series['legacy_rule_count']} 件は含めていません。"
+    for note in econ_signal_report.score_notes(series, row.get("holes", {})):
+        text += f" {note}。"
     return text
 
 

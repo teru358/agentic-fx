@@ -468,6 +468,21 @@ def _is_zero(*values: object) -> bool:
     return all(type(value) is int and value == 0 for value in values)
 
 
+# データ不足の理由の語 (daemon の定義の写し。test が突き合わせる)
+DATA_REASON_WORDS = {
+    "deadline_gap": "期限まで後の足なし", "conflict": "値の食い違い", "invalid": "値の破損",
+    "unknown_gap": "欠けの理由が不明", "not_retained": "保存期間より古い",
+    "unrecorded": "記録なし", "other": "その他"}
+
+
+def reason_words(reasons: object) -> str:
+    """データ不足の理由の内訳。定義の語だけを、件数のあるものだけ出す。"""
+    if type(reasons) is not dict:
+        return ""
+    return "、".join(f"{word} {reasons[key]} 件" for key, word in DATA_REASON_WORDS.items()
+                    if type(reasons.get(key)) is int and reasons[key] > 0)
+
+
 def _count_text(value: object) -> str:
     return _num(value) if type(value) is int else "-"
 
@@ -522,7 +537,9 @@ def _econ_section(data: Mapping[str, object], tz: str = "UTC") -> str:
             pairs.append((f"shadow {label}",
                           f"n={_count_text(row.get('n'))} avg_pnl_pips={_num(row.get('avg_pnl_pips'))}"
                           + (f" (旧規則 {_count_text(row['legacy_rule_count'])}件)"
-                             if "legacy_rule_count" in row else "")))
+                             if "legacy_rule_count" in row else "")
+                          + (f" (理由: {reason_words(row['insufficient_reasons'])})"
+                             if reason_words(row.get("insufficient_reasons")) else "")))
         omitted = (econ.get("shadow_omitted") if type(econ.get("shadow_omitted")) is int
                    else 0) + max(0, len(shadow) - MAX_ITEMS)
         if omitted > 0:
