@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentic_fx.backtest.holdout import NoHistoryError
+from agentic_fx.backtest.runner import UnsupportedPairError
 from agentic_fx.core.mission_protocol import write_frame
 from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
@@ -170,7 +171,7 @@ def test_run_backtest_failures_never_carry_the_exception_text(
 
 
 @pytest.mark.parametrize("error_type", [
-    NoHistoryError, PairNotDeclaredError, SandboxError])
+    NoHistoryError, PairNotDeclaredError, UnsupportedPairError, SandboxError])
 def test_run_backtest_public_failures_are_composed_without_the_exception(
         loop_min, tmp_path, monkeypatch, error_type):
     token, text = _canary()
@@ -180,10 +181,21 @@ def test_run_backtest_public_failures_are_composed_without_the_exception(
         "run_backtest", {"name": "myst", "pair": "USDJPY"}, token)
     assert failures == []
     expected = {NoHistoryError: "no_history_for_symbol",
-                PairNotDeclaredError: "pair_not_declared_by_plugin"}
+                PairNotDeclaredError: "pair_not_declared_by_plugin",
+                UnsupportedPairError: "pair_not_replayable"}
     if error_type in expected:
         assert frame["result"]["error"] == expected[error_type]
         assert "USDJPY" in frame["result"]["message"]
+
+
+def test_a_pair_the_replay_cannot_convert_returns_the_budget_and_is_not_retried(
+        loop_min, tmp_path, monkeypatch):
+    frame, _ = _improve_run(
+        loop_min, tmp_path, monkeypatch,
+        lambda mp: mp.setattr(_STAGES["replay"], _raiser(UnsupportedPairError("x"))),
+        "run_backtest", {"name": "myst", "pair": "USDJPY"}, "unused-token")
+    result = frame["result"]
+    assert result["started"] is False and result["retryable"] is False
 
 
 def test_no_history_and_undeclared_pair_messages_keep_their_content(

@@ -38,6 +38,7 @@ from agentic_fx.backtest.dataset import (
 )
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
+from agentic_fx.backtest.runner import UnsupportedPairError
 from agentic_fx.backtest.runner import ReplayAbandoned
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
     # module-level で import する (関数内 import だと monkeypatch.setattr
@@ -1943,6 +1944,18 @@ class ImproveLoop:
                         "message": (f"no {dataset.base_interval} history for "
                                     f"{args['pair']}"),
                         "hint": hint,
+                    }
+                if isinstance(exc, UnsupportedPairError):
+                    # 最初の判断の前に失敗するので、plugin は 1 度も動いていない
+                    return {
+                        "started": False, "error": "pair_not_replayable",
+                        **harness_fault(
+                            retryable=False,
+                            next_action="別の取引 pair を使うか、backtest なしで"
+                                        "作業を続けてください"),
+                        "message": (f"{args['pair']} cannot be replayed: its quote "
+                                    "currency has no conversion to the account "
+                                    "currency"),
                     }
                 if isinstance(exc, strategy_adapter.PairNotDeclaredError):
                     declared = ", ".join(meta.pairs)

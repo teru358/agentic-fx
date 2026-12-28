@@ -538,7 +538,8 @@ def test_a_missing_deadline_bar_is_replaced_by_the_next_bar_and_never_by_a_quote
     assert order["closed_at"].startswith("2026-07-22T21:11")
 
 
-@pytest.mark.parametrize(("symbol", "account"), [("EURUSD", "JPY"), ("USDJPY", "USD")])
+@pytest.mark.parametrize(("symbol", "account"), [
+    ("EURUSD", "JPY"), ("USDJPY", "USD"), ("US500", "JPY")])
 def test_a_pair_that_cannot_be_converted_fails_before_the_first_decision(
         tmp_path, symbol, account):
     hist = _conn(tmp_path)
@@ -546,7 +547,7 @@ def test_a_pair_that_cannot_be_converted_fails_before_the_first_decision(
         _row_at(WED + timedelta(minutes=i), o=1.5, h=1.6, l=1.4, c=1.5, symbol=symbol)
         for i in range(120)], source="dukascopy")
     asked = []
-    with pytest.raises(ValueError, match="cannot convert"):
+    with pytest.raises(runner_module.UnsupportedPairError, match=symbol):
         run_replay(SETTINGS.model_copy(update={"account_currency": account}),
                    symbol=symbol, dataset=DATASET_1M,
                    start=WED, end=WED + timedelta(hours=2),

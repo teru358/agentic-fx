@@ -1,16 +1,16 @@
 ---
 id: reference-daily-session-completeness
 title: 非24時間銘柄の1d参照を取引セッションに沿って確定する
-status: 実装中
+status: 是正済
 priority: 中
 kind: 不具合
 opened: 2026-11-14
-closed: null
+closed: 2026-12-28
 related: [improve-eval-window-reference-availability]
 ---
 # [reference-daily-session-completeness] 非24時間銘柄の1d参照を取引セッションに沿って確定する
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 不具合
+**状態**: 是正済 / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -22,8 +22,11 @@ related: [improve-eval-window-reference-availability]
 
 ## 修正内容
 
+- 2026-12-28: 参照系列の 4 時間足・日足は、週末の閉場と (通貨ペア以外は) NY 17 時台を除いた時間が揃えば作り、区切りが終わってから渡す。再生の規則は版 5。実データで US500・USOIL・XAUUSD 369、JP225 370、EURUSD 383 / 390 平日。作れない日は祝日・短縮日と取り込み途中の当日だけ。設計は 2026-12-28-reference-daily-session-design.md
+
 ## 経緯
 
 - 2026-11-14: 起票。
 - 2026-12-28: 状態: 裁定待ち — 設計 2026-12-28-reference-daily-session-design.md (C2)。実測で US500・JP225・USOIL の日足は 1 日も作れていない。了承待ち
 - 2026-12-28: 状態: 実装中 — 設計 C2 を利用者が了承。実装した。レビューと判定の後に閉じる
+- 2026-12-28: 是正内容 — 参照系列の 4 時間足・日足は、週末の閉場と (通貨ペア以外は) NY 17 時台を除いた時間が揃えば作り、区切りが終わってから渡す。再生の規則は版 5。実データで US500・USOIL・XAUUSD 369、JP225 370、EURUSD 383 / 390 平日。作れない日は祝日・短縮日と取り込み途中の当日だけ。設計は 2026-12-28-reference-daily-session-design.md

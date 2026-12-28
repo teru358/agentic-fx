@@ -721,7 +721,7 @@ def test_the_conditions_carry_the_replay_rules(make, monkeypatch):
     _v, target = world.stored()
     one = world.run(target, clock=lambda: TUESDAY).report["evaluation"]
     assert one["replay_rules"] == 5
-    monkeypatch.setattr(audit, "REPLAY_RULES", 5)
+    monkeypatch.setattr(audit, "REPLAY_RULES", 6)
     two = world.run(target, clock=lambda: TUESDAY).report["evaluation"]
     assert one["conditions_digest"] != two["conditions_digest"]
 

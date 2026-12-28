@@ -316,3 +316,11 @@ def test_a_row_off_the_hour_grid_still_drops_the_bucket():
 @pytest.mark.parametrize("symbol", ["USDJPY", "US500"])
 def test_rows_inside_the_weekend_closure_do_not_make_a_day(symbol):
     assert _buckets(_hourly_frame("2026-12-19T00:00:00Z", 24), "1d", symbol=symbol).empty
+
+
+def test_no_rows_make_no_buckets_and_the_index_unit_does_not_matter():
+    frame = _hourly_frame("2026-12-16T00:00:00Z", 24)
+    assert _buckets(frame.iloc[:0], "1d").empty
+    for unit in ("s", "us", "ns"):
+        got = _buckets(frame.set_axis(frame.index.as_unit(unit)), "4h")
+        assert len(got) == 6 and got["volume"].tolist() == [40] * 6
