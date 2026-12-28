@@ -1,6 +1,6 @@
 # 足りない過去の足を取りに行く設計
 
-チケット: `older-bars-never-backfilled-for-new-strategy`。状態: 設計 (レビュー済み、了承待ち)
+チケット: `older-bars-never-backfilled-for-new-strategy`。状態: 了承済み (2026-12-28)、実装中
 
 ## 1. 何が起きるか
 

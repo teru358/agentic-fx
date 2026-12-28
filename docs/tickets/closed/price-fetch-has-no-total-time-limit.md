@@ -1,16 +1,16 @@
 ---
 id: price-fetch-has-no-total-time-limit
 title: 価格の取得 1 回の全体の時間に上限が無い
-status: 裁定待ち
+status: 見送り
 priority: 低
 kind: 不具合
 opened: 2026-12-28
-closed: null
+closed: 2026-12-28
 related: [hard-reference-bars-starved-by-failing-pair, tick-quote-fetch-holds-core-lock]
 ---
 # [price-fetch-has-no-total-time-limit] 価格の取得 1 回の全体の時間に上限が無い
 
-**状態**: 裁定待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 見送り / **優先**: 低 / **種別**: 不具合
 
 ## 現象
 
@@ -28,3 +28,4 @@ related: [hard-reference-bars-starved-by-failing-pair, tick-quote-fetch-holds-co
 
 - 2026-12-28: 起票。
 - 2026-12-28: 状態: 裁定待ち — 下調べを終え、案を書いた
+- 2026-12-28: 見送り理由 — 利用者の裁定 (2026-12-28)。本番の取得元は同じ計算機の bridge で、応答は一度に返り、細切れに遅れた記録が無い。直すには通信層の独自の部品が要り、見合わない。本番で予算を超えた取得が記録されたら開き直す

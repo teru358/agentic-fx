@@ -1,15 +1,23 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 71 件。完了分は closed/。
+未完了: 70 件。完了分は closed/。
 
-## 実装中 (2)
+## 実装中 (5)
 
-### 機能 (1)
+### 不具合 (2)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [older-bars-never-backfilled-for-new-strategy](open/older-bars-never-backfilled-for-new-strategy.md) | 中 | 2026-12-28 | 新しい戦略に要る過去の足を取りに行かず、貯まるまで動かない |
+| [relock-duplicates-signal-on-same-bar](open/relock-duplicates-signal-on-same-bar.md) | 低 | 2026-12-28 | 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性 |
+
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
+| [deployed-strategy-never-evaluated-notice](open/deployed-strategy-never-evaluated-notice.md) | 中 | 2026-12-28 | 配備したのに一度も判定できていない戦略を知らせる |
 
 ### 保守 (1)
 
@@ -26,23 +34,14 @@
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 | [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
-## 裁定待ち (6)
+## 裁定待ち (2)
 
-### 不具合 (5)
+### 不具合 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [older-bars-never-backfilled-for-new-strategy](open/older-bars-never-backfilled-for-new-strategy.md) | 中 | 2026-12-28 | 新しい戦略に要る過去の足を取りに行かず、貯まるまで動かない |
 | [one-minute-bars-starved-when-pairs-exceed-budget](open/one-minute-bars-starved-when-pairs-exceed-budget.md) | 中 | 2026-12-28 | 1 分足の取得の合計が予算を超えると、片方の通貨が取れなくなる |
-| [price-fetch-has-no-total-time-limit](open/price-fetch-has-no-total-time-limit.md) | 低 | 2026-12-28 | 価格の取得 1 回の全体の時間に上限が無い |
-| [relock-duplicates-signal-on-same-bar](open/relock-duplicates-signal-on-same-bar.md) | 低 | 2026-12-28 | 戦略の再ロックの前後で、同じ足の signal が 2 行できる可能性 |
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
-
-### 機能 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [deployed-strategy-never-evaluated-notice](open/deployed-strategy-never-evaluated-notice.md) | 中 | 2026-12-28 | 配備したのに一度も判定できていない戦略を知らせる |
 
 ## 設計待ち (61)
 

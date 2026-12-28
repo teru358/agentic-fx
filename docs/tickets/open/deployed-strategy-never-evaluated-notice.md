@@ -1,7 +1,7 @@
 ---
 id: deployed-strategy-never-evaluated-notice
 title: 配備したのに一度も判定できていない戦略を知らせる
-status: 裁定待ち
+status: 実装中
 priority: 中
 kind: 機能
 opened: 2026-12-28
@@ -10,7 +10,7 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b11-notice-and-current-state]
 ---
 # [deployed-strategy-never-evaluated-notice] 配備したのに一度も判定できていない戦略を知らせる
 
-**状態**: 裁定待ち / **優先**: 中 / **種別**: 機能
+**状態**: 実装中 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -30,3 +30,4 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b11-notice-and-current-state]
 
 - 2026-12-28: 起票。
 - 2026-12-28: 状態: 裁定待ち — 下調べを終え、案を書いた
+- 2026-12-28: 状態: 実装中 — 利用者が案を了承 (2026-12-28)
