@@ -45,3 +45,4 @@ related: [harness-operations]
 
 - 2026-12-05: 起票。
 - 2026-12-24: 関連: [harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 指標の更新後の再ロックなどは、専用の画面でなく手順書で扱う。収束の不具合だけコードで直す
+- 2026-12-28: 優先: 中 — 指標の更新後の戦略の再ロックを、手順書 harness/skills/afx-plugin に書いた。残りは配備の収束の不具合
