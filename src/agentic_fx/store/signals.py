@@ -298,11 +298,24 @@ def freshness_window(timeframe: str, bar_ts: str,
     return (start + width).isoformat(), fresh_until
 
 
+# 版 (content_hash) を除いた同じ戦略・通貨・足に採否済みの行がある。
+_DECIDED_BAR_EXISTS = (
+    "EXISTS (SELECT 1 FROM signals WHERE plugin=:plugin AND pair=:pair "
+    "AND timeframe=:timeframe AND datetime(bar_ts)=datetime(:bar_ts) "
+    "AND status='consumed')"
+)
+
+
 def add(conn: sqlite3.Connection, *, plugin: str, content_hash: str,
         pair: str, timeframe: str, bar_ts: str, kind: str, payload: dict,
         now: datetime, contract_version: str | None = None) -> int | None:
     """signal を 1 件追加する。重複キー (plugin, content_hash, pair,
     timeframe, bar_ts) は INSERT OR IGNORE で無視し None を返す。
+
+    (plugin, pair, timeframe, bar_ts) に採否済み (consumed) の行があるときも、
+    版が違っても追加せず None を返す (同じ足を 2 回採否しない)。未採否と
+    abandoned の行は妨げない。どちらの None かは
+    `decided_by_other_version` で分ける。
 
     timeframe は PLUGIN_TIMEFRAMES 限定で検証する。DDL 自体には CHECK が
     無い (brief §12 逐語のため変更しない) が、列挙外の timeframe が入ると
@@ -321,11 +334,30 @@ def add(conn: sqlite3.Connection, *, plugin: str, content_hash: str,
     cur = conn.execute(
         "INSERT OR IGNORE INTO signals "
         "(plugin, content_hash, pair, timeframe, bar_ts, kind, "
-        "payload_json, created_at, contract_version) VALUES (?,?,?,?,?,?,?,?,?)",
-        (plugin, content_hash, pair, timeframe, bar_ts, kind,
-         json.dumps(payload, ensure_ascii=False), now.isoformat(), contract_version))
+        "payload_json, created_at, contract_version) "
+        "SELECT :plugin, :content_hash, :pair, :timeframe, :bar_ts, :kind, "
+        ":payload_json, :created_at, :contract_version "
+        f"WHERE NOT {_DECIDED_BAR_EXISTS}",
+        {"plugin": plugin, "content_hash": content_hash, "pair": pair,
+         "timeframe": timeframe, "bar_ts": bar_ts, "kind": kind,
+         "payload_json": json.dumps(payload, ensure_ascii=False),
+         "created_at": now.isoformat(), "contract_version": contract_version})
     conn.commit()
     return cur.lastrowid if cur.rowcount > 0 else None
+
+
+def decided_by_other_version(conn: sqlite3.Connection, *, plugin: str,
+                             content_hash: str, pair: str, timeframe: str,
+                             bar_ts: str) -> bool:
+    """この版の行が無く、足が別の版で採否済みか (`add` が None を返した理由)。"""
+    row = conn.execute(
+        f"SELECT {_DECIDED_BAR_EXISTS} AND NOT EXISTS ("
+        "SELECT 1 FROM signals WHERE plugin=:plugin "
+        "AND content_hash=:content_hash AND pair=:pair "
+        "AND timeframe=:timeframe AND bar_ts=:bar_ts)",
+        {"plugin": plugin, "content_hash": content_hash, "pair": pair,
+         "timeframe": timeframe, "bar_ts": bar_ts}).fetchone()
+    return bool(row[0])
 
 
 def claim_oldest(conn: sqlite3.Connection, *, mission_id: int,

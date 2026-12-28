@@ -14,8 +14,9 @@ floor`` かつ ``b >= now − tf幅 × signal_freshness_bars`` を満たすバ�
 同時に有界回復する (codex R3 I1):
 
 1. **再起動 (cursor 喪失)**: 鮮度窓内の確定バケットを再評価する。hold
-   だったバケットも再評価されるが、signals の UNIQUE dedupe が重複挿入を
-   防ぎ、再評価コストも窓幅で有界。
+   だったバケットも再評価される。同じ版の重複挿入は signals の UNIQUE が
+   防ぐ。版が替わると UNIQUE には掛からないので、採否済みの足は
+   ``signals.add`` が版を問わず追加しない。再評価コストは窓幅で有界。
 2. **複数バケット停止**: 窓を超えた分は評価しない (鮮度ゲートと同じ裁定
    — 古い判断を今さら起こさない)。窓外の古いバケットは評価せずそのまま
    cursor を進める (自然放棄)。
@@ -111,7 +112,7 @@ class SignalProducer:
 
     1 インスタンス = 1 cursor 集合。service が再起動して producer を作り
     直せば cursor は失われ、鮮度窓内の確定バケットが catch-up 再評価される
-    (冪等 — signals の UNIQUE dedupe が重複挿入を防ぐ)。
+    (重複挿入は ``signals.add`` が防ぐ)。
     """
 
     def __init__(self, reference_state: Callable[[tuple[str, str]], str | None] | None = None
@@ -521,6 +522,14 @@ class SignalProducer:
                 pair=pair, timeframe=meta.timeframe, bar_ts=bar_ts,
                 kind="strategy", payload=executable,
                 contract_version="executable_v1", now=now)
+            if row_id is None and signals.decided_by_other_version(
+                    conn, plugin=meta.name, content_hash=meta.content_hash,
+                    pair=pair, timeframe=meta.timeframe, bar_ts=bar_ts):
+                # cursor はこの足を越えるので、記録は足ごとに 1 回
+                _write_activity(
+                    activity, "signal_bar_already_decided",
+                    "consumer=%s pair=%s interval=%s bucket=%s"
+                    % (meta.name, pair, meta.timeframe, bar_ts), meta.name)
             return 1 if row_id is not None else 0
         return self._insert_while_live(
             conn, meta, resolved, plugins_root, settings, insert_strategy)
