@@ -25,13 +25,28 @@ SPREAD_COUNT_KEYS = frozenset({
 })
 SPREAD_TIME_KEYS = frozenset({"spread_fallback_first_at", "spread_fallback_last_at"})
 SPREAD_METRIC_KEYS = SPREAD_COUNT_KEYS | SPREAD_TIME_KEYS | {"spread_configured"}
-# 改善側には期間を推定できる時刻を渡さない。
+# 保存し、人の画面・承認の材料に出す key。代用の時刻は保存だけに留める。
 METRIC_KEYS = frozenset({
     "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
     "evaluable", "fallback_spread_used", "kill_switch_latches", "eval_bars",
     "dd_trips", "replay_rules", "spread_configured",
 }) | SPREAD_COUNT_KEYS
 PUBLIC_METRIC_KEYS = METRIC_KEYS | SPREAD_TIME_KEYS
+# 改善と判断の agent に見せてよい key。代用の時刻・件数と足の本数は期間の端と
+# 長さが分かるので入れない。新しい key は、ここに足すまで agent には出ない。
+AGENT_METRIC_KEYS = frozenset({
+    "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
+    "evaluable", "fallback_spread_used", "kill_switch_latches", "dd_trips",
+    "replay_rules",
+})
+
+
+# 成績の読み出し面 (backtest_runs) は評価した足の数も持つ (agent への応答では落とす)。
+AGENT_METRIC_KEYS_WITH_EVAL_BARS = AGENT_METRIC_KEYS | {"eval_bars"}
+
+
+def agent_metrics(metrics: dict) -> dict:
+    return {key: value for key, value in metrics.items() if key in AGENT_METRIC_KEYS}
 
 
 # 再生の規則の版。key が無い結果は最も古い規則 (DD で止めて翌日解除)。

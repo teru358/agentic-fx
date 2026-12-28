@@ -89,3 +89,11 @@ def test_replay_with_limit_fills_is_pinned(tmp_path, monkeypatch, spread):
         assert metrics['spread_observed_bars'] == 240
     assert fallback is (spread is None)
     assert quote_calls == EXPECTED_QUOTE_CALLS
+
+
+def test_replay_fills_a_limit_at_a_measured_spread_wider_than_configured(tmp_path, monkeypatch):
+    orders, metrics, fallback, _ = _run(tmp_path, monkeypatch, 0.04)
+    assert [o[:6] for o in orders] == [("closed", 0.11, 148.2, 148.2, 149.0, "tp")] * 3
+    assert metrics["spread_observed_bars"] == 240
+    assert metrics["spread_configured_bars"] == metrics["spread_fallback_bars"] == 0
+    assert fallback is False

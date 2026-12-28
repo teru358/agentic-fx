@@ -82,7 +82,9 @@ _FORBIDDEN_KEYS = frozenset({
     # `in_sample_until` はその**入れ子**にしか現れないため、剥がすキーの
     # 集合を平坦に列挙するだけでは足りない — `_strip_forbidden` 自体を
     # 再帰化し、`in_sample_until` を禁止キーに加える。
-    "in_sample_until"})
+    "in_sample_until",
+    # 代用した足の時刻は、評価した期間の端点が分かる。
+    "spread_fallback_first_at", "spread_fallback_last_at"})
 
 
 class RpcPublicError(RuntimeError):

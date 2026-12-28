@@ -3215,3 +3215,24 @@ def test_legacy_filled_limit_with_unrecoverable_history_is_finalized(world):
     assert row['result_code'] == 'data_insufficient'
     assert row['rule_version'] == 2
     assert row['entry_price'] == 150.11
+
+
+@pytest.mark.parametrize("stored_at", [timedelta(seconds=30), timedelta(minutes=-1)],
+                         ids=["off_grid", "before_the_observation"])
+def test_a_filled_row_without_its_entry_minute_is_settled_once(world, stored_at):
+    """保存した約定の分が足の範囲に無い行は 1 回で確定し、次の巡回で拾わない。"""
+    _seed(world.db)
+    shadow = _shadow(world.db, 0)
+    row = ss.get(world.db, shadow)
+    entry_at = ss.observation_start(DECIDED) + stored_at
+    assert ss.transition(
+        world.db, shadow, expected_state=row["state"],
+        expected_updated_at=row["updated_at"],
+        outcome=ss.ShadowOutcome.filled(entry_price=150.0, entry_at=entry_at), now=DECIDED)
+    w = _worker(world, _Clock(LATE))
+    w.run_cycle()
+    settled = ss.get(world.db, shadow)
+    assert (settled["state"], settled["result_code"]) == ("resolved", "data_insufficient")
+    assert (settled["entry_price"], _at(settled["entry_at"])) == (150.0, entry_at)
+    again = w.run_cycle()
+    assert again.owners == 0 and ss.get(world.db, shadow) == settled

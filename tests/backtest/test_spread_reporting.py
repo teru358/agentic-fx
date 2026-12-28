@@ -30,19 +30,19 @@ def test_spread_coverage_is_saved_and_shown_but_times_do_not_reach_improvement(t
     stored = json.loads(conn.execute('SELECT metrics_json FROM backtest_runs').fetchone()[0])
     for key, value in SPREAD.items():
         assert stored[key] == value
-    for data in (public, backtest_runs.in_sample_view(conn)[0]['metrics']):
-        assert not any(key.endswith('_at') for key in data)
-        assert data['spread_fallback_bars'] == 2
+    assert not any(key.endswith('_at') for key in public)
+    assert public['spread_fallback_bars'] == 2
+    seen_by_agent = backtest_runs.in_sample_view(conn)[0]['metrics']
+    assert not any(key.startswith('spread_') for key in seen_by_agent)
+    assert seen_by_agent['fallback_spread_used'] is True
     payload = backtest_runs.metrics_for_display({'USDJPY': public},
                [{'scope': 'in_sample', 'pair': 'USDJPY', 'metrics': stored},
                 {'scope': 'in_sample', 'pair': 'USDJPY', 'variant': 'no_strategy', 'metrics': {}}],
                scope='in_sample')
     assert payload['USDJPY']['spread_fallback_first_at'] == SPREAD['spread_fallback_first_at']
     line = Commands._metrics_lines('in_sample', payload)[0]
-    assert '代用 2本' in line and '設定値 1本' in line and '足の値 3本' in line
-    assert '連続 1区間' in line
-    assert SPREAD['spread_fallback_first_at'] in line
-    assert 'spread 設定 0.01' in line
+    assert 'spread 足3/設定1/代用2本 設定値0.01 代用1区間' in line
+    assert SPREAD['spread_fallback_first_at'][:10] in line
     assert 'spread_fallback_first_at' not in public
     gated = holdout.run_holdout_gate(SETTINGS, history_conn=conn, symbol='USDJPY', dataset=DATASET_1M,
                                    intent_source=lambda _: None, eval_timeframe='1h', plugin_ref='x',

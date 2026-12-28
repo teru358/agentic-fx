@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from agentic_fx.backtest import history_evidence, history_health, holdout
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
-from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES, SPREAD_METRIC_KEYS
+from agentic_fx.backtest.metrics import (
+    EVALUABLE_MIN_TRADES, SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
+)
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
@@ -228,7 +230,8 @@ SAME_NAME_CONTRACT_CHANGED = "same_name_contract_changed"
 _COMPARE_METRIC_KEYS = (
     "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
     "kill_switch_latches", "dd_trips", "replay_rules", "evaluable",
-    "fallback_spread_used") + tuple(sorted(SPREAD_METRIC_KEYS))
+    # 比較の材料は代用の時刻を持たない返り値から作るので、時刻は並べない
+    "fallback_spread_used") + tuple(sorted(SPREAD_METRIC_KEYS - SPREAD_TIME_KEYS))
 
 CompareVerdict = Literal["improved", "not_improved", "unavailable"]
 

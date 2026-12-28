@@ -2329,6 +2329,7 @@ class Scheduler:
 
     def _apply_protection(self, row: dict, now: datetime) -> bool:
         """到着済みの足に追いついたか。"""
+        # spec を引けない注文は、判定する足が無くても失敗にする (新しい判断を止める)
         self.executor.spec_fn(row["pair"])
         look = self.protection.held(row, now)
         if look.plan.action is not None:

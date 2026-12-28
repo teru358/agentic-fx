@@ -373,3 +373,47 @@ def test_copy_rates_range_returns_bars_if_symbol_info_raises():
         raise RuntimeError('unavailable')
     client._mt5.symbol_info = fail
     assert client.copy_rates_range('USDJPY', '1m', now, now)[0]['spread'] is None
+
+
+def test_copy_rates_range_warns_once_when_symbol_info_is_unavailable(caplog):
+    now = _at(2026, 7, 28, 12)
+    rate = dict(time=_server_epoch(now), open=1, high=2, low=0.5, close=1.5, tick_volume=7, spread=4)
+    client = _make_client(now, SUMMER, rates=[rate, dict(rate)])
+    client._mt5.symbol_info = lambda symbol: None
+    with caplog.at_level("WARNING"):
+        client.copy_rates_range('USDJPY', '1m', now, now)
+    warnings = [r.getMessage() for r in caplog.records if 'no spread' in r.getMessage()]
+    assert warnings == ['symbol_info unavailable for USDJPY: bars have no spread']
+
+
+class _StructuredRow:
+    """numpy の構造化配列の行の代役。無い欄は KeyError でなく ValueError になる。"""
+
+    def __init__(self, fields):
+        self._fields = fields
+
+    def __getitem__(self, name):
+        if name not in self._fields:
+            raise ValueError(f"no field of name {name}")
+        return self._fields[name]
+
+
+def _structured_rows(kind, fields):
+    if kind == 'stand_in':
+        return [_StructuredRow(fields)]
+    numpy = pytest.importorskip('numpy')      # bridge の test 環境には無いことがある
+    dtype = [(name, '<i8' if isinstance(value, int) else '<f8') for name, value in fields.items()]
+    return numpy.array([tuple(fields.values())], dtype=dtype)
+
+
+@pytest.mark.parametrize('kind', ['stand_in', 'numpy'])
+@pytest.mark.parametrize('has_spread', [True, False])
+def test_copy_rates_range_reads_structured_rows(has_spread, kind):
+    now = _at(2026, 7, 28, 12)
+    fields = dict(time=_server_epoch(now), open=1.0, high=2.0, low=0.5, close=1.5, tick_volume=7)
+    if has_spread:
+        fields['spread'] = 4
+    client = _make_client(now, SUMMER, rates=_structured_rows(kind, fields))
+    client._mt5.symbol_info = lambda symbol: SimpleNamespace(point=0.001, digits=3)
+    bars = client.copy_rates_range('USDJPY', '1m', now, now)
+    assert [bar['spread'] for bar in bars] == [0.004 if has_spread else None]

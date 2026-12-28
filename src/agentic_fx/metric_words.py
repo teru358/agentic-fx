@@ -25,6 +25,30 @@ def _percent(value: object) -> str | None:
     return PERCENT_FORMAT.format(value * 100)
 
 
+def spread_item(metrics: dict) -> str | None:
+    """計算に使った spread の内訳。確認画面の文字数に限りがあるので 1 項目に収め、区間は代用があるときだけ出す。"""
+    fallback = metrics.get("spread_fallback_bars")
+    if type(fallback) is not int:
+        return None
+    text = (f"spread 足{metrics.get('spread_observed_bars', 0)}"
+            f"/設定{metrics.get('spread_configured_bars', 0)}/代用{fallback}本")
+    configured = metrics.get("spread_configured")
+    if type(configured) in (int, float) and math.isfinite(configured):
+        text += f" 設定値{configured:g}"
+    if fallback:
+        text += f" 代用{metrics.get('spread_fallback_runs', 0)}区間"
+        first, last = metrics.get("spread_fallback_first_at"), metrics.get("spread_fallback_last_at")
+        if type(first) is str and type(last) is str:
+            text += f" {first[:10]}〜{last[:10]}(UTC)"
+    return text
+
+
+def spread_short(metrics: dict) -> str | None:
+    """比較の行に添える短い形。画面の数に上限があるので、代用の本数だけを出す。"""
+    fallback = metrics.get("spread_fallback_bars")
+    return f"spread代用{fallback}本" if type(fallback) is int else None
+
+
 def metric_items(metrics: object) -> list[str]:
     """勝率・max DD・kill switch 回数・DD 作動回数のうち、読める項目だけを順に返す。
     鍵が無い (旧 payload)・型が違う項目は黙って省く。"""
@@ -43,15 +67,7 @@ def metric_items(metrics: object) -> list[str]:
     trips = metrics.get("dd_trips")
     if type(trips) is int and trips >= 0:
         items.append(f"{DD_TRIPS_LABEL} {trips}{DD_TRIPS_UNIT}")
-    fallback = metrics.get("spread_fallback_bars")
-    if type(fallback) is int:
-        items.append(f"spread 代用 {fallback}本 / 設定値 {metrics.get('spread_configured_bars', 0)}本"
-                     f" / 足の値 {metrics.get('spread_observed_bars', 0)}本")
-        items.append(f"連続 {metrics.get('spread_fallback_runs', 0)}区間")
-        first, last = metrics.get("spread_fallback_first_at"), metrics.get("spread_fallback_last_at")
-        if first is not None and last is not None:
-            items.append(f"代用 {first} 〜 {last}")
-        configured = metrics.get("spread_configured")
-        if _is_finite_number(configured):
-            items.append(f"spread 設定 {configured:g}")
+    coverage = spread_item(metrics)
+    if coverage is not None:
+        items.append(coverage)
     return items

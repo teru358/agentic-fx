@@ -718,6 +718,9 @@ class Mt5Client:
                     point = None
             except Exception:
                 point, digits = None, 0
+            if point is None:
+                # 空で取り込んだ足は後の同期で埋まらないので、気づけるようにする
+                logger.warning("symbol_info unavailable for %s: bars have no spread", symbol)
             bars: list[dict] = []
             for r in rates:
                 # rates fields: time, open, high, low, close, tick_volume, spread, real_volume

@@ -373,7 +373,12 @@ def _history_import(conn, settings, args: argparse.Namespace, *,
         missing = [datetime.fromisoformat(row[0]) for row in conn.execute(
             "SELECT bar_time FROM ohlcv_history WHERE source='mt5' AND symbol=? AND interval=? AND bar_time>=? AND bar_time<? AND spread IS NULL ORDER BY bar_time",
             (args.symbol, args.interval, args.from_.isoformat(), effective_end.isoformat()))]
-        print(f"spread 補完={series.spread_filled} 空のまま={len(missing)}")
+        # 衝突の記録がある足は補完されないので、ほかの空と分けて数える
+        conflicted = {row[0] for row in conn.execute(
+            "SELECT DISTINCT bar_time FROM history_conflicts WHERE source='mt5' AND symbol=? AND interval=? AND state IN ('open','kept')",
+            (args.symbol, args.interval))}
+        print(f"spread 補完={series.spread_filled} 空のまま={len(missing)}"
+              f" (うち衝突の記録あり={sum(t.isoformat() in conflicted for t in missing)})")
         width = timedelta(seconds={"1m": 60, "5m": 300, "15m": 900}[args.interval])
         if missing:
             start = previous = missing[0]

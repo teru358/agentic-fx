@@ -73,21 +73,18 @@ def _shown(value: object) -> str:
     return text if len(text) <= _CELL_LIMIT else text[:_CELL_LIMIT] + _CUT
 
 
+def _spread_short(metrics: dict) -> str | None:
+    fallback = metrics.get("spread_fallback_bars")
+    return f"spread代用{fallback}本" if type(fallback) is int else None
+
+
 def _cells(metrics: object) -> str:
     if type(metrics) is not dict:
         return "不明"
     cells = [f"{key}={_shown(metrics.get(key))}" for key in METRIC_KEYS]
-    fallback = metrics.get("spread_fallback_bars")
-    if type(fallback) is int:
-        cells.append(f"spread 代用 {fallback}本 / 設定値 {metrics.get('spread_configured_bars', 0)}本"
-                     f" / 足の値 {metrics.get('spread_observed_bars', 0)}本")
-        cells.append(f"連続 {metrics.get('spread_fallback_runs', 0)}区間")
-        first, last = metrics.get("spread_fallback_first_at"), metrics.get("spread_fallback_last_at")
-        if first is not None and last is not None:
-            cells.append(f"代用 {first} 〜 {last}")
-        configured = metrics.get("spread_configured")
-        if type(configured) in (int, float) and math.isfinite(configured):
-            cells.append(f"spread 設定 {configured:g}")
+    coverage = _spread_short(metrics)
+    if coverage is not None:
+        cells.append(coverage)
     return " ".join(cells)
 
 

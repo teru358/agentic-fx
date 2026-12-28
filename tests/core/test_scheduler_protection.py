@@ -172,12 +172,18 @@ def test_a_clock_that_went_back_still_judges_the_bars_it_can_tell_are_finished(w
 def test_a_failed_close_is_retried_from_the_same_bar(w):
     oid = w.held()
     w.add(T, 148.2, 147.5)
-    spec, w.executor.spec_fn = w.executor.spec_fn, None
+    real, attempts = w.executor.close_order, []
+
+    def broken(row, price, **kw):
+        attempts.append(price)
+        raise RuntimeError("close unavailable")
+    w.executor.close_order = broken
     w.sched.protection._offsets = lambda _bar: (0.0, 0.0)
     w.tick(T + 2 * M)
+    assert attempts == [147.5]                       # 足の判定を経て決済まで届いた
     assert w.row(oid)["status"] == "open" and w.mark(oid) is None
     assert w.executor.protection_behind is True
-    w.executor.spec_fn = spec
+    w.executor.close_order = real
     w.add(T + 2 * M, 148.5)
     w.tick(T + 3 * M)
     assert closed(w.row(oid)) == ("closed", "sl", 147.5)

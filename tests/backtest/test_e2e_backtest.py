@@ -43,7 +43,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agentic_fx.backtest.holdout import run_in_sample
-from agentic_fx.backtest.metrics import METRIC_KEYS
+from agentic_fx.backtest.metrics import AGENT_METRIC_KEYS_WITH_EVAL_BARS
 from agentic_fx.store import ohlcv
 from agentic_fx.store.backtest_runs import in_sample_view
 
@@ -156,8 +156,8 @@ def test_e2e_import_run_in_sample_in_sample_view(tmp_path, monkeypatch):
     assert {"period_start", "period_end"}.isdisjoint(row.keys())
     assert row["scope"] == "in_sample"
     assert row["issued_by"] == "harness"
-    # ④ metrics_json 展開キーが METRIC_KEYS と完全一致 (subset だと
-    #    白リスト濾過が無検証になる — METRIC_KEYS 自体が compute_metrics の
-    #    厳密な返却キー集合なので等価性で固定する)。
-    assert set(row["metrics"]) == METRIC_KEYS - {"kill_switch_latches"}
+    # ④ metrics_json 展開キーが読み出し面の許可 key と完全一致 (subset だと
+    #    白リスト濾過が無検証になる)。kill_switch_latches は compute_metrics が
+    #    返さない。
+    assert set(row["metrics"]) == AGENT_METRIC_KEYS_WITH_EVAL_BARS - {"kill_switch_latches"}
     assert row["metrics"]["trades"] == 3

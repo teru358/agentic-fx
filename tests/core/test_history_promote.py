@@ -9,8 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from agentic_fx.backtest import history_resolve
+from agentic_fx.backtest.dataset import HistoryDataset
+from agentic_fx.backtest.replay import BarFeed
 from agentic_fx.core import history_promote as hp
 from agentic_fx.core.writer_admission import WriterAdmission
+from agentic_fx.datafeed import sources
 from agentic_fx.store import alert_state, history_conflicts, history_lease, ohlcv
 from agentic_fx.store.db import connect, init_db
 
@@ -816,3 +819,37 @@ def test_promote_spread_is_minimum_only_if_every_minute_has_one(rig):
     rig.conn.commit()
     assert rig.tick().run_once()
     assert [row[-1] for row in rig.history()] == [0.002, None, 0.004]
+
+
+def test_a_spread_from_the_bridge_answer_reaches_the_replay_feed(rig, monkeypatch):
+    """bridge の JSON → 足 → cache → 履歴への写し → 再生の足。"""
+    spreads = [0.006, 0.004, 0.005, None, 0.009]
+    rows = {"1m": [], "5m": []}
+    for block in range(2):
+        for i in range(5):
+            t = T0 + timedelta(minutes=5 * block + i)
+            o, h, low, c, v = rig.minute(t)
+            spread = spreads[i] if block == 0 else 0.007 - i * 0.001
+            rows["1m"].append(dict(time=t.isoformat(), open=o, high=h, low=low, close=c,
+                                   volume=v, spread=spread))
+        part = rows["1m"][-5:]
+        rows["5m"].append(dict(
+            time=part[0]["time"], open=part[0]["open"], high=max(r["high"] for r in part),
+            low=min(r["low"] for r in part), close=part[-1]["close"],
+            volume=sum(r["volume"] for r in part), spread=None))
+
+    def answer(url, *, params, **kw):
+        body = {"symbol": PAIR, "interval": params["interval"], "bars": rows[params["interval"]]}
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None,
+                               json=lambda: json.loads(json.dumps(body)))
+
+    monkeypatch.setattr(sources.bridge_observe, "bridge_get", answer)
+    for interval in ("1m", "5m"):
+        bars = sources.mt5_bars_range("http://bridge", PAIR, interval, T0,
+                                      T0 + timedelta(minutes=10))
+        ohlcv.upsert_cache_bars(rig.conn, bars, source=LIVE)
+    assert rig.tick(reconcile="5m", base="5m").run_once() is True
+
+    feed = BarFeed(rig.conn, PAIR, dataset=HistoryDataset(HIST, "5m"), start=T0,
+                   end=T0 + timedelta(minutes=5))
+    assert [feed.bar_at(T0 + timedelta(minutes=5 * i)).spread for i in range(2)] == [None, 0.003]

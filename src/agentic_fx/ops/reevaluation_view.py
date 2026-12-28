@@ -204,8 +204,9 @@ def _cells(metrics: dict | None) -> str:
         return "不明"
     cells = [f"{key}={approval_facts.num_text(_rounded(metrics.get(key)))}"
              for key in METRIC_KEYS]
-    cells += metric_words.metric_items(
-        {key: value for key, value in metrics.items() if key.startswith("spread_")})
+    coverage = metric_words.spread_short(metrics)
+    if coverage is not None:
+        cells.append(coverage)
     return " ".join(cells)
 
 

@@ -7,6 +7,7 @@ from agentic_fx.core import paper_fills, sizing
 from agentic_fx.core.contracts import Bar
 from agentic_fx.core.order_protection import close_at_open, plan_open, plan_late, plan_pending
 from agentic_fx.datafeed.price_provider import _SPECS
+from agentic_fx.store import signal_shadow
 from tests.backtest.factories import SETTINGS
 
 T = datetime(2026, 7, 22, 12, tzinfo=timezone.utc)
@@ -89,3 +90,19 @@ def test_plan_deadline_uses_first_bar_exit_side(source, shift):
     got = plan_open(order, [bar()], width=M, offsets_fn=lambda b: paper_fills.price_offsets(source, .04), deadline=T)
     assert got.action.price == 100 + shift
     assert got.action.reason == 'day_rollover'
+
+
+@pytest.mark.parametrize("stored_at", [timedelta(seconds=30), timedelta(minutes=-1)],
+                         ids=["off_grid", "before_the_observation"])
+def test_a_stored_entry_without_its_minute_is_settled_as_insufficient(stored_at):
+    t0 = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
+    day_end = datetime(2026, 7, 22, 21, 0, tzinfo=timezone.utc)
+    rows = [Bar("USDJPY", "1m", t0 + timedelta(minutes=i), 148, 148.1, 147.9, 148, 1)
+            for i in range((day_end - t0) // timedelta(minutes=1))]
+    result = paper_fills.resolve_shadow(
+        rows, direction="long", kind="market", requested_price=None, stop_loss=147.0,
+        take_profit=149.0, spread=0.01, t0=t0, pip_size=0.01,
+        stored_entry=(148.0, t0 + stored_at))
+    assert result.result_code == signal_shadow.RESULT_DATA_INSUFFICIENT
+    assert result.state == signal_shadow.STATE_RESOLVED
+    assert (result.entry_price, result.entry_at) == (148.0, t0 + stored_at)

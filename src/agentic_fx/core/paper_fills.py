@@ -246,7 +246,9 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
         marker_times = {times(row) for row in ordered if _is_marker(row)}
         entry_row = next((row for row in ordered if times(row) == stored_at), None)
         if entry_row is None:
-            raise ValueError("stored entry minute is not in the normalized range")
+            # 何度やり直しても同じ結果になるので、ここで確定する
+            return _insufficient(direction, pip_size, deadline,
+                                 entry_price=entry_price, entry_at=stored_at)
     elif kind == "market":
         deadline = day_close_deadline(t0)
         ordered = sorted(_range_rows(rows, t0, deadline), key=times)

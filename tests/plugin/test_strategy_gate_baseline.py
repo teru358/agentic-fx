@@ -249,7 +249,10 @@ def test_comparison_payload_schema(monkeypatch):
         assert set(entry["candidate"]) == {
             "trades", "pf", "win_rate", "avg_r", "max_drawdown",
             "total_pnl", "kill_switch_latches", "dd_trips", "replay_rules", "evaluable",
-            "fallback_spread_used"}
+            "fallback_spread_used",
+            # 代用の時刻は比較の材料に無いので並ばない
+            "spread_fallback_bars", "spread_configured_bars", "spread_observed_bars",
+            "spread_fallback_runs", "spread_configured"}
         assert set(entry["deployed"]) == set(entry["candidate"])
     import json
     json.dumps(c)

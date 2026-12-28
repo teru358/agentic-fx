@@ -455,5 +455,4 @@ def test_reevaluation_keeps_and_displays_spread_coverage():
     assert picked['spread_fallback_bars'] == 2
     line = reevaluation_view.row_text({'pair': 'USDJPY', 'scope': 'in_sample',
                                       'previous': {}, 'current': picked})
-    assert '代用 2本' in line and '足の値 3本' in line
-    assert '2026-01-01T00:00:00+00:00' in line
+    assert 'spread代用2本' in line
