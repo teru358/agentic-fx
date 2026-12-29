@@ -62,3 +62,9 @@ def test_unreadable_past_verdict_is_said_and_does_not_block(lines):
     detail = _detail(past_verdict_lines=lines)
     assert "読めません" in render_approval(RECORD, detail)
     assert approval_blocks(7, detail) == (False, False)
+
+
+def test_a_stop_record_too_long_to_show_removes_approval():
+    line = "  同じ版: " + "あ" * 200 + "、停止の候補になった週: 1"
+    detail = _detail(past_verdict_lines=[PAST[0], line])
+    assert approval_blocks(7, detail)[0] is True

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agentic_fx import weekly_review
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.plugin import deploy_rollback, loader, read_model_inputs
 from agentic_fx.plugin import signal_producer as sp
 from agentic_fx.plugin.loader import PluginMeta
@@ -175,3 +176,41 @@ def test_rows_filtered_by_name_give_the_same_target_as_all_rows(world):
 
     for name in ("sma", "sm", "other"):
         assert target(name, only=name) == target(name)
+
+
+def test_real_approval_and_rollback_during_the_computation_save_nothing(world, monkeypatch):
+    from agentic_fx.plugin import switch
+
+    def passing(plugin_dir, *, settings):
+        from agentic_fx.plugin.gate_pytest import GateResult
+        return GateResult(passed=True, returncode=0, stdout_tail="", duration_sec=0.1)
+
+    monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", passing)
+    staged = world.root / "_staging" / "9" / "sma"
+    staged.mkdir(parents=True)
+    for name in ("plugin.py", "config.yaml", "test_plugin.py"):
+        (staged / name).write_bytes((world.b / name).read_bytes())
+    (staged / "plugin.py").write_text(
+        (world.b / "plugin.py").read_text().replace("# b", "# c"))
+    digest = loader.artifact_hash_bytes(*(
+        (staged / name).read_bytes()
+        for name in ("plugin.py", "config.yaml", "test_plugin.py")))
+    payload = {"name": "sma", "kind": "strategy", "candidate_origin": "staging",
+               "candidate_path": "plugins/_staging/9/sma",
+               "content_hash": loader.content_hash(staged), "artifact_hash": digest,
+               "history_guard": ready_evidence(), "replay_rules": REPLAY_RULES,
+               "history_epoch": switch.history_epoch(world.conn)}
+    third = approvals_store.create(world.conn, "plugin", payload, at(30))
+    before = world.generation()
+
+    def approve_then_roll_back():
+        outcome = switch.approve_candidate(
+            world.conn, third, decided_by="human", now=TICK,
+            plugins_root=world.root, settings=SETTINGS)
+        assert outcome.outcome == "deployed", outcome
+        world.rollback(world.b, TICK)
+
+    assert world.evaluate(TICK, Sandbox(_open_result(), on_call=approve_then_roll_back)) == 0
+    assert world.count() == 0
+    assert world.generation()[0] != before[0]
+    assert world.status().reason == "deployment_changed"

@@ -931,3 +931,25 @@ def test_positions_stay_listed_when_the_deployed_versions_cannot_be_read(
     monkeypatch.setattr(position_version_view, "scan_live", broken)
     _order(ops_env, "open", intent_id=_intent(ops_env, "alpha", trigger="signal:alpha"))
     assert _only_position(ops_env)["version_notes"] == ["alpha: 版不明"]
+
+
+def test_a_limit_of_the_old_version_stays_marked_after_the_new_one_is_live(ops_env):
+    """旧版の signal から出た指値は、版を替えた後の一覧で「前の版」になる。"""
+    from agentic_fx.plugin import loader
+
+    from ._change_fixtures import make_live, make_version
+
+    root = ops_env.plugins_root
+    old = make_version(root, "alpha")
+    new = make_version(root, "alpha", plugin_py="def compute(df, params):\n    return {'v': 2.0}\n")
+    old_content = loader.content_hash(root / ".versions" / "alpha" / old)
+    make_live(root, "alpha", old)
+    intent_id = _intent(ops_env, "alpha", trigger="signal:alpha")
+    ops_env.conn.execute("UPDATE signals SET content_hash=?", (old_content,))
+    ops_env.conn.commit()
+    _order(ops_env, "pending_fill", intent_id=intent_id)
+    assert "version_notes" not in _only_position(ops_env)
+    make_live(root, "alpha", new)
+    assert _only_position(ops_env)["version_notes"] == ["alpha: 前の版"]
+    (root / "alpha").unlink()
+    assert _only_position(ops_env)["version_notes"] == ["alpha: 停止した戦略"]

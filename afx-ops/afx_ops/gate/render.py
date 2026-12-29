@@ -427,6 +427,17 @@ def _excess_incomplete(data: dict) -> bool:
             or any(_too_long(line, EXCESS_CHARS) for line in lines))
 
 
+def _past_stop(data: dict) -> str | None:
+    """同じ版が停止の候補になった記録の行 (切る前の文)。無ければ None。"""
+    lines = warnings_text.past_verdict_lines(data)
+    return lines[1] if len(lines) > 1 and "停止の候補になった週" in lines[1] else None
+
+
+def _past_incomplete(data: dict) -> bool:
+    line = _past_stop(data)
+    return line is not None and _too_long(line, EXCESS_CHARS)
+
+
 def _reevaluation_incomplete(data: dict) -> bool:
     described = reevaluation_text.describe(data, lambda value: value)
     view = data.get("reevaluation")
@@ -452,6 +463,7 @@ def _incomplete(data: dict, change: dict) -> bool:
                 else _performance_incomplete(change))
             or _warnings_incomplete(data)
             or _excess_incomplete(data)
+            or _past_incomplete(data)
             or bool(data.get("gate_unreadable")) or bool(data.get("quality_matches_omitted"))
             or (type(base) is dict and base.get("state") == base_text.STATE_UNREADABLE))
 
@@ -499,8 +511,7 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     if past:
         # 同じ版が停止の候補になった記録は残し、載らなければ承認を外す。ほかは参考の記録なので
         # 長いときに先に落とし、承認は外さない
-        stopped = len(past) > 1 and "停止の候補になった週" in past[1]
-        parts.append(("\n".join(past[:2]), 1 if stopped else 4))
+        parts.append(("\n".join(past[:2]), 1 if _past_stop(data) else 4))
         if past[2:]:
             parts.append(("\n".join(past[2:]), 4))
     if reason is not None:

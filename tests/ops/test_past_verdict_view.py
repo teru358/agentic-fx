@@ -87,3 +87,15 @@ def test_improvement_side_does_not_read_past_verdicts():
             text = path.read_text()
             for word in ("past_verdict", "strategy_review_weekly"):
                 assert word not in text, f"{path}: {word}"
+
+
+def test_past_verdicts_do_not_reach_the_improvement_material(conn):
+    """同じ DB に判定があっても、改善の context の材料に判定の語も版も出ない。"""
+    import json
+
+    from agentic_fx.loops.improve_context import _improvement_history
+
+    _week(conn, 0, (SAME, "stop_candidate"))
+    text = json.dumps(_improvement_history(conn), ensure_ascii=False, default=str)
+    for word in ("停止候補", "停止の候補", "stop_candidate", "過去の週次", SAME[:12]):
+        assert word not in text
