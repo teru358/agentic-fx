@@ -895,7 +895,11 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     CHECK(variant IN ('candidate','baseline','no_strategy')),
   ref_plugin_ref TEXT, ref_content_hash TEXT,
   mission_outcome TEXT,
-  snapshot_id INTEGER, inputs_json TEXT
+  snapshot_id INTEGER, inputs_json TEXT,
+  proposals_state TEXT, proposals_count INTEGER
+);
+CREATE TABLE IF NOT EXISTS strategy_proposals (
+  run_id INTEGER PRIMARY KEY, proposals BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS analysis_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1101,6 +1105,7 @@ CREATE TABLE IF NOT EXISTS review_weeks (
   abort_reason TEXT,
   snapshot_id INTEGER,
   inputs_json TEXT,
+  overlap_json TEXT,
   CHECK((status='completed' AND evaluation IN ('normal','degraded')
          AND evaluated_at IS NOT NULL AND abort_reason IS NULL
          AND inventory_state IN ('normal','indeterminate'))
@@ -1281,6 +1286,7 @@ TABLE_NAMES = frozenset({
     "improve_directives", "improve_directive_runs",
     "supervise_requests", "supervise_tasks",
     "history_chunks", "history_snapshots", "history_snapshot_chunks",
+    "strategy_proposals",
 })
 
 
@@ -2891,6 +2897,9 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     for table in ("backtest_runs", "review_weeks"):
         _ensure_column(conn, table, "snapshot_id", "snapshot_id INTEGER")
         _ensure_column(conn, table, "inputs_json", "inputs_json TEXT")
+    _ensure_column(conn, "backtest_runs", "proposals_state", "proposals_state TEXT")
+    _ensure_column(conn, "backtest_runs", "proposals_count", "proposals_count INTEGER")
+    _ensure_column(conn, "review_weeks", "overlap_json", "overlap_json TEXT")
     # 旧形式の candidate_archives は、承認の決定が台帳の列を更新する前
     # (`_migrate_legacy_plugin_approval_payloads` が `apply_decision` を呼ぶ)
     # に新形式へ移す。

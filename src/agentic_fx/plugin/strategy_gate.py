@@ -110,6 +110,8 @@ class StrategyGateVerdict:  # 新規命名 (元 _StrategyGateVerdict — 独立
     # 上乗せの計算結果 (人向け)。
     excess: dict | None = None
     excess_reason: str = ""
+    # in-sample の再生が出した提案 (通貨, 建てる足の時刻の秒, +1|-1)。None は記録なし。
+    proposals: "tuple | None" = None
 
 
 # 宣言した向きに要る in-sample の提案の件数。
@@ -827,6 +829,10 @@ def _evaluate_adoption_gate(
     directions = check_directions(
         proposals, declared_directions(meta),
         require_declared=require_directions)
+    # holdout の提案を足す前に、in-sample の分だけを控える
+    in_sample_proposals = tuple(
+        (p["pair"], int(p["decided_at"].timestamp()), 1 if p["direction"] == "long" else -1)
+        for p in proposals)
     if excess_mode == "enforce" and directions["findings"]:
         first = directions["findings"][0]
         return StrategyGateVerdict(
@@ -936,7 +942,7 @@ def _evaluate_adoption_gate(
             baseline_failure_code=failure_code,
             baseline_rows=tuple(replay_rows), history_guard=history_guard,
             eval_now=eval_now, directions=directions, excess=excess_result,
-            excess_reason=excess_reason)
+            excess_reason=excess_reason, proposals=in_sample_proposals)
 
     for row in in_sample_rows:
         no_strategy_row = dict(row)
@@ -959,7 +965,7 @@ def _evaluate_adoption_gate(
         floor_reason=floor_reason, floor_detail=floor_detail,
         holdout_metrics=holdout_per_pair, cpu_samples=tuple(cpu_samples),
         history_guard=history_guard, eval_now=eval_now, directions=directions,
-        excess=excess_result, excess_reason=excess_reason)
+        excess=excess_result, excess_reason=excess_reason, proposals=in_sample_proposals)
 
 
 def _check_history(history_conn, *, dataset, pairs, now: datetime, settings, fn,

@@ -187,6 +187,17 @@ def save_human_run(conn: sqlite3.Connection, *, plugin_ref: str,
         snapshot_id=snapshot_id, inputs_json=inputs_json)
 
 
+def run_ids_of(rows, written) -> dict:
+    """書いた gate の行 (と同じ順の id) から、承認の payload に載せる評価の番号を作る。
+    候補の行だけを、段 (`in_sample` / `holdout`) と通貨で引けるようにする。"""
+    run_ids: dict = {"in_sample": {}, "holdout": {}}
+    for row, run_id in zip(rows, written):
+        scope = "holdout" if row["scope"] == "holdout_gate" else "in_sample"
+        if row.get("variant", "candidate") == "candidate":
+            run_ids[scope][row["pair"]] = run_id
+    return run_ids
+
+
 def in_sample_view(conn: sqlite3.Connection, *,
                     pair: str | None = None) -> list[dict]:
     """改善ループが読む唯一の成績面。period_start/period_end は含めない。"""

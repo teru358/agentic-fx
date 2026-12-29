@@ -37,7 +37,7 @@ from agentic_fx.activity import Category
 from agentic_fx.backtest.dataset import (
     HISTORY_SOURCE_UNCONFIGURED_REASON, reference_history_missing_error,
 )
-from agentic_fx.store import backtest_runs
+from agentic_fx.store import backtest_runs, strategy_proposals
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES, agent_metrics
 from agentic_fx.backtest.runner import UnsupportedPairError
@@ -3554,17 +3554,18 @@ class ImproveLoop:
 
     def _persist_gate_rows(self, conn, *, gate_rows, now,
                            mission_id: int | None = None,
-                           mission_outcome: str) -> None:
+                           mission_outcome: str) -> list[int]:
         """10.10 Step 3: 親ゲート行を永続化。`mission_outcome` は必須 —
         NULL のまま保存すると `latest_in_sample_metrics` の live 絞り
         (`IS NULL OR 'approval'`) を通り、gate 不合格候補の成績が live 表示
-        に出る (/code-review 2 周目 CR1、2026-09-11)。"""
+        に出る (/code-review 2 周目 CR1、2026-09-11)。書いた行の id を行と同じ順で返す。"""
         from agentic_fx.store import backtest_runs as backtest_runs_store
 
-        for row in gate_rows:
+        return [
             backtest_runs_store.save_harness_run(
                 conn, commit=False, mission_id=mission_id,
                 mission_outcome=mission_outcome, **row)
+            for row in gate_rows]
 
     def _compensate_tx2_failure(self, conn, *, ctx, mission_id, run_id,
                                 backlog_id, slot_key, now,
@@ -3841,6 +3842,7 @@ class ImproveLoop:
                           tool_calls: int | None = None,
                           final_candidate: "_FinalCandidate | None" = None,
                           file_quality: bool = True,
+                          proposals: "tuple | None" = None,
                           ) -> _QualityVerdict | None:
         """10.10 Step 3: Tx-2 本体 (台帳→gate→approval→finish)。
 
@@ -3855,6 +3857,7 @@ class ImproveLoop:
         from agentic_fx.store import approvals as approvals_store
         from agentic_fx.store import missions as missions_store
 
+        packed_proposals = strategy_proposals.pack(proposals)
         # persist_ctx は `BEGIN IMMEDIATE` の**前**に束縛する — 中で BEGIN が
         # 例外 (ロック競合) を出すと外側 except の `_compensate_tx2_failure(
         # ctx=persist_ctx)` が UnboundLocalError になり補償が静かに飛ぶ
@@ -3964,10 +3967,14 @@ class ImproveLoop:
                     mission_outcome="approval")
                 if analysis_run_ids is None:
                     raise RuntimeError("approval ledger persistence failed")
-                self._persist_gate_rows(
+                written = self._persist_gate_rows(
                     conn, gate_rows=gate_rows, now=now, mission_id=mission_id,
                     mission_outcome="approval")
                 approval_payload = dict(approval_payload)
+                if gate_rows:
+                    run_ids = backtest_runs.run_ids_of(gate_rows, written)
+                    approval_payload["run_ids"] = run_ids
+                    strategy_proposals.save(conn, run_ids["in_sample"], packed_proposals)
                 approval_payload["analysis_run_ids"] = analysis_run_ids
                 # 比較で見つかった類似・比較不能は、承認依頼を作る前に完成した
                 # payload へ書く (作成後は書き換えない)。
@@ -4576,6 +4583,7 @@ class ImproveLoop:
                         gate_metrics["holdout"] = holdout_by_pair
                     gate_metrics["meta"] = candidate_meta
                     gate_metrics["excess"] = strategy_verdict.excess
+                    gate_metrics["proposals"] = strategy_verdict.proposals
                     gate_metrics["directions"] = strategy_verdict.directions
                     gate_metrics["gate_rows"] = candidate_rows
 
@@ -4624,7 +4632,8 @@ class ImproveLoop:
                     approval_payload=approval_payload, now=now,
                     ledger_entries=tuple(ctx.ledger.entries()),
                     gate_rows=tuple(gate_rows), ctx=ctx,
-                    tool_calls=tool_calls, final_candidate=final_candidate)
+                    tool_calls=tool_calls, final_candidate=final_candidate,
+                    proposals=gate_metrics.get("proposals"))
                 if demotion is not None:
                     # `_finalize_success` が質検査で拒否を決め、内側 tx を
                     # rollback 済み (何も永続化していない) — observation 経路へ

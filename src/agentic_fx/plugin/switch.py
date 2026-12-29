@@ -46,6 +46,7 @@ from agentic_fx.plugin import indicator_pipeline
 from agentic_fx.plugin import excess_payload
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import plugin_switch_journal as journal_store  # Task 8 produces
+from agentic_fx.store import strategy_proposals
 
 _log = logging.getLogger(__name__)
 
@@ -1303,6 +1304,18 @@ def _write_gate_rows(conn: sqlite3.Connection, rows, *,
         for row in rows]
 
 
+def _create_with_evaluation(conn: sqlite3.Connection, payload: dict, outcome, packed, *,
+                            now: datetime) -> int:
+    """gate の行・提案・承認の依頼を、呼び出し元の 1 つの tx に書く。評価の番号は依頼を
+    作る前に決まるので、payload に載せて作る (作成後は変えない)。"""
+    written = _write_gate_rows(conn, outcome.gate_rows, mission_outcome="approval")
+    if written:
+        run_ids = backtest_runs_store.run_ids_of(outcome.gate_rows, written)
+        payload = {**payload, "run_ids": run_ids}
+        strategy_proposals.save(conn, run_ids["in_sample"], packed)
+    return approvals_store.create(conn, kind="plugin", payload=payload, now=now, commit=False)
+
+
 def _persist_human_gate_rows(conn: sqlite3.Connection, rows: list[dict], *,
                              mission_outcome: str, now: datetime) -> None:
     """[profitability-floor] T1 Step 1-6 (2026-09-13、設計書 §3 T1-f):
@@ -1743,18 +1756,17 @@ def submit_candidate(
                 excess=outcome.excess, directions=outcome.directions,
                 rows=outcome.gate_rows),
         }
+        packed = strategy_proposals.pack(outcome.proposals)
         conn.execute("BEGIN IMMEDIATE")
         try:
             if meta.kind == "strategy":
                 require_unrepaired(conn, payload["history_epoch"])
-            approval_id = approvals_store.create(
-                conn, kind="plugin", payload=payload, now=now, commit=False)
             # [profitability-floor] T1 Step 1-6 (設計書 §3 T1-f):
             # `outcome.gate_rows` (record_fn sink に積まれた行、Step 1-4 で
             # 即時 commit が無効化された) を承認と同じ tx で保存する —
             # ここに保存しないと strategy 候補の in_sample/holdout 実測が
             # backtest_runs に一切残らなくなる (auto-commit の代替)。
-            _write_gate_rows(conn, outcome.gate_rows, mission_outcome="approval")
+            approval_id = _create_with_evaluation(conn, payload, outcome, packed, now=now)
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -3203,6 +3215,8 @@ def bless_candidate(
                     Category.APPROVAL, "bless_floor_warning",
                     f"name={name} unprofitable")
 
+        packed = strategy_proposals.pack(outcome.proposals)
+
         def _write() -> int:
             # 決定の時刻は書き込む時点にする (評価・lock・確認を待った分を足す)
             written_at = now + timedelta(seconds=time.monotonic() - entered)
@@ -3219,9 +3233,8 @@ def bless_candidate(
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     _verify_unchanged()
-                    approval_id = approvals_store.create(
-                        conn, kind="plugin", payload=payload, now=written_at, commit=False)
-                    _write_gate_rows(conn, outcome.gate_rows, mission_outcome="approval")
+                    approval_id = _create_with_evaluation(
+                        conn, payload, outcome, packed, now=written_at)
                     conn.commit()
                 except BaseException:
                     conn.rollback()
@@ -3248,9 +3261,8 @@ def bless_candidate(
             conn.execute("BEGIN IMMEDIATE")
             try:
                 _verify_unchanged()
-                approval_id = approvals_store.create(
-                    conn, kind="plugin", payload=payload, now=written_at, commit=False)
-                _write_gate_rows(conn, outcome.gate_rows, mission_outcome="approval")
+                approval_id = _create_with_evaluation(
+                    conn, payload, outcome, packed, now=written_at)
                 op_id = begin_switch_journal(
                     conn, kind="bless", approval_id=approval_id, name=name,
                     old_kind=old_kind, old_target=old_target, new_target=new_target,
@@ -3550,13 +3562,8 @@ def _reevaluation_previous(conn, previous_row: dict, *, pairs: list[str],
 
 def _write_reevaluation_rows(conn, rows) -> dict:
     """gate の行を書き、scope と pair ごとの id を返す (tx は呼び出し元)。"""
-    run_ids: dict = {"in_sample": {}, "holdout": {}}
     written = _write_gate_rows(conn, rows, mission_outcome=REEVALUATION_MISSION_OUTCOME)
-    for row, run_id in zip(rows, written):
-        scope = "holdout" if row["scope"] == "holdout_gate" else "in_sample"
-        if row.get("variant", "candidate") == "candidate":
-            run_ids[scope][row["pair"]] = run_id
-    return run_ids
+    return backtest_runs_store.run_ids_of(rows, written)
 
 
 def _evaluate_deployed(conn, snapshot: _Snapshot, *, settings, now, rows: list):
@@ -3665,6 +3672,7 @@ def _store_reevaluation(conn, snapshot: _Snapshot, verdict, rows: list, *, setti
     dataset = settings.backtest.dataset()
     pairs = list(meta.pairs)
     g = settings.improve.gate
+    packed = strategy_proposals.pack(getattr(verdict, "proposals", None))
     with _immediate_tx(conn):
         if (history_epoch(conn) != snapshot.history_epoch
                 or verdict.history_epoch not in (None, snapshot.history_epoch)):
@@ -3689,6 +3697,7 @@ def _store_reevaluation(conn, snapshot: _Snapshot, verdict, rows: list, *, setti
             conn, previous_row, pairs=pairs, eval_source=dataset.source,
             base_interval=dataset.base_interval)
         run_ids = _write_reevaluation_rows(conn, rows)
+        strategy_proposals.save(conn, run_ids["in_sample"], packed)
         payload = {
             "name": name, "kind": "strategy",
             "content_hash": meta.content_hash, "artifact_hash": meta.artifact_hash,
