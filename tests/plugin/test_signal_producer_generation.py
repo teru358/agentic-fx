@@ -278,11 +278,12 @@ def test_marker_unreadable_only_at_save_does_not_stop_signals(world, monkeypatch
 
 def test_the_marker_is_read_through_indexes(world):
     plan = [row["detail"] for row in world.conn.execute(
-        "EXPLAIN QUERY PLAN " + sp._OPERATION_MARKER_SQL, ("sma", "sma"))]
+        "EXPLAIN QUERY PLAN " + sp._OPERATION_MARKER_SQL, ("sma", "sma", "sma"))]
     reads = [line for line in plan if "plugin_" in line]
-    assert len(reads) == 2, plan
+    assert len(reads) == 3, plan
     assert "USING INDEX ix_plugin_switch_journal_name (name=?)" in reads[0]
-    assert "USING INDEX ix_plugin_deploy_ops_name (name=?)" in reads[1]
+    for line in reads[1:]:
+        assert "INDEX ix_plugin_deploy_ops_name (name=?)" in line
 
 
 def test_marker_indexes_are_added_to_an_old_database(world):
@@ -301,3 +302,23 @@ def test_marker_indexes_are_added_to_an_old_database(world):
     init_db(world.conn)
     init_db(world.conn)
     assert present() == set(names)
+
+
+def test_an_older_operation_finishing_later_changes_the_marker(world):
+    """検査に失敗して残った古い op は、後の番号の op の後でも完了しうる。"""
+    old = world.intent("sma", phase="needs_retry", fail_reason="verify_failed",
+                       from_ver=world.b, to_ver=world.a)
+    world.rollback(world.a, TICK)
+    before = sp._operation_marker(world.conn, "sma")
+    world.conn.execute("UPDATE plugin_deploy_ops SET phase='done', fail_reason=NULL "
+                       "WHERE op_id=?", (old,))
+    world.conn.commit()
+    assert sp._operation_marker(world.conn, "sma") != before
+
+
+def test_a_failing_clock_does_not_stop_signals(world):
+    def broken():
+        raise RuntimeError("clock")
+
+    world.producer = sp.SignalProducer(clock=broken)
+    assert world.evaluate(TICK, Sandbox(_open_result())) == 1

@@ -89,18 +89,20 @@ _log = logging.getLogger("agentic_fx.plugin.signal_producer")
 _UNKNOWN_GENERATION = object()
 
 
-# 配備を変えた最後の操作の番号 (切替の決定、完了した配備操作)。name lock の中でも引くので、
+# 配備を変えた操作の識別子 (切替の決定の最後の番号、完了した配備操作の最後の番号と件数。
+# 古い番号の配備操作が後から完了することがある)。name lock の中でも引くので、
 # どちらも name の索引だけで辿れる形にする。
 _OPERATION_MARKER_SQL = (
     "SELECT (SELECT MAX(op_id) FROM plugin_switch_journal "
     "WHERE name=? AND phase='decided' AND switch_required=1), "
-    "(SELECT MAX(op_id) FROM plugin_deploy_ops WHERE name=? AND phase='done')")
+    "(SELECT MAX(op_id) FROM plugin_deploy_ops WHERE name=? AND phase='done'), "
+    "(SELECT COUNT(*) FROM plugin_deploy_ops WHERE name=? AND phase='done')")
 
 
 def _operation_marker(conn, name):
     """配備の操作の識別子。読めなければ ``_UNKNOWN_GENERATION``。"""
     try:
-        return tuple(conn.execute(_OPERATION_MARKER_SQL, (name, name)).fetchone())
+        return tuple(conn.execute(_OPERATION_MARKER_SQL, (name, name, name)).fetchone())
     except Exception:  # noqa: BLE001 — 読取の失敗で signal を止めない
         _log.debug("plugin %s: deployment marker unavailable", name, exc_info=True)
         return _UNKNOWN_GENERATION
@@ -516,7 +518,13 @@ class SignalProducer:
         # 足がそろって計算に入る直前に読む (足を待つ間は読まない)
         generation = _UNKNOWN_GENERATION
         if plugins_root is not None and meta.kind == "strategy":
-            generation = self._generation_at_start(conn, meta, plugins_root, now)
+            try:
+                generation = self._generation_at_start(conn, meta, plugins_root, now)
+            except _GenerationChanged:
+                raise
+            except Exception:  # noqa: BLE001 — 世代を決められないときは版の照合だけ
+                _log.debug("plugin %s: deployment generation unavailable", meta.name,
+                           exc_info=True)
 
         bar_ts = bucket_start.isoformat()
         native_interval = "1h" if meta.timeframe in ("4h", "1d") else meta.timeframe
