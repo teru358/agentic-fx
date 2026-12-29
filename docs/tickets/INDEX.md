@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 60 件。完了分は closed/。
+未完了: 61 件。完了分は closed/。
 
 ## 実装中 (3)
 
@@ -35,7 +35,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (54)
+## 設計待ち (55)
 
 ### 不具合 (20)
 
@@ -62,7 +62,7 @@
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (19)
+### 機能 (20)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -71,6 +71,7 @@
 | [trade-decision-structured-reasons](open/trade-decision-structured-reasons.md) | 中 | 2026-12-26 | 取引判断の記録に否定条件・失敗の見込み・見送りの種類を足す |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 中 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [strategy-overlap-and-buy-hold-comparison](open/strategy-overlap-and-buy-hold-comparison.md) | 中 | 2026-12-28 | 戦略の重なりと買い続けた場合との比較を承認と週次に出す |
+| [day-close-earlier-and-entry-cutoff](open/day-close-earlier-and-entry-cutoff.md) | 中 | 2026-12-29 | 日次の精算を NY 15:45 に早め、14:45〜17:00 の新規を止める |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
 | [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 凍結: 判断足と無関係な足を根拠にした OPEN を gate が弾かない |
 | [trade-cron-hybrid-mode](open/trade-cron-hybrid-mode.md) | 低 | 2026-09-28 | 凍結: 取引判断の起動を建玉の有無で切り替える |
