@@ -102,3 +102,7 @@ def test_runs_that_put_a_candidate_or_report_forward_are_not_idle(
         loop_full, conn, tmp_path, artifact):
     outcome = _repeat(loop_full, conn, tmp_path, artifact)
     assert (outcome.stop_reason, outcome.runs) == ("deadline", 9)
+    if artifact is _PLUGIN:
+        # 止まらない理由が提出の扱いであること (どの回も gate に落ちている)
+        codes = conn.execute("SELECT result_code FROM improve_run_notices").fetchall()
+        assert [row[0] for row in codes] == ["gate_failed"] * 9
