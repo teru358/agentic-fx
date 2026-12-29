@@ -62,7 +62,7 @@ from agentic_fx.plugin.resolve import (
 )
 from agentic_fx.service import ensure_initialized
 from agentic_fx.store import backtest_runs, history_import, ohlcv, signal_rescore
-from agentic_fx.ops import approval_warnings
+from agentic_fx.ops import approval_warnings, excess_view
 from agentic_fx.store.db import connect, connect_existing_rw, connect_observer_readonly, init_db
 from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
 from agentic_fx.tools import plugin_loader as tools_plugin_loader
@@ -968,6 +968,8 @@ def _plugin_submit(conn, settings, args: argparse.Namespace, root: Path) -> int:
             print(f"エラー: {e}", file=sys.stderr)
             return 1
         print(f"承認申請 id={approval_id} (pending)")
+        for text in excess_view.approval_lines(conn, approval_id):
+            print(text, file=sys.stderr)
         return 0
 
     # --from _human 以外は共有 gate (固定 holdout を含む) を通らない旧経路になる。
@@ -1036,11 +1038,16 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
             exact=True, timeout=_BLESS_CONFIRM_TIMEOUT_SEC)
         return answer == args.name
 
+    def _show_excess(lines: list) -> None:
+        for text in lines:
+            terminal.show(text + "\n")
+
     try:
         approval_id = plugin_switch.bless_candidate(
             conn, name=args.name, human_dir=human_dir, settings=settings,
             now=datetime.now(timezone.utc), decided_by="human_cli",
-            on_floor_warning=_warn, activity=activity, confirm=_confirm)
+            on_floor_warning=_warn, activity=activity, confirm=_confirm,
+            on_excess_lines=_show_excess)
     except GateEnvironmentError as e:
         print(_GATE_NOT_EVALUATED.format(e), file=sys.stderr)
         return 1
@@ -1080,6 +1087,8 @@ def _plugin_bless(conn, settings, args: argparse.Namespace, root: Path) -> int:
             f"警告: この候補は収益性フロア ({condition}) "
             "を満たしません。人間裁定で承認申請を作成しました。詳細は "
             "`afx ctl approval show <id>`", file=sys.stderr)
+    for text in excess_view.approval_lines(conn, approval_id):
+        print(text, file=sys.stderr)
     print(f"approval id={approval_id}")
     return 0
 

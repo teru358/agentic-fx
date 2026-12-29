@@ -53,7 +53,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
                                           regenerate_policy_file, unmanaged_policy_lines)
 
 from . import base_view, evaluated_until_view, redactor
-from . import approval_warnings
+from . import approval_warnings, excess_view
 from . import change_requests, settings_requests
 from .change_requests import has_secret as _has_secret
 from . import decision_notices
@@ -1555,6 +1555,7 @@ class OpsService:
             raise OpsError(ErrorCode.NOT_FOUND)
         from agentic_fx.loops import approval_facts
         from agentic_fx.loops.approval_facts import display_text
+        from agentic_fx.plugin.excess_payload import json_safe
         from agentic_fx.plugin.switch import payload_sha256
         try:
             payload = json.loads(row["payload_json"])
@@ -1571,6 +1572,9 @@ class OpsService:
         return {**gate, **reevaluation,
                 "warnings": approval_warnings.build(payload, reevaluation),
                 "evaluated_until": evaluated_until_view.build(payload),
+                # 古い依頼も欄は出し、文は「未計測」になる
+                "excess": json_safe(payload.get("excess")),
+                "excess_lines": excess_view.lines(payload),
                 "id": approval_id, "kind": display_text(row["kind"]),
                 "status": row["status"], "change": change,
                 "parent_facts": payload.get("parent_facts"),

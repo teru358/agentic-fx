@@ -27,6 +27,8 @@ from tests.loops.test_improve_quality_gate import (
     FAMILY, METRICS_1, METRICS_2, PY_X, _artifact, _decided_row, _family_patch,
     _files, _hash_of, _run_strategy)
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 FIXTURE = (Path(__file__).resolve().parents[2] / "afx-ops" / "tests" / "fixtures"
            / "improve_run_summary_dtos.json")
 WIN = {"trades": 194, "pf": 1.4981, "win_rate": 0.487, "avg_r": 0.188,

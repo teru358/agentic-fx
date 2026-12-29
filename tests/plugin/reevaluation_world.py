@@ -121,8 +121,10 @@ class FakeGate:
 
     def __init__(self, *, evaluable: bool = True, reason: str = "", rows: bool = True,
                  trades: int = 40, floor: str = "", during=None, error: Exception | None = None,
-                 eval_now=None):
+                 eval_now=None, excess: dict | None = None,
+                 directions: dict | None = None):
         self.eval_now = eval_now
+        self.excess, self.directions = excess, directions
         self.evaluable, self.reason, self.with_rows = evaluable, reason, rows
         self.trades, self.floor = trades, floor
         self.during, self.error = during, error
@@ -167,7 +169,7 @@ class FakeGate:
             candidate_metrics={p: self.metrics("in_sample") for p in pairs},
             holdout_metrics={p: self.metrics("holdout") for p in pairs},
             floor_reason=self.floor, floor_detail="detail" if self.floor else "",
-            eval_now=self.eval_now,
+            eval_now=self.eval_now, excess=self.excess, directions=self.directions,
             history_guard=ready_evidence(
                 source=settings.backtest.eval_source,
                 base_interval=settings.backtest.base_interval, pairs=pairs, now=now,

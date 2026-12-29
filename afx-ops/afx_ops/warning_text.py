@@ -20,3 +20,17 @@ def unreadable(data: object) -> bool:
     return type(view) is not list or any(
         type(item) is not dict or type(item.get("text")) is not str or not item["text"]
         or item.get("code") == _UNREADABLE_CODE for item in view)
+
+
+# 上乗せの記録を読めないときの固定文言。正本は daemon 側 (`agentic_fx/ops/excess_view.py`)
+EXCESS_UNREADABLE = "上乗せの記録を読めません"
+
+
+def excess_lines(data: object) -> list[str]:
+    """daemon が作った `excess_lines`。壊れた形は「読めない」の 1 行、key の無い応答は空。"""
+    if type(data) is not dict or "excess_lines" not in data:
+        return []
+    view = data["excess_lines"]
+    if type(view) is not list or any(type(line) is not str or not line for line in view):
+        return [EXCESS_UNREADABLE]
+    return view

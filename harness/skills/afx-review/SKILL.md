@@ -23,6 +23,7 @@ description: 承認待ちの plugin の材料を読み、推奨を準備する�
 3. `warnings`。最初に読み、推奨の冒頭に書く。`warnings_field` が「警告の欄が無い」なら、床割れなどの警告を確かめられていないと明記する。「警告は無い」と書かない。
 4. `gate_lines`・`similar_to`・`quality_matches` (重複や規則の注意)。
 5. 成績: `in_sample`・`holdout`・`baseline`、再評価なら `reevaluation`、評価の終わりは `evaluated_until`。
+   戦略では `excess_lines` も読む。`上乗せ` は条件を選ばず建てた場合との差で、区間の下限が 0 以下なら「強みは未証明」である。向き別の値と、試した版の数も伝える。`未計測` は 0 でも合格でもない。記録を読めないと出たら、問題なしと扱わない。
 6. 試行の経緯: `parent_facts` (機械の記録)。最後に `untrusted_text` を参考として読む。
 7. 配備中の版との比較には `afx_strategies` を使う (`forward`・`weekly`・`reevaluation`)。`weekly.label` は `observing`・`passed`・`stop_candidate`、要確認は `needs_review` と `reason_texts` を見る。`rule_note` があれば、前の規則で決めた判定だと伝える。`excess_text` (上乗せと区間、または計算できない理由) と `excess_notice` はそのまま伝え、合格を強みの証明として扱わない。`reevaluation.same_version_as_deployed` が false の再評価は、今の版の結果として扱わない。
 

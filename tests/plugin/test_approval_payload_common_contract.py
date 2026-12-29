@@ -33,7 +33,9 @@ from agentic_fx.plugin.gate_pytest import GateResult
 from agentic_fx.plugin.loader import PluginMeta, content_hash as real_content_hash
 from agentic_fx.plugin.strategy_gate import StrategyGateVerdict
 from agentic_fx.store.db import connect, init_db
+from tests.excess_support import DIRECTIONS, EXCESS
 from tests.history_support import gate_evidence
+from tests.plugin.reevaluation_world import STARTED, FakeGate, RealWorld
 from tests.fixtures.wiring_envs import (
     SETTINGS_FIXTURE,
     install_gate_double as _install_gate_double,
@@ -113,7 +115,8 @@ def _fake_evaluable_gate(conn, meta, *, settings, now, record_fn=None,
         evaluable=True, baseline_variant="no_strategy",
         baseline_row={"plugin_ref": f"no_strategy:{meta.name}",
                      "variant": "no_strategy"},
-        candidate_metrics={"USDJPY": {"trades": 40, "pf": 1.2}})
+        candidate_metrics={"USDJPY": {"trades": 40, "pf": 1.2}},
+        excess=EXCESS, directions=DIRECTIONS)
 
 
 def _fake_run_in_sample(settings_arg, **kwargs):
@@ -175,6 +178,22 @@ def _payload_from_switch_bless(tmp_path, kind, monkeypatch):
     return json.loads(row["payload_json"])
 
 
+def _payload_from_reevaluation(tmp_path):
+    world = RealWorld(tmp_path / "e", history=False)
+    version = world.strategy(
+        "a", STRATEGY_PY,
+        config="kind: strategy\ntimeframe: 1d\npairs: [USDJPY]\n"
+               "exit_mode: levels\nmax_bars: 200\n")
+    world.bless_like(version, 1)
+    result = switch.reevaluate_deployed(
+        world.conn, name="sma", plugins_root=world.root, settings=SETTINGS,
+        now=STARTED, gate_fn=FakeGate(excess=EXCESS, directions=DIRECTIONS))
+    assert result.status == "created", result
+    row = world.conn.execute("SELECT payload_json FROM approval_requests WHERE id=?",
+                             (result.approval_id,)).fetchone()
+    return json.loads(row["payload_json"])
+
+
 class _FakeRag:
     """`ImproveLoop.__init__(rag=...)` を満たすだけの no-op。"""
 
@@ -192,8 +211,10 @@ def _payload_from_improve_loop(tmp_path, kind, *, resolved=None):
 
     class _Meta:
         timeframe = "1d"
+        pairs = ("USDJPY",)
 
-    gate_metrics = {"meta": _Meta()} if kind == "strategy" else {}
+    gate_metrics = ({"meta": _Meta(), "excess": EXCESS, "directions": DIRECTIONS}
+                    if kind == "strategy" else {})
     return loop._build_approval_payload(
         conn, name=f"{kind}_d", kind=kind, content_hash="h", artifact_hash="a",
         ctx_ledger=ledger, mission_id=1, backlog_id=2,
@@ -222,6 +243,8 @@ def test_four_payload_systems_share_eval_contract(tmp_path, monkeypatch, kind):
     }
     if kind != "strategy":
         payloads["submit_plugin"] = _payload_from_submit_plugin(tmp_path, kind)
+    else:
+        payloads["switch.reevaluate_deployed"] = _payload_from_reevaluation(tmp_path)
 
     if kind == "strategy":
         expected = {"eval_source": "mt5", "base_interval": "5m",
@@ -238,7 +261,9 @@ def test_four_payload_systems_share_eval_contract(tmp_path, monkeypatch, kind):
         actual = {k: payload[k] for k in _CONTRACT_KEYS}
         assert actual == expected, f"{system}: {actual} != {expected}"
         # どの経路の通常の payload も、警告の欄が読めない形にならない
-        assert approval_warnings.build(payload, {}) == [], system
+        # 再評価の依頼は、詳細が足す比較の欄が無いと「読めない」になる
+        view = {"reevaluation": {}} if system == "switch.reevaluate_deployed" else {}
+        assert approval_warnings.build(payload, view) == [], system
         rules = {k: payload[k] for k in _STRATEGY_RULES if k in payload}
         assert rules == (_STRATEGY_RULES if kind == "strategy" else {}), system
 
@@ -419,3 +444,34 @@ def test_every_route_shows_its_in_sample_result_in_the_detail(tmp_path, monkeypa
     improved = {**_payload_from_improve_loop(tmp_path, "strategy")}
     assert "in_sample" in improved
     assert service_module._in_sample_of(improved) == improved["in_sample"]
+
+
+def test_every_strategy_route_records_the_same_excess(tmp_path, monkeypatch):
+    """4 経路とも同じ関数で `excess` を作る。試した版の数は、行を書く前後に依らない。"""
+    payloads = {
+        "submit": _payload_from_switch_submit(tmp_path, "strategy", monkeypatch),
+        "bless": _payload_from_switch_bless(tmp_path, "strategy", monkeypatch),
+        "improve": _payload_from_improve_loop(tmp_path, "strategy"),
+        "reevaluation": _payload_from_reevaluation(tmp_path),
+    }
+    for system, payload in payloads.items():
+        excess = payload.get("excess")
+        assert excess is not None, system
+        json.dumps(excess, allow_nan=False)
+        assert excess["rules"] == 1, system
+        assert excess["value"] == EXCESS["value"], system
+        assert excess["interval"] == EXCESS["interval"], system
+        assert excess["spread_filled_share"] == EXCESS["spread_filled_share"], system
+        assert excess["by_direction"] == EXCESS["by_direction"], system
+        assert excess["declared"] == ["long", "short"], system
+        assert excess["limits"]["min_direction_proposals"] == 10, system
+        assert excess["tried_versions"] == {"USDJPY": 1}, system
+
+
+@pytest.mark.parametrize("kind", ["indicator"])
+def test_a_non_strategy_has_no_excess(tmp_path, monkeypatch, kind):
+    for payload in (_payload_from_switch_submit(tmp_path, kind, monkeypatch),
+                    _payload_from_switch_bless(tmp_path, kind, monkeypatch),
+                    _payload_from_improve_loop(tmp_path, kind),
+                    _payload_from_submit_plugin(tmp_path, kind)):
+        assert "excess" not in payload

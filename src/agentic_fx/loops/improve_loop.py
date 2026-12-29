@@ -80,6 +80,7 @@ from agentic_fx.improve_notice_codes import (
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.runners.base import is_tool_budget_abort
 from agentic_fx.loops.summary import IMPROVE_OUTPUT_SCHEMA  # precheck 2026-08-22 wave2: T10-B12
+from agentic_fx.plugin import excess_payload
 from agentic_fx.plugin.gate_pytest import (
     CandidateReadError, CandidateSnapshotError, check_candidate_snapshot,
     environment_read_error, hashes_of,
@@ -95,8 +96,11 @@ from agentic_fx.plugin.sandbox import (
 )
 from agentic_fx.plugin.strategy_gate import (
     FLOOR_CONDITION_KINDS,
+    ProposalRecorder,
     _check_profitability_floor,
     _eval_timeframe as _strategy_gate_eval_timeframe,
+    check_directions,
+    declared_directions,
     floor_fail_items,
     evaluate_strategy_adoption_gate,
     floor_rule_text as _strategy_gate_floor_rule_text,
@@ -1854,9 +1858,13 @@ class ImproveLoop:
                                 retryable=False,
                                 next_action="この参照を使わない候補にするか、"
                                             "backtest なしで作業を続けてください")}
-                intent_source = strategy_adapter.build_intent_source(
-                    meta, conn=conn, pair=args["pair"], dataset=dataset,
-                    settings=self._settings, resolved=resolved, **stop_kwargs)
+                proposals: list[dict] = []
+                intent_source = ProposalRecorder(
+                    strategy_adapter.build_intent_source(
+                        meta, conn=conn, pair=args["pair"], dataset=dataset,
+                        settings=self._settings, resolved=resolved,
+                        **stop_kwargs),
+                    pair=args["pair"], sink=proposals)
                 try:
                     holdout.run_in_sample(
                         self._settings, history_conn=conn, symbol=args["pair"],
@@ -2000,6 +2008,21 @@ class ImproveLoop:
             submission_blocked = (
                 {"reason": "unprofitable", "detail": floor_detail_text}
                 if floor_label else None)
+            # 向きも in-sample だけで決まる。複数 pair の戦略は件数を合計で
+            # 見るので、1 pair の再生では件数の不足を判定しない。
+            findings = check_directions(
+                proposals, declared_directions(meta),
+                require_declared=not self._is_relock(
+                    args["name"], candidate_dir, inventory=inv),
+                count_missing=len(meta.pairs) == 1)["findings"]
+            if findings:
+                first = findings[0]
+                blocked = {"reason": first["reason"]}
+                if first["direction"]:
+                    blocked["direction"] = first["direction"]
+                if submission_blocked is not None:
+                    blocked["floor"] = submission_blocked
+                submission_blocked = blocked
             if ledger.state() != "OPEN" or (call is not None and call.abandoned):
                 # /code-review 2 周目 CR4 (2026-09-11): timeout 後に完了した
                 # handler は記録されない (受理境界) — snapshot も書かない
@@ -2572,7 +2595,8 @@ class ImproveLoop:
                            now, meta, resolved, kind="strategy",
                            record_fn=None, inventory=None,
                            evaluation_sink=None, compare_mode="off",
-                           baseline_replay_wall_clock_max_sec=300.0):
+                           baseline_replay_wall_clock_max_sec=300.0,
+                           require_directions=True):
         # [profitability-floor] T1 Step 1-3 (2026-09-12、設計書 §3 T1-b):
         # 改善ループは常に `floor_mode="enforce"` (in_sample 段の不合格で
         # holdout を回さず即終端 — evaluator の既定と同じ値だが、この
@@ -2588,6 +2612,7 @@ class ImproveLoop:
             meta=meta, kind=kind, record_fn=record_fn, floor_mode="enforce",
             inventory=inventory, evaluation_sink=evaluation_sink,
             resolved=resolved, compare_mode=compare_mode,
+            excess_mode="enforce", require_directions=require_directions,
             no_bars_path=history_evidence.no_bars_path(self._root),
             baseline_replay_wall_clock_max_sec=(
                 baseline_replay_wall_clock_max_sec))
@@ -2626,6 +2651,13 @@ class ImproveLoop:
             "in_sample": gate_metrics.get("in_sample"),
             "holdout": gate_metrics.get("holdout"),
             "baseline": gate_metrics.get("baseline"),
+            **excess_payload.fields(
+                conn, kind=kind, meta=gate_metrics.get("meta"),
+                content_hash=content_hash, excess=gate_metrics.get("excess"),
+                directions=gate_metrics.get("directions"),
+                # この回の試行は台帳にあるだけで、まだ書いていない
+                rows=[*(e["result_summary"] for e in backtest_entries),
+                      *gate_metrics.get("gate_rows", ())]),
             "analysis_run_ids": [],  # Tx-2 で実 id を解決してから埋める
                                      # (10.10 節 `_finalize_success` — 直前
                                      # 修正の申し送り③)
@@ -4210,7 +4242,11 @@ class ImproveLoop:
                                 ctx, name=artifact["name"],
                                 candidate_dir=candidate_dir),
                             baseline_replay_wall_clock_max_sec=(
-                                ctx.baseline_replay_wall_clock_max_sec))
+                                ctx.baseline_replay_wall_clock_max_sec),
+                            # 再ロックは宣言を足すと内容が変わるので求めない
+                            require_directions=not self._is_relock(
+                                artifact["name"], candidate_dir,
+                                inventory=ctx.inventory))
                     except SandboxError as exc:
                         if exc.code == "sandbox_unavailable":
                             # 環境側の失敗。候補の責任ではないので staging を残し、
@@ -4255,6 +4291,23 @@ class ImproveLoop:
                             candidate_outcome="gate_failed",
                             not_submitted=True,
                             notice=NOTICE_SAME_NAME_CONTRACT_CHANGED)
+                        return
+                    if strategy_verdict.direction_reason:
+                        # in-sample だけで決まるので、理由と向きは agent にも返す
+                        code = ":".join(filter(None, (
+                            strategy_verdict.direction_reason,
+                            strategy_verdict.direction_side)))
+                        self._finalize_gate_failed(
+                            conn, ctx=ctx, backlog_id=selection.backlog_id,
+                            reason=f"gate_failed:{code}", now=now,
+                            last_result=f"observation:gate_failed:{code}",
+                            gate_rows=tuple(gate_rows), tool_calls=tool_calls,
+                            report_detail=json.dumps(
+                                strategy_verdict.directions, ensure_ascii=False),
+                            report_section="Direction check detail",
+                            candidate=final_candidate,
+                            candidate_outcome="gate_failed",
+                            notice=NOTICE_OBSERVATION_NOT_SUBMITTED)
                         return
                     candidate_rows = tuple(gate_rows)
                     self._record_floor_material(
@@ -4321,6 +4374,26 @@ class ImproveLoop:
                             not_submitted=True,
                             notice=NOTICE_UNPROFITABLE)
                         return
+                    if strategy_verdict.excess_reason:
+                        # holdout まで通った後の不合格なので、床の不合格と
+                        # 見分けが付かない終端にする。理由と数値はレポートだけ
+                        self._finalize_gate_failed(
+                            conn, ctx=ctx, backlog_id=selection.backlog_id,
+                            reason="not_submitted", now=now,
+                            gate_rows=tuple(gate_rows), tool_calls=tool_calls,
+                            mission_outcome="unprofitable",
+                            report_detail=(
+                                f"{strategy_verdict.excess_reason}\n\n"
+                                + json.dumps({
+                                    "excess": strategy_verdict.excess,
+                                    "directions": strategy_verdict.directions},
+                                    ensure_ascii=False, default=str)),
+                            report_section="Excess detail",
+                            candidate=final_candidate,
+                            candidate_outcome="unprofitable",
+                            not_submitted=True,
+                            notice=NOTICE_UNPROFITABLE)
+                        return
                     baseline_for_payload = strategy_verdict.baseline_row
                     if comparison is not None and baseline_for_payload is not None:
                         baseline_for_payload = {
@@ -4350,6 +4423,9 @@ class ImproveLoop:
                     elif holdout_by_pair:
                         gate_metrics["holdout"] = holdout_by_pair
                     gate_metrics["meta"] = candidate_meta
+                    gate_metrics["excess"] = strategy_verdict.excess
+                    gate_metrics["directions"] = strategy_verdict.directions
+                    gate_metrics["gate_rows"] = candidate_rows
 
                 candidate_path = (f"plugins/_staging/{ctx.mission_id}/"
                                   f"{artifact['name']}")
@@ -4960,6 +5036,17 @@ class ImproveLoop:
         self._publish_report(conn, run_id=ctx.run_id, part_path=part_path,
                              final_path=final_path, now=now)
 
+    def _is_relock(self, name, candidate_dir, *, inventory) -> bool:
+        """pin の貼り直しだけの更新か。読み取りで失敗したら違うと扱う。"""
+        deployed_dir = self._deployed_dir_for(name, inventory=inventory)
+        if deployed_dir is None or candidate_dir is None:
+            return False
+        try:
+            return is_relock_transition(
+                candidate_dir, deployed_dir, inventory.inventory)
+        except (OSError, UnicodeError, SyntaxError, yaml.YAMLError):
+            return False
+
     def _baseline_compare_mode(self, ctx, *, name, candidate_dir) -> str:
         """gate に渡す比較 mode。再ロック (pin の貼り直しだけの更新) は
         コードが同じなので比較しない。判定が読み取りで失敗したら再ロックでは
@@ -4970,12 +5057,8 @@ class ImproveLoop:
         deployed_dir = self._deployed_dir_for(name, inventory=ctx.inventory)
         if deployed_dir is None or candidate_dir is None:
             return mode
-        try:
-            if is_relock_transition(candidate_dir, deployed_dir,
-                                    ctx.inventory.inventory):
-                return "off"
-        except (OSError, UnicodeError, SyntaxError, yaml.YAMLError):
-            pass
+        if self._is_relock(name, candidate_dir, inventory=ctx.inventory):
+            return "off"
         return mode
 
     _FLOOR_REPORT_METRIC_KEYS = (
@@ -5147,7 +5230,8 @@ class ImproveLoop:
         # gate_failed 経路 (標本不足・pytest 不合格等) には出さない。
         floor_suffix = (
             f" {floor_settings_kv(self._settings.improve.gate)}"
-            if mission_outcome == "unprofitable" else "")
+            if mission_outcome == "unprofitable" and reason == "unprofitable"
+            else "")
         self._activity.write(
             Category.IMPROVE, "gate_failed",
             f"mission={ctx.mission_id} reason={reason}{floor_suffix}"

@@ -44,6 +44,8 @@ from tests.loops.test_improve_loop_duplicate_metrics import (
 from agentic_fx.loops.improve_context import (  # noqa: E402
     DUPLICATE_LAST_RESULT, NOT_SUBMITTED_LAST_RESULT,
     family_redirect_last_result)
+
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
 OTHER_MISSION = 9001
 
 METRICS_1 = {"trades": 194, "pf": 1.4981, "win_rate": 0.487, "avg_r": 0.188,

@@ -452,7 +452,7 @@ def test_f6_4_cli_plugin_bless_floor_warning_exits_zero_and_warns_stderr(
 
     def _fake_bless_candidate(conn_arg, *, name, human_dir, settings,
                               now, decided_by, on_floor_warning=None,
-                              activity=None, confirm=None):
+                              activity=None, confirm=None, on_excess_lines=None):
         if on_floor_warning is not None:
             on_floor_warning("unprofitable", "in_sample: USDJPY: pf=0.5")
         return 42
@@ -731,7 +731,7 @@ def test_cr1_cli_warn_message_includes_holdout_condition_when_enabled(
 
     def _fake_bless_candidate(conn_arg, *, name, human_dir, settings,
                               now, decided_by, on_floor_warning=None,
-                              activity=None, confirm=None):
+                              activity=None, confirm=None, on_excess_lines=None):
         if on_floor_warning is not None:
             on_floor_warning("unprofitable", "in_sample: USDJPY: pf=0.5")
         return 42

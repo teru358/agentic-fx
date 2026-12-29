@@ -15,6 +15,7 @@ kind: strategy
 pairs: [USDJPY, EURUSD]
 timeframe: 1h
 exit_mode: levels
+directions: [long]
 params: {}
 """
 

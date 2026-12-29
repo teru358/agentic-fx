@@ -1293,3 +1293,15 @@ def test_strategy_directions_reject_invalid_shapes(tmp_path, declared):
     meta, reason = discover_one_with_reason(entry, "direction_test")
     assert meta is None
     assert reason == "invalid directions"
+
+
+@pytest.mark.parametrize("plugin_py, config", [
+    (INDICATOR_PY, INDICATOR_CONFIG), (SIGNAL_PY, SIGNAL_CONFIG)])
+def test_directions_are_rejected_for_non_strategy_kinds(tmp_path, plugin_py, config):
+    plugin_dir = _write_plugin(tmp_path, "p", plugin_py=plugin_py,
+                               config_yaml=config + "\ndirections: [long]\n")
+
+    meta, reason = discover_one_with_reason(plugin_dir, "p")
+
+    assert meta is None
+    assert reason == "directions_not_allowed_for_kind"

@@ -101,6 +101,10 @@ EXPECTED_GATE_FAILED_CALLS = sorted([
     "notice_for_unevaluable_kind(strategy_verdict.unevaluable_kind)",
     "NOTICE_UNPROFITABLE",
     "NOTICE_SAME_NAME_CONTRACT_CHANGED",
+    # 向きの検査の不合格
+    "NOTICE_OBSERVATION_NOT_SUBMITTED",
+    # 上乗せの不合格は床の不合格と同じ語にする
+    "NOTICE_UNPROFITABLE",
 ])
 EXPECTED_REPORT_OR_OBSERVATION_CHOICES = sorted([
     "dataclass_replace(_select_observation(recovered_artifact), "

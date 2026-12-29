@@ -348,8 +348,8 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
         if n:
             mean = sum(sum(g[1]) for g in groups) / n
             baseline = sum(sum(g[2]) * sum(g[3]) / sum(g[4]) for g in groups) / n
-            directions[direction] |= {'scored': n, 'mean_r': mean, 'baseline_r': baseline,
-                                       'value': mean - baseline}
+            directions[direction] |= {"scored": n, "mean_r": mean, "baseline_r": baseline,
+                                      "value": mean - baseline}
     out['value'] = sum(d['value'] * d['scored'] for d in directions.values() if d['scored']) / out['scored']
     rng = random.Random(int.from_bytes(hashlib.sha256(content_hash.encode()).digest(), 'big'))
     indexes = np.array([rng.choices(range(len(weeks)), k=len(weeks)) for _ in range(DRAWS)])

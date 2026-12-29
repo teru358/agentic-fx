@@ -12,6 +12,8 @@ from tests.loops.test_improve_candidate_ledger import (
     _expect_rows, _fake_holdout_metrics, _fake_in_sample_metrics, _plugin_artifact, _run,
     _strategy, improve_env)
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 CANARY = "CANARY-8c41-2026-11-04T05:55"
 
 

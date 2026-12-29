@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
-from agentic_fx.ops import reevaluation_view
+from agentic_fx.ops import excess_view, reevaluation_view
 
 FLOOR_FAILED = "floor_failed"
 REPLAY_RULES_DIFFER = "replay_rules_differ"
@@ -14,6 +14,7 @@ INDICATOR_GATE = "indicator_gate"
 # 承認カードは、この code の行が 1 件でも出し切れないと承認のボタンを外す
 REJUDGE_FINDING = "rejudge_finding"
 UNREADABLE = "warnings_unreadable"
+EXCESS = "excess"
 _INDICATOR_KEYS = ("gate_warnings", "similar_to", "scale_columns")
 # floor_detail の上限。web の 1 項目の上限 (512 字) に文全体が収まる長さにする
 DETAIL_LIMIT = 300
@@ -54,6 +55,10 @@ def build(payload: dict, reevaluation: dict) -> list[dict]:
                 if view.get("rules_differ") is True:
                     found.append(_item(REPLAY_RULES_DIFFER, RULES_TEXT))
                 # 期間の違いは日をまたげば必ず出るので、警告にせず詳細の表示だけにする
+        try:
+            found += [_item(EXCESS, text) for text in excess_view.warnings(payload)]
+        except Exception:  # noqa: BLE001 — ほかの警告は残す
+            broken = True
         gate = {key: payload[key] for key in _INDICATOR_KEYS if key in payload}
         if gate:
             if approval_facts.gate_fields(gate).get("gate_unreadable"):

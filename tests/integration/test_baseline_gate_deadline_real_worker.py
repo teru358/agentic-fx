@@ -173,7 +173,7 @@ def test_the_backtest_budget_does_not_change_with_a_comparison(tmp_path):
             after_stage=agent_calls_run_backtest("compared"))
         fresh = bw.run_manual(
             world, bw.candidate_files(
-                name="fresh", py=bw.strategy_py(min_close=151.0)),
+                name="fresh", py=bw.strategy_py(max_close=151.0)),
             after_stage=agent_calls_run_backtest("fresh"))
         a, b = bw.snapshot(world, compared), bw.snapshot(world, fresh)
     assert len(a.approvals) == 1 and len(b.approvals) == 1

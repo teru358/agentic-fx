@@ -54,7 +54,7 @@ WINTER_PHASE_BARS = 12
 
 CONFIG = (
     "kind: strategy\ntimeframe: 1h\npairs: [USDJPY]\nexit_mode: levels\n"
-    "max_bars: 50\nparams: {}\n")
+    "max_bars: 50\nparams: {}\ndirections: [long]\n")
 
 
 def strategy_py(take_profit: float = 0.6, stop_loss: float = 0.3, *,
