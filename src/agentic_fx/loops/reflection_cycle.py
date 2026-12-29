@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from datetime import datetime
 import sqlite3
 import threading
 
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import Settings
 from agentic_fx.core.contracts import Clock
+from agentic_fx.core.display_time import convert_time
 from agentic_fx.loops.mission_finalize import finalize_mission
 from agentic_fx.loops.mission_watch import MissionWatch
 from agentic_fx.loops.prompts_loader import load_prompt
@@ -59,6 +62,62 @@ def _entry_reasoning(intent: dict | None) -> str | None:
     if source == "llm_with_reactions":
         return _REASONING_WITHHELD
     return _REASONING_SOURCE_UNKNOWN
+
+
+_MISSING = "記録なし"
+_CLOSE_MEANINGS = {
+    "day_rollover": "決まりどおりの毎日の精算であり、判断の誤りではない。",
+    "llm_close": "定時の判断による決済。",
+    "sl": "事前に決めた損切り価格による決済。",
+    "tp": "事前に決めた利確価格による決済。",
+    "kill_switch": "キルスイッチによる決済。",
+}
+
+
+def _number(value: object, *, positive: bool = False) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or (positive and value <= 0):
+        return None
+    return value
+
+
+def _reflection_facts(row: dict, intent: dict | None, tz: str) -> dict:
+    intent = intent if isinstance(intent, dict) else {}
+    order = {key: row.get(key) if row.get(key) not in (None, "") else _MISSING
+             for key in ("id", "pair", "direction", "horizon", "quantity", "entry_type",
+                         "avg_fill_price", "close_price", "realized_pnl", "close_reason")}
+    order["close_reason_meaning"] = _CLOSE_MEANINGS.get(row.get("close_reason"), _MISSING)
+    for label, source, key in (("initial_stop_loss", intent, "stop_loss"),
+                               ("initial_take_profit", intent, "take_profit"),
+                               ("current_stop_loss", row, "stop_loss"),
+                               ("current_take_profit", row, "take_profit")):
+        value = _number(source.get(key), positive=True)
+        order[label] = value if value is not None else _MISSING
+    times = []
+    for key in ("filled_at", "closed_at"):
+        value = row.get(key)
+        converted = convert_time(value, tz)
+        order[key] = converted.text if converted.ok else _MISSING
+        try:
+            dt = datetime.fromisoformat(value)
+            times.append(dt if dt.tzinfo is not None and dt.utcoffset() is not None else None)
+        except (ValueError, TypeError):
+            times.append(None)
+    duration = (times[1] - times[0]).total_seconds() if all(times) else None
+    order["holding_seconds"] = duration if duration is not None and duration >= 0 else _MISSING
+    entry = _number(row.get("avg_fill_price"), positive=True)
+    close = _number(row.get("close_price"), positive=True)
+    stop = _number(intent.get("stop_loss"), positive=True)
+    direction = row.get("direction")
+    if entry is not None and close is not None and stop is not None and entry != stop and direction in ("long", "short"):
+        order["r_multiple"] = round((close - entry) * (1 if direction == "long" else -1) / abs(entry - stop), 4)
+    else:
+        order["r_multiple"] = _MISSING
+    source = intent.get("reasoning_source")
+    order["origin"] = {"strategy": "戦略の signal", "llm": "定時の判断",
+                       "llm_with_reactions": "定時の判断"}.get(source, _MISSING)
+    return {"order": order, "entry_reasoning": _entry_reasoning(intent or None) or _MISSING}
 
 
 class ReflectionCycle:
@@ -164,12 +223,8 @@ class ReflectionCycle:
                     intent = json.loads(ir["payload_json"]) if ir else None
 
                 prompt = (load_prompt("reflection") + "\n\n## トレード詳細\n"
-                          + json.dumps({"order": {k: row[k] for k in (
-                              "id", "pair", "direction", "horizon", "quantity",
-                              "avg_fill_price", "close_price", "realized_pnl",
-                              "close_reason")},
-                              "entry_reasoning": _entry_reasoning(intent)},
-                              ensure_ascii=False, indent=1))
+                          + json.dumps(_reflection_facts(row, intent, self.settings.display_timezone),
+                                       ensure_ascii=False, indent=1))
 
                 mission = Mission(
                     prompt=prompt, tools=[], output_schema=_SCHEMA,
