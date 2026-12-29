@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 60 件。完了分は closed/。
+未完了: 61 件。完了分は closed/。
 
 ## 実装中 (4)
 
@@ -36,9 +36,9 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (53)
+## 設計待ち (54)
 
-### 不具合 (20)
+### 不具合 (21)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -60,6 +60,7 @@
 | [init-on-broken-state-leaves-setup-marker](open/init-on-broken-state-leaves-setup-marker.md) | 低 | 2026-12-12 | 凍結: 壊れた状態ファイルで afx init を打つと起動できなくなる |
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
 | [bridge-keeps-running-abandoned-requests](open/bridge-keeps-running-abandoned-requests.md) | 低 | 2026-12-28 | bridge が、切断された足の取得を最後まで続けて次を待たせる |
+| [daily-strategy-backtest-raises](open/daily-strategy-backtest-raises.md) | 低 | 2026-12-29 | 1d の戦略は backtest が例外になり評価できない |
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
