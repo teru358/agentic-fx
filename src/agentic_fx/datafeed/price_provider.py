@@ -82,6 +82,74 @@ def validate_instrument_specs(pairs) -> None:
         instrument_spec(pair)
 
 
+# ---- 口座通貨への換算の経路 ------------------------------------------------
+# 価格の取得と切り離した決め方。本番の換算・再生・履歴の検査が同じものを使う。
+
+
+def _rate_symbol(base: str, quote: str) -> tuple[str, bool] | None:
+    """base 1 単位 = quote いくら、を得る論理シンボルと反転要否を返す。
+
+    VENDOR_SYMBOLS に無ければ None (= 構造的に取得不可)。**「不健全」と
+    「未登録」を区別するためにここで取得はしない** — 未登録なら別経路
+    (USD 経由) を試せるが、取得したレートが陳腐だった場合に別経路へ
+    逃がすと fail closed が骨抜きになる。
+    """
+    if f"{base}{quote}" in sources.VENDOR_SYMBOLS:
+        return f"{base}{quote}", False
+    if f"{quote}{base}" in sources.VENDOR_SYMBOLS:
+        return f"{quote}{base}", True
+    return None
+
+
+def conversion_route(ccy: str, account_ccy: str) -> tuple[tuple[str, bool], ...]:
+    """`ccy` を口座通貨にする脚 (銘柄, 逆数にするか) の並び。
+
+    同じ通貨は空。①直接 → ②逆 は 1 脚、③USD 経由は 2 脚。経路が無ければ
+    DataUnhealthy。
+    """
+    if ccy == account_ccy:
+        return ()
+    direct = _rate_symbol(ccy, account_ccy)
+    if direct is not None:
+        return (direct,)
+    legs: list[tuple[str, bool]] = []
+    for base, quote in ((ccy, "USD"), ("USD", account_ccy)):
+        if base == quote:
+            continue            # 片脚が USD 同士なら換算不要
+        spec = _rate_symbol(base, quote)
+        if spec is None:
+            raise DataUnhealthy(
+                f"cannot convert {ccy}->{account_ccy}: no symbol for "
+                f"{base}/{quote} in VENDOR_SYMBOLS")
+        legs.append(spec)
+    if not legs:
+        # ccy == account_ccy は先に返しているため到達しない
+        raise DataUnhealthy(f"cannot convert {ccy}->{account_ccy}: no route")
+    return tuple(legs)
+
+
+def history_symbols(pairs, account_ccy: str) -> list[str]:
+    """評価する銘柄に、その換算に要る銘柄を足した順序付きの集合。
+
+    先に `pairs` を並びのまま置き、換算だけに要る銘柄を後ろに足す。仕様や経路の
+    無い銘柄には何も足さない (断るのは再生の側)。
+    """
+    ordered = dict.fromkeys(pairs)
+    for pair in list(ordered):
+        spec = _SPECS.get(pair)
+        if spec is None:
+            continue
+        # 損益は決済通貨、建玉の大きさは基軸通貨を換算する
+        for ccy in (spec.quote_currency, spec.base_currency):
+            try:
+                legs = conversion_route(ccy, account_ccy)
+            except DataUnhealthy:
+                continue
+            for symbol, _invert in legs:
+                ordered.setdefault(symbol)
+    return list(ordered)
+
+
 class PriceProvider:
     def __init__(self, conn: sqlite3.Connection, settings: Settings,
                  clock: Clock, readonly: bool = False,
@@ -487,20 +555,6 @@ class PriceProvider:
 
     # ---- 口座通貨への換算 --------------------------------------------------
 
-    def _rate_symbol(self, base: str, quote: str) -> tuple[str, bool] | None:
-        """base 1 単位 = quote いくら、を得る論理シンボルと反転要否を返す。
-
-        VENDOR_SYMBOLS に無ければ None (= 構造的に取得不可)。**「不健全」と
-        「未登録」を区別するためにここで取得はしない** — 未登録なら別経路
-        (USD 経由) を試せるが、取得したレートが陳腐だった場合に別経路へ
-        逃がすと fail closed が骨抜きになる。
-        """
-        if f"{base}{quote}" in sources.VENDOR_SYMBOLS:
-            return f"{base}{quote}", False
-        if f"{quote}{base}" in sources.VENDOR_SYMBOLS:
-            return f"{quote}{base}", True
-        return None
-
     def _rate_of(self, spec: tuple[str, bool]) -> tuple[float, datetime]:
         """シンボルの**保守側**価格を取り、必要なら反転する。quote は健全性
         検証済み。戻り値は (rate, その脚の quote 観測時刻)。
@@ -554,29 +608,15 @@ class PriceProvider:
         """
         if ccy == account_ccy:
             return ConversionRate(1.0, ccy, account_ccy, (reference_ts,))
-        direct = self._rate_symbol(ccy, account_ccy)
-        if direct is not None:
-            rate, ts = self._rate_of(direct)
+        route = conversion_route(ccy, account_ccy)
+        if len(route) == 1:
+            rate, ts = self._rate_of(route[0])
             result = ConversionRate(rate, ccy, account_ccy, (ts,))
         else:
             # ③ USD 経由のクロス (例: EUR→JPY = EURUSD(ask) × USDJPY(ask))
-            legs: list[tuple[str, bool]] = []
-            for base, quote in ((ccy, "USD"), ("USD", account_ccy)):
-                if base == quote:
-                    continue            # 片脚が USD 同士なら換算不要
-                spec = self._rate_symbol(base, quote)
-                if spec is None:
-                    raise DataUnhealthy(
-                        f"cannot convert {ccy}->{account_ccy}: no symbol for "
-                        f"{base}/{quote} in VENDOR_SYMBOLS")
-                legs.append(spec)
-            if not legs:
-                # ccy == account_ccy は先に返しているため到達しない
-                raise DataUnhealthy(
-                    f"cannot convert {ccy}->{account_ccy}: no route")
             rate = 1.0
             leg_ts: list[datetime] = []
-            for spec in legs:
+            for spec in route:
                 if deadline_check is not None:
                     deadline_check(f"rate:{ccy}:{spec[0]}")
                 r, ts = self._rate_of(spec)
