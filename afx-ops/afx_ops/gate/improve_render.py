@@ -369,11 +369,12 @@ def _repeat_line(repeat: object) -> str | None:
         return None
     run, maximum = repeat.get("run"), repeat.get("max_runs")
     elapsed, duration = repeat.get("elapsed_sec"), repeat.get("duration_sec")
-    if (type(run) is not int or type(maximum) is not int or type(elapsed) is not int
-            or type(duration) is not int or run < 1 or run > maximum or elapsed < 0
-            or duration < 60):
+    if (type(run) is not int or "max_runs" not in repeat or type(elapsed) is not int
+            or type(duration) is not int or run < 1 or elapsed < 0 or duration < 60
+            or maximum is not None and (type(maximum) is not int or run > maximum)):
         return None
-    return f"繰り返し {run}/{maximum} 回 · {_repeat_span(elapsed // 60)}/{_repeat_span(duration // 60)}"
+    count = f"{run} 回目" if maximum is None else f"{run}/{maximum} 回"
+    return f"繰り返し {count} · {_repeat_span(elapsed // 60)}/{_repeat_span(duration // 60)}"
 
 
 def _repeat_span(minutes: int) -> str:
@@ -384,7 +385,7 @@ def _repeat_span(minutes: int) -> str:
 def _event_repeat(payload: Mapping[str, object]) -> dict | None:
     values = (payload.get("repeat_run"), payload.get("repeat_max_runs"),
               payload.get("repeat_elapsed_sec"), payload.get("repeat_duration_sec"))
-    if any(type(value) is not int for value in values):
+    if any(type(value) is not int for value in (values[0], values[2], values[3])):
         return None
     return {"run": values[0], "max_runs": values[1], "elapsed_sec": values[2],
             "duration_sec": values[3]}
@@ -394,7 +395,11 @@ def _directive_line(payload: Mapping[str, object]) -> str | None:
     """監理の指示から始まった mission の、指示の残り。時刻は閲覧者の地域時刻で表示される。"""
     runs = payload.get("directive_remaining_runs")
     deadline = payload.get("directive_deadline_epoch")
-    if not _int(runs) or not _int(deadline):
+    if not _int(deadline) or "directive_remaining_runs" not in payload:
+        return None
+    if runs is None:
+        return f"監理の指示: 回数の上限なし / 期限 <t:{deadline}:f>"
+    if not _int(runs):
         return None
     return f"監理の指示: 残り {runs} 回 / 期限 <t:{deadline}:f>"
 

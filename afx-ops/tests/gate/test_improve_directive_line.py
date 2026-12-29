@@ -36,3 +36,23 @@ def test_the_finish_notice_without_detail_says_it_too():
     payload = {**_BASE, "state": "finished", "result_code": "failed", "reason_code": "timeout",
                **_LEFT}
     assert _LINE in render_improve_finish(payload, None)
+
+
+_UNLIMITED = {"repeat_run": 3, "repeat_max_runs": None, "repeat_elapsed_sec": 720,
+              "repeat_duration_sec": 3600, "directive_remaining_runs": None,
+              "directive_deadline_epoch": 1800000000}
+
+
+def test_no_limit_is_accepted_as_null_and_said_so():
+    assert improve_events.valid_fields(_fields(**_UNLIMITED))
+    text = render_improve_start({**_BASE, **_UNLIMITED},
+                                {"backend": "local", "model": "m"})
+    assert "監理の指示: 回数の上限なし / 期限 <t:1800000000:f>" in text
+    assert "繰り返し 3 回目 · 12m/1h00m" in text
+
+
+@pytest.mark.parametrize("missing", ["repeat_max_runs", "directive_remaining_runs"])
+def test_a_limit_must_be_stated_even_when_there_is_none(missing):
+    fields = _fields(**_UNLIMITED)
+    del fields[missing]
+    assert not improve_events.valid_fields(fields)
