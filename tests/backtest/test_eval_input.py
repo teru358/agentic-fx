@@ -384,3 +384,27 @@ def test_rerun_finds_the_candidate_and_replays_it_in_the_sandbox(
     (plugin / "plugin.py").write_text("def evaluate(df, indicators, signals, params):\n    pass\n")
     assert rerun.run_command(tmp_path, 2) == 1
     assert "当時の版が残っていません" in capsys.readouterr().err
+
+
+def test_every_row_the_gate_records_carries_the_input(tmp_path, monkeypatch):
+    """候補・保留・戦略なしの基準のどの行にも写しの id と入力が付く。"""
+    from agentic_fx.plugin import strategy_adapter, strategy_gate
+    from agentic_fx.plugin.resolve import ResolvedIndicatorSet
+
+    conn = _conn(tmp_path)
+    _seed(conn)
+    monkeypatch.setattr(
+        strategy_adapter, "build_intent_source",
+        lambda meta, **_kw: SimpleNamespace(
+            __call__=None, close=lambda: None, cpu_sec=0.0))
+    monkeypatch.setattr(holdout, "run_replay", lambda *a, **k: SimpleNamespace(stale_skips=0))
+    monkeypatch.setattr(holdout, "compute_metrics", lambda _r: {
+        "trades": 40, "pf": 1.5, "avg_r": 0.2, "max_drawdown": 0.0, "evaluable": True})
+    meta = SimpleNamespace(name="myst", pairs=("USDJPY",), timeframe="1h",
+                           content_hash="h", directions=("long",))
+    rows = []
+    strategy_gate.evaluate_strategy_adoption_gate(
+        conn, meta=meta, settings=SETTINGS, now=NOW,
+        resolved=ResolvedIndicatorSet.empty(tmp_path), record_fn=rows.append)
+    assert {row.get("variant") for row in rows} >= {None, "no_strategy"}
+    assert all(row["snapshot_id"] == 1 and row["inputs_json"] for row in rows)
