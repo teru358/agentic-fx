@@ -1961,9 +1961,9 @@ class ImproveLoop:
                             retryable=False,
                             next_action="別の取引 pair を使うか、backtest なしで"
                                         "作業を続けてください"),
-                        "message": (f"{args['pair']} cannot be replayed: its quote "
-                                    "currency has no conversion to the account "
-                                    "currency"),
+                        "message": (f"{args['pair']} cannot be replayed: there is no "
+                                    "instrument spec, or no route to convert its "
+                                    "currencies to the account currency"),
                     }
                 if isinstance(exc, strategy_adapter.PairNotDeclaredError):
                     declared = ", ".join(meta.pairs)

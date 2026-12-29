@@ -21,7 +21,10 @@ risk:
     USDJPY: {sl_distance_min_pips: 5, sl_distance_max_pips: 200, assumed_spread_pips: 1.0, day_close_before_min: 15}
     EURUSD: {sl_distance_min_pips: 5, sl_distance_max_pips: 200, assumed_spread_pips: 1.0}
 
-pairs: [USDJPY]  # EURUSD 等クォート通貨が口座通貨と異なるペアは、口座通貨換算の実装 (為替レート取得) 後に有効化する
+# 取引する銘柄。EURUSD のように決済通貨が口座通貨と違う銘柄も足せる (再生と成績は口座通貨に換算する)。
+# 足すと次の 3 つが同時に始まる: ①改善ループと人の候補がその銘柄の戦略を作れる ②承認した戦略が signal を出せる
+# ③定時の判断もその銘柄を扱い、戦略の承認を待たず次の判断から発注し得る。建玉数と総リスクの上限は口座全体で共有する。
+pairs: [USDJPY]
 
 account_currency: JPY         # [init] 利用者の基準通貨。損益・リスクの表現と換算に使う。取引可能ペアを制限するものではない (設計書 §5)。実取引では MT5 口座通貨が真で、起動時に照合する
 

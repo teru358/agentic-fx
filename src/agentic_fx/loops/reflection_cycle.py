@@ -111,9 +111,9 @@ def _reflection_facts(row: dict, intent: dict | None, tz: str) -> dict:
     stop = _number(intent.get("stop_loss"), positive=True)
     direction = row.get("direction")
     if entry is not None and close is not None and stop is not None and entry != stop and direction in ("long", "short"):
-        order["r_multiple"] = round((close - entry) * (1 if direction == "long" else -1) / abs(entry - stop), 4)
+        order["price_range_r"] = round((close - entry) * (1 if direction == "long" else -1) / abs(entry - stop), 4)
     else:
-        order["r_multiple"] = _MISSING
+        order["price_range_r"] = _MISSING
     source = intent.get("reasoning_source")
     order["origin"] = {"strategy": "戦略の signal", "llm": "定時の判断",
                        "llm_with_reactions": "定時の判断"}.get(source, _MISSING)

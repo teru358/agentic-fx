@@ -212,6 +212,7 @@ def _pnl_r_text(row: Mapping[str, object]) -> str | None:
 
 
 def _r_multiple(row: Mapping[str, object]) -> float | None:
+    """値幅の R: 値動きを SL の幅で割った値。手数料と換算の動きを含まない。"""
     entry, close, stop = row["avg_fill_price"], row["close_price"], row["stop_loss"]
     if None in (entry, close, stop) or row["direction"] not in ("long", "short"):
         return None
