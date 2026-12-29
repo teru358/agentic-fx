@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Callable
 from agentic_fx.backtest import analysis as _analysis
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin import loader as plugin_loader
+from agentic_fx.plugin.sandbox import SourceViolation, check_source_preflight, source_violation_response
 from agentic_fx.tools.improve_staging_tools import (
     _safe_join, loader_rejection_fault,
 )
@@ -187,6 +188,12 @@ def build_improve_rpc_tooldefs(
             if candidate_dir is None:
                 return {"error": "invalid candidate name", "candidate_kind": None,
                         "fault": FAULT_ARGUMENTS, "hint": _RUN_BACKTEST_KIND_HINT}
+            # 違反の詳細を返すのは隔離の中だけ (親は loader の固定語を返す)
+            if public_loader_reason and candidate_dir.is_dir():
+                try:
+                    check_source_preflight(candidate_dir / "plugin.py")
+                except SourceViolation as exc:
+                    return {"started": False, **source_violation_response(exc)}
             meta, reason = plugin_loader.discover_one_with_reason(candidate_dir, name)
             if meta is None:
                 if not public_loader_reason:
@@ -306,7 +313,8 @@ def build_improve_rpc_tooldefs(
 
     return [
         ToolDef(name="run_backtest", description=(
-                    "kind=strategy の候補専用。親が in-sample バックテストを回す。"),
+                    "kind=strategy の候補専用。親が in-sample バックテストを回す。"
+                    "実行前に sandbox 検査の違反を返す。"),
                 parameters={"type": "object",
                             "properties": {"name": {"type": "string"},
                                           "pair": {"type": "string"}},

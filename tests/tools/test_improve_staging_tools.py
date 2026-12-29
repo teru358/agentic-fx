@@ -361,7 +361,7 @@ def test_run_plugin_tests_includes_stderr_in_tail(tmp_path):
     tools, staging_dir, _ = _build(tmp_path)
     _write_candidate(staging_dir, "crash_case")
     (staging_dir / "crash_case" / "test_plugin.py").write_text(
-        "import nonexistent_module_xyz\n")
+        "from math import nonexistent_module_xyz\n")
     out = tools["run_plugin_tests"].func(name="crash_case")
     assert out["passed"] is False
     assert "nonexistent_module_xyz" in out["stdout_tail"]
@@ -464,9 +464,9 @@ def test_loader_rejected_candidate_is_not_subject_to_backtest_order(tmp_path):
     staging = tmp_path / "staging"; staging.mkdir()
     source = tmp_path / "source"; source.mkdir()
     candidate = staging / "broken"; candidate.mkdir()
-    (candidate / "plugin.py").write_text("this is invalid python")
+    (candidate / "plugin.py").write_text("value = 1\n")
     (candidate / "test_plugin.py").write_text("def test_x(): assert False\n")
-    (candidate / "config.yaml").write_text("kind: indicator\n")
+    (candidate / "config.yaml").write_text("kind: invalid\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
         staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
@@ -616,7 +616,7 @@ def test_collection_error_repeated_failure_lists_sentinel_not_characters(monkeyp
     ['<no-tests>'] であって文字分割 ['<','n','o',...] ではない。directive は
     実行不能向け。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "import nonexistent_module_xyz\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "from math import nonexistent_module_xyz\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
         staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
@@ -631,7 +631,7 @@ def test_collection_error_repeated_failure_lists_sentinel_not_characters(monkeyp
 def test_timeout_and_collection_error_are_distinct_signatures(monkeypatch, tmp_path):
     """#3: timeout と収集エラーは別署名 — 交互に起きても連続回数が積み上がらない。"""
     staging = tmp_path / "staging"; source = tmp_path / "source"
-    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "import nonexistent_module_xyz\n")
+    staging.mkdir(); source.mkdir(); _write_candidate(staging, "a", "from math import nonexistent_module_xyz\n")
     counters = MissionToolCounters()
     tools = {t.name: t for t in build_improve_staging_tooldefs(
         staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS, counters=counters,
@@ -1276,3 +1276,105 @@ FAILED test_plugin.py::test_one
 FAILED test_plugin.py::test_two
 """
     assert _failure_signature(output)[1] == ("Boom", "SystemExit")
+
+
+@pytest.mark.parametrize(("source", "reason", "line", "name"), [
+    ("x = df.open\n", "attribute", 1, "open"),
+    ("import os\n", "import", 1, "os"),
+    ("def broken(:\n", "syntax", 1, None),
+])
+def test_precheck_reports_structured_violation_without_spending_budget(
+        tmp_path, source, reason, line, name):
+    tools, staging, _ = _build(tmp_path)
+    _write_candidate(staging, "candidate", test_py=source)
+    out = tools["run_plugin_tests"].func(name="candidate")
+    assert out["error"] == "sandbox_violation"
+    assert out["reason"] == reason
+    assert out["line"] == line
+    assert out["name"] == name
+    assert str(tmp_path) not in json.dumps(out)
+
+
+def test_precheck_names_the_test_file_and_its_extra_modules(tmp_path):
+    tools, staging, _ = _build(tmp_path)
+    _write_candidate(staging, "candidate", test_py="import os\n")
+    out = tools["run_plugin_tests"].func(name="candidate")
+    assert out["file"] == "test_plugin.py"
+    assert "plugin, pytest" in out["hint"]
+
+
+def test_precheck_repeated_errors_count_without_reserving_runs(tmp_path):
+    staging = tmp_path / "staging"
+    source = tmp_path / "source"
+    staging.mkdir()
+    source.mkdir()
+    candidate = _write_candidate(staging, "a", plugin_py="x = df.open\n")
+    budget = ImproveToolBudgetSettings(max_refusal_streak=2)
+    counters = MissionToolCounters(budget)
+    registry = ToolRegistry(on_execute=counters.record_call, on_result=counters.record_tool_result)
+    registry.register_all(build_improve_staging_tooldefs(
+        staging_dir=staging, source_snapshot_dir=source, settings=SETTINGS,
+        counters=counters, budget=budget))
+    for code in ("x = df.open\n", "x = df.read_csv\n"):
+        (candidate / "plugin.py").write_text(code)
+        out = json.loads(registry.execute("run_plugin_tests", {"name": "a"}, {"run_plugin_tests"}))
+        assert out["error"] == "sandbox_violation"
+    assert counters.total_calls == 2
+    assert counters.self_test_runs == 0
+    assert counters.abort_pending
+    assert counters.abort_trigger == "tool_errors:run_plugin_tests"
+
+
+def test_precheck_uses_final_gate_check_and_sanitizes_name(tmp_path):
+    from agentic_fx.plugin.sandbox import SourceViolation, check_source, source_violation_response
+    tools, staging, _ = _build(tmp_path)
+    candidate = _write_candidate(staging, "candidate", plugin_py="x = df.read_" + "a" * 200 + "\n")
+    with pytest.raises(SourceViolation) as caught:
+        check_source(candidate / "plugin.py")
+    out = tools["run_plugin_tests"].func(name="candidate")
+    assert out["file"] == "plugin.py"
+    assert {**out, "file": None} == source_violation_response(caught.value)
+    assert len(out["name"]) == 80
+    synthetic = SourceViolation("secret /path", reason="name", line=2, name="a\n\x00b")
+    assert source_violation_response(synthetic)["name"] == "ab"
+    assert "secret" not in json.dumps(source_violation_response(synthetic))
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("import os\n", "math"),
+    ("from . import thing\n", "相対 import"),
+    ("x = df.to_csv\n", "to_datetime"),
+    ("df.x = 1\n", 'df["x"] = ...'),
+    ("x = df.open\n", 'df["open"]'),
+    ("open('x')\n", "file を開くことはできません"),
+    ("getattr(x, 'y')\n", "属性を直接"),
+    ("global x\n", "引数か戻り値"),
+    ("def broken(:\n", "行を修正"),
+])
+def test_precheck_reason_hints(tmp_path, source, expected):
+    from agentic_fx.plugin.sandbox import SourceViolation, check_source_preflight, source_violation_response
+    path = tmp_path / "plugin.py"
+    path.write_text(source)
+    with pytest.raises(SourceViolation) as caught:
+        check_source_preflight(path)
+    assert expected in source_violation_response(caught.value)["hint"]
+
+
+def test_source_violation_pickle_roundtrip():
+    import pickle
+    from agentic_fx.plugin.sandbox import SourceViolation
+    original = SourceViolation("message", reason="name", line=3, name="open")
+    result = pickle.loads(pickle.dumps(original))
+    assert (str(result), result.code, result.reason, result.line, result.name) == (
+        "message", "backtest_failed", "name", 3, "open")
+
+
+def test_deep_source_is_syntax_only_in_preflight(tmp_path):
+    from agentic_fx.plugin.sandbox import SourceViolation, check_source, check_source_preflight
+    path = tmp_path / "plugin.py"
+    path.write_text("x = " + "+".join(["1"] * 20000))
+    with pytest.raises(RecursionError):
+        check_source(path)
+    with pytest.raises(SourceViolation) as caught:
+        check_source_preflight(path)
+    assert caught.value.reason == "syntax"
