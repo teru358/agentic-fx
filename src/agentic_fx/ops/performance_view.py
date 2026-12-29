@@ -951,9 +951,14 @@ def _strategy_section(conn, start: datetime, end: datetime, account_currency: st
                       ) -> tuple[list[dict], int, int]:
     """起動理由ごとの成績。返り値は (行, 合算した元行の数, 図に出さない系列の数)。"""
     marks = ",".join("?" * len(_ORDER_STATUSES))
+    # 読み取り専用の接続は列を足せないので、足される前の DB は「率の記録なし」として読む
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(orders)")}
+    fill_rate = ("o.fill_quote_rate" if "fill_quote_rate" in columns
+                 else "NULL AS fill_quote_rate")
     rows = conn.execute(
         "SELECT o.id,o.pair,o.status,o.quantity,o.filled_quantity,o.avg_fill_price,"
-        "o.stop_loss,o.realized_pnl,o.close_reason,o.closed_at,m.trigger,i.payload_json "
+        "o.stop_loss,o.realized_pnl,o.close_reason,o.closed_at,m.trigger,i.payload_json,"
+        f"{fill_rate} "
         "FROM orders o LEFT JOIN trade_intents i ON i.id=o.intent_id "
         "LEFT JOIN missions m ON m.id=i.mission_id "
         f"WHERE o.status IN ({marks}) AND (o.status<>'closed' OR o.closed_at IS NULL "

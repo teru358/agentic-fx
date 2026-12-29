@@ -13,7 +13,7 @@ _OPTIONAL = {
     "requested_price", "close_price", "stop_loss", "take_profit",
     "fees_swap", "realized_pnl", "close_reason", "broker_order_id",
     "broker_position_id", "broker_synced_at", "expires_at",
-    "filled_at", "closed_at", "entry_quote_rate",
+    "filled_at", "closed_at", "entry_quote_rate", "fill_quote_rate",
 }
 # 発注の保護条件 (価格・SL・TP) は insert で決まり、その後は変えない。direction は
 # insert の集合に無いので update も受けない。停止中の接触検査はこの不変を前提にする。

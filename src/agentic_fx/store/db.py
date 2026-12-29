@@ -733,7 +733,8 @@ CREATE TABLE IF NOT EXISTS orders (
   expires_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   filled_at TEXT, closed_at TEXT,
-  entry_quote_rate REAL          -- 発注の検査に使った決済通貨→口座通貨のレート
+  entry_quote_rate REAL,         -- 発注の検査に使った決済通貨→口座通貨のレート
+  fill_quote_rate REAL           -- 約定 (filled_at) の判断に使った決済通貨→口座通貨のレート
 );
 CREATE TABLE IF NOT EXISTS order_protection (
   order_id INTEGER PRIMARY KEY REFERENCES orders(id),
@@ -2830,6 +2831,7 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     _ensure_column(conn, "datafeed_late_bars", "spread", "spread REAL")
     _ensure_column(conn, "missions", "trigger", "trigger TEXT")
     _ensure_column(conn, "orders", "entry_quote_rate", "entry_quote_rate REAL")
+    _ensure_column(conn, "orders", "fill_quote_rate", "fill_quote_rate REAL")
     _ensure_column(conn, "history_conflicts", "bridge_verified_run_id",
                    "bridge_verified_run_id TEXT")
     _ensure_column(conn, "econ_events", "superseded_by",
