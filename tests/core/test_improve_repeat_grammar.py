@@ -33,12 +33,12 @@ def test_parse_duration_rejects_non_str():
         ir.parse_duration(None)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("n", [1, 2, 24])
+@pytest.mark.parametrize("n", [1, 2, 24, 25, 1000])
 def test_validate_max_runs_accepts(n):
     assert ir.validate_max_runs(n) == n
 
 
-@pytest.mark.parametrize("n", [0, 25, -1, True, False, 1.0, "3", None])
+@pytest.mark.parametrize("n", [0, 1001, -1, True, False, 1.0, "3", None])
 def test_validate_max_runs_rejects(n):
     with pytest.raises(ValueError):
         ir.validate_max_runs(n)
@@ -47,10 +47,10 @@ def test_validate_max_runs_rejects(n):
 def test_constants_are_fixed():
     assert (ir.MAX_DURATION_SEC, ir.MAX_RUNS, ir.COMMENT_MAX_CHARS,
             ir.CONSECUTIVE_FAILURE_LIMIT, ir.BACKOFF_SEC,
-            ir.WAIT_RECHECK_SEC) == (86400, 24, 1000, 2, 300, 30)
+            ir.WAIT_RECHECK_SEC) == (86400, 1000, 1000, 2, 300, 30)
     assert set(ir.STOP_REASONS) == {
         "deadline", "max_runs", "stopped", "consecutive_failures",
-        "resource_exhausted", "shutdown", "settings_restart"}
+        "resource_exhausted", "shutdown", "settings_restart", "idle_runs"}
 
 
 # ---- comment ----
@@ -190,3 +190,14 @@ def test_oneoff_section_text():
     assert text.endswith("\n\n- EURUSD を重点的に")
     assert "規律" in text and "転記しないでください" in text
     assert text.count("## 今回だけの指示") == 1
+
+
+def test_decide_without_a_limit_runs_on_until_the_deadline():
+    assert _decide(runs=10_000, max_runs=None) is None
+    assert _decide(runs=10_000, max_runs=None, mono_now=200.0) == "deadline"
+
+
+def test_decide_stops_an_unlimited_repeat_after_five_idle_runs():
+    assert _decide(max_runs=None, consecutive_idle=4) is None
+    assert _decide(max_runs=None, consecutive_idle=5) == "idle_runs"
+    assert _decide(max_runs=30, consecutive_idle=5) is None

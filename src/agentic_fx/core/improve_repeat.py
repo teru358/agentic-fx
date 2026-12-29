@@ -12,9 +12,12 @@ from dataclasses import dataclass
 
 MIN_DURATION_SEC = 60
 MAX_DURATION_SEC = 86400
-MAX_RUNS = 24
+#: 回数の指定として受け付ける上限。指定が無ければ回数では止めない
+MAX_RUNS = 1000
 COMMENT_MAX_CHARS = 1000
 CONSECUTIVE_FAILURE_LIMIT = 2
+#: 回数の指定が無いとき、空回りの回がこれだけ続いたら止める
+IDLE_RUNS_LIMIT = 5
 BACKOFF_SEC = 300
 WAIT_RECHECK_SEC = 30
 
@@ -25,9 +28,10 @@ STOP_CONSECUTIVE_FAILURES = "consecutive_failures"
 STOP_RESOURCE_EXHAUSTED = "resource_exhausted"
 STOP_SHUTDOWN = "shutdown"
 STOP_SETTINGS_RESTART = "settings_restart"
+STOP_IDLE_RUNS = "idle_runs"
 STOP_REASONS = (
     STOP_DEADLINE, STOP_MAX_RUNS, STOP_STOPPED, STOP_CONSECUTIVE_FAILURES,
-    STOP_RESOURCE_EXHAUSTED, STOP_SHUTDOWN, STOP_SETTINGS_RESTART)
+    STOP_RESOURCE_EXHAUSTED, STOP_SHUTDOWN, STOP_SETTINGS_RESTART, STOP_IDLE_RUNS)
 StopReason = str
 
 FAILURE_RESOURCE_EXHAUSTED = "resource_exhausted"
@@ -117,16 +121,20 @@ class MissionOutcome:
     status: str
     failure_class: str | None
     mission_id: int | None
+    #: backtest も分析も提出も無かったか。分からなければ None
+    idle: bool | None = None
 
 
-def decide_next(*, runs: int, max_runs: int, mono_now: float,
+def decide_next(*, runs: int, max_runs: int | None, mono_now: float,
                 deadline_mono: float, consecutive_failures: int,
                 last_resource_exhausted: bool, stop_requested: bool,
-                daemon_stopping: bool) -> StopReason | None:
+                daemon_stopping: bool,
+                consecutive_idle: int = 0) -> StopReason | None:
     """次の mission を始めてよいか。止める理由を返し、始めてよければ `None`。
 
     停止系 (daemon 停止、利用者の停止) は 1 回目も見る。期限・回数・
-    失敗による停止は 2 回目以降だけ。期限は等号で止まる。"""
+    失敗による停止は 2 回目以降だけ。期限は等号で止まる。
+    空回りで止めるのは回数の上限が無い (`max_runs` が None) ときだけ。"""
     if daemon_stopping:
         return STOP_SHUTDOWN
     if stop_requested:
@@ -137,8 +145,10 @@ def decide_next(*, runs: int, max_runs: int, mono_now: float,
         return STOP_RESOURCE_EXHAUSTED
     if consecutive_failures >= CONSECUTIVE_FAILURE_LIMIT:
         return STOP_CONSECUTIVE_FAILURES
-    if runs >= max_runs:
+    if max_runs is not None and runs >= max_runs:
         return STOP_MAX_RUNS
+    if max_runs is None and consecutive_idle >= IDLE_RUNS_LIMIT:
+        return STOP_IDLE_RUNS
     if mono_now >= deadline_mono:
         return STOP_DEADLINE
     return None

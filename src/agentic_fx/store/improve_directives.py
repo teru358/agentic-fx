@@ -17,7 +17,6 @@ from datetime import datetime, timedelta, timezone
 
 from agentic_fx.core import improve_repeat as ir
 
-MANUAL_RUNS_LIMIT = 24
 MANUAL_RUNS_WINDOW = timedelta(hours=24)
 MAX_DEADLINE = timedelta(days=7)
 #: 1 つの指示で、回の前の確認に落ちてよい回数。達したら続きを断る
@@ -30,6 +29,7 @@ END_DEADLINE = "deadline"
 END_CONSECUTIVE_FAILURES = "consecutive_failures"
 END_RESOURCE_EXHAUSTED = "resource_exhausted"
 END_CANCELLED = "cancelled"
+END_IDLE_RUNS = ir.STOP_IDLE_RUNS
 
 RESERVED = "reserved"
 RUNNING = "running"
@@ -42,14 +42,13 @@ _OPEN = (RESERVED, RUNNING)
 REFUSED_ENDED = "directive_ended"
 REFUSED_CLOCK = "clock_rewound"
 REFUSED_RUNNING = "improve_running"
-REFUSED_DAILY_LIMIT = "daily_limit"
 
 
 @dataclass(frozen=True)
 class Reservation:
     run_id: int
     no: int
-    remaining_runs: int
+    remaining_runs: int | None
     deadline_at: datetime
 
 
@@ -138,6 +137,19 @@ def consecutive_failures(conn: sqlite3.Connection, directive_id: int) -> int:
     return count
 
 
+def consecutive_idle(conn: sqlite3.Connection, directive_id: int) -> int:
+    """新しい順に続いた空回りの回。終わっていない回と失敗・中断の回は飛ばす。
+    完了した回で空回りと分からないもの (NULL を含む) があれば、そこで切れる。"""
+    count = 0
+    for row in runs(conn, directive_id):
+        if row["state"] != COMPLETED:
+            continue
+        if row["idle"] != 1:
+            break
+        count += 1
+    return count
+
+
 def has_open_run(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM improve_directive_runs WHERE state IN (?,?) LIMIT 1",
                         _OPEN).fetchone() is not None
@@ -176,8 +188,12 @@ def _end_if_due(conn: sqlite3.Connection, directive_id: int, now: datetime) -> s
         reason = END_RESOURCE_EXHAUSTED
     elif consecutive_failures(conn, directive_id) >= ir.CONSECUTIVE_FAILURE_LIMIT:
         reason = END_CONSECUTIVE_FAILURES
-    elif len(rows) >= directive["max_runs"] and not open_run:
+    elif (directive["max_runs"] is not None
+            and len(rows) >= directive["max_runs"] and not open_run):
         reason = END_USED_UP
+    elif (directive["max_runs"] is None
+            and consecutive_idle(conn, directive_id) >= ir.IDLE_RUNS_LIMIT):
+        reason = END_IDLE_RUNS
     elif now >= datetime.fromisoformat(directive["deadline_at"]):
         reason = END_DEADLINE
     if reason is not None:
@@ -194,7 +210,7 @@ def expire(conn: sqlite3.Connection, now: datetime) -> None:
 
 
 def create(conn: sqlite3.Connection, *, objective: str, deadline_at: datetime,
-           max_runs: int, now: datetime, backend: str | None = None,
+           max_runs: int | None, now: datetime, backend: str | None = None,
            model: str | None = None) -> int:
     """有効な指示が既にあれば DB の一意制約で失敗する。"""
     if (backend is None) != (model is None):
@@ -233,13 +249,12 @@ def reserve(conn: sqlite3.Connection, directive_id: int,
         return None, ended
     if has_open_run(conn):
         return None, REFUSED_RUNNING
-    if manual_runs_24h(conn, now) >= MANUAL_RUNS_LIMIT:
-        return None, REFUSED_DAILY_LIMIT
     no = len(runs(conn, directive_id)) + 1
     run_id = conn.execute(
         "INSERT INTO improve_directive_runs (directive_id, no, state, started_at) "
         "VALUES (?,?,?,?)", (directive_id, no, RESERVED, _iso(now))).lastrowid
-    return Reservation(run_id, no, directive["max_runs"] - no,
+    remaining = None if directive["max_runs"] is None else directive["max_runs"] - no
+    return Reservation(run_id, no, remaining,
                        datetime.fromisoformat(directive["deadline_at"])), None
 
 
@@ -251,10 +266,11 @@ def bind_mission(conn: sqlite3.Connection, run_id: int, mission_id: int) -> None
 
 
 def finish_run(conn: sqlite3.Connection, run_id: int, *, state: str, failure: str | None,
-               now: datetime) -> str | None:
+               now: datetime, idle: bool | None = None) -> str | None:
     """回の結果を書く。指示が終わっていれば (この回で終わる場合も) その理由を返す。"""
     if not _set_state(conn, "improve_directive_runs", run_id, _OPEN, state,
-                      failure=failure, finished_at=_iso(now)):
+                      failure=failure, finished_at=_iso(now),
+                      idle=None if idle is None else int(idle)):
         raise RuntimeError("improve directive run is already finished")
     directive_id = conn.execute("SELECT directive_id FROM improve_directive_runs WHERE id=?",
                                 (run_id,)).fetchone()[0]
