@@ -68,22 +68,12 @@ def test_a_pair_in_the_account_currency_records_no_conversion_counts(tmp_path, r
     assert "conversion_bars" not in json.loads(params)
 
 
-@pytest.mark.parametrize("fn", [holdout.run_in_sample, holdout.run_holdout_gate])
-def test_no_conversion_bars_is_a_history_error_naming_the_symbol(tmp_path, replayed, fn):
+def test_no_conversion_bars_is_a_history_error_naming_the_symbol(tmp_path, replayed):
     conn = _conn(tmp_path)
     _seed(conn, "EURUSD", FIRST)
     with pytest.raises(holdout.NoHistoryError, match="USDJPY"):
-        _run(fn, conn, "EURUSD")
+        _run(holdout.run_in_sample, conn, "EURUSD")
     assert replayed == []
-
-
-def test_the_holdout_starts_no_earlier_than_the_conversion_bars(tmp_path, replayed):
-    conn = _conn(tmp_path)
-    late = NOW - timedelta(days=3)
-    _seed(conn, "EURUSD", FIRST)
-    _seed(conn, "USDJPY", late)
-    _run(holdout.run_holdout_gate, conn, "EURUSD")
-    assert replayed == [late]
 
 
 def test_the_baseline_starts_with_the_candidate_replay(tmp_path, monkeypatch):

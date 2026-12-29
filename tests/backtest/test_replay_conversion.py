@@ -169,19 +169,58 @@ def test_a_gap_while_holding_skips_the_valuation_and_still_closes(tmp_path):
         * 100_000 * 150.0)
 
 
-def test_later_conversion_bars_do_not_change_earlier_results(tmp_path):
+@pytest.mark.parametrize("forming,field", [
+    (61, "quantity"),        # 13:01 の執行のときに形成中の足
+    (61, "entry_quote_rate"),
+    (131, "realized_pnl"),   # 利確を決済する tick で形成中の足
+])
+def test_conversion_bars_that_are_not_finished_yet_are_not_read(tmp_path, forming, field):
     outcomes = []
     for n, later in enumerate((150.0, 500.0)):
         (tmp_path / str(n)).mkdir()
         conn = _conn(tmp_path / str(n))
-        _bars(conn, "EURUSD", "1m", 240, lambda i: _eur(i, tp_from=130))
-        _bars(conn, "USDJPY", "1m", 240,
-              lambda i: (150.0,) * 4 if i < 135 else (later,) * 4)
-        result = _replay(conn, MARKET, end=WED + timedelta(hours=4))
-        outcomes.append((result.orders, [
-            point for point in result.equity_curve
-            if point[0] <= (WED + timedelta(minutes=135)).isoformat()]))
+        _bars(conn, "EURUSD", "1m", 180, lambda i: _eur(i, tp_from=130))
+        _bars(conn, "USDJPY", "1m", 180,
+              lambda i: (150.0,) * 4 if i < forming else (later,) * 4)
+        (order,) = _replay(conn, MARKET).orders
+        assert order["close_reason"] == "tp"
+        outcomes.append(order[field])
     assert outcomes[0] == outcomes[1]
+
+
+def test_a_reservation_waits_while_the_conversion_bar_is_missing(tmp_path, journal):
+    conn = _conn(tmp_path)
+
+    def eur(i):
+        if i in (120, 150):     # 指値 1.0990 に届く足は 2 本
+            return (1.1000, 1.1000, 1.0985, 1.1000)
+        return (1.1000, 1.1000, 1.1000, 1.1000)
+
+    _bars(conn, "EURUSD", "1m", 180, eur)
+    _bars(conn, "USDJPY", "1m", 180, _flat(150.0), skip={120})
+    (order,) = _replay(conn, LIMIT).orders
+    assert order["filled_at"].startswith("2026-07-22T14:31")
+    assert any(event == "reservation_rate_unavailable" for event, _ in journal)
+
+
+@pytest.mark.parametrize("entry_type", ["market", "limit"])
+def test_the_account_currency_pair_fills_on_fifteen_minute_bars(tmp_path, entry_type):
+    conn = _conn(tmp_path)
+
+    def jpy(i):
+        low = 149.85 if i == 8 else 150.0
+        return (150.0, 150.0, low, 150.0)
+
+    _bars(conn, "USDJPY", "15m", 16, jpy)
+    proposal = {**MARKET, "pair": "USDJPY", "entry_type": entry_type,
+                "stop_loss": 149.60, "take_profit": 150.90}
+    if entry_type == "limit":
+        proposal |= {"limit_price": 149.90, "expires_in": "6h"}
+    (order,) = run_replay(
+        SETTINGS, symbol="USDJPY", dataset=HistoryDataset("dukascopy", "15m"),
+        start=WED, end=WED + timedelta(hours=4), intent_source=_once(proposal),
+        eval_timeframe="1h", history_conn=conn).orders
+    assert order["filled_at"] is not None
 
 
 @pytest.mark.parametrize("bad", [0.0, -150.0, float("inf"), None])

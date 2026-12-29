@@ -263,15 +263,9 @@ def run_holdout_gate(settings: Settings, *, history_conn: sqlite3.Connection,
     dataset.require_configured()
     now_norm = _normalize_now(now, dataset.base_interval)
     boundary = in_sample_until(now_norm, settings.backtest.holdout_months)
-    # 換算の足が境界より後から始まるときは、そこから数える
-    start = max([boundary, *(
-        _oldest_bar_start(history_conn, s, dataset.source, dataset.base_interval)
-        for s in _conversion_symbols(symbol, settings.account_currency))])
-    if start >= now_norm:
-        raise ValueError("holdout period is empty (conversion history starts too late)")
     return _run_scope(
         settings, scope="holdout_gate", history_conn=history_conn,
         symbol=symbol, dataset=dataset, intent_source=intent_source,
         eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
         content_hash=content_hash, kind=kind, now=now_norm,
-        period_start=start, period_end=now_norm, record_fn=record_fn)
+        period_start=boundary, period_end=now_norm, record_fn=record_fn)
