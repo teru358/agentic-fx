@@ -120,8 +120,6 @@ class TargetsAsOf:
     approval_metrics: dict = field(default_factory=dict)
     # (名前, 内容 hash) -> その世代の承認が持つ、上乗せの計算の条件
     conditions: dict = field(default_factory=dict)
-    # (名前, 内容 hash) -> その世代を作った承認の payload (rollback は戻した版の最後の承認)
-    approved: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,7 +249,6 @@ def targets_as_of(inputs: ReadInputs, end: datetime) -> TargetsAsOf:
             continue
         out.targets.append(ForwardTarget(name, content, last.at, last.order, None))
         out.conditions[(name, content)] = weekly_excess.condition_of(approved)
-        out.approved[(name, content)] = approved
         metrics = _metrics(approved)
         if metrics is not None:
             out.approval_metrics[(name, content)] = metrics

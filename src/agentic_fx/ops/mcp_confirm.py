@@ -133,6 +133,8 @@ class _Material:
     def __init__(self) -> None:
         self.items: list[tuple[str, bool]] = []  # (本文, 申告か)
         self.blockers: list[str] = []
+        # 参考の行。画面の上限に収まる分だけを出し、承認の可否は変えない
+        self.optional: list[str] = []
 
     def add(self, line: str, redact=redactor.redact_identifier) -> None:
         if _oversize(line):
@@ -397,12 +399,12 @@ def _past_verdict(material: _Material, detail: dict) -> None:
 
 
 def _overlap(material: _Material, detail: dict) -> None:
-    """参考の表示なので、読めなくても承認は止めない。"""
+    """参考の表示なので、読めなくても長くても承認は止めない。"""
     lines = detail.get("overlap_lines", [])
     if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
         lines = [overlap_view.UNREADABLE_LINE]
-    for line in lines:
-        material.add(line)
+    material.optional += [_safe(line, redactor.redact_identifier)
+                          for line in lines if not _oversize(line)]
 
 
 def _claims(detail: dict) -> list[str]:
@@ -502,23 +504,29 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
     def holds_only() -> bool:
         return reevaluation and any(b not in _NOT_DEPLOYABLE for b in material.blockers)
 
-    def pages(cap: int | None) -> list[str]:
+    def pages(cap: int | None, optional: int = 0) -> list[str]:
         items = list(material.items)
+        items += [(line, False) for line in material.optional[:optional]]
         if material.blockers:
             what = "承認と却下" if holds_only() else "承認"
             items.insert(1, (f"{what}は選べません: " + "、".join(material.blockers), False))
         return paginate(items + _claim_items(claims, cap) + [(full, False)], limit, measure)
 
-    screens = pages(None)
+    screens, used = pages(None), None
     if len(screens) > MAX_MATERIAL_SCREENS:
         for cap in _CLAIM_CAPS:
             shorter = pages(cap)
             if len(shorter) <= MAX_MATERIAL_SCREENS:
-                screens = shorter
+                screens, used = shorter, cap
                 break
         else:
             material.block(TOO_LONG)
             screens = pages(None)
+    for count in range(len(material.optional), 0, -1):
+        grown = pages(used, count)
+        if len(grown) <= MAX_MATERIAL_SCREENS:
+            screens = grown
+            break
     last = f"承認依頼 #{approval_id} {name} をどうしますか"
     if holds_only():
         last += " (承認と却下は選べません)"

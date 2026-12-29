@@ -9,8 +9,9 @@ import pytest
 from agentic_fx import overlap_view
 from agentic_fx.plugin import loader
 from agentic_fx.plugin.read_model_inputs import collect_inputs
+from agentic_fx.plugin.strategy_adapter import normalize_strategy_payload
 from agentic_fx.store import approvals as approvals_store
-from agentic_fx.store import backtest_runs, strategy_proposals
+from agentic_fx.store import backtest_runs, signals, strategy_proposals
 from agentic_fx.weekly_review import targets_as_of
 from tests.plugin.deploy_world import World, at
 
@@ -123,12 +124,15 @@ def test_rollback_uses_the_evaluation_of_the_restored_version(world):
 
 
 def _signal(world, name, content, bar_ts, direction, minute):
-    world.conn.execute(
-        "INSERT INTO signals (plugin, content_hash, pair, timeframe, bar_ts, kind, "
-        "payload_json, created_at) VALUES (?,?,'USDJPY','1h',?,'strategy',?,?)",
-        (name, content, bar_ts.isoformat(), json.dumps({"direction": direction}),
-         at(minute).isoformat()))
-    world.conn.commit()
+    payload = normalize_strategy_payload(
+        {"action": "open", "direction": direction, "entry_type": "market",
+         "stop_loss": 149.0, "take_profit": 151.0, "rationale": "r"}, "USDJPY",
+        {"live_source": "mt5", "source": "mt5", "interval": "1h",
+         "bar_time": bar_ts.isoformat(), "bars_origin": "mt5:1h"})
+    assert signals.add(
+        world.conn, plugin=name, content_hash=content, pair="USDJPY", timeframe="1h",
+        bar_ts=bar_ts.isoformat(), kind="strategy", payload=payload,
+        contract_version="executable_v1", now=at(minute)) is not None
 
 
 def test_deployed_strategies_are_compared_by_the_signals_of_their_generation(world):
@@ -237,3 +241,17 @@ def test_the_agent_view_of_runs_has_no_proposal_columns(world):
     world.evaluate("x", "c" * 64, hours(1))
     (row,) = backtest_runs.in_sample_view(world.conn)
     assert not any(key.startswith("proposals") for key in row)
+
+
+def test_a_reevaluation_approval_gives_a_deployed_version_its_record(world):
+    """再評価は配備を切り替えないので、同じ版の後の承認の評価を読む。"""
+    _version, old = world.ship("twin", "a", (), 1, run_ids=False)
+    assert lines(world, world.candidate("x", hours(20)))[2:] == ["  比べる記録が無い戦略: 1"]
+    payload = {**old, "run_ids": world.evaluate("twin", old["content_hash"], hours(20))}
+    approval_id = approvals_store.create(world.conn, "plugin", payload, at(5))
+    approvals_store.apply_decision(world.conn, approval_id, "approved",
+                                   decided_by="human", now=at(5))
+    text = lines(world, world.candidate("x", hours(20)))
+    assert text[2].startswith("  twin: 候補の 100%")
+    assert text[2].endswith(f"相手の承認 #{approval_id}")
+

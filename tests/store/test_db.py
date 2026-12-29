@@ -31,6 +31,7 @@ EXPECTED = {
     "improve_directives", "improve_directive_runs",
     "supervise_requests", "supervise_tasks",
     "history_chunks", "history_snapshots", "history_snapshot_chunks",
+    "strategy_proposals",
 }
 
 

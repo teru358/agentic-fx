@@ -110,6 +110,7 @@ def test_table_names_include_candidate_archives():
             "improve_directives", "improve_directive_runs",
             "supervise_requests", "supervise_tasks",
             "history_chunks", "history_snapshots", "history_snapshot_chunks",
+            "strategy_proposals",
             "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
             "datafeed_outage_key_facts", "datafeed_late_bars", "datafeed_outage_contacts",
         })

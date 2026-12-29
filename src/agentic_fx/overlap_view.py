@@ -16,6 +16,7 @@ from agentic_fx.core import strategy_overlap as overlap_core
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.plugin.loader import is_canonical_plugin_name
 from agentic_fx.plugin.read_model_inputs import collect_inputs
+from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import signal_forward, strategy_proposals
 
 _log = logging.getLogger("agentic_fx.overlap_view")
@@ -132,6 +133,8 @@ def approval_lines(conn: sqlite3.Connection, payload: object, plugins_root,
         if not isinstance(payload, dict) or payload.get("kind") != "strategy":
             return []
         lines = [_evaluation_line(payload)]
+        if lines == [NO_EVALUATION_LINE]:
+            return lines
     except Exception:  # noqa: BLE001 - 表示で詳細全体を落とさない
         return [UNREADABLE_LINE]
     try:
@@ -159,7 +162,10 @@ def _approval_overlap(conn, payload: dict, plugins_root, now: datetime) -> list[
             continue
         key = (target.name, target.content_hash)
         try:
-            state, series = evaluation_series(conn, as_of.approved.get(key))
+            # 再評価は配備を切り替えないので、同じ版の最後の承認が使った評価を読む
+            latest = approvals_store.latest_approved_for_identity(conn, *key)
+            state, series = evaluation_series(
+                conn, None if latest is None else json.loads(latest["payload_json"]))
             if state == NO_RECORD:
                 missing += 1
             elif state == DELETED:
@@ -169,14 +175,15 @@ def _approval_overlap(conn, payload: dict, plugins_root, now: datetime) -> list[
                 if result is None:
                     apart += 1
                 else:
-                    found.append((result, _name(target.name)))
+                    found.append((result, _name(target.name), int(latest["id"])))
         except Exception:  # noqa: BLE001 - 1 本の壊れた記録で他を落とさない
             _log.warning("strategy overlap failed", exc_info=True)
             unreadable += 1
     found.sort(key=lambda item: (item[0].rank, item[1]), reverse=True)
     lines = [HEADER]
-    lines += [f"  {name}: {_describe(result, '候補', '相手')}"
-              for result, name in found[:APPROVAL_PARTNERS]]
+    # 名前が伏せ字になる画面でも相手を引けるように、相手の承認の番号を添える
+    lines += [f"  {name}: {_describe(result, '候補', '相手')}、相手の承認 #{approval_id}"
+              for result, name, approval_id in found[:APPROVAL_PARTNERS]]
     for label, count in (("比べる記録が無い戦略", missing), ("記録を消した戦略", deleted),
                          ("期間が重ならない戦略", apart), ("読めない戦略", unreadable)):
         if count:
