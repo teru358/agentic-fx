@@ -23,7 +23,8 @@ from agentic_fx.core.paper_broker import PaperBroker, compute_pnl
 from agentic_fx.core.protection_reader import ProtectionReader
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, validate_policy
 from agentic_fx.core.risk_gate import GateContext, evaluate
-from agentic_fx.core.sizing import BID_ASK_SOURCES, exit_price, fill_sides, spread_text
+from agentic_fx.core.sizing import (BID_ASK_SOURCES, _SPREAD_TOLERANCE_PIPS,
+                                    exit_price, fill_sides, spread_text)
 from agentic_fx.datafeed.health import DataUnhealthy, validate_quote
 from agentic_fx.store import intents as intents_store
 from agentic_fx.store import missions as missions_store
@@ -762,10 +763,9 @@ class Executor:
             pass
 
     def _evaluate_and_execute_open(self, intent: TradeIntent, iid: int,
-                                   ctx: GateContext, *, quote_note: str = "") -> dict:
-        """`_open`/`open_from_snapshot` の共有末尾 (判定ロジック不変—
-        Global Constraints: risk_gate は diff ゼロ)。既存 `_open` の
-        `result = evaluate(...)` 以降を逐語移動しただけ。"""
+                                   ctx: GateContext, *, quote_note: str = "",
+                                   check_limit_reached: bool = False) -> dict:
+        """Risk Gate の後、裁量指値の到達を検査して注文を実行する。"""
         rejected = self._reject_if_dd_record_unhealthy(iid)
         if rejected is not None:
             return rejected
@@ -801,6 +801,19 @@ class Executor:
                                 "; ".join(result.reasons)[:200] + quote_note, ref_id=str(iid))
             return {"result": "rejected", "order_id": None,
                     "reasons": result.reasons}
+
+        if check_limit_reached and intent.entry_type.value == "limit":
+            bid, ask = fill_sides(ctx.quote, self.settings.risk.pair_rules.get(intent.pair),
+                                  ctx.spec)
+            tolerance = ctx.spec.pip_size * _SPREAD_TOLERANCE_PIPS
+            if ((intent.direction.value == "long" and ask <= intent.limit_price + tolerance)
+                    or (intent.direction.value == "short" and bid >= intent.limit_price - tolerance)):
+                reason = "limit_already_reached"
+                intents_store.set_gate_result(self.conn, iid, accepted=False,
+                                              reject_reason=reason, reject_category="execution")
+                self.activity.write(Category.TRADE, "gate_rejected", reason + quote_note,
+                                    ref_id=str(iid))
+                return {"result": "rejected", "order_id": None, "reasons": [reason]}
 
         intents_store.set_gate_result(self.conn, iid, accepted=True,
                                       reject_reason=None,
@@ -1090,14 +1103,6 @@ class Executor:
             quote_note = (f" [bid={bid} ask={ask} quote_ts={q.ts.isoformat()} "
                           f"source={q.source} captured_at={snapshot.captured_at.isoformat()} "
                           f"mid_derived={str(derived).lower()}]")
-            if ((intent.direction.value == "long" and ask <= intent.limit_price)
-                    or (intent.direction.value == "short" and bid >= intent.limit_price)):
-                reason = "limit_already_reached"
-                intents_store.set_gate_result(self.conn, iid, accepted=False,
-                                              reject_reason=reason, reject_category="execution")
-                self.activity.write(Category.TRADE, "gate_rejected", reason + quote_note,
-                                    ref_id=str(iid))
-                return {"result": "rejected", "order_id": None, "reasons": [reason]}
 
         ctx = GateContext(
             quote=snapshot.quote, spec=spec, equity=equity, hwm=hwm,
@@ -1114,7 +1119,8 @@ class Executor:
                                    if econ_window is not None else None),
             econ_window_event_ids=(econ_window[1]
                                    if econ_window is not None else ()))
-        return self._evaluate_and_execute_open(intent, iid, ctx, quote_note=quote_note)
+        return self._evaluate_and_execute_open(intent, iid, ctx, quote_note=quote_note,
+                                               check_limit_reached=discretionary)
 
     # ---- close / cancel -------------------------------------------------
 

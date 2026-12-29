@@ -10,7 +10,7 @@ def db():
     c = sqlite3.connect(':memory:')
     c.row_factory = sqlite3.Row
     c.executescript('''create table missions(id integer primary key, loop text, trigger text, status text, started_at text, finished_at text);
-    create table trade_intents(mission_id integer, action text, gate_result text, reject_category text, reject_reason text, created_at text, payload_json text);''')
+    create table trade_intents(id integer primary key, mission_id integer, action text, gate_result text, reject_category text, reject_reason text, created_at text, payload_json text);''')
     return c
 
 
@@ -36,11 +36,11 @@ def test_duration_filters_and_limit():
 
 def test_rejection_is_fixed_and_never_exposes_text():
     c = db(); add(c, 1)
-    c.execute('insert into trade_intents values(?,?,?,?,?,?,?)', (1, 'open', 'rejected', 'risk_gate', 'rr secret-unique', NOW.isoformat(), '{"pair":"USDJPY","direction":"long","entry_type":"limit","reasoning":"secret-unique"}'))
+    c.execute('insert into trade_intents(mission_id, action, gate_result, reject_category, reject_reason, created_at, payload_json) values(?,?,?,?,?,?,?)', (1, 'open', 'rejected', 'risk_gate', 'rr secret-unique', NOW.isoformat(), '{"pair":"USDJPY","direction":"long","entry_type":"limit","reasoning":"secret-unique"}'))
     result = decision_context(c, NOW)
     assert 'RR' in result and 'secret-unique' not in result
     assert rejection_label('execution', 'exception secret-unique') == '執行できなかった'
-    assert rejection_label('execution', 'limit_already_reached') == '届いた指値'
+    assert rejection_label('execution', 'limit_already_reached') == '発注の時点で価格が届いていたので置かなかった指値'
 
 
 def test_price_moves_during_real_mission_and_next_prompt(tmp_path):
@@ -62,16 +62,16 @@ def test_price_moves_during_real_mission_and_next_prompt(tmp_path):
     assert out['reasons'] == ['limit_already_reached']
     assert conn.execute('select count(*) from orders').fetchone()[0] == 0
     loop.run_once()
-    assert '届いた指値' in runner.missions[1].prompt
+    assert '発注の時点で価格が届いていたので置かなかった指値' in runner.missions[1].prompt
     assert 'private-llm-marker' not in runner.missions[1].prompt
 
 
 def test_recent_rejections_are_limited_filtered_and_safe():
     c = db()
-    for n in range(1, 7):
+    for n in range(6, 0, -1):
         add(c, n, trigger='signal:x' if n == 1 else 'cron')
         ts = (NOW - timedelta(hours=25) if n == 2 else NOW - timedelta(minutes=n)).isoformat()
-        c.execute('insert into trade_intents values(?,?,?,?,?,?,?)', (n, 'open', 'rejected', 'execution', 'exception SECRET', ts, '{"pair":"USDJPY","direction":"short","entry_type":"market"}'))
+        c.execute('insert into trade_intents(mission_id, action, gate_result, reject_category, reject_reason, created_at, payload_json) values(?,?,?,?,?,?,?)', (n, 'open', 'rejected', 'execution', 'exception SECRET', ts, '{"pair":"USDJPY","direction":"short","entry_type":"market"}'))
     text = decision_context(c, NOW)
     assert text.count('執行できなかった') == 3
     assert 'SECRET' not in text
@@ -80,7 +80,7 @@ def test_recent_rejections_are_limited_filtered_and_safe():
 
 
 def test_risk_labels_are_fixed():
-    for reason, label in [('rr 1', 'RR'), ('sl distance 1', 'SL の距離'), ('max positions 1', '枠'), ('total risk 1', '総リスク'), ('leverage 1', 'レバレッジ'), ('slippage 1', '乖離'), ('expiry 1', '期限')]:
+    for reason, label in [('rr 1', 'RR'), ('sl distance 1', 'SL の距離'), ('max positions 1', '枠'), ('total risk 1', '総リスク'), ('leverage 1', 'レバレッジ'), ('slippage 1', '成行のずれ'), ('expiry 1', '期限')]:
         assert rejection_label('risk_gate', reason) == f'リスクの規則 ({label})'
     assert rejection_label('risk_gate', 'secret') == 'リスクの規則'
     assert rejection_label('econ_window', 'secret') == '指標の回避帯'

@@ -14,7 +14,7 @@
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
 | 6 | 進行中。手順書の 2 節 (指標の更新後の再ロック、Pine script) は 2026-12-28 に書いた。必須の参照足の飢餓は 2026-12-28 に直した。配備の収束の不具合も 2026-12-28 に直した。残る `rd-b11-notice-and-current-state` は順 10 の `rd-b6-v2-identity-weekly-judgment` が前提なので、次は順 8 の先頭 (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b11-notice-and-current-state` |
-| 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `bridge-keeps-running-abandoned-requests` `codex-model-list-reaches-github` |
+| 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `bridge-keeps-running-abandoned-requests` `codex-model-list-reaches-github` `limit-already-reached-at-placement` |
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
@@ -71,3 +71,4 @@
 | 2026-12-29 | 順 8 の先頭に reflection-missing-sl-tp を足した | 反省の材料の抜けで、誤った教訓が取引判断に渡っている (利用者が修正を了承) |
 | 2026-12-29 | 順 10 の先頭に、履歴の再現 (backtest-history-snapshot-reproducibility) と、それを鍵に使う backtest-dedup-cache を移した | 評価の作り替えは前後の比較で確かめるので、先に同じ結果を再現できるほうが確実 (利用者が了承) |
 | 2026-12-29 | 順 10 から、履歴の再現・backtest の使い回し・sandbox の事前検査・戦略の重なりを外した | 実装して閉じた |
+| 2026-12-29 | 順 8 に limit-already-reached-at-placement を足した | EURUSD の売りの指値が、判断の間に届いて実質の成行になった (利用者が了承) |
