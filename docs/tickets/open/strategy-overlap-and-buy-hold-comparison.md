@@ -28,3 +28,4 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b5-improve-material-opening, per
 
 - 2026-12-28: 起票。
 - 2026-12-29: 状態: 実装中 — 上乗せと向きの検査の設計 (2026-12-29-strategy-gate-excess-design.md C3) を利用者が了承。上乗せが 0 以下は不合格に変える。戦略どうしの重なりの表示は残る
+- 2026-12-29: 状態: 実装中 — 重なりの設計 C3 の了承、着手
