@@ -561,7 +561,7 @@ summary の `refused` は予算拒否、`errors` は予算拒否以外の例外�
 
 backtest の再利用キーは候補・依存の内容 hash、全実効設定、pair・時間足・要求区間、履歴内容・修復世代、費用・換算・評価規則と実行コードの版を含め、rowid や候補名だけで一致としない。
 正常に計算を完了した同一評価だけを再利用し (床不合格でも計算が完了していれば対象)、timeout・予算切れ・計算失敗・未完を完了結果として再利用しない。
-再利用は元の評価 ID と hit を記録し、backtest 実計算枠・実計算台帳・`trial_count` を増やさず、tool 呼出し総数は実際の呼出しとして数える。
+再利用は改善の 1 回の中だけで、元の評価番号と hit を記録し、backtest 実計算枠・実計算台帳・`trial_count` を増やさず、tool 呼出し総数は実際の呼出しとして数える。
 RPC 待ち期限・Mission の総期限・予算切れによる打切りは親の backtest 処理にも伝え、人の CLI の replay にも全体の期限を設け、受付を閉じ、協調中断と既存の回収期限内の子孫回収・一時領域の解放を行う。
 回収確認前に枠を再利用せず、回収不能は隔離障害として自動回復へ渡し、結果の遅着を成功へ昇格させず、重複計算と人による残存処理を減らす。
 
@@ -626,6 +626,12 @@ backtest はこの規則を §6.1 の気配検査に代えて使う。
 quote 通貨が口座通貨と異なる pair を含む既存評価だけを、上書きせず換算規則の版を付けて再評価し、§9.3 の signal 採点とは母集団を分けたまま、通貨別の補正式と混在単位の集計を減らす。
 
 ### 9.3 固定・母集団・期間
+
+評価は始めに `ohlcv_history` を写し (月ごとの塊を digest で共有して DB に保存)、約定側・提案側・相関・週次の採点は写しから作った読取専用の一時 DB だけを、固定した評価時刻で読む。
+固定する範囲は、改善の 1 回 (候補の backtest・基準線・相関・最後の検査)、人の backtest・提出・再評価の 1 件ずつ、週次の採点の 1 週分。
+提出・承認の時点の異常と修復世代は本番の DB で確かめ、世代が替わっていれば再評価に戻す。
+run の行には写しの id と入力の一覧 (`snapshot_id`・`inputs_json`) を残し、`afx backtest rerun <run id>` はそれで回し直して何も書かない。
+写し・一覧は消さない。詳細は `2026-12-29-backtest-reproducible-input-design.md`。
 
 候補 hash、artifact、依存版・hash・params、pair、時間足、設定、exit 規則、承認、評価 ID、配備世代を耐久記録で結ぶ。
 母集団・最低線・合否・保留の規則を承認 payload の digest に含める。
@@ -976,7 +982,7 @@ backend・model の変更は job として受け付け、役割の許可範囲�
 | 履歴品質・同期 | history_conflicts、history_revisions、history_sync_* |
 | 経済指標 | econ_events、反応値、slice と世代 |
 | 改善 | backlog、runs、wave・slot、要約、通知 |
-| 評価・候補 | backtest_runs、candidate_archives、分析 |
+| 評価・候補 | backtest_runs、candidate_archives、分析、評価入力の写し (history_chunks・history_snapshots・history_snapshot_chunks) |
 | 承認・配備 | approval_requests、切替 journal、配備操作、影響 signal、世代固定の disable 要求と失効 |
 | 観測・週次 | 評価 ID、固定 identity、配備世代、観測起点、判定規則、review_weeks、戦略評価、利用棚卸し |
 | 振り返り | reflections、reflection_attempts |
@@ -1135,6 +1141,7 @@ day の建玉の日次の精算は、1 日の区切り (NY 17:00) の何分前�
 | 2026-12-29 | C30 | §9.1・§9.2・§10.3：戦略の採否に向きの宣言と上乗せの検査を足し、承認に値を出す | 条件を選ばず建てた場合と変わらない戦略が床を通った。詳細は `2026-12-29-strategy-gate-excess-design.md` | §9.1・§9.2・§10.3 | — |
 | 2026-12-29 | C31 | §9.4：週次の合格に上乗せ > +0.05R の条件を足す (規則の版 3)。live には配備後の記録で上乗せが誤差の外にあることを要する | 平均 R だけでは、相場の上昇に乗っただけの戦略が合格と読めた。詳細は `2026-12-29-strategy-gate-excess-design.md` | §9.4 | — |
 | 2026-12-29 | C32 | §8.1：手動の改善の 24 回の上限と指示の必須の回数をなくし、期限で区切る。回数の無いものは空回り 5 回で止める | 1 回が短いと期限より前に使い切る。上限を外すだけでは空回りが期限まで続く。詳細はチケット `improve-manual-run-cap-removal` | §8.1 | — |
+| 2026-12-29 | C33 | §8.4・§9.3・§15.1：評価の始めに履歴を写して固定し、入力を run に残し、`afx backtest rerun` で回し直せるようにする。同じ改善の回の同じ backtest は前の結果を返す | 同じ候補の成績が、走るたびに変わる履歴と時刻で変わった。詳細は `2026-12-29-backtest-reproducible-input-design.md` | §8.4・§9.3・§15.1 | — |
 
 ### 改善の監理の backend とモデル
 
