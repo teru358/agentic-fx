@@ -20,7 +20,9 @@ from agentic_fx.plugin import loader
 from agentic_fx.store import (improve_directives, order_sources, signal_forward, snapshots,
                               weekly_review)
 from agentic_fx.store.db import connect_readonly
-from agentic_fx import weekly_review_labels
+from agentic_fx import overlap_view, weekly_review_labels
+from agentic_fx import weekly_review as weekly_review_rules
+from agentic_fx.plugin.read_model_inputs import collect_inputs
 
 from . import (activity_events, excess_view, performance_view, position_version_view,
                redactor)
@@ -567,6 +569,20 @@ def _live_evaluation(conn: sqlite3.Connection, evaluation, name: str,
         return unknown("evaluation_unavailable")
 
 
+def _live_overlaps(conn, check, plugins_root: Path | None, now: datetime):
+    """配備中どうしの重なり。読めなければ None (一覧の残りは返す)。"""
+    if plugins_root is None:
+        return None
+    try:
+        inputs = collect_inputs(plugins_root, conn)
+        return overlap_view.live_overlaps(
+            conn, inputs, weekly_review_rules.targets_as_of(inputs, now).targets, now, check)
+    except sqlite3.OperationalError:  # busy と打ち切りは read() が扱う
+        raise
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
                now: datetime, name: str | None = None, evaluation=None) -> dict:
     section = performance_view._forward_section(conn, plugins_root, now, check, name=name)
@@ -577,6 +593,7 @@ def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
     if week is not None:
         rows = {(r["name"], r["content_hash"], r["generation_source"], r["generation_op_id"]): r
                 for r in weekly_review.strategies_of(conn, week["week"])}
+    live = _live_overlaps(conn, check, plugins_root, now)
     out = []
     for forward in section["strategies"]:
         check()
@@ -591,6 +608,8 @@ def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
             "reevaluation": _reevaluation(conn, forward["name"], forward["content_hash"]),
             "live_evaluation": _live_evaluation(conn, evaluation, forward["name"],
                                                 forward["content_hash"]),
+            "overlap": (overlap_view.UNREADABLE_LINE if live is None
+                        else overlap_view.strongest_partner(live, forward["name"])),
         })
     return {"total": len(out) + section["omitted"], "omitted": section["omitted"],
             "unreadable_entries": section["unreadable_entries"], "strategies": out}

@@ -33,6 +33,7 @@ from agentic_fx.store import (backlog, candidate_archives,
                               reflections)
 from agentic_fx.store.state import StateStore
 from agentic_fx.loops import econ_signal_report
+from agentic_fx import overlap_view
 from agentic_fx.ops import excess_view, past_verdict_view
 from agentic_fx.ops import (approval_warnings, base_view, evaluated_until_view,
                              reevaluation_view)
@@ -708,6 +709,8 @@ class Commands:
             lines.append(approval_warnings.UNREADABLE_TEXT)
         lines += excess_view.lines(payload)
         lines += past_verdict_view.lines(self.conn, payload)
+        lines += overlap_view.approval_lines(self.conn, payload, self.plugins_root,
+                                             self.clock.now())
         lines += self._metrics_lines("in_sample", payload.get("in_sample"))
         lines += self._metrics_lines("holdout", payload.get("holdout"))
         warning = None

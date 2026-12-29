@@ -54,6 +54,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
 
 from . import base_view, evaluated_until_view, redactor
 from . import approval_warnings, excess_view, past_verdict_view
+from agentic_fx import overlap_view
 from . import change_requests, settings_requests
 from .change_requests import has_secret as _has_secret
 from . import decision_notices
@@ -1561,6 +1562,9 @@ class OpsService:
             journals = self._decided_journals(approval_id)
             past_verdicts = past_verdict_view.lines(
                 self._conn, None if row is None else _json_or_none(row["payload_json"]))
+            overlaps = overlap_view.approval_lines(
+                self._conn, None if row is None else _json_or_none(row["payload_json"]),
+                self._plugins_root, self._wall_clock())
         if row is None:
             raise OpsError(ErrorCode.NOT_FOUND)
         from agentic_fx.loops import approval_facts
@@ -1586,6 +1590,7 @@ class OpsService:
                 "excess": json_safe(payload.get("excess")),
                 "excess_lines": excess_view.lines(payload),
                 "past_verdict_lines": past_verdicts,
+                "overlap_lines": overlaps,
                 "id": approval_id, "kind": display_text(row["kind"]),
                 "status": row["status"], "change": change,
                 "parent_facts": payload.get("parent_facts"),

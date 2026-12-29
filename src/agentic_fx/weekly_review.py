@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from agentic_fx import weekly_excess
+from agentic_fx import overlap_view, weekly_excess
 from agentic_fx.backtest import eval_input as eval_inputs, excess, history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.core import market_hours, review_weeks
@@ -120,6 +120,8 @@ class TargetsAsOf:
     approval_metrics: dict = field(default_factory=dict)
     # (名前, 内容 hash) -> その世代の承認が持つ、上乗せの計算の条件
     conditions: dict = field(default_factory=dict)
+    # (名前, 内容 hash) -> その世代を作った承認の payload (rollback は戻した版の最後の承認)
+    approved: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +251,7 @@ def targets_as_of(inputs: ReadInputs, end: datetime) -> TargetsAsOf:
             continue
         out.targets.append(ForwardTarget(name, content, last.at, last.order, None))
         out.conditions[(name, content)] = weekly_excess.condition_of(approved)
+        out.approved[(name, content)] = approved
         metrics = _metrics(approved)
         if metrics is not None:
             out.approval_metrics[(name, content)] = metrics
@@ -474,9 +477,13 @@ def finalize_week(read_conn: sqlite3.Connection, write_conn: sqlite3.Connection,
             raise review_weeks.FinalizePending(label.isoformat())
 
     try:
+        inputs = read_inputs(read_conn)
         evaluation = evaluate_week(read_conn, label, close_at, evaluated_at=now,
-                                   inputs=read_inputs(read_conn), settings=settings,
+                                   inputs=inputs, settings=settings,
                                    history=history, before_measure=wait_for_history)
+        evaluation.record = dataclasses.replace(
+            evaluation.record,
+            overlap_json=overlap_view.weekly_json(read_conn, inputs, close_at))
         if captured:
             fixed = captured[0]
             evaluation.record = dataclasses.replace(

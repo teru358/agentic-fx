@@ -171,6 +171,10 @@ def render_report(conn: sqlite3.Connection, label: str) -> str | None:
     week["_first_inventory"] = conn.execute(
         "SELECT 1 FROM review_weeks WHERE status='completed' AND inventory_state='normal' "
         "AND week<?", (label,)).fetchone() is None
+    overlap = store.overlap_lines(conn, label)
+    if overlap:
+        lines += ["", "## 戦略の重なり (近い時刻に同じ向きの提案がある割合。合否には使いません)",
+                  *overlap]
     lines += _inventory_lines(week, items)
     lines += ["", "## 停止済み"]
     stopped = week["stopped"]

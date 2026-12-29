@@ -43,6 +43,8 @@ class WeekRecord:
     #: この週の採点が読んだ履歴の写しと入力 (採点が履歴を読まない週は None)
     snapshot_id: int | None = None
     inputs_json: str | None = None
+    #: この週の確定時点の、配備中の戦略どうしの重なりの行 (JSON)
+    overlap_json: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,11 +130,12 @@ def _insert_week(conn: sqlite3.Connection, record: WeekRecord) -> None:
     conn.execute(
         "INSERT INTO review_weeks (week, window_end, finalized_at, evaluated_at, rule_version, "
         "status, evaluation, degraded_json, inventory_state, inventory_reason, stopped_json, "
-        "abort_reason, snapshot_id, inputs_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "abort_reason, snapshot_id, inputs_json, overlap_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (record.week, _iso(record.window_end), _iso(record.finalized_at),
          _iso(record.evaluated_at), RULE_VERSION, record.status, record.evaluation,
          _dump(record.degraded), record.inventory_state, record.inventory_reason,
-         _dump(record.stopped), record.abort_reason, record.snapshot_id, record.inputs_json))
+         _dump(record.stopped), record.abort_reason, record.snapshot_id, record.inputs_json,
+         record.overlap_json))
 
 
 def _commit(conn: sqlite3.Connection, record: WeekRecord, strategies, inventory) -> str:
@@ -198,6 +201,8 @@ def _week_dict(row: sqlite3.Row) -> dict:
     out = dict(row)
     # 入力の一覧は設定値を含むので、表示へ渡る dict には載せない
     out.pop("inputs_json", None)
+    # 重なりは report だけが読む
+    out.pop("overlap_json", None)
     out["degraded"] = json.loads(out.pop("degraded_json"))
     out["stopped"] = json.loads(out.pop("stopped_json"))
     return out
@@ -206,6 +211,16 @@ def _week_dict(row: sqlite3.Row) -> dict:
 def get_week(conn: sqlite3.Connection, label: str) -> dict | None:
     row = conn.execute("SELECT * FROM review_weeks WHERE week=?", (label,)).fetchone()
     return None if row is None else _week_dict(row)
+
+
+def overlap_lines(conn: sqlite3.Connection, label: str) -> list[str]:
+    """週の確定に残した重なりの行。記録が無ければ空。"""
+    row = conn.execute("SELECT overlap_json FROM review_weeks WHERE week=?", (label,)).fetchone()
+    try:
+        lines = json.loads(row[0]) if row is not None and row[0] is not None else []
+    except ValueError:
+        return []
+    return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
 
 
 def latest_week(conn: sqlite3.Connection) -> dict | None:

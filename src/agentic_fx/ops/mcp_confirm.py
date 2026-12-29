@@ -19,6 +19,7 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.plugin import base_identity, history_reasons, loader
 
+from agentic_fx import overlap_view
 from . import (approval_warnings, base_view, change_limits, client, excess_view, past_verdict_view,
                redactor, reevaluation_view)
 
@@ -356,6 +357,7 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
         material.add("成績 " + line)
     _excess(material, detail)
     _past_verdict(material, detail)
+    _overlap(material, detail)
     if reevaluation:
         # 比較は holdout の数値も出す
         holdout = detail.get("holdout")
@@ -390,6 +392,15 @@ def _past_verdict(material: _Material, detail: dict) -> None:
     lines = detail.get("past_verdict_lines", [])
     if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
         lines = [past_verdict_view.UNREADABLE_LINE]
+    for line in lines:
+        material.add(line)
+
+
+def _overlap(material: _Material, detail: dict) -> None:
+    """参考の表示なので、読めなくても承認は止めない。"""
+    lines = detail.get("overlap_lines", [])
+    if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
+        lines = [overlap_view.UNREADABLE_LINE]
     for line in lines:
         material.add(line)
 

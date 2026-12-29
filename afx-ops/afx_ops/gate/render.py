@@ -514,6 +514,7 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
         parts.append(("\n".join(past[:2]), 1 if _past_stop(data) else 4))
         if past[2:]:
             parts.append(("\n".join(past[2:]), 4))
+    overlap_at = len(parts)
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))
@@ -534,7 +535,22 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     if incomplete or (reeval and findings_hidden(data)):
         note = MATERIALS_HIDDEN_REEVALUATION_NOTE if reeval else MATERIALS_HIDDEN_NOTE
         parts.insert(1, (note.format(id=approval_id), 0))
-    return _assemble(parts), incomplete
+        overlap_at += 1
+    return _with_overlap(parts, overlap_at, data), incomplete
+
+
+def _with_overlap(parts: list[tuple[str, int]], at: int, data: dict) -> str:
+    """戦略の重なりは参考の表示。ほかの段落が 1 つも落ちない行数だけを足し、承認の可否は
+    変えない。"""
+    body = _assemble(parts)
+    lines = [cut_escaped(line, EXCESS_CHARS) for line in warnings_text.overlap_lines(data)]
+    kept = [text for text, _ in parts if text in body]
+    for count in range(len(lines), 0, -1):
+        added = "\n".join(lines[:count])
+        shown = _assemble(parts[:at] + [(added, 5)] + parts[at:])
+        if all(text in shown for text in [*kept, added]):
+            return shown
+    return body
 
 
 def _summary_parts(change: dict, *, performance: bool = True) -> list[tuple[str, int]]:

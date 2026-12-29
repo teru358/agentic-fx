@@ -49,3 +49,17 @@ def past_verdict_lines(data: object) -> list[str]:
     if type(view) is not list or any(type(line) is not str or not line for line in view):
         return [PAST_VERDICT_UNREADABLE]
     return view
+
+
+# 戦略の重なりを読めないときの固定文言。正本は daemon 側 (`agentic_fx/overlap_view.py`)
+OVERLAP_UNREADABLE = "戦略の重なり: 読めません"
+
+
+def overlap_lines(data: object) -> list[str]:
+    """daemon が作った `overlap_lines`。壊れた形は「読めない」の 1 行、key の無い応答は空。"""
+    if type(data) is not dict or "overlap_lines" not in data:
+        return []
+    view = data["overlap_lines"]
+    if type(view) is not list or any(type(line) is not str or not line for line in view):
+        return [OVERLAP_UNREADABLE]
+    return view
