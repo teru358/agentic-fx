@@ -3,7 +3,7 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 61 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (5)
 
 ### 機能 (2)
 
@@ -12,12 +12,13 @@
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 | [strategy-overlap-and-buy-hold-comparison](open/strategy-overlap-and-buy-hold-comparison.md) | 中 | 2026-12-28 | 戦略の重なりと買い続けた場合との比較を承認と週次に出す |
 
-### 保守 (2)
+### 保守 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [rd-b6-v2-identity-weekly-judgment](open/rd-b6-v2-identity-weekly-judgment.md) | 中 | 2026-12-05 | V2 identity と週次判定 |
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
+| [rd-x-sandbox-false-reject](open/rd-x-sandbox-false-reject.md) | 低 | 2026-12-05 | 改善 sandbox 検査の誤拒否 |
 
 ## 実装待ち (1)
 
@@ -35,7 +36,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (55)
+## 設計待ち (54)
 
 ### 不具合 (20)
 
@@ -87,7 +88,7 @@
 | [plugin-naming-and-retention-policy](open/plugin-naming-and-retention-policy.md) | 低 | 2026-12-28 | 凍結: plugin の命名・由来の表示・保有上限の方針 |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 
-### 保守 (15)
+### 保守 (14)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -103,7 +104,6 @@
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 通知と現在状態の表示 |
 | [rd-x-decision-watermark](open/rd-x-decision-watermark.md) | 低 | 2026-12-05 | 凍結: 判断水位駆動の signal producer |
 | [rd-x-maintenance-refactor](open/rd-x-maintenance-refactor.md) | 低 | 2026-12-05 | 凍結: 保守リファクタ (重複実装・ハードコードの整理) |
-| [rd-x-sandbox-false-reject](open/rd-x-sandbox-false-reject.md) | 低 | 2026-12-05 | 改善 sandbox 検査の誤拒否 |
 | [codex-model-list-reaches-github](open/codex-model-list-reaches-github.md) | 低 | 2026-12-27 | 隔離の外で起こす codex が github.com へ接続しようとする |
 | [opencode-node-modules-copytree](open/opencode-node-modules-copytree.md) | 低 |  | 凍結: mission ごとに node_modules を丸ごと複製する |
 
