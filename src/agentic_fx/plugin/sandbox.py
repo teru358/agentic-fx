@@ -227,9 +227,15 @@ def _is_denied_bare_name(name: str) -> bool:
 
 class SourceViolation(SandboxError):
     def __init__(self, message: str, *, reason: str = "source",
-                 line: int | None = None, name: str | None = None):
+                 line: int | None = None, name: str | None = None,
+                 file: str | None = None):
         super().__init__(message)
+        self.file = file
         self.reason, self.line, self.name = reason, line, name
+
+
+#: 候補の test_plugin.py だけが追加で import できる module
+TEST_EXTRA_IMPORT_ROOTS = frozenset({"pytest", "plugin"})
 
 
 def source_violation_response(exc: SourceViolation) -> dict:
@@ -237,6 +243,8 @@ def source_violation_response(exc: SourceViolation) -> dict:
     if name is not None:
         name = "".join(c for c in name if not unicodedata.category(c).startswith("C"))[:80]
     modules = ", ".join(sorted(_ALLOWED_IMPORT_ROOTS))
+    if exc.file == "test_plugin.py":
+        modules += " と " + ", ".join(sorted(TEST_EXTRA_IMPORT_ROOTS))
     if exc.reason == "import":
         hint = f"使える module は {modules} です (相対 import とファイルの読み書きは不可)。"
     elif exc.reason == "syntax":
@@ -257,7 +265,8 @@ def source_violation_response(exc: SourceViolation) -> dict:
         hint = "値は引数か戻り値で渡してください。"
     else:
         hint = "禁止された書き方を修正してください。"
-    return {"error": "sandbox_violation", "fault": "candidate", "reason": exc.reason,
+    return {"error": "sandbox_violation", "fault": "candidate", "file": exc.file,
+            "reason": exc.reason,
             "line": exc.line, "name": name, "hint": hint}
 
 
@@ -283,8 +292,12 @@ def check_source_preflight(path: Path, *, extra_allowed: frozenset[str] = frozen
         return
     try:
         check_source_bytes(source, path=path, extra_allowed=extra_allowed)
+    except SourceViolation as exc:
+        exc.file = path.name
+        raise
     except (RecursionError, MemoryError) as exc:
-        raise SourceViolation(f"{path}: cannot parse source ({exc})", reason="syntax") from exc
+        raise SourceViolation(f"{path}: cannot parse source ({exc})",
+                              reason="syntax", file=path.name) from exc
 
 
 def check_source_bytes(source: bytes, *, path: Path,

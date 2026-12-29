@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING
 from agentic_fx.plugin import gate_pytest
 from agentic_fx.plugin import loader as plugin_loader
 from agentic_fx.plugin import resolve as plugin_resolve
-from agentic_fx.plugin.sandbox import SourceViolation, check_source_preflight, source_violation_response
+from agentic_fx.plugin.sandbox import (
+    TEST_EXTRA_IMPORT_ROOTS, SourceViolation, check_source_preflight, source_violation_response,
+)
 from agentic_fx.tools.registry import (
     FAULT_ARGUMENTS, FAULT_BUDGET, FAULT_CANDIDATE, ToolDef, available_names,
     harness_fault,
@@ -385,7 +387,7 @@ def build_improve_staging_tooldefs(
                             f"3 つの通常ファイルにしてください: {exc}"}
         try:
             check_source_preflight(base / "plugin.py")
-            check_source_preflight(test_file, extra_allowed=frozenset({"pytest", "plugin"}))
+            check_source_preflight(test_file, extra_allowed=TEST_EXTRA_IMPORT_ROOTS)
         except SourceViolation as exc:
             return source_violation_response(exc)
         if counters is not None:

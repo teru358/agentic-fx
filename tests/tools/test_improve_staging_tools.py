@@ -1295,6 +1295,14 @@ def test_precheck_reports_structured_violation_without_spending_budget(
     assert str(tmp_path) not in json.dumps(out)
 
 
+def test_precheck_names_the_test_file_and_its_extra_modules(tmp_path):
+    tools, staging, _ = _build(tmp_path)
+    _write_candidate(staging, "candidate", test_py="import os\n")
+    out = tools["run_plugin_tests"].func(name="candidate")
+    assert out["file"] == "test_plugin.py"
+    assert "plugin, pytest" in out["hint"]
+
+
 def test_precheck_repeated_errors_count_without_reserving_runs(tmp_path):
     staging = tmp_path / "staging"
     source = tmp_path / "source"
@@ -1324,7 +1332,8 @@ def test_precheck_uses_final_gate_check_and_sanitizes_name(tmp_path):
     with pytest.raises(SourceViolation) as caught:
         check_source(candidate / "plugin.py")
     out = tools["run_plugin_tests"].func(name="candidate")
-    assert out == source_violation_response(caught.value)
+    assert out["file"] == "plugin.py"
+    assert {**out, "file": None} == source_violation_response(caught.value)
     assert len(out["name"]) == 80
     synthetic = SourceViolation("secret /path", reason="name", line=2, name="a\n\x00b")
     assert source_violation_response(synthetic)["name"] == "ab"

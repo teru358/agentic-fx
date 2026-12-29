@@ -188,7 +188,8 @@ def build_improve_rpc_tooldefs(
             if candidate_dir is None:
                 return {"error": "invalid candidate name", "candidate_kind": None,
                         "fault": FAULT_ARGUMENTS, "hint": _RUN_BACKTEST_KIND_HINT}
-            if candidate_dir.is_dir():
+            # 違反の詳細を返すのは隔離の中だけ (親は loader の固定語を返す)
+            if public_loader_reason and candidate_dir.is_dir():
                 try:
                     check_source_preflight(candidate_dir / "plugin.py")
                 except SourceViolation as exc:

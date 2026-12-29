@@ -1014,6 +1014,22 @@ def test_backtest_precheck_rejects_without_reserving_or_calling_parent(tmp_path)
     assert not ledger.entries()
 
 
+def test_parent_handler_never_returns_violation_details(tmp_path):
+    from agentic_fx.tools.improve_rpc_tools import build_rpc_handlers
+
+    candidate = _write_loader_candidate(tmp_path, "candidate", "kind: strategy\n")
+    (candidate / "plugin.py").write_text("import my_secret_module\n")
+
+    def parent(args):
+        return {"started": False, "error": "backtest_failed"}
+
+    handlers = build_rpc_handlers(
+        {"run_backtest": parent, "analyze_corr": lambda args: {}}, staging_dir=tmp_path)
+    out = handlers["run_backtest"]({"name": "candidate", "pair": "USDJPY"}).public
+    assert "my_secret_module" not in json.dumps(out)
+    assert out["error"] != "sandbox_violation" and "line" not in out
+
+
 @pytest.mark.parametrize("kind", ["missing", "fifo", "symlink", "large"])
 def test_backtest_unreadable_preflight_uses_loader_response(tmp_path, kind):
     import os
