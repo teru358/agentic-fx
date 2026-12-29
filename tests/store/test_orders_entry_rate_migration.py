@@ -16,6 +16,7 @@ def test_an_old_database_gains_the_column_and_keeps_its_rows(tmp_path):
     init_db(conn)
     fresh = _columns(conn)
     conn.execute("ALTER TABLE orders DROP COLUMN entry_quote_rate")
+    conn.execute("ALTER TABLE orders DROP COLUMN fill_quote_rate")  # これより後に足した列
     orders.insert(conn, pair="EURUSD", direction="long", entry_type="market",
                   horizon="day", status="open", now=NOW, quantity=0.1,
                   avg_fill_price=1.1)
@@ -26,5 +27,6 @@ def test_an_old_database_gains_the_column_and_keeps_its_rows(tmp_path):
     init_db(conn)
     init_db(conn)
 
-    assert orders.get(conn, 1) == {**before, "entry_quote_rate": None}
+    assert orders.get(conn, 1) == {**before, "entry_quote_rate": None,
+                                   "fill_quote_rate": None}
     assert _columns(conn) == fresh

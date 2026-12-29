@@ -1,13 +1,14 @@
 """約定したときの決済通貨→口座通貨の換算率を、約定の遷移と同じ transaction で注文に残す。"""
-from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
+from agentic_fx.backtest.metrics import _closed_metrics
 from agentic_fx.core import sizing
 from agentic_fx.core.contracts import Bar, ConversionRate, Origin, TradeIntent
+from agentic_fx.ops.performance_view import _risk_multiple
 
-from tests.core._fund_system import NOW, System
+from tests.core._fund_system import NOW, SETTINGS, SPEC, System
 
 BAR_AT = NOW + timedelta(minutes=1)
 TICK_AT = BAR_AT + timedelta(seconds=90)
@@ -115,3 +116,23 @@ def test_the_rate_is_written_by_the_same_update_as_the_fill_time(tmp_path, entry
 
     assert system.row()["filled_at"] is not None
     assert system.row()["fill_quote_rate"] == 150.0
+
+
+def test_r_reads_the_fill_rate_the_scheduler_wrote_and_the_pnl_uses_the_close_rate(tmp_path):
+    system = _placed(tmp_path)
+    system.rates.usd = 145.0
+    system.bars["EURUSD"] = _dipping_bar()
+    system.tick(TICK_AT)
+    system.rates.usd = 120.0
+    system.executor.close_order(system.row(), 1.1030, "llm_close")
+    row = system.row()
+
+    contract = SPEC.contract_size * row["quantity"]
+    commission = SETTINGS.risk.commission_per_lot * row["quantity"]
+    assert row["realized_pnl"] == pytest.approx(
+        (1.1030 - row["avg_fill_price"]) * contract * 120.0 - commission)
+    expected = row["realized_pnl"] / ((row["avg_fill_price"] - row["stop_loss"]) * contract * 145.0)
+    (*_, r_values) = _closed_metrics([row], "JPY")
+    assert r_values == [pytest.approx(expected)]
+    screen = _risk_multiple(row, "JPY", '{"stop_loss": %r}' % row["stop_loss"])
+    assert screen == (pytest.approx(expected), False)
