@@ -1,16 +1,16 @@
 ---
 id: strategy-overlap-and-buy-hold-comparison
 title: 戦略の重なりと買い続けた場合との比較を承認と週次に出す
-status: 実装中
+status: 是正済
 priority: 中
 kind: 機能
 opened: 2026-12-28
-closed: null
+closed: 2026-12-29
 related: [rd-b6-v2-identity-weekly-judgment, rd-b5-improve-material-opening, per-strategy-virtual-books]
 ---
 # [strategy-overlap-and-buy-hold-comparison] 戦略の重なりと買い続けた場合との比較を承認と週次に出す
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 機能
+**状態**: 是正済 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -24,8 +24,11 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b5-improve-material-opening, per
 
 ## 修正内容
 
+- 2026-12-29: 配備中の戦略との重なりを承認・週次・監理に表示 (参考)。買い続けた場合との比較は上乗せの検査で実装済み。本番の写しで 2026-12-28 の手計算と一致
+
 ## 経緯
 
 - 2026-12-28: 起票。
 - 2026-12-29: 状態: 実装中 — 上乗せと向きの検査の設計 (2026-12-29-strategy-gate-excess-design.md C3) を利用者が了承。上乗せが 0 以下は不合格に変える。戦略どうしの重なりの表示は残る
 - 2026-12-29: 状態: 実装中 — 重なりの設計 C3 の了承、着手
+- 2026-12-29: 是正内容 — 配備中の戦略との重なりを承認・週次・監理に表示 (参考)。買い続けた場合との比較は上乗せの検査で実装済み。本番の写しで 2026-12-28 の手計算と一致
