@@ -3,13 +3,15 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 61 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (6)
 
-### 機能 (2)
+### 機能 (4)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [backtest-history-snapshot-reproducibility](open/backtest-history-snapshot-reproducibility.md) | 高 | 2026-11-14 | 履歴が変わった後も同じ入力で backtest を再現できるようにする |
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
+| [backtest-dedup-cache](open/backtest-dedup-cache.md) | 中 | 2026-09-08 | 同一 (候補, config) の backtest 再実行で予算を消費しない (run6: 6 枠中 3 枠がビット… |
 | [strategy-overlap-and-buy-hold-comparison](open/strategy-overlap-and-buy-hold-comparison.md) | 中 | 2026-12-28 | 戦略の重なりと買い続けた場合との比較を承認と週次に出す |
 
 ### 保守 (2)
@@ -35,7 +37,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (55)
+## 設計待ち (53)
 
 ### 不具合 (20)
 
@@ -62,12 +64,10 @@
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (20)
+### 機能 (18)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [backtest-history-snapshot-reproducibility](open/backtest-history-snapshot-reproducibility.md) | 高 | 2026-11-14 | 履歴が変わった後も同じ入力で backtest を再現できるようにする |
-| [backtest-dedup-cache](open/backtest-dedup-cache.md) | 中 | 2026-09-08 | 同一 (候補, config) の backtest 再実行で予算を消費しない (run6: 6 枠中 3 枠がビット… |
 | [trade-decision-structured-reasons](open/trade-decision-structured-reasons.md) | 中 | 2026-12-26 | 取引判断の記録に否定条件・失敗の見込み・見送りの種類を足す |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 中 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [improve-manual-run-cap-removal](open/improve-manual-run-cap-removal.md) | 中 | 2026-12-29 | 手動の改善の 24 回の上限をなくし、期限で区切る |

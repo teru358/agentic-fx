@@ -1,6 +1,6 @@
 ---
 id: backtest-dedup-cache
-status: 設計待ち
+status: 実装中
 priority: 中
 opened: 2026-09-08
 closed: null
@@ -10,7 +10,7 @@ source_section: 未完了
 ---
 # [backtest-dedup-cache]
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
+**状態**: 実装中 / **優先**: 中 / **種別**: 機能
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
@@ -21,3 +21,4 @@ source_section: 未完了
 - 2026-09-29: `.superpowers/sdd/plan10-plan/tickets.md` から機械移行 (backfilled)。状態は移行時の判定。
 - 2026-12-05: 見送り理由 — 束 rd-b10-history-auto-sync に統合して閉じる
 - 2026-12-15: 状態: 設計待ち — rd-b10 の実装では扱わなかったので、個別のチケットに戻す (2026-12-15)
+- 2026-12-29: 状態: 実装中 — 設計 C3 §3 の了承、着手
