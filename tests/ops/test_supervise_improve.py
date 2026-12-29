@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -625,3 +626,38 @@ def test_manual_history_does_not_refuse_a_start(env, ops_env):
     env.settle()
     state = env.read()
     assert state["manual_runs_24h"] == 31 and "manual_runs_24h_limit" not in state
+
+
+_IDLE_STEP = {"calls": 0, "notice": codes.NOTICE_OBSERVATION_NOT_SUBMITTED}
+
+
+def _job_events(ops_env, job_id):
+    rows = ops_env.conn.execute(
+        "SELECT fields_json FROM ops_events WHERE code='job_state_changed' AND ref=? "
+        "ORDER BY id", (f"job:{job_id}",)).fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+def _wait_events(ops_env, job_id):
+    deadline = time.monotonic() + 10
+    while not (rows := _job_events(ops_env, job_id)) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return rows
+
+
+@pytest.mark.parametrize("script, result_code", [([_IDLE_STEP] * 5, "idle_runs"), ([], "ok")])
+def test_the_job_event_says_when_a_directive_stopped_for_idle_runs(ops_env, script, result_code):
+    env = _Env(ops_env, script=script)
+    _unlimited(env, **({} if script else {"runs": 1}))
+    job = env.settle()
+    assert _wait_events(ops_env, job.id) == [
+        {"job_kind": "improve", "state": "done", "result_code": result_code}]
+    # 監査の結果は変えない
+    assert {row["result_code"] for row in ops_env.ops_rows()} - {None} == {"ok"}
+
+
+def test_the_job_event_says_when_a_repeat_stopped_for_idle_runs(ops_env):
+    env = _Env(ops_env, script=[_IDLE_STEP] * 5)
+    reply = env.service.improve(OPERATOR, "r1", duration_sec=600)
+    assert _wait_events(ops_env, reply["job_id"]) == [
+        {"job_kind": "improve", "state": "done", "result_code": "idle_runs"}]

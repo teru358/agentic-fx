@@ -319,3 +319,20 @@ def test_data_feed_guard_events_are_posted_with_fixed_sentences_beside_kill_swit
         assert (load(fd).cursor, load(fd).high_watermark) == (5, 5)
     finally:
         adapter.close(); os.close(fd)
+
+
+@pytest.mark.parametrize("fields, posted", [
+    ({"state": "done", "result_code": "idle_runs"}, True),
+    ({"state": "done", "result_code": "ok"}, False),
+    ({"state": "running", "result_code": "idle_runs"}, False),
+])
+def test_an_improve_job_that_stopped_for_idle_runs_is_announced(tmp_path, fields, posted):
+    client = _Client([event(1, "job_state_changed", {"job_kind": "improve", **fields},
+                            "job:" + "a" * 32)])
+    adapter, channel, fd = _adapter(tmp_path, client)
+    try:
+        asyncio.run(_deliver(adapter))
+        assert channel.sent == (
+            ["改善を止めました: backtest も提出も無い回が 5 回続きました。"] if posted else [])
+    finally:
+        adapter.close(); os.close(fd)

@@ -3550,9 +3550,13 @@ class OpsService:
                           ENDPOINTS[job.kind], code, events=events)
 
     def _job_event(self, job: Job, events: EventStore) -> None:
+        code = job.error_code
+        if job.state is JobState.DONE:
+            # 空回りで止まった改善は利用者に知らせるので、event の code で分ける。監査は ok のまま
+            stopped_idle = (job.result or {}).get("stop_reason") == ir.STOP_IDLE_RUNS
+            code = ir.STOP_IDLE_RUNS if job.kind == "improve" and stopped_idle else "ok"
         events.emit_best_effort("job_state_changed", f"job:{job.id}", {
-            "job_kind": job.kind, "state": job.state.value,
-            "result_code": "ok" if job.state is JobState.DONE else job.error_code})
+            "job_kind": job.kind, "state": job.state.value, "result_code": code})
 
     # ------------------------------------------------------------- decisions
 

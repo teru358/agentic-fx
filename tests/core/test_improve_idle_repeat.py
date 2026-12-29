@@ -18,7 +18,7 @@ NOTHING = codes.NOTICE_OBSERVATION_NOT_SUBMITTED
 IDLE = {"calls": 0, "notice": NOTHING}
 BUSY = {"calls": 1, "notice": NOTHING}
 UNKNOWN = {"calls": None, "notice": NOTHING}
-SUBMITTED = {"calls": 0, "notice": codes.NOTICE_SUBMITTED}
+SUBMITTED = {"calls": 0, "submitted": True, "notice": NOTHING}
 FAIL = {**IDLE, "result": result("failed")}
 
 

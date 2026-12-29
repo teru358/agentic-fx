@@ -474,27 +474,17 @@ class ImproveSupervisor:
         return ir.MissionOutcome(status, failure_class, mission_id, idle)
 
     def _judge_idle(self, ctx) -> bool | None:
-        """backtest も相関分析も呼ばず、承認依頼も report も出さずに終わったか。
-        gate 不合格の回に親が書く報告は提出に数えない。mission が completed でないときと
-        判定できないときは None (mission の結果は変えない)。"""
+        """backtest も相関分析も呼ばず、agent が候補も report も出さずに終わったか。
+        親が自動で書く report は数えない。mission が completed でないときと判定できない
+        ときは None (mission の結果は変えない)。"""
         try:
-            calls = ctx.ledger.attempts()
-            conn = self._conn()
-            owns = self._conn_for_test is None
-            try:
-                row = conn.execute(
-                    "SELECT n.result_code FROM missions m "
-                    "JOIN improve_run_notices n ON n.mission_id=m.id "
-                    "WHERE m.id=? AND m.status='completed'", (ctx.mission_id,)).fetchone()
-            finally:
-                if owns:
-                    conn.close()
+            calls, made = ctx.ledger.attempts(), ctx.submission.made
+            if made is None or self._read_mission_status(ctx.mission_id) != "completed":
+                return None
         except Exception:  # noqa: BLE001
             _log.warning("improve_idle_unknown mission=%s", ctx.mission_id, exc_info=True)
             return None
-        if row is None:
-            return None
-        return calls == 0 and row[0] not in ("submitted", "report")
+        return calls == 0 and not made
 
     def _read_mission_status(self, mission_id) -> str:
         if mission_id is None:

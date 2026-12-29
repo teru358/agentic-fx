@@ -4052,6 +4052,8 @@ class ImproveLoop:
                 ctx.summary_material.plugin_name = output["artifact"]["name"]
             selection = self._select_and_bind(conn, output, ctx, now=now)  # 手順2
             if not selection.won:
+                # 敗者の出力は中身を見ずに見送る
+                ctx.submission.made = False
                 self._finalize_loser(
                     conn, ctx=ctx, output=output, now=now,
                     tool_calls=tool_calls)
@@ -4059,6 +4061,8 @@ class ImproveLoop:
 
             artifact = output.get("artifact", {})
             atype = artifact.get("type")
+            # gate の合否や report の降格・書込みの失敗にかかわらず、出したことは変わらない
+            ctx.submission.made = atype in ("plugin", "report")
             gate_metrics: dict = {}
             approval_payload = None
             gate_rows: list[dict] = []

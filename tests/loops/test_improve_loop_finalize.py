@@ -168,7 +168,7 @@ def test_commit_loader_rejection_becomes_gate_failed(
     assert mission_row["status"] == "completed"
     run = conn.execute("SELECT result FROM improvement_runs WHERE id=?", (run_id,)).fetchone()
     assert run["result"] == "report"
-    assert _idle_verdict(tmp_path, conn, ctx) is True
+    assert _idle_verdict(tmp_path, conn, ctx) is False
 
 
 def test_commit_signal_candidate_is_gate_failed_without_approval(
