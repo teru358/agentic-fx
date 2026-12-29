@@ -108,6 +108,13 @@ def _targets(conn):
         ORDER BY sh.id""", (signal_shadow.RULE_VERSION, signal_shadow.RULE_VERSION))
 
 
+def _possible(before):
+    """設定で選べる期限か。選べない値は、足の組の終わりが期限を表していない。"""
+    return (timedelta(minutes=MIN_DAY_CLOSE_BEFORE_MIN) <= before
+            <= timedelta(minutes=MAX_DAY_CLOSE_BEFORE_MIN)
+            and not before % timedelta(minutes=5))
+
+
 def _calculate(conn, target):
     (ident, old, pip, spread_pips, decided, raw, pair, set_id, start, end, state, purged,
      entry_at, version) = target
@@ -138,6 +145,8 @@ def _calculate(conn, target):
         # どの設定の期限よりも手前で終わる足の組は、期限まで届いていない
         if before > timedelta(minutes=MAX_DAY_CLOSE_BEFORE_MIN):
             return None, 'insufficient_range', []
+        if not _possible(before):
+            return None, 'deadline_unknown', []
     else:
         expiry = t0 + timedelta(hours=4)
         if not _covered(rows, t0, min(expiry, end), start, end):
@@ -152,6 +161,8 @@ def _calculate(conn, target):
         # 足の組が約定の足で終わる行は、終わりが期限を表さない (期限より後の約定)
         if entered is not None and end != entered + timedelta(minutes=1):
             before = market_hours.next_rollover(entered) - end
+            if not _possible(before):
+                return None, 'deadline_unknown', []
         elif version < _FIXED_TIME_BELOW_RULE_VERSION:
             before = FIXED_DAY_CLOSE_BEFORE
         else:

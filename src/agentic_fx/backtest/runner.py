@@ -43,7 +43,7 @@ from agentic_fx.backtest.replay import BarFeed, ReplayClock, quote_from_bar
 from agentic_fx.backtest.timeframes import ceil_to_bucket, floor_to_bucket
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.activity import Category
-from agentic_fx.config import Settings
+from agentic_fx.config import Settings, day_close_on_grid
 from agentic_fx.core import market_hours, sizing
 from agentic_fx.core.accounting import drawdown_pct, record_snapshot
 from agentic_fx.core.contracts import Bar, ConversionRate, Origin, TradeIntent
@@ -238,6 +238,10 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         raise ValueError("eval_timeframe must be an integer multiple of base_interval")
     _require_base_grid(start, "start", dataset.width)
     _require_base_grid(end, "end", dataset.width)
+    # 足の幅は設定と別に渡せるので、設定の検証だけでは足りない
+    if not day_close_on_grid(settings.risk.pair_rules.get(symbol), dataset.width):
+        raise ValueError(f"{symbol} の day_close_before_min が base_interval "
+                         f"({dataset.base_interval}) の幅で割り切れません")
     first_decision_at = ceil_to_bucket(start, eval_timeframe) + tf
     # 換算できない組は注文のたびに拒否され、取引 0 件の成績と見分けがつかなくなる
     spec = _SPECS.get(symbol)

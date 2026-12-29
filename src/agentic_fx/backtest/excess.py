@@ -21,7 +21,7 @@ from agentic_fx.core import market_hours, sizing
 from agentic_fx.core.fx_time import NY
 from agentic_fx.core.order_protection import plan_open
 from agentic_fx.core.protection_reader import ProtectionReader
-from agentic_fx.config import day_close_before
+from agentic_fx.config import day_close_before, day_close_on_grid
 from agentic_fx.core.paper_fills import day_close_deadline, price_offsets
 from agentic_fx.datafeed.price_provider import _SPECS
 
@@ -248,6 +248,9 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
         raise ValueError('eval_timeframe must be an integer multiple of base_interval')
     if end - start < dataset.width:
         raise ValueError('period must contain a base bar')
+    if not all(day_close_on_grid(settings.risk.pair_rules.get(pair), dataset.width)
+               for pair in pairs):
+        raise ValueError('day_close_before_min must be a multiple of base_interval')
     feeds = {pair: BarFeed(history_conn, pair, dataset=dataset, start=start, end=end - dataset.width)
              for pair in pairs}
     if clock() - began > MAX_SECONDS:

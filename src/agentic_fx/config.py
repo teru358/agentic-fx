@@ -109,6 +109,12 @@ def day_close_before(rule: "PairRule | None") -> timedelta:
                      else rule.day_close_before_min)
 
 
+def day_close_on_grid(rule: "PairRule | None", width: timedelta) -> bool:
+    """日次の精算の期限が、再生の足の境目に来るか。足の途中に来ると、再生はその足の
+    SL・TP を見ず、本番と食い違う。"""
+    return not day_close_before(rule) % width
+
+
 class RiskSettings(_Strict):
     rr_min: float = Field(gt=0)
     risk_per_trade_pct: float = Field(gt=0, le=5)
@@ -833,16 +839,15 @@ class Settings(_Strict):
 
     @model_validator(mode="after")
     def _day_close_on_replay_bar_boundary(self) -> "Settings":
-        # 期限が再生の足の途中に来ると、再生はその足の SL・TP を見ず、本番と食い違う
         base = self.backtest.base_interval
         width = self.backtest.dataset().width
         for pair in sorted({*self.pairs, *self.risk.pair_rules}):
-            before = day_close_before(self.risk.pair_rules.get(pair))
-            if before % width:
+            rule = self.risk.pair_rules.get(pair)
+            if not day_close_on_grid(rule, width):
                 minutes = int(width.total_seconds() // 60)
                 raise ValueError(
                     f"risk.pair_rules.{pair}.day_close_before_min "
-                    f"({int(before.total_seconds() // 60)}) が backtest.base_interval "
+                    f"({int(day_close_before(rule).total_seconds() // 60)}) が backtest.base_interval "
                     f"({base}) の幅で割り切れません。day_close_before_min を {minutes} の倍数にするか、"
                     "backtest.base_interval を 5m か 1m にしてください")
         return self

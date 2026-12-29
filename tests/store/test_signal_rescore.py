@@ -433,3 +433,21 @@ def test_a_later_limit_without_a_saved_deadline_is_skipped(db, monkeypatch, make
     make(db, 3)
     result = rescore(db)
     assert result.rescored == 0 and result.skipped == {'deadline_unknown': 1}
+
+
+@pytest.mark.parametrize('before', [-10, 0, 3, 7])
+@pytest.mark.parametrize('kind', ['market', 'limit'])
+def test_a_range_end_no_setting_can_choose_is_not_a_deadline(db, before, kind):
+    """区切りの後や 5 分刻みでない終わりは、期限として採点に使わない。"""
+    from agentic_fx.core import market_hours
+    from agentic_fx.store.signal_rescore import rescore
+    payload = json.dumps(dict(direction='long', entry_type=kind, stop_loss=149, take_profit=None,
+                              limit_price=150 if kind == 'limit' else None))
+    add(db, 1, gap=False, payload=payload,
+        end=market_hours.next_rollover(T) - timedelta(minutes=before))
+    if kind == 'limit':
+        db.execute('UPDATE signal_shadow SET entry_price=150,entry_at=? WHERE id=1', (T.isoformat(),))
+        db.commit()
+    result = rescore(db)
+    assert result.rescored == 0 and result.skipped == {'deadline_unknown': 1}
+    assert db.execute('SELECT COUNT(*) FROM signal_score_revisions').fetchone()[0] == 0

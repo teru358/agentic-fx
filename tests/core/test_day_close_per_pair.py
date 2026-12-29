@@ -348,11 +348,11 @@ def test_live_and_replay_close_the_same_position_at_the_same_bar_and_price(tmp_p
 
 @pytest.mark.parametrize("pair", list(MINUTES))
 def test_both_excess_scorers_use_the_value_of_the_pair(pair):
-    width = timedelta(minutes=15)
+    width = timedelta(minutes=5)
     start = _dt(2026, 7, 22, 18, 0)
     # 終値が 1 本ごとに上がるので、決済の足がずれると R が変わる
-    bars = [Bar(pair, "15m", start + i * width, 100 + i, 100 + i + .5, 100 + i - .5,
-                100 + i + .25, 1, spread=0) for i in range(16)]
+    bars = [Bar(pair, "5m", start + i * width, 100 + i, 100 + i + .5, 100 + i - .5,
+                100 + i + .25, 1, spread=0) for i in range(48)]
     by_time = {b.ts: b for b in bars}
     feed = SimpleNamespace(_ordered=bars, latest_completed=lambda t: by_time.get(t - width))
     rule = per_pair_settings().risk.pair_rules[pair]
@@ -368,6 +368,25 @@ def test_both_excess_scorers_use_the_value_of_the_pair(pair):
     expected = (first_after.open + price_offsets("test", exit_spread)[0] - entry) / (entry - 50.0)
     assert single.r == pytest.approx(expected)
     assert array.r == pytest.approx(expected)
+
+
+def test_a_replay_width_that_splits_the_deadline_is_refused(tmp_path):
+    """足の幅は設定と別に渡せる。期限が足の途中に来る組は、再生も上乗せの採点もしない。"""
+    from agentic_fx.backtest.dataset import HistoryDataset
+    from agentic_fx.backtest.excess import measure_excess
+    from agentic_fx.backtest.runner import run_replay
+    from tests.backtest.factories import SETTINGS, WED, _conn
+
+    settings, hist = per_pair_settings(SETTINGS), _conn(tmp_path)
+    wide = HistoryDataset(source="dukascopy", base_interval="15m")
+    end = WED + timedelta(hours=8)
+    with pytest.raises(ValueError, match="day_close_before_min"):
+        run_replay(settings, symbol="USDJPY", dataset=wide, start=WED, end=end,
+                   intent_source=lambda bar: None, eval_timeframe="1h", history_conn=hist)
+    with pytest.raises(ValueError, match="day_close_before_min"):
+        measure_excess([], history_conn=hist, settings=settings, dataset=wide,
+                       pairs=["USDJPY"], eval_timeframe="1h", start=WED, end=end,
+                       content_hash="h")
 
 
 # ---- signal の採点 ------------------------------------------------------------
