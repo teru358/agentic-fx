@@ -1,4 +1,4 @@
-"""参照銘柄 (`datafeed.watch_symbols`) の評価用履歴を bridge から自動で取る独自 tick。
+"""参照銘柄 (`datafeed.watch_symbols`) と換算だけに要る銘柄の評価用履歴を bridge から自動で取る独自 tick。
 
 scheduler の tick からは `poll` を呼ぶだけで、仕事は専用の 1 本の thread と自分の接続で行う
 (`core_lock` は取らない)。開場中に 1 時間に 1 回、銘柄ごとに UTC の 1 日ずつ bridge へ要求し、
@@ -39,6 +39,7 @@ from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed import bridge_observe
 from agentic_fx.datafeed.history_request import ERROR_CODE_HEADER, HISTORY_ID_HEADER
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.datafeed.sources import (
     BridgeTimeRuleMismatch, BridgeTimeUnverified, _mt5_headers, _raise_mt5_time_rule_error)
 from agentic_fx.store import alert_state
@@ -78,9 +79,12 @@ RESULTS = frozenset({OK, PARTIAL, FAILED, SKIPPED})
 
 
 def reference_symbols(settings) -> list[str]:
-    """設定順に重複を除いた `watch_symbols` から取引 pair を除いたもの。"""
+    """bridge から取る銘柄。`watch_symbols` と、取引 pair の換算だけに要る銘柄を、
+    並びのまま重複を除いて取引 pair を外したもの (換算の銘柄は判断足の取り込みが無い)。"""
     pairs = set(settings.pairs)
-    return [s for s in dict.fromkeys(settings.datafeed.watch_symbols) if s not in pairs]
+    needed = history_symbols(settings.pairs, settings.account_currency)
+    return [s for s in dict.fromkeys([*settings.datafeed.watch_symbols, *needed])
+            if s not in pairs]
 
 
 def eligible_reference(settings) -> bool:

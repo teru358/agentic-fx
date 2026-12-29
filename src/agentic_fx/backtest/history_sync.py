@@ -1,6 +1,6 @@
 """手動の履歴同期 (`afx history sync`)。
 
-対象は設定順に重複を除いた `pairs + datafeed.watch_symbols`、source は mt5、足幅は
+対象は設定順に重複を除いた `pairs` + 換算に要る銘柄 + `datafeed.watch_symbols`、source は mt5、足幅は
 `backtest.base_interval`。取得は共通の取込 (`store.history_import.run_series`、
 `origin=sync`) に乗せ、比較・監査・遮断・batch・rc は import と同じ契約を使う。
 呼出し側が `history-fetch.lock` を持っている間だけ呼ぶこと (ほかの取得とは排他)。
@@ -31,6 +31,7 @@ from agentic_fx.backtest.history_health import (
 from agentic_fx.backtest.holdout import in_sample_until
 from agentic_fx.backtest.mt5_import import import_mt5
 from agentic_fx.datafeed import history_request as request_layer
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.store import history_sync as store
@@ -97,8 +98,10 @@ def preflight(settings) -> None:
 
 
 def split_targets(settings) -> tuple[list[str], list[str]]:
-    """(主 pair, 参照銘柄)。いずれも設定順で重複を除き、参照から主 pair を外す。"""
-    primary = list(dict.fromkeys(settings.pairs))
+    """(主 pair, 参照銘柄)。いずれも設定順で重複を除き、参照から主 pair を外す。
+
+    換算に要る銘柄は、ゲートが同じ検査を掛けるので主 pair の側に入れる。"""
+    primary = history_symbols(settings.pairs, settings.account_currency)
     seen = set(primary)
     references = []
     for symbol in settings.datafeed.watch_symbols:

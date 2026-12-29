@@ -2261,7 +2261,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 admission=writer_admission, write_scope=writer_admission.deferred_write,
                 activity=activity, stop_event=stop_event, clock=clock.now)
             scheduler.register_history_promote(promote_tick.poll)
-        # 参照銘柄 (watch_symbols) の評価用履歴を bridge から取る (条件を満たす構成だけ)
+        # 参照銘柄 (watch_symbols) と換算だけに要る銘柄の評価用履歴を bridge から取る
+        # (条件を満たす構成だけ)
         reference_tick = None
         if history_reference_eligible(settings):
             reference_tick = HistoryReferenceTick(

@@ -26,8 +26,10 @@ from agentic_fx.backtest.holdout import in_sample_until
 from agentic_fx.core.display_time import convert_or_raw
 from agentic_fx.core.history_promote import REASONS as PROMOTE_REASONS
 from agentic_fx.core.history_reference import (
-    REASONS as REFERENCE_REASONS, RESULTS as REFERENCE_RESULTS, SUPPORTED_INTERVALS)
+    REASONS as REFERENCE_REASONS, RESULTS as REFERENCE_RESULTS, SUPPORTED_INTERVALS,
+    reference_symbols)
 from agentic_fx.core.market_hours import is_market_open
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.store import alert_state
 from agentic_fx.store import history_sync as sync_store
 
@@ -645,7 +647,7 @@ def _reference_observation(conn: sqlite3.Connection, settings: Any, auto: bool |
     try:
         if settings.datafeed.primary != "mt5":
             return ReferenceObservation(PromoteState.OUT_OF_SCOPE, "datafeed_primary_not_mt5")
-        references = _reference_symbols(settings, set(settings.pairs))
+        references = reference_symbols(settings)
         if not references:
             return ReferenceObservation(PromoteState.OUT_OF_SCOPE, "no_reference_symbols")
         if not settings.datafeed.mt5.bridge_url:
@@ -700,7 +702,8 @@ def _collect_sync(conn: sqlite3.Connection, settings: Any, dataset: Any,
         last = newest(f"NOT {is_day}")
         success = newest(f"NOT {is_day} AND status='ok'")
         day_run = newest(is_day)
-        symbols = set(settings.pairs) | set(settings.datafeed.watch_symbols)
+        symbols = (set(history_symbols(settings.pairs, settings.account_currency))
+                   | set(settings.datafeed.watch_symbols))
         series = tuple(
             SyncSeries(r["symbol"], _utc(r["last_processed_e"]), _optional_count(r["attempts"]),
                        _utc(r["next_retry_at"]), _fixed(r["last_error"], sync_layer.REASON_CODES),
@@ -815,7 +818,8 @@ def collect(root: Path, settings: Any, conn: sqlite3.Connection | None, tz: str,
         grace = timedelta(seconds=settings.datafeed.closed_bar_grace_sec)
         path = history_evidence.no_bars_path(root)
         health = hh.evaluate_history(
-            conn, dataset=dataset, pairs=list(settings.pairs), now=now,
+            conn, dataset=dataset,
+            pairs=history_symbols(settings.pairs, settings.account_currency), now=now,
             holdout_months=settings.backtest.holdout_months, grace=grace, no_bars_path=path)
         load_error = bool(health.detail and health.detail.startswith("NoBarsConfigError"))
         state = _VERDICT_STATE[health.verdict]
