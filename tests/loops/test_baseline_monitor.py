@@ -107,3 +107,41 @@ def test_monitor_run_restarts_where_the_replay_rules_change():
     ])
     runs = [h["monotone_run"] for h in rows[0]["by_candidate_hash"]]
     assert runs == [1, 2, 1, 2]
+
+
+def _by_pair(candidate, **pairs):
+    return {"strategy": "s", "candidate": candidate * 64, "base": "b" * 64,
+            "verdict": "improved", "not_submitted": False, "window_overlap": None,
+            "pairs": {pair: {"pf": pf, "avg_r": avg_r} for pair, (pf, avg_r) in pairs.items()}}
+
+
+def test_monitor_tracks_each_pair_so_one_decline_is_not_hidden_by_the_other():
+    (row,) = summarize_comparisons([
+        _by_pair("a", USDJPY=(1.0, 0.1), EURUSD=(1.3, 0.3)),
+        _by_pair("c", USDJPY=(1.0, 0.1), EURUSD=(1.2, 0.2)),
+        _by_pair("d", USDJPY=(1.0, 0.1), EURUSD=(1.1, 0.1))])
+
+    assert row["attempts"] == 3
+    last = row["by_candidate_hash"][-1]
+    assert (last["monotone_run"], last["pair_runs"]) == (3, {"EURUSD": 3, "USDJPY": 1})
+
+
+def test_monitor_does_not_compare_one_pair_with_another():
+    (row,) = summarize_comparisons([
+        _by_pair("a", USDJPY=(1.0, 0.1)), _by_pair("c", EURUSD=(1.2, 0.2))])
+    assert row["by_candidate_hash"][1]["monotone_run"] == 1
+    assert "pair_runs" not in row["by_candidate_hash"][1]
+
+
+def test_monitor_an_unmeasured_attempt_breaks_the_runs_of_every_pair():
+    (row,) = summarize_comparisons([
+        _by_pair("a", USDJPY=(1.0, 0.1), EURUSD=(1.0, 0.1)), _rec("c", None, None),
+        _by_pair("d", USDJPY=(1.1, 0.2), EURUSD=(1.1, 0.2))])
+    assert row["by_candidate_hash"][2]["monotone_run"] == 1
+
+
+def test_monitor_render_names_the_run_of_each_pair():
+    from agentic_fx.loops.baseline_monitor import render_monitor_section
+    text = render_monitor_section(summarize_comparisons([
+        _by_pair("a", USDJPY=(1.0, 0.1), EURUSD=(1.0, 0.1))]))
+    assert "monotone_run=1 (EURUSD=1 USDJPY=1)" in text

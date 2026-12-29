@@ -23,6 +23,24 @@ def _direction(previous: dict, current: dict) -> int:
     return 0
 
 
+def _extend_run(series: dict, pair: str | None, current: dict) -> int:
+    """1 つの系列に指標を足し、単調に動き続けた長さを返す。"""
+    prior = series.get(pair)
+    # 再生の規則 (replay_rules。印の無い旧結果は None) が変わった所で数え直す
+    same_rules = (prior is not None
+                  and prior[0].get("replay_rules") == current.get("replay_rules"))
+    step = _direction(prior[0], current) if same_rules else 0
+    if step != 0 and (prior[2] == 0 or prior[2] == step):
+        length, heading = prior[1] + 1, step
+    elif step != 0:
+        # 逆向きに動いた 1 歩は、直前の行と今の行の 2 行からなる新しい系列の起点。
+        length, heading = 2, step
+    else:
+        length, heading = 1, 0
+    series[pair] = (current, length, heading)
+    return length
+
+
 def summarize_comparisons(records: list[dict]) -> list[dict]:
     """比較 record を仕様固定の親向け schema に射影する純関数。"""
     groups: dict[str, list[dict]] = defaultdict(list)
@@ -32,26 +50,27 @@ def summarize_comparisons(records: list[dict]) -> list[dict]:
     output = []
     for strategy in sorted(groups):
         rows = groups[strategy]
-        runs: dict[str, tuple[dict, int, int]] = {}
+        # 版ごと・銘柄ごとの系列。銘柄を混ぜると、片方の悪化がもう片方に隠れる
+        runs: dict[str, dict[str | None, tuple[dict, int, int]]] = {}
         hashes = []
         for row in rows:
             base = row.get("base") if isinstance(row.get("base"), str) else ""
-            prior = runs.get(base)
-            # 再生の規則 (replay_rules。印の無い旧結果は None) が変わった所で数え直す
-            same_rules = (prior is not None
-                          and prior[0].get("replay_rules") == row.get("replay_rules"))
-            step = _direction(prior[0], row) if same_rules else 0
-            if step != 0 and (prior[2] == 0 or prior[2] == step):
-                length, heading = prior[1] + 1, step
-            elif step != 0:
-                # 逆向きに動いた 1 歩は、直前の行と今の行の 2 行からなる新しい系列の起点。
-                length, heading = 2, step
+            series = runs.setdefault(base, {})
+            pairs = row.get("pairs")
+            if pairs:
+                series.pop(None, None)
+                lengths = {pair: _extend_run(series, pair, pairs[pair]) for pair in sorted(pairs)}
             else:
-                length, heading = 1, 0
-            runs[base] = (row, length, heading)
-            hashes.append({"candidate": str(row.get("candidate") or "")[:12],
-                           "base": base[:12], "verdict": str(row.get("verdict") or ""),
-                           "monotone_run": length})
+                # 銘柄ごとの指標が無い試行は、どの銘柄の系列も切る
+                lengths = {None: _extend_run(series, None, row)}
+                for pair in [key for key in series if key is not None]:
+                    del series[pair]
+            entry = {"candidate": str(row.get("candidate") or "")[:12],
+                     "base": base[:12], "verdict": str(row.get("verdict") or ""),
+                     "monotone_run": max(lengths.values())}
+            if len(lengths) > 1:
+                entry["pair_runs"] = lengths
+            hashes.append(entry)
         overlaps = [float(r["window_overlap"]) for r in rows
                     if type(r.get("window_overlap")) in (int, float)]
         attempts = len(rows)
@@ -105,14 +124,9 @@ def monitor_summary(conn: sqlite3.Connection) -> list[dict]:
         first = group[0]
         payload, comparison = by_candidate.get(first["ref_content_hash"], ({}, {}))
         verdict = comparison.get("verdict") if comparison else first["mission_outcome"]
-        pf = avg_r = replay_rules = None
-        try:
-            metrics = json.loads(first["metrics_json"]) if first["metrics_json"] else {}
-        except (TypeError, ValueError):
-            metrics = {}
-        if isinstance(metrics, dict):
-            pf, avg_r = metrics.get("pf"), metrics.get("avg_r")
-            replay_rules = metrics.get("replay_rules")
+        pairs: dict[str, dict] = {}
+        for row in group:
+            pairs.setdefault(row["pair"], _metric_values(row["metrics_json"]))
         overlaps = []
         for row in group:
             window = windows.get((row["content_hash"], row["pair"]))
@@ -124,7 +138,7 @@ def monitor_summary(conn: sqlite3.Connection) -> list[dict]:
             "strategy": _strategy_name(first["plugin_ref"]),
             "candidate": first["ref_content_hash"], "base": first["content_hash"],
             "verdict": verdict, "not_submitted": not payload,
-            "pf": pf, "avg_r": avg_r, "replay_rules": replay_rules,
+            "pairs": pairs,
             "window_overlap": fmean(overlaps) if overlaps else None}))
     for approval_id, _status, payload in approvals:
         candidate = payload["content_hash"]
@@ -143,6 +157,16 @@ def monitor_summary(conn: sqlite3.Connection) -> list[dict]:
             "not_submitted": False, "pf": None, "avg_r": None, "window_overlap": None}))
     records.sort(key=lambda item: item[0])
     return summarize_comparisons([record for _order, record in records])
+
+
+def _metric_values(metrics_json: object) -> dict:
+    try:
+        metrics = json.loads(metrics_json) if metrics_json else {}
+    except (TypeError, ValueError):
+        metrics = {}
+    if not isinstance(metrics, dict):
+        metrics = {}
+    return {key: metrics.get(key) for key in ("pf", "avg_r", "replay_rules")}
 
 
 def _strategy_name(plugin_ref: object) -> str | None:
@@ -211,6 +235,8 @@ def render_monitor_section(rows: list[dict]) -> str:
             f"unavailable_rate={row['unavailable_rate']:.3f} "
             f"window_overlap mean={mean} n={overlap['n']}")
         for item in row["by_candidate_hash"][-_MONITOR_MAX_HASHES:]:
+            by_pair = " ".join(f"{pair}={n}" for pair, n in item.get("pair_runs", {}).items())
             lines.append(f"  - candidate={item['candidate']} base={item['base']} "
-                         f"verdict={item['verdict']} monotone_run={item['monotone_run']}")
+                         f"verdict={item['verdict']} monotone_run={item['monotone_run']}"
+                         + (f" ({by_pair})" if by_pair else ""))
     return "\n".join(lines)
