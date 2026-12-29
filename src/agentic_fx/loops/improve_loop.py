@@ -2112,7 +2112,8 @@ class ImproveLoop:
                 reply = _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
                     skipped_bars_by_reason=skipped_bars)
-                reply.update(cached=True, trial_count=0)
+                reply["cached"] = True
+                reply["trial_count"] = 0
                 # 台帳に run として載せない (同じ計算を 2 回数えない)
                 reply.save_kwargs = {"cached": True, "evaluation": number,
                                      "trial_count": 0}
