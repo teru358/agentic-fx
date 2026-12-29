@@ -582,7 +582,8 @@ def _unlimited(env, **over):
 
 
 def test_a_start_without_counts_runs_until_something_else_stops_it(ops_env):
-    env = _Env(ops_env, script=[{"idle": True}] * 5)
+    env = _Env(ops_env, script=[
+        {"calls": 0, "notice": codes.NOTICE_OBSERVATION_NOT_SUBMITTED}] * 5)
 
     reply = _unlimited(env)
 
@@ -598,9 +599,9 @@ def test_a_start_without_counts_runs_until_something_else_stops_it(ops_env):
 def test_runs_alone_limit_the_call_of_an_unlimited_directive(env):
     _unlimited(env, runs=2)
     assert env.settle().result["runs"] == 2
-    env.post({"action": "continue", "seq": env.read()["seq"], "runs": 1000})
-    env.settle()
-    assert env.read()["directive"]["max_runs"] is None
+    env.post({"action": "continue", "seq": env.read()["seq"], "runs": 30})
+    assert env.settle().result["runs"] == 30
+    assert env.read()["directive"]["used_runs"] == 32
 
 
 def test_max_runs_alone_runs_the_rest_of_the_directive(env):
