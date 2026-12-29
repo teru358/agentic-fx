@@ -21,7 +21,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 2. `current_faults` (今の障害)。空でないものを先に扱う。
 3. `data`・`references`・`account`・`last_trade`。`account` の残高・equity・DD は資金保護が使う記録で、`recorded_at` の時点の値である。`last_trade.decision.status` の `stopped` は、daemon の停止で打ち切った判断で、時間切れでも失敗でもない。
 4. `anomalies` (時間内の異常)。過去の記録であり、今の障害と混ぜない。
-5. `afx_positions`。
+5. `afx_positions`。`version_notes` があれば、配備中と違う版の注文として伝える。
 6. 戦略の様子を聞かれたら `afx_strategies`、承認待ちは `afx_approvals`。
 
 ## 正常の見分け方

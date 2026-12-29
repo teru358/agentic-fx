@@ -46,7 +46,7 @@ from agentic_fx.core.econ_window import FRESHNESS_UNKNOWN, FRESHNESS_VALUES
 from agentic_fx.datafeed.reference_status import REFERENCE_STATES
 from agentic_fx.loops.econ_signal_report import display_mission_status, format_econ_lines
 from agentic_fx.loops import approval_facts
-from agentic_fx.ops import (approval_warnings, evaluated_until_view, excess_view,
+from agentic_fx.ops import (approval_warnings, evaluated_until_view, excess_view, past_verdict_view,
                             reevaluation_view)
 from agentic_fx.plugin import base_identity, history_reasons
 from agentic_fx.loops.approval_facts import display_text
@@ -1176,6 +1176,10 @@ def format_approval_detail(data: dict) -> str:
     if not (isinstance(shown, list) and all(isinstance(line, str) for line in shown)):
         shown = [excess_view.UNREADABLE_LINE]
     lines += [_safe_text(line, approval_facts.CLAIM_DISPLAY_LIMIT) for line in shown]
+    past = data.get("past_verdict_lines", [])
+    if not (isinstance(past, list) and all(isinstance(line, str) for line in past)):
+        past = [past_verdict_view.UNREADABLE_LINE]
+    lines += [_safe_text(line, approval_facts.CLAIM_DISPLAY_LIMIT) for line in past]
     lines += Commands._metrics_lines("in_sample", data.get("in_sample"))
     lines += Commands._metrics_lines("holdout", data.get("holdout"))
     lines += Commands._baseline_comparison_lines(data.get("baseline"),

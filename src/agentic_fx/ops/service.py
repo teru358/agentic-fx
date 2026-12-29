@@ -53,7 +53,7 @@ from agentic_fx.policy_projection import (POLICY_TEXT_LIMIT, MigrationRecordUnkn
                                           regenerate_policy_file, unmanaged_policy_lines)
 
 from . import base_view, evaluated_until_view, redactor
-from . import approval_warnings, excess_view
+from . import approval_warnings, excess_view, past_verdict_view
 from . import change_requests, settings_requests
 from .change_requests import has_secret as _has_secret
 from . import decision_notices
@@ -1386,7 +1386,8 @@ class OpsService:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         deadline = self._deadline(deadline)
         fetched_at = self._wall_clock().isoformat()
-        build = functools.partial(supervise_view.positions, pair=pair)
+        build = functools.partial(supervise_view.positions, pair=pair,
+                                  plugins_root=self._plugins_root)
         with self._supervise_slot():
             return {"fetched_at": fetched_at,
                     **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
@@ -1575,6 +1576,7 @@ class OpsService:
                 # 古い依頼も欄は出し、文は「未計測」になる
                 "excess": json_safe(payload.get("excess")),
                 "excess_lines": excess_view.lines(payload),
+                "past_verdict_lines": past_verdict_view.lines(self._conn, payload),
                 "id": approval_id, "kind": display_text(row["kind"]),
                 "status": row["status"], "change": change,
                 "parent_facts": payload.get("parent_facts"),

@@ -495,6 +495,14 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     excess = warnings_text.excess_lines(data)
     if excess:
         parts.append(("\n".join(cut_escaped(line, EXCESS_CHARS) for line in excess), 1))
+    past = [cut_escaped(line, EXCESS_CHARS) for line in warnings_text.past_verdict_lines(data)]
+    if past:
+        # 同じ版が停止の候補になった記録は残し、載らなければ承認を外す。ほかは参考の記録なので
+        # 長いときに先に落とし、承認は外さない
+        stopped = len(past) > 1 and "停止の候補になった週" in past[1]
+        parts.append(("\n".join(past[:2]), 1 if stopped else 4))
+        if past[2:]:
+            parts.append(("\n".join(past[2:]), 4))
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))

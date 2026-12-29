@@ -901,3 +901,33 @@ def test_live_evaluation_of_an_unreadable_strategy_is_unknown(ops_env, forward):
     service = ops_env.service(strategy_evaluation=_Evaluation())
     row = service.supervise_strategies(Principal.SUPERVISOR)["strategies"][0]
     assert row["live_evaluation"] == {"value": "不明", "reason": "strategy_unreadable"}
+
+
+@pytest.mark.parametrize("live,expected", [
+    ("x", None), ("y", ["alpha: 前の版"]), (None, ["alpha: 停止した戦略"]),
+    ("unreadable", ["alpha: 版不明"]),
+])
+def test_positions_mark_orders_of_another_version(ops_env, monkeypatch, live, expected):
+    """live は配備中の alpha の内容 hash。注文の signal は版 x。"""
+    from agentic_fx.ops import position_version_view
+    from agentic_fx.plugin.read_model import LiveEntry, LiveScan
+
+    meta = type("Meta", (), {"content_hash": live})()
+    entries = () if live is None else (
+        LiveEntry("alpha", "symlink", meta=None if live == "unreadable" else meta),)
+    monkeypatch.setattr(position_version_view, "scan_live",
+                        lambda _root: LiveScan("ok", entries=entries))
+    _order(ops_env, "open", intent_id=_intent(ops_env, "alpha", trigger="signal:alpha"))
+    assert _only_position(ops_env).get("version_notes") == expected
+
+
+def test_positions_stay_listed_when_the_deployed_versions_cannot_be_read(
+        ops_env, monkeypatch):
+    from agentic_fx.ops import position_version_view
+
+    def broken(_root):
+        raise OSError("denied")
+
+    monkeypatch.setattr(position_version_view, "scan_live", broken)
+    _order(ops_env, "open", intent_id=_intent(ops_env, "alpha", trigger="signal:alpha"))
+    assert _only_position(ops_env)["version_notes"] == ["alpha: 版不明"]

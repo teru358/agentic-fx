@@ -22,7 +22,8 @@ from agentic_fx.store import (improve_directives, order_sources, signal_forward,
 from agentic_fx.store.db import connect_readonly
 from agentic_fx import weekly_review_labels
 
-from . import activity_events, excess_view, performance_view, redactor
+from . import (activity_events, excess_view, performance_view, position_version_view,
+               redactor)
 from .contracts import ErrorCode, OpsError
 from .tail import tail_lines
 
@@ -439,7 +440,8 @@ def _order_item(row: sqlite3.Row) -> dict:
     return item
 
 
-def positions(conn: sqlite3.Connection, check, *, pair: str | None = None) -> dict:
+def positions(conn: sqlite3.Connection, check, *, pair: str | None = None,
+              plugins_root: Path | None = None) -> dict:
     where = f"o.status IN ({','.join('?' * len(NON_TERMINAL_STATUSES))})"
     args: tuple = NON_TERMINAL_STATUSES
     if pair is not None:
@@ -454,20 +456,24 @@ def positions(conn: sqlite3.Connection, check, *, pair: str | None = None) -> di
         "FROM orders o LEFT JOIN order_protection p ON p.order_id=o.id "
         f"WHERE {where} ORDER BY o.id LIMIT ?", (*args, MAX_POSITIONS)).fetchall()
     out = []
+    live = position_version_view.scan(plugins_root) if rows else None
     for row in rows:
         check()
-        out.append({**_order_item(row), "source": _source_item(conn, row["intent_id"])})
+        out.append({**_order_item(row), **_source_item(conn, row["intent_id"], live)})
     return {"total": total, "positions": out}
 
 
-def _source_item(conn: sqlite3.Connection, intent_id: int | None) -> dict:
-    """注文の元の戦略。裁量と、記録から分からないものを分けて示す。"""
+def _source_item(conn: sqlite3.Connection, intent_id: int | None, live) -> dict:
+    """注文の元の戦略 (`source`)。裁量と、記録から分からないものを分けて示す。出した版が
+    配備中の版と違う戦略があれば `version_notes` を足す。"""
     source = order_sources.order_source(conn, intent_id)
     if source.unknown is not None:
-        return unknown(source.unknown)
+        return {"source": unknown(source.unknown)}
     if not source.strategies:
-        return {"kind": "discretionary"}
-    return {"kind": "strategy", "strategies": list(source.strategies)}
+        return {"source": {"kind": "discretionary"}}
+    item = {"source": {"kind": "strategy", "strategies": list(source.strategies)}}
+    notes = position_version_view.notes(live, source.versions)
+    return {**item, "version_notes": notes} if notes else item
 
 
 # ------------------------------------------------------------ strategies

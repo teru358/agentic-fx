@@ -32,3 +32,9 @@ def test_a_broken_value_is_shown_as_unreadable(lines):
 def test_the_text_is_escaped():
     page = _page(_data(excess_lines=["<b>x</b>"]))
     assert "<b>x" not in page and "&lt;b&gt;x" in page
+
+
+def test_past_verdict_lines_are_in_the_overview():
+    page = _page(_data(past_verdict_lines=["過去の週次の判定 (今の記録)", "<b>x</b>"]))
+    assert "過去の週次の判定" in page
+    assert "&lt;b&gt;x&lt;/b&gt;" in page

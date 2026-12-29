@@ -324,6 +324,7 @@ _TRUSTED_APPROVAL_KEYS = frozenset({
     "quality_matches", "quality_matches_omitted", "candidate_origin", "reevaluation",
     "deploy_phase", "evaluated_until", "in_sample", "holdout", "baseline", "rejudge_findings",
     "baseline_hash_warning", "base_check", "display_timezone", "excess", "excess_lines",
+    "past_verdict_lines",
 })
 _DROPPED_APPROVAL_KEYS = frozenset({"payload_sha256", "asserted_actor"})
 
@@ -1133,7 +1134,7 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "settings_fallback は設定 file で起動できず、最後に動いた設定で動いている。"
                 "new_trades_stopped が true なら新しい取引を止め、建玉の保護だけを続けている",
                 schema(hours={"type": "integer", "minimum": 1, "maximum": 168}), guarded(health)),
-        ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP、保護の進み具合、元の戦略",
+        ToolDef("afx_positions", "建玉と待機中の注文ごとの SL/TP、保護の進み具合、元の戦略と版の違い",
                 schema(pair={"type": "string", "maxLength": 16}), guarded(positions)),
         ToolDef("afx_strategies", "配備中の戦略ごとの前方成績・週次評価・直近の再評価と、"
                 "通貨ごとの最後に判定した時刻・判定できない理由 (live_evaluation)",

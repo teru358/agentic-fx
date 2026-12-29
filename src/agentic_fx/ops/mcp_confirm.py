@@ -19,7 +19,7 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.plugin import base_identity, history_reasons, loader
 
-from . import (approval_warnings, base_view, change_limits, client, excess_view,
+from . import (approval_warnings, base_view, change_limits, client, excess_view, past_verdict_view,
                redactor, reevaluation_view)
 
 _log = logging.getLogger(__name__)
@@ -355,6 +355,7 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
             "in_sample", _without_spread(value) if reevaluation else value):
         material.add("成績 " + line)
     _excess(material, detail)
+    _past_verdict(material, detail)
     if reevaluation:
         # 比較は holdout の数値も出す
         holdout = detail.get("holdout")
@@ -381,6 +382,15 @@ def _excess(material: _Material, detail: dict) -> None:
     for line in lines:
         if line == excess_view.UNREADABLE_LINE:
             material.block(BAD_EXCESS)
+        material.add(line)
+
+
+def _past_verdict(material: _Material, detail: dict) -> None:
+    """参考の記録なので、読めなくても承認は止めない。"""
+    lines = detail.get("past_verdict_lines", [])
+    if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
+        lines = [past_verdict_view.UNREADABLE_LINE]
+    for line in lines:
         material.add(line)
 
 
