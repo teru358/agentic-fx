@@ -114,9 +114,11 @@ def _read(excess: object) -> dict:
     sides = {}
     for side in _SIDES:
         row = _dict(by_direction.get(side))
-        n = _count(proposals.get(side))
+        # 採点と同じ期間の件数を先に使う。向きの検査の件数は in-sample だけ
+        n = _count(row.get("proposals"))
+        checked = _count(proposals.get(side))
         if n is None:
-            n = _count(row.get("proposals"))
+            n = checked
         if n is None:
             continue
         sides[side] = {"proposals": n, "scored": _count(row.get("scored")),
@@ -210,11 +212,18 @@ def _warnings(data: dict) -> list[str]:
         out.append(f"上乗せが 0 以下です ({_r(value)}R)")
     if data["declared"] is None:
         out.append("向きの宣言がありません")
-    for found, side in data["findings"]:
-        if found == "direction_undeclared" and side:
+    # 向きの検査は in-sample だけなので、holdout だけで出た向きもここで足す
+    undeclared = {side for found, side in data["findings"]
+                  if found == "direction_undeclared" and side}
+    if data["declared"] is not None:
+        undeclared |= {side for side, row in data["sides"].items()
+                       if row["proposals"] and side not in data["declared"]}
+    for side in _SIDES:
+        if side in undeclared:
             out.append(f"宣言していない向き ({_SIDE_WORD[side]}) の提案があります")
-        elif found == "direction_missing" and side:
-            out.append(f"宣言した向き ({_SIDE_WORD[side]}) の提案が "
+    for found, side in data["findings"]:
+        if found == "direction_missing" and side:
+            out.append(f"宣言した向き ({_SIDE_WORD[side]}) の in-sample の提案が "
                        f"{data['min_proposals']} 件未満です")
         elif found == "limit_not_scorable" and reason != "limit_not_scorable":
             out.append("指値の提案があります")

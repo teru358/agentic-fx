@@ -69,7 +69,7 @@ def test_a_clean_result_has_no_warning():
     ({"findings": [{"reason": "direction_undeclared", "direction": "short"}]},
      "宣言していない向き (売り) の提案があります"),
     ({"findings": [{"reason": "direction_missing", "direction": "long"}]},
-     "宣言した向き (買い) の提案が 10 件未満です"),
+     "宣言した向き (買い) の in-sample の提案が 10 件未満です"),
     ({"findings": [{"reason": "limit_not_scorable", "direction": None}], "value": None,
       "reason": "limit_not_scorable"}, "指値の提案があるので上乗せを計算できません"),
     ({"value": -0.02}, "上乗せが 0 以下です (−0.02R)"),
@@ -79,9 +79,11 @@ def test_a_clean_result_has_no_warning():
     ({"value": None, "reason": "too_many_unscorable"}, "上乗せを計算できません"),
     ({"value": None, "reason": "timeout"}, "上乗せを計算できません"),
     ({"value": None, "reason": "measure_failed"}, "上乗せを計算できません"),
-    ({"direction_proposals": {"long": 50, "short": 0}},
+    ({"by_direction": {"long": _side(50, 0, None, None, None),
+                       "short": _side(0, 0, None, None, None)}},
      "買いだけ。相場の上昇に頼っていないか確かめてください"),
-    ({"direction_proposals": {"long": 0, "short": 50}},
+    ({"by_direction": {"long": _side(0, 0, None, None, None),
+                       "short": _side(50, 0, None, None, None)}},
      "売りだけ。相場の下落に頼っていないか確かめてください"),
 ])
 def test_each_condition_warns(changes, expected):
@@ -134,3 +136,25 @@ def test_a_broken_record_never_raises_and_is_not_read_as_a_pass(broken):
     assert lines == [excess_view.UNREADABLE_LINE]
     built = approval_warnings.build(payload, {})
     assert built[0]["code"] == approval_warnings.UNREADABLE
+
+
+def test_side_counts_cover_the_same_period_as_the_scores():
+    """向きの検査は in-sample だけを数えるが、行には採点と同じ期間の件数を出す。"""
+    payload = _payload(
+        declared=["long"], direction_proposals={"long": 12, "short": 0},
+        by_direction={"long": _side(24, 24, 0.10, 0.03, 0.07),
+                      "short": _side(3, 3, 0.10, 0.03, 0.07)})
+    shown = excess_view.lines(payload)
+    assert "買い 24 件 平均 +0.10R (選ばず買うと +0.03R)" in shown
+    assert "売り 3 件 平均 +0.10R (選ばず売ると +0.03R)" in shown
+    warned = excess_view.warnings(payload)
+    assert not any("だけ。" in text for text in warned)
+    assert warned.count("警告: 宣言していない向き (売り) の提案があります") == 1
+
+
+def test_an_undeclared_side_is_warned_once_when_the_check_also_found_it():
+    payload = _payload(
+        declared=["long"],
+        findings=[{"reason": "direction_undeclared", "direction": "short"}])
+    assert excess_view.warnings(payload).count(
+        "警告: 宣言していない向き (売り) の提案があります") == 1
