@@ -119,3 +119,36 @@ def test_a_repair_during_the_reevaluation_files_no_request(tmp_path, replay):
     conn, result = _reevaluate(tmp_path, during=_repair, replay=replay)
     assert result.status == "changed_during_evaluation"
     assert _approvals(conn) == 1          # 元の承認だけ
+
+
+def test_a_reevaluation_judged_under_another_epoch_files_no_request(
+        tmp_path, replay, monkeypatch):
+    from dataclasses import replace
+
+    from agentic_fx.plugin import strategy_gate
+
+    real = strategy_gate.evaluate_strategy_adoption_gate
+    monkeypatch.setattr(
+        strategy_gate, "evaluate_strategy_adoption_gate",
+        lambda conn, **kw: replace(real(conn, **kw), history_epoch="older"))
+    conn, result = _reevaluate(tmp_path)
+    assert result.status == "changed_during_evaluation"
+    assert _approvals(conn) == 1
+
+
+@pytest.mark.parametrize("path", ["submit", "bless", "reevaluate"])
+def test_a_list_that_cannot_be_copied_files_no_request(tmp_path, replay, monkeypatch, path):
+    from agentic_fx.backtest import history_evidence
+
+    broken = tmp_path / "list.yaml"
+    broken.mkdir()
+    monkeypatch.setattr(history_evidence, "no_bars_path", lambda *_a: broken)
+    if path == "reevaluate":
+        conn, result = _reevaluate(tmp_path)
+        assert result.status == "unevaluable"
+        assert _approvals(conn) == 1
+        return
+    conn, call = _call(tmp_path, path)
+    with pytest.raises(ValueError):
+        call()
+    assert _approvals(conn) == 0

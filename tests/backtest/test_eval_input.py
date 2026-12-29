@@ -465,7 +465,7 @@ def test_a_list_that_cannot_be_copied_fails_the_copy(tmp_path):
     _seed(conn)
     broken = tmp_path / "list.yaml"
     broken.mkdir()                                # 写せない
-    with pytest.raises(OSError):
+    with pytest.raises(HistorySnapshotError):
         eval_input.capture(conn, eval_now=NOW, no_bars_path=broken)
     assert not [p for p in (tmp_path / "eval-tmp").iterdir() if p.is_dir()]
 

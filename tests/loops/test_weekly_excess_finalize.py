@@ -844,3 +844,15 @@ def test_a_waiting_week_does_not_copy_the_history(env):
     with pytest.raises(review_weeks.FinalizePending):
         env.finalize(history_wait=wk.HistoryWait())
     assert env.conn.execute("SELECT COUNT(*) FROM history_snapshots").fetchone()[0] == 0
+
+
+def test_a_list_that_cannot_be_copied_leaves_only_the_excess_unavailable(
+        env, tmp_path, monkeypatch):
+    from agentic_fx.backtest import history_evidence
+
+    broken = tmp_path / "list.yaml"
+    broken.mkdir()
+    monkeypatch.setattr(history_evidence, "no_bars_path", lambda *_a: broken)
+    standard(env)
+    env.finalize()
+    assert env.row()["excess_reason"] == "measure_failed"

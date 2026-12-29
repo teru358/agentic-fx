@@ -123,6 +123,56 @@ def test_a_repair_during_the_evaluation_files_no_request(
         "SELECT result_code, reason_code FROM improve_run_notices WHERE mission_id=?",
         (ctx.mission_id,)).fetchone()
     assert tuple(notice) == ("gate_failed", "history_not_ready")
+    backlog_id = conn.execute("SELECT backlog_id FROM improvement_runs WHERE id=?",
+                              (ctx.run_id,)).fetchone()[0]
+    assert conn.execute("SELECT last_result FROM improvement_backlog WHERE id=?",
+                        (backlog_id,)).fetchone()[0] == NOT_SUBMITTED_LAST_RESULT
+    rendered, data = _render(conn, _strict_settings(), root)
+    agent_view = rendered + json.dumps(data, default=str)
+    assert "history_repaired" not in agent_view and "history_not_ready" not in agent_view
+
+
+def test_the_rpc_backtest_and_the_last_gate_end_at_the_same_time(
+        improve_env, history_guard_fake, monkeypatch):
+    """取込みが半日遅れた銘柄があると、速い銘柄の候補も同じ終端で評価する。"""
+    from types import SimpleNamespace
+
+    from agentic_fx.backtest import holdout
+
+    monkeypatch.setattr(holdout, "run_replay",
+                        lambda *a, **k: SimpleNamespace(stale_skips=0))
+    monkeypatch.setattr(holdout, "compute_metrics", lambda _r: {
+        "trades": 40, "pf": 1.5, "avg_r": 0.2, "max_drawdown": 0.0, "win_rate": 0.5,
+        "total_pnl": 1.0, "evaluable": True})
+    seen = []
+    real = holdout.run_in_sample
+
+    def recording(*a, **kw):
+        seen.append(kw["now"])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(holdout, "run_in_sample", recording)
+    app, root = improve_env
+    app.settings = app.settings.model_copy(update={"pairs": ["USDJPY", "EURUSD"]})
+    dataset = app.settings.backtest.dataset()
+    late = NOW - timedelta(hours=12)
+    for days in (200, 0):
+        for pair, until in (("USDJPY", NOW), ("EURUSD", late)):
+            fill_history(app.conn_core, source=dataset.source, pairs=[pair],
+                         now=until - timedelta(days=days), interval=dataset.base_interval)
+
+    def call_rpc(loop, ctx):
+        ctx.rpc_handlers["run_backtest"]({"name": "cand", "pair": "USDJPY"})
+        assert len(seen) == 1
+
+    loop, ctx, seeded = _run(
+        app, root, _plugin_artifact("cand", kind="strategy"), files=_strategy(),
+        before_commit=call_rpc)
+    assert len(seen) >= 2 and len(set(seen)) == 1, seen
+    assert seen[0] < NOW - timedelta(hours=11)
+    recorded = {json.loads(r[0])["eval_now"] for r in app.conn_core.execute(
+        "SELECT inputs_json FROM backtest_runs WHERE inputs_json IS NOT NULL")}
+    assert recorded == {seen[0].isoformat()}
 
 
 def test_the_commit_rows_carry_the_snapshot(improve_env, history_guard_fake, monkeypatch):

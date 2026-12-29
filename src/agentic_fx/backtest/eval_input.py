@@ -196,6 +196,9 @@ def _restored(save_conn: sqlite3.Connection, snapshot_id: int, data_dir: Path | 
                 shutil.copyfile(no_bars_source, result.no_bars_path)
             except FileNotFoundError:
                 pass
+    except OSError as exc:
+        result.release()
+        raise HistorySnapshotError("cannot restore the snapshot") from exc
     except BaseException:
         result.release()
         raise
