@@ -152,8 +152,9 @@ def _proposal(conn: sqlite3.Connection, signal: dict, *, dataset,
     return excess.Proposal(decided_at=closed, signal_close=float(last[0]), **signal)
 
 
-def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict | None,
-             settings, start: datetime, end: datetime, content_hash: str) -> dict:
+def _prepare(conn: sqlite3.Connection, signals: list[dict], *, condition: dict | None,
+             settings, start: datetime, end: datetime) -> tuple:
+    """計算に要る条件と履歴の到達を確かめる。(dataset, signal, 通貨, 幅) を返す。"""
     if len(signals) < excess.MIN_SCORED:       # 履歴が揃っても足りない
         raise _Unavailable("too_few_scored")
     dataset = settings.backtest.dataset()
@@ -180,7 +181,34 @@ def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict |
     pairs = sorted({signal["pair"] for signal in parsed})
     # 同期の遅れを「signal の足が無い」と読まないよう、足を引く前に到達を見る
     _require_history(conn, pairs, dataset=dataset, end=end)
-    # signal の足が窓の始まりより前に始まっていても、同じ足を読めるようにする
+    return dataset, parsed, pairs, width
+
+
+def history_incomplete(conn: sqlite3.Connection, signals: list[dict], *,
+                       condition: dict | None, settings, start: datetime,
+                       end: datetime) -> bool:
+    """履歴が届けば計算できる週か。読取の失敗はここでは判断しない。"""
+    try:
+        _prepare(conn, signals, condition=condition, settings=settings, start=start, end=end)
+    except _Unavailable as exc:
+        return str(exc) == HISTORY_INCOMPLETE
+    except Exception:  # noqa: BLE001 - 理由は計算の側が付ける
+        return False
+    return False
+
+
+def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict | None,
+             settings, start: datetime, end: datetime, content_hash: str,
+             history: Callable[[], sqlite3.Connection] | None) -> dict:
+    checked = _prepare(conn, signals, condition=condition, settings=settings, start=start,
+                       end=end)
+    if history is not None:
+        # 写しは計算できる週だけ取り、条件は写しでも確かめ直す
+        conn = history()
+        checked = _prepare(conn, signals, condition=condition, settings=settings,
+                           start=start, end=end)
+    dataset, parsed, pairs, width = checked
+    eval_timeframe = condition["eval_timeframe"]    # signal の足が窓の始まりより前に始まっていても、同じ足を読めるようにする
     begin = min([start, *(signal["opened"] for signal in parsed)])
     proposals = [_proposal(conn, signal, dataset=dataset, width=width) for signal in parsed]
     result = excess.measure_excess(
@@ -200,12 +228,14 @@ def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict |
 
 def measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict | None,
             settings, start: datetime, end: datetime, content_hash: str,
-            on_error: Callable[[Exception], None] | None = None) -> dict:
+            on_error: Callable[[Exception], None] | None = None,
+            history: Callable[[], sqlite3.Connection] | None = None) -> dict:
     """保存する上乗せの列を返す。`on_error` は失敗を理由に変える前に呼ばれ、送出すれば
-    呼び出し元へ伝わる (競合など、週の確定をやり直すもの)。"""
+    呼び出し元へ伝わる (競合など、週の確定をやり直すもの)。`history` は固定した履歴の接続を
+    返す (省略時は `conn` を読む)。"""
     try:
         return _measure(conn, signals, condition=condition, settings=settings, start=start,
-                        end=end, content_hash=content_hash)
+                        end=end, content_hash=content_hash, history=history)
     except _Unavailable as exc:
         return _empty(str(exc))
     except Exception as exc:  # noqa: BLE001 - 上乗せの失敗で週の確定を止めない

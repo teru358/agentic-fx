@@ -15,8 +15,8 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.backtest import eval_input as eval_inputs
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.backtest.metrics import REPLAY_RULES, compute_metrics
-from agentic_fx.backtest.runner import run_replay
-from agentic_fx.config import Settings, load_settings
+from agentic_fx.backtest.runner import ReplayAccountError, run_replay
+from agentic_fx.config import ConfigError, Settings, load_settings
 from agentic_fx.plugin import loader as plugin_loader
 from agentic_fx.plugin import sandbox as plugin_sandbox
 from agentic_fx.plugin import strategy_adapter
@@ -33,6 +33,13 @@ def run_command(root: Path, run_id: int) -> int:
         return _rerun(Path(root), run_id)
     except Refused as exc:
         print(f"エラー: {exc}", file=sys.stderr)
+    except ConfigError:
+        print("エラー: config/settings.yaml を読めません (`afx check` で確かめてください)",
+              file=sys.stderr)
+    except plugin_sandbox.SandboxError as exc:
+        print(f"エラー: plugin の実行に失敗しました (code={exc.code})", file=sys.stderr)
+    except ReplayAccountError:
+        print("エラー: 再生の口座状態が不正になりました", file=sys.stderr)
     except (ValueError, KeyError, OSError, sqlite3.Error,
             eval_inputs.HistorySnapshotError) as exc:
         print(f"エラー: {safe_error_text(exc)}", file=sys.stderr)
@@ -81,6 +88,7 @@ def _recorded_settings(root: Path, recorded: dict) -> Settings:
             values[key] = {**values[key], **value}
         else:
             values[key] = value
+    values["datafeed"] = eval_inputs.loadable_datafeed(values["datafeed"])
     return Settings.model_validate(values)
 
 

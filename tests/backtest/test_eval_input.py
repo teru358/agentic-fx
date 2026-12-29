@@ -6,12 +6,17 @@ import shutil
 import sqlite3
 import zlib
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from agentic_fx.backtest import eval_input, holdout
+from agentic_fx.backtest.runner import ReplayAccountError
+from agentic_fx.config import ConfigError
+from agentic_fx.plugin.sandbox import SandboxError
 from agentic_fx.store import history_snapshot, ohlcv
+from agentic_fx.store.history_lease import HistoryLeaseBusy
 from agentic_fx.store.history_snapshot import HistorySnapshotError
 
 from tests.backtest.factories import DATASET_1M, SETTINGS, WED, _conn, _row_at
@@ -418,3 +423,111 @@ def test_every_row_the_gate_records_carries_the_input(tmp_path, monkeypatch):
         resolved=ResolvedIndicatorSet.empty(tmp_path), record_fn=rows.append)
     assert {row.get("variant") for row in rows} >= {None, "no_strategy"}
     assert all(row["snapshot_id"] == 1 and row["inputs_json"] for row in rows)
+
+
+def test_every_evaluation_of_one_input_uses_the_boundary_fixed_at_the_copy(tmp_path):
+    """取込みが半日遅れた銘柄があると、速い銘柄だけの候補の最後の検査も同じ終端になる。"""
+    from agentic_fx.plugin import strategy_gate
+    from agentic_fx.plugin.resolve import ResolvedIndicatorSet
+
+    conn = _conn(tmp_path)
+    late = NOW - timedelta(hours=12)
+    ohlcv.import_history_bars(conn, [
+        _row_at(NOW - timedelta(minutes=5), o=100, h=101, l=99, c=100),
+        _row_at(late, o=1.1, h=1.2, l=1.0, c=1.1, symbol="EURUSD")], source="dukascopy")
+    settings = SETTINGS.model_copy(update={"pairs": ["USDJPY", "EURUSD"]})
+    seen = []
+
+    def replay(*_a, now, **_kw):
+        seen.append(now)
+        return {"trades": 3, "pf": 1.0, "avg_r": 0.0, "max_drawdown": 0.0,
+                "evaluable": False}
+
+    meta = SimpleNamespace(name="myst", pairs=("USDJPY",), timeframe="1h",
+                           content_hash="h", directions=("long",))
+    with eval_input.capture(conn, eval_now=NOW, settings=settings) as fixed:
+        assert fixed.check_now == NOW
+        assert fixed.eval_now < NOW - timedelta(hours=11)
+        read = fixed.connect()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("agentic_fx.plugin.strategy_adapter.build_intent_source",
+                          lambda meta, **_k: SimpleNamespace(close=lambda: None, cpu_sec=0.0))
+            strategy_gate.evaluate_strategy_adoption_gate(
+                conn, meta=meta, settings=settings, now=NOW, history_conn=read,
+                resolved=ResolvedIndicatorSet.empty(tmp_path), run_in_sample_fn=replay,
+                record_fn=lambda row: None)
+        read.close()
+        assert seen == [fixed.eval_now]
+
+
+def test_a_list_that_cannot_be_copied_fails_the_copy(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    broken = tmp_path / "list.yaml"
+    broken.mkdir()                                # 写せない
+    with pytest.raises(HistorySnapshotError):
+        eval_input.capture(conn, eval_now=NOW, no_bars_path=broken)
+    assert not [p for p in (tmp_path / "eval-tmp").iterdir() if p.is_dir()]
+
+
+@pytest.mark.parametrize("retention", [None, {"yfinance": {"1m": "2d", "1h": "30d"}}])
+def test_the_recorded_settings_can_be_loaded_again(tmp_path, monkeypatch, retention):
+    from agentic_fx.backtest import rerun
+    from agentic_fx.config import load_settings
+
+    values = load_settings(
+        Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example").model_dump()
+    if retention is not None:
+        del values["datafeed"]["cache_retention_days"]
+        values["datafeed"]["retention"] = retention
+    settings = type(SETTINGS).model_validate(values)
+    recorded = json.loads(eval_input.canonical_json(eval_input.settings_inputs(settings)))
+    monkeypatch.setattr(rerun, "load_settings", lambda _p: settings)
+    again = rerun._recorded_settings(tmp_path, recorded)
+    assert again.datafeed == settings.datafeed and again.risk == settings.risk
+
+
+@pytest.mark.parametrize("error,shown", [
+    (ConfigError("secret-value"), "config/settings.yaml を読めません"),
+    (SandboxError("secret-value", code="timeout"), "code=timeout"),
+    (ReplayAccountError("secret-value"), "口座状態"),
+])
+def test_rerun_reports_a_fixed_text(tmp_path, monkeypatch, capsys, error, shown):
+    from agentic_fx.backtest import rerun
+
+    def fail(*_a):
+        raise error
+
+    monkeypatch.setattr(rerun, "_rerun", fail)
+    assert rerun.run_command(tmp_path, 1) == 1
+    err = capsys.readouterr().err
+    assert shown in err and "secret-value" not in err
+
+
+def test_rerun_reads_the_env_file(tmp_path, monkeypatch):
+    import argparse
+
+    from agentic_fx.backtest import cli
+
+    calls = []
+    monkeypatch.setattr(cli, "load_env_file", lambda path: calls.append(path))
+    monkeypatch.setattr(cli.backtest_rerun, "run_command", lambda root, run_id: len(calls))
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_text("schema_version: 10\n")
+    args = argparse.Namespace(command="backtest", backtest_command="rerun", run_id=1)
+    monkeypatch.setattr(
+        "agentic_fx.setup.settings_migrate.classify_schema_version", lambda _s: ("ok", None))
+    assert cli.dispatch(args, tmp_path) == 1 and calls == [tmp_path / ".env"]
+
+
+@pytest.mark.parametrize("error", [HistorySnapshotError("x"), HistoryLeaseBusy("x")])
+def test_backtest_run_reports_a_copy_failure_without_a_traceback(
+        tmp_path, monkeypatch, capsys, error):
+    from agentic_fx.backtest import cli
+
+    def fail(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(cli, "_backtest_run_proposal", fail)
+    assert cli._backtest_run(None, SETTINGS, SimpleNamespace(plugin=None), tmp_path) == 1
+    assert capsys.readouterr().err.startswith("エラー: ")

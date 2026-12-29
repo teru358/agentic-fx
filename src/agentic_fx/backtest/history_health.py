@@ -506,6 +506,19 @@ def evaluation_time(wall_now: datetime, latest_confirmed: Iterable[datetime | No
     return min(wall_now, min(ends) + grace)
 
 
+def evaluation_boundary(conn: sqlite3.Connection, *, dataset: HistoryDataset,
+                        pairs: Iterable[str], now: datetime,
+                        grace: timedelta) -> datetime:
+    """複数の評価が共通に使う評価時点。足が無いか ``STALE_MAX_DAYS`` を超えて古い系列は
+    どのみち検査で落ちるので、境界を引き下げる対象にしない。"""
+    now = _aware_utc(now, "now")
+    latest = (_read_series(conn, dataset, pair, now, grace)[0]
+              for pair in dict.fromkeys(pairs))
+    fresh = [at for at in latest if at is not None
+             and now - (at + dataset.width) <= timedelta(days=STALE_MAX_DAYS)]
+    return evaluation_time(now, fresh, width=dataset.width, grace=grace)
+
+
 def check_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
                   pairs: Iterable[str], now: datetime, holdout_months: int,
                   grace: timedelta, no_bars: NoBarsList = EMPTY_NO_BARS,

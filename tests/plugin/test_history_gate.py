@@ -164,7 +164,8 @@ def test_the_check_runs_once_with_the_gates_own_clock(
     call = history_guard_fake.calls[0]
     assert call["pairs"] == ["USDJPY", "EURUSD"] and call["now"] == NOW
     assert call["holdout_months"] == 1 and call["grace"] == timedelta(seconds=30)
-    assert call["no_bars_path"] == tmp_path / "x.yaml"
+    # 検査が読むのは、写した一覧
+    assert call["no_bars_path"].name == "no_bars.yaml" and call["no_bars_path"].parent != tmp_path
     assert runs["in_sample"] == ["USDJPY", "EURUSD"] and runs["holdout"] == ["USDJPY", "EURUSD"]
 
 

@@ -19,6 +19,7 @@ from agentic_fx.backtest import cli
 from agentic_fx.entry import main
 from agentic_fx.ops.client import Terminal
 from agentic_fx.improve_notice_codes import INDICATOR_WARNING_TEXT
+from agentic_fx.core.history_epoch import HistoryRepairedError
 from agentic_fx.plugin import switch
 from agentic_fx.plugin.indicator_pipeline import IndicatorReport
 from tests.fixtures.bless_terminal import FakeTerminal
@@ -323,7 +324,8 @@ def test_a_change_while_waiting_stops_the_write(env, monkeypatch, capsys, change
         return "st"
 
     rc, _before, _after = _bless(env, monkeypatch, FakeTerminal(wait))
-    assert rc == 1 and "candidate_changed" in capsys.readouterr().err
+    shown = "履歴が直されました" if change is _history_replaced else "candidate_changed"
+    assert rc == 1 and shown in capsys.readouterr().err
     _nothing_written(conn, plugins_dir)
 
 
@@ -418,7 +420,7 @@ def test_a_history_replaced_during_the_evaluation_is_not_stamped_as_new(env, mon
 
     monkeypatch.setattr(switch, "_run_full_gate", gate_then_replace)
     rc, _before, _after = _bless(env, monkeypatch, FakeTerminal())
-    assert rc == 1 and "candidate_changed" in capsys.readouterr().err
+    assert rc == 1 and "履歴が直されました" in capsys.readouterr().err
     _nothing_written(env[2], env[1])
 
 
@@ -456,7 +458,7 @@ def test_the_epoch_the_gate_read_under_its_lease_is_the_one_compared(env, monkey
         return dataclasses.replace(_ok_gate(*args, **kwargs), history_epoch="older")
 
     rc, _before, _after = _bless(env, monkeypatch, FakeTerminal(), gate=gate)
-    assert rc == 1 and "candidate_changed" in capsys.readouterr().err
+    assert rc == 1 and "履歴が直されました" in capsys.readouterr().err
     _nothing_written(env[2], env[1])
 
 
@@ -501,16 +503,16 @@ def test_a_candidate_edited_right_after_the_evaluation_is_not_approved(env, monk
     assert rc == 1 and terminal.prompts == [] and after[0] == before[0]
 
 
-def test_a_submitted_request_records_the_epoch_the_gate_read(env, monkeypatch):
+def test_a_submit_judged_under_an_older_epoch_files_no_request(env, monkeypatch):
     _root, plugins_dir, conn, settings = env
     _write_strategy_candidate(plugins_dir / "_staging" / "1" / "st")
     monkeypatch.setattr(switch, "run_gate_pytest", _fake_pytest_ok)
     monkeypatch.setattr(
         "agentic_fx.plugin.strategy_gate.evaluate_strategy_adoption_gate",
         lambda *a, **k: dataclasses.replace(_ok_gate(*a, **k), history_epoch="older"))
-    approval_id = switch.submit_candidate(
-        conn, name="st", staging_dir=plugins_dir / "_staging" / "1",
-        candidate_origin="staging", mission_id=1, backlog_id=None, settings=settings, now=NOW)
-    payload = json.loads(conn.execute(
-        "SELECT payload_json FROM approval_requests WHERE id=?", (approval_id,)).fetchone()[0])
-    assert payload["history_epoch"] == "older"
+    with pytest.raises(HistoryRepairedError):
+        switch.submit_candidate(
+            conn, name="st", staging_dir=plugins_dir / "_staging" / "1",
+            candidate_origin="staging", mission_id=1, backlog_id=None, settings=settings,
+            now=NOW)
+    assert conn.execute("SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 0

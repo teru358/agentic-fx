@@ -28,6 +28,8 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.activity import ActivityLog
 from agentic_fx.backtest import eval_input as eval_inputs
+from agentic_fx.store import history_lease
+from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.analysis import coverage_report, corr_matrix
 from agentic_fx.backtest.dataset import (
     UNCONFIGURED_SOURCE, ConversionHistoryMissingError, HistoryDataset,
@@ -804,7 +806,8 @@ def _backtest_run_proposal(conn, settings, args: argparse.Namespace) -> int:
 @contextmanager
 def _fixed_history(conn):
     """backtest 1 件の間、始めに写した履歴の (入力, 読取接続) を貸す。"""
-    with eval_inputs.capture(conn, eval_now=datetime.now(timezone.utc)) as fixed:
+    with eval_inputs.capture(conn, eval_now=datetime.now(timezone.utc),
+                             no_bars_path=history_evidence.no_bars_path()) as fixed:
         history = fixed.connect()
         try:
             yield fixed, history
@@ -953,9 +956,16 @@ def _backtest_run_plugin(conn, settings, args: argparse.Namespace,
 
 
 def _backtest_run(conn, settings, args: argparse.Namespace, root: Path) -> int:
-    if args.plugin is not None:
-        return _backtest_run_plugin(conn, settings, args, root)
-    return _backtest_run_proposal(conn, settings, args)
+    try:
+        if args.plugin is not None:
+            return _backtest_run_plugin(conn, settings, args, root)
+        return _backtest_run_proposal(conn, settings, args)
+    except eval_inputs.HistorySnapshotError:
+        print("エラー: 評価の入力の写しを作れません (空き容量と DB を確かめてください)",
+              file=sys.stderr)
+    except history_lease.HistoryLeaseBusy:
+        print("エラー: 履歴の更新中です。終わってから実行し直してください", file=sys.stderr)
+    return 1
 
 
 # ---- analyze corr -----------------------------------------------------------
@@ -1322,6 +1332,7 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
         return signal_rescore.run_command(root, yes=args.yes)
     if args.command == "backtest" and getattr(args, "backtest_command", None) == "rerun":
         # DB を読むだけなので、初期化と移行を通さない
+        load_env_file(root / ".env")
         return backtest_rerun.run_command(root, args.run_id)
     if args.command == "history" and history_sync_cli.is_readonly(args):
         return history_sync_cli.dispatch_readonly(args, root)

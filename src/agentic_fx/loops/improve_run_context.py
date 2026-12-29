@@ -74,3 +74,4 @@ class ImproveRunContext:
     selection: "RunSelection | None" = None
     # この回の評価が読む固定した履歴。prepare で 1 度だけ作り、終端で放す
     eval_input: "EvalInput | None" = None
+    held_input: dict = field(default_factory=dict)

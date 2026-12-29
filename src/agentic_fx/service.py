@@ -1733,7 +1733,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         try:
             eval_input.sweep_orphans(root / "data")
         except OSError as exc:
-            activity.write(Category.APPROVAL, "plugin_sweep_failed",
+            activity.write(Category.APPROVAL, "eval_tmp_sweep_failed",
                            safe_error_text(exc))
         # 起動時に数えた archive の総量。稼働中は数え直さず、status に出す。
         # 掃除の成否に左右されないよう別の try で数える。

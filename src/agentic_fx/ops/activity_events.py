@@ -6,6 +6,7 @@
 
 ANOMALY = frozenset("""
 account_unknown_cancel_pending api_start_failed app_state_health_changed
+eval_tmp_sweep_failed
 approval_history_evidence_invalidated
 archive_failed archive_index_failed archive_measure_failed archive_orphan_final
 archive_over_threshold archive_skipped_late authentication_failed backlog_limit_exceeded
