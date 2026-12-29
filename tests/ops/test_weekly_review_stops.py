@@ -555,3 +555,30 @@ def test_nothing_is_proposed_when_the_service_is_stopping(env):
     _tick(env, seen.append, stop_event=stop).run_once(env.wall())
 
     assert seen == []
+
+
+def test_old_origin_produces_a_stop_request_with_unscored_reason(env):
+    from tests.store.forward_world import Maker
+
+    env.env.wall.advance(days=-130)
+    content = env.deploy()
+    env.env.wall.advance(days=130)
+    env.conn.execute("UPDATE approval_requests SET payload_json=json_set(payload_json, '$.kind', 'strategy')")
+    env.conn.commit()
+    label = env.label()
+    end = review_weeks.week_close_for_label(label)
+    maker = Maker(env.conn)
+    maker.decide(at=end - timedelta(days=100), plugin='alpha', content_hash=content)
+    for i in range(30):
+        maker.decide(at=end - timedelta(days=20, minutes=i), plugin='alpha',
+                     content_hash=content, result='sl', pnl=-50.0)
+    for i in range(8):
+        maker.decide(at=end - timedelta(days=1, minutes=i), plugin='alpha',
+                     content_hash=content, result='data_insufficient')
+    weekly_review.finalize_week(env.conn, env.conn, label, end, now=env.wall(),
+                                read_inputs=env.inputs, settings=env.settings)
+    (row,) = week_store.strategies_of(env.conn, label.isoformat())
+    assert row['sign'] == 'stop_candidate'
+    assert 'unscored_share' in row['reasons']
+    (request_id,) = env.propose()
+    assert '採点できない採否が多い (8/38 件)' in env.row(request_id)['reason_text']

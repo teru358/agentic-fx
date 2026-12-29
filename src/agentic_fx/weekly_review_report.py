@@ -12,6 +12,7 @@ from agentic_fx.loops import econ_signal_report as econ
 from agentic_fx.plugin.loader import is_canonical_plugin_name
 from agentic_fx.store import weekly_review as store
 from agentic_fx.store import order_uncertainties
+from agentic_fx import weekly_review_labels as labels
 
 REPORT_DIR_NAME = "weekly-review"
 _PART_NAME = re.compile(r"\.weekly-review-.+\.part\Z")
@@ -22,13 +23,6 @@ _NOTE = ("機械採点は、採否できた signal の採否時点からの仮�
 
 _STATUS = {"completed": "完了", "aborted": "打切り"}
 _EVALUATION = {"normal": "正常", "degraded": "劣化", "unevaluated": "未評価"}
-_SIGN = {"indeterminate": "判定不能", "insufficient": "標本不足", "stop_candidate": "停止候補",
-         "near_zero": "ゼロ近傍"}
-REASON_WORDS = {
-    "no_recent_decisions": "直近 2 週に採否のある signal がない",
-    "overdue_unterminated": "評価時刻が期限を超えた未終端がある",
-    "deadline_unknown": "期限を読めない未終端がある",
-    "generation_aged_insufficient": "現世代が 12 週に達しても N が 30 に届かない"}
 _DEGRADED = {
     "strategy_undetermined": "判定不能の戦略", "strategy_failed": "集計に失敗した戦略",
     "inventory_unavailable": "指標の棚卸しが判定不能", "targets_unavailable":
@@ -44,29 +38,20 @@ def _name(value: object) -> str:
 
 
 def _verdict(row: dict) -> str:
-    sign, reasons = row["sign"], row["reasons"]
-    if sign == "near_zero" or (sign == "above_floor" and reasons):
-        return "要確認"
-    if sign == "above_floor":
-        return "機械採点上は床超え"
-    return _SIGN[sign]
+    return labels.presentation(row)[2]
 
 
 def _strategy_lines(row: dict) -> list[str]:
     lines = ["", f"### {_name(row['name'])} ({row['content_hash'][:12]})"]
+    lines.append(f"- 判定: {_verdict(row)}")
+    for reason in row["reasons"]:
+        lines.append(f"  - 要確認の理由: {labels.reason_text(reason, row)}")
     if row["state"] != "ok":
-        reason = row["state_reason"] or "-"
-        lines.append("集計できませんでした" if row["state"] == "failed"
-                     else f"判定不能 ({reason})")
         return lines
     series, holes, dec = row["series"], row["holes"], row["decisions"]
-    lines.append(f"- 判定: {_verdict(row)}"
-                 + (f" (符号: {_SIGN.get(row['sign'], '床超え候補')})"
-                    if row["sign"] in ("near_zero", "above_floor") and row["reasons"] else ""))
-    for reason in row["reasons"]:
-        lines.append(f"  - 要確認の理由: {REASON_WORDS.get(reason, reason)}")
     lines += [
         f"- 世代: 開始 {row['generation_started_at']} / 最初の採否 {row['first_decided_at']}",
+        f"- 判定の起点: {dec.get('sample_since') or '記録なし'}",
         f"- 全採否: {econ._forward_values(series['all'])}",
         f"- accept: {econ._forward_values(series['accept'])}",
         f"- reject: {econ._forward_values(series['reject'])}",
@@ -158,6 +143,8 @@ def render_report(conn: sqlite3.Connection, label: str) -> str | None:
              f"- 評価時刻: {week['evaluated_at'] or '–'}",
              f"- 確定状態: {_STATUS[week['status']]}",
              f"- 評価状態: {_EVALUATION[week['evaluation']]}", "", _NOTE]
+    if labels.rule_note(week):
+        lines.append(labels.rule_note(week))
     end = datetime.fromisoformat(week["window_end"])
     uncertain = order_uncertainties.results_between(conn, end - timedelta(days=7), end)
     if uncertain:

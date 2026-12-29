@@ -1,7 +1,7 @@
 ---
 id: rd-b6-v2-identity-weekly-judgment
 title: V2 identity と週次判定
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 保守
 opened: 2026-12-05
@@ -10,7 +10,7 @@ related: [rd-b9-data-outage-protection-replay, strategy-attribution-and-shadow-e
 ---
 # [rd-b6-v2-identity-weekly-judgment] V2 identity と週次判定
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+**状態**: 実装中 / **優先**: 中 / **種別**: 保守
 
 ## 現象
 
@@ -41,3 +41,4 @@ related: [rd-b9-data-outage-protection-replay, strategy-attribution-and-shadow-e
 ## 経緯
 
 - 2026-12-05: 起票。
+- 2026-12-29: 状態: 実装中 — 第 2 段 (週次の判定の起点・要確認の理由・表示の語) を実装中。設計は 2026-12-29-weekly-label-design.md。長い標本不足の通知は作らない

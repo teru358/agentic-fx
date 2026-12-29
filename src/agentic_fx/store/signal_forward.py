@@ -198,7 +198,8 @@ def summarize(decided: list[dict], population: list[dict], *, target: ForwardTar
     """集計の純関数。`decided` は窓内の採否 1 行ずつ、`population` は窓内に出た signal。
     `time_unreadable` は時刻を読めず、窓に入るか決められなかった行の数 (穴として数える)。
     `evaluated_at` は shadow の終端を数える時刻で、窓の終端以後。省略すると窓の終端。
-    `judgement_inputs` は、週次の判定が使う項目 (最初の採否・直近の採否・短期表示) も返す。"""
+    `judgement_inputs` は、週次の判定が使う項目 (採点できない件数・直近の採否・短期表示) も返す。
+    最初の採否は窓の外も見るので、`forward_summary` が足す。"""
     evaluated = end if evaluated_at is None else evaluated_at
     scored = [row for row in decided if _is_scored(row)]
     shortage = Counter(data_reason_key(row.get("insufficient_reason")) for row in decided
@@ -268,12 +269,18 @@ def summarize(decided: list[dict], population: list[dict], *, target: ForwardTar
     if shortage:
         out["holes"]["data_insufficient_reasons"] = dict(sorted(shortage.items()))
     if judgement_inputs:
-        out["first_decided_at"] = (min(r["decided_at"] for r in decided).isoformat()
-                                   if decided else None)
-        # 合否が期間を測る起点。前の版の終端は標本に入らないので、起点にもしない
-        # (評価時刻より後の終端や、時刻を読めない終端も同じ)
-        sample = [r["decided_at"] for r in decided if not r.get("old_terminal")]
-        out["sample_since"] = min(sample).isoformat() if sample else None
+        unscored = total = 0
+        for row in decided:
+            if row.get("old_terminal"):
+                continue
+            if row["as_of_unknown"]:
+                unscored += 1
+            elif row["result_code"] in (None, "no_fill"):
+                continue
+            elif row["result_code"] == "data_insufficient" or row["r"] is None:
+                unscored += 1
+            total += 1
+        out["unscored_share"] = {"unscored": unscored, "total": total}
         out["recent_decisions"] = sum(1 for r in decided if r["decided_at"] > two_weeks)
         short = _series([r for r in decided if r["decided_at"] > recent_from])
         out["short_term"] = {"weeks": RECENT_WEEKS,
@@ -316,6 +323,7 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
     # 戦略 (名前 + 内容 hash) の行だけなので、全部読んで Python で決める。
     args = {"name": target.name, "hash": target.content_hash}
     decided = []
+    generation_decided = []
     unreadable: set[tuple[str, int]] = set()     # 時刻を読めない signal / 採否 (重複して数えない)
     for row in conn.execute(
             "SELECT d.id AS decision_id, s.id AS signal_id, d.decision, d.decided_at, "
@@ -336,11 +344,13 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
             unreadable.add(("decision", row["decision_id"]))
             continue
         when = when.astimezone(timezone.utc)
-        if not (start <= when <= end) or created.astimezone(timezone.utc) < begin:
+        if not (when <= end) or created.astimezone(timezone.utc) < begin:
+            continue
+        if when < start and not judgement_inputs:
             continue
         result, known = _result_as_of(row, evaluated)
         pips = row["pnl_pips"] if result in _NUMERIC else None
-        decided.append({
+        item = {
             "decision": row["decision"], "decided_at": when, "gate_result": row["gate_result"],
             "result_code": result, "pnl_pips": pips, "as_of_unknown": not known,
             "rule_version": row["rule_version"], "gap_bars": row["gap_bars"],
@@ -350,7 +360,11 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
             "deadline": _deadline(row, when) if result is None and known else None,
             "r": (r_multiple(pips, entry=row["entry_price"],
                              stop_loss=_payload_stop(row["payload_json"]),
-                             pip_size=row["pip_size"]) if result in _NUMERIC else None)})
+                             pip_size=row["pip_size"]) if result in _NUMERIC else None)}
+        if judgement_inputs:
+            generation_decided.append(item)
+        if when >= start:
+            decided.append(item)
     population = []
     for row in conn.execute(
             "SELECT s.id AS signal_id, s.created_at, s.status, s.abandon_reason, s.abandoned_at, "
@@ -379,9 +393,18 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
             "abandon_unknown": abandon_unknown,
             "decided": decided_at is not None
             and decided_at.astimezone(timezone.utc) <= end})
-    return summarize(decided, population, target=target, start=start, end=end,
-                     time_unreadable=len(unreadable), evaluated_at=evaluated,
-                     judgement_inputs=judgement_inputs)
+    out = summarize(decided, population, target=target, start=start, end=end,
+                    time_unreadable=len(unreadable), evaluated_at=evaluated,
+                    judgement_inputs=judgement_inputs)
+    if judgement_inputs:
+        # 期間を測る起点は、窓でなく世代全体の採否で決める。前の版の終端は標本に入らないので
+        # 起点にもしない
+        first = min((r["decided_at"] for r in generation_decided), default=None)
+        sample = min((r["decided_at"] for r in generation_decided if not r["old_terminal"]),
+                     default=None)
+        out["first_decided_at"] = first.isoformat() if first else None
+        out["sample_since"] = sample.isoformat() if sample else None
+    return out
 
 
 def _deadline(row: sqlite3.Row, decided: datetime) -> datetime | None:

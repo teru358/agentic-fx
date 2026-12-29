@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from agentic_fx import weekly_review as wk
+from agentic_fx import weekly_review_labels as labels
 from agentic_fx.plugin import read_model_inputs
 from agentic_fx.plugin.loader import PluginMeta
 from agentic_fx.plugin.read_model import (
@@ -58,6 +59,11 @@ def test_an_insufficient_sample_is_not_judged_by_its_average():
     assert wk.judge(summary(n=10, avg=-3.0), end=END).sign == "insufficient"
 
 
+def shown(judgement):
+    return labels.presentation({"state": "ok", "sign": judgement.sign,
+                                "reasons": judgement.reasons})[:2]
+
+
 def test_a_missing_first_decision_is_insufficient():
     s = summary()
     s["first_decided_at"] = None
@@ -78,7 +84,7 @@ def test_an_unterminated_row_with_an_unreadable_deadline_is_a_reason():
 
 def test_an_above_floor_strategy_with_an_unreadable_deadline_is_not_clean():
     j = wk.judge(summary(unknown=1), end=END)
-    assert j.sign == "above_floor" and j.display == "needs_review" and j.needs_review
+    assert shown(j) == ("observing", True)
 
 
 def test_a_generation_of_twelve_weeks_with_fewer_than_thirty_is_a_reason():
@@ -91,20 +97,20 @@ def test_a_generation_of_twelve_weeks_with_fewer_than_thirty_is_a_reason():
 def test_a_stop_candidate_keeps_its_sign_when_it_also_needs_review():
     j = wk.judge(summary(avg=-0.5, recent=0), end=END)
     assert j.sign == "stop_candidate" and j.reasons == ["no_recent_decisions"]
-    assert j.needs_review and j.display == "stop_candidate"
+    assert shown(j) == ("stop_candidate", True)
 
 
 @pytest.mark.parametrize("kw,display,review", [
-    (dict(avg=0.0), "needs_review", True),
-    (dict(avg=0.3), "above_floor", False),
-    (dict(avg=0.3, recent=0), "needs_review", True),
-    (dict(n=5, gen_weeks=5), "insufficient", False),
-    (dict(n=5, gen_weeks=13), "insufficient", True),
+    (dict(avg=0.0), "observing", True),
+    (dict(avg=0.3), "passed", False),
+    (dict(avg=0.3, recent=0), "observing", True),
+    (dict(n=5, gen_weeks=5), "observing", False),
+    (dict(n=5, gen_weeks=13), "observing", True),
     (dict(avg=-0.3), "stop_candidate", False),
 ])
 def test_the_display_and_the_review_count_follow_the_sign_and_the_reasons(kw, display, review):
     j = wk.judge(summary(**kw), end=END)
-    assert (j.display, j.needs_review) == (display, review)
+    assert shown(j) == (display, review)
 
 
 # ---------------------------------------------------------------- 窓終端時点の対象
@@ -319,3 +325,13 @@ def test_the_approval_time_metrics_of_the_generation_are_kept_per_pair():
         journals=(journal(5, "s", 1, END - WEEK),)), END)
     assert got.approval_metrics[("s", H)] == {
         "pairs": {"USDJPY": {"trades": 40, "pf": 1.3, "avg_r": 0.2}}}
+
+
+@pytest.mark.parametrize('avg', [-0.5, 0.2])
+def test_unscored_share_changes_only_the_reason_not_the_sign(avg):
+    value = summary(avg=avg)
+    before = wk.judge(value, end=END)
+    value['unscored_share'] = {'unscored': 8, 'total': 10}
+    after = wk.judge(value, end=END)
+    assert after.sign == before.sign
+    assert 'unscored_share' in after.reasons

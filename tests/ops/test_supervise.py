@@ -369,8 +369,8 @@ def test_weekly_label_and_latest_reevaluation(ops_env, forward):
     assert row["reevaluation"]["same_version_as_deployed"] is False
 
 
-@pytest.mark.parametrize("sign,label", [("near_zero", "needs_review"),
-                                        ("above_floor", "needs_review"),
+@pytest.mark.parametrize("sign,label", [("near_zero", "observing"),
+                                        ("above_floor", "observing"),
                                         ("stop_candidate", "stop_candidate")])
 def test_weekly_label_is_the_displayed_judgement(ops_env, forward, sign, label):
     _week(ops_env, "2026-W40", [_weekly_row("alpha", "a" * 64, 7, sign)])

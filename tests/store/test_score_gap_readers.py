@@ -308,3 +308,83 @@ def test_a_week_stored_before_these_fields_is_still_readable():
     full = {**series, "wins": 1, "losses": 1, "flats": 0, "r_unknown": 0, "level": "normal",
             "pf": 1.0, "pf_state": "computed"}
     assert "採点規則が混在、旧規則 2件" in esr._forward_values(full)
+
+
+def test_weekly_origin_precedes_window_but_counts_do_not(conn, make):
+    early = NOW - timedelta(days=100)
+    make.decide(at=early)
+    for i in range(30):
+        make.decide(at=NOW - timedelta(days=20, hours=-i))
+    out = summary(conn, judgement_inputs=True)
+    assert out['sample_since'] == early.isoformat()
+    assert out['first_decided_at'] == early.isoformat()
+    assert out['series']['all']['n'] == 30
+    assert weekly_review.judge(out, end=NOW).sign == 'above_floor'
+    assert 'sample_since' not in summary(conn)
+
+
+@pytest.mark.parametrize('bad,total,expected', [(1, 5, True), (4, 20, True),
+                                                  (3, 20, False), (4, 4, False)])
+def test_unscored_share_boundaries(conn, make, bad, total, expected):
+    for i in range(total):
+        make.decide(at=NOW - timedelta(days=1, minutes=i),
+                    result='data_insufficient' if i < bad else 'tp')
+    out = summary(conn, judgement_inputs=True)
+    assert out['unscored_share'] == {'unscored': bad, 'total': total}
+    assert ('unscored_share' in weekly_review.judge(out, end=NOW).reasons) == expected
+
+
+def test_origin_excludes_prior_generation_future_unreadable_and_old(conn, make):
+    begin = NOW - timedelta(days=120)
+    make.decide(at=NOW - timedelta(days=110), signal_at=begin - timedelta(days=1))
+    old = make.decide(at=NOW - timedelta(days=105), result='data_insufficient')
+    set_score(conn, old, version=OLD)
+    conn.execute("UPDATE signal_shadow SET updated_at='bad' WHERE id=?", (old,))
+    unreadable = make.decide(at=NOW - timedelta(days=103))
+    conn.execute("UPDATE signal_decisions SET decided_at='bad' WHERE id=(SELECT decision_id FROM signal_shadow WHERE id=?)", (unreadable,))
+    make.decide(at=NOW + timedelta(days=1))
+    expected = NOW - timedelta(days=100)
+    make.decide(at=expected)
+    out = sf.forward_summary(conn, target(started=begin), now=NOW, judgement_inputs=True)
+    assert out['sample_since'] == expected.isoformat()
+    assert out['first_decided_at'] == (NOW - timedelta(days=105)).isoformat()
+
+
+def test_unscored_classification_order_and_saved_reasons(conn, make, monkeypatch):
+    for old, unknown in ((True, True), (True, False), (False, True), (False, False)):
+        sid = make.decide(at=NOW - timedelta(days=1), result='data_insufficient')
+        set_score(conn, sid, version=OLD if old else ss.RULE_VERSION, reason='surprise')
+        if unknown:
+            conn.execute("UPDATE signal_shadow SET updated_at='bad' WHERE id=?", (sid,))
+    make.decide(at=NOW - timedelta(days=1), result='no_fill')
+    make.decide(at=NOW - timedelta(days=1), result=None)
+    make.decide(at=NOW - timedelta(days=1), stop_loss=150.0)
+    make.signal(at=NOW - timedelta(days=1), status='abandoned', reason='freshness_expired')
+    for _ in range(2):
+        make.decide(at=NOW - timedelta(days=1))
+    out = summary(conn, judgement_inputs=True)
+    assert out['unscored_share'] == {'unscored': 3, 'total': 5}
+    done = judged_week(conn, monkeypatch)
+    saved = week_store.strategies_of(conn, '2027-01-29')[0]
+    assert saved['decisions']['unscored_share'] == {'unscored': 3, 'total': 5}
+    assert saved['decisions']['sample_since'] == out['sample_since']
+    assert '採点できない採否が多い (3/5 件)' in weekly_review_report.render_report(conn, '2027-01-29')
+    assert '採点できない採否が多い (3/5 件)' in weekly_review_stops._reason_text('2027-01-29', saved)
+
+
+@pytest.mark.parametrize('reason', [*ss.INSUFFICIENT_REASONS, None, 'surprise'])
+def test_every_data_insufficient_reason_counts_as_unscored(conn, make, reason):
+    sid = make.decide(at=NOW - timedelta(days=1), result='data_insufficient')
+    set_score(conn, sid, reason=reason)
+    assert summary(conn, judgement_inputs=True)['unscored_share'] == {'unscored': 1, 'total': 1}
+
+
+def test_long_generation_negative_strategy_is_stop_candidate_despite_unscored(conn, make, monkeypatch):
+    make.decide(at=NOW - timedelta(days=100))
+    for i in range(30):
+        make.decide(at=NOW - timedelta(days=20, minutes=i), pnl=-50.0, result='sl')
+    for i in range(8):
+        make.decide(at=NOW - timedelta(days=1, minutes=i), result='data_insufficient')
+    done = judged_week(conn, monkeypatch)
+    row = done.strategies[0]
+    assert row.sign == 'stop_candidate' and 'unscored_share' in row.reasons

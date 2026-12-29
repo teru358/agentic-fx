@@ -32,12 +32,11 @@ SIGN_STOP_CANDIDATE = "stop_candidate"
 SIGN_NEAR_ZERO = "near_zero"
 SIGN_ABOVE_FLOOR = "above_floor"
 
-DISPLAY_NEEDS_REVIEW = "needs_review"
-
 REASON_NO_RECENT_DECISIONS = "no_recent_decisions"
 REASON_OVERDUE = "overdue_unterminated"
 REASON_DEADLINE_UNKNOWN = "deadline_unknown"
 REASON_AGED_INSUFFICIENT = "generation_aged_insufficient"
+REASON_UNSCORED_SHARE = "unscored_share"
 
 # 劣化の理由 (固定語)
 DEGRADED_STRATEGY_UNDETERMINED = "strategy_undetermined"
@@ -50,6 +49,8 @@ REASON_APPROVAL_UNREADABLE = "approval_unreadable"
 MIN_SAMPLE = signal_forward.REFERENCE_COUNT      # 30 件
 MIN_SPAN = timedelta(days=28)
 ZERO_BAND = 0.05
+UNSCORED_MIN_TOTAL = 5
+UNSCORED_ONE_IN = 5              # 5 件に 1 件 (2 割) 以上
 RECENT_DECISION_WINDOW = signal_forward.RECENT_DECISION_WEEKS * timedelta(weeks=1)
 GENERATION_LIMIT = signal_forward.WINDOW_WEEKS * timedelta(weeks=1)
 
@@ -60,18 +61,6 @@ GENERATION_LIMIT = signal_forward.WINDOW_WEEKS * timedelta(weeks=1)
 class Judgement:
     sign: str
     reasons: list = field(default_factory=list)
-
-    @property
-    def needs_review(self) -> bool:
-        """要確認の本数に数えるか。ゼロ近傍、または要確認の理由がある。停止候補との重複を許す。"""
-        return self.sign == SIGN_NEAR_ZERO or bool(self.reasons)
-
-    @property
-    def display(self) -> str:
-        """表示の判定。符号を基本に、ゼロ近傍と、理由つきの床超え候補は要確認にする。"""
-        if self.sign == SIGN_NEAR_ZERO or (self.sign == SIGN_ABOVE_FLOOR and self.reasons):
-            return DISPLAY_NEEDS_REVIEW
-        return self.sign
 
 
 def _time(value: object) -> datetime | None:
@@ -105,6 +94,10 @@ def judge(summary: dict, *, end: datetime) -> Judgement:
         reasons.append(REASON_DEADLINE_UNKNOWN)
     if n < MIN_SAMPLE and started is not None and end - started >= GENERATION_LIMIT:
         reasons.append(REASON_AGED_INSUFFICIENT)
+    share = summary.get("unscored_share", {})
+    u, d = share.get("unscored", 0), share.get("total", 0)
+    if d >= UNSCORED_MIN_TOTAL and UNSCORED_ONE_IN * u >= d:
+        reasons.append(REASON_UNSCORED_SHARE)
     return Judgement(sign, reasons)
 
 
@@ -309,7 +302,8 @@ def _strategy_row(summary: dict, target: ForwardTarget, judgement: Judgement,
         losses=series["losses"], flats=series["flats"], r_profit=series["r_profit"],
         r_loss=series["r_loss"], series=summary["series"], holes=summary["holes"],
         decisions={**summary["decisions"], "reach": summary["reach"],
-                   "outcomes": summary["outcomes"]},
+                   "outcomes": summary["outcomes"], "sample_since": summary.get("sample_since"),
+                   "unscored_share": summary.get("unscored_share")},
         concentration=summary["concentration"],
         short_term={**summary["short_term"], "comparison": summary["comparison"]}, **base)
 

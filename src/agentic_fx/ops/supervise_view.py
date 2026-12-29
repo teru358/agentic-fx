@@ -20,7 +20,7 @@ from agentic_fx.plugin import loader
 from agentic_fx.store import (improve_directives, order_sources, signal_forward, snapshots,
                               weekly_review)
 from agentic_fx.store.db import connect_readonly
-from agentic_fx.weekly_review import Judgement
+from agentic_fx import weekly_review_labels
 
 from . import activity_events, performance_view, redactor
 from .contracts import ErrorCode, OpsError
@@ -507,10 +507,13 @@ def _weekly(week: dict | None, rows: dict, forward: dict) -> dict:
     if row is None:
         return {**head, **unknown("not_in_latest_week")}
     # 利用者が週次の報告で読む判定と同じ導出にする
-    label = Judgement(row["sign"], row["reasons"]).display
-    return {**head, "evaluation": week["evaluation"], "label": label, "sign": row["sign"],
+    label, needs_review, text = weekly_review_labels.presentation(row)
+    return {**head, "evaluation": week["evaluation"], "label": label, "needs_review": needs_review,
+            "label_text": text, "rule_note": weekly_review_labels.rule_note(week), "sign": row["sign"],
             "state": row["state"], "state_reason": row["state_reason"],
-            "reasons": row["reasons"], "n": row["n"]}
+            "reasons": row["reasons"], "n": row["n"],
+            "reason_texts": [weekly_review_labels.reason_text(reason, row)
+                             for reason in row["reasons"]]}
 
 
 def _reevaluation(conn: sqlite3.Connection, name: str, deployed_hash: str) -> dict:
