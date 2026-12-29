@@ -1,6 +1,6 @@
 # 再生 (backtest) で EURUSD を口座通貨に換算する設計
 
-日付: 2026-12-29 / 状態: 設計案 C2 (sol のレビュー 0/12/0 → 閉鎖確認 0/2/0 を反映。利用者の了承待ち) / チケット: `backtest-avg-r-currency-mismatch`
+日付: 2026-12-29 / 状態: 設計案 C2 (sol のレビュー 0/12/0 → 閉鎖確認 0/2/0 を反映。利用者が 2026-12-29 に実装を了承) / チケット: `backtest-avg-r-currency-mismatch`
 関連: 正本 §9.2 (取引の R と換算)、`2026-12-29-strategy-gate-excess-design.md`
 
 ## 1. 何が変わるか

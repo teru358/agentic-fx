@@ -3,7 +3,13 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 61 件。完了分は closed/。
 
-## 実装中 (4)
+## 実装中 (5)
+
+### 不具合 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [backtest-avg-r-currency-mismatch](open/backtest-avg-r-currency-mismatch.md) | 中 | 2026-11-19 | backtest の avg_r が口座通貨の損益を quote 通貨のリスク額で割る |
 
 ### 機能 (2)
 
@@ -28,13 +34,12 @@
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 | [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
-## 裁定待ち (2)
+## 裁定待ち (1)
 
-### 不具合 (2)
+### 不具合 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [backtest-avg-r-currency-mismatch](open/backtest-avg-r-currency-mismatch.md) | 中 | 2026-11-19 | backtest の avg_r が口座通貨の損益を quote 通貨のリスク額で割る |
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
 ## 設計待ち (53)
