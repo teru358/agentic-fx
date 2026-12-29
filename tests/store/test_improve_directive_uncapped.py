@@ -199,13 +199,13 @@ def test_the_rebuild_runs_only_once(tmp_path):
 def test_a_rebuild_that_dies_leaves_the_old_table(tmp_path, monkeypatch):
     conn = _old_database(tmp_path)
     directives = _rows(conn, "improve_directives")
-    monkeypatch.setattr(db_mod, "_IMPROVE_DIRECTIVE_INDEXES", ("CREATE INDEX broken(",))
-    with pytest.raises(sqlite3.OperationalError):
-        db_mod._rebuild_improve_directives(conn)
+    with monkeypatch.context() as patch:
+        patch.setattr(db_mod, "_IMPROVE_DIRECTIVE_INDEXES", ("CREATE INDEX broken(",))
+        with pytest.raises(sqlite3.OperationalError):
+            db_mod._rebuild_improve_directives(conn)
     assert _rows(conn, "improve_directives") == directives
     assert "BETWEEN 1 AND 24" in _table_sql(conn, "improve_directives")
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-    monkeypatch.undo()
     db_mod.init_db(conn, root=tmp_path)
     assert _rows(conn, "improve_directives") == directives
     assert "BETWEEN 1 AND 1000" in _table_sql(conn, "improve_directives")

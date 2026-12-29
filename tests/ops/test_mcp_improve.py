@@ -87,7 +87,7 @@ def test_the_two_tools_are_listed_with_their_limits(tmp_path):
     run = tools["afx_improve_run"]
     assert run["inputSchema"]["required"] == ["action", "seq"]
     assert run["inputSchema"]["additionalProperties"] is False
-    for words in ("利用者が範囲 (目的・期限・回数) を決めたときだけ", "1,000 字", "7 日",
+    for words in ("利用者が範囲 (目的と期限。回数は任意) を決めたときだけ", "1,000 字", "7 日",
                   "1〜1000", "省けば期限まで", "送り直さず"):
         assert words in run["description"]
 

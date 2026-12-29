@@ -2,6 +2,8 @@
 """ImproveLoop.commit 統合 (設計書 §4.2、プラン 10.11〜10.13)。"""
 from __future__ import annotations
 
+import threading
+
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +16,9 @@ from agentic_fx import improve_notice_codes as notice_codes
 from agentic_fx.backtest.holdout import NoHistoryError
 from agentic_fx.loops.improve_run_context import ImproveRunContext
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.core.improve_supervisor import ImproveSupervisor
 from agentic_fx.runners.base import Mission, MissionResult
+from tests.fixtures.improve_loop_min import NOW, SETTINGS, FixedClock
 
 
 def _write_candidate(staging_dir: Path, name: str) -> None:
@@ -162,6 +166,9 @@ def test_commit_loader_rejection_becomes_gate_failed(
     mission_row = conn.execute(
         "SELECT status FROM missions WHERE id=?", (mission_id,)).fetchone()
     assert mission_row["status"] == "completed"
+    run = conn.execute("SELECT result FROM improvement_runs WHERE id=?", (run_id,)).fetchone()
+    assert run["result"] == "report"
+    assert _idle_verdict(tmp_path, conn, ctx) is True
 
 
 def test_commit_signal_candidate_is_gate_failed_without_approval(
@@ -2399,7 +2406,7 @@ def test_system_note_type_is_chosen_by_cause_not_backtest_count(
 
 # ---- 空回りの判定 ----
 
-def _commit_and_judge(loop, mission_and_run, tmp_path, *, artifact, status="completed",
+def _commit_and_judge(loop, conn, mission_and_run, tmp_path, *, artifact, status="completed",
                       calls=0):
     mission_id, run_id, backlog_id = mission_and_run
     staging_dir = tmp_path / "staging"
@@ -2420,7 +2427,16 @@ def _commit_and_judge(loop, mission_and_run, tmp_path, *, artifact, status="comp
         mission=Mission(prompt="x", tools=[], output_schema={}, max_turns=10, timeout_sec=60),
         ctx=ctx, result=MissionResult(status=status, output=output, transcript=[]),
         now=datetime(2026, 8, 22, tzinfo=timezone.utc))
-    return loop.was_idle(ctx)
+    return _idle_verdict(tmp_path, conn, ctx)
+
+
+def _idle_verdict(tmp_path, conn, ctx):
+    """繰り返しが使うのと同じ判定を、本物の commit が書いた行に当てる。"""
+    supervisor = ImproveSupervisor(
+        capacity=1, root=tmp_path, settings=SETTINGS, clock=FixedClock(NOW),
+        db_path=tmp_path / "t.db", stop_event=threading.Event())
+    supervisor._conn_for_test = conn
+    return supervisor._judge_idle(ctx)
 
 
 _OBSERVATION = {"type": "observation", "reason": "nothing to try"}
@@ -2430,11 +2446,12 @@ _REPORT = {"type": "report", "proposal_kind": "core", "title": "t", "body_md": "
 @pytest.mark.parametrize("artifact, calls, idle", [
     (_OBSERVATION, 0, True), (_OBSERVATION, 1, False), (_REPORT, 0, False)])
 def test_a_completed_run_is_idle_without_calls_and_submission(
-        loop_full, mission_and_run_fixture, tmp_path, artifact, calls, idle):
-    assert _commit_and_judge(loop_full, mission_and_run_fixture, tmp_path,
+        loop_full, conn, mission_and_run_fixture, tmp_path, artifact, calls, idle):
+    assert _commit_and_judge(loop_full, conn, mission_and_run_fixture, tmp_path,
                              artifact=artifact, calls=calls) is idle
 
 
-def test_a_failed_run_has_no_idle_verdict(loop_full, mission_and_run_fixture, tmp_path):
-    assert _commit_and_judge(loop_full, mission_and_run_fixture, tmp_path,
+def test_a_failed_run_has_no_idle_verdict(
+        loop_full, conn, mission_and_run_fixture, tmp_path):
+    assert _commit_and_judge(loop_full, conn, mission_and_run_fixture, tmp_path,
                              artifact=None, status="failed") is None

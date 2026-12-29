@@ -5,6 +5,7 @@ import functools
 
 import pytest
 
+from agentic_fx import improve_notice_codes as codes
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.store import db as db_mod
@@ -13,10 +14,12 @@ from tests.core._improve_repeat_helpers import (
     NOW, Clock, Mono, Repeat, build, fake_waits, init_db, result)
 from tests.core.test_improve_directive_gate import _call, _directive, _read, _state
 
-IDLE = {"idle": True}
-BUSY = {"idle": False}
-UNKNOWN = {}
-FAIL = {"result": result("failed"), "idle": True}
+NOTHING = codes.NOTICE_OBSERVATION_NOT_SUBMITTED
+IDLE = {"calls": 0, "notice": NOTHING}
+BUSY = {"calls": 1, "notice": NOTHING}
+UNKNOWN = {"calls": None, "notice": NOTHING}
+SUBMITTED = {"calls": 0, "notice": codes.NOTICE_SUBMITTED}
+FAIL = {**IDLE, "result": result("failed")}
 
 
 def _bounded(step, mono):
@@ -53,7 +56,7 @@ def test_a_failed_run_does_not_restart_the_idle_streak(tmp_path):
     assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 6)
 
 
-@pytest.mark.parametrize("step", [BUSY, UNKNOWN])
+@pytest.mark.parametrize("step", [BUSY, UNKNOWN, SUBMITTED])
 def test_a_run_not_known_to_be_idle_restarts_the_streak(tmp_path, step):
     repeat, _ = _repeat(tmp_path, [IDLE, IDLE, IDLE, IDLE, step])
     outcome = repeat.run()
@@ -62,7 +65,7 @@ def test_a_run_not_known_to_be_idle_restarts_the_streak(tmp_path, step):
 
 def test_an_unlimited_repeat_goes_past_24_runs_until_the_deadline(tmp_path):
     mono_ref = []
-    step = {"idle": False, "run": lambda ctx: mono_ref[0].advance(100)}
+    step = {**BUSY, "run": lambda ctx: mono_ref[0].advance(100)}
     repeat, mono = _repeat(tmp_path, [], default=step, duration_sec=3600)
     mono_ref.append(mono)
     outcome = repeat.run()
@@ -102,11 +105,6 @@ def test_an_unlimited_directive_runs_past_24(tmp_path):
 
 
 def test_an_idle_verdict_that_cannot_be_read_is_unknown(tmp_path):
-    path, sup, call, directive_id = _gated(tmp_path)
-
-    def broken(ctx):
-        raise RuntimeError("no")
-
-    sup._improve_loop.was_idle = broken
+    path, sup, call, directive_id = _gated(tmp_path, default=UNKNOWN)
     outcome = call(directive_id, max_runs=7)
     assert (outcome.stop_reason, outcome.runs) == (ir.STOP_MAX_RUNS, 7)

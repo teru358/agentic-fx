@@ -4541,24 +4541,6 @@ class ImproveLoop:
                 if owns_conn:
                     conn.close()
 
-    def was_idle(self, ctx: ImproveRunContext) -> bool | None:
-        """backtest も相関分析も呼ばず、承認依頼も report も出さずに終わったか。
-        `commit` の後に呼ぶ。mission が completed でなければ None。"""
-        shared = getattr(self, "_conn_for_test", None)
-        conn = shared if shared is not None else self._db_write_conn_factory()
-        try:
-            row = conn.execute(
-                "SELECT r.result FROM missions m "
-                "JOIN improvement_runs r ON r.mission_id=m.id "
-                "WHERE m.id=? AND m.status='completed'", (ctx.mission_id,)).fetchone()
-        finally:
-            if shared is None:
-                conn.close()
-        if row is None:
-            return None
-        # result が入るのは承認依頼か report を出した回だけ
-        return ctx.ledger.attempts() == 0 and row[0] is None
-
     @staticmethod
     def _mission_completed(conn, mission_id) -> bool:
         """終端 tx が commit されたか (補償で failed になった mission は含まない)。"""

@@ -136,7 +136,7 @@ _NOT_APPLIED = {
         "まだ要るときだけ、今の seq を添えて呼び直します"),
     "no_active_directive": (
         "有効な指示がありません",
-        "利用者が範囲 (目的・期限・回数) を決めたときだけ action=start で始めてください"),
+        "利用者が範囲 (目的と期限。回数は任意) を決めたときだけ action=start で始めてください"),
     "active_directive_exists": (
         "有効な指示がすでにあります (同時に 1 件)",
         "続けるなら action=continue。範囲を変えるには、利用者に確かめてから action=cancel し、"
@@ -1148,7 +1148,7 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 schema(), guarded(improve)),
         ToolDef(IMPROVE_RUN_TOOL,
                 "改善の監理の開始 (start)・続き (continue)・中止 (cancel)。"
-                "開始は利用者が範囲 (目的・期限・回数) を決めたときだけ呼ぶ。"
+                "開始は利用者が範囲 (目的と期限。回数は任意) を決めたときだけ呼ぶ。"
                 "backend (codex・claude・opencode) と model は、利用者が選んだときだけ両方渡す。"
                 "省けば設定の値で走る。選んだ値は指示に固定され、設定と週次の改善は変わらない。"
                 "目的は 1,000 字まで、期限は 7 日以内で offset 付きの ISO 8601、"
