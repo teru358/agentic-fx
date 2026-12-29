@@ -16,7 +16,7 @@ import tempfile
 import threading
 import uuid
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
@@ -55,7 +55,10 @@ class EvalInput:
                  directory: Path, lock_file) -> None:
         self.snapshot_id = snapshot_id
         self.repair_generation = repair_generation
-        self.eval_now = eval_now
+        #: 写しを取った実時刻。今の履歴の遅れはこの時刻で測る
+        self.check_now = eval_now
+        #: 写しの最新の確定足から決めた、この入力の評価が共通に使う時刻
+        self.boundary: datetime | None = None
         self.directory = directory
         self.db_path = directory / "history.db"
         self.no_bars_path = directory / "no_bars.yaml"
@@ -63,6 +66,27 @@ class EvalInput:
         self._mutex = threading.Lock()
         self._open = 0
         self._released = False
+
+    @property
+    def eval_now(self) -> datetime:
+        return self.check_now if self.boundary is None else self.boundary
+
+    def fix_boundary(self, settings: Any) -> None:
+        from agentic_fx.backtest import history_health
+        from agentic_fx.datafeed.price_provider import history_symbols
+
+        dataset = settings.backtest.dataset()
+        if dataset.unconfigured:
+            return
+        conn = self.connect()
+        try:
+            self.boundary = history_health.evaluation_boundary(
+                conn, dataset=dataset,
+                pairs=history_symbols(list(settings.pairs), settings.account_currency),
+                now=self.check_now,
+                grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec))
+        finally:
+            conn.close()
 
     def connect(self) -> sqlite3.Connection:
         with self._mutex:
@@ -166,13 +190,12 @@ def _restored(save_conn: sqlite3.Connection, snapshot_id: int, data_dir: Path | 
     try:
         history_snapshot.require_free_space(directory, row_count)
         history_snapshot.restore(save_conn, snapshot_id, result.db_path)
+        # 写せない一覧は現在のもので代用せず、写しの失敗にする
         if no_bars_source is not None:
             try:
                 shutil.copyfile(no_bars_source, result.no_bars_path)
             except FileNotFoundError:
                 pass
-            except OSError:
-                result.no_bars_path = Path(no_bars_source)  # 検査が読めない理由を出す
     except BaseException:
         result.release()
         raise
@@ -181,7 +204,8 @@ def _restored(save_conn: sqlite3.Connection, snapshot_id: int, data_dir: Path | 
 
 def capture(conn: sqlite3.Connection, *, eval_now: datetime,
             no_bars_path: Path | None = None,
-            write_scope: Callable | None = None) -> EvalInput:
+            write_scope: Callable | None = None,
+            settings: Any = None) -> EvalInput:
     """`conn` の DB の履歴を写して保存し、復元した評価の入力を返す。
 
     DB が file なら読取と保存に専用の接続を開く。履歴の lease は写しを読む間だけ持つ。"""
@@ -209,7 +233,14 @@ def capture(conn: sqlite3.Connection, *, eval_now: datetime,
                 data_dir or Path(tempfile.gettempdir()), copied.row_count)
             snapshot_id = history_snapshot.save(
                 writer, copied, created_at=datetime.now(timezone.utc).isoformat())
-        return _restored(writer, snapshot_id, data_dir, eval_now, no_bars_path)
+        result = _restored(writer, snapshot_id, data_dir, eval_now, no_bars_path)
+        if settings is not None:
+            try:
+                result.fix_boundary(settings)
+            except BaseException:
+                result.release()
+                raise
+        return result
     finally:
         for extra in opened:
             extra.close()
@@ -237,10 +268,18 @@ def environment() -> dict:
             "numpy": numpy.__version__, "pandas": pandas.__version__}
 
 
+def loadable_datafeed(values: dict) -> dict:
+    """`retention` と `cache_retention_days` は併記できないので、読み戻せる形にする。"""
+    if values.get("retention") is not None:
+        values = {k: v for k, v in values.items() if k != "cache_retention_days"}
+    return values
+
+
 def settings_inputs(settings: Any) -> dict:
     """再生が結果を決めるのに読む設定の値。"""
     dumped = {name: getattr(settings, name).model_dump(mode="json")
               for name in ("risk", "backtest", "paper", "datafeed", "plugin", "schedule")}
+    dumped["datafeed"] = loadable_datafeed(dumped["datafeed"])
     dumped["account_currency"] = settings.account_currency
     dumped["pairs"] = list(settings.pairs)
     dumped["worker"] = {"snapshot_max_age_sec": settings.worker.snapshot_max_age_sec}
@@ -281,8 +320,10 @@ def canonical_json(value: dict) -> str:
                       default=str)
 
 
-def cache_key(eval_input: EvalInput, inputs: dict, *, content_hash: str, pair: str) -> str:
+def cache_key(eval_input: EvalInput, inputs: dict, *, content_hash: str, pair: str,
+              name: str, artifact_hash: str) -> str:
     blob = canonical_json({
         "snapshot": eval_input.snapshot_id, "eval_now": eval_input.eval_now.isoformat(),
-        "inputs": inputs, "content_hash": content_hash, "pair": pair})
+        "inputs": inputs, "content_hash": content_hash, "pair": pair,
+        "name": name, "artifact_hash": artifact_hash})
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()

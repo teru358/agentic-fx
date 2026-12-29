@@ -18,12 +18,13 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 from agentic_fx import weekly_excess
-from agentic_fx.backtest import eval_input as eval_inputs, excess
+from agentic_fx.backtest import eval_input as eval_inputs, excess, history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.core import market_hours, review_weeks
 from agentic_fx.plugin import read_model, usage_review
 from agentic_fx.plugin.read_model import ReadInputs
 from agentic_fx.store import signal_forward
+from agentic_fx.store import history_lease
 from agentic_fx.store import weekly_review as store
 from agentic_fx.store.signal_forward import ForwardTarget
 
@@ -302,6 +303,8 @@ _RETRYABLE_WORDS = ("locked", "busy", "interrupted")
 
 def _propagate_retryable(exc: Exception) -> None:
     """競合・中断は行の失敗にせず送出する (週の確定を試行ごとやり直せる)。"""
+    if isinstance(exc, review_weeks.FinalizePending):
+        raise exc
     if isinstance(exc, sqlite3.OperationalError) and any(
             word in str(exc).lower() for word in _RETRYABLE_WORDS):
         raise exc
@@ -335,10 +338,12 @@ def _strategy_row(summary: dict, target: ForwardTarget, judgement: Judgement,
 
 def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
                   evaluated_at: datetime, inputs: ReadInputs, settings,
-                  history: Callable[[], sqlite3.Connection] | None = None) -> Evaluation:
+                  history: Callable[[], sqlite3.Connection] | None = None,
+                  before_measure: Callable[[bool], None] | None = None) -> Evaluation:
     """週 1 本の評価。例外はそのまま送出する (全体をやり直す)。計算不能として返せる
     結果 (戦略の集計不能、配備時刻不明、棚卸しの判定不能) は劣化として確定する。
-    `history` は上乗せが読む固定した履歴の接続を返す (省略時は `conn`)。"""
+    `history` は上乗せが読む固定した履歴の接続を返す (省略時は `conn`)。
+    `before_measure` は、履歴が届かないと合否が決まらない戦略があるかを受け取る。"""
     degraded: dict[str, int] = {}
 
     def bump(reason: str) -> None:
@@ -352,6 +357,7 @@ def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
         bump(DEGRADED_TARGETS)
         restored = TargetsAsOf()
     stopped = restored.stopped
+    measurable: list[tuple[int, dict, dict]] = []
     for target in restored.targets:
         summary = signal_forward.summary_or_failed(
             conn, target, now=close_at, evaluated_at=evaluated_at, judgement_inputs=True,
@@ -364,16 +370,22 @@ def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
         row = _strategy_row(summary, target, judgement,
                             restored.approval_metrics.get((target.name, target.content_hash)))
         if summary["state"] == signal_forward.STATE_OK:
-            # 上乗せを計算できる件数があるときだけ履歴を写す
-            enough = len(summary["scored_signals"]) >= excess.MIN_SCORED
-            row = dataclasses.replace(row, **weekly_excess.measure(
-                history() if history is not None and enough else conn,
-                summary["scored_signals"],
+            measurable.append((len(strategies), summary, dict(
                 condition=restored.conditions.get((target.name, target.content_hash)),
                 settings=settings,
-                start=datetime.fromisoformat(summary["window"]["start"]), end=close_at,
-                content_hash=target.content_hash, on_error=_propagate_retryable))
+                start=datetime.fromisoformat(summary["window"]["start"]), end=close_at)))
         strategies.append(row)
+    if before_measure is not None:
+        # 待つ週では履歴を写さないので、全部の戦略の到達を先に見る
+        before_measure(any(
+            strategies[index].sign == SIGN_ABOVE_FLOOR and not strategies[index].reasons
+            and weekly_excess.history_incomplete(conn, summary["scored_signals"], **kwargs)
+            for index, summary, kwargs in measurable))
+    for index, summary, kwargs in measurable:
+        row = strategies[index]
+        strategies[index] = dataclasses.replace(row, **weekly_excess.measure(
+            conn, summary["scored_signals"], content_hash=row.content_hash,
+            on_error=_propagate_retryable, history=history, **kwargs))
     state, reason, inventory = _inventory(inputs, settings, evaluated_at)
     if state != store.INVENTORY_NORMAL:
         bump(DEGRADED_INVENTORY)
@@ -438,7 +450,17 @@ def finalize_week(read_conn: sqlite3.Connection, write_conn: sqlite3.Connection,
     def history() -> sqlite3.Connection:
         """この週の採点が読む固定した履歴。最初に要るときに 1 度だけ写す。"""
         if not captured:
-            fixed = eval_inputs.capture(read_conn, eval_now=now, write_scope=write_scope)
+            try:
+                fixed = eval_inputs.capture(
+                    read_conn, eval_now=now, write_scope=write_scope,
+                    no_bars_path=history_evidence.no_bars_path())
+            except history_lease.HistoryLeaseBusy as exc:
+                # 一時的な競合は試行に数えず、次の実行に回す
+                raise review_weeks.FinalizePending(label.isoformat()) from exc
+            except sqlite3.OperationalError as exc:
+                if any(word in str(exc).lower() for word in _RETRYABLE_WORDS):
+                    raise review_weeks.FinalizePending(label.isoformat()) from exc
+                raise
             try:
                 captured.extend((fixed, fixed.connect()))
             except BaseException:
@@ -446,10 +468,15 @@ def finalize_week(read_conn: sqlite3.Connection, write_conn: sqlite3.Connection,
                 raise
         return captured[1]
 
+    def wait_for_history(incomplete: bool) -> None:
+        if (incomplete and history_wait is not None
+                and history_wait.holds(label.isoformat(), now=now, close_at=close_at)):
+            raise review_weeks.FinalizePending(label.isoformat())
+
     try:
         evaluation = evaluate_week(read_conn, label, close_at, evaluated_at=now,
                                    inputs=read_inputs(read_conn), settings=settings,
-                                   history=history)
+                                   history=history, before_measure=wait_for_history)
         if captured:
             fixed = captured[0]
             evaluation.record = dataclasses.replace(

@@ -806,3 +806,41 @@ def test_the_week_records_the_history_it_measured(env):
     assert json.loads(week["inputs_json"])["settings"]["account_currency"]
     from agentic_fx.store import weekly_review as store
     assert "inputs_json" not in store.latest_week(env.conn)
+
+
+def test_a_failed_copy_leaves_only_the_excess_unavailable(env, monkeypatch):
+    from agentic_fx.backtest import eval_input
+    from agentic_fx.store.history_snapshot import HistorySnapshotError
+
+    def fail(*_a, **_kw):
+        raise HistorySnapshotError("no space")
+
+    monkeypatch.setattr(eval_input, "capture", fail)
+    standard(env)
+    env.finalize()
+    row = env.conn.execute(
+        "SELECT excess_reason FROM strategy_review_weekly").fetchone()
+    assert row["excess_reason"] == "measure_failed"
+    assert env.conn.execute("SELECT snapshot_id FROM review_weeks").fetchone()[0] is None
+
+
+def test_a_busy_lease_leaves_the_week_for_the_next_run(env, monkeypatch):
+    from agentic_fx.backtest import eval_input
+    from agentic_fx.core import review_weeks
+    from agentic_fx.store.history_lease import HistoryLeaseBusy
+
+    def fail(*_a, **_kw):
+        raise HistoryLeaseBusy("held")
+
+    monkeypatch.setattr(eval_input, "capture", fail)
+    standard(env)
+    with pytest.raises(review_weeks.FinalizePending):
+        env.finalize()
+    assert env.conn.execute("SELECT COUNT(*) FROM review_weeks").fetchone()[0] == 0
+
+
+def test_a_waiting_week_does_not_copy_the_history(env):
+    lagging(env)
+    with pytest.raises(review_weeks.FinalizePending):
+        env.finalize(history_wait=wk.HistoryWait())
+    assert env.conn.execute("SELECT COUNT(*) FROM history_snapshots").fetchone()[0] == 0

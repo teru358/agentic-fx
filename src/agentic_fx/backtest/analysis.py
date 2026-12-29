@@ -432,6 +432,36 @@ def _compute_db_read_window_days(timeframe: str, window: int | None) -> int:
                min(_DB_READ_WINDOW_DAYS_CAP, required_days))
 
 
+def request_error(settings: Settings, request: object) -> dict | None:
+    """`analyze_for_agent` の要求の形と銘柄の検査。履歴は読まない。"""
+    candidates = list(dict.fromkeys(list(settings.pairs)
+                                    + list(settings.datafeed.watch_symbols)))
+    if not isinstance(request, dict):
+        return {"error": "invalid_request"}
+    kind = request.get("kind")
+    if not isinstance(kind, str) or kind not in _REQUEST_SCHEMA:
+        # kind が非 hashable (list 等) だと `in` の hashing で TypeError に
+        # なり得る — request 由来の失敗は無送出契約 (§D) なので、まず型を
+        # 検証してから列挙判定する。
+        return {"error": "invalid_request"}
+    if set(request.keys()) != _REQUEST_SCHEMA[kind]:
+        return {"error": "invalid_request"}
+    timeframe = request["timeframe"]
+    if timeframe not in TIMEFRAMES:
+        return {"error": "invalid_request"}
+    if kind == "rolling_corr_summary":
+        window = request["window"]
+        if window not in WINDOWS:
+            return {"error": "invalid_request"}
+    if kind != "corr_matrix":
+        a, b = request["a"], request["b"]
+        if a == b:
+            return {"error": "invalid_request"}
+        if a not in candidates or b not in candidates:
+            return {"error": "unknown_symbol"}
+    return None
+
+
 def analyze_for_agent(conn: sqlite3.Connection, settings: Settings,
                       request: dict, *, now: datetime, persist: bool = True) -> dict:
     """改善ループ (プラン 9) に露出する唯一の分析面。
@@ -471,31 +501,12 @@ def analyze_for_agent(conn: sqlite3.Connection, settings: Settings,
         # Task 2 のバリデータで通常は防がれるが、実行時にも再検証する。
         raise ValueError("candidate symbol count exceeds configured maximum")
 
-    if not isinstance(request, dict):
-        return {"error": "invalid_request"}
-    kind = request.get("kind")
-    if not isinstance(kind, str) or kind not in _REQUEST_SCHEMA:
-        # kind が非 hashable (list 等) だと `in` の hashing で TypeError に
-        # なり得る — request 由来の失敗は無送出契約 (§D) なので、まず型を
-        # 検証してから列挙判定する。
-        return {"error": "invalid_request"}
-    if set(request.keys()) != _REQUEST_SCHEMA[kind]:
-        return {"error": "invalid_request"}
-    timeframe = request["timeframe"]
-    if timeframe not in TIMEFRAMES:
-        return {"error": "invalid_request"}
-    window = None
-    if kind == "rolling_corr_summary":
-        window = request["window"]
-        if window not in WINDOWS:
-            return {"error": "invalid_request"}
-    a = b = None
-    if kind != "corr_matrix":
-        a, b = request["a"], request["b"]
-        if a == b:
-            return {"error": "invalid_request"}
-        if a not in candidates or b not in candidates:
-            return {"error": "unknown_symbol"}
+    refused = request_error(settings, request)
+    if refused is not None:
+        return refused
+    kind, timeframe = request["kind"], request["timeframe"]
+    window = request.get("window")
+    a, b = request.get("a"), request.get("b")
 
     # A1/A5 (v3): analyze_for_agent が dataset の唯一の所有者 — settings
     # から 1 回だけ確定し、_load_returns へ渡す (leaf の source 分解は

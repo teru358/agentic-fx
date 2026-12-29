@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 
 from agentic_fx.backtest import history_health as hh
 from agentic_fx.loops.improve_context import NOT_SUBMITTED_LAST_RESULT
 from tests.loops.test_improve_agent_surface import _render, _strict_settings
+from tests.history_support import fill_history
 from tests.loops.test_improve_candidate_ledger import (
-    _expect_rows, _fake_holdout_metrics, _fake_in_sample_metrics, _plugin_artifact, _run,
+    NOW, _expect_rows, _fake_holdout_metrics, _fake_in_sample_metrics, _plugin_artifact, _run,
     _strategy, improve_env)
 
 pytestmark = pytest.mark.usefixtures("replayed_proposals")
@@ -92,12 +94,10 @@ def test_a_submitted_candidate_carries_the_gates_evidence_in_its_payload(
     assert check.ok, check
 
 
-def test_the_payload_epoch_is_the_one_the_gate_read_not_the_one_at_request_time(
+def test_a_repair_during_the_evaluation_files_no_request(
         improve_env, history_guard_fake):
-    """世代が審査の後に動いても、依頼には審査の lease の中で読んだ世代が載る
-    (動いたことは承認時の照合で見つかる)。"""
+    """審査の後に履歴の修復世代が動いたら、依頼を作らず評価し直しに回す。"""
     from agentic_fx.core.history_epoch import history_epoch
-    from tests.loops.test_improve_candidate_ledger import _payload
 
     app, root = improve_env
     conn = app.conn_core
@@ -117,6 +117,32 @@ def test_the_payload_epoch_is_the_one_the_gate_read_not_the_one_at_request_time(
     loop, ctx, seeded = _run(
         app, root, _plugin_artifact("cand", kind="strategy"), files=_strategy(),
         in_sample=in_sample_then_the_epoch_moves, holdout_fn=_fake_holdout_metrics())
-    _expect_rows(conn, ctx, seeded, "pending")
-    assert history_epoch(conn) != "none"
-    assert _payload(conn)["history_epoch"] == "none"
+    _expect_rows(conn, ctx, seeded, "gate_failed")
+    assert conn.execute("SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 0
+    notice = conn.execute(
+        "SELECT result_code, reason_code FROM improve_run_notices WHERE mission_id=?",
+        (ctx.mission_id,)).fetchone()
+    assert tuple(notice) == ("gate_failed", "history_not_ready")
+
+
+def test_the_commit_rows_carry_the_snapshot(improve_env, history_guard_fake, monkeypatch):
+    from types import SimpleNamespace
+
+    from agentic_fx.backtest import holdout
+
+    monkeypatch.setattr(holdout, "run_replay",
+                        lambda *a, **k: SimpleNamespace(stale_skips=0))
+    monkeypatch.setattr(holdout, "compute_metrics", lambda _r: {
+        "trades": 40, "pf": 1.5, "avg_r": 0.2, "max_drawdown": 0.0, "win_rate": 0.5,
+        "total_pnl": 1.0, "evaluable": True})
+    app, root = improve_env
+    dataset = app.settings.backtest.dataset()
+    for days in (200, 0):
+        fill_history(app.conn_core, source=dataset.source, pairs=list(app.settings.pairs),
+                     now=NOW - timedelta(days=days), interval=dataset.base_interval)
+    loop, ctx, seeded = _run(
+        app, root, _plugin_artifact("cand", kind="strategy"), files=_strategy())
+    rows = app.conn_core.execute(
+        "SELECT snapshot_id, inputs_json FROM backtest_runs WHERE mission_id=?",
+        (ctx.mission_id,)).fetchall()
+    assert rows and all(r["snapshot_id"] is not None and r["inputs_json"] for r in rows)

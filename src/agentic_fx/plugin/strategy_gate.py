@@ -563,8 +563,10 @@ def evaluate_strategy_adoption_gate(conn, *, kind: str = "strategy", history_con
         else:
             read = source
             kwargs["current_check"] = (kwargs["now"], kwargs.get("no_bars_path"))
-            kwargs["now"] = used.eval_now
-            kwargs["no_bars_path"] = used.no_bars_path
+            kwargs["now"] = used.check_now
+            kwargs["eval_at"] = used.boundary
+        # 固定した入力の検査は、写した無足日一覧だけを読む
+        kwargs["no_bars_path"] = used.no_bars_path
         verdict = _evaluate_adoption_gate(conn, kind=kind, history_conn=read,
                                           dataset=dataset, **kwargs)
         return verdict if verdict is None else replace(
@@ -589,6 +591,7 @@ def _evaluate_adoption_gate(
     history_health_fn=None, no_bars_path: "Path | None" = None,
     excess_mode: Literal["enforce", "warn"] = "warn",
     require_directions: bool = True,
+    eval_at: datetime | None = None,
     current_check: "tuple[datetime, Path | None] | None" = None,
 ) -> "StrategyGateVerdict | None":
     """candidate/baseline/no_strategy の identity と評価可能性。
@@ -787,6 +790,9 @@ def _evaluate_adoption_gate(
     history_guard, history_failure, eval_now = _check_history(
         history_conn, dataset=dataset, pairs=pairs, now=wall_now, settings=settings,
         fn=history_health_fn, no_bars_path=no_bars_path)
+    # 同じ入力を使う他の評価と境界を揃える。検査の合否はこの候補の銘柄で決まる
+    if eval_at is not None:
+        eval_now = eval_at
     # 固定した入力で通っても、今の履歴に異常があれば提出しない
     if current_check is not None and history_failure is None:
         _guard, history_failure, _at = _check_history(

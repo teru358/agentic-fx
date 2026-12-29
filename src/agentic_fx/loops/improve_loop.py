@@ -255,6 +255,14 @@ def _best_label(best: dict | None) -> str | None:
             f"dd={_format_metric(metrics.get('max_drawdown'))}")
 
 
+def _release_inputs(ctx: "ImproveRunContext") -> None:
+    """回が持つ評価の入力 (準備で写したものと後から写したもの) を閉じる。"""
+    ctx.held_input["closed"] = True
+    for used in (ctx.eval_input, ctx.held_input.get("input")):
+        if used is not None:
+            used.release()
+
+
 class _BacktestReply(dict):
     """公開応答とは別に、同一プロセスのTx-2用元データを保持する。"""
 
@@ -1007,6 +1015,7 @@ class ImproveLoop:
         # 知る唯一の点が `prepare()` 内部であるため (`_compensate_tx2_
         # failure`、10.10 節と同型)。
         eval_input = None
+        held_input: dict = {}
         try:
             if on_claimed is not None:
                 # slot の claim を含む Tx-0 は commit 済み。呼び出し元はここで
@@ -1024,11 +1033,11 @@ class ImproveLoop:
             if not self._settings.backtest.dataset().unconfigured:
                 # この回の評価はすべてこの写しを読む
                 eval_input = eval_inputs.capture(
-                    conn, eval_now=now,
+                    conn, eval_now=now, settings=self._settings,
                     no_bars_path=history_evidence.no_bars_path(self._root))
             rpc_handlers = self._build_rpc_handlers(
                 ledger, staging_dir=staging_dir, inventory=inventory_result,
-                rpc_slot=rpc_slot, eval_input=eval_input)
+                rpc_slot=rpc_slot, eval_input=eval_input, held_input=held_input)
             ctx = ImproveRunContext(
                 mission_id=mission_id, run_id=run_id, staging_dir=staging_dir,
                 source_snapshot_dir=source_snapshot_dir,
@@ -1043,7 +1052,7 @@ class ImproveLoop:
                     self._settings.improve.baseline_replay_wall_clock_max_sec),
                 indicator_duplicate_mode="warn",
                 priority_user_ids=priority_ids, selection=selection,
-                eval_input=eval_input)
+                eval_input=eval_input, held_input=held_input)
 
             # precheck 2026-08-22: T8-B8 追随 -- root= が欠落し戻り値キー
             # `prompt_text` も非実在だった (build_improve_context は
@@ -1249,8 +1258,7 @@ class ImproveLoop:
         # staging 削除の失敗 (OSError 等) が DB 終端化 (`_compensate_prepare_
         # failure`) を妨げると、mission/run/slot が dangling のまま残る
         # (I3 と同じ主害: `_running_slot_count` が容量を恒久的に食い潰す)。
-        if ctx.eval_input is not None:
-            ctx.eval_input.release()
+        _release_inputs(ctx)
         try:
             self._delete_staging(ctx)
         except Exception:
@@ -1281,8 +1289,7 @@ class ImproveLoop:
         補償自体の失敗は元の `commit()` 例外を置換しないよう握りつぶす。
         """
         conn = None
-        if ctx.eval_input is not None:
-            ctx.eval_input.release()
+        _release_inputs(ctx)
         try:
             ctx.ledger.freeze_if_open(
                 drain_timeout_sec=self._settings.improve.accept_drain_sec,
@@ -1705,6 +1712,7 @@ class ImproveLoop:
                             inventory: "InventoryBuildResult | None" = None,
                             rpc_slot: RpcSlot | None = None,
                             eval_input: "eval_inputs.EvalInput | None" = None,
+                            held_input: "dict | None" = None,
                             ) -> dict:
         """10.9 Step 11: run_backtest/analyze_corr の親側実装。
 
@@ -1721,14 +1729,16 @@ class ImproveLoop:
         `_build_rpc_handlers` の戻り値は必ず
         `build_improve_rpc_tooldefs(run_backtest_handler=...,
         analyze_corr_handler=...)` を経由させること (設計書 §6 注記)。"""
-        from agentic_fx.backtest.analysis import analyze_for_agent
+        from agentic_fx.backtest.analysis import analyze_for_agent, request_error
         from agentic_fx.plugin import loader as plugin_loader
         from agentic_fx.plugin import strategy_adapter
         from agentic_fx.plugin.version_store import (
             artifact_hash_bytes, content_hash_bytes,
         )
 
-        held = {"input": eval_input}
+        # 後から写した入力も回の持ち主が閉じられるように、呼び出し元の dict に置く
+        held = {} if held_input is None else held_input
+        held["input"] = eval_input
         held_lock = threading.Lock()
         # この回で最後まで計算した結果。鍵は入力と候補の中身
         computed: dict[str, dict] = {}
@@ -1737,11 +1747,15 @@ class ImproveLoop:
         def fixed_input() -> "eval_inputs.EvalInput":
             # prepare を通らない呼び出しは、最初の評価で 1 度だけ写す
             with held_lock:
+                if held.get("closed"):
+                    raise eval_inputs.HistorySnapshotError(
+                        "the evaluation input is already released")
                 if held["input"] is None:
                     source = self._db_readonly_conn_factory()
                     try:
                         held["input"] = eval_inputs.capture(
                             source, eval_now=self._clock.now(),
+                            settings=self._settings,
                             no_bars_path=history_evidence.no_bars_path(self._root))
                     finally:
                         source.close()
@@ -1912,8 +1926,13 @@ class ImproveLoop:
                             if s != args["pair"]],
                         eval_timeframe=meta.timeframe, now=fixed.eval_now,
                         intent_source=intent_source),
-                    content_hash=meta.content_hash, pair=args["pair"])
+                    content_hash=meta.content_hash, pair=args["pair"],
+                    name=args["name"], artifact_hash=artifact_hash_bytes(
+                        plugin_py, config_yaml, test_plugin))
                 hit = computed.get(key)
+                # 台帳に受理されなかった計算は、結果が残っていないので計算し直す
+                if hit is not None and not ledger.holds(hit["accepted"]):
+                    hit = None
                 if hit is not None:
                     intent_source.close()
                     conn.close()
@@ -2105,10 +2124,13 @@ class ImproveLoop:
                     blocked["floor"] = submission_blocked
                 submission_blocked = blocked
             if hit is not None:
-                self._activity.write(
-                    Category.IMPROVE, "backtest_cache_hit",
-                    f"mission={staging_dir.name} name={args['name']} "
-                    f"pair={args['pair']} evaluation={number}")
+                try:
+                    self._activity.write(
+                        Category.IMPROVE, "backtest_cache_hit",
+                        f"mission={staging_dir.name} name={args['name']} "
+                        f"pair={args['pair']} evaluation={number}")
+                except Exception:  # noqa: BLE001 - 記録の失敗で応答と枠を変えない
+                    _log.warning("backtest_cache_hit activity failed", exc_info=True)
                 reply = _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
                     skipped_bars_by_reason=skipped_bars)
@@ -2131,7 +2153,8 @@ class ImproveLoop:
                 return _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
                     skipped_bars_by_reason=skipped_bars)
-            computed[key] = {"save_kwargs": dict(save_kwargs), "number": number,
+            computed[key] = {"accepted": save_kwargs,
+                             "save_kwargs": dict(save_kwargs), "number": number,
                              "proposals": list(proposals), "skipped_bars": skipped_bars}
             artifact_hash = artifact_hash_bytes(
                 plugin_py, config_yaml, test_plugin)
@@ -2183,14 +2206,21 @@ class ImproveLoop:
 
         def analyze_corr_handler(args: dict) -> dict:
             try:
-                fixed = fixed_input()
-                conn = fixed.connect()
-                try:
-                    result = analyze_for_agent(
-                        conn, self._settings, args, now=fixed.eval_now,
-                        persist=False)
-                finally:
-                    conn.close()
+                # 引数不正と未設定は、履歴を写す前に返す
+                refused = request_error(self._settings, args)
+                if refused is None and self._settings.backtest.dataset().unconfigured:
+                    refused = {"error": HISTORY_SOURCE_UNCONFIGURED_REASON}
+                if refused is not None:
+                    result = refused
+                else:
+                    fixed = fixed_input()
+                    conn = fixed.connect()
+                    try:
+                        result = analyze_for_agent(
+                            conn, self._settings, args, now=fixed.eval_now,
+                            persist=False)
+                    finally:
+                        conn.close()
             except Exception:
                 _log.exception("analyze_corr_handler failed")
                 return {"error": "analyze_failed"}
@@ -3905,6 +3935,14 @@ class ImproveLoop:
                 # (`_finalize_success` を単体で呼ぶ既存テストが `ctx` を
                 # 省略する) — その場合だけ空 inventory を作る
                 # (`_empty_inventory_result`、`staging_dir=None` でも安全)。
+                # 評価の後に履歴が直されていたら、依頼を作らず評価し直しに回す
+                evaluated = approval_payload.get("history_epoch")
+                if evaluated is not None and evaluated != history_epoch(conn):
+                    conn.rollback()
+                    self._remove_created_archive(created_archive_path)
+                    return self._quality_rejection(
+                        "gate_failed", detail="history_repaired",
+                        code="history_repaired")
                 verdict = self._check_candidate_quality(
                     conn, approval_payload, candidate=submitted,
                     mission_id=mission_id,
@@ -4637,8 +4675,7 @@ class ImproveLoop:
                 _log.warning("baseline_compare activity write failed",
                              exc_info=True)
             finally:
-                if ctx.eval_input is not None:
-                    ctx.eval_input.release()
+                _release_inputs(ctx)
                 if owns_conn:
                     conn.close()
 

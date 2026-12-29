@@ -36,7 +36,7 @@ from agentic_fx.tools import plugin_loader as tools_plugin_loader
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
-from agentic_fx.core.history_epoch import history_epoch
+from agentic_fx.core.history_epoch import history_epoch, require_unrepaired
 from agentic_fx.store import backtest_runs as backtest_runs_store  # [profitability-floor] T1 Step 1-6: 人間 corridor の gate 行保存
 from agentic_fx.store import candidate_archives as candidate_archives_store  # T4 §1 L4 の archive GC が使う
 from agentic_fx.plugin import base_identity
@@ -1745,6 +1745,8 @@ def submit_candidate(
         }
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if meta.kind == "strategy":
+                require_unrepaired(conn, payload["history_epoch"])
             approval_id = approvals_store.create(
                 conn, kind="plugin", payload=payload, now=now, commit=False)
             # [profitability-floor] T1 Step 1-6 (設計書 §3 T1-f):
@@ -3158,6 +3160,8 @@ def bless_candidate(
             payload["gate_lane"] = "bless"
 
         def _conditions() -> tuple:
+            if meta.kind == "strategy":
+                require_unrepaired(conn, epoch)
             evidence = None
             if meta.kind == "strategy":
                 check = _approval_evidence_check(
@@ -3662,7 +3666,8 @@ def _store_reevaluation(conn, snapshot: _Snapshot, verdict, rows: list, *, setti
     pairs = list(meta.pairs)
     g = settings.improve.gate
     with _immediate_tx(conn):
-        if history_epoch(conn) != snapshot.history_epoch:
+        if (history_epoch(conn) != snapshot.history_epoch
+                or verdict.history_epoch not in (None, snapshot.history_epoch)):
             conn.rollback()
             _reevaluation_activity(
                 activity, "reevaluation_changed_during_evaluation", f"name={name}")

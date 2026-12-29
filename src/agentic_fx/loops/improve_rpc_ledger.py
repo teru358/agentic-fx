@@ -63,6 +63,12 @@ class ImproveRpcLedger:
                 "result_summary": result_summary, "trial_count": trial_count})
             return True
 
+    def holds(self, result_summary: dict) -> bool:
+        """この結果そのものが台帳に受理されているか。"""
+        with self._lock:
+            return any(entry["result_summary"] is result_summary
+                       for entry in self._entries)
+
     def freeze(self, *, drain_timeout_sec: float = 0.0,
                on_timeout: Callable[[int], None] | None = None) -> None:
         dropped = 0

@@ -30,6 +30,11 @@ def _add(conn, at, close=100.0):
         source="dukascopy")
 
 
+def _with_source(settings, source):
+    return settings.model_copy(update={
+        "backtest": settings.backtest.model_copy(update={"eval_source": source})})
+
+
 def _capturing_replay(monkeypatch, seen):
     def fake(settings, *, history_conn, now, record_fn, **_kw):
         fixed = eval_input.eval_input_of(history_conn)
@@ -140,8 +145,12 @@ def cached_env(loop_min, conn, tmp_path, monkeypatch, replayed_proposals):
     fixed.release()
 
 
-def _backtest(env):
-    return env.handlers["run_backtest"]({"name": "myst", "pair": "USDJPY"})
+def _backtest(env, pair="USDJPY", *, accept=True):
+    reply = env.handlers["run_backtest"]({"name": "myst", "pair": pair})
+    if accept and "error" not in reply and not reply.get("cached"):
+        env.ledger.record(opaque_ref="r", kind="run_backtest", params={},
+                          result_summary=reply.save_kwargs, trial_count=1)
+    return reply
 
 
 def test_the_same_candidate_is_computed_once_and_marked(cached_env):
@@ -164,7 +173,7 @@ def test_another_content_pair_or_dependency_is_computed_again(cached_env):
     env.loop._settings = env.loop._settings.model_copy(
         update={"pairs": ["USDJPY", "EURUSD"]})
     _backtest(env)
-    env.handlers["run_backtest"]({"name": "myst", "pair": "EURUSD"})
+    _backtest(env, "EURUSD")
     (env.staging / "myst" / "plugin.py").write_bytes(b"def evaluate(*args): return 1\n")
     _backtest(env)
     for version, params in (("a" * 64, {}), ("b" * 64, {}), ("b" * 64, {"n": 3})):
@@ -204,3 +213,62 @@ def test_a_hit_returns_the_slot_and_stays_out_of_the_ledger(tmp_path):
     assert counters.backtest_calls["myst"] == 1
     ledger.freeze()
     assert len(ledger.entries()) == 1
+
+
+def test_a_result_the_ledger_did_not_accept_is_computed_again(cached_env):
+    env = cached_env
+    _backtest(env, accept=False)
+    assert "cached" not in _backtest(env)
+    assert len(env.computed) == 2
+
+
+def test_another_name_or_a_changed_test_file_is_computed_again(cached_env):
+    env = cached_env
+    _backtest(env)
+    (env.staging / "other").mkdir()
+    env.handlers["run_backtest"]({"name": "other", "pair": "USDJPY"})
+    (env.staging / "myst" / "test_plugin.py").write_bytes(b"def test_candidate(): assert 1\n")
+    assert "cached" not in _backtest(env)
+    assert len(env.computed) == 3
+
+
+def test_a_failing_hit_record_still_returns_the_result(cached_env, monkeypatch):
+    env = cached_env
+    _backtest(env)
+    real = env.loop._activity.write
+
+    def write(category, event, *a, **kw):
+        if event == "backtest_cache_hit":
+            raise OSError("disk full")
+        return real(category, event, *a, **kw)
+
+    monkeypatch.setattr(env.loop._activity, "write", write)
+    assert _backtest(env)["cached"] is True
+
+
+def test_a_refused_correlation_request_does_not_copy_the_history(
+        loop_min, tmp_path, monkeypatch):
+    def capture(*_a, **_kw):
+        raise AssertionError("copied")
+
+    monkeypatch.setattr(eval_input, "capture", capture)
+    handlers = loop_min._build_rpc_handlers(
+        ImproveRpcLedger(rpc_timeout_sec_by_kind={}), staging_dir=tmp_path)
+    loop_min._settings = _with_source(loop_min._settings, "dukascopy")
+    assert handlers["analyze_corr"]({"kind": "nope"})["error"] == "invalid_request"
+    loop_min._settings = _with_source(loop_min._settings, "none")
+    assert handlers["analyze_corr"]({"kind": "corr_matrix", "timeframe": "1h"})["error"] == (
+        "history_source_unconfigured")
+
+
+def test_an_input_copied_late_is_closed_with_the_mission(loop_no_seam, clock):
+    loop, db_path = loop_no_seam
+    loop._settings = _with_source(loop._settings, "none")
+    _mission, ctx, _runner = loop.prepare(slot_key=None, now=clock.now())
+    assert ctx.eval_input is None
+    loop._settings = _with_source(loop._settings, "dukascopy")
+    ctx.rpc_handlers["analyze_corr"]({"kind": "corr_matrix", "timeframe": "1h"})
+    late = ctx.held_input["input"]
+    assert late.directory.exists()
+    loop.compensate_launch_failure(ctx=ctx, now=clock.now())
+    assert not late.directory.exists()

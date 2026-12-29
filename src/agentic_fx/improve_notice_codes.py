@@ -269,6 +269,7 @@ _QUALITY_NOTICES = {
     "family_redirect": NOTICE_FAMILY_REDIRECT,
     "comparison_base_unavailable": NOTICE_COMPARISON_BASE_UNAVAILABLE,
     "candidate_identity_unavailable": NOTICE_UNVERIFIED,
+    "history_repaired": NOTICE_HISTORY_NOT_READY,
 }
 QUALITY_CODES = frozenset(_QUALITY_NOTICES)
 

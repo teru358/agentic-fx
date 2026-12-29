@@ -20,3 +20,16 @@ def history_epoch(conn: sqlite3.Connection) -> str:
     if revision is None:
         return token
     return f"v2;time_repair={token};revision={int(revision)}"
+
+
+class HistoryRepairedError(ValueError):
+    """評価した履歴の修復世代が、承認の依頼を作る時点の世代と違う。"""
+
+    def __init__(self) -> None:
+        super().__init__("評価の間に履歴が直されました。評価し直してください")
+
+
+def require_unrepaired(conn, epoch: str) -> None:
+    """承認の依頼を作る transaction の中で呼ぶ。"""
+    if history_epoch(conn) != epoch:
+        raise HistoryRepairedError
