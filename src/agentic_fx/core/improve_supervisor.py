@@ -454,23 +454,37 @@ class ImproveSupervisor:
                 raise
             return self._outcome(ctx.mission_id, None, stopping, read_db=True)
         self._notify_finished(ctx, repeat_finished() if repeat_finished is not None else repeat)
+        idle = None if reraise else self._judge_idle(ctx)
         failure_class = getattr(result, "failure_class", None)
         if failure_class not in ir.FAILURE_CLASSES:
             failure_class = None
         return self._outcome(ctx.mission_id, failure_class, stopping,
                              read_db=not reraise,
-                             runner_status=getattr(result, "status", None))
+                             runner_status=getattr(result, "status", None), idle=idle)
 
     def _outcome(self, mission_id, failure_class, stopping: bool, *,
-                 read_db: bool, runner_status: str | None = None
-                 ) -> ir.MissionOutcome:
+                 read_db: bool, runner_status: str | None = None,
+                 idle: bool | None = None) -> ir.MissionOutcome:
         if stopping:
-            return ir.MissionOutcome(ir.STATUS_SHUTDOWN, failure_class, mission_id)
+            return ir.MissionOutcome(ir.STATUS_SHUTDOWN, failure_class, mission_id, idle)
         if read_db:
             status = self._read_mission_status(mission_id)
         else:
             status = "completed" if runner_status == "completed" else "failed"
-        return ir.MissionOutcome(status, failure_class, mission_id)
+        return ir.MissionOutcome(status, failure_class, mission_id, idle)
+
+    def _judge_idle(self, ctx) -> bool | None:
+        """backtest も相関分析も呼ばず、agent が候補も report も出さずに終わったか。
+        親が自動で書く report は数えない。mission が completed でないときと判定できない
+        ときは None (mission の結果は変えない)。"""
+        try:
+            calls, made = ctx.ledger.attempts(), ctx.submission.made
+            if made is None or self._read_mission_status(ctx.mission_id) != "completed":
+                return None
+        except Exception:  # noqa: BLE001
+            _log.warning("improve_idle_unknown mission=%s", ctx.mission_id, exc_info=True)
+            return None
+        return calls == 0 and not made
 
     def _read_mission_status(self, mission_id) -> str:
         if mission_id is None:
@@ -941,10 +955,12 @@ class ImproveSupervisor:
 
         `gate` を渡すと、順番が来て mission を作る前に回を予約し、終わったら結果を書く。
         予約できないときと書けないときは、次の mission を始めない。期限は 1 回目も見る。
-        指示に backend とモデルが選んであれば、予約の前に確かめ、その回だけに使う。"""
-        if duration_sec is None and max_runs is None:
+        指示に backend とモデルが選んであれば、予約の前に確かめ、その回だけに使う。
+        `max_runs` が None なら回数では止めない。`gate` の無いその繰り返しは、空回りの回が
+        続くと止める (指示の回の空回りは指示の側が数える)。"""
+        if duration_sec is None and max_runs is None and gate is None:
             raise ValueError("duration or max runs is required")
-        limit = ir.MAX_RUNS if max_runs is None else ir.validate_max_runs(max_runs)
+        limit = None if max_runs is None else ir.validate_max_runs(max_runs)
         if deadline_mono is None:
             span = ir.MAX_DURATION_SEC if duration_sec is None else duration_sec
             if (isinstance(span, bool) or not isinstance(span, (int, float))
@@ -975,13 +991,15 @@ class ImproveSupervisor:
                 deadline_mono=deadline_mono, consecutive_failures=consecutive,
                 last_resource_exhausted=False,
                 stop_requested=cancel_event.is_set(),
-                daemon_stopping=self._stop_event.is_set())
+                daemon_stopping=self._stop_event.is_set(),
+                consecutive_idle=idle_runs if gate is None else 0)
             if reason is None and self._intake_owner is not None:
                 return ir.STOP_SETTINGS_RESTART
             return reason
 
         runs = 0
         consecutive = 0
+        idle_runs = 0
         last_mission_id: "int | None" = None
         reason: "str | None" = None
         preparation = None
@@ -1076,6 +1094,7 @@ class ImproveSupervisor:
                     break
                 if outcome.status == "completed":
                     consecutive = 0
+                    idle_runs = idle_runs + 1 if outcome.idle is True else 0
                     continue
                 if (outcome.status in ("failed", "timeout")
                         and outcome.failure_class == ir.FAILURE_RESOURCE_EXHAUSTED):

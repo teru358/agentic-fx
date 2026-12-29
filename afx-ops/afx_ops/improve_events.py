@@ -43,20 +43,26 @@ def valid_fields(fields: object) -> bool:
     """field 集合の完全一致と、各値の文法・範囲を満たすか。"""
     if type(fields) is not dict or not FIELDS - _OPTIONAL_FIELDS <= set(fields) <= FIELDS:
         return False
-    repeat_values = tuple(fields.get(key) for key in _REPEAT_KEYS)
+    run, elapsed, duration = (fields.get(key) for key in (
+        "repeat_run", "repeat_elapsed_sec", "repeat_duration_sec"))
+    maximum = fields.get("repeat_max_runs")
     if any(value is not None and (type(value) is not int or value < 0)
-           for value in repeat_values):
+           for value in (run, maximum, elapsed, duration)):
         return False
-    if any(value is None for value in repeat_values) and any(value is not None for value in repeat_values):
+    required = (run, elapsed, duration)
+    if any(value is None for value in required) and any(
+            value is not None for value in (*required, maximum)):
         return False
-    if (repeat_values[0] is not None and (repeat_values[0] < 1
-                                           or repeat_values[1] < repeat_values[0]
-                                           or repeat_values[3] < 60)):
+    # 上限が無いときは欄を省かず null で届く
+    if run is not None and ("repeat_max_runs" not in fields or run < 1 or duration < 60
+                            or maximum is not None and maximum < run):
         return False
-    directive = tuple(fields.get(key) for key in _DIRECTIVE_KEYS)
-    if any(value is not None and (type(value) is not int or value < 0) for value in directive):
+    remaining, deadline = (fields.get(key) for key in _DIRECTIVE_KEYS)
+    if any(value is not None and (type(value) is not int or value < 0)
+           for value in (remaining, deadline)):
         return False
-    if any(value is None for value in directive) and any(value is not None for value in directive):
+    if (remaining is not None and deadline is None
+            or deadline is not None and "directive_remaining_runs" not in fields):
         return False
     return (type(fields["state"]) is str and fields["state"] in STATES
             and type(fields["trigger"]) is str and fields["trigger"] in TRIGGERS

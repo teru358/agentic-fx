@@ -25,6 +25,7 @@ from typing import BinaryIO, TextIO
 
 import jsonschema
 
+from agentic_fx.core import improve_repeat as ir
 from agentic_fx.loops import approval_facts
 from agentic_fx.plugin import loader
 from agentic_fx.setup.settings_change import MCP_FIELDS
@@ -79,11 +80,11 @@ IMPROVE_PATH = "/v1/supervise/improve"
 IMPROVE_RUN_TOOL = "afx_improve_run"
 # action ごとの引数: (必須, 任意)。action と seq はどれにも要る
 _IMPROVE_ARGUMENTS = {
-    "start": (("objective", "deadline_at", "max_runs", "runs"), ("backend", "model")),
-    "continue": (("runs",), ("note",)),
+    "start": (("objective", "deadline_at"), ("max_runs", "runs", "backend", "model")),
+    "continue": ((), ("runs", "note")),
     "cancel": ((), ()),
 }
-_RUNS = {"type": "integer", "minimum": 1, "maximum": 24}
+_RUNS = {"type": "integer", "minimum": 1, "maximum": ir.MAX_RUNS}
 _IMPROVE_RUN_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["action", "seq"],
     "properties": {
@@ -96,7 +97,7 @@ _IMPROVE_RUN_SCHEMA = {
 # 指示の状態のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける
 _IMPROVE_KEYS = frozenset({
     "fetched_at", "seq", "directive", "running", "requested_runs", "last_stop_reason", "manual_runs_24h",
-    "manual_runs_24h_limit", "runs", "value", "reason"})
+    "runs", "value", "reason"})
 _DIRECTIVE_KEYS = frozenset({
     "id", "state", "end_reason", "created_at", "deadline_at", "ended_at", "max_runs",
     "used_runs", "remaining_runs", "consecutive_failures", "backend", "model",
@@ -135,7 +136,7 @@ _NOT_APPLIED = {
         "まだ要るときだけ、今の seq を添えて呼び直します"),
     "no_active_directive": (
         "有効な指示がありません",
-        "利用者が範囲 (目的・期限・回数) を決めたときだけ action=start で始めてください"),
+        "利用者が範囲 (目的と期限。回数は任意) を決めたときだけ action=start で始めてください"),
     "active_directive_exists": (
         "有効な指示がすでにあります (同時に 1 件)",
         "続けるなら action=continue。範囲を変えるには、利用者に確かめてから action=cancel し、"
@@ -146,9 +147,6 @@ _NOT_APPLIED = {
     "directive_ended": (
         "指示は終わっています。再開はできません",
         "end_reason を利用者に伝えてください。続けるには利用者が新しい範囲を決めて start します"),
-    "daily_limit": (
-        "直近 24 時間の手動の改善が上限に達しています",
-        "時間を置く必要があることを利用者に伝えてください"),
 }
 _NOT_APPLIED_OTHER = ("daemon は何もしませんでした (この版が知らない理由です)",
                       "state を確かめ、理由の語を利用者に伝えてください")
@@ -160,8 +158,8 @@ _WRITE_FAILURES = {
                    "afx の更新と再起動を利用者に依頼してください"),
     "invalid_argument": (
         "引数が受け付けられません",
-        "形と範囲を直してください。start は objective・deadline_at・max_runs・runs "
-        "(backend と model は両方を渡すか、両方省く)、continue は runs (note は任意)、cancel は seq だけです。"
+        "形と範囲を直してください。start は objective・deadline_at (max_runs と runs は任意。"
+        "backend と model は両方を渡すか、両方省く)、continue は runs と note (どちらも任意)、cancel は seq だけです。"
         "目的と補足に鍵・URL・path・長い番号に見える部分があると断られます。普通の文でも "
         "`+/-` や `5%/PF` の `/` は path に見えるので、言い換えてください"),
 }
@@ -1150,13 +1148,17 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 schema(), guarded(improve)),
         ToolDef(IMPROVE_RUN_TOOL,
                 "改善の監理の開始 (start)・続き (continue)・中止 (cancel)。"
-                "開始は利用者が範囲 (目的・期限・回数) を決めたときだけ呼ぶ。"
+                "開始は利用者が範囲 (目的と期限。回数は任意) を決めたときだけ呼ぶ。"
                 "backend (codex・claude・opencode) と model は、利用者が選んだときだけ両方渡す。"
                 "省けば設定の値で走る。選んだ値は指示に固定され、設定と週次の改善は変わらない。"
                 "目的は 1,000 字まで、期限は 7 日以内で offset 付きの ISO 8601、"
-                "max_runs (指示の回数) と runs (今走らせる回数) は 1〜24。"
+                "max_runs (指示の回数) と runs (今走らせる回数) は任意で 1〜1000。"
+                "max_runs を省けば期限まで、runs を省けば指示の残りを全部走らせる。"
+                "ただし 1 回の呼び出しで次の回を始めるのは 24 時間まで (走行中の回は最後まで走る)。"
+                "期限がそれより先の指示は残るので、continue で続きを頼む。"
                 "有効な指示は 1 件で、目的・期限・回数は後から変えられない。"
-                "連続 2 回の失敗や枠切れで指示は終わる。手動の改善は直近 24 時間で 24 回まで。"
+                "連続 2 回の失敗や枠切れで指示は終わる。max_runs の無い指示は、backtest も"
+                "提出も無い回が 5 回続いても終わる (idle_runs)。"
                 "seq は直前に見た値を添える。結果が不明なら送り直さず afx_improve で確かめる",
                 _IMPROVE_RUN_SCHEMA, improve_run),
         ToolDef("afx_config",

@@ -27,7 +27,6 @@ def _state(**over) -> dict:
                       "max_runs": 6, "used_runs": 2, "remaining_runs": 4,
                       "consecutive_failures": 1},
         "running": False, "requested_runs": None, "manual_runs_24h": 2,
-        "manual_runs_24h_limit": 24,
         "runs": [
             {"no": 2, "state": "failed", "mission_id": 12,
              "started_at": "2030-01-01T02:00:00+00:00",
@@ -88,8 +87,8 @@ def test_the_two_tools_are_listed_with_their_limits(tmp_path):
     run = tools["afx_improve_run"]
     assert run["inputSchema"]["required"] == ["action", "seq"]
     assert run["inputSchema"]["additionalProperties"] is False
-    for words in ("利用者が範囲 (目的・期限・回数) を決めたときだけ", "1,000 字", "7 日",
-                  "1〜24", "24 時間で 24 回", "送り直さず"):
+    for words in ("利用者が範囲 (目的と期限。回数は任意) を決めたときだけ", "1,000 字", "7 日",
+                  "1〜1000", "省けば期限まで", "次の回を始めるのは 24 時間まで", "continue で続きを頼む", "送り直さず"):
         assert words in run["description"]
 
 
@@ -175,9 +174,7 @@ def test_each_action_sends_exactly_its_keys_once(tmp_path, daemon, arguments):
 
 @pytest.mark.parametrize("arguments", [
     {k: v for k, v in START.items() if k != "objective"},
-    {k: v for k, v in START.items() if k != "runs"},
     {**START, "note": "n"},
-    {"action": "continue", "seq": 4},
     {"action": "continue", "seq": 4, "runs": 1, "max_runs": 9},
     {"action": "cancel", "seq": 4, "runs": 1},
 ])
@@ -189,7 +186,7 @@ def test_wrong_arguments_for_the_action_are_not_sent(tmp_path, daemon, arguments
 
 
 @pytest.mark.parametrize("bad", [
-    {"objective": ["書き戻さない文"]}, {"runs": 25}, {"max_runs": 0}, {"seq": -1},
+    {"objective": ["書き戻さない文"]}, {"runs": 1001}, {"max_runs": 0}, {"seq": -1},
     {"action": "stop"}, {"extra": "書き戻さない文"},
 ])
 def test_schema_errors_do_not_quote_the_values(tmp_path, daemon, bad):
@@ -201,7 +198,7 @@ def test_schema_errors_do_not_quote_the_values(tmp_path, daemon, bad):
 
 @pytest.mark.parametrize("reason", [
     "seq_mismatch", "no_active_directive", "active_directive_exists", "improve_running",
-    "directive_ended", "daily_limit"])
+    "directive_ended"])
 def test_not_applied_explains_and_shows_the_state(tmp_path, daemon, reason):
     fake = daemon(_applied(applied=False, reason=reason))
     out = _call(tmp_path, "afx_improve_run", START)
@@ -329,3 +326,22 @@ def test_improve_model_names_are_preserved():
     assert state["directive"]["model"] == "vendor/model:v1"
     assert state["runs"][0]["model"] == "vendor/model:v1"
     assert not untrusted
+
+
+@pytest.mark.parametrize("arguments", [
+    {k: v for k, v in START.items() if k not in ("max_runs", "runs")},
+    {**START, "max_runs": 1000}, {k: v for k, v in START.items() if k != "runs"},
+    {"action": "continue", "seq": 4}])
+def test_counts_may_be_left_out(tmp_path, daemon, arguments):
+    fake = daemon(_applied())
+    out = _call(tmp_path, "afx_improve_run", arguments)
+    assert out["applied"] is True
+    assert fake.sent[0][3] == arguments
+
+
+def test_a_directive_without_a_limit_reads_as_null_not_unknown(tmp_path, daemon):
+    state = _state()
+    state["directive"].update(max_runs=None, remaining_runs=None)
+    daemon(state)
+    directive = _call(tmp_path, "afx_improve")["directive"]
+    assert (directive["max_runs"], directive["remaining_runs"]) == (None, None)

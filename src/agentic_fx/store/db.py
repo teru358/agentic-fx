@@ -1163,24 +1163,33 @@ BEFORE DELETE ON plugin_inventory_weekly BEGIN
   SELECT RAISE(ABORT, 'plugin_inventory_weekly is append-only'); END;
 """
 
-_IMPROVE_DIRECTIVE_DDL = """
+_IMPROVE_DIRECTIVE_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS improve_directives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   state TEXT NOT NULL CHECK(state IN ('active','ended')),
   end_reason TEXT CHECK(end_reason IN ('used_up','deadline','consecutive_failures',
-                                       'resource_exhausted','cancelled')),
+                                       'resource_exhausted','cancelled','idle_runs')),
   objective TEXT NOT NULL,
   created_at TEXT NOT NULL,
   deadline_at TEXT NOT NULL,
   ended_at TEXT,
-  max_runs INTEGER NOT NULL CHECK(max_runs BETWEEN 1 AND 24),
+  max_runs INTEGER CHECK(max_runs BETWEEN 1 AND 1000),  -- NULL は期限まで
   backend TEXT,
   model TEXT,
   check_failures INTEGER NOT NULL DEFAULT 0,
   check_failure TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ix_improve_directives_active
-  ON improve_directives(state) WHERE state='active';
+"""
+
+_IMPROVE_DIRECTIVE_INDEXES = (
+    """CREATE UNIQUE INDEX IF NOT EXISTS ix_improve_directives_active
+  ON improve_directives(state) WHERE state='active'""",
+)
+
+_IMPROVE_DIRECTIVE_DDL = (
+    _IMPROVE_DIRECTIVE_TABLE_DDL
+    + "".join(f"{statement};\n" for statement in _IMPROVE_DIRECTIVE_INDEXES)
+    + """
 CREATE TABLE IF NOT EXISTS improve_directive_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   directive_id INTEGER NOT NULL REFERENCES improve_directives(id),
@@ -1191,9 +1200,10 @@ CREATE TABLE IF NOT EXISTS improve_directive_runs (
   started_at TEXT NOT NULL,
   finished_at TEXT,
   failure TEXT,
+  idle INTEGER,  -- 空回りだったか。NULL は分からない
   UNIQUE(directive_id, no)
 );
-"""
+""")
 
 _SUPERVISE_REQUEST_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS supervise_requests (
@@ -2925,6 +2935,8 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
                          ("check_failures", "INTEGER NOT NULL DEFAULT 0"),
                          ("check_failure", "TEXT")):
         _ensure_column(conn, "improve_directives", column, f"{column} {kind}")
+    _ensure_column(conn, "improve_directive_runs", "idle", "idle INTEGER")
+    _rebuild_improve_directives(conn)
     for column, kind in (("insufficient_reason", "TEXT"), ("gap_bars", "INTEGER"),
                          ("gap_longest", "INTEGER")):
         _ensure_column(conn, "signal_shadow", column, f"{column} {kind}")
@@ -2986,6 +2998,55 @@ def _rebuild_supervise_requests(conn: sqlite3.Connection) -> None:
     except BaseException:
         conn.rollback()
         raise
+
+
+def _rebuild_improve_directives(conn: sqlite3.Connection) -> None:
+    """回数が必須で 24 回までの `improve_directives` を作り直す。行・番号・AUTOINCREMENT の
+    続き・索引を保つ。回の表がこの表を参照するので、外部キーの検査を止めて行う
+    (PRAGMA は transaction の外でしか効かない)。1 つの transaction なので、途中で落ちれば
+    元の表が残り、次回にやり直す。"""
+    def outdated() -> bool:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' "
+                           "AND name='improve_directives'").fetchone()
+        return "'idle_runs'" not in row["sql"]
+
+    if not outdated():
+        return
+    conn.commit()
+    foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not outdated():
+                conn.commit()
+                return
+            sequence = conn.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='improve_directives'").fetchone()
+            conn.execute("DROP TABLE IF EXISTS improve_directives_new")
+            conn.execute(_IMPROVE_DIRECTIVE_TABLE_DDL.replace(
+                "IF NOT EXISTS improve_directives", "improve_directives_new"))
+            columns = ", ".join(
+                row["name"] for row in conn.execute("PRAGMA table_info(improve_directives)"))
+            conn.execute(f"INSERT INTO improve_directives_new ({columns}) "
+                         f"SELECT {columns} FROM improve_directives")
+            # 旧い表を先に改名すると、回の表の参照先が書き換わる
+            conn.execute("DROP TABLE improve_directives")
+            conn.execute("ALTER TABLE improve_directives_new RENAME TO improve_directives")
+            for statement in _IMPROVE_DIRECTIVE_INDEXES:
+                conn.execute(statement)
+            conn.execute("DELETE FROM sqlite_sequence WHERE name='improve_directives'")
+            if sequence is not None:
+                conn.execute("INSERT INTO sqlite_sequence (name, seq) "
+                             "VALUES ('improve_directives', ?)", (sequence[0],))
+            if conn.execute("PRAGMA foreign_key_check(improve_directive_runs)").fetchall():
+                raise sqlite3.IntegrityError("improve_directives rebuild broke a reference")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        conn.execute(f"PRAGMA foreign_keys={int(foreign_keys)}")
 
 
 def _rebuild_datafeed_outage_gap(conn: sqlite3.Connection) -> None:

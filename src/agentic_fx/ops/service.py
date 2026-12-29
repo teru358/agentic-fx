@@ -764,9 +764,9 @@ def _in_sample_of(payload: dict) -> object:
 
 _NOTE_SEPARATOR = " / 今回の補足: "
 _DIRECTIVE_KEYS = {
-    "start": (frozenset({"action", "seq", "objective", "deadline_at", "max_runs", "runs"}),
-              frozenset({"backend", "model"})),
-    "continue": (frozenset({"action", "seq", "runs"}), frozenset({"note"})),
+    "start": (frozenset({"action", "seq", "objective", "deadline_at"}),
+              frozenset({"max_runs", "runs", "backend", "model"})),
+    "continue": (frozenset({"action", "seq"}), frozenset({"runs", "note"})),
     "cancel": (frozenset({"action", "seq"}), frozenset()),
 }
 
@@ -2419,8 +2419,7 @@ class OpsService:
         return {"fetched_at": fetched_at.isoformat(), **stored, "running": running,
                 "requested_runs": current[1] if running else None,
                 "last_stop_reason": (None if current is None or running
-                                     else (current[0].result or {}).get("stop_reason")),
-                "manual_runs_24h_limit": improve_directives.MANUAL_RUNS_LIMIT}
+                                     else (current[0].result or {}).get("stop_reason"))}
 
     def supervise_improve_write(self, principal: Caller, idempotency_key: str, body: dict, *,
                                 deadline: float | None = None) -> dict:
@@ -2503,9 +2502,6 @@ class OpsService:
                 raise OpsError(ErrorCode.INVALID_STATE)
             if self.jobs.has_active("improve") or improve_directives.has_open_run(conn):
                 return "improve_running", None
-            if (improve_directives.manual_runs_24h(conn, now)
-                    >= improve_directives.MANUAL_RUNS_LIMIT):
-                return "daily_limit", None
             if request.action == "start":
                 directive_id = improve_directives.create(
                     conn, objective=request.objective, deadline_at=request.deadline_at,
@@ -2514,14 +2510,18 @@ class OpsService:
                 objective, remaining = request.objective, request.max_runs
             else:
                 directive_id, objective = latest["id"], latest["objective"]
-                remaining = latest["max_runs"] - len(improve_directives.runs(conn, directive_id))
+                remaining = (None if latest["max_runs"] is None else latest["max_runs"]
+                             - len(improve_directives.runs(conn, directive_id)))
             comment = objective
             if request.note is not None:
                 comment = f"{objective}{_NOTE_SEPARATOR}{request.note}"
             # 目的と補足を合わせて一時指示の上限に収める。切り詰めずに断る。
             if len(comment) > ir.COMMENT_MAX_CHARS:
                 raise OpsError(ErrorCode.INVALID_ARGUMENT)
-        return None, (directive_id, request.runs, min(request.runs, remaining), comment)
+        # この呼び出しの回数。None は指示が終わるまで。どちらでも次の回を始めるのは呼び出しから
+        # 24 時間まで (走行中の回は最後まで走る) で、残った指示は continue で続ける
+        limit = min((n for n in (request.runs, remaining) if n is not None), default=None)
+        return None, (directive_id, request.runs, limit, comment)
 
     def _cancel_directive_of(self, job: Job, directive_id: int) -> None:
         if not self.jobs.is_active(job):
@@ -2539,8 +2539,9 @@ class OpsService:
                 and latest["state"] != improve_directives.ACTIVE):
             self.jobs.request_stop(self._directive_job[0])
 
-    def _start_directive_job(self, principal: Caller, directive_id: int, requested: int,
-                             max_runs: int, comment: str) -> None:
+    def _start_directive_job(self, principal: Caller, directive_id: int,
+                             requested: int | None, max_runs: int | None,
+                             comment: str) -> None:
         """今の繰り返しと同じ job の枠で、関所を付けて走らせる。"""
         gate = DirectiveGate(
             directive_id=directive_id, db_path=self._db_path,
@@ -3412,7 +3413,7 @@ class OpsService:
         deadline_mono = started_mono + span
         deadline_at = (wall + timedelta(seconds=span)).astimezone(timezone.utc).isoformat()
         initial = {"mission_id": None, "runs": 0,
-                   "max_runs": ir.MAX_RUNS if max_runs is None else max_runs,
+                   "max_runs": max_runs,
                    "duration_sec": span,
                    "deadline_at": deadline_at, "phase": "waiting_slot",
                    "stop_requested": False}
@@ -3550,9 +3551,13 @@ class OpsService:
                           ENDPOINTS[job.kind], code, events=events)
 
     def _job_event(self, job: Job, events: EventStore) -> None:
+        code = job.error_code
+        if job.state is JobState.DONE:
+            # 空回りで止まった改善は利用者に知らせるので、event の code で分ける。監査は ok のまま
+            stopped_idle = (job.result or {}).get("stop_reason") == ir.STOP_IDLE_RUNS
+            code = ir.STOP_IDLE_RUNS if job.kind == "improve" and stopped_idle else "ok"
         events.emit_best_effort("job_state_changed", f"job:{job.id}", {
-            "job_kind": job.kind, "state": job.state.value,
-            "result_code": "ok" if job.state is JobState.DONE else job.error_code})
+            "job_kind": job.kind, "state": job.state.value, "result_code": code})
 
     # ------------------------------------------------------------- decisions
 

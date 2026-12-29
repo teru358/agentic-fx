@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from agentic_fx.store.improve_run_summaries import EMPTY_SUMMARY
 from agentic_fx import improve_notice_codes as codes
 from agentic_fx.core.improve_supervisor import ImproveSupervisor
+from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.loops.improve_run_context import AgentSubmission
 from agentic_fx.store import db as db_mod
 from agentic_fx.store import improve_runs, improve_waves, missions
 
@@ -137,7 +139,13 @@ class FakeLoop:
         if self.claimed_hook is not None:
             self.claimed_hook(slot_key)
         ctx = SimpleNamespace(mission_id=mission_id, run_id=run_id,
-                              slot_key=slot_key, step=step)
+                              slot_key=slot_key, step=step,
+                              submission=AgentSubmission(step.get("submitted", False)))
+        # `calls` は親が受理した RPC の数。None なら台帳が読めず空回りか分からない
+        if step.get("calls", 1) is not None:
+            ctx.ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={})
+            for _ in range(step.get("calls", 1)):
+                ctx.ledger.end_accept(ctx.ledger.begin_accept())
         with self._lock:
             self.prepared.append(ctx)
         if step.get("prepare_fails") is not None:

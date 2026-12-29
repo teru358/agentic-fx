@@ -217,10 +217,12 @@ def test_max_runs_only_has_a_24_hour_deadline(env):
         "2026-10-26T03:00:00+00:00"]
 
 
-def test_without_duration_the_run_cap_is_24(env):
-    sup, loop, mono, _ = make(env, [], default=OK)
-    res = Repeat(sup, mono=mono, duration_sec=86400).run()
-    assert (res.runs, res.stop_reason) == (24, "max_runs")
+def test_without_a_count_the_repeat_runs_until_the_deadline(env):
+    sup, loop, mono, _ = make(env, [])
+    loop.default = advancing(mono, 1000)
+    rep = Repeat(sup, mono=mono, duration_sec=28000)
+    res = rep.run()
+    assert (res.runs, res.stop_reason) == (28, "deadline")
 
 
 def test_failed_missions_count_as_runs(env):

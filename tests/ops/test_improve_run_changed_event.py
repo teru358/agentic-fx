@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from agentic_fx.ops import events
+
 from agentic_fx import improve_notice_codes as codes
 from agentic_fx.ops.events import FIELDS, EventSchemaError, EventStore, validate_fields
 
@@ -178,3 +180,22 @@ def test_the_two_directive_values_are_accepted_together_only():
                 {**left, "directive_deadline_epoch": "2"}):
         with pytest.raises((EventSchemaError, ValueError)):
             validate_fields(CODE, {**_started(), **bad}, REF)
+
+
+def _repeat_fields(**over):
+    return {"state": "started", "trigger": "manual", "result_code": None, "reason_code": None,
+            "tool_calls": None, "repeat_run": 30, "repeat_max_runs": None,
+            "repeat_elapsed_sec": 0, "repeat_duration_sec": 3600,
+            "directive_remaining_runs": None, "directive_deadline_epoch": 1800000000, **over}
+
+
+def test_an_unlimited_repeat_and_directive_are_accepted_as_null():
+    events.validate_fields(events.IMPROVE_CODE, _repeat_fields(), "improve:1")
+
+
+@pytest.mark.parametrize("missing", ["repeat_max_runs", "directive_remaining_runs"])
+def test_a_limit_must_be_stated_even_when_there_is_none(missing):
+    fields = _repeat_fields()
+    del fields[missing]
+    with pytest.raises(events.EventSchemaError):
+        events.validate_fields(events.IMPROVE_CODE, fields, "improve:1")

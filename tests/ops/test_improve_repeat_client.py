@@ -99,7 +99,7 @@ def test_max_runs_in_range(n):
     assert client.parse(["improve", "-n", str(n)]).args == [None, n, None]
 
 
-@pytest.mark.parametrize("text", ["0", "25", "1.5", "abc", "-1", "+1", " 1", "", "１",
+@pytest.mark.parametrize("text", ["0", "1001", "1.5", "abc", "-1", "+1", " 1", "", "１",
                                   "1e1", "0x1"])
 def test_max_runs_violations_are_usage(text):
     _usage_rc(["improve", "-n", text])
@@ -196,7 +196,7 @@ def test_violations_stop_before_the_key_is_read_or_a_socket_is_opened(tmp_path, 
     rc = client.main(["improve", "-t", "30"], root=tmp_path, stdin=io.StringIO(""),
                      stdout=io.StringIO(), stderr=err)
     assert rc == 2 and "afx ctl" in err.getvalue()
-    for argv in (["improve", "-n", "99"], ["improve", "-c"], ["improve", "-t", "1h", "-t",
+    for argv in (["improve", "-n", "1001"], ["improve", "-c"], ["improve", "-t", "1h", "-t",
                                                                 "1h"]):
         assert client.main(argv, root=tmp_path, stdin=io.StringIO(""), stdout=io.StringIO(),
                            stderr=io.StringIO()) == 2
@@ -267,6 +267,7 @@ def test_repeat_returns_on_acceptance_with_the_heading_from_the_arguments(tmp_pa
         "improve を繰り返します: 期限 1h30m 後、最大 3 回、一時指示あり",
         f"各 mission の開始・終了は通知に出ます。止める: afx ctl jobs cancel {JOB} "
         "(実行中の mission は完走し、次を始めません)",
+        "期限は次の mission を始める締切で、実行中の mission は最後まで走ります。",
         "daemon を再起動すると繰り返しは中断します。"]
     assert "秘密" not in out
 
@@ -279,14 +280,12 @@ def test_max_runs_only_shows_the_24h_default_span_and_no_comment_note(tmp_path):
     assert "期限 24h 後、最大 3 回" in out and "一時指示" not in out
 
 
-def test_duration_only_sends_no_max_runs_and_shows_the_default_count(tmp_path):
-    from agentic_fx.core import improve_repeat as ir
-
+def test_duration_only_sends_no_max_runs_and_shows_no_count_limit(tmp_path):
     rc, out, api = _run_without_waiting(tmp_path, ["improve", "-t", "2h"], [
         _ok({"job_id": JOB, "state": "running"})])
     assert rc == 0
     assert api.sent[0][2] == {"duration_sec": 7200}
-    assert f"期限 2h 後、最大 {ir.MAX_RUNS} 回" in out
+    assert "期限 2h 後、回数の上限なし" in out
 
 
 @pytest.mark.parametrize("argv", [["improve"], ["improve", "-n", "2"]])
@@ -464,3 +463,12 @@ def test_a_repeat_over_the_real_server_returns_on_acceptance_with_the_job_runnin
         release.set()
         api_env.server.stop(5.0)
         lock.close()
+
+
+def test_an_unlimited_repeat_job_is_summarised_without_a_count_limit():
+    job = {"kind": "improve", "state": "done", "result": {
+        "runs": 30, "max_runs": None, "elapsed_sec": 600, "duration_sec": 3600,
+        "stop_reason": "idle_runs"}}
+    assert client._repeat_job_summary(job) == (
+        "improve の繰り返し: 終了、実施 30 回 (回数の上限なし)、経過 10m / 1h00m、"
+        "backtest も提出も無い回が 5 回続いたため終了しました")
