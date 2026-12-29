@@ -15,7 +15,7 @@ from agentic_fx.plugin.read_model import ReadInputs
 from agentic_fx.plugin.resolve import ResolvedIndicatorSet
 from agentic_fx.store import approvals as approvals_store
 from tests.history_support import ready_evidence
-from tests.plugin._conc_support import Activity, Sandbox
+from tests.plugin._conc_support import Activity, Sandbox, lock_is_free
 from tests.plugin.conftest import SETTINGS
 from tests.plugin.deploy_world import World, at
 from tests.plugin.test_signal_producer import SOURCE, _open_result, _seed_flat
@@ -78,9 +78,12 @@ class _World(World):
         return self.conn.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
 
     def generation(self):
-        generation, started = sp._deployment_generation(self.conn, "sma")
-        assert generation is not None and generation is not sp._UNKNOWN_GENERATION
-        return generation, started
+        """(操作の識別子, 復元した世代の始まり)。どちらも決まっていること。"""
+        marker = sp._operation_marker(self.conn, "sma")
+        restored = sp._restored_generation(self.conn, "sma")
+        assert marker is not sp._UNKNOWN_GENERATION and restored is not None
+        assert restored[1] is not None
+        return marker, restored[1]
 
 
 @pytest.fixture
@@ -214,3 +217,87 @@ def test_real_approval_and_rollback_during_the_computation_save_nothing(world, m
     assert world.count() == 0
     assert world.generation()[0] != before[0]
     assert world.status().reason == "deployment_changed"
+
+
+def _with_clock(world, now):
+    world.producer = sp.SignalProducer(clock=lambda: now)
+
+
+def test_clock_set_back_after_a_deployment_does_not_hold_signals(world):
+    """世代の始まりが今の時計より先なら、世代不明として版の照合だけで保存する。"""
+    world.rollback(world.a, TICK + timedelta(hours=2))
+    _with_clock(world, TICK)
+    assert world.evaluate(TICK, Sandbox(_open_result()), version=world.a) == 1
+    assert world.activity.events == []
+
+
+def test_records_that_contradict_the_live_version_are_unknown(world):
+    """記録は b、実際の配備は a。復元した版が実際の版と違うので、時刻で見送らない。"""
+    world.conn.execute("UPDATE plugin_switch_journal SET updated_at=? WHERE new_target LIKE ?",
+                       ((TICK + timedelta(minutes=30)).isoformat(), f"%{world.b.name}"))
+    world.conn.commit()
+    world.link("sma", world.a)
+    _with_clock(world, TICK + timedelta(days=1))
+    assert world.evaluate(TICK, Sandbox(_open_result()), version=world.a) == 1
+    assert world.activity.events == []
+
+
+def test_one_deployment_delays_a_bar_only_for_ticks_before_it(world):
+    world.rollback(world.a, TICK + timedelta(seconds=1))
+    _with_clock(world, TICK + timedelta(seconds=2))
+    sandbox = Sandbox(_open_result())
+    assert world.evaluate(TICK, sandbox, version=world.a) == 0
+    assert world.evaluate(TICK + timedelta(seconds=2), sandbox, version=world.a) == 1
+
+
+def test_history_is_restored_only_outside_the_name_lock(world, monkeypatch):
+    real = read_model_inputs.read_db_inputs
+    free = []
+
+    def probe(*args, **kwargs):
+        free.append(lock_is_free(world.root, "sma"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(read_model_inputs, "read_db_inputs", probe)
+    assert world.evaluate(TICK, Sandbox(_open_result())) == 1
+    assert free == [True]
+
+
+def test_marker_unreadable_only_at_save_does_not_stop_signals(world, monkeypatch):
+    real = sp._operation_marker
+    calls = []
+
+    def second_fails(conn, name):
+        calls.append(name)
+        return real(conn, name) if len(calls) == 1 else sp._UNKNOWN_GENERATION
+
+    monkeypatch.setattr(sp, "_operation_marker", second_fails)
+    assert world.evaluate(TICK, Sandbox(_open_result())) == 1
+    assert calls == ["sma", "sma"]
+
+
+def test_the_marker_is_read_through_indexes(world):
+    plan = [row["detail"] for row in world.conn.execute(
+        "EXPLAIN QUERY PLAN " + sp._OPERATION_MARKER_SQL, ("sma", "sma"))]
+    reads = [line for line in plan if "plugin_" in line]
+    assert len(reads) == 2, plan
+    assert "USING INDEX ix_plugin_switch_journal_name (name=?)" in reads[0]
+    assert "USING INDEX ix_plugin_deploy_ops_name (name=?)" in reads[1]
+
+
+def test_marker_indexes_are_added_to_an_old_database(world):
+    from agentic_fx.store.db import init_db
+
+    names = ("ix_plugin_switch_journal_name", "ix_plugin_deploy_ops_name")
+
+    def present():
+        return {row[0] for row in world.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name IN (?,?)", names)}
+
+    for name in names:
+        world.conn.execute(f"DROP INDEX {name}")
+    world.conn.commit()
+    assert present() == set()
+    init_db(world.conn)
+    init_db(world.conn)
+    assert present() == set(names)

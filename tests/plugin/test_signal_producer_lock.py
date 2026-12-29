@@ -210,12 +210,11 @@ def test_generation_change_blocks_insert_even_when_version_matches(tmp_path, mon
     from agentic_fx.plugin import signal_producer
     conn = _conn(tmp_path)
     monkeypatch.setattr(signal_producer, 'source_state', lambda *a, **k: None)
-    monkeypatch.setattr(signal_producer, '_deployment_generation',
-                        lambda *a: ((1, 2), NOW))
+    monkeypatch.setattr(signal_producer, '_operation_marker', lambda *a: (2, None))
     with pytest.raises(signal_producer._GenerationChanged):
         SignalProducer()._insert_while_live(
             conn, _meta(), None, tmp_path / 'plugins', SETTINGS,
-            lambda: pytest.fail('stale generation inserted'), generation=(1, 1))
+            lambda: pytest.fail('stale generation inserted'), generation=(1, None))
 
 
 def test_tick_before_generation_start_is_retried_without_worker(tmp_path, monkeypatch):
@@ -227,9 +226,9 @@ def test_tick_before_generation_start_is_retried_without_worker(tmp_path, monkey
     _seed_flat(conn, NOW - timedelta(hours=5), 301)
     monkeypatch.setattr(signal_producer, 'live_mismatch', lambda *a, **k: None)
     monkeypatch.setattr(signal_producer, 'source_state', lambda *a, **k: None)
-    monkeypatch.setattr(signal_producer, '_deployment_generation',
-                        lambda *a: ((1, 2), NOW + timedelta(seconds=1)))
-    producer = SignalProducer()
+    monkeypatch.setattr(signal_producer, '_restored_generation',
+                        lambda *a: (meta.content_hash, NOW + timedelta(seconds=1)))
+    producer = SignalProducer(clock=lambda: NOW + timedelta(minutes=1))
     sandbox = _FakeSandbox()
     _evaluate(producer, conn, meta, NOW, tmp_path / 'plugins', sandbox, _Activity())
     assert sandbox.calls == []

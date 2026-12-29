@@ -2951,6 +2951,9 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
                          ("gap_longest", "INTEGER")):
         _ensure_column(conn, "signal_shadow", column, f"{column} {kind}")
     _ensure_column(conn, "ohlcv_slices", "gap_reason", "gap_reason TEXT")
+    # signal の保存が name lock の中で、name ごとの最後の配備操作を引く
+    for table in ("plugin_switch_journal", "plugin_deploy_ops"):
+        conn.execute(f"CREATE INDEX IF NOT EXISTS ix_{table}_name ON {table}(name, op_id)")
     _ensure_signal_scores_view(conn)
     conn.commit()
 

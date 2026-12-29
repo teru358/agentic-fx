@@ -10,7 +10,7 @@ def test_orders_of_the_replaced_version_are_marked_after_a_real_switch(tmp_path)
     old = [("sma", world.meta(world.b).content_hash)]
     assert view.notes(view.scan(world.root), old) == []
     world.rollback(world.a, TICK)
-    assert view.notes(view.scan(world.root), old) == ["sma: 前の版"]
+    assert view.notes(view.scan(world.root), old) == [{"strategy": "sma", "state": "前の版"}]
     (world.root / "sma").unlink()
-    assert view.notes(view.scan(world.root), old) == ["sma: 停止した戦略"]
-    assert view.notes(view.scan(None), old) == ["sma: 版不明"]
+    assert view.notes(view.scan(world.root), old) == [{"strategy": "sma", "state": "停止した戦略"}]
+    assert view.notes(view.scan(None), old) == [{"strategy": "sma", "state": "版不明"}]

@@ -1743,3 +1743,40 @@ def test_run_backtest_handler_unconfigured_history_source_is_fixed_not_discovery
     assert "discovery" in result["hint"] and "do not report" in result["hint"]
     assert "imported" not in result["hint"]
     assert ran == []
+
+
+def test_tool_responses_do_not_carry_past_verdicts(loop_min, conn, tmp_path, monkeypatch):
+    """DB に過去の週次の判定があっても、registry から親の RPC を通った応答には出ない。"""
+    from agentic_fx.tools.improve_rpc_tools import build_rpc_handlers
+    from agentic_fx.tools.registry import ToolRegistry
+    from tests.ops.test_past_verdict_view import _week
+
+    content = "d" * 64
+    _week(conn, 0, (content, "stop_candidate"))
+    _patch_strategy_lookup(monkeypatch)
+    _patch_run_in_sample(monkeypatch)
+    staging = tmp_path / "staging" / "alpha"
+    staging.mkdir(parents=True)
+    for filename, text in (("plugin.py", "def evaluate(df, i, s, p):\n    return {}\n"),
+                           ("config.yaml", "kind: strategy\ntimeframe: 1h\npairs: [USDJPY]\n"
+                                           "exit_mode: levels\ndirections: [long]\n"),
+                           ("test_plugin.py", "def test_candidate():\n    pass\n")):
+        (staging / filename).write_text(text)
+    ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={})
+    parent = build_rpc_handlers(
+        loop_min._build_rpc_handlers(ledger, staging_dir=staging.parent),
+        staging_dir=staging.parent)
+    registry = ToolRegistry()
+    registry.register_all(build_improve_rpc_tooldefs(
+        ledger=ledger, staging_dir=staging.parent,
+        run_backtest_handler=lambda args: parent["run_backtest"](args).public,
+        analyze_corr_handler=lambda request: parent["analyze_corr"](
+            {"request": request}).public))
+
+    out = registry.execute("run_backtest", {"name": "alpha", "pair": "USDJPY"},
+                           ["run_backtest"])
+
+    assert '"pf"' in out, out
+    for word in ("停止候補", "停止の候補", "stop_candidate", "過去の週次", "past_verdict",
+                 content[:12]):
+        assert word not in out

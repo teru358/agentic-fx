@@ -165,7 +165,7 @@ _WRITE_FAILURES = {
 }
 RESULT_UNKNOWN = "受け付けられたか不明。もう一度送らず `afx_improve` で確かめる"
 # server が列挙した値を載せる欄。高エントロピーの判定だけを掛けない
-_IDENTIFIER_KEYS = frozenset({"event", "version_notes"})
+_IDENTIFIER_KEYS = frozenset({"event"})
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
 REQUESTS_PATH = "/v1/supervise/requests"

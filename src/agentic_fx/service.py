@@ -1779,7 +1779,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # プラン 7 Task 8: signal producer (承認済み signal/strategy plugin の
         # 評価 → signals キュー投入)。producer は評価 cursor をメモリに持つ
         # ため App 寿命で 1 個だけ生成する (再生成 = cursor 喪失)。
-        signal_producer = SignalProducer()
+        signal_producer = SignalProducer(clock=clock.now)
 
         # プラン 8 worker 基盤: 親 (ここ) と子 (mission_worker.py) が同一関数
         # (build_mission_registry) でツール配線を組み立てる。親は注入された provider

@@ -95,9 +95,20 @@ def test_real_hashes_and_long_names_survive_the_redaction(ops_env):
     question = mcp_confirm.build_question(3, detail, wide=False)
     assert OTHER_HASH[:12] in "".join(question.screens)
     assert mcp_confirm.APPROVE in question.choices
-    note = f"{LONG_NAME}: 前の版"
-    data = mcp_server.clean({"total": 1, "positions": [{"version_notes": [note]}]})
-    assert data["positions"][0]["version_notes"] == [note]
+
+
+@pytest.mark.parametrize("name", [LONG_NAME, hashlib.sha256(b"key").hexdigest()[:40]])
+def test_version_notes_keep_the_fixed_word_and_redact_the_name_like_the_source(name):
+    """戦略名は改善 agent も決められるので、欄の名前で伏せ字を外さない。"""
+    data = mcp_server.clean({"positions": [{
+        "source": {"strategies": [name]},
+        "version_notes": [{"strategy": name, "state": "前の版"}]}]})
+    position = data["positions"][0]
+    note = position["version_notes"][0]
+    assert note["state"] == "前の版"
+    assert note["strategy"] == position["source"]["strategies"][0]
+    if name != LONG_NAME:
+        assert name not in str(data)
 
 
 @pytest.mark.parametrize("sign", ["stop_candidate", "near_zero"])

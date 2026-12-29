@@ -34,11 +34,13 @@ def _word(live: LiveScan, name: str, content_hash: object) -> str | None:
     return None if entry.meta.content_hash == content_hash else PREVIOUS_VERSION
 
 
-def notes(live: LiveScan, versions: Iterable[tuple[str, object]]) -> list[str]:
-    """(戦略名, 注文を出した版) の組ごとの「名前: 語」。配備中の版と同じ組は出さない。"""
+def notes(live: LiveScan, versions: Iterable[tuple[str, object]]) -> list[dict]:
+    """(戦略名, 注文を出した版) の組ごとの違い。配備中の版と同じ組は出さない。戦略名は
+    人や改善 agent が決める値なので、固定の語 (`state`) と欄を分ける。"""
     out = []
     for name, content_hash in versions:
         word = _word(live, name, content_hash)
-        if word is not None and f"{name}: {word}" not in out:
-            out.append(f"{name}: {word}")
+        note = {"strategy": name, "state": word}
+        if word is not None and note not in out:
+            out.append(note)
     return out

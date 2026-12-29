@@ -904,8 +904,8 @@ def test_live_evaluation_of_an_unreadable_strategy_is_unknown(ops_env, forward):
 
 
 @pytest.mark.parametrize("live,expected", [
-    ("x", None), ("y", ["alpha: 前の版"]), (None, ["alpha: 停止した戦略"]),
-    ("unreadable", ["alpha: 版不明"]),
+    ("x", None), ("y", [{"strategy": "alpha", "state": "前の版"}]), (None, [{"strategy": "alpha", "state": "停止した戦略"}]),
+    ("unreadable", [{"strategy": "alpha", "state": "版不明"}]),
 ])
 def test_positions_mark_orders_of_another_version(ops_env, monkeypatch, live, expected):
     """live は配備中の alpha の内容 hash。注文の signal は版 x。"""
@@ -930,7 +930,7 @@ def test_positions_stay_listed_when_the_deployed_versions_cannot_be_read(
 
     monkeypatch.setattr(position_version_view, "scan_live", broken)
     _order(ops_env, "open", intent_id=_intent(ops_env, "alpha", trigger="signal:alpha"))
-    assert _only_position(ops_env)["version_notes"] == ["alpha: 版不明"]
+    assert _only_position(ops_env)["version_notes"] == [{"strategy": "alpha", "state": "版不明"}]
 
 
 def test_a_limit_of_the_old_version_stays_marked_after_the_new_one_is_live(ops_env):
@@ -950,6 +950,6 @@ def test_a_limit_of_the_old_version_stays_marked_after_the_new_one_is_live(ops_e
     _order(ops_env, "pending_fill", intent_id=intent_id)
     assert "version_notes" not in _only_position(ops_env)
     make_live(root, "alpha", new)
-    assert _only_position(ops_env)["version_notes"] == ["alpha: 前の版"]
+    assert _only_position(ops_env)["version_notes"] == [{"strategy": "alpha", "state": "前の版"}]
     (root / "alpha").unlink()
-    assert _only_position(ops_env)["version_notes"] == ["alpha: 停止した戦略"]
+    assert _only_position(ops_env)["version_notes"] == [{"strategy": "alpha", "state": "停止した戦略"}]
