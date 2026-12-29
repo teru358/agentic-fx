@@ -422,12 +422,14 @@ def test_numbers_before_a_word_are_masked_from_where_they_start(raw, shown):
     assert project_handover(raw) == shown
 
 
-def _scan_seconds(pattern, text):
-    best = float("inf")
-    for _ in range(5):
-        start = time.perf_counter()
-        pattern.sub("***", text)
-        best = min(best, time.perf_counter() - start)
+def _scan_seconds(pattern, *texts):
+    """長さごとの最短時間。他の処理に譲った時間を数えず、交互に測って混み具合をそろえる。"""
+    best = [float("inf")] * len(texts)
+    for _ in range(15):
+        for at, text in enumerate(texts):
+            start = time.thread_time()
+            pattern.sub("***", text)
+            best[at] = min(best[at], time.thread_time() - start)
     return best
 
 
@@ -440,6 +442,6 @@ def test_masking_time_grows_with_the_length_of_the_input(pattern, prefix, unit):
     regex = getattr(improve_context, pattern)
     short, long = (prefix + unit * n + "x" for n in (3000, 6000))
 
-    ratio = _scan_seconds(regex, long) / _scan_seconds(regex, short)
+    short_s, long_s = _scan_seconds(regex, short, long)
 
-    assert ratio < 3.0
+    assert long_s / short_s < 3.0

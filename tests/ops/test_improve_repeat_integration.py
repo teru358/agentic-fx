@@ -349,6 +349,12 @@ def test_each_mission_emits_one_started_finished_pair_and_no_repeat_event(rig, o
     conn = sqlite3.connect(ops_env.db_path)
     conn.row_factory = sqlite3.Row
     try:
+        # この event は、job の完了を知らせた後に書かれる
+        limit = time.monotonic() + T
+        while time.monotonic() < limit and not conn.execute(
+                "SELECT 1 FROM ops_events WHERE code='job_state_changed' AND ref=?",
+                (f"job:{reply['job_id']}",)).fetchone():
+            time.sleep(0.01)
         rows = [(x["code"], x["ref"], x["fields_json"]) for x in conn.execute(
             "SELECT code,ref,fields_json FROM ops_events ORDER BY id")]
     finally:
