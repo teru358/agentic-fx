@@ -446,8 +446,8 @@ def test_the_history_is_measured_outside_the_write_scope(env, monkeypatch):
 
 
 @pytest.mark.parametrize("last_start,reason", [
-    (datetime(2027, 1, 29, 21, 55, tzinfo=UTC), None),
-    (datetime(2027, 1, 29, 21, 50, tzinfo=UTC), "history_incomplete")])
+    (datetime(2027, 1, 29, 21, 45, tzinfo=UTC), None),
+    (datetime(2027, 1, 29, 21, 40, tzinfo=UTC), "history_incomplete")])
 def test_the_five_minute_history_has_to_reach_the_day_close(env, last_start, reason):
     five = timedelta(minutes=5)
     env.deploy(payload={"base_interval": "5m"})

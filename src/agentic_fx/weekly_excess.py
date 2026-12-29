@@ -15,7 +15,7 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.backtest import excess
 from agentic_fx.backtest.runner import parse_timeframe
 from agentic_fx.backtest.timeframes import ceil_to_bucket
-from agentic_fx.core import market_hours
+from agentic_fx.config import day_close_before
 from agentic_fx.datafeed.price_provider import _SPECS
 from agentic_fx.plugin import strategy_gate
 
@@ -125,12 +125,12 @@ def _parsed(signals: list[dict], *, condition: dict, pairs: list[str]) -> list[d
     return out
 
 
-def _require_history(conn: sqlite3.Connection, pairs: list[str], *, dataset,
+def _require_history(conn: sqlite3.Connection, pairs: list[str], *, dataset, settings,
                      end: datetime) -> None:
     """窓の終わりまでの足が揃っていること。終わり以後の足は、手前の欠けを埋めない。"""
-    # 期限の決済は rollover の手前の足の始値を使うので、そこまで足があれば届いている
-    reach = end - max(dataset.width, market_hours.DAY_CLOSE_BUFFER)
     for pair in pairs:
+        # 期限の決済は期限から始まる足の始値を使うので、そこまで足があれば届いている
+        reach = end - max(dataset.width, day_close_before(settings.risk.pair_rules.get(pair)))
         latest = conn.execute(
             "SELECT MAX(bar_time) FROM ohlcv_history WHERE symbol=? AND interval=? "
             "AND source=? AND bar_time<?",
@@ -176,7 +176,7 @@ def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict |
         raise _Unavailable("timeframe_unsupported") from None
     pairs = sorted({signal["pair"] for signal in parsed})
     # 同期の遅れを「signal の足が無い」と読まないよう、足を引く前に到達を見る
-    _require_history(conn, pairs, dataset=dataset, end=end)
+    _require_history(conn, pairs, dataset=dataset, settings=settings, end=end)
     # signal の足が窓の始まりより前に始まっていても、同じ足を読めるようにする
     begin = min([start, *(signal["opened"] for signal in parsed)])
     proposals = [_proposal(conn, signal, dataset=dataset, width=width) for signal in parsed]
