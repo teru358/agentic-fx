@@ -1,9 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 60 件。完了分は closed/。
+未完了: 61 件。完了分は closed/。
 
-## 実装中 (3)
+## 実装中 (4)
+
+### 不具合 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [reflection-missing-sl-tp](open/reflection-missing-sl-tp.md) | 中 | 2026-12-29 | 反省の材料に SL・TP が無く、誤った教訓を書く |
 
 ### 機能 (1)
 
