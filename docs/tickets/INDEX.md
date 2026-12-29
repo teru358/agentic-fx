@@ -93,7 +93,6 @@
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 高 | 2026-12-05 | 通常失敗の自動回復 (cgroup・承認・通信) |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
 | [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 中 | 2026-12-05 | 改善材料と探索の開放 |
-| [rd-x-sandbox-false-reject](open/rd-x-sandbox-false-reject.md) | 中 | 2026-12-05 | 改善 sandbox 検査の誤拒否 |
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |
 | [live-storage-source-mapping-scattered](open/live-storage-source-mapping-scattered.md) | 低 | 2026-09-28 | 凍結: 価格源からライブ保存名への写像が 8 箇所に散在する |
 | [improve-admission-hashes-cli-every-mission](open/improve-admission-hashes-cli-every-mission.md) | 低 | 2026-10-11 | 凍結: 改善の受付が毎回 CLI の実行 file を hash する |
@@ -103,6 +102,7 @@
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 通知と現在状態の表示 |
 | [rd-x-decision-watermark](open/rd-x-decision-watermark.md) | 低 | 2026-12-05 | 凍結: 判断水位駆動の signal producer |
 | [rd-x-maintenance-refactor](open/rd-x-maintenance-refactor.md) | 低 | 2026-12-05 | 凍結: 保守リファクタ (重複実装・ハードコードの整理) |
+| [rd-x-sandbox-false-reject](open/rd-x-sandbox-false-reject.md) | 低 | 2026-12-05 | 改善 sandbox 検査の誤拒否 |
 | [codex-model-list-reaches-github](open/codex-model-list-reaches-github.md) | 低 | 2026-12-27 | 隔離の外で起こす codex が github.com へ接続しようとする |
 | [opencode-node-modules-copytree](open/opencode-node-modules-copytree.md) | 低 |  | 凍結: mission ごとに node_modules を丸ごと複製する |
 
