@@ -2185,8 +2185,10 @@ def _decide_reevaluation(
     decided_by: str, reason: str | None, now: datetime, plugins_root: Path,
     activity: "ActivityLog | None", deadline: float | None, stop_event,
     require_plugin_kind: bool, expected_payload_sha256: str | None,
+    account_currency: str | None,
 ) -> "ApprovalOutcome":
-    """再評価の依頼の承認 / 却下。locator は解決せず、配備が評価した時点のままで
+    """再評価の依頼の承認 / 却下。`account_currency` は承認の証跡の照合にだけ使う
+    (却下は照合しないので None)。locator は解決せず、配備が評価した時点のままで
     あることを lock の内側で確かめてから決める。承認は決定の記録だけで、配備は
     何も変えない。却下は `afx plugin disable` と同じ停止を同じ lock の中で行う。
 
@@ -2249,26 +2251,28 @@ def _decide_reevaluation(
             return _confirm_reevaluation(
                 conn, approval_id, payload, decided_by=decided_by, now=now,
                 activity=activity, epoch_changed=epoch_changed,
-                plugins_root=plugins_root)
+                plugins_root=plugins_root, account_currency=account_currency)
         return _reject_reevaluation(
             conn, approval_id, payload, decided_by=decided_by, reason=reason, now=now,
             plugins_root=plugins_root, activity=activity, epoch_changed=epoch_changed)
 
 
-def _approval_evidence_check(payload: dict, plugins_root: Path):
+def _approval_evidence_check(payload: dict, plugins_root: Path, account_currency: str):
     """提出時の履歴証跡を現在の方針と照合する。DB の履歴は測り直さない。"""
     return history_evidence.verify_payload(
-        payload, no_bars_path=history_evidence.no_bars_path(plugins_root.parent))
+        payload, no_bars_path=history_evidence.no_bars_path(plugins_root.parent),
+        account_currency=account_currency)
 
 
 def _hold_for_history_evidence(conn, approval_id: int, payload: dict, *,
-                               plugins_root: Path, now: datetime, activity
+                               plugins_root: Path, account_currency: str,
+                               now: datetime, activity
                                ) -> "ApprovalOutcome | None":
     """通常の依頼を新しく承認し始めるときの証跡照合 (lock の中、自身の journal が無い
     ときだけ呼ぶ)。合えば None。確定した不一致は固定理由で失効させる (候補・archive は
     削除しない)。一覧の読取失敗などは pending のまま保留する。"""
     name = payload["name"]
-    check = _approval_evidence_check(payload, plugins_root)
+    check = _approval_evidence_check(payload, plugins_root, account_currency)
     # 再生の規則が違う (旧規則・印なし) 依頼は証跡の照合より先に失効させる
     rules_ok = payload.get("replay_rules") == REPLAY_RULES
     if check.ok and rules_ok:
@@ -2294,9 +2298,9 @@ def _hold_for_history_evidence(conn, approval_id: int, payload: dict, *,
 
 
 def _confirm_reevaluation(conn, approval_id, payload, *, decided_by, now, activity,
-                          epoch_changed, plugins_root) -> "ApprovalOutcome":
+                          epoch_changed, plugins_root, account_currency) -> "ApprovalOutcome":
     name = payload["name"]
-    check = _approval_evidence_check(payload, plugins_root)
+    check = _approval_evidence_check(payload, plugins_root, account_currency)
     rules_ok = payload.get("replay_rules") == REPLAY_RULES
     if not check.ok or not rules_ok:
         if not rules_ok:
@@ -2414,7 +2418,8 @@ def approve_candidate(
             conn, approval_id, "approve", decided_by=decided_by, reason=None, now=now,
             plugins_root=plugins_root, activity=activity, deadline=deadline,
             stop_event=stop_event, require_plugin_kind=require_plugin_kind,
-            expected_payload_sha256=expected_payload_sha256)
+            expected_payload_sha256=expected_payload_sha256,
+            account_currency=settings.account_currency)
 
     payload_pre = json.loads(row["payload_json"])
     candidate_origin_pre = payload_pre["candidate_origin"]
@@ -2500,7 +2505,8 @@ def approve_candidate(
             # 自身の journal を再開するときは検査しない (切替済みの再開を止めない)。
             # 別 approval の未完 journal は、後段の既存処理が拒否する。
             held = _hold_for_history_evidence(
-                conn, approval_id, payload, plugins_root=plugins_root, now=now,
+                conn, approval_id, payload, plugins_root=plugins_root,
+                account_currency=settings.account_currency, now=now,
                 activity=activity)
             if held is not None:
                 return held
@@ -2909,7 +2915,7 @@ def reject_candidate(conn: sqlite3.Connection, approval_id: int, *,
             conn, approval_id, "reject", decided_by=decided_by, reason=reason, now=now,
             plugins_root=plugins_root, activity=activity, deadline=deadline,
             stop_event=stop_event, require_plugin_kind=require_plugin_kind,
-            expected_payload_sha256=expected_payload_sha256)
+            expected_payload_sha256=expected_payload_sha256, account_currency=None)
 
     with _plugin_lock(plugins_root, name, **_bounded_lock_kwargs(deadline, stop_event)):
         locked_row = conn.execute(
@@ -3154,7 +3160,8 @@ def bless_candidate(
         def _conditions() -> tuple:
             evidence = None
             if meta.kind == "strategy":
-                check = _approval_evidence_check(payload, plugins_root)
+                check = _approval_evidence_check(
+                    payload, plugins_root, settings.account_currency)
                 # 照合の失敗は、前後で同じ失敗でも承認の条件にしない
                 if not check.ok:
                     raise ValueError("candidate_changed")
@@ -3330,6 +3337,7 @@ class _Snapshot:
     deploy_generation: list
     history_epoch: str
     lock_names: tuple
+    account_currency: str
     no_bars_path: "Path | None" = None
 
     def key(self) -> tuple:
@@ -3360,18 +3368,21 @@ def _reevaluation_key(payload: dict) -> tuple:
             payload.get("replay_rules"))
 
 
-def _evidence_check(payload: dict, no_bars_path) -> "history_evidence.EvidenceCheck":
+def _evidence_check(payload: dict, no_bars_path, account_currency: str
+                    ) -> "history_evidence.EvidenceCheck":
     """依頼 (または承認) の payload の履歴証跡を、現在の方針と照合する。"""
     return history_evidence.verify_payload(
         payload,
-        no_bars_path=history_evidence.no_bars_path() if no_bars_path is None else no_bars_path)
+        no_bars_path=history_evidence.no_bars_path() if no_bars_path is None else no_bars_path,
+        account_currency=account_currency)
 
 
 def _is_existing_reevaluation(payload: dict, snapshot: "_Snapshot") -> bool:
     """同じ評価の pending か。鍵が同じで、証跡が今の方針で有効なときだけ真。
     証跡なし・旧規則・対象範囲の一覧が変わった依頼は再利用しない。"""
     return (_reevaluation_key(payload) == snapshot.key()
-            and _evidence_check(payload, snapshot.no_bars_path).ok)
+            and _evidence_check(
+                payload, snapshot.no_bars_path, snapshot.account_currency).ok)
 
 
 def _pending_reevaluations(conn: sqlite3.Connection, name: str) -> list[tuple[int, dict]]:
@@ -3441,7 +3452,7 @@ def _take_reevaluation_snapshot(conn, plugins_root: Path, name: str, settings,
         meta=meta, resolved=resolved, inventory=inventory, target=target, pins=pins,
         decision_id=decision["id"], previous_id=latest_approved["id"],
         deploy_generation=deploy_generation(conn, name), history_epoch=history_epoch(conn),
-        lock_names=tuple(lock_names),
+        lock_names=tuple(lock_names), account_currency=settings.account_currency,
         no_bars_path=history_evidence.no_bars_path(plugins_root.parent))
 
 

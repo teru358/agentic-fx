@@ -59,7 +59,7 @@ from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.supervisor import SubmitResult
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.price_provider import (
-    _SPECS, conversion_route, history_symbols)
+    _SPECS, conversion_missing, conversion_route, history_symbols)
 from agentic_fx.store import missions, snapshots as snapshot_store
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
@@ -209,16 +209,6 @@ def raise_if_abandoned(should_stop: "Callable[[], bool] | None") -> None:
         raise ReplayAbandoned("replay abandoned")
 
 
-def _convertible(spec, account_ccy: str) -> bool:
-    """損益 (決済通貨) と建玉の大きさ (基軸通貨) の両方を口座通貨にする経路があるか。"""
-    try:
-        for ccy in (spec.quote_currency, spec.base_currency):
-            conversion_route(ccy, account_ccy)
-    except DataUnhealthy:
-        return False
-    return True
-
-
 def _usable_price(value: object) -> bool:
     return (isinstance(value, (int, float)) and math.isfinite(value) and value > 0)
 
@@ -263,7 +253,7 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
     first_decision_at = ceil_to_bucket(start, eval_timeframe) + tf
     # 換算できない組は注文のたびに拒否され、取引 0 件の成績と見分けがつかなくなる
     spec = _SPECS.get(symbol)
-    if spec is None or not _convertible(spec, settings.account_currency):
+    if spec is None or conversion_missing(symbol, settings.account_currency):
         raise UnsupportedPairError(
             f"{symbol} は再生できません (銘柄の仕様が無いか、口座通貨に換算する経路がありません)")
     conversion_symbols = [

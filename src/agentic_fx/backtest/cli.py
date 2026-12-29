@@ -47,6 +47,7 @@ from agentic_fx.cli_surface import (HelpFormatter, argument_help, leaf_help, par
 from agentic_fx.core import market_hours
 from agentic_fx.core.contracts import Bar, Origin, TradeIntent
 from agentic_fx.datafeed import history_request
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.datafeed.sources import BridgeTimeRuleMismatch, BridgeTimeUnverified
 from agentic_fx.loops.verify_backend import VerifyBackendGateError
 from agentic_fx.plugin.gate_pytest import GateEnvironmentError
@@ -722,6 +723,29 @@ def _empty_history_guard(conn, args: argparse.Namespace) -> bool:
     return True
 
 
+def _conversion_history_guard(conn, settings, args: argparse.Namespace) -> bool:
+    """指定した期間の始まりを換算の足が覆わなければ、期間を縮めずに断る。
+
+    換算の足が 1 本も無いときは、銘柄を名指しする。真偽値で続行できるかを返す。"""
+    for symbol in history_symbols([args.symbol], settings.account_currency):
+        if symbol == args.symbol:
+            continue
+        oldest = conn.execute(
+            "SELECT MIN(bar_time) FROM ohlcv_history WHERE symbol=? AND interval=? "
+            "AND source=?", (symbol, args.base_interval, args.source)).fetchone()[0]
+        if oldest is None:
+            print(f"エラー: 換算に使う symbol={symbol} source={args.source} の "
+                  f"{args.base_interval} 履歴がありません", file=sys.stderr)
+            return False
+        if datetime.fromisoformat(oldest) > args.from_:
+            print(f"エラー: 換算に使う symbol={symbol} source={args.source} の "
+                  f"{args.base_interval} 履歴は {oldest} からで、指定した期間の始まりを"
+                  "覆いません (--from を遅らせるか、履歴を取り込んでください)",
+                  file=sys.stderr)
+            return False
+    return True
+
+
 def _backtest_run_proposal(conn, settings, args: argparse.Namespace) -> int:
     proposal_path = Path(args.proposal_file).resolve()
     try:
@@ -733,7 +757,8 @@ def _backtest_run_proposal(conn, settings, args: argparse.Namespace) -> int:
     intent_source = _ProposalIntentSource(proposals)
     content_hash = hashlib.sha256(proposal_path.read_bytes()).hexdigest()
 
-    if not _empty_history_guard(conn, args):
+    if not (_empty_history_guard(conn, args)
+            and _conversion_history_guard(conn, settings, args)):
         return 1
 
     dataset = HistoryDataset(args.source, args.base_interval)
@@ -826,7 +851,8 @@ def _backtest_run_plugin(conn, settings, args: argparse.Namespace,
         print(str(exc), file=sys.stderr)
         return 1
 
-    if not _empty_history_guard(conn, args):
+    if not (_empty_history_guard(conn, args)
+            and _conversion_history_guard(conn, settings, args)):
         return 1
 
     dataset = HistoryDataset(args.source, args.base_interval)

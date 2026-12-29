@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from agentic_fx.backtest import history_evidence, history_health, holdout
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
 from agentic_fx.backtest.metrics import (
     EVALUABLE_MIN_TRADES, SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
@@ -192,16 +193,17 @@ def _measure_excess(proposals: list, *, history_conn, settings, dataset, pairs,
     try:
         from agentic_fx.backtest import excess
 
-        start = min(
-            holdout._oldest_bar_start(
-                history_conn, pair, dataset.source, dataset.base_interval)
-            for pair in pairs)
+        starts = {
+            pair: holdout.evaluation_start(
+                history_conn, pair, dataset, settings.account_currency)
+            for pair in pairs}
+        start = min(starts.values())
         end = holdout._normalize_now(eval_now, dataset.base_interval)
         return excess.measure_excess(
             [excess.Proposal(**p) for p in proposals],
             history_conn=history_conn, settings=settings, dataset=dataset,
             pairs=list(pairs), eval_timeframe=eval_timeframe, start=start,
-            end=end, content_hash=content_hash,
+            end=end, content_hash=content_hash, pair_starts=starts,
             replay_restarts=[holdout.in_sample_until(
                 end, settings.backtest.holdout_months,
                 base_interval=dataset.base_interval)])
@@ -945,7 +947,8 @@ def _check_history(history_conn, *, dataset, pairs, now: datetime, settings, fn,
     path = no_bars_path if no_bars_path is not None else history_evidence.no_bars_path()
     try:
         health = check(
-            history_conn, dataset=dataset, pairs=list(pairs), now=now,
+            history_conn, dataset=dataset,
+            pairs=history_symbols(pairs, settings.account_currency), now=now,
             holdout_months=settings.backtest.holdout_months,
             grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
             no_bars_path=path)

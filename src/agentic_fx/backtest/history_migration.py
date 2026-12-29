@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from agentic_fx.backtest import history_evidence
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.backtest import history_health as hh
 
 MANIFEST_RELPATH = Path("data") / "history-guard-migration" / "manifest-2026-11-11.json"
@@ -248,7 +249,8 @@ def load_manifest(root: Path) -> dict:
     return json.loads(manifest_path(root).read_text(encoding="utf-8"))
 
 
-def _verify_entry_v1(entry: dict, conn: sqlite3.Connection, no_bars_path: Path) -> list[str]:
+def _verify_entry_v1(entry: dict, conn: sqlite3.Connection, no_bars_path: Path,
+                     account_currency: str) -> list[str]:
     """1 行ぶんの DB 照合 (版 1 と、版 2 の配備中の行で共通)。"""
     out: list[str] = []
     label = f"#{entry['old_approval_id']}"
@@ -276,7 +278,8 @@ def _verify_entry_v1(entry: dict, conn: sqlite3.Connection, no_bars_path: Path) 
             new.get("candidate_origin")) != (entry["name"], entry["artifact_hash"],
                                              entry["content_hash"], "reevaluation"):
         out.append(f"{label}: the new approval is not this version's re-evaluation")
-    check = history_evidence.verify_payload(new, no_bars_path=no_bars_path)
+    check = history_evidence.verify_payload(
+        new, no_bars_path=no_bars_path, account_currency=account_currency)
     if not check.ok:
         out.append(f"{label}: the new approval has no valid history evidence")
     decided = {"approved": "approved", "rejected": "rejected"}.get(entry["human_decision"])
@@ -287,14 +290,15 @@ def _verify_entry_v1(entry: dict, conn: sqlite3.Connection, no_bars_path: Path) 
     return out
 
 
-def _verify_v1(manifest: dict, conn: sqlite3.Connection, *, no_bars_path: Path) -> list[str]:
+def _verify_v1(manifest: dict, conn: sqlite3.Connection, *, no_bars_path: Path,
+               account_currency: str) -> list[str]:
     """DB と照合する (読取のみ)。evaluated の新 id が、その版自身の ready 証跡つきの
     再評価の依頼であること、人間の決定が DB の状態と合っていることを確かめる。"""
     out = _validate_v1(manifest)
     if out:
         return out
     for entry in manifest["entries"]:
-        out += _verify_entry_v1(entry, conn, no_bars_path)
+        out += _verify_entry_v1(entry, conn, no_bars_path, account_currency)
     return out
 
 
@@ -480,7 +484,8 @@ def _pins_view(pins: dict) -> list:
             for a, r in sorted(pins.items()) if isinstance(r, dict)]
 
 
-def _report_problems(entry: dict, report: dict, ref: str, no_bars_path: Path) -> list[str]:
+def _report_problems(entry: dict, report: dict, ref: str, no_bars_path: Path,
+                     account_currency: str) -> list[str]:
     """report が、その行の版・時刻・結果・理由と一致し、pass の証跡が現在の規則に合うか。"""
     out: list[str] = []
     label = f"#{entry['old_approval_id']}"
@@ -557,15 +562,17 @@ def _report_problems(entry: dict, report: dict, ref: str, no_bars_path: Path) ->
     evidence = history.get("evidence")
     if not isinstance(evidence, dict) or evidence.get("dataset") != {
             "source": dataset.get("source"), "base_interval": dataset.get("base_interval")} \
-            or evidence.get("pairs") != pairs or evidence.get("verdict") != "ready":
+            or evidence.get("pairs") != history_symbols(pairs, account_currency) \
+            or evidence.get("verdict") != "ready":
         bad("the ready evidence does not belong to this evaluation")
         return out
-    if not evidence_currently_valid(report, no_bars_path=no_bars_path).ok:
+    if not evidence_currently_valid(
+            report, no_bars_path=no_bars_path, account_currency=account_currency).ok:
         bad("the ready evidence does not hold under the current history rules")
     return out
 
 
-def evidence_currently_valid(report: dict, *, no_bars_path: Path):
+def evidence_currently_valid(report: dict, *, no_bars_path: Path, account_currency: str):
     """report の ready 証跡が、現在の方針・無足日一覧に合うか。pass の report の照合
     (`_report_problems`) が使う。方針が変わった後は、古い pass は照合で落ちる。"""
     history = (report.get("axes") or {}).get("history") or {}
@@ -574,18 +581,18 @@ def evidence_currently_valid(report: dict, *, no_bars_path: Path):
     return history_evidence.verify_evidence(
         history.get("evidence"), eval_source=dataset.get("source"),
         base_interval=dataset.get("base_interval"), pairs=evaluation.get("pairs"),
-        no_bars_path=no_bars_path)
+        no_bars_path=no_bars_path, account_currency=account_currency)
 
 
 def _verify_v2(manifest: dict, conn: sqlite3.Connection, *, no_bars_path: Path,
-               report_root: Path | None) -> list[str]:
+               report_root: Path | None, account_currency: str) -> list[str]:
     out = _validate_v2(manifest)
     if out:
         return out
     for entry in manifest["entries"]:
         label = f"#{entry['old_approval_id']}"
         if entry["deployed_at_inventory"]:
-            out += _verify_entry_v1(entry, conn, no_bars_path)
+            out += _verify_entry_v1(entry, conn, no_bars_path, account_currency)
             continue
         old = conn.execute("SELECT payload_json FROM approval_requests WHERE id=?",
                            (entry["old_approval_id"],)).fetchone()
@@ -615,17 +622,19 @@ def _verify_v2(manifest: dict, conn: sqlite3.Connection, *, no_bars_path: Path,
         if problem is not None:
             out.append(f"{label}: {problem}")
             continue
-        out += _report_problems(entry, report, ref, no_bars_path)
+        out += _report_problems(entry, report, ref, no_bars_path, account_currency)
     return out
 
 
 def verify_against_db(manifest: dict, conn: sqlite3.Connection, *, no_bars_path: Path,
-                      report_root: Path | None = None) -> list[str]:
+                      account_currency: str, report_root: Path | None = None) -> list[str]:
     """DB と照合する (読取のみ)。版 1 は従来の照合のまま (`report_root` は見ない)。
 
     版 2 は、配備中の行を従来と同じに照合し、非配備の行は旧承認 payload・pin・`audit_ref` が
     指す report (`report_root` の中の通常ファイルだけ) と照合する。"""
     version = manifest.get("schema_version") if isinstance(manifest, dict) else None
     if type(version) is int and version == SCHEMA_VERSION_V2:
-        return _verify_v2(manifest, conn, no_bars_path=no_bars_path, report_root=report_root)
-    return _verify_v1(manifest, conn, no_bars_path=no_bars_path)
+        return _verify_v2(manifest, conn, no_bars_path=no_bars_path, report_root=report_root,
+                          account_currency=account_currency)
+    return _verify_v1(manifest, conn, no_bars_path=no_bars_path,
+                      account_currency=account_currency)

@@ -87,7 +87,7 @@ def test_a_submitted_candidate_carries_the_gates_evidence_in_its_payload(
     assert history_guard_fake.calls[0]["no_bars_path"] == ev.no_bars_path(root)
     check = ev.verify_evidence(
         evidence, eval_source=payload["eval_source"], base_interval=payload["base_interval"],
-        no_bars_path=ev.no_bars_path(root))
+        no_bars_path=ev.no_bars_path(root), account_currency="JPY")
     assert check.ok, check
 
 

@@ -116,7 +116,8 @@ class _World:
 
         def measure(proposals, *, history_conn, settings, dataset, pairs,
                     eval_timeframe, start, end, content_hash, replay_restarts,
-                    clock=None):
+                    pair_starts, clock=None):
+            assert pair_starts == {pair: _START for pair in pairs}
             self.measured.append(SimpleNamespace(
                 proposals=list(proposals), pairs=pairs, start=start, end=end,
                 replay_restarts=replay_restarts, eval_timeframe=eval_timeframe, content_hash=content_hash))

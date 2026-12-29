@@ -86,7 +86,8 @@ def test_a_healthy_history_passes_and_the_evidence_reaches_the_verdict(tmp_path,
     assert verdict.evaluable and verdict.history_guard is not None
     assert runs["holdout"] == ["USDJPY"]
     check = ev.verify_evidence(verdict.history_guard, eval_source="mt5", base_interval="5m",
-                               pairs=["USDJPY"], no_bars_path=tmp_path / "none.yaml")
+                               pairs=["USDJPY"], account_currency="JPY",
+                               no_bars_path=tmp_path / "none.yaml")
     assert check.ok
     assert verdict.history_guard["checked_at"] == NOW.isoformat()
 

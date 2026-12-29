@@ -67,7 +67,8 @@ def _evidence(conn, path, pairs=("USDJPY",)):
 def _verify(evidence, path, **kw):
     kw.setdefault("eval_source", "mt5")
     kw.setdefault("base_interval", "5m")
-    return ev.verify_evidence(evidence, no_bars_path=path, **kw)
+    return ev.verify_evidence(
+        evidence, no_bars_path=path, account_currency="JPY", **kw)
 
 
 def test_a_real_ready_check_builds_an_evidence_that_verifies(world):
@@ -248,9 +249,10 @@ def test_every_payload_check_infers_pairs_the_same_way(world):
     evidence = _evidence(conn, path)
     ok = {"history_guard": evidence, "eval_source": "mt5", "base_interval": "5m",
           "metrics": {"USDJPY": {}}}
-    assert ev.verify_payload(ok, no_bars_path=path).ok
+    assert ev.verify_payload(ok, no_bars_path=path, account_currency="JPY").ok
     other = {**ok, "metrics": {"EURUSD": {}}}
-    assert ev.verify_payload(other, no_bars_path=path).status == ev.CHECK_INVALID
+    assert ev.verify_payload(
+        other, no_bars_path=path, account_currency="JPY").status == ev.CHECK_INVALID
 
 
 def _as_version_1(evidence):
@@ -338,3 +340,39 @@ def test_an_unconvertible_latest_bar_is_invalid_and_the_highest_one_does_not_rai
     assert not check.ok and check.status == ev.CHECK_INVALID
     evidence["latest_confirmed_bar"] = {"USDJPY": _HIGHEST}
     assert _verify(evidence, path, pairs=["USDJPY"]).status in (ev.CHECK_OK, ev.CHECK_INVALID)
+
+
+def _conversion_world(world):
+    """EURUSD と換算の銘柄 USDJPY の両方を検査した証跡。"""
+    conn, path = world
+    _insert_full(conn, "EURUSD")
+    return path, _evidence(conn, path, pairs=("EURUSD", "USDJPY")), _evidence(
+        conn, path, pairs=("EURUSD",))
+
+
+def test_the_evidence_of_a_converted_pair_must_cover_the_conversion_symbol(world):
+    path, full, without = _conversion_world(world)
+    assert _verify(full, path, pairs=["EURUSD"]).ok
+    assert _verify(without, path, pairs=["EURUSD"]).status == ev.CHECK_INVALID
+    # 口座通貨がドルなら換算の銘柄は要らず、余分な集合は一致しない
+    def usd(evidence):
+        return ev.verify_evidence(
+            evidence, pairs=["EURUSD"], no_bars_path=path, account_currency="USD")
+    assert usd(without).ok
+    assert usd(full).status == ev.CHECK_INVALID
+
+
+def test_a_pair_with_no_route_to_the_account_currency_has_no_valid_evidence(world):
+    path, _full, without = _conversion_world(world)
+    check = ev.verify_evidence(
+        without, pairs=["EURUSD"], no_bars_path=path, account_currency="CHF")
+    assert check.status == ev.CHECK_INVALID
+
+
+def test_the_payload_check_derives_the_conversion_symbol(world):
+    path, full, without = _conversion_world(world)
+    payload = {"eval_source": "mt5", "base_interval": "5m", "pairs": ["EURUSD"]}
+    assert ev.verify_payload({**payload, "history_guard": full}, no_bars_path=path,
+                             account_currency="JPY").ok
+    assert not ev.verify_payload({**payload, "history_guard": without}, no_bars_path=path,
+                                 account_currency="JPY").ok

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
@@ -230,9 +230,11 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
                    end: datetime, content_hash: str,
                    baseline_start: datetime | None = None,
                    replay_restarts: Sequence[datetime] = (),
+                   pair_starts: Mapping[str, datetime] | None = None,
                    clock: Callable[[], float] = time.monotonic) -> dict:
     """`replay_restarts` は、候補の再生を始め直した時刻。再生はそこから 1 本目の足を
-    評価しないので、基準からも同じ足を外す。"""
+    評価しないので、基準からも同じ足を外す。`pair_starts` は銘柄ごとの再生の始まり
+    (換算の足が揃う時刻が、その銘柄の最初の足より後のことがある)。"""
     began = clock()
 
     def check():
@@ -323,7 +325,8 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
         bars = feed._ordered
         times = []
         # 再生は通貨ごとに最初の足から始まる。週次の窓は再生ではないので、窓の始まりから数える
-        first = max(since, bars[0].ts) if bars and baseline_start is None else since
+        first = (max(since, bars[0].ts, (pair_starts or {}).get(pair, since))
+                 if bars and baseline_start is None else since)
         t = ceil_to_bucket(first, eval_timeframe) + tf
         while t + dataset.width < end:
             a = bisect_left(bars, t-tf, key=lambda b: b.ts)

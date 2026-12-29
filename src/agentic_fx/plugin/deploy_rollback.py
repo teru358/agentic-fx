@@ -286,7 +286,8 @@ def verify_rollback_target(conn: sqlite3.Connection, plugins_root: Path, name: s
 
 
 def history_evidence_refusal(conn: sqlite3.Connection, plugins_root: Path, name: str,
-                             target: VerifiedTarget) -> RollbackRefusal | None:
+                             target: VerifiedTarget, *, account_currency: str
+                             ) -> RollbackRefusal | None:
     """The target needs a valid history evidence from its own latest approval.
 
     Only the approved payload of this name and full artifact hash counts; another
@@ -307,7 +308,8 @@ def history_evidence_refusal(conn: sqlite3.Connection, plugins_root: Path, name:
                 or payload.get("history_epoch", "none") != history_epoch(conn)):
             return refusal
         check = history_evidence.verify_payload(
-            payload, no_bars_path=history_evidence.no_bars_path(plugins_root.parent))
+            payload, no_bars_path=history_evidence.no_bars_path(plugins_root.parent),
+            account_currency=account_currency)
     except Exception:  # noqa: BLE001 - an unreadable evidence refuses
         return refusal
     return None if check.ok else refusal
@@ -558,7 +560,9 @@ def rollback_plugin(conn: sqlite3.Connection, plugins_root: Path, name: str, *, 
                                    to_target=target.to_target)
         forced = False
         if open_row is None and current_kind == "strategy":
-            evidence_refusal = history_evidence_refusal(conn, plugins_root, name, verified)
+            evidence_refusal = history_evidence_refusal(
+                conn, plugins_root, name, verified,
+                account_currency=settings.account_currency)
             if evidence_refusal is not None:
                 override_problem = (history_override.problem(verified.artifact_hash, to)
                                     if history_override is not None else "not requested")

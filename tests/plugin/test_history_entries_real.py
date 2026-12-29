@@ -115,7 +115,8 @@ def test_a_healthy_history_passes_and_the_request_carries_the_evidence(
     assert evidence["checked_at"] == now.isoformat()
     assert evidence["dataset"] == {"source": SOURCE, "base_interval": "5m"}
     assert ev.verify_evidence(evidence, eval_source=SOURCE, base_interval="5m",
-                              pairs=["USDJPY"], no_bars_path=ev.no_bars_path(root)).ok
+                              pairs=["USDJPY"], account_currency="JPY",
+                              no_bars_path=ev.no_bars_path(root)).ok
 
 
 @pytest.mark.real_history_guard

@@ -33,6 +33,7 @@ from agentic_fx.backtest.runner import (
     IntentSource, raise_if_abandoned, run_replay,
 )
 from agentic_fx.config import Settings
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.store.backtest_runs import (
     core_commit, save_harness_run, settings_snapshot_hash,
 )
@@ -144,6 +145,19 @@ def _oldest_bar_start(history_conn: sqlite3.Connection, symbol: str,
     return start
 
 
+def _conversion_symbols(symbol: str, account_ccy: str) -> list[str]:
+    return [s for s in history_symbols([symbol], account_ccy) if s != symbol]
+
+
+def evaluation_start(history_conn: sqlite3.Connection, symbol: str,
+                     dataset: HistoryDataset, account_ccy: str) -> datetime:
+    """自動の期間の始まり。要る銘柄 (換算の銘柄を含む) の最も古い足のうち一番遅いもの。
+
+    候補の再生と上乗せの基準の両方がここから数える。"""
+    return max(_oldest_bar_start(history_conn, s, dataset.source, dataset.base_interval)
+               for s in history_symbols([symbol], account_ccy))
+
+
 def _run_scope(settings: Settings, *, scope: str,
               history_conn: sqlite3.Connection, symbol: str, dataset: HistoryDataset,
               intent_source: IntentSource, eval_timeframe: str,
@@ -160,18 +174,28 @@ def _run_scope(settings: Settings, *, scope: str,
     metrics = compute_metrics(result)
     width = dataset.width
     expected = int((period_end - period_start) // width)
-    present = history_conn.execute(
-        "SELECT COUNT(*) FROM ohlcv_history WHERE symbol=? AND source=? "
-        "AND interval=? AND bar_time >= ? AND bar_time < ?",
-        (symbol, dataset.source, dataset.base_interval,
-         period_start.isoformat(), period_end.isoformat())).fetchone()[0]
+
+    def bars_present(name: str) -> int:
+        return history_conn.execute(
+            "SELECT COUNT(*) FROM ohlcv_history WHERE symbol=? AND source=? "
+            "AND interval=? AND bar_time >= ? AND bar_time < ?",
+            (name, dataset.source, dataset.base_interval,
+             period_start.isoformat(), period_end.isoformat())).fetchone()[0]
+
+    present = bars_present(symbol)
+    # 換算の足の欠けも合否にはせず、本数だけを残す
+    conversion = {
+        name: {"raw_grid_bars_expected": expected,
+               "raw_grid_bars_present": bars_present(name)}
+        for name in _conversion_symbols(symbol, settings.account_currency)}
     save_kwargs = dict(
         scope=scope, plugin_ref=plugin_ref, content_hash=content_hash,
         kind=kind, pair=symbol, timeframe=eval_timeframe, source=dataset.source,
         base_interval=dataset.base_interval, params={
             "raw_grid_bars_expected": expected,
             "raw_grid_bars_present": present,
-            "stale_skips": result.stale_skips},
+            "stale_skips": result.stale_skips,
+            **({"conversion_bars": conversion} if conversion else {})},
         period=(period_start, period_end), metrics=metrics,
         settings_hash=settings_snapshot_hash(settings),
         core_commit=core_commit(),
@@ -201,7 +225,7 @@ def run_in_sample(settings: Settings, *, history_conn: sqlite3.Connection,
     dataset.require_configured()
     now_norm = _normalize_now(now, dataset.base_interval)
     boundary = in_sample_until(now_norm, settings.backtest.holdout_months)
-    start = _oldest_bar_start(history_conn, symbol, dataset.source, dataset.base_interval)
+    start = evaluation_start(history_conn, symbol, dataset, settings.account_currency)
     if start >= boundary:
         # F1 (fix round 1, codex Important): 遮断 1 (期間・端点はハーネスが
         # 所有) は例外経路にも適用される — 改善ループが例外本文を観測でき
@@ -239,9 +263,15 @@ def run_holdout_gate(settings: Settings, *, history_conn: sqlite3.Connection,
     dataset.require_configured()
     now_norm = _normalize_now(now, dataset.base_interval)
     boundary = in_sample_until(now_norm, settings.backtest.holdout_months)
+    # 換算の足が境界より後から始まるときは、そこから数える
+    start = max([boundary, *(
+        _oldest_bar_start(history_conn, s, dataset.source, dataset.base_interval)
+        for s in _conversion_symbols(symbol, settings.account_currency))])
+    if start >= now_norm:
+        raise ValueError("holdout period is empty (conversion history starts too late)")
     return _run_scope(
         settings, scope="holdout_gate", history_conn=history_conn,
         symbol=symbol, dataset=dataset, intent_source=intent_source,
         eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
         content_hash=content_hash, kind=kind, now=now_norm,
-        period_start=boundary, period_end=now_norm, record_fn=record_fn)
+        period_start=start, period_end=now_norm, record_fn=record_fn)

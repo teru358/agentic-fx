@@ -16,6 +16,7 @@ from typing import Iterable, Mapping
 
 from agentic_fx.backtest import history_health as hh
 from agentic_fx.backtest.dataset import DatasetError, HistoryDataset
+from agentic_fx.datafeed.price_provider import conversion_missing, history_symbols
 
 CHECK_OK = "ok"
 # 証跡が確定的に現在の方針に合わない (通常依頼は失効、再評価依頼は更新待ち)。
@@ -150,22 +151,35 @@ def payload_pairs(payload: Mapping) -> "list[str] | None":
     return None
 
 
-def verify_payload(payload: Mapping, *, no_bars_path: Path) -> EvidenceCheck:
+def _symbols_problem(pairs: object, pair_list: list, account_currency: str) -> str | None:
+    """評価した銘柄と口座通貨から要る銘柄を導き直し、証跡の集合と完全に一致するかを見る。"""
+    if (not isinstance(pairs, (list, tuple, set, frozenset))
+            or not all(isinstance(p, str) for p in pairs)):
+        return "evidence pairs differ from the evaluated pairs"
+    if any(conversion_missing(p, account_currency) for p in pairs):
+        return "the evaluated pairs cannot be converted to the account currency"
+    if set(history_symbols(pairs, account_currency)) != set(pair_list):
+        return "evidence pairs differ from the evaluated pairs"
+    return None
+
+
+def verify_payload(payload: Mapping, *, no_bars_path: Path,
+                   account_currency: str) -> EvidenceCheck:
     """payload の ``history_guard`` を、その payload の評価対象と現在の方針に照合する。"""
     return verify_evidence(
         payload.get("history_guard"), eval_source=payload.get("eval_source"),
         base_interval=payload.get("base_interval"), pairs=payload_pairs(payload),
-        no_bars_path=no_bars_path)
+        no_bars_path=no_bars_path, account_currency=account_currency)
 
 
 def verify_evidence(evidence: object, *, eval_source: object = None,
                     base_interval: object = None, pairs: object = None,
-                    no_bars_path: Path) -> EvidenceCheck:
+                    no_bars_path: Path, account_currency: str) -> EvidenceCheck:
     """提出時の証跡を現在の方針と照合する。DB は測り直さない。
 
     見るもの: 証跡の存在と形、``verdict=ready``、規則版が既知で、暦版・閾値がその版の
     方針と完全一致すること (版 1 と版 2 を受け付ける)、
-    payload の評価対象 (dataset・pair 集合) との一致、証跡の対象範囲に当たる
+    payload の評価対象 (dataset と、pair から導く換算の銘柄を含む集合) との一致、証跡の対象範囲に当たる
     無足日項目の一致。時計が進んだだけでは落ちない。
 
     一覧が読めない・不正なときは ``unavailable`` (修復で元の証跡が合う可能性が
@@ -203,8 +217,9 @@ def verify_evidence(evidence: object, *, eval_source: object = None,
     if base_interval is not None and base_interval != dataset.base_interval:
         return _invalid("evidence dataset differs from the evaluated interval")
     if pairs is not None:
-        if not isinstance(pairs, (list, tuple, set, frozenset)) or set(pairs) != set(pair_list):
-            return _invalid("evidence pairs differ from the evaluated pairs")
+        problem = _symbols_problem(pairs, pair_list, account_currency)
+        if problem is not None:
+            return _invalid(problem)
     start, end = _parse_dt(evidence["holdout_start"]), _parse_dt(evidence["holdout_end"])
     if start is None or end is None or start >= end:
         return _invalid("evaluation range is malformed")

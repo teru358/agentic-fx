@@ -208,7 +208,7 @@ def _verify(tmp_path, manifest, root=None, *, variant="match"):
     conn = corpus.make_db(tmp_path, manifest, variant=variant)
     try:
         kwargs = {} if root is None else {"report_root": root}
-        return hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml", **kwargs)
+        return hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml", account_currency="JPY", **kwargs)
     finally:
         conn.close()
         (tmp_path / f"v-{variant}.db").unlink()
@@ -366,10 +366,10 @@ def test_the_old_approval_hashes_of_a_non_deployed_row_are_checked(tmp_path, roo
 def test_a_passing_report_whose_evidence_fails_the_current_rules_is_refused(tmp_path, root):
     manifest, e, name = _one(root)
     report = json.loads((root / name).read_text())
-    assert hm.evidence_currently_valid(report, no_bars_path=tmp_path / "none.yaml").ok
+    assert hm.evidence_currently_valid(report, no_bars_path=tmp_path / "none.yaml", account_currency="JPY").ok
     report["axes"]["history"]["evidence"]["calendar_version"] = "older"
     (root / name).write_text(json.dumps(report))
-    assert not hm.evidence_currently_valid(report, no_bars_path=tmp_path / "none.yaml").ok
+    assert not hm.evidence_currently_valid(report, no_bars_path=tmp_path / "none.yaml", account_currency="JPY").ok
     assert any("current history rules" in p for p in _verify(tmp_path, manifest, root))
 
 
@@ -384,7 +384,7 @@ def test_a_tampered_evidence_in_a_passing_report_is_refused(tmp_path, root, muta
     report = json.loads((root / name).read_text())
     mutate(report["axes"]["history"]["evidence"])
     (root / name).write_text(json.dumps(report))
-    check = hm.evidence_currently_valid(report, no_bars_path=tmp_path / "none.yaml")
+    check = hm.evidence_currently_valid(report, no_bars_path=tmp_path / "none.yaml", account_currency="JPY")
     assert not check.ok
     if detail is not None:
         assert detail in check.detail, check.detail

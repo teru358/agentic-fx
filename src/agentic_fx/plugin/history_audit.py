@@ -724,7 +724,8 @@ def _judge_success(trial: _Trial, scopes: dict, pairs: list[str], history: dict,
         return UNEVALUABLE, hh.HISTORY_UNAVAILABLE
     check = history_evidence.verify_evidence(
         outcome.history_guard, eval_source=dataset.source, base_interval=dataset.base_interval,
-        pairs=pairs, no_bars_path=history_evidence.no_bars_path(Path(plugins_root).parent))
+        pairs=pairs, no_bars_path=history_evidence.no_bars_path(Path(plugins_root).parent),
+        account_currency=settings.account_currency)
     history["evidence_check"] = check.status
     if not check.ok:
         history["result"] = ("unverifiable" if check.status == history_evidence.CHECK_UNAVAILABLE

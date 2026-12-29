@@ -147,7 +147,7 @@ def test_the_database_agrees_with_an_evaluated_manifest(tmp_path):
     manifest = _manifest()
     _evaluate_all(manifest)
     conn = _db(tmp_path, manifest)
-    assert hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml") == []
+    assert hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml", account_currency="JPY") == []
     conn.close()
 
 
@@ -162,7 +162,7 @@ def test_a_new_approval_without_valid_evidence_or_of_another_version_is_flagged(
     payload["name"] = "someone_else"
     conn.execute("UPDATE approval_requests SET payload_json=? WHERE id=201", (json.dumps(payload),))
     conn.commit()
-    problems = hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml")
+    problems = hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml", account_currency="JPY")
     assert any("no valid history evidence" in p for p in problems)
     assert any("not this version's re-evaluation" in p for p in problems)
     conn.close()
@@ -174,6 +174,6 @@ def test_a_recorded_decision_must_match_the_database(tmp_path):
     for old in (32, 92):
         _entry(manifest, old).update(human_decision="approved", decided_at=NOW.isoformat())
     conn = _db(tmp_path, manifest)
-    problems = hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml")
+    problems = hm.verify_against_db(manifest, conn, no_bars_path=tmp_path / "none.yaml", account_currency="JPY")
     assert any("recorded decision differs" in p for p in problems)
     conn.close()

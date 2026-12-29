@@ -128,6 +128,19 @@ def conversion_route(ccy: str, account_ccy: str) -> tuple[tuple[str, bool], ...]
     return tuple(legs)
 
 
+def conversion_missing(pair: str, account_ccy: str) -> bool:
+    """仕様のある銘柄で、損益 (決済通貨) か建玉の大きさ (基軸通貨) を口座通貨にする経路が無い。"""
+    spec = _SPECS.get(pair)
+    if spec is None:
+        return False
+    try:
+        for ccy in (spec.quote_currency, spec.base_currency):
+            conversion_route(ccy, account_ccy)
+    except DataUnhealthy:
+        return True
+    return False
+
+
 def history_symbols(pairs, account_ccy: str) -> list[str]:
     """評価する銘柄に、その換算に要る銘柄を足した順序付きの集合。
 

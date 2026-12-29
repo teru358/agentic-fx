@@ -383,3 +383,29 @@ def test_a_weekly_window_keeps_its_first_partial_bar_in_the_baseline():
     assert result['reason'] is None
     assert result['by_direction']['long']['mean_r'] > 0
     assert result['value'] == pytest.approx(0)
+
+
+def test_a_pair_start_later_than_its_first_bar_limits_that_pairs_baseline(monkeypatch):
+    """換算の足がそろう前の時刻は、候補が再生しないので基準にも入れない。"""
+    from agentic_fx.backtest.dataset import HistoryDataset
+    import agentic_fx.backtest.excess as excess
+    from tests.backtest.factories import SETTINGS
+    start = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    conn = _loaded([100.] * (4*24*12), start)
+    ps = [Proposal('USDJPY', start+timedelta(hours=i+1), 'long', 'market', 98, 102, 100)
+          for i in range(30)]
+    seen, real = [], excess._ArrayFeed.score
+
+    def score(self, proposals, **kw):
+        seen.extend(p.decided_at for p in proposals)
+        return real(self, proposals, **kw)
+
+    monkeypatch.setattr(excess._ArrayFeed, 'score', score)
+    kwargs = dict(history_conn=conn, settings=SETTINGS, dataset=HistoryDataset('mt5', '5m'),
+                  pairs=['USDJPY'], eval_timeframe='1h', start=start,
+                  end=start+timedelta(days=4), content_hash='x')
+    excess.measure_excess(ps, **kwargs)
+    assert min(seen) == start + timedelta(hours=1)
+    seen.clear()
+    excess.measure_excess(ps, **kwargs, pair_starts={'USDJPY': start + timedelta(hours=10)})
+    assert min(seen) == start + timedelta(hours=11)

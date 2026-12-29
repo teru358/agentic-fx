@@ -72,7 +72,8 @@ def test_a_healthy_history_creates_the_request_with_the_evidence(world, now):
     assert evidence["checked_at"] == now.isoformat()
     assert evidence["dataset"] == {"source": SOURCE, "base_interval": "5m"}
     assert ev.verify_evidence(evidence, eval_source=SOURCE, base_interval="5m",
-                              pairs=["USDJPY"], no_bars_path=ev.no_bars_path(world.root.parent)).ok
+                              pairs=["USDJPY"], account_currency="JPY",
+                              no_bars_path=ev.no_bars_path(world.root.parent)).ok
 
 
 @pytest.mark.real_history_guard
@@ -125,7 +126,7 @@ def test_confirming_a_reevaluation_always_checks_the_evidence(world):
     approval_id = approvals_store.create(world.conn, "plugin", payload, TUESDAY)
     outcome = switch._confirm_reevaluation(
         world.conn, approval_id, payload, decided_by="human", now=TUESDAY, activity=None,
-        epoch_changed=None, plugins_root=world.root)
+        epoch_changed=None, plugins_root=world.root, account_currency="JPY")
     assert outcome.outcome == history_reasons.OUTCOME and outcome.status == "pending"
     assert world.conn.execute("SELECT status FROM approval_requests WHERE id=?",
                               (approval_id,)).fetchone()[0] == "pending"

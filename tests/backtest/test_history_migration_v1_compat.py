@@ -120,7 +120,7 @@ def test_v1_verify_against_db_keeps_its_previous_verdict(tmp_path, key):
     conn = corpus.make_db(tmp_path, manifest, variant=variant)
     try:
         assert hm.verify_against_db(
-            manifest, conn, no_bars_path=tmp_path / "none.yaml") == EXPECTED_VERIFY[key]
+            manifest, conn, no_bars_path=tmp_path / "none.yaml", account_currency="JPY") == EXPECTED_VERIFY[key]
     finally:
         conn.close()
 
