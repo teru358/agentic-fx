@@ -102,7 +102,7 @@ _KNOWN_KINDS = frozenset(_KIND_FUNCS)
 # config.yaml で許容するトップレベルキー。未知キーは fail closed で reject。
 _KNOWN_CONFIG_KEYS = frozenset(
     {"kind", "params", "timeframe", "pairs", "exit_mode", "max_bars",
-     "indicators", "outputs"})
+     "indicators", "outputs", "directions"})
 
 # 上限 (設計書 §2.2、codex r5 C1)。handshake 総量上限は resolve.py が持つ。
 MAX_INDICATOR_DEPS = 8
@@ -141,6 +141,7 @@ class PluginMeta:
     # indicator 以外の outputs は必ず None (kind 限定は _validate_config)。
     indicators: tuple["IndicatorRef", ...] = ()
     outputs: tuple[str, ...] | None = None
+    directions: tuple[str, ...] | None = None
 
 
 _PLUGIN_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -246,6 +247,17 @@ def _validate_config(raw: dict, name: str) -> dict | None:
     if kind not in _KNOWN_KINDS:
         _reject(name, f"invalid kind: {kind!r} (allowed: {sorted(_KNOWN_KINDS)})")
         return None
+
+    directions = None
+    if "directions" in raw:
+        value = raw["directions"]
+        if (not isinstance(value, list) or not value or len(value) > 2
+                or any(not isinstance(v, str) or v not in ("long", "short")
+                       for v in value)
+                or len(set(value)) != len(value)):
+            _reject(name, "invalid directions")
+            return None
+        directions = tuple(value)
 
     params = raw.get("params", {})
     if not isinstance(params, dict):
@@ -399,6 +411,7 @@ def _validate_config(raw: dict, name: str) -> dict | None:
         "max_bars": max_bars,
         "indicators": indicators,
         "outputs": outputs,
+        "directions": directions,
     }
 
 
@@ -630,6 +643,7 @@ def _discover_one(entry: Path, name: str) -> PluginMeta | None:
         artifact_hash=artifact_hash_bytes(plugin_bytes, config_bytes, test_bytes),
         indicators=fields["indicators"],
         outputs=fields["outputs"],
+        directions=fields["directions"],
     )
 
 
