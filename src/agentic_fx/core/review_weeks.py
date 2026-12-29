@@ -20,6 +20,10 @@ ABORT_AFTER = timedelta(days=14)
 MAX_WEEKS = 1040
 
 
+class FinalizePending(Exception):
+    """週の確定を次の実行に回す。失敗でも試行でもない。"""
+
+
 def parse_label(text: object) -> date | None:
     """`YYYY-MM-DD` の実在日だけを読む。"""
     if type(text) is not str or len(text) != 10:

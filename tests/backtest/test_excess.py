@@ -266,3 +266,26 @@ def test_deadline_straddling_bar_is_ignored():
     feed = SimpleNamespace(_ordered=bars, latest_completed=lambda at: bars[0])
     p = Proposal('USDJPY', t, 'long', 'market', 90, 110, 100)
     assert _score_one(p, feed, width, 'test', None, None).r == pytest.approx(.1)
+
+
+def test_baseline_start_limits_the_baseline_but_not_the_candidates(monkeypatch):
+    import agentic_fx.backtest.excess as excess
+    from agentic_fx.backtest.dataset import HistoryDataset
+    from tests.backtest.factories import SETTINGS
+    start = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    since = start + timedelta(days=7)          # 候補より後の週から基準を数える
+    bars = [bar(start + timedelta(hours=i)) for i in range(24 * 12)]
+    monkeypatch.setattr(excess, 'BarFeed', lambda *a, **k: SimpleNamespace(_ordered=bars))
+    monkeypatch.setattr(excess, '_score_one', lambda *a: excess._Result(1., 'scored'))
+    seen = []
+
+    def score(self, proposals):
+        seen.extend(p.decided_at for p in proposals)
+        return [excess._Result(0., 'scored') for _ in proposals]
+    monkeypatch.setattr(excess._ArrayFeed, 'score', score)
+    p = Proposal('USDJPY', start + timedelta(hours=1), 'long', 'market', 88, 92, 90)
+    result = excess.measure_excess([p]*30, history_conn=None, settings=SETTINGS,
+        dataset=HistoryDataset('mt5', '5m'), pairs=['USDJPY'], eval_timeframe='1h',
+        start=start, baseline_start=since, end=start + timedelta(days=12), content_hash='x')
+    assert result['scored'] == 30 and result['value'] == pytest.approx(1.0)
+    assert min(seen) == since + timedelta(hours=1)

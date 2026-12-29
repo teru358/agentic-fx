@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import logging
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
@@ -15,10 +16,13 @@ from agentic_fx import weekly_review_labels as labels
 from agentic_fx import weekly_review_report as report
 from agentic_fx import weekly_review_stops
 from agentic_fx.backtest import excess
-from agentic_fx.core import market_hours
+from agentic_fx.core import market_hours, review_weeks
+from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
 from agentic_fx.ops import supervise_view
 from agentic_fx.plugin import read_model_inputs
+from agentic_fx.store import alert_state
 from agentic_fx.store import weekly_review as store
+from agentic_fx.store.db import connect
 from tests.backtest.factories import SETTINGS
 from tests.plugin.read_model_world import World
 from tests.store.forward_world import Maker, open_db
@@ -72,7 +76,7 @@ class Env:
         self.world = World(tmp_path, self.conn)
         self.make = Maker(self.conn)
 
-    def deploy(self, *, drop=(), payload=None, name="strat"):
+    def deploy(self, *, drop=(), payload=None, name="strat", at=None):
         meta = self.world.deploy(name, "strategy")
         extra = {"eval_source": "dukascopy", "base_interval": "15m", "eval_timeframe": "1h",
                  "metrics": {"USDJPY": {"trades": 40, "pf": 1.2, "avg_r": 0.1}},
@@ -81,24 +85,26 @@ class Env:
             extra.pop(key)
         approval = self.world.request(meta, status="approved", kind="strategy", extra=extra)
         self.world.journal(name, approval, new_target=f".versions/{name}/{meta.artifact_hash}",
-                           at=END - 10 * WEEK)
+                           at=at or END - 10 * WEEK)
         self.meta = meta
+        self.approval_id = approval
         return meta
 
-    def signals(self, bars, *, pnl=50.0, payload=None, timeframe="1h", pair="USDJPY"):
+    def signals(self, bars, *, pnl=50.0, payload=None, timeframe="1h", pair="USDJPY",
+                after=timedelta(minutes=5)):
         body = json.dumps({"action": "open", "direction": "long", "entry_type": "market",
                            "limit_price": None, "stop_loss": 149.0, "take_profit": 151.0,
                            **(payload or {})})
         for bar in bars:
-            self.make.decide(at=bar + HOUR + timedelta(minutes=5), pnl=pnl, payload=body,
+            self.make.decide(at=bar + HOUR + after, pnl=pnl, payload=body,
                              content_hash=self.meta.content_hash, bar_ts=bar.isoformat(),
                              timeframe=timeframe, pair=pair)
 
     def read(self, conn):
         return read_model_inputs.collect_inputs(self.world.plugins, conn, raise_retryable=True)
 
-    def finalize(self, settings=WEEK_SETTINGS, **kw):
-        return wk.finalize_week(self.conn, self.conn, LABEL, END, now=NOW,
+    def finalize(self, settings=WEEK_SETTINGS, at=NOW, **kw):
+        return wk.finalize_week(self.conn, self.conn, LABEL, END, now=at,
                                 read_inputs=self.read, settings=settings, **kw)
 
     def row(self):
@@ -227,6 +233,7 @@ def test_the_proposals_are_built_from_the_scored_signals(env, monkeypatch):
             first.signal_close) == ("USDJPY", "long", "market", 149.0, 151.0, 150.0)
     assert seen["pairs"] == ["USDJPY"] and seen["eval_timeframe"] == "1h"
     assert seen["end"] == END and seen["start"] == END - 10 * WEEK
+    assert seen["baseline_start"] == END - 10 * WEEK
     assert seen["content_hash"] == env.meta.content_hash
     assert env.row()["n"] == 32
 
@@ -507,3 +514,226 @@ def test_a_week_of_the_second_rule_is_still_read_as_before(env, monkeypatch):
     view = env.view()
     assert (view["label"], view["rule_note"], view["excess_text"]) == (
         "passed", "前の規則の判定", "上乗せ: 未計測")
+
+
+# ---------------------------------------------------------------- 履歴の到達と同期待ち
+
+FRIDAY_CUT = datetime(2027, 1, 29, 14, tzinfo=UTC)
+NEXT_MONDAY = datetime(2027, 2, 1, 0, tzinfo=UTC)
+
+
+def add_bars(conn, start, stop):
+    rows, at = [], start
+    while at < stop:
+        if market_hours.is_market_open(at):
+            rows.append(("USDJPY", "15m", at.isoformat(), 150.0, 150.0, 150.0, 150.0, 1.0,
+                         "dukascopy", 0.0))
+        at += BASE
+    conn.executemany(
+        "INSERT INTO ohlcv_history (symbol, interval, bar_time, open, high, low, close, "
+        "volume, source, spread) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+    conn.commit()
+
+
+def lagging(env, *, until=FRIDAY_CUT, pnl=50.0):
+    env.deploy()
+    bars = signal_bars()
+    env.signals(bars, pnl=pnl)
+    history(env.conn, spikes_after(bars), until=until)
+    return bars
+
+
+def test_a_bar_of_the_next_week_does_not_fill_the_gap_before_the_end(env):
+    lagging(env)
+    add_bars(env.conn, NEXT_MONDAY, NEXT_MONDAY + BASE)
+    env.finalize()
+    assert env.row()["excess_reason"] == "history_incomplete"
+
+
+def test_a_history_behind_the_last_signal_is_incomplete_rather_than_unmatched(env):
+    lagging(env, until=signal_bars()[-1])
+    env.finalize()
+    assert env.row()["excess_reason"] == "history_incomplete"
+
+
+def test_the_week_waits_for_the_history_and_is_finalized_when_it_arrives(env, caplog):
+    lagging(env)
+    wait = wk.HistoryWait()
+    with caplog.at_level(logging.INFO):
+        for minutes in (0, 15, 30):
+            with pytest.raises(review_weeks.FinalizePending):
+                env.finalize(history_wait=wait, at=NOW + timedelta(minutes=minutes))
+        assert store.get_week(env.conn, LABEL.isoformat()) is None
+        add_bars(env.conn, FRIDAY_CUT, END)
+        assert env.finalize(history_wait=wait, at=NOW + HOUR) == store.COMMITTED
+    assert env.row()["excess_reason"] is None and env.row()["excess_value"] > 0.5
+    waits = [r for r in caplog.records if "history" in r.getMessage()]
+    assert [r.levelno for r in waits] == [logging.INFO, logging.INFO]
+
+
+def test_the_wait_ends_six_hours_after_the_shortage_was_first_seen(env):
+    lagging(env)
+    wait = wk.HistoryWait()
+    first = NOW + 3 * HOUR          # 窓の終わりからではなく、最初に見た時刻から数える
+    for at in (first, first + 6 * HOUR - timedelta(seconds=1)):
+        with pytest.raises(review_weeks.FinalizePending):
+            env.finalize(history_wait=wait, at=at)
+    assert env.finalize(history_wait=wait, at=first + 6 * HOUR) == store.COMMITTED
+    assert env.row()["excess_reason"] == "history_incomplete"
+
+
+def test_the_wait_does_not_push_a_week_into_the_abort(env):
+    lagging(env)
+    edge = END + review_weeks.ABORT_AFTER - HOUR
+    assert env.finalize(history_wait=wk.HistoryWait(), at=edge) == store.COMMITTED
+    week = store.get_week(env.conn, LABEL.isoformat())
+    assert week["status"] == "completed"
+    assert env.row()["excess_reason"] == "history_incomplete"
+
+
+def test_other_reasons_are_finalized_without_waiting(env):
+    standard(env, payload={"eval_source": "mt5"})
+    assert env.finalize(history_wait=wk.HistoryWait()) == store.COMMITTED
+
+
+def test_a_direct_evaluation_does_not_wait(env):
+    lagging(env)
+    evaluation = wk.evaluate_week(env.conn, LABEL, END, evaluated_at=NOW,
+                                  inputs=env.read(env.conn), settings=WEEK_SETTINGS)
+    assert [row.excess_reason for row in evaluation.strategies] == ["history_incomplete"]
+
+
+def test_the_tick_holds_the_week_without_spending_attempts_or_warning(env, tmp_path, caplog):
+    lagging(env)
+    wait = wk.HistoryWait()
+    clock = [NOW]
+    proposed = []
+
+    def open_conn():
+        return connect(tmp_path / "data" / "agentic.db")
+
+    tick = WeeklyReviewTick(
+        open_conn=open_conn, clock=lambda: clock[0], propose=proposed.append,
+        finalize=lambda conn, label, close, now: wk.finalize_week(
+            conn, conn, label, close, now=now, read_inputs=env.read, settings=WEEK_SETTINGS,
+            history_wait=wait))
+    key = alert_state.weekly_review_attempt_key(LABEL.isoformat(), NOW.date().isoformat())
+    with caplog.at_level(logging.WARNING):
+        for _ in range(5):
+            tick.run_once(clock[0])
+            clock[0] += timedelta(minutes=15)
+    assert store.get_week(env.conn, LABEL.isoformat()) is None
+    assert json.loads(alert_state.get(env.conn, key))["count"] == 0
+    assert len(proposed) == 5 and caplog.records == []
+    add_bars(env.conn, FRIDAY_CUT, END)
+    tick.run_once(clock[0])
+    assert env.row()["excess_reason"] is None
+
+
+def test_a_waiting_week_holds_back_the_newer_weeks(env, tmp_path):
+    older = date(2027, 1, 22)
+    alert_state.set(env.conn, alert_state.WEEKLY_REVIEW_START_KEY,
+                    json.dumps({"week": older.isoformat()}), now=NOW)
+    called = []
+
+    def finalize(conn, label, close, now):
+        called.append(label)
+        raise review_weeks.FinalizePending(label.isoformat())
+
+    WeeklyReviewTick(open_conn=lambda: connect(tmp_path / "data" / "agentic.db"),
+                     finalize=finalize, clock=lambda: NOW).run_once(NOW)
+    assert called == [older]
+
+
+# ---------------------------------------------------------------- 世代の承認
+
+OTHER = {"eval_source": "mt5", "metrics": {"USDJPY": {"trades": 7, "pf": 9.0, "avg_r": 9.0}}}
+
+
+def later_approval(env, *, status, decided):
+    """同じ版に対する、別の条件を持つ承認の記録。"""
+    approval = env.world.request(env.meta, status=status, kind="strategy", extra={
+        "base_interval": "15m", "eval_timeframe": "1h", **OTHER})
+    env.conn.execute("UPDATE approval_requests SET decided_at=?, created_at=? WHERE id=?",
+                     (None if decided is None else decided.isoformat(),
+                      (decided or NOW).isoformat(), approval))
+    env.conn.commit()
+    return approval
+
+
+def rolled_back(env, *, approval_id=None, at=END - 9 * WEEK):
+    op = env.world.deploy_op("strat", op_kind="rollback_symlink",
+                             target=env.meta.artifact_hash, at=at)
+    env.conn.execute("UPDATE plugin_deploy_ops SET target_content_hash=?, approval_id=? "
+                     "WHERE op_id=?", (env.meta.content_hash, approval_id, op))
+    env.conn.commit()
+
+
+def generation_metrics_kept(env):
+    assert env.row()["excess_reason"] is None
+    assert env.row()["approval"]["pairs"]["USDJPY"]["trades"] == 40
+    assert "件数=7" not in env.report()
+
+
+@pytest.mark.parametrize("status,decided", [("pending", None),
+                                            ("rejected", END - 10 * WEEK),
+                                            ("approved", END - 8 * WEEK),
+                                            ("approved", END + 2 * HOUR)])
+def test_a_rollback_uses_only_an_approval_decided_before_it(env, status, decided):
+    standard(env)
+    rolled_back(env)
+    later_approval(env, status=status, decided=decided)
+    env.finalize()
+    generation_metrics_kept(env)
+
+
+def test_the_approval_number_of_a_rollback_belongs_to_the_version_it_left(env):
+    # 操作が持つ承認の番号は、戻す前に配備されていた版のもの
+    standard(env)
+    left = env.world.raw_request({
+        "name": "strat", "kind": "strategy", "content_hash": "f" * 64,
+        "artifact_hash": "f" * 64, "base_interval": "15m", "eval_timeframe": "1h", **OTHER},
+        status="approved")
+    rolled_back(env, approval_id=left)
+    env.finalize()
+    generation_metrics_kept(env)
+
+
+def test_a_rollback_without_an_earlier_approval_has_no_conditions(env):
+    standard(env)
+    rolled_back(env)
+    env.conn.execute("UPDATE approval_requests SET decided_at=?", (NOW.isoformat(),))
+    env.conn.commit()
+    env.finalize()
+    assert env.row()["excess_reason"] == "approval_unreadable"
+    assert env.row()["approval"] is None
+
+
+def test_a_switch_reads_its_own_approval_not_a_later_one(env):
+    standard(env)
+    later_approval(env, status="pending", decided=None)
+    env.finalize()
+    generation_metrics_kept(env)
+
+
+# ---------------------------------------------------------------- 基準の窓
+
+def test_reading_an_earlier_signal_bar_does_not_widen_the_baseline(env, monkeypatch):
+    bars = signal_bars()
+    started = bars[0] + HOUR + timedelta(minutes=45)
+    env.deploy(at=started)
+    env.signals(bars[:1], after=timedelta(minutes=50))
+    env.signals(bars[1:])
+    history(env.conn, spikes_after(bars))
+    baseline = []
+    original = excess._ArrayFeed.score
+
+    def score(self, proposals):
+        baseline.extend(p.decided_at for p in proposals)
+        return original(self, proposals)
+    monkeypatch.setattr(excess._ArrayFeed, "score", score)
+    env.finalize()
+    row = env.row()
+    assert row["excess_reason"] is None and row["excess_count"] == 32
+    # 窓の中に全体が収まる最初の戦略の足の終わり
+    assert min(baseline) == bars[0] + 3 * HOUR

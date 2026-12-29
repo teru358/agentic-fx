@@ -9,7 +9,7 @@ import logging
 import math
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.backtest import excess
@@ -23,6 +23,8 @@ _log = logging.getLogger(__name__)
 
 # 合格に要る上乗せ (これを超えること)
 FLOOR = 0.05
+# 同期を待てば解けることがある理由
+HISTORY_INCOMPLETE = "history_incomplete"
 
 REASONS = {
     "history_unconfigured": "評価用の履歴が設定されていない",
@@ -96,8 +98,8 @@ def _history_time(at: datetime) -> str:
     return at.astimezone(timezone.utc).isoformat()
 
 
-def _proposals(conn: sqlite3.Connection, signals: list[dict], *, condition: dict,
-               dataset, pairs: list[str]) -> list:
+def _parsed(signals: list[dict], *, condition: dict, pairs: list[str]) -> list[dict]:
+    """signal の記録を読み、承認の条件と今の設定に合うことを確かめる。"""
     out = []
     for signal in signals:
         try:
@@ -116,21 +118,40 @@ def _proposals(conn: sqlite3.Connection, signals: list[dict], *, condition: dict
         pair = signal["pair"]
         if pair not in condition["pairs"] or pair not in pairs or pair not in _SPECS:
             raise _Unavailable("pair_changed")
-        closed = opened + parse_timeframe(eval_timeframe)
-        # 判断足の終値は、再生の集約と同じく足の中の最後の base 足
-        last = conn.execute(
-            "SELECT close FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? "
-            "AND bar_time>=? AND bar_time<? ORDER BY bar_time DESC LIMIT 1",
-            (pair, dataset.base_interval, dataset.source,
-             _history_time(opened), _history_time(closed))).fetchone()
-        if last is None:
-            raise _Unavailable("signal_bar_missing")
-        out.append(excess.Proposal(
-            pair=pair, decided_at=closed, direction=direction, entry_type=entry_type,
-            stop_loss=_price(stop_loss),
-            take_profit=None if take_profit is None else _price(take_profit),
-            signal_close=float(last[0])))
+        out.append({"pair": pair, "direction": direction, "entry_type": entry_type,
+                    "stop_loss": _price(stop_loss),
+                    "take_profit": None if take_profit is None else _price(take_profit),
+                    "opened": opened})
     return out
+
+
+def _require_history(conn: sqlite3.Connection, pairs: list[str], *, dataset,
+                     end: datetime) -> None:
+    """窓の終わりまでの足が揃っていること。終わり以後の足は、手前の欠けを埋めない。"""
+    # 期限の決済は rollover の手前の足の始値を使うので、そこまで足があれば届いている
+    reach = end - max(dataset.width, market_hours.DAY_CLOSE_BUFFER)
+    for pair in pairs:
+        latest = conn.execute(
+            "SELECT MAX(bar_time) FROM ohlcv_history WHERE symbol=? AND interval=? "
+            "AND source=? AND bar_time<?",
+            (pair, dataset.base_interval, dataset.source, _history_time(end))).fetchone()[0]
+        if latest is None or datetime.fromisoformat(latest) < reach:
+            raise _Unavailable(HISTORY_INCOMPLETE)
+
+
+def _proposal(conn: sqlite3.Connection, signal: dict, *, dataset,
+              width: timedelta) -> excess.Proposal:
+    opened = signal.pop("opened")
+    closed = opened + width
+    # 判断足の終値は、再生の集約と同じく足の中の最後の base 足
+    last = conn.execute(
+        "SELECT close FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? "
+        "AND bar_time>=? AND bar_time<? ORDER BY bar_time DESC LIMIT 1",
+        (signal["pair"], dataset.base_interval, dataset.source,
+         _history_time(opened), _history_time(closed))).fetchone()
+    if last is None:
+        raise _Unavailable("signal_bar_missing")
+    return excess.Proposal(decided_at=closed, signal_close=float(last[0]), **signal)
 
 
 def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict | None,
@@ -147,27 +168,22 @@ def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict |
     if condition["base_interval"] != dataset.base_interval:
         raise _Unavailable("base_interval_changed")
     eval_timeframe = condition["eval_timeframe"]
-    proposals = _proposals(conn, signals, condition=condition, dataset=dataset,
-                           pairs=list(settings.pairs))
+    parsed = _parsed(signals, condition=condition, pairs=list(settings.pairs))
     try:
-        parse_timeframe(eval_timeframe)
+        width = parse_timeframe(eval_timeframe)
         ceil_to_bucket(start, eval_timeframe)
     except ValueError:
         raise _Unavailable("timeframe_unsupported") from None
-    pairs = sorted({p.pair for p in proposals})
-    # 期限の決済は rollover の手前の足の始値を使うので、そこまで足があれば届いている
-    reach = end - max(dataset.width, market_hours.DAY_CLOSE_BUFFER)
-    for pair in pairs:
-        latest = conn.execute(
-            "SELECT MAX(bar_time) FROM ohlcv_history WHERE symbol=? AND interval=? "
-            "AND source=?", (pair, dataset.base_interval, dataset.source)).fetchone()[0]
-        if latest is None or datetime.fromisoformat(latest) < reach:
-            raise _Unavailable("history_incomplete")
+    pairs = sorted({signal["pair"] for signal in parsed})
+    # 同期の遅れを「signal の足が無い」と読まないよう、足を引く前に到達を見る
+    _require_history(conn, pairs, dataset=dataset, end=end)
     # signal の足が窓の始まりより前に始まっていても、同じ足を読めるようにする
-    begin = min([start, *(datetime.fromisoformat(s["bar_ts"]) for s in signals)])
+    begin = min([start, *(signal["opened"] for signal in parsed)])
+    proposals = [_proposal(conn, signal, dataset=dataset, width=width) for signal in parsed]
     result = excess.measure_excess(
         proposals, history_conn=conn, settings=settings, dataset=dataset, pairs=pairs,
-        eval_timeframe=eval_timeframe, start=begin, end=end, content_hash=content_hash)
+        eval_timeframe=eval_timeframe, start=begin, baseline_start=start, end=end,
+        content_hash=content_hash)
     count = int(result["scored"])
     if result["value"] is None:
         reason = result["reason"]

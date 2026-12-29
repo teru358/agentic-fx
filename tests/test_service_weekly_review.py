@@ -1,7 +1,7 @@
 """週次の確定の配線: build_app が scheduler へ登録し、実際の DB・plugins・report 保存先で 1 週を確定する。"""
 from __future__ import annotations
 from pathlib import Path
-from agentic_fx import weekly_review_stops
+from agentic_fx import weekly_review, weekly_review_stops
 from agentic_fx.config import load_settings as _build_app_settings
 
 import stat
@@ -109,5 +109,19 @@ def test_a_scheduler_tick_also_compares_the_week_for_stop_proposals(tmp_path, mo
         assert kw["clock"]() == NOW
         assert kw["write_scope"] == app.writer_admission.deferred_write
         assert kw["read_inputs"](app.conn_core).live is not None
+    finally:
+        app.close()
+
+
+def test_the_weekly_finalize_keeps_one_history_wait(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(weekly_review, "finalize_week",
+                        lambda *args, **kw: seen.append(kw["history_wait"]))
+    app = _app(tmp_path)
+    try:
+        finalize = app.weekly_review_tick._finalize
+        for _ in range(2):
+            finalize(app.conn_core, None, NOW, NOW)
+        assert isinstance(seen[0], weekly_review.HistoryWait) and seen[0] is seen[1]
     finally:
         app.close()
