@@ -58,6 +58,15 @@ class NoHistoryError(ValueError):
     """Requested symbol/source has no local 1m history."""
 
 
+class ConversionHistoryMissingError(NoHistoryError):
+    """口座通貨への換算に要る銘柄の足が無い。"""
+
+    def __init__(self, symbol: str, dataset: HistoryDataset) -> None:
+        super().__init__(f"no {dataset.base_interval} history for conversion symbol="
+                         f"{symbol!r} source={dataset.source!r}")
+        self.symbol = symbol
+
+
 def has_history(conn, dataset: HistoryDataset, symbol: str) -> bool:
     return conn.execute(
         "SELECT 1 FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? LIMIT 1",
@@ -69,9 +78,7 @@ def require_conversion_history(conn, dataset: HistoryDataset,
     """換算に要る銘柄の足が 1 本も無ければ、銘柄を名指しして断る。"""
     for symbol in symbols:
         if not has_history(conn, dataset, symbol):
-            raise NoHistoryError(
-                f"no {dataset.base_interval} history for conversion symbol="
-                f"{symbol!r} source={dataset.source!r}")
+            raise ConversionHistoryMissingError(symbol, dataset)
 
 
 def literal_reference_coordinates(resolved) -> list[tuple[str, str]]:

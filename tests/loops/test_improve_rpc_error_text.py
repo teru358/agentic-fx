@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx.backtest.dataset import ConversionHistoryMissingError, HistoryDataset
 from agentic_fx.backtest.holdout import NoHistoryError
 from agentic_fx.backtest.runner import UnsupportedPairError
 from agentic_fx.core.mission_protocol import write_frame
@@ -186,6 +187,18 @@ def test_run_backtest_public_failures_are_composed_without_the_exception(
     if error_type in expected:
         assert frame["result"]["error"] == expected[error_type]
         assert "USDJPY" in frame["result"]["message"]
+
+
+def test_missing_conversion_history_names_the_conversion_symbol(
+        loop_min, tmp_path, monkeypatch):
+    frame, _ = _improve_run(
+        loop_min, tmp_path, monkeypatch,
+        lambda mp: mp.setattr(_STAGES["replay"], _raiser(
+            ConversionHistoryMissingError("CONVSYM", HistoryDataset("mt5", "5m")))),
+        "run_backtest", {"name": "myst", "pair": "USDJPY"}, "unused-token")
+    result = frame["result"]
+    assert result["error"] == "no_history_for_symbol"
+    assert "CONVSYM" in result["message"] and result["retryable"] is False
 
 
 def test_a_pair_the_replay_cannot_convert_returns_the_budget_and_is_not_retried(

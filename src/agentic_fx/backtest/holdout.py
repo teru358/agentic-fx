@@ -27,7 +27,10 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Callable
 
-from agentic_fx.backtest.dataset import HistoryDataset, NoHistoryError
+from agentic_fx.backtest.dataset import (
+    ConversionHistoryMissingError, HistoryDataset, NoHistoryError,
+    require_conversion_history,
+)
 from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
 from agentic_fx.backtest.runner import (
     IntentSource, raise_if_abandoned, run_replay,
@@ -154,8 +157,11 @@ def evaluation_start(history_conn: sqlite3.Connection, symbol: str,
     """自動の期間の始まり。要る銘柄 (換算の銘柄を含む) の最も古い足のうち一番遅いもの。
 
     候補の再生と上乗せの基準の両方がここから数える。"""
-    return max(_oldest_bar_start(history_conn, s, dataset.source, dataset.base_interval)
-               for s in history_symbols([symbol], account_ccy))
+    own = _oldest_bar_start(history_conn, symbol, dataset.source, dataset.base_interval)
+    conversion = _conversion_symbols(symbol, account_ccy)
+    require_conversion_history(history_conn, dataset, conversion)
+    return max([own, *(_oldest_bar_start(history_conn, s, dataset.source,
+                                         dataset.base_interval) for s in conversion)])
 
 
 def _run_scope(settings: Settings, *, scope: str,

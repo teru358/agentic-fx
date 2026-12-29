@@ -1913,6 +1913,20 @@ class ImproveLoop:
                         **explanation}
             except ValueError as exc:
                 # 文面は例外文を使わず組み立てる (例外文には内部の値が載り得る)
+                if isinstance(exc, holdout.ConversionHistoryMissingError):
+                    return {
+                        "error": "no_history_for_symbol",
+                        **harness_fault(
+                            retryable=False,
+                            next_action="別の取引 pair を使うか、backtest なしで"
+                                        "作業を続けてください"),
+                        "message": (f"{args['pair']} cannot be replayed: no "
+                                    f"{dataset.base_interval} history for "
+                                    f"{exc.symbol}, which converts it to the account "
+                                    "currency"),
+                        "hint": ("This is a data setup matter for the operator; "
+                                 "do not report it as a discovery."),
+                    }
                 if isinstance(exc, holdout.NoHistoryError):
                     # settings.pairs (設定 pair) を「available」と言っては
                     # いけない — pair_rules に居てもデータが無い pair が
