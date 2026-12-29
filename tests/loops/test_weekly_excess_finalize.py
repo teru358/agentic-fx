@@ -446,9 +446,9 @@ def test_the_history_is_measured_outside_the_write_scope(env, monkeypatch):
 
 
 @pytest.mark.parametrize("last_start,reason", [
-    (datetime(2027, 1, 29, 21, 45, tzinfo=UTC), None),
-    (datetime(2027, 1, 29, 21, 40, tzinfo=UTC), "history_incomplete")])
-def test_the_five_minute_history_has_to_reach_the_day_close(env, last_start, reason):
+    (datetime(2027, 1, 29, 21, 55, tzinfo=UTC), None),
+    (datetime(2027, 1, 29, 21, 50, tzinfo=UTC), "history_incomplete")])
+def test_the_five_minute_history_has_to_reach_the_last_bar(env, last_start, reason):
     five = timedelta(minutes=5)
     env.deploy(payload={"base_interval": "5m"})
     bars = signal_bars()
@@ -615,6 +615,20 @@ def test_a_strategy_that_cannot_pass_does_not_hold_the_week(env):
     assert env.row()["sign"] == "stop_candidate"
 
 
+@pytest.mark.parametrize("extra,reason", [
+    ({"take_profit": None}, "too_few_scored"),
+    ({"entry_type": "limit", "limit_price": 150.0}, "limit_not_scorable")])
+def test_signals_that_can_never_be_measured_do_not_hold_the_week(env, extra, reason):
+    env.deploy()
+    bars = signal_bars()
+    env.signals(bars[:29])
+    env.signals(bars[29:], payload=extra)
+    history(env.conn, spikes_after(bars), until=FRIDAY_CUT)
+    assert env.finalize(history_wait=wk.HistoryWait()) == store.COMMITTED
+    assert env.row()["sign"] == "above_floor"
+    assert env.row()["excess_reason"] == reason
+
+
 def test_too_few_signals_is_said_without_the_history(env):
     env.deploy()
     bars = signal_bars(count=29)
@@ -770,9 +784,9 @@ def test_reading_an_earlier_signal_bar_does_not_widen_the_baseline(env, monkeypa
     baseline = []
     original = excess._ArrayFeed.score
 
-    def score(self, proposals):
+    def score(self, proposals, **kw):
         baseline.extend(p.decided_at for p in proposals)
-        return original(self, proposals)
+        return original(self, proposals, **kw)
     monkeypatch.setattr(excess._ArrayFeed, "score", score)
     env.finalize()
     row = env.row()

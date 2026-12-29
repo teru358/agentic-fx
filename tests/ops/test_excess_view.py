@@ -158,3 +158,12 @@ def test_an_undeclared_side_is_warned_once_when_the_check_also_found_it():
         findings=[{"reason": "direction_undeclared", "direction": "short"}])
     assert excess_view.warnings(payload).count(
         "警告: 宣言していない向き (売り) の提案があります") == 1
+
+
+@pytest.mark.parametrize("changes", [
+    {"interval": [0.2, -0.2]}, {"reason": "timeout"}, {"scored": 0}, {"scored": None}])
+def test_a_value_that_contradicts_the_rest_of_the_record_is_not_shown(changes):
+    payload = _payload(**{"interval": [0.02, 0.13], **changes})
+    assert excess_view.lines(payload) == [excess_view.UNREADABLE_LINE]
+    with pytest.raises(ValueError):
+        excess_view.warnings(payload)

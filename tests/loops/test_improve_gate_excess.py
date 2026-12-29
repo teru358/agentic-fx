@@ -17,7 +17,7 @@ from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops.improve_context import build_improve_context
 from agentic_fx.loops.improve_loop import ImproveLoop
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
-from agentic_fx.ops import supervise_view
+from agentic_fx.ops import excess_view, supervise_view
 from agentic_fx.runners.base import MissionResult
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import build_app
@@ -90,7 +90,7 @@ def _world(*, holdout_metrics=_GOOD, value=0.1, error=None,
         if error is not None:
             raise error
         return {"rules": 1, "value": value, "reason": None,
-                "interval": [value - 0.1, value + 0.1], "scored": proposals,
+                "interval": [value - 0.1, value + 0.1], "scored": len(proposals) * 10,
                 "spread_filled_share": SHARE}
 
     with patch.object(holdout_module, "run_in_sample",
@@ -231,6 +231,7 @@ def test_positive_excess_is_submitted(tmp_path, caplog):
     assert excess["spread_filled_share"] == SHARE
     assert excess["tried_versions"] == {"USDJPY": 1}
     json.dumps(excess, allow_nan=False)
+    assert excess_view.lines(payload)[0].startswith("上乗せ +")
     surface = json.dumps([got.agent, got.monitor], ensure_ascii=False)
     for word in _EXCESS_WORDS:
         assert word not in surface, word

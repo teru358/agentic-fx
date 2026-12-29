@@ -196,12 +196,15 @@ def _measure_excess(proposals: list, *, history_conn, settings, dataset, pairs,
             holdout._oldest_bar_start(
                 history_conn, pair, dataset.source, dataset.base_interval)
             for pair in pairs)
+        end = holdout._normalize_now(eval_now, dataset.base_interval)
         return excess.measure_excess(
             [excess.Proposal(**p) for p in proposals],
             history_conn=history_conn, settings=settings, dataset=dataset,
             pairs=list(pairs), eval_timeframe=eval_timeframe, start=start,
-            end=holdout._normalize_now(eval_now, dataset.base_interval),
-            content_hash=content_hash)
+            end=end, content_hash=content_hash,
+            replay_restarts=[holdout.in_sample_until(
+                end, settings.backtest.holdout_months,
+                base_interval=dataset.base_interval)])
     except Exception as exc:
         _log.warning("excess measurement failed", exc_info=True)
         return {"rules": 1, "value": None, "reason": EXCESS_MEASURE_FAILED,

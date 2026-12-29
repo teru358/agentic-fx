@@ -115,10 +115,11 @@ class _World:
             return dict(holdout)
 
         def measure(proposals, *, history_conn, settings, dataset, pairs,
-                    eval_timeframe, start, end, content_hash, clock=None):
+                    eval_timeframe, start, end, content_hash, replay_restarts,
+                    clock=None):
             self.measured.append(SimpleNamespace(
                 proposals=list(proposals), pairs=pairs, start=start, end=end,
-                eval_timeframe=eval_timeframe, content_hash=content_hash))
+                replay_restarts=replay_restarts, eval_timeframe=eval_timeframe, content_hash=content_hash))
             if error is not None:
                 raise error
             return {"rules": 1, "value": value, "reason": None}
@@ -186,6 +187,8 @@ def test_excess_is_judged_on_proposals_from_both_periods(
     assert isinstance(call.proposals[0], excess_module.Proposal)
     assert call.start == _START
     assert call.end == NOW
+    assert call.replay_restarts == [strategy_gate.holdout.in_sample_until(
+        NOW, _SETTINGS.backtest.holdout_months)]
     assert (call.pairs, call.eval_timeframe, call.content_hash) == (
         ["USDJPY"], "1h", "h1")
 

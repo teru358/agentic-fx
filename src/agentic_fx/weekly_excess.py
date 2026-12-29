@@ -15,7 +15,6 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.backtest import excess
 from agentic_fx.backtest.runner import parse_timeframe
 from agentic_fx.backtest.timeframes import ceil_to_bucket
-from agentic_fx.config import day_close_before
 from agentic_fx.datafeed.price_provider import _SPECS
 from agentic_fx.plugin import strategy_gate
 
@@ -125,17 +124,16 @@ def _parsed(signals: list[dict], *, condition: dict, pairs: list[str]) -> list[d
     return out
 
 
-def _require_history(conn: sqlite3.Connection, pairs: list[str], *, dataset, settings,
-                     end: datetime) -> None:
-    """窓の終わりまでの足が揃っていること。終わり以後の足は、手前の欠けを埋めない。"""
+def _require_history(conn: sqlite3.Connection, pairs: list[str], *, dataset, end: datetime) -> None:
+    """窓の終わりまでの足が揃っていること。終わり以後の足は、手前の欠けを埋めない。
+
+    精算の時刻の後に入る signal もあるので、窓の最後の足まで要る。"""
     for pair in pairs:
-        # 期限の決済は期限から始まる足の始値を使うので、そこまで足があれば届いている
-        reach = end - max(dataset.width, day_close_before(settings.risk.pair_rules.get(pair)))
         latest = conn.execute(
             "SELECT MAX(bar_time) FROM ohlcv_history WHERE symbol=? AND interval=? "
             "AND source=? AND bar_time<?",
             (pair, dataset.base_interval, dataset.source, _history_time(end))).fetchone()[0]
-        if latest is None or datetime.fromisoformat(latest) < reach:
+        if latest is None or datetime.fromisoformat(latest) < end - dataset.width:
             raise _Unavailable(HISTORY_INCOMPLETE)
 
 
@@ -174,9 +172,14 @@ def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict |
         ceil_to_bucket(start, eval_timeframe)
     except ValueError:
         raise _Unavailable("timeframe_unsupported") from None
+    # 履歴が届いても計算できないものは、同期を待たせずに理由を返す
+    if any(signal["entry_type"] != "market" for signal in parsed):
+        raise _Unavailable("limit_not_scorable")
+    if sum(signal["take_profit"] is not None for signal in parsed) < excess.MIN_SCORED:
+        raise _Unavailable("too_few_scored")
     pairs = sorted({signal["pair"] for signal in parsed})
     # 同期の遅れを「signal の足が無い」と読まないよう、足を引く前に到達を見る
-    _require_history(conn, pairs, dataset=dataset, settings=settings, end=end)
+    _require_history(conn, pairs, dataset=dataset, end=end)
     # signal の足が窓の始まりより前に始まっていても、同じ足を読めるようにする
     begin = min([start, *(signal["opened"] for signal in parsed)])
     proposals = [_proposal(conn, signal, dataset=dataset, width=width) for signal in parsed]

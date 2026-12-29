@@ -111,9 +111,11 @@ class _ArrayFeed:
         self.deadlines = {}
         self.before = day_close_before(rule)
 
-    def score(self, proposals):
+    def score(self, proposals, *, check=lambda: None):
+        """`check` は束ごとに呼ばれ、送出すれば打ち切る。"""
         results = []
         for offset in range(0, len(proposals), 2048):
+            check()
             results.extend(self._chunk(proposals[offset:offset+2048]))
         return results
 
@@ -185,6 +187,10 @@ class _ArrayFeed:
             current[ids] += 1
         return [_Result(float(r[i]) if status[i] == 'scored' else None, status[i], bool(filled[i])) for i in range(n)]
 
+class _TimedOut(Exception):
+    pass
+
+
 def _week(at):
     day = (at.astimezone(NY) - timedelta(hours=17) + timedelta(days=1)).date()
     return day - timedelta(days=day.weekday())
@@ -222,8 +228,15 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
                    pairs: Sequence[str], eval_timeframe: str, start: datetime,
                    end: datetime, content_hash: str,
                    baseline_start: datetime | None = None,
+                   replay_restarts: Sequence[datetime] = (),
                    clock: Callable[[], float] = time.monotonic) -> dict:
+    """`replay_restarts` は、候補の再生を始め直した時刻。再生はそこから 1 本目の足を
+    評価しないので、基準からも同じ足を外す。"""
     began = clock()
+
+    def check():
+        if clock() - began > MAX_SECONDS:
+            raise _TimedOut
     limits = {'min_scored': MIN_SCORED, 'max_unscorable_share': MAX_UNSCORABLE,
               'timeout_seconds': MAX_SECONDS, 'width_groups': GROUPS,
               'bootstrap_draws': DRAWS, 'max_empty_draw_share': MAX_EMPTY_DRAWS}
@@ -275,6 +288,7 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
                 candidates[(p.pair, p.direction)].append((p, abs(p.signal_close-p.stop_loss),
                                                            abs(p.signal_close-p.take_profit), result.r))
                 out['scored'] += 1
+                directions[p.direction]['scored'] += 1
     if clock() - began > MAX_SECONDS:
         out['reason'] = 'timeout'
         return _finite_result(out)
@@ -302,15 +316,18 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
     arrays = {pair: _ArrayFeed(feed, dataset.width, dataset.source,
                                settings.risk.pair_rules.get(pair), _SPECS[pair])
               for pair, feed in feeds.items()}
+    gaps = [(at, ceil_to_bucket(at, eval_timeframe) + tf) for at in replay_restarts]
     evaluations = {}
     for pair, feed in feeds.items():
         bars = feed._ordered
         times = []
-        t = ceil_to_bucket(since, eval_timeframe) + tf
+        first = max(since, bars[0].ts) if bars else since
+        t = ceil_to_bucket(first, eval_timeframe) + tf
         while t + dataset.width < end:
             a = bisect_left(bars, t-tf, key=lambda b: b.ts)
             b = bisect_left(bars, t, key=lambda b: b.ts)
-            if a < b and market_hours.is_market_open(t):
+            if (a < b and market_hours.is_market_open(t)
+                    and not any(low <= t < high for low, high in gaps)):
                 times.append((t, bars[b-1].close, week_index[_week(t + dataset.width)]))
             t += tf
         evaluations[pair] = times
@@ -328,7 +345,11 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
             times = evaluations[pair]
             baseline = [Proposal(pair, t, direction, 'market', close-sign*sl_dist,
                                  close+sign*tp_dist, close) for t, close, _ in times]
-            results = arrays[pair].score(baseline)
+            try:
+                results = arrays[pair].score(baseline, check=check)
+            except _TimedOut:
+                out['reason'] = 'timeout'
+                return _finite_result(out)
             for (_, _, i), result in zip(times, results):
                 if result.status in ('scored', 'unscorable'):
                     base_total += 1

@@ -241,7 +241,7 @@ def test_baseline_unscorable_five_percent_boundary(monkeypatch, bad, reason):
             return excess._Result(None, 'unscorable')
         return excess._Result(1., 'scored')
     monkeypatch.setattr(excess, '_score_one', score)
-    monkeypatch.setattr(excess._ArrayFeed, 'score', lambda self, ps: [score(p) for p in ps])
+    monkeypatch.setattr(excess._ArrayFeed, 'score', lambda self, ps, **kw: [score(p) for p in ps])
     p = Proposal('USDJPY', start+timedelta(hours=1), 'long', 'market', 88, 92, 90)
     result = excess.measure_excess([p]*30, history_conn=None, settings=SETTINGS,
         dataset=HistoryDataset('mt5', '5m'), pairs=['USDJPY'], eval_timeframe='1h',
@@ -279,7 +279,7 @@ def test_baseline_start_limits_the_baseline_but_not_the_candidates(monkeypatch):
     monkeypatch.setattr(excess, '_score_one', lambda *a: excess._Result(1., 'scored'))
     seen = []
 
-    def score(self, proposals):
+    def score(self, proposals, **kw):
         seen.extend(p.decided_at for p in proposals)
         return [excess._Result(0., 'scored') for _ in proposals]
     monkeypatch.setattr(excess._ArrayFeed, 'score', score)
@@ -289,3 +289,73 @@ def test_baseline_start_limits_the_baseline_but_not_the_candidates(monkeypatch):
         start=start, baseline_start=since, end=start + timedelta(days=12), content_hash='x')
     assert result['scored'] == 30 and result['value'] == pytest.approx(1.0)
     assert min(seen) == since + timedelta(hours=1)
+
+
+def _loaded(prices, start):
+    import sqlite3
+    conn = sqlite3.connect(':memory:'); conn.row_factory = sqlite3.Row
+    conn.execute('CREATE TABLE ohlcv_history (symbol, interval, bar_time, open, high, low, close, volume, source, spread)')
+    conn.executemany('INSERT INTO ohlcv_history VALUES (?,?,?,?,?,?,?,?,?,?)', [
+        ('USDJPY', '5m', (start+i*W).isoformat(), p, p+.1, p-.1, p, 1, 'mt5', 0.)
+        for i, p in enumerate(prices)])
+    return conn
+
+
+def test_the_bars_skipped_by_a_restarted_replay_are_left_out_of_the_baseline():
+    """毎足買う戦略は、再生の切れ目をまたいでも選んでいないので上乗せが 0 になる。"""
+    from agentic_fx.backtest.dataset import HistoryDataset
+    from agentic_fx.backtest.excess import measure_excess
+    from tests.backtest.factories import SETTINGS
+    start = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    end = start + timedelta(days=3)
+    restart = datetime(2026, 1, 6, 12, 30, tzinfo=timezone.utc)
+    skipped = datetime(2026, 1, 6, 13, tzinfo=timezone.utc)
+    # 切れ目で評価されない 13:00 の直後だけ急に下がる
+    drop = (skipped + W - start) // W
+    conn = _loaded([100. if i <= drop else 97. for i in range(3*24*12)], start)
+    times = [start + timedelta(hours=i) for i in range(1, 72)]
+    ps = [Proposal('USDJPY', t, 'long', 'market', (100. if t <= skipped else 97.) - 2,
+                   (100. if t <= skipped else 97.) + 2, 100. if t <= skipped else 97.)
+          for t in times if t != skipped and t + W < end]
+    kwargs = dict(history_conn=conn, settings=SETTINGS, dataset=HistoryDataset('mt5', '5m'),
+                  pairs=['USDJPY'], eval_timeframe='1h', start=start, end=end, content_hash='x')
+    assert measure_excess(ps, **kwargs)['value'] > 0
+    assert measure_excess(ps, replay_restarts=[restart], **kwargs)['value'] == pytest.approx(0)
+
+
+def test_the_baseline_stops_when_the_time_is_up(monkeypatch):
+    import agentic_fx.backtest.excess as excess
+    from agentic_fx.backtest.dataset import HistoryDataset
+    from tests.backtest.factories import SETTINGS
+    start = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    conn = _loaded([100.] * (4*24*12), start)
+    ps = [Proposal('USDJPY', start+timedelta(hours=i+1), 'long', 'market', 98 - i % 3, 102, 100)
+          for i in range(30)]
+    now, chunks, real = [0.], [], excess._ArrayFeed._chunk
+
+    def chunk(self, proposals):
+        chunks.append(1)
+        now[0] = 61.
+        return real(self, proposals)
+    monkeypatch.setattr(excess._ArrayFeed, '_chunk', chunk)
+    result = excess.measure_excess(
+        ps, history_conn=conn, settings=SETTINGS, dataset=HistoryDataset('mt5', '5m'),
+        pairs=['USDJPY'], eval_timeframe='1h', start=start, end=start+timedelta(days=4),
+        content_hash='x', clock=lambda: now[0])
+    assert result['reason'] == 'timeout' and result['value'] is None
+    assert len(chunks) == 1
+
+
+def test_scored_counts_by_side_survive_a_failed_measurement():
+    from agentic_fx.backtest.dataset import HistoryDataset
+    from agentic_fx.backtest.excess import measure_excess
+    from tests.backtest.factories import SETTINGS
+    start = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    ps = [Proposal('USDJPY', start+timedelta(hours=i+1), 'long', 'market', 98, 102, 100)
+          for i in range(29)]
+    result = measure_excess(
+        ps, history_conn=_loaded([100.] * (4*24*12), start), settings=SETTINGS,
+        dataset=HistoryDataset('mt5', '5m'), pairs=['USDJPY'], eval_timeframe='1h',
+        start=start, end=start+timedelta(days=4), content_hash='x')
+    assert result['reason'] == 'too_few_scored'
+    assert result['by_direction']['long']['scored'] == result['scored'] == 29

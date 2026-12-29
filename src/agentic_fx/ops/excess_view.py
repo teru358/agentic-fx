@@ -106,6 +106,8 @@ def _read(excess: object) -> dict:
         interval = [_number(bound) for bound in interval]
         if None in interval:
             interval = None
+        elif interval[0] > interval[1]:
+            raise _Broken("interval")
     declared = excess.get("declared")
     if declared is not None and any(side not in _SIDES for side in _list(declared)):
         raise _Broken("declared")
@@ -136,11 +138,16 @@ def _read(excess: object) -> dict:
             for pair, n in _dict(tried).items()):
         raise _Broken("tried_versions")
     limits = _dict(excess.get("limits"))
+    scored = _count(excess.get("scored"))
+    min_scored = _count(limits.get("min_scored")) or 30
+    # 値があるのに失敗の理由や件数の不足が並ぶ記録は、値を信じない
+    if value is not None and (reason or scored is None or scored < min_scored):
+        raise _Broken("value")
     share = _number(limits.get("max_unscorable_share"))
     return {"value": value, "reason": reason, "interval": interval,
-            "scored": _count(excess.get("scored")), "declared": declared,
+            "scored": scored, "declared": declared,
             "sides": sides, "findings": findings, "tried": tried,
-            "min_scored": _count(limits.get("min_scored")) or 30,
+            "min_scored": min_scored,
             "min_proposals": _count(limits.get("min_direction_proposals")) or 10,
             "share": 0.05 if share is None else share,
             "seconds": _count(limits.get("timeout_seconds")) or 60}
