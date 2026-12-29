@@ -35,11 +35,11 @@ def test_scheduled_reasoning_and_original_output(tmp_path, action):
     loop.runner = FakeRunner([result])
     loop.run_once('cron')
     saved = json.loads(conn.execute('SELECT payload_json FROM trade_intents').fetchone()[0])
-    assert saved['reasoning'] == '変動預期'
+    assert saved['reasoning'] == '変動予期'
     assert saved['reasoning_source'] == 'llm_with_reactions'
     expected = intent_payload(TradeIntent.from_llm_dict(original, origin=Origin.SCHEDULER),
                               reasoning_source='llm_with_reactions')
-    expected['reasoning'] = '変動預期'
+    expected['reasoning'] = '変動予期'
     assert saved == expected
     assert json.loads(conn.execute('SELECT output_json FROM missions').fetchone()[0]) == original
     assert result.output == original
@@ -67,7 +67,7 @@ def test_reflection_stores_same_converted_text_and_original_output(tmp_path):
     conn, rag, cyc = _cycle(tmp_path, [result])
     oid = _closed_order(conn)
     assert cyc.run_pending() == 1
-    assert reflections.get(conn, oid)['content'] == '変動預期'
-    rag.add_reflection.assert_called_once_with(oid, '変動預期', 'USDJPY')
+    assert reflections.get(conn, oid)['content'] == '変動予期'
+    rag.add_reflection.assert_called_once_with(oid, '変動予期', 'USDJPY')
     assert json.loads(conn.execute('SELECT output_json FROM missions').fetchone()[0]) == {'content': '变动预期'}
     assert result.output == {'content': '变动预期'}

@@ -73,3 +73,4 @@
 | 2026-12-29 | 順 10 から、履歴の再現・backtest の使い回し・sandbox の事前検査・戦略の重なりを外した | 実装して閉じた |
 | 2026-12-29 | 順 8 に limit-already-reached-at-placement を足した | EURUSD の売りの指値が、判断の間に届いて実質の成行になった (利用者が了承) |
 | 2026-12-29 | 順 8 から limit-already-reached-at-placement を外した | 実装して閉じた |
+| 2026-12-30 | llm-text-simplified-kanji を順番の外で直して閉じた | ローカル LLM の反省と判断の理由に簡体字が混じる (利用者が了承) |

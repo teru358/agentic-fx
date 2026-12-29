@@ -1,15 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 57 件。完了分は closed/。
+未完了: 56 件。完了分は closed/。
 
-## 実装中 (4)
-
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [llm-text-simplified-kanji](open/llm-text-simplified-kanji.md) | 低 | 2026-12-29 | LLM が書いた反省と判断理由に混じる簡体字を日本の字に直す |
+## 実装中 (3)
 
 ### 機能 (1)
 
