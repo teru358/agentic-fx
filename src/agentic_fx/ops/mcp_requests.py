@@ -19,8 +19,8 @@ from agentic_fx.plugin import loader
 
 from . import client, redactor
 from .mcp_confirm import (HOLD, INTERRUPTED, NARROW_COLUMNS, NO_SCREEN, NOT_SENT, REJECT,
-                          UPDATE_NEEDED, WIDE_CHARS, _SEPARATOR, Question, _oversize, _safe,
-                          ask_screens, numbered, paginate)
+                          UPDATE_NEEDED, WIDE_CHARS, Question, _oversize, _safe,
+                          ask_screens, misreads, numbered, paginate, with_decision)
 
 _log = logging.getLogger(__name__)
 
@@ -42,17 +42,17 @@ _EFFECT_WORDS = {
     "stops_new_signals": "新しい signal を作らない",
     "discards_pending_signals": "待ちの signal を捨てる",
     "keeps_open_positions_with_sl_tp_and_expiry":
-        "建玉は決済せず、SL/TP と期限の保護を続ける",
-    "cancels_pending_limit_orders": "この戦略の未約定の指値を取り消す (paper)",
-    "starts_news_collection": "このニュース源の取得を始める",
-    "stops_news_collection": "このニュース源の取得を止める",
+        "建玉は決済せず保護を続ける",
+    "cancels_pending_limit_orders": "未約定の指値を取り消す (paper)",
+    "starts_news_collection": "ニュース源の取得を始める",
+    "stops_news_collection": "ニュース源の取得を止める",
     "changes_policy_of_every_mission": "すべての取引判断と改善の方針が変わる",
 }
 # 同じ語でも、足す源には「次の収集から」と何の材料になるかを言う
 _ADD_EFFECT_WORDS = {
     "starts_news_collection": "次の収集から使う。取引判断と改善の材料になる"}
-_COUNT_EFFECTS = {"open_positions": "この戦略の建玉 {} 件",
-                  "pending_limit_orders": "この戦略の未約定の指値 {} 件"}
+_COUNT_EFFECTS = {"open_positions": "建玉 {} 件",
+                  "pending_limit_orders": "未約定の指値 {} 件"}
 _COUNT_WARNINGS = {"orders_of_unknown_source":
                    "出所の分からない注文が {} 件あり、この戦略のものか分かりません"}
 _UNREADABLE_WORDS = {"target": "対象の今の状態", "orders": "注文の件数",
@@ -106,6 +106,7 @@ UNREADABLE = "読めない材料があります"
 REDACTED_TEXT = "伏せ字にした所があります"
 TOO_LONG = f"材料が {MAX_REQUEST_SCREENS} 画面を超えます"
 UNSHOWABLE_TEXT = "そのまま表示できない字があります"
+NOT_OFFERED = "afx が承認を受け付けない状態です"
 # 承認を確認画面に限る依頼 (Discord は却下だけ)
 _SCREEN_ONLY_KINDS = frozenset({"news_source_add", "settings_apply"})
 NO_SCREEN_APPROVAL = ("このハーネスは確認画面に対応していません。この依頼を承認できるのは確認画面の"
@@ -115,12 +116,18 @@ ACCEPTED_APPLY = ("受け付けた。改善が終わるのを待ってから再�
                   "結果は `afx_health` か `afx_request` の一覧で見る")
 STILL_RUNNING = "実行中です。結果は `afx_request` の一覧で確かめてください"
 
+# 影響は短い組に分け、前の画面の空きにも入るようにする
+_EFFECT_COLUMNS = 70
+# 設定の前と後が識別子や数だけなら、1 画面に入る限り分けない。空白や日本語を含む値は、
+# 折り返した先が別の行に見えないよう短く分ける
+_CHANGE_COLUMNS = NARROW_COLUMNS - 16
+
 _SETTINGS_EFFECTS = {
-    "restarts_afx": "承認すると afx を再起動する",
-    "protection_pause_seconds=40": "保護が止まるのは約 40 秒",
+    "restarts_afx": "afx を再起動",
+    "protection_pause_seconds=40": "保護は約 40 秒止まる",
     "waits_for_improve": "この改善が終わってから再起動する",
     "ends_improve_repeat_after_run": "改善の繰り返しは今の回で終わる。残りは再開を頼む",
-    "checks_model_before_apply": "承認の後にモデルの動作を確かめ、通れば反映する",
+    "checks_model_before_apply": "承認後にモデルを確かめ、通れば反映",
 }
 _SETTINGS_COUNTS = {"open_positions": "建玉 {} 件"}
 _SETTINGS_WARNINGS = {
@@ -185,9 +192,9 @@ class _Material:
         if reason not in self.blockers:
             self.blockers.append(reason)
 
-    def _marked(self, head: str, text: str) -> None:
+    def _marked(self, head: str, text: str, columns: int = WRITTEN_COLUMNS) -> None:
         """1 行を短く分け、どの行にも頭の印と閉じの引用符を付ける。"""
-        room = WRITTEN_COLUMNS - _display_width(head + "」")
+        room = columns - _display_width(head + "」")
         line, used = "", 0
         for ch in text:
             width = _display_width(ch)
@@ -229,15 +236,15 @@ class _Material:
             self.block(REDACTED_TEXT)
         self._marked(head, text)
 
-    def _joined(self, head: str, *parts: str) -> None:
+    def _joined(self, head: str, *parts: str, columns: int = WRITTEN_COLUMNS) -> None:
         """1 行に入らなければ区切りごとに行を分け、名前が途中で切れないようにする。"""
         line = ""
-        for part in parts:
-            if line and _display_width(head + line + part + "」") > WRITTEN_COLUMNS:
-                self._marked(head, line)
+        for part in filter(None, parts):
+            if line and _display_width(head + line + part + "」") > columns:
+                self._marked(head, line, columns)
                 line = ""
             line += part
-        self._marked(head, line)
+        self._marked(head, line, columns)
 
     def exact(self, value: object) -> str:
         """設定の項目名と値。実際と違う字になるか鍵を含むものは、見せずに承認を止める。
@@ -328,6 +335,9 @@ def _new_source_lines(detail: dict, target: dict, before: dict, after: dict
         f"最新 {_time(detail, checked.get('latest'))}"]
 
 
+_SHOWN_TIME = re.compile(r"\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2}):\d{2} (.+)")
+
+
 def _time(detail: dict, value: object) -> str:
     try:
         datetime.fromisoformat(value)
@@ -347,15 +357,17 @@ def _settings_changes(material: _Material, detail: dict) -> None:
         material.block(BAD_MATERIAL)
     financial = [row for row in rows if row["financial"]]
     others = [row for row in rows if not row["financial"]]
-    if not financial:
-        material.add("資金と取引に関わる項目の変更: なし")
     for heading, group in (("資金と取引に関わる項目", financial), ("その他の項目", others)):
         if not group:
             continue
-        material.add(heading)
+        if financial:
+            material.add(heading)             # 資金の項目があるときだけ、境目を示す
         for row in group:
             path, old, new = (material.exact(row[key]) for key in ("path", "old", "new"))
-            material._joined("項目「", f"{path}: ", f"{old} → ", new)
+            plain = all(value == "なし" or all("!" <= ch <= "~" for ch in value)
+                        for value in (old, new))
+            material._joined("項目「", f"{path}: ", f"{old} → ", new,
+                             columns=_CHANGE_COLUMNS if plain else WRITTEN_COLUMNS)
 
 
 def _model_line(material: _Material, row: object) -> tuple[str, ...] | None:
@@ -367,7 +379,7 @@ def _model_line(material: _Material, row: object) -> tuple[str, ...] | None:
     if not (isinstance(role, str) and role in _ROLE_WORDS and isinstance(reason, str)):
         return None
     if listed == "available" and not reason:
-        found = "一覧にある"
+        found = ""
     elif listed == "unknown" and reason in _LISTED_REASONS:
         found = f"一覧では確かめられない: {_LISTED_REASONS[reason]}"
     else:
@@ -375,7 +387,7 @@ def _model_line(material: _Material, row: object) -> tuple[str, ...] | None:
     backend, model = material.exact(row["backend"]), material.exact(row["model"])
     version = row["cli_version"]
     version = "" if version is None else f" (CLI の版 {material.exact(version)})"
-    return f"{_ROLE_WORDS[role]}: {backend} の ", model, version, f"、{found}"
+    return f"{_ROLE_WORDS[role]}: {backend} の ", model, version, f"、{found}" if found else ""
 
 
 def _settings_models(material: _Material, detail: dict) -> None:
@@ -415,7 +427,8 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     kind = kind if isinstance(kind, str) and kind in KIND_WORDS else None
     title = KIND_WORDS.get(kind, "種類不明")
     origin = _ORIGIN_WORDS.get(detail.get("origin"), "不明")
-    material.add(f"依頼 {label(number)} {title} (作成: {origin})")
+    suffix = "" if origin == "監理" else (" (週次の評価が提案)" if origin == "週次の評価" else " (作成元: 不明)")
+    material.add(f"依頼 {label(number)} {title}{suffix}")
     settings = kind == "settings_apply"
     if settings:
         _settings_changes(material, detail)
@@ -439,15 +452,27 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
         if not isinstance(words, list):
             material.block(BAD_MATERIAL)
             continue
-        if key == "warnings" and not words:
-            material.add("警告: なし")
+        effect_lines = []
         for word in words:
             line = (_settings_effect(detail, word) if settings and key == "effects"
                     else _word_line(word, plain, counted))
             if line is None:
                 material.block(BAD_MATERIAL)
                 line = "この版が知らない語 " + _plain(display_text(word, 80))
-            material.add(f"{head}: {line}")
+            if key == "effects":
+                effect_lines.append(line)
+            else:
+                material.add(f"{head}: {line}")
+        if effect_lines:
+            group = ""
+            for line in effect_lines:
+                joined = group + ("、" if group else "") + line
+                if group and _display_width("影響: " + joined) > _EFFECT_COLUMNS:
+                    material.add("影響: " + group)
+                    group = line
+                else:
+                    group = joined
+            material.add("影響: " + group)
     unreadable = detail.get("unreadable")
     if not isinstance(unreadable, list):
         material.block(BAD_MATERIAL)
@@ -485,15 +510,32 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     for key in _WRITTEN_LABELS:
         if key in found:
             material.written(_WRITTEN_LABELS[key], found[key])
-    if kind != "news_source_add":
-        material.add(_expires(detail))
+    body = found.get("policy_text")
+    if kind == "policy_add" and isinstance(body, str) and misreads(body):
+        material.block(UNSHOWABLE_TEXT)       # 画面と保存される方針が食い違う
+    if kind == "news_source_add":
+        checked = detail.get("checked")
+        at = checked.get("at") if isinstance(checked, dict) else None
+        material.add(f"取得を確かめた時刻 {_short_time(detail, at)}")
+    material.add(_expires(detail))
     return material, title
 
 
 def _expires(detail: dict) -> str:
     expires = detail.get("expires_at")
-    return "期限: " + (client._when(expires, client._tz_of(detail))
-                     if isinstance(expires, str) else "なし")
+    if not isinstance(expires, str):
+        return "期限 なし"
+    return "期限 " + _short_time(detail, expires)
+
+
+def _short_time(detail: dict, value: object) -> str:
+    """利用者の時刻で月日と時分だけ。時差が 0 のときは、地元の時刻と取り違えないよう UTC と書く。"""
+    shown = _time(detail, value)
+    matched = _SHOWN_TIME.fullmatch(shown)
+    if matched is None:
+        return shown
+    month, day, clock, zone = matched.groups()
+    return f"{month}/{day} {clock}" + (" UTC" if zone == "+00:00" else "")
 
 
 def build_question(number: int, detail: dict, *, wide: bool) -> Question:
@@ -506,26 +548,23 @@ def build_question(number: int, detail: dict, *, wide: bool) -> Question:
             items.insert(1, ("承認は選べません: " + "、".join(material.blockers), False))
         return paginate(items, limit, measure)
 
+    offered = detail.get("choices")
+    offered = offered if isinstance(offered, list) else []
+    if "approve" not in offered and not material.blockers:
+        material.block(NOT_OFFERED)
     screens = pages()
     if len(screens) > MAX_REQUEST_SCREENS:
         material.block(TOO_LONG)
         screens = pages()
-    offered = detail.get("choices")
-    offered = offered if isinstance(offered, list) else []
     choices = [HOLD]
     if "reject" in offered:
         choices.append(REJECT)
     if "approve" in offered and not material.blockers:
         choices.append(APPROVE_REQUEST)
-    last = f"依頼 {label(number)} ({title}) をどうしますか"
+    last = f"依頼 {label(number)} をどうしますか"
     if APPROVE_REQUEST not in choices:
         last += " (承認は選べません)"
-    if detail.get("kind") == "news_source_add":
-        # 時刻だけの画面を作らない
-        checked = detail.get("checked")
-        at = checked.get("at") if isinstance(checked, dict) else None
-        last += f"{_SEPARATOR}取得を確かめた時刻: {_time(detail, at)}{_SEPARATOR}{_expires(detail)}"
-    return Question(numbered(screens + [last]), tuple(choices), "")
+    return Question(numbered(with_decision(screens, last, limit, measure)), tuple(choices), "")
 
 
 # ------------------------------------------------------------ decision

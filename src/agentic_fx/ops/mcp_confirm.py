@@ -75,6 +75,11 @@ _SLASHES = str.maketrans({ch: "/" for ch in "\uff0f\u2044\u2215\u2571\u29f8"})
 # 幅の無い文字の category と、category では分からない空白状の文字
 _INVISIBLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me"})
 _FILLERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+# 絵文字か文字かの見た目だけを選ぶ印
+_EMOJI_STYLE = frozenset("\ufe0e\ufe0f")
+# 数字がそのまま同じ数字になる変換と、大きさや位置で意味を持つ数字の変換
+_SAME_DIGITS = frozenset({"<wide>", "<narrow>", "<font>"})
+_SMALL_DIGITS = frozenset({"<super>", "<sub>", "<fraction>"})
 _SEPARATOR = " ／ "
 _PREFIX_ROOM = len("999/999 ")
 _CLAIM_HEAD = "agent の申告 (未検証)"
@@ -89,6 +94,29 @@ def _safe(value: str, redact: Callable[[str], str] = redactor.redact_identifier)
     text = "".join(ch for ch in text
                    if ch not in _FILLERS and unicodedata.category(ch) not in _INVISIBLE)
     return " ".join(redact(text).translate(_SLASHES).split())
+
+
+def _spells_digit(ch: str) -> bool:
+    return any("0" <= part <= "9" for part in unicodedata.normalize("NFKC", ch))
+
+
+def misreads(value: str) -> bool:
+    """表示すると文字が消えるか、数が別の数に読めるか (1½ は 11/2、10² は 102 になる)。
+
+    句点や全角の英数のように、字の形だけが変わるものは含めない。"""
+    text = unicodedata.normalize("NFC", value)
+    for at, ch in enumerate(text):
+        if ch in _EMOJI_STYLE:
+            continue
+        if ch in _FILLERS or unicodedata.category(ch) in _INVISIBLE:
+            return True
+        form = unicodedata.decomposition(ch).partition(" ")[0]
+        if not form.startswith("<") or form in _SAME_DIGITS or not _spells_digit(ch):
+            continue
+        if form in _SMALL_DIGITS or any(map(_spells_digit, text[max(at - 1, 0):at]
+                                            + text[at + 1:at + 2])):
+            return True
+    return False
 
 
 def _oversize(value: str) -> bool:
@@ -421,7 +449,7 @@ def _claim_items(claims: list[str], cap: int | None) -> list[tuple[str, bool]]:
 
 @dataclass(frozen=True)
 class Question:
-    screens: tuple[str, ...]  # 材料の画面の後に、決定の画面が 1 つ
+    screens: tuple[str, ...]  # 最後の画面で決定を聞く
     choices: tuple[str, ...]
     name: str
 
@@ -464,7 +492,19 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
         choices = (HOLD, REJECT)
     else:
         choices = (HOLD, REJECT, APPROVE)
-    return Question(numbered(screens + [last]), choices, name)
+    return Question(numbered(with_decision(screens, last, limit, measure)), choices, name)
+
+
+def with_decision(screens: list[str], question: str, limit: int,
+                  measure: Callable[[str], int]) -> list[str]:
+    """最後の材料に問いが入れば同じ画面に置く。"""
+    pages = list(screens)
+    text = "どうしますか" if len(pages) == 1 else question
+    if pages and measure(pages[-1] + _SEPARATOR + text) <= limit - _PREFIX_ROOM:
+        pages[-1] += _SEPARATOR + text
+    else:
+        pages.append(question)
+    return pages
 
 
 def numbered(screens: list[str]) -> tuple[str, ...]:
