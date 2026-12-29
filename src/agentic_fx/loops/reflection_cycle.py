@@ -30,6 +30,7 @@ from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import Settings
 from agentic_fx.core.contracts import Clock
 from agentic_fx.core.display_time import convert_time
+from agentic_fx.core.kanji import to_japanese_kanji
 from agentic_fx.loops.mission_finalize import finalize_mission
 from agentic_fx.loops.mission_watch import MissionWatch
 from agentic_fx.loops.prompts_loader import load_prompt
@@ -325,6 +326,7 @@ class ReflectionCycle:
             if not isinstance(content, str):
                 self._consume_attempt(row["id"], "malformed output")
                 return False
+            content = to_japanese_kanji(content)
 
             # RAG → SQLite order (SQLite row is completion marker)。RAG 書込は
             # lock 不要 (Rag 自身が内部 lock を持つ — Task 9)。失敗時は SQLite

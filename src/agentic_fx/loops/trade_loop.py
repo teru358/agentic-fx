@@ -32,6 +32,7 @@ from agentic_fx.core.contracts import (
 from agentic_fx.core.executor import (EXPOSURE_NOT_TRADABLE_REASON, Executor,
                                       ExposureNotTradableSymbol, NotTradableSymbol,
                                       intent_payload, snapshot_age_exceeded)
+from agentic_fx.core.kanji import to_japanese_kanji
 from agentic_fx.core.notifier import Notifier
 from agentic_fx.datafeed.econ_calendar import EconCalendar
 from agentic_fx.datafeed.health import DataUnhealthy
@@ -306,6 +307,7 @@ class TradeLoop:
             try:
                 intent = TradeIntent.from_llm_dict(result.output,
                                                    origin=Origin.SCHEDULER)
+                intent = replace(intent, reasoning=to_japanese_kanji(intent.reasoning))
             except IntentParseError as e:
                 with self._core_lock:
                     finalize_mission(self.conn, self.activity, self.clock,
