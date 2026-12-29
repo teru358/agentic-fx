@@ -568,7 +568,8 @@ def _with_overlap(parts: list[tuple[str, int]], at: int, data: dict) -> str:
         shown = add(with_note(count), kept)
         if shown is not None:
             return shown
-    for fallback in (with_note(0), with_note(0)[len(head):]):
+    # 評価の番号だけ (比べる相手の行が無い) のときは、ほかの段落に代えてまでは出さない
+    for fallback in (with_note(0), with_note(0)[len(head):]) if rest else ():
         shown = add(fallback, needed) if fallback else None
         if shown is not None:
             return shown

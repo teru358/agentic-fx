@@ -145,13 +145,17 @@ def _referenced(conn: sqlite3.Connection, plugins_root: Path) -> set[int]:
     return keep
 
 
-def _references(conn: sqlite3.Connection) -> set:
-    """承認が指している評価の (承認の番号, 状態, 評価の番号)。"""
-    return {tuple(row) for row in conn.execute(
-        "SELECT a.id, a.status, j.value FROM approval_requests a, json_each("
-        "CASE WHEN json_valid(a.payload_json) THEN a.payload_json ELSE '{}' END, "
-        "'$.run_ids.in_sample') j "
-        "WHERE a.kind='plugin'")}
+def _added_references(conn: sqlite3.Connection, newest: int) -> set | None:
+    """番号が `newest` より後の承認が指す評価の番号。読めない依頼があれば None。
+    候補より前からある承認は、後から指す先を増やさない (承認待ちは指した時点で残す側)。"""
+    if conn.execute(
+            "SELECT 1 FROM approval_requests WHERE kind='plugin' AND id > ? "
+            "AND NOT json_valid(payload_json) LIMIT 1", (newest,)).fetchone():
+        return None
+    return {row[0] for row in conn.execute(
+        "SELECT j.value FROM approval_requests a, "
+        "json_each(a.payload_json, '$.run_ids.in_sample') j "
+        "WHERE a.kind='plugin' AND a.id > ? AND json_valid(a.payload_json)", (newest,))}
 
 
 def prune(conn: sqlite3.Connection, plugins_root: Path,
@@ -166,8 +170,6 @@ def prune(conn: sqlite3.Connection, plugins_root: Path,
     if not held:
         return 0
     newest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM approval_requests").fetchone()[0]
-    # 参照の控えは、候補を選ぶ前に取る
-    known = _references(conn)
     try:
         keep = _referenced(conn, plugins_root)
     except _KeepAll:
@@ -177,22 +179,16 @@ def prune(conn: sqlite3.Connection, plugins_root: Path,
     removed = 0
     for start in range(0, len(candidates), PRUNE_BATCH):
         batch = candidates[start:start + PRUNE_BATCH]
-        removed += _delete(conn, batch, known, newest, write_scope)
+        removed += _delete(conn, batch, newest, write_scope)
     return removed
 
 
-def _delete(conn, batch: list, known: set, newest: int, write_scope: Callable) -> int:
+def _delete(conn, batch: list, newest: int, write_scope: Callable) -> int:
     with write_scope():
         conn.execute("BEGIN IMMEDIATE")
         try:
-            added = _references(conn) - known
-            added_ids = {run_id for _approval, _status, run_id in added}
-            # 後から増えた読めない依頼は、何を指すか分からない
-            if conn.execute(
-                    "SELECT 1 FROM approval_requests WHERE kind='plugin' AND id > ? "
-                    "AND NOT json_valid(payload_json) LIMIT 1", (newest,)).fetchone():
-                added_ids = set(batch)
-            gone = [(run_id,) for run_id in batch if run_id not in added_ids]
+            added = _added_references(conn, newest)
+            gone = [] if added is None else [(i,) for i in batch if i not in added]
             conn.executemany("DELETE FROM strategy_proposals WHERE run_id=?", gone)
             conn.executemany(
                 f"UPDATE backtest_runs SET proposals_state='{DELETED}' WHERE id=?", gone)

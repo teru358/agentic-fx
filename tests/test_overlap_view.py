@@ -340,7 +340,9 @@ def test_too_many_signals_are_not_counted_as_none(world, monkeypatch):
 
 
 @pytest.mark.parametrize("column,value", [
-    ("payload_json", "{"), ("payload_json", '{"direction": "up"}'), ("bar_ts", "yesterday")])
+    ("payload_json", "{"), ("payload_json", '{"direction": "up"}'), ("bar_ts", "yesterday"),
+    # 形を直せず取り下げた古い行 (`normalization_failed`) も、向きが読めなければ同じ
+    ("payload_json", '{"action": "open"}')])
 def test_an_unreadable_signal_row_drops_the_rate_of_its_strategy(world, column, value):
     _pair_with_signals(world)
     world.conn.execute(
