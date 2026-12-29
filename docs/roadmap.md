@@ -13,14 +13,14 @@
 | 3 | 済み (2026-12-24) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
-| 6 | 進行中。手順書の 2 節 (指標の更新後の再ロック、Pine script) は 2026-12-28 に書いた。必須の参照足の飢餓は 2026-12-28 に直した (配備は次とまとめる)。配備の収束の不具合も 2026-12-28 に直した。残る `rd-b11-notice-and-current-state` は順 10 の `rd-b6-v2-identity-weekly-judgment` が前提なので、次は順 8 の先頭 (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b11-notice-and-current-state` |
+| 6 | 進行中。手順書の 2 節 (指標の更新後の再ロック、Pine script) は 2026-12-28 に書いた。必須の参照足の飢餓は 2026-12-28 に直した。配備の収束の不具合も 2026-12-28 に直した。残る `rd-b11-notice-and-current-state` は順 10 の `rd-b6-v2-identity-weekly-judgment` が前提なので、次は順 8 の先頭 (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b11-notice-and-current-state` |
 | 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `bridge-keeps-running-abandoned-requests` `codex-model-list-reaches-github` |
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
 | 9 | 進行中。残りは延期した通貨の換算だけなので、次は順 10 | 評価の正しさ | `backtest-avg-r-currency-mismatch` |
 | 10 | 進行中 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `strategy-overlap-and-buy-hold-comparison` `rd-b12-auto-recovery-of-routine-failures` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
-| 11 | 未着手 | 段 D: 初期設定。先に確認画面の選ぶ回数を減らす | `confirm-screen-too-many-steps` `paper-starting-balance-cashflow-history` |
+| 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計) | |
 
 ## 順番を待たずに進めてよいもの
@@ -66,3 +66,4 @@
 | 2026-12-28 | 順 11 の先頭に confirm-screen-too-many-steps を足した | 利用者の報告。今も設定は変えられるので、機能と優先の高い不具合の後にする (利用者の指示)。初期設定も同じ確認画面を使うので、その直前に直す |
 | 2026-12-28 | 順 10 に shadow-score-voided-by-one-missing-minute を足した | 本番の採点を数えて見つかった。週次の判定に要る標本が貯まりにくくなるので rd-b6 と一緒に設計する |
 | 2026-12-29 | shadow-score-voided-by-one-missing-minute を終えて外した | 本番へ配備し、過去の採点 313 件をやり直した。rd-b6 の残りは観測の起点・評価と承認の結び付け |
+| 2026-12-29 | 順 11 から confirm-screen-too-many-steps を完了として外した | 確認画面の選ぶ回数を減らし、rd-b6 の第 2 段 (週次の判定) と一緒に配備した。rd-b6 の残りは第 3 段で、要否から確かめる |

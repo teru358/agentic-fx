@@ -1,16 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 61 件。完了分は closed/。
+未完了: 60 件。完了分は closed/。
 
 ## 実装中 (3)
 
-### 機能 (2)
+### 機能 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
-| [confirm-screen-too-many-steps](open/confirm-screen-too-many-steps.md) | 中 | 2026-12-28 | 設定の反映などの確認画面で、選ぶ回数が多い |
 
 ### 保守 (2)
 
@@ -36,7 +35,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (55)
+## 設計待ち (54)
 
 ### 不具合 (20)
 
