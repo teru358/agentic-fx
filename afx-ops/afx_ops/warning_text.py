@@ -55,6 +55,10 @@ def past_verdict_lines(data: object) -> list[str]:
 OVERLAP_UNREADABLE = "戦略の重なり: 読めません"
 
 
+def overlap_omitted_line(count: int) -> str:
+    return f"ほか {count} 行は省略。承認の詳細で確認"
+
+
 def overlap_lines(data: object) -> list[str]:
     """daemon が作った `overlap_lines`。壊れた形は「読めない」の 1 行、key の無い応答は空。"""
     if type(data) is not dict or "overlap_lines" not in data:

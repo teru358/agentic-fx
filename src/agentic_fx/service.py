@@ -2253,7 +2253,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 clock=clock.now, history_wait=weekly_history_wait),
             report=lambda conn, label: weekly_review_report.ensure_report(
                 conn, label, reports_dir=weekly_reports_dir, anchor=root),
-            tidy=lambda conn: strategy_proposals.prune(conn, plugins_dir),
+            tidy=lambda conn, scope: strategy_proposals.prune(conn, plugins_dir, scope),
             write_scope=writer_admission.deferred_write, stop_event=stop_event,
             clock=clock.now)
         scheduler.register_weekly_review(weekly_tick.poll)

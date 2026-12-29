@@ -577,7 +577,7 @@ def _live_overlaps(conn, check, plugins_root: Path | None, now: datetime):
         inputs = collect_inputs(plugins_root, conn)
         return overlap_view.live_overlaps(
             conn, inputs, weekly_review_rules.targets_as_of(inputs, now).targets, now, check)
-    except sqlite3.OperationalError:  # busy と打ち切りは read() が扱う
+    except (sqlite3.OperationalError, OpsError):  # busy と打ち切りは read() が扱う
         raise
     except Exception:  # noqa: BLE001
         return None

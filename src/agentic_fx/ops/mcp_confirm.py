@@ -135,6 +135,14 @@ class _Material:
         self.blockers: list[str] = []
         # 参考の行。画面の上限に収まる分だけを出し、承認の可否は変えない
         self.optional: list[str] = []
+        self.evaluation: list[str] = []   # 評価の番号の行。必ず出す
+        self.unshown = 0                  # 長すぎて出さない参考の行の数
+
+    def reference(self, shown: int) -> list[str]:
+        """参考の行。`shown` 行だけ出し、残りがあれば省いた数を添える。"""
+        left = len(self.optional) - shown + self.unshown
+        note = [overlap_view.omitted_line(left)] if left else []
+        return self.evaluation + self.optional[:shown] + note
 
     def add(self, line: str, redact=redactor.redact_identifier) -> None:
         if _oversize(line):
@@ -403,8 +411,12 @@ def _overlap(material: _Material, detail: dict) -> None:
     lines = detail.get("overlap_lines", [])
     if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
         lines = [overlap_view.UNREADABLE_LINE]
+    if lines and lines[0].startswith("評価の番号") and not _oversize(lines[0]):
+        material.evaluation = [_safe(lines[0], redactor.redact_identifier)]
+        lines = lines[1:]
     material.optional += [_safe(line, redactor.redact_identifier)
                           for line in lines if not _oversize(line)]
+    material.unshown = sum(1 for line in lines if _oversize(line))
 
 
 def _claims(detail: dict) -> list[str]:
@@ -504,9 +516,10 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
     def holds_only() -> bool:
         return reevaluation and any(b not in _NOT_DEPLOYABLE for b in material.blockers)
 
-    def pages(cap: int | None, optional: int = 0) -> list[str]:
+    def pages(cap: int | None, shown: int | None = None) -> list[str]:
         items = list(material.items)
-        items += [(line, False) for line in material.optional[:optional]]
+        if shown is not None:
+            items += [(line, False) for line in material.reference(shown)]
         if material.blockers:
             what = "承認と却下" if holds_only() else "承認"
             items.insert(1, (f"{what}は選べません: " + "、".join(material.blockers), False))
@@ -522,9 +535,11 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
         else:
             material.block(TOO_LONG)
             screens = pages(None)
-    for count in range(len(material.optional), 0, -1):
-        grown = pages(used, count)
-        if len(grown) <= MAX_MATERIAL_SCREENS:
+    # 承認の可否は上で決めた。参考の行は収まる分だけを足し、1 行も収まらなくても
+    # 評価の番号と省いた数は出す
+    for shown in range(len(material.optional), -1, -1):
+        grown = pages(used, shown)
+        if len(grown) <= MAX_MATERIAL_SCREENS or shown == 0:
             screens = grown
             break
     last = f"承認依頼 #{approval_id} {name} をどうしますか"

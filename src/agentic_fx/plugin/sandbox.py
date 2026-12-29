@@ -113,6 +113,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agentic_fx.core import landlock, runtime_fingerprint, seccomp, worker_limits
+from agentic_fx.plugin import unusable_fixture_text
 from agentic_fx.core.contracts import (
     Direction, EntryType, StrategyAction, StrategyDecision,
 )
@@ -245,7 +246,13 @@ def source_violation_response(exc: SourceViolation) -> dict:
     modules = ", ".join(sorted(_ALLOWED_IMPORT_ROOTS))
     if exc.file == "test_plugin.py":
         modules += " と " + ", ".join(sorted(TEST_EXTRA_IMPORT_ROOTS))
-    if exc.reason == "import":
+    if exc.file == "test_plugin.py" and name in unusable_fixture_text.NAMES:
+        hint = unusable_fixture_text.message(name)
+    elif exc.reason == "import" and name and name.split(".")[0] in (
+            _ALLOWED_IMPORT_ROOTS | (TEST_EXTRA_IMPORT_ROOTS
+                                     if exc.file == "test_plugin.py" else frozenset())):
+        hint = f"{name} は import できません (ファイルの読み書きや動的な実行に使える名前のため)。"
+    elif exc.reason == "import":
         hint = f"使える module は {modules} です (相対 import とファイルの読み書きは不可)。"
     elif exc.reason == "syntax":
         hint = "構文エラーのある行を修正してください。"

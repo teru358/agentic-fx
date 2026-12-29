@@ -4,12 +4,14 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import hashlib
 from pathlib import Path
+import re
 
 import pytest
 
 from agentic_fx import overlap_view, weekly_review_report
 from agentic_fx.loops import approval_facts
-from agentic_fx.ops import client, mcp_confirm, mcp_server
+from agentic_fx.ops import client, mcp_confirm, mcp_server, supervise_view
+from agentic_fx.ops.contracts import ErrorCode, OpsError
 from agentic_fx.store import weekly_review as store
 
 from ._change_fixtures import approval_payload
@@ -128,3 +130,61 @@ def test_many_overlap_lines_do_not_block_the_confirm_screen(ops_env):
     assert mcp_confirm.APPROVE in question.choices
     assert len(question.screens) <= mcp_confirm.MAX_MATERIAL_SCREENS + 1
     assert "戦略の重なり" in "".join(question.screens)
+
+
+def test_omitted_lines_are_counted_on_the_confirm_screen(ops_env):
+    detail = _strategy_detail(ops_env)
+    detail["overlap_lines"] = [LINES[0], overlap_view.HEADER] + [
+        f"  行{i:02d} " + "あ" * 170 for i in range(60)]
+    question = mcp_confirm.build_question(3, detail, wide=False)
+    shown = "".join(question.screens)
+    count = len(set(re.findall(r"行\d\d", shown)))
+    assert LINES[0] in shown and mcp_confirm.APPROVE in question.choices
+    assert overlap_view.HEADER in shown and f"ほか {60 - count} 行は省略。承認の詳細で確認" in shown
+
+
+def test_the_confirm_screen_full_of_other_material_still_says_what_is_omitted(
+        ops_env, monkeypatch):
+    detail = _strategy_detail(ops_env)
+    detail["overlap_lines"] = list(LINES)
+    monkeypatch.setattr(mcp_confirm, "MAX_MATERIAL_SCREENS", 1)
+    with_lines = mcp_confirm.build_question(3, detail, wide=False)
+    del detail["overlap_lines"]
+    without = mcp_confirm.build_question(3, detail, wide=False)
+    assert with_lines.choices == without.choices
+    shown = "".join(with_lines.screens)
+    assert LINES[0] in shown and "ほか 2 行は省略。承認の詳細で確認" in shown
+
+
+def test_omitted_lines_are_counted_on_the_discord_card(ops_env, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "afx-ops"))
+    from afx_ops import warning_text
+    from afx_ops.gate import render
+
+    assert warning_text.overlap_omitted_line(3) == overlap_view.omitted_line(3)
+    detail = _strategy_detail(ops_env)
+    detail["overlap_lines"] = [LINES[0]] + ["  " + "あ" * 180] * 60
+    card, incomplete = render._approval_card(3, detail)
+    shown = card.count("あ" * 100)
+    assert LINES[0] in card.replace("\\", "") and not incomplete
+    assert f"ほか {60 - shown} 行は省略。承認の詳細で確認" in card
+    # 本文の上限がぎりぎりでも、省略の 1 行は残り、承認の可否は変わらない
+    del detail["overlap_lines"]
+    base, base_incomplete = render._approval_card(3, detail)
+    detail["overlap_lines"] = [LINES[0]] + ["  " + "あ" * 180] * 3
+    for room in (0, 30, 60, 200):
+        monkeypatch.setattr(render, "BODY_CHARS", len(base) + room)
+        card, incomplete = render._approval_card(3, detail)
+        assert incomplete == base_incomplete and len(card) <= render.BODY_CHARS
+        if room:
+            assert "行は省略。承認の詳細で確認" in card, (room, card)
+
+
+def test_supervise_passes_an_interrupt_through(ops_env, forward, monkeypatch):  # noqa: F811
+    def interrupted(*args, **kwargs):
+        raise OpsError(ErrorCode.DATABASE_BUSY)
+
+    monkeypatch.setattr(overlap_view, "live_overlaps", interrupted)
+    with pytest.raises(OpsError):
+        supervise_view._live_overlaps(ops_env.conn, lambda: None,
+                                      ops_env.root / "plugins", datetime.now(timezone.utc))

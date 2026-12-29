@@ -79,12 +79,14 @@ class WeeklyReviewTick:
                  stop_event: threading.Event | None = None,
                  clock: Callable[[], datetime] | None = None,
                  propose: Propose | None = None,
-                 tidy: Callable[[sqlite3.Connection], object] | None = None) -> None:
+                 tidy: Callable[[sqlite3.Connection, Callable], object] | None = None) -> None:
         self._open_conn = open_conn
         self._finalize = finalize
         self._report = report
         self._propose = propose
         self._tidy = tidy
+        # 掃除は起動後の 1 回と、週を確定・打切りした後だけ
+        self._tidy_due = True
         self._write_scope = write_scope
         self._stop_event = stop_event
         self._clock = clock
@@ -203,6 +205,7 @@ class WeeklyReviewTick:
         with self._scope():
             store.commit_aborted(conn, label.isoformat(), window_end=close, finalized_at=now,
                                  reason=store.ABORT_PERIOD_EXCEEDED)
+        self._tidy_due = True
 
     # ---- 試行 -----------------------------------------------------------------------
 
@@ -281,6 +284,8 @@ class WeeklyReviewTick:
             if conn.in_transaction:
                 conn.rollback()
         self._settle(conn, key, attempt, state, now)
+        if state == DONE:
+            self._tidy_due = True
         return True
 
     def _recover(self, conn: sqlite3.Connection, now: datetime) -> None:
@@ -333,11 +338,12 @@ class WeeklyReviewTick:
 
     def _tidy_records(self, conn: sqlite3.Connection) -> None:
         """参照されなくなった記録の掃除。失敗は次の実行がやり直し、試行には数えない。"""
-        if self._tidy is None or self._stopped():
+        if self._tidy is None or not self._tidy_due or self._stopped():
             return
         try:
-            with self._scope():
-                self._tidy(conn)
+            # 書込みの許可は、掃除が消すときだけ取る
+            self._tidy(conn, self._scope)
+            self._tidy_due = False
         except WriteDeferred:
             raise
         except Exception as exc:  # noqa: BLE001

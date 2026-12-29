@@ -289,9 +289,19 @@ def test_self_test_failure_has_a_fault_and_no_error(
     assert counters.errors == 0 and not counters.recoverable_refusal_streak
 
 
+def test_a_forbidden_import_is_refused_before_pytest_as_the_candidates(
+        tmp_path, monkeypatch):
+    registry, _, staging = _improve(tmp_path, monkeypatch)
+    target = _candidate(staging, "cand", example="rsi_indicator")
+    (target / "test_plugin.py").write_text("import not_a_module\n", encoding="utf-8")
+    out = _call(registry, "run_plugin_tests", {"name": "cand"})
+    assert out["error"] == "sandbox_violation", out
+    _assert_fault(out, "candidate")
+
+
 @pytest.mark.parametrize("body,fault", [
     ("def test_a():\n    assert False\n", "candidate"),
-    ("import not_a_module\n", "candidate"),
+    ("from plugin import not_there\n", "candidate"),
     ("x = 1\n", "candidate"),
 ])
 def test_real_pytest_failures_are_the_candidates(

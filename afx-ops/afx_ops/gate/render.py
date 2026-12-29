@@ -68,6 +68,8 @@ OMITTED_NOTE = "…(一部省略)"
 WARNING_CHARS = 400
 WARNING_TOTAL_CHARS = 1300
 EXCESS_CHARS = 200
+# 重なりの相手の行は、名前と末尾の承認の番号を切らない長さ
+OVERLAP_CHARS = 400
 WARNINGS_MORE = "警告: ほかに {count} 件あります。web か `afx ctl` で確かめてから承認してください"
 
 _REMOVED = frozenset({"Cc", "Cf", "Cs"})
@@ -541,14 +543,34 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
 
 def _with_overlap(parts: list[tuple[str, int]], at: int, data: dict) -> str:
     """戦略の重なりは参考の表示。ほかの段落が 1 つも落ちない行数だけを足し、承認の可否は
-    変えない。"""
+    変えない。全部は入らないときは、評価の番号の行と省いた数を残す。それも入らないときは
+    agent の申告 (落ちても省いた項目に数えない段落) に代えて出す。"""
     body = _assemble(parts)
-    lines = [cut_escaped(line, EXCESS_CHARS) for line in warnings_text.overlap_lines(data)]
+    lines = [cut_escaped(line, OVERLAP_CHARS) for line in warnings_text.overlap_lines(data)]
+    if not lines:
+        return body
+    head = lines[:1] if lines[0].startswith("評価の番号") else []
+    rest = lines[len(head):]
     kept = [text for text, _ in parts if text in body]
-    for count in range(len(lines), 0, -1):
-        added = "\n".join(lines[:count])
-        shown = _assemble(parts[:at] + [(added, 5)] + parts[at:])
-        if all(text in shown for text in [*kept, added]):
+    needed = [text for text, rank in parts if rank < 4 and text in body]
+
+    def add(shown: list[str], keep: list[str]) -> str | None:
+        added = "\n".join(shown)
+        out = _assemble(parts[:at] + [(added, 3 if keep is needed else 5)] + parts[at:])
+        return out if all(text in out for text in [*keep, added]) else None
+
+    def with_note(count: int) -> list[str]:
+        left = len(rest) - count
+        note = [warnings_text.overlap_omitted_line(left)] if left else []
+        return head + rest[:count] + note
+
+    for count in range(len(rest), -1, -1):
+        shown = add(with_note(count), kept)
+        if shown is not None:
+            return shown
+    for fallback in (with_note(0), with_note(0)[len(head):]):
+        shown = add(fallback, needed) if fallback else None
+        if shown is not None:
             return shown
     return body
 

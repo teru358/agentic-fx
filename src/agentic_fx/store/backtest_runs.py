@@ -454,7 +454,7 @@ def core_commit() -> str:
     try:
         result = subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True,
-            timeout=5)
+            stdin=subprocess.DEVNULL, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     if result.returncode != 0:

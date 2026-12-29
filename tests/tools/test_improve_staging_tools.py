@@ -1378,3 +1378,19 @@ def test_deep_source_is_syntax_only_in_preflight(tmp_path):
     with pytest.raises(SourceViolation) as caught:
         check_source_preflight(path)
     assert caught.value.reason == "syntax"
+
+
+@pytest.mark.parametrize("rel,body,refused", [
+    ("plugin.py", "import pandas.io\n", "pandas.io"),
+    ("plugin.py", "from pandas import read_csv\n", "pandas.read_csv"),
+    ("test_plugin.py", "from pytest import importorskip\n", "pytest.importorskip"),
+])
+def test_a_refused_name_under_an_allowed_module_is_named(tmp_path, rel, body, refused):
+    tools, staging_dir, _ = _build(tmp_path)
+    for name, content in (("plugin.py", "x = 1\n"), ("config.yaml", "kind: indicator\n"),
+                          ("test_plugin.py", "def test_x():\n    pass\n"), (rel, body)):
+        tools["write_staging_file"].func(name="c", rel=name, content=content)
+    out = tools["run_plugin_tests"].func(name="c")
+    assert out["error"] == "sandbox_violation", out
+    assert out["hint"].startswith(f"{refused} は import できません")
+    assert "使える module" not in out["hint"]

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import zlib
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
@@ -151,7 +153,7 @@ def test_deployed_strategies_are_compared_by_the_signals_of_their_generation(wor
     live = overlap_view.live_overlaps(world.conn, inputs, targets_as_of(inputs, end).targets,
                                       end)
     ((result, first, second),) = live.pairs
-    assert (first, second) == ("alpha", "beta") and live.uncomputed == []
+    assert (first, second) == ("alpha", "beta") and live.uncomputed == {}
     assert (result.a.count, result.a.hits, result.b.count, result.b.hits) == (25, 25, 25, 25)
     weekly = overlap_view.weekly_lines(live)
     assert weekly[0].startswith("- alpha と beta: alphaの 100% (25/25 件)")
@@ -229,13 +231,31 @@ def test_the_weekly_tick_runs_the_cleanup_and_survives_its_failure(world):
 
     seen = []
 
-    def tidy(conn):
+    def tidy(conn, _scope):
         seen.append(conn)
         raise RuntimeError("boom")
 
     tick = WeeklyReviewTick(open_conn=lambda: world.conn, finalize=lambda *a: None, tidy=tidy)
     tick._tidy_records(world.conn)
     assert seen == [world.conn]
+    # 失敗した掃除は次の実行がやり直す
+    tick._tidy_records(world.conn)
+    assert len(seen) == 2
+
+
+def test_the_cleanup_runs_once_after_start_and_again_after_a_week_is_finalized(world):
+    from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
+
+    seen = []
+    tick = WeeklyReviewTick(open_conn=lambda: world.conn, finalize=lambda *a: None,
+                            tidy=lambda conn, _scope: seen.append(conn))
+    tick._tidy_records(world.conn)
+    tick._tidy_records(world.conn)
+    assert len(seen) == 1
+    moment = at(0)
+    tick._attempt(world.conn, moment.date(), moment, moment)
+    tick._tidy_records(world.conn)
+    assert len(seen) == 2
 
 
 def test_the_agent_view_of_runs_has_no_proposal_columns(world):
@@ -277,3 +297,123 @@ def test_a_redacted_live_partner_keeps_its_approval_number_on_supervise(world):
     text = shown["strategies"][0]["overlap"]
     assert f"相手の承認 #{number}" in text and "相手 3 件" in text
 
+
+def _live(world, end=None):
+    inputs = collect_inputs(world.root, world.conn)
+    end = end or at(10_000)
+    return overlap_view.live_overlaps(
+        world.conn, inputs, targets_as_of(inputs, end).targets, end)
+
+
+def _pair_with_signals(world, count=3):
+    payloads = {}
+    for minute, name in ((1, "alpha"), (2, "beta")):
+        _v, payloads[name] = world.ship(name, "a", (), minute)
+    for i in range(count):
+        bar = at(100) + timedelta(hours=10 * i)
+        for name, payload in payloads.items():
+            _signal(world, name, payload["content_hash"], bar, "long", 101 + i)
+    return payloads
+
+
+def test_signals_outside_the_window_are_not_read(world, monkeypatch):
+    payloads = _pair_with_signals(world)
+    end = at(100) + timedelta(weeks=30)
+    for i in range(3):
+        _signal(world, "alpha", payloads["alpha"]["content_hash"],
+                end - timedelta(days=1, hours=i), "long", 200 + i)
+    monkeypatch.setattr(overlap_view, "MAX_SIGNAL_ROWS", 3)
+    live = _live(world, end)
+    assert live.uncomputed == {}
+    result, _a, _b = live.best["alpha"]
+    assert (result.a.count, result.b.count) == (3, 0)
+
+
+def test_too_many_signals_are_not_counted_as_none(world, monkeypatch):
+    _pair_with_signals(world)
+    monkeypatch.setattr(overlap_view, "MAX_SIGNAL_ROWS", 2)
+    live = _live(world)
+    assert set(live.uncomputed) == {"alpha", "beta"} and not live.pairs
+    assert overlap_view.strongest_partner(live, "alpha") == (
+        "戦略の重なり: 計算できません (件数が多い)")
+    assert "件数が多く計算できない戦略: 2" in overlap_view.weekly_lines(live)
+
+
+@pytest.mark.parametrize("column,value", [
+    ("payload_json", "{"), ("payload_json", '{"direction": "up"}'), ("bar_ts", "yesterday")])
+def test_an_unreadable_signal_row_drops_the_rate_of_its_strategy(world, column, value):
+    _pair_with_signals(world)
+    world.conn.execute(
+        f"UPDATE signals SET {column}=? WHERE id=(SELECT min(id) FROM signals "
+        "WHERE plugin='alpha')", (value,))
+    world.conn.commit()
+    live = _live(world)
+    assert set(live.uncomputed) == {"alpha"} and not live.pairs
+    assert overlap_view.strongest_partner(live, "alpha") == (
+        "戦略の重なり: この戦略の signal は読めません")
+    assert overlap_view.strongest_partner(live, "beta") == (
+        "戦略の重なり: 比べる相手なし、比べられない相手 1")
+    assert "読めない戦略: 1" in overlap_view.weekly_lines(live)
+
+
+@pytest.mark.parametrize("blob", [b"broken", zlib.compress(b"[[1,1]]")[:-3],
+                                  zlib.compress(b"[[1,7]]"), zlib.compress(b"[]")])
+def test_a_broken_record_is_unreadable_and_not_missing(world, blob):
+    _v, partner = world.ship("twin", "a", hours(20), 1)
+    payload = world.candidate("x", hours(20))
+
+    def spoil(run_ids):
+        world.conn.execute("UPDATE strategy_proposals SET proposals=? WHERE run_id=?",
+                           (blob, run_ids["in_sample"]["USDJPY"]))
+
+    spoil(partner["run_ids"])
+    assert lines(world, payload)[2:] == ["  読めない戦略: 1"]
+    spoil(payload["run_ids"])
+    assert lines(world, payload)[1:] == [overlap_view.HEADER + ": この候補の提案は読めません"]
+
+
+def test_an_oversized_record_is_not_expanded(world, monkeypatch):
+    world.ship("twin", "a", hours(200), 1)
+    payload = world.candidate("x", hours(20))
+    monkeypatch.setattr(overlap_view, "MAX_PROPOSAL_BYTES", 1000)
+    assert lines(world, payload)[2:] == ["  件数が多く計算できない戦略: 1"]
+    monkeypatch.setattr(overlap_view, "MAX_PROPOSAL_BYTES", 100)
+    assert lines(world, payload)[1:] == [
+        overlap_view.HEADER + ": この候補の提案は計算できません (件数が多い)"]
+
+
+def test_cleanup_without_candidates_opens_no_write_transaction(world):
+    world.ship("twin", "a", hours(20), 1)
+    statements = []
+    world.conn.set_trace_callback(statements.append)
+    assert strategy_proposals.prune(world.conn, world.root) == 0
+    world.conn.set_trace_callback(None)
+    assert not [s for s in statements if s.startswith("BEGIN")]
+
+
+def test_cleanup_keeps_a_record_referred_to_after_the_candidates_were_chosen(
+        world, monkeypatch):
+    run_ids = [world.evaluate("x", "c" * 64, hours(2)) for _ in range(3)]
+    real = strategy_proposals._referenced
+
+    def then_an_approval_arrives(conn, root):
+        keep = real(conn, root)
+        approvals_store.create(conn, "plugin", {
+            "name": "x", "kind": "strategy", "content_hash": "c" * 64,
+            "run_ids": run_ids[1]}, at(5))
+        conn.commit()
+        return keep
+
+    monkeypatch.setattr(strategy_proposals, "_referenced", then_an_approval_arrives)
+    monkeypatch.setattr(strategy_proposals, "PRUNE_BATCH", 2)
+    scopes = []
+
+    @contextmanager
+    def scope():
+        scopes.append(1)
+        yield
+
+    assert strategy_proposals.prune(world.conn, world.root, scope) == 2
+    assert len(scopes) == 2
+    left = [r[0] for r in world.conn.execute("SELECT run_id FROM strategy_proposals")]
+    assert left == [run_ids[1]["in_sample"]["USDJPY"]]

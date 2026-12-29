@@ -37,6 +37,9 @@ from agentic_fx import mission_worker as mw
 from agentic_fx.config import load_settings
 
 p = json.loads(sys.argv[1])
+if p["skip_preflight"]:   # 事前の検査を通り抜けた候補でも、隔離が効くことを確かめる
+    from agentic_fx.tools import improve_staging_tools
+    improve_staging_tools.check_source_preflight = lambda *a, **k: None
 tempfile.gettempdir()
 settings = load_settings(Path(p["settings"]))
 settings = settings.model_copy(update={"plugin": settings.plugin.model_copy(update=p["plugin"])})
@@ -92,11 +95,12 @@ class _Layout:
         (d / "config.yaml").write_text("kind: indicator\n")
         (d / "test_plugin.py").write_text(textwrap.dedent(test_py))
 
-    def start(self, names, *, skip_sample=False, slow_sample=False, **plugin) -> subprocess.Popen:
+    def start(self, names, *, skip_sample=False, slow_sample=False,
+              skip_preflight=False, **plugin) -> subprocess.Popen:
         params = {
             "backend": self.backend, "mission": _MISSION, "staging": str(self.staging),
             "source": str(self.source), "names": names, "skip_sample": skip_sample,
-            "slow_sample": slow_sample,
+            "slow_sample": slow_sample, "skip_preflight": skip_preflight,
             "settings": str(_REPO_ROOT / "config" / "settings.yaml.example"),
             "plugin": plugin, **self.bins}
         env = {"PATH": "/usr/bin:/bin",
@@ -149,7 +153,7 @@ def test_the_self_test_is_isolated_like_the_gate(layout):
         """)
     layout.candidate("failing", "def test_x():\n    assert 1 == 2\n")
 
-    out = layout.run(["denied", "failing"])
+    out = layout.run(["denied", "failing"], skip_preflight=True)
 
     denied, failing = out["results"]["denied"], out["results"]["failing"]
     assert denied["passed"] is True and "4 passed" in denied["stdout_tail"], denied
@@ -185,7 +189,7 @@ def test_the_thread_limit_is_applied(layout):
             assert 0 < soft <= {bound}, soft
         """)
 
-    out = layout.run(["nproc"])
+    out = layout.run(["nproc"], skip_preflight=True)
 
     assert out["results"]["nproc"]["passed"] is True, out
 
@@ -224,7 +228,7 @@ def _alive(pid: int) -> bool:
 def test_killing_the_worker_leaves_no_test_process(layout, during):
     layout.candidate("sleeping", "import time\n\ndef test_x():\n    time.sleep(90)\n")
     worker = layout.start(["sleeping"], skip_sample=during == "candidate",
-                          slow_sample=during == "sample")
+                          slow_sample=during == "sample", skip_preflight=True)
     child = None
     try:
         assert worker.stdout.readline().strip() == "READY"
