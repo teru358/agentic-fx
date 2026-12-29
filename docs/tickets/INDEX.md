@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 56 件。完了分は closed/。
+未完了: 57 件。完了分は closed/。
 
 ## 実装中 (3)
 
@@ -34,7 +34,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (51)
+## 設計待ち (52)
 
 ### 不具合 (20)
 
@@ -61,7 +61,7 @@
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (17)
+### 機能 (18)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -82,6 +82,7 @@
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 | [plugin-naming-and-retention-policy](open/plugin-naming-and-retention-policy.md) | 低 | 2026-12-28 | 凍結: plugin の命名・由来の表示・保有上限の方針 |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
+| [shrink-size-to-leverage-cap](open/shrink-size-to-leverage-cap.md) | 低 | 2026-12-30 | レバレッジの上限を超える発注は、数量を縮めて出す |
 
 ### 保守 (14)
 
