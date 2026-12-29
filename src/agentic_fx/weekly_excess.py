@@ -156,7 +156,7 @@ def _proposal(conn: sqlite3.Connection, signal: dict, *, dataset,
 
 def _measure(conn: sqlite3.Connection, signals: list[dict], *, condition: dict | None,
              settings, start: datetime, end: datetime, content_hash: str) -> dict:
-    if not signals:
+    if len(signals) < excess.MIN_SCORED:       # 履歴が揃っても足りない
         raise _Unavailable("too_few_scored")
     dataset = settings.backtest.dataset()
     if dataset.unconfigured:

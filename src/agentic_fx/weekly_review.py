@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 from agentic_fx import weekly_excess
-from agentic_fx.core import review_weeks
+from agentic_fx.core import market_hours, review_weeks
 from agentic_fx.plugin import read_model, usage_review
 from agentic_fx.plugin.read_model import ReadInputs
 from agentic_fx.store import signal_forward
@@ -378,11 +378,20 @@ def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
     return Evaluation(record, strategies, inventory)
 
 
+def _reopens_at(close_at: datetime) -> datetime:
+    """`close_at` (日次の境界) 以後に、最初に市場が開いている境界。"""
+    at = close_at
+    while not market_hours.is_market_open(at):
+        at = market_hours.next_rollover(at)
+    return at
+
+
 class HistoryWait:
     """評価用の履歴が窓の終わりに届かない週の、同期待ち。process の間だけ覚える。
 
-    起動後の追いつきでも同期を待てるように、不足を最初に見た時刻から数える。打切りの
-    期間の手前では待たない。"""
+    閉場の直前の足は、市場が開いてから確定して履歴に入る。待つ時間は、次に市場が開く
+    時刻と、不足を最初に見た時刻 (起動後の追いつき) の遅い方から数える。打切りの期間の
+    手前では待たない。"""
 
     def __init__(self) -> None:
         self._since: dict[str, datetime] = {}
@@ -396,7 +405,7 @@ class HistoryWait:
                 return False
             since = self._since[label] = now
             _log.info("weekly review %s: waiting for the evaluation history", label)
-        return now < min(since + HISTORY_WAIT, latest)
+        return now < min(max(since, _reopens_at(close_at)) + HISTORY_WAIT, latest)
 
     def finalized(self, label: str, *, incomplete: bool) -> None:
         if self._since.pop(label, None) is not None:
@@ -419,7 +428,9 @@ def finalize_week(read_conn: sqlite3.Connection, write_conn: sqlite3.Connection,
         return store.EXISTS
     evaluation = evaluate_week(read_conn, label, close_at, evaluated_at=now,
                                inputs=read_inputs(read_conn), settings=settings)
+    # 上乗せで合否が変わる戦略が無ければ、履歴を待たずに確定して停止の提案を遅らせない
     incomplete = any(row.excess_reason == weekly_excess.HISTORY_INCOMPLETE
+                     and row.sign == SIGN_ABOVE_FLOOR and not row.reasons
                      for row in evaluation.strategies)
     if (incomplete and history_wait is not None
             and history_wait.holds(label.isoformat(), now=now, close_at=close_at)):

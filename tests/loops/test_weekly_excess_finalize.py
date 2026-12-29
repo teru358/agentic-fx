@@ -571,15 +571,57 @@ def test_the_week_waits_for_the_history_and_is_finalized_when_it_arrives(env, ca
     assert [r.levelno for r in waits] == [logging.INFO, logging.INFO]
 
 
-def test_the_wait_ends_six_hours_after_the_shortage_was_first_seen(env):
+REOPEN = datetime(2027, 1, 31, 22, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("first,limit", [
+    (END + HOUR, REOPEN + 6 * HOUR),                        # 閉場中は再開から数える
+    (REOPEN + 9 * HOUR, REOPEN + 15 * HOUR)])               # 再開の後は最初に見た時刻から
+def test_the_wait_ends_six_hours_after_the_market_can_deliver(env, first, limit):
     lagging(env)
     wait = wk.HistoryWait()
-    first = NOW + 3 * HOUR          # 窓の終わりからではなく、最初に見た時刻から数える
-    for at in (first, first + 6 * HOUR - timedelta(seconds=1)):
+    for at in (first, limit - timedelta(seconds=1)):
         with pytest.raises(review_weeks.FinalizePending):
             env.finalize(history_wait=wait, at=at)
-    assert env.finalize(history_wait=wait, at=first + 6 * HOUR) == store.COMMITTED
+    assert env.finalize(history_wait=wait, at=limit) == store.COMMITTED
     assert env.row()["excess_reason"] == "history_incomplete"
+
+
+def test_the_last_bars_that_arrive_only_after_the_reopening_are_used(env):
+    """最後の足の組は、市場が開いてから確定して履歴に入る。"""
+    lagging(env, until=END - 2 * BASE)
+    wait = wk.HistoryWait()
+    for at in (NOW, NOW + 7 * HOUR, REOPEN):
+        with pytest.raises(review_weeks.FinalizePending):
+            env.finalize(history_wait=wait, at=at)
+    add_bars(env.conn, END - 2 * BASE, END)
+    assert env.finalize(history_wait=wait, at=REOPEN + HOUR) == store.COMMITTED
+    assert env.row()["excess_value"] > 0.5
+
+
+def test_the_wait_skips_a_closed_holiday_after_the_week():
+    """終わりの直後が休場日でも、次に開く時刻から数える。"""
+    close = datetime(2026, 12, 24, 22, tzinfo=UTC)
+    wait = wk.HistoryWait()
+    reopened = datetime(2026, 12, 27, 22, tzinfo=UTC)
+    assert wait.holds("w", now=close + HOUR, close_at=close)
+    assert wait.holds("w", now=reopened + 5 * HOUR, close_at=close)
+    assert not wait.holds("w", now=reopened + 6 * HOUR, close_at=close)
+
+
+def test_a_strategy_that_cannot_pass_does_not_hold_the_week(env):
+    lagging(env, pnl=-50.0)
+    assert env.finalize(history_wait=wk.HistoryWait()) == store.COMMITTED
+    assert env.row()["sign"] == "stop_candidate"
+
+
+def test_too_few_signals_is_said_without_the_history(env):
+    env.deploy()
+    bars = signal_bars(count=29)
+    env.signals(bars)
+    history(env.conn, spikes_after(bars), until=FRIDAY_CUT)
+    assert env.finalize(history_wait=wk.HistoryWait()) == store.COMMITTED
+    assert env.row()["excess_reason"] == "too_few_scored"
 
 
 def test_the_wait_does_not_push_a_week_into_the_abort(env):
