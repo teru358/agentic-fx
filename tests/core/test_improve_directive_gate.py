@@ -207,24 +207,19 @@ def test_the_clock_is_compared_with_the_last_finished_run(tmp_path):
     assert (outcome.stop_reason, _missions(path)) == ("clock_rewound", 1)
 
 
-@pytest.mark.parametrize("trigger,count,started", [
-    ("manual", 24, False), (None, 24, False), ("manual", 23, True), ("scheduled", 24, True)])
-def test_manual_runs_in_the_last_day_are_capped(tmp_path, trigger, count, started):
+@pytest.mark.parametrize("trigger,counted", [("manual", 30), (None, 30), ("scheduled", 0)])
+def test_manual_runs_in_the_last_day_are_counted_but_not_capped(tmp_path, trigger, counted):
     path, clock, sup, loop, directive_id = _setup(tmp_path)
-    _manual_history(path, count, at=NOW - timedelta(hours=1), trigger=trigger)
+    _manual_history(path, 30, at=NOW - timedelta(hours=1), trigger=trigger)
 
-    outcome = _call(sup, path, directive_id, clock=clock, max_runs=1)
-
-    assert (outcome.runs == 1) is started
-    if not started:
-        assert outcome.stop_reason == "daily_limit"
-        assert _runs(path, directive_id) == []
+    assert _read(path, lambda c: store.manual_runs_24h(c, NOW)) == counted
+    assert _call(sup, path, directive_id, clock=clock, max_runs=1).runs == 1
 
 
 def test_runs_older_than_a_day_are_not_counted(tmp_path):
     path, clock, sup, loop, directive_id = _setup(tmp_path)
     _manual_history(path, 24, at=NOW - timedelta(hours=24, seconds=1))
-    assert _call(sup, path, directive_id, clock=clock, max_runs=1).runs == 1
+    assert _read(path, lambda c: store.manual_runs_24h(c, NOW)) == 0
 
 
 def test_cancel_lets_the_running_run_finish_and_blocks_the_next_directive_until_then(tmp_path):

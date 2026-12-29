@@ -90,7 +90,8 @@ class DirectiveGate:
             with store.transaction(conn):
                 state, failure = self._result(conn, outcome)
                 return store.finish_run(conn, reservation.run_id, state=state,
-                                        failure=failure, now=self._clock.now())
+                                        failure=failure, now=self._clock.now(),
+                                        idle=outcome.idle)
         finally:
             conn.close()
 

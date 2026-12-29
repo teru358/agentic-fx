@@ -23,6 +23,7 @@ class ImproveRpcLedger:
         self._generation = 0
         self._next_token = 0
         self._reservations = 0
+        self._attempts = 0
 
     def begin_accept(self) -> tuple[int, int] | None:
         with self._condition:
@@ -31,7 +32,13 @@ class ImproveRpcLedger:
             reservation = (self._generation, self._next_token)
             self._next_token += 1
             self._reservations += 1
+            self._attempts += 1
             return reservation
+
+    def attempts(self) -> int:
+        """受理した RPC の数。失敗して台帳に載らなかった呼び出しも数える。"""
+        with self._lock:
+            return self._attempts
 
     def end_accept(self, reservation: tuple[int, int] | None) -> None:
         if reservation is None:

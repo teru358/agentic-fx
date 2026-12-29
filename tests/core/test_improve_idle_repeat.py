@@ -1,0 +1,101 @@
+"""回数の上限なしの繰り返しと指示。空回りで止める。"""
+from __future__ import annotations
+
+import pytest
+
+from agentic_fx.core import improve_repeat as ir
+from agentic_fx.core.improve_gate import DirectiveGate
+from agentic_fx.store import db as db_mod
+from agentic_fx.store import improve_directives as store
+from tests.core._improve_repeat_helpers import (
+    NOW, Clock, Mono, Repeat, build, fake_waits, init_db, result)
+from tests.core.test_improve_directive_gate import _call, _directive, _read, _state
+
+IDLE = {"idle": True}
+BUSY = {"idle": False}
+UNKNOWN = {}
+FAIL = {"result": result("failed"), "idle": True}
+
+
+def _repeat(tmp_path, script, *, default=IDLE, **kw):
+    sup, _loop = build(init_db(tmp_path), tmp_path, script, default=default)
+    mono = Mono()
+    fake_waits(sup, mono)
+    sup._poll_sec = 30.0
+    kw.setdefault("duration_sec", 86400)
+    return Repeat(sup, mono=mono, **kw), mono
+
+
+def test_an_unlimited_repeat_stops_after_five_idle_runs(tmp_path):
+    repeat, _ = _repeat(tmp_path, [BUSY])
+    outcome = repeat.run()
+    assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 6)
+
+
+def test_a_repeat_with_a_count_is_not_stopped_for_idle_runs(tmp_path):
+    repeat, _ = _repeat(tmp_path, [], max_runs=8)
+    outcome = repeat.run()
+    assert (outcome.stop_reason, outcome.runs) == ("max_runs", 8)
+
+
+def test_a_failed_run_does_not_restart_the_idle_streak(tmp_path):
+    repeat, _ = _repeat(tmp_path, [IDLE, IDLE, IDLE, IDLE, FAIL, IDLE])
+    outcome = repeat.run()
+    assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 6)
+
+
+@pytest.mark.parametrize("step", [BUSY, UNKNOWN])
+def test_a_run_not_known_to_be_idle_restarts_the_streak(tmp_path, step):
+    repeat, _ = _repeat(tmp_path, [IDLE, IDLE, IDLE, IDLE, step])
+    outcome = repeat.run()
+    assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 10)
+
+
+def test_an_unlimited_repeat_goes_past_24_runs_until_the_deadline(tmp_path):
+    mono_ref = []
+    step = {"idle": False, "run": lambda ctx: mono_ref[0].advance(100)}
+    repeat, mono = _repeat(tmp_path, [], default=step, duration_sec=3600)
+    mono_ref.append(mono)
+    outcome = repeat.run()
+    assert (outcome.stop_reason, outcome.runs) == ("deadline", 36)
+    assert repeat.patches[-1]["stop_reason"] == "deadline"
+
+
+def _gated(tmp_path, *, default=IDLE, max_runs=None):
+    path = init_db(tmp_path)
+    clock = Clock()
+    sup, loop = build(path, tmp_path, default=default, clock=clock)
+    return path, clock, sup, _directive(path, max_runs=max_runs)
+
+
+def test_an_unlimited_directive_counts_idle_runs_across_calls(tmp_path):
+    path, clock, sup, directive_id = _gated(tmp_path)
+    first = _call(sup, path, directive_id, clock=clock, max_runs=3)
+    second = _call(sup, path, directive_id, clock=clock, max_runs=None)
+    assert (first.stop_reason, first.runs) == (ir.STOP_MAX_RUNS, 3)
+    assert (second.stop_reason, second.runs) == ("idle_runs", 2)
+    assert _state(path, directive_id) == ("ended", "idle_runs")
+
+
+def test_a_directive_with_a_count_is_not_stopped_for_idle_runs(tmp_path):
+    path, clock, sup, directive_id = _gated(tmp_path, max_runs=8)
+    outcome = _call(sup, path, directive_id, clock=clock, max_runs=8)
+    assert (outcome.stop_reason, outcome.runs) == ("used_up", 8)
+
+
+def test_an_unlimited_directive_runs_past_24(tmp_path):
+    path, clock, sup, directive_id = _gated(tmp_path, default=BUSY)
+    outcome = _call(sup, path, directive_id, clock=clock, max_runs=30)
+    assert (outcome.stop_reason, outcome.runs) == (ir.STOP_MAX_RUNS, 30)
+    assert len(_read(path, lambda c: store.runs(c, directive_id))) == 30
+
+
+def test_an_idle_verdict_that_cannot_be_read_is_unknown(tmp_path):
+    path, clock, sup, directive_id = _gated(tmp_path)
+
+    def broken(ctx):
+        raise RuntimeError("no")
+
+    sup._improve_loop.was_idle = broken
+    outcome = _call(sup, path, directive_id, clock=clock, max_runs=7)
+    assert (outcome.stop_reason, outcome.runs) == (ir.STOP_MAX_RUNS, 7)

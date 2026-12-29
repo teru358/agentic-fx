@@ -171,6 +171,9 @@ class FakeLoop:
             finally:
                 conn.close()
 
+    def was_idle(self, ctx):
+        return ctx.step.get("idle")
+
     def compensate_commit_failure(self, *, ctx, now, exc, slot_terminalize,
                                   tool_calls=None):
         self.calls.append(("compensate_commit", ctx.mission_id))
