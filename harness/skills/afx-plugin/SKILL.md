@@ -21,6 +21,8 @@ description: 人の候補として plugin を作り、afx に提出する。指�
 命令には毎回 `afx --root <root> plugin …` と作業 root (`config/settings.yaml` のある場所) を付ける。省くと、環境変数 `AFX_ROOT` が今いる場所より優先され、別の環境に出すことがある。どの root か分からなければ利用者に聞く。以下の命令では省いて書く。
 
 1. 候補を置く。配備中のものを直すなら `afx plugin materialize <名前>` で写しを作る。新しく作るなら 3 つの file (`plugin.py`・`config.yaml`・`test_plugin.py`) を置く。
+
+   戦略は成行だけを使う。`config.yaml` の `directions` に使う向き (`long`・`short`) を宣言し、宣言した向きの signal を実際に出す。同じ向きに条件を選ばず建てた場合より良いことを確かめる。指標更新後の再ロックでは、宣言を追加しない。
    - `already exists` と出たら、前の候補が残っている。消さずに、使うか片付けるかを利用者に聞く。
 2. 戦略なら `afx plugin lock <名前> --from _human`。使う指標の今の版を `config.yaml` の `pin` に書く。`pin` を手で書かない。`config.yaml` のコメントは消える。
 3. `afx plugin submit <名前> --from _human`。ソースの検査・`test_plugin.py`・種類ごとの検査を隔離の下で行い、通れば `承認申請 id=… (pending)` と出る。戦略は全期間の backtest も走るので、数分以上かかることがある。
@@ -66,7 +68,7 @@ description: 人の候補として plugin を作り、afx に提出する。指�
 |---|---|
 | 発注の数量・資金の割合・`pyramiding` | 移さない。数量はリスク管理が決める |
 | `strategy.exit` の trailing、`strategy.close` での条件決済、分割決済 | 移せない。戦略が出せるのは、入口と、固定の SL・TP だけ |
-| `stop=` での逆指値の入口 | 移せない。入口は成行 (`market`) か指値 (`limit`) だけ |
+| `stop=` での逆指値の入口 | 移せない。戦略の入口は成行 (`market`) だけ |
 | `calc_on_every_tick`・`varip`・確定前の足 | 移せない。確定した足だけで評価する |
 | `strategy.entry` の反対売買 (建玉の反転) | 移せない。反対の合図が出ても、戦略は建玉を決済しない |
 | 約定の時刻・`calc_on_order_fills`・`process_orders_on_close`・手数料・slippage の設定 | 移さない。約定と費用は afx の規則になるので、売買の回数も損益も TradingView と一致しない |
@@ -80,7 +82,7 @@ description: 人の候補として plugin を作り、afx に提出する。指�
 
 - df の列は `open`・`high`・`low`・`close`・`volume`・`spread`。`spread` は価格単位で、足の中の最小値なので実際はこれ以上になる。値の無い足は NaN (空) で、全行が空のこともある。`dropna()` は使う列を指定する。指標の検査用の固定データには `spread` が無いので、`spread` だけから計算する指標は検査を通らない。
 - 指標は `compute(df, params)` で、`{出力の名前: pd.Series}` の dict を返す。名前は `config.yaml` の `outputs` とちょうど同じ、index は df と同じにする。足りない行は NaN にする。
-- 戦略は `evaluate(df, indicators, signals, params)` で、最後の行 (今確定した足) について `open` か `hold` を返す。`open` には `direction` (`long`・`short`)・`entry_type`・`stop_loss`・`rationale` が要る。`take_profit` は省ける。`limit` なら `limit_price` も要る。SL と TP は価格で書く。
+- 戦略は `evaluate(df, indicators, signals, params)` で、最後の行 (今確定した足) について `open` か `hold` を返す。`open` には `direction` (`long`・`short`)・`entry_type` (`market`)・`stop_loss`・`rationale` が要る。`take_profit` は省ける。SL と TP は価格で書く。
 - 使えるのは pandas・numpy・math・statistics だけ。file・通信・乱数・時計は使えない。
 - Pine の `input` は `params` にし、`config.yaml` に値を書く。
 - `max_bars` は、計算の助走と使う指標の助走を覆う本数にする。

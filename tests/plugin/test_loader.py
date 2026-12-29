@@ -1271,3 +1271,25 @@ def test_unreadable_new_version_is_not_taken_as_resolved(tmp_path, monkeypatch):
         switch._unresolved_after_switch(
             None, {"new_target": "v1", "name": "sma"},
             plugins_root=tmp_path, settings=None)
+
+
+@pytest.mark.parametrize("declared, expected", [
+    (None, None), ("[long]", ("long",)), ("[short]", ("short",)),
+    ("[long, short]", ("long", "short")),
+])
+def test_strategy_directions_are_optional_and_preserved(tmp_path, declared, expected):
+    config = STRATEGY_CONFIG + (f"\ndirections: {declared}\n" if declared else "")
+    entry = _write_plugin(tmp_path, "direction_test", plugin_py=STRATEGY_PY,
+                          config_yaml=config)
+    meta, reason = discover_one_with_reason(entry, "direction_test")
+    assert reason is None
+    assert meta.directions == expected
+
+
+@pytest.mark.parametrize("declared", ["[]", "[long, long]", "[buy]", "long", "null", "[long, 1]"])
+def test_strategy_directions_reject_invalid_shapes(tmp_path, declared):
+    entry = _write_plugin(tmp_path, "direction_test", plugin_py=STRATEGY_PY,
+                          config_yaml=STRATEGY_CONFIG + f"\ndirections: {declared}\n")
+    meta, reason = discover_one_with_reason(entry, "direction_test")
+    assert meta is None
+    assert reason == "invalid directions"
