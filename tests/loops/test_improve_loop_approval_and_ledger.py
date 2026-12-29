@@ -311,3 +311,19 @@ def test_the_strategy_payload_falls_back_to_the_current_epoch_without_a_gate_val
     from agentic_fx.core.history_epoch import history_epoch
     assert _strategy_payload(loop_min, conn, {"history_epoch": None})["history_epoch"] == (
         history_epoch(conn))
+
+
+def test_a_reused_backtest_releases_the_slot_and_is_not_recorded(loop_and_ctx):
+    loop, ctx, _conn = loop_and_ctx
+    ctx.rpc_handlers.update({
+        "run_backtest": lambda args: {}, "analyze_corr": lambda args: {}})
+    runner = loop._build_worker_runner(ctx)
+    args = {"name": "myst", "pair": "USDJPY"}
+    for private in ({"trial_count": 1}, {"cached": True, "trial_count": 0}):
+        assert runner._on_rpc_begin("run_backtest") is True
+        runner._on_rpc_accepted("run_backtest", args,
+                                RpcOutcome(public={}, private=private))
+    dropped = []
+    ctx.ledger.freeze(on_timeout=dropped.append)
+    assert not dropped
+    assert [e["result_summary"] for e in ctx.ledger.entries()] == [{"trial_count": 1}]

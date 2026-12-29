@@ -228,7 +228,12 @@ def environment() -> dict:
 
     from agentic_fx.store.backtest_runs import core_commit
 
-    return {"core_commit": core_commit(), "python": platform.python_version(),
+    # 版の記録は診断の材料なので、取れなくても評価は止めない
+    try:
+        commit = core_commit()
+    except Exception:  # noqa: BLE001
+        commit = "unknown"
+    return {"core_commit": commit, "python": platform.python_version(),
             "numpy": numpy.__version__, "pandas": pandas.__version__}
 
 

@@ -268,18 +268,27 @@ def test_snapshot_write_failure_returns_backtest_and_logs_activity(
     assert "archive_failed" in (tmp_path / "activity.log").read_text()
 
 
+def _fixed(loop):
+    """先に 1 度だけ写す (共有の接続は最初の利用で閉じる)。"""
+    from agentic_fx.backtest import eval_input
+
+    return eval_input.capture(loop._db_readonly_conn_factory(), eval_now=loop._clock.now())
+
+
 def test_snapshot_a_b_a_creates_three_distinct_tmp_dirs(
         loop_min, tmp_path, monkeypatch):
     _patch_strategy_lookup(monkeypatch)
     _patch_run_in_sample(monkeypatch)
     candidate = tmp_path / "staging" / "myst"
     candidate.mkdir(parents=True)
-    handler = loop_min._build_rpc_handlers(
-        ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
-        staging_dir=candidate.parent)["run_backtest"]
+    fixed = _fixed(loop_min)
     hashes = []
     for body in (b"A", b"B", b"A"):
         (candidate / "plugin.py").write_bytes(body)
+        # handler ごとに覚えた結果は別なので、3 回目の A も計算する
+        handler = loop_min._build_rpc_handlers(
+            ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
+            staging_dir=candidate.parent, eval_input=fixed)["run_backtest"]
         result = handler({"name": "myst", "pair": "USDJPY"})
         hashes.append(result.save_kwargs["artifact_hash"])
     tmp_dirs = list((tmp_path / "plugins" / "_archive" / "staging").iterdir())
@@ -885,9 +894,14 @@ def test_snapshot_artifact_hash_covers_test_plugin_bytes(
     _patch_run_in_sample(monkeypatch)
     staging = tmp_path / "staging" / "myst"
     staging.mkdir(parents=True)
-    handler = loop_min._build_rpc_handlers(
-        ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
-        staging_dir=staging.parent)["run_backtest"]
+    fixed = _fixed(loop_min)
+
+    def new_handler():
+        return loop_min._build_rpc_handlers(
+            ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
+            staging_dir=staging.parent, eval_input=fixed)["run_backtest"]
+
+    handler = new_handler()
     first = handler({"name": "myst", "pair": "USDJPY"})
     expected = artifact_hash_bytes(
         (staging / "plugin.py").read_bytes(),
@@ -897,7 +911,8 @@ def test_snapshot_artifact_hash_covers_test_plugin_bytes(
     # test_plugin.py だけを変える (content_hash は plugin.py+config.yaml 由来
     # なので不変) → artifact_hash は変わらなければならない
     (staging / "test_plugin.py").write_bytes(b"def test_candidate(): assert 1\n")
-    second = handler({"name": "myst", "pair": "USDJPY"})
+    # 同じ handler では前の結果が返るので、別の回として計算する
+    second = new_handler()({"name": "myst", "pair": "USDJPY"})
     assert second.save_kwargs["artifact_hash"] != expected
 
 
@@ -1580,6 +1595,8 @@ def test_activity_writer_failure_never_changes_the_public_result(
         return real_write(category, event, *a, **kw)
     monkeypatch.setattr(loop_min._activity, "write", _write)
 
+    # 中身を変えて、覚えた結果ではなく計算した応答を見る
+    (tmp_path / "staging" / "myst" / "plugin.py").write_bytes(b"# changed\n")
     actual = handler({"name": "myst", "pair": "USDJPY"})
 
     def _norm(r):
@@ -1672,6 +1689,8 @@ def test_any_exception_from_the_activity_writer_leaves_the_result_unchanged(
         return real_write(category, event, *a, **kw)
     monkeypatch.setattr(loop_min._activity, "write", _write)
 
+    # 中身を変えて、覚えた結果ではなく計算した応答を見る
+    (tmp_path / "staging" / "myst" / "plugin.py").write_bytes(b"# changed\n")
     actual = handler({"name": "myst", "pair": "USDJPY"})
 
     def _norm(r):
