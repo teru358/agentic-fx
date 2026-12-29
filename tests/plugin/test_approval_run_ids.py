@@ -5,7 +5,9 @@ import json
 
 import pytest
 
+from agentic_fx import overlap_view
 from agentic_fx.plugin import strategy_gate, switch
+from agentic_fx.store import approvals as approvals_store
 from agentic_fx.store import strategy_proposals
 from tests.excess_support import DIRECTIONS, EXCESS
 from tests.history_support import gate_evidence
@@ -109,3 +111,11 @@ def test_reevaluation_keeps_the_proposals_of_its_own_rows(tmp_path):
     _assert_bound(world.conn, payload, payload["content_hash"])
     run_id = payload["run_ids"]["in_sample"]["USDJPY"]
     assert strategy_proposals.load(world.conn, run_id) == [(100, -1)]
+
+    approvals_store.apply_decision(world.conn, result.approval_id, "approved",
+                                   decided_by="human", now=STARTED)
+    candidate = {"name": "other", "kind": "strategy", "run_ids": payload["run_ids"]}
+    text = overlap_view.approval_lines(world.conn, candidate, world.root, STARTED)
+    assert any(line.startswith("  sma: ") and line.endswith(f"相手の承認 #{result.approval_id}")
+               for line in text), text
+

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from agentic_fx.backtest.timeframes import TF_MINUTES
@@ -199,6 +199,7 @@ def _approval_overlap(conn, payload: dict, plugins_root, now: datetime) -> list[
 class Live:
     pairs: list          # [(Overlap, 名前, 名前)]、高い順
     uncomputed: list     # 比べられなかった戦略の名前
+    approvals: dict = field(default_factory=dict)  # 名前 -> 配備中の版の最後の承認の番号
 
 
 def _live_series(conn, inputs, target, end: datetime) -> overlap_core.Series | None:
@@ -231,7 +232,7 @@ def _live_series(conn, inputs, target, end: datetime) -> overlap_core.Series | N
 
 def live_overlaps(conn: sqlite3.Connection, inputs, targets, end: datetime,
                   check=lambda: None) -> Live:
-    series, uncomputed = [], []
+    series, uncomputed, approvals = [], [], {}
     for target in targets:
         check()
         try:
@@ -245,6 +246,13 @@ def live_overlaps(conn: sqlite3.Connection, inputs, targets, end: datetime,
             uncomputed.append(_name(target.name))
         else:
             series.append((_name(target.name), found))
+            try:
+                latest = approvals_store.latest_approved_for_identity(
+                    conn, target.name, target.content_hash)
+            except ValueError:
+                latest = None
+            if latest is not None:
+                approvals[_name(target.name)] = int(latest["id"])
     pairs = []
     for index, (name_a, a) in enumerate(series):
         for name_b, b in series[index + 1:]:
@@ -253,7 +261,7 @@ def live_overlaps(conn: sqlite3.Connection, inputs, targets, end: datetime,
             if result is not None:
                 pairs.append((result, name_a, name_b))
     pairs.sort(key=lambda item: (item[0].rank, item[1], item[2]), reverse=True)
-    return Live(pairs, uncomputed)
+    return Live(pairs, uncomputed, approvals)
 
 
 def weekly_lines(live: Live) -> list[str]:
@@ -291,6 +299,8 @@ def strongest_partner(live: Live, name: str) -> str:
             result = overlap_core.Overlap(result.window_seconds, result.pairs, result.periods,
                                           result.b, result.a)
         other = b if a == name else a
-        return (f"最も重なる相手 {other}: {_describe(result, 'この戦略', '相手')}"
+        number = live.approvals.get(other)
+        tail = "" if number is None else f"、相手の承認 #{number}"
+        return (f"最も重なる相手 {other}: {_describe(result, 'この戦略', '相手')}{tail}"
                 "、" + UNEXCLUDED_NOTE.strip())
     return "戦略の重なり: 比べる相手なし"

@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from agentic_fx import overlap_view
+from agentic_fx.ops import mcp_server
 from agentic_fx.plugin import loader
 from agentic_fx.plugin.read_model_inputs import collect_inputs
 from agentic_fx.plugin.strategy_adapter import normalize_strategy_payload
@@ -254,4 +255,25 @@ def test_a_reevaluation_approval_gives_a_deployed_version_its_record(world):
     text = lines(world, world.candidate("x", hours(20)))
     assert text[2].startswith("  twin: 候補の 100%")
     assert text[2].endswith(f"相手の承認 #{approval_id}")
+
+
+def test_a_redacted_live_partner_keeps_its_approval_number_on_supervise(world):
+    """監理の面で相手の名前が伏せ字になっても、承認の番号で引ける。"""
+    name = "ema_rsi_pullback_london_breakout_v2_usdjpy_h1"
+    _v, long_payload = world.ship(name, "a", (), 1)
+    _w, other = world.ship("beta", "a", (), 2)
+    for i in range(3):
+        bar = at(100) + timedelta(hours=10 * i)
+        _signal(world, name, long_payload["content_hash"], bar, "long", 101 + i)
+        _signal(world, "beta", other["content_hash"], bar, "long", 101 + i)
+    inputs = collect_inputs(world.root, world.conn)
+    end = at(10_000)
+    live = overlap_view.live_overlaps(
+        world.conn, inputs, targets_as_of(inputs, end).targets, end)
+    line = overlap_view.strongest_partner(live, "beta")
+    number = approvals_store.latest_approved_for_identity(
+        world.conn, name, long_payload["content_hash"])["id"]
+    shown = mcp_server.clean({"strategies": [{"name": "beta", "overlap": line}]})
+    text = shown["strategies"][0]["overlap"]
+    assert f"相手の承認 #{number}" in text and "相手 3 件" in text
 
