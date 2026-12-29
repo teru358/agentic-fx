@@ -380,7 +380,7 @@ def test_quality_rejections_pass_a_fixed_code_and_wrappers_require_it():
             used[value.value] += 1
     # 候補を進められない拒否だけが固定語を持つ。論理・仮説族・成績の一致と
     # 候補 identity の欠落は拒否でなく警告なので、旧記録の語として定義だけが残る。
-    assert set(used) == {"comparison_base_unavailable"}
+    assert set(used) == {"comparison_base_unavailable", "history_repaired"}
     assert set(used) <= codes.QUALITY_CODES
     verdicts = [c for c in _calls("_QualityVerdict")]
     for call in verdicts:
