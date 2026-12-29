@@ -118,7 +118,7 @@ from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.setup.settings_edit import atomic_write_settings
-from agentic_fx.store import run_marker, signal_rescore
+from agentic_fx.store import run_marker, signal_rescore, strategy_proposals
 from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
                              outage_facts, order_uncertainties, improve_directives)
 from agentic_fx.store.db import connect, connect_readonly, init_db
@@ -2253,6 +2253,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 clock=clock.now, history_wait=weekly_history_wait),
             report=lambda conn, label: weekly_review_report.ensure_report(
                 conn, label, reports_dir=weekly_reports_dir, anchor=root),
+            tidy=lambda conn: strategy_proposals.prune(conn, plugins_dir),
             write_scope=writer_admission.deferred_write, stop_event=stop_event,
             clock=clock.now)
         scheduler.register_weekly_review(weekly_tick.poll)

@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import zlib
+from pathlib import Path
 
 _log = logging.getLogger("agentic_fx.store.strategy_proposals")
 
@@ -67,3 +69,71 @@ def load(conn: sqlite3.Connection, run_id: int) -> list[tuple[int, int]] | None:
                 for at, side in json.loads(zlib.decompress(row[0]))]
     except (zlib.error, ValueError, TypeError):
         return None
+
+
+class _KeepAll(Exception):
+    """参照を全部は確かめられない。何も消さない。"""
+
+
+def _exists(path: Path) -> bool:
+    """無いと確かめられたときだけ False。"""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _referenced(conn: sqlite3.Connection, plugins_root: Path) -> set[int]:
+    """承認待ち・配備中・rollback で戻せる版の承認が使った評価の番号。"""
+    keep: set[int] = set()
+    for row in conn.execute(
+            "SELECT status, payload_json FROM approval_requests WHERE kind='plugin'"):
+        try:
+            payload = json.loads(row[1])
+            run_ids = payload.get("run_ids")
+            ids = [] if run_ids is None else list(run_ids["in_sample"].values())
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            raise _KeepAll from exc
+        if not ids:
+            continue
+        if row[0] != "pending":
+            name, artifact = payload.get("name"), payload.get("artifact_hash")
+            if isinstance(name, str) and name and isinstance(artifact, str) and artifact:
+                live = plugins_root / name
+                # 版の dir が残る承認済みの版は rollback で戻せる。配備中の版は状態に
+                # よらず残し、版に分けていない配置は区別できないので残す
+                versioned = row[0] == "approved" and _exists(
+                    plugins_root / ".versions" / name / artifact)
+                plain = live.is_dir() and not live.is_symlink()
+                deployed = live.is_symlink() and os.readlink(live).endswith("/" + artifact)
+                if not (versioned or plain or deployed):
+                    continue
+        keep.update(ids)
+    return keep
+
+
+def prune(conn: sqlite3.Connection, plugins_root: Path) -> int:
+    """参照されない評価の提案を消し、評価の行を「消した」にする。評価の行は消さない。
+    参照の確認と削除は 1 つの transaction。戻り値は消した件数。"""
+    if not plugins_root.is_dir() or conn.execute(
+            "SELECT 1 FROM strategy_proposals LIMIT 1").fetchone() is None:
+        return 0
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        keep = _referenced(conn, plugins_root)
+        gone = [(row[0],) for row in conn.execute("SELECT run_id FROM strategy_proposals")
+                if row[0] not in keep]
+        conn.executemany("DELETE FROM strategy_proposals WHERE run_id=?", gone)
+        conn.executemany(f"UPDATE backtest_runs SET proposals_state='{DELETED}' WHERE id=?", gone)
+        conn.commit()
+        return len(gone)
+    except _KeepAll:
+        conn.rollback()
+        _log.warning("strategy proposals not pruned: an approval payload is unreadable")
+        return 0
+    except BaseException:
+        conn.rollback()
+        raise

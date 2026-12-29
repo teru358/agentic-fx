@@ -78,11 +78,13 @@ class WeeklyReviewTick:
                  report: Report | None = None, write_scope: Callable | None = None,
                  stop_event: threading.Event | None = None,
                  clock: Callable[[], datetime] | None = None,
-                 propose: Propose | None = None) -> None:
+                 propose: Propose | None = None,
+                 tidy: Callable[[sqlite3.Connection], object] | None = None) -> None:
         self._open_conn = open_conn
         self._finalize = finalize
         self._report = report
         self._propose = propose
+        self._tidy = tidy
         self._write_scope = write_scope
         self._stop_event = stop_event
         self._clock = clock
@@ -165,6 +167,7 @@ class WeeklyReviewTick:
                     break
             self._proposals(conn)
             self._prune(conn, now)
+            self._tidy_records(conn)
             self._reports(conn, now)
         except WriteDeferred:
             _log.info("weekly review deferred: writer busy")
@@ -327,6 +330,18 @@ class WeeklyReviewTick:
             self._propose(conn)
         except Exception as exc:  # noqa: BLE001
             _log.warning("weekly stop proposal failed: %s", safe_error_text(exc))
+
+    def _tidy_records(self, conn: sqlite3.Connection) -> None:
+        """参照されなくなった記録の掃除。失敗は次の実行がやり直し、試行には数えない。"""
+        if self._tidy is None or self._stopped():
+            return
+        try:
+            with self._scope():
+                self._tidy(conn)
+        except WriteDeferred:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("weekly cleanup failed: %s", safe_error_text(exc))
 
     def _reports(self, conn: sqlite3.Connection, now: datetime) -> None:
         """直近 14 日に確定・打切りした週の report が無ければ作り直す (冪等)。失敗は試行に数えない。"""
