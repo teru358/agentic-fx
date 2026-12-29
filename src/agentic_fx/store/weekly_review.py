@@ -40,6 +40,9 @@ class WeekRecord:
     inventory_reason: str | None
     stopped: list
     abort_reason: str | None = None
+    #: この週の採点が読んだ履歴の写しと入力 (採点が履歴を読まない週は None)
+    snapshot_id: int | None = None
+    inputs_json: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,11 +128,11 @@ def _insert_week(conn: sqlite3.Connection, record: WeekRecord) -> None:
     conn.execute(
         "INSERT INTO review_weeks (week, window_end, finalized_at, evaluated_at, rule_version, "
         "status, evaluation, degraded_json, inventory_state, inventory_reason, stopped_json, "
-        "abort_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "abort_reason, snapshot_id, inputs_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (record.week, _iso(record.window_end), _iso(record.finalized_at),
          _iso(record.evaluated_at), RULE_VERSION, record.status, record.evaluation,
          _dump(record.degraded), record.inventory_state, record.inventory_reason,
-         _dump(record.stopped), record.abort_reason))
+         _dump(record.stopped), record.abort_reason, record.snapshot_id, record.inputs_json))
 
 
 def _commit(conn: sqlite3.Connection, record: WeekRecord, strategies, inventory) -> str:

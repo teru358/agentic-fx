@@ -12,6 +12,7 @@ from agentic_fx.loops.improve_run_summary import SummaryMaterial
 from agentic_fx.plugin.resolve import ApprovedInventory, InventoryBuildResult
 
 if TYPE_CHECKING:
+    from agentic_fx.backtest.eval_input import EvalInput
     from agentic_fx.core.improve_run_check import RunSelection
 
 
@@ -71,3 +72,5 @@ class ImproveRunContext:
     priority_user_ids: frozenset[int] = frozenset()
     # この回だけの backend とモデル。None なら起動時の設定で走る
     selection: "RunSelection | None" = None
+    # この回の評価が読む固定した履歴。prepare で 1 度だけ作り、終端で放す
+    eval_input: "EvalInput | None" = None

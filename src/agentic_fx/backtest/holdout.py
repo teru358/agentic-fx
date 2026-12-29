@@ -31,6 +31,7 @@ from agentic_fx.backtest.dataset import (
     ConversionHistoryMissingError, HistoryDataset, NoHistoryError,
     require_conversion_coverage, require_conversion_history,
 )
+from agentic_fx.backtest import eval_input as eval_inputs
 from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
 from agentic_fx.backtest.runner import (
     IntentSource, raise_if_abandoned, run_replay,
@@ -209,6 +210,13 @@ def _run_scope(settings: Settings, *, scope: str,
         settings_hash=settings_snapshot_hash(settings),
         core_commit=core_commit(),
         initial_balance=settings.backtest.initial_balance, now=now)
+    used = eval_inputs.eval_input_of(history_conn)
+    if used is not None:
+        save_kwargs["snapshot_id"] = used.snapshot_id
+        save_kwargs["inputs_json"] = eval_inputs.canonical_json(eval_inputs.run_inputs(
+            used, settings, symbol=symbol, dataset=dataset,
+            conversion=_conversion_symbols(symbol, settings.account_currency),
+            eval_timeframe=eval_timeframe, now=now, intent_source=intent_source))
     raise_if_abandoned(should_stop)
     if record_fn is not None:
         record_fn(save_kwargs)

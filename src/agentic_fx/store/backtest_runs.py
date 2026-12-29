@@ -101,6 +101,7 @@ def _insert(conn: sqlite3.Connection, *, scope: str, issued_by: str,
             ref_plugin_ref: str | None = None, ref_content_hash: str | None = None,
             mission_id: int | None = None, params: dict | None = None,
             mission_outcome: str | None = None,
+            snapshot_id: int | None = None, inputs_json: str | None = None,
             commit: bool = True) -> int:
     params = dict(params or {})
     start, end = period
@@ -119,12 +120,13 @@ def _insert(conn: sqlite3.Connection, *, scope: str, issued_by: str,
         "timeframe, source, base_interval, params_json, period_start, period_end, scope, issued_by, "
         "metrics_json, settings_hash, core_commit, initial_balance, "
         "created_at, variant, ref_plugin_ref, ref_content_hash, mission_id, "
-        "mission_outcome) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "mission_outcome, snapshot_id, inputs_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (plugin_ref, content_hash, kind, pair, timeframe, source, base_interval,
          json.dumps(params, sort_keys=True), start_utc.isoformat(), end_utc.isoformat(),
          scope, issued_by, metrics_json, settings_hash, core_commit, initial_balance,
          now_utc.isoformat(), variant, ref_plugin_ref, ref_content_hash, mission_id,
-         mission_outcome))
+         mission_outcome, snapshot_id, inputs_json))
     if commit:
         conn.commit()
     return cur.lastrowid
@@ -140,6 +142,7 @@ def save_harness_run(conn: sqlite3.Connection, *, scope: str, plugin_ref: str,
                       ref_content_hash: str | None = None,
                       mission_id: int | None = None, params: dict | None = None,
                       mission_outcome: str | None = None,
+                      snapshot_id: int | None = None, inputs_json: str | None = None,
                       commit: bool = True) -> int:
     """ハーネス発行 (issued_by='harness' 固定)。scope は in_sample/holdout_gate のみ。
 
@@ -159,7 +162,7 @@ def save_harness_run(conn: sqlite3.Connection, *, scope: str, plugin_ref: str,
         initial_balance=initial_balance, now=now, variant=variant,
         ref_plugin_ref=ref_plugin_ref, ref_content_hash=ref_content_hash,
         mission_id=mission_id, params=params, mission_outcome=mission_outcome,
-        commit=commit)
+        snapshot_id=snapshot_id, inputs_json=inputs_json, commit=commit)
 
 
 def save_human_run(conn: sqlite3.Connection, *, plugin_ref: str,
@@ -167,7 +170,9 @@ def save_human_run(conn: sqlite3.Connection, *, plugin_ref: str,
                     source: str, base_interval: str, period: tuple[datetime, datetime],
                     metrics: dict, settings_hash: str, core_commit: str,
                     initial_balance: float, now: datetime,
-                    params: dict | None = None) -> int:
+                    params: dict | None = None,
+                    snapshot_id: int | None = None,
+                    inputs_json: str | None = None) -> int:
     """CLI 用の人間発行 (scope='human_custom' / issued_by='human_cli' 固定)。
 
     scope 引数を持たない — in_sample を呼び出し引数から偽装できない
@@ -178,7 +183,8 @@ def save_human_run(conn: sqlite3.Connection, *, plugin_ref: str,
         plugin_ref=plugin_ref, content_hash=content_hash, kind=kind,
         pair=pair, timeframe=timeframe, source=source, base_interval=base_interval, period=period,
         metrics=metrics, settings_hash=settings_hash, core_commit=core_commit,
-        initial_balance=initial_balance, now=now, params=params)
+        initial_balance=initial_balance, now=now, params=params,
+        snapshot_id=snapshot_id, inputs_json=inputs_json)
 
 
 def in_sample_view(conn: sqlite3.Connection, *,

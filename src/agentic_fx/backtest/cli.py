@@ -20,12 +20,14 @@ import sqlite3
 import sys
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.activity import ActivityLog
+from agentic_fx.backtest import eval_input as eval_inputs
 from agentic_fx.backtest.analysis import coverage_report, corr_matrix
 from agentic_fx.backtest.dataset import (
     UNCONFIGURED_SOURCE, ConversionHistoryMissingError, HistoryDataset,
@@ -768,16 +770,18 @@ def _backtest_run_proposal(conn, settings, args: argparse.Namespace) -> int:
     intent_source = _ProposalIntentSource(proposals)
     content_hash = hashlib.sha256(proposal_path.read_bytes()).hexdigest()
 
-    if not (_empty_history_guard(conn, args)
-            and _conversion_history_guard(conn, settings, args)):
-        return 1
-
     dataset = HistoryDataset(args.source, args.base_interval)
     timeframe = args.timeframe or "1h"
-    result = run_replay(settings, symbol=args.symbol, dataset=dataset,
-                        start=args.from_, end=args.to,
-                        intent_source=intent_source,
-                        eval_timeframe=timeframe, history_conn=conn)
+    with _fixed_history(conn) as (fixed, history):
+        if not (_empty_history_guard(history, args)
+                and _conversion_history_guard(history, settings, args)):
+            return 1
+        result = run_replay(settings, symbol=args.symbol, dataset=dataset,
+                            start=args.from_, end=args.to,
+                            intent_source=intent_source,
+                            eval_timeframe=timeframe, history_conn=history)
+        recorded = _recorded_inputs(
+            fixed, settings, args, dataset, timeframe, intent_source)
     metrics = compute_metrics(result)
     run_id = backtest_runs.save_human_run(
         conn, plugin_ref=str(proposal_path), content_hash=content_hash,
@@ -787,10 +791,33 @@ def _backtest_run_proposal(conn, settings, args: argparse.Namespace) -> int:
         settings_hash=backtest_runs.settings_snapshot_hash(settings),
         core_commit=backtest_runs.core_commit(),
         initial_balance=settings.backtest.initial_balance,
-        now=datetime.now(timezone.utc), params={"stale_skips": result.stale_skips})
+        now=datetime.now(timezone.utc), params={"stale_skips": result.stale_skips},
+        **recorded)
     print(f"backtest run id={run_id}")
     print(metrics)
     return 0
+
+
+@contextmanager
+def _fixed_history(conn):
+    """backtest 1 件の間、始めに写した履歴の (入力, 読取接続) を貸す。"""
+    with eval_inputs.capture(conn, eval_now=datetime.now(timezone.utc)) as fixed:
+        history = fixed.connect()
+        try:
+            yield fixed, history
+        finally:
+            history.close()
+
+
+def _recorded_inputs(fixed, settings, args: argparse.Namespace, dataset, timeframe: str,
+                     intent_source) -> dict:
+    conversion = [name for name in history_symbols([args.symbol], settings.account_currency)
+                  if name != args.symbol]
+    return {"snapshot_id": fixed.snapshot_id,
+            "inputs_json": eval_inputs.canonical_json(eval_inputs.run_inputs(
+                fixed, settings, symbol=args.symbol, dataset=dataset,
+                conversion=conversion, eval_timeframe=timeframe, now=fixed.eval_now,
+                intent_source=intent_source))}
 
 
 def _sandbox_failure_text(plugin: str, e: "plugin_sandbox.SandboxError",
@@ -862,42 +889,44 @@ def _backtest_run_plugin(conn, settings, args: argparse.Namespace,
         print(str(exc), file=sys.stderr)
         return 1
 
-    if not (_empty_history_guard(conn, args)
-            and _conversion_history_guard(conn, settings, args)):
-        return 1
-
     dataset = HistoryDataset(args.source, args.base_interval)
-    try:
-        require_reference_history(conn, dataset, resolved)
-    except ReferenceHistoryMissingError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    intent_source = strategy_adapter.build_intent_source(
-        meta, conn=conn, pair=args.symbol, dataset=dataset,
-        settings=settings, resolved=resolved)
-    try:
-        # strategy_adapter の「貫通」契約 (SandboxError を hold へ読み替え
-        # ない・run_replay を止める) は変えない — run_replay は
-        # SandboxError をそのまま送出させる。ここで catch するのは
-        # 「人間向け CLI は生 traceback を出さない」という CLI 境界の
-        # 確立方針を --plugin 経路にも適用するため (最終レビュー F2、
-        # `plugin submit`/`bless` の既存 catch と同じ変換規律)。fail
-        # closed の実体 (human_custom 行を残さない・rc≠0) は維持する。
-        result = run_replay(settings, symbol=args.symbol, dataset=dataset,
-                            start=args.from_, end=args.to,
-                            intent_source=intent_source,
-                            eval_timeframe=timeframe, history_conn=conn)
-    except plugin_sandbox.SandboxError as e:
-        # 失敗文言を組む前に close で親の診断 (worker_pid 等) を取り込む。
-        # call() 中に worker が死ぬと worker_pid は診断取り込みまで None なので、
-        # 先に print すると pid つきの SIGSYS 案内が出せない。close は冪等なので
-        # finally の再 close は no-op になる。
-        intent_source.close()
-        print(_sandbox_failure_text(args.plugin, e, intent_source), file=sys.stderr)
-        return 1
-    finally:
-        # run_replay が例外で終わってもサンドボックスプロセスをリークさせない。
-        intent_source.close()
+    with _fixed_history(conn) as (fixed, history):
+        if not (_empty_history_guard(history, args)
+                and _conversion_history_guard(history, settings, args)):
+            return 1
+        try:
+            require_reference_history(history, dataset, resolved)
+        except ReferenceHistoryMissingError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        intent_source = strategy_adapter.build_intent_source(
+            meta, conn=history, pair=args.symbol, dataset=dataset,
+            settings=settings, resolved=resolved)
+        try:
+            # strategy_adapter の「貫通」契約 (SandboxError を hold へ読み替え
+            # ない・run_replay を止める) は変えない — run_replay は
+            # SandboxError をそのまま送出させる。ここで catch するのは
+            # 「人間向け CLI は生 traceback を出さない」という CLI 境界の
+            # 確立方針を --plugin 経路にも適用するため (最終レビュー F2、
+            # `plugin submit`/`bless` の既存 catch と同じ変換規律)。fail
+            # closed の実体 (human_custom 行を残さない・rc≠0) は維持する。
+            result = run_replay(settings, symbol=args.symbol, dataset=dataset,
+                                start=args.from_, end=args.to,
+                                intent_source=intent_source,
+                                eval_timeframe=timeframe, history_conn=history)
+        except plugin_sandbox.SandboxError as e:
+            # 失敗文言を組む前に close で親の診断 (worker_pid 等) を取り込む。
+            # call() 中に worker が死ぬと worker_pid は診断取り込みまで None なので、
+            # 先に print すると pid つきの SIGSYS 案内が出せない。close は冪等なので
+            # finally の再 close は no-op になる。
+            intent_source.close()
+            print(_sandbox_failure_text(args.plugin, e, intent_source), file=sys.stderr)
+            return 1
+        finally:
+            # run_replay が例外で終わってもサンドボックスプロセスをリークさせない。
+            intent_source.close()
+        recorded = _recorded_inputs(
+            fixed, settings, args, dataset, timeframe, intent_source)
 
     if intent_source.eval_count == 0:
         print("警告: plugin の評価が 1 回も発火しませんでした "
@@ -913,7 +942,8 @@ def _backtest_run_plugin(conn, settings, args: argparse.Namespace,
         settings_hash=backtest_runs.settings_snapshot_hash(settings),
         core_commit=backtest_runs.core_commit(),
         initial_balance=settings.backtest.initial_balance,
-        now=datetime.now(timezone.utc), params={"stale_skips": result.stale_skips})
+        now=datetime.now(timezone.utc), params={"stale_skips": result.stale_skips},
+        **recorded)
     print(f"backtest run id={run_id}")
     print(metrics)
     return 0

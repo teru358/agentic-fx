@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.plugin.eval_input_stub import stub_capture
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.plugin.resolve import ResolvedIndicatorSet
 from agentic_fx.plugin.strategy_gate import evaluate_strategy_adoption_gate
@@ -15,6 +16,11 @@ from tests.plugin.test_signal_producer_reference import _item, _meta
 from tests.plugin.test_strategy_gate import _SETTINGS, _metrics
 
 NOW = datetime(2026, 8, 22, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _no_history_copy(monkeypatch):
+    stub_capture(monkeypatch)
 
 
 def _resolved(*items):

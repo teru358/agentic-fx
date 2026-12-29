@@ -18,6 +18,8 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 from agentic_fx import weekly_excess
+from agentic_fx.backtest import eval_input as eval_inputs, excess
+from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.core import market_hours, review_weeks
 from agentic_fx.plugin import read_model, usage_review
 from agentic_fx.plugin.read_model import ReadInputs
@@ -332,9 +334,11 @@ def _strategy_row(summary: dict, target: ForwardTarget, judgement: Judgement,
 
 
 def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
-                  evaluated_at: datetime, inputs: ReadInputs, settings) -> Evaluation:
+                  evaluated_at: datetime, inputs: ReadInputs, settings,
+                  history: Callable[[], sqlite3.Connection] | None = None) -> Evaluation:
     """週 1 本の評価。例外はそのまま送出する (全体をやり直す)。計算不能として返せる
-    結果 (戦略の集計不能、配備時刻不明、棚卸しの判定不能) は劣化として確定する。"""
+    結果 (戦略の集計不能、配備時刻不明、棚卸しの判定不能) は劣化として確定する。
+    `history` は上乗せが読む固定した履歴の接続を返す (省略時は `conn`)。"""
     degraded: dict[str, int] = {}
 
     def bump(reason: str) -> None:
@@ -360,8 +364,11 @@ def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
         row = _strategy_row(summary, target, judgement,
                             restored.approval_metrics.get((target.name, target.content_hash)))
         if summary["state"] == signal_forward.STATE_OK:
+            # 上乗せを計算できる件数があるときだけ履歴を写す
+            enough = len(summary["scored_signals"]) >= excess.MIN_SCORED
             row = dataclasses.replace(row, **weekly_excess.measure(
-                conn, summary["scored_signals"],
+                history() if history is not None and enough else conn,
+                summary["scored_signals"],
                 condition=restored.conditions.get((target.name, target.content_hash)),
                 settings=settings,
                 start=datetime.fromisoformat(summary["window"]["start"]), end=close_at,
@@ -426,8 +433,38 @@ def finalize_week(read_conn: sqlite3.Connection, write_conn: sqlite3.Connection,
     `history_wait` があれば、履歴が届かない週は何も書かずに `FinalizePending` を送出する。"""
     if store.week_exists(read_conn, label.isoformat()):
         return store.EXISTS
-    evaluation = evaluate_week(read_conn, label, close_at, evaluated_at=now,
-                               inputs=read_inputs(read_conn), settings=settings)
+    captured: list = []
+
+    def history() -> sqlite3.Connection:
+        """この週の採点が読む固定した履歴。最初に要るときに 1 度だけ写す。"""
+        if not captured:
+            fixed = eval_inputs.capture(read_conn, eval_now=now, write_scope=write_scope)
+            try:
+                captured.extend((fixed, fixed.connect()))
+            except BaseException:
+                fixed.release()
+                raise
+        return captured[1]
+
+    try:
+        evaluation = evaluate_week(read_conn, label, close_at, evaluated_at=now,
+                                   inputs=read_inputs(read_conn), settings=settings,
+                                   history=history)
+        if captured:
+            fixed = captured[0]
+            evaluation.record = dataclasses.replace(
+                evaluation.record, snapshot_id=fixed.snapshot_id,
+                inputs_json=eval_inputs.canonical_json({
+                    "version": 1, "eval_now": fixed.eval_now.isoformat(),
+                    "window_end": close_at.isoformat(),
+                    "settings": eval_inputs.settings_inputs(settings),
+                    "strategies": [{"name": row.name, "content_hash": row.content_hash}
+                                   for row in evaluation.strategies],
+                    "replay_rules": REPLAY_RULES, "env": eval_inputs.environment()}))
+    finally:
+        if captured:
+            captured[1].close()
+            captured[0].release()
     # 上乗せで合否が変わる戦略が無ければ、履歴を待たずに確定して停止の提案を遅らせない
     incomplete = any(row.excess_reason == weekly_excess.HISTORY_INCOMPLETE
                      and row.sign == SIGN_ABOVE_FLOOR and not row.reasons

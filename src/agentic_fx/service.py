@@ -30,6 +30,7 @@ from pathlib import Path
 
 import jsonschema
 
+from agentic_fx.backtest import eval_input
 from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.alert import ALERT_ASK_TEXT
@@ -1726,6 +1727,12 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 conn_core, plugins_root=plugins_dir, now=clock.now(),
                 activity=activity)
         except Exception as exc:
+            activity.write(Category.APPROVAL, "plugin_sweep_failed",
+                           safe_error_text(exc))
+        # 異常終了で残った評価用の一時 file を消す (使用中のものは lock で残る)
+        try:
+            eval_input.sweep_orphans(root / "data")
+        except OSError as exc:
             activity.write(Category.APPROVAL, "plugin_sweep_failed",
                            safe_error_text(exc))
         # 起動時に数えた archive の総量。稼働中は数え直さず、status に出す。

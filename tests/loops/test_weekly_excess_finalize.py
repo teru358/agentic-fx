@@ -442,7 +442,8 @@ def test_the_history_is_measured_outside_the_write_scope(env, monkeypatch):
     monkeypatch.setattr(excess, "measure_excess", lambda *a, **k: (
         events.append("measure"), original(*a, **k))[1])
     env.finalize(write_scope=Scope)
-    assert events == ["measure", "enter", "exit"]
+    # 写しの保存と週の確定だけが書込みの範囲に入り、採点は外で動く
+    assert events == ["enter", "exit", "measure", "enter", "exit"]
 
 
 @pytest.mark.parametrize("last_start,reason", [
@@ -793,3 +794,13 @@ def test_reading_an_earlier_signal_bar_does_not_widen_the_baseline(env, monkeypa
     assert row["excess_reason"] is None and row["excess_count"] == 32
     # 窓の中に全体が収まる最初の戦略の足の終わり
     assert min(baseline) == bars[0] + 3 * HOUR
+
+
+def test_the_week_records_the_history_it_measured(env):
+    standard(env)
+    env.finalize()
+    week = env.conn.execute(
+        "SELECT snapshot_id, inputs_json FROM review_weeks").fetchone()
+    assert week["snapshot_id"] == env.conn.execute(
+        "SELECT MAX(id) FROM history_snapshots").fetchone()[0] is not None
+    assert json.loads(week["inputs_json"])["settings"]["account_currency"]

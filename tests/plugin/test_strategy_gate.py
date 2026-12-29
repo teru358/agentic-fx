@@ -12,6 +12,7 @@ import pytest
 
 from pathlib import Path
 
+from tests.plugin.eval_input_stub import stub_capture
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES
 from agentic_fx.plugin.loader import PluginMeta
@@ -24,6 +25,11 @@ from agentic_fx.plugin.strategy_gate import evaluate_strategy_adoption_gate
 # lambda、いずれも `**kw` で受け流す) するため resolver の実解決を経由
 # しない — 呼び出し側は空集合を渡すだけでよい。
 _EMPTY = ResolvedIndicatorSet.empty(Path("/nonexistent/plugins"))
+
+
+@pytest.fixture(autouse=True)
+def _no_history_copy(monkeypatch):
+    stub_capture(monkeypatch)
 
 
 def _configure_gate_mock(settings: MagicMock) -> MagicMock:

@@ -81,10 +81,11 @@ def test_a_submitted_candidate_carries_the_gates_evidence_in_its_payload(
         in_sample=_fake_in_sample_metrics(40), holdout_fn=_fake_holdout_metrics())
     _expect_rows(app.conn_core, ctx, seeded, "pending")
     payload = _payload(app.conn_core)
-    assert len(history_guard_fake.calls) == 1
+    # 固定した入力の検査と、提出の前の今の履歴の検査
+    assert len(history_guard_fake.calls) == 2
     evidence = payload["history_guard"]
     assert evidence["verdict"] == "ready"
-    assert history_guard_fake.calls[0]["no_bars_path"] == ev.no_bars_path(root)
+    assert history_guard_fake.calls[1]["no_bars_path"] == ev.no_bars_path(root)
     check = ev.verify_evidence(
         evidence, eval_source=payload["eval_source"], base_interval=payload["base_interval"],
         no_bars_path=ev.no_bars_path(root), account_currency="JPY")

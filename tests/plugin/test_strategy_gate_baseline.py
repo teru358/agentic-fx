@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.plugin.eval_input_stub import stub_capture
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.plugin.loader import PluginMeta
 from agentic_fx.plugin.resolve import (
@@ -25,6 +26,11 @@ _EMPTY = ResolvedIndicatorSet.empty(Path("/nonexistent/plugins"))
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc)
 CAND = "c" * 64
 DEPL = "d" * 64
+
+
+@pytest.fixture(autouse=True)
+def _no_history_copy(monkeypatch):
+    stub_capture(monkeypatch)
 
 
 def _m(trades=60, pf=1.5, avg_r=0.2, *, evaluable=None, win_rate=0.5,

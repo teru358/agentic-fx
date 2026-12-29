@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
+from agentic_fx.store import history_snapshot
+
 _log = logging.getLogger("agentic_fx.store.db")
 
 _OHLCV_V2_DDL = """
@@ -892,7 +894,8 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
   variant TEXT NOT NULL DEFAULT 'candidate'
     CHECK(variant IN ('candidate','baseline','no_strategy')),
   ref_plugin_ref TEXT, ref_content_hash TEXT,
-  mission_outcome TEXT
+  mission_outcome TEXT,
+  snapshot_id INTEGER, inputs_json TEXT
 );
 CREATE TABLE IF NOT EXISTS analysis_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1096,6 +1099,8 @@ CREATE TABLE IF NOT EXISTS review_weeks (
   inventory_reason TEXT,
   stopped_json TEXT NOT NULL,
   abort_reason TEXT,
+  snapshot_id INTEGER,
+  inputs_json TEXT,
   CHECK((status='completed' AND evaluation IN ('normal','degraded')
          AND evaluated_at IS NOT NULL AND abort_reason IS NULL
          AND inventory_state IN ('normal','indeterminate'))
@@ -1275,6 +1280,7 @@ TABLE_NAMES = frozenset({
     "review_weeks", "strategy_review_weekly", "plugin_inventory_weekly",
     "improve_directives", "improve_directive_runs",
     "supervise_requests", "supervise_tasks",
+    "history_chunks", "history_snapshots", "history_snapshot_chunks",
 })
 
 
@@ -2828,6 +2834,7 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     conn.executescript(_WEEKLY_REVIEW_DDL)
     conn.executescript(_IMPROVE_DIRECTIVE_DDL)
     conn.executescript(_SUPERVISE_REQUEST_DDL)
+    conn.executescript(history_snapshot.DDL)
     if _ohlcv_legacy_exists(conn):
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(ohlcv)")}
         v1_leftover = conn.execute(
@@ -2881,6 +2888,9 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
     _ensure_column(conn, "backtest_runs", "ref_plugin_ref", "ref_plugin_ref TEXT")
     _ensure_column(conn, "backtest_runs", "ref_content_hash", "ref_content_hash TEXT")
     _migrate_backtest_runs_outcome(conn)
+    for table in ("backtest_runs", "review_weeks"):
+        _ensure_column(conn, table, "snapshot_id", "snapshot_id INTEGER")
+        _ensure_column(conn, table, "inputs_json", "inputs_json TEXT")
     # 旧形式の candidate_archives は、承認の決定が台帳の列を更新する前
     # (`_migrate_legacy_plugin_approval_payloads` が `apply_decision` を呼ぶ)
     # に新形式へ移す。

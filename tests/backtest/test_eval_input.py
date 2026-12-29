@@ -1,0 +1,299 @@
+"""評価の入力の固定: 写し・復元・一時 file・保存する入力。"""
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import zlib
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from agentic_fx.backtest import eval_input, holdout
+from agentic_fx.store import history_snapshot, ohlcv
+from agentic_fx.store.history_snapshot import HistorySnapshotError
+
+from tests.backtest.factories import DATASET_1M, SETTINGS, WED, _conn, _row_at
+
+NOW = WED + timedelta(days=92)          # in-sample の境界が WED の直後になる
+
+
+def _seed(conn):
+    rows = [_row_at(WED - timedelta(days=3), o=100.0, h=100.5, l=99.5, c=100.2)]
+    rows += [_row_at(WED - timedelta(days=2, minutes=-i), o=100.0 + i / 100,
+                     h=103.0, l=99.0, c=100.0 + i / 100,
+                     spread=None if i % 7 == 0 else 0.01)
+             for i in range(240)]
+    ohlcv.import_history_bars(conn, rows, source="dukascopy")
+
+
+def _dump(conn):
+    return [tuple(row) for row in conn.execute(
+        "SELECT * FROM ohlcv_history ORDER BY symbol, interval, bar_time, source")]
+
+
+def _capture(conn):
+    return eval_input.capture(conn, eval_now=NOW)
+
+
+def _replace_value(conn, *, close):
+    """件数を変えずに 1 本の値を置き換える (置換は修復世代を進める)。"""
+    conn.execute("UPDATE ohlcv_history SET close=? WHERE bar_time=?",
+                 (close, (WED - timedelta(days=3)).isoformat()))
+    conn.execute(
+        "INSERT INTO history_revisions (kind, source, interval, symbol, bar_time, "
+        "history_epoch, conflict_id, actor, created_at, reason_ref) VALUES "
+        "('replace_with_incoming','dukascopy','1m','USDJPY',?,'none',1,'t',?,'r')",
+        ((WED - timedelta(days=3)).isoformat(), NOW.isoformat()))
+    conn.commit()
+
+
+def _counts(conn):
+    return tuple(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in (
+        "history_chunks", "history_snapshots", "history_snapshot_chunks"))
+
+
+def test_the_copy_keeps_every_value_after_the_live_history_changes(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    before = _dump(conn)
+    with _capture(conn) as fixed:
+        _replace_value(conn, close=999.0)
+        ohlcv.import_history_bars(
+            conn, [_row_at(WED, o=1, h=2, l=0.5, c=1.5)], source="dukascopy")
+        conn.execute("DELETE FROM ohlcv_history WHERE spread IS NOT NULL AND close<>999.0")
+        conn.execute("UPDATE ohlcv_history SET spread=5 WHERE spread IS NULL")
+        conn.commit()
+        read = fixed.connect()
+        assert _dump(read) == before
+        with pytest.raises(sqlite3.OperationalError):
+            read.execute("DELETE FROM ohlcv_history")
+        read.close()
+
+
+def test_the_same_history_reuses_one_snapshot_and_a_reverted_value_does_not(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    with _capture(conn) as first, _capture(conn) as again:
+        assert first.snapshot_id == again.snapshot_id
+    chunks = _counts(conn)[0]
+    _replace_value(conn, close=555.0)
+    _replace_value(conn, close=100.2)
+    with _capture(conn) as reverted:
+        assert reverted.snapshot_id != first.snapshot_id
+        assert reverted.repair_generation != first.repair_generation
+    assert _counts(conn)[0] == chunks          # 中身は同じ塊を使う
+    assert _counts(conn)[1] == 2
+
+
+def test_a_write_during_the_copy_is_not_seen(tmp_path, monkeypatch):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    before = _dump(conn)
+    real = history_snapshot.history_epoch
+
+    def then_write(reader):
+        value = real(reader)          # 読取 transaction はここで固定される
+        ohlcv.import_history_bars(
+            conn, [_row_at(WED, o=1, h=2, l=0.5, c=1.5)], source="dukascopy")
+        return value
+
+    monkeypatch.setattr(history_snapshot, "history_epoch", then_write)
+    with _capture(conn) as fixed:
+        read = fixed.connect()
+        assert _dump(read) == before
+        read.close()
+
+
+def test_a_tampered_chunk_stops_the_evaluation(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    with _capture(conn) as fixed:
+        snapshot_id = fixed.snapshot_id
+    digest, data = conn.execute(
+        "SELECT digest, data FROM history_chunks ORDER BY month LIMIT 1").fetchone()
+    # 展開も JSON の解読もできる別の中身
+    other = zlib.decompress(data).replace(b"100.2", b"100.3", 1)
+    conn.execute("UPDATE history_chunks SET data=? WHERE digest=?",
+                 (zlib.compress(other), digest))
+    conn.commit()
+    with pytest.raises(HistorySnapshotError, match="digest mismatch"):
+        eval_input.restore_saved(conn, snapshot_id, data_dir=tmp_path, eval_now=NOW)
+    assert not [p for p in (tmp_path / "eval-tmp").iterdir() if p.is_dir()]
+
+
+def test_a_failed_save_leaves_nothing(tmp_path, monkeypatch):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    conn.execute(
+        "CREATE TRIGGER refuse BEFORE INSERT ON history_snapshot_chunks "
+        "BEGIN SELECT RAISE(ABORT, 'no'); END")
+    conn.commit()
+    with pytest.raises(sqlite3.Error):
+        _capture(conn)
+    assert _counts(conn) == (0, 0, 0)
+
+
+def test_not_enough_space_stops_before_saving(tmp_path, monkeypatch):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: SimpleNamespace(free=10))
+    with pytest.raises(HistorySnapshotError, match="free space"):
+        _capture(conn)
+    assert _counts(conn) == (0, 0, 0)
+
+
+def test_one_evaluation_ending_and_a_sweep_leave_the_other_in_place(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    first, second = _capture(conn), _capture(conn)
+    orphan = tmp_path / "eval-tmp" / "dead"
+    orphan.mkdir()
+    (orphan / "lock").touch()
+    held = second.connect()
+    first.release()
+    assert not first.directory.exists()
+    assert eval_input.sweep_orphans(tmp_path) == 1
+    assert not orphan.exists() and second.db_path.exists()
+    second.release()
+    assert second.db_path.exists()           # 接続が閉じるまで消さない
+    with pytest.raises(HistorySnapshotError):
+        second.connect()
+    held.close()
+    assert not second.directory.exists()
+
+
+def test_the_run_row_records_the_snapshot_and_the_inputs(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn)
+    rows = []
+    with _capture(conn) as fixed:
+        read = fixed.connect()
+        holdout.run_in_sample(
+            SETTINGS, history_conn=read, symbol="USDJPY", dataset=DATASET_1M,
+            intent_source=lambda bar: None, eval_timeframe="1h", plugin_ref="p",
+            content_hash="h", kind="strategy", now=NOW, record_fn=rows.append)
+        read.close()
+    assert rows[0]["snapshot_id"] == fixed.snapshot_id
+    inputs = json.loads(rows[0]["inputs_json"])
+    assert inputs["settings"]["account_currency"] == SETTINGS.account_currency
+    assert inputs["eval_now"] == NOW.isoformat()
+    assert inputs["source"] == "dukascopy" and inputs["env"]["core_commit"]
+
+
+def test_the_same_snapshot_replays_to_the_same_metrics_after_the_history_changes(tmp_path):
+    conn = _conn(tmp_path)
+    _seed(conn)
+
+    closes = []
+
+    def intent(bar):
+        closes.append((bar.ts, bar.open, bar.close))
+        if bar.ts.hour % 2:
+            return None
+        return {"action": "open", "pair": "USDJPY", "direction": "long",
+                "entry_type": "market", "horizon": "day", "stop_loss": bar.close - 0.5,
+                "take_profit": bar.close + 0.3, "confidence": 0.5, "reasoning": "t"}
+
+    def run(read):
+        closes.clear()
+        metrics = holdout.run_in_sample(
+            SETTINGS, history_conn=read, symbol="USDJPY", dataset=DATASET_1M,
+            intent_source=intent, eval_timeframe="1h", plugin_ref="p", content_hash="h",
+            kind="strategy", now=NOW, record_fn=lambda row: None)
+        return metrics, list(closes)
+
+    with _capture(conn) as fixed:
+        read = fixed.connect()
+        first = run(read)
+        assert first[1]
+        conn.execute("UPDATE ohlcv_history SET open=open*1.01, high=high*1.02, "
+                     "low=low*0.98, close=close*0.99")
+        conn.commit()
+        assert run(read) == first
+        read.close()
+        with eval_input.restore_saved(conn, fixed.snapshot_id, data_dir=tmp_path,
+                                      eval_now=NOW) as again:
+            restored = again.connect()
+            assert run(restored) == first
+            restored.close()
+
+
+def test_the_gate_reads_both_sides_from_the_same_fixed_input(tmp_path, monkeypatch):
+    """約定側 (history_conn) と提案側 (adapter の conn) が同じ固定した接続で、走っている
+    間の履歴の変更は見えない。"""
+    from agentic_fx.plugin import strategy_adapter, strategy_gate
+    from agentic_fx.plugin.resolve import ResolvedIndicatorSet
+
+    conn = _conn(tmp_path)
+    _seed(conn)
+    before = _dump(conn)
+    proposal_side, fill_side = [], []
+
+    def build(meta, *, conn, **_kw):
+        proposal_side.append(conn)
+        return SimpleNamespace(close=lambda: None, cpu_sec=0.0)
+
+    def replay(settings, *, history_conn, **_kw):
+        fill_side.append(history_conn)
+        assert eval_input.eval_input_of(history_conn) is not None
+        live.execute("DELETE FROM ohlcv_history")
+        live.commit()
+        assert _dump(history_conn) == before
+        return {"trades": 40, "pf": 1.5, "avg_r": 0.2, "max_drawdown": 0.0,
+                "evaluable": True}
+
+    live = conn
+    monkeypatch.setattr(strategy_adapter, "build_intent_source", build)
+    meta = SimpleNamespace(name="myst", pairs=("USDJPY",), timeframe="1h",
+                           content_hash="h", directions=("long",))
+    strategy_gate.evaluate_strategy_adoption_gate(
+        conn, meta=meta, settings=SETTINGS, now=NOW,
+        resolved=ResolvedIndicatorSet.empty(tmp_path), record_fn=lambda row: None,
+        run_in_sample_fn=replay, run_holdout_gate_fn=replay,
+        history_health_fn=lambda *a, **k: SimpleNamespace(
+            ready=False, verdict="history_stale", eval_now=NOW))
+    assert proposal_side and fill_side
+    for reader, filler in zip(proposal_side, fill_side):
+        assert reader is filler
+    assert not [p for p in (tmp_path / "eval-tmp").iterdir() if p.is_dir()]
+
+
+def test_an_old_database_gains_the_tables_and_columns(tmp_path):
+    from agentic_fx.store.db import connect, init_db
+
+    conn = _conn(tmp_path)
+    for table in ("backtest_runs", "review_weeks"):
+        for column in ("snapshot_id", "inputs_json"):
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    for table in ("history_snapshot_chunks", "history_snapshots", "history_chunks"):
+        conn.execute(f"DROP TABLE {table}")
+    conn.commit()
+    conn.close()
+    conn = connect(tmp_path / "t.db")
+    init_db(conn)
+    for table in ("backtest_runs", "review_weeks"):
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        assert {"snapshot_id", "inputs_json"} <= columns
+    with _capture(conn) as fixed:
+        assert fixed.snapshot_id == 1
+
+
+def test_a_human_backtest_is_saved_with_its_input(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from agentic_fx.backtest import cli
+
+    conn = _conn(tmp_path)
+    _seed(conn)
+    proposals = tmp_path / "p.json"
+    proposals.write_text("")
+    args = SimpleNamespace(
+        proposal_file=str(proposals), symbol="USDJPY", source="dukascopy",
+        base_interval="1m", timeframe="1h", from_=WED - timedelta(days=2),
+        to=WED - timedelta(days=2, hours=-3))
+    assert cli._backtest_run_proposal(conn, SETTINGS, args) == 0
+    row = conn.execute("SELECT snapshot_id, inputs_json FROM backtest_runs").fetchone()
+    assert row["snapshot_id"] == 1 and json.loads(row["inputs_json"])["symbol"] == "USDJPY"
+    assert not [p for p in (tmp_path / "eval-tmp").iterdir() if p.is_dir()]

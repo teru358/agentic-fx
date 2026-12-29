@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from agentic_fx.backtest import eval_input as eval_inputs
 from agentic_fx.backtest import history_evidence, history_health, holdout
 from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
@@ -20,11 +21,9 @@ from agentic_fx.backtest.metrics import (
     EVALUABLE_MIN_TRADES, SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
 )
 from agentic_fx.backtest.runner import parse_timeframe
-from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
 from agentic_fx.plugin.sandbox import SandboxError
-from agentic_fx.store import history_lease
 
 if TYPE_CHECKING:
     from agentic_fx.plugin.resolve import (
@@ -528,30 +527,48 @@ def floor_rule_text(gate_settings: "ImproveGateSettings", *,
 
 def evaluate_strategy_adoption_gate(conn, *, kind: str = "strategy", history_conn=None,
                                     **kwargs) -> "StrategyGateVerdict | None":
-    """戦略採用ゲート。履歴を読む間 (評価時点の決定の前から最後の replay の後まで)、
-    履歴 lease を共有で持ち、その中で世代を読んで verdict に載せる。取れなければ
+    """戦略採用ゲート。`conn` は本番の DB (承認の参照と結果の保存)、履歴は固定した
+    写しから読む。
+
+    `history_conn` が `EvalInput.connect()` の接続ならその入力を使い、評価の時刻・修復
+    世代・無足日一覧も入力のものにする。このときは `now` で今の履歴 (`conn`) も検査する。
+    それ以外は、ここで `history_conn` (省略時は `conn`) の履歴を写す。写せなければ
     `history_check_unavailable` で評価不能にする。
     `now` は実時刻。評価時点は履歴検査が決めて verdict の `eval_now` に載せる。
     引数の意味は `_evaluate_adoption_gate`。"""
     if kind != "strategy":
         return None
     dataset = kwargs["settings"].backtest.dataset()
+    source = conn if history_conn is None else history_conn
+    if dataset.unconfigured:
+        return _evaluate_adoption_gate(conn, kind=kind, history_conn=source,
+                                       dataset=dataset, **kwargs)
+    used = eval_inputs.eval_input_of(source)
     stack = ExitStack()
-    if not dataset.unconfigured:
-        try:
-            stack.enter_context(history_lease.history_shared_lease(
-                conn if history_conn is None else history_conn))
-        except (history_lease.HistoryLeaseBusy, OSError):
-            return StrategyGateVerdict(
-                evaluable=False, observation_reason=history_health.HISTORY_UNAVAILABLE,
-                unevaluable_kind=history_health.HISTORY_UNAVAILABLE)
     with stack:
-        epoch = None if dataset.unconfigured else history_epoch(
-            conn if history_conn is None else history_conn)
-        verdict = _evaluate_adoption_gate(conn, kind=kind, history_conn=history_conn,
+        if used is None:
+            path = kwargs.get("no_bars_path")
+            try:
+                used = eval_inputs.capture(
+                    source, eval_now=kwargs["now"],
+                    no_bars_path=path if path is not None else history_evidence.no_bars_path())
+            except eval_inputs.CAPTURE_ERRORS:
+                _log.warning("history snapshot failed", exc_info=True)
+                return StrategyGateVerdict(
+                    evaluable=False, observation_reason=history_health.HISTORY_UNAVAILABLE,
+                    unevaluable_kind=history_health.HISTORY_UNAVAILABLE)
+            stack.callback(used.release)
+            read = used.connect()
+            stack.callback(read.close)
+        else:
+            read = source
+            kwargs["current_check"] = (kwargs["now"], kwargs.get("no_bars_path"))
+            kwargs["now"] = used.eval_now
+            kwargs["no_bars_path"] = used.no_bars_path
+        verdict = _evaluate_adoption_gate(conn, kind=kind, history_conn=read,
                                           dataset=dataset, **kwargs)
-        return verdict if verdict is None or epoch is None else replace(
-            verdict, history_epoch=epoch)
+        return verdict if verdict is None else replace(
+            verdict, history_epoch=used.repair_generation)
 
 
 def _evaluate_adoption_gate(
@@ -572,6 +589,7 @@ def _evaluate_adoption_gate(
     history_health_fn=None, no_bars_path: "Path | None" = None,
     excess_mode: Literal["enforce", "warn"] = "warn",
     require_directions: bool = True,
+    current_check: "tuple[datetime, Path | None] | None" = None,
 ) -> "StrategyGateVerdict | None":
     """candidate/baseline/no_strategy の identity と評価可能性。
     indicator/signal はこのゲートを課さない (None を返す)。
@@ -712,6 +730,11 @@ def _evaluate_adoption_gate(
 
     from agentic_fx.store import backtest_runs as backtest_runs_store
 
+    if record_fn is None:
+        # 保存先は本番の DB。履歴の接続は読取専用
+        def record_fn(row: dict) -> None:
+            backtest_runs_store.save_harness_run(conn, **row)
+
     deployed_meta = None
     if compare_mode != "off":
         deployed_meta = next(
@@ -739,10 +762,7 @@ def _evaluate_adoption_gate(
     if not has_approved_baseline:
         def _in_sample_record_fn(row: dict) -> None:
             in_sample_rows.append(row)
-            if record_fn is not None:
-                record_fn(row)
-            else:
-                backtest_runs_store.save_harness_run(history_conn, **row)
+            record_fn(row)
     else:
         _in_sample_record_fn = record_fn
 
@@ -767,13 +787,18 @@ def _evaluate_adoption_gate(
     history_guard, history_failure, eval_now = _check_history(
         history_conn, dataset=dataset, pairs=pairs, now=wall_now, settings=settings,
         fn=history_health_fn, no_bars_path=no_bars_path)
+    # 固定した入力で通っても、今の履歴に異常があれば提出しない
+    if current_check is not None and history_failure is None:
+        _guard, history_failure, _at = _check_history(
+            conn, dataset=dataset, pairs=pairs, now=current_check[0], settings=settings,
+            fn=history_health_fn, no_bars_path=current_check[1])
 
     cpu_samples: list[tuple[str, str, float | None]] = []
     proposals: list[dict] = []
     per_pair = {}
     for pair in pairs:
         intent_source = strategy_adapter.build_intent_source(
-            meta, conn=conn, pair=pair, dataset=dataset,
+            meta, conn=history_conn, pair=pair, dataset=dataset,
             settings=settings, resolved=resolved)
         recorder = ProposalRecorder(intent_source, pair=pair, sink=proposals)
         error: BaseException | None = None
@@ -838,7 +863,7 @@ def _evaluate_adoption_gate(
     holdout_per_pair: dict = {}
     for pair in pairs:
         intent_source = strategy_adapter.build_intent_source(
-            meta, conn=conn, pair=pair, dataset=dataset,
+            meta, conn=history_conn, pair=pair, dataset=dataset,
             settings=settings, resolved=resolved)
         recorder = ProposalRecorder(intent_source, pair=pair, sink=proposals)
         error = None
@@ -916,11 +941,7 @@ def _evaluate_adoption_gate(
             "max_drawdown": 0.0, "total_pnl": 0.0, "evaluable": False,
             "fallback_spread_used": row["metrics"].get("fallback_spread_used", False),
             **{key: row["metrics"][key] for key in SPREAD_METRIC_KEYS if key in row["metrics"]}}
-        if record_fn is not None:
-            record_fn(no_strategy_row)
-        else:
-            backtest_runs_store.save_harness_run(
-                history_conn, **no_strategy_row)
+        record_fn(no_strategy_row)
 
     baseline_row = {"plugin_ref": f"no_strategy:{name}",
                     "content_hash": content_hash, "kind": "strategy",
@@ -1004,7 +1025,7 @@ def _compare_with_deployed(
                 if clock() >= deadline:
                     raise _ReplayDeadline()
                 source = strategy_adapter.build_intent_source(
-                    deployed, conn=conn, pair=pair, dataset=dataset,
+                    deployed, conn=history_conn, pair=pair, dataset=dataset,
                     settings=settings, resolved=resolved)
                 error: BaseException | None = None
                 try:
