@@ -1019,6 +1019,20 @@ def _warnings_block(data: Mapping[str, object]) -> str:
     return "<ul>" + "".join(rows) + "</ul>" if rows else ""
 
 
+def _past_verdict_block(data: Mapping[str, object]) -> str:
+    """daemon が作った過去の週次の判定の行。"""
+    rows = "".join("<li>" + html.escape(line, quote=True) + "</li>"
+                   for line in warnings_text.past_verdict_lines(data))
+    return "<ul>" + rows + "</ul>" if rows else ""
+
+
+def _overlap_block(data: Mapping[str, object]) -> str:
+    """daemon が作った戦略の重なりの行。"""
+    rows = "".join("<li>" + html.escape(line, quote=True) + "</li>"
+                   for line in warnings_text.overlap_lines(data))
+    return "<ul>" + rows + "</ul>" if rows else ""
+
+
 def _excess_block(data: Mapping[str, object]) -> str:
     """daemon が作った上乗せの行。警告と同じく概要に置き、節ごと省く追加節には入れない。"""
     rows = "".join("<li>" + html.escape(line, quote=True) + "</li>"
@@ -1053,7 +1067,7 @@ def _overview_section(data: Mapping[str, object], change: Mapping[str, object], 
     if reason is not None:
         target += "<p>" + REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]) + "</p>"
     head = (_approval_cards(data, name, label) + _decide_where(data) + _warnings_block(data)
-            + _excess_block(data))
+            + _excess_block(data) + _past_verdict_block(data) + _overlap_block(data))
     until = evaluated_until_text.line(data.get("evaluated_until"),
                                       lambda value: _time_text(value, tz))
     if until is not None:
@@ -1336,7 +1350,8 @@ def _unchanged_virtual(data: Mapping[str, object], message: str,
     """変更内容の無い承認詳細。概要に dl と固定文、追加節は通常と同じタブ、変更と申告は「なし」。"""
     tz = zone_of(data)
     overview = ("<section><h2>概要</h2>" + _approval_cards(data) + _decide_where(data) + _warnings_block(data)
-                + _excess_block(data) + _approval_groups(data, tz)
+                + _excess_block(data) + _past_verdict_block(data) + _overlap_block(data)
+                + _approval_groups(data, tz)
                 + "</section>"
                 "<section><h2>変更内容</h2><p>" + message + "</p></section>")
     skeleton = _approval_skeleton(tz, at)

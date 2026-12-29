@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from tests.plugin.eval_input_stub import stub_capture
 from agentic_fx.backtest.dataset import HistoryDataset
 from agentic_fx.plugin.loader import PluginMeta
 from agentic_fx.plugin.resolve import (
@@ -25,6 +27,11 @@ _EMPTY = ResolvedIndicatorSet.empty(Path("/nonexistent/plugins"))
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc)
 CAND = "c" * 64
 DEPL = "d" * 64
+
+
+@pytest.fixture(autouse=True)
+def _no_history_copy(monkeypatch):
+    stub_capture(monkeypatch)
 
 
 def _m(trades=60, pf=1.5, avg_r=0.2, *, evaluable=None, win_rate=0.5,
@@ -790,3 +797,30 @@ def test_deadline_boundary_is_inclusive_before_a_call(monkeypatch):
                  baseline_replay_wall_clock_max_sec=300.0)
     # in_sample の完走でちょうど 300s。次の呼び出しの前で取り消す
     assert v.comparison["reason"] == "gate_timeout"
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_the_verdict_carries_the_in_sample_proposals_only(monkeypatch, mode):
+    """holdout の再生で出た提案は、評価の外へ持ち出さない。"""
+    opened = {"action": "open", "direction": "long", "entry_type": "market",
+              "stop_loss": 149.0, "take_profit": 151.0}
+    monkeypatch.setattr(_Source, "__call__", lambda self, bar: opened)
+    env = Env(monkeypatch)
+    inner = env._run
+    days = {"in_sample": 1, "holdout": 2}
+
+    def run_with_proposal(scope):
+        run = inner(scope)
+
+        def wrapped(settings, *, intent_source, **kw):
+            intent_source(SimpleNamespace(
+                ts=datetime(2026, 1, days[scope], tzinfo=timezone.utc), interval="1h",
+                close=150.0))
+            return run(settings, intent_source=intent_source, **kw)
+        return wrapped
+
+    env._run = run_with_proposal
+    verdict = env.gate(mode=mode)
+    at = int(datetime(2026, 1, 1, 1, tzinfo=timezone.utc).timestamp())
+    assert verdict.proposals == (("USDJPY", at, 1),)
+

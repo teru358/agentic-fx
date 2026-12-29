@@ -36,3 +36,46 @@ def test_unreadable_or_oversized_lines_remove_approval(lines):
     detail = _detail(excess_lines=lines)
     assert approval_blocks(7, detail)[0] is True
     assert len(render_approval(RECORD, detail)) <= BODY_CHARS
+
+
+PAST = ["過去の週次の判定 (今の記録)", "  同じ版: 最後の週 2026-12-25 停止候補、採点 40 件、停止の候補になった週: 2",
+        "  別の版 " + "b" * 12 + ": 最後の週 2026-12-18 観測中、採点 3 件"]
+
+
+def test_past_verdict_lines_are_shown_without_blocking():
+    detail = _detail(past_verdict_lines=PAST)
+    text = _plain(render_approval(RECORD, detail))
+    assert "同じ版: 最後の週" in text and "別の版" in text
+    assert approval_blocks(7, detail) == (False, False)
+
+
+def test_long_other_versions_are_dropped_first_without_blocking():
+    detail = _detail(past_verdict_lines=PAST[:2] + ["  別の版 " + "あ" * 190] * 12)
+    text = render_approval(RECORD, detail)
+    assert len(text) <= BODY_CHARS
+    assert "停止の候補になった週" in _plain(text)
+    assert approval_blocks(7, detail) == (False, False)
+
+
+@pytest.mark.parametrize("lines", ["x", None, [1]])
+def test_unreadable_past_verdict_is_said_and_does_not_block(lines):
+    detail = _detail(past_verdict_lines=lines)
+    assert "読めません" in render_approval(RECORD, detail)
+    assert approval_blocks(7, detail) == (False, False)
+
+
+def test_a_stop_record_too_long_to_show_removes_approval():
+    line = "  同じ版: " + "あ" * 200 + "、停止の候補になった週: 1"
+    detail = _detail(past_verdict_lines=[PAST[0], line])
+    assert approval_blocks(7, detail)[0] is True
+
+
+def test_overlap_lines_are_shown_without_blocking():
+    detail = _detail(overlap_lines=["戦略の重なり (参考)", "  other: 45%"])
+    assert "other: 45%" in _plain(render_approval(RECORD, detail))
+    assert approval_blocks(7, detail) == (False, False)
+
+
+@pytest.mark.parametrize("lines", [None, ["  " + "あ" * 190] * 40])
+def test_broken_or_long_overlap_lines_do_not_block(lines):
+    assert approval_blocks(7, _detail(overlap_lines=lines)) == (False, False)

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Callable
 from agentic_fx.backtest import analysis as _analysis
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin import loader as plugin_loader
+from agentic_fx.plugin.sandbox import SourceViolation, check_source_preflight, source_violation_response
 from agentic_fx.tools.improve_staging_tools import (
     _safe_join, loader_rejection_fault,
 )
@@ -187,6 +188,12 @@ def build_improve_rpc_tooldefs(
             if candidate_dir is None:
                 return {"error": "invalid candidate name", "candidate_kind": None,
                         "fault": FAULT_ARGUMENTS, "hint": _RUN_BACKTEST_KIND_HINT}
+            # 違反の詳細を返すのは隔離の中だけ (親は loader の固定語を返す)
+            if public_loader_reason and candidate_dir.is_dir():
+                try:
+                    check_source_preflight(candidate_dir / "plugin.py")
+                except SourceViolation as exc:
+                    return {"started": False, **source_violation_response(exc)}
             meta, reason = plugin_loader.discover_one_with_reason(candidate_dir, name)
             if meta is None:
                 if not public_loader_reason:
@@ -261,9 +268,11 @@ def build_improve_rpc_tooldefs(
             # `on_result` が `errors` と recoverable refusal streak に自動計上し、
             # 同じ未解決を繰り返す agent は既存規律で abort する。
             # `max_tool_calls` は常に +1 (`record_call` は registry 側)。
-            if counters is not None and result.get("started") is False:
+            # 前の結果を返した応答は計算していないので、枠を戻して結果にも数えない
+            cached = result.get("cached") is True
+            if counters is not None and (result.get("started") is False or cached):
                 counters.release_backtest(name)
-            if counters is not None and result.get("started") is not False:
+            if counters is not None and result.get("started") is not False and not cached:
                 backtest_ok = _is_successful_backtest(result)
                 counters.record_backtest_result(name, ok=backtest_ok)
                 if backtest_ok:
@@ -275,10 +284,11 @@ def build_improve_rpc_tooldefs(
             # 台帳は永続化用 save_kwargs (period/now 込み) を読む契約 —
             # agent 向け応答 (JSON-safe、期間端点なし) とは別物として受け取る。
             ledger_result = getattr(result, "save_kwargs", result)
-            ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
-                          kind="run_backtest", params={"name": name, "pair": pair},
-                          result_summary=ledger_result,
-                          trial_count=result.get("trial_count", 1))
+            if not cached:
+                ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
+                              kind="run_backtest", params={"name": name, "pair": pair},
+                              result_summary=ledger_result,
+                              trial_count=result.get("trial_count", 1))
             response = _RpcToolResult(
                 _strip_forbidden(result), save_kwargs=getattr(result, "save_kwargs", None))
             if counters is not None:
@@ -303,7 +313,8 @@ def build_improve_rpc_tooldefs(
 
     return [
         ToolDef(name="run_backtest", description=(
-                    "kind=strategy の候補専用。親が in-sample バックテストを回す。"),
+                    "kind=strategy の候補専用。親が in-sample バックテストを回す。"
+                    "実行前に sandbox 検査の違反を返す。"),
                 parameters={"type": "object",
                             "properties": {"name": {"type": "string"},
                                           "pair": {"type": "string"}},

@@ -152,6 +152,7 @@ QUALITY = {
     "family_redirect": "NOTICE_FAMILY_REDIRECT",
     "comparison_base_unavailable": "NOTICE_COMPARISON_BASE_UNAVAILABLE",
     "candidate_identity_unavailable": "NOTICE_UNVERIFIED",
+    "history_repaired": "NOTICE_HISTORY_NOT_READY",
 }
 
 
@@ -168,7 +169,7 @@ def test_quality_dictionary(code, name):
 def test_dictionaries_are_closed_sets():
     assert codes.PLUGIN_GATE_CODES == set(PLUGIN_GATE) | set(INDICATOR_GATE)
     assert codes.QUALITY_CODES == set(QUALITY)
-    assert len(codes.QUALITY_CODES) == 5
+    assert len(codes.QUALITY_CODES) == 6
 
 
 def test_indicator_gate_vocabulary_is_closed_and_complete():

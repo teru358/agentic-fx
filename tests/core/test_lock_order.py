@@ -185,6 +185,8 @@ def test_scheduler_protection_precedes_signal_commit_and_deferred_name_lock(tmp_
     env.sched._protect_held = exits
 
     def delayed_hook(_now):
+        # core lock の外で走るので、保護を待っていた commit はここで進める
+        assert signal_commit_entered.wait(5)
         with switch._plugin_locks(loop._plugins_root, {"maintenance"}):
             assert not core_lock.owned_by_current_thread()
 

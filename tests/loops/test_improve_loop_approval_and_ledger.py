@@ -2,6 +2,7 @@
 (設計書 §4.2-5、プラン §8.1-16)。"""
 from __future__ import annotations
 
+import json
 import threading
 from datetime import datetime
 
@@ -311,3 +312,36 @@ def test_the_strategy_payload_falls_back_to_the_current_epoch_without_a_gate_val
     from agentic_fx.core.history_epoch import history_epoch
     assert _strategy_payload(loop_min, conn, {"history_epoch": None})["history_epoch"] == (
         history_epoch(conn))
+
+
+def test_a_reused_backtest_releases_the_slot_and_is_not_recorded(loop_and_ctx):
+    loop, ctx, _conn = loop_and_ctx
+    ctx.rpc_handlers.update({
+        "run_backtest": lambda args: {}, "analyze_corr": lambda args: {}})
+    runner = loop._build_worker_runner(ctx)
+    args = {"name": "myst", "pair": "USDJPY"}
+    for private in ({"trial_count": 1}, {"cached": True, "trial_count": 0}):
+        assert runner._on_rpc_begin("run_backtest") is True
+        runner._on_rpc_accepted("run_backtest", args,
+                                RpcOutcome(public={}, private=private))
+    dropped = []
+    ctx.ledger.freeze(on_timeout=dropped.append)
+    assert not dropped
+    assert [e["result_summary"] for e in ctx.ledger.entries()] == [{"trial_count": 1}]
+
+
+def test_the_approval_payload_does_not_carry_the_recorded_inputs(loop_min, conn):
+    summary = {"scope": "in_sample", "pair": "USDJPY", "content_hash": "h",
+               "params": {}, "metrics": {"trades": 40, "pf": 1.3},
+               "inputs_json": '{"settings":"secret"}'}
+    ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={})
+    ledger.record(opaque_ref="r", kind="run_backtest", params={},
+                  result_summary=summary, trial_count=1)
+    ledger.freeze()
+    payload = loop_min._build_approval_payload(
+        conn, name="s", kind="strategy", content_hash="h", artifact_hash="a",
+        ctx_ledger=ledger, mission_id=1, backlog_id=1, candidate_origin="staging",
+        candidate_path="p", gate_metrics={"gate_rows": (dict(summary),)}, output={},
+        now=loop_min._clock.now(), base={"kind": "none"})
+    assert payload["backtest_call_count"] == 1
+    assert "secret" not in json.dumps(payload, default=str)

@@ -64,7 +64,7 @@ DYNAMIC = {
          "plugin_deploy_op_needs_retry", "plugin_deploy_op_foreign"),
     # 読めなかった理由で直前に選ぶ
     ("plugin/signal_producer.py", "_report_source_state", "event"):
-        tuple("plugin_" + name for name in _REPORT),
+        tuple("plugin_" + name for name in _REPORT) + ("plugin_skipped_generation",),
 }
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from agentic_fx.config import load_settings as _build_app_settings
 
+import dataclasses
 import json
 import sqlite3
 from unittest.mock import patch
@@ -16,6 +17,7 @@ import pytest
 from agentic_fx import improve_notice_codes as codes
 from agentic_fx.loops.improve_loop import ImproveLoop
 from agentic_fx.plugin.sandbox import SandboxError
+from agentic_fx.store import strategy_proposals
 from agentic_fx.plugin.strategy_gate import (
     StrategyGateVerdict, _decide_comparison)
 from tests.loops.test_improve_candidate_ledger import (
@@ -1012,3 +1014,21 @@ def test_strategy_submission_stores_the_snapshot_version_as_base(
     payload = submitted[0]
     assert payload["kind"] == "strategy"
     assert payload["base"] == {"kind": "version", "artifact_hash": started_with}
+
+
+def test_commit_records_the_proposals_of_the_verdict(improve_env, monkeypatch):
+    """判定が返した提案は、承認の依頼が指す評価の番号に残る。"""
+    app, root = improve_env
+    conn = app.conn_core
+    real = FakeGate.__call__
+
+    def gate(self, *args, **kwargs):
+        return dataclasses.replace(real(self, *args, **kwargs),
+                                   proposals=(("USDJPY", 100, 1),))
+
+    monkeypatch.setattr(FakeGate, "__call__", gate)
+    _drive(app, root, "improved", "enforce")
+    (payload,) = _approvals(conn)
+    run_id = payload["run_ids"]["in_sample"]["USDJPY"]
+    assert strategy_proposals.load(conn, run_id) == [(100, 1)]
+

@@ -83,6 +83,52 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger("agentic_fx.plugin.signal_producer")
 
+
+# 世代を決められないとき (記録が読めない・時刻が壊れている・読取が競合した) の印。
+# 保存は版の照合だけで行う。
+_UNKNOWN_GENERATION = object()
+
+
+# 配備を変えた操作の識別子 (切替の決定の最後の番号、完了した配備操作の最後の番号と件数。
+# 古い番号の配備操作が後から完了することがある)。name lock の中でも引くので、
+# どちらも name の索引だけで辿れる形にする。
+_OPERATION_MARKER_SQL = (
+    "SELECT (SELECT MAX(op_id) FROM plugin_switch_journal "
+    "WHERE name=? AND phase='decided' AND switch_required=1), "
+    "(SELECT MAX(op_id) FROM plugin_deploy_ops WHERE name=? AND phase='done'), "
+    "(SELECT COUNT(*) FROM plugin_deploy_ops WHERE name=? AND phase='done')")
+
+
+def _operation_marker(conn, name):
+    """配備の操作の識別子。読めなければ ``_UNKNOWN_GENERATION``。"""
+    try:
+        return tuple(conn.execute(_OPERATION_MARKER_SQL, (name, name, name)).fetchone())
+    except Exception:  # noqa: BLE001 — 読取の失敗で signal を止めない
+        _log.debug("plugin %s: deployment marker unavailable", name, exc_info=True)
+        return _UNKNOWN_GENERATION
+
+
+def _restored_generation(conn, name):
+    """週次の判定と同じ数え方で復元した現世代の (版の content_hash, 始まり)。配備の記録が
+    無ければ (None, None)、決められなければ None。読む行は name に絞る。"""
+    from agentic_fx import weekly_review
+    from agentic_fx.plugin.read_model import ReadInputs
+    from agentic_fx.plugin.read_model_inputs import read_db_inputs
+
+    try:
+        inputs = ReadInputs(**read_db_inputs(conn, name=name, raise_retryable=True))
+        targets = weekly_review.targets_as_of(
+            inputs, datetime.max.replace(tzinfo=timezone.utc))
+    except Exception:  # noqa: BLE001 — 世代の読取の失敗で signal を止めない
+        _log.debug("plugin %s: deployment generation unavailable", name, exc_info=True)
+        return None
+    target = next((item for item in targets.targets if item.name == name), None)
+    if target is None:
+        return None, None
+    if target.reason is not None:
+        return None
+    return target.content_hash, target.started_at
+
 # market_tools.build / signal_eval.py と同じ注入シグネチャ規約:
 # (meta, payload, *, settings) -> dict。
 SandboxRunFn = Callable[..., dict]
@@ -115,8 +161,10 @@ class SignalProducer:
     (重複挿入は ``signals.add`` が防ぐ)。
     """
 
-    def __init__(self, reference_state: Callable[[tuple[str, str]], str | None] | None = None
-                 ) -> None:
+    def __init__(self, reference_state: Callable[[tuple[str, str]], str | None] | None = None,
+                 *, clock: Callable[[], datetime] | None = None) -> None:
+        # 今の時計。配備の記録の時刻がこれより先なら、時計が戻っている。
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         # (symbol, native interval) -> ingest が最後に観測した取得の状態
         # (source_unavailable / fetch_failed / budget_deferred / ok)。
         self.reference_state = reference_state
@@ -322,6 +370,10 @@ class SignalProducer:
                 self._note_status(key, reason="plugin_lock_busy")
                 self._report_source_state(meta, pair, "lock_timeout", activity)
                 break
+            except _GenerationChanged as e:
+                self._note_status(key, reason=e.reason)
+                self._report_source_state(meta, pair, e.reason, activity)
+                break
             except _SourceNotLive as e:
                 self._note_status(key, reason="not_deployed_version", detail=e.reason)
                 self._report_source_state(meta, pair, e.reason, activity)
@@ -377,6 +429,8 @@ class SignalProducer:
             return
         self._source_notices[key] = reason
         event = ("plugin_skipped_lock_timeout" if reason == "lock_timeout"
+                 else "plugin_skipped_generation"
+                 if reason in (_DEPLOYMENT_CHANGED, _TICK_BEFORE_DEPLOYMENT)
                  else "plugin_skipped_not_live")
         _write_activity(activity, event,
                         "name=%s reason=%s" % (meta.name, reason), meta.name)
@@ -461,6 +515,17 @@ class SignalProducer:
             raise _InsufficientClosedBars(len(df))
         self._insufficient_closed.discard((meta.name, pair, source, meta.timeframe))
 
+        # 足がそろって計算に入る直前に読む (足を待つ間は読まない)
+        generation = _UNKNOWN_GENERATION
+        if plugins_root is not None and meta.kind == "strategy":
+            try:
+                generation = self._generation_at_start(conn, meta, plugins_root, now)
+            except _GenerationChanged:
+                raise
+            except Exception:  # noqa: BLE001 — 世代を決められないときは版の照合だけ
+                _log.debug("plugin %s: deployment generation unavailable", meta.name,
+                           exc_info=True)
+
         bar_ts = bucket_start.isoformat()
         native_interval = "1h" if meta.timeframe in ("4h", "1d") else meta.timeframe
         provenance = {"live_source": source, "source": source,
@@ -532,7 +597,30 @@ class SignalProducer:
                     % (meta.name, pair, meta.timeframe, bar_ts), meta.name)
             return 1 if row_id is not None else 0
         return self._insert_while_live(
-            conn, meta, resolved, plugins_root, settings, insert_strategy)
+            conn, meta, resolved, plugins_root, settings, insert_strategy,
+            generation=generation)
+
+    def _generation_at_start(self, conn, meta: PluginMeta, plugins_root: Path,
+                             now: datetime):
+        """保存直前に比べる操作の識別子を返す。tick が配備より前なら次の tick に回す。
+        記録が時計や実際の配備と食い違うときは世代不明 (版の照合だけで保存する)。"""
+        marker = _operation_marker(conn, meta.name)
+        restored = _restored_generation(conn, meta.name)
+        if restored is None:
+            return _UNKNOWN_GENERATION
+        content_hash, started_at = restored
+        if started_at is None:
+            return marker
+        if started_at > self._clock():
+            return _UNKNOWN_GENERATION
+        # 配備中の版が meta のままなのに、復元した版が違う
+        if (content_hash != meta.content_hash and live_mismatch(
+                plugins_root, name=meta.name, content_hash=meta.content_hash,
+                artifact_hash=meta.artifact_hash) is None):
+            return _UNKNOWN_GENERATION
+        if now < started_at:
+            raise _GenerationChanged(_TICK_BEFORE_DEPLOYMENT)
+        return marker
 
     def _reference_frames(self, conn, meta: PluginMeta, pair: str, df, *,
                           now: datetime, source: str, settings, resolved,
@@ -636,7 +724,8 @@ class SignalProducer:
             % (meta.name, pair, bucket.isoformat(), exc.reason), meta.name)
 
     def _insert_while_live(self, conn, meta: PluginMeta, resolved,
-                           plugins_root: Path | None, settings, insert) -> int:
+                           plugins_root: Path | None, settings, insert,
+                           *, generation=_UNKNOWN_GENERATION) -> int:
         if plugins_root is None:
             return insert()
         names = {meta.name}
@@ -652,6 +741,10 @@ class SignalProducer:
                     indicators=resolved.items if resolved is not None else None)
                 if reason is not None:
                     raise _SourceNotLive(reason)
+                if generation is not _UNKNOWN_GENERATION:
+                    current = _operation_marker(conn, meta.name)
+                    if current is not _UNKNOWN_GENERATION and current != generation:
+                        raise _GenerationChanged(_DEPLOYMENT_CHANGED)
                 return insert()
         except switch.PluginBusyError as exc:
             raise _SourceLockTimeout() from exc
@@ -659,6 +752,16 @@ class SignalProducer:
 
 class _SourceLockTimeout(Exception):
     pass
+
+
+_DEPLOYMENT_CHANGED = "deployment_changed"
+_TICK_BEFORE_DEPLOYMENT = "tick_before_deployment"
+
+
+class _GenerationChanged(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class _ReferenceUnavailable(Exception):

@@ -174,6 +174,17 @@ class PluginStrategyIntentSource:
         # 固定 reason ごとに数える (日時・値は持たない)。backtest の応答に出る。
         self.skip_counts: dict[str, int] = {}
 
+    def evaluation_inputs(self) -> dict:
+        """結果を変える plugin 側の入力 (版・params・参照する銘柄と足)。"""
+        dependencies = [
+            {key: value for key, value in item.items() if key != "plugin_py"}
+            | {"content_hash": resolved.content_hash}
+            for item, resolved in zip(self._resolved.handshake_items(), self._resolved.items)]
+        return {"content_hash": self._meta.content_hash, "params": self._meta.params,
+                "timeframe": self._meta.timeframe, "max_bars": self._meta.max_bars,
+                "pairs": list(self._meta.pairs), "indicator_deps": dependencies,
+                "readable_symbols": sorted(readable_symbols(self._settings))}
+
     @property
     def cpu_sec(self) -> float | None:
         """自分が生成した全 worker の累積 CPU 秒の合計 (`close()` 後に確定)。

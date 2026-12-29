@@ -1,16 +1,16 @@
 ---
 id: backtest-history-snapshot-reproducibility
 title: 履歴が変わった後も同じ入力で backtest を再現できるようにする
-status: 設計待ち
+status: 是正済
 priority: 高
 kind: 機能
 opened: 2026-11-14
-closed: null
+closed: 2026-12-29
 related: [improve-eval-window-reference-availability, live-confirmed-bars-into-history]
 ---
 # [backtest-history-snapshot-reproducibility] 履歴が変わった後も同じ入力で backtest を再現できるようにする
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 機能
+**状態**: 是正済 / **優先**: 高 / **種別**: 機能
 
 ## 現象
 
@@ -22,8 +22,12 @@ related: [improve-eval-window-reference-availability, live-confirmed-bars-into-h
 
 ## 修正内容
 
+- 2026-12-29: 評価に使った履歴を月ごとの写しとして保存し、評価の番号から同じ入力でやり直せる (afx backtest rerun)。本番の写しで成績の全項目一致と、履歴を変えた後の再現を確認
+
 ## 経緯
 
 - 2026-11-14: 起票。
 - 2026-12-05: 見送り理由 — 束 rd-b10-history-auto-sync に統合して閉じる
 - 2026-12-15: 状態: 設計待ち — rd-b10 の実装では扱わなかったので、個別のチケットに戻す (2026-12-15)
+- 2026-12-29: 状態: 実装中 — 設計 C3 の了承、着手
+- 2026-12-29: 是正内容 — 評価に使った履歴を月ごとの写しとして保存し、評価の番号から同じ入力でやり直せる (afx backtest rerun)。本番の写しで成績の全項目一致と、履歴を変えた後の再現を確認

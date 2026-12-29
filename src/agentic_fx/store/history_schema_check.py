@@ -18,6 +18,7 @@ HISTORY_TABLES = (
     "history_sync_series", "history_sync_series_state", "history_sync_gaps",
     "history_sync_resume", "history_sync_daily", "data_migrations", "datafeed_outage_state",
     "plugin_switch_journal", "plugin_deploy_ops",
+    "history_chunks", "history_snapshots", "history_snapshot_chunks",
 )
 
 

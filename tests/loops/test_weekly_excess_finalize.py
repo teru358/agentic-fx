@@ -442,7 +442,8 @@ def test_the_history_is_measured_outside_the_write_scope(env, monkeypatch):
     monkeypatch.setattr(excess, "measure_excess", lambda *a, **k: (
         events.append("measure"), original(*a, **k))[1])
     env.finalize(write_scope=Scope)
-    assert events == ["measure", "enter", "exit"]
+    # 写しの保存と週の確定だけが書込みの範囲に入り、採点は外で動く
+    assert events == ["enter", "exit", "measure", "enter", "exit"]
 
 
 @pytest.mark.parametrize("last_start,reason", [
@@ -793,3 +794,87 @@ def test_reading_an_earlier_signal_bar_does_not_widen_the_baseline(env, monkeypa
     assert row["excess_reason"] is None and row["excess_count"] == 32
     # 窓の中に全体が収まる最初の戦略の足の終わり
     assert min(baseline) == bars[0] + 3 * HOUR
+
+
+def test_the_week_records_the_history_it_measured(env):
+    standard(env)
+    env.finalize()
+    week = env.conn.execute(
+        "SELECT snapshot_id, inputs_json FROM review_weeks").fetchone()
+    assert week["snapshot_id"] == env.conn.execute(
+        "SELECT MAX(id) FROM history_snapshots").fetchone()[0] is not None
+    assert json.loads(week["inputs_json"])["settings"]["account_currency"]
+    from agentic_fx.store import weekly_review as store
+    assert "inputs_json" not in store.latest_week(env.conn)
+
+
+def test_a_failed_copy_leaves_only_the_excess_unavailable(env, monkeypatch):
+    from agentic_fx.backtest import eval_input
+    from agentic_fx.store.history_snapshot import HistorySnapshotError
+
+    def fail(*_a, **_kw):
+        raise HistorySnapshotError("no space")
+
+    monkeypatch.setattr(eval_input, "capture", fail)
+    standard(env)
+    env.finalize()
+    row = env.conn.execute(
+        "SELECT excess_reason FROM strategy_review_weekly").fetchone()
+    assert row["excess_reason"] == "measure_failed"
+    assert env.conn.execute("SELECT snapshot_id FROM review_weeks").fetchone()[0] is None
+
+
+def test_a_busy_lease_leaves_the_week_for_the_next_run(env, monkeypatch):
+    from agentic_fx.backtest import eval_input
+    from agentic_fx.core import review_weeks
+    from agentic_fx.store.history_lease import HistoryLeaseBusy
+
+    def fail(*_a, **_kw):
+        raise HistoryLeaseBusy("held")
+
+    monkeypatch.setattr(eval_input, "capture", fail)
+    standard(env)
+    with pytest.raises(review_weeks.FinalizePending):
+        env.finalize()
+    assert env.conn.execute("SELECT COUNT(*) FROM review_weeks").fetchone()[0] == 0
+
+
+def test_a_waiting_week_does_not_copy_the_history(env):
+    lagging(env)
+    with pytest.raises(review_weeks.FinalizePending):
+        env.finalize(history_wait=wk.HistoryWait())
+    assert env.conn.execute("SELECT COUNT(*) FROM history_snapshots").fetchone()[0] == 0
+
+
+def test_a_list_that_cannot_be_copied_leaves_only_the_excess_unavailable(
+        env, tmp_path, monkeypatch):
+    from agentic_fx.backtest import history_evidence
+
+    broken = tmp_path / "list.yaml"
+    broken.mkdir()
+    monkeypatch.setattr(history_evidence, "no_bars_path", lambda *_a: broken)
+    standard(env)
+    env.finalize()
+    assert env.row()["excess_reason"] == "measure_failed"
+
+
+def test_a_deferred_copy_leaves_the_week_for_the_next_run(env):
+    from contextlib import contextmanager
+
+    from agentic_fx.core.writer_admission import WriteDeferred
+
+    entered = []
+
+    @contextmanager
+    def scope():
+        entered.append(1)
+        if len(entered) == 1:
+            raise WriteDeferred()
+        yield
+
+    standard(env)
+    with pytest.raises(WriteDeferred):
+        env.finalize(write_scope=scope)
+    assert env.conn.execute("SELECT COUNT(*) FROM review_weeks").fetchone()[0] == 0
+    assert env.finalize(write_scope=scope) == store.COMMITTED
+    assert env.row()["excess_reason"] is None

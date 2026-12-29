@@ -164,7 +164,8 @@ def test_the_check_runs_once_with_the_gates_own_clock(
     call = history_guard_fake.calls[0]
     assert call["pairs"] == ["USDJPY", "EURUSD"] and call["now"] == NOW
     assert call["holdout_months"] == 1 and call["grace"] == timedelta(seconds=30)
-    assert call["no_bars_path"] == tmp_path / "x.yaml"
+    # 検査が読むのは、写した一覧
+    assert call["no_bars_path"].name == "no_bars.yaml" and call["no_bars_path"].parent != tmp_path
     assert runs["in_sample"] == ["USDJPY", "EURUSD"] and runs["holdout"] == ["USDJPY", "EURUSD"]
 
 
@@ -376,7 +377,7 @@ def _hold_exclusively(conn):
     return history_mutation_lease(conn)
 
 
-def test_the_gate_holds_a_shared_lease_from_the_check_to_the_last_replay(
+def test_the_gate_frees_the_lease_after_the_copy_so_writers_run_during_the_replays(
         tmp_path, monkeypatch, runs, history_guard_fake):
     from agentic_fx.store.history_lease import HistoryLeaseBusy
     conn = _conn(tmp_path)
@@ -402,12 +403,12 @@ def test_the_gate_holds_a_shared_lease_from_the_check_to_the_last_replay(
                         lambda *a, **kw: probe("holdout") or _metrics(trades=40, pf=1.5))
     verdict = _gate(conn, _settings())
     assert verdict.evaluable
-    assert held == [("check", True), ("in_sample", True), ("holdout", True)]
+    assert held == [("check", False), ("in_sample", False), ("holdout", False)]
     probe("after")
     assert held[-1] == ("after", False)
 
 
-def test_the_gate_holds_the_lease_through_a_baseline_replay_too(
+def test_a_writer_can_take_the_lease_during_a_baseline_replay(
         tmp_path, monkeypatch, runs, history_guard_fake):
     from agentic_fx.store import approvals as approvals_store
     from agentic_fx.store.history_lease import HistoryLeaseBusy
@@ -428,7 +429,7 @@ def test_the_gate_holds_the_lease_through_a_baseline_replay_too(
 
     monkeypatch.setattr("agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate", probe)
     _gate(conn, _settings())
-    assert flags and all(flags)
+    assert flags and not any(flags)
 
 
 def test_the_lease_is_released_when_a_replay_raises(
@@ -460,7 +461,7 @@ def test_a_writer_holding_the_lease_makes_the_gate_unavailable_without_any_repla
     conn, other = _conn(tmp_path), _conn(tmp_path)
     real = history_lease.history_shared_lease
     monkeypatch.setattr(
-        "agentic_fx.plugin.strategy_gate.history_lease.history_shared_lease",
+        "agentic_fx.store.history_lease.history_shared_lease",
         lambda c: real(c, wait_sec=0.2))
     with _hold_exclusively(other):
         verdict = _gate(conn, _settings())
@@ -520,7 +521,7 @@ def _inventory_with_a_deployed_version(root, content_hash="base"):
 
 @pytest.fixture
 def traced_replays(tmp_path, monkeypatch, runs):
-    """全 replay の (scope, content_hash, now, lease が他から排他で取れないか)。"""
+    """全 replay の (scope, content_hash, now, lease を他が持てないか)。"""
     from agentic_fx.store.history_lease import HistoryLeaseBusy, history_mutation_lease
     other = _conn(tmp_path)
     calls = []
@@ -544,7 +545,7 @@ def traced_replays(tmp_path, monkeypatch, runs):
 
 
 @pytest.mark.real_history_guard
-def test_the_deployed_version_is_replayed_at_the_evaluation_time_and_inside_the_lease(
+def test_the_deployed_version_is_replayed_at_the_evaluation_time(
         tmp_path, traced_replays):
     conn = _conn(tmp_path)
     end = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
@@ -560,7 +561,7 @@ def test_the_deployed_version_is_replayed_at_the_evaluation_time_and_inside_the_
     assert sorted(c[0] for c in deployed) == ["holdout", "in_sample"]
     assert sorted(c[0] for c in candidate) == ["holdout", "in_sample"]
     assert {c[2] for c in traced_replays} == {eval_now}
-    assert all(c[3] for c in traced_replays)
+    assert not any(c[3] for c in traced_replays)
 
 
 def _add_revision(conn):
@@ -574,11 +575,12 @@ def _add_revision(conn):
 def test_the_verdict_carries_the_epoch_read_while_the_shared_lease_is_held(
         tmp_path, monkeypatch, runs, history_guard_fake):
     from agentic_fx.core.history_epoch import history_epoch
+    from agentic_fx.store import history_snapshot
     from agentic_fx.store.history_lease import HistoryLeaseBusy
     conn, other = _conn(tmp_path), _conn(tmp_path)
     _add_revision(conn)
     seen = []
-    real = strategy_gate.history_epoch
+    real = history_snapshot.history_epoch
 
     def probe(c):
         try:
@@ -588,7 +590,7 @@ def test_the_verdict_carries_the_epoch_read_while_the_shared_lease_is_held(
             seen.append(True)
         return real(c)
 
-    monkeypatch.setattr(strategy_gate, "history_epoch", probe)
+    monkeypatch.setattr(history_snapshot, "history_epoch", probe)
     verdict = _gate(conn, _settings())
     assert seen == [True]
     assert verdict.history_epoch == history_epoch(conn) != "none"
@@ -612,7 +614,61 @@ def test_no_epoch_is_carried_when_the_lease_is_not_taken_or_not_obtained(
     assert _gate(conn, settings).history_epoch is None
     real = history_lease.history_shared_lease
     monkeypatch.setattr(
-        "agentic_fx.plugin.strategy_gate.history_lease.history_shared_lease",
+        "agentic_fx.store.history_lease.history_shared_lease",
         lambda c: real(c, wait_sec=0.2))
     with _hold_exclusively(other):
         assert _gate(conn, _settings()).history_epoch is None
+
+
+# ---- 固定した評価の終端と検査の区間 -------------------------------------------
+
+LATE_NOW = datetime(2026, 11, 12, 18, 2, 20, tzinfo=UTC)
+
+
+def _fill_with_hole(conn, symbol, *, until, hole):
+    _fill(conn, symbol, until=until)
+    conn.execute(
+        "DELETE FROM ohlcv_history WHERE symbol=? AND bar_time>=? AND bar_time<?",
+        (symbol, hole[0].isoformat(), hole[1].isoformat()))
+    conn.commit()
+
+
+@pytest.mark.real_history_guard
+def test_the_check_covers_the_holdout_that_ends_at_the_fixed_boundary(tmp_path, runs):
+    """別の設定銘柄が半日遅れると再生は半日前から始まる。その先頭の欠けで落ちる。"""
+    from agentic_fx.backtest import eval_input
+
+    conn = _conn(tmp_path)
+    settings = _settings()
+    settings.pairs = ["USDJPY", "EURUSD"]
+    # 2026-10-12 は月曜。実時刻で決めた窓の始まり (18:00) より前、固定した終端の窓の中
+    hole = (datetime(2026, 10, 12, 8, tzinfo=UTC), datetime(2026, 10, 12, 11, tzinfo=UTC))
+    _fill_with_hole(conn, "USDJPY", until=LATE_NOW, hole=hole)
+    _fill(conn, "EURUSD", until=LATE_NOW - timedelta(hours=12))
+    with eval_input.capture(conn, eval_now=LATE_NOW, settings=settings,
+                            no_bars_path=tmp_path / "none.yaml") as fixed:
+        read = fixed.connect()
+        verdict = evaluate_strategy_adoption_gate(
+            conn, meta=_meta(pairs=("USDJPY",)), name="myst", pairs=["USDJPY"],
+            timeframe="1h", resolved=EMPTY, content_hash="h1", now=LATE_NOW,
+            settings=settings, floor_mode="enforce", history_conn=read,
+            no_bars_path=tmp_path / "none.yaml")
+        read.close()
+    assert verdict.unevaluable_kind == "history_gap"
+    assert runs["holdout"] == []
+
+
+def test_without_a_late_series_the_fixed_boundary_changes_no_bar_of_the_window(tmp_path):
+    conn = _conn(tmp_path)
+    _fill(conn, "USDJPY", until=LATE_NOW)
+    _fill(conn, "EURUSD", until=LATE_NOW)
+    dataset = HistoryDataset("mt5", "5m")
+    grace = timedelta(seconds=10)
+    boundary = hh.evaluation_boundary(
+        conn, dataset=dataset, pairs=["USDJPY", "EURUSD"], now=LATE_NOW, grace=grace)
+    kw = dict(dataset=dataset, pairs=["USDJPY"], now=LATE_NOW, holdout_months=1, grace=grace)
+    own = hh.check_history(conn, **kw)
+    at = hh.check_history(conn, eval_at=boundary, **kw)
+    assert (at.holdout_start, at.holdout_end, at.eval_now) == (
+        own.holdout_start, own.holdout_end, own.eval_now)
+    assert at.pairs == own.pairs

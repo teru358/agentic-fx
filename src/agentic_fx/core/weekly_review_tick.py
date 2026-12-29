@@ -78,11 +78,15 @@ class WeeklyReviewTick:
                  report: Report | None = None, write_scope: Callable | None = None,
                  stop_event: threading.Event | None = None,
                  clock: Callable[[], datetime] | None = None,
-                 propose: Propose | None = None) -> None:
+                 propose: Propose | None = None,
+                 tidy: Callable[[sqlite3.Connection, Callable], object] | None = None) -> None:
         self._open_conn = open_conn
         self._finalize = finalize
         self._report = report
         self._propose = propose
+        self._tidy = tidy
+        # 掃除は起動後の 1 回と、週を確定・打切りした後だけ
+        self._tidy_due = True
         self._write_scope = write_scope
         self._stop_event = stop_event
         self._clock = clock
@@ -165,6 +169,7 @@ class WeeklyReviewTick:
                     break
             self._proposals(conn)
             self._prune(conn, now)
+            self._tidy_records(conn)
             self._reports(conn, now)
         except WriteDeferred:
             _log.info("weekly review deferred: writer busy")
@@ -200,6 +205,7 @@ class WeeklyReviewTick:
         with self._scope():
             store.commit_aborted(conn, label.isoformat(), window_end=close, finalized_at=now,
                                  reason=store.ABORT_PERIOD_EXCEEDED)
+        self._tidy_due = True
 
     # ---- 試行 -----------------------------------------------------------------------
 
@@ -277,6 +283,9 @@ class WeeklyReviewTick:
             _log.warning("weekly review %s failed: %s", label, safe_error_text(exc))
             if conn.in_transaction:
                 conn.rollback()
+        # 試行の記録が次の実行に回っても、掃除の予定は残す
+        if state == DONE:
+            self._tidy_due = True
         self._settle(conn, key, attempt, state, now)
         return True
 
@@ -327,6 +336,19 @@ class WeeklyReviewTick:
             self._propose(conn)
         except Exception as exc:  # noqa: BLE001
             _log.warning("weekly stop proposal failed: %s", safe_error_text(exc))
+
+    def _tidy_records(self, conn: sqlite3.Connection) -> None:
+        """参照されなくなった記録の掃除。失敗は次の実行がやり直し、試行には数えない。"""
+        if self._tidy is None or not self._tidy_due or self._stopped():
+            return
+        try:
+            # 書込みの許可は、掃除が消すときだけ取る
+            self._tidy(conn, self._scope)
+            self._tidy_due = False
+        except WriteDeferred:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("weekly cleanup failed: %s", safe_error_text(exc))
 
     def _reports(self, conn: sqlite3.Connection, now: datetime) -> None:
         """直近 14 日に確定・打切りした週の report が無ければ作り直す (冪等)。失敗は試行に数えない。"""

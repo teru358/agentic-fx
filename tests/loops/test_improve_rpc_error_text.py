@@ -283,7 +283,9 @@ def test_analyze_corr_failures_never_carry_the_exception_text(
     if stage == "conn":
         patch(monkeypatch)
     frame, = _frames(
-        monkeypatch, tmp_path, [("analyze_corr", {"request": {}})],
+        # 形の不正な要求は履歴を読む前に返るので、有効な要求で失敗させる
+        monkeypatch, tmp_path,
+        [("analyze_corr", {"request": {"kind": "corr_matrix", "timeframe": "1h"}})],
         worker_profile="improve", rpc_handlers=build_rpc_handlers(handlers))
     _assert_clean(frame, token)
     assert frame["result"] == {"error": "analyze_failed"}

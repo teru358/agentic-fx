@@ -24,6 +24,8 @@ description: 承認待ちの plugin の材料を読み、推奨を準備する�
 4. `gate_lines`・`similar_to`・`quality_matches` (重複や規則の注意)。
 5. 成績: `in_sample`・`holdout`・`baseline`、再評価なら `reevaluation`、評価の終わりは `evaluated_until`。
    戦略では `excess_lines` も読む。`上乗せ` は条件を選ばず建てた場合との差で、区間の下限が 0 以下なら「強みは未証明」である。向き別の値と、試した版の数も伝える。`未計測` は 0 でも合格でもない。記録を読めないと出たら、問題なしと扱わない。
+   `past_verdict_lines` は同じ戦略の過去の週次の判定である。同じ版が停止の候補になっていれば推奨で必ず触れる。「読めません」を「判定なし」と扱わない。
+   `overlap_lines` は承認に使った評価の番号と、配備中の戦略との重なり (参考) である。重なりが高い相手は推奨で触れる。「記録なし」「記録を消した」「読めません」「計算できません」と「ほか N 行は省略」を「重なりなし」と扱わない。
 6. 試行の経緯: `parent_facts` (機械の記録)。最後に `untrusted_text` を参考として読む。
 7. 配備中の版との比較には `afx_strategies` を使う (`forward`・`weekly`・`reevaluation`)。`weekly.label` は `observing`・`passed`・`stop_candidate`、要確認は `needs_review` と `reason_texts` を見る。`rule_note` があれば、前の規則で決めた判定だと伝える。`excess_text` (上乗せと区間、または計算できない理由) と `excess_notice` はそのまま伝え、合格を強みの証明として扱わない。`reevaluation.same_version_as_deployed` が false の再評価は、今の版の結果として扱わない。
 

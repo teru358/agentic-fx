@@ -17,6 +17,9 @@ from typing import TYPE_CHECKING
 from agentic_fx.plugin import gate_pytest
 from agentic_fx.plugin import loader as plugin_loader
 from agentic_fx.plugin import resolve as plugin_resolve
+from agentic_fx.plugin.sandbox import (
+    TEST_EXTRA_IMPORT_ROOTS, SourceViolation, check_source_preflight, source_violation_response,
+)
 from agentic_fx.tools.registry import (
     FAULT_ARGUMENTS, FAULT_BUDGET, FAULT_CANDIDATE, ToolDef, available_names,
     harness_fault,
@@ -382,6 +385,11 @@ def build_improve_staging_tooldefs(
             return {"error": "invalid candidate files", "fault": FAULT_ARGUMENTS,
                     "hint": "候補 dir は plugin.py・config.yaml・test_plugin.py の "
                             f"3 つの通常ファイルにしてください: {exc}"}
+        try:
+            check_source_preflight(base / "plugin.py")
+            check_source_preflight(test_file, extra_allowed=TEST_EXTRA_IMPORT_ROOTS)
+        except SourceViolation as exc:
+            return source_violation_response(exc)
         if counters is not None:
             meta, _ = plugin_loader.discover_one_with_reason(base, name)
             is_strategy = meta is not None and meta.kind == "strategy"
@@ -506,7 +514,7 @@ def build_improve_staging_tooldefs(
                             "properties": {"name": {"type": "string"}},
                             "required": ["name"]},
                 func=read_example_plugin),
-        ToolDef(name="run_plugin_tests", description="候補の test_plugin.py を回す (参考結果)。",
+        ToolDef(name="run_plugin_tests", description="候補の test_plugin.py を回す (参考結果)。実行前に sandbox 検査の違反を返す。",
                 parameters={"type": "object",
                             "properties": {"name": {"type": "string"}},
                             "required": ["name"]},

@@ -169,11 +169,16 @@ def _retryable(exc: sqlite3.Error) -> bool:
         "locked" in text or "busy" in text or "interrupted" in text)
 
 
-def read_db_inputs(conn: sqlite3.Connection, *, raise_retryable: bool = False) -> dict:
+def read_db_inputs(conn: sqlite3.Connection, *, raise_retryable: bool = False,
+                   name: str | None = None) -> dict:
     """承認・配備 op・switch journal の行を読む。表ごとに失敗を状態に落とす。
 
     ``raise_retryable`` のとき、競合・中断の失敗は状態に落とさず送出する (呼び出し元が
-    読み直しや打ち切りを決められる)。既定は落とす。"""
+    読み直しや打ち切りを決められる)。既定は落とす。
+
+    ``name`` を渡すと、その名前の配備の世代を数えるのに要る行だけを読み、戦略候補は読まない。
+    承認は payload に名前が現れる行 (余分に含むことはある) と、切替の記録が指す行。"""
+    by_name = () if name is None else (name,)
     result: dict = {"approvals": (), "deploy_ops": (), "journals": (),
                     "pending_status": SOURCE_OK, "journal_status": SOURCE_OK,
                     "candidates": (), "candidates_status": SOURCE_OK}
@@ -183,7 +188,11 @@ def read_db_inputs(conn: sqlite3.Connection, *, raise_retryable: bool = False) -
                         row["created_at"], row["payload_json"])
             for row in conn.execute(
                 "SELECT id,status,decided_at,created_at,payload_json FROM approval_requests "
-                "WHERE kind='plugin' ORDER BY id").fetchall())
+                "WHERE kind='plugin' "
+                + ("" if name is None else
+                   "AND (instr(payload_json, ?) > 0 OR id IN "
+                   "(SELECT approval_id FROM plugin_switch_journal WHERE name=?)) ")
+                + "ORDER BY id", by_name * 2).fetchall())
     except sqlite3.Error as exc:
         if raise_retryable and _retryable(exc):
             raise
@@ -197,7 +206,8 @@ def read_db_inputs(conn: sqlite3.Connection, *, raise_retryable: bool = False) -
             for row in conn.execute(
                 "SELECT op_id,op_kind,name,phase,fail_reason,subject_content_hash,"
                 "target_content_hash,target_artifact_hash,updated_at "
-                "FROM plugin_deploy_ops ORDER BY op_id").fetchall())
+                "FROM plugin_deploy_ops " + ("" if name is None else "WHERE name=? ")
+                + "ORDER BY op_id", by_name).fetchall())
     except sqlite3.Error as exc:
         if raise_retryable and _retryable(exc):
             raise
@@ -209,11 +219,15 @@ def read_db_inputs(conn: sqlite3.Connection, *, raise_retryable: bool = False) -
                        row["updated_at"])
             for row in conn.execute(
                 "SELECT op_id,kind,approval_id,name,phase,new_target,switch_required,"
-                "updated_at FROM plugin_switch_journal ORDER BY op_id").fetchall())
+                "updated_at FROM plugin_switch_journal "
+                + ("" if name is None else "WHERE name=? ")
+                + "ORDER BY op_id", by_name).fetchall())
     except sqlite3.Error as exc:
         if raise_retryable and _retryable(exc):
             raise
         result["journal_status"] = SOURCE_UNAVAILABLE
+    if name is not None:
+        return result
     try:
         result["candidates"] = tuple(
             CandidateRow(row["id"], row["family_key"], row["created_at"])

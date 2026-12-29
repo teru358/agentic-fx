@@ -68,6 +68,8 @@ OMITTED_NOTE = "…(一部省略)"
 WARNING_CHARS = 400
 WARNING_TOTAL_CHARS = 1300
 EXCESS_CHARS = 200
+# 重なりの相手の行は、名前と末尾の承認の番号を切らない長さ
+OVERLAP_CHARS = 400
 WARNINGS_MORE = "警告: ほかに {count} 件あります。web か `afx ctl` で確かめてから承認してください"
 
 _REMOVED = frozenset({"Cc", "Cf", "Cs"})
@@ -427,6 +429,17 @@ def _excess_incomplete(data: dict) -> bool:
             or any(_too_long(line, EXCESS_CHARS) for line in lines))
 
 
+def _past_stop(data: dict) -> str | None:
+    """同じ版が停止の候補になった記録の行 (切る前の文)。無ければ None。"""
+    lines = warnings_text.past_verdict_lines(data)
+    return lines[1] if len(lines) > 1 and "停止の候補になった週" in lines[1] else None
+
+
+def _past_incomplete(data: dict) -> bool:
+    line = _past_stop(data)
+    return line is not None and _too_long(line, EXCESS_CHARS)
+
+
 def _reevaluation_incomplete(data: dict) -> bool:
     described = reevaluation_text.describe(data, lambda value: value)
     view = data.get("reevaluation")
@@ -452,6 +465,7 @@ def _incomplete(data: dict, change: dict) -> bool:
                 else _performance_incomplete(change))
             or _warnings_incomplete(data)
             or _excess_incomplete(data)
+            or _past_incomplete(data)
             or bool(data.get("gate_unreadable")) or bool(data.get("quality_matches_omitted"))
             or (type(base) is dict and base.get("state") == base_text.STATE_UNREADABLE))
 
@@ -495,6 +509,14 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     excess = warnings_text.excess_lines(data)
     if excess:
         parts.append(("\n".join(cut_escaped(line, EXCESS_CHARS) for line in excess), 1))
+    past = [cut_escaped(line, EXCESS_CHARS) for line in warnings_text.past_verdict_lines(data)]
+    if past:
+        # 同じ版が停止の候補になった記録は残し、載らなければ承認を外す。ほかは参考の記録なので
+        # 長いときに先に落とし、承認は外さない
+        parts.append(("\n".join(past[:2]), 1 if _past_stop(data) else 4))
+        if past[2:]:
+            parts.append(("\n".join(past[2:]), 4))
+    overlap_at = len(parts)
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))
@@ -515,7 +537,43 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     if incomplete or (reeval and findings_hidden(data)):
         note = MATERIALS_HIDDEN_REEVALUATION_NOTE if reeval else MATERIALS_HIDDEN_NOTE
         parts.insert(1, (note.format(id=approval_id), 0))
-    return _assemble(parts), incomplete
+        overlap_at += 1
+    return _with_overlap(parts, overlap_at, data), incomplete
+
+
+def _with_overlap(parts: list[tuple[str, int]], at: int, data: dict) -> str:
+    """戦略の重なりは参考の表示。ほかの段落が 1 つも落ちない行数だけを足し、承認の可否は
+    変えない。全部は入らないときは、評価の番号の行と省いた数を残す。それも入らないときは
+    agent の申告 (落ちても省いた項目に数えない段落) に代えて出す。"""
+    body = _assemble(parts)
+    lines = [cut_escaped(line, OVERLAP_CHARS) for line in warnings_text.overlap_lines(data)]
+    if not lines:
+        return body
+    head = lines[:1] if lines[0].startswith("評価の番号") else []
+    rest = lines[len(head):]
+    kept = [text for text, _ in parts if text in body]
+    needed = [text for text, rank in parts if rank < 4 and text in body]
+
+    def add(shown: list[str], keep: list[str]) -> str | None:
+        added = "\n".join(shown)
+        out = _assemble(parts[:at] + [(added, 3 if keep is needed else 5)] + parts[at:])
+        return out if all(text in out for text in [*keep, added]) else None
+
+    def with_note(count: int) -> list[str]:
+        left = len(rest) - count
+        note = [warnings_text.overlap_omitted_line(left)] if left else []
+        return head + rest[:count] + note
+
+    for count in range(len(rest), -1, -1):
+        shown = add(with_note(count), kept)
+        if shown is not None:
+            return shown
+    # 評価の番号だけ (比べる相手の行が無い) のときは、ほかの段落に代えてまでは出さない
+    for fallback in (with_note(0), with_note(0)[len(head):]) if rest else ():
+        shown = add(fallback, needed) if fallback else None
+        if shown is not None:
+            return shown
+    return body
 
 
 def _summary_parts(change: dict, *, performance: bool = True) -> list[tuple[str, int]]:

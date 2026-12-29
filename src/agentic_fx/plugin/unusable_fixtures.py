@@ -6,12 +6,11 @@ from __future__ import annotations
 
 import pytest
 
-REASON = ("plugin の test では使えません。gate の test は file を書けない隔離の中で"
-          "動きます。入力の表を組み立てて返り値を確かめる形にしてください")
+from agentic_fx.plugin import unusable_fixture_text
 
 
 def _refuse(name: str) -> None:
-    pytest.fail(f"fixture '{name}' は {REASON}", pytrace=False)
+    pytest.fail(unusable_fixture_text.message(name), pytrace=False)
 
 
 @pytest.fixture

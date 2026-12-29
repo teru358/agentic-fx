@@ -506,14 +506,29 @@ def evaluation_time(wall_now: datetime, latest_confirmed: Iterable[datetime | No
     return min(wall_now, min(ends) + grace)
 
 
+def evaluation_boundary(conn: sqlite3.Connection, *, dataset: HistoryDataset,
+                        pairs: Iterable[str], now: datetime,
+                        grace: timedelta) -> datetime:
+    """複数の評価が共通に使う評価時点。足が無いか ``STALE_MAX_DAYS`` を超えて古い系列は
+    どのみち検査で落ちるので、境界を引き下げる対象にしない。"""
+    now = _aware_utc(now, "now")
+    latest = (_read_series(conn, dataset, pair, now, grace)[0]
+              for pair in dict.fromkeys(pairs))
+    fresh = [at for at in latest if at is not None
+             and now - (at + dataset.width) <= timedelta(days=STALE_MAX_DAYS)]
+    return evaluation_time(now, fresh, width=dataset.width, grace=grace)
+
+
 def check_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
                   pairs: Iterable[str], now: datetime, holdout_months: int,
                   grace: timedelta, no_bars: NoBarsList = EMPTY_NO_BARS,
-                  is_open: IsOpen = is_market_open) -> HistoryHealth:
+                  is_open: IsOpen = is_market_open,
+                  eval_at: datetime | None = None) -> HistoryHealth:
     """主 pair すべてを検査する。1 pair でも不合格なら不合格。
 
     ``now`` は実時刻。評価時点は最新確定足から自分で決めて結果の ``eval_now`` に載せる。
-    遅れは実時刻、窓・充足・日別の欠けは評価時点で数える。
+    遅れは実時刻、窓・充足・日別の欠けは評価時点で数える。``eval_at`` を渡すと、評価時点は
+    自分で決めずにその時刻 (再生の終端が先に固定されているとき)。
 
     読取は 1 つの短い read transaction にまとめる (呼び出し側が transaction を
     持っていればそれを使い、閉じない)。DB・暦・設定の読取失敗は例外にせず
@@ -546,8 +561,9 @@ def check_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
             conn.execute("BEGIN")
         for pair in pair_list:
             latest_by_pair[pair] = _read_series(conn, dataset, pair, now, grace)
-        eval_now = evaluation_time(now, (v[0] for v in latest_by_pair.values()),
-                                   width=dataset.width, grace=grace)
+        eval_now = (_aware_utc(eval_at, "eval_at") if eval_at is not None else
+                    evaluation_time(now, (v[0] for v in latest_by_pair.values()),
+                                    width=dataset.width, grace=grace))
         try:
             window_end = _normalize_now(eval_now, dataset.base_interval)
             window_start = in_sample_until(eval_now, holdout_months,
@@ -600,7 +616,8 @@ def check_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
 def evaluate_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
                      pairs: Iterable[str], now: datetime, holdout_months: int,
                      grace: timedelta, no_bars_path: Path,
-                     is_open: IsOpen = is_market_open) -> HistoryHealth:
+                     is_open: IsOpen = is_market_open,
+                     eval_at: datetime | None = None) -> HistoryHealth:
     """無足日一覧を ``no_bars_path`` から読んで ``check_history`` を呼ぶ。
     一覧が不正・読取不能なら ``history_check_unavailable`` (空一覧にしない)。"""
     now = _aware_utc(now, "now")
@@ -614,4 +631,4 @@ def evaluate_history(conn: sqlite3.Connection, *, dataset: HistoryDataset,
             None, None, "", (), f"NoBarsConfigError: {exc}")
     return check_history(conn, dataset=dataset, pairs=pairs, now=now,
                          holdout_months=holdout_months, grace=grace, no_bars=no_bars,
-                         is_open=is_open)
+                         is_open=is_open, eval_at=eval_at)

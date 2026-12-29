@@ -30,6 +30,7 @@ from pathlib import Path
 
 import jsonschema
 
+from agentic_fx.backtest import eval_input
 from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.alert import ALERT_ASK_TEXT
@@ -117,7 +118,7 @@ from agentic_fx.setup.checks import (CheckReason, CheckResult, check_cli_backend
 from agentic_fx.setup.preflight import Finding, PreflightFailure, is_warning
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.setup.settings_edit import atomic_write_settings
-from agentic_fx.store import run_marker, signal_rescore
+from agentic_fx.store import run_marker, signal_rescore, strategy_proposals
 from agentic_fx.store import (approvals, missions, orders, signals, ohlcv, ohlcv_slices,
                              outage_facts, order_uncertainties, improve_directives)
 from agentic_fx.store.db import connect, connect_readonly, init_db
@@ -1728,6 +1729,12 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         except Exception as exc:
             activity.write(Category.APPROVAL, "plugin_sweep_failed",
                            safe_error_text(exc))
+        # 異常終了で残った評価用の一時 file を消す (使用中のものは lock で残る)
+        try:
+            eval_input.sweep_orphans(root / "data")
+        except OSError as exc:
+            activity.write(Category.APPROVAL, "eval_tmp_sweep_failed",
+                           safe_error_text(exc))
         # 起動時に数えた archive の総量。稼働中は数え直さず、status に出す。
         # 掃除の成否に左右されないよう別の try で数える。
         archive_usage: list[switch.ArchiveUsage] = []
@@ -1772,7 +1779,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # プラン 7 Task 8: signal producer (承認済み signal/strategy plugin の
         # 評価 → signals キュー投入)。producer は評価 cursor をメモリに持つ
         # ため App 寿命で 1 個だけ生成する (再生成 = cursor 喪失)。
-        signal_producer = SignalProducer()
+        signal_producer = SignalProducer(clock=clock.now)
 
         # プラン 8 worker 基盤: 親 (ここ) と子 (mission_worker.py) が同一関数
         # (build_mission_registry) でツール配線を組み立てる。親は注入された provider
@@ -2246,6 +2253,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 clock=clock.now, history_wait=weekly_history_wait),
             report=lambda conn, label: weekly_review_report.ensure_report(
                 conn, label, reports_dir=weekly_reports_dir, anchor=root),
+            tidy=lambda conn, scope: strategy_proposals.prune(conn, plugins_dir, scope),
             write_scope=writer_admission.deferred_write, stop_event=stop_event,
             clock=clock.now)
         scheduler.register_weekly_review(weekly_tick.poll)

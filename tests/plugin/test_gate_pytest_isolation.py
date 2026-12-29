@@ -503,8 +503,14 @@ def test_unusable_fixture_fails_with_the_reason_in_run_plugin_tests(tmp_path, fi
     tools, staging, _source = _build(tmp_path)
     _candidate(staging, test_py=f"def test_x({fixture}):\n    pass\n", name="c")
     out = tools["run_plugin_tests"].func(name="c")
-    assert out["passed"] is False
-    assert f"fixture '{fixture}' は plugin の test では使えません" in out["stdout_tail"]
+    # capfd は事前の検査が先に断る。どちらの応答でも理由の文は同じ
+    if fixture.startswith("capfd"):
+        assert out["error"] == "sandbox_violation" and out["fault"] == "candidate"
+        reason = out["hint"]
+    else:
+        assert out["passed"] is False
+        reason = out["stdout_tail"]
+    assert f"fixture '{fixture}' は plugin の test では使えません" in reason
 
 
 def test_capsys_and_monkeypatch_remain_usable(tmp_path, settings):

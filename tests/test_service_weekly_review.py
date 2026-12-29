@@ -125,3 +125,13 @@ def test_the_weekly_finalize_keeps_one_history_wait(tmp_path, monkeypatch):
         assert isinstance(seen[0], weekly_review.HistoryWait) and seen[0] is seen[1]
     finally:
         app.close()
+
+
+def test_the_wired_cleanup_runs_under_the_weekly_write_scope(tmp_path):
+    """配線の引数が合わないと、掃除は警告だけ残して毎回失敗する。"""
+    app = _app(tmp_path)
+    try:
+        app.weekly_review_tick._tidy_records(app.conn_core)
+        assert app.weekly_review_tick._tidy_due is False
+    finally:
+        app.close()

@@ -19,7 +19,8 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.plugin import base_identity, history_reasons, loader
 
-from . import (approval_warnings, base_view, change_limits, client, excess_view,
+from agentic_fx import overlap_view
+from . import (approval_warnings, base_view, change_limits, client, excess_view, past_verdict_view,
                redactor, reevaluation_view)
 
 _log = logging.getLogger(__name__)
@@ -132,6 +133,16 @@ class _Material:
     def __init__(self) -> None:
         self.items: list[tuple[str, bool]] = []  # (本文, 申告か)
         self.blockers: list[str] = []
+        # 参考の行。画面の上限に収まる分だけを出し、承認の可否は変えない
+        self.optional: list[str] = []
+        self.evaluation: list[str] = []   # 評価の番号の行。必ず出す
+        self.unshown = 0                  # 長すぎて出さない参考の行の数
+
+    def reference(self, shown: int) -> list[str]:
+        """参考の行。`shown` 行だけ出し、残りがあれば省いた数を添える。"""
+        left = len(self.optional) - shown + self.unshown
+        note = [overlap_view.omitted_line(left)] if left else []
+        return self.evaluation + self.optional[:shown] + note
 
     def add(self, line: str, redact=redactor.redact_identifier) -> None:
         if _oversize(line):
@@ -355,6 +366,8 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
             "in_sample", _without_spread(value) if reevaluation else value):
         material.add("成績 " + line)
     _excess(material, detail)
+    _past_verdict(material, detail)
+    _overlap(material, detail)
     if reevaluation:
         # 比較は holdout の数値も出す
         holdout = detail.get("holdout")
@@ -382,6 +395,28 @@ def _excess(material: _Material, detail: dict) -> None:
         if line == excess_view.UNREADABLE_LINE:
             material.block(BAD_EXCESS)
         material.add(line)
+
+
+def _past_verdict(material: _Material, detail: dict) -> None:
+    """参考の記録なので、読めなくても承認は止めない。"""
+    lines = detail.get("past_verdict_lines", [])
+    if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
+        lines = [past_verdict_view.UNREADABLE_LINE]
+    for line in lines:
+        material.add(line)
+
+
+def _overlap(material: _Material, detail: dict) -> None:
+    """参考の表示なので、読めなくても長くても承認は止めない。"""
+    lines = detail.get("overlap_lines", [])
+    if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
+        lines = [overlap_view.UNREADABLE_LINE]
+    if lines and lines[0].startswith("評価の番号") and not _oversize(lines[0]):
+        material.evaluation = [_safe(lines[0], redactor.redact_identifier)]
+        lines = lines[1:]
+    material.optional += [_safe(line, redactor.redact_identifier)
+                          for line in lines if not _oversize(line)]
+    material.unshown = sum(1 for line in lines if _oversize(line))
 
 
 def _claims(detail: dict) -> list[str]:
@@ -481,23 +516,32 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
     def holds_only() -> bool:
         return reevaluation and any(b not in _NOT_DEPLOYABLE for b in material.blockers)
 
-    def pages(cap: int | None) -> list[str]:
+    def pages(cap: int | None, shown: int | None = None) -> list[str]:
         items = list(material.items)
+        if shown is not None:
+            items += [(line, False) for line in material.reference(shown)]
         if material.blockers:
             what = "承認と却下" if holds_only() else "承認"
             items.insert(1, (f"{what}は選べません: " + "、".join(material.blockers), False))
         return paginate(items + _claim_items(claims, cap) + [(full, False)], limit, measure)
 
-    screens = pages(None)
+    screens, used = pages(None), None
     if len(screens) > MAX_MATERIAL_SCREENS:
         for cap in _CLAIM_CAPS:
             shorter = pages(cap)
             if len(shorter) <= MAX_MATERIAL_SCREENS:
-                screens = shorter
+                screens, used = shorter, cap
                 break
         else:
             material.block(TOO_LONG)
             screens = pages(None)
+    # 承認の可否は上で決めた。参考の行は収まる分だけを足し、1 行も収まらなくても
+    # 評価の番号と省いた数は出す
+    for shown in range(len(material.optional), -1, -1):
+        grown = pages(used, shown)
+        if len(grown) <= MAX_MATERIAL_SCREENS or shown == 0:
+            screens = grown
+            break
     last = f"承認依頼 #{approval_id} {name} をどうしますか"
     if holds_only():
         last += " (承認と却下は選べません)"
