@@ -989,3 +989,26 @@ def test_cpu_limit_in_flight_is_returned_when_the_handler_raises(tmp_path):
         assert "error" in call()
     assert all(v == 0 for v in counters.cpu_limit_in_flight.values())
     assert sum(counters.cpu_limit_observations.values()) == 0
+
+
+def test_backtest_precheck_rejects_without_reserving_or_calling_parent(tmp_path):
+    staging = tmp_path / "staging"
+    candidate = staging / "candidate"
+    candidate.mkdir(parents=True)
+    (candidate / "plugin.py").write_text("x = df.open\n")
+    ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={"run_backtest": 600.0})
+    counters = MissionToolCounters()
+    calls = []
+    tools = {t.name: t for t in build_improve_rpc_tooldefs(
+        ledger=ledger, run_backtest_handler=lambda args: calls.append(args),
+        analyze_corr_handler=lambda args: {}, staging_dir=staging,
+        counters=counters, budget=ImproveToolBudgetSettings())}
+    out = tools["run_backtest"].func("candidate", "USDJPY")
+    assert out["error"] == "sandbox_violation"
+    assert out["started"] is False
+    assert out["reason"] == "attribute" and out["line"] == 1 and out["name"] == "open"
+    assert str(tmp_path) not in json.dumps(out)
+    assert counters.backtest_calls["candidate"] == 0
+    assert not calls
+    ledger.freeze()
+    assert not ledger.entries()

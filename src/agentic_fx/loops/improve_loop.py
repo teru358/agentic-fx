@@ -1755,6 +1755,11 @@ class ImproveLoop:
                              "indicators."),
                 }
             candidate_dir = staging_dir / args["name"]
+            from agentic_fx.plugin.sandbox import check_source, SourceViolation, source_violation_response
+            try:
+                check_source(candidate_dir / "plugin.py")
+            except SourceViolation as exc:
+                return {"started": False, **source_violation_response(exc)}
             try:
                 meta = plugin_loader._discover_one(candidate_dir, args["name"])
             except OSError:

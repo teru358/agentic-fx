@@ -224,6 +224,23 @@ def _is_denied_bare_name(name: str) -> bool:
     return name in _DENY_NAMES
 
 
+class SourceViolation(SandboxError):
+    def __init__(self, message: str, reason: str, line: int | None, name: str | None):
+        super().__init__(message)
+        self.reason, self.line, self.name = reason, line, name
+
+
+def source_violation_response(exc: SourceViolation) -> dict:
+    import unicodedata
+    name = exc.name
+    if name is not None:
+        name = "".join(c for c in name if not unicodedata.category(c).startswith("C"))[:80]
+    hint = ('属性 open は df["open"] で参照してください。' if name == "open"
+            else "禁止された書き方を修正してください。")
+    return {"error": "sandbox_violation", "fault": "candidate", "reason": exc.reason,
+            "line": exc.line, "name": name, "hint": hint}
+
+
 def check_source(path: Path, *, extra_allowed: frozenset[str] = frozenset()) -> None:
     """plugin.py (または test_plugin.py) を AST 検査し、denylist/allowlist
     に反する場合は `SandboxError` を送出する。反しなければ何も返さない。
@@ -236,23 +253,32 @@ def check_source(path: Path, *, extra_allowed: frozenset[str] = frozenset()) -> 
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(path))
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
-        raise SandboxError(f"{path}: cannot parse source ({exc})") from exc
+        raise SourceViolation(f"{path}: cannot parse source ({exc})",
+                              "syntax" if isinstance(exc, SyntaxError) else "source",
+                              exc.lineno if isinstance(exc, SyntaxError) else None, None) from exc
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                _check_import_name(alias.name, allowed_roots, path)
+                try:
+                    _check_import_name(alias.name, allowed_roots, path)
+                except SandboxError as exc:
+                    raise SourceViolation(str(exc), "import", node.lineno, alias.name) from exc
         elif isinstance(node, ast.ImportFrom):
-            _check_import_from(node, allowed_roots, path)
+            try:
+                _check_import_from(node, allowed_roots, path)
+            except SandboxError as exc:
+                raise SourceViolation(str(exc), "import", node.lineno,
+                                      getattr(exc, "source_name", node.module)) from exc
         elif isinstance(node, ast.Name):
             if _is_denied_bare_name(node.id):
-                raise SandboxError(f"{path}: use of name {node.id!r} is not allowed")
+                raise SourceViolation(f"{path}: use of name {node.id!r} is not allowed", "name", node.lineno, node.id)
         elif isinstance(node, ast.arg):
             if _is_denied_bare_name(node.arg):
-                raise SandboxError(f"{path}: argument {node.arg!r} is not allowed")
+                raise SourceViolation(f"{path}: argument {node.arg!r} is not allowed", "argument", node.lineno, node.arg)
         elif isinstance(node, ast.Attribute):
             if _is_denied_bare_name(node.attr):
-                raise SandboxError(f"{path}: attribute {node.attr!r} is not allowed")
+                raise SourceViolation(f"{path}: attribute {node.attr!r} is not allowed", "attribute", node.lineno, node.attr)
             # [indicator-consumption-wiring] §2.4 (codex r4 I7): 外部
             # オブジェクトの属性への**代入・削除**は構文種別
             # (Assign / AugAssign / AnnAssign / タプル target / for target /
@@ -260,15 +286,15 @@ def check_source(path: Path, *, extra_allowed: frozenset[str] = frozenset()) -> 
             # 構文種別を列挙せずに全形を捕まえられる (現行 example に
             # 外部属性代入の正当用途は無い)。
             if isinstance(node.ctx, (ast.Store, ast.Del)):
-                raise SandboxError(
+                raise SourceViolation(
                     f"{path}: attribute assignment/deletion "
-                    f"({node.attr!r}) is not allowed")
+                    f"({node.attr!r}) is not allowed", "attribute_assignment", node.lineno, node.attr)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if _is_denied_bare_name(node.name):
-                raise SandboxError(
-                    f"{path}: defining a function named {node.name!r} is not allowed")
+                raise SourceViolation(
+                    f"{path}: defining a function named {node.name!r} is not allowed", "function", node.lineno, node.name)
         elif isinstance(node, ast.Global):
-            raise SandboxError(f"{path}: 'global' statement is not allowed")
+            raise SourceViolation(f"{path}: 'global' statement is not allowed", "global", node.lineno, None)
 
 
 def _check_import_name(name: str, allowed_roots: frozenset[str], path: Path) -> None:
@@ -290,15 +316,20 @@ def _check_import_from(node: ast.ImportFrom, allowed_roots: frozenset[str],
     _check_import_name(module, allowed_roots, path)
     for alias in node.names:
         full = f"{module}.{alias.name}"
-        _check_deny_prefix(full, path)
+        try:
+            _check_deny_prefix(full, path)
+        except SandboxError as exc:
+            exc.source_name = full
+            raise
         # F1: from-import の別名バイパス封鎖 — `from pandas import
         # read_csv` や `from pandas import read_csv as rc` のように
         # import される**元の**名前 (alias.name、asname は無視) 自体が
         # denylist に触れるなら、そのモジュールが allowlist に載っていて
         # ドット付きパスが _DENY_IMPORT_PREFIXES に一致しなくても拒否する。
         if _is_denied_bare_name(alias.name):
-            raise SandboxError(
-                f"{path}: import of {module}.{alias.name} is not allowed")
+            exc = SandboxError(f"{path}: import of {module}.{alias.name} is not allowed")
+            exc.source_name = full
+            raise exc
 
 
 def _check_deny_prefix(dotted: str, path: Path) -> None:
