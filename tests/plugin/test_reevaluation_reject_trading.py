@@ -50,6 +50,10 @@ ACCEPT = {"decision": "accept", "reject_code": None}
 @pytest.fixture
 def case(tmp_path):
     made = Case(tmp_path)
+    # この file の tick は H の時刻なので、配備の記録もそれより前にする
+    made.conn.execute("UPDATE plugin_switch_journal SET updated_at=?",
+                      ((H - timedelta(days=1)).isoformat(),))
+    made.conn.commit()
     _seed_flat(made.conn, H - timedelta(hours=3), 8 * 60 + 1)
     return made
 

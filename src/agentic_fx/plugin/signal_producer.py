@@ -84,18 +84,30 @@ if TYPE_CHECKING:
 _log = logging.getLogger("agentic_fx.plugin.signal_producer")
 
 
+# 世代を決められないとき (記録が読めない・時刻が壊れている・読取が競合した) の印。
+# 保存は版の照合だけで行う。
+_UNKNOWN_GENERATION = object()
+
+
 def _deployment_generation(conn, name):
+    """(世代の番号, 世代の始まり)。配備の記録が無ければ (None, None)。決められなければ
+    (``_UNKNOWN_GENERATION``, None)。数え方は週次の判定と同じで、読む行だけを name に絞る。"""
     from agentic_fx import weekly_review
     from agentic_fx.plugin.read_model import ReadInputs
     from agentic_fx.plugin.read_model_inputs import read_db_inputs
 
-    inputs = ReadInputs(**read_db_inputs(conn, raise_retryable=True))
-    targets = weekly_review.targets_as_of(inputs, datetime.max.replace(tzinfo=timezone.utc))
+    try:
+        inputs = ReadInputs(**read_db_inputs(conn, name=name, raise_retryable=True))
+        targets = weekly_review.targets_as_of(
+            inputs, datetime.max.replace(tzinfo=timezone.utc))
+    except Exception:  # noqa: BLE001 — 世代の読取の失敗で signal を止めない
+        _log.debug("plugin %s: deployment generation unavailable", name, exc_info=True)
+        return _UNKNOWN_GENERATION, None
     target = next((item for item in targets.targets if item.name == name), None)
     if target is None:
         return None, None
     if target.reason is not None:
-        raise _GenerationChanged()
+        return _UNKNOWN_GENERATION, None
     return target.generation, target.started_at
 
 # market_tools.build / signal_eval.py と同じ注入シグネチャ規約:
@@ -337,7 +349,9 @@ class SignalProducer:
                 self._note_status(key, reason="plugin_lock_busy")
                 self._report_source_state(meta, pair, "lock_timeout", activity)
                 break
-            except _GenerationChanged:
+            except _GenerationChanged as e:
+                self._note_status(key, reason=e.reason)
+                self._report_source_state(meta, pair, e.reason, activity)
                 break
             except _SourceNotLive as e:
                 self._note_status(key, reason="not_deployed_version", detail=e.reason)
@@ -394,6 +408,8 @@ class SignalProducer:
             return
         self._source_notices[key] = reason
         event = ("plugin_skipped_lock_timeout" if reason == "lock_timeout"
+                 else "plugin_skipped_generation"
+                 if reason in (_DEPLOYMENT_CHANGED, _TICK_BEFORE_DEPLOYMENT)
                  else "plugin_skipped_not_live")
         _write_activity(activity, event,
                         "name=%s reason=%s" % (meta.name, reason), meta.name)
@@ -449,11 +465,6 @@ class SignalProducer:
                 artifact_hash=meta.artifact_hash)
             if reason is not None:
                 raise _SourceNotLive(reason)
-        generation = None
-        if plugins_root is not None and meta.kind == "strategy":
-            generation, started_at = _deployment_generation(conn, meta.name)
-            if started_at is not None and now < started_at:
-                raise _GenerationChanged()
         bucket_end = bucket_start + width
         df = load_closed_frame(
             conn, pair, meta.timeframe, source, meta.max_bars, now,
@@ -482,6 +493,13 @@ class SignalProducer:
         if len(df) < meta.max_bars:
             raise _InsufficientClosedBars(len(df))
         self._insufficient_closed.discard((meta.name, pair, source, meta.timeframe))
+
+        # 足がそろって計算に入る直前に読む (足を待つ間は読まない)
+        generation = _UNKNOWN_GENERATION
+        if plugins_root is not None and meta.kind == "strategy":
+            generation, started_at = _deployment_generation(conn, meta.name)
+            if started_at is not None and now < started_at:
+                raise _GenerationChanged(_TICK_BEFORE_DEPLOYMENT)
 
         bar_ts = bucket_start.isoformat()
         native_interval = "1h" if meta.timeframe in ("4h", "1d") else meta.timeframe
@@ -660,7 +678,7 @@ class SignalProducer:
 
     def _insert_while_live(self, conn, meta: PluginMeta, resolved,
                            plugins_root: Path | None, settings, insert,
-                           *, generation=None) -> int:
+                           *, generation=_UNKNOWN_GENERATION) -> int:
         if plugins_root is None:
             return insert()
         names = {meta.name}
@@ -676,10 +694,10 @@ class SignalProducer:
                     indicators=resolved.items if resolved is not None else None)
                 if reason is not None:
                     raise _SourceNotLive(reason)
-                if meta.kind == "strategy":
+                if generation is not _UNKNOWN_GENERATION:
                     current, _ = _deployment_generation(conn, meta.name)
-                    if current != generation:
-                        raise _GenerationChanged()
+                    if current is not _UNKNOWN_GENERATION and current != generation:
+                        raise _GenerationChanged(_DEPLOYMENT_CHANGED)
                 return insert()
         except switch.PluginBusyError as exc:
             raise _SourceLockTimeout() from exc
@@ -689,8 +707,14 @@ class _SourceLockTimeout(Exception):
     pass
 
 
+_DEPLOYMENT_CHANGED = "deployment_changed"
+_TICK_BEFORE_DEPLOYMENT = "tick_before_deployment"
+
+
 class _GenerationChanged(Exception):
-    pass
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class _ReferenceUnavailable(Exception):

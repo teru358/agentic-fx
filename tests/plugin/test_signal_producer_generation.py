@@ -1,0 +1,177 @@
+"""signal の計算と配備の切替の照合を、実際の配備の操作 (rollback) で確かめる。"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agentic_fx import weekly_review
+from agentic_fx.plugin import deploy_rollback, loader, read_model_inputs
+from agentic_fx.plugin import signal_producer as sp
+from agentic_fx.plugin.loader import PluginMeta
+from agentic_fx.plugin.read_model import ReadInputs
+from agentic_fx.plugin.resolve import ResolvedIndicatorSet
+from agentic_fx.store import approvals as approvals_store
+from tests.history_support import ready_evidence
+from tests.plugin._conc_support import Activity, Sandbox
+from tests.plugin.conftest import SETTINGS
+from tests.plugin.deploy_world import World, at
+from tests.plugin.test_signal_producer import SOURCE, _open_result, _seed_flat
+
+HOUR = datetime(2026, 10, 16, 12, 0, tzinfo=timezone.utc)
+TICK = HOUR + timedelta(hours=1, seconds=31)
+NEXT = TICK + timedelta(minutes=1)
+
+
+class _World(World):
+    """戦略 sma の a → b を配備した状態。どちらも戻り先にできる。"""
+
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.a, self.b = (self.version("sma", tag, kind="strategy") for tag in ("a", "b"))
+        first = self._approved(self.a, 1)
+        self.journal("sma", "approve", None, self.a, 1, first)
+        second = self._approved(self.b, 2)
+        self.journal("sma", "approve", self.a, self.b, 2, second)
+        self.link("sma", self.b)
+        _seed_flat(self.conn, HOUR - timedelta(hours=3), 8 * 60 + 1)
+        self.activity = Activity()
+        self.producer = sp.SignalProducer()
+
+    def _approved(self, version, minute):
+        payload = {"name": "sma", "kind": "strategy",
+                   "content_hash": loader.content_hash(version),
+                   "artifact_hash": version.name, "history_guard": ready_evidence()}
+        aid = approvals_store.create(self.conn, "plugin", payload, at(minute))
+        approvals_store.apply_decision(self.conn, aid, "approved", decided_by="human",
+                                       now=at(minute))
+        return aid
+
+    def rollback(self, version, now):
+        deploy_rollback.rollback_plugin(
+            self.conn, self.root, "sma", to=version.name, revoke=False, force=False,
+            now=now, settings=SETTINGS)
+        assert (self.root / "sma").readlink().name == version.name
+
+    def meta(self, version):
+        return PluginMeta(
+            name="sma", kind="strategy", path=version, params={}, timeframe="1h",
+            pairs=("USDJPY",), max_bars=2, content_hash=loader.content_hash(version),
+            artifact_hash=version.name)
+
+    def evaluate(self, now, sandbox, version=None):
+        meta = self.meta(version or self.b)
+        resolved = {(meta.name, meta.content_hash): ResolvedIndicatorSet(
+            inventory_root=self.root, items=(), all_pinned=False)}
+        return self.producer.evaluate_due_plugins(
+            self.conn, plugins=[meta], now=now, source=SOURCE, sandbox_run=sandbox,
+            settings=SETTINGS, resolved_by_identity=resolved, activity=self.activity,
+            plugins_root=self.root)
+
+    def status(self, version=None):
+        meta = self.meta(version or self.b)
+        return self.producer.evaluation_status("sma", meta.content_hash, "USDJPY")
+
+    def count(self):
+        return self.conn.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
+
+    def generation(self):
+        generation, started = sp._deployment_generation(self.conn, "sma")
+        assert generation is not None and generation is not sp._UNKNOWN_GENERATION
+        return generation, started
+
+
+@pytest.fixture
+def world(tmp_path):
+    return _World(tmp_path)
+
+
+def _skip_event(reason):
+    return ("plugin_skipped_generation", f"name=sma reason={reason}")
+
+
+def test_round_trip_during_the_computation_saves_nothing(world):
+    before = world.generation()
+
+    def switch_away_and_back():
+        world.rollback(world.a, TICK)
+        world.rollback(world.b, TICK)
+
+    assert world.evaluate(TICK, Sandbox(_open_result(), on_call=switch_away_and_back)) == 0
+    assert world.count() == 0
+    assert world.generation()[0] != before[0]
+    assert world.status().reason == "deployment_changed"
+    assert world.activity.events == [_skip_event("deployment_changed")]
+    # 次の tick で同じ足を計算し、新しい世代の signal になる
+    assert world.evaluate(NEXT, Sandbox(_open_result())) == 1
+    assert world.status().reason is None
+
+
+def test_switch_between_the_tick_and_the_computation_waits_for_the_next_tick(world):
+    world.generation()
+    world.rollback(world.a, TICK + timedelta(seconds=1))
+    world.rollback(world.b, TICK + timedelta(seconds=2))
+    sandbox = Sandbox(_open_result())
+
+    assert world.evaluate(TICK, sandbox) == 0
+    assert sandbox.calls == []
+    assert world.status().reason == "tick_before_deployment"
+    assert world.activity.events == [_skip_event("tick_before_deployment")]
+
+    assert world.evaluate(NEXT, sandbox) == 1
+    created = world.conn.execute("SELECT created_at FROM signals").fetchone()[0]
+    assert datetime.fromisoformat(created) >= world.generation()[1]
+
+
+def test_rolled_back_version_is_saved_in_its_own_generation(world):
+    world.rollback(world.a, TICK - timedelta(seconds=1))
+    assert TICK - timedelta(seconds=2) < world.generation()[1] < TICK
+    assert world.evaluate(TICK, Sandbox(_open_result()), version=world.a) == 1
+
+
+def _break_journal_time(world):
+    world.conn.execute("UPDATE plugin_switch_journal SET updated_at='broken'")
+    world.conn.commit()
+
+
+def test_unknown_generation_at_the_start_does_not_stop_signals(world):
+    _break_journal_time(world)
+    assert world.evaluate(TICK, Sandbox(_open_result())) == 1
+    assert world.activity.events == []
+
+
+def test_generation_unreadable_only_at_save_does_not_stop_signals(world):
+    world.generation()
+    sandbox = Sandbox(_open_result(), on_call=lambda: _break_journal_time(world))
+    assert world.evaluate(TICK, sandbox) == 1
+    assert world.activity.events == []
+
+
+def test_busy_database_while_reading_the_generation_does_not_stop_signals(
+        world, monkeypatch):
+    def busy(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(read_model_inputs, "read_db_inputs", busy)
+    assert world.evaluate(TICK, Sandbox(_open_result())) == 1
+    assert world.activity.events == []
+
+
+def test_rows_filtered_by_name_give_the_same_target_as_all_rows(world):
+    world.deploy("other", world.version("other", "o"), None, 3)
+    broken = world.version("sm", "x", kind="strategy")
+    world.deploy("sm", broken, None, 4)
+    world.rollback(world.a, at(5))
+    world.conn.execute(
+        "UPDATE plugin_switch_journal SET updated_at='broken' WHERE name='sm'")
+    world.conn.commit()
+
+    def target(name, *, only=None):
+        inputs = ReadInputs(**read_model_inputs.read_db_inputs(world.conn, name=only))
+        found = weekly_review.targets_as_of(inputs, at(600))
+        return ([t for t in found.targets if t.name == name],
+                [s for s in found.stopped if s["name"] == name])
+
+    for name in ("sma", "sm", "other"):
+        assert target(name, only=name) == target(name)
