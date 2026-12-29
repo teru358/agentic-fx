@@ -1386,7 +1386,9 @@ def test_default_1h_cron_keeps_its_prompt_and_rhythm_with_pending_signal(tmp_pat
         head = fake.missions[0].prompt
         clock.current = NOW
         assert head == (
-            app.trade_loop._build_prompt(load_prompt("trade_mission"), NOW)
+            app.trade_loop._build_prompt(
+                load_prompt("trade_mission")
+                + "\n\n## 取引できる銘柄 (システム生成)\nUSDJPY", NOW)
             + "\n\n## 気配と spread (システム生成)\n"
             + "USDJPY 気配なし、spread 不明、設定値 1.0 pips")
         assert "decision_timeframe: 1h" in head
