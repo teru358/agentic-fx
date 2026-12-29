@@ -2518,7 +2518,8 @@ class OpsService:
             # 目的と補足を合わせて一時指示の上限に収める。切り詰めずに断る。
             if len(comment) > ir.COMMENT_MAX_CHARS:
                 raise OpsError(ErrorCode.INVALID_ARGUMENT)
-        # この呼び出しの回数。None は指示が終わるか期限まで
+        # この呼び出しの回数。None は指示が終わるまで。どちらでも次の回を始めるのは呼び出しから
+        # 24 時間まで (走行中の回は最後まで走る) で、残った指示は continue で続ける
         limit = min((n for n in (request.runs, remaining) if n is not None), default=None)
         return None, (directive_id, request.runs, limit, comment)
 

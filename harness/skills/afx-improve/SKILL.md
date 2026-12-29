@@ -44,6 +44,7 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 ## 始め方と続け方
 
 - 開始: `action=start`、`seq`、`objective`、`deadline_at`。任意で `max_runs` (指示の回数。省くと期限まで)、`runs` (今走らせる回数。省くと指示の残り全部)。最初の `runs` は 1〜2 にして、結果を見てから増やすのを基本にする。利用者が「任せる」「まとめて回して」と言えば、多くするか省いてよい。
+- 1 回の呼び出しで次の回を始めるのは 24 時間まで (走行中の回は最後まで走る)。`last_stop_reason` が `deadline` でも `directive.state` が `active` なら、指示の期限はまだ先なので `continue` で続きを頼める。
 - 回数の上限が無い指示は、backtest も提出も無い回が 5 回続くと終わる (`idle_runs`)。
 - 続き: `action=continue`、`seq`。任意で `runs` (省くと指示の残り全部)。気づいたことは `note` に短く書く (任意)。`runs` が残りより多ければ、残りだけ走る。
 - `seq` は直前に読んだ値を添える。

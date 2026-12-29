@@ -267,6 +267,7 @@ def test_repeat_returns_on_acceptance_with_the_heading_from_the_arguments(tmp_pa
         "improve を繰り返します: 期限 1h30m 後、最大 3 回、一時指示あり",
         f"各 mission の開始・終了は通知に出ます。止める: afx ctl jobs cancel {JOB} "
         "(実行中の mission は完走し、次を始めません)",
+        "期限は次の mission を始める締切で、実行中の mission は最後まで走ります。",
         "daemon を再起動すると繰り返しは中断します。"]
     assert "秘密" not in out
 

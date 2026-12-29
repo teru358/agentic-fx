@@ -1687,6 +1687,7 @@ class Runner:
     def _improve_footer(self, job_id: str) -> None:
         self.say("各 mission の開始・終了は通知に出ます。止める: "
                  f"afx ctl jobs cancel {job_id} (実行中の mission は完走し、次を始めません)\n"
+                 "期限は次の mission を始める締切で、実行中の mission は最後まで走ります。\n"
                  "daemon を再起動すると繰り返しは中断します。")
 
     def _op_backlog_add(self, idea: str, *, terminal) -> int:
