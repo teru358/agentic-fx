@@ -145,3 +145,11 @@ def test_monitor_render_names_the_run_of_each_pair():
     text = render_monitor_section(summarize_comparisons([
         _by_pair("a", USDJPY=(1.0, 0.1), EURUSD=(1.0, 0.1))]))
     assert "monotone_run=1 (EURUSD=1 USDJPY=1)" in text
+
+
+def test_monitor_a_pair_left_out_of_an_attempt_starts_a_new_run():
+    (row,) = summarize_comparisons([
+        _by_pair("a", USDJPY=(1.0, 0.1), EURUSD=(1.3, 0.3)),
+        _by_pair("c", USDJPY=(1.0, 0.1)),
+        _by_pair("d", USDJPY=(1.0, 0.1), EURUSD=(1.2, 0.2))])
+    assert row["by_candidate_hash"][2]["pair_runs"] == {"EURUSD": 1, "USDJPY": 1}

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Iterable
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from agentic_fx.store.ohlcv import IMPORT_SOURCES
 
@@ -59,10 +59,10 @@ class NoHistoryError(ValueError):
 
 
 class ConversionHistoryMissingError(NoHistoryError):
-    """口座通貨への換算に要る銘柄の足が無い。"""
+    """口座通貨への換算に要る銘柄の足が無いか、評価する期間に足りない。"""
 
     def __init__(self, symbol: str, dataset: HistoryDataset) -> None:
-        super().__init__(f"no {dataset.base_interval} history for conversion symbol="
+        super().__init__(f"no usable {dataset.base_interval} history for conversion symbol="
                          f"{symbol!r} source={dataset.source!r}")
         self.symbol = symbol
 
@@ -79,6 +79,28 @@ def require_conversion_history(conn, dataset: HistoryDataset,
     for symbol in symbols:
         if not has_history(conn, dataset, symbol):
             raise ConversionHistoryMissingError(symbol, dataset)
+
+
+# 評価する銘柄の足のうち、同じ時刻の換算の足が無くてもよい割合。
+MAX_CONVERSION_GAP_SHARE = 0.05
+
+
+def require_conversion_coverage(conn, dataset: HistoryDataset, symbol: str,
+                                conversion: Iterable[str], start: datetime,
+                                end: datetime) -> None:
+    """``[start, end)`` の `symbol` の足に、換算の足が揃っているかを見る。
+
+    足りないまま再生すると新規がすべて拒否され、取引 0 件の成績と見分けがつかない。"""
+    period = (dataset.base_interval, dataset.source, start.isoformat(), end.isoformat())
+    for name in conversion:
+        total, missing = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(NOT EXISTS (SELECT 1 FROM ohlcv_history c "
+            "WHERE c.symbol=? AND c.interval=b.interval AND c.source=b.source "
+            "AND c.bar_time=b.bar_time)), 0) FROM ohlcv_history b "
+            "WHERE b.symbol=? AND b.interval=? AND b.source=? "
+            "AND b.bar_time>=? AND b.bar_time<?", (name, symbol, *period)).fetchone()
+        if missing > total * MAX_CONVERSION_GAP_SHARE:
+            raise ConversionHistoryMissingError(name, dataset)
 
 
 def literal_reference_coordinates(resolved) -> list[tuple[str, str]]:

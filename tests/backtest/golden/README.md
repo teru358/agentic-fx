@@ -107,3 +107,8 @@ v10 は保持する。注文に約定時の換算レート (`fill_quote_rate`) �
 
 円の口座で EURUSD を再生した基線。建玉の間と、指値の発注から約定までの間に USDJPY が動く。
 `python -m tests.backtest.golden.generate_eurusd` で作り、`tests/backtest/test_golden_eurusd.py` が逐語の一致と手計算との一致を見る。
+
+## golden-5m-v1
+
+USDJPY・5 分足の成行と指値の基線。`python -m tests.backtest.golden.generate_5m` で作り、`tests/backtest/test_golden_5m.py` が逐語の一致を見る。
+口座通貨への換算を入れる前のコードで作ったものと、`fill_quote_rate` の列を除いて一致する。

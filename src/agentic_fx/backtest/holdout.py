@@ -29,7 +29,7 @@ from typing import Callable
 
 from agentic_fx.backtest.dataset import (
     ConversionHistoryMissingError, HistoryDataset, NoHistoryError,
-    require_conversion_history,
+    require_conversion_coverage, require_conversion_history,
 )
 from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
 from agentic_fx.backtest.runner import (
@@ -171,6 +171,9 @@ def _run_scope(settings: Settings, *, scope: str,
               period_start: datetime, period_end: datetime,
               record_fn: "Callable[[dict], int] | None" = None,
               should_stop: "Callable[[], bool] | None" = None) -> dict:
+    require_conversion_coverage(
+        history_conn, dataset, symbol,
+        _conversion_symbols(symbol, settings.account_currency), period_start, period_end)
     stop_kwargs = {} if should_stop is None else {"should_stop": should_stop}
     result = run_replay(
         settings, symbol=symbol, dataset=dataset, start=period_start,
@@ -239,8 +242,10 @@ def run_in_sample(settings: Settings, *, history_conn: sqlite3.Connection,
         # タイムスタンプを含めない。詳細は運用ログ (改善ループから隔離
         # された側) にのみ出す。
         _log.warning(
-            "in-sample period is empty for symbol=%r source=%r: oldest bar "
-            "%s >= holdout boundary %s", symbol, dataset.source,
+            "in-sample period is empty for symbols=%r source=%r: latest of their "
+            "oldest bars %s >= holdout boundary %s",
+            [symbol, *_conversion_symbols(symbol, settings.account_currency)],
+            dataset.source,
             start.isoformat(), boundary.isoformat())
         raise ValueError(
             "in-sample period is empty (oldest bar >= holdout boundary)")

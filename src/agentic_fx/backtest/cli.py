@@ -27,7 +27,9 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.activity import ActivityLog
 from agentic_fx.backtest.analysis import coverage_report, corr_matrix
-from agentic_fx.backtest.dataset import UNCONFIGURED_SOURCE, HistoryDataset
+from agentic_fx.backtest.dataset import (
+    UNCONFIGURED_SOURCE, ConversionHistoryMissingError, HistoryDataset,
+    require_conversion_coverage)
 from agentic_fx.backtest.holdout import (
     ReferenceHistoryMissingError, require_reference_history,
 )
@@ -724,7 +726,7 @@ def _empty_history_guard(conn, args: argparse.Namespace) -> bool:
 
 
 def _conversion_history_guard(conn, settings, args: argparse.Namespace) -> bool:
-    """指定した期間の始まりを換算の足が覆わなければ、期間を縮めずに断る。
+    """指定した期間を換算の足が覆わなければ、期間を縮めずに断る。
 
     換算の足が 1 本も無いときは、銘柄を名指しする。真偽値で続行できるかを返す。"""
     for symbol in history_symbols([args.symbol], settings.account_currency):
@@ -742,6 +744,15 @@ def _conversion_history_guard(conn, settings, args: argparse.Namespace) -> bool:
                   f"{args.base_interval} 履歴は {oldest} からで、指定した期間の始まりを"
                   "覆いません (--from を遅らせるか、履歴を取り込んでください)",
                   file=sys.stderr)
+            return False
+        try:
+            require_conversion_coverage(
+                conn, HistoryDataset(args.source, args.base_interval), args.symbol,
+                [symbol], args.from_, args.to)
+        except ConversionHistoryMissingError:
+            print(f"エラー: 換算に使う symbol={symbol} source={args.source} の "
+                  f"{args.base_interval} 履歴が、指定した期間に足りません "
+                  "(期間を狭めるか、履歴を取り込んでください)", file=sys.stderr)
             return False
     return True
 

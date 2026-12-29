@@ -58,7 +58,9 @@ def summarize_comparisons(records: list[dict]) -> list[dict]:
             series = runs.setdefault(base, {})
             pairs = row.get("pairs")
             if pairs:
-                series.pop(None, None)
+                # この試行に無い銘柄の系列は切る (離れた試行どうしを続きと数えない)
+                for key in [key for key in series if key not in pairs]:
+                    del series[key]
                 lengths = {pair: _extend_run(series, pair, pairs[pair]) for pair in sorted(pairs)}
             else:
                 # 銘柄ごとの指標が無い試行は、どの銘柄の系列も切る

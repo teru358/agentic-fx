@@ -1920,7 +1920,7 @@ class ImproveLoop:
                             retryable=False,
                             next_action="別の取引 pair を使うか、backtest なしで"
                                         "作業を続けてください"),
-                        "message": (f"{args['pair']} cannot be replayed: no "
+                        "message": (f"{args['pair']} cannot be replayed: not enough "
                                     f"{dataset.base_interval} history for "
                                     f"{exc.symbol}, which converts it to the account "
                                     "currency"),
