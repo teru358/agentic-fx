@@ -103,6 +103,11 @@ def _spread_line(conn: sqlite3.Connection, pair: str, quote: Quote | None, rule,
             f"{spread_text}、{configured}")
 
 
+def tradable_pairs_section(pairs: list[str]) -> str:
+    """取引判断に渡す、新規の提案ができる銘柄の一覧。"""
+    return "## 取引できる銘柄 (システム生成)\n" + ", ".join(pairs)
+
+
 def build_spread_section(conn: sqlite3.Connection,
                          quotes: Mapping[str, Quote | None], *,
                          pair_rules: Mapping, spec_fn, now: datetime,

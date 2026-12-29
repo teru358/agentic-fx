@@ -1,10 +1,10 @@
 ---
 id: scheduler-bars-per-tick-memo
 title: 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える
-status: 実装待ち
+status: 是正済
 priority: 低
 opened: 2026-09-06
-closed: null
+closed: 2026-12-29
 related: [pair-rules-vs-data-availability, reference-symbols-as-indicator-inputs]
 backfilled: true
 source_section: 完了ログ
@@ -12,11 +12,15 @@ kind: 保守
 ---
 # [scheduler-bars-per-tick-memo]
 
-**状態**: 実装待ち / **優先**: 低 / **種別**: 保守
+**状態**: 是正済 / **優先**: 低 / **種別**: 保守
 
 ## 現象・原因・処置案 (tickets.md からの移行、原文)
 
 **[scheduler-bars-per-tick-memo]** (2026-09-06 /code-review): live tick が open 行・pending 行ごとに `bars_fn(pair)` (ネットワーク fetch + upsert commit) を 2N+M+1 回呼ぶ (`core/scheduler.py:416/938/989/1023`)。tick 先頭で pair ごと 1 回 fetch して dict で配る設計。live 性能、Important。 **裁定 2026-09-06: 現状 (pairs=[USDJPY]) はそのまま。ただし複数ペア取引の前提条件 — pairs を 2 つ以上にする前に必ず実装する (fetch 回数が pair × 注文数で線形増、外向き予算)。[pair-rules-vs-data-availability] / EURUSD 有効化と束で。**
+
+## 修正内容
+
+- 2026-12-29: 前提が解消済み。scheduler の足は DB から読み (service.py の db_latest_1m_bar)、bridge への取得は ingest が 1 tick に 1 銘柄 1 回だけ行う。実サービスの部品を 2 銘柄・注文 2 件まで動かして数えた: 足は 1 銘柄あたり 1.1 回/tick で注文の数に比例しない。気配を含む合計は最大 6.2 回/tick
 
 ## 経緯
 
@@ -25,3 +29,4 @@ kind: 保守
 - 2026-10-25: 種別: 保守 — 種別を付与
 - 2026-10-29: 関連: [pair-rules-vs-data-availability, reference-symbols-as-indicator-inputs] — 2026-10-29 棚卸し: 関連を束ねる先に張る
 - 2026-12-24: 優先: 低、題名: 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える — 凍結 (設計 2026-12-23-harness-operations-design.md): 複数ペアに広げるとき
+- 2026-12-29: 是正内容 — 前提が解消済み。scheduler の足は DB から読み (service.py の db_latest_1m_bar)、bridge への取得は ingest が 1 tick に 1 銘柄 1 回だけ行う。実サービスの部品を 2 銘柄・注文 2 件まで動かして数えた: 足は 1 銘柄あたり 1.1 回/tick で注文の数に比例しない。気配を含む合計は最大 6.2 回/tick

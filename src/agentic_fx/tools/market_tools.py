@@ -19,7 +19,7 @@ _log = logging.getLogger(__name__)
 
 def pair_param(settings: Settings) -> dict:
     """pair と timeframe の enum は設定から動的に作る (足・通貨ペアを固定しない方針)。"""
-    return {"pair": {"enum": list(settings.pairs), "description": "e.g. USDJPY"},
+    return {"pair": {"enum": list(settings.pairs), "description": "銘柄 (enum のどれか)"},
             "timeframe": {"type": "string",
                           "enum": list(settings.datafeed.intervals)}}
 

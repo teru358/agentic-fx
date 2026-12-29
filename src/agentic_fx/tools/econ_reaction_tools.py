@@ -28,6 +28,6 @@ def build(conn: sqlite3.Connection, settings: Settings,
     return [ToolDef(
         "get_econ_reactions", DESCRIPTION,
         {"type": "object",
-         "properties": {"pair": {"enum": pairs, "description": "e.g. USDJPY"}},
+         "properties": {"pair": {"enum": pairs, "description": "銘柄 (enum のどれか)"}},
          "required": ["pair"]},
         get_econ_reactions)]

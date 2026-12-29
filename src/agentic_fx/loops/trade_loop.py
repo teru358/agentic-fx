@@ -43,7 +43,8 @@ from agentic_fx.loops.signal_decision_contract import (
 from agentic_fx.loops.mission_watch import MissionWatch
 from agentic_fx.loops.prompts_loader import load_prompt
 from agentic_fx.loops.summary import (
-    ANSWER_SCHEMA, build_spread_section, build_state_summary, trade_intent_schema,
+    ANSWER_SCHEMA, build_spread_section, build_state_summary, tradable_pairs_section,
+    trade_intent_schema,
 )
 from agentic_fx.policy import Policy
 from agentic_fx.runners.base import AgentRunner, Mission, MissionResult
@@ -243,7 +244,9 @@ class TradeLoop:
                                          self.settings.runner.trade.backend,
                                          self.settings.runner.trade.model, now,
                                          trigger=trigger)
-                prompt = self._build_prompt(load_prompt("trade_mission"), now)
+                prompt = self._build_prompt(
+                    load_prompt("trade_mission") + "\n\n"
+                    + tradable_pairs_section(self.settings.pairs), now)
                 mission = self._build_mission(prompt)
 
             # ---- 気配 (core_lock 非保持) ----
