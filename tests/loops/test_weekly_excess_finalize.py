@@ -856,3 +856,25 @@ def test_a_list_that_cannot_be_copied_leaves_only_the_excess_unavailable(
     standard(env)
     env.finalize()
     assert env.row()["excess_reason"] == "measure_failed"
+
+
+def test_a_deferred_copy_leaves_the_week_for_the_next_run(env):
+    from contextlib import contextmanager
+
+    from agentic_fx.core.writer_admission import WriteDeferred
+
+    entered = []
+
+    @contextmanager
+    def scope():
+        entered.append(1)
+        if len(entered) == 1:
+            raise WriteDeferred()
+        yield
+
+    standard(env)
+    with pytest.raises(WriteDeferred):
+        env.finalize(write_scope=scope)
+    assert env.conn.execute("SELECT COUNT(*) FROM review_weeks").fetchone()[0] == 0
+    assert env.finalize(write_scope=scope) == store.COMMITTED
+    assert env.row()["excess_reason"] is None

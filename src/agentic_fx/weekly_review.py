@@ -21,6 +21,7 @@ from agentic_fx import overlap_view, weekly_excess
 from agentic_fx.backtest import eval_input as eval_inputs, excess, history_evidence
 from agentic_fx.backtest.metrics import REPLAY_RULES
 from agentic_fx.core import market_hours, review_weeks
+from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.plugin import read_model, usage_review
 from agentic_fx.plugin.read_model import ReadInputs
 from agentic_fx.store import signal_forward
@@ -303,7 +304,7 @@ _RETRYABLE_WORDS = ("locked", "busy", "interrupted")
 
 def _propagate_retryable(exc: Exception) -> None:
     """競合・中断は行の失敗にせず送出する (週の確定を試行ごとやり直せる)。"""
-    if isinstance(exc, review_weeks.FinalizePending):
+    if isinstance(exc, (review_weeks.FinalizePending, WriteDeferred)):
         raise exc
     if isinstance(exc, sqlite3.OperationalError) and any(
             word in str(exc).lower() for word in _RETRYABLE_WORDS):

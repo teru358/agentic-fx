@@ -600,7 +600,7 @@ class HistoryGuardFake:
 
 
 def _make_ready_health(fake, conn, *, dataset, pairs, now, holdout_months, grace,
-                       no_bars_path):
+                       no_bars_path, eval_at=None):
     from tests.history_support import ready_health
     fake.calls.append({"dataset": dataset, "pairs": list(pairs), "now": now,
                        "holdout_months": holdout_months, "grace": grace,
@@ -609,7 +609,8 @@ def _make_ready_health(fake, conn, *, dataset, pairs, now, holdout_months, grace
         raise fake.error
     return ready_health(dataset=dataset, pairs=pairs, now=now, holdout_months=holdout_months,
                         no_bars_path=no_bars_path, verdict=fake.verdict,
-                        eval_now=None if fake.eval_lag is None else now - fake.eval_lag)
+                        eval_now=eval_at if eval_at is not None else
+                        None if fake.eval_lag is None else now - fake.eval_lag)
 
 
 @pytest.fixture(autouse=True)
