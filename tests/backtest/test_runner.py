@@ -539,7 +539,7 @@ def test_a_missing_deadline_bar_is_replaced_by_the_next_bar_and_never_by_a_quote
 
 
 @pytest.mark.parametrize(("symbol", "account"), [
-    ("EURUSD", "JPY"), ("USDJPY", "USD"), ("US500", "JPY")])
+    ("EURUSD", "CHF"), ("USDJPY", "CHF"), ("US500", "JPY")])
 def test_a_pair_that_cannot_be_converted_fails_before_the_first_decision(
         tmp_path, symbol, account):
     hist = _conn(tmp_path)

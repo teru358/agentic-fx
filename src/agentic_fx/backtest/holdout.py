@@ -27,7 +27,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Callable
 
-from agentic_fx.backtest.dataset import HistoryDataset
+from agentic_fx.backtest.dataset import HistoryDataset, NoHistoryError
 from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
 from agentic_fx.backtest.runner import (
     IntentSource, raise_if_abandoned, run_replay,
@@ -39,10 +39,6 @@ from agentic_fx.store.backtest_runs import (
 
 _UTC = timezone.utc
 _log = logging.getLogger(__name__)
-
-
-class NoHistoryError(ValueError):
-    """Requested symbol/source has no local 1m history."""
 
 
 class ReferenceHistoryMissingError(NoHistoryError):

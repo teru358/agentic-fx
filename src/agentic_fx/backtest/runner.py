@@ -30,6 +30,7 @@ BacktestRunner はこの違いを実運用のまま再現する (これは欠陥
 """
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import tempfile
@@ -41,7 +42,8 @@ from typing import Callable
 
 from agentic_fx.backtest.replay import BarFeed, ReplayClock, quote_from_bar
 from agentic_fx.backtest.timeframes import ceil_to_bucket, floor_to_bucket
-from agentic_fx.backtest.dataset import HistoryDataset
+from agentic_fx.backtest.dataset import (
+    HistoryDataset, require_conversion_history)
 from agentic_fx.activity import Category
 from agentic_fx.config import Settings, day_close_on_grid
 from agentic_fx.core import market_hours, sizing
@@ -55,7 +57,9 @@ from agentic_fx.core.paper_dd import (
     HEALTH_FAILED, DDPolicy, PaperDDHealth)
 from agentic_fx.core.scheduler import Scheduler
 from agentic_fx.core.supervisor import SubmitResult
-from agentic_fx.datafeed.price_provider import _SPECS
+from agentic_fx.datafeed.health import DataUnhealthy
+from agentic_fx.datafeed.price_provider import (
+    _SPECS, conversion_route, history_symbols)
 from agentic_fx.store import missions, snapshots as snapshot_store
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
@@ -205,6 +209,20 @@ def raise_if_abandoned(should_stop: "Callable[[], bool] | None") -> None:
         raise ReplayAbandoned("replay abandoned")
 
 
+def _convertible(spec, account_ccy: str) -> bool:
+    """損益 (決済通貨) と建玉の大きさ (基軸通貨) の両方を口座通貨にする経路があるか。"""
+    try:
+        for ccy in (spec.quote_currency, spec.base_currency):
+            conversion_route(ccy, account_ccy)
+    except DataUnhealthy:
+        return False
+    return True
+
+
+def _usable_price(value: object) -> bool:
+    return (isinstance(value, (int, float)) and math.isfinite(value) and value > 0)
+
+
 def run_replay(settings: Settings, *, symbol: str, dataset: HistoryDataset,
                start: datetime, end: datetime,
                intent_source: IntentSource,
@@ -245,9 +263,12 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
     first_decision_at = ceil_to_bucket(start, eval_timeframe) + tf
     # 換算できない組は注文のたびに拒否され、取引 0 件の成績と見分けがつかなくなる
     spec = _SPECS.get(symbol)
-    if spec is None or spec.quote_currency != settings.account_currency:
+    if spec is None or not _convertible(spec, settings.account_currency):
         raise UnsupportedPairError(
-            f"{symbol} は再生できません (銘柄の仕様が無いか、決済通貨を口座通貨に換算できません)")
+            f"{symbol} は再生できません (銘柄の仕様が無いか、口座通貨に換算する経路がありません)")
+    conversion_symbols = [
+        s for s in history_symbols([symbol], settings.account_currency) if s != symbol]
+    require_conversion_history(history_conn, dataset, conversion_symbols)
 
     conn = connect(Path(":memory:"))
     init_db(conn)
@@ -272,6 +293,11 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
     raise_if_abandoned(should_stop)
     feed = BarFeed(history_conn, symbol, dataset=dataset, start=preload_start, end=end)
     raise_if_abandoned(should_stop)
+    rate_feeds = {symbol: feed}
+    for name in conversion_symbols:
+        rate_feeds[name] = BarFeed(
+            history_conn, name, dataset=dataset, start=preload_start, end=end)
+        raise_if_abandoned(should_stop)
     current_ts = start
     rule = bt_settings.risk.pair_rules.get(symbol)
     spread_metrics = {
@@ -331,17 +357,24 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         # 受けるだけで使わない (束B レビュー: 契約の宣言/実態一致)。
         if ccy == account_ccy:
             return ConversionRate(1.0, ccy, account_ccy, (now,))
-        spec = _SPECS[symbol]
-        if ccy == spec.base_currency and account_ccy == spec.quote_currency:
-            bar = feed.latest_completed(current_ts)
+        rate = 1.0
+        leg_ts: list[datetime] = []
+        # 本番と同じ経路を、判断の時刻に終わっている直前の 1 本で引く。古い足へは
+        # さかのぼらない。率の時刻は足の終わり。
+        for name, invert in conversion_route(ccy, account_ccy):
+            source_feed = rate_feeds.get(name)
+            bar = None if source_feed is None else source_feed.latest_completed(current_ts)
             if bar is None:
-                raise ValueError(
-                    f"no completed {dataset.base_interval} bar for rate conversion at "
-                    f"{current_ts.isoformat()}")
-            return ConversionRate(bar.close, ccy, account_ccy, (bar.ts,))
-        raise ValueError(
-            f"マルチ通貨換算は未対応 (single-symbol replay): "
-            f"{ccy}->{account_ccy}")
+                raise DataUnhealthy(
+                    f"no completed {dataset.base_interval} bar of {name} for rate "
+                    f"conversion at {current_ts.isoformat()}")
+            if not _usable_price(bar.close):
+                raise DataUnhealthy(f"invalid price for {name}: {bar.close}")
+            rate *= 1.0 / bar.close if invert else bar.close
+            leg_ts.append(bar.ts + dataset.width)
+        if not _usable_price(rate):
+            raise DataUnhealthy(f"invalid conversion rate {ccy}->{account_ccy}: {rate}")
+        return ConversionRate(rate, ccy, account_ccy, tuple(leg_ts))
 
     broker = PaperBroker(conn, bt_settings, clock)
     activity = _RecordingActivity(clock)

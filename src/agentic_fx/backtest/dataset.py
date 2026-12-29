@@ -54,6 +54,26 @@ class HistoryDataset:
         return {"source": self.source, "base_interval": self.base_interval}
 
 
+class NoHistoryError(ValueError):
+    """Requested symbol/source has no local 1m history."""
+
+
+def has_history(conn, dataset: HistoryDataset, symbol: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM ohlcv_history WHERE symbol=? AND interval=? AND source=? LIMIT 1",
+        (symbol, dataset.base_interval, dataset.source)).fetchone() is not None
+
+
+def require_conversion_history(conn, dataset: HistoryDataset,
+                               symbols: Iterable[str]) -> None:
+    """換算に要る銘柄の足が 1 本も無ければ、銘柄を名指しして断る。"""
+    for symbol in symbols:
+        if not has_history(conn, dataset, symbol):
+            raise NoHistoryError(
+                f"no {dataset.base_interval} history for conversion symbol="
+                f"{symbol!r} source={dataset.source!r}")
+
+
 def literal_reference_coordinates(resolved) -> list[tuple[str, str]]:
     """Literal-symbol `(symbol, reference_timeframe)` declarations, in alias order."""
     return [(item.literal_symbol, item.timeframe) for item in resolved.items
