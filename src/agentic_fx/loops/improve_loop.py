@@ -2205,11 +2205,14 @@ class ImproveLoop:
                 skipped_bars_by_reason=skipped_bars)
 
         def analyze_corr_handler(args: dict) -> dict:
+            unconfigured = harness_fault(
+                retryable=False, next_action="analyze_corr を使わずに作業を続けてください")
             try:
                 # 引数不正と未設定は、履歴を写す前に返す
                 refused = request_error(self._settings, args)
                 if refused is None and self._settings.backtest.dataset().unconfigured:
-                    refused = {"error": HISTORY_SOURCE_UNCONFIGURED_REASON}
+                    refused = {"error": HISTORY_SOURCE_UNCONFIGURED_REASON,
+                               **unconfigured}
                 if refused is not None:
                     result = refused
                 else:
@@ -2228,9 +2231,7 @@ class ImproveLoop:
             if code in _ANALYZE_ARGUMENT_ERRORS:
                 result = {**result, "fault": FAULT_ARGUMENTS}
             elif code == HISTORY_SOURCE_UNCONFIGURED_REASON:
-                result = {**result, **harness_fault(
-                    retryable=False,
-                    next_action="analyze_corr を使わずに作業を続けてください")}
+                result = {**result, **unconfigured}
             # /code-review 2 周目 CR3 (2026-09-11): 台帳は痩せない — 親
             # wrapper が private (= .save_kwargs) を記録するので、公開 dict
             # (遮断 7 で in_sample_until 等が剥がれる) とは別に全量を載せる。
