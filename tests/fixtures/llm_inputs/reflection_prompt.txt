@@ -1,7 +1,8 @@
-クローズされたトレードの振り返りを書いてください。以下を簡潔に (200-400 字):
-- 何を根拠にエントリーしたか (記録された reasoning から)
-- 結果とその要因 (SL/TP/裁量/強制のどれで閉じたか、想定と何が違ったか)
-- 次回に活かす教訓 (同じ局面で何を変えるか)
+クローズされたトレードの振り返りを日本語で書いてください。以下を簡潔に (200-400 字):
+- 材料に書かれた事実だけを使い、記録のない内容を推測しない
+- エントリーの根拠、結果と決済理由を記録から振り返る
+- SL・TP・日次の精算はシステムが必ず決めるため、決めていなかったと書かない
+- 次回の教訓は、入る条件・見送る条件・裁量で閉じるかなど次の判断で変えられることに限る
 
 ## 出力形式 (JSON のみ)
 {"content": "振り返り本文"}
@@ -15,10 +16,21 @@
   "direction": "long",
   "horizon": "day",
   "quantity": 0.1,
+  "entry_type": "market",
   "avg_fill_price": 148.5,
   "close_price": 149.0,
   "realized_pnl": 2500.0,
-  "close_reason": "tp"
+  "close_reason": "tp",
+  "close_reason_meaning": "事前に決めた利確価格による決済。",
+  "initial_stop_loss": "記録なし",
+  "initial_take_profit": "記録なし",
+  "current_stop_loss": 148.0,
+  "current_take_profit": "記録なし",
+  "filled_at": "2026-07-21 18:00:00 +09:00",
+  "closed_at": "2026-07-21 18:30:00 +09:00",
+  "holding_seconds": 1800.0,
+  "r_multiple": "記録なし",
+  "origin": "記録なし"
  },
- "entry_reasoning": null
+ "entry_reasoning": "記録なし"
 }

@@ -406,11 +406,11 @@ def test_null_intent_id_handled(tmp_path):
     assert result == 1
     assert reflections.get(conn, oid)["content"] == "no intent"
 
-    # Verify prompt was generated with null entry_reasoning
+    # 欠損を明示して推測を避ける
     from agentic_fx.runners.fake_runner import FakeRunner
     runner = cyc.runner
     mission_prompt = runner.missions[0].prompt
-    assert '"entry_reasoning": null' in mission_prompt
+    assert '"entry_reasoning": "記録なし"' in mission_prompt
 
 
 def test_reflection_mission_failed_activity_written_with_reason(tmp_path):
