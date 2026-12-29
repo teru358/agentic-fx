@@ -618,3 +618,57 @@ def test_no_epoch_is_carried_when_the_lease_is_not_taken_or_not_obtained(
         lambda c: real(c, wait_sec=0.2))
     with _hold_exclusively(other):
         assert _gate(conn, _settings()).history_epoch is None
+
+
+# ---- 固定した評価の終端と検査の区間 -------------------------------------------
+
+LATE_NOW = datetime(2026, 11, 12, 18, 2, 20, tzinfo=UTC)
+
+
+def _fill_with_hole(conn, symbol, *, until, hole):
+    _fill(conn, symbol, until=until)
+    conn.execute(
+        "DELETE FROM ohlcv_history WHERE symbol=? AND bar_time>=? AND bar_time<?",
+        (symbol, hole[0].isoformat(), hole[1].isoformat()))
+    conn.commit()
+
+
+@pytest.mark.real_history_guard
+def test_the_check_covers_the_holdout_that_ends_at_the_fixed_boundary(tmp_path, runs):
+    """別の設定銘柄が半日遅れると再生は半日前から始まる。その先頭の欠けで落ちる。"""
+    from agentic_fx.backtest import eval_input
+
+    conn = _conn(tmp_path)
+    settings = _settings()
+    settings.pairs = ["USDJPY", "EURUSD"]
+    # 2026-10-12 は月曜。実時刻で決めた窓の始まり (18:00) より前、固定した終端の窓の中
+    hole = (datetime(2026, 10, 12, 8, tzinfo=UTC), datetime(2026, 10, 12, 11, tzinfo=UTC))
+    _fill_with_hole(conn, "USDJPY", until=LATE_NOW, hole=hole)
+    _fill(conn, "EURUSD", until=LATE_NOW - timedelta(hours=12))
+    with eval_input.capture(conn, eval_now=LATE_NOW, settings=settings,
+                            no_bars_path=tmp_path / "none.yaml") as fixed:
+        read = fixed.connect()
+        verdict = evaluate_strategy_adoption_gate(
+            conn, meta=_meta(pairs=("USDJPY",)), name="myst", pairs=["USDJPY"],
+            timeframe="1h", resolved=EMPTY, content_hash="h1", now=LATE_NOW,
+            settings=settings, floor_mode="enforce", history_conn=read,
+            no_bars_path=tmp_path / "none.yaml")
+        read.close()
+    assert verdict.unevaluable_kind == "history_gap"
+    assert runs["holdout"] == []
+
+
+def test_without_a_late_series_the_fixed_boundary_changes_no_bar_of_the_window(tmp_path):
+    conn = _conn(tmp_path)
+    _fill(conn, "USDJPY", until=LATE_NOW)
+    _fill(conn, "EURUSD", until=LATE_NOW)
+    dataset = HistoryDataset("mt5", "5m")
+    grace = timedelta(seconds=10)
+    boundary = hh.evaluation_boundary(
+        conn, dataset=dataset, pairs=["USDJPY", "EURUSD"], now=LATE_NOW, grace=grace)
+    kw = dict(dataset=dataset, pairs=["USDJPY"], now=LATE_NOW, holdout_months=1, grace=grace)
+    own = hh.check_history(conn, **kw)
+    at = hh.check_history(conn, eval_at=boundary, **kw)
+    assert (at.holdout_start, at.holdout_end, at.eval_now) == (
+        own.holdout_start, own.holdout_end, own.eval_now)
+    assert at.pairs == own.pairs

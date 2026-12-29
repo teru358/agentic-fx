@@ -789,7 +789,7 @@ def _evaluate_adoption_gate(
     wall_now = now
     history_guard, history_failure, eval_now = _check_history(
         history_conn, dataset=dataset, pairs=pairs, now=wall_now, settings=settings,
-        fn=history_health_fn, no_bars_path=no_bars_path)
+        fn=history_health_fn, no_bars_path=no_bars_path, eval_at=eval_at)
     # 同じ入力を使う他の評価と境界を揃える。検査の合否はこの候補の銘柄で決まる
     if eval_at is not None:
         eval_now = eval_at
@@ -963,7 +963,7 @@ def _evaluate_adoption_gate(
 
 
 def _check_history(history_conn, *, dataset, pairs, now: datetime, settings, fn,
-                   no_bars_path) -> "tuple[dict | None, str | None, datetime]":
+                   no_bars_path, eval_at: datetime | None = None) -> "tuple[dict | None, str | None, datetime]":
     """履歴検査の結果と評価時点。ready なら (証跡, None, 評価時点)、不合格・検査不能なら
     (None, 固定語, 評価時点)。`now` は実時刻で、評価時点は検査が決める。検査が評価時点を
     返せないとき (例外) は実時刻。
@@ -978,7 +978,8 @@ def _check_history(history_conn, *, dataset, pairs, now: datetime, settings, fn,
             pairs=history_symbols(pairs, settings.account_currency), now=now,
             holdout_months=settings.backtest.holdout_months,
             grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
-            no_bars_path=path)
+            no_bars_path=path,
+            **({} if eval_at is None else {"eval_at": eval_at}))
         eval_now = health.eval_now
         if health.ready:
             return history_evidence.build_evidence(health), None, eval_now

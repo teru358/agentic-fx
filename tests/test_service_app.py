@@ -5625,6 +5625,22 @@ def test_service_startup_sweep_failure_still_runs_expire(tmp_path, monkeypatch):
     assert any("plugin_sweep_failed" in line for line in app.activity.tail(50))
 
 
+def test_service_startup_eval_tmp_sweep_failure_has_its_own_word(tmp_path):
+    import unittest.mock as mock
+    from agentic_fx.backtest import eval_input
+
+    _init(tmp_path)
+    fake = FakeRunner([MissionResult("completed",
+                                     {"action": "hold", "reasoning": "w"},
+                                     [])])
+    with mock.patch.object(eval_input, "sweep_orphans", side_effect=OSError("boom")):
+        app = build_app(tmp_path, settings=_build_app_settings(Path(tmp_path) / "config" / "settings.yaml"), runner=fake, clock=FixedClock(NOW),
+                        embedding_fn=FakeEmbedding())
+    lines = app.activity.tail(50)
+    assert any("eval_tmp_sweep_failed" in line for line in lines)
+    assert not any("plugin_sweep_failed" in line for line in lines)
+
+
 def test_service_startup_expire_failure_still_completes_startup(tmp_path, monkeypatch):
     """L-F21 是正: expire 脚。process_expired_approvals が落ちても build_app
     は完走し、失敗が activity へ記録される (sweep が既に完走した後の
