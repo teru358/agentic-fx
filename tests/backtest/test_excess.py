@@ -333,17 +333,18 @@ def test_the_baseline_stops_when_the_time_is_up(monkeypatch):
           for i in range(30)]
     now, chunks, real = [0.], [], excess._ArrayFeed._chunk
 
-    def chunk(self, proposals):
+    def chunk(self, proposals, check):
         chunks.append(1)
         now[0] = 61.
-        return real(self, proposals)
+        real(self, proposals, check)
+        chunks.append('finished')
     monkeypatch.setattr(excess._ArrayFeed, '_chunk', chunk)
     result = excess.measure_excess(
         ps, history_conn=conn, settings=SETTINGS, dataset=HistoryDataset('mt5', '5m'),
         pairs=['USDJPY'], eval_timeframe='1h', start=start, end=start+timedelta(days=4),
         content_hash='x', clock=lambda: now[0])
     assert result['reason'] == 'timeout' and result['value'] is None
-    assert len(chunks) == 1
+    assert chunks == [1]
 
 
 def test_scored_counts_by_side_survive_a_failed_measurement():
@@ -359,3 +360,26 @@ def test_scored_counts_by_side_survive_a_failed_measurement():
         start=start, end=start+timedelta(days=4), content_hash='x')
     assert result['reason'] == 'too_few_scored'
     assert result['by_direction']['long']['scored'] == result['scored'] == 29
+
+
+def test_a_weekly_window_keeps_its_first_partial_bar_in_the_baseline():
+    """窓は再生ではない。最初の足が途中から始まっても、その signal と同じ足を基準に残す。"""
+    from agentic_fx.backtest.dataset import HistoryDataset
+    from agentic_fx.backtest.excess import measure_excess
+    from tests.backtest.factories import SETTINGS
+    since = datetime(2026, 1, 9, 22, tzinfo=timezone.utc)       # 金曜の締め
+    opened = datetime(2026, 1, 11, 22, tzinfo=timezone.utc)     # 日曜の開始
+    first = datetime(2026, 1, 12, tzinfo=timezone.utc)
+    end = opened + timedelta(days=5)
+    jump = (first + W - opened) // W
+    prices = [100. if i <= jump else 103. for i in range(5*24*12)]
+    times = [first + timedelta(hours=4*i) for i in range(30)]
+    ps = [Proposal('USDJPY', t, 'long', 'market', c - 2, c + 2, c)
+          for t in times if t + W < end for c in [100. if t == first else 103.]]
+    result = measure_excess(ps, history_conn=_loaded(prices, opened), settings=SETTINGS,
+                            dataset=HistoryDataset('mt5', '5m'), pairs=['USDJPY'],
+                            eval_timeframe='4h', start=since, baseline_start=since, end=end,
+                            content_hash='x')
+    assert result['reason'] is None
+    assert result['by_direction']['long']['mean_r'] > 0
+    assert result['value'] == pytest.approx(0)

@@ -9,7 +9,7 @@ import sys
 
 from agentic_fx.config import MAX_DAY_CLOSE_BEFORE_MIN, MIN_DAY_CLOSE_BEFORE_MIN
 from agentic_fx.core import market_hours
-from agentic_fx.core.time_cutover import FIXED_DAY_CLOSE_BEFORE
+from agentic_fx.core.time_cutover import FIXED_DAY_CLOSE_BEFORE, legacy_next_rollover
 from agentic_fx.core.paper_fills import (ShadowResolution, resolve_shadow,
                                          select_limit_entry)
 from agentic_fx.datafeed.econ_bars import MissingMinutes
@@ -108,8 +108,11 @@ def _targets(conn):
         ORDER BY sh.id""", (signal_shadow.RULE_VERSION, signal_shadow.RULE_VERSION))
 
 
-def _possible(before):
-    """設定で選べる期限か。選べない値は、足の組の終わりが期限を表していない。"""
+def _possible(before, anchor, end, version):
+    """採点した時の規則で選べた期限か。選べない値は、足の組の終わりが期限を表していない。"""
+    if (version < _FIXED_TIME_BELOW_RULE_VERSION
+            and end == legacy_next_rollover(anchor) - FIXED_DAY_CLOSE_BEFORE):
+        return True
     return (timedelta(minutes=MIN_DAY_CLOSE_BEFORE_MIN) <= before
             <= timedelta(minutes=MAX_DAY_CLOSE_BEFORE_MIN)
             and not before % timedelta(minutes=5))
@@ -142,11 +145,10 @@ def _calculate(conn, target):
     if kind == 'market':
         deadline = end
         before = market_hours.next_rollover(t0) - end
-        # どの設定の期限よりも手前で終わる足の組は、期限まで届いていない
-        if before > timedelta(minutes=MAX_DAY_CLOSE_BEFORE_MIN):
-            return None, 'insufficient_range', []
-        if not _possible(before):
-            return None, 'deadline_unknown', []
+        if not _possible(before, t0, end, version):
+            # どの設定の期限よりも手前で終わる足の組は、期限まで届いていない
+            short = before > timedelta(minutes=MAX_DAY_CLOSE_BEFORE_MIN)
+            return None, 'insufficient_range' if short else 'deadline_unknown', []
     else:
         expiry = t0 + timedelta(hours=4)
         if not _covered(rows, t0, min(expiry, end), start, end):
@@ -161,7 +163,7 @@ def _calculate(conn, target):
         # 足の組が約定の足で終わる行は、終わりが期限を表さない (期限より後の約定)
         if entered is not None and end != entered + timedelta(minutes=1):
             before = market_hours.next_rollover(entered) - end
-            if not _possible(before):
+            if not _possible(before, entered, end, version):
                 return None, 'deadline_unknown', []
         elif version < _FIXED_TIME_BELOW_RULE_VERSION:
             before = FIXED_DAY_CLOSE_BEFORE

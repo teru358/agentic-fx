@@ -112,14 +112,14 @@ class _ArrayFeed:
         self.before = day_close_before(rule)
 
     def score(self, proposals, *, check=lambda: None):
-        """`check` は束ごとに呼ばれ、送出すれば打ち切る。"""
+        """`check` は走査の間もくり返し呼ばれ、送出すれば打ち切る。"""
         results = []
         for offset in range(0, len(proposals), 2048):
             check()
-            results.extend(self._chunk(proposals[offset:offset+2048]))
+            results.extend(self._chunk(proposals[offset:offset+2048], check))
         return results
 
-    def _chunk(self, proposals):
+    def _chunk(self, proposals, check=lambda: None):
         n = len(proposals)
         if not n:
             return []
@@ -161,6 +161,7 @@ class _ArrayFeed:
         status[active] = 'unscorable'
         current = np.searchsorted(self.ts, timestamps + self.ns_width)
         while np.any(active):
+            check()
             ids = np.flatnonzero(active)
             j = current[ids]
             available = j < len(self.ts)
@@ -321,7 +322,8 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
     for pair, feed in feeds.items():
         bars = feed._ordered
         times = []
-        first = max(since, bars[0].ts) if bars else since
+        # 再生は通貨ごとに最初の足から始まる。週次の窓は再生ではないので、窓の始まりから数える
+        first = max(since, bars[0].ts) if bars and baseline_start is None else since
         t = ceil_to_bucket(first, eval_timeframe) + tf
         while t + dataset.width < end:
             a = bisect_left(bars, t-tf, key=lambda b: b.ts)

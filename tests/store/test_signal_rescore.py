@@ -451,3 +451,20 @@ def test_a_range_end_no_setting_can_choose_is_not_a_deadline(db, before, kind):
     result = rescore(db)
     assert result.rescored == 0 and result.skipped == {'deadline_unknown': 1}
     assert db.execute('SELECT COUNT(*) FROM signal_score_revisions').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('kind', ['market', 'limit'])
+def test_the_deadline_of_the_former_fixed_boundary_is_still_used(db, kind):
+    """冬の旧規則 (21:00 の 5 分前) で採点した行は、その期限のまま採点し直す。"""
+    from agentic_fx.core.time_cutover import FIXED_DAY_CLOSE_BEFORE, legacy_next_rollover
+    from agentic_fx.store.signal_rescore import rescore
+    payload = json.dumps(dict(direction='long', entry_type=kind, stop_loss=149, take_profit=None,
+                              limit_price=150 if kind == 'limit' else None))
+    end = legacy_next_rollover(T) - FIXED_DAY_CLOSE_BEFORE
+    add(db, 1, gap=False, payload=payload, end=end)
+    if kind == 'limit':
+        db.execute('UPDATE signal_shadow SET entry_price=150,entry_at=? WHERE id=1', (T.isoformat(),))
+        db.commit()
+    assert rescore(db).rescored == 1
+    assert db.execute('SELECT resolved_at FROM signal_score_revisions').fetchone()[0].startswith(
+        end.isoformat()[:16])
