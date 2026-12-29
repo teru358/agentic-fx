@@ -261,9 +261,11 @@ def build_improve_rpc_tooldefs(
             # `on_result` が `errors` と recoverable refusal streak に自動計上し、
             # 同じ未解決を繰り返す agent は既存規律で abort する。
             # `max_tool_calls` は常に +1 (`record_call` は registry 側)。
-            if counters is not None and result.get("started") is False:
+            # 前の結果を返した応答は計算していないので、枠を戻して結果にも数えない
+            cached = result.get("cached") is True
+            if counters is not None and (result.get("started") is False or cached):
                 counters.release_backtest(name)
-            if counters is not None and result.get("started") is not False:
+            if counters is not None and result.get("started") is not False and not cached:
                 backtest_ok = _is_successful_backtest(result)
                 counters.record_backtest_result(name, ok=backtest_ok)
                 if backtest_ok:
@@ -275,10 +277,11 @@ def build_improve_rpc_tooldefs(
             # 台帳は永続化用 save_kwargs (period/now 込み) を読む契約 —
             # agent 向け応答 (JSON-safe、期間端点なし) とは別物として受け取る。
             ledger_result = getattr(result, "save_kwargs", result)
-            ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
-                          kind="run_backtest", params={"name": name, "pair": pair},
-                          result_summary=ledger_result,
-                          trial_count=result.get("trial_count", 1))
+            if not cached:
+                ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
+                              kind="run_backtest", params={"name": name, "pair": pair},
+                              result_summary=ledger_result,
+                              trial_count=result.get("trial_count", 1))
             response = _RpcToolResult(
                 _strip_forbidden(result), save_kwargs=getattr(result, "save_kwargs", None))
             if counters is not None:

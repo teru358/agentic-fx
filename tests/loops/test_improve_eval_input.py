@@ -3,8 +3,17 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
 
 from agentic_fx.backtest import eval_input
+from agentic_fx.config import ImproveToolBudgetSettings
+from agentic_fx.plugin.loader import PluginMeta
+from agentic_fx.plugin.resolve import ResolvedIndicator, ResolvedIndicatorSet
+from agentic_fx.plugin.sandbox import SandboxError
+from agentic_fx.tools.improve_rpc_tools import build_improve_rpc_tooldefs
+from agentic_fx.tools.mission_counters import MissionToolCounters
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.store import ohlcv
@@ -80,3 +89,115 @@ def test_prepare_fixes_the_input_once_and_the_end_of_the_mission_releases_it(
     assert fixed.eval_now == clock.now() and fixed.db_path.exists()
     loop.compensate_launch_failure(ctx=ctx, now=clock.now())
     assert not fixed.directory.exists()
+
+
+def _meta_for(path, name="myst"):
+    from agentic_fx.plugin.version_store import content_hash_bytes
+
+    path.mkdir(parents=True, exist_ok=True)
+    for filename, data in (("plugin.py", b"def evaluate(*args): return {}\n"),
+                           ("config.yaml", b"kind: strategy\n"),
+                           ("test_plugin.py", b"def test_candidate(): pass\n")):
+        if not (path / filename).exists():
+            (path / filename).write_bytes(data)
+    return PluginMeta(
+        name=name, kind="strategy", path=path, params={}, timeframe="1h",
+        pairs=("USDJPY", "EURUSD"), max_bars=100, directions=("long",),
+        content_hash=content_hash_bytes((path / "plugin.py").read_bytes(),
+                                        (path / "config.yaml").read_bytes()))
+
+
+@pytest.fixture
+def cached_env(loop_min, conn, tmp_path, monkeypatch, replayed_proposals):
+    """計算の回数を数える handler と、依存を差し替えられる解決。"""
+    metrics = {**_SAVE_KWARGS["metrics"]}
+    computed = []
+    deps = {"items": ()}
+    monkeypatch.setattr("agentic_fx.plugin.loader._discover_one",
+                        lambda path, name: _meta_for(path, name))
+
+    def resolve(meta, inventory, **_kw):
+        return ResolvedIndicatorSet(inventory_root=tmp_path, items=deps["items"],
+                                    all_pinned=False)
+
+    monkeypatch.setattr("agentic_fx.plugin.resolve.resolve_indicator_deps", resolve)
+
+    def replay(settings, *, symbol, record_fn, **_kw):
+        computed.append(symbol)
+        record_fn({**_SAVE_KWARGS, "pair": symbol, "metrics": dict(metrics),
+                   "inputs_json": "{}", "snapshot_id": 1})
+        return dict(metrics)
+
+    monkeypatch.setattr("agentic_fx.loops.improve_loop.holdout.run_in_sample", replay)
+    _add(conn, _BAR)
+    fixed = eval_input.capture(conn, eval_now=_NOW)
+    staging = tmp_path / "staging"
+    (staging / "myst").mkdir(parents=True)
+    ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={})
+    handlers = loop_min._build_rpc_handlers(ledger, staging_dir=staging, eval_input=fixed)
+    yield SimpleNamespace(handlers=handlers, computed=computed, metrics=metrics, deps=deps,
+                          staging=staging, ledger=ledger, loop=loop_min, fixed=fixed)
+    fixed.release()
+
+
+def _backtest(env):
+    return env.handlers["run_backtest"]({"name": "myst", "pair": "USDJPY"})
+
+
+def test_the_same_candidate_is_computed_once_and_marked(cached_env):
+    env = cached_env
+    env.metrics["pf"] = 0.5          # 床に届かない結果も覚える
+    first, again = _backtest(env), _backtest(env)
+    assert env.computed == ["USDJPY"]
+    assert "cached" not in first and again["cached"] is True
+    assert again["metrics"] == first["metrics"] and again["trial_count"] == 0
+    assert again["submission_blocked"] == first["submission_blocked"]
+    assert again.save_kwargs["evaluation"].endswith(":1")
+    assert json.loads(first.save_kwargs["inputs_json"])["evaluation_ref"].endswith(":1")
+
+
+def test_another_content_pair_or_dependency_is_computed_again(cached_env):
+    env = cached_env
+    env.loop._settings = env.loop._settings.model_copy(
+        update={"pairs": ["USDJPY", "EURUSD"]})
+    _backtest(env)
+    env.handlers["run_backtest"]({"name": "myst", "pair": "EURUSD"})
+    (env.staging / "myst" / "plugin.py").write_bytes(b"def evaluate(*args): return 1\n")
+    _backtest(env)
+    for version, params in (("a" * 64, {}), ("b" * 64, {}), ("b" * 64, {"n": 3})):
+        env.deps["items"] = (ResolvedIndicator(
+            alias="x", plugin_name="ind", plugin_py=env.staging / "ind.py",
+            content_hash=version, params=params, max_bars=10, outputs=("v",),
+            pinned=False, timeframe="1h", max_age_seconds=7200),)
+        assert "cached" not in _backtest(env)
+    assert len(env.computed) == 6
+    assert _backtest(env)["cached"] is True
+
+
+def test_a_timeout_or_a_failure_is_not_remembered(cached_env, monkeypatch):
+    env = cached_env
+
+    def fail(*_a, **_kw):
+        raise SandboxError("x", code="timeout")
+
+    monkeypatch.setattr("agentic_fx.loops.improve_loop.holdout.run_in_sample", fail)
+    assert "error" in _backtest(env) and "error" in _backtest(env)
+    assert "cached" not in _backtest(env)
+
+
+def test_a_hit_returns_the_slot_and_stays_out_of_the_ledger(tmp_path):
+    replies = [{"metrics": {}, "trial_count": 1, "started": True},
+               {"metrics": {}, "trial_count": 0, "started": True, "cached": True}]
+    ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={})
+    counters = MissionToolCounters()
+    budget = ImproveToolBudgetSettings(max_backtests_per_candidate=2)
+    tools = {t.name: t for t in build_improve_rpc_tooldefs(
+        ledger=ledger, run_backtest_handler=lambda args: dict(replies.pop(0)),
+        analyze_corr_handler=lambda args: {}, counters=counters, budget=budget)}
+    tools["run_backtest"].func(name="myst", pair="USDJPY")
+    reply = tools["run_backtest"].func(name="myst", pair="USDJPY")
+    assert reply["cached"] is True
+    assert reply["remaining_budget"]["backtests_for_candidate"] == 1
+    assert counters.backtest_calls["myst"] == 1
+    ledger.freeze()
+    assert len(ledger.entries()) == 1

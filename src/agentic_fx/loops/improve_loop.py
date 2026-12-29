@@ -7,6 +7,7 @@ import ctypes
 import errno
 import hashlib
 import logging
+import itertools
 import math
 import os
 import re
@@ -54,6 +55,7 @@ from agentic_fx.loops.improve_context import (
     render_family_attempts)
 from agentic_fx.core.improve_repeat import render_oneoff_section
 from agentic_fx.backtest import eval_input as eval_inputs
+from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.core.rpc_call import RpcSlot
 from agentic_fx.tools.registry import (
@@ -1728,6 +1730,9 @@ class ImproveLoop:
 
         held = {"input": eval_input}
         held_lock = threading.Lock()
+        # この回で最後まで計算した結果。鍵は入力と候補の中身
+        computed: dict[str, dict] = {}
+        evaluation_numbers = itertools.count(1)
 
         def fixed_input() -> "eval_inputs.EvalInput":
             # prepare を通らない呼び出しは、最初の評価で 1 度だけ写す
@@ -1848,6 +1853,8 @@ class ImproveLoop:
             # 化けないよう、書き込みは本来の結果と切り離す。
             outcome: str | None = None
             intent_source = None
+            conn = None
+            hit = None
             # この handler を動かしている RPC。待つ側が諦めたら再生を打ち切る
             call = rpc_slot.current() if rpc_slot is not None else None
             stop_kwargs = ({} if call is None
@@ -1897,23 +1904,39 @@ class ImproveLoop:
                         settings=self._settings, resolved=resolved,
                         **stop_kwargs),
                     pair=args["pair"], sink=proposals)
-                try:
-                    holdout.run_in_sample(
-                        self._settings, history_conn=conn, symbol=args["pair"],
-                        dataset=dataset,
-                        intent_source=intent_source,
-                        eval_timeframe=meta.timeframe,
-                        plugin_ref=f"plugins/_staging/{staging_dir.name}/"
-                                   f"{args['name']}",
-                        content_hash=meta.content_hash, kind="strategy",
-                        now=fixed.eval_now, record_fn=captured.append,
-                        **stop_kwargs)
-                finally:
-                    # 親観測の診断は close が取り込む。`build_intent_source`
-                    # を `close` だけの SimpleNamespace で差し替える既存
-                    # テストがあるので、診断は getattr で読む。
+                key = eval_inputs.cache_key(
+                    fixed, eval_inputs.run_inputs(
+                        fixed, self._settings, symbol=args["pair"], dataset=dataset,
+                        conversion=[s for s in history_symbols(
+                            [args["pair"]], self._settings.account_currency)
+                            if s != args["pair"]],
+                        eval_timeframe=meta.timeframe, now=fixed.eval_now,
+                        intent_source=intent_source),
+                    content_hash=meta.content_hash, pair=args["pair"])
+                hit = computed.get(key)
+                if hit is not None:
                     intent_source.close()
                     conn.close()
+                    captured.append(dict(hit["save_kwargs"]))
+                    proposals = list(hit["proposals"])
+                else:
+                    try:
+                        holdout.run_in_sample(
+                            self._settings, history_conn=conn, symbol=args["pair"],
+                            dataset=dataset,
+                            intent_source=intent_source,
+                            eval_timeframe=meta.timeframe,
+                            plugin_ref=f"plugins/_staging/{staging_dir.name}/"
+                                       f"{args['name']}",
+                            content_hash=meta.content_hash, kind="strategy",
+                            now=fixed.eval_now, record_fn=captured.append,
+                            **stop_kwargs)
+                    finally:
+                        # 親観測の診断は close が取り込む。`build_intent_source`
+                        # を `close` だけの SimpleNamespace で差し替える既存
+                        # テストがあるので、診断は getattr で読む。
+                        intent_source.close()
+                        conn.close()
                 outcome = "ok"
             except ReplayAbandoned:
                 # 応答は待つ側が捨てる。ここでは記録の分類だけを残す
@@ -2032,12 +2055,24 @@ class ImproveLoop:
                                args.get("name"))
                 return {"error": "backtest_failed"}
             finally:
-                self._write_backtest_cpu(
-                    outcome, intent_source, mission=staging_dir.name,
-                    plugin=args["name"], pair=args["pair"],
-                    deps=len(meta.indicators))
+                # 接続が残ると評価の一時 file が消えない
+                if conn is not None:
+                    conn.close()
+                if hit is None:
+                    self._write_backtest_cpu(
+                        outcome, intent_source, mission=staging_dir.name,
+                        plugin=args["name"], pair=args["pair"],
+                        deps=len(meta.indicators))
             save_kwargs = captured[0]
-            skipped_bars = dict(getattr(intent_source, "skip_counts", None) or {})
+            if hit is None:
+                skipped_bars = dict(getattr(intent_source, "skip_counts", None) or {})
+                number = f"{staging_dir.name}:{next(evaluation_numbers)}"
+                if "inputs_json" in save_kwargs:
+                    save_kwargs["inputs_json"] = eval_inputs.canonical_json(
+                        {**json.loads(save_kwargs["inputs_json"]),
+                         "evaluation_ref": number})
+            else:
+                skipped_bars, number = dict(hit["skipped_bars"]), hit["number"]
             # [profitability-floor] T2 Step 2-1 (2026-09-13、設計書 §6
             # T2、codex I7): `submission_blocked` は親 handler (ここ) の
             # 1 箇所だけで導出する — `self._settings` を既に持っている
@@ -2069,6 +2104,19 @@ class ImproveLoop:
                 if submission_blocked is not None:
                     blocked["floor"] = submission_blocked
                 submission_blocked = blocked
+            if hit is not None:
+                self._activity.write(
+                    Category.IMPROVE, "backtest_cache_hit",
+                    f"mission={staging_dir.name} name={args['name']} "
+                    f"pair={args['pair']} evaluation={number}")
+                reply = _backtest_reply_from_save_kwargs(
+                    save_kwargs, submission_blocked=submission_blocked,
+                    skipped_bars_by_reason=skipped_bars)
+                reply.update(cached=True, trial_count=0)
+                # 台帳に run として載せない (同じ計算を 2 回数えない)
+                reply.save_kwargs = {"cached": True, "evaluation": number,
+                                     "trial_count": 0}
+                return reply
             if ledger.state() != "OPEN" or (call is not None and call.abandoned):
                 # /code-review 2 周目 CR4 (2026-09-11): timeout 後に完了した
                 # handler は記録されない (受理境界) — snapshot も書かない
@@ -2082,6 +2130,8 @@ class ImproveLoop:
                 return _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
                     skipped_bars_by_reason=skipped_bars)
+            computed[key] = {"save_kwargs": dict(save_kwargs), "number": number,
+                             "proposals": list(proposals), "skipped_bars": skipped_bars}
             artifact_hash = artifact_hash_bytes(
                 plugin_py, config_yaml, test_plugin)
             archive_tmp = (self._root / "plugins" / "_archive" /
@@ -2221,6 +2271,8 @@ class ImproveLoop:
             # 落ちると予約が残り freeze が drain 全時間を待つ (codex 1 周目)。
             try:
                 summary = outcome.private or outcome.public
+                if summary.get("cached"):
+                    return False
                 if name == "run_backtest":
                     opaque_ref = f"run_backtest:{args['name']}:{args['pair']}"
                     params = {"name": args["name"], "pair": args["pair"]}
