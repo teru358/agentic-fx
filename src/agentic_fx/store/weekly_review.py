@@ -196,6 +196,8 @@ def commit_aborted(conn: sqlite3.Connection, label: str, *, window_end: datetime
 
 def _week_dict(row: sqlite3.Row) -> dict:
     out = dict(row)
+    # 入力の一覧は設定値を含むので、表示へ渡る dict には載せない
+    out.pop("inputs_json", None)
     out["degraded"] = json.loads(out.pop("degraded_json"))
     out["stopped"] = json.loads(out.pop("stopped_json"))
     return out
