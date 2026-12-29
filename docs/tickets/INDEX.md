@@ -1,23 +1,16 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 63 件。完了分は closed/。
+未完了: 61 件。完了分は closed/。
 
-## 実装中 (6)
+## 実装中 (4)
 
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [reflection-missing-sl-tp](open/reflection-missing-sl-tp.md) | 中 | 2026-12-29 | 反省の材料に SL・TP が無く、誤った教訓を書く |
-
-### 機能 (3)
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 | [strategy-overlap-and-buy-hold-comparison](open/strategy-overlap-and-buy-hold-comparison.md) | 中 | 2026-12-28 | 戦略の重なりと買い続けた場合との比較を承認と週次に出す |
-| [day-close-earlier-and-entry-cutoff](open/day-close-earlier-and-entry-cutoff.md) | 中 | 2026-12-29 | 日次の精算の時刻を銘柄ごとの設定にし、既定を NY 16:45 にする |
 
 ### 保守 (2)
 
