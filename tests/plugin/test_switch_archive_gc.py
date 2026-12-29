@@ -507,7 +507,7 @@ def test_listing_or_stat_failure_is_counted_not_swallowed(env, monkeypatch):
     real_lstat = switch.os.lstat
 
     def failing_lstat(path, *a, **k):
-        if str(path).endswith("plugin.py") and "/1/" in str(path):
+        if str(path).endswith("plugin.py") and "/_archive/1/" in str(path):
             raise PermissionError("injected")
         return real_lstat(path, *a, **k)
 
