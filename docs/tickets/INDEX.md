@@ -28,17 +28,18 @@
 | [scheduler-bars-per-tick-memo](open/scheduler-bars-per-tick-memo.md) | 低 | 2026-09-06 | 凍結: 複数ペア化すると tick ごとの価格取得が注文数に比例して増える |
 | [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
-## 裁定待ち (1)
+## 裁定待ち (2)
 
-### 不具合 (1)
+### 不具合 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [backtest-avg-r-currency-mismatch](open/backtest-avg-r-currency-mismatch.md) | 中 | 2026-11-19 | backtest の avg_r が口座通貨の損益を quote 通貨のリスク額で割る |
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (54)
+## 設計待ち (53)
 
-### 不具合 (21)
+### 不具合 (20)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -53,7 +54,6 @@
 | [improve-gpt6-models-fail-isolated-selftest](open/improve-gpt6-models-fail-isolated-selftest.md) | 低 | 2026-10-27 | 凍結: gpt-6 系モデルで improve 隔離の自己試験が通らない |
 | [paper-starting-balance-cashflow-history](open/paper-starting-balance-cashflow-history.md) | 低 | 2026-11-15 | paper.starting_balance の変更が cashflow 履歴に残らない |
 | [web-approval-detail-budget-review](open/web-approval-detail-budget-review.md) | 低 | 2026-11-18 | 凍結: 承認詳細で日本語の長い申告があると params の差分と申告が切られる |
-| [backtest-avg-r-currency-mismatch](open/backtest-avg-r-currency-mismatch.md) | 低 | 2026-11-19 | backtest の avg_r が口座通貨の損益を quote 通貨のリスク額で割る |
 | [afx-status-next-step-duplicated-on-schema-mismatch](open/afx-status-next-step-duplicated-on-schema-mismatch.md) | 低 | 2026-12-07 | 凍結: 設定の版が合わないとき afx status の次の操作が 2 か所に重なって出る |
 | [init-migration-only-shows-step9-text](open/init-migration-only-shows-step9-text.md) | 低 | 2026-12-07 | 凍結: 移行だけの afx init で使わない段 9 の案内文が先に出る |
 | [old-afx-unit-restarts-on-exit-78](open/old-afx-unit-restarts-on-exit-78.md) | 低 | 2026-12-07 | 凍結: 古い生成の afx unit は終了コード 78 でも再起動を繰り返す |

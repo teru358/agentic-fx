@@ -1,8 +1,8 @@
 ---
 id: backtest-avg-r-currency-mismatch
 title: backtest の avg_r が口座通貨の損益を quote 通貨のリスク額で割る
-status: 設計待ち
-priority: 低
+status: 裁定待ち
+priority: 中
 kind: 不具合
 opened: 2026-11-19
 closed: null
@@ -10,7 +10,7 @@ related: [web-ui-charts-equity-indicators]
 ---
 # [backtest-avg-r-currency-mismatch] backtest の avg_r が口座通貨の損益を quote 通貨のリスク額で割る
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 不具合
+**状態**: 裁定待ち / **優先**: 中 / **種別**: 不具合
 
 ## 現象
 
@@ -26,3 +26,4 @@ related: [web-ui-charts-equity-indicators]
 
 - 2026-11-19: 起票。
 - 2026-12-28: 状態: 設計待ち — 再生の開始時に、quote 通貨と口座通貨が違う組を失敗させた (backtest/runner.py)。取引 0 件の成績と見分けられる。約定時の換算は、その銘柄を使うと決めたときに作る。それまで延期 (利用者の了承)
+- 2026-12-29: 状態: 裁定待ち、優先: 中 — 利用者が EURUSD への拡張の設計を了承。設計は 2026-12-29-replay-currency-conversion-design.md (C2)。実装の了承待ち
