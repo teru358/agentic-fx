@@ -49,7 +49,7 @@
 
 ## 5. 期間と履歴
 
-- **自動の期間** (ゲート・改善ループ): 始まりは、要る銘柄の最も古い足のうち一番遅いもの。`backtest_runs` の期間には実際に評価した期間が入る。
+- **自動の期間** (ゲート・改善ループ): 始まりは、要る銘柄の最も古い足のうち一番遅いもの (in-sample と上乗せの基準)。holdout の始まりは今までの境界のまま。`backtest_runs` の期間には実際に評価した期間が入る。
 - **人が期間を指定した CLI**: 換算の足が期間の始まりを覆わなければ、期間を縮めず理由を出して断る。
 - 換算の足が 1 本も無ければ、どちらも `NoHistoryError` で断る (銘柄の名前を出す)。
 - 上乗せの基準も、候補の再生と同じ始まりから数える。始まりを決める関数を 1 つにし、両方が使う。
@@ -103,7 +103,7 @@ EURUSD の古い評価は 11-08 までの 3 件だけで、今の版 7 より古
 | 4 | 自動の取り込み・同期・status の対象 | `service.py`・`core/history_reference.py`・`backtest/history_sync.py`・`status_history.py` |
 | 5 | 約定時の率の列と R | `store/db.py`・`store/orders.py`・`core/executor.py`・`core/scheduler.py`・`backtest/metrics.py`・`ops/performance_view.py` |
 | 6 | 銘柄ごとの比較 | `loops/baseline_monitor.py` |
-| 7 | 設定の例・通知と反省の名前・改善ループの断りの文 | 文書・`ops/trade_events.py`・`loops/reflection_cycle.py`・`loops/improve_loop.py` |
+| 7 | 設定の例・通知と反省の名前・改善ループの断りの文 | 文書・`afx-ops/afx_ops/gate/trade_render.py`・`backtest/cli.py`・`loops/reflection_cycle.py`・`loops/improve_loop.py` |
 
 ## 9. 確かめること
 

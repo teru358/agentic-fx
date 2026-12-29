@@ -18,7 +18,7 @@
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
-| 9 | 進行中。残りは延期した通貨の換算と、今は使っていない 1d の戦略だけなので、次は順 10 | 評価の正しさ | `backtest-avg-r-currency-mismatch` `daily-strategy-backtest-raises` |
+| 9 | 進行中。残りは、今は使っていない 1d の戦略だけなので、次は順 10 | 評価の正しさ | `daily-strategy-backtest-raises` |
 | 10 | 進行中 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `strategy-overlap-and-buy-hold-comparison` `rd-b12-auto-recovery-of-routine-failures` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `backtest-history-snapshot-reproducibility` `backtest-dedup-cache` `rd-x-sandbox-false-reject` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計) | |

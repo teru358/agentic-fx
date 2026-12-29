@@ -1,15 +1,9 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 61 件。完了分は closed/。
+未完了: 60 件。完了分は closed/。
 
-## 実装中 (5)
-
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [backtest-avg-r-currency-mismatch](open/backtest-avg-r-currency-mismatch.md) | 中 | 2026-11-19 | backtest の avg_r が口座通貨の損益を quote 通貨のリスク額で割る |
+## 実装中 (4)
 
 ### 機能 (2)
 
