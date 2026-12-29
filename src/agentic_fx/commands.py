@@ -5,7 +5,7 @@ import json
 import math
 import sqlite3
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agentic_fx._safe_error import one_line_error, safe_error_text
@@ -709,8 +709,9 @@ class Commands:
             lines.append(approval_warnings.UNREADABLE_TEXT)
         lines += excess_view.lines(payload)
         lines += past_verdict_view.lines(self.conn, payload)
-        lines += overlap_view.approval_lines(self.conn, payload, self.plugins_root,
-                                             self.clock.now())
+        lines += overlap_view.approval_lines(
+            self.conn, payload, self.plugins_root,
+            self.clock.now() if self.clock is not None else datetime.now(timezone.utc))
         lines += self._metrics_lines("in_sample", payload.get("in_sample"))
         lines += self._metrics_lines("holdout", payload.get("holdout"))
         warning = None

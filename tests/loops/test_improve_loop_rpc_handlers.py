@@ -1753,6 +1753,10 @@ def test_tool_responses_do_not_carry_past_verdicts(loop_min, conn, tmp_path, mon
 
     content = "d" * 64
     _week(conn, 0, (content, "stop_candidate"))
+    from agentic_fx.store import strategy_proposals
+    conn.execute("INSERT INTO strategy_proposals (run_id, proposals) VALUES (999, ?)",
+                 (strategy_proposals.pack([("USDJPY", 1_234_567_890, 1)])["USDJPY"][0],))
+    conn.commit()
     _patch_strategy_lookup(monkeypatch)
     _patch_run_in_sample(monkeypatch)
     staging = tmp_path / "staging" / "alpha"
@@ -1778,5 +1782,5 @@ def test_tool_responses_do_not_carry_past_verdicts(loop_min, conn, tmp_path, mon
 
     assert '"pf"' in out, out
     for word in ("停止候補", "停止の候補", "stop_candidate", "過去の週次", "past_verdict",
-                 content[:12]):
+                 content[:12], "重なり", "overlap", "proposals", "1234567890"):
         assert word not in out

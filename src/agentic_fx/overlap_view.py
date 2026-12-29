@@ -20,7 +20,7 @@ from agentic_fx.store import signal_forward, strategy_proposals
 
 _log = logging.getLogger("agentic_fx.overlap_view")
 
-HEADER = "戦略の重なり (参考。近い時刻に同じ向きの提案がある割合)"
+HEADER = "戦略の重なり (参考): 近い時刻に同じ向きの提案がある割合"
 UNREADABLE_LINE = "戦略の重なり: 読めません"
 NO_EVALUATION_LINE = "評価の番号の記録なし"
 NO_PARTNER_LINE = "  比べる配備中の戦略なし"
@@ -285,5 +285,5 @@ def strongest_partner(live: Live, name: str) -> str:
                                           result.b, result.a)
         other = b if a == name else a
         return (f"最も重なる相手 {other}: {_describe(result, 'この戦略', '相手')}"
-                "。" + UNEXCLUDED_NOTE.strip())
+                "、" + UNEXCLUDED_NOTE.strip())
     return "戦略の重なり: 比べる相手なし"

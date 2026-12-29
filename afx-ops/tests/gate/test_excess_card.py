@@ -68,3 +68,14 @@ def test_a_stop_record_too_long_to_show_removes_approval():
     line = "  同じ版: " + "あ" * 200 + "、停止の候補になった週: 1"
     detail = _detail(past_verdict_lines=[PAST[0], line])
     assert approval_blocks(7, detail)[0] is True
+
+
+def test_overlap_lines_are_shown_without_blocking():
+    detail = _detail(overlap_lines=["戦略の重なり (参考)", "  other: 45%"])
+    assert "other: 45%" in _plain(render_approval(RECORD, detail))
+    assert approval_blocks(7, detail) == (False, False)
+
+
+@pytest.mark.parametrize("lines", [None, ["  " + "あ" * 190] * 40])
+def test_broken_or_long_overlap_lines_do_not_block(lines):
+    assert approval_blocks(7, _detail(overlap_lines=lines)) == (False, False)

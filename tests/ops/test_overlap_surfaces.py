@@ -1,0 +1,100 @@
+"""戦略の重なりの行が、承認の各面と監理・週次の報告に出る。"""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from agentic_fx import overlap_view, weekly_review_report
+from agentic_fx.ops import client, mcp_confirm, mcp_server
+from agentic_fx.store import weekly_review as store
+
+from ._change_fixtures import approval_payload
+from .test_excess_surfaces import _detail, _shell
+from .test_mcp_confirm import STRATEGY, _strategy
+from .test_supervise import _strategies, forward  # noqa: F401
+
+LINES = ["評価の番号: in-sample USDJPY #12", overlap_view.HEADER,
+         "  volume_close_pressure: 候補の 45% (18/40 件)、相手の 80% "
+         "(32/40 件)、買い/売り 候補 40/0・相手 38/2、幅 前後 4 時間、期間 2026-01-01〜2026-06-30"]
+
+
+def _strategy_detail(ops_env):
+    return _strategy(ops_env, old=STRATEGY,
+                     new=STRATEGY.replace("oversold: 30", "oversold: 25"))
+
+
+def test_every_daemon_surface_shows_the_same_lines(ops_env, monkeypatch):
+    monkeypatch.setattr(overlap_view, "approval_lines", lambda *a: list(LINES))
+    payload = approval_payload()
+    approval_id, detail = _detail(ops_env, payload)
+    assert detail["overlap_lines"] == LINES
+    for text in (client.format_approval_detail(detail), _shell(ops_env, approval_id)):
+        for line in LINES:
+            assert line.strip() in text, (line, text)
+    view = mcp_server.approval_view(detail)
+    assert view["overlap_lines"] == LINES
+    assert "overlap_lines" not in view.get("untrusted_text", {})
+    stored = ops_env.conn.execute(
+        "SELECT payload_json FROM approval_requests WHERE id=?", (approval_id,)).fetchone()[0]
+    assert "overlap" not in stored
+
+
+def test_an_old_approval_says_the_evaluation_is_not_recorded(ops_env):
+    _approval_id, detail = _detail(ops_env, approval_payload())
+    assert detail["overlap_lines"][0] == overlap_view.NO_EVALUATION_LINE
+
+
+def test_the_confirm_screen_keeps_approval(ops_env):
+    detail = _strategy_detail(ops_env)
+    for lines in (LINES, None):
+        detail["overlap_lines"] = lines
+        question = mcp_confirm.build_question(3, detail, wide=False)
+        assert mcp_confirm.APPROVE in question.choices
+        assert "戦略の重なり" in "".join(question.screens)
+
+
+def test_the_discord_card_and_web_page_show_the_lines_without_changing_approval(
+        ops_env, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "afx-ops"))
+    from afx_ops import warning_text
+    from afx_ops.gate import render
+    from afx_ops.web.render import render_approval_view
+
+    assert warning_text.OVERLAP_UNREADABLE == overlap_view.UNREADABLE_LINE
+    detail = _strategy_detail(ops_env)
+    detail["overlap_lines"] = LINES
+    card, incomplete = render._approval_card(3, detail)
+    assert not incomplete and len(card) <= render.BODY_CHARS
+    assert LINES[2].strip()[:30] in card.replace("\\", "")
+    page = render_approval_view(detail).page.decode("utf-8")
+    for line in LINES:
+        assert line.strip() in page
+
+    # 上限に近いほど長い行でも、ほかの段落と承認の可否は重なりの無いときと同じ
+    for count in (5, 20, 60):
+        detail["overlap_lines"] = [overlap_view.HEADER] + ["  " + "あ" * 180] * count
+        long_card, long_incomplete = render._approval_card(3, detail)
+        del detail["overlap_lines"]
+        base_card, base_incomplete = render._approval_card(3, detail)
+        assert long_incomplete == base_incomplete
+        assert len(long_card) <= render.BODY_CHARS
+        for paragraph in base_card.split("\n\n"):
+            assert paragraph in long_card
+
+
+def test_supervise_shows_the_strongest_partner(ops_env, forward):  # noqa: F811
+    assert _strategies(ops_env)["strategies"][0]["overlap"].startswith("戦略の重なり:")
+
+
+def test_the_weekly_report_renders_the_recorded_lines(ops_env):
+    label = date(2026, 9, 4)
+    moment = datetime(2026, 9, 4, 21, tzinfo=timezone.utc)
+    record = store.WeekRecord(
+        week=label.isoformat(), window_end=moment, finalized_at=moment, evaluated_at=moment,
+        status=store.STATUS_COMPLETED, evaluation=store.EVAL_NORMAL, degraded={},
+        inventory_state=store.INVENTORY_NORMAL, inventory_reason=None, stopped=[],
+        overlap_json='["- alpha と beta: 件数なし"]')
+    store.commit_week(ops_env.conn, record, [], [])
+    body = weekly_review_report.render_report(ops_env.conn, label.isoformat())
+    assert "## 戦略の重なり" in body and "- alpha と beta: 件数なし" in body
+    assert "overlap_json" not in store.latest_week(ops_env.conn)
