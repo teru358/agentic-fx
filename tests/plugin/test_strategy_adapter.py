@@ -631,6 +631,10 @@ def test_integration_plugin_5h_replay_reaches_orders_with_single_session(
     こと (`subprocess.Popen` 呼び出し回数・pid) を確認する。"""
     from agentic_fx.plugin import sandbox as sandbox_module
 
+    # 環境の指紋が登録外だと、process で最初の session の前に自己試験の
+    # プロセスが 1 個起きる。数えるのは session だけなので先に済ませる。
+    assert sandbox_module.runtime_admission().admitted
+
     captured_procs: list = []
     real_popen = sandbox_module.subprocess.Popen
 
