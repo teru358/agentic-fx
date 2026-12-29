@@ -43,6 +43,7 @@ from agentic_fx.store.history_import import (
     ImportOutcome, ImportTooLargeError, SeriesOutcome, summarize)
 from agentic_fx.backtest import history_sync_cli
 from agentic_fx.backtest import plugin_deploy_cli
+from agentic_fx.backtest import rerun as backtest_rerun
 from agentic_fx.backtest import time_repair
 from agentic_fx.backtest.runner import ReplayAccountError, run_replay
 from agentic_fx.config import ConfigError, load_env_file, load_settings
@@ -186,6 +187,8 @@ def register_subparsers(sub: "argparse._SubParsersAction") -> None:
     source_group.add_argument("--plugin", help="評価する strategy plugin の名前 "
                               "(<cwd>/plugins/<name>/)")
     run.add_argument("--timeframe", default=None)
+    again = backtest_sub.add_parser("rerun", **_surface_parser_kw("backtest rerun", leaf=True))
+    again.add_argument("run_id", type=int, help="backtest_runs の番号")
 
     analyze = sub.add_parser("analyze", **_surface_parser_kw("analyze"))
     analyze_sub = analyze.add_subparsers(dest="analyze_command",
@@ -1317,6 +1320,9 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
         return dispatch_news(args, root)
     if args.command == "history" and getattr(args, "history_command", None) == "rescore":
         return signal_rescore.run_command(root, yes=args.yes)
+    if args.command == "backtest" and getattr(args, "backtest_command", None) == "rerun":
+        # DB を読むだけなので、初期化と移行を通さない
+        return backtest_rerun.run_command(root, args.run_id)
     if args.command == "history" and history_sync_cli.is_readonly(args):
         return history_sync_cli.dispatch_readonly(args, root)
     # `plugin versions` は何も書かない読み取り専用の表示なので、state ファイルの

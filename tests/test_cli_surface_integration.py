@@ -35,7 +35,7 @@ positional arguments:
     help                [読取] 通常の help を表示する (`all` で全件)
     history             [下位操作ごと] 履歴データ操作
     news                [下位操作ごと] 市場ニュース源を扱う
-    backtest            [変更] バックテスト
+    backtest            [下位操作ごと] バックテスト
     analyze             [変更] 履歴分析
     plugin              [下位操作ごと] plugin の採否・配備・表示
 

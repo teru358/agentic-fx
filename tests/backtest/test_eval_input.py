@@ -297,3 +297,90 @@ def test_a_human_backtest_is_saved_with_its_input(tmp_path, capsys):
     row = conn.execute("SELECT snapshot_id, inputs_json FROM backtest_runs").fetchone()
     assert row["snapshot_id"] == 1 and json.loads(row["inputs_json"])["symbol"] == "USDJPY"
     assert not [p for p in (tmp_path / "eval-tmp").iterdir() if p.is_dir()]
+
+
+def _rerun_env(tmp_path, monkeypatch):
+    """提案ファイルの run を 1 本保存した root。"""
+    from types import SimpleNamespace
+
+    from agentic_fx.backtest import cli, rerun
+    from agentic_fx.store.db import connect, init_db
+
+    (tmp_path / "data").mkdir()
+    conn = connect(tmp_path / "data" / "agentic.db")
+    init_db(conn)
+    _seed(conn)
+    proposals = tmp_path / "p.json"
+    proposals.write_text("")
+    args = SimpleNamespace(
+        proposal_file=str(proposals), symbol="USDJPY", source="dukascopy",
+        base_interval="1m", timeframe="1h", from_=WED - timedelta(days=2),
+        to=WED - timedelta(days=2, hours=-3))
+    assert cli._backtest_run_proposal(conn, SETTINGS, args) == 0
+    monkeypatch.setattr(rerun, "load_settings", lambda _path: SETTINGS)
+    return conn, rerun, proposals
+
+
+def test_rerun_uses_the_saved_history_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    conn, rerun, _proposals = _rerun_env(tmp_path, monkeypatch)
+    conn.execute("DELETE FROM ohlcv_history")
+    conn.commit()
+    counts = _counts(conn)
+    assert rerun.run_command(tmp_path, 1) == 0
+    out = capsys.readouterr().out
+    assert "項目\t前\t今回" in out and "\t*" not in out
+    assert _counts(conn) == counts
+    assert conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0] == 1
+    assert not [p for p in (tmp_path / "data" / "eval-tmp").iterdir() if p.is_dir()]
+
+
+def test_rerun_refuses_with_a_reason(tmp_path, monkeypatch, capsys):
+    conn, rerun, proposals = _rerun_env(tmp_path, monkeypatch)
+    proposals.write_text("\n")
+    assert rerun.run_command(tmp_path, 1) == 1
+    assert "提案ファイル" in capsys.readouterr().err
+    conn.execute("UPDATE backtest_runs SET inputs_json=NULL")
+    conn.commit()
+    assert rerun.run_command(tmp_path, 1) == 1
+    assert "入力の記録なし" in capsys.readouterr().err
+    assert rerun.run_command(tmp_path, 99) == 1
+
+
+def test_rerun_says_so_when_the_same_input_gives_two_results(tmp_path, monkeypatch, capsys):
+    _conn_, rerun, _proposals = _rerun_env(tmp_path, monkeypatch)
+    answers = iter([{"trades": 1}, {"trades": 2}])
+    monkeypatch.setattr(rerun, "_replay", lambda *_a: next(answers))
+    assert rerun.run_command(tmp_path, 1) == 1
+    assert "入力だけでは決まらない plugin" in capsys.readouterr().out
+
+
+def test_rerun_finds_the_candidate_and_replays_it_in_the_sandbox(
+        tmp_path, monkeypatch, capsys):
+    """候補の版を content hash で探し、記録した入力で同じ成績になる。"""
+    from agentic_fx.backtest import cli
+    from agentic_fx.plugin import loader
+
+    conn, rerun, _proposals = _rerun_env(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugins" / "rr"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.py").write_text(
+        "def evaluate(df, indicators, signals, params):\n"
+        "    return {'action': 'hold', 'rationale': 'x'}\n")
+    (plugin / "config.yaml").write_text(
+        "kind: strategy\nparams: {}\ntimeframe: 1h\npairs: [USDJPY]\nmax_bars: 50\n"
+        "directions: [long]\nexit_mode: levels\n")
+    (plugin / "test_plugin.py").write_text("def test_x():\n    pass\n")
+    meta, reason = loader.discover_one_with_reason(plugin, "rr")
+    assert meta is not None, reason
+    from types import SimpleNamespace
+    args = SimpleNamespace(
+        plugin="rr", symbol="USDJPY", source="dukascopy", base_interval="1m",
+        timeframe=None, from_=WED - timedelta(days=2),
+        to=WED - timedelta(days=2, hours=-3))
+    assert cli._backtest_run_plugin(conn, SETTINGS, args, tmp_path) == 0
+    capsys.readouterr()
+    assert rerun.run_command(tmp_path, 2) == 0
+    assert "\t*" not in capsys.readouterr().out
+    (plugin / "plugin.py").write_text("def evaluate(df, indicators, signals, params):\n    pass\n")
+    assert rerun.run_command(tmp_path, 2) == 1
+    assert "当時の版が残っていません" in capsys.readouterr().err

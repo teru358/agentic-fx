@@ -100,6 +100,7 @@ EXPECTED = (
     ('history compare', G.MARKET, "LOCAL", 'afx history compare …', None, "READ", False, False, None, None, False, None),
     ('history coverage', G.MARKET, "LOCAL", 'afx history coverage …', None, "READ", False, False, None, None, False, None),
     ('backtest run', G.RESEARCH, "LOCAL", 'afx backtest run …', None, "CHANGE", False, False, None, None, False, None),
+    ('backtest rerun', G.RESEARCH, "LOCAL", 'afx backtest rerun <run id>', None, "READ", False, False, None, None, False, None),
     ('analyze corr', G.RESEARCH, "LOCAL", 'afx analyze corr …', None, "CHANGE", False, False, None, None, False, None),
     ('ctl ask', G.GUIDANCE, "CTL", 'afx ctl ask <question>', 'ask <質問>', "CHANGE", False, False, 'operate', 'ask', True, None),
     ('ctl improve', G.GUIDANCE, "CTL", "afx ctl improve [-t|--duration <h/m>] [-c|--comment '<文>'] [-n|--max-runs <N>]", 'improve', "CHANGE", False, False, 'improve.run', 'improve', True, None),
@@ -375,7 +376,7 @@ def test_parent_help_comes_from_the_parent_and_label_is_derived():
     assert r.parser_help("history") == "[下位操作ごと] 履歴データ操作"
     assert r.parser_help("plugin") == "[下位操作ごと] plugin の採否・配備・表示"
     assert r.parser_help("keys") == "[変更] 操作 API の鍵管理 (停止中のみ)"
-    assert r.parser_help("backtest") == "[変更] バックテスト"
+    assert r.parser_help("backtest") == "[下位操作ごと] バックテスト"
     assert r.parser_help("ctl") == "稼働中の daemon を操作 API で操作する (afx ctl help all)"
     assert r.parser_help("ops web") == "web 表示 (ops-web)"
     assert r.parser_help("init") == "[変更] 初期設定 (対話。`--non-interactive` で従来の非対話)"

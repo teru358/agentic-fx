@@ -265,6 +265,8 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
 
     _record(Group.RESEARCH, Lane.LOCAL, "backtest run", "afx backtest run …", Label.CHANGE,
             "バックテストを実行する", "backtest/cli.py", exposed=True),
+    _record(Group.RESEARCH, Lane.LOCAL, "backtest rerun", "afx backtest rerun <run id>", Label.READ,
+            "run に残した入力で回し直して結果を並べる", "backtest/cli.py", exposed=True),
     _record(Group.RESEARCH, Lane.LOCAL, "analyze corr", "afx analyze corr …", Label.CHANGE,
             "履歴の相関を分析する", "backtest/cli.py", exposed=True),
 
