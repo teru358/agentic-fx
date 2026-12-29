@@ -640,7 +640,7 @@ def test_all_shortened_word_mappings():
         'protection_pause_seconds=40': '保護は約 40 秒止まる',
         'waits_for_improve': 'この改善が終わってから再起動する',
         'ends_improve_repeat_after_run': '改善の繰り返しは今の回で終わる。残りは再開を頼む',
-        'checks_model_before_apply': '承認の後にモデルの動作を確かめ、通れば反映する'}
+        'checks_model_before_apply': '承認後にモデルを確かめ、通れば反映'}
 
 
 def test_decision_falls_on_next_screen_if_it_would_exceed_the_width():

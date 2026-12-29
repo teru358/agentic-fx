@@ -3,7 +3,7 @@ import pytest
 from pydantic import BaseModel
 
 from agentic_fx.config import Settings
-from agentic_fx.ops import mcp_requests, mcp_server, redactor
+from agentic_fx.ops import mcp_confirm, mcp_requests, mcp_server, redactor
 from agentic_fx.setup.settings_change import MCP_FIELDS
 
 from ._mcp_fake import FakeDaemon
@@ -387,3 +387,20 @@ def test_redactor_would_have_hidden_these_names():
     """名前の形の判定を外すと何が消えるかの固定。"""
     assert redactor.REDACTED in redactor.redact_strict("runner.trade.model")
     assert redactor.REDACTED in redactor.redact_strict(LOCAL_MODEL)
+
+
+def test_changing_between_long_model_names_takes_two_screens():
+    new = "qwen4-35b-a3b-strata-ud-iq4-xs"
+    q = question(detail(changes=[change(old='"qwen3.6-35b-a3b_Q4"', new=f'"{new}"')],
+                        models=[model(model=new)], warnings=[]))
+    assert len(q.screens) == 2 and mcp_requests.APPROVE_REQUEST in q.choices
+    assert f'"qwen3.6-35b-a3b_Q4" → "{new}"」' in q.screens[0]
+
+
+@pytest.mark.parametrize("value", ['"影響:なし' + "あ" * 40 + '"', '"影響: none ' + "x" * 60 + '"'])
+def test_a_value_that_could_read_as_text_is_marked_on_every_short_line(value):
+    q = question(detail(changes=[change(new=value)]))
+    lines = [item for screen in q.screens for item in screen.split(" ／ ") if "項目「" in item]
+    assert len(lines) > 1
+    assert all(mcp_confirm._display_width(line.split("項目「")[1]) < mcp_requests.WRITTEN_COLUMNS
+               for line in lines)

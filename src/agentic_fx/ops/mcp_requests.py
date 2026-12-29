@@ -117,14 +117,17 @@ ACCEPTED_APPLY = ("受け付けた。改善が終わるのを待ってから再�
 STILL_RUNNING = "実行中です。結果は `afx_request` の一覧で確かめてください"
 
 # 影響は短い組に分け、前の画面の空きにも入るようにする
-_EFFECT_COLUMNS = 110
+_EFFECT_COLUMNS = 70
+# 設定の前と後が識別子や数だけなら、1 画面に入る限り分けない。空白や日本語を含む値は、
+# 折り返した先が別の行に見えないよう短く分ける
+_CHANGE_COLUMNS = NARROW_COLUMNS - 16
 
 _SETTINGS_EFFECTS = {
     "restarts_afx": "afx を再起動",
     "protection_pause_seconds=40": "保護は約 40 秒止まる",
     "waits_for_improve": "この改善が終わってから再起動する",
     "ends_improve_repeat_after_run": "改善の繰り返しは今の回で終わる。残りは再開を頼む",
-    "checks_model_before_apply": "承認の後にモデルの動作を確かめ、通れば反映する",
+    "checks_model_before_apply": "承認後にモデルを確かめ、通れば反映",
 }
 _SETTINGS_COUNTS = {"open_positions": "建玉 {} 件"}
 _SETTINGS_WARNINGS = {
@@ -189,9 +192,9 @@ class _Material:
         if reason not in self.blockers:
             self.blockers.append(reason)
 
-    def _marked(self, head: str, text: str) -> None:
+    def _marked(self, head: str, text: str, columns: int = WRITTEN_COLUMNS) -> None:
         """1 行を短く分け、どの行にも頭の印と閉じの引用符を付ける。"""
-        room = WRITTEN_COLUMNS - _display_width(head + "」")
+        room = columns - _display_width(head + "」")
         line, used = "", 0
         for ch in text:
             width = _display_width(ch)
@@ -233,15 +236,15 @@ class _Material:
             self.block(REDACTED_TEXT)
         self._marked(head, text)
 
-    def _joined(self, head: str, *parts: str) -> None:
+    def _joined(self, head: str, *parts: str, columns: int = WRITTEN_COLUMNS) -> None:
         """1 行に入らなければ区切りごとに行を分け、名前が途中で切れないようにする。"""
         line = ""
         for part in filter(None, parts):
-            if line and _display_width(head + line + part + "」") > WRITTEN_COLUMNS:
-                self._marked(head, line)
+            if line and _display_width(head + line + part + "」") > columns:
+                self._marked(head, line, columns)
                 line = ""
             line += part
-        self._marked(head, line)
+        self._marked(head, line, columns)
 
     def exact(self, value: object) -> str:
         """設定の項目名と値。実際と違う字になるか鍵を含むものは、見せずに承認を止める。
@@ -361,7 +364,10 @@ def _settings_changes(material: _Material, detail: dict) -> None:
             material.add(heading)             # 資金の項目があるときだけ、境目を示す
         for row in group:
             path, old, new = (material.exact(row[key]) for key in ("path", "old", "new"))
-            material._joined("項目「", f"{path}: ", f"{old} → ", new)
+            plain = all(value == "なし" or all("!" <= ch <= "~" for ch in value)
+                        for value in (old, new))
+            material._joined("項目「", f"{path}: ", f"{old} → ", new,
+                             columns=_CHANGE_COLUMNS if plain else WRITTEN_COLUMNS)
 
 
 def _model_line(material: _Material, row: object) -> tuple[str, ...] | None:
