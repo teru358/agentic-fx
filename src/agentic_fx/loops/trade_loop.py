@@ -247,6 +247,10 @@ class TradeLoop:
                 prompt = self._build_prompt(
                     load_prompt("trade_mission") + "\n\n"
                     + tradable_pairs_section(self.settings.pairs), now)
+                from agentic_fx.loops.discretionary_context import decision_context
+                context = decision_context(self.conn, now)
+                if context:
+                    prompt += "\n\n## 裁量判断の参考\n" + context
                 mission = self._build_mission(prompt)
 
             # ---- 気配 (core_lock 非保持) ----

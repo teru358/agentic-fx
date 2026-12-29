@@ -23,7 +23,7 @@ from agentic_fx.core.paper_broker import PaperBroker, compute_pnl
 from agentic_fx.core.protection_reader import ProtectionReader
 from agentic_fx.core.paper_dd import DDPolicy, PaperDDHealth, validate_policy
 from agentic_fx.core.risk_gate import GateContext, evaluate
-from agentic_fx.core.sizing import exit_price, spread_text
+from agentic_fx.core.sizing import BID_ASK_SOURCES, exit_price, fill_sides, spread_text
 from agentic_fx.datafeed.health import DataUnhealthy, validate_quote
 from agentic_fx.store import intents as intents_store
 from agentic_fx.store import missions as missions_store
@@ -762,7 +762,7 @@ class Executor:
             pass
 
     def _evaluate_and_execute_open(self, intent: TradeIntent, iid: int,
-                                   ctx: GateContext) -> dict:
+                                   ctx: GateContext, *, quote_note: str = "") -> dict:
         """`_open`/`open_from_snapshot` の共有末尾 (判定ロジック不変—
         Global Constraints: risk_gate は diff ゼロ)。既存 `_open` の
         `result = evaluate(...)` 以降を逐語移動しただけ。"""
@@ -798,7 +798,7 @@ class Executor:
             event = ("open_rejected_econ_window"
                      if result.econ_window_rejected else "gate_rejected")
             self.activity.write(Category.TRADE, event,
-                                "; ".join(result.reasons)[:200], ref_id=str(iid))
+                                "; ".join(result.reasons)[:200] + quote_note, ref_id=str(iid))
             return {"result": "rejected", "order_id": None,
                     "reasons": result.reasons}
 
@@ -871,7 +871,7 @@ class Executor:
         self.activity.write(Category.TRADE, "limit_placed",
                             f"{intent.pair} {intent.direction.value} "
                             f"{result.size.quantity}lot @{result.entry_price} "
-                            f"({spread_note})",
+                            f"({spread_note}){quote_note}",
                             ref_id=str(oid))
         return {"result": "pending", "order_id": oid, "reasons": []}
 
@@ -1076,6 +1076,29 @@ class Executor:
                                 ref_id=str(iid))
             return {"result": "rejected", "order_id": None, "reasons": reasons}
 
+        quote_note = ""
+        row = self.conn.execute(
+            "SELECT m.trigger FROM trade_intents i JOIN missions m ON m.id=i.mission_id WHERE i.id=?",
+            (iid,)).fetchone()
+        discretionary = row is not None and not (row["trigger"] or "").startswith("signal")
+        if discretionary and intent.entry_type.value == "limit":
+            rule = self.settings.risk.pair_rules.get(intent.pair)
+            bid, ask = fill_sides(snapshot.quote, rule, spec)
+            q = snapshot.quote
+            derived = (rule is not None and q.bid == q.ask and q.observed_spread is None
+                       and q.source not in BID_ASK_SOURCES)
+            quote_note = (f" [bid={bid} ask={ask} quote_ts={q.ts.isoformat()} "
+                          f"source={q.source} captured_at={snapshot.captured_at.isoformat()} "
+                          f"mid_derived={str(derived).lower()}]")
+            if ((intent.direction.value == "long" and ask <= intent.limit_price)
+                    or (intent.direction.value == "short" and bid >= intent.limit_price)):
+                reason = "limit_already_reached"
+                intents_store.set_gate_result(self.conn, iid, accepted=False,
+                                              reject_reason=reason, reject_category="execution")
+                self.activity.write(Category.TRADE, "gate_rejected", reason + quote_note,
+                                    ref_id=str(iid))
+                return {"result": "rejected", "order_id": None, "reasons": [reason]}
+
         ctx = GateContext(
             quote=snapshot.quote, spec=spec, equity=equity, hwm=hwm,
             daily_start_equity=accounting.daily_start_equity(self.conn, now),
@@ -1091,7 +1114,7 @@ class Executor:
                                    if econ_window is not None else None),
             econ_window_event_ids=(econ_window[1]
                                    if econ_window is not None else ()))
-        return self._evaluate_and_execute_open(intent, iid, ctx)
+        return self._evaluate_and_execute_open(intent, iid, ctx, quote_note=quote_note)
 
     # ---- close / cancel -------------------------------------------------
 
