@@ -329,7 +329,8 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
             "SELECT d.id AS decision_id, s.id AS signal_id, d.decision, d.decided_at, "
             "ti.gate_result, sh.result_code, sh.entry_price, sh.pnl_pips, sh.pip_size, "
             "sh.resolved_at, sh.updated_at, sh.entry_at, sh.rule_version, sh.insufficient_reason, "
-            "sh.gap_bars, sh.revision_id, s.created_at, s.payload_json "
+            "sh.gap_bars, sh.revision_id, s.created_at, s.payload_json, s.pair, s.timeframe, "
+            "s.bar_ts "
             "FROM signal_decisions d JOIN signals s ON s.id = d.signal_id "
             "LEFT JOIN signal_scores sh ON sh.decision_id = d.id "
             "LEFT JOIN trade_intents ti ON ti.id = d.trade_intent_id "
@@ -361,6 +362,9 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
             "r": (r_multiple(pips, entry=row["entry_price"],
                              stop_loss=_payload_stop(row["payload_json"]),
                              pip_size=row["pip_size"]) if result in _NUMERIC else None)}
+        if judgement_inputs:
+            item["signal"] = {key: row[key]
+                              for key in ("pair", "timeframe", "bar_ts", "payload_json")}
         if judgement_inputs:
             generation_decided.append(item)
         if when >= start:
@@ -402,6 +406,9 @@ def forward_summary(conn: sqlite3.Connection, target: ForwardTarget, *,
         first = min((r["decided_at"] for r in generation_decided), default=None)
         sample = min((r["decided_at"] for r in generation_decided if not r["old_terminal"]),
                      default=None)
+        # 成績の件数 (R を持つ今の版の数値終端) と同じ signal
+        out["scored_signals"] = [r["signal"] for r in decided
+                                 if _is_scored(r) and r["r"] is not None]
         out["first_decided_at"] = first.isoformat() if first else None
         out["sample_since"] = sample.isoformat() if sample else None
     return out

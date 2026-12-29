@@ -11,7 +11,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-RULE_VERSION = 2
+RULE_VERSION = 3
 
 STATUS_COMPLETED = "completed"
 STATUS_ABORTED = "aborted"
@@ -66,6 +66,11 @@ class StrategyRow:
     approval: dict | None
     sign: str
     reasons: list = field(default_factory=list)
+    excess_value: float | None = None
+    excess_low: float | None = None
+    excess_high: float | None = None
+    excess_count: int | None = None
+    excess_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,14 +149,16 @@ def _commit(conn: sqlite3.Connection, record: WeekRecord, strategies, inventory)
                 "generation_op_id, generation_started_at, state, state_reason, first_decided_at, "
                 "n, wins, losses, flats, r_profit, r_loss, series_json, holes_json, "
                 "decisions_json, concentration_json, short_term_json, approval_json, sign, "
-                "reasons_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "reasons_json, excess_value, excess_low, excess_high, excess_count, excess_reason) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (record.week, row.name, row.content_hash, row.generation_source,
                  row.generation_op_id, _iso(row.generation_started_at), row.state,
                  row.state_reason, _iso(row.first_decided_at), row.n, row.wins, row.losses,
                  row.flats, row.r_profit, row.r_loss, _dump(row.series), _dump(row.holes),
                  _dump(row.decisions), _dump(row.concentration), _dump(row.short_term),
                  None if row.approval is None else _dump(row.approval), row.sign,
-                 _dump(row.reasons)))
+                 _dump(row.reasons), row.excess_value, row.excess_low, row.excess_high,
+                 row.excess_count, row.excess_reason))
         for row in inventory:
             is_new = int(previous is not None and row.state == "unused"
                          and row.name not in previous)
@@ -203,8 +210,11 @@ def latest_week(conn: sqlite3.Connection) -> dict | None:
 
 def strategies_of(conn: sqlite3.Connection, label: str) -> list[dict]:
     out = []
-    for row in conn.execute("SELECT * FROM strategy_review_weekly WHERE week=? "
-                            "ORDER BY name, generation_source, generation_op_id", (label,)):
+    # 判定の語は週の規則の版で決まるので、行に添える
+    for row in conn.execute(
+            "SELECT s.*, w.rule_version FROM strategy_review_weekly s "
+            "JOIN review_weeks w ON w.week=s.week WHERE s.week=? "
+            "ORDER BY s.name, s.generation_source, s.generation_op_id", (label,)):
         item = dict(row)
         for key in ("series", "holes", "decisions", "concentration", "short_term", "reasons"):
             item[key] = json.loads(item.pop(f"{key}_json"))

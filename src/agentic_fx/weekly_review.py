@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Callable
 
+from agentic_fx import weekly_excess
 from agentic_fx.core import review_weeks
 from agentic_fx.plugin import read_model, usage_review
 from agentic_fx.plugin.read_model import ReadInputs
@@ -113,6 +114,8 @@ class TargetsAsOf:
     stopped: list = field(default_factory=list)
     # (名前, 内容 hash) -> 承認時の成績 (pair ごとの件数・PF・平均 R)
     approval_metrics: dict = field(default_factory=dict)
+    # (名前, 内容 hash) -> その世代の承認が持つ、上乗せの計算の条件
+    conditions: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +226,10 @@ def targets_as_of(inputs: ReadInputs, end: datetime) -> TargetsAsOf:
             out.targets.append(ForwardTarget(name, "", None, None, REASON_APPROVAL_UNREADABLE))
             continue
         out.targets.append(ForwardTarget(name, content, last.at, last.order, None))
+        # 世代を作った承認が分かるときは、同じ版の後の承認よりそれを使う
+        approved = payloads.get(last.approval_id) if last.approval_id is not None else None
+        out.conditions[(name, content)] = weekly_excess.condition_of(
+            approved if approved is not None else body)
         metrics = _metrics(body)
         if metrics is not None:
             out.approval_metrics[(name, content)] = metrics
@@ -334,9 +341,16 @@ def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
             bump(DEGRADED_STRATEGY_UNDETERMINED)
         elif summary["state"] == signal_forward.STATE_FAILED:
             bump(DEGRADED_STRATEGY_FAILED)
-        strategies.append(_strategy_row(
-            summary, target, judgement,
-            restored.approval_metrics.get((target.name, target.content_hash))))
+        row = _strategy_row(summary, target, judgement,
+                            restored.approval_metrics.get((target.name, target.content_hash)))
+        if summary["state"] == signal_forward.STATE_OK:
+            row = dataclasses.replace(row, **weekly_excess.measure(
+                conn, summary["scored_signals"],
+                condition=restored.conditions.get((target.name, target.content_hash)),
+                settings=settings,
+                start=datetime.fromisoformat(summary["window"]["start"]), end=close_at,
+                content_hash=target.content_hash, on_error=_propagate_retryable))
+        strategies.append(row)
     state, reason, inventory = _inventory(inputs, settings, evaluated_at)
     if state != store.INVENTORY_NORMAL:
         bump(DEGRADED_INVENTORY)

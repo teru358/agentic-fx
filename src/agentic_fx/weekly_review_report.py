@@ -44,6 +44,9 @@ def _verdict(row: dict) -> str:
 def _strategy_lines(row: dict) -> list[str]:
     lines = ["", f"### {_name(row['name'])} ({row['content_hash'][:12]})"]
     lines.append(f"- 判定: {_verdict(row)}")
+    lines.append(f"- {labels.excess_text(row)}")
+    if labels.presentation(row)[0] == "passed":
+        lines.append(f"- {labels.PASS_NOTICE}")
     for reason in row["reasons"]:
         lines.append(f"  - 要確認の理由: {labels.reason_text(reason, row)}")
     if row["state"] != "ok":
