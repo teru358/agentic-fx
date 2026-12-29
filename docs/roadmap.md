@@ -71,3 +71,5 @@
 | 2026-12-29 | 順 8 の先頭に reflection-missing-sl-tp を足した | 反省の材料の抜けで、誤った教訓が取引判断に渡っている (利用者が修正を了承) |
 | 2026-12-29 | 順 10 の先頭に、履歴の再現 (backtest-history-snapshot-reproducibility) と、それを鍵に使う backtest-dedup-cache を移した | 評価の作り替えは前後の比較で確かめるので、先に同じ結果を再現できるほうが確実 (利用者が了承) |
 | 2026-12-29 | 順 10 から、履歴の再現・backtest の使い回し・sandbox の事前検査・戦略の重なりを外した | 実装して閉じた |
+| 2026-12-29 | 順 8 に limit-already-reached-at-placement を足した | EURUSD の売りの指値が、判断の間に届いて実質の成行になった (利用者が了承) |
+| 2026-12-29 | 順 8 から limit-already-reached-at-placement を外した | 実装して閉じた |

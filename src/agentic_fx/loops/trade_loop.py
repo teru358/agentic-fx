@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import contextlib
@@ -35,6 +36,7 @@ from agentic_fx.core.notifier import Notifier
 from agentic_fx.datafeed.econ_calendar import EconCalendar
 from agentic_fx.datafeed.health import DataUnhealthy
 from agentic_fx.datafeed.price_provider import PriceProvider
+from agentic_fx.loops.discretionary_context import decision_context
 from agentic_fx.loops.mission_finalize import finalize_mission
 from agentic_fx.loops.signal_decision_contract import (
     Accept, Invalid, Reject, DECISION_SCHEMA, SIGNAL_DECISION_TOOLS,
@@ -62,8 +64,6 @@ from agentic_fx.plugin.deploy_ops import acquire_name_locks
 from agentic_fx.plugin.source_state import source_state
 from agentic_fx.store import plugin_deploy_ops
 from agentic_fx.core.timeutil import as_utc
-
-import logging
 
 _log = logging.getLogger("agentic_fx.trade_loop")
 
@@ -247,6 +247,13 @@ class TradeLoop:
                 prompt = self._build_prompt(
                     load_prompt("trade_mission") + "\n\n"
                     + tradable_pairs_section(self.settings.pairs), now)
+                try:
+                    context = decision_context(self.conn, now)
+                except Exception:  # noqa: BLE001 — 参考の材料で判断を止めない
+                    _log.exception("discretionary decision context unavailable")
+                    context = ""
+                if context:
+                    prompt += "\n\n## 裁量判断の参考\n" + context
                 mission = self._build_mission(prompt)
 
             # ---- 気配 (core_lock 非保持) ----
