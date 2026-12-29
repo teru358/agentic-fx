@@ -4548,15 +4548,16 @@ class ImproveLoop:
         conn = shared if shared is not None else self._db_write_conn_factory()
         try:
             row = conn.execute(
-                "SELECT n.result_code FROM missions m "
-                "JOIN improve_run_notices n ON n.mission_id=m.id "
+                "SELECT r.result FROM missions m "
+                "JOIN improvement_runs r ON r.mission_id=m.id "
                 "WHERE m.id=? AND m.status='completed'", (ctx.mission_id,)).fetchone()
         finally:
             if shared is None:
                 conn.close()
         if row is None:
             return None
-        return ctx.ledger.attempts() == 0 and row[0] not in ("submitted", "report")
+        # result が入るのは承認依頼か report を出した回だけ
+        return ctx.ledger.attempts() == 0 and row[0] is None
 
     @staticmethod
     def _mission_completed(conn, mission_id) -> bool:
