@@ -121,7 +121,7 @@ def test_start_runs_the_missions_and_the_read_reports_them(env):
     assert (directive["state"], directive["used_runs"], directive["remaining_runs"],
             directive["consecutive_failures"]) == ("active", 1, 1, 0)
     assert (state["running"], state["requested_runs"]) == (False, None)
-    assert (state["manual_runs_24h"], state["manual_runs_24h_limit"]) == (1, 24)
+    assert state["manual_runs_24h"] == 1
     (run,) = state["runs"]
     assert (run["no"], run["state"], run["failure"]) == (1, "completed", None)
     assert run["mission_id"] == job.result["mission_id"]
@@ -353,14 +353,6 @@ def test_reading_goes_on_when_the_expiry_cannot_be_written(env, ops_env, monkeyp
     assert env.read()["directive"]["state"] == "active"
 
 
-def test_the_daily_limit_refuses_before_a_directive_is_made(env, ops_env):
-    from ..core.test_improve_directive_gate import _manual_history
-    _manual_history(ops_env.db_path, 24, at=NOW - timedelta(hours=1))
-    reply = env.start()
-    assert (reply["applied"], reply["reason"]) == (False, "daily_limit")
-    assert reply["state"]["directive"] is None
-
-
 def test_a_directive_past_its_deadline_is_ended_by_the_read(env, ops_env):
     env.start(max_runs=3)
     env.settle()
@@ -378,8 +370,8 @@ _START = {"action": "start", "seq": 0, "objective": "指標", "max_runs": 3, "ru
 
 
 @pytest.mark.parametrize("change", [
-    {"extra": 1}, {"seq": True}, {"seq": -1}, {"seq": "0"}, {"max_runs": 0}, {"max_runs": 25},
-    {"runs": 25}, {"runs": True}, {"objective": "x" * 1001}, {"objective": " "},
+    {"extra": 1}, {"seq": True}, {"seq": -1}, {"seq": "0"}, {"max_runs": 0}, {"max_runs": 1001},
+    {"runs": 1001}, {"runs": None}, {"runs": True}, {"objective": "x" * 1001}, {"objective": " "},
     {"objective": None}, {"deadline_at": "2026-10-26T00:00:00"},
     {"deadline_at": NOW.isoformat()},
     {"deadline_at": (NOW + timedelta(days=7, seconds=1)).isoformat()}, {"deadline_at": 5},
@@ -393,7 +385,7 @@ def test_bad_bodies_are_refused_without_a_trace(env, ops_env, change):
 
 
 def test_a_missing_key_and_a_non_object_are_refused(env):
-    for body in ({k: v for k, v in _START.items() if k != "runs"}, [], None):
+    for body in ({k: v for k, v in _START.items() if k != "objective"}, [], None):
         with pytest.raises(OpsError):
             env.post(body)
 
@@ -579,3 +571,56 @@ def test_the_listing_wait_leaves_time_to_record_the_directive(env):
     assert env.start(backend="claude", model="sonnet")["applied"]
     env.settle()
     assert 0 < waits[0] <= env.service.limits.request_deadline_seconds / 2
+
+
+# ------------------------------------------------------------ 回数の上限なし
+
+def _unlimited(env, **over):
+    body = {"action": "start", "seq": env.read()["seq"], "objective": "出来高の指標を軸に",
+            "deadline_at": (env.ops.wall() + timedelta(days=1)).isoformat(), **over}
+    return env.post(body)
+
+
+def test_a_start_without_counts_runs_until_something_else_stops_it(ops_env):
+    env = _Env(ops_env, script=[{"idle": True}] * 5)
+
+    reply = _unlimited(env)
+
+    assert (reply["applied"], reply["state"]["requested_runs"]) == (True, None)
+    job = env.settle()
+    assert (job.result["stop_reason"], job.result["runs"], job.result["max_runs"]) == (
+        "idle_runs", 5, None)
+    directive = env.read()["directive"]
+    assert (directive["end_reason"], directive["max_runs"], directive["remaining_runs"],
+            directive["used_runs"]) == ("idle_runs", None, None, 5)
+
+
+def test_runs_alone_limit_the_call_of_an_unlimited_directive(env):
+    _unlimited(env, runs=2)
+    assert env.settle().result["runs"] == 2
+    env.post({"action": "continue", "seq": env.read()["seq"], "runs": 1000})
+    env.settle()
+    assert env.read()["directive"]["max_runs"] is None
+
+
+def test_max_runs_alone_runs_the_rest_of_the_directive(env):
+    _unlimited(env, max_runs=3)
+    job = env.settle()
+    assert (job.result["runs"], job.result["max_runs"]) == (3, 3)
+    assert env.read()["directive"]["end_reason"] == "used_up"
+
+
+def test_a_continue_without_runs_takes_what_is_left(env):
+    env.start(max_runs=4, runs=1)
+    env.settle()
+    env.post({"action": "continue", "seq": env.read()["seq"]})
+    assert env.settle().result["runs"] == 3
+
+
+def test_manual_history_does_not_refuse_a_start(env, ops_env):
+    from ..core.test_improve_directive_gate import _manual_history
+    _manual_history(ops_env.db_path, 30, at=NOW - timedelta(hours=1))
+    assert env.start()["applied"] is True
+    env.settle()
+    state = env.read()
+    assert state["manual_runs_24h"] == 31 and "manual_runs_24h_limit" not in state

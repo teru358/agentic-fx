@@ -105,7 +105,7 @@ def test_terminal_repeat_job_elapsed_stops_at_its_terminal_monotonic_time(ops_en
 @pytest.mark.parametrize("kwargs", [
     {"duration_sec": 59}, {"duration_sec": 86401}, {"duration_sec": True},
     {"duration_sec": "3600"}, {"duration_sec": 3600.0}, {"duration_sec": -1},
-    {"max_runs": 0}, {"max_runs": 25}, {"max_runs": True}, {"max_runs": "3"},
+    {"max_runs": 0}, {"max_runs": 1001}, {"max_runs": True}, {"max_runs": "3"},
     {"max_runs": 1.0},
     {"comment": ""}, {"comment": "   "}, {"comment": "a\x00b"}, {"comment": "a\x07b"},
     {"comment": "a b"}, {"comment": 12}, {"comment": "x" * 1001},

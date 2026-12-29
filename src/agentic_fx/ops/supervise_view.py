@@ -602,7 +602,9 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
             **{key: latest[key] for key in (
                 "id", "state", "end_reason", "objective", "created_at", "deadline_at",
                 "ended_at", "max_runs", "backend", "model", "check_failures", "check_failure")},
-            "used_runs": len(rows), "remaining_runs": latest["max_runs"] - len(rows),
+            "used_runs": len(rows),
+            "remaining_runs": (None if latest["max_runs"] is None
+                               else latest["max_runs"] - len(rows)),
             "consecutive_failures": improve_directives.consecutive_failures(conn, latest["id"])}
     runs = []
     for row in rows:

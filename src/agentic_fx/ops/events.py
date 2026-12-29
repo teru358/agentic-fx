@@ -68,21 +68,26 @@ def _validate_improve_fields(fields: dict, ref: str | None) -> None:
     if not isinstance(ref, str) or _REF[IMPROVE_CODE].fullmatch(ref) is None:
         raise EventSchemaError(IMPROVE_CODE)
     try:
-        repeat = ("repeat_run", "repeat_max_runs", "repeat_elapsed_sec", "repeat_duration_sec")
-        values = tuple(fields.get(key) for key in repeat)
-        if any(value is None for value in values) and any(value is not None for value in values):
+        values = tuple(fields.get(key) for key in (
+            "repeat_run", "repeat_elapsed_sec", "repeat_duration_sec"))
+        maximum = fields.get("repeat_max_runs")
+        if any(value is None for value in values) and any(
+                value is not None for value in (*values, maximum)):
             raise ValueError("partial repeat context")
-        if any(value is not None and (type(value) is not int or value < 0) for value in values):
+        if any(value is not None and (type(value) is not int or value < 0)
+               for value in (*values, maximum)):
             raise ValueError("invalid repeat context")
-        if values[0] is not None and (values[0] < 1 or values[1] < values[0]
-                                      or values[3] < 60):
+        # 上限が無いときは欄を省かず null で書く
+        if values[0] is not None and (
+                "repeat_max_runs" not in fields or values[0] < 1 or values[2] < 60
+                or maximum is not None and maximum < values[0]):
             raise ValueError("invalid repeat context")
-        directive = tuple(fields.get(key) for key in _DIRECTIVE_FIELDS)
-        if any(value is None for value in directive) and any(
-                value is not None for value in directive):
+        remaining, deadline = (fields.get(key) for key in _DIRECTIVE_FIELDS)
+        if (remaining is not None and deadline is None
+                or deadline is not None and "directive_remaining_runs" not in fields):
             raise ValueError("partial directive context")
         if any(value is not None and (type(value) is not int or value < 0)
-               for value in directive):
+               for value in (remaining, deadline)):
             raise ValueError("invalid directive context")
         improve_notice_codes.validate_state(fields["state"])
         improve_notice_codes.validate_trigger(fields["trigger"])

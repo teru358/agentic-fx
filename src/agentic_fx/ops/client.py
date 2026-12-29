@@ -1668,7 +1668,8 @@ class Runner:
             return RC_OK
         span = _span_text(duration_sec if duration_sec is not None else ir.MAX_DURATION_SEC)
         self.say("improve を繰り返します: "
-                 f"期限 {span} 後、最大 {max_runs or ir.MAX_RUNS} 回"
+                 f"期限 {span} 後、"
+                 + ("回数の上限なし" if max_runs is None else f"最大 {max_runs} 回")
                  + ("、一時指示あり" if comment is not None else ""))
         self._improve_footer(job_id)
         return RC_OK
@@ -2108,6 +2109,7 @@ _STOP_REASON_TEXT = {
     "resource_exhausted": "利用枠などの上限で mission を続けられないため終了しました",
     "shutdown": "daemon の停止により終了しました",
     "settings_restart": "設定の反映で再起動するため終了しました",
+    "idle_runs": "backtest も提出も無い回が 5 回続いたため終了しました",
 }
 
 
@@ -2117,15 +2119,17 @@ def _repeat_job_summary(job: dict) -> str | None:
         return None
     runs, maximum = result.get("runs"), result.get("max_runs")
     elapsed, duration = result.get("elapsed_sec"), result.get("duration_sec")
-    if (type(runs) is not int or type(maximum) is not int or type(elapsed) is not int
-            or type(duration) is not int or not 0 <= runs <= maximum
+    if (type(runs) is not int or "max_runs" not in result or type(elapsed) is not int
+            or type(duration) is not int or runs < 0
+            or maximum is not None and (type(maximum) is not int or runs > maximum)
             or elapsed < 0 or duration < 0):
         return None
     state = {"running": "実行中", "done": "終了", "failed": "失敗",
              "shutdown": "停止"}.get(job.get("state"), "状態不明")
     elapsed_minutes, duration_minutes = elapsed // 60, duration // 60
     terminal = job.get("state") in _TERMINAL_JOB_STATES
-    text = (f"improve の繰り返し: {state}、実施 {runs} 回 / 最大 {maximum} 回、"
+    count = " (回数の上限なし)" if maximum is None else f" / 最大 {maximum} 回"
+    text = (f"improve の繰り返し: {state}、実施 {runs} 回{count}、"
             f"経過 {_repeat_span(elapsed_minutes)} / {_repeat_span(duration_minutes)}")
     if not terminal:
         text += f"、残り {_repeat_span(max(duration_minutes - elapsed_minutes, 0))}"
