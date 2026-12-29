@@ -283,9 +283,10 @@ class WeeklyReviewTick:
             _log.warning("weekly review %s failed: %s", label, safe_error_text(exc))
             if conn.in_transaction:
                 conn.rollback()
-        self._settle(conn, key, attempt, state, now)
+        # 試行の記録が次の実行に回っても、掃除の予定は残す
         if state == DONE:
             self._tidy_due = True
+        self._settle(conn, key, attempt, state, now)
         return True
 
     def _recover(self, conn: sqlite3.Connection, now: datetime) -> None:

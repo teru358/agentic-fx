@@ -258,6 +258,26 @@ def test_the_cleanup_runs_once_after_start_and_again_after_a_week_is_finalized(w
     assert len(seen) == 2
 
 
+def test_the_cleanup_stays_due_when_the_attempt_record_is_deferred_after_a_finalized_week(world):
+    from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
+    from agentic_fx.core.writer_admission import WriteDeferred
+
+    seen = []
+    tick = WeeklyReviewTick(open_conn=lambda: world.conn, finalize=lambda *a: None,
+                            tidy=lambda conn, _scope: seen.append(conn))
+    tick._tidy_records(world.conn)
+    moment = at(0)
+
+    def deferred(*_args):
+        raise WriteDeferred()
+
+    tick._update = deferred
+    with pytest.raises(WriteDeferred):
+        tick._attempt(world.conn, moment.date(), moment, moment)
+    tick._tidy_records(world.conn)
+    assert len(seen) == 2
+
+
 def test_the_agent_view_of_runs_has_no_proposal_columns(world):
     world.evaluate("x", "c" * 64, hours(1))
     (row,) = backtest_runs.in_sample_view(world.conn)
