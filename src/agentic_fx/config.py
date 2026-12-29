@@ -832,6 +832,22 @@ class Settings(_Strict):
         return self
 
     @model_validator(mode="after")
+    def _day_close_on_replay_bar_boundary(self) -> "Settings":
+        # 期限が再生の足の途中に来ると、再生はその足の SL・TP を見ず、本番と食い違う
+        base = self.backtest.base_interval
+        width = self.backtest.dataset().width
+        for pair in sorted({*self.pairs, *self.risk.pair_rules}):
+            before = day_close_before(self.risk.pair_rules.get(pair))
+            if before % width:
+                minutes = int(width.total_seconds() // 60)
+                raise ValueError(
+                    f"risk.pair_rules.{pair}.day_close_before_min "
+                    f"({int(before.total_seconds() // 60)}) が backtest.base_interval "
+                    f"({base}) の幅で割り切れません。day_close_before_min を {minutes} の倍数にするか、"
+                    "backtest.base_interval を 5m か 1m にしてください")
+        return self
+
+    @model_validator(mode="after")
     def _watch_symbols_capped(self) -> "Settings":
         watch = self.datafeed.watch_symbols
         if len(set(watch)) != len(watch):

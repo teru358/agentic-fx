@@ -9,6 +9,7 @@ import sys
 
 from agentic_fx.config import MAX_DAY_CLOSE_BEFORE_MIN, MIN_DAY_CLOSE_BEFORE_MIN
 from agentic_fx.core import market_hours
+from agentic_fx.core.time_cutover import FIXED_DAY_CLOSE_BEFORE
 from agentic_fx.core.paper_fills import (ShadowResolution, resolve_shadow,
                                          select_limit_entry)
 from agentic_fx.datafeed.econ_bars import MissingMinutes
@@ -16,6 +17,10 @@ from agentic_fx.store import signal_shadow
 from agentic_fx.store.db import connect_existing_rw, connect_readonly, init_db
 from agentic_fx.store.instance_lock import acquire_instance_lock, InstanceAlreadyRunning
 from agentic_fx.store.ohlcv_slices import SliceRow, open_minutes, QUALITY_OUTAGE
+
+
+# これより前の版の採点は、精算の時刻が固定だった間のもの
+_FIXED_TIME_BELOW_RULE_VERSION = 3
 
 
 class RescoreError(RuntimeError):
@@ -94,7 +99,7 @@ def pending_count(conn, *, with_bars=False):
 def _targets(conn):
     return conn.execute("""SELECT sh.id, sh.result_code, sh.pip_size, sh.spread_pips,
         d.decided_at, s.payload_json, s.pair, x.id, x.range_start, x.range_end,
-        x.state, x.purged_at, sh.entry_at
+        x.state, x.purged_at, sh.entry_at, sh.rule_version
         FROM signal_shadow sh JOIN signal_decisions d ON d.id=sh.decision_id
         JOIN signals s ON s.id=sh.signal_id LEFT JOIN ohlcv_slice_sets x ON x.shadow_id=sh.id
         WHERE sh.state IN ('resolved','expired') AND sh.rule_version < ?
@@ -105,7 +110,7 @@ def _targets(conn):
 
 def _calculate(conn, target):
     (ident, old, pip, spread_pips, decided, raw, pair, set_id, start, end, state, purged,
-     entry_at) = target
+     entry_at, version) = target
     payload = _payload(raw)
     if payload is None:
         return None, 'payload', []
@@ -143,14 +148,21 @@ def _calculate(conn, target):
             if missing:
                 selection_rows = rows + [SliceRow(
                     missing[0], None, None, None, None, None, '', QUALITY_OUTAGE)]
-        before = (None if entry_at is None
-                  else market_hours.next_rollover(_dt(entry_at)) - end)
+        entered = None if entry_at is None else _dt(entry_at)
+        # 足の組が約定の足で終わる行は、終わりが期限を表さない (期限より後の約定)
+        if entered is not None and end != entered + timedelta(minutes=1):
+            before = market_hours.next_rollover(entered) - end
+        elif version < _FIXED_TIME_BELOW_RULE_VERSION:
+            before = FIXED_DAY_CLOSE_BEFORE
+        else:
+            before = None
         selection = select_limit_entry(
             selection_rows, t0=t0, requested_price=requested, direction=direction,
             spread=spread_pips * pip, before=before or timedelta())
         if selection.fill_bar is not None and before is None:
-            # 約定していなかった指値の足の組の終わりは期限でないので、戻せない
-            return None, 'insufficient_range' if end < expiry else 'deadline_unknown', []
+            # 期限を戻せない。約定が保存に無い行は、範囲の不足を先に返す
+            short = entered is None and end < expiry
+            return None, 'insufficient_range' if short else 'deadline_unknown', []
         deadline = selection.range_end
     if not _covered(rows, t0, deadline, start, end):
         return None, 'insufficient_range', []

@@ -50,9 +50,12 @@ class Rig:
         self.listed = ModelAvailability("available")
         self.supported, self.improve, self.during = True, (False, False), lambda: None
         self.started, self.checked = [], []
+        self.invalid_candidate = False
 
-        def run_check(root, *, unit_env, settings_text, running_bridge_url):
-            assert unit_env is True and running_bridge_url == RUNNING.datafeed.mt5.bridge_url
+        def run_check(root, *, unit_env, settings_text, running_bridge_url=None):
+            # 検証を通らない候補の検査には、稼働中の宛先を渡さない
+            assert unit_env is True and running_bridge_url == (
+                None if self.invalid_candidate else RUNNING.datafeed.mt5.bridge_url)
             self.checked.append(settings_text)
             self.during()
             return self.report
@@ -553,3 +556,19 @@ def test_an_unreadable_file_must_be_repaired_before_named_changes(rig, changes, 
         reason, detail = refused(rig, changes)
     assert reason == "check_failed"
     assert ("先に config/settings.yaml を直して" in detail["findings"][0]["message"]) is told
+
+
+def test_a_day_close_value_the_replay_bar_cannot_split_makes_no_request(rig):
+    eur = next(line for line in TEXT.splitlines() if line.startswith("    EURUSD: {"))
+    assert 'base_interval: "1m"' in TEXT
+    rig.path.write_text(TEXT.replace('base_interval: "1m"', 'base_interval: "15m"', 1)
+                        .replace(eur, eur.replace("}", ", day_close_before_min: 20}", 1), 1))
+    rig.invalid_candidate = True
+    rig.report = SimpleNamespace(ok=False, fatal=["settings_invalid"], messages={})
+    result = rig.result(None)             # file を直接直してから反映を頼む経路
+    assert (result["created"], result["reason"], result["detail"]) == (
+        False, "check_failed",
+        {"findings": [{"code": "settings_invalid", "message": "settings_invalid"}]})
+    assert rig.conn.execute("SELECT COUNT(*) FROM supervise_requests").fetchone()[0] == 0
+    rig.invalid_candidate = False         # 項目の変更を頼む経路は、編集の時点で断る
+    assert refused(rig)[0] == "edit_refused"

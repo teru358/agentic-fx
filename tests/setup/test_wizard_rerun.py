@@ -529,3 +529,17 @@ def test_a_rerun_backup_keeps_the_original_mode(tmp_path):
     backups = list((root / "config").glob("settings.yaml.bak-*"))
     assert len(backups) == 1 and backups[0].stat().st_mode & 0o777 == 0o600
     assert (root / "config" / "settings.yaml").stat().st_mode & 0o777 == 0o600
+
+
+def test_migration_does_not_write_a_day_close_value_the_replay_bar_cannot_split(tmp_path):
+    root, io, deps, original = _migration_only_run(tmp_path, "v9.yaml")
+    changed = original.replace('base_interval: "1m"', 'base_interval: "15m"', 1).replace(
+        "assumed_spread_pips: 1.0}", "assumed_spread_pips: 1.0, day_close_before_min: 20}", 1)
+    assert 'base_interval: "15m"' in changed and "day_close_before_min: 20" in changed
+    path = root / "config" / "settings.yaml"
+    path.write_text(changed)
+
+    assert run_wizard(root, io, deps) != 0, io.text
+
+    assert path.read_text() == changed
+    assert "day_close_before_min" in io.text

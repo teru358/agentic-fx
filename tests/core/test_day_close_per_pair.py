@@ -11,11 +11,15 @@ import pytest
 import yaml
 
 from agentic_fx.backtest.excess import Proposal, _ArrayFeed, _score_one
-from agentic_fx.config import PairRule, Settings, day_close_before, load_settings
+from agentic_fx.config import (ConfigError, PairRule, Settings, day_close_before,
+                               load_settings, load_settings_text)
 from agentic_fx.core import market_hours, sizing, time_cutover
 from agentic_fx.core.contracts import Bar
 from agentic_fx.core.paper_fills import day_close_deadline, price_offsets
 from agentic_fx.datafeed.price_provider import _SPECS
+from agentic_fx.setup import last_good
+from agentic_fx.setup.settings_edit import edit_settings
+from agentic_fx.setup.settings_migrate import migrate
 from agentic_fx.store import order_protection, orders
 from agentic_fx.store.db import connect, init_db
 
@@ -60,6 +64,68 @@ def test_setting_refuses_other_values(minutes):
 def test_default_is_fifteen_minutes_also_for_a_pair_without_rules():
     assert day_close_before(PairRule(**_rule())) == timedelta(minutes=15)
     assert day_close_before(None) == timedelta(minutes=15)
+
+
+# ---- 再生の足の幅との組み合わせ ----------------------------------------------
+
+def _text(base_interval, usdjpy=15, eurusd=15, version=10):
+    """example の文書で、再生の足の幅と 2 銘柄の値だけを替える。EURUSD は取引しない銘柄。"""
+    text = EXAMPLE.read_text(encoding="utf-8")
+    for old, new in [('base_interval: "1m"', f'base_interval: "{base_interval}"'),
+                     ("day_close_before_min: 15}", f"day_close_before_min: {usdjpy}}}"),
+                     ("schema_version: 10", f"schema_version: {version}")]:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    eur = next(line for line in text.splitlines() if line.startswith("    EURUSD: {"))
+    return text.replace(eur, eur.replace("}", f", day_close_before_min: {eurusd}}}", 1))
+
+
+@pytest.mark.parametrize(("base", "usdjpy", "eurusd"), [
+    ("1m", 20, 40), ("5m", 20, 40), ("1m", 15, 15), ("5m", 15, 15), ("15m", 15, 45),
+])
+def test_values_divisible_by_the_replay_bar_width_are_accepted(base, usdjpy, eurusd):
+    load_settings_text(_text(base, usdjpy, eurusd))
+
+
+@pytest.mark.parametrize(("usdjpy", "eurusd", "pair"), [
+    (20, 15, "USDJPY"),       # 取引する銘柄
+    (15, 40, "EURUSD"),       # pair_rules にだけある銘柄
+])
+def test_a_value_the_replay_bar_cannot_split_is_refused(usdjpy, eurusd, pair):
+    with pytest.raises(ConfigError) as caught:
+        load_settings_text(_text("15m", usdjpy, eurusd))
+    message = str(caught.value)
+    assert f"risk.pair_rules.{pair}.day_close_before_min" in message
+    assert "15 の倍数" in message and "backtest.base_interval" in message and "5m" in message
+
+
+def test_editing_the_settings_refuses_the_same_combination():
+    result = edit_settings(_text("1m", 20), {"backtest.base_interval": "15m"})
+    assert not result.ok and "day_close_before_min" in result.reason
+
+
+def test_migration_refuses_the_same_combination():
+    result = migrate(_text("15m", 20, version=9))
+    assert not result.ok and "day_close_before_min" in result.reason
+
+
+def test_startup_does_not_use_a_file_with_the_same_combination(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_text(_text("15m", 20), encoding="utf-8")
+    start = last_good.choose(tmp_path)
+    assert start.running is None and start.error.startswith("afx: settings_invalid: ")
+
+
+def test_startup_does_not_fall_back_to_a_record_with_the_same_combination(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "config" / "settings.yaml").write_text("x: [", encoding="utf-8")
+    last_good.write_record(tmp_path, _text("5m", 20), _dt(2026, 12, 27))
+    assert last_good.choose(tmp_path).running is not None      # 通る控えなら使う
+    last_good.write_record(tmp_path, _text("15m", 20), _dt(2026, 12, 27))
+    start = last_good.choose(tmp_path)
+    assert start.running is None and start.error.startswith("afx: settings_invalid: ")
 
 
 # ---- 期限の両側 (夏・冬・切替の週・金曜・祝日) ----------------------------------
@@ -375,6 +441,39 @@ def test_prompt_keeps_a_day_line_when_no_pair_is_traded(tmp_path):
     prompt = loop._build_prompt("system", _dt(2026, 7, 22, 20, 30))
     section = prompt.split("## day 建玉期限\n")[1].split("\n\n")[0]
     assert section.startswith("day 建玉の強制決済 20:45:00 UTC")
+
+
+def test_prompt_shows_the_pair_of_a_held_day_order_outside_the_traded_pairs(tmp_path):
+    from tests.loops.test_trade_loop import _loop
+
+    _, loop, _, _ = _loop(tmp_path, [])
+    loop.settings = per_pair_settings(loop.settings)
+    loop.settings.pairs = ["USDJPY"]
+    now = _dt(2026, 7, 22, 20, 30)
+    orders.insert(loop.conn, pair="EURUSD", direction="long", entry_type="limit",
+                  horizon="day", status="pending_fill", now=now, requested_price=1.0,
+                  stop_loss=0.5, take_profit=2.0)
+    prompt = loop._build_prompt("system", now)
+    section = prompt.split("## day 建玉期限\n")[1].split("\n\n")[0]
+    usd, eur = section.splitlines()
+    assert usd.startswith("USDJPY: ") and "20:40:00" in usd
+    assert eur.startswith("EURUSD: ") and "20:20:00" in eur
+
+
+@pytest.mark.parametrize(("horizon", "status"), [("swing", "open"), ("day", "closed")])
+def test_prompt_adds_no_line_for_orders_without_a_coming_day_close(tmp_path, horizon, status):
+    from tests.loops.test_trade_loop import _loop
+
+    _, loop, _, _ = _loop(tmp_path, [])
+    loop.settings = per_pair_settings(loop.settings)
+    loop.settings.pairs = ["USDJPY"]
+    now = _dt(2026, 7, 22, 20, 30)
+    orders.insert(loop.conn, pair="EURUSD", direction="long", entry_type="market",
+                  horizon=horizon, status=status, now=now, requested_price=1.0,
+                  stop_loss=0.5, take_profit=2.0)
+    prompt = loop._build_prompt("system", now)
+    section = prompt.split("## day 建玉期限\n")[1].split("\n\n")[0]
+    assert "EURUSD" not in section and len(section.splitlines()) == 1
 
 
 # ---- 監理の設定の表示 ---------------------------------------------------------

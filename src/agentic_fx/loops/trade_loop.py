@@ -25,6 +25,7 @@ from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.config import Settings, day_close_before
 from agentic_fx.core import market_hours, time_cutover
 from agentic_fx.core.contracts import (
+    NON_TERMINAL_STATUSES,
     Action, Clock, Direction, EntryType, IntentParseError, Origin, OrderStatus as S, TradeIntent,
 )
 from agentic_fx.core.executor import (EXPOSURE_NOT_TRADABLE_REASON, Executor,
@@ -1150,8 +1151,12 @@ class TradeLoop:
         else:
             window = time_cutover.active_window(self.conn, utc_now)
             rollover = time_cutover.day_close_rollover(window, utc_now)
+            # 取引から外した銘柄でも、day の建玉・注文が残れば精算の時刻を出す
+            held = sorted({row["pair"] for row in orders_store.list_by_status(
+                self.conn, *NON_TERMINAL_STATUSES) if row["horizon"] == "day"}
+                - set(self.settings.pairs))
             lines = {}
-            for pair in self.settings.pairs or [""]:
+            for pair in [*self.settings.pairs, *held] or [""]:
                 before = day_close_before(self.settings.risk.pair_rules.get(pair))
                 lines[pair] = _day_horizon_line(
                     utc_now, time_cutover.day_close_deadline(window, utc_now, before),

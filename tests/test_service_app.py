@@ -65,6 +65,9 @@ def test_strategy_timeframe_mismatch_warns_once_and_prompt_has_decision_metadata
     loop.policy = SimpleNamespace(tail=lambda _limit: "")
     loop.econ = loop.clock = object()
     loop.conn = sqlite3.connect(":memory:")
+    loop.conn.row_factory = sqlite3.Row
+    from agentic_fx.store.db import init_db
+    init_db(loop.conn)
     loop.executor = SimpleNamespace(broker=object())
     monkeypatch.setattr("agentic_fx.loops.trade_loop.build_state_summary",
                         lambda *_args: "state")

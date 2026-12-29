@@ -389,13 +389,47 @@ def test_rescore_keeps_a_stored_no_fill_without_bars(db):
     assert db.execute('SELECT result_code FROM signal_score_revisions').fetchone() == ('no_fill',)
 
 
-def test_rescore_skips_a_limit_that_newly_fills(db):
-    """約定していなかった指値は、期限が保存に無いので採点し直さない。"""
-    from agentic_fx.store.signal_rescore import rescore
-    add(db, 1, gap=False, end=T + timedelta(hours=4),
-        payload=json.dumps(dict(direction='long', entry_type='limit', limit_price=150.0,
-                                stop_loss=149, take_profit=None)))
+LIMIT_PAYLOAD = json.dumps(dict(direction='long', entry_type='limit', limit_price=150.0,
+                                stop_loss=149, take_profit=None))
+ROLLOVER = datetime(2026, 11, 2, 22, 0, tzinfo=timezone.utc)
+
+
+def _unfilled_limit(db, version):
+    add(db, 1, gap=False, version=version, end=T + timedelta(hours=4), payload=LIMIT_PAYLOAD)
     db.execute("UPDATE signal_shadow SET state='expired', result_code='no_fill'")
     db.commit()
+
+
+def _late_filled_limit(db, version):
+    """期限より後の 21:57 に約定した行。足の組は約定の足の終わりで切れている。"""
+    add(db, 1, gap=False, version=version, end=ROLLOVER - timedelta(minutes=2),
+        payload=LIMIT_PAYLOAD)
+    db.execute("UPDATE signal_shadow SET result_code='day_close', entry_price=150, entry_at=?, "
+               "exit_price=150, pnl_pips=0, resolved_at=?",
+               ((ROLLOVER - timedelta(minutes=3)).isoformat(),
+                (ROLLOVER - timedelta(minutes=2)).isoformat()))
+    db.commit()
+
+
+def _revision(db):
+    return db.execute('SELECT result_code, resolved_at FROM signal_score_revisions').fetchone()
+
+
+@pytest.mark.parametrize('make', [_unfilled_limit, _late_filled_limit])
+def test_a_limit_scored_under_the_fixed_time_is_rescored_five_minutes_before(db, make):
+    """版 3 より前の採点は全部 5 分前。保存から戻せない期限にはそれを使う。"""
+    from agentic_fx.store.signal_rescore import rescore
+    make(db, 2)
+    result = rescore(db)
+    assert (result.rescored, result.skipped) == (1, {})
+    assert _revision(db) == ('day_close', (ROLLOVER - timedelta(minutes=5)).isoformat())
+
+
+@pytest.mark.parametrize('make', [_unfilled_limit, _late_filled_limit])
+def test_a_later_limit_without_a_saved_deadline_is_skipped(db, monkeypatch, make):
+    from agentic_fx.store import signal_shadow
+    from agentic_fx.store.signal_rescore import rescore
+    monkeypatch.setattr(signal_shadow, 'RULE_VERSION', 4)
+    make(db, 3)
     result = rescore(db)
     assert result.rescored == 0 and result.skipped == {'deadline_unknown': 1}

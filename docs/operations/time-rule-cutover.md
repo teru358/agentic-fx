@@ -50,7 +50,7 @@ T_c の後に旧版へ戻してはいけません。日次基準と day 期限�
 
 ## day 建玉の精算の時刻
 
-day の建玉は、1 日の区切り (NY 17:00) の `risk.pair_rules.<銘柄>.day_close_before_min` 分前に精算します (既定 15 = NY 16:45、5〜45 の 5 の倍数、省略可)。監理の設定の表示 (`day_close_before_min`) で今の値を確かめられます。
+day の建玉は、1 日の区切り (NY 17:00) の `risk.pair_rules.<銘柄>.day_close_before_min` 分前に精算します (既定 15 = NY 16:45、5〜45 の 5 の倍数、省略可)。`backtest.base_interval` が 15m のときは 15 の倍数だけを受け付けます。監理の設定の表示 (`day_close_before_min`) で今の値を確かめられます。
 
 - 変えるときは `config/settings.yaml` を直し、設定の反映の依頼で再起動します。次の起動から、持っている建玉にも効きます。承認待ちの plugin は、作り直してから決めます。
 - 反映と配備は NY 16:45〜17:00 を避けます。
