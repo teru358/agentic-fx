@@ -804,3 +804,5 @@ def test_the_week_records_the_history_it_measured(env):
     assert week["snapshot_id"] == env.conn.execute(
         "SELECT MAX(id) FROM history_snapshots").fetchone()[0] is not None
     assert json.loads(week["inputs_json"])["settings"]["account_currency"]
+    from agentic_fx.store import weekly_review as store
+    assert "inputs_json" not in store.latest_week(env.conn)

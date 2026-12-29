@@ -153,6 +153,9 @@ def test_the_same_candidate_is_computed_once_and_marked(cached_env):
     assert again["metrics"] == first["metrics"] and again["trial_count"] == 0
     assert again["submission_blocked"] == first["submission_blocked"]
     assert again.save_kwargs["evaluation"].endswith(":1")
+    assert env.fixed.db_path.exists()
+    env.fixed.release()
+    assert not env.fixed.directory.exists()          # 接続は全部閉じている
     assert json.loads(first.save_kwargs["inputs_json"])["evaluation_ref"].endswith(":1")
 
 

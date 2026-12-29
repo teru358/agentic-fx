@@ -299,7 +299,14 @@ def test_a_human_backtest_is_saved_with_its_input(tmp_path, capsys):
     assert not [p for p in (tmp_path / "eval-tmp").iterdir() if p.is_dir()]
 
 
-def _rerun_env(tmp_path, monkeypatch):
+def _open_line(ts):
+    return json.dumps({
+        "ts": ts.isoformat(), "action": "open", "pair": "USDJPY", "direction": "long",
+        "entry_type": "market", "horizon": "day", "stop_loss": 100.0,
+        "take_profit": 108.0, "reasoning": "t"}) + "\n"
+
+
+def _rerun_env(tmp_path, monkeypatch, lines=""):
     """提案ファイルの run を 1 本保存した root。"""
     from types import SimpleNamespace
 
@@ -311,18 +318,21 @@ def _rerun_env(tmp_path, monkeypatch):
     init_db(conn)
     _seed(conn)
     proposals = tmp_path / "p.json"
-    proposals.write_text("")
+    proposals.write_text(lines)
     args = SimpleNamespace(
         proposal_file=str(proposals), symbol="USDJPY", source="dukascopy",
         base_interval="1m", timeframe="1h", from_=WED - timedelta(days=2),
-        to=WED - timedelta(days=2, hours=-3))
+        to=WED - timedelta(days=2, hours=-5))
     assert cli._backtest_run_proposal(conn, SETTINGS, args) == 0
     monkeypatch.setattr(rerun, "load_settings", lambda _path: SETTINGS)
     return conn, rerun, proposals
 
 
 def test_rerun_uses_the_saved_history_and_writes_nothing(tmp_path, monkeypatch, capsys):
-    conn, rerun, _proposals = _rerun_env(tmp_path, monkeypatch)
+    conn, rerun, _proposals = _rerun_env(
+        tmp_path, monkeypatch, _open_line(WED - timedelta(days=2, minutes=-61)))
+    saved = json.loads(conn.execute("SELECT metrics_json FROM backtest_runs").fetchone()[0])
+    assert saved["trades"] > 0, saved
     conn.execute("DELETE FROM ohlcv_history")
     conn.commit()
     counts = _counts(conn)
