@@ -5,8 +5,9 @@ Task 7 の ``BacktestResult`` (orders は orders テーブルの生行、equity_
 
 fail closed 方針 (上書き節 A + fix round 1 F2): closed 行の
 ``realized_pnl`` / ``stop_loss`` / ``avg_fill_price`` / ``quantity`` が
-欠損・非有限 (nan/inf)、``quantity`` が 0 以下、あるいは avg_r のリスク額
-が 0 (``avg_fill_price == stop_loss``) になるのは、実運用の risk gate
+欠損・非有限 (nan/inf)、``quantity`` が 0 以下、決済通貨が口座通貨と違うのに
+約定時の換算率が無い・0 以下・非有限、あるいは avg_r のリスク額が 0
+(``avg_fill_price == stop_loss``) になるのは、実運用の risk gate
 契約上あり得ないデータ破損なので黙って skip せず ``ValueError`` にする。
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import math
 
 from agentic_fx.backtest.runner import BacktestResult
+from agentic_fx.core.paper_broker import fill_rate, r_multiple
 from agentic_fx.datafeed.price_provider import _SPECS
 
 # §6: 30 取引未満は足切り／採用いずれの判定にも使わない。
@@ -93,7 +95,7 @@ def _require_finite(value: float | None, field: str, order_id) -> float:
     return value
 
 
-def _closed_metrics(closed: list[dict]) -> tuple[float, float, float, int, list[float]]:
+def _closed_metrics(closed: list[dict], account_currency: str) -> tuple[float, float, float, int, list[float]]:
     """closed 行を 1 回走査して (total_pnl, gross_profit, gross_loss, wins,
     r_multiples) を出す。"""
     total_pnl = 0.0
@@ -120,9 +122,22 @@ def _closed_metrics(closed: list[dict]) -> tuple[float, float, float, int, list[
                 f"closed order id={order_id!r} has zero risk "
                 "(avg_fill_price == stop_loss — data corruption)")
 
-        contract_size = _SPECS[row["pair"]].contract_size  # 未知 pair は KeyError で fail closed
-        risk_amount = risk_price * quantity * contract_size
-        r_multiples.append(pnl / risk_amount)
+        spec = _SPECS[row["pair"]]  # 未知 pair は KeyError で fail closed
+        rate = _require_finite(
+            fill_rate(row, spec.quote_currency, account_currency),
+            "fill_quote_rate", order_id)
+        if rate <= 0:
+            raise ValueError(
+                f"closed order id={order_id!r} has non-positive "
+                f"fill_quote_rate={rate!r} (data corruption)")
+        r = r_multiple(pnl, avg_fill_price=avg_fill_price, stop_loss=stop_loss,
+                       quantity=quantity, contract_size=spec.contract_size,
+                       quote_rate=rate)
+        if r is None:
+            raise ValueError(
+                f"closed order id={order_id!r} has unusable risk amount "
+                "(data corruption)")
+        r_multiples.append(r)
 
         total_pnl += pnl
         if pnl > 0:
@@ -161,7 +176,8 @@ def compute_metrics(result: BacktestResult) -> dict:
             "eval_bars": result.eval_bars,
         }
 
-    total_pnl, gross_profit, gross_loss, wins, r_multiples = _closed_metrics(closed)
+    total_pnl, gross_profit, gross_loss, wins, r_multiples = _closed_metrics(
+        closed, result.account_currency)
 
     pf = None if gross_loss == 0 else gross_profit / gross_loss
     win_rate = wins / trades

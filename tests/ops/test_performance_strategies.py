@@ -158,7 +158,7 @@ def test_win_rate_pf_and_totals_follow_the_backtest_definitions_on_the_same_rows
         put(conn, pnl=pnl, stop=stop, avg=avg)
     row = rows(ops_env)["signal:alpha"]
     closed = [dict(r) for r in conn.execute("SELECT * FROM orders WHERE status='closed'")]
-    total, profit, loss, wins, r_values = backtest_metrics._closed_metrics(closed)
+    total, profit, loss, wins, r_values = backtest_metrics._closed_metrics(closed, "JPY")
     assert row["wins"] == wins == 2 and row["losses"] == 2 and row["flats"] == 1
     assert row["win_rate"] == wins / len(closed)
     assert row["pf"] == profit / loss

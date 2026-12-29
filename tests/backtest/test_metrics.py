@@ -42,7 +42,7 @@ def _result_with_closed(pnls: list[float], *, equity_curve=None,
         (H.isoformat(), 1_000_000.0)]
     result = BacktestResult(
         orders=orders, equity_curve=curve, start=H, end=H,
-        source="dukascopy", fallback_spread_used=fallback_spread_used)
+        source="dukascopy", fallback_spread_used=fallback_spread_used, account_currency="JPY")
     result.dd_trips = dd_trips
     return result
 
@@ -60,7 +60,7 @@ def test_metrics_basic_and_evaluable_threshold():
 def test_zero_trades_returns_none_metrics_but_not_evaluable():
     res = BacktestResult(
         orders=[], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=True)
+        end=H, source="dukascopy", fallback_spread_used=True, account_currency="JPY")
     m = compute_metrics(res)
     assert m == {
         "trades": 0, "pf": None, "win_rate": None, "avg_r": None,
@@ -110,7 +110,7 @@ def test_only_closed_orders_counted():
                "pair": "USDJPY"}]
     res = BacktestResult(
         orders=orders, equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     m = compute_metrics(res)
     assert m["trades"] == 1
 
@@ -121,7 +121,7 @@ def test_avg_r_uses_contract_size():
                       quantity=0.1)
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     m = compute_metrics(res)
     assert abs(m["avg_r"] - 0.5) < 1e-9
 
@@ -151,7 +151,7 @@ def test_fail_closed_on_missing_field(field):
     row[field] = None
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with pytest.raises(ValueError):
         compute_metrics(res)
 
@@ -162,7 +162,7 @@ def test_fail_closed_on_invalid_quantity(quantity):
     row["quantity"] = quantity
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with pytest.raises(ValueError):
         compute_metrics(res)
 
@@ -171,7 +171,7 @@ def test_fail_closed_on_zero_risk_amount():
     row = _closed_row(100.0, avg_fill_price=148.0, stop_loss=148.0)
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with pytest.raises(ValueError):
         compute_metrics(res)
 
@@ -180,7 +180,7 @@ def test_unknown_pair_raises_keyerror():
     row = _closed_row(100.0, pair="GBPUSD")
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with pytest.raises(KeyError):
         compute_metrics(res)
 
@@ -194,7 +194,7 @@ def test_metric_keys_constant_matches_returned_dict_keys():
     保護対象を覆っているかのピン留め)。"""
     zero = compute_metrics(BacktestResult(
         orders=[], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False))
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY"))
     assert set(zero.keys()) == _NEW_KEYS
 
     nonzero = compute_metrics(_result_with_closed(pnls=[100.0] * 30))
@@ -214,7 +214,7 @@ def test_avg_r_multi_trade_average_is_not_sum():
     ]
     res = BacktestResult(
         orders=rows, equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     m = compute_metrics(res)
     expected_avg_r = (0.5 + -0.2 + 0.5) / 3
     assert abs(m["avg_r"] - expected_avg_r) < 1e-9
@@ -246,7 +246,7 @@ def test_avg_r_short_side_uses_abs_risk_price():
                       quantity=0.1)  # risk=abs(148.0-148.5)*0.1*100000=5000
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     m = compute_metrics(res)
     assert abs(m["avg_r"] - 0.1) < 1e-9
     assert m["avg_r"] > 0
@@ -258,7 +258,7 @@ def test_fail_closed_on_negative_quantity():
     row["quantity"] = -0.1
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with pytest.raises(ValueError):
         compute_metrics(res)
 
@@ -269,7 +269,7 @@ def test_fail_closed_on_nan_avg_fill_price():
     row["avg_fill_price"] = float("nan")
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with pytest.raises(ValueError):
         compute_metrics(res)
 
@@ -280,7 +280,7 @@ def test_fail_closed_on_inf_realized_pnl():
     row = _closed_row(float("inf"))
     res = BacktestResult(
         orders=[row], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with pytest.raises(ValueError):
         compute_metrics(res)
 
@@ -288,7 +288,7 @@ def test_fail_closed_on_inf_realized_pnl():
 def test_eval_bars_is_exposed_for_zero_and_nonzero_trades():
     zero = BacktestResult(
         orders=[], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False, eval_bars=7)
+        end=H, source="dukascopy", fallback_spread_used=False, eval_bars=7, account_currency="JPY")
     assert compute_metrics(zero)["eval_bars"] == 7
     res = _result_with_closed([100.0])
     res.eval_bars = 1938
@@ -300,5 +300,5 @@ def test_metric_keys_match_compute_metrics_output_for_both_branches():
     assert set(compute_metrics(_result_with_closed([100.0]))) == _NEW_KEYS
     empty = BacktestResult(
         orders=[], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
-        end=H, source="dukascopy", fallback_spread_used=False)
+        end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     assert set(compute_metrics(empty)) == _NEW_KEYS

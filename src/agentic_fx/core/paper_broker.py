@@ -7,6 +7,7 @@ Key assumptions (to avoid double-counting fees):
 """
 from __future__ import annotations
 
+import math
 import sqlite3
 
 from agentic_fx.config import Settings
@@ -30,6 +31,24 @@ def compute_pnl(order_row: dict, close_price: float, *, contract_size: float,
     gross_quote = (close_price - order_row["avg_fill_price"]) * contract_size \
         * qty * sign
     return gross_quote * quote_to_account_rate - commission_per_lot * qty
+
+
+def fill_rate(order_row, quote_currency: str, account_currency: str) -> object:
+    """約定時の決済通貨→口座通貨の率。同じ通貨なら 1、違えば注文に残した値 (無ければ None)。
+
+    値の検査は呼び出し側が行う (壊れた値の扱いが呼び出し側で違う)。"""
+    if quote_currency == account_currency:
+        return 1.0
+    return order_row["fill_quote_rate"]
+
+
+def r_multiple(pnl: float, *, avg_fill_price: float, stop_loss: float, quantity: float,
+               contract_size: float, quote_rate: float) -> float | None:
+    """口座通貨の損益 ÷ 約定時の初期リスク額。リスク額が 0 や非有限なら None。"""
+    risk = abs(avg_fill_price - stop_loss) * quantity * contract_size * quote_rate
+    if not math.isfinite(risk) or risk == 0:
+        return None
+    return pnl / risk
 
 
 class PaperBroker:

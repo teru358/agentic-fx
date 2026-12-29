@@ -128,7 +128,7 @@ def _no_trades() -> dict:
     """保存側が取引 0 件の評価で書く成績。"""
     return compute_metrics(BacktestResult(
         orders=[], equity_curve=[("2026-10-01T00:00:00+00:00", 1000.0)], start=NOW, end=NOW,
-        source="history", fallback_spread_used=False, eval_bars=10))
+        source="history", fallback_spread_used=False, eval_bars=10, account_currency="JPY"))
 
 
 def _gate_returning(metrics):
