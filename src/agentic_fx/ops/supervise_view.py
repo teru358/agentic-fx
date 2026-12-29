@@ -511,7 +511,9 @@ def _weekly(week: dict | None, rows: dict, forward: dict) -> dict:
     return {**head, "evaluation": week["evaluation"], "label": label, "needs_review": needs_review,
             "label_text": text, "rule_note": weekly_review_labels.rule_note(week), "sign": row["sign"],
             "state": row["state"], "state_reason": row["state_reason"],
-            "reasons": row["reasons"], "n": row["n"]}
+            "reasons": row["reasons"], "n": row["n"],
+            "reason_texts": [weekly_review_labels.reason_text(reason, row)
+                             for reason in row["reasons"]]}
 
 
 def _reevaluation(conn: sqlite3.Connection, name: str, deployed_hash: str) -> dict:

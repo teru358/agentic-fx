@@ -57,7 +57,7 @@ def _reason_text(week: str, row: dict) -> str:
             f"{row['series']['all']['avg_r']:.2f} (採点 {row['n']} 件) で、"
             f"停止候補の線 -{weekly_review.ZERO_BAND:.2f} を下回っています。")
     words = [weekly_review_labels.reason_text(reason, row) for reason in row["reasons"]
-             if reason in weekly_review_labels.REASON_WORDS or reason == "unscored_share"]
+             if reason in weekly_review_labels.REASON_WORDS]
     if words:
         text += f" 要確認の理由: {'、'.join(words)}。"
     series = row["series"]["all"]

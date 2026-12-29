@@ -276,11 +276,19 @@ def test_an_indeterminate_inventory_has_no_summary_line(conn):
 
 
 def test_five_old_weeks_render_from_saved_rows_without_inventing_sample_since(conn, monkeypatch):
-    monkeypatch.setattr(store, "RULE_VERSION", 1)
-    for i in range(5):
-        label = f'2027-01-{1 + 7 * i:02d}'
-        store.commit_week(conn, week(label), [strategy()], [])
+    names = [f"2027-01-{1 + 7 * i:02d}" for i in range(5)]
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "RULE_VERSION", 1)
+        for label in names:
+            store.commit_week(conn, week(label), [strategy()], [])
+    for label in names:
         body = rep.render_report(conn, label)
-        assert '前の規則の判定' in body
-        assert '判定の起点: 記録なし' in body
-        assert '合格 (機械採点上は床超え)' in body
+        assert "前の規則の判定" in body
+        assert "判定の起点: 記録なし" in body
+        assert "合格 (機械採点上は床超え)" in body
+
+
+def test_a_week_finalized_now_carries_the_second_rule_and_no_mark(conn):
+    store.commit_week(conn, week(), [strategy()], [])
+    assert store.get_week(conn, "2027-01-29")["rule_version"] == 2
+    assert "前の規則の判定" not in rep.render_report(conn, "2027-01-29")

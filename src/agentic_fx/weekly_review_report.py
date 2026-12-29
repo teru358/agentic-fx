@@ -23,7 +23,6 @@ _NOTE = ("機械採点は、採否できた signal の採否時点からの仮�
 
 _STATUS = {"completed": "完了", "aborted": "打切り"}
 _EVALUATION = {"normal": "正常", "degraded": "劣化", "unevaluated": "未評価"}
-REASON_WORDS = labels.REASON_WORDS
 _DEGRADED = {
     "strategy_undetermined": "判定不能の戦略", "strategy_failed": "集計に失敗した戦略",
     "inventory_unavailable": "指標の棚卸しが判定不能", "targets_unavailable":
