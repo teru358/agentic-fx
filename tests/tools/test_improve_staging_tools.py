@@ -1326,6 +1326,46 @@ def test_precheck_uses_final_gate_check_and_sanitizes_name(tmp_path):
     out = tools["run_plugin_tests"].func(name="candidate")
     assert out == source_violation_response(caught.value)
     assert len(out["name"]) == 80
-    synthetic = SourceViolation("secret /path", "name", 2, "a\n\x00b")
+    synthetic = SourceViolation("secret /path", reason="name", line=2, name="a\n\x00b")
     assert source_violation_response(synthetic)["name"] == "ab"
     assert "secret" not in json.dumps(source_violation_response(synthetic))
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("import os\n", "math"),
+    ("from . import thing\n", "相対 import"),
+    ("x = df.to_csv\n", "to_datetime"),
+    ("df.x = 1\n", 'df["x"] = ...'),
+    ("x = df.open\n", 'df["open"]'),
+    ("open('x')\n", "file を開くことはできません"),
+    ("getattr(x, 'y')\n", "属性を直接"),
+    ("global x\n", "引数か戻り値"),
+    ("def broken(:\n", "行を修正"),
+])
+def test_precheck_reason_hints(tmp_path, source, expected):
+    from agentic_fx.plugin.sandbox import SourceViolation, check_source_preflight, source_violation_response
+    path = tmp_path / "plugin.py"
+    path.write_text(source)
+    with pytest.raises(SourceViolation) as caught:
+        check_source_preflight(path)
+    assert expected in source_violation_response(caught.value)["hint"]
+
+
+def test_source_violation_pickle_roundtrip():
+    import pickle
+    from agentic_fx.plugin.sandbox import SourceViolation
+    original = SourceViolation("message", reason="name", line=3, name="open")
+    result = pickle.loads(pickle.dumps(original))
+    assert (str(result), result.code, result.reason, result.line, result.name) == (
+        "message", "backtest_failed", "name", 3, "open")
+
+
+def test_deep_source_is_syntax_only_in_preflight(tmp_path):
+    from agentic_fx.plugin.sandbox import SourceViolation, check_source, check_source_preflight
+    path = tmp_path / "plugin.py"
+    path.write_text("x = " + "+".join(["1"] * 20000))
+    with pytest.raises(RecursionError):
+        check_source(path)
+    with pytest.raises(SourceViolation) as caught:
+        check_source_preflight(path)
+    assert caught.value.reason == "syntax"

@@ -65,14 +65,16 @@ class PluginFileTooLarge(ValueError):
         self.limit = limit
 
 
-def read_file_bounded(path: str | os.PathLike, *, limit: int = MAX_PLUGIN_FILE_BYTES) -> bytes:
+def read_file_bounded(path: str | os.PathLike, *, limit: int = MAX_PLUGIN_FILE_BYTES,
+                      nofollow: bool = False) -> bytes:
     """`path` を最大 `limit + 1` bytes だけ読む。
 
     上限は読んだ bytes 数で判定する (fstat の size は読取中に伸び得る)。超過は
     `PluginFileTooLarge`、通常ファイルでないもの (FIFO 等) は `OSError`。O_NONBLOCK は
     FIFO に差し替えられた名前で読取が止まらないため。
     """
-    fd = os.open(os.fspath(path), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(os.fspath(path), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+                 | (os.O_NOFOLLOW if nofollow else 0))
     try:
         if not _stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"{os.fspath(path)} is not a regular file")

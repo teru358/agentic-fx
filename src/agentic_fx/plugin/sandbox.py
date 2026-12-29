@@ -93,6 +93,7 @@ from __future__ import annotations
 import ast
 import ctypes
 import errno
+import io
 import json
 import math
 import os
@@ -115,7 +116,7 @@ from agentic_fx.core import landlock, runtime_fingerprint, seccomp, worker_limit
 from agentic_fx.core.contracts import (
     Direction, EntryType, StrategyAction, StrategyDecision,
 )
-from agentic_fx.core.plugin_files import PluginFileTooLarge
+from agentic_fx.core.plugin_files import PluginFileTooLarge, read_file_bounded
 from agentic_fx.plugin.loader import PluginMeta, content_hash
 from agentic_fx.plugin.worker_isolation import (
     ATTESTED_FIELDS, CANDIDATE_ISOLATION_REASONS, WORKER_SANDBOX_REASONS)
@@ -225,18 +226,37 @@ def _is_denied_bare_name(name: str) -> bool:
 
 
 class SourceViolation(SandboxError):
-    def __init__(self, message: str, reason: str, line: int | None, name: str | None):
+    def __init__(self, message: str, *, reason: str = "source",
+                 line: int | None = None, name: str | None = None):
         super().__init__(message)
         self.reason, self.line, self.name = reason, line, name
 
 
 def source_violation_response(exc: SourceViolation) -> dict:
-    import unicodedata
     name = exc.name
     if name is not None:
         name = "".join(c for c in name if not unicodedata.category(c).startswith("C"))[:80]
-    hint = ('属性 open は df["open"] で参照してください。' if name == "open"
-            else "禁止された書き方を修正してください。")
+    modules = ", ".join(sorted(_ALLOWED_IMPORT_ROOTS))
+    if exc.reason == "import":
+        hint = f"使える module は {modules} です (相対 import とファイルの読み書きは不可)。"
+    elif exc.reason == "syntax":
+        hint = "構文エラーのある行を修正してください。"
+    elif exc.reason == "attribute_assignment":
+        hint = '属性への代入は df["x"] = ... の形で書いてください。'
+    elif exc.reason == "attribute" and name == "open":
+        hint = '属性 open は df["open"] で参照してください。'
+    elif name == "open":
+        hint = "file を開くことはできません。"
+    elif name and name.startswith("read_"):
+        hint = "ファイルや URL は読めません。引数で渡された df を使ってください。"
+    elif name and name.startswith("to_"):
+        hint = "使える to_ の名前: " + ", ".join(allowed_to_conversions()) + "。"
+    elif name in {"getattr", "setattr", "delattr", "vars"}:
+        hint = "属性を直接書いてください。"
+    elif exc.reason == "global":
+        hint = "値は引数か戻り値で渡してください。"
+    else:
+        hint = "禁止された書き方を修正してください。"
     return {"error": "sandbox_violation", "fault": "candidate", "reason": exc.reason,
             "line": exc.line, "name": name, "hint": hint}
 
@@ -248,37 +268,53 @@ def check_source(path: Path, *, extra_allowed: frozenset[str] = frozenset()) -> 
     構文名ベースの検査であり動的呼び出しは防げない (モジュール docstring
     の脅威モデルを参照)。
     """
+    try:
+        source = path.read_bytes()
+    except OSError as exc:
+        raise SourceViolation(f"{path}: cannot parse source ({exc})", reason="source") from exc
+    check_source_bytes(source, path=path, extra_allowed=extra_allowed)
+
+
+def check_source_preflight(path: Path, *, extra_allowed: frozenset[str] = frozenset()) -> None:
+    """安全に読めた通常ファイルだけ検査し、読取不能時は呼び出し元に委ねる。"""
+    try:
+        source = read_file_bounded(path, nofollow=True)
+    except (OSError, PluginFileTooLarge):
+        return
+    try:
+        check_source_bytes(source, path=path, extra_allowed=extra_allowed)
+    except (RecursionError, MemoryError) as exc:
+        raise SourceViolation(f"{path}: cannot parse source ({exc})", reason="syntax") from exc
+
+
+def check_source_bytes(source: bytes, *, path: Path,
+                       extra_allowed: frozenset[str] = frozenset()) -> None:
+    """読んだ bytes を検査する。`check_source` と事前の検査が共有する。改行は
+    text として読んだときと同じに揃える。"""
     allowed_roots = _ALLOWED_IMPORT_ROOTS | extra_allowed
     try:
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-    except (SyntaxError, UnicodeDecodeError, OSError) as exc:
+        text = io.StringIO(source.decode("utf-8"), newline=None).read()
+        tree = ast.parse(text, filename=str(path))
+    except (SyntaxError, UnicodeDecodeError) as exc:
         raise SourceViolation(f"{path}: cannot parse source ({exc})",
-                              "syntax" if isinstance(exc, SyntaxError) else "source",
-                              exc.lineno if isinstance(exc, SyntaxError) else None, None) from exc
+                              reason="syntax" if isinstance(exc, SyntaxError) else "source",
+                              line=exc.lineno if isinstance(exc, SyntaxError) else None) from exc
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                try:
-                    _check_import_name(alias.name, allowed_roots, path)
-                except SandboxError as exc:
-                    raise SourceViolation(str(exc), "import", node.lineno, alias.name) from exc
+                _check_import_name(alias.name, allowed_roots, path, node.lineno)
         elif isinstance(node, ast.ImportFrom):
-            try:
-                _check_import_from(node, allowed_roots, path)
-            except SandboxError as exc:
-                raise SourceViolation(str(exc), "import", node.lineno,
-                                      getattr(exc, "source_name", node.module)) from exc
+            _check_import_from(node, allowed_roots, path)
         elif isinstance(node, ast.Name):
             if _is_denied_bare_name(node.id):
-                raise SourceViolation(f"{path}: use of name {node.id!r} is not allowed", "name", node.lineno, node.id)
+                raise SourceViolation(f"{path}: use of name {node.id!r} is not allowed", reason="name", line=node.lineno, name=node.id)
         elif isinstance(node, ast.arg):
             if _is_denied_bare_name(node.arg):
-                raise SourceViolation(f"{path}: argument {node.arg!r} is not allowed", "argument", node.lineno, node.arg)
+                raise SourceViolation(f"{path}: argument {node.arg!r} is not allowed", reason="argument", line=node.lineno, name=node.arg)
         elif isinstance(node, ast.Attribute):
             if _is_denied_bare_name(node.attr):
-                raise SourceViolation(f"{path}: attribute {node.attr!r} is not allowed", "attribute", node.lineno, node.attr)
+                raise SourceViolation(f"{path}: attribute {node.attr!r} is not allowed", reason="attribute", line=node.lineno, name=node.attr)
             # [indicator-consumption-wiring] §2.4 (codex r4 I7): 外部
             # オブジェクトの属性への**代入・削除**は構文種別
             # (Assign / AugAssign / AnnAssign / タプル target / for target /
@@ -288,54 +324,51 @@ def check_source(path: Path, *, extra_allowed: frozenset[str] = frozenset()) -> 
             if isinstance(node.ctx, (ast.Store, ast.Del)):
                 raise SourceViolation(
                     f"{path}: attribute assignment/deletion "
-                    f"({node.attr!r}) is not allowed", "attribute_assignment", node.lineno, node.attr)
+                    f"({node.attr!r}) is not allowed", reason="attribute_assignment", line=node.lineno, name=node.attr)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if _is_denied_bare_name(node.name):
                 raise SourceViolation(
-                    f"{path}: defining a function named {node.name!r} is not allowed", "function", node.lineno, node.name)
+                    f"{path}: defining a function named {node.name!r} is not allowed", reason="function", line=node.lineno, name=node.name)
         elif isinstance(node, ast.Global):
-            raise SourceViolation(f"{path}: 'global' statement is not allowed", "global", node.lineno, None)
+            raise SourceViolation(f"{path}: 'global' statement is not allowed", reason="global", line=node.lineno, name=None)
 
 
-def _check_import_name(name: str, allowed_roots: frozenset[str], path: Path) -> None:
+def _check_import_name(name: str, allowed_roots: frozenset[str], path: Path,
+                       line: int) -> None:
     if not name:
-        raise SandboxError(f"{path}: relative import is not allowed")
-    _check_deny_prefix(name, path)
+        raise SourceViolation(f"{path}: relative import is not allowed", reason="import", line=line)
+    _check_deny_prefix(name, path, line)
     root = name.split(".")[0]
     if root not in allowed_roots:
-        raise SandboxError(
+        raise SourceViolation(
             f"{path}: import of {name!r} is not allowed "
-            f"(allowed roots: {sorted(allowed_roots)})")
+            f"(allowed roots: {sorted(allowed_roots)})", reason="import", line=line, name=name)
 
 
 def _check_import_from(node: ast.ImportFrom, allowed_roots: frozenset[str],
                        path: Path) -> None:
     module = node.module or ""
     if not module:
-        raise SandboxError(f"{path}: relative import is not allowed")
-    _check_import_name(module, allowed_roots, path)
+        raise SourceViolation(f"{path}: relative import is not allowed", reason="import", line=node.lineno)
+    _check_import_name(module, allowed_roots, path, node.lineno)
     for alias in node.names:
         full = f"{module}.{alias.name}"
-        try:
-            _check_deny_prefix(full, path)
-        except SandboxError as exc:
-            exc.source_name = full
-            raise
+        _check_deny_prefix(full, path, node.lineno)
         # F1: from-import の別名バイパス封鎖 — `from pandas import
         # read_csv` や `from pandas import read_csv as rc` のように
         # import される**元の**名前 (alias.name、asname は無視) 自体が
         # denylist に触れるなら、そのモジュールが allowlist に載っていて
         # ドット付きパスが _DENY_IMPORT_PREFIXES に一致しなくても拒否する。
         if _is_denied_bare_name(alias.name):
-            exc = SandboxError(f"{path}: import of {module}.{alias.name} is not allowed")
-            exc.source_name = full
-            raise exc
+            raise SourceViolation(f"{path}: import of {module}.{alias.name} is not allowed",
+                                  reason="import", line=node.lineno, name=full)
 
 
-def _check_deny_prefix(dotted: str, path: Path) -> None:
+def _check_deny_prefix(dotted: str, path: Path, line: int) -> None:
     for prefix in _DENY_IMPORT_PREFIXES:
         if dotted == prefix or dotted.startswith(prefix + "."):
-            raise SandboxError(f"{path}: import of {dotted!r} is not allowed")
+            raise SourceViolation(f"{path}: import of {dotted!r} is not allowed",
+                                  reason="import", line=line, name=dotted)
 
 
 # --- env builder -------------------------------------------------------

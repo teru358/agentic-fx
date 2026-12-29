@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Callable
 from agentic_fx.backtest import analysis as _analysis
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin import loader as plugin_loader
+from agentic_fx.plugin.sandbox import SourceViolation, check_source_preflight, source_violation_response
 from agentic_fx.tools.improve_staging_tools import (
     _safe_join, loader_rejection_fault,
 )
@@ -188,9 +189,8 @@ def build_improve_rpc_tooldefs(
                 return {"error": "invalid candidate name", "candidate_kind": None,
                         "fault": FAULT_ARGUMENTS, "hint": _RUN_BACKTEST_KIND_HINT}
             if candidate_dir.is_dir():
-                from agentic_fx.plugin.sandbox import check_source, SourceViolation, source_violation_response
                 try:
-                    check_source(candidate_dir / "plugin.py")
+                    check_source_preflight(candidate_dir / "plugin.py")
                 except SourceViolation as exc:
                     return {"started": False, **source_violation_response(exc)}
             meta, reason = plugin_loader.discover_one_with_reason(candidate_dir, name)
@@ -284,9 +284,7 @@ def build_improve_rpc_tooldefs(
             ledger.record(opaque_ref=f"run_backtest:{name}:{pair}",
                           kind="run_backtest", params={"name": name, "pair": pair},
                           result_summary=ledger_result,
-                          trial_count=(0 if result.get("started") is False
-                                       and result.get("error") == "sandbox_violation"
-                                       else result.get("trial_count", 1)))
+                          trial_count=result.get("trial_count", 1))
             response = _RpcToolResult(
                 _strip_forbidden(result), save_kwargs=getattr(result, "save_kwargs", None))
             if counters is not None:

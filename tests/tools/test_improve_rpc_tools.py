@@ -1012,3 +1012,57 @@ def test_backtest_precheck_rejects_without_reserving_or_calling_parent(tmp_path)
     assert not calls
     ledger.freeze()
     assert not ledger.entries()
+
+
+@pytest.mark.parametrize("kind", ["missing", "fifo", "symlink", "large"])
+def test_backtest_unreadable_preflight_uses_loader_response(tmp_path, kind):
+    import os
+    from agentic_fx.core.plugin_files import MAX_PLUGIN_FILE_BYTES
+    from agentic_fx.plugin import loader
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    candidate = _write_loader_candidate(staging, "candidate", "kind: strategy\n")
+    plugin = candidate / "plugin.py"
+    plugin.unlink()
+    if kind == "fifo":
+        os.mkfifo(plugin)
+    elif kind == "symlink":
+        target = tmp_path / "outside.py"
+        target.write_text("SECRET_CONTENT = df.open\n")
+        plugin.symlink_to(target)
+    elif kind == "large":
+        plugin.write_bytes(b"#" * (MAX_PLUGIN_FILE_BYTES + 1))
+    _, reason = loader.discover_one_with_reason(candidate, "candidate")
+    assert reason is not None
+    tools = {t.name: t for t in build_improve_rpc_tooldefs(
+        ledger=ImproveRpcLedger(rpc_timeout_sec_by_kind={"run_backtest": 60}),
+        run_backtest_handler=lambda args: pytest.fail("unexpected parent call"),
+        analyze_corr_handler=lambda args: {}, staging_dir=staging)}
+    out = tools["run_backtest"].func("candidate", "USDJPY")
+    assert out["error"] == f"loader_rejected: {reason}"
+    assert "SECRET_CONTENT" not in json.dumps(out)
+
+
+def test_backtest_precheck_repeated_violations_trigger_refusal_streak(tmp_path):
+    from agentic_fx.tools.registry import ToolRegistry
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    candidate = _write_loader_candidate(staging, "candidate", "kind: strategy\n")
+    budget = ImproveToolBudgetSettings(max_refusal_streak=2)
+    counters = MissionToolCounters(budget)
+    ledger = ImproveRpcLedger(rpc_timeout_sec_by_kind={"run_backtest": 60})
+    registry = ToolRegistry(on_execute=counters.record_call, on_result=counters.record_tool_result)
+    registry.register_all(build_improve_rpc_tooldefs(
+        ledger=ledger, run_backtest_handler=lambda args: pytest.fail("unexpected parent call"),
+        analyze_corr_handler=lambda args: {}, staging_dir=staging, counters=counters, budget=budget))
+    for code in ("x = df.open\n", "x = df.read_csv\n"):
+        (candidate / "plugin.py").write_text(code)
+        out = json.loads(registry.execute("run_backtest", {"name": "candidate", "pair": "USDJPY"}, {"run_backtest"}))
+        assert out["error"] == "sandbox_violation"
+    assert counters.total_calls == 2
+    assert counters.backtest_calls["candidate"] == 0
+    assert counters.abort_pending
+    assert counters.abort_trigger == "tool_errors:run_backtest"
+    ledger.freeze()
+    assert not ledger.entries()
