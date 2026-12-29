@@ -1,6 +1,6 @@
 # 戦略の最終ゲートに「上乗せ」と向きの検査を足す設計
 
-日付: 2026-12-29 / 状態: 設計案 C3 (sol レビュー 2/6/1 → 閉鎖確認 0/4/0、全部反映。実装の了承は未) / チケット: `strategy-overlap-and-buy-hold-comparison`
+日付: 2026-12-29 / 状態: 設計案 C3 (sol レビュー 2/6/1 → 閉鎖確認 0/4/0、全部反映。利用者が 2026-12-29 に了承) / チケット: `strategy-overlap-and-buy-hold-comparison`
 関連: 正本 §9.1・§9.2・§9.4・§10.3、`2026-12-29-weekly-label-design.md`、`rd-b4-holdout-removal-full-period-floor`
 
 ## 1. 何が変わるか
