@@ -58,7 +58,7 @@ def test_ac20_closed_relative_golden_has_no_quantity_or_amount():
     assert text == (
         "[ペーパー] 決済しました #12 USDJPY 買い (利確到達)\n"
         "決済価格 150.9 (約定 150.123)\n"
-        "損益 +2.40R (価格 +0.52%) / 保有 3 時間 12 分\n"
+        "損益 値幅 +2.40R (価格 +0.52%) / 保有 3 時間 12 分\n"
         "起点 signal\\:rsi\\_div")
     for hidden in ("0.37", "7770", "7,770", " JPY", "lot", "数量"):
         assert hidden not in text
@@ -133,9 +133,9 @@ def test_ac20_relative_percent_is_a_decimal_calculation_with_the_side_sign():
 
     assert line(entry_price="100", close_price="101.5", pnl_r=None).startswith("損益 価格 +1.50%")
     assert line(side="short", entry_price="100", close_price="101.5").startswith(
-        "損益 +2.40R (価格 -1.50%)")
+        "損益 値幅 +2.40R (価格 -1.50%)")
     assert line(side="short", entry_price="100", close_price="99").startswith(
-        "損益 +2.40R (価格 +1.00%)")
+        "損益 値幅 +2.40R (価格 +1.00%)")
     # 丸めは 0.5 を切り上げる (float の 2 進誤差に左右されない)
     assert "価格 +0.01%" in line(entry_price="10000", close_price="10000.5")
     assert "価格 0.00%" in line(entry_price="10000", close_price="10000.4")
