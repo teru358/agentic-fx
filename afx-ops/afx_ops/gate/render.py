@@ -67,6 +67,7 @@ OMITTED_NOTE = "…(一部省略)"
 # 承認の警告は落とさない段落。1 件の上限と合計の上限で、本文の上限に必ず収まる大きさにする
 WARNING_CHARS = 400
 WARNING_TOTAL_CHARS = 1300
+EXCESS_CHARS = 200
 WARNINGS_MORE = "警告: ほかに {count} 件あります。web か `afx ctl` で確かめてから承認してください"
 
 _REMOVED = frozenset({"Cc", "Cf", "Cs"})
@@ -420,6 +421,12 @@ def _warnings_incomplete(data: dict) -> bool:
                    for item in view))
 
 
+def _excess_incomplete(data: dict) -> bool:
+    lines = warnings_text.excess_lines(data)
+    return (warnings_text.EXCESS_UNREADABLE in lines
+            or any(_too_long(line, EXCESS_CHARS) for line in lines))
+
+
 def _reevaluation_incomplete(data: dict) -> bool:
     described = reevaluation_text.describe(data, lambda value: value)
     view = data.get("reevaluation")
@@ -444,6 +451,7 @@ def _incomplete(data: dict, change: dict) -> bool:
             or (_reevaluation_incomplete(data) if reevaluation_text.is_reevaluation(data)
                 else _performance_incomplete(change))
             or _warnings_incomplete(data)
+            or _excess_incomplete(data)
             or bool(data.get("gate_unreadable")) or bool(data.get("quality_matches_omitted"))
             or (type(base) is dict and base.get("state") == base_text.STATE_UNREADABLE))
 
@@ -484,6 +492,9 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
         parts.append(("\n".join(warnings), 0))
     if findings_hidden(data):
         parts.append((FINDINGS_HIDDEN_NOTE.format(id=approval_id), 0))
+    excess = warnings_text.excess_lines(data)
+    if excess:
+        parts.append(("\n".join(cut_escaped(line, EXCESS_CHARS) for line in excess), 1))
     if reason is not None:
         parts.append((REASON_TEXT.get(reason, REASON_TEXT["unsafe_source"]), 0))
     warning = base_text.warning_line(data.get("base_check"))

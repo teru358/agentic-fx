@@ -17,6 +17,7 @@ from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops.improve_context import build_improve_context
 from agentic_fx.loops.improve_loop import ImproveLoop
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.ops import supervise_view
 from agentic_fx.runners.base import MissionResult
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import build_app
@@ -35,6 +36,10 @@ from tests.test_service_app import _no_real_network
 
 NAME = "edge_candidate"
 MARKER = -0.4321
+PASS_MARKER = 0.4321
+SHARE = 0.1234
+_EXCESS_WORDS = ("excess", "上乗せ", "measure_failed", "spread_filled",
+                 "tried_versions", "4321", str(SHARE))
 _GOOD = {"trades": 40, "pf": 1.5, "avg_r": 0.1, "evaluable": True}
 _BAD = {**_GOOD, "pf": 0.5}
 
@@ -84,7 +89,9 @@ def _world(*, holdout_metrics=_GOOD, value=0.1, error=None,
         calls.measure += 1
         if error is not None:
             raise error
-        return {"rules": 1, "value": value, "reason": None}
+        return {"rules": 1, "value": value, "reason": None,
+                "interval": [value - 0.1, value + 0.1], "scored": proposals,
+                "spread_filled_share": SHARE}
 
     with patch.object(holdout_module, "run_in_sample",
                       replay("in_sample", _GOOD)), \
@@ -163,8 +170,18 @@ def _surfaces(app, root, loop, calls):
     reports = "".join(
         p.read_text(encoding="utf-8") for p in
         sorted((root / "data" / "improve_reports").glob("*.md")))
+    # 改善の監理 (`afx_improve`) の面
+    monitor = {
+        "runs": [supervise_view._run_outcome(conn, r["mission_id"]) for r in rows(
+            "SELECT mission_id FROM improve_run_notices ORDER BY mission_id")],
+        "summaries": rows("SELECT state,summary_json FROM improve_run_summaries"),
+        "notices": rows("SELECT * FROM improve_run_notices"),
+        "events": rows("SELECT code,fields_json FROM ops_events"),
+    }
     return SimpleNamespace(
-        agent=agent, report=reports, calls=calls,
+        agent=agent, report=reports, calls=calls, monitor=monitor,
+        payloads=[json.loads(r["payload_json"]) for r in rows(
+            "SELECT payload_json FROM approval_requests ORDER BY id")],
         approvals=conn.execute(
             "SELECT COUNT(*) FROM approval_requests").fetchone()[0],
         activity=activity_text(app.activity))
@@ -189,10 +206,11 @@ def test_excess_failure_looks_like_a_floor_failure_to_the_agent(
     assert got.approvals == 0
     assert got.calls.holdout == 1
     assert got.agent == holdout_floor_failure.agent
+    assert got.monitor["runs"] == holdout_floor_failure.monitor["runs"]
     assert {r["origin_outcome"] for r in got.agent["backlog"]} >= {
         "not_submitted"}
-    surface = json.dumps(got.agent, ensure_ascii=False)
-    for word in ("excess", "measure_failed", str(MARKER), "上乗せ"):
+    surface = json.dumps([got.agent, got.monitor], ensure_ascii=False)
+    for word in _EXCESS_WORDS:
         assert word not in surface
         assert word not in got.activity
     assert "gate_failed" in got.activity
@@ -201,10 +219,23 @@ def test_excess_failure_looks_like_a_floor_failure_to_the_agent(
         assert str(MARKER) in got.report
 
 
-def test_positive_excess_is_submitted(tmp_path):
-    got = _commit(tmp_path / "root", value=0.1)
+def test_positive_excess_is_submitted(tmp_path, caplog):
+    got = _commit(tmp_path / "root", value=PASS_MARKER)
     assert got.approvals == 1
     assert got.calls.measure == 1
+    (payload,) = got.payloads
+    excess = payload["excess"]
+    assert (excess["value"], excess["rules"]) == (PASS_MARKER, 1)
+    assert excess["declared"] == ["long"]
+    assert excess["direction_proposals"] == {"long": 12, "short": 0}
+    assert excess["spread_filled_share"] == SHARE
+    assert excess["tried_versions"] == {"USDJPY": 1}
+    json.dumps(excess, allow_nan=False)
+    surface = json.dumps([got.agent, got.monitor], ensure_ascii=False)
+    for word in _EXCESS_WORDS:
+        assert word not in surface, word
+        assert word not in got.activity, word
+        assert word not in caplog.text, word
 
 
 @pytest.mark.parametrize("config, world, code", [

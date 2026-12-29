@@ -779,8 +779,13 @@ def plugin_reevaluate(conn, settings, args, root: Path) -> int:
             conn, name=target, plugins_root=plugins_dir, settings=settings, now=now,
             activity=activity)
         for target in names]
+    from agentic_fx.ops import excess_view
+
     for result in results:
         print(reevaluate_line(result))
+        if result.approval_id is not None:
+            for text in excess_view.approval_lines(conn, result.approval_id):
+                print(f"  {result.name}: {text}", file=sys.stderr)
     return reevaluate_exit_code(results, all_deployed=all_deployed)
 
 

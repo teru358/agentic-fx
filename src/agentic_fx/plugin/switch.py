@@ -43,6 +43,7 @@ from agentic_fx.plugin import base_identity
 from agentic_fx.plugin import history_reasons
 from agentic_fx.plugin import deploy_ops as deploy_ops_common
 from agentic_fx.plugin import indicator_pipeline
+from agentic_fx.plugin import excess_payload
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import plugin_switch_journal as journal_store  # Task 8 produces
 
@@ -1737,6 +1738,10 @@ def submit_candidate(
             "indicator_deps": (outcome.resolved.pin_object()
                                if outcome.resolved is not None else {}),
             **_indicator_payload_fields(outcome),
+            **excess_payload.fields(
+                conn, kind=meta.kind, meta=meta, content_hash=content_hash,
+                excess=outcome.excess, directions=outcome.directions,
+                rows=outcome.gate_rows),
         }
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -3048,6 +3053,7 @@ def bless_candidate(
     on_floor_warning: "Callable[[str, str], None] | None" = None,
     activity: "ActivityLog | None" = None,
     confirm: "Callable[[list[dict]], bool] | None" = None,
+    on_excess_lines: "Callable[[list[str]], None] | None" = None,
 ) -> int:
     """P3 (bless --from _human) の入口。live の形で二分:
     absent/symlink なら 1 tx で pending+証跡+preparing ジャーナル → 版/git/
@@ -3137,6 +3143,10 @@ def bless_candidate(
             "indicator_deps": (outcome.resolved.pin_object()
                                if outcome.resolved is not None else {}),
             **_indicator_payload_fields(outcome),
+            **excess_payload.fields(
+                conn, kind=meta.kind, meta=meta, content_hash=content_hash,
+                excess=outcome.excess, directions=outcome.directions,
+                rows=outcome.gate_rows),
         }
         if meta.kind == "indicator":
             payload["gate_lane"] = "bless"
@@ -3269,10 +3279,12 @@ def bless_candidate(
             return _write()
 
     # ops は switch を読み込むので、ここで読み込む
-    from agentic_fx.ops import approval_warnings
+    from agentic_fx.ops import approval_warnings, excess_view
 
     # 確認の入力は人の速さなので、lock を放して待つ
     _show_floor_warning()
+    if on_excess_lines is not None and "excess" in payload:
+        on_excess_lines(excess_view.lines(payload))
     if not confirm(approval_warnings.build(payload, {})):
         raise ValueError("not_confirmed")
     with _plugin_locks(plugins_root, pre_deps):
@@ -3690,6 +3702,9 @@ def _store_reevaluation(conn, snapshot: _Snapshot, verdict, rows: list, *, setti
             "eval_timeframe": strategy_gate._eval_timeframe(meta.timeframe),
             "live_source": settings.datafeed.primary,
             "history_guard": verdict.history_guard,
+            **excess_payload.fields(
+                conn, kind="strategy", meta=meta, content_hash=meta.content_hash,
+                excess=verdict.excess, directions=verdict.directions, rows=rows),
         }
         approval_id = approvals_store.create(
             conn, kind="plugin", payload=payload, now=now, commit=False)

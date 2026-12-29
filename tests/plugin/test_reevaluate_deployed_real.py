@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from agentic_fx.ops import excess_view
 from agentic_fx.plugin import strategy_gate, switch
 from agentic_fx.tools import plugin_loader
 from tests.plugin.reevaluation_world import (
@@ -112,3 +113,19 @@ def test_several_strategies_are_evaluated_one_by_one_at_the_same_instant(world):
         "FROM approval_requests WHERE status='pending' ORDER BY id").fetchall()
     assert [tuple(r) for r in pending] == [
         ("other", "2026-11-08T03:15:00+00:00"), (NAME, "2026-11-08T03:15:00+00:00")]
+
+
+def test_the_measured_excess_reaches_the_payload_as_strict_json_and_reads_back(world):
+    version = world.strategy("a", strategy_py())
+    world.bless_like(version, 1)
+
+    result, _activity = _reevaluate(world)
+
+    excess = _payload(world, result.approval_id)["excess"]
+    json.dumps(excess, allow_nan=False)
+    assert excess["rules"] == 1 and excess["limits"]["min_scored"] > 0
+    # 測定が例外で落ちた形や未計測ではなく、実際に提案を数えている
+    assert excess.get("reason") not in ("measure_failed", "not_measured")
+    assert excess["proposals"] > 0 and excess["tried_versions"] == {"USDJPY": 1}
+    shown = excess_view.lines(_payload(world, result.approval_id))
+    assert shown[0].startswith("上乗せ") and excess_view.UNREADABLE_LINE not in shown

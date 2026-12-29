@@ -19,8 +19,8 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.plugin import base_identity, history_reasons, loader
 
-from . import (approval_warnings, base_view, change_limits, client, redactor,
-               reevaluation_view)
+from . import (approval_warnings, base_view, change_limits, client, excess_view,
+               redactor, reevaluation_view)
 
 _log = logging.getLogger(__name__)
 
@@ -30,7 +30,8 @@ CONFIRM_TIMEOUT_SEC = 600.0
 NARROW_COLUMNS = 220
 WIDE_CLIENTS = frozenset({"codex-mcp-client", "opencode"})
 WIDE_CHARS = 1200
-MAX_MATERIAL_SCREENS = 8
+# 成績と比較で 8 画面、上乗せの行と警告で 4 画面
+MAX_MATERIAL_SCREENS = 12
 # 材料の画面にも必須の選択肢を持たせる (欄の無い質問を画面に出さず accept するハーネスがある)
 STOP, NEXT = "やめる", "続ける"
 _MATERIAL_SCHEMA = {"type": "object", "required": ["next"], "properties": {
@@ -55,8 +56,10 @@ BAD_BASE = "土台を読めません"
 STALE_BASE = "土台が配備中の版と合わず、このままでは配備できません"
 STALE_EVIDENCE = "評価の証跡が古く、このままでは配備できません"
 BAD_METRICS = "成績を読めません"
+BAD_EXCESS = "上乗せを読めません"
 BAD_REEVALUATION = "再評価の比較を読めません"
 SHORTENED = "表示で縮めた項目があります"
+_REEVALUATION_HEAD = "再評価の依頼です。"
 TOO_LONG = f"材料が {MAX_MATERIAL_SCREENS} 画面を超えます"
 # 中身は全部見えていて、配備できないだけの理由。ほかの理由は、読めないか省いたもの
 _NOT_DEPLOYABLE = frozenset({STALE_BASE, STALE_EVIDENCE})
@@ -351,6 +354,7 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
     for line in Commands._metrics_lines(
             "in_sample", _without_spread(value) if reevaluation else value):
         material.add("成績 " + line)
+    _excess(material, detail)
     if reevaluation:
         # 比較は holdout の数値も出す
         holdout = detail.get("holdout")
@@ -361,11 +365,23 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
         if not (isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows)
                 and _covers_every_row(rows, (value, holdout))):
             material.block(BAD_REEVALUATION)
-        warned = {text for text, _ in material.items}
+        warned = {text.removeprefix(_REEVALUATION_HEAD) for text, _ in material.items}
         for line in reevaluation_view.lines(view, lambda v: client._when(v, tz)):
-            # 警告として出した文は繰り返さない (画面の数に上限がある)
-            if _safe("警告: " + line, redactor.redact_identifier) not in warned:
+            # 警告と冒頭で出した文は繰り返さない (画面が増えるほど選ぶ回数が増える)
+            if warned.isdisjoint((_safe(line, redactor.redact_identifier),
+                                  _safe("警告: " + line, redactor.redact_identifier))):
                 material.add(line)
+
+
+def _excess(material: _Material, detail: dict) -> None:
+    lines = detail.get("excess_lines", [])
+    if not (isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
+        material.block(BAD_EXCESS)
+        return
+    for line in lines:
+        if line == excess_view.UNREADABLE_LINE:
+            material.block(BAD_EXCESS)
+        material.add(line)
 
 
 def _claims(detail: dict) -> list[str]:
@@ -396,7 +412,7 @@ def _materials(approval_id: int, detail: dict) -> tuple[_Material, str, str]:
     material.items.append((f"承認依頼 #{approval_id} {kind or '種類不明'} {name} "
                            f"({label or '分類不明'})", False))
     if detail.get("candidate_origin") == reevaluation_view.ORIGIN:
-        material.items.append(("再評価の依頼です。" + reevaluation_view.reject_warning(name), False))
+        material.items.append((_REEVALUATION_HEAD + reevaluation_view.reject_warning(name), False))
     _warnings(material, detail)
     _change(material, detail.get("change"), tz)
     _results(material, detail, kind, tz)

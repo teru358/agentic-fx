@@ -22,7 +22,7 @@ from agentic_fx.store import (improve_directives, order_sources, signal_forward,
 from agentic_fx.store.db import connect_readonly
 from agentic_fx import weekly_review_labels
 
-from . import activity_events, performance_view, redactor
+from . import activity_events, excess_view, performance_view, redactor
 from .contracts import ErrorCode, OpsError
 from .tail import tail_lines
 
@@ -534,7 +534,15 @@ def _reevaluation(conn: sqlite3.Connection, name: str, deployed_hash: str) -> di
     return {"approval_id": row["id"], "status": row["status"], "created_at": row["created_at"],
             "decided_at": row["decided_at"], "version": _short_hash(content),
             "same_version_as_deployed": bool(deployed_hash) and content == deployed_hash,
-            "warnings": [floor] if isinstance(floor, str) and floor else []}
+            "warnings": ([floor] if isinstance(floor, str) and floor else [])
+            + _excess_warnings(payload)}
+
+
+def _excess_warnings(payload: dict) -> list[str]:
+    try:
+        return excess_view.warnings(payload)
+    except Exception:  # noqa: BLE001 - 一覧の残りは返す
+        return [excess_view.UNREADABLE_LINE]
 
 
 def _live_evaluation(conn: sqlite3.Connection, evaluation, name: str,
@@ -648,6 +656,9 @@ def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:
         elif result == "gate_failed":
             floor = items.get("floor") or {}
             stage = floor.get("failed_stage") or notice["reason_code"] or result
+            # 床の段が無い unprofitable は、holdout の床の不合格と見分けを付けない
+            if stage == "unprofitable":
+                stage = "holdout"
             passed = False
         else:
             stage, passed = result, None

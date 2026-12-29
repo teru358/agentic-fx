@@ -610,11 +610,12 @@ def _evaluate_adoption_gate(
 
     [profitability-floor] codex 2 周目レビュー CR8 是正 (2026-09-13、
     stale docstring 訂正): **`record_fn=None` (即時 commit) の経路は
-    現在どちらの corridor からも到達しない。** `plugin/approval.py::
-    run_kind_gate` は改善ループ (`ImproveLoop.commit` 手順4) からも
-    人間 corridor (`switch.py::submit_candidate`/`bless_candidate` →
-    `_run_full_gate`) からも、**常に**明示的な sink (`record_fn=_sink`、
-    T1 Step 1-6) を渡すようになった — 旧稿は「`bless --from _human` は
+    現在どちらの corridor からも到達しない。** 改善ループ
+    (`ImproveLoop.commit` 手順4 → `_run_strategy_gate`。`run_kind_gate` は
+    通らずこの関数を直接呼ぶ) も、人間 corridor (`switch.py::
+    submit_candidate`/`bless_candidate` → `_run_full_gate` →
+    `plugin/approval.py::run_kind_gate`) も、**常に**明示的な sink
+    (`record_fn=_sink`、T1 Step 1-6) を渡すようになった — 旧稿は「`bless --from _human` は
     Tx-2 の外から呼ぶので `None` 経路を使う」と書いていたが、これは
     T1 Step 1-6 (2026-09-13) 以前の実装を指しており、現在は
     `switch._run_full_gate` が捕捉した行を `outcome.gate_rows` 経由で

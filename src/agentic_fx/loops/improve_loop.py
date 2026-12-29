@@ -80,6 +80,7 @@ from agentic_fx.improve_notice_codes import (
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.runners.base import is_tool_budget_abort
 from agentic_fx.loops.summary import IMPROVE_OUTPUT_SCHEMA  # precheck 2026-08-22 wave2: T10-B12
+from agentic_fx.plugin import excess_payload
 from agentic_fx.plugin.gate_pytest import (
     CandidateReadError, CandidateSnapshotError, check_candidate_snapshot,
     environment_read_error, hashes_of,
@@ -2650,6 +2651,13 @@ class ImproveLoop:
             "in_sample": gate_metrics.get("in_sample"),
             "holdout": gate_metrics.get("holdout"),
             "baseline": gate_metrics.get("baseline"),
+            **excess_payload.fields(
+                conn, kind=kind, meta=gate_metrics.get("meta"),
+                content_hash=content_hash, excess=gate_metrics.get("excess"),
+                directions=gate_metrics.get("directions"),
+                # この回の試行は台帳にあるだけで、まだ書いていない
+                rows=[*(e["result_summary"] for e in backtest_entries),
+                      *gate_metrics.get("gate_rows", ())]),
             "analysis_run_ids": [],  # Tx-2 で実 id を解決してから埋める
                                      # (10.10 節 `_finalize_success` — 直前
                                      # 修正の申し送り③)
@@ -4415,6 +4423,9 @@ class ImproveLoop:
                     elif holdout_by_pair:
                         gate_metrics["holdout"] = holdout_by_pair
                     gate_metrics["meta"] = candidate_meta
+                    gate_metrics["excess"] = strategy_verdict.excess
+                    gate_metrics["directions"] = strategy_verdict.directions
+                    gate_metrics["gate_rows"] = candidate_rows
 
                 candidate_path = (f"plugins/_staging/{ctx.mission_id}/"
                                   f"{artifact['name']}")

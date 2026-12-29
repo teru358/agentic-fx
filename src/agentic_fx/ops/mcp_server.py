@@ -325,7 +325,7 @@ _TRUSTED_APPROVAL_KEYS = frozenset({
     "gate_warnings", "gate_lines", "gate_unreadable", "similar_to", "scale_columns",
     "quality_matches", "quality_matches_omitted", "candidate_origin", "reevaluation",
     "deploy_phase", "evaluated_until", "in_sample", "holdout", "baseline", "rejudge_findings",
-    "baseline_hash_warning", "base_check", "display_timezone",
+    "baseline_hash_warning", "base_check", "display_timezone", "excess", "excess_lines",
 })
 _DROPPED_APPROVAL_KEYS = frozenset({"payload_sha256", "asserted_actor"})
 

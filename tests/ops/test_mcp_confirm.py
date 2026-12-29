@@ -225,7 +225,7 @@ def test_a_reevaluation_can_be_approved_and_says_rejection_stops_it(fx, ops_env)
     question = _question(_detail(ops_env, fx.approval_id))
     assert _offers(question), _text(question)
     text = _text(question)
-    assert "却下すると strategy" in text and "の配備を停止します" in text
+    assert text.count("却下すると strategy") == 1 and "の配備を停止します" in text
     assert "前回" in text and "今回" in text
 
 
