@@ -1,6 +1,6 @@
 # 日次の精算の時刻を、銘柄ごとの設定にする設計
 
-日付: 2026-12-29 / 状態: 設計案 C3 (opus のレビュー 0/6/7 を反映。実装の了承は未) / チケット: `day-close-earlier-and-entry-cutoff`
+日付: 2026-12-29 / 状態: 設計案 C3 (opus のレビュー 0/6/7 を反映。利用者が 2026-12-29 に実装を了承) / チケット: `day-close-earlier-and-entry-cutoff`
 関連: 正本 §15.3、`2026-12-29-strategy-gate-excess-design.md`
 
 ## 1. 何が変わるか (時刻は NY 現地)
