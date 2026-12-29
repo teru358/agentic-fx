@@ -383,6 +383,8 @@ def test_duplicate_metrics_check_skips_non_strategy_kind(improve_env):
 from tests.fixtures import indicator_wiring as fx
 from tests.fixtures.wiring_envs import SETTINGS_FIXTURE, loop_env as _loop_env
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 
 def loop_staging(loop):
     """候補置き場 (このテストでは mission を回さないので直接作る)。"""

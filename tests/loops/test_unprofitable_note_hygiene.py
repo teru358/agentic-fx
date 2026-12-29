@@ -98,7 +98,7 @@ def _install_floor_strategy_gate(monkeypatch, loop, *, holdout_metrics):
             kw["record_fn"](_gate_row(scope="holdout_gate", pf=0.5))
         return SimpleNamespace(
             evaluable=True, floor_reason="unprofitable",
-            observation_reason="",
+            observation_reason="", direction_reason="", excess_reason="",
             candidate_metrics={"USDJPY": _floor_metrics(0.5)},
             holdout_metrics=holdout_metrics,
             baseline_row=None,

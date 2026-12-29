@@ -50,6 +50,8 @@ from tests.loops.test_improve_quality_gate import (
     _run_strategy,
 )
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 
 def _summary(conn, mission_id):
     """(state, items) を返す。行が 1 行だけであることも確かめる。"""

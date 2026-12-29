@@ -36,6 +36,8 @@ from tests.loops.test_improve_loop_duplicate_metrics import (
     _CONVERGED_METRICS, _HOLDOUT_METRICS, _STRATEGY_PY_VARIANT_A,
     _STRATEGY_PY_VARIANT_B, _run_strategy_mission)
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 _EXAMPLE = load_settings(
     Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
 

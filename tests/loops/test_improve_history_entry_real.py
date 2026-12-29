@@ -11,6 +11,8 @@ from tests.loops.test_improve_candidate_ledger import (
     _plugin_artifact, _run, _strategy, improve_env)
 from tests.loops.test_improve_e2e import NOW
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 SOURCE = "dukascopy"
 
 

@@ -138,6 +138,11 @@ _MISSION_DIAGNOSTIC = re.compile(
 
 
 _GATE_FAILED_REASON_PREFIX = "observation:gate_failed:"
+# 向きの不合格は in-sample だけで決まるので、理由と向きを agent に返す。
+DIRECTION_LAST_RESULT_CODES = frozenset({
+    "directions_required", "limit_not_scorable",
+    "direction_undeclared:long", "direction_undeclared:short",
+    "direction_missing:long", "direction_missing:short"})
 
 
 def project_last_result(value: str | None, *,
@@ -162,7 +167,8 @@ def project_last_result(value: str | None, *,
         return "observation:family_redirect"
     if value.startswith(_GATE_FAILED_REASON_PREFIX):
         code = value[len(_GATE_FAILED_REASON_PREFIX):]
-        if code in INDICATOR_LAST_RESULT_CODES:
+        if (code in INDICATOR_LAST_RESULT_CODES
+                or code in DIRECTION_LAST_RESULT_CODES):
             return value
         return "observation:gate_failed"
     projected = _project_approval_pending(value, deployed_names)

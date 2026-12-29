@@ -250,6 +250,9 @@ def _validate_config(raw: dict, name: str) -> dict | None:
 
     directions = None
     if "directions" in raw:
+        if kind != "strategy":
+            _reject(name, "directions_not_allowed_for_kind")
+            return None
         value = raw["directions"]
         if (not isinstance(value, list) or not value or len(value) > 2
                 or any(not isinstance(v, str) or v not in ("long", "short")

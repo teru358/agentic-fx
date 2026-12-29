@@ -133,6 +133,13 @@ def test_cpu_samples_reach_the_verdict(wired):
         floor_mode="warn")
     scopes = [s for s, _pair, _cpu in verdict.cpu_samples]
     assert scopes == ["in_sample", "holdout"]        # pair は 1 本 (USDJPY)
+    # 控えた提案が本物の上乗せの計算まで届くこと (接続が壊れると例外が
+    # `measure_failed` に畳まれる)
+    assert "error" not in verdict.excess, verdict.excess
+    # 向きの件数は in-sample だけ、上乗せは holdout の提案も含む
+    assert verdict.excess["proposals"] > sum(
+        verdict.directions["proposals"].values()) > 0
+    assert verdict.excess["scored"] > 0
     assert all(pair == fx.PAIR for _s, pair, _c in verdict.cpu_samples)
     # C1: 正常終了 / plugin error 後はいずれも float。ここは正常終了経路
     # なので **float であること**まで踏む (`None` 許容にしない — 設計書

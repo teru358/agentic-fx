@@ -42,6 +42,8 @@ from tests.loops.test_improve_e2e import (
     improve_env,
 )
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 
 def _loop(app, root) -> ImproveLoop:
     return ImproveLoop(

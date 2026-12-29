@@ -18,6 +18,7 @@ from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
 from agentic_fx.backtest.metrics import (
     EVALUABLE_MIN_TRADES, SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
 )
+from agentic_fx.backtest.runner import parse_timeframe
 from agentic_fx.core.history_epoch import history_epoch
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
@@ -101,6 +102,117 @@ class StrategyGateVerdict:  # 新規命名 (元 _StrategyGateVerdict — 独立
     # 履歴 lease を共有で持った状態で読んだ世代。lease を取らない経路 (履歴源が未設定など)
     # では None。承認の依頼はこの値を書く。
     history_epoch: str | None = None
+    # 向きの検査の材料と所見 (`check_directions` の戻り値)。
+    directions: dict | None = None
+    # 不合格にするときだけ固定語を入れる (空は合格。警告の経路では常に空)。
+    direction_reason: str = ""
+    direction_side: str = ""
+    # 上乗せの計算結果 (人向け)。
+    excess: dict | None = None
+    excess_reason: str = ""
+
+
+# 宣言した向きに要る in-sample の提案の件数。
+MIN_DIRECTION_PROPOSALS = 10
+
+EXCESS_NOT_POSITIVE = "excess_not_positive"
+EXCESS_MEASURE_FAILED = "measure_failed"
+
+
+class ProposalRecorder:
+    """候補の intent source を包み、再生で出た open の提案を控える。それ以外の
+    属性は中の source へ委譲する。"""
+
+    def __init__(self, inner, *, pair: str, sink: list):
+        self._inner = inner
+        self._pair = pair
+        self._sink = sink
+
+    def __call__(self, closed_bar):
+        intent = self._inner(closed_bar)
+        if isinstance(intent, dict) and intent.get("action") == "open":
+            # 項目名は `excess.Proposal` と同じ
+            self._sink.append({
+                "pair": self._pair,
+                "decided_at": closed_bar.ts + parse_timeframe(closed_bar.interval),
+                "direction": intent["direction"],
+                "entry_type": intent["entry_type"],
+                "stop_loss": intent["stop_loss"],
+                "take_profit": intent.get("take_profit"),
+                "signal_close": closed_bar.close})
+        return intent
+
+    def __getattr__(self, attr):
+        if attr.startswith("_"):
+            raise AttributeError(attr)
+        return getattr(self._inner, attr)
+
+
+def declared_directions(meta) -> "tuple[str, ...] | None":
+    value = getattr(meta, "directions", None)
+    return value if isinstance(value, tuple) else None
+
+
+def check_directions(proposals: list, declared: "tuple[str, ...] | None", *,
+                     require_declared: bool = True,
+                     count_missing: bool = True) -> dict:
+    """向きの宣言と、控えた提案を突き合わせる。`findings` が空なら問題なし。
+    `count_missing=False` は、件数が一部の pair の分しか無いときに使う。"""
+    counts = {side: sum(1 for p in proposals if p["direction"] == side)
+              for side in ("long", "short")}
+    limits = sum(1 for p in proposals if p["entry_type"] == "limit")
+    findings: list[dict] = []
+
+    def add(reason: str, side: "str | None" = None) -> None:
+        findings.append({"reason": reason, "direction": side})
+
+    if declared is None:
+        if require_declared:
+            add("directions_required")
+    else:
+        for side, n in counts.items():
+            if n and side not in declared:
+                add("direction_undeclared", side)
+        if count_missing:
+            for side in declared:
+                if counts[side] < MIN_DIRECTION_PROPOSALS:
+                    add("direction_missing", side)
+    if limits:
+        add("limit_not_scorable")
+    return {"declared": None if declared is None else list(declared),
+            "proposals": counts, "limit_proposals": limits, "findings": findings,
+            "min_proposals": MIN_DIRECTION_PROPOSALS}
+
+
+def _measure_excess(proposals: list, *, history_conn, settings, dataset, pairs,
+                    eval_timeframe: str, eval_now: datetime,
+                    content_hash: str) -> dict:
+    """in-sample と holdout を合わせた期間の上乗せ。計算の例外は結果の理由にする
+    (外へ出すと、holdout まで進んだ候補だけが別の終端になる)。"""
+    try:
+        from agentic_fx.backtest import excess
+
+        start = min(
+            holdout._oldest_bar_start(
+                history_conn, pair, dataset.source, dataset.base_interval)
+            for pair in pairs)
+        return excess.measure_excess(
+            [excess.Proposal(**p) for p in proposals],
+            history_conn=history_conn, settings=settings, dataset=dataset,
+            pairs=list(pairs), eval_timeframe=eval_timeframe, start=start,
+            end=holdout._normalize_now(eval_now, dataset.base_interval),
+            content_hash=content_hash)
+    except Exception as exc:
+        _log.warning("excess measurement failed", exc_info=True)
+        return {"rules": 1, "value": None, "reason": EXCESS_MEASURE_FAILED,
+                "error": type(exc).__name__}
+
+
+def _excess_reason(result: dict) -> str:
+    value = result.get("value")
+    if not _finite_number(value):
+        return str(result.get("reason") or EXCESS_MEASURE_FAILED)
+    return EXCESS_NOT_POSITIVE if value <= 0 else ""
 
 
 # 履歴検査の不合格を表す判別子 (agent には固定の `not_submitted` だけを返す)。
@@ -453,6 +565,8 @@ def _evaluate_adoption_gate(
     baseline_replay_wall_clock_max_sec: float = 300.0,
     clock: Callable[[], float] = time.monotonic,
     history_health_fn=None, no_bars_path: "Path | None" = None,
+    excess_mode: Literal["enforce", "warn"] = "warn",
+    require_directions: bool = True,
 ) -> "StrategyGateVerdict | None":
     """candidate/baseline/no_strategy の identity と評価可能性。
     indicator/signal はこのゲートを課さない (None を返す)。
@@ -521,7 +635,13 @@ def _evaluate_adoption_gate(
     版の再生だけに掛かる (候補の床は打ち切らない)。配備中の版の行は
     `record_fn` へ流さず verdict の `baseline_rows` に載せて返す (再生が
     最後まで成功したときだけ。失敗・超過では空)。契約違反は
-    `evaluable=False`、`floor_reason=same_name_contract_changed` で返す。"""
+    `evaluable=False`、`floor_reason=same_name_contract_changed` で返す。
+
+    向きと上乗せの検査は `excess_mode="enforce"` のときだけ不合格にする
+    (`direction_reason` / `excess_reason`)。`floor_mode` と分けるのは、人の
+    submit が床は enforce、この 2 つは警告だから。`require_directions=False`
+    は宣言が無くても不合格にしない。向きの検査は holdout の前に決める
+    (後に置くと、返る理由の違いから holdout の合否が分かる)。"""
     if kind != "strategy":
         return None
     if compare_mode not in ("off", "shadow", "enforce"):
@@ -643,16 +763,18 @@ def _evaluate_adoption_gate(
         fn=history_health_fn, no_bars_path=no_bars_path)
 
     cpu_samples: list[tuple[str, str, float | None]] = []
+    proposals: list[dict] = []
     per_pair = {}
     for pair in pairs:
         intent_source = strategy_adapter.build_intent_source(
             meta, conn=conn, pair=pair, dataset=dataset,
             settings=settings, resolved=resolved)
+        recorder = ProposalRecorder(intent_source, pair=pair, sink=proposals)
         error: BaseException | None = None
         try:
             per_pair[pair] = run_in_sample(
                 settings, history_conn=history_conn, symbol=pair,
-                dataset=dataset, intent_source=intent_source,
+                dataset=dataset, intent_source=recorder,
                 eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
                 content_hash=content_hash, kind="strategy", now=eval_now,
                 record_fn=_in_sample_record_fn)
@@ -665,6 +787,16 @@ def _evaluate_adoption_gate(
             # property。例外終了時も必ず 1 件積む (cpu_sec=None)。
             cpu_samples.append(("in_sample", pair, intent_source.cpu_sec))
             _notify("in_sample", pair, intent_source, error)
+    directions = check_directions(
+        proposals, declared_directions(meta),
+        require_declared=require_directions)
+    if excess_mode == "enforce" and directions["findings"]:
+        first = directions["findings"][0]
+        return StrategyGateVerdict(
+            evaluable=True, candidate_metrics=per_pair,
+            directions=directions, direction_reason=first["reason"],
+            direction_side=first["direction"] or "",
+            cpu_samples=tuple(cpu_samples), eval_now=eval_now)
     total_trades = sum(m["trades"] for m in per_pair.values())
     evaluable = total_trades >= EVALUABLE_MIN_TRADES
     if not evaluable:
@@ -702,13 +834,14 @@ def _evaluate_adoption_gate(
         intent_source = strategy_adapter.build_intent_source(
             meta, conn=conn, pair=pair, dataset=dataset,
             settings=settings, resolved=resolved)
+        recorder = ProposalRecorder(intent_source, pair=pair, sink=proposals)
         error = None
         try:
             # 現行は戻り値を捨てていた (§0「前提を疑う」) — フロア判定の
             # holdout 段はこの戻り値が要る。
             holdout_per_pair[pair] = run_holdout(
                 settings, history_conn=history_conn, symbol=pair,
-                dataset=dataset, intent_source=intent_source,
+                dataset=dataset, intent_source=recorder,
                 eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
                 content_hash=content_hash, kind="strategy", now=eval_now,
                 record_fn=record_fn)
@@ -727,6 +860,16 @@ def _evaluate_adoption_gate(
     floor_detail = " | ".join(
         d for d in (in_sample_floor_detail, holdout_floor_detail) if d)
 
+    def _judge_excess() -> "tuple[dict | None, str]":
+        # 床で落ちる候補は測らない。警告の経路は、人が見るので常に測る。
+        if excess_mode == "enforce" and floor_reason:
+            return None, ""
+        result = _measure_excess(
+            proposals, history_conn=history_conn, settings=settings,
+            dataset=dataset, pairs=list(pairs), eval_timeframe=eval_timeframe,
+            eval_now=eval_now, content_hash=content_hash)
+        return result, (_excess_reason(result) if excess_mode == "enforce" else "")
+
     if has_approved_baseline:
         baseline_row = {"ref_plugin_ref": plugin_ref, "variant": "baseline"}
         comparison = None
@@ -744,6 +887,7 @@ def _evaluate_adoption_gate(
                 run_in_sample=run_in_sample, run_holdout=run_holdout,
                 notify=_notify, cpu_samples=cpu_samples,
                 max_sec=baseline_replay_wall_clock_max_sec, clock=clock)
+        excess_result, excess_reason = _judge_excess()
         return StrategyGateVerdict(
             evaluable=True, baseline_variant="baseline",
             baseline_row=baseline_row, candidate_metrics=per_pair,
@@ -754,7 +898,8 @@ def _evaluate_adoption_gate(
                 comparison and comparison["verdict"] == "not_improved"),
             baseline_failure_code=failure_code,
             baseline_rows=tuple(replay_rows), history_guard=history_guard,
-            eval_now=eval_now)
+            eval_now=eval_now, directions=directions, excess=excess_result,
+            excess_reason=excess_reason)
 
     for row in in_sample_rows:
         no_strategy_row = dict(row)
@@ -774,12 +919,14 @@ def _evaluate_adoption_gate(
     baseline_row = {"plugin_ref": f"no_strategy:{name}",
                     "content_hash": content_hash, "kind": "strategy",
                     "variant": "no_strategy"}
+    excess_result, excess_reason = _judge_excess()
     return StrategyGateVerdict(
         evaluable=True, baseline_variant="no_strategy",
         baseline_row=baseline_row, candidate_metrics=per_pair,
         floor_reason=floor_reason, floor_detail=floor_detail,
         holdout_metrics=holdout_per_pair, cpu_samples=tuple(cpu_samples),
-        history_guard=history_guard, eval_now=eval_now)
+        history_guard=history_guard, eval_now=eval_now, directions=directions,
+        excess=excess_result, excess_reason=excess_reason)
 
 
 def _check_history(history_conn, *, dataset, pairs, now: datetime, settings, fn,

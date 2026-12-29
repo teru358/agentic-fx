@@ -12,6 +12,8 @@ from tests.loops.test_improve_candidate_ledger import (
     _PASSING_INDICATOR_TEST, _expect_rows, _indicator, _plugin_artifact,
     _run, improve_env)
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 
 def test_candidate_without_computable_identity_is_submitted_with_a_warning(
         improve_env):

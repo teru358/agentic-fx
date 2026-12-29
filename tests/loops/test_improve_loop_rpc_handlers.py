@@ -29,6 +29,8 @@ from agentic_fx.store import ohlcv
 from agentic_fx.store.db import connect_readonly
 from agentic_fx.tools.improve_rpc_tools import build_improve_rpc_tooldefs
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 _NOW = datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc)
 # round2 #9 是正 (2026-08-29、設計書 §6.1 裁定注記): analyze_for_agent は
 # 内部で in_sample_until (≈2026-05-22) から遡る既定90日窓 (since≈
@@ -92,7 +94,7 @@ def _patch_strategy_lookup(monkeypatch):
             # を呼ぶようになり、`meta.indicators` を読む。この fake meta は
             # 依存なし strategy を表す (config.yaml に `indicators:` が無い)
             # ので空 tuple。
-            indicators=())
+            indicators=(), directions=("long",))
 
     monkeypatch.setattr("agentic_fx.plugin.loader._discover_one", discover)
     monkeypatch.setattr(

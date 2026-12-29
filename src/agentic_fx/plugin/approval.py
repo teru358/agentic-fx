@@ -287,6 +287,9 @@ class GateOutcome:
     eval_now: "datetime | None" = None
     # 評価が履歴を読む間に固定した世代。履歴を読まない経路は None。
     history_epoch: str | None = None
+    # 向きの検査と上乗せの結果 (人の経路では警告。strategy 以外は None)。
+    directions: "dict | None" = None
+    excess: "dict | None" = None
 
 
 # precheck 2026-08-22 wave2: T11-B-11d
@@ -402,12 +405,14 @@ def run_kind_gate(conn: sqlite3.Connection, meta: PluginMeta, *,
                 floor_detail=verdict.floor_detail, gate_rows=rows,
                 resolved=resolved, cpu_samples=cpu_samples,
                 history_guard=verdict.history_guard, eval_now=verdict.eval_now,
-                history_epoch=verdict.history_epoch)
+                history_epoch=verdict.history_epoch,
+                directions=verdict.directions, excess=verdict.excess)
         return GateOutcome(
             metrics=verdict.candidate_metrics or {}, evaluable=verdict.evaluable,
             verdict_kind="ok", gate_rows=rows, resolved=resolved,
             cpu_samples=cpu_samples, history_guard=verdict.history_guard,
-            eval_now=verdict.eval_now, history_epoch=verdict.history_epoch)
+            eval_now=verdict.eval_now, history_epoch=verdict.history_epoch,
+            directions=verdict.directions, excess=verdict.excess)
     metrics, evaluable = _validate_kind(
         conn, meta, settings=settings, now=now, sandbox_run=sandbox_run,
         run_in_sample_fn=run_in_sample_fn,

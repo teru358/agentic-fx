@@ -28,6 +28,8 @@ from tests.loops.test_improve_e2e import (
     improve_env,  # noqa: F401
 )
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 SECRET = "https://leak.example/path?apikey=SECRET9"
 NUMBER = "7.7777"
 

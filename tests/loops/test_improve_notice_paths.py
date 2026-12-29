@@ -57,6 +57,8 @@ from tests.loops.test_improve_quality_gate import (
     _run_strategy,
 )
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 TOKEN = "https://leak.example/path?apikey=SECRET9"
 _FIXED_WORD = re.compile(r"^[a-z_]+$")
 

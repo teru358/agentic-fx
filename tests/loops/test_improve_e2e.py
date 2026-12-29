@@ -47,6 +47,8 @@ from tests.fixtures.wiring_envs import completed_result as _completed_result
 from tests.store.test_rag import FakeEmbedding
 from tests.test_service_app import _no_real_network
 
+pytestmark = pytest.mark.usefixtures("replayed_proposals")
+
 NOW = datetime(2026, 8, 22, 3, 0, tzinfo=timezone.utc)  # Sat 03:00 UTC
 
 
@@ -112,6 +114,7 @@ kind: strategy
 pairs: [USDJPY]
 timeframe: 1h
 exit_mode: levels
+directions: [long]
 params: {}
 """
 _PASSING_STRATEGY_TEST = """
@@ -1502,6 +1505,7 @@ kind: strategy
 pairs: [USDJPY, EURUSD]
 timeframe: 1h
 exit_mode: levels
+directions: [long]
 params: {}
 """
 
@@ -2030,6 +2034,8 @@ def test_pinned_candidate_reaches_the_approval_payload_with_indicator_deps(
     ctx = _prepare_ctx(loop, now=fx.NOW)
     cand = fx.write_rsi_pullback(ctx.staging_dir, pins={"rsi": hashes["rsi"]})
     (cand / "test_plugin.py").write_text(_MIN3_TEST_PY)
+    with (cand / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write("directions: [long, short]\n")
     loop.commit(mission=_mission(ctx), ctx=ctx,
                 result=_completed_result(
                     _plugin_artifact("rsi_pullback", kind="strategy")),

@@ -20,6 +20,29 @@ from tests.fixtures.improve_loop_min import NOW, SETTINGS, FakeRag as _FakeRag, 
 
 
 @pytest.fixture
+def replayed_proposals(monkeypatch):
+    """再生を偽装する test は intent source が呼ばれないので、再生で long の提案が
+    足りるだけ出て、上乗せが正だったことにする。向きの検査は実物のまま (候補の
+    config に `directions` の宣言が要る)。"""
+    from agentic_fx.plugin import strategy_gate
+
+    class _Replayed(strategy_gate.ProposalRecorder):
+        def __init__(self, inner, *, pair, sink):
+            super().__init__(inner, pair=pair, sink=sink)
+            sink.extend(
+                {"pair": pair, "decided_at": NOW, "direction": "long",
+                 "entry_type": "market", "stop_loss": 1.0, "take_profit": 2.0,
+                 "signal_close": 1.5}
+                for _ in range(strategy_gate.MIN_DIRECTION_PROPOSALS))
+
+    monkeypatch.setattr(strategy_gate, "ProposalRecorder", _Replayed)
+    monkeypatch.setattr("agentic_fx.loops.improve_loop.ProposalRecorder", _Replayed)
+    monkeypatch.setattr(
+        strategy_gate, "_measure_excess",
+        lambda *a, **kw: {"rules": 1, "value": 0.1, "reason": None})
+
+
+@pytest.fixture
 def conn(tmp_path):
     c = connect(tmp_path / "t.db")
     init_db(c)
