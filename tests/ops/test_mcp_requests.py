@@ -564,7 +564,7 @@ def test_a_policy_whose_letters_all_survive_can_be_approved(text):
 
 
 @pytest.mark.parametrize("text", [
-    "リスクは 1½ % まで", "½ % まで", "損失は 10² pips まで", "ATR² を使う", "手順①10 pips", "①② を守る",
+    "リスクは 1½ % まで", "½ % まで", "損失は 10² pips まで", "ATR² を使う", "手順①10 pips", "①② を守る", "1\ufe0f① 件", "①\ufe0f② 件",
     "⒈5 % まで"])
 def test_a_policy_whose_numbers_would_be_misread_cannot_be_approved(text):
     question = _question(_policy(text=text))

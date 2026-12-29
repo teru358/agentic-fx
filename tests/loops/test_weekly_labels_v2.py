@@ -15,7 +15,7 @@ TEXTS = {
     ("near_zero", False): ("observing", "観測中・要確認 (平均が 0 に近い)"),
     ("near_zero", True): ("observing", "観測中・要確認 (平均が 0 に近い)"),
     ("above_floor", False): ("passed", "合格 (機械採点上は床超え)"),
-    ("above_floor", True): ("observing", "観測中・要確認"),
+    ("above_floor", True): ("observing", "観測中・要確認 (平均は床超え)"),
     ("stop_candidate", False): ("stop_candidate", "停止候補"),
     ("stop_candidate", True): ("stop_candidate", "停止候補"),
 }

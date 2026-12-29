@@ -104,10 +104,9 @@ def misreads(value: str) -> bool:
     """表示すると文字が消えるか、数が別の数に読めるか (1½ は 11/2、10² は 102 になる)。
 
     句点や全角の英数のように、字の形だけが変わるものは含めない。"""
-    text = unicodedata.normalize("NFC", value)
+    # 見た目の印は表示で消え、両側の字が隣り合う
+    text = "".join(ch for ch in unicodedata.normalize("NFC", value) if ch not in _EMOJI_STYLE)
     for at, ch in enumerate(text):
-        if ch in _EMOJI_STYLE:
-            continue
         if ch in _FILLERS or unicodedata.category(ch) in _INVISIBLE:
             return True
         form = unicodedata.decomposition(ch).partition(" ")[0]

@@ -144,7 +144,7 @@ def render_report(conn: sqlite3.Connection, label: str) -> str | None:
              f"- 確定状態: {_STATUS[week['status']]}",
              f"- 評価状態: {_EVALUATION[week['evaluation']]}", "", _NOTE]
     if labels.rule_note(week):
-        lines.append(labels.rule_note(week))
+        lines += ["", labels.rule_note(week)]
     end = datetime.fromisoformat(week["window_end"])
     uncertain = order_uncertainties.results_between(conn, end - timedelta(days=7), end)
     if uncertain:

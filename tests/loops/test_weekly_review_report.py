@@ -283,7 +283,7 @@ def test_five_old_weeks_render_from_saved_rows_without_inventing_sample_since(co
             store.commit_week(conn, week(label), [strategy()], [])
     for label in names:
         body = rep.render_report(conn, label)
-        assert "前の規則の判定" in body
+        assert "\n\n前の規則の判定\n" in body
         assert "判定の起点: 記録なし" in body
         assert "合格 (機械採点上は床超え)" in body
 

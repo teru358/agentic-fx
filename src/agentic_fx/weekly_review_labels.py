@@ -26,7 +26,7 @@ def presentation(row: dict) -> tuple[str, bool, str]:
     if sign == "near_zero":
         return "observing", review, "観測中・要確認 (平均が 0 に近い)"
     if sign == "above_floor":
-        return ("observing", review, "観測中・要確認") if reasons else (
+        return ("observing", review, "観測中・要確認 (平均は床超え)") if reasons else (
             "passed", review, "合格 (機械採点上は床超え)")
     return "stop_candidate", review, "停止候補"
 

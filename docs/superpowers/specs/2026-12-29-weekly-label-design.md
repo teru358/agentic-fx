@@ -64,7 +64,7 @@
 | `indeterminate` | 観測中 (判定できない) |
 | `insufficient` | 観測中 (期間か件数が足りない) |
 | `near_zero` | 観測中・要確認 (平均が 0 に近い) |
-| `above_floor`、理由あり | 観測中・要確認 |
+| `above_floor`、理由あり | 観測中・要確認 (平均は床超え) |
 | `above_floor`、理由なし | 合格 (機械採点上は床超え) |
 | `stop_candidate` | 停止候補 |
 
