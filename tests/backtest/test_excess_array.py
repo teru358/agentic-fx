@@ -75,7 +75,7 @@ def test_bootstrap_discards_draws_with_missing_group_baseline(monkeypatch, bad_d
             for i in range(14*24)]
     monkeypatch.setattr(excess, 'BarFeed', lambda *a, **k: SimpleNamespace(_ordered=bars))
     monkeypatch.setattr(excess, '_score_one', lambda p, *a: excess._Result(2., 'scored'))
-    monkeypatch.setattr(excess._ArrayFeed, 'score', lambda self, ps: [
+    monkeypatch.setattr(excess._ArrayFeed, 'score', lambda self, ps, **kw: [
         excess._Result(1., 'scored') if p.decided_at < start+timedelta(days=7)
         else excess._Result(None, 'crossed') for p in ps])
     class Draws:
@@ -105,7 +105,7 @@ def test_pair_weights_and_weekly_baselines_are_recomputed(monkeypatch):
         return SimpleNamespace(_ordered=bars)
     monkeypatch.setattr(excess, 'BarFeed', feed)
     monkeypatch.setattr(excess, '_score_one', lambda p, *args: excess._Result(5 if p.pair == 'USDJPY' else 9, 'scored'))
-    monkeypatch.setattr(excess._ArrayFeed, 'score', lambda self, ps: [
+    monkeypatch.setattr(excess._ArrayFeed, 'score', lambda self, ps, **kw: [
         excess._Result((1 if p.pair == 'USDJPY' else 3) + (2 if p.decided_at >= start+timedelta(days=7) else 0), 'scored') for p in ps])
     class Draws:
         def __init__(self, seed): self.i = 0
@@ -152,7 +152,7 @@ def test_five_width_groups_use_medians_and_member_counts(monkeypatch):
     monkeypatch.setattr(excess, 'BarFeed', lambda *args, **kwargs: SimpleNamespace(_ordered=bars))
     monkeypatch.setattr(excess, '_score_one', lambda *args: excess._Result(10, 'scored'))
     widths_seen = []
-    def baseline(self, proposals):
+    def baseline(self, proposals, **kw):
         widths_seen.append(proposals[0].signal_close - proposals[0].stop_loss)
         return [excess._Result(p.signal_close - p.stop_loss, 'scored') for p in proposals]
     monkeypatch.setattr(excess._ArrayFeed, 'score', baseline)
