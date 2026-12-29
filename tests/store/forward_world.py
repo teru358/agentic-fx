@@ -44,7 +44,7 @@ class Maker:
 
     def signal(self, *, at, plugin="strat", content_hash=HASH, status="claimed",
                reason=None, stop_loss=149.0, payload=None, created_text=None,
-               contract="executable_v1"):
+               contract="executable_v1", pair="USDJPY", timeframe="1h", bar_ts=None):
         self.n += 1
         body = payload if payload is not None else json.dumps(
             {"action": "open", "direction": "long", "entry_type": "market",
@@ -54,20 +54,23 @@ class Maker:
         return self.conn.execute(
             "INSERT INTO signals (plugin,content_hash,pair,timeframe,bar_ts,kind,payload_json,"
             "status,claimed_by_mission_id,claimed_at,created_at,contract_version,"
-            "abandon_reason,abandoned_at) VALUES (?,?,'USDJPY','1h',?,'strategy',?,?,?,?,?,"
+            "abandon_reason,abandoned_at) VALUES (?,?,?,?,?,'strategy',?,?,?,?,?,"
             "?,?,?)",
-            (plugin, content_hash, f"2027-01-01T00:{self.n:02d}:00+00:00", body, status,
+            (plugin, content_hash, pair, timeframe,
+             bar_ts or f"2027-01-01T00:{self.n:02d}:00+00:00", body, status,
              self.mission if status == "claimed" else None,
              at.isoformat() if status == "claimed" else None,
              created_text or at.isoformat(), contract, reason, abandoned_at)).lastrowid
 
     def decide(self, *, at, accept=True, plugin="strat", content_hash=HASH, result="tp",
                pnl=50.0, entry=150.0, stop_loss=149.0, gate="accepted", payload=None,
-               signal_at=None, signal_created_text=None, state=None):
+               signal_at=None, signal_created_text=None, state=None,
+               pair="USDJPY", timeframe="1h", bar_ts=None):
         self.mission = self.new_mission()
         sid = self.signal(at=signal_at or at, plugin=plugin, content_hash=content_hash,
                           stop_loss=stop_loss, payload=payload,
-                          created_text=signal_created_text)
+                          created_text=signal_created_text, pair=pair,
+                          timeframe=timeframe, bar_ts=bar_ts)
         self.conn.commit()
         if accept:
             done = sd.commit_accept(self.conn, mission_id=self.mission, signal_id=sid,

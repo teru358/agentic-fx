@@ -1123,6 +1123,11 @@ CREATE TABLE IF NOT EXISTS strategy_review_weekly (
   concentration_json TEXT NOT NULL DEFAULT '{}',
   short_term_json TEXT NOT NULL DEFAULT '{}',
   approval_json TEXT,
+  excess_value REAL,
+  excess_low REAL,
+  excess_high REAL,
+  excess_count INTEGER,
+  excess_reason TEXT,
   sign TEXT NOT NULL CHECK(sign IN
     ('indeterminate','insufficient','stop_candidate','near_zero','above_floor')),
   reasons_json TEXT NOT NULL DEFAULT '[]',
@@ -2842,6 +2847,10 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
                    "base_interval TEXT NOT NULL DEFAULT '1m'")
     _ensure_column(conn, "backtest_runs", "params_json",
                    "params_json TEXT NOT NULL DEFAULT '{}'")
+    for name, kind in (("excess_value", "REAL"), ("excess_low", "REAL"),
+                       ("excess_high", "REAL"), ("excess_count", "INTEGER"),
+                       ("excess_reason", "TEXT")):
+        _ensure_column(conn, "strategy_review_weekly", name, f"{name} {kind}")
     _ensure_column(conn, "analysis_runs", "mission_id", "mission_id INTEGER")
     conn.execute(_IMPROVEMENT_RUNS_MISSION_ID_UNIQUE_DDL)
     _migrate_improve_wave_slots_mission_id_fk(conn)  # 裁定 D1 (2026-08-24)

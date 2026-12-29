@@ -53,7 +53,7 @@ def strategy(name="strat", **kw):
                                            "previous": {"signals": 0, "decided": 0,
                                                         "rate": None}, "comparable": False}},
                 approval={"pairs": {"USDJPY": {"trades": 40, "pf": 1.3, "avg_r": 0.2}}},
-                sign="above_floor", reasons=[])
+                sign="above_floor", reasons=[], excess_value=0.2)
     base.update(kw)
     return store.StrategyRow(**base)
 
@@ -288,7 +288,7 @@ def test_five_old_weeks_render_from_saved_rows_without_inventing_sample_since(co
         assert "合格 (機械採点上は床超え)" in body
 
 
-def test_a_week_finalized_now_carries_the_second_rule_and_no_mark(conn):
+def test_a_week_finalized_now_carries_the_third_rule_and_no_mark(conn):
     store.commit_week(conn, week(), [strategy()], [])
-    assert store.get_week(conn, "2027-01-29")["rule_version"] == 2
+    assert store.get_week(conn, "2027-01-29")["rule_version"] == 3
     assert "前の規則の判定" not in rep.render_report(conn, "2027-01-29")

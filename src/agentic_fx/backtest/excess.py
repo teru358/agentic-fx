@@ -221,6 +221,7 @@ def _finite_result(value):
 def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dataset,
                    pairs: Sequence[str], eval_timeframe: str, start: datetime,
                    end: datetime, content_hash: str,
+                   baseline_start: datetime | None = None,
                    clock: Callable[[], float] = time.monotonic) -> dict:
     began = clock()
     limits = {'min_scored': MIN_SCORED, 'max_unscorable_share': MAX_UNSCORABLE,
@@ -282,8 +283,12 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
     if out['unscorable_share'] > MAX_UNSCORABLE:
         out['reason'] = 'too_many_unscorable'
         return _finite_result(out)
+    # 基準の母集団の下限。`start` は足を読む下限で、候補の signal のために窓より前へ広げられる
+    since = start if baseline_start is None else baseline_start
     weeks = []
-    week = _week(start)
+    week = _week(since)
+    if baseline_start is not None:
+        week = min([week] + [_week(p.decided_at + dataset.width) for p in proposals])
     last_week = max([_week(end - timedelta(microseconds=1))] +
                     [_week(p.decided_at + dataset.width) for p in proposals])
     while week <= last_week:
@@ -298,7 +303,7 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
     for pair, feed in feeds.items():
         bars = feed._ordered
         times = []
-        t = ceil_to_bucket(start, eval_timeframe) + tf
+        t = ceil_to_bucket(since, eval_timeframe) + tf
         while t + dataset.width < end:
             a = bisect_left(bars, t-tf, key=lambda b: b.ts)
             b = bisect_left(bars, t, key=lambda b: b.ts)

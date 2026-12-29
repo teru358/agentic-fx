@@ -61,7 +61,7 @@ def test_an_insufficient_sample_is_not_judged_by_its_average():
 
 def shown(judgement):
     return labels.presentation({"state": "ok", "sign": judgement.sign,
-                                "reasons": judgement.reasons})[:2]
+                                "reasons": judgement.reasons, "excess_value": 0.2})[:2]
 
 
 def test_a_missing_first_decision_is_insufficient():

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Callable
 
+from agentic_fx import weekly_excess
 from agentic_fx.core import review_weeks
 from agentic_fx.plugin import read_model, usage_review
 from agentic_fx.plugin.read_model import ReadInputs
@@ -51,6 +52,7 @@ MIN_SPAN = timedelta(days=28)
 ZERO_BAND = 0.05
 UNSCORED_MIN_TOTAL = 5
 UNSCORED_ONE_IN = 5              # 5 件に 1 件 (2 割) 以上
+HISTORY_WAIT = timedelta(hours=6)
 RECENT_DECISION_WINDOW = signal_forward.RECENT_DECISION_WEEKS * timedelta(weeks=1)
 GENERATION_LIMIT = signal_forward.WINDOW_WEEKS * timedelta(weeks=1)
 
@@ -113,6 +115,8 @@ class TargetsAsOf:
     stopped: list = field(default_factory=list)
     # (名前, 内容 hash) -> 承認時の成績 (pair ごとの件数・PF・平均 R)
     approval_metrics: dict = field(default_factory=dict)
+    # (名前, 内容 hash) -> その世代の承認が持つ、上乗せの計算の条件
+    conditions: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +157,23 @@ def _metrics(payload: dict | None) -> dict | None:
             pairs[pair] = {key: _number(entry.get(key)) for key in ("trades", "pf", "avg_r")
                            if _number(entry.get(key)) is not None}
     return {"pairs": pairs} if pairs else None
+
+
+def _generation_approval(inputs: ReadInputs, payloads: dict, name: str,
+                         event: _Event) -> dict | None:
+    """配備の世代を作った承認の payload。切替の記録が承認の番号を持てばそれ、無ければ世代の
+    開始までに承認されたものの中で最後のもの。後の記録や未承認の記録は使わない。
+    rollback の操作が持つ承認の番号は戻す前の版のものなので、使わない。"""
+    if event.approval_id is not None:
+        return payloads.get(event.approval_id)
+    earlier = []
+    for row in inputs.approvals:
+        body, decided = payloads.get(row.id), _time(row.decided_at)
+        if (body is not None and row.status == "approved" and decided is not None
+                and decided <= event.at and body.get("name") == name
+                and body.get("artifact_hash") == event.artifact):
+            earlier.append((decided, row.id, body))
+    return max(earlier, key=lambda item: item[:2])[2] if earlier else None
 
 
 def targets_as_of(inputs: ReadInputs, end: datetime) -> TargetsAsOf:
@@ -215,6 +236,7 @@ def targets_as_of(inputs: ReadInputs, end: datetime) -> TargetsAsOf:
         body = by_artifact.get((name, last.artifact or ""))
         if body is None and last.approval_id is not None:
             body = payloads.get(last.approval_id)
+        approved = _generation_approval(inputs, payloads, name, last)
         kind = (_str(body.get("kind")) if body else None) or kinds.get(name)
         content = last.content_hash or (_str(body.get("content_hash")) if body else None)
         if kind not in (None, read_model.KIND_STRATEGY):
@@ -223,7 +245,8 @@ def targets_as_of(inputs: ReadInputs, end: datetime) -> TargetsAsOf:
             out.targets.append(ForwardTarget(name, "", None, None, REASON_APPROVAL_UNREADABLE))
             continue
         out.targets.append(ForwardTarget(name, content, last.at, last.order, None))
-        metrics = _metrics(body)
+        out.conditions[(name, content)] = weekly_excess.condition_of(approved)
+        metrics = _metrics(approved)
         if metrics is not None:
             out.approval_metrics[(name, content)] = metrics
     known = {target.name for target in out.targets}
@@ -334,9 +357,16 @@ def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
             bump(DEGRADED_STRATEGY_UNDETERMINED)
         elif summary["state"] == signal_forward.STATE_FAILED:
             bump(DEGRADED_STRATEGY_FAILED)
-        strategies.append(_strategy_row(
-            summary, target, judgement,
-            restored.approval_metrics.get((target.name, target.content_hash))))
+        row = _strategy_row(summary, target, judgement,
+                            restored.approval_metrics.get((target.name, target.content_hash)))
+        if summary["state"] == signal_forward.STATE_OK:
+            row = dataclasses.replace(row, **weekly_excess.measure(
+                conn, summary["scored_signals"],
+                condition=restored.conditions.get((target.name, target.content_hash)),
+                settings=settings,
+                start=datetime.fromisoformat(summary["window"]["start"]), end=close_at,
+                content_hash=target.content_hash, on_error=_propagate_retryable))
+        strategies.append(row)
     state, reason, inventory = _inventory(inputs, settings, evaluated_at)
     if state != store.INVENTORY_NORMAL:
         bump(DEGRADED_INVENTORY)
@@ -348,26 +378,63 @@ def evaluate_week(conn: sqlite3.Connection, label: date, close_at: datetime, *,
     return Evaluation(record, strategies, inventory)
 
 
+class HistoryWait:
+    """評価用の履歴が窓の終わりに届かない週の、同期待ち。process の間だけ覚える。
+
+    起動後の追いつきでも同期を待てるように、不足を最初に見た時刻から数える。打切りの
+    期間の手前では待たない。"""
+
+    def __init__(self) -> None:
+        self._since: dict[str, datetime] = {}
+
+    def holds(self, label: str, *, now: datetime, close_at: datetime) -> bool:
+        """不足している週の確定を、まだ見送るか。"""
+        latest = close_at + review_weeks.ABORT_AFTER - HISTORY_WAIT
+        since = self._since.get(label)
+        if since is None:
+            if now >= latest:
+                return False
+            since = self._since[label] = now
+            _log.info("weekly review %s: waiting for the evaluation history", label)
+        return now < min(since + HISTORY_WAIT, latest)
+
+    def finalized(self, label: str, *, incomplete: bool) -> None:
+        if self._since.pop(label, None) is not None:
+            _log.info("weekly review %s: finalized after waiting for the evaluation history%s",
+                      label, " (still incomplete)" if incomplete else "")
+
+
 def finalize_week(read_conn: sqlite3.Connection, write_conn: sqlite3.Connection,
                   label: date, close_at: datetime, *, now: datetime,
                   read_inputs: Callable[[sqlite3.Connection], ReadInputs],
                   settings, write_scope: Callable | None = None,
-                  clock: Callable[[], datetime] | None = None) -> str:
+                  clock: Callable[[], datetime] | None = None,
+                  history_wait: HistoryWait | None = None) -> str:
     """週を評価して確定する。確定済みなら何もせず `EXISTS`。評価の例外は送出し、何も書かない。
     `write_scope` は、DB へ書く範囲 (確定の transaction) だけを包む。評価の読取は包まない。
     `clock` があれば、保存の直前に読み直す。確定の時刻はその時刻で、窓の終端から打切りの
-    期間を過ぎていれば、評価を捨てて打切りで確定する。"""
+    期間を過ぎていれば、評価を捨てて打切りで確定する。
+    `history_wait` があれば、履歴が届かない週は何も書かずに `FinalizePending` を送出する。"""
     if store.week_exists(read_conn, label.isoformat()):
         return store.EXISTS
     evaluation = evaluate_week(read_conn, label, close_at, evaluated_at=now,
                                inputs=read_inputs(read_conn), settings=settings)
+    incomplete = any(row.excess_reason == weekly_excess.HISTORY_INCOMPLETE
+                     for row in evaluation.strategies)
+    if (incomplete and history_wait is not None
+            and history_wait.holds(label.isoformat(), now=now, close_at=close_at)):
+        raise review_weeks.FinalizePending(label.isoformat())
     with write_scope() if write_scope is not None else nullcontext():
         saved_at = clock() if clock is not None else now
         if clock is not None and saved_at > close_at + review_weeks.ABORT_AFTER:
             return abort_week(write_conn, label, close_at, now=saved_at)
         record = dataclasses.replace(evaluation.record, finalized_at=saved_at)
-        return store.commit_week(write_conn, record, evaluation.strategies,
-                                 evaluation.inventory)
+        outcome = store.commit_week(write_conn, record, evaluation.strategies,
+                                    evaluation.inventory)
+    # 確定できるまで最初の時刻を持ち続け、書込みの失敗で待ち直さない
+    if history_wait is not None:
+        history_wait.finalized(label.isoformat(), incomplete=incomplete)
+    return outcome
 
 
 def abort_week(write_conn: sqlite3.Connection, label: date, close_at: datetime, *,

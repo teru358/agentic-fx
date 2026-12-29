@@ -160,7 +160,9 @@ class WeeklyReviewTick:
                     continue
                 if self._stopped():
                     break
-                self._attempt(conn, label, close, current)
+                # 古い週が待っている間は、新しい週を先に確定しない
+                if not self._attempt(conn, label, close, current):
+                    break
             self._proposals(conn)
             self._prune(conn, now)
             self._reports(conn, now)
@@ -243,15 +245,16 @@ class WeeklyReviewTick:
             self._pending.pop(0)
 
     def _attempt(self, conn: sqlite3.Connection, label: date, close: datetime,
-                 now: datetime) -> None:
+                 now: datetime) -> bool:
+        """1 週の試行。確定が次の実行に回されたら False。"""
         key = alert_state.weekly_review_attempt_key(label.isoformat(), _day(now))
         record = self._load(conn, key)
         if record is None:
             # 壊れた記録で上限を 0 に戻さない。その週 x UTC 日は上限到達とみなす。
             _log.warning("weekly review attempt record unreadable; skipping this day")
-            return
+            return True
         if record["count"] >= MAX_ATTEMPTS_PER_DAY:
-            return
+            return True
         attempt = secrets.token_hex(8)
         record["count"] += 1
         record["attempts"].append({"id": attempt, "state": RUNNING})
@@ -266,12 +269,16 @@ class WeeklyReviewTick:
                 conn.rollback()
             self._settle(conn, key, attempt, CANCEL, now)
             raise
+        except review_weeks.FinalizePending:
+            self._settle(conn, key, attempt, CANCEL, now)
+            return False
         except Exception as exc:  # noqa: BLE001 - 失敗は記録して次へ
             state = FAILED
             _log.warning("weekly review %s failed: %s", label, safe_error_text(exc))
             if conn.in_transaction:
                 conn.rollback()
         self._settle(conn, key, attempt, state, now)
+        return True
 
     def _recover(self, conn: sqlite3.Connection, now: datetime) -> None:
         for key in alert_state.keys_with_prefix(conn, alert_state.WEEKLY_REVIEW_ATTEMPT_PREFIX):

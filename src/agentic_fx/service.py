@@ -2230,6 +2230,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         # 週次の確定は日次 report とは別の専用 thread で動かす (scheduler は毎 tick 起こすだけ)。
         weekly_reports_dir = (root / "data" / "improve_reports"
                               / weekly_review_report.REPORT_DIR_NAME)
+        weekly_history_wait = weekly_review.HistoryWait()
         weekly_tick = WeeklyReviewTick(
             open_conn=lambda: connect(root / "data" / "agentic.db"),
             propose=lambda conn: weekly_review_stops.propose_stops(
@@ -2242,7 +2243,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 read_inputs=lambda c: read_model_inputs.collect_inputs(
                     plugins_dir, c, raise_retryable=True),
                 settings=settings, write_scope=writer_admission.deferred_write,
-                clock=clock.now),
+                clock=clock.now, history_wait=weekly_history_wait),
             report=lambda conn, label: weekly_review_report.ensure_report(
                 conn, label, reports_dir=weekly_reports_dir, anchor=root),
             write_scope=writer_admission.deferred_write, stop_event=stop_event,

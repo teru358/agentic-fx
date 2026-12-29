@@ -23,7 +23,8 @@ TEXTS = {
 
 def _row(state="ok", sign="above_floor", reasons=(), **changes) -> dict:
     return {"state": state, "state_reason": "no_generation_record", "sign": sign,
-            "reasons": list(reasons), "name": "alpha", "content_hash": "a" * 64, "n": 0, **changes}
+            "reasons": list(reasons), "name": "alpha", "content_hash": "a" * 64, "n": 0,
+            "excess_value": 0.2, **changes}
 
 
 def _view(row, version=store.RULE_VERSION) -> dict:
