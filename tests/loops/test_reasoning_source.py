@@ -186,10 +186,10 @@ def test_reflection_has_three_states_for_entry_reasoning(tmp_path, source, expec
         assert expect in got and "R" != got
 
 
-def test_no_intent_stays_null(tmp_path):
+def test_no_intent_is_reported_as_not_recorded(tmp_path):
     from tests.loops.test_reflection_cycle import _closed_order, _cycle
     conn, rag, cyc = _cycle(tmp_path, [MissionResult(
         "completed", {"content": "x"}, [])])
     _closed_order(conn)
     cyc.run_pending()
-    assert _entry_reasoning(cyc.runner.missions[0].prompt) is None
+    assert _entry_reasoning(cyc.runner.missions[0].prompt) == "記録なし"

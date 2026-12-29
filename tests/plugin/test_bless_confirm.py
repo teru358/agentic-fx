@@ -7,9 +7,11 @@ import json
 import os
 import pty
 import select
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -422,6 +424,11 @@ def test_a_history_replaced_during_the_evaluation_is_not_stamped_as_new(env, mon
 
 def test_the_terminal_is_checked_before_the_database_is_touched(monkeypatch, tmp_path, capsys):
     called = []
+    # 手元の設定の版に結果を左右されないよう、例の設定を置いた dir で動かす
+    (tmp_path / "config").mkdir()
+    example = Path(__file__).parents[2] / "config" / "settings.yaml.example"
+    shutil.copy(example, tmp_path / "config" / "settings.yaml")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "_open_terminal", lambda: None)
     monkeypatch.setattr(cli, "init_db", lambda *_a, **_k: called.append("init_db"))
     monkeypatch.setattr(cli, "connect", lambda *_a, **_k: called.append("connect"))

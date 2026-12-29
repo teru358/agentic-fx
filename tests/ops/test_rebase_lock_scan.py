@@ -189,7 +189,7 @@ UNRESOLVED_CALLS = [
     'loops/reflection_cycle.py:ReflectionCycle._consume_attempt self.clock.now() (with)',
     'loops/reflection_cycle.py:ReflectionCycle._reflect_one Mission(prompt=prompt, tools=[], output_schema=_SCHEMA, max_turns=2, timeout_sec=self.settings.llama_swap.timeout_sec) (with)',
     "loops/reflection_cycle.py:ReflectionCycle._reflect_one MissionResult('failed', None, []) (with)",
-    "loops/reflection_cycle.py:ReflectionCycle._reflect_one json.dumps({'order': {k: row[k] for k in ('id', 'pair', 'direction', 'horizon', 'quantity', 'avg_fill_price', 'close_price', 'realized_pnl', 'close_reason')}, 'entry_reasoning': _entry_reasoning(intent)}, ensure_ascii=False, indent=1) (with)",
+    'loops/reflection_cycle.py:ReflectionCycle._reflect_one json.dumps(_reflection_facts(row, intent, self.settings.display_timezone), ensure_ascii=False, indent=1) (with)',
     "loops/reflection_cycle.py:ReflectionCycle._reflect_one json.loads(ir['payload_json']) (with)",
     "loops/reflection_cycle.py:ReflectionCycle._reflect_one missions.start(self.conn, 'reflection', self.settings.runner.trade.backend, self.settings.runner.trade.model, now) (with)",
     "loops/reflection_cycle.py:ReflectionCycle._reflect_one reflection_attempts.clear(self.conn, row['id']) (with)",
