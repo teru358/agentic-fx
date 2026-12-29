@@ -83,6 +83,21 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger("agentic_fx.plugin.signal_producer")
 
+
+def _deployment_generation(conn, name):
+    from agentic_fx import weekly_review
+    from agentic_fx.plugin.read_model import ReadInputs
+    from agentic_fx.plugin.read_model_inputs import read_db_inputs
+
+    inputs = ReadInputs(**read_db_inputs(conn, raise_retryable=True))
+    targets = weekly_review.targets_as_of(inputs, datetime.max.replace(tzinfo=timezone.utc))
+    target = next((item for item in targets.targets if item.name == name), None)
+    if target is None:
+        return None, None
+    if target.reason is not None:
+        raise _GenerationChanged()
+    return target.generation, target.started_at
+
 # market_tools.build / signal_eval.py と同じ注入シグネチャ規約:
 # (meta, payload, *, settings) -> dict。
 SandboxRunFn = Callable[..., dict]
@@ -322,6 +337,8 @@ class SignalProducer:
                 self._note_status(key, reason="plugin_lock_busy")
                 self._report_source_state(meta, pair, "lock_timeout", activity)
                 break
+            except _GenerationChanged:
+                break
             except _SourceNotLive as e:
                 self._note_status(key, reason="not_deployed_version", detail=e.reason)
                 self._report_source_state(meta, pair, e.reason, activity)
@@ -432,6 +449,11 @@ class SignalProducer:
                 artifact_hash=meta.artifact_hash)
             if reason is not None:
                 raise _SourceNotLive(reason)
+        generation = None
+        if plugins_root is not None and meta.kind == "strategy":
+            generation, started_at = _deployment_generation(conn, meta.name)
+            if started_at is not None and now < started_at:
+                raise _GenerationChanged()
         bucket_end = bucket_start + width
         df = load_closed_frame(
             conn, pair, meta.timeframe, source, meta.max_bars, now,
@@ -532,7 +554,8 @@ class SignalProducer:
                     % (meta.name, pair, meta.timeframe, bar_ts), meta.name)
             return 1 if row_id is not None else 0
         return self._insert_while_live(
-            conn, meta, resolved, plugins_root, settings, insert_strategy)
+            conn, meta, resolved, plugins_root, settings, insert_strategy,
+            generation=generation)
 
     def _reference_frames(self, conn, meta: PluginMeta, pair: str, df, *,
                           now: datetime, source: str, settings, resolved,
@@ -636,7 +659,8 @@ class SignalProducer:
             % (meta.name, pair, bucket.isoformat(), exc.reason), meta.name)
 
     def _insert_while_live(self, conn, meta: PluginMeta, resolved,
-                           plugins_root: Path | None, settings, insert) -> int:
+                           plugins_root: Path | None, settings, insert,
+                           *, generation=None) -> int:
         if plugins_root is None:
             return insert()
         names = {meta.name}
@@ -652,12 +676,20 @@ class SignalProducer:
                     indicators=resolved.items if resolved is not None else None)
                 if reason is not None:
                     raise _SourceNotLive(reason)
+                if meta.kind == "strategy":
+                    current, _ = _deployment_generation(conn, meta.name)
+                    if current != generation:
+                        raise _GenerationChanged()
                 return insert()
         except switch.PluginBusyError as exc:
             raise _SourceLockTimeout() from exc
 
 
 class _SourceLockTimeout(Exception):
+    pass
+
+
+class _GenerationChanged(Exception):
     pass
 
 
