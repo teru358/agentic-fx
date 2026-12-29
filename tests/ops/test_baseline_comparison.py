@@ -381,3 +381,15 @@ def test_the_cli_table_shows_eight_metrics_and_each_pair_verdict(ops_env):
             for key in _EIGHT:
                 assert f" {key}=" in " " + line.split(": ", 1)[1]
     assert "win_rate=0.51" in shown and "total_pnl=123.5" in shown and "evaluable=True" in shown
+
+
+def test_monitor_reads_the_metrics_of_every_compared_pair(ops_env):
+    conn = ops_env.conn
+    for mission, (candidate, eur) in enumerate((("c", 1.3), ("d", 1.2), ("e", 1.1)), start=1):
+        _compare(conn, mission, candidate * 64, pf=1.0, avg_r=0.1)
+        _compare(conn, mission, candidate * 64, pf=eur, avg_r=eur - 1, pair="EURUSD")
+
+    (row,) = monitor_summary(conn)
+
+    assert row["attempts"] == 3
+    assert row["by_candidate_hash"][-1]["pair_runs"] == {"EURUSD": 3, "USDJPY": 1}

@@ -29,7 +29,7 @@
   "filled_at": "2026-07-21 18:00:00 +09:00",
   "closed_at": "2026-07-21 18:30:00 +09:00",
   "holding_seconds": 1800.0,
-  "r_multiple": "記録なし",
+  "price_range_r": "記録なし",
   "origin": "記録なし"
  },
  "entry_reasoning": "記録なし"

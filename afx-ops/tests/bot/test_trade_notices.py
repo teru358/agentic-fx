@@ -304,7 +304,7 @@ def test_ac20_the_posted_text_is_the_golden_text(make_bot):
         "起点 signal\\:rsi\\_div",
         "[ペーパー] 決済しました #12 USDJPY 買い (利確到達)\n"
         "決済価格 150.9 (約定 150.123) / 数量 0.1 lot\n"
-        "損益 +7,770 JPY (+2.40R) / 保有 3 時間 12 分\n"
+        "損益 +7,770 JPY (値幅 +2.40R) / 保有 3 時間 12 分\n"
         "起点 signal\\:rsi\\_div",
     ]
 
@@ -318,7 +318,7 @@ def test_ac20_trade_amounts_relative_removes_the_quantity_and_amount(make_bot):
     assert len(bot.texts) == 3
     for text in bot.texts:
         assert "lot" not in text and "数量" not in text and "JPY" not in text.replace("USDJPY", "")
-    assert "損益 +2.40R (価格 +0.52%)" in bot.texts[2]
+    assert "損益 値幅 +2.40R (価格 +0.52%)" in bot.texts[2]
 
 
 def test_ac20_trade_amounts_does_not_change_which_events_are_posted(make_bot):

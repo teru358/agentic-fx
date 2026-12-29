@@ -120,7 +120,8 @@ def _render_order(payload: dict, amounts: str) -> str:
 def _render_close(payload: dict, amounts: str) -> str:
     head = _head(payload, "決済しました") + f" ({_reason(payload['reason_code'])})"
     prices = f"決済価格 {_group(payload['close_price'])} (約定 {_group(payload['entry_price'])})"
-    r_text = None if payload["pnl_r"] is None else f"{_signed(payload['pnl_r'])}R"
+    # pnl_r は値動きを SL の幅で割った値で、手数料と換算の動きを含まない
+    r_text = None if payload["pnl_r"] is None else f"値幅 {_signed(payload['pnl_r'])}R"
     if amounts == "absolute":
         prices += f" / 数量 {_group(payload['qty'])} lot"
         amount = "未確定" if payload["pnl"] is None else _pnl_text(payload["pnl"], payload["ccy"])

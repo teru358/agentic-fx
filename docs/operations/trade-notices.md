@@ -21,7 +21,7 @@ SL <sl> / TP <tp>
 
 [ペーパー] 決済しました #<order-id> <PAIR> 買い (<reason>)
 決済価格 <close-price> (約定 <entry-price>) / 数量 <qty> lot
-損益 <pnl> <CCY> (<pnl-r>R) / 保有 <duration>
+損益 <pnl> <CCY> (値幅 <pnl-r>R) / 保有 <duration>
 起点 <origin>
 ```
 
@@ -30,8 +30,10 @@ SL <sl> / TP <tp>
 ```text
 [ペーパー] 決済しました #<order-id> <PAIR> 買い (<reason>)
 決済価格 <close-price> (約定 <entry-price>)
-損益 <pnl-r>R (価格 <change>%) / 保有 <duration>
+損益 値幅 <pnl-r>R (価格 <change>%) / 保有 <duration>
 ```
+
+R は値動きを SL の幅で割った値で、手数料と換算の動きを含みません。成績の画面の R (口座通貨の損益 ÷ 約定時の初期リスク額) とは一致しないことがあります。
 
 取引通知には設定済みの role/user mention を付けず、本文の値からも mention を発生させません。bot または notify の初回正常 poll は、その時点の high watermark を cursor に保存して配送しません。したがって、配備前の取引 event は流れず、配備後の新しい event だけが対象です。
 

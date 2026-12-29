@@ -146,6 +146,8 @@ class BacktestResult:
     # intent_source を評価した回数 (確定バーがあり市場オープンの境界だけ)。
     eval_bars: int = 0
     spread_metrics: dict = field(default_factory=dict)
+    # 成績の R を口座通貨で数えるための通貨
+    account_currency: str = field(kw_only=True)
 
 
 def parse_timeframe(tf: str) -> timedelta:
@@ -461,4 +463,5 @@ def _replay(settings: Settings, *, state_path: Path, symbol: str,
         spread_metrics=spread_metrics,
         snapshots=snapshots, dd_trips=dd_trips,
         stale_skips=health.stale_skips,
-        first_decision_at=first_decision_at, eval_bars=eval_bars)
+        first_decision_at=first_decision_at, eval_bars=eval_bars,
+        account_currency=settings.account_currency)

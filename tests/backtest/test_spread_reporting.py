@@ -21,7 +21,7 @@ def test_spread_coverage_is_saved_and_shown_but_times_do_not_reach_improvement(t
 
     def replay(settings, **kw):
         return BacktestResult([], [(WED.isoformat(), 1e6)], kw['start'], kw['end'],
-                              'dukascopy', True, spread_metrics=dict(SPREAD))
+                              'dukascopy', True, spread_metrics=dict(SPREAD), account_currency="JPY")
 
     monkeypatch.setattr(holdout, 'run_replay', replay)
     public = holdout.run_in_sample(SETTINGS, history_conn=conn, symbol='USDJPY', dataset=DATASET_1M,

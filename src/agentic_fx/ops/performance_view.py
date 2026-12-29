@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agentic_fx.core import accounting
+from agentic_fx.core.paper_broker import fill_rate, r_multiple
 from agentic_fx.datafeed.price_provider import _SPECS
 from agentic_fx.store import signal_forward, snapshots
 from agentic_fx.store.db import (AUTO_DD_CUT_SOURCE, HWM_REBASE_SOURCE, SNAPSHOT_SOURCES, connect_readonly,
@@ -862,7 +863,7 @@ def _origin_of(trigger: object) -> str:
 def _risk_multiple(row, account_currency: str, payload: object) -> tuple[float | None, bool]:
     """金額で見た R (手数料込み)。返り値は (R / None, 値が壊れていたか)。
 
-    quote 通貨が口座通貨の注文だけ計算する。初期の SL は注文と判断の payload が一致したものだけ使う。"""
+    quote 通貨が口座通貨と違う注文は、約定時の換算率の記録があるときだけ計算する。初期の SL は注文と判断の payload が一致したものだけ使う。"""
     spec = _SPECS.get(row["pair"])
     qty, avg, stop, pnl = (_number(row[k]) for k in
                            ("quantity", "avg_fill_price", "stop_loss", "realized_pnl"))
@@ -875,14 +876,20 @@ def _risk_multiple(row, account_currency: str, payload: object) -> tuple[float |
     planned = _number(body.get("stop_loss")) if isinstance(body, dict) else None
     if planned is None or stop is None or planned != stop:
         return None, True
-    if spec is None or spec.quote_currency != account_currency:
+    if spec is None:
         return None, broken
+    stored = fill_rate(row, spec.quote_currency, account_currency)
+    if stored is None:
+        return None, broken
+    rate = _number(stored)
+    if rate is None or rate <= 0:
+        return None, True
     if qty is None or qty <= 0 or avg is None or pnl is None:
         return None, True
-    risk = abs(avg - stop) * qty * spec.contract_size
-    if not math.isfinite(risk) or risk == 0:
+    value = r_multiple(pnl, avg_fill_price=avg, stop_loss=stop, quantity=qty,
+                       contract_size=spec.contract_size, quote_rate=rate)
+    if value is None:
         return None, broken
-    value = pnl / risk
     return (value if math.isfinite(value) else None), broken
 
 
@@ -951,9 +958,14 @@ def _strategy_section(conn, start: datetime, end: datetime, account_currency: st
                       ) -> tuple[list[dict], int, int]:
     """起動理由ごとの成績。返り値は (行, 合算した元行の数, 図に出さない系列の数)。"""
     marks = ",".join("?" * len(_ORDER_STATUSES))
+    # 読み取り専用の接続は列を足せないので、足される前の DB は「率の記録なし」として読む
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(orders)")}
+    fill_rate = ("o.fill_quote_rate" if "fill_quote_rate" in columns
+                 else "NULL AS fill_quote_rate")
     rows = conn.execute(
         "SELECT o.id,o.pair,o.status,o.quantity,o.filled_quantity,o.avg_fill_price,"
-        "o.stop_loss,o.realized_pnl,o.close_reason,o.closed_at,m.trigger,i.payload_json "
+        "o.stop_loss,o.realized_pnl,o.close_reason,o.closed_at,m.trigger,i.payload_json,"
+        f"{fill_rate} "
         "FROM orders o LEFT JOIN trade_intents i ON i.id=o.intent_id "
         "LEFT JOIN missions m ON m.id=i.mission_id "
         f"WHERE o.status IN ({marks}) AND (o.status<>'closed' OR o.closed_at IS NULL "

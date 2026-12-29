@@ -39,7 +39,7 @@ def test_run_backtest_reply_archive_and_candidate_rows_carry_no_spread_details(
         holdout, "run_replay",
         lambda settings, **kw: BacktestResult(
             [], [(_NOW.isoformat(), 1e6)], kw["start"], kw["end"], "dukascopy", True,
-            spread_metrics=dict(SPREAD), eval_bars=600))
+            spread_metrics=dict(SPREAD), eval_bars=600, account_currency="JPY"))
     # 本番と同じく staging の名前は mission id (写しの移動先が同じ親になる)
     staging_dir = tmp_path / "staging" / "7"
     (staging_dir / "myst").mkdir(parents=True)

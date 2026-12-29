@@ -49,7 +49,7 @@ def test_ac20_closed_absolute_golden_for_jpy_rounds_to_an_integer():
     assert render_trade(_close(pnl="7770.40")) == (
         "[ペーパー] 決済しました #12 USDJPY 買い (利確到達)\n"
         "決済価格 150.9 (約定 150.123) / 数量 0.1 lot\n"
-        "損益 +7,770 JPY (+2.40R) / 保有 3 時間 12 分\n"
+        "損益 +7,770 JPY (値幅 +2.40R) / 保有 3 時間 12 分\n"
         "起点 signal\\:rsi\\_div")
 
 
@@ -58,7 +58,7 @@ def test_ac20_closed_relative_golden_has_no_quantity_or_amount():
     assert text == (
         "[ペーパー] 決済しました #12 USDJPY 買い (利確到達)\n"
         "決済価格 150.9 (約定 150.123)\n"
-        "損益 +2.40R (価格 +0.52%) / 保有 3 時間 12 分\n"
+        "損益 値幅 +2.40R (価格 +0.52%) / 保有 3 時間 12 分\n"
         "起点 signal\\:rsi\\_div")
     for hidden in ("0.37", "7770", "7,770", " JPY", "lot", "数量"):
         assert hidden not in text
@@ -92,7 +92,7 @@ def test_ac20_origin_line_is_omitted_when_none():
 
 def test_ac20_pnl_none_is_unsettled_and_r_none_is_omitted():
     lines = render_trade(_close(pnl=None)).splitlines()
-    assert lines[2] == "損益 未確定 (+2.40R) / 保有 3 時間 12 分"
+    assert lines[2] == "損益 未確定 (値幅 +2.40R) / 保有 3 時間 12 分"
     lines = render_trade(_close(pnl=None, pnl_r=None)).splitlines()
     assert lines[2] == "損益 未確定 / 保有 3 時間 12 分"
     lines = render_trade(_close(pnl_r=None)).splitlines()
@@ -100,7 +100,7 @@ def test_ac20_pnl_none_is_unsettled_and_r_none_is_omitted():
 
 
 def test_ac20_held_sec_none_drops_the_holding_part():
-    assert render_trade(_close(held_sec=None)).splitlines()[2] == "損益 +7,770 JPY (+2.40R)"
+    assert render_trade(_close(held_sec=None)).splitlines()[2] == "損益 +7,770 JPY (値幅 +2.40R)"
 
 
 @pytest.mark.parametrize("seconds,shown", [
@@ -123,8 +123,8 @@ def test_ac20_jpy_pnl_rounds_half_up_to_an_integer_and_others_keep_two_decimals(
 
 
 def test_ac20_r_multiple_keeps_the_two_digit_event_value_with_a_sign():
-    assert "(-1.00R)" in render_trade(_close(pnl_r="-1.00"))
-    assert "(0.00R)" in render_trade(_close(pnl_r="0.00"))
+    assert "(値幅 -1.00R)" in render_trade(_close(pnl_r="-1.00"))
+    assert "(値幅 0.00R)" in render_trade(_close(pnl_r="0.00"))
 
 
 def test_ac20_relative_percent_is_a_decimal_calculation_with_the_side_sign():
@@ -133,9 +133,9 @@ def test_ac20_relative_percent_is_a_decimal_calculation_with_the_side_sign():
 
     assert line(entry_price="100", close_price="101.5", pnl_r=None).startswith("損益 価格 +1.50%")
     assert line(side="short", entry_price="100", close_price="101.5").startswith(
-        "損益 +2.40R (価格 -1.50%)")
+        "損益 値幅 +2.40R (価格 -1.50%)")
     assert line(side="short", entry_price="100", close_price="99").startswith(
-        "損益 +2.40R (価格 +1.00%)")
+        "損益 値幅 +2.40R (価格 +1.00%)")
     # 丸めは 0.5 を切り上げる (float の 2 進誤差に左右されない)
     assert "価格 +0.01%" in line(entry_price="10000", close_price="10000.5")
     assert "価格 0.00%" in line(entry_price="10000", close_price="10000.4")

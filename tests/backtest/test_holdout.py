@@ -53,7 +53,7 @@ def _make_fake_replay(calls):
                       "end": end, "eval_timeframe": eval_timeframe})
         return BacktestResult(
             orders=[], equity_curve=[(start.isoformat(), 1e6)], start=start,
-            end=end, source=dataset.source, fallback_spread_used=False)
+            end=end, source=dataset.source, fallback_spread_used=False, account_currency="JPY")
     return fake
 
 

@@ -854,7 +854,8 @@ class Executor:
             steps += [(S.PROTECTION_PENDING, {"avg_fill_price": result.entry_price,
                                               "filled_quantity": result.size.quantity,
                                               "remaining_quantity": 0.0,
-                                              "filled_at": now.isoformat()}),
+                                              "filled_at": now.isoformat(),
+                                              "fill_quote_rate": ctx.quote_to_account.value}),
                       (S.OPEN, {})]
         else:
             steps.append((S.PENDING_FILL, {}))

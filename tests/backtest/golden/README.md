@@ -96,3 +96,9 @@ v1〜v7 は保持する。v8 は、参照系列の 4 時間足・日足で市場
 v9 は保持する。v10 は、日次決済の時刻を銘柄ごとの設定 (既定は区切りの 15 分前) にした規則 (`replay_rules: 7`)。
 この fixture の建玉は期限にかからないので、変わるのは `metrics.replay_rules` の 6 → 7 の 1 項目だけ。
 `tests/backtest/test_golden_diff_v9_v10.py` が、それ以外の差分が無いことを検証する。
+
+## golden-v10 → golden-v11 差分分類
+
+v10 は保持する。注文に約定時の換算レート (`fill_quote_rate`) の列が増えただけで、再生規則は版 7 のまま。
+この fixture は決済通貨と口座通貨が同じなので、値はすべて 1.0。
+`tests/backtest/test_golden_diff_v10_v11.py` が、足した行を除くと v10 と byte 一致することを検証する。

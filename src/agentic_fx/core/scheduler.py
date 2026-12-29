@@ -199,6 +199,8 @@ class Scheduler:
         self.fill_quotes = fill_quotes
         self._reservation: _ReservationTotals | None = None
         self._fill_spread_notes: dict[int, str] = {}
+        # 約定直前の再検査に通った換算率 (注文ごと)。約定の記録に使う
+        self._fill_rates: dict[int, float] = {}
         self._fill_guard_unavailable = False
         self._drawdown_fill_hold = False
         self.executor = executor
@@ -405,6 +407,7 @@ class Scheduler:
         fills_open_since, self._fills_open_since = self._fills_open_since, None
         self._reservation = None
         self._fill_spread_notes = {}
+        self._fill_rates = {}
         self._source_cleared = None
         # 状態ファイルの観測は何より先に 1 回 (開場・閉場とも)。lock は待たず、
         # 例外も出さないので、これより後の保護の処理を止めない。
@@ -2546,7 +2549,8 @@ class Scheduler:
             [(S.PROTECTION_PENDING, {"avg_fill_price": fill.price,
                                      "filled_quantity": row["quantity"],
                                      "remaining_quantity": 0.0,
-                                     "filled_at": now.isoformat()}),
+                                     "filled_at": now.isoformat(),
+                                     "fill_quote_rate": self._fill_rates.pop(row["id"], None)}),
              (S.OPEN, {})], now,
             record={**look.progress, **self.protection.limit_fill(fill.bar)})
         self._unsettled_fill = (now, fill.bar.ts + self.protection.width)
@@ -2656,6 +2660,7 @@ class Scheduler:
                 return [noted(f"total risk {total:.0f} > cap {cap:.0f}")]
         if live:
             self._fill_spread_notes[row["id"]] = sizing.spread_text(spread, source, spec)
+        self._fill_rates[row["id"]] = rate.value
         return []
 
     def _fill_quote(self, pair: str) -> Quote | None:

@@ -22,14 +22,14 @@ def test_changed_protection_and_time():
         "initial_stop_loss": 149.0, "initial_take_profit": 151.0, "current_stop_loss": 149.5,
         "current_take_profit": 152.0, "filled_at": "2026-07-22 09:00:00 +09:00",
         "closed_at": "2026-07-22 10:30:00 +09:00", "holding_seconds": 5400.0,
-        "r_multiple": 1.0, "origin": "戦略の signal"}, "entry_reasoning": "根拠"}
+        "price_range_r": 1.0, "origin": "戦略の signal"}, "entry_reasoning": "根拠"}
 
 
 def test_old_and_partial_records():
     row = {**BASE, "stop_loss": None, "take_profit": None, "filled_at": None, "close_price": None}
     facts = _reflection_facts(row, {"stop_loss": None, "take_profit": 151, "reasoning_source": "llm"}, "UTC")
     order = facts["order"]
-    assert [order[k] for k in ("initial_stop_loss", "current_stop_loss", "current_take_profit", "filled_at", "holding_seconds", "r_multiple", "close_price")] == ["記録なし"] * 7
+    assert [order[k] for k in ("initial_stop_loss", "current_stop_loss", "current_take_profit", "filled_at", "holding_seconds", "price_range_r", "close_price")] == ["記録なし"] * 7
     assert order["initial_take_profit"] == 151
     assert order["origin"] == "定時の判断"
     assert facts["entry_reasoning"] == "記録なし"
@@ -39,7 +39,7 @@ def test_old_and_partial_records():
 @pytest.mark.parametrize("direction,close,expected", [("long", 149, -1.0), ("short", 149, 1.0)])
 def test_r_direction(direction, close, expected):
     assert _reflection_facts({**BASE, "direction": direction, "close_price": close},
-                             {"stop_loss": 151 if direction == "short" else 149}, "UTC")["order"]["r_multiple"] == expected
+                             {"stop_loss": 151 if direction == "short" else 149}, "UTC")["order"]["price_range_r"] == expected
 
 
 @pytest.mark.parametrize("reason,meaning", [

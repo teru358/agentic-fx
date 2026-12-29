@@ -545,7 +545,7 @@ def test_cli_backtest_run_records_human_custom_scope(tmp_path, monkeypatch):
         orders=[], equity_curve=[("2026-07-01T00:00:00+00:00", 1_000_000.0)],
         start=datetime(2026, 7, 1, tzinfo=timezone.utc),
         end=datetime(2026, 7, 2, tzinfo=timezone.utc),
-        source="dukascopy", fallback_spread_used=False)
+        source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     with patch("agentic_fx.backtest.cli.ensure_initialized"), \
          patch("agentic_fx.backtest.cli.run_replay") as rr, \
          patch("agentic_fx.backtest.cli.backtest_runs") as br:
@@ -598,7 +598,7 @@ def test_cli_backtest_run_passes_base_interval_arg_to_save_human_run(
         orders=[], equity_curve=[("2026-07-01T00:00:00+00:00", 1_000_000.0)],
         start=datetime(2026, 7, 1, tzinfo=timezone.utc),
         end=datetime(2026, 7, 2, tzinfo=timezone.utc),
-        source="mt5", fallback_spread_used=False)
+        source="mt5", fallback_spread_used=False, account_currency="JPY")
     with patch("agentic_fx.backtest.cli.ensure_initialized"), \
          patch("agentic_fx.backtest.cli.run_replay") as rr, \
          patch("agentic_fx.backtest.cli.backtest_runs") as br:
@@ -672,7 +672,7 @@ def test_cli_backtest_run_empty_history_guard_uses_base_interval_arg(
         orders=[], equity_curve=[("2026-07-01T00:00:00+00:00", 1_000_000.0)],
         start=datetime(2026, 7, 1, tzinfo=timezone.utc),
         end=datetime(2026, 7, 2, tzinfo=timezone.utc),
-        source="mt5", fallback_spread_used=False)
+        source="mt5", fallback_spread_used=False, account_currency="JPY")
     with patch("agentic_fx.backtest.cli.ensure_initialized"), \
          patch("agentic_fx.backtest.cli.run_replay") as rr, \
          patch("agentic_fx.backtest.cli.backtest_runs") as br:
@@ -820,7 +820,7 @@ def test_cli_backtest_run_plugin_records_strategy_scope(tmp_path, monkeypatch,
         orders=[], equity_curve=[("2026-07-01T00:00:00+00:00", 1_000_000.0)],
         start=datetime(2026, 7, 1, tzinfo=timezone.utc),
         end=datetime(2026, 7, 2, tzinfo=timezone.utc),
-        source="dukascopy", fallback_spread_used=False)
+        source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     sentinel_source = MagicMock()
     sentinel_source.eval_count = 0
     with patch("agentic_fx.backtest.cli.ensure_initialized"), \
@@ -884,7 +884,7 @@ def test_cli_backtest_run_plugin_normalizes_declared_or_explicit_daily_timeframe
         orders=[], equity_curve=[("2026-07-01T00:00:00+00:00", 1_000_000.0)],
         start=datetime(2026, 7, 1, tzinfo=timezone.utc),
         end=datetime(2026, 7, 2, tzinfo=timezone.utc),
-        source="dukascopy", fallback_spread_used=False)
+        source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     sentinel_source = MagicMock(eval_count=0)
     argv = ["backtest", "run", "--symbol", "USDJPY", "--source", "dukascopy",
             "--from", "2026-07-01", "--to", "2026-07-02", "--plugin", "daily"]
