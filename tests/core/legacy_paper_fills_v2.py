@@ -102,7 +102,7 @@ def _is_marker(row) -> bool:
 
 def day_close_deadline(origin: datetime) -> datetime:
     """起点の次の rollover から day close の buffer を引いた時刻 (shadow の期限)。"""
-    return market_hours.next_rollover(origin) - market_hours.DAY_CLOSE_BUFFER
+    return market_hours.next_rollover(origin) - timedelta(minutes=5)
 
 
 def _range_rows(rows, start: datetime, end: datetime) -> list:

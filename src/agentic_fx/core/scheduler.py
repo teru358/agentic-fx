@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from agentic_fx.core.failure_backoff import FailureBackoff
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx._safe_error import safe_error_text, safe_text
-from agentic_fx.config import Settings
+from agentic_fx.config import Settings, day_close_before
 from agentic_fx.core import (
     accounting, band_notice, market_hours, risk_gate, sizing, time_cutover, transitions)
 from agentic_fx.core import display_time
@@ -255,7 +255,8 @@ class Scheduler:
         self.protection = ProtectionReader(
             conn=conn, bars_from_fn=bars_from_fn or self._latest_bar_only,
             offsets_fn=self._offsets_for, width=bar_width,
-            rollover_fn=self._day_close_rollover,
+            before_fn=lambda pair: day_close_before(settings.risk.pair_rules.get(pair)),
+            deadline_fn=self._day_close_deadline,
             late_fn=self._late_for if late_bars_fn is not None else None)
         executor.protection = self.protection
         # 指値の約定を許し始めた tick。これ以後に始まる足だけが約定できる
@@ -2141,8 +2142,9 @@ class Scheduler:
             self._rate_held_pairs = held
         return not unavailable
 
-    def _day_close_rollover(self, opened: datetime, now: datetime) -> datetime:
-        """`opened` に建てた day の建玉を閉じる日境界。
+    def _day_close_deadline(self, opened: datetime, now: datetime,
+                            before: timedelta) -> datetime:
+        """`opened` に建てた day の建玉を閉じる期限。
 
         切替の窓は tick の間変わらないので 1 度だけ引く。読めなければ旧規則と新規則の
         早い方で閉じる (期限を延ばさない側に倒す)。
@@ -2164,8 +2166,8 @@ class Scheduler:
                 _log.warning("day close window unreadable: %s", text)
             self._day_close_window = (now, readable, window)
         _, readable, window = self._day_close_window
-        return (time_cutover.day_close_rollover(window, opened) if readable
-                else time_cutover.earliest_day_close_rollover(opened))
+        return (time_cutover.day_close_deadline(window, opened, before) if readable
+                else time_cutover.earliest_day_close_deadline(opened, before))
 
     def _protect_held(self, now: datetime) -> bool:
         """保有中の注文に、まだ判定していない足を時刻の順に当てる。全件が追いつけば True。

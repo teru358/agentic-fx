@@ -36,7 +36,8 @@ from agentic_fx.alert import ALERT_ASK_TEXT
 from agentic_fx.activity import ActivityLog, Category
 from agentic_fx.commands import Commands
 from agentic_fx.config import (
-    load_env_file, load_settings, load_settings_text, warn_surplus_pair_rules,
+    day_close_before, load_env_file, load_settings, load_settings_text,
+    warn_surplus_pair_rules,
 )
 from agentic_fx.core import landlock
 from agentic_fx.core.app_state_health import UNREADABLE, AppStateHealth
@@ -1536,7 +1537,9 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                            if dd_policy is DDPolicy.RECORD_ONLY else None)
         _settle_kill_switch(state, activity, dd_policy)
         # instance lock を持ったまま、最初の tick より前に時刻規則の切替を判定する。
-        time_cutover.ensure_cutover(conn_core, now=clock.now(), activity=activity)
+        time_cutover.ensure_cutover(
+            conn_core, now=clock.now(), activity=activity,
+            before_fn=lambda pair: day_close_before(settings.risk.pair_rules.get(pair)))
         conn_signal = connect(root / "data" / "agentic.db")
         # 待機上限の実測 warning の評価器だけが使う書込み接続 (評価は mission の
         # thread からも呼ばれるので、core / signal の接続は共有しない)
@@ -2282,6 +2285,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
             quote_fn=lambda pair: executor.quote_fn(pair),
             pip_size_fn=pip_size_fn,
             assumed_spread_pips_fn=lambda pair: _assumed_spread_pips(settings, pair),
+            day_close_before_fn=lambda pair: day_close_before(settings.risk.pair_rules.get(pair)),
             now_fn=clock.now,
             after_cycle=lambda context: run_econ_reaction_pass(
                 read=context.read, write=context.write, stopped=context.stopped,

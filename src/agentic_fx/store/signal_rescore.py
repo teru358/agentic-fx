@@ -7,8 +7,10 @@ import math
 import sqlite3
 import sys
 
-from agentic_fx.core.paper_fills import (ShadowResolution, day_close_deadline,
-                                         resolve_shadow, select_limit_entry)
+from agentic_fx.config import MAX_DAY_CLOSE_BEFORE_MIN, MIN_DAY_CLOSE_BEFORE_MIN
+from agentic_fx.core import market_hours
+from agentic_fx.core.paper_fills import (ShadowResolution, resolve_shadow,
+                                         select_limit_entry)
 from agentic_fx.datafeed.econ_bars import MissingMinutes
 from agentic_fx.store import signal_shadow
 from agentic_fx.store.db import connect_existing_rw, connect_readonly, init_db
@@ -92,7 +94,7 @@ def pending_count(conn, *, with_bars=False):
 def _targets(conn):
     return conn.execute("""SELECT sh.id, sh.result_code, sh.pip_size, sh.spread_pips,
         d.decided_at, s.payload_json, s.pair, x.id, x.range_start, x.range_end,
-        x.state, x.purged_at
+        x.state, x.purged_at, sh.entry_at
         FROM signal_shadow sh JOIN signal_decisions d ON d.id=sh.decision_id
         JOIN signals s ON s.id=sh.signal_id LEFT JOIN ohlcv_slice_sets x ON x.shadow_id=sh.id
         WHERE sh.state IN ('resolved','expired') AND sh.rule_version < ?
@@ -102,15 +104,18 @@ def _targets(conn):
 
 
 def _calculate(conn, target):
-    ident, old, pip, spread_pips, decided, raw, pair, set_id, start, end, state, purged = target
+    (ident, old, pip, spread_pips, decided, raw, pair, set_id, start, end, state, purged,
+     entry_at) = target
     payload = _payload(raw)
     if payload is None:
         return None, 'payload', []
     direction, kind, requested, stop, take = payload
     t0 = signal_shadow.observation_start(_dt(decided))
-    if set_id is None and kind == 'market' and t0 >= day_close_deadline(t0):
-        return ShadowResolution('expired', 'no_fill', None, None, None, None,
-                                day_close_deadline(t0)), None, []
+    # 足の組が無い成行は、保存が「約定なし」か、どの設定の期限より後の採否なら約定なし
+    if set_id is None and kind == 'market':
+        latest = market_hours.next_rollover(t0) - timedelta(minutes=MIN_DAY_CLOSE_BEFORE_MIN)
+        if old == 'no_fill' or t0 >= latest:
+            return ShadowResolution('expired', 'no_fill', None, None, None, None, latest), None, []
     if set_id is None or state != 'complete' or purged is not None:
         return None, 'no_bars', []
     records = conn.execute(
@@ -121,8 +126,13 @@ def _calculate(conn, target):
     rows = [SliceRow(_dt(r[0]), *r[1:]) for r in records]
     start, end = _dt(start), _dt(end)
     rows, updates = _classify(conn, set_id, pair, rows)
+    # 期限は採点した時の足の組の終わり。今の設定は読まず、区切りの何分前かをそこから戻す
     if kind == 'market':
-        deadline = day_close_deadline(t0)
+        deadline = end
+        before = market_hours.next_rollover(t0) - end
+        # どの設定の期限よりも手前で終わる足の組は、期限まで届いていない
+        if before > timedelta(minutes=MAX_DAY_CLOSE_BEFORE_MIN):
+            return None, 'insufficient_range', []
     else:
         expiry = t0 + timedelta(hours=4)
         if not _covered(rows, t0, min(expiry, end), start, end):
@@ -133,16 +143,21 @@ def _calculate(conn, target):
             if missing:
                 selection_rows = rows + [SliceRow(
                     missing[0], None, None, None, None, None, '', QUALITY_OUTAGE)]
+        before = (None if entry_at is None
+                  else market_hours.next_rollover(_dt(entry_at)) - end)
         selection = select_limit_entry(
             selection_rows, t0=t0, requested_price=requested, direction=direction,
-            spread=spread_pips * pip)
+            spread=spread_pips * pip, before=before or timedelta())
+        if selection.fill_bar is not None and before is None:
+            # 約定していなかった指値の足の組の終わりは期限でないので、戻せない
+            return None, 'insufficient_range' if end < expiry else 'deadline_unknown', []
         deadline = selection.range_end
     if not _covered(rows, t0, deadline, start, end):
         return None, 'insufficient_range', []
     result = resolve_shadow(
         rows, direction=direction, kind=kind, requested_price=requested,
         stop_loss=stop, take_profit=take, spread=spread_pips * pip, t0=t0,
-        pip_size=pip)
+        pip_size=pip, before=before or timedelta())
     return result, None, updates
 
 
@@ -221,6 +236,7 @@ def run_command(root, *, yes):
                     print(f'  {before} → {after}: {number} 件')
                 for reason, label in [('no_bars', '足が無い'),
                                       ('insufficient_range', '範囲が足りない'),
+                                      ('deadline_unknown', '精算の期限が決められない'),
                                       ('payload', 'payload が読めない')]:
                     print(f'  {label}: {result.skipped.get(reason, 0)} 件')
         except sqlite3.OperationalError as exc:

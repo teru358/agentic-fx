@@ -24,7 +24,7 @@ from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import db
 from agentic_fx.store import supervise_requests as store
 
-TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text()
+TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text()
 NOW = datetime(2026, 12, 27, 3, 0, tzinfo=timezone.utc)
 HUMAN = "# 人の編集\n" + TEXT
 KEPT = "settings.yaml.apply-1"

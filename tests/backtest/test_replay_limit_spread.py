@@ -68,7 +68,7 @@ EXPECTED_ORDERS = [
 EXPECTED_METRICS = {
     "trades": 3, "pf": None, "win_rate": 1.0, "avg_r": 2.000000000000142,
     "max_drawdown": 0.0, "total_pnl": 28800.000000000407, "evaluable": False,
-    "dd_trips": 0, "replay_rules": 6, "eval_bars": 3}
+    "dd_trips": 0, "replay_rules": 7, "eval_bars": 3}
 # 発注ごとに 1 回。指値の約定前の検査は要求しない
 EXPECTED_QUOTE_CALLS = 3
 
@@ -85,7 +85,7 @@ def test_replay_with_limit_fills_is_pinned(tmp_path, monkeypatch, spread):
         assert {key: metrics[key] for key in EXPECTED_METRICS} == {
             'trades': 0, 'pf': None, 'win_rate': None, 'avg_r': None,
             'max_drawdown': 0., 'total_pnl': 0., 'evaluable': False,
-            'dd_trips': 0, 'replay_rules': 6, 'eval_bars': 3}
+            'dd_trips': 0, 'replay_rules': 7, 'eval_bars': 3}
         assert metrics['spread_observed_bars'] == 240
     assert fallback is (spread is None)
     assert quote_calls == EXPECTED_QUOTE_CALLS

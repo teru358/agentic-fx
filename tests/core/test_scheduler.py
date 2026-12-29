@@ -601,13 +601,13 @@ def test_day_forced_close_uses_quote_side(tmp_path):
 
 @pytest.mark.parametrize(("base", "last_open", "close_at"), [
     (datetime(2026, 11, 4, 10, 0, tzinfo=timezone.utc),
-     datetime(2026, 11, 4, 21, 54, tzinfo=timezone.utc),
-     datetime(2026, 11, 4, 21, 55, tzinfo=timezone.utc)),
+     datetime(2026, 11, 4, 21, 44, tzinfo=timezone.utc),
+     datetime(2026, 11, 4, 21, 45, tzinfo=timezone.utc)),
     (datetime(2026, 7, 22, 10, 0, tzinfo=timezone.utc),
-     datetime(2026, 7, 22, 20, 54, tzinfo=timezone.utc),
-     datetime(2026, 7, 22, 20, 55, tzinfo=timezone.utc)),
+     datetime(2026, 7, 22, 20, 44, tzinfo=timezone.utc),
+     datetime(2026, 7, 22, 20, 45, tzinfo=timezone.utc)),
 ])
-def test_day_close_deadline_is_five_minutes_before_new_york_close(
+def test_day_close_deadline_is_fifteen_minutes_before_new_york_close(
         tmp_path, base, last_open, close_at):
     env = Env(tmp_path, base=base)
     oid = env.place_limit()
@@ -1086,7 +1086,7 @@ def test_pending_fill_not_processed_when_account_snapshot_unknown(tmp_path):
 # --- レビュー修正 (codex 3): day 強制決済は注文毎の期限で毎 tick 再試行 ---
 
 def test_day_forced_close_retries_past_rollover_after_quote_recovers(tmp_path):
-    """20:55-20:59 に quote 障害が続き 21:00 を過ぎると、旧実装は
+    """期限後の 20:58-20:59 に quote 障害が続き 21:00 を過ぎると、旧実装は
     next_rollover(now) が翌日を返すため day 強制決済の対象から外れてしまい、
     day ポジションが約 24 時間 (金曜なら週末) 残ってしまっていた。注文毎の
     期限 (filled_at 基準の next_rollover) で判定すれば、期限を過ぎた後も
@@ -3559,7 +3559,7 @@ def test_day_close_uses_the_open_of_the_bar_that_starts_at_the_deadline(tmp_path
     env.bars["USDJPY"] = Bar("USDJPY", "1m", WED, 148.30, 148.35, 148.15,
                              148.25, 100)
     env.sched.tick(WED + timedelta(minutes=1))
-    deadline = WED.replace(hour=20, minute=55)
+    deadline = WED.replace(hour=20, minute=45)
     for start, opened in ((deadline - timedelta(minutes=1), 148.40), (deadline, 148.60)):
         assert orders.get(env.conn, oid)["status"] == "open"
         env.bars["USDJPY"] = Bar("USDJPY", "1m", start, opened, opened, opened, opened, 100)

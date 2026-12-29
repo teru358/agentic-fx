@@ -153,16 +153,18 @@ def test_a_limit_row_filled_late_is_not_overdue_before_the_day_close(
     decided = datetime(2027, 1, 12, 10, tzinfo=timezone.utc)
     make.decide(at=decided, result=None, payload=LIMIT)
     end = decided + timedelta(hours=1)
-    # 有効時間 (4 時間) と猶予は過ぎたが、約定後の day close (21:55) の猶予内
+    # 有効時間 (4 時間) と猶予は過ぎたが、1 日の区切り (22:00) の猶予内
     between = decided + timedelta(days=1, hours=8)
     assert summary(conn, now=end, evaluated_at=between)["holes"]["overdue_unterminated"] == 0
 
 
-def test_a_limit_row_without_a_fill_is_overdue_after_the_day_close_plus_grace(conn, make):
+def test_a_limit_row_without_a_fill_is_overdue_after_the_day_boundary_plus_grace(conn, make):
     decided = datetime(2027, 1, 12, 10, tzinfo=timezone.utc)
     make.decide(at=decided, result=None, payload=LIMIT)
     end = decided + timedelta(hours=1)
-    late = decided + timedelta(days=1, hours=12)
+    due = datetime(2027, 1, 13, 22, tzinfo=timezone.utc)     # 区切り 22:00 + 確定猶予 1 日
+    assert summary(conn, now=end, evaluated_at=due)["holes"]["overdue_unterminated"] == 0
+    late = due + timedelta(minutes=1)
     assert summary(conn, now=end, evaluated_at=late)["holes"]["overdue_unterminated"] == 1
 
 

@@ -8,9 +8,12 @@ from agentic_fx.backtest.excess import Proposal, _score_one
 from agentic_fx.core.contracts import Bar
 
 
+@pytest.mark.parametrize('minutes', [15, 45])
 @pytest.mark.parametrize('seed', range(5))
-def test_array_matches_individual_scores(seed):
+def test_array_matches_individual_scores(monkeypatch, seed, minutes):
+    from agentic_fx.backtest import excess
     from agentic_fx.backtest.excess import _ArrayFeed
+    monkeypatch.setattr(excess, 'day_close_before', lambda rule: timedelta(minutes=minutes))
     rng = random.Random(seed)
     width = timedelta(minutes=15)
     start = [datetime(2026, 3, 6, tzinfo=timezone.utc), datetime(2026, 10, 30, tzinfo=timezone.utc),

@@ -513,11 +513,11 @@ def test_pending_execution_happens_after_tick_not_before(tmp_path):
 
 
 def test_a_missing_deadline_bar_is_replaced_by_the_next_bar_and_never_by_a_quote(tmp_path):
-    """日次決済の期限 (夏 20:55 UTC) から足が欠けたら、次に届いた足の始値で決済する。"""
+    """日次決済の期限 (夏 20:45 UTC) から足が欠けたら、次に届いた足の始値で決済する。"""
     hist = _conn(tmp_path)
     start = WED + timedelta(hours=7)                    # 19:00 UTC
     flat = dict(o=148.5, h=148.6, l=148.4, c=148.5)
-    rows = [_row_at(start + timedelta(minutes=i), **flat) for i in range(115)]
+    rows = [_row_at(start + timedelta(minutes=i), **flat) for i in range(105)]
     rows += [_row_at(start + timedelta(minutes=i), o=148.8, h=148.85, l=148.7, c=148.75)
              for i in range(130, 150)]
     ohlcv.import_history_bars(hist, rows, source="dukascopy")

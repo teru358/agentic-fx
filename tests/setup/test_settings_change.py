@@ -15,7 +15,7 @@ from agentic_fx.setup.settings_change import (
 REPO = Path(__file__).resolve().parents[2]
 # 知られた接頭辞の無い token
 BARE = "f3a91c07" * 2 + "Bd42e6" * 3
-TEXT = (REPO / "tests/fixtures/settings_examples/v9.yaml").read_text()
+TEXT = (REPO / "tests/fixtures/settings_examples/v10.yaml").read_text()
 
 
 def settings():

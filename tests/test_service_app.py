@@ -59,6 +59,8 @@ def test_strategy_timeframe_mismatch_warns_once_and_prompt_has_decision_metadata
     loop.settings = SimpleNamespace(
         datafeed=SimpleNamespace(decision_timeframe="15m", context_timeframes=[]),
         paper=SimpleNamespace(starting_balance=1),
+        pairs=["USDJPY"],
+        risk=SimpleNamespace(pair_rules={}),
     )
     loop.policy = SimpleNamespace(tail=lambda _limit: "")
     loop.econ = loop.clock = object()

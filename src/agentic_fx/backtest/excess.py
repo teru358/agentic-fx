@@ -21,7 +21,8 @@ from agentic_fx.core import market_hours, sizing
 from agentic_fx.core.fx_time import NY
 from agentic_fx.core.order_protection import plan_open
 from agentic_fx.core.protection_reader import ProtectionReader
-from agentic_fx.core.paper_fills import price_offsets
+from agentic_fx.config import day_close_before
+from agentic_fx.core.paper_fills import day_close_deadline, price_offsets
 from agentic_fx.datafeed.price_provider import _SPECS
 
 MIN_SCORED = 30
@@ -66,10 +67,12 @@ def _score_one(p, feed, width, source, rule, spec):
         (p.direction == 'short' and (entry >= p.stop_loss or entry <= p.take_profit))):
         return _Result(None, 'crossed', bar.spread is None)
     order = {'direction': p.direction, 'stop_loss': p.stop_loss, 'take_profit': p.take_profit}
+    before = day_close_before(rule)
     reader = ProtectionReader(conn=None, bars_from_fn=None, offsets_fn=None, width=width,
-                              rollover_fn=lambda opened, now: market_hours.next_rollover(opened))
+                              before_fn=lambda pair: before,
+                              deadline_fn=lambda opened, now, value: day_close_deadline(opened, value))
     _, _, deadline = reader._held_times({'filled_at': entry_at.isoformat(), 'created_at': entry_at.isoformat(),
-                                        'entry_type': 'market', 'horizon': 'day'}, {}, entry_at)
+                                        'entry_type': 'market', 'horizon': 'day'}, {}, entry_at, before)
     bars = feed._ordered
     first = bisect_left(bars, entry_at, key=lambda b: b.ts)
     last = bisect_left(bars, deadline, key=lambda b: b.ts)
@@ -106,6 +109,7 @@ class _ArrayFeed:
         self.filled = np.array([b.spread is None for b in bars])
         self.calendar = {}
         self.deadlines = {}
+        self.before = day_close_before(rule)
 
     def score(self, proposals):
         results = []
@@ -135,7 +139,7 @@ class _ArrayFeed:
             if at not in self.calendar:
                 key = market_hours.trading_date(at)
                 if key not in self.deadlines:
-                    self.deadlines[key] = market_hours.next_rollover(at) - market_hours.DAY_CLOSE_BUFFER
+                    self.deadlines[key] = day_close_deadline(at, self.before)
                 self.calendar[at] = (market_hours.is_market_open(at),
                                      int(max(self.deadlines[key], at).timestamp() * 1_000_000_000))
             is_open, until = self.calendar[at]
@@ -339,7 +343,8 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
         if n:
             mean = sum(sum(g[1]) for g in groups) / n
             baseline = sum(sum(g[2]) * sum(g[3]) / sum(g[4]) for g in groups) / n
-            directions[direction].update(scored=n, mean_r=mean, baseline_r=baseline, value=mean-baseline)
+            directions[direction] |= {'scored': n, 'mean_r': mean, 'baseline_r': baseline,
+                                       'value': mean - baseline}
     out['value'] = sum(d['value'] * d['scored'] for d in directions.values() if d['scored']) / out['scored']
     rng = random.Random(int.from_bytes(hashlib.sha256(content_hash.encode()).digest(), 'big'))
     indexes = np.array([rng.choices(range(len(weeks)), k=len(weeks)) for _ in range(DRAWS)])

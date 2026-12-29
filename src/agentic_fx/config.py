@@ -81,16 +81,32 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+#: day の建玉を 1 日の区切りの何分前に精算するかの既定。
+DEFAULT_DAY_CLOSE_BEFORE_MIN = 15
+MIN_DAY_CLOSE_BEFORE_MIN = 5
+MAX_DAY_CLOSE_BEFORE_MIN = 45
+
+
 class PairRule(_Strict):
     sl_distance_min_pips: float = Field(gt=0)
     sl_distance_max_pips: float = Field(gt=0)
     assumed_spread_pips: float = Field(ge=0)
+    # 再生が 5 分足なので 5 の倍数。上限は 1 時間足の 16:00 の signal を期限の外にしないため
+    day_close_before_min: int = Field(default=DEFAULT_DAY_CLOSE_BEFORE_MIN,
+                                      ge=MIN_DAY_CLOSE_BEFORE_MIN, le=MAX_DAY_CLOSE_BEFORE_MIN,
+                                      multiple_of=5)
 
     @model_validator(mode="after")
     def _min_lt_max(self) -> "PairRule":
         if self.sl_distance_min_pips >= self.sl_distance_max_pips:
             raise ValueError("sl_distance_min_pips must be < sl_distance_max_pips")
         return self
+
+
+def day_close_before(rule: "PairRule | None") -> timedelta:
+    """銘柄の規則から精算の時刻 (区切りの何分前か) を引く。規則の無い銘柄は既定。"""
+    return timedelta(minutes=DEFAULT_DAY_CLOSE_BEFORE_MIN if rule is None
+                     else rule.day_close_before_min)
 
 
 class RiskSettings(_Strict):

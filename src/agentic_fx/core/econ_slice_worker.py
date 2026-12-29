@@ -183,6 +183,7 @@ class EconSliceWorker:
                  quote_fn: Callable[[str], object],
                  pip_size_fn: Callable[[str], float],
                  assumed_spread_pips_fn: Callable[[str], float],
+                 day_close_before_fn: Callable[[str], timedelta],
                  now_fn: Callable[[], datetime],
                  monotonic: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep,
@@ -196,6 +197,7 @@ class EconSliceWorker:
         self._quote_fn = quote_fn
         self._pip_size_fn = pip_size_fn
         self._assumed_fn = assumed_spread_pips_fn
+        self._before_fn = day_close_before_fn
         self._now = now_fn
         self._monotonic = monotonic
         self._sleep = sleep
@@ -725,7 +727,7 @@ class EconSliceWorker:
             kind=plan.kind, requested_price=plan.requested_price,
             stop_loss=plan.stop_loss, take_profit=plan.take_profit,
             spread=plan.spread, t0=plan.t0, pip_size=plan.pip_size,
-            stored_entry=plan.stored_entry)
+            before=self._before_fn(row["pair"]), stored_entry=plan.stored_entry)
         if again != plan.resolution:
             self._discard_counted(set_id, self._generation)
             return False
@@ -743,6 +745,7 @@ class EconSliceWorker:
         pip_size = row["pip_size"]
         spread = row["spread_pips"] * pip_size
         pair = row["pair"]
+        before = self._before_fn(pair)
         t0 = signal_shadow.observation_start(_parse(row["decided_at"]))
         stored_entry = ((row["entry_price"], _parse(row["entry_at"]))
                         if row["state"] == signal_shadow.STATE_FILLED else None)
@@ -751,7 +754,7 @@ class EconSliceWorker:
             return resolve_shadow(
                 rows, direction=direction, kind=kind, requested_price=requested,
                 stop_loss=stop_loss, take_profit=take_profit, spread=spread,
-                t0=t0, pip_size=pip_size, stored_entry=stored_entry)
+                t0=t0, pip_size=pip_size, before=before, stored_entry=stored_entry)
 
         def plan(inp: NormalizedBars, end: datetime) -> _ShadowPlan:
             res = resolve(inp)
@@ -778,8 +781,9 @@ class EconSliceWorker:
             return None
 
         if kind == "market" or stored_entry is not None:
-            end = (day_close_deadline(t0) if stored_entry is None else
-                   max(day_close_deadline(stored_entry[1]), stored_entry[1] + timedelta(minutes=1)))
+            end = (day_close_deadline(t0, before) if stored_entry is None else
+                   max(day_close_deadline(stored_entry[1], before),
+                       stored_entry[1] + timedelta(minutes=1)))
             if t0 >= end:
                 return _EmptyPlan(replace(signal_shadow.ShadowOutcome.no_fill(),
                                           gap_bars=0, gap_longest=0))
@@ -798,7 +802,7 @@ class EconSliceWorker:
             else:
                 end = select_limit_entry(
                     first, t0=t0, requested_price=requested,
-                    direction=direction, spread=spread).range_end
+                    direction=direction, spread=spread, before=before).range_end
             stage = ((t0, first_end), first, end)
             self._limit_first.put(shadow_id, stage)
         _, first, end = stage

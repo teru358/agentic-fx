@@ -18,7 +18,6 @@ from datetime import datetime, timedelta, timezone
 
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.core import market_hours
-from agentic_fx.core.paper_fills import day_close_deadline
 from agentic_fx.store import signal_shadow
 from agentic_fx.store import signals as signal_store
 from agentic_fx.store.ohlcv_slices import FINALIZE_GRACE
@@ -179,17 +178,18 @@ def _parse(value: object) -> datetime | None:
 
 
 def shadow_deadline(kind: object, decided_at: datetime, entry_at: datetime | None) -> datetime:
-    """終端していない shadow の、確定猶予を足した期限。成行は採否後の day close、指値は
-    約定済みなら約定の足の day close。約定の時刻が未保存の指値は、有効時間のうちに約定して
-    その後の day close を待つ場合があるので、有効時間の終わりを含む足の day close を上限に
-    する (正常な待ちを期限超過にしない)。"""
+    """終端していない shadow の、確定猶予を足した期限。精算の時刻は銘柄の値でなく次の日次の
+    区切りで見る (どの設定でも本当の期限より早くならない)。成行は採否後の区切り、指値は
+    約定済みなら約定の足の区切り。約定の時刻が未保存の指値は、有効時間のうちに約定して
+    その後の区切りを待つ場合があるので、有効時間の終わりを含む区切りを上限にする
+    (正常な待ちを期限超過にしない)。"""
     t0 = signal_shadow.observation_start(decided_at)
     if kind == "limit":
         if entry_at is None:
-            first_end = t0 + _LIMIT_WINDOW
-            return max(day_close_deadline(first_end), first_end) + FINALIZE_GRACE
-        return max(day_close_deadline(entry_at), entry_at + timedelta(minutes=1)) + FINALIZE_GRACE
-    return day_close_deadline(t0) + FINALIZE_GRACE
+            return market_hours.next_rollover(t0 + _LIMIT_WINDOW) + FINALIZE_GRACE
+        return max(market_hours.next_rollover(entry_at),
+                   entry_at + timedelta(minutes=1)) + FINALIZE_GRACE
+    return market_hours.next_rollover(t0) + FINALIZE_GRACE
 
 
 def summarize(decided: list[dict], population: list[dict], *, target: ForwardTarget,

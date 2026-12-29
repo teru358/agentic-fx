@@ -102,7 +102,7 @@ def test_a_stored_entry_without_its_minute_is_settled_as_insufficient(stored_at)
     result = paper_fills.resolve_shadow(
         rows, direction="long", kind="market", requested_price=None, stop_loss=147.0,
         take_profit=149.0, spread=0.01, t0=t0, pip_size=0.01,
-        stored_entry=(148.0, t0 + stored_at))
+        stored_entry=(148.0, t0 + stored_at), before=timedelta(minutes=15))
     assert result.result_code == signal_shadow.RESULT_DATA_INSUFFICIENT
     assert result.state == signal_shadow.STATE_RESOLVED
     assert (result.entry_price, result.entry_at) == (148.0, t0 + stored_at)

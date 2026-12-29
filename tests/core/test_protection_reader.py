@@ -12,8 +12,10 @@ from agentic_fx.store.db import connect, init_db
 
 UTC = timezone.utc
 M = timedelta(minutes=1)
-D = datetime(2026, 12, 2, 21, 55, tzinfo=UTC)          # 冬の日次決済の期限 (NY 16:55)
+D = datetime(2026, 12, 2, 21, 45, tzinfo=UTC)          # 冬の日次決済の期限 (NY 16:45)
 S = timedelta(seconds=1)
+DEADLINE = {"before_fn": lambda _pair: 15 * M,
+            "deadline_fn": lambda at, _now, before: market_hours.next_rollover(at) - before}
 
 
 class World:
@@ -23,7 +25,7 @@ class World:
         self.bars, self.asked = [], []
         self.reader = ProtectionReader(
             conn=self.conn, bars_from_fn=self.bars_from, offsets_fn=lambda _bar: (0.0, 0.0), width=M,
-            rollover_fn=lambda at, _now: market_hours.next_rollover(at))
+            **DEADLINE)
 
     def bars_from(self, pair, start, now, limit):
         self.asked.append(start)
@@ -167,7 +169,7 @@ def test_held_checks_late_bars_before_reading_after_the_watermark(w):
     late = Bar("USDJPY", "1m", D - 3 * M, 100, 100, 98, 99, 1)
     reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
                               offsets_fn=lambda _bar: (0.0, 0.0), width=M,
-                              rollover_fn=lambda at, _now: market_hours.next_rollover(at),
+                              **DEADLINE,
                               late_fn=lambda pair: [late])
     look = reader.held(row, D)
     assert look.plan.action == Close("sl", 99, D - 3 * M, "bar")
@@ -184,7 +186,7 @@ def test_late_fn_none_keeps_the_existing_watermark_read(w):
     old = w.reader.held(row, D)
     reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
                               offsets_fn=lambda _bar: (0.0, 0.0), width=M,
-                              rollover_fn=lambda at, _now: market_hours.next_rollover(at),
+                              **DEADLINE,
                               late_fn=None)
     assert reader.held(row, D) == old
 
@@ -204,7 +206,7 @@ def test_late_differences_reads_the_persisted_fill_and_close(w, status, basis, p
     order_protection.advance(w.conn, row["id"], now=D + 5 * M,
                              filled_effective_at=D - 5 * M, applied_through=D - M,
                              close_price_at=price_at, close_price=101,
-                             close_reason="day_rollover", close_basis=basis)
+                             close_reason="day_rollover", close_basis=basis, deadline_at=D)
     at = D if basis in ("late_bar", "live_quote") else D - 3 * M
     late = Bar("USDJPY", "1m", at, 100, 100, 98, 99, 1)
     w.reader._late = lambda pair: [late]
@@ -237,7 +239,7 @@ def test_reader_uses_spread_of_late_bar_even_when_current_bar_is_narrow(w):
     late = Bar('USDJPY', '1m', D - 3 * M, 100, 100.5, 99.5, 100, 1, spread=.2)
     reader = ProtectionReader(conn=w.conn, bars_from_fn=w.bars_from,
                               offsets_fn=lambda b: (0, b.spread), width=M,
-                              rollover_fn=lambda at, now: market_hours.next_rollover(at),
+                              **DEADLINE,
                               late_fn=lambda pair: [late])
     look = reader.held(row, D)
     assert look.plan.action == Close('sl', 100.6, late.ts, 'bar')

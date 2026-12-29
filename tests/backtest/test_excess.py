@@ -260,8 +260,8 @@ def test_ny_week_boundary_tracks_dst():
 
 
 def test_deadline_straddling_bar_is_ignored():
-    width = timedelta(minutes=15)
-    t = datetime(2026, 1, 7, 21, 30, tzinfo=timezone.utc)
+    width = timedelta(minutes=30)       # 期限 21:45 をまたぐ足ができる幅
+    t = datetime(2026, 1, 7, 21, 0, tzinfo=timezone.utc)
     bars = [bar(t), bar(t+width, h=120, l=80), bar(t+2*width, o=101)]
     feed = SimpleNamespace(_ordered=bars, latest_completed=lambda at: bars[0])
     p = Proposal('USDJPY', t, 'long', 'market', 90, 110, 100)

@@ -14,7 +14,6 @@ from agentic_fx.core.timeutil import as_utc as _as_utc
 
 
 _HOLIDAYS_MONTH_DAY = frozenset({(12, 25), (1, 1)})
-DAY_CLOSE_BUFFER = timedelta(minutes=5)
 _SESSION_SEARCH_MAX_DAYS = 14
 
 

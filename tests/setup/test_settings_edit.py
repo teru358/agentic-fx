@@ -32,7 +32,7 @@ def test_edits_two_values_in_one_flow_mapping_line():
     assert result.text is not None
     changed = [line for line in result.text.splitlines() if line not in text.splitlines()]
     assert changed == [
-        "    USDJPY: {sl_distance_min_pips: 6, sl_distance_max_pips: 200, assumed_spread_pips: 1.2}",
+        "    USDJPY: {sl_distance_min_pips: 6, sl_distance_max_pips: 200, assumed_spread_pips: 1.2, day_close_before_min: 15}",
     ]
 
 
@@ -67,7 +67,7 @@ def test_fourteen_answers_change_exactly_twelve_lines_without_reformatting():
     assert set(after[number - 1] for number in changed) == {
         "display_timezone: UTC          # [init] 画面に出す時刻と週次改善の時刻 (improve_at) に効く。変えると次回の改善が数時間前後する。Asia/Tokyo のような地域名で書く (JST・EST・Etc/GMT-9 は不可)。保存は常に UTC、市場境界は NY 固定で変更不可",
         "account_currency: USD          # [init] 利用者の基準通貨。損益・リスクの表現と換算に使う。取引可能ペアを制限するものではない (設計書 §5)。実取引では MT5 口座通貨が真で、起動時に照合する",
-        "    USDJPY: {sl_distance_min_pips: 6, sl_distance_max_pips: 200, assumed_spread_pips: 1.2}",
+        "    USDJPY: {sl_distance_min_pips: 6, sl_distance_max_pips: 200, assumed_spread_pips: 1.2, day_close_before_min: 15}",
         "  trade: {backend: claude, model: claude-sonnet}          # [init] 取引判断は local または claude",
         "  improve: {backend: local, model: different-model}                 # [init] 改善は local / opencode / claude / codex。ローカル LLM は opencode を使う (2026-08-30 裁定)、codex は chatgpt 専用",
         "  initial_balance: 2000000", "  timeout_sec: 120",

@@ -35,6 +35,8 @@ EXIT_MARKER_MISSING = 78
 
 _LEGACY_ROLLOVER_UTC = time(21, 0)
 _LEGACY_SERVER_AHEAD = timedelta(hours=3)
+#: 精算の時刻が固定だった間の値 (区切りの何分前か)。旧規則の期限はこの値で凍結する。
+FIXED_DAY_CLOSE_BEFORE = timedelta(minutes=5)
 
 
 # ---- frozen copies of the previous rule -----------------------------------
@@ -109,9 +111,23 @@ def day_close_rollover(window: tuple[datetime, datetime] | None,
     return min(legacy_next_rollover(anchor), new)
 
 
-def earliest_day_close_rollover(anchor: datetime) -> datetime:
-    """Boundary used when the window cannot be read: the earlier of the rules."""
-    return min(legacy_next_rollover(anchor), market_hours.next_rollover(anchor))
+def day_close_deadline(window: tuple[datetime, datetime] | None,
+                       anchor: datetime, before: timedelta) -> datetime:
+    """Deadline of a day position opened at ``anchor``.
+
+    ``before`` is the value of the pair; the old rule stays at its fixed value,
+    so each rule builds its own deadline before the earlier one is taken.
+    """
+    new = market_hours.next_rollover(anchor) - before
+    if window is None or as_utc(anchor) >= window[0]:
+        return new
+    return min(legacy_next_rollover(anchor) - FIXED_DAY_CLOSE_BEFORE, new)
+
+
+def earliest_day_close_deadline(anchor: datetime, before: timedelta) -> datetime:
+    """Deadline used when the window cannot be read: the earlier of the rules."""
+    return min(legacy_next_rollover(anchor) - FIXED_DAY_CLOSE_BEFORE,
+               market_hours.next_rollover(anchor) - before)
 
 
 def daily_base(conn: sqlite3.Connection, now: datetime,
@@ -160,14 +176,13 @@ def _base_entry(found: tuple[float, str] | None) -> dict | None:
     return {"equity": found[0], "snapshot_ts": found[1]}
 
 
-def build_capture(conn: sqlite3.Connection, t_c: datetime,
-                  now: datetime) -> dict:
+def build_capture(conn: sqlite3.Connection, t_c: datetime, now: datetime,
+                  before_fn: Callable[[str], timedelta]) -> dict:
     """Snapshot of what the old and new rules would do at ``t_c``."""
     from agentic_fx.core import accounting
 
     t_c = as_utc(t_c)
     now = as_utc(now)
-    buffer = market_hours.DAY_CLOSE_BUFFER
     rows = []
     for (order_id, pair, horizon, status, filled_at,
          created_at) in conn.execute(
@@ -180,8 +195,8 @@ def build_capture(conn: sqlite3.Connection, t_c: datetime,
         if horizon == "day":
             try:
                 started = as_utc(datetime.fromisoformat(anchor))
-                legacy = legacy_next_rollover(started) - buffer
-                new = market_hours.next_rollover(started) - buffer
+                legacy = legacy_next_rollover(started) - FIXED_DAY_CLOSE_BEFORE
+                new = market_hours.next_rollover(started) - before_fn(pair)
                 applied = min(legacy, new) if started < t_c else new
                 entry["day_deadline"] = {"legacy": legacy.isoformat(),
                                          "new": new.isoformat(),
@@ -217,14 +232,15 @@ def _begin_write(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")
 
 
-def _write_marker_and_capture(conn: sqlite3.Connection, t_c: datetime) -> None:
+def _write_marker_and_capture(conn: sqlite3.Connection, t_c: datetime,
+                              before_fn: Callable[[str], timedelta]) -> None:
     """Insert the marker and the capture in one transaction."""
     _begin_write(conn)
     try:
         conn.execute(
             "INSERT INTO data_migrations(name, applied_at) VALUES (?, ?)",
             (MARKER_NAME, t_c.isoformat()))
-        capture = build_capture(conn, t_c, t_c)
+        capture = build_capture(conn, t_c, t_c, before_fn)
         conn.execute(
             "INSERT INTO alert_state(key, value, updated_at) VALUES (?,?,?)",
             (CAPTURE_KEY, _dump(capture), t_c.isoformat()))
@@ -234,13 +250,13 @@ def _write_marker_and_capture(conn: sqlite3.Connection, t_c: datetime) -> None:
         raise
 
 
-def _supplement_capture(conn: sqlite3.Connection, t_c: datetime,
-                        now: datetime) -> None:
+def _supplement_capture(conn: sqlite3.Connection, t_c: datetime, now: datetime,
+                        before_fn: Callable[[str], timedelta]) -> None:
     """Add the missing capture for an existing marker; ``t_c`` does not move."""
     _begin_write(conn)
     try:
         if _read_capture(conn) is None:
-            capture = build_capture(conn, t_c, now)
+            capture = build_capture(conn, t_c, now, before_fn)
             capture["supplemented_at"] = now.isoformat()
             conn.execute(
                 "INSERT INTO alert_state(key, value, updated_at) VALUES (?,?,?)",
@@ -321,7 +337,8 @@ def _log_activity_once(conn: sqlite3.Connection, activity, t_c: datetime,
 
 # ---- startup --------------------------------------------------------------
 
-def ensure_cutover(conn: sqlite3.Connection, *, now: datetime, activity) -> None:
+def ensure_cutover(conn: sqlite3.Connection, *, now: datetime, activity,
+                   before_fn: Callable[[str], timedelta]) -> None:
     """Decide the startup case from the marker and the capture.
 
     Call with the instance lock held and before the first tick.  Raises
@@ -338,8 +355,8 @@ def ensure_cutover(conn: sqlite3.Connection, *, now: datetime, activity) -> None
         from agentic_fx.setup.preflight import PreflightFailure
         raise PreflightFailure(MARKER_MISSING, message)
     if marker is None:
-        _write_marker_and_capture(conn, now)
+        _write_marker_and_capture(conn, now, before_fn)
         marker = now
     elif capture is None:
-        _supplement_capture(conn, marker, now)
+        _supplement_capture(conn, marker, now, before_fn)
     _log_activity_once(conn, activity, marker, now)

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from agentic_fx.config import day_close_before
 from agentic_fx.setup import checks, last_good, settings_change, time_limit
 from agentic_fx.setup.running_settings import RunningSettings
 from agentic_fx.store import alert_state
@@ -98,12 +99,19 @@ class SettingsView:
         with self._lock:
             listings = dict(self._listings)
         return {"applied": self._applied(), "values": self._values(),
+                "day_close_before_min": self._day_close_minutes(),
                 "models": {backend: self._shown(listings.get(_CATALOGUE.get(backend)),
                                                 backend in _CATALOGUE)
                            for backend in ("local", "codex", "opencode", "claude")}}
 
     def _applied(self) -> bool:
         return not self._file.differs()
+
+    def _day_close_minutes(self) -> dict:
+        """銘柄ごとの精算の時刻 (区切りの何分前か)。MCP からは変えられないので values と分ける。"""
+        settings = self._running.settings
+        return {pair: int(day_close_before(settings.risk.pair_rules.get(pair)).total_seconds() // 60)
+                for pair in sorted({*settings.pairs, *settings.risk.pair_rules})}
 
     def _values(self) -> dict:
         values = {}

@@ -25,7 +25,7 @@ def add(c, n, *, gap=True, version=1, payload=None, end=None):
     c.execute("INSERT INTO signals(id,plugin,content_hash,pair,timeframe,bar_ts,kind,payload_json,created_at) VALUES(?, 'x', ?, 'USDJPY','1m',?,'x',?,?)", (n,str(n),stamp,payload,stamp))
     c.execute("INSERT INTO signal_decisions(id,mission_id,signal_id,decision,actor,reject_code,decided_at) VALUES(?,1,?,'reject','system','econ_window',?)", (n,n,stamp))
     c.execute("INSERT INTO signal_shadow(id,decision_id,signal_id,decision,actor,reject_code,state,result_code,pip_size,spread_pips,spread_source,rule_version,created_at,updated_at) VALUES(?,?,?,'reject','system','econ_window','resolved','data_insufficient',.01,0,'assumed',?,?,?)", (n,n,n,version,stamp,stamp))
-    end = end or day_close_deadline(T)
+    end = end or day_close_deadline(T, timedelta(minutes=15))
     minutes = open_minutes(T,end)
     c.execute("INSERT INTO ohlcv_slice_sets(id,shadow_id,pair,range_start,range_end,expected_rows,state,created_at,completed_at,rule_version) VALUES(?,?, 'USDJPY',?,?,?,'complete',?,?,1)", (n,n,stamp,end.isoformat(),len(minutes),stamp,stamp))
     for i, at in enumerate(minutes):
@@ -167,7 +167,7 @@ def test_current_pending_and_event_rows_are_untouched(db):
 def test_unchanged_result_is_still_revised(db):
     from agentic_fx.store.signal_rescore import rescore
     add(db,1,gap=False)
-    db.execute("UPDATE signal_shadow SET result_code='day_close', entry_price=150, entry_at=?, exit_price=150, pnl_pips=0, resolved_at=? WHERE id=1", (T.isoformat(),day_close_deadline(T).isoformat()))
+    db.execute("UPDATE signal_shadow SET result_code='day_close', entry_price=150, entry_at=?, exit_price=150, pnl_pips=0, resolved_at=? WHERE id=1", (T.isoformat(),day_close_deadline(T, timedelta(minutes=15)).isoformat()))
     db.commit()
     result = rescore(db)
     assert result.rescored == 1 and result.changed == {}
@@ -364,3 +364,38 @@ def test_command_reports_a_locked_database(db, tmp_path, capsys, monkeypatch):
     assert main(['--root', str(tmp_path), 'history', 'rescore', '--yes']) == 1
     err = capsys.readouterr().err
     assert 'database is locked' in err and 'Traceback' not in err
+
+
+@pytest.mark.parametrize('minutes', [5, 45])
+def test_rescore_uses_the_saved_range_end_as_the_deadline(db, minutes):
+    """期限は採点した時の足の組の終わり。今の設定は読まない。"""
+    from agentic_fx.store.signal_rescore import rescore
+    end = datetime(2026, 11, 2, 22, 0, tzinfo=timezone.utc) - timedelta(minutes=minutes)
+    add(db, 1, gap=False, end=end)
+    live(db, 'ohlcv_cache', T)
+    assert rescore(db).rescored == 1
+    assert db.execute('SELECT result_code, resolved_at FROM signal_score_revisions').fetchone() \
+        == ('day_close', end.isoformat())
+
+
+def test_rescore_keeps_a_stored_no_fill_without_bars(db):
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1)
+    db.execute('DELETE FROM ohlcv_slices')
+    db.execute('DELETE FROM ohlcv_slice_sets')
+    db.execute("UPDATE signal_shadow SET state='expired', result_code='no_fill'")
+    db.commit()
+    assert rescore(db).rescored == 1
+    assert db.execute('SELECT result_code FROM signal_score_revisions').fetchone() == ('no_fill',)
+
+
+def test_rescore_skips_a_limit_that_newly_fills(db):
+    """約定していなかった指値は、期限が保存に無いので採点し直さない。"""
+    from agentic_fx.store.signal_rescore import rescore
+    add(db, 1, gap=False, end=T + timedelta(hours=4),
+        payload=json.dumps(dict(direction='long', entry_type='limit', limit_price=150.0,
+                                stop_loss=149, take_profit=None)))
+    db.execute("UPDATE signal_shadow SET state='expired', result_code='no_fill'")
+    db.commit()
+    result = rescore(db)
+    assert result.rescored == 0 and result.skipped == {'deadline_unknown': 1}

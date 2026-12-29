@@ -49,8 +49,8 @@ def test_version_zero_migration_inserts_only_schema_version_line():
 
     assert result.ok
     assert result.text is not None
-    assert "schema_version: 9" in result.text
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert "schema_version: 10" in result.text
+    assert yaml.safe_load(result.text)["schema_version"] == 10
 
 
 def test_version_zero_migration_inserts_the_exact_line_before_display_timezone():
@@ -58,7 +58,7 @@ def test_version_zero_migration_inserts_the_exact_line_before_display_timezone()
     result = migrate(old)
     assert result.ok
     assert result.text is not None
-    assert result.text.index("schema_version: 9  # settings の版。`afx init` が移行する\n") < \
+    assert result.text.index("schema_version: 10  # settings の版。`afx init` が移行する\n") < \
         result.text.index("display_timezone: Asia/Tokyo")
 
 
@@ -75,7 +75,7 @@ def test_version_zero_to_one_migration_remains_available_for_the_chain():
 
 
 def test_newer_schema_is_left_unchanged_with_update_guidance():
-    text = EXAMPLE.read_text(encoding="utf-8").replace("schema_version: 9", "schema_version: 10")
+    text = EXAMPLE.read_text(encoding="utf-8").replace("schema_version: 10", "schema_version: 11")
 
     result = migrate(text)
 
@@ -85,7 +85,8 @@ def test_newer_schema_is_left_unchanged_with_update_guidance():
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    ("schema_version: 9\n", "match"),
+    ("schema_version: 10\n", "match"),
+    ("schema_version: 9\n", "old"),
     ("schema_version: 8\n", "old"),
     ("schema_version: 7\n", "old"),
     ("schema_version: 5\n", "old"),
@@ -212,10 +213,10 @@ ADDED_BY_OLDER_STEPS = ("schema_version:", "plugin_lock_timeout_sec:", "reconcil
 
 
 def assert_only_allowed_changes(original: str, result: str) -> None:
-    """Result == original minus retired keys, marker set to 9, plus lines older steps add."""
+    """Result == original minus retired keys, marker set to 10, plus lines older steps add."""
     import difflib
     import re
-    expected = re.sub(r"(?m)^(schema_version:[ \t]*)\d+", r"\g<1>9", without_retired_lines(original))
+    expected = re.sub(r"(?m)^(schema_version:[ \t]*)\d+", r"\g<1>10", without_retired_lines(original))
     expected = expected.replace(
         "# plugins/_archive の保持上限 (bytes、既定 200MB)",
         "# plugins/_archive の総量の警告の目安 (bytes、既定 200MB)。起動時に数え、超えたら警告するだけで写しは消さない")
@@ -236,10 +237,10 @@ def test_every_schema_fixture_exists_and_migrates_without_changing_existing_line
         result = migrate(original)
         assert result.ok, (fixture.name, result.reason)
         assert result.text is not None
-        assert yaml.safe_load(result.text)["schema_version"] == 9
+        assert yaml.safe_load(result.text)["schema_version"] == 10
         assert "schedule.trade_interval_min" not in result.text
         assert "cleanup_hours:" not in result.text
-        if fixture.name == "v9.yaml":
+        if fixture.name == "v10.yaml":
             assert result.text == original
         else:
             assert_only_allowed_changes(original, result.text)
@@ -313,7 +314,7 @@ def test_sections_left_without_entries_stay_empty_mappings_not_null():
     loaded = yaml.safe_load(result.text)
     assert loaded["api"] == {}
     assert "api: {}" in result.text
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
 
 
 def test_worker_with_only_a_retired_key_becomes_an_empty_mapping():
@@ -407,7 +408,7 @@ def test_version_one_migration_changes_only_the_schema_version_line():
 
     assert result.ok
     assert result.text is not None
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
     assert "enabled: false              # 改善 worker" in result.text
 
 
@@ -417,7 +418,7 @@ def test_version_zero_migrates_through_version_one_to_version_two():
     result = migrate(old)
 
     assert result.ok
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
     assert PLUGIN_LOCK_LINE in result.text
 
 
@@ -427,7 +428,7 @@ def test_version_two_migrates_to_the_current_example_by_adding_the_lock_timeout(
     result = migrate(old)
 
     assert result.ok
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
 
 
 def test_version_two_migration_keeps_an_existing_lock_timeout_value():
@@ -437,7 +438,7 @@ def test_version_two_migration_keeps_an_existing_lock_timeout_value():
     result = migrate(old)
 
     assert result.ok
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
     assert "plugin_lock_timeout_sec: 7" in result.text
     assert RECONCILE_LOCK_LINE in result.text
 
@@ -451,7 +452,7 @@ def test_version_two_migration_without_a_worker_section_changes_only_the_marker(
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
 
 
 def test_version_two_migration_without_trailing_newline_keeps_lines_separate():
@@ -478,8 +479,8 @@ def test_version_two_marker_does_not_match_a_longer_number():
     assert not result.ok
 
 
-def test_version_nine_is_a_noop():
-    current = (FIXTURES / "v9.yaml").read_text(encoding="utf-8")
+def test_version_ten_is_a_noop():
+    current = (FIXTURES / "v10.yaml").read_text(encoding="utf-8")
 
     result = migrate(current)
 
@@ -493,7 +494,7 @@ def test_version_three_migration_reaches_current_schema():
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
     # 節が無くても既定 true で読める
     from agentic_fx.config import Settings
     assert Settings.model_validate(yaml.safe_load(result.text)).notify.trade_events is True
@@ -509,10 +510,10 @@ def test_ac26_old_yaml_without_notify_section_reads_with_default_true():
         assert Settings.model_validate(yaml.safe_load(migrated.text)).notify.trade_events is True
 
 
-def test_example_is_v9_and_validates_with_notify_section():
+def test_example_is_current_and_validates_with_notify_section():
     from agentic_fx.config import Settings
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == 9 and raw["notify"] == {"trade_events": True, "improve_events": True}
+    assert raw["schema_version"] == 10 and raw["notify"] == {"trade_events": True, "improve_events": True}
     assert Settings.model_validate(raw).notify.trade_events is True
 
 
@@ -536,7 +537,7 @@ def test_version_three_migration_keeps_crlf_line_endings_byte_for_byte():
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
     assert "\r\n" in result.text
 
 
@@ -559,7 +560,7 @@ def test_version_three_marker_without_a_comment_migrates_under_crlf():
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert yaml.safe_load(result.text)["schema_version"] == 9
+    assert yaml.safe_load(result.text)["schema_version"] == 10
     assert "\r\n" in result.text
 
 
@@ -577,8 +578,8 @@ def test_version_three_marker_with_odd_spacing_is_really_rewritten():
         result = migrate(old)
 
         assert result.ok, result.reason
-        assert yaml.safe_load(result.text)["schema_version"] == 9
-        assert line.replace("3", "9", 1) in result.text
+        assert yaml.safe_load(result.text)["schema_version"] == 10
+        assert line.replace("3", "10", 1) in result.text
 
 
 def test_version_two_marker_with_odd_spacing_is_really_rewritten():
@@ -620,11 +621,11 @@ def test_version_six_to_seven_migration_is_idempotent():
     assert "trade_interval_min:" not in once.text
 
 
-def test_every_older_fixture_reaches_v9_without_gaining_history_sync_keys():
+def test_every_older_fixture_reaches_the_current_version_without_gaining_history_sync_keys():
     for name in ("v0", "v1", "v2", "v3", "v4", "v5"):
         result = migrate((FIXTURES / f"{name}.yaml").read_text(encoding="utf-8"))
         assert result.ok, (name, result.reason)
-        assert yaml.safe_load(result.text)["schema_version"] == 9
+        assert yaml.safe_load(result.text)["schema_version"] == 10
         assert "history_sync" not in result.text
 
 
@@ -687,7 +688,7 @@ def test_migration_validation_never_exposes_secret_input(version):
 
 def test_migrate_uses_the_given_validator_and_not_the_environment(monkeypatch):
     monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
-    text = (FIXTURES / "v9.yaml").read_text(encoding="utf-8").replace(
+    text = (FIXTURES / "v10.yaml").read_text(encoding="utf-8").replace(
         "twelvedata: {enabled: false}", "twelvedata: {enabled: true}", 1).replace(
         "  # primary: yfinance", "  primary: twelvedata", 1).replace(
         "yfinance:   {enabled: true}", "yfinance:   {enabled: false}", 1)
@@ -770,7 +771,7 @@ def test_version_seven_to_eight_removes_only_the_count_cap_line_and_bumps_the_ma
     assert result.ok and result.text is not None
     expected = old.replace(
         "  archive_max_missions: 50       # plugins/_archive の保持上限 (mission 数)\n", "", 1
-    ).replace("schema_version: 7", "schema_version: 9", 1).replace(
+    ).replace("schema_version: 7", "schema_version: 10", 1).replace(
         "# plugins/_archive の保持上限 (bytes、既定 200MB)",
         "# plugins/_archive の総量の警告の目安 (bytes、既定 200MB)。起動時に数え、超えたら警告するだけで写しは消さない", 1)
     assert result.text == _without_outage_block(expected)
@@ -842,7 +843,7 @@ def test_version_seven_without_the_key_changes_only_the_marker():
     result = migrate(old)
 
     assert result.ok
-    assert result.text == _without_outage_block(old.replace("schema_version: 7", "schema_version: 9", 1))
+    assert result.text == _without_outage_block(old.replace("schema_version: 7", "schema_version: 10", 1))
 
 
 def test_version_seven_to_eight_is_idempotent_and_the_result_is_current():
@@ -903,13 +904,13 @@ def test_the_six_to_seven_step_keeps_the_count_cap_that_version_seven_still_allo
     assert yaml.safe_load(result.text)["schema_version"] == 7
 
 
-def test_every_older_fixture_reaches_v9_without_the_count_cap_and_keeps_the_byte_limit():
+def test_every_older_fixture_reaches_the_current_version_without_the_count_cap_and_keeps_the_byte_limit():
     for version in range(0, 8):
         original = (FIXTURES / f"v{version}.yaml").read_text(encoding="utf-8")
         result = migrate(original)
         assert result.ok, (version, result.reason)
         raw = yaml.safe_load(result.text)
-        assert raw["schema_version"] == 9
+        assert raw["schema_version"] == 10
         assert "archive_max_missions" not in result.text
         assert raw["improve"]["archive_max_bytes"] == 209715200
 
@@ -927,6 +928,11 @@ def _v8_text() -> str:
     return (FIXTURES / "v8.yaml").read_text(encoding="utf-8")
 
 
+def _v9_with_current_marker() -> str:
+    text = (FIXTURES / "v9.yaml").read_text(encoding="utf-8")
+    return text.replace("schema_version: 9", "schema_version: 10", 1)
+
+
 _V8_HEAD = "schema_version: 8\n"
 _OUTAGE_KEYS = ("flat_stall_max_sec", "ready_confirm_ticks", "auto_resume_when_flat")
 
@@ -936,14 +942,14 @@ def _eight_to_nine(text: str):
     return _migrate_eight_to_nine(text, validate=lambda _text: None)
 
 
-def test_version_eight_fixture_migrates_to_the_current_example_bytes():
+def test_version_eight_fixture_migrates_to_the_version_nine_bytes_with_the_current_marker():
     old = _v8_text()
     assert all(f"    {key}:" in old for key in _OUTAGE_KEYS)
 
     result = migrate(old)
 
     assert result.ok, result.reason
-    assert result.text == EXAMPLE.read_text(encoding="utf-8")
+    assert result.text == _v9_with_current_marker()
     again = migrate(result.text)
     assert again.ok and again.text == result.text
 
@@ -955,7 +961,7 @@ def test_version_eight_to_nine_keeps_user_comments_and_other_lines():
     result = migrate(old)
 
     assert result.ok, result.reason
-    expected = _without_outage_block(_v8_text()).replace("schema_version: 8", "schema_version: 9", 1)
+    expected = _without_outage_block(_v8_text()).replace("schema_version: 8", "schema_version: 10", 1)
     anchor = "  conversion_skew_max_min:"
     expected = expected.replace(anchor, "  # 見出しの前の控え\n  # 見出しの注記\n    # 中の控え\n" + anchor, 1)
     assert result.text == expected
@@ -1014,3 +1020,17 @@ def test_the_seven_to_eight_step_keeps_the_outage_settings_version_eight_allowed
     assert result.ok, result.reason
     raw = yaml.safe_load(result.text)
     assert raw["schema_version"] == 8 and set(raw["datafeed"]["outage"]) == set(_OUTAGE_KEYS)
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_version_nine_to_ten_changes_only_the_marker_and_writes_no_new_item(ending):
+    old = (FIXTURES / "v9.yaml").read_text(encoding="utf-8").replace("\n", ending)
+
+    result = migrate(old)
+
+    assert result.ok, result.reason
+    assert result.text == old.replace("schema_version: 9", "schema_version: 10", 1)
+    assert "day_close_before_min" not in result.text
+    from agentic_fx.config import Settings, day_close_before
+    rules = Settings.model_validate(yaml.safe_load(result.text)).risk.pair_rules
+    assert day_close_before(rules["USDJPY"]).total_seconds() == 15 * 60

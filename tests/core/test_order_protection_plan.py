@@ -8,7 +8,7 @@ from agentic_fx.core.order_protection import (Close, Expire, Fill, plan_late, pl
 
 UTC = timezone.utc
 M = timedelta(minutes=1)
-D = datetime(2026, 12, 2, 21, 55, tzinfo=UTC)          # 冬の日次決済の期限 (NY 16:55)
+D = datetime(2026, 12, 2, 21, 55, tzinfo=UTC)          # 期限の例 (判定する関数には入力で渡す)
 LONG = {"direction": "long", "stop_loss": 99.0, "take_profit": 103.0, "requested_price": 100.0}
 SHORT = {"direction": "short", "stop_loss": 101.0, "take_profit": 97.0, "requested_price": 100.0}
 

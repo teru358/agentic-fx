@@ -28,7 +28,7 @@ from agentic_fx.store import improve_directives as store
 
 from ._improve_repeat_helpers import NOW, Clock, FakeLoop, Mono, build, init_db
 
-TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v9.yaml").read_text()
+TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text()
 #: 冬の開場は日曜 22:00 UTC
 OPENING = datetime(2030, 1, 6, 22, 0, tzinfo=timezone.utc)
 

@@ -130,9 +130,9 @@ class _Gaps:
         return signal_shadow.INSUFFICIENT_DEADLINE_GAP if self.pending else None
 
 
-def day_close_deadline(origin: datetime) -> datetime:
-    """起点の次の rollover から day close の buffer を引いた時刻 (shadow の期限)。"""
-    return market_hours.next_rollover(origin) - market_hours.DAY_CLOSE_BUFFER
+def day_close_deadline(origin: datetime, before: timedelta) -> datetime:
+    """起点の次の区切りから、銘柄の精算の時刻の分を引いた期限。"""
+    return market_hours.next_rollover(origin) - before
 
 
 def _range_rows(rows, start: datetime, end: datetime) -> list:
@@ -165,7 +165,7 @@ def _range_rows(rows, start: datetime, end: datetime) -> list:
 
 
 def select_limit_entry(rows: Sequence, *, t0: datetime, requested_price: float,
-                       direction: str, spread: float) -> LimitEntrySelection:
+                       direction: str, spread: float, before: timedelta) -> LimitEntrySelection:
     """[t0,t0+4h) の開場 minute を順に見て、最初の約定か marker を返す。
 
     入力は約定 (または marker) の足までの開場 minute を 1 行ずつ全部持つこと。約定も
@@ -207,7 +207,7 @@ def select_limit_entry(rows: Sequence, *, t0: datetime, requested_price: float,
             continue
         price = check_limit_fill(order, _as_bar(row), price_offsets(getattr(row, "source", ""), spread))
         if price is not None:
-            deadline = day_close_deadline(at)
+            deadline = day_close_deadline(at, before)
             bar_end = at + timedelta(minutes=1)
             return LimitEntrySelection(row, price,
                                        bar_end if bar_end > deadline else deadline,
@@ -244,7 +244,8 @@ def _insufficient(direction: str, pip_size: float, range_end: datetime, *,
 def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
                    requested_price: float | None, stop_loss: float,
                    take_profit: float | None, spread: float, t0: datetime,
-                   pip_size: float, stored_entry: tuple[float, datetime] | None = None
+                   pip_size: float, before: timedelta,
+                   stored_entry: tuple[float, datetime] | None = None
                    ) -> ShadowResolution:
     """前段 (`select_limit_entry`) は [t0,t0+4h)、解決は [t0,区間終端) の正規化結果を渡す。
 
@@ -263,9 +264,9 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
         raise ValueError("limit entry requires requested_price")
     unrecoverable = bool(getattr(rows, "unrecoverable", False))
     if unrecoverable:
-        end = (max(day_close_deadline(stored_entry[1]), stored_entry[1] + timedelta(minutes=1))
+        end = (max(day_close_deadline(stored_entry[1], before), stored_entry[1] + timedelta(minutes=1))
                if stored_entry is not None else
-               day_close_deadline(t0) if kind == "market" else t0 + timedelta(hours=4))
+               day_close_deadline(t0, before) if kind == "market" else t0 + timedelta(hours=4))
         return _insufficient(direction, pip_size, end,
                              entry_price=None if stored_entry is None else stored_entry[0],
                              entry_at=None if stored_entry is None else stored_entry[1],
@@ -277,10 +278,10 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
     if stored_entry is not None:
         entry_price, entry_at = stored_entry
         entry_at = _utc(entry_at)
-        deadline = max(day_close_deadline(entry_at), entry_at + timedelta(minutes=1))
+        deadline = max(day_close_deadline(entry_at, before), entry_at + timedelta(minutes=1))
     elif kind == "limit":
         selection = select_limit_entry(rows, t0=t0, requested_price=requested_price,
-                                       direction=direction, spread=spread)
+                                       direction=direction, spread=spread, before=before)
         gaps = _Gaps(selection.gap_bars, selection.gap_longest)
         if selection.indeterminate:
             return _insufficient(direction, pip_size, selection.range_end,
@@ -296,7 +297,7 @@ def resolve_shadow(rows: Sequence, *, direction: str, kind: str,
         deadline = selection.range_end
     else:
         entry_at = None
-        deadline = day_close_deadline(t0)
+        deadline = day_close_deadline(t0, before)
     ordered = sorted(_range_rows(rows, t0, deadline), key=times)
     if stored_entry is not None and not any(times(row) == entry_at for row in ordered):
         return _insufficient(direction, pip_size, deadline, entry_price=entry_price,

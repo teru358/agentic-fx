@@ -577,7 +577,7 @@ def test_nonconvergence_day_close_boundary_execution_delay_shifts_rollover_day()
     assert res1.orders and res5.orders
     o1, o5 = res1.orders[0], res5.orders[0]
     # 1m: 20:56 約定 → ロールオーバー期限は同日 21:00 → 直後の tick
-    # (20:57 以降 バッファ 5 分に入る 20:55 以降なので即座) で強制決済。
+    # (期限は区切りの 15 分前 = 20:45 で、約定の時点で過ぎている) で強制決済。
     assert o1["filled_at"].startswith("2026-07-22T20:56")
     assert o1["status"] == "closed"
     assert o1["close_reason"] == "day_rollover"

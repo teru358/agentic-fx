@@ -90,3 +90,9 @@ v1〜v6 は保持する。上記の生成手順は現行の golden を作る。
 v1〜v7 は保持する。v8 は、参照系列の 4 時間足・日足で市場の休みの時間を欠けとみなさない規則 (`replay_rules: 5`)。
 この fixture は参照系列を使わないので、変わるのは `metrics.replay_rules` の 4 → 5 の 1 項目だけ。
 `tests/backtest/test_golden_diff_v7_v8.py` が、それ以外の差分が無いことを検証する。
+
+## golden-v9 → golden-v10 差分分類
+
+v9 は保持する。v10 は、日次決済の時刻を銘柄ごとの設定 (既定は区切りの 15 分前) にした規則 (`replay_rules: 7`)。
+この fixture の建玉は期限にかからないので、変わるのは `metrics.replay_rules` の 6 → 7 の 1 項目だけ。
+`tests/backtest/test_golden_diff_v9_v10.py` が、それ以外の差分が無いことを検証する。

@@ -15,6 +15,7 @@ from agentic_fx.core.late_bars import Difference
 from agentic_fx.core.late_bars import late_differences as compare_late_bars
 from agentic_fx.core.paper_fills import PriceOffsets
 from agentic_fx.core.order_protection import Plan, plan_late, plan_open, plan_pending
+from agentic_fx.core.time_cutover import FIXED_DAY_CLOSE_BEFORE
 from agentic_fx.store import order_protection
 
 # 1 注文が 1 回に読む足の上限。残りは水位を進めて次の回に続ける
@@ -56,14 +57,17 @@ def _utc(text: str) -> datetime:
 class ProtectionReader:
     def __init__(self, *, conn: sqlite3.Connection, bars_from_fn: BarsFrom,
                  offsets_fn: Callable[[Bar], PriceOffsets], width: timedelta,
-                 rollover_fn: Callable[[datetime, datetime], datetime],
+                 before_fn: Callable[[str], timedelta],
+                 deadline_fn: Callable[[datetime, datetime, timedelta], datetime],
                  late_fn: Callable[[str], Sequence[Bar]] | None = None) -> None:
-        """`rollover_fn(約定の有効時刻, now)` は、day の建玉を閉じる日境界。`late_fn(pair)` は、
+        """`before_fn(pair)` は銘柄の精算の時刻 (区切りの何分前か)。
+        `deadline_fn(約定の有効時刻, now, before)` は day の建玉を閉じる期限。`late_fn(pair)` は、
         まだ消費していない後着足 (無い構成では None)。"""
         self._conn = conn
         self._bars_from = bars_from_fn
         self._offsets = offsets_fn
-        self._rollover = rollover_fn
+        self._before = before_fn
+        self._deadline = deadline_fn
         self._late = late_fn
         self.width = width
 
@@ -79,7 +83,7 @@ class ProtectionReader:
         """保有中の注文。記録の無い成行は約定時刻から導き、記録の無い指値は約定の処理の後に
         始まる足から見る (約定した足は分からない)。"""
         mark = order_protection.get(self._conn, row["id"]) or {}
-        fill_bar, first, deadline = self._held_times(row, mark, now)
+        fill_bar, first, deadline = self._held_times(row, mark, now, self._before(row["pair"]))
         applied = mark.get("applied_through")
         late: Sequence[Bar] = ()
         late_unread = False
@@ -113,14 +117,20 @@ class ProtectionReader:
             return []
         mark = order_protection.get(self._conn, row["id"]) or {}
         try:
-            fill_bar, first, deadline = self._held_times(row, mark, now)
+            # 決済を始めた注文の期限は、その時の保存が正しい。保存の無い決済済みの注文は、
+            # 時刻が固定だった間のもの
+            settled = row["status"] in ("closed", "closing", "close_unknown")
+            before = FIXED_DAY_CLOSE_BEFORE if settled else self._before(row["pair"])
+            fill_bar, first, deadline = self._held_times(row, mark, now, before)
+            if row["horizon"] == "day" and mark.get("deadline_at") is not None:
+                deadline = mark["deadline_at"]
         except (TypeError, ValueError, OverflowError):
             fill_bar = first = deadline = None    # 時刻を読めない注文は、比べずに不明とする
         return compare_late_bars(row, bars, width=self.width, offsets_fn=self._offsets,
                                  first=first, deadline=deadline, fill_bar_time=fill_bar,
                                  mark=mark)
 
-    def _held_times(self, row: dict, mark: dict, now: datetime
+    def _held_times(self, row: dict, mark: dict, now: datetime, before: timedelta
                     ) -> tuple[datetime | None, datetime, datetime | None]:
         """(約定した足、最初に判定する足、日次決済の期限)。"""
         effective = mark.get("filled_effective_at")
@@ -135,8 +145,7 @@ class ProtectionReader:
             # 日境界で終わる足で約定しても当日の期限にするため、境界は足の開始から引く。
             # 期限の後に約定した建玉を、約定より前の価格で決済しない。
             opened = fill_bar if fill_bar is not None else effective
-            deadline = max(self._rollover(opened, now) - market_hours.DAY_CLOSE_BUFFER,
-                           effective)
+            deadline = max(self._deadline(opened, now, before), effective)
         return fill_bar, first, deadline
 
     def pending(self, row: dict, now: datetime, *, expires_at: datetime | None,

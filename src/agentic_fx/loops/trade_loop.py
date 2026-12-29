@@ -22,7 +22,7 @@ from dataclasses import replace
 
 from agentic_fx._safe_error import safe_error_text
 from agentic_fx.activity import ActivityLog, Category
-from agentic_fx.config import Settings
+from agentic_fx.config import Settings, day_close_before
 from agentic_fx.core import market_hours, time_cutover
 from agentic_fx.core.contracts import (
     Action, Clock, Direction, EntryType, IntentParseError, Origin, OrderStatus as S, TradeIntent,
@@ -110,6 +110,26 @@ def gate_reject_streak(conn: sqlite3.Connection) -> tuple[int, int, str | None]:
 def _stopped_status(result: MissionResult) -> str | None:
     """daemon の停止で打ち切った判断は、時間切れ・失敗と別の終わり方で残す。"""
     return missions.STATUS_STOPPED if result.stopped else None
+
+
+def _day_horizon_line(utc_now: datetime, deadline: datetime, rollover: datetime) -> str:
+    """1 つの期限についての「day 建玉期限」の文。`rollover` は 1 日の区切り。"""
+    if utc_now < deadline:
+        remaining = int((deadline - utc_now).total_seconds() // 60)
+        relative = "翌日 " if deadline.date() > utc_now.date() else ""
+        return (
+            f"day 建玉の強制決済 {relative}{deadline:%H:%M:%S} UTC "
+            f"(残り {remaining} 分、開始時点の見込み)。"
+            "実際の期限は約定時刻で決まる。"
+        )
+    return (
+        f"当日の day 期限 {deadline:%H:%M:%S} UTC は経過。"
+        f"いま建てる day 建玉は {rollover:%H:%M} UTC より前に"
+        "約定すれば"
+        "次 tick で強制決済の対象 (quote が取れた時点で実行)、"
+        f"{rollover:%H:%M} 以降の約定は翌営業日の期限。"
+        "開始時点の見込みであり、実際の期限は約定時刻で決まる。"
+    )
 
 
 class TradeLoop:
@@ -1128,26 +1148,18 @@ class TradeLoop:
                 "実際の期限は約定時刻で決まる。"
             )
         else:
-            rollover = time_cutover.day_close_rollover(
-                time_cutover.active_window(self.conn, utc_now), utc_now)
-            deadline = rollover - market_hours.DAY_CLOSE_BUFFER
-            if utc_now < deadline:
-                remaining = int((deadline - utc_now).total_seconds() // 60)
-                relative = "翌日 " if deadline.date() > utc_now.date() else ""
-                day_horizon = (
-                    f"day 建玉の強制決済 {relative}{deadline:%H:%M:%S} UTC "
-                    f"(残り {remaining} 分、開始時点の見込み)。"
-                    "実際の期限は約定時刻で決まる。"
-                )
+            window = time_cutover.active_window(self.conn, utc_now)
+            rollover = time_cutover.day_close_rollover(window, utc_now)
+            lines = {}
+            for pair in self.settings.pairs or [""]:
+                before = day_close_before(self.settings.risk.pair_rules.get(pair))
+                lines[pair] = _day_horizon_line(
+                    utc_now, time_cutover.day_close_deadline(window, utc_now, before),
+                    rollover)
+            if len(set(lines.values())) == 1:
+                day_horizon = next(iter(lines.values()))
             else:
-                day_horizon = (
-                    f"当日の day 期限 {deadline:%H:%M:%S} UTC は経過。"
-                    f"いま建てる day 建玉は {rollover:%H:%M} UTC より前に"
-                    "約定すれば"
-                    "次 tick で強制決済の対象 (quote が取れた時点で実行)、"
-                    f"{rollover:%H:%M} 以降の約定は翌営業日の期限。"
-                    "開始時点の見込みであり、実際の期限は約定時刻で決まる。"
-                )
+                day_horizon = "\n".join(f"{pair}: {line}" for pair, line in lines.items())
         parts = [
             system,
             timeframe_section,

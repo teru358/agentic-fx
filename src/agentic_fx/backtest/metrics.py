@@ -55,7 +55,7 @@ def agent_metrics(metrics: dict) -> dict:
 # 4 = 加えて、指値の約定の直前に資金の制約を見直す。
 # 5 = 加えて、参照系列の 4 時間足・日足で、市場の休みの時間を欠けとみなさない。
 # 6 = 足の spread と源別の決済側を使い、SL・TP に費用を重ねない。
-REPLAY_RULES = 6
+REPLAY_RULES = 7
 
 
 def _max_drawdown(equity_curve: list[tuple[str, float]]) -> float:

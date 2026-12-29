@@ -48,7 +48,7 @@ def test_spread_counts_cover_evaluation_once_including_no_trade_and_missing_bars
     assert m['spread_fallback_last_at'] == (WED + 6 * M).isoformat()
     assert m['spread_configured_pips'] == 1.0
     assert m['fallback_spread_used'] is True
-    assert m['replay_rules'] == 6
+    assert m['replay_rules'] == 7
     assert result.orders == []
 
 

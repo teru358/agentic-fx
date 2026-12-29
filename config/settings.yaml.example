@@ -1,5 +1,5 @@
 # agentic-fx 設定 (このファイルを settings.yaml にコピーして編集。新キー追加時は両方を同期)
-schema_version: 9  # [init] settings の版。`afx init` が移行する
+schema_version: 10  # [init] settings の版。`afx init` が移行する
 # 変えるもの
 
 risk:
@@ -17,7 +17,8 @@ risk:
   friday_swing_cutoff_ny: "14:00"  # NY 現地時間。市場クローズは NY 17:00 (夏 21:00 UTC / 冬 22:00 UTC)。cutoff はクローズの 1 時間以上前
   commission_per_lot: 0.0     # 往復手数料 (口座通貨建て、sizing のリスク額に算入)
   pair_rules:                 # ペア毎の SL 距離制約 + 想定 spread (設計書 §5: SL 距離は pair 毎 config)
-    USDJPY: {sl_distance_min_pips: 5, sl_distance_max_pips: 200, assumed_spread_pips: 1.0}
+    # day_close_before_min: day の建玉を NY 17:00 の何分前に精算するか (5〜45 の 5 の倍数、省略時 15)。spread が広がる前に精算するための値
+    USDJPY: {sl_distance_min_pips: 5, sl_distance_max_pips: 200, assumed_spread_pips: 1.0, day_close_before_min: 15}
     EURUSD: {sl_distance_min_pips: 5, sl_distance_max_pips: 200, assumed_spread_pips: 1.0}
 
 pairs: [USDJPY]  # EURUSD 等クォート通貨が口座通貨と異なるペアは、口座通貨換算の実装 (為替レート取得) 後に有効化する

@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agentic_fx.core.fx_time import session_boundary_utc
+from agentic_fx.core.paper_fills import day_close_deadline
 from agentic_fx.core.market_hours import (
-    DAY_CLOSE_BUFFER,
     is_friday_after,
     is_market_open,
     next_expected_trading_time,
@@ -125,5 +125,5 @@ def test_winter_friday_cutoff_is_still_new_york_local_time():
     assert is_friday_after(_dt(2026, 11, 6, 19, 0), "14:00") is True
 
 
-def test_day_close_deadline_is_five_minutes_before_the_winter_rollover():
-    assert next_rollover(_dt(2026, 11, 4, 10, 0)) - DAY_CLOSE_BUFFER == _dt(2026, 11, 4, 21, 55)
+def test_day_close_deadline_is_fifteen_minutes_before_the_winter_rollover():
+    assert day_close_deadline(_dt(2026, 11, 4, 10, 0), timedelta(minutes=15)) == _dt(2026, 11, 4, 21, 45)

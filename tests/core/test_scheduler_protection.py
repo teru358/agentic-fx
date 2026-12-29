@@ -16,7 +16,7 @@ from tests.core.test_scheduler import SETTINGS, SPEC, Env
 UTC = timezone.utc
 M = timedelta(minutes=1)
 T = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
-D = datetime(2026, 12, 2, 21, 55, tzinfo=UTC)          # 日次決済の期限 (NY 16:55)
+D = datetime(2026, 12, 2, 21, 45, tzinfo=UTC)          # 日次決済の期限 (NY 16:45)
 HALF = SETTINGS.risk.pair_rules["USDJPY"].assumed_spread_pips * SPEC.pip_size / 2
 
 

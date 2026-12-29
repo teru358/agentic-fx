@@ -31,6 +31,9 @@ from agentic_fx.store import mission_decision_bars, orders, signals
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.state import StateStore
 
+#: 切替の記録に使う銘柄の精算の時刻 (既定の 15 分)
+BEFORE_FN = lambda _pair: timedelta(minutes=15)
+
 NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 SETTINGS = load_settings(
     Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
@@ -257,15 +260,15 @@ def test_prompt_lists_context_timeframes_only_when_configured(tmp_path):
 @pytest.mark.parametrize(
     ("now", "expected", "absent"),
     [
-        (datetime(2026, 7, 22, 20, 54, 59, tzinfo=timezone.utc),
-         "day 建玉の強制決済 20:55:00 UTC (残り 0 分、開始時点の見込み)",
+        (datetime(2026, 7, 22, 20, 44, 59, tzinfo=timezone.utc),
+         "day 建玉の強制決済 20:45:00 UTC (残り 0 分、開始時点の見込み)",
          "当日の day 期限"),
-        (datetime(2026, 7, 22, 20, 55, 0, tzinfo=timezone.utc),
-         "当日の day 期限 20:55:00 UTC は経過", "残り 0 分"),
+        (datetime(2026, 7, 22, 20, 45, 0, tzinfo=timezone.utc),
+         "当日の day 期限 20:45:00 UTC は経過", "残り 0 分"),
         (datetime(2026, 7, 22, 20, 59, 59, tzinfo=timezone.utc),
-         "当日の day 期限 20:55:00 UTC は経過", "翌日 20:55:00"),
+         "当日の day 期限 20:45:00 UTC は経過", "翌日 20:45:00"),
         (datetime(2026, 7, 22, 21, 0, 0, tzinfo=timezone.utc),
-         "day 建玉の強制決済 翌日 20:55:00 UTC", "当日の day 期限"),
+         "day 建玉の強制決済 翌日 20:45:00 UTC", "当日の day 期限"),
     ],
 )
 def test_prompt_day_horizon_deadline_boundaries(tmp_path, now, expected, absent):
@@ -279,15 +282,15 @@ def test_prompt_day_horizon_deadline_boundaries(tmp_path, now, expected, absent)
 def test_prompt_day_horizon_remaining_minutes_are_floored(tmp_path):
     _, loop, _, _ = _loop(tmp_path, [])
     prompt = loop._build_prompt(
-        "system", datetime(2026, 7, 22, 20, 45, 31, tzinfo=timezone.utc))
-    assert "day 建玉の強制決済 20:55:00 UTC (残り 9 分、開始時点の見込み)" in prompt
+        "system", datetime(2026, 7, 22, 20, 35, 31, tzinfo=timezone.utc))
+    assert "day 建玉の強制決済 20:45:00 UTC (残り 9 分、開始時点の見込み)" in prompt
 
 
 def test_prompt_friday_elapsed_deadline_does_not_show_saturday(tmp_path):
     _, loop, _, _ = _loop(tmp_path, [])
     prompt = loop._build_prompt(
         "system", datetime(2026, 7, 24, 20, 56, tzinfo=timezone.utc))
-    assert "当日の day 期限 20:55:00 UTC は経過" in prompt
+    assert "当日の day 期限 20:45:00 UTC は経過" in prompt
     assert "翌日" not in prompt
 
 
@@ -1370,15 +1373,15 @@ def test_prompt_timeframe_section_is_exact_and_precedes_day_horizon(tmp_path):
 def test_prompt_day_horizon_minutes_are_floored_not_rounded(tmp_path):
     _, loop, _, _ = _loop(tmp_path, [])
     prompt = loop._build_prompt(
-        "system", datetime(2026, 7, 22, 20, 45, 29, tzinfo=timezone.utc))
-    assert "day 建玉の強制決済 20:55:00 UTC (残り 9 分、開始時点の見込み)" in prompt
+        "system", datetime(2026, 7, 22, 20, 35, 29, tzinfo=timezone.utc))
+    assert "day 建玉の強制決済 20:45:00 UTC (残り 9 分、開始時点の見込み)" in prompt
 
 
 def test_prompt_day_horizon_next_day_across_month_end(tmp_path):
     _, loop, _, _ = _loop(tmp_path, [])
     prompt = loop._build_prompt(
         "system", datetime(2026, 6, 30, 21, 0, 0, tzinfo=timezone.utc))
-    assert "day 建玉の強制決済 翌日 20:55:00 UTC (残り 1435 分" in prompt
+    assert "day 建玉の強制決済 翌日 20:45:00 UTC (残り 1425 分" in prompt
 
 
 def test_prompt_day_horizon_uses_utc_date_for_non_utc_now(tmp_path):
@@ -1386,7 +1389,7 @@ def test_prompt_day_horizon_uses_utc_date_for_non_utc_now(tmp_path):
     _, loop, _, _ = _loop(tmp_path, [])
     prompt = loop._build_prompt(
         "system", datetime(2026, 7, 23, 6, 0, 0, tzinfo=jst))
-    assert "day 建玉の強制決済 翌日 20:55:00 UTC (残り 1435 分" in prompt
+    assert "day 建玉の強制決済 翌日 20:45:00 UTC (残り 1425 分" in prompt
 
 
 @pytest.mark.parametrize("now", [
@@ -1403,19 +1406,20 @@ def test_prompt_day_horizon_closed_market_shows_no_deadline(tmp_path, now):
     assert "翌日" not in prompt
 
 
-def test_prompt_day_horizon_follows_shared_close_buffer(tmp_path, monkeypatch):
+def test_prompt_day_horizon_follows_the_pair_setting(tmp_path, monkeypatch):
     from agentic_fx.core import market_hours
-    monkeypatch.setattr(market_hours, "DAY_CLOSE_BUFFER", timedelta(minutes=10))
     monkeypatch.setattr(
         market_hours, "next_rollover",
         lambda now: now.replace(hour=22, minute=0, second=0, microsecond=0))
     _, loop, _, _ = _loop(tmp_path, [])
+    loop.settings = loop.settings.model_copy(deep=True)
+    loop.settings.risk.pair_rules["USDJPY"].day_close_before_min = 10
     prompt = loop._build_prompt(
         "system", datetime(2026, 7, 22, 21, 51, 0, tzinfo=timezone.utc))
     assert "当日の day 期限 21:50:00 UTC は経過" in prompt
     assert "22:00 UTC より前" in prompt
     assert "22:00 以降の約定" in prompt
-    assert "20:55:00" not in prompt
+    assert "20:45:00" not in prompt
     assert "21:00" not in prompt
 
     before_deadline = loop._build_prompt(
@@ -1427,11 +1431,11 @@ def test_trade_prompt_uses_tick_start_time_not_a_later_clock_read(tmp_path):
     _, loop, runner, _ = _loop(tmp_path, [MissionResult(
         "completed", {"action": "hold", "reasoning": "a"}, [])])
     loop.clock = _StepClock(
-        datetime(2026, 7, 22, 20, 45, 31, tzinfo=timezone.utc),
+        datetime(2026, 7, 22, 20, 35, 31, tzinfo=timezone.utc),
         datetime(2026, 7, 22, 21, 0, 31, tzinfo=timezone.utc))
     loop.run_once()
     prompt = runner.missions[0].prompt
-    assert "day 建玉の強制決済 20:55:00 UTC (残り 9 分" in prompt
+    assert "day 建玉の強制決済 20:45:00 UTC (残り 9 分" in prompt
     assert "翌日" not in prompt
 
 
@@ -1439,11 +1443,11 @@ def test_ask_prompt_uses_ask_start_time_not_a_later_clock_read(tmp_path):
     _, loop, runner, _ = _loop(tmp_path, [MissionResult(
         "completed", {"answer": "ok"}, [])])
     loop.clock = _StepClock(
-        datetime(2026, 7, 22, 20, 45, 31, tzinfo=timezone.utc),
+        datetime(2026, 7, 22, 20, 35, 31, tzinfo=timezone.utc),
         datetime(2026, 7, 22, 21, 0, 31, tzinfo=timezone.utc))
     assert loop.ask_once("status?") == "ok"
     prompt = runner.missions[0].prompt
-    assert "day 建玉の強制決済 20:55:00 UTC (残り 9 分" in prompt
+    assert "day 建玉の強制決済 20:45:00 UTC (残り 9 分" in prompt
     assert "翌日" not in prompt
 
 
@@ -1532,18 +1536,18 @@ def test_intent_execution_failed_line_carries_market_tool_calls(tmp_path):
 
 
 def test_prompt_day_deadline_is_the_one_the_forced_close_uses_inside_the_cutover_window(tmp_path):
-    from agentic_fx.core import market_hours, time_cutover
+    from agentic_fx.core import time_cutover
 
     conn, loop, _, _ = _loop(tmp_path, [])
     t_c = datetime(2026, 11, 3, 21, 30, tzinfo=timezone.utc)
-    time_cutover.ensure_cutover(conn, now=t_c, activity=loop.activity)
+    time_cutover.ensure_cutover(conn, now=t_c, activity=loop.activity, before_fn=BEFORE_FN)
     now = datetime(2026, 11, 3, 21, 40, tzinfo=timezone.utc)
     window = time_cutover.active_window(conn, now)
     assert window is not None
-    expected = time_cutover.day_close_rollover(window, now) - market_hours.DAY_CLOSE_BUFFER
+    expected = time_cutover.day_close_deadline(window, now, timedelta(minutes=15))
     prompt = loop._build_prompt("system", now)
     assert f"day 建玉の強制決済 {expected:%H:%M:%S} UTC" in prompt
-    assert "21:55:00 UTC" in prompt
+    assert "21:45:00 UTC" in prompt
 
 
 def test_prompt_day_deadline_goes_through_the_cutover_rule(tmp_path, monkeypatch):
@@ -1551,13 +1555,13 @@ def test_prompt_day_deadline_goes_through_the_cutover_rule(tmp_path, monkeypatch
 
     _, loop, _, _ = _loop(tmp_path, [])
     seen: list = []
-    real = time_cutover.day_close_rollover
+    real = time_cutover.day_close_deadline
 
-    def spy(window, anchor):
+    def spy(window, anchor, before):
         seen.append(anchor)
-        return real(window, anchor)
+        return real(window, anchor, before)
 
-    monkeypatch.setattr(time_cutover, "day_close_rollover", spy)
-    now = datetime(2026, 7, 22, 20, 45, 29, tzinfo=timezone.utc)
+    monkeypatch.setattr(time_cutover, "day_close_deadline", spy)
+    now = datetime(2026, 7, 22, 20, 35, 29, tzinfo=timezone.utc)
     loop._build_prompt("system", now)
     assert seen == [now]
