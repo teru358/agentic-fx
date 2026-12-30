@@ -48,6 +48,16 @@ def test_check_lifecycle(tmp_path):
     assert code == 1 and any(x['kind'] == 'edge_endpoint' for x in result['items'])
 
 
+def test_a_frozen_ticket_is_a_known_ticket(tmp_path):
+    page = setup(tmp_path)
+    page.write_text(page.read_text().replace('"related": []', '"related": ["T-2"]'))
+    assert check(tmp_path)[1]['counts']['ticket_missing'] == 1
+    frozen = tmp_path / 'docs/tickets/frozen/T-2.md'
+    frozen.parent.mkdir()
+    frozen.write_text('')
+    assert check(tmp_path)[0] == 0
+
+
 def test_check_declarations_and_priority(tmp_path):
     page = setup(tmp_path)
     page.write_text(page.read_text().replace('"related": []', '"related": ["missing-ticket"]'))

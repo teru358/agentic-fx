@@ -86,6 +86,10 @@ def test_record_requires_allowed_reason_and_resolvable_evidence(tmp_path):
     ticket.parent.mkdir(parents=True)
     ticket.write_text('')
     assert record('contract_unchanged', 'T-1').returncode == 0
+    frozen = tmp_path / 'docs/tickets/frozen/T-2.md'
+    frozen.parent.mkdir()
+    frozen.write_text('')
+    assert record('contract_unchanged', 'T-2').returncode == 0
 
 
 def test_hash_preserves_docstrings_annotations_and_ignores_position(tmp_path):

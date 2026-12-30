@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 54 件。完了分は closed/。
+未完了: 10 件。完了分は closed/。凍結: 44 件 (末尾)。
 
 ## 実装中 (2)
 
@@ -17,91 +17,75 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 実装待ち (6)
+## 設計待ち (8)
 
-### 機能 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [shrink-size-to-leverage-cap](open/shrink-size-to-leverage-cap.md) | 低 | 2026-12-30 | 凍結: レバレッジの上限を超える発注は、数量を縮めて出す |
-
-### 保守 (5)
+### 不具合 (5)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 凍結: 通知と現在状態の表示の残り |
-| [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 低 | 2026-12-05 | 凍結: 承認後の配備の失敗を自動でやり直す |
-| [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 低 | 2026-12-05 | 凍結: holdout の廃止と評価区間の記録 |
-| [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 低 | 2026-12-05 | 凍結: 改善材料と探索の開放 |
-| [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
-
-## 裁定待ち (1)
-
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
-
-## 設計待ち (45)
-
-### 不具合 (20)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [live-broker-order-state-preconditions](open/live-broker-order-state-preconditions.md) | 高 | 2026-12-26 | 凍結: 実発注へ進む前に、注文の照合と保護の順を直す |
-| [pair-rules-vs-data-availability](open/pair-rules-vs-data-availability.md) | 低 | 2026-09-03 | 凍結: データの無い通貨ペアを agent に見せてしまう余地がある |
-| [runner-trade-backend-error-wording-mismatch](open/runner-trade-backend-error-wording-mismatch.md) | 低 | 2026-10-02 | 凍結: runner.trade の backend の検証文言が受け付け方と食い違う |
-| [seccomp-chmod-eperm-breaks-codex-rollout](open/seccomp-chmod-eperm-breaks-codex-rollout.md) | 低 | 2026-10-11 | 凍結: seccomp の chmod/fchmod EPERM で codex の rollout 書込みが失敗する |
-| [first-start-check-times-out-on-model-download](open/first-start-check-times-out-on-model-download.md) | 低 | 2026-10-17 | 凍結: 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる |
-| [ops-probe-child-env-drops-xdg-config-home](open/ops-probe-child-env-drops-xdg-config-home.md) | 低 | 2026-10-24 | 凍結: afx ops の probe 子 process に XDG_CONFIG_HOME が渡らない |
-| [news-cli-distinguish-permission-from-missing-db](open/news-cli-distinguish-permission-from-missing-db.md) | 低 | 2026-10-25 | 凍結: afx news が root 未解決・権限不足も「DB がありません」と出す |
-| [improve-gpt6-models-fail-isolated-selftest](open/improve-gpt6-models-fail-isolated-selftest.md) | 低 | 2026-10-27 | 凍結: gpt-6 系モデルで improve 隔離の自己試験が通らない |
 | [paper-starting-balance-cashflow-history](open/paper-starting-balance-cashflow-history.md) | 低 | 2026-11-15 | paper.starting_balance の変更が cashflow 履歴に残らない |
-| [web-approval-detail-budget-review](open/web-approval-detail-budget-review.md) | 低 | 2026-11-18 | 凍結: 承認詳細で日本語の長い申告があると params の差分と申告が切られる |
-| [afx-status-next-step-duplicated-on-schema-mismatch](open/afx-status-next-step-duplicated-on-schema-mismatch.md) | 低 | 2026-12-07 | 凍結: 設定の版が合わないとき afx status の次の操作が 2 か所に重なって出る |
-| [init-migration-only-shows-step9-text](open/init-migration-only-shows-step9-text.md) | 低 | 2026-12-07 | 凍結: 移行だけの afx init で使わない段 9 の案内文が先に出る |
-| [old-afx-unit-restarts-on-exit-78](open/old-afx-unit-restarts-on-exit-78.md) | 低 | 2026-12-07 | 凍結: 古い生成の afx unit は終了コード 78 でも再起動を繰り返す |
-| [init-on-broken-state-leaves-setup-marker](open/init-on-broken-state-leaves-setup-marker.md) | 低 | 2026-12-12 | 凍結: 壊れた状態ファイルで afx init を打つと起動できなくなる |
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
 | [bridge-keeps-running-abandoned-requests](open/bridge-keeps-running-abandoned-requests.md) | 低 | 2026-12-28 | bridge が、切断された足の取得を最後まで続けて次を待たせる |
 | [daily-strategy-backtest-raises](open/daily-strategy-backtest-raises.md) | 低 | 2026-12-29 | 1d の戦略は backtest が例外になり評価できない |
 | [reference-late-bar-retry](open/reference-late-bar-retry.md) | 低 | 2026-12-30 | 監視だけの銘柄の足が遅れて届くと、戦略がその回の判断を見送る |
-| [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
-| [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (16)
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
-| [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 凍結: 判断足と無関係な足を根拠にした OPEN を gate が弾かない |
-| [trade-cron-hybrid-mode](open/trade-cron-hybrid-mode.md) | 低 | 2026-09-28 | 凍結: 取引判断の起動を建玉の有無で切り替える |
-| [afx-init-reset-builtin](open/afx-init-reset-builtin.md) | 低 | 2026-10-12 | 凍結: afx init --reset (内蔵のリセット) を追加する |
-| [wizard-stage4-menu-per-role](open/wizard-stage4-menu-per-role.md) | 低 | 2026-10-14 | 凍結: 段 4 の LLM 構成メニューを役割ごとの 2 問に揃える |
-| [bridge-expose-margin-mode](open/bridge-expose-margin-mode.md) | 低 | 2026-10-16 | 凍結: bridge の /account に margin_mode (netting / hedging) を出す |
-| [per-strategy-virtual-books](open/per-strategy-virtual-books.md) | 低 | 2026-10-16 | 凍結: 戦略ごとの実帳簿 (同一口座内の仮想分割、両建ては戦略間のみ) |
-| [wizard-script-conventions-and-selection-ui](open/wizard-script-conventions-and-selection-ui.md) | 低 | 2026-10-16 | 凍結: ウィザード台本の表記規約と選択 UI (矢印選択・色) の整備 |
-| [init-news-source-remove-on-revisit](open/init-news-source-remove-on-revisit.md) | 低 | 2026-10-25 | 凍結: afx init 段 3 の再入時に入力済みのニュース源を取り消せない |
-| [cli-datetime-input-in-display-timezone](open/cli-datetime-input-in-display-timezone.md) | 低 | 2026-11-06 | 凍結: CLI の日時入力 (--from / --to) を表示 tz で解釈する |
-| [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 凍結: 判断による決済と SL/TP まで持った場合の R の比較を見せる |
-| [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 凍結: 価格チャートに指標・シグナル・建玉を重ねて見せる |
-| [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 低 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
-| [plugin-naming-and-retention-policy](open/plugin-naming-and-retention-policy.md) | 低 | 2026-12-28 | 凍結: plugin の命名・由来の表示・保有上限の方針 |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 
-### 保守 (9)
+### 保守 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |
-| [live-storage-source-mapping-scattered](open/live-storage-source-mapping-scattered.md) | 低 | 2026-09-28 | 凍結: 価格源からライブ保存名への写像が 8 箇所に散在する |
-| [improve-admission-hashes-cli-every-mission](open/improve-admission-hashes-cli-every-mission.md) | 低 | 2026-10-11 | 凍結: 改善の受付が毎回 CLI の実行 file を hash する |
-| [time-repair-generalize-beyond-known-fingerprint](open/time-repair-generalize-beyond-known-fingerprint.md) | 低 | 2026-11-03 | 凍結: repair と cache 誤り行検出を他の利用者の履歴へ一般化する |
-| [history-audit-work-root-guarded-misreported](open/history-audit-work-root-guarded-misreported.md) | 低 | 2026-11-15 | 凍結: 非配備版の監査で work_root を隔離の保護領域に置くと理由が worker_failed になる |
-| [code-reuse-and-symbol-search](open/code-reuse-and-symbol-search.md) | 低 | 2026-11-17 | 凍結: コードの重複防止と source 検索の軽量化の方式を決める |
-| [rd-x-decision-watermark](open/rd-x-decision-watermark.md) | 低 | 2026-12-05 | 凍結: 判断水位駆動の signal producer |
-| [rd-x-maintenance-refactor](open/rd-x-maintenance-refactor.md) | 低 | 2026-12-05 | 凍結: 保守リファクタ (重複実装・ハードコードの整理) |
-| [opencode-node-modules-copytree](open/opencode-node-modules-copytree.md) | 低 |  | 凍結: mission ごとに node_modules を丸ごと複製する |
+
+## 凍結 (44)
+
+- [afx-init-reset-builtin](frozen/afx-init-reset-builtin.md) afx init --reset (内蔵のリセット) を追加する
+- [afx-status-next-step-duplicated-on-schema-mismatch](frozen/afx-status-next-step-duplicated-on-schema-mismatch.md) 設定の版が合わないとき afx status の次の操作が 2 か所に重なって出る
+- [backtest-scheduler-log-leak](frozen/backtest-scheduler-log-leak.md) backtest の内部 scheduler の失敗がログに出る
+- [bridge-expose-margin-mode](frozen/bridge-expose-margin-mode.md) bridge の /account に margin_mode (netting / hedging) を出す
+- [cli-datetime-input-in-display-timezone](frozen/cli-datetime-input-in-display-timezone.md) CLI の日時入力 (--from / --to) を表示 tz で解釈する
+- [code-reuse-and-symbol-search](frozen/code-reuse-and-symbol-search.md) コードの重複防止と source 検索の軽量化の方式を決める
+- [first-start-check-times-out-on-model-download](frozen/first-start-check-times-out-on-model-download.md) 初回起動の確認が埋め込みモデル取得中に timeout して失敗表示になる
+- [history-audit-work-root-guarded-misreported](frozen/history-audit-work-root-guarded-misreported.md) 非配備版の監査で work_root を隔離の保護領域に置くと理由が worker_failed になる
+- [improve-admission-hashes-cli-every-mission](frozen/improve-admission-hashes-cli-every-mission.md) 改善の受付が毎回 CLI の実行 file を hash する
+- [improve-gate-reopen-without-restart](frozen/improve-gate-reopen-without-restart.md) 改善の隔離 gate が閉じると afx の再起動まで開かない
+- [improve-gpt6-models-fail-isolated-selftest](frozen/improve-gpt6-models-fail-isolated-selftest.md) gpt-6 系モデルで improve 隔離の自己試験が通らない
+- [indicator-reference-oracle-gate](frozen/indicator-reference-oracle-gate.md) indicator の正しさを確かめる門が無い
+- [init-migration-only-shows-step9-text](frozen/init-migration-only-shows-step9-text.md) 移行だけの afx init で使わない段 9 の案内文が先に出る
+- [init-news-source-remove-on-revisit](frozen/init-news-source-remove-on-revisit.md) afx init 段 3 の再入時に入力済みのニュース源を取り消せない
+- [init-on-broken-state-leaves-setup-marker](frozen/init-on-broken-state-leaves-setup-marker.md) 壊れた状態ファイルで afx init を打つと起動できなくなる
+- [intent-evidence-timeframe-gate](frozen/intent-evidence-timeframe-gate.md) 判断足と無関係な足を根拠にした OPEN を gate が弾かない
+- [live-broker-order-state-preconditions](frozen/live-broker-order-state-preconditions.md) 実発注へ進む前に、注文の照合と保護の順を直す
+- [live-kill-switch-unified-release](frozen/live-kill-switch-unified-release.md) live の kill switch 解除を一確認の統合操作にする
+- [live-storage-source-mapping-scattered](frozen/live-storage-source-mapping-scattered.md) 価格源からライブ保存名への写像が 8 箇所に散在する
+- [missions-finished-at-is-logical](frozen/missions-finished-at-is-logical.md) missions.finished_at が実際より早い時刻になる
+- [mt5-import-window-before-data-start](frozen/mt5-import-window-before-data-start.md) --from がデータ開始より前だと importer が停止する
+- [news-cli-distinguish-permission-from-missing-db](frozen/news-cli-distinguish-permission-from-missing-db.md) afx news が root 未解決・権限不足も「DB がありません」と出す
+- [old-afx-unit-restarts-on-exit-78](frozen/old-afx-unit-restarts-on-exit-78.md) 古い生成の afx unit は終了コード 78 でも再起動を繰り返す
+- [opencode-node-modules-copytree](frozen/opencode-node-modules-copytree.md) mission ごとに node_modules を丸ごと複製する
+- [ops-probe-child-env-drops-xdg-config-home](frozen/ops-probe-child-env-drops-xdg-config-home.md) afx ops の probe 子 process に XDG_CONFIG_HOME が渡らない
+- [pair-rules-vs-data-availability](frozen/pair-rules-vs-data-availability.md) データの無い通貨ペアを agent に見せてしまう余地がある
+- [per-strategy-virtual-books](frozen/per-strategy-virtual-books.md) 戦略ごとの実帳簿 (同一口座内の仮想分割、両建ては戦略間のみ)
+- [plugin-naming-and-retention-policy](frozen/plugin-naming-and-retention-policy.md) plugin の命名・由来の表示・保有上限の方針
+- [rd-b11-notice-and-current-state](frozen/rd-b11-notice-and-current-state.md) 通知と現在状態の表示の残り
+- [rd-b12-auto-recovery-of-routine-failures](frozen/rd-b12-auto-recovery-of-routine-failures.md) 承認後の配備の失敗を自動でやり直す
+- [rd-b4-holdout-removal-full-period-floor](frozen/rd-b4-holdout-removal-full-period-floor.md) holdout の廃止と評価区間の記録
+- [rd-b5-improve-material-opening](frozen/rd-b5-improve-material-opening.md) 改善材料と探索の開放
+- [rd-x-decision-watermark](frozen/rd-x-decision-watermark.md) 判断水位駆動の signal producer
+- [rd-x-maintenance-refactor](frozen/rd-x-maintenance-refactor.md) 保守リファクタ (重複実装・ハードコードの整理)
+- [runner-trade-backend-error-wording-mismatch](frozen/runner-trade-backend-error-wording-mismatch.md) runner.trade の backend の検証文言が受け付け方と食い違う
+- [seccomp-chmod-eperm-breaks-codex-rollout](frozen/seccomp-chmod-eperm-breaks-codex-rollout.md) seccomp の chmod/fchmod EPERM で codex の rollout 書込みが失敗する
+- [shrink-size-to-leverage-cap](frozen/shrink-size-to-leverage-cap.md) レバレッジの上限を超える発注は、数量を縮めて出す
+- [time-repair-generalize-beyond-known-fingerprint](frozen/time-repair-generalize-beyond-known-fingerprint.md) repair と cache 誤り行検出を他の利用者の履歴へ一般化する
+- [trade-cron-hybrid-mode](frozen/trade-cron-hybrid-mode.md) 取引判断の起動を建玉の有無で切り替える
+- [web-approval-detail-budget-review](frozen/web-approval-detail-budget-review.md) 承認詳細で日本語の長い申告があると params の差分と申告が切られる
+- [web-decision-close-vs-hold-r-compare](frozen/web-decision-close-vs-hold-r-compare.md) 判断による決済と SL/TP まで持った場合の R の比較を見せる
+- [web-price-chart-overlays](frozen/web-price-chart-overlays.md) 価格チャートに指標・シグナル・建玉を重ねて見せる
+- [wizard-script-conventions-and-selection-ui](frozen/wizard-script-conventions-and-selection-ui.md) ウィザード台本の表記規約と選択 UI (矢印選択・色) の整備
+- [wizard-stage4-menu-per-role](frozen/wizard-stage4-menu-per-role.md) 段 4 の LLM 構成メニューを役割ごとの 2 問に揃える
 

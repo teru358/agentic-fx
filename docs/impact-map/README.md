@@ -52,7 +52,7 @@ uv run python scripts/impact_map.py evaluate --domain kill-switch --index tmp/im
 
 宣言済み symbol の中に追加された新しい resource は、機械では新 resource と判別できない。`symbol_changed` や副 anchor の親の `coarse_parent_changed` を手掛かりに、その symbol を読んで resource の増減を裁く。副 anchor は最小の statement（多くは単文）の hash であり、外側の制御条件の変化は親の `coarse_parent_changed` に現れる。
 
-記録理由は次の固定値から選ぶ。根拠は存在する `tests/...` のファイル（`::test_name` を付けてもよい）または `docs/tickets/open/`・`closed/` に存在する ticket の ID を指定する。
+記録理由は次の固定値から選ぶ。根拠は存在する `tests/...` のファイル（`::test_name` を付けてもよい）または `docs/tickets/open/`・`frozen/`・`closed/` に存在する ticket の ID を指定する。
 
 | 理由 | 用途 |
 | --- | --- |

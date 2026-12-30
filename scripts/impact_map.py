@@ -457,6 +457,7 @@ def anchor_digest(anchor, data=None):
 REASONS = {'contract_unchanged', 'relation_unchanged_refactor',
            'relation_changed_page_updated', 'initial_record'}
 NAMESPACES = {'state', 'marker', 'event', 'activity', 'db', 'config', 'metric', 'ops', 'log'}
+TICKET_DIRS = ('open', 'frozen', 'closed')
 PUBLIC_PATH = re.compile(r'https?://|/home/|(?:^|[^\w])(?:tmp/|\.claude(?:/|\b)|memory/)', re.I)
 
 
@@ -495,7 +496,7 @@ def evidence_exists(value):
         return True
     return bool(re.fullmatch(r'[A-Za-z0-9_-]+', value) and
                 any((Path('docs/tickets') / state / (value + '.md')).is_file()
-                    for state in ('open', 'closed')))
+                    for state in TICKET_DIRS))
 
 
 def verify(args):
@@ -588,7 +589,7 @@ def check(args):
         for ticket in meta.get('related', []):
             if not re.fullmatch(r'[A-Za-z0-9_-]+', ticket):
                 add('declaration', 'related', 'invalid_ticket')
-            elif not any((Path('docs/tickets') / state / (ticket + '.md')).is_file() for state in ('open', 'closed')):
+            elif not any((Path('docs/tickets') / state / (ticket + '.md')).is_file() for state in TICKET_DIRS):
                 add('ticket', ticket, 'ticket_missing')
     except (OSError, ValueError, TypeError, KeyError):
         add('declaration', 'front_matter', 'invalid_front_matter')
