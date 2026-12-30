@@ -1,16 +1,16 @@
 ---
 id: rd-b6-v2-identity-weekly-judgment
 title: V2 identity と週次判定
-status: 実装中
+status: 是正済
 priority: 中
 kind: 保守
 opened: 2026-12-05
-closed: null
+closed: 2026-12-30
 related: [rd-b9-data-outage-protection-replay, strategy-attribution-and-shadow-evaluation, weekly-improve-rebacktests-deployed-strategies, weekly-plugin-inventory-notice]
 ---
 # [rd-b6-v2-identity-weekly-judgment] V2 identity と週次判定
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 保守
+**状態**: 是正済 / **優先**: 中 / **種別**: 保守
 
 ## 現象
 
@@ -38,8 +38,11 @@ related: [rd-b9-data-outage-protection-replay, strategy-attribution-and-shadow-e
 
 ## 修正内容
 
+- 2026-12-30: 第 1・2 段は配備済み。第 3 段は作らない。承認と評価の結び付け、signal の保存時の世代の照合、観測の起点は実装済み。週次の規則は承認に含めず週ごとに版を記録する (正本 §9.3 を改めた)。採点を手動でやり直した後に、その前の停止の依頼を期限の 7 日以内に承認できる経路は残る: 停止は人の承認が要り、週次の停止の依頼は本番で 0 件なので直さない。候補の数の表示も作らない
+
 ## 経緯
 
 - 2026-12-05: 起票。
 - 2026-12-29: 状態: 実装中 — 第 2 段 (週次の判定の起点・要確認の理由・表示の語) を実装中。設計は 2026-12-29-weekly-label-design.md。長い標本不足の通知は作らない
 - 2026-12-29: 状態: 実装中 — 第 2 段 (週次の判定の起点・要確認の理由・表示の語) を配備した。残りは第 3 段 (承認と評価の結び付け、signal の配備世代)。始める前に要否を確かめる
+- 2026-12-30: 是正内容 — 第 1・2 段は配備済み。第 3 段は作らない。承認と評価の結び付け、signal の保存時の世代の照合、観測の起点は実装済み。週次の規則は承認に含めず週ごとに版を記録する (正本 §9.3 を改めた)。採点を手動でやり直した後に、その前の停止の依頼を期限の 7 日以内に承認できる経路は残る: 停止は人の承認が要り、週次の停止の依頼は本番で 0 件なので直さない。候補の数の表示も作らない

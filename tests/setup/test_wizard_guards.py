@@ -414,7 +414,7 @@ def test_a_relative_codex_path_is_asked_again_and_the_current_value_is_confirmed
     deps, run, elf = codex_world(tmp_path, home, None)
     io = ScriptedWizardIO(responder=fresh_responder(
         ("LLM の構成", "2"), ("codex の実体", ("./codex", "~/bin/codex", str(elf)))))
-    run.on(str(elf), "app-server", stdout=codex_model_list("gpt-6.1-terra"))
+    run.on_prefix(str(elf), "app-server", stdout=codex_model_list("gpt-6.1-terra"))
     assert run_wizard(root, io, deps) == 0, io.text
     assert io.text.count("絶対パス (/ で始まる) で入力してください") == 2
     assert settings_of(root).runner.codex.bin == str(elf)

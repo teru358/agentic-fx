@@ -1,8 +1,8 @@
 ---
 id: rd-b12-auto-recovery-of-routine-failures
-title: 通常失敗の自動回復 (cgroup・承認・通信)
-status: 設計待ち
-priority: 高
+title: 凍結: 承認後の配備の失敗を自動でやり直す
+status: 実装待ち
+priority: 低
 kind: 保守
 opened: 2026-12-05
 closed: null
@@ -10,7 +10,7 @@ related: [rd-b6-v2-identity-weekly-judgment, harness-operations]
 ---
 # [rd-b12-auto-recovery-of-routine-failures] 通常失敗の自動回復 (cgroup・承認・通信)
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 保守
+**状態**: 実装待ち / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -44,3 +44,4 @@ related: [rd-b6-v2-identity-weekly-judgment, harness-operations]
 - 2026-12-07: 状態: 実装中 — C22: local runner の一時的な通信失敗 (接続の失敗 4 種・HTTP 502/503/504・model unloaded の応答) を、mission の期限内で 2 秒・5 秒の待ちを挟んで 2 回までやり直す (正本 C7 §12.2)。CLI backend は対象外。C14 は設計を作り直す (起動中の mission と回収の排他が要る)。C21 は B6 の後。
 - 2026-12-24: 優先: 高、関連: [rd-b6-v2-identity-weekly-judgment, harness-operations] — 設計 2026-12-23-harness-operations-design.md の仕分けで先に続ける: C14 (走行中の改善の回収) と C22 (一時失敗の再試行) は無人運転の前提。C21 は B6 の後
 - 2026-12-28: 状態: 設計待ち — C22 は配備済み。C14 は improve-gate-reopen-without-restart に分けて凍結。残りは C21 だけで、rd-b6-v2-identity-weekly-judgment の後 (roadmap 順 10) に行う (2026-12-28 利用者が了承)
+- 2026-12-30: 状態: 実装待ち、優先: 低、題名: 凍結: 承認後の配備の失敗を自動でやり直す — 残りの C21 を凍結した (利用者が了承)。本番の plugin の承認依頼 168 件に無効になったものは無く、切替の記録 129 件もすべて完了している。再開の条件: 土台の変更で依頼が無効になる、または承認後の配備が一時的な失敗で止まる例が出る

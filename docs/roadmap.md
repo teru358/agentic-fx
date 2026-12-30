@@ -13,13 +13,13 @@
 | 3 | 済み (2026-12-24) | 段 A: MCP の確認画面で plugin の承認。web の書込みを消す | `harness-operations` |
 | 4 | 済み (2026-12-25) | 隔離・秘密・資源の不具合。順 8 の不具合のうち 5 件も一緒に入れる | 閉じた |
 | 5 | 済み (2026-12-25) | 改善の引き継ぎ (`2026-12-25-improve-handoff-design.md`)。評価の worker の作り直しとプロセス数の上限 (`2026-12-25-long-run-small-fixes-design.md` 1・6 節) を一緒に入れる | (閉じた。`rd-b5-improve-material-opening` の残りは後の段) |
-| 6 | 進行中。手順書の 2 節 (指標の更新後の再ロック、Pine script) は 2026-12-28 に書いた。必須の参照足の飢餓は 2026-12-28 に直した。配備の収束の不具合も 2026-12-28 に直した。残る `rd-b11-notice-and-current-state` は順 10 の `rd-b6-v2-identity-weekly-judgment` が前提なので、次は順 8 の先頭 (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b11-notice-and-current-state` |
-| 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `bridge-keeps-running-abandoned-requests` `codex-model-list-reaches-github` |
+| 6 | 進行中。手順書の 2 節 (指標の更新後の再ロック、Pine script) は 2026-12-28 に書いた。必須の参照足の飢餓は 2026-12-28 に直した。配備の収束の不具合も 2026-12-28 に直した。前提の rd-b6 が閉じたので、次は残る `rd-b11-notice-and-current-state` (6-1 は 2026-12-25、6-2 改善の監理は 2026-12-26 に配備済み、6-3 依頼とニュース源の追加も 2026-12-26 に配備済み。残りは一覧のチケット。設計は `2026-12-25-supervision-and-requests-design.md`、2026-12-25 了承) | 段 B: 改善の監理、戦略の停止・方針・ニュース源などの依頼。週次で不合格の戦略は停止を提案して承認を待つ | `rd-b11-notice-and-current-state` |
+| 8 | 進行中。残りは優先が低いので、順 6 の合間に入れる | 横断の確認と、長く動かすための不具合 | `tick-quote-fetch-holds-core-lock` `bridge-keeps-running-abandoned-requests` |
 | 7 | 済み (2026-12-27) | 段 C: 設定の反映 (`2026-12-27-settings-restart-design.md`) と、起動できない設定のときに最後に動いた設定で起動すること (`2026-12-27-settings-last-good-design.md`) | 閉じた |
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
 | 9 | 進行中。残りは、今は使っていない 1d の戦略だけなので、次は順 10 | 評価の正しさ | `daily-strategy-backtest-raises` |
-| 10 | 進行中 | 評価と材料の作り替え。左から順に | `rd-b6-v2-identity-weekly-judgment` `rd-b12-auto-recovery-of-routine-failures` `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
+| 10 | 進行中 | 評価と材料の作り替え。左から順に | `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計)。常駐 agent に監理を任せるかも、ここで決める | `resident-agent-supervision` |
 
@@ -50,7 +50,7 @@
 | 2026-12-27 | 順 8 に startup-error-shows-settings-line を足した | 控えでの起動の受入で見つかった。控えがあれば出ず、以前からの動きなので後にする |
 | 2026-12-27 | 順 7 を済みにし、settings-last-good-start と graceful-stop-waits-mission を完了として外した | 段 C-2 を配備した |
 | 2026-12-27 | 順 7b を済みにし、7c (opencode 2.x) を足した | 7b を配備した。opencode 2.x は今の隔離で動かない |
-| 2026-12-27 | 順 6 を順 8・7c の前に移し、`rd-b12-auto-recovery-of-routine-failures` から再開する | 残りの中で優先が高く、実装の途中のため。順 8 の残りはどれも優先が低い (利用者が了承) |
+| 2026-12-27 | 順 6 を順 8・7c の前に移し、rd-b12-auto-recovery-of-routine-failures から再開する | 残りの中で優先が高く、実装の途中のため。順 8 の残りはどれも優先が低い (利用者が了承) |
 | 2026-12-28 | 順 6 から rd-b7-auto-disable を完了として外し、rd-b12-auto-recovery-of-routine-failures を順 10 の rd-b6 の後へ移した。隔離 gate の自動回復 (improve-gate-reopen-without-restart) は分けて凍結した | 停止の提案は配備済み。rd-b12 の残りは rd-b6 が前提。gate が閉じた実績は 0 件 (利用者が了承) |
 | 2026-12-28 | 順 6 から pine-script-to-plugin を完了として外した。手順書は既存の 4 本に足さず afx-plugin を新しく作った | 候補を作って提出する仕事が、どの手順書の役割にも合わなかった |
 | 2026-12-28 | 順 6 の rd-x-plugin-deploy を完了として外し、残りを順 8 の relock-duplicates-signal-on-same-bar と、凍結の plugin-naming-and-retention-policy に分けた | 直した。残りは確認か方針の裁定が要る |
@@ -75,3 +75,5 @@
 | 2026-12-29 | 順 8 から limit-already-reached-at-placement を外した | 実装して閉じた |
 | 2026-12-30 | shrink-size-to-leverage-cap を凍結で起票した (どの段にも載せない) | 設計とレビューまで行い、却下 221 件のうち置けるようになるのは 1 件だけで、改善の根拠も無い (利用者が了承) |
 | 2026-12-30 | llm-text-simplified-kanji を順番の外で直して閉じた | ローカル LLM の反省と判断の理由に簡体字が混じる (利用者が了承) |
+| 2026-12-30 | 順 10 から rd-b6-v2-identity-weekly-judgment を外して閉じ、rd-b12-auto-recovery-of-routine-failures を外して凍結した。次は順 6 の rd-b11 | rd-b6 の残りは実装済みか不要。rd-b12 の残り (承認後の自動のやり直し) は、承認 168 件・切替 129 件で要る例が無い (利用者が了承) |
+| 2026-12-30 | 順 8 の codex-model-list-reaches-github を外した | 直して閉じた |

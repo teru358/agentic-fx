@@ -570,6 +570,10 @@ def _reap(proc: subprocess.Popen) -> None:
         proc.stdout.close()
 
 
+# plugin 機能が有効だと、起動しただけで github.com などへ接続する。一覧には要らない
+_CODEX_LIST_ARGS = ("app-server", "-c", "features.plugins=false")
+
+
 def list_codex_models(*, bin_path: str | Path, popen: Callable[..., Any] = subprocess.Popen,
                       timeout: float = 10, now: Callable[[], datetime] | None = None) -> CheckResult:
     """``codex app-server`` のモデル一覧を読む (``initialize`` の応答を受けてから ``model/list``)。
@@ -582,7 +586,7 @@ def list_codex_models(*, bin_path: str | Path, popen: Callable[..., Any] = subpr
     complete = False
     skipped = False
     try:
-        proc = popen([str(bin_path), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proc = popen([str(bin_path), *_CODEX_LIST_ARGS], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.DEVNULL, bufsize=0)
     except (OSError, subprocess.SubprocessError):
         return _result(kind, "unverified", CheckReason.MODEL_LIST_UNAVAILABLE, now=now)

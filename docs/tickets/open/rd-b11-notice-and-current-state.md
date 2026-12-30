@@ -2,7 +2,7 @@
 id: rd-b11-notice-and-current-state
 title: 通知と現在状態の表示
 status: 設計待ち
-priority: 低
+priority: 中
 kind: 保守
 opened: 2026-12-05
 closed: null
@@ -10,7 +10,7 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b8-paper-dd-record-only, rd-b9-d
 ---
 # [rd-b11-notice-and-current-state] 通知と現在状態の表示
 
-**状態**: 設計待ち / **優先**: 低 / **種別**: 保守
+**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
 
 ## 現象
 
@@ -44,3 +44,4 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b8-paper-dd-record-only, rd-b9-d
 
 - 2026-12-05: 起票。
 - 2026-12-24: 関連: [rd-b6-v2-identity-weekly-judgment, rd-b8-paper-dd-record-only, rd-b9-data-outage-protection-replay, harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 「今の障害」と「過去の障害」の区別 (C25) を MCP の稼働状況の土台にする。画面の部分は凍結
+- 2026-12-30: 状態: 設計待ち、優先: 中 — 前提の rd-b6 が閉じた。次に設計する

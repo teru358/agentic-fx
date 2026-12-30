@@ -101,7 +101,7 @@ for req in requests():
 
 def test_argv_and_initialize_before_model_list(tmp_path):
     result = listing(tmp_path, '''
-assert sys.argv[1:] == ["app-server"]
+assert sys.argv[1:] == ["app-server", "-c", "features.plugins=false"]
 import select
 received = os.read(0, 65536)  # readline は先まで読み込むので、生で読む
 assert received.count(b"\\n") == 1

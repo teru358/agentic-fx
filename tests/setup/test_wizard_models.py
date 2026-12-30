@@ -49,7 +49,7 @@ def codex_world(tmp_path, home, listing):
     auth.write_text("{}")
     run.on(str(elf), "--version", stdout="0.1\n")
     if listing is not None:
-        run.on(str(elf), "app-server", **listing)
+        run.on_prefix(str(elf), "app-server", **listing)
     return deps, run, elf
 
 

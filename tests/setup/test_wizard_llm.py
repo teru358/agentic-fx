@@ -269,7 +269,7 @@ def test_codex_for_improvement_asks_for_the_native_binary_and_checks_login(tmp_p
     fetch.models = {}
     run.on("node", "--version", stdout="v22\n").on(str(binary), "--version", stdout="1.0\n")
     run.on(str(elf), "--version", stdout="0.1\n")
-    run.on(str(elf), "app-server", stdout=codex_model_list("gpt-6.1-sol", "gpt-6.1-terra"))
+    run.on_prefix(str(elf), "app-server", stdout=codex_model_list("gpt-6.1-sol", "gpt-6.1-terra"))
     io = ScriptedWizardIO(responder=fresh_responder(("LLM の構成", "2"), ("codex の実体", str(elf))))
     assert run_wizard(root, io, deps) == 0, io.text
     settings = settings_of(root)
