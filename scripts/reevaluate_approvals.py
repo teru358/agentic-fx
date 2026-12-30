@@ -165,7 +165,7 @@ def render(conn: sqlite3.Connection, ids: list[int] | None) -> list[str]:
         in_sample = _metrics(payload.get("in_sample"))
         holdout = _metrics(payload.get("holdout"), in_sample_pairs=in_sample)
         if in_sample is None or holdout is None:
-            output.append(f"{row['id']} | {_strategy(payload)} | - | - | 評価不能 (値なし)")
+            output.append(f"{row['id']} | {_strategy(payload)} | - | - | 評価不能 (値なし) | 評価不能 (値なし)")
             continue
         output.append(
             f"{row['id']} | {_strategy(payload)} | pf={_value(in_sample, 'pf')} / "
