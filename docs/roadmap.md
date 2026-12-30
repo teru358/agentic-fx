@@ -9,7 +9,7 @@
 
 | 順 | 状態 | 内容 | チケット |
 |---|---|---|---|
-| 13 | 設計中 | 改善ループに買いと売りの別の成績を見せる (EURUSD の改善を回す前に入れる) | `improve-direction-metrics` |
+| 13 | 実装中 | 改善ループに買いと売りの別の成績を見せる (EURUSD の改善を回す前に入れる) | `improve-direction-metrics` |
 | 11 | 未着手 | 段 D: 初期設定を、起動した後に会話で決める形に変える | `harness-operations` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計)。常駐 agent に監理を任せるかも、ここで決める | `harness-operations` `resident-agent-supervision` |
 

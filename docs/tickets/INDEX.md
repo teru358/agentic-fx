@@ -3,13 +3,14 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 54 件。完了分は closed/。
 
-## 実装中 (2)
+## 実装中 (3)
 
-### 機能 (1)
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
+| [improve-direction-metrics](open/improve-direction-metrics.md) | 中 | 2026-12-30 | 改善ループに買いと売りの別の成績を見せる |
 
 ### 保守 (1)
 
@@ -43,7 +44,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (45)
+## 設計待ち (44)
 
 ### 不具合 (20)
 
@@ -70,11 +71,10 @@
 | [backtest-scheduler-log-leak](open/backtest-scheduler-log-leak.md) | 低 |  | 凍結: backtest の内部 scheduler の失敗がログに出る |
 | [missions-finished-at-is-logical](open/missions-finished-at-is-logical.md) | 低 |  | 凍結: missions.finished_at が実際より早い時刻になる |
 
-### 機能 (17)
+### 機能 (16)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [improve-direction-metrics](open/improve-direction-metrics.md) | 中 | 2026-12-30 | 改善ループに買いと売りの別の成績を見せる |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
 | [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 凍結: 判断足と無関係な足を根拠にした OPEN を gate が弾かない |
 | [trade-cron-hybrid-mode](open/trade-cron-hybrid-mode.md) | 低 | 2026-09-28 | 凍結: 取引判断の起動を建玉の有無で切り替える |
