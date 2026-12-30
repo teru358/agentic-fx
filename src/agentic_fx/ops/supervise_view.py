@@ -214,6 +214,16 @@ def _cumulative_cuts(paper_dd: object) -> object:
     return paper_dd["cumulative"]
 
 
+def _cuts_reliable(paper_dd: dict) -> bool:
+    """累積の集計を信用できるか。壊れた行・値の欠け・有限でない値があれば False。"""
+    cumulative = paper_dd.get("cumulative")
+    if paper_dd.get("cuts_unavailable") or not isinstance(cumulative, dict):
+        return False
+    return cumulative.get("invalid_rows") == 0 and all(
+        type(value) in (int, float) and math.isfinite(value)
+        for value in (cumulative.get("rate_sum"), cumulative.get("limit_pct")))
+
+
 def status_sections(status: dict | None, snapshot: dict, now: datetime) -> dict:
     """status の応答と口座 snapshot から、監理に要る欄だけを写す。"""
     money = {key: snapshot.get(key, unknown(snapshot.get("reason", "missing_field")))
@@ -287,10 +297,8 @@ def current_faults(status: dict) -> list[dict]:
         state = record.get("state") if isinstance(record, dict) else None
         if state != "ok":
             add("account_record_not_ok", state=state or UNKNOWN)
-        cumulative = paper_dd.get("cumulative")
         # 累積の警告は過去の合計で、資金が戻っても消えない。障害にせず account の欄だけに出す
-        if paper_dd.get("cuts_unavailable") or (
-                isinstance(cumulative, dict) and cumulative.get("invalid_rows")):
+        if not _cuts_reliable(paper_dd):
             add("paper_dd_cuts_unreadable")
     bot = status.get("bot_health")
     state = bot.get("state") if isinstance(bot, dict) else None

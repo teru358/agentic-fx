@@ -162,6 +162,9 @@ def test_health_separates_past_anomalies_from_current_faults(ops_env):
     assert isinstance(data["service"]["version"], str)
 
 
+CUTS = {"rate_sum": 1.0, "limit_pct": 30.0, "warning": False, "invalid_rows": 0}
+
+
 @pytest.mark.parametrize("override,code", [
     ({"health": {"latched": True, "failures": 1}}, "failure_latched_since_start"),
     ({"health": None}, "health_unknown"),
@@ -169,8 +172,8 @@ def test_health_separates_past_anomalies_from_current_faults(ops_env):
     ({"data": {"state": "ready", "observe_failed": True}}, "data_observe_failed"),
     ({"data": {}}, "data_state_unknown"),
     ({"references": [{"symbol": "EURUSD", "state": "stale"}]}, "reference_not_ok"),
-    ({"paper_dd": {"account_record": {"state": "failed"}}}, "account_record_not_ok"),
-    ({"paper_dd": {"account_record": {}}}, "account_record_not_ok"),
+    ({"paper_dd": {"account_record": {"state": "failed"}, "cumulative": CUTS}}, "account_record_not_ok"),
+    ({"paper_dd": {"account_record": {}, "cumulative": CUTS}}, "account_record_not_ok"),
     ({"bot_health": {"state": "unhealthy"}}, "bot_not_healthy"),
     ({"bot_health": None}, "bot_not_healthy"),
     ({"plugin_deploy_ops": {"unavailable": True}}, "plugin_deploy_state_unreadable"),
@@ -538,12 +541,18 @@ def test_unreadable_database_is_a_current_fault(ops_env):
     assert "database_unreadable" in [f["code"] for f in data["current_faults"]]
 
 
+CUTS_FAULT = ["paper_dd_cuts_unreadable"]
+
+
 @pytest.mark.parametrize("paper_dd,value,codes", [
-    ({"cumulative": {"warning": True, "rate_sum": 61.0, "invalid_rows": 0}}, True, []),
-    ({"cumulative": {"warning": True, "rate_sum": 1.0, "invalid_rows": 1}}, True,
-     ["paper_dd_cuts_unreadable"]),
-    ({"cumulative": {"warning": False, "rate_sum": 1.0}}, False, []),
-    ({"cuts_unavailable": True}, None, ["paper_dd_cuts_unreadable"]),
+    ({"cumulative": {**CUTS, "warning": True, "rate_sum": 61.0}}, True, []),
+    ({"cumulative": CUTS}, False, []),
+    ({"cumulative": {**CUTS, "warning": True, "invalid_rows": 1}}, True, CUTS_FAULT),
+    ({"cumulative": {**CUTS, "warning": True, "invalid_rows": None}}, True, CUTS_FAULT),
+    ({"cumulative": {**CUTS, "warning": True, "rate_sum": float("inf")}}, True, CUTS_FAULT),
+    ({"cumulative": {**CUTS, "warning": True, "limit_pct": None}}, True, CUTS_FAULT),
+    ({"cuts_unavailable": True}, None, CUTS_FAULT),
+    ({}, None, CUTS_FAULT),
 ])
 def test_cumulative_cut_warning_is_shown(ops_env, paper_dd, value, codes):
     record = {"state": "ok", "since": None}

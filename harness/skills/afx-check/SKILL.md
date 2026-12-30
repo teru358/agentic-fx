@@ -38,7 +38,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 - どの建玉も `uncertainty.result_unknown` が false、`uncertainty.uncertain_bars` が 0、`missing_bars` が 0。
 - 建玉の `stop_loss` があり、`applied_through` が相場の開いている間に進んでいる。止まって見えるときは、少し置いて呼び直して比べる。`applied_through` が進んでいるだけでは守られていると言わない。欠けた足を飛ばしても進む。
 
-`account.cumulative_cuts.warning` が true でも障害ではない。過去の損失率の合計が線を超えた印で、資金が戻っても消えない。「正常」と分けて、合計 (`rate_sum`) と線 (`limit_pct`) を一言添える。
+`account.cumulative_cuts.warning` が true でも、`current_faults` に `paper_dd_cuts_unreadable` が無ければ障害ではない。過去の損失率の合計が線を超えた印で、資金が戻っても消えない。「正常」と分けて、合計 (`rate_sum`) と線 (`limit_pct`) を一言添える。
 
 ## 障害の種類ごとの次の一手
 
