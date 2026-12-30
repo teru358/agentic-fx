@@ -17,7 +17,15 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 設計待ち (9)
+## 裁定待ち (1)
+
+### 機能 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [policy-replace-request](open/policy-replace-request.md) | 中 | 2026-12-30 | 取引方針の書き換えを 1 件の依頼にする |
+
+## 設計待ち (8)
 
 ### 不具合 (5)
 
@@ -29,11 +37,10 @@
 | [daily-strategy-backtest-raises](open/daily-strategy-backtest-raises.md) | 低 | 2026-12-29 | 1d の戦略は backtest が例外になり評価できない |
 | [reference-late-bar-retry](open/reference-late-bar-retry.md) | 低 | 2026-12-30 | 監視だけの銘柄の足が遅れて届くと、戦略がその回の判断を見送る |
 
-### 機能 (3)
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [policy-replace-request](open/policy-replace-request.md) | 中 | 2026-12-30 | 取引方針の書き換えを 1 件の依頼にする |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 低 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 
