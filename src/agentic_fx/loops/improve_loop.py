@@ -1411,12 +1411,13 @@ class ImproveLoop:
             # `origin` 列は、起票した mission の候補が提出されなかった行だけ
             # `not_submitted` を出す (他行は空文字)。理由 (収益性・取引数・
             # 比較不能) の区別は渡さない。移行前に書かれた旧値も同じ語に畳む。
-            # `last_result` には触れない。
             if not items:
                 return "(バックログなし)"
             extra = "出所" if notes else "前回の申し送り"
+            result_heading = "" if notes else "前回の結果 | "
+            separator = "|---|---|---|---|---|---|---|" + ("---|" if not notes else "")
             header = (f"| id | idea | status | attempts | assigned | {extra} | "
-                      "origin |\n|---|---|---|---|---|---|---|\n")
+                      f"{result_heading}origin |\n{separator}\n")
 
             def _extra(i: dict) -> str:
                 if not notes:
@@ -1428,7 +1429,8 @@ class ImproveLoop:
                 f"| {_cell(i.get('id'))} | {_cell(i.get('idea'))} | "
                 f"{_cell(i.get('status'))} | {_cell(i.get('attempts'))} | "
                 f"{_cell(i.get('assigned', ''))} | {_cell(_extra(i))} | "
-                f"{'not_submitted' if i.get('origin_outcome') in NOT_SUBMITTED_ORIGINS else ''} |"
+                f"{_cell(i.get('last_result') or '') + ' | ' if not notes else ''}"
+                f"{_cell('not_submitted' if i.get('origin_outcome') in NOT_SUBMITTED_ORIGINS else '')} |"
                 for i in items)
 
         def _backlog_sections() -> str:

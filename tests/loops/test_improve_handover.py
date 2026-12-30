@@ -445,3 +445,26 @@ def test_masking_time_grows_with_the_length_of_the_input(pattern, prefix, unit):
     short_s, long_s = _scan_seconds(regex, short, long)
 
     assert long_s / short_s < 3.0
+
+
+def test_projected_last_results_in_both_task_tables(conn, tmp_path, loop_min):
+    priority = _add(conn, "priority idea", source="user")
+    other = _add(conn, "other idea", status="observation")
+    empty = _add(conn, "empty idea")
+    conn.execute("UPDATE improvement_backlog SET last_result=? WHERE id=?",
+                 ("gate_failed:secret_reason:98765", priority))
+    conn.execute("UPDATE improvement_backlog SET last_result=? WHERE id=?",
+                 ("insufficient_trades:54321", other))
+    conn.commit()
+    text = _render(conn, loop_min, tmp_path)
+    priority_table = text.split("## 先に扱う課題", 1)[1].split("## 選べる課題", 1)[0]
+    other_table = text.split("## 選べる課題", 1)[1].split("## 過去の記録", 1)[0]
+    for table, item, expected in ((priority_table, priority, "gate_failed"),
+                                  (other_table, other, "observation:not_submitted")):
+        assert "前回の申し送り | 前回の結果 |" in table
+        row = next(line for line in table.splitlines() if line.startswith(f"| {item} |"))
+        assert f"| {expected} |" in row
+    row = next(line for line in other_table.splitlines() if line.startswith(f"| {empty} |"))
+    assert [cell.strip() for cell in row.split("|")][7] == ""
+    for forbidden in ("secret_reason", "98765", "54321", "insufficient_trades"):
+        assert forbidden not in text

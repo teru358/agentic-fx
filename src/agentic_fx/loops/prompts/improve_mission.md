@@ -12,8 +12,7 @@
 過去のミッションが何を試し、どう終わったか (承認 / レポート / 観察) の
 直近 50 件です。同じ課題への再挑戦は、それまでの試行回数を踏まえて判断
 してください。**1 回の失敗・却下・非提出で課題を悪いと決めつけないこと。**
-`not_submitted` は、その mission の候補が提出されなかったことだけを示します。
-理由非公開。同一候補を再提出しないでください。
+`not_submitted` は、採用に至らなかったか採用の対象外だったことを示し、理由は出しません。まだ試していないという意味ではありません。選び直すときは前と違う仮説上の理由を示し、同じ条件や数値だけを変えた候補は出し直さないでください。
 `observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みまたは承認待ちの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。
 
 {improvement_history_table}
@@ -34,8 +33,7 @@
 ## バックログと過去の記録
 
 選べる課題と、選択不可だが context として参照できる note です。
-`origin` 列が `not_submitted` の行は、その行を起票した mission の候補が
-提出されなかったことを示します。
+`origin` 列の `not_submitted` は、起票した mission の候補が採用に至らなかったか採用の対象外だったことを示します。理由は出さず、未試行を意味しません。選び直すときは前と違う仮説上の理由を示し、同じ条件や数値だけを変えた候補は出し直さないでください。
 
 {backlog_table}
 
@@ -110,8 +108,8 @@ strategy は `config.yaml` の `directions` に使う向き (`long`・`short`) �
    - `reference_window_exceeded_at_runtime`: 参照の窓が実行時の上限を超えた場合です。
 
    除外された判断からは取引の提案を採用しません。0 取引や取引が少ないときは、除外・提案が出ていない・発注の前提を満たさない・未決済を区別して調べてください。
-5. **`not_submitted` の課題・note は、その mission の候補が提出されなかったことを示します。**
-   理由非公開。同一候補を再提出しない。再挑戦は別の仮説として扱ってください。
+5. **`not_submitted` は採用に至らなかったか採用の対象外だったことを示し、理由は出しません。**
+   未試行という意味ではありません。選び直すときは前と違う仮説上の理由を示し、同じ条件や数値だけを変えた候補は出し直さないでください。
 6. 出力は必ず下の「最終出力」の形式 (`discoveries` / `selected` /
    `artifact` / `selection_rationale`) に従ってください。分析 ID・探索
    回数などの集計値はあなたが数える必要はありません (親が RPC 記録から
@@ -197,6 +195,7 @@ strategy は `config.yaml` の `directions` に使う向き (`long`・`short`) �
   - observation 形 (実施まで至らなかった場合): `{{"type": "observation", "reason": "..."}}`
 - `artifact.kind` は `indicator` か `strategy`。indicator 候補は `outputs` を `config.yaml` に宣言し、self-test で warmup と出力列を確認します。
 - 上に挙げたキー以外は追加しないでください。
+- `selected.idea` と `discoveries` にも成績値を書かないでください。
 - **書く欄によって、成績を書くかどうかが違います。**
   - `selection_rationale` と plugin の `summary` は人間の承認画面にそのまま
     転載されます。ここには**試行回数・過去の回数・pf / avg_r / trades などの

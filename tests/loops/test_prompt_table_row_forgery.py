@@ -26,7 +26,7 @@ import pytest
 
 _HISTORY_HEADER = "| id | backlog | idea | result | attempts | last_result |"
 _BACKLOG_HEADER = (
-    "| id | idea | status | attempts | assigned | 前回の申し送り | origin |")
+    "| id | idea | status | attempts | assigned | 前回の申し送り | 前回の結果 | origin |")
 
 # 改行で行を、`|` で列を偽造しようとするテキスト。
 _NEWLINE_PAYLOAD = (
@@ -141,5 +141,15 @@ def test_backlog_table_row_cannot_be_forged_from_idea(
 
     table_rows = _rows_after(text, _BACKLOG_HEADER)
     assert len(table_rows) == 1, table_rows
-    assert len(_cells(table_rows[0])) == 7, table_rows[0]
+    assert len(_cells(table_rows[0])) == 8, table_rows[0]
     assert not any(l.startswith("| 999 |") for l in text.splitlines())
+
+
+def test_backlog_result_cannot_forge_rows_or_columns(tmp_path):
+    items = [{"id": 1, "idea": "idea", "status": "open", "attempts": 1,
+              "last_result": "result | forged\n| 999 |"}]
+    text = _render(tmp_path, _ctx_data(history_rows=[], backlog_items=items))
+    rows = _rows_after(text, _BACKLOG_HEADER)
+    assert len(rows) == 1
+    assert len(_cells(rows[0])) == 8
+    assert not any(line.startswith("| 999 |") for line in text.splitlines())

@@ -709,4 +709,8 @@ def _run_outcome(conn: sqlite3.Connection, mission_id: int | None) -> dict:
                            "kind": items["tried"]["kind"] or "unknown",
                            "stage": stage, "passed": passed})
     handover = _without_figures(project_handover(notice["observation_text"]))
+    if not handover:
+        idea = _without_figures(project_handover((items.get("hypothesis") or {}).get("idea")))
+        if idea:
+            handover = "仮説: " + idea
     return {"candidates": candidates, "handover": [handover] if handover else []}

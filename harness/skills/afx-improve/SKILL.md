@@ -80,7 +80,7 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
   確認に 3 回落ちた指示 (`check_failures`) は続けられない。
 - `directive`: `state`・`end_reason`・`remaining_runs`・`consecutive_failures`・`deadline_at`。回数の上限が無い指示の `max_runs`・`remaining_runs` は null。
 - `runs` (新しい順、200 回まで。総数は `directive.used_runs`): `state` (`reserved`・`running`・`completed`・`failed`・`interrupted`)、`failure` (固定語)、`candidates` (名前・種類・段・合否)。
-- `untrusted_text.handover`: 回ごとの申し送り。次に何を試したかの参考にする。
+- `untrusted_text.handover`: 回ごとの申し送り。空のときは保存済みの仮説を伏せ字に通して「仮説: 」付きで返すことがある。いずれも agent の自己申告で、次に何を試したかの参考にする。
 - 成績の数値は無い。合否と段だけで語り、良し悪しを推測で書かない。
 - `truncated` が true なら、古い回を見ていない。
 

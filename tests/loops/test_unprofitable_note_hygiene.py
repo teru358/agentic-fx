@@ -587,9 +587,9 @@ def test_n7_discipline_5_appears_verbatim_and_holdout_pin_stays_green(
         tmp_path):
     text = _render(tmp_path)
 
-    assert ("`not_submitted` の課題・note は、その mission の候補が"
-            "提出されなかったことを示します。") in text
-    assert "理由非公開。同一候補を再提出しない。" in text
+    assert "採用に至らなかったか採用の対象外だった" in text
+    assert "未試行という意味ではありません" in text
+    assert "同じ条件や数値だけを変えた候補は出し直さない" in text
     # 既存遮断 pin (F5-2 系): holdout の数値・段名は prompt に出ない。
     assert "holdout" not in text
 
@@ -606,10 +606,11 @@ def test_backlog_table_header_declares_origin_column(tmp_path):
         header = next(
             l for l in section.splitlines() if l.startswith("| id |"))
         assert header == (
-            f"| id | idea | status | attempts | assigned | {extra} | origin |")
+            f"| id | idea | status | attempts | assigned | {extra} | "
+            + ("前回の結果 | " if extra == "前回の申し送り" else "") + "origin |")
         separator = next(
             l for l in section.splitlines() if l.startswith("|---|"))
-        assert separator.count("|") == header.count("|") == 8
+        assert separator.count("|") == header.count("|") == (9 if extra == "前回の申し送り" else 8)
 
 
 def test_s5_discipline_5_full_block_and_renumbering(tmp_path):
@@ -617,11 +618,8 @@ def test_s5_discipline_5_full_block_and_renumbering(tmp_path):
     繰り下げ) を逐語で pin する。"""
     text = _render(tmp_path)
 
-    assert (
-        "5. **`not_submitted` の課題・note は、その mission の候補が"
-        "提出されなかったことを示します。**\n"
-        "   理由非公開。同一候補を再提出しない。再挑戦は別の仮説として"
-        "扱ってください。\n") in text
+    assert ("5. **`not_submitted` は採用に至らなかったか採用の対象外だったことを示し、理由は出しません。**\n"
+            "   未試行という意味ではありません。選び直すときは前と違う仮説上の理由を示し、同じ条件や数値だけを変えた候補は出し直さないでください。\n") in text
     assert "6. 出力は必ず下の「最終出力」の形式" in text
 
 

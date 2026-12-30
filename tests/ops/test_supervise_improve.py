@@ -692,3 +692,41 @@ def test_the_answer_holds_only_the_newest_runs(ops_env, monkeypatch):
     state = env.read()
     assert [run["no"] for run in state["runs"]] == [4, 3]
     assert state["directive"]["used_runs"] == 4
+
+
+def test_hypothesis_fills_empty_handover_and_is_masked(ops_env):
+    env = _Env(ops_env, script=[{"notice": codes.NOTICE_OBSERVATION}])
+    env.start(max_runs=1, runs=1)
+    env.settle()
+    conn = ops_env.connect()
+    mission = conn.execute("SELECT mission_id FROM improve_directive_runs").fetchone()[0]
+    conn.execute("DROP TRIGGER improve_run_summaries_no_update")
+    conn.execute("DROP TRIGGER improve_run_notices_no_update")
+    def update_summary(value):
+        conn.execute("UPDATE improve_run_summaries SET state='ok', summary_json=? WHERE mission_id=?",
+                     (value, mission))
+        conn.commit()
+    update_summary(json.dumps({"hypothesis": {"idea": "仮説文 PF 1.23 password=" + CANARY + "あ" * 320, "backlog_id": None}}))
+    shown = supervise_view._run_outcome(conn, mission)["handover"][0]
+    assert shown.startswith("仮説: 仮説文")
+    assert "1.23" not in shown and CANARY not in shown
+    assert len(shown) <= 304
+    conn.execute("UPDATE improve_run_notices SET observation_text='申し送り' WHERE mission_id=?", (mission,))
+    conn.commit()
+    assert supervise_view._run_outcome(conn, mission)["handover"] == ["申し送り"]
+    conn.execute("UPDATE improve_run_notices SET observation_text=NULL WHERE mission_id=?", (mission,))
+    conn.commit()
+    for value in ('{', '{}', json.dumps({"hypothesis": {"idea": "", "backlog_id": None}})):
+        update_summary(value)
+        assert supervise_view._run_outcome(conn, mission)["handover"] == []
+    conn.execute("DROP TRIGGER improve_run_summaries_no_delete")
+    conn.execute("DROP TRIGGER improve_run_notices_no_delete")
+    update_summary(json.dumps({"hypothesis": {"idea": "残る仮説", "backlog_id": None}}))
+    conn.execute("SAVEPOINT missing_summary")
+    conn.execute("DELETE FROM improve_run_summaries WHERE mission_id=?", (mission,))
+    assert supervise_view._run_outcome(conn, mission)["handover"] == []
+    conn.execute("ROLLBACK TO missing_summary")
+    conn.execute("RELEASE missing_summary")
+    conn.execute("DELETE FROM improve_run_notices WHERE mission_id=?", (mission,))
+    assert supervise_view._run_outcome(conn, mission)["handover"] == []
+    conn.close()

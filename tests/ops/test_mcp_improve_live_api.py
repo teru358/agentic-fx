@@ -69,3 +69,26 @@ def test_a_refused_body_is_told_apart_from_an_unknown_result(live, ops_env):
     refused = _call(ops_env.root, "afx_improve_run", past)
     assert (refused["applied"], refused["reason"]) == (False, "invalid_argument")
     assert _call(ops_env.root, "afx_improve")["directive"] is None
+
+
+def test_hypothesis_reaches_mcp_through_http(live, ops_env):
+    import json
+
+    start = {"action": "start", "seq": 0, "objective": "仮説を調べる",
+             "deadline_at": (NOW + timedelta(days=1)).isoformat(), "max_runs": 1, "runs": 1}
+    _call(ops_env.root, "afx_improve_run", start)
+    _settle(live)
+    conn = ops_env.connect()
+    mission = conn.execute("SELECT mission_id FROM improve_directive_runs").fetchone()[0]
+    conn.execute("DROP TRIGGER improve_run_summaries_no_update")
+    conn.execute("DROP TRIGGER improve_run_notices_no_update")
+    conn.execute("UPDATE improve_run_summaries SET state='ok', summary_json=? WHERE mission_id=?",
+                 (json.dumps({"hypothesis": {"idea": "値動きの仮説", "backlog_id": None}}), mission))
+    conn.execute("UPDATE improve_run_notices SET observation_text=NULL WHERE mission_id=?", (mission,))
+    conn.commit()
+    conn.close()
+    response = live.client(Principal.SUPERVISOR).get("/v1/supervise/improve")
+    assert response.status_code == 200
+    assert response.json()["data"]["runs"][0]["handover"] == ["仮説: 値動きの仮説"]
+    assert _call(ops_env.root, "afx_improve")["untrusted_text"]["handover"] == [
+        {"no": 1, "lines": ["仮説: 値動きの仮説"]}]
