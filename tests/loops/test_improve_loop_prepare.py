@@ -340,9 +340,8 @@ class _FakeRunContext:
 
 
 def test_render_improve_mission_prompt_fills_all_placeholders(tmp_path):
-    """RB4: 8-I の対応表の全 18 キーが埋まり、テンプレートに未展開の
-    `{...}` プレースホルダが残らない。**[profitability-floor] T2 Step
-    2-2 (2026-09-13) で `{profitability_floor_rule}` を追加** (17→18)。"""
+    """RB4: 8-I の対応表のキーが埋まり、テンプレートに未展開の
+    `{...}` プレースホルダが残らない。"""
     from agentic_fx.loops.improve_loop import ImproveLoop
 
     loop = ImproveLoop.__new__(ImproveLoop)

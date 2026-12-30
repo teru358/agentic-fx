@@ -169,8 +169,10 @@ def test_every_bar_present_gives_the_hand_computed_return_difference(tmp_path):
 
 
 def test_a_hole_in_the_reference_skips_every_window_that_contains_it(tmp_path):
-    decisions, _, _ = _both(tmp_path, ref_hours=(0, 1, 2, 4, 5, 6))
+    decisions, skips, _ = _both(tmp_path, ref_hours=(0, 1, 2, 4, 5, 6))
 
+    # afx が除くのは末尾が欠ける h3 だけで、h4 と h5 は戦略が見送る。
+    assert skips == {"age_exceeded": 1}
     # h3 は末尾が欠け、h4 は途中、h5 は窓の先頭が欠ける。h6 の窓は穴の後だけ。
     assert decisions == {2: FULL[2], 6: FULL[6]}
 
@@ -258,10 +260,12 @@ def test_lock_and_relock_without_dependencies_change_nothing(tmp_path):
     candidate = _strategy(tmp_path / "candidate", reference=False,
                           plugin_py=MAIN_ONLY_PY).path
 
+    before = _discover(candidate).content_hash
+
     first = _lock(candidate, inventory)
     second = _lock(candidate, inventory)
 
     assert first["pins"] == second["pins"] == {}
-    assert second["changed"] is False
-    assert second["content_hash"] == _discover(candidate).content_hash
+    assert first["changed"] is second["changed"] is False
+    assert first["content_hash"] == second["content_hash"] == before
     assert _resolve(_discover(candidate), inventory, "require").items == ()
