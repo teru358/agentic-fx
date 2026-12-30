@@ -84,7 +84,8 @@ def _world(*, holdout_metrics=_GOOD, value=0.1, error=None,
                 measured["trades"] = trades_by_pair[kw["symbol"]]
                 measured["evaluable"] = measured["trades"] >= 30
             row = _fake_record_kwargs(
-                settings=settings, trades=measured["trades"], scope=scope, **kw)
+                settings=settings, trades=measured["trades"], scope=scope,
+                pair=kw["symbol"], **kw)
             row["metrics"] = dict(measured)
             record_fn(row)
             return measured

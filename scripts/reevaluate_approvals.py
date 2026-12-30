@@ -20,14 +20,14 @@ _GATE = ImproveGateSettings(
     require_holdout_evaluable=True,
 )
 _SETTINGS = SimpleNamespace(improve=SimpleNamespace(gate=_GATE))
-_OLD_GATE = ImproveGateSettings(
+_GATE_WITHOUT_DD = ImproveGateSettings(
     min_pf=1.0,
     require_positive_avg_r=True,
     require_holdout_evaluable=True,
     max_drawdown=None,
     max_trades_per_eval_bar=None,
 )
-_OLD_SETTINGS = SimpleNamespace(improve=SimpleNamespace(gate=_OLD_GATE))
+_SETTINGS_WITHOUT_DD = SimpleNamespace(improve=SimpleNamespace(gate=_GATE_WITHOUT_DD))
 
 
 def open_readonly(path: Path) -> sqlite3.Connection:
@@ -44,7 +44,8 @@ def _number(value: object) -> bool:
 
 
 def _metric(raw: object) -> dict | None:
-    if not isinstance(raw, dict):
+    # PF の None は損失 0 の印。鍵が無いのは記録なしで、区別する
+    if not isinstance(raw, dict) or "pf" not in raw:
         return None
     trades, pf, avg_r = raw.get("trades"), raw.get("pf"), raw.get("avg_r")
     if type(trades) is not int or trades < 0:
@@ -153,7 +154,7 @@ def rows(conn: sqlite3.Connection, ids: list[int] | None):
 
 
 def render(conn: sqlite3.Connection, ids: list[int] | None) -> list[str]:
-    output = ["承認 id | 戦略名と版 | in-sample pf / avg_r | holdout pf / 取引数 | 旧3条件 | 新基準"]
+    output = ["承認 id | 戦略名と版 | in-sample pf / avg_r | holdout pf / 取引数 | DD・頻度を除く条件 | 全部の条件"]
     for row in rows(conn, ids):
         try:
             payload = json.loads(row["payload_json"])
@@ -170,7 +171,7 @@ def render(conn: sqlite3.Connection, ids: list[int] | None) -> list[str]:
             f"{row['id']} | {_strategy(payload)} | pf={_value(in_sample, 'pf')} / "
             f"avg_r={_value(in_sample, 'avg_r')} | pf={_value(holdout, 'pf')} / "
             f"trades={_value(holdout, 'trades')} | "
-            f"{_verdict(in_sample, holdout, settings=_OLD_SETTINGS)} | "
+            f"{_verdict(in_sample, holdout, settings=_SETTINGS_WITHOUT_DD)} | "
             f"{_verdict(in_sample, holdout, settings=_SETTINGS)}")
     return output
 

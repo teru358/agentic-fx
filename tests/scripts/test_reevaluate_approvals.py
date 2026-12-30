@@ -226,3 +226,15 @@ def test_verdict_requires_the_in_sample_size_of_each_pair(
     in_sample = {**_pair(1.2, trades=usdjpy),
                  "EURUSD": _pair(1.2, trades=eurusd)["USDJPY"]}
     assert _verdict_for(in_sample, _pair(1.2)) == expected
+
+
+def test_a_saved_metric_without_the_pf_key_is_not_judged():
+    sys.path.insert(0, str(REPOSITORY))
+    try:
+        from scripts.reevaluate_approvals import _metrics
+    finally:
+        sys.path.pop(0)
+    saved = _pair(None)
+    assert _metrics(saved)["USDJPY"]["pf"] is None
+    del saved["USDJPY"]["pf"]
+    assert _metrics(saved) is None

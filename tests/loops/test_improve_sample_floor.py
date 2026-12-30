@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -33,6 +34,10 @@ def test_commit_does_not_submit_when_one_pair_is_short(
     assert got.agent["outcomes"] == [{"outcome_class": "insufficient_trades"}]
     surface = json.dumps([got.agent, got.monitor], ensure_ascii=False)
     assert "short_pairs" not in surface
+    with sqlite3.connect(tmp_path / "root" / "data" / "agentic.db") as conn:
+        saved = {pair: json.loads(metrics)["trades"] for pair, metrics in conn.execute(
+            "SELECT pair, metrics_json FROM backtest_runs")}
+    assert saved == {"USDJPY": usdjpy, "EURUSD": eurusd}
 
 
 def test_a_one_sided_shortfall_looks_like_any_shortfall_to_the_agent(tmp_path):
