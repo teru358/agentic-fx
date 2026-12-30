@@ -65,7 +65,7 @@ def test_an_old_table_gains_the_columns_and_keeps_its_rows(tmp_path):
     fresh = [tuple(row)[1:] for row in connection.execute(
         "PRAGMA table_info(improve_directives)")]
     _create(connection)
-    for column in ("backend", "model", "check_failures", "check_failure"):
+    for column in ("backend", "model", "check_failures", "check_failure", "idle_limit"):
         connection.execute(f"ALTER TABLE improve_directives DROP COLUMN {column}")
     connection.commit()
     db.init_db(connection)
