@@ -25,7 +25,7 @@ from agentic_fx.loops.reflection_cycle import ReflectionCycle
 from agentic_fx.loops.summary import build_state_summary
 from agentic_fx.runners.base import MissionResult
 from agentic_fx.runners.fake_runner import FakeRunner
-from agentic_fx.store import missions, orders
+from agentic_fx.store import orders
 from agentic_fx.store.db import connect, init_db
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,11 +63,6 @@ def _build(tmp_path: Path, *, observed: bool):
                                close_price=close, realized_pnl=pnl,
                                closed_at=(created + timedelta(minutes=30)).isoformat())
         first_closed = first_closed or oid
-    mid = missions.start(conn, "trade", "local", "m", NOW, "cron")
-    conn.execute(
-        "INSERT INTO trade_intents(mission_id, payload_json, action, gate_result, "
-        "reject_category, created_at) VALUES (?,'{}','hold',NULL,NULL,?)",
-        (mid, (NOW - timedelta(days=1)).isoformat()))
     conn.commit()
     return conn, sink, token, first_closed
 

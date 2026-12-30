@@ -158,7 +158,7 @@ def _surfaces(app, root, loop, calls):
         return [dict(r) for r in conn.execute(sql)]
 
     ctx_data = build_improve_context(
-        conn, settings=app.settings, now=NOW, root=root,
+        conn, settings=app.settings, root=root,
         allowed_backlog_ids=None,
         inventory_view={"plugins": [], "pin_broken_strategies": []})
     renderer = ImproveLoop.__new__(ImproveLoop)

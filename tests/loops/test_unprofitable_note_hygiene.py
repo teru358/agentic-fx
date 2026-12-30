@@ -650,7 +650,7 @@ def test_s2_build_improve_context_carries_note_origin_outcome_to_column(
     c.commit()
 
     ctx_data = build_improve_context(
-        c, settings=SETTINGS, now=_NOW, root=tmp_path,
+        c, settings=SETTINGS, root=tmp_path,
         allowed_backlog_ids=None)
     loop = ImproveLoop.__new__(ImproveLoop)
     loop._settings = SETTINGS
@@ -928,7 +928,7 @@ def test_s8_build_improve_context_carries_item_origin_outcome_to_column(
     c.commit()
 
     ctx_data = build_improve_context(
-        c, settings=SETTINGS, now=_NOW, root=tmp_path,
+        c, settings=SETTINGS, root=tmp_path,
         allowed_backlog_ids=None)
     loop = ImproveLoop.__new__(ImproveLoop)
     loop._settings = SETTINGS

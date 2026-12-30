@@ -61,7 +61,7 @@ class _Ctx:
 
 def _render(conn, settings, tmp_path) -> tuple[str, dict]:
     ctx_data = build_improve_context(
-        conn, settings=settings, now=NOW, root=tmp_path,
+        conn, settings=settings, root=tmp_path,
         allowed_backlog_ids=None,
         inventory_view={"plugins": [], "pin_broken_strategies": []})
     loop = ImproveLoop.__new__(ImproveLoop)

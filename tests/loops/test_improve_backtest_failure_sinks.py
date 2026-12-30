@@ -50,7 +50,7 @@ def _agent_readable(loop, root) -> dict[str, str]:
     c = connect(db)
     try:
         context = json.dumps(build_improve_context(
-            c, settings=loop._settings, now=fx.NOW, root=root,
+            c, settings=loop._settings, root=root,
             allowed_backlog_ids=ctx.allowed_backlog_ids,
             inventory_view=ctx.inventory_view), default=str,
             ensure_ascii=False)

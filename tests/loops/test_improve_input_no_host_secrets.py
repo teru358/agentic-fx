@@ -106,7 +106,7 @@ def test_improve_prompt_has_no_host_or_secret_canary(tmp_path, env):
     root = tmp_path / "root"
     root.mkdir()
     ctx_data = build_improve_context(
-        conn, settings=env, now=NOW, root=root, allowed_backlog_ids=None,
+        conn, settings=env, root=root, allowed_backlog_ids=None,
         inventory_view={"plugins": [], "pin_broken_strategies": []})
 
     class _Ctx:

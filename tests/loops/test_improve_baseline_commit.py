@@ -814,7 +814,7 @@ def _agent_surfaces(app, root, loop, ctx) -> dict[str, str]:
                lambda **kw: FakeImproveWorkerRunner(result=result, **kw)):
         next_mission, next_ctx, _ = loop.prepare(slot_key=None, now=NOW)
     ctx_data = build_improve_context(
-        conn, settings=app.settings, now=NOW, root=root,
+        conn, settings=app.settings, root=root,
         allowed_backlog_ids=None)
 
     def dump(sql):

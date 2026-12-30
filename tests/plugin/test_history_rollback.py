@@ -384,7 +384,7 @@ def test_the_human_reason_never_reaches_the_improve_agent_input(world):
     assert any(canary in line for line in _log_lines(world))
     view = {"plugins": [], "pin_broken_strategies": []}
     ctx_data = build_improve_context(
-        world.conn, settings=SETTINGS, now=NOW, root=world.root,
+        world.conn, settings=SETTINGS, root=world.root,
         allowed_backlog_ids=None, inventory_view=view)
 
     class _Ctx:

@@ -578,7 +578,7 @@ def test_status_uses_the_tightest_max_age_of_the_indicators_reading_the_key(tmp_
     assert row["state"] == "stale"
 
 
-@pytest.mark.parametrize("minutes, state", [(59, "ok"), (120, "ok"), (121, "stale")])
+@pytest.mark.parametrize("minutes, state", [(59, "ok"), (63, "ok"), (64, "stale")])
 def test_status_waits_for_the_next_bar_before_a_short_max_age_reads_stale(
         tmp_path, minutes, state):
     # 最新の足は NOW ちょうどに閉じる。次の足が閉じて届くまでは古くない
@@ -586,6 +586,22 @@ def test_status_waits_for_the_next_bar_before_a_short_max_age_reads_stale(
     [row] = _status_rows(tmp_path, fetch=_fetch_returning(1),
                          strategies=[_strategy(strict)], rows_at=NOW + timedelta(minutes=minutes))
     assert row["state"] == state
+
+
+def test_status_shows_a_fetch_problem_before_the_next_bar_is_due(tmp_path):
+    from agentic_fx.datafeed.reference_status import reference_rows
+
+    conn = _db(tmp_path)
+    strict = IndicatorRef("a", "ema", {}, None, symbol="JP225", timeframe="1h", max_age="1m")
+    ingest = Ingest(_settings(), [_strategy(strict)], fetch=_fetch_returning(1),
+                    monotonic=_Clock())
+    ingest.prepare(NOW, conn)
+    ingest.commit(conn)
+    ingest.reference_fetch_state = {("JP225", "1h"): "source_unavailable"}
+    [row] = reference_rows(conn, ingest, NOW + timedelta(minutes=30), symbols=["JP225"],
+                           storage_source="mt5-live")
+    assert row["state"] == "source_unavailable"
+    conn.close()
 
 
 def test_status_lists_a_referenced_trading_pair_but_not_the_core_pair_keys(tmp_path):

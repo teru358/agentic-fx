@@ -14,7 +14,6 @@ from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.plugin.loader import IndicatorRef, PluginMeta
 from agentic_fx.store.db import connect, init_db
 
-from tests.loops.test_improve_candidate_ledger import NOW
 
 _EXAMPLE = load_settings(
     Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
@@ -76,7 +75,7 @@ def _render(tmp_path, settings, *, inventory_metas=None, mode="off"):
     conn = connect(tmp_path / "p.db")
     init_db(conn)
     ctx_data = build_improve_context(
-        conn, settings=settings, now=NOW, root=tmp_path,
+        conn, settings=settings, root=tmp_path,
         allowed_backlog_ids=None,
         inventory_view={"plugins": [], "pin_broken_strategies": []},
         inventory_metas=inventory_metas)

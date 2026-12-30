@@ -477,7 +477,6 @@ def _plant(conn, *, key, relation, n):
 
 
 def _family_section(conn, tmp_path, deployed):
-    from datetime import datetime, timezone
     from agentic_fx.config import load_settings
     from agentic_fx.loops.improve_context import build_improve_context
     from agentic_fx.plugin.loader import PluginMeta
@@ -489,7 +488,7 @@ def _family_section(conn, tmp_path, deployed):
                         outputs=("v",)) for n in deployed]
     data = build_improve_context(
         conn, settings=settings,
-        now=datetime(2026, 10, 24, 12, 0, tzinfo=timezone.utc), root=tmp_path,
+        root=tmp_path,
         allowed_backlog_ids=None, inventory_metas=metas)
     return data["improvement_history"]["family_attempts"]
 

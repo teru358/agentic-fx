@@ -179,7 +179,7 @@ def test_the_forward_values_reach_no_improve_surface(tmp_path):
     assert "forwardcanary" in text and "N=7" in text           # 人間の面には出る
     settings = load_settings(
         Path(__file__).resolve().parents[2] / "config" / "settings.yaml.example")
-    ctx = build_improve_context(c, settings=settings, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=settings, root=tmp_path,
                                 allowed_backlog_ids=None)
     blob = json.dumps(ctx, default=str, ensure_ascii=False)
     prompt = load_prompt("improve_mission")

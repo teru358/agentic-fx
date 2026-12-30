@@ -280,7 +280,7 @@ def surfaces(runs):
         next_mission, next_ctx, _ = world.loop.prepare(
             slot_key=None, now=bw.NOW)
     ctx_data = build_improve_context(
-        conn, settings=world.settings, now=bw.NOW, root=world.root,
+        conn, settings=world.settings, root=world.root,
         allowed_backlog_ids=None)
 
     def dump(sql):

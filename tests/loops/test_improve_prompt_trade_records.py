@@ -17,7 +17,7 @@ from tests.loops.test_improve_prompt_objective import _Ctx, _settings
 def _render(conn, tmp_path) -> bytes:
     settings = _settings()
     ctx_data = build_improve_context(
-        conn, settings=settings, now=NOW, root=tmp_path, allowed_backlog_ids=None,
+        conn, settings=settings, root=tmp_path, allowed_backlog_ids=None,
         inventory_view={"plugins": [], "pin_broken_strategies": []})
     loop = ImproveLoop.__new__(ImproveLoop)
     loop._settings = settings

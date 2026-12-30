@@ -85,7 +85,7 @@ def _meta(name, kind, *, timeframe="1h", pairs=("USDJPY",), indicators=()):
 
 def _context(conn, tmp_path, *, settings=None, metas=()):
     return build_improve_context(
-        conn, settings=settings or _settings(), now=NOW, root=tmp_path,
+        conn, settings=settings or _settings(), root=tmp_path,
         allowed_backlog_ids=None, inventory_metas=list(metas))
 
 
@@ -105,7 +105,7 @@ class _Ctx:
 def _prompt(conn, tmp_path, *, settings=None, metas=()):
     settings = settings or _settings()
     ctx_data = build_improve_context(
-        conn, settings=settings, now=NOW, root=tmp_path,
+        conn, settings=settings, root=tmp_path,
         allowed_backlog_ids=None,
         inventory_view={"plugins": [], "pin_broken_strategies": []},
         inventory_metas=list(metas))
@@ -730,7 +730,7 @@ def test_deployed_indicators_survive_when_inventory_metas_is_omitted(
     kwargs = ({"inventory_view": {"plugins": [], "pin_broken_strategies": []}}
               if with_view else {})
     ctx = build_improve_context(
-        conn, settings=_settings(), now=NOW, root=tmp_path,
+        conn, settings=_settings(), root=tmp_path,
         allowed_backlog_ids=None, **kwargs)
     rows = _rows(ctx["improvement_history"]["family_attempts"])
     assert rows["indicator:rsi@1h"]["deployed"] == "yes"

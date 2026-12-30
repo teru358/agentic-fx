@@ -657,7 +657,7 @@ def test_conflict_canaries_do_not_reach_the_improve_prompt_or_context(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     ctx_data = build_improve_context(
-        conn, settings=settings, now=datetime(2026, 11, 14, 12, 0), root=root,
+        conn, settings=settings, root=root,
         allowed_backlog_ids=None,
         inventory_view={"plugins": [], "pin_broken_strategies": []})
 

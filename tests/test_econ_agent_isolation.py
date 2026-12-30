@@ -162,7 +162,7 @@ def test_improve_context_carries_no_decision_or_shadow_values(tmp_path):
                  "pnl_pips=186.4, resolved_at=? WHERE signal_id=?",
                  (NOW.isoformat(), NOW.isoformat(), sid))
     conn.commit()
-    ctx = build_improve_context(conn, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(conn, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     blob = json.dumps(ctx, default=str, ensure_ascii=False)
     for sentinel in ("sentinelplugin", "news_shock", "186.4", "151.987",
@@ -279,7 +279,7 @@ def test_reaction_values_reach_no_agent_surface(tmp_path):
     surfaces["reflection_prompt"] = reflect_runner.missions[0].prompt
     surfaces["rag_writes"] = repr(rag.mock_calls)
 
-    ctx = build_improve_context(conn, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(conn, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     surfaces["improve_context"] = json.dumps(ctx, default=str, ensure_ascii=False)
     surfaces["improve_prompt"] = load_prompt("improve_mission")

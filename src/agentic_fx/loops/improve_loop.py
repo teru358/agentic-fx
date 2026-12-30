@@ -1063,7 +1063,7 @@ class ImproveLoop:
             # レンダリング (テンプレート .format()) は本メソッドの責務 —
             # 8-I の対応表 (プレースホルダ⇔戻り値キー) に従って組み立てる。
             ctx_data = build_improve_context(
-                conn, settings=self._settings, now=now, root=self._root,
+                conn, settings=self._settings, root=self._root,
                 allowed_backlog_ids=allowed_ids,
                 inventory_view=ctx.inventory_view,
                 inventory_metas=list(inventory_result.inventory.metas),

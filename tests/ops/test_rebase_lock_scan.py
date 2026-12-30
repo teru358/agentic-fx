@@ -207,6 +207,7 @@ UNRESOLVED_CALLS = [
     'loops/trade_loop.py:TradeLoop._notify_gate_reject_streak self.clock.now() (with)',
     'loops/trade_loop.py:TradeLoop._notify_gate_reject_streak str(streak_id) (with)',
     "loops/trade_loop.py:TradeLoop._run_once_impl MissionResult('failed', None, []) (with)",
+    "loops/trade_loop.py:TradeLoop._run_once_impl _log.exception('discretionary decision context unavailable') (with)",
     "loops/trade_loop.py:TradeLoop._run_once_impl _log.exception('executor intent handling raised') (with)",
     "loops/trade_loop.py:TradeLoop._run_once_impl deferred.append(f'[agentic-fx] 注文処理失敗: {safe_error_text(e)}') (with)",
     'loops/trade_loop.py:TradeLoop._run_once_impl isinstance(snapshot_error, (NotTradableSymbol, ExposureNotTradableSymbol)) (with)',

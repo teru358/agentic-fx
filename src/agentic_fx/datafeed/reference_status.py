@@ -9,6 +9,8 @@ from agentic_fx.plugin.reference_time import DEFAULT_MAX_AGE_FACTOR
 REFERENCE_STATES = ("ok", "stale", "missing", "fetch_failed", "budget_deferred",
                     "source_unavailable", "plan_failed", "symbol_rejected")
 _FETCH_PROBLEMS = REFERENCE_STATES[3:]
+# 足が閉じてから、確定の猶予と取得の周期を経て保存されるまでの余裕
+_ARRIVAL_ALLOWANCE_SEC = 180
 
 
 def reference_rows(conn, ingest, now: datetime, *, symbols,
@@ -43,10 +45,12 @@ def reference_rows(conn, ingest, now: datetime, *, symbols,
             limit = registry.max_age_seconds(symbol, interval)
             if limit is None:
                 limit = DEFAULT_MAX_AGE_FACTOR * bar
-            # max_age は判断の時刻との差。表示は足の途中でも読むので、次の足が閉じて
-            # 届くまでの分は古いと数えない
-            limit = max(limit, 2 * bar)
-            state = "ok" if age <= limit else (problem or "stale")
+            if age <= limit:
+                state = "ok"
+            else:
+                # max_age は判断の時刻との差。表示は足の途中でも読むので、次の足が
+                # 届くはずの時刻までは古いと数えない
+                state = problem or ("ok" if age <= bar + _ARRIVAL_ALLOWANCE_SEC else "stale")
         rows.append({"symbol": symbol, "interval": interval, "source": storage_source,
                      "state": state, "age_seconds": age if state == "stale" else None})
     return rows

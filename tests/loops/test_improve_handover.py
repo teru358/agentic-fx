@@ -55,7 +55,7 @@ def _run(conn, backlog_id, *, notice=nc.NOTICE_OBSERVATION, text=None,
 
 def _context(conn, tmp_path, allowed=None, *, oneoff=False):
     return build_improve_context(
-        conn, settings=SETTINGS, now=NOW, root=tmp_path,
+        conn, settings=SETTINGS, root=tmp_path,
         allowed_backlog_ids=allowed, inventory_metas=[],
         priority_ids=(frozenset() if oneoff
                       else priority_user_ids(conn, allowed)))

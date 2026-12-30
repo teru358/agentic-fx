@@ -26,7 +26,7 @@ SETTINGS = load_settings(
 
 def test_context_has_all_top_level_sections(tmp_path):
     c = connect(tmp_path / "t.db"); init_db(c)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     assert set(ctx.keys()) >= {
         "improvement_history", "current_inventory",
@@ -37,7 +37,7 @@ def test_backlog_section_marks_partition_when_hint_given(tmp_path):
     c = connect(tmp_path / "t.db"); init_db(c)
     b1 = backlog.add(c, "idea1", "user", NOW)
     b2 = backlog.add(c, "idea2", "user", NOW)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=frozenset({b1}))
     items = {i["id"]: i for i in ctx["backlog"]["items"]}
     assert items[b1]["assigned"] is True
@@ -48,7 +48,7 @@ def test_backlog_section_no_partition_mark_for_manual_wave(tmp_path):
     """手動 wave (allowed_backlog_ids=None) は印を付けない (§3.2 表)。"""
     c = connect(tmp_path / "t.db"); init_db(c)
     b1 = backlog.add(c, "idea1", "user", NOW)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     item = next(i for i in ctx["backlog"]["items"] if i["id"] == b1)
     assert "assigned" not in item
@@ -61,7 +61,7 @@ def test_backlog_notes_are_newest_twenty_with_omission_count(tmp_path):
         bid = backlog.add(c, f"note-{i}", "agent", NOW)
         backlog.set_status(c, bid, "note", NOW, last_result="human_noted")
         ids.append(bid)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     assert [n["id"] for n in ctx["backlog"]["notes"]] == list(reversed(ids))[:20]
     assert ctx["backlog"]["notes_omitted"] == 5
@@ -74,7 +74,7 @@ def test_backlog_section_includes_attempts_and_trial_count(tmp_path):
     bid = backlog.add(c, "idea", "user", NOW)
     backlog.select_for_mission(c, bid, now=NOW)
     backlog.set_status(c, bid, "observation", NOW, last_result="insufficient_trades:5")
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     item = next(i for i in ctx["backlog"]["items"] if i["id"] == bid)
     assert item["attempts"] == 1
@@ -86,14 +86,14 @@ def test_user_policy_section_is_tail_4000_chars(tmp_path):
     policy_path.parent.mkdir(parents=True)
     policy_path.write_text("x" * 5000)
     c = connect(tmp_path / "t.db"); init_db(c)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     assert len(ctx["user_policy"]["tail"]) == 4000
 
 
 def test_references_section_has_staging_and_naming_convention(tmp_path):
     c = connect(tmp_path / "t.db"); init_db(c)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     assert "plugin_name_pattern" in ctx["references"]
     assert ctx["references"]["plugin_name_pattern"] == "^[a-z][a-z0-9_]{0,63}$"
@@ -115,7 +115,7 @@ def test_inventory_view_overrides_the_live_plugins_dir(tmp_path):
                          "params": {"period": 14}, "outputs": ["rsi"],
                          "content_hash": "a" * 64}],
             "pin_broken_strategies": []}
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None, inventory_view=view)
     assert [p["name"] for p in ctx["current_inventory"]["approved_plugins"]] \
         == ["rsi"]
@@ -142,7 +142,7 @@ def test_context_never_carries_the_human_logs(tmp_path):
         "result=cpu_limit returncode=-9 signal=9")
     c = connect(tmp_path / "t.db"); init_db(c)
     backlog.add(c, "idea1", "user", NOW)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     text = json.dumps(ctx, default=str, ensure_ascii=False)
     for needle in (marker, "agentic.log", "activity.log", "59.97",
@@ -168,7 +168,7 @@ def test_backlog_last_result_is_projected_in_items_and_notes(tmp_path):
     stored = [r["last_result"] for r in c.execute(
         "SELECT last_result FROM improvement_backlog ORDER BY id")]
     assert stored == list(_BACKLOG_CANARIES)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
+    ctx = build_improve_context(c, settings=SETTINGS, root=tmp_path,
                                 allowed_backlog_ids=None)
     rows = ctx["backlog"]["items"] + ctx["backlog"]["notes"]
     assert rows
@@ -238,7 +238,7 @@ def test_context_projects_named_redirects_against_its_deployed_families(
         name="alpha", kind="indicator", timeframe="1h", pairs=(),
         indicators=())
     ctx = build_improve_context(
-        c, settings=SETTINGS, now=NOW, root=tmp_path,
+        c, settings=SETTINGS, root=tmp_path,
         allowed_backlog_ids=None, inventory_metas=[meta])
     results = {row["id"]: row["last_result"] for row in ctx["backlog"]["items"]}
     assert results == {

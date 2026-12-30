@@ -428,7 +428,6 @@ def test_a_passing_candidate_with_a_monotone_twin_records_it_and_the_warning(
 def test_no_number_of_a_monotone_twin_reaches_an_agent_surface(
         improve_env, monkeypatch):
     import json
-    from datetime import datetime, timezone
     from agentic_fx.loops import improve_context
     from tests.loops.test_improve_candidate_ledger import _payload
     app, root = improve_env
@@ -447,7 +446,7 @@ def test_no_number_of_a_monotone_twin_reaches_an_agent_surface(
     last = _backlog_last_result(conn, ctx.mission_id)["last_result"]
     data = improve_context.build_improve_context(
         conn, settings=app.settings,
-        now=datetime(2026, 8, 22, 3, 0, tzinfo=timezone.utc), root=root,
+        root=root,
         allowed_backlog_ids=None, inventory_metas=[_deployed(root, "rsi", "a")])
     section = data["improvement_history"]["family_attempts"]
     surfaces = [last, json.dumps(data, default=str),

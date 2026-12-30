@@ -69,7 +69,7 @@ def _surfaces(app, root, family_key=FAMILY_CANARY) -> dict[str, str]:
                lambda **kw: FakeImproveWorkerRunner(result=result, **kw)):
         next_mission, next_ctx, _ = loop.prepare(slot_key=None, now=NOW)
     ctx_data = build_improve_context(
-        conn, settings=app.settings, now=NOW, root=root,
+        conn, settings=app.settings, root=root,
         allowed_backlog_ids=None)
     backlog = [dict(r) for r in conn.execute(
         "SELECT * FROM improvement_backlog")]

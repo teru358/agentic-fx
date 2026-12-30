@@ -2,7 +2,7 @@
 
 親が決定論的に集計してプロンプトへ焼く。各節の出所は設計書 §3.2 の表
 どおり: 改善履歴 =
-improvement_runs/improvement_backlog/backtest_runs、現行構成インベントリ
+improvement_runs/improvement_backlog/candidate_archives、現行構成インベントリ
 = registry/approved_plugins/news_sources/settings、バックログ =
 improvement_backlog、ユーザー方針 = Policy.tail、参照 = RunContext
 (サンプル plugin コピー・plugin 契約要約・パス・正規形・担当 backlog id)。
@@ -833,8 +833,7 @@ def _references_section() -> dict:
 
 
 def build_improve_context(
-        conn: "sqlite3.Connection", *, settings: "Settings", now: datetime,
-        root: Path,
+        conn: "sqlite3.Connection", *, settings: "Settings", root: Path,
         allowed_backlog_ids: "frozenset[int] | None",
         inventory_view: dict | None = None,
         inventory_metas: "list[Any] | None" = None,
