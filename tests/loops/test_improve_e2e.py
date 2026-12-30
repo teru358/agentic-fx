@@ -754,7 +754,7 @@ def test_approval_payload_analysis_ids_come_from_ledger_not_agent_claim(
 
 
 def test_strategy_below_evaluable_min_trades_becomes_observation(improve_env):
-    """§4.2-4: strategy artifact の合計取引数が `EVALUABLE_MIN_TRADES` (=30)
+    """§4.2-4: strategy artifact の通貨ごとの取引数が `EVALUABLE_MIN_TRADES` (=30)
     未満なら承認申請を出さず observation に落ちる (`insufficient_trades:<n>`)。
     `run_holdout_gate` は呼ばれない (評価不能で holdout に進まないこと自体が
     このテストの killer)。
@@ -1206,7 +1206,7 @@ def test_risk_gate_proposal_becomes_unsupported_observation(improve_env):
 
 # precheck 2026-08-22 wave2: T12-B5
 def test_strategy_baseline_falls_back_to_no_strategy_row(improve_env):
-    """§4.2-4: 合計取引数 ≥30 (評価可能) かつ同名の live/D4-approved strategy
+    """§4.2-4: 通貨ごとの取引数 ≥30 (評価可能) かつ同名の live/D4-approved strategy
     が存在しないとき、baseline は `variant='no_strategy'` の明示行になる
     (null にしない)。`run_holdout_gate` の fake も呼び出し、holdout 側にも
     baseline 行が要ることを確認する必要はここでは問わない (in-sample の

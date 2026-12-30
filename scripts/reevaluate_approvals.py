@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
 
-from agentic_fx.backtest.metrics import sample_floor
+from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES, sample_floor
 from agentic_fx.config import ImproveGateSettings
 from agentic_fx.plugin.strategy_gate import floor_fail_items
 
@@ -60,7 +60,7 @@ def _metric(raw: object) -> dict | None:
         "trades": trades,
         "pf": pf,
         "avg_r": avg_r,
-        "evaluable": (sample_floor({"": raw}, [""]).ok
+        "evaluable": (trades >= EVALUABLE_MIN_TRADES
                       if evaluable is None else evaluable),
         "max_drawdown": (raw.get("max_drawdown")
                          if _number(raw.get("max_drawdown")) else None),

@@ -25,7 +25,6 @@ from agentic_fx.activity import ActivityLog, Category  # B-2: journal_store 層�
 from agentic_fx.plugin import (
     approval, history_git, loader, strategy_gate, version_store,
 )
-from agentic_fx.backtest.metrics import format_short_pairs
 from agentic_fx.plugin.gate_pytest import (  # M-8: モジュールレベル import (11d/11e/11g の monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", ...) seam が効くために必須)
     CandidateReadError, check_candidate_snapshot, hashes_of, run_gate_pytest,
 )
@@ -36,7 +35,7 @@ from agentic_fx.plugin.sandbox import SandboxError, check_source
 from agentic_fx.tools import plugin_loader as tools_plugin_loader
 from agentic_fx.store import approvals as approvals_store
 from agentic_fx.backtest import history_evidence
-from agentic_fx.backtest.metrics import REPLAY_RULES
+from agentic_fx.backtest.metrics import REPLAY_RULES, format_short_pairs
 from agentic_fx.core.history_epoch import history_epoch, require_unrepaired
 from agentic_fx.store import backtest_runs as backtest_runs_store  # [profitability-floor] T1 Step 1-6: 人間 corridor の gate 行保存
 from agentic_fx.store import candidate_archives as candidate_archives_store  # T4 §1 L4 の archive GC が使う

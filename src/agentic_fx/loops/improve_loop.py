@@ -39,7 +39,9 @@ from agentic_fx.backtest.dataset import (
 )
 from agentic_fx.store import backtest_runs, strategy_proposals
 from agentic_fx.backtest import history_evidence
-from agentic_fx.backtest.metrics import REPLAY_RULES, agent_metrics
+from agentic_fx.backtest.metrics import (
+    REPLAY_RULES, agent_metrics, format_short_pairs,
+)
 from agentic_fx.backtest.runner import UnsupportedPairError
 from agentic_fx.backtest.runner import ReplayAbandoned
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
@@ -97,7 +99,6 @@ from agentic_fx.plugin.resolve import InventoryBuildResult, is_relock_transition
 from agentic_fx.plugin.sandbox import (
     SandboxError, allowed_to_conversions, check_source, denied_names,
 )
-from agentic_fx.backtest.metrics import format_short_pairs
 from agentic_fx.plugin.strategy_gate import (
     FLOOR_CONDITION_KINDS,
     ProposalRecorder,

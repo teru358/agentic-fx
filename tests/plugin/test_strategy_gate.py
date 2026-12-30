@@ -100,7 +100,7 @@ def _metrics(*, trades: int, pf: float | None, avg_r: float | None = 0.15,
 
 
 def test_below_evaluable_min_trades_is_observation_not_rejected(monkeypatch):
-    """合計取引数 < 30 → 承認申請を出さず observation (悪いとは記録しない)。"""
+    """通貨ごとの取引数 < 30 → 承認申請を出さず observation (悪いとは記録しない)。"""
     _fake_intent_source(monkeypatch)
     monkeypatch.setattr(
         "agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
