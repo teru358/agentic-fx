@@ -19,7 +19,6 @@
 | 状態と証跡の控え: 日次の控えと、戻せることの検査が残る | `rd-b13-evidence-retention-backup` |
 | test の整理と、並列で時々落ちるものの直し | `rd-x-test-infra` |
 | 監視だけの銘柄の足が遅れて届いたとき、判断の期限の内に取り直す | `reference-late-bar-retry` |
-| 改善の空振りでの自動停止を、開始時の設定にする (実装中) | `improve-idle-stop-as-start-option` |
 
 ## 条件を満たすまで待つもの
 

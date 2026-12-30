@@ -1184,11 +1184,11 @@ CREATE TABLE IF NOT EXISTS improve_directives (
   deadline_at TEXT NOT NULL,
   ended_at TEXT,
   max_runs INTEGER CHECK(max_runs BETWEEN 1 AND 1000),  -- NULL は期限まで
-  idle_limit INTEGER CHECK(idle_limit BETWEEN 1 AND 1000),
   backend TEXT,
   model TEXT,
   check_failures INTEGER NOT NULL DEFAULT 0,
-  check_failure TEXT
+  check_failure TEXT,
+  idle_limit INTEGER CHECK(idle_limit BETWEEN 1 AND 1000)  -- NULL は空振りで止めない
 );
 """
 
