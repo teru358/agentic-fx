@@ -25,6 +25,7 @@ from agentic_fx.activity import ActivityLog, Category  # B-2: journal_store 層�
 from agentic_fx.plugin import (
     approval, history_git, loader, strategy_gate, version_store,
 )
+from agentic_fx.backtest.metrics import format_short_pairs
 from agentic_fx.plugin.gate_pytest import (  # M-8: モジュールレベル import (11d/11e/11g の monkeypatch.setattr("agentic_fx.plugin.switch.run_gate_pytest", ...) seam が効くために必須)
     CandidateReadError, check_candidate_snapshot, hashes_of, run_gate_pytest,
 )
@@ -3639,7 +3640,9 @@ def reevaluate_deployed(
                         activity, "reevaluation_changed_during_evaluation", f"name={name}")
                     return ReevaluationResult(name, "changed_during_evaluation")
                 _reevaluation_activity(
-                    activity, "reevaluation_unevaluable", f"name={name} reason={reason}")
+                    activity, "reevaluation_unevaluable",
+                    f"name={name} reason={reason}"
+                    f"{format_short_pairs(verdict.short_pairs)}")
                 return ReevaluationResult(name, "unevaluable", reason=reason)
             return _store_reevaluation(
                 conn, snapshot, verdict, rows, settings=settings, now=now,

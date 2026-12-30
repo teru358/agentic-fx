@@ -216,3 +216,13 @@ def test_verdict_lists_every_failed_condition_independently():
         == "DD 超過 + 高頻度"
     assert _verdict_for(_pair(1.2, trades=400), _pair(1.2)) == "高頻度"
     assert _verdict_for(_pair(1.2), _pair(1.2)) == "合格"
+
+
+@pytest.mark.parametrize("usdjpy, eurusd, expected", [
+    (40, 0, "標本不足"), (15, 15, "標本不足"), (30, 29, "標本不足"),
+    (30, 30, "合格")])
+def test_verdict_requires_the_in_sample_size_of_each_pair(
+        usdjpy, eurusd, expected):
+    in_sample = {**_pair(1.2, trades=usdjpy),
+                 "EURUSD": _pair(1.2, trades=eurusd)["USDJPY"]}
+    assert _verdict_for(in_sample, _pair(1.2)) == expected

@@ -13,6 +13,7 @@ fail closed 方針 (上書き節 A + fix round 1 F2): closed 行の
 from __future__ import annotations
 
 import math
+from typing import Iterable, Mapping, NamedTuple
 
 from agentic_fx.backtest.runner import BacktestResult
 from agentic_fx.core.paper_broker import fill_rate, r_multiple
@@ -20,6 +21,34 @@ from agentic_fx.datafeed.price_provider import _SPECS
 
 # §6: 30 取引未満は足切り／採用いずれの判定にも使わない。
 EVALUABLE_MIN_TRADES = 30
+
+
+class SampleFloor(NamedTuple):
+    ok: bool
+    min_trades: int
+    short: "tuple[tuple[str, int], ...]"  # 足りない通貨と件数 (人向け)
+
+
+def sample_floor(per_pair: Mapping[str, object],
+                 pairs: Iterable[str]) -> SampleFloor:
+    """宣言した通貨のそれぞれが標本数を満たすか。成績の無い通貨は 0 件と数え、
+    通貨が 1 つも無ければ不合格。"""
+    counts = []
+    for pair in pairs:
+        metrics = per_pair.get(pair)
+        trades = metrics.get("trades") if isinstance(metrics, Mapping) else None
+        counts.append((pair, trades if type(trades) is int else 0))
+    least = min((n for _, n in counts), default=0)
+    return SampleFloor(
+        least >= EVALUABLE_MIN_TRADES, least,
+        tuple((pair, n) for pair, n in counts if n < EVALUABLE_MIN_TRADES))
+
+
+def format_short_pairs(short: "tuple[tuple[str, int], ...]") -> str:
+    """人向けの記録に足す `short_pairs=...`。足りない通貨が無ければ空。"""
+    if not short:
+        return ""
+    return " short_pairs=" + ",".join(f"{pair}:{n}" for pair, n in short)
 
 SPREAD_COUNT_KEYS = frozenset({
     "spread_fallback_bars", "spread_configured_bars", "spread_observed_bars",

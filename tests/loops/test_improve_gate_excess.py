@@ -67,7 +67,8 @@ class _Source:
 
 @contextlib.contextmanager
 def _world(*, holdout_metrics=_GOOD, value=0.1, error=None,
-           direction="long", entry_type="market", proposals=12):
+           direction="long", entry_type="market", proposals=12,
+           trades_by_pair=None):
     calls = SimpleNamespace(holdout=0, measure=0)
 
     def replay(scope, metrics):
@@ -78,11 +79,15 @@ def _world(*, holdout_metrics=_GOOD, value=0.1, error=None,
                 intent_source(SimpleNamespace(
                     ts=NOW - timedelta(hours=100 - i), interval="1h",
                     close=150.0))
+            measured = dict(metrics)
+            if trades_by_pair is not None:
+                measured["trades"] = trades_by_pair[kw["symbol"]]
+                measured["evaluable"] = measured["trades"] >= 30
             row = _fake_record_kwargs(
-                settings=settings, trades=metrics["trades"], scope=scope, **kw)
-            row["metrics"] = dict(metrics)
+                settings=settings, trades=measured["trades"], scope=scope, **kw)
+            row["metrics"] = dict(measured)
             record_fn(row)
-            return dict(metrics)
+            return measured
         return run
 
     def measure(proposals, **kw):
@@ -110,8 +115,11 @@ def _commit(root: Path, *, config=None, **world):
     root.mkdir()
     install(root)
     with _no_real_network():
+        settings = _build_app_settings(root / "config" / "settings.yaml")
+        if "trades_by_pair" in world:
+            settings.pairs = list(world["trades_by_pair"])
         app = build_app(
-            root, settings=_build_app_settings(root / "config" / "settings.yaml"),
+            root, settings=settings,
             runner=FakeRunner([]), clock=FixedClock(NOW),
             embedding_fn=FakeEmbedding())
         try:

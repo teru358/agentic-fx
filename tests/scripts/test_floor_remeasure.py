@@ -83,6 +83,28 @@ def test_approved_targets_skip_unreadable_payloads(tmp_path):
     assert floor.select_approved_targets(conn) == []
 
 
+@pytest.mark.parametrize("usdjpy, eurusd, selected", [
+    (40, 0, False), (15, 15, False), (30, 29, False), (30, 30, True)])
+def test_deep_drawdown_candidate_needs_the_sample_of_each_pair(
+        tmp_path, usdjpy, eurusd, selected):
+    conn = _conn(tmp_path)
+    _run(conn, content_hash="a" * 64, dd=0.30, trades=usdjpy)
+    _run(conn, content_hash="a" * 64, dd=0.30, trades=eurusd, pair="EURUSD")
+    target = floor.select_deep_drawdown_candidate(
+        conn, now=NOW, exclude_hashes=set(), settings=SETTINGS)
+    assert (target is not None) is selected
+
+
+def test_deep_drawdown_candidate_with_an_unreadable_pair_is_not_taken(tmp_path):
+    conn = _conn(tmp_path)
+    _run(conn, content_hash="a" * 64, dd=0.30, trades=100)
+    broken = _run(conn, content_hash="a" * 64, dd=0.30, pair="EURUSD")
+    conn.execute("UPDATE backtest_runs SET metrics_json='x' WHERE id=?", (broken,))
+    conn.commit()
+    assert floor.select_deep_drawdown_candidate(
+        conn, now=NOW, exclude_hashes=set(), settings=SETTINGS) is None
+
+
 def test_deep_drawdown_candidate_needs_floor_pass_and_dd_over_limit(tmp_path):
     conn = _conn(tmp_path)
     _run(conn, content_hash="a" * 64, dd=0.15)                      # DD 以内

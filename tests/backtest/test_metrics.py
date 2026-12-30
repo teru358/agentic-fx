@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_fx.backtest.metrics import METRIC_KEYS, PUBLIC_METRIC_KEYS, compute_metrics
+from agentic_fx.backtest.metrics import (
+    METRIC_KEYS, PUBLIC_METRIC_KEYS, compute_metrics, sample_floor)
 
 # 新しい結果が返す key (旧規則の kill_switch_latches は読むだけ)
 _NEW_KEYS = PUBLIC_METRIC_KEYS - {"kill_switch_latches"}
@@ -302,3 +303,31 @@ def test_metric_keys_match_compute_metrics_output_for_both_branches():
         orders=[], equity_curve=[(H.isoformat(), 1_000_000.0)], start=H,
         end=H, source="dukascopy", fallback_spread_used=False, account_currency="JPY")
     assert set(compute_metrics(empty)) == _NEW_KEYS
+
+
+@pytest.mark.parametrize("counts, ok, least, short", [
+    ({"USDJPY": 40, "EURUSD": 0}, False, 0, (("EURUSD", 0),)),
+    ({"USDJPY": 30, "EURUSD": 29}, False, 29, (("EURUSD", 29),)),
+    ({"USDJPY": 15, "EURUSD": 15}, False, 15,
+     (("USDJPY", 15), ("EURUSD", 15))),
+    ({"USDJPY": 30, "EURUSD": 30}, True, 30, ()),
+    ({"USDJPY": 29}, False, 29, (("USDJPY", 29),)),
+    ({"USDJPY": 30}, True, 30, ()),
+])
+def test_sample_floor_judges_each_declared_pair(counts, ok, least, short):
+    per_pair = {pair: {"trades": n} for pair, n in counts.items()}
+    assert sample_floor(per_pair, list(counts)) == (ok, least, short)
+
+
+def test_sample_floor_fails_without_pairs():
+    assert sample_floor({"USDJPY": {"trades": 40}}, []) == (False, 0, ())
+
+
+@pytest.mark.parametrize("metrics", [None, {}, {"trades": None},
+                                     {"trades": True}, {"trades": "40"}])
+def test_sample_floor_counts_a_pair_without_a_result_as_zero(metrics):
+    per_pair = {"USDJPY": {"trades": 40}}
+    if metrics is not None:
+        per_pair["EURUSD"] = metrics
+    assert sample_floor(per_pair, ["USDJPY", "EURUSD"]) == (
+        False, 0, (("EURUSD", 0),))

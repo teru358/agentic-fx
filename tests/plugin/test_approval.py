@@ -491,8 +491,33 @@ def test_validate_strategy_calls_run_in_sample_fn_per_pair_with_expected_kwargs(
 
     assert set(metrics) == {"USDJPY", "EURUSD"}
     assert metrics["USDJPY"]["trades"] == 15
-    # 15+15=30 == EVALUABLE_MIN_TRADES (境界値, >= なので True)
-    assert evaluable is True
+    # 合計は 30 でも、通貨ごとには足りない
+    assert evaluable is False
+
+
+@pytest.mark.parametrize("counts, expected", [
+    ({"USDJPY": 40, "EURUSD": 0}, False),
+    ({"USDJPY": 30, "EURUSD": 29}, False),
+    ({"USDJPY": 30, "EURUSD": 30}, True),
+])
+def test_validate_strategy_requires_the_sample_of_each_pair(
+        tmp_path, settings, counts, expected):
+    d = _write_plugin(tmp_path, "strat", kind="strategy", plugin_py=STRATEGY_PY,
+                      config_yaml="kind: strategy\ntimeframe: 1h\n"
+                                 "pairs: [USDJPY, EURUSD]\nexit_mode: levels\n"
+                                 "max_bars: 200\n")
+    two_pair_settings = settings.model_copy(update={
+        "pairs": ["USDJPY", "EURUSD"],
+        "backtest": settings.backtest.model_copy(update={"eval_source": "mt5"}),
+    })
+
+    _metrics_by_pair, evaluable = approval._validate_strategy(
+        _conn(tmp_path), _strategy_meta(d, pairs=("USDJPY", "EURUSD")),
+        settings=two_pair_settings, now=NOW,
+        run_in_sample_fn=lambda *a, symbol, **kw: {"trades": counts[symbol]},
+        resolved=_EMPTY)
+
+    assert evaluable is expected
 
 
 def test_validate_strategy_uses_single_dataset_object_no_split_brain(

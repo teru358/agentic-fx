@@ -97,6 +97,7 @@ from agentic_fx.plugin.resolve import InventoryBuildResult, is_relock_transition
 from agentic_fx.plugin.sandbox import (
     SandboxError, allowed_to_conversions, check_source, denied_names,
 )
+from agentic_fx.backtest.metrics import format_short_pairs
 from agentic_fx.plugin.strategy_gate import (
     FLOOR_CONDITION_KINDS,
     ProposalRecorder,
@@ -4491,6 +4492,8 @@ class ImproveLoop:
                                 == "reference_history_missing"
                                 else strategy_verdict.observation_reason),
                             now=now,
+                            activity_extra=format_short_pairs(
+                                strategy_verdict.short_pairs),
                             gate_rows=tuple(gate_rows), tool_calls=tool_calls,
                             candidate=final_candidate,
                             candidate_outcome=(

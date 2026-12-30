@@ -18,8 +18,8 @@ from agentic_fx.backtest import history_evidence, history_health, holdout
 from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
 from agentic_fx.backtest.metrics import (
-    EVALUABLE_MIN_TRADES, SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
-)
+    SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
+    sample_floor)
 from agentic_fx.backtest.runner import parse_timeframe
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
@@ -76,6 +76,8 @@ class StrategyGateVerdict:  # 新規命名 (元 _StrategyGateVerdict — 独立
                               "reference_history_missing",
                               "history_stale", "history_gap",
                               "history_check_unavailable"] = "insufficient_trades"
+    # 標本が足りない通貨と件数。人向けの記録にだけ使う。
+    short_pairs: "tuple[tuple[str, int], ...]" = ()
     # 配備中の同名版との比較 (`compare_mode` が shadow / enforce で、配備中の
     # 版があり、候補が床を通ったときだけ非 None)。`comparison` は承認
     # payload の `comparison` にそのまま載せる JSON 安全な dict。
@@ -842,16 +844,16 @@ def _evaluate_adoption_gate(
             directions=directions, direction_reason=first["reason"],
             direction_side=first["direction"] or "",
             cpu_samples=tuple(cpu_samples), eval_now=eval_now)
-    total_trades = sum(m["trades"] for m in per_pair.values())
-    evaluable = total_trades >= EVALUABLE_MIN_TRADES
-    if not evaluable:
+    sample = sample_floor(per_pair, pairs)
+    if not sample.ok:
         return StrategyGateVerdict(
             evaluable=False,
-            observation_reason=f"insufficient_trades:{total_trades}",
+            observation_reason=f"insufficient_trades:{sample.min_trades}",
+            short_pairs=sample.short,
             cpu_samples=tuple(cpu_samples), eval_now=eval_now)
 
     # [profitability-floor] T1 Step 1-2 (2026-09-12、設計書 §3):
-    # in_sample 段の判定は total_trades 判定の直後 (holdout ループより前)。
+    # in_sample 段の判定は標本数の判定の直後 (holdout ループより前)。
     # `floor_mode="enforce"` で不合格なら holdout を回さずに即 return する
     # (落ちる候補に holdout の計算コストを払わない/holdout 情報の発生
     # 自体を無くす — 遮断 8 の 1 bit 例外の前提)。`floor_mode="warn"` の

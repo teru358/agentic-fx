@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES
+from agentic_fx.backtest.metrics import sample_floor
 from agentic_fx.plugin.strategy_gate import floor_fail_items, trades_per_eval_bar
 
 RECENT_DAYS = 60
@@ -106,10 +106,9 @@ def _usable_metrics(raw: object) -> dict | None:
     return m
 
 
-def _is_deep_drawdown_candidate(per_pair: dict, *, settings) -> bool:
+def _is_deep_drawdown_candidate(per_pair: dict, pairs, *, settings) -> bool:
     """DD の上限だけ超え、他の床 (pf / avg_r / 取引頻度など) は通る。判定は実際の床と同じ関数。"""
-    trades = [m["trades"] for m in per_pair.values()]
-    if any(type(t) is not int for t in trades) or sum(trades) < EVALUABLE_MIN_TRADES:
+    if not sample_floor(per_pair, pairs).ok:
         return False
     kinds = {item.kind for item in floor_fail_items(
         per_pair, settings=settings, scope="in_sample")}
@@ -144,7 +143,10 @@ def select_deep_drawdown_candidate(
                 continue
             per_pair[r["pair"]] = m
             usable.append(r)
-        if not usable or not _is_deep_drawdown_candidate(per_pair, settings=settings):
+        # 宣言は行に残らないので、行のある通貨を宣言とみなす
+        pairs = dict.fromkeys(r["pair"] for r in rows)
+        if not usable or not _is_deep_drawdown_candidate(
+                per_pair, pairs, settings=settings):
             continue
         last = max(usable, key=lambda r: r["id"])
         ref = last["plugin_ref"]

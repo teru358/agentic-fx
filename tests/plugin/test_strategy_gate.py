@@ -134,27 +134,41 @@ def test_unconfigured_history_source_stops_before_any_backtest(monkeypatch):
     build_source.assert_not_called()
 
 
-def test_evaluable_min_trades_is_sum_across_pairs(monkeypatch):
-    """`EVALUABLE_MIN_TRADES` の集計単位は meta.pairs 合計 (単一 pair
-    ではない)。2 pair × 16 trades = 32 >= 30 で evaluable。"""
+@pytest.mark.parametrize("counts, reason", [
+    ({"USDJPY": 40, "EURUSD": 0}, "insufficient_trades:0"),
+    ({"USDJPY": 30, "EURUSD": 29}, "insufficient_trades:29"),
+    ({"USDJPY": 16, "EURUSD": 16}, "insufficient_trades:16"),
+    ({"USDJPY": 30, "EURUSD": 30}, ""),
+    ({"USDJPY": 29}, "insufficient_trades:29"),
+    ({"USDJPY": 30}, ""),
+])
+def test_evaluable_min_trades_is_required_of_every_declared_pair(
+        monkeypatch, conn, counts, reason):
     _fake_intent_source(monkeypatch)
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate._check_history",
+        lambda *a, now, **kw: ({}, None, now))
     calls = []
-    def _fake_run_in_sample(*a, **kw):
-        calls.append(kw.get("symbol"))
-        return _metrics(trades=16, pf=1.2)
+
+    def fake_run_in_sample(*a, symbol, **kw):
+        calls.append(symbol)
+        return _metrics(trades=counts[symbol], pf=1.0)
+
     monkeypatch.setattr(
         "agentic_fx.plugin.strategy_gate.holdout.run_in_sample",
-        _fake_run_in_sample)
+        fake_run_in_sample)
     monkeypatch.setattr(
         "agentic_fx.plugin.strategy_gate.holdout.run_holdout_gate",
-        lambda *a, **kw: _metrics(trades=16, pf=1.1))
+        lambda *a, symbol, **kw: _metrics(trades=counts[symbol], pf=1.0))
+    pairs = list(counts)
     verdict = evaluate_strategy_adoption_gate(
-        MagicMock(), name="myst", pairs=["USDJPY", "EURUSD"], timeframe="1h",
-        resolved=_EMPTY,
-        content_hash="h1", now=datetime(2026, 8, 22), settings=_SETTINGS,
-        meta=_meta(pairs=("USDJPY", "EURUSD")))
-    assert verdict.evaluable is True
-    assert calls == ["USDJPY", "EURUSD"]
+        conn, name="myst", pairs=pairs, timeframe="1h",
+        resolved=_EMPTY, content_hash="h1", now=datetime(2026, 8, 22),
+        settings=_SETTINGS, meta=_meta(pairs=tuple(pairs)))
+    assert calls == pairs
+    assert verdict.observation_reason == reason
+    assert verdict.short_pairs == tuple(
+        (pair, n) for pair, n in counts.items() if n < EVALUABLE_MIN_TRADES)
 
 
 def test_baseline_uses_live_d4_approved_same_name_strategy(

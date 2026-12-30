@@ -32,10 +32,9 @@ I2 是正、codex 段階2/3 是正 1周目)**: `base_interval`/`eval_timeframe` 
 
 **evaluable の意味**: indicator/signal は `True` 固定 (schema 安定のため
 キー自体は必ず含める — 精度評価は `signal_eval` 側の precision/recall で
-別途行う)。strategy だけが実判定で、`meta.pairs` 全体の `trades` 合計が
-`metrics.EVALUABLE_MIN_TRADES` (30) 以上かどうかを見る。pair ごとの
-`run_in_sample` 戻り値にも `"evaluable"` キー (単一 pair 換算) が入って
-いるが、これとは別物 — 混同しないこと。
+別途行う)。strategy だけが実判定で、`meta.pairs` のそれぞれの `trades` が
+`metrics.EVALUABLE_MIN_TRADES` (30) 以上かどうかを見る
+(`metrics.sample_floor`)。
 
 **bless (D3)**: `submit_plugin` と同一の検証を実行し、成功したら
 `approvals.create` の直後に `decide(status="approved",
@@ -64,7 +63,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from agentic_fx.backtest import holdout
-from agentic_fx.backtest.metrics import EVALUABLE_MIN_TRADES
+from agentic_fx.backtest.metrics import sample_floor
 from agentic_fx.plugin import strategy_adapter, strategy_gate
 from agentic_fx.plugin.gate_pytest import GateResult, run_gate_pytest
 from agentic_fx.plugin.loader import PluginMeta
@@ -205,9 +204,7 @@ def _validate_strategy(conn: sqlite3.Connection, meta: PluginMeta, *,
             # 終わってもサンドボックスプロセスをリークさせない。
             intent_source.close()
 
-    total_trades = sum(m["trades"] for m in per_pair_metrics.values())
-    evaluable = total_trades >= EVALUABLE_MIN_TRADES
-    return per_pair_metrics, evaluable
+    return per_pair_metrics, sample_floor(per_pair_metrics, meta.pairs).ok
 
 
 def _validate_kind(conn: sqlite3.Connection, meta: PluginMeta, *,

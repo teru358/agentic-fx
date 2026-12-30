@@ -10,11 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
 
+from agentic_fx.backtest.metrics import sample_floor
 from agentic_fx.config import ImproveGateSettings
 from agentic_fx.plugin.strategy_gate import floor_fail_items
 
-
-MIN_TRADES = 30
 _GATE = ImproveGateSettings(
     min_pf=1.0,
     require_positive_avg_r=True,
@@ -61,7 +60,8 @@ def _metric(raw: object) -> dict | None:
         "trades": trades,
         "pf": pf,
         "avg_r": avg_r,
-        "evaluable": trades >= MIN_TRADES if evaluable is None else evaluable,
+        "evaluable": (sample_floor({"": raw}, [""]).ok
+                      if evaluable is None else evaluable),
         "max_drawdown": (raw.get("max_drawdown")
                          if _number(raw.get("max_drawdown")) else None),
         "eval_bars": (raw.get("eval_bars")
@@ -115,6 +115,8 @@ def _verdict(in_sample: dict, holdout: dict, *, settings) -> str:
         parts.append("PF 不足")
     elif holdout_unavailable:
         parts.append("holdout 評価不能")
+    if not sample_floor(in_sample, in_sample).ok:
+        parts.append("標本不足")
     if "drawdown_too_deep" in kinds:
         parts.append("DD 超過")
     if "too_frequent" in kinds:

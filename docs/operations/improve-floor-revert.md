@@ -19,7 +19,7 @@ require_holdout_evaluable: true
 .venv/bin/python scripts/reevaluate_approvals.py --db data/agentic.db --ids 21,24,25
 ```
 
-表の列は、承認 id、戦略名と版（content hash の先頭）、in-sample の pf / avg_r、holdout の pf / 取引数、判定です。`PF 不足` は pf または avg_r が基準外、`holdout 評価不能` は holdout が30取引未満、`両方` は両方です。値を保存していない古い payload は `評価不能 (値なし)` と表示します。この表示は情報提示だけで、承認や配備を変更しません。
+表の列は、承認 id、戦略名と版（content hash の先頭）、in-sample の pf / avg_r、holdout の pf / 取引数、判定です。`PF 不足` は pf または avg_r が基準外、`holdout 評価不能` は holdout が30取引未満、`両方` は両方です。`標本不足` は in-sample の取引がどれかの通貨で30未満です。値を保存していない古い payload は `評価不能 (値なし)` と表示します。この表示は情報提示だけで、承認や配備を変更しません。
 
 #21、#24、#25 は各行について人間が個別に keep または disable を決めます。自動で解除してはいけません。
 
