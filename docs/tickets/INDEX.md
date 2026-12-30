@@ -17,7 +17,7 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 実装待ち (3)
+## 実装待ち (4)
 
 ### 機能 (1)
 
@@ -25,10 +25,11 @@
 |---|---|---|---|
 | [shrink-size-to-leverage-cap](open/shrink-size-to-leverage-cap.md) | 低 | 2026-12-30 | 凍結: レバレッジの上限を超える発注は、数量を縮めて出す |
 
-### 保守 (2)
+### 保守 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 凍結: 通知と現在状態の表示の残り |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 低 | 2026-12-05 | 凍結: 承認後の配備の失敗を自動でやり直す |
 | [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
@@ -40,7 +41,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (49)
+## 設計待ち (48)
 
 ### 不具合 (20)
 
@@ -89,11 +90,10 @@
 | [plugin-naming-and-retention-policy](open/plugin-naming-and-retention-policy.md) | 低 | 2026-12-28 | 凍結: plugin の命名・由来の表示・保有上限の方針 |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 
-### 保守 (12)
+### 保守 (11)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 中 | 2026-12-05 | 通知と現在状態の表示 |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 中 | 2026-12-05 | holdout 廃止と全期間の床 |
 | [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 中 | 2026-12-05 | 改善材料と探索の開放 |
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |

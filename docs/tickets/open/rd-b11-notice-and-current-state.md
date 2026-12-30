@@ -1,16 +1,16 @@
 ---
 id: rd-b11-notice-and-current-state
-title: 通知と現在状態の表示
-status: 設計待ち
-priority: 中
+title: 凍結: 通知と現在状態の表示の残り
+status: 実装待ち
+priority: 低
 kind: 保守
 opened: 2026-12-05
 closed: null
 related: [rd-b6-v2-identity-weekly-judgment, rd-b8-paper-dd-record-only, rd-b9-data-outage-protection-replay, harness-operations]
 ---
-# [rd-b11-notice-and-current-state] 通知と現在状態の表示
+# [rd-b11-notice-and-current-state] 凍結: 通知と現在状態の表示の残り
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+**状態**: 実装待ち / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -45,3 +45,4 @@ related: [rd-b6-v2-identity-weekly-judgment, rd-b8-paper-dd-record-only, rd-b9-d
 - 2026-12-05: 起票。
 - 2026-12-24: 関連: [rd-b6-v2-identity-weekly-judgment, rd-b8-paper-dd-record-only, rd-b9-data-outage-protection-replay, harness-operations] — 設計 2026-12-23-harness-operations-design.md の段 1・2 で扱う: 「今の障害」と「過去の障害」の区別 (C25) を MCP の稼働状況の土台にする。画面の部分は凍結
 - 2026-12-30: 状態: 設計待ち、優先: 中 — 前提の rd-b6 が閉じた。次に設計する
+- 2026-12-30: 状態: 実装待ち、優先: 低、題名: 凍結: 通知と現在状態の表示の残り — 累積の警告を今の障害から外した。残りを凍結した (利用者が了承): 一度の失敗が再起動まで残る表示 (`HealthLatch`。原因の失敗は 8 月からの log に 0 件)、旧 webhook の通常の直送の撤去 (`discord.enabled` が false なら送られない)、回復後に届く古い障害の通知の文面。C24 と paper DD の文面は済み。discord.py のテンプレートの棚卸しは不要。afx が止まったときの Discord への知らせは、今は不要 (利用者)。再開の条件: 直った失敗が表示に残って読み違える、旧 webhook を使い始める、または古い通知で呼ばれる例が出る

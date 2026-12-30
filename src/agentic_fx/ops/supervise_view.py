@@ -288,10 +288,10 @@ def current_faults(status: dict) -> list[dict]:
         if state != "ok":
             add("account_record_not_ok", state=state or UNKNOWN)
         cumulative = paper_dd.get("cumulative")
-        if paper_dd.get("cuts_unavailable"):
+        # 累積の警告は過去の合計で、資金が戻っても消えない。障害にせず account の欄だけに出す
+        if paper_dd.get("cuts_unavailable") or (
+                isinstance(cumulative, dict) and cumulative.get("invalid_rows")):
             add("paper_dd_cuts_unreadable")
-        elif isinstance(cumulative, dict) and cumulative.get("warning"):
-            add("paper_dd_cumulative_cut_warning")
     bot = status.get("bot_health")
     state = bot.get("state") if isinstance(bot, dict) else None
     if state not in ("healthy", "not_configured"):

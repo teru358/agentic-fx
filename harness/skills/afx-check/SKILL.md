@@ -30,13 +30,15 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 
 - 応答に `不明` が無い。
 - `current_faults` が空で、`data.state` が `ready`。
-- `account.freshness` が `fresh`。閉場中は記録を更新しないので `stale` になる。`recorded_at` が閉場の直前なら正常。それより前なら、閉場の前から記録が止まっていたので正常と言わない (閉場中は `current_faults` に出ない)。開いた直後の `stale` は、`current_faults` に `account_snapshot_stale` が無ければ正常。`account.cumulative_cuts` があれば `warning` が false。
+- `account.freshness` が `fresh`。閉場中は記録を更新しないので `stale` になる。`recorded_at` が閉場の直前なら正常。それより前なら、閉場の前から記録が止まっていたので正常と言わない (閉場中は `current_faults` に出ない)。開いた直後の `stale` は、`current_faults` に `account_snapshot_stale` が無ければ正常。
 - `account.uncertain_results_last_7_days` が 0。
 - `anomalies.state` が `ok` で、`anomalies.unclassified.count` が 0。`partial` なら件数は下限で、期間の全部は見ていない。
 - `last_trade.result_unknown_orders` が 0。
 - 一覧の `truncated` が false。
 - どの建玉も `uncertainty.result_unknown` が false、`uncertainty.uncertain_bars` が 0、`missing_bars` が 0。
 - 建玉の `stop_loss` があり、`applied_through` が相場の開いている間に進んでいる。止まって見えるときは、少し置いて呼び直して比べる。`applied_through` が進んでいるだけでは守られていると言わない。欠けた足を飛ばしても進む。
+
+`account.cumulative_cuts.warning` が true でも障害ではない。過去の損失率の合計が線を超えた印で、資金が戻っても消えない。「正常」と分けて、合計 (`rate_sum`) と線 (`limit_pct`) を一言添える。
 
 ## 障害の種類ごとの次の一手
 
@@ -49,7 +51,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 | `kill_switch_latched`・`kill_switch_release_unfinished`・`kill_switch_state_unreadable` | 利用者に戻す。解除はしない |
 | `account_record_not_ok`・`account_snapshot_stale`・`account_snapshot_unreadable` | 口座の記録が確かでない。残高と DD を今の値として断定せず、利用者に知らせる。`account_snapshot_stale` は閉場中には出ない。開いた直後に出たら、閉場の前から止まっていた |
 | `account_snapshot_future` | 口座の記録が今の時計より先にある (時計が戻った)。追いつくまで新規は止まり、建玉の保護だけが続く。サーバーの時計を確かめるよう利用者に伝える |
-| `paper_dd_cumulative_cut_warning`・`paper_dd_cuts_unreadable` | 累積の損失を利用者に知らせる。取引は止まっていない |
+| `paper_dd_cuts_unreadable` | 累積の損失の記録が読めないか、壊れた行がある。利用者に知らせる。取引は止まっていない |
 | `reference_unreadable`・`database_unreadable`・`status_unreadable` | 読めていない。少し置いて呼び直し、続くなら利用者に知らせる |
 | `clock_sync_unconfirmed` | 時計の同期を確認できない。`timedatectl`・`chronyc tracking` (chrony は `rtcsync` の有無も) を案内する。取引は止まっていない。container や WSL2 では同期していても出ることがある |
 | `failure_latched_since_start` | 起動してから一度は失敗があった。`anomalies` で何かを確かめて示す |

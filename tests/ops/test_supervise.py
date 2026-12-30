@@ -539,8 +539,9 @@ def test_unreadable_database_is_a_current_fault(ops_env):
 
 
 @pytest.mark.parametrize("paper_dd,value,codes", [
-    ({"cumulative": {"warning": True, "rate_sum": 61.0}}, True,
-     ["paper_dd_cumulative_cut_warning"]),
+    ({"cumulative": {"warning": True, "rate_sum": 61.0, "invalid_rows": 0}}, True, []),
+    ({"cumulative": {"warning": True, "rate_sum": 1.0, "invalid_rows": 1}}, True,
+     ["paper_dd_cuts_unreadable"]),
     ({"cumulative": {"warning": False, "rate_sum": 1.0}}, False, []),
     ({"cuts_unavailable": True}, None, ["paper_dd_cuts_unreadable"]),
 ])
