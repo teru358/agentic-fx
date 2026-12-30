@@ -96,6 +96,13 @@ strategy は `config.yaml` の `directions` に使う向き (`long`・`short`) �
    1 pair の不合格で全体が落ちます)。**候補の `pairs` に書けるのは取引できる pair (`{tradable_pairs}`) だけです。
    ほかの symbol は参照 (indicator の `symbol:`) としてのみ使えます。** {profitability_floor_rule}
 
+   `by_direction` は合計の成績の内訳で、候補の仮説を見直すための診断です。候補を選ぶ順番は仮説の違いと検証可能性で決めます。
+   各向きの `proposals` は発注前の提案件数、`trades` は決済済み件数です。`pf`・`win_rate`・`avg_r`・`total_pnl` と `evaluable` も向きごとに示します。
+   `evaluable` が false の向きは取引が足りず、良し悪しを言えません。勝率が低いだけで、その向きが悪いとは限りません。
+   片方に絞るのは、その向きだけに効く理由を仮説として説明できるときです。成績の良いほうを残しただけでは偶然の当たりかもしれません。
+   絞るときは、コードと `directions` の両方をその向きだけにし、`run_backtest` をやり直してください。内訳の数字を片側だけにした成績として扱わないでください。
+   内訳の数字も成績値なので、note・申し送り・選んだ理由に書かないでください。
+
    `skipped_bars_by_reason` の意味:
    - `missing`: 参照 symbol が読み取れない、または判断時刻までに閉じた参照足を選べない場合です。
    - `age_exceeded`: 選んだ参照足が `max_age` より古い場合です。原因の例は参照市場の休場・早期クローズ・欠損です。

@@ -32,7 +32,9 @@ from agentic_fx.backtest.dataset import (
     require_conversion_coverage, require_conversion_history,
 )
 from agentic_fx.backtest import eval_input as eval_inputs
-from agentic_fx.backtest.metrics import METRIC_KEYS, compute_metrics
+from agentic_fx.backtest.metrics import (
+    METRIC_KEYS, compute_direction_metrics, compute_metrics,
+)
 from agentic_fx.backtest.runner import (
     IntentSource, raise_if_abandoned, run_replay,
 )
@@ -171,7 +173,8 @@ def _run_scope(settings: Settings, *, scope: str,
               plugin_ref: str, content_hash: str, kind: str, now: datetime,
               period_start: datetime, period_end: datetime,
               record_fn: "Callable[[dict], int] | None" = None,
-              should_stop: "Callable[[], bool] | None" = None) -> dict:
+              should_stop: "Callable[[], bool] | None" = None,
+              direction_metrics_fn: "Callable[[dict], None] | None" = None) -> dict:
     require_conversion_coverage(
         history_conn, dataset, symbol,
         _conversion_symbols(symbol, settings.account_currency), period_start, period_end)
@@ -182,6 +185,8 @@ def _run_scope(settings: Settings, *, scope: str,
         eval_timeframe=eval_timeframe, history_conn=history_conn, **stop_kwargs)
     raise_if_abandoned(should_stop)
     metrics = compute_metrics(result)
+    if direction_metrics_fn is not None:
+        direction_metrics_fn(compute_direction_metrics(result))
     width = dataset.width
     expected = int((period_end - period_start) // width)
 
@@ -231,7 +236,8 @@ def run_in_sample(settings: Settings, *, history_conn: sqlite3.Connection,
                   eval_timeframe: str, plugin_ref: str, content_hash: str,
                   kind: str, now: datetime,
                   record_fn: "Callable[[dict], int] | None" = None,
-                  should_stop: "Callable[[], bool] | None" = None) -> dict:
+                  should_stop: "Callable[[], bool] | None" = None,
+                  direction_metrics_fn: "Callable[[dict], None] | None" = None) -> dict:
     """in-sample 期間 (source の最古バー, ``holdout_boundary(now)``) を再生し、
     ``backtest_runs.save_harness_run(scope="in_sample")`` に保存する。
 
@@ -263,7 +269,7 @@ def run_in_sample(settings: Settings, *, history_conn: sqlite3.Connection,
         eval_timeframe=eval_timeframe, plugin_ref=plugin_ref,
         content_hash=content_hash, kind=kind, now=now_norm,
         period_start=start, period_end=boundary, record_fn=record_fn,
-        should_stop=should_stop)
+        should_stop=should_stop, direction_metrics_fn=direction_metrics_fn)
 
 
 def run_holdout_gate(settings: Settings, *, history_conn: sqlite3.Connection,

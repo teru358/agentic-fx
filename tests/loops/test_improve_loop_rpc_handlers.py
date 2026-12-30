@@ -102,8 +102,19 @@ def _patch_strategy_lookup(monkeypatch):
         lambda meta, **kw: SimpleNamespace(close=lambda: None))
 
 
+_DIRECTION_KEYS = {"proposals", "trades", "pf", "win_rate", "avg_r", "total_pnl", "evaluable"}
+_BY_DIRECTION = {
+    "long": {"trades": 33, "pf": 1.5, "win_rate": 0.5, "avg_r": 0.2,
+             "total_pnl": 900.0, "evaluable": True},
+    "short": {"trades": 7, "pf": 0.4, "win_rate": 0.2, "avg_r": -0.3,
+              "total_pnl": -300.0, "evaluable": False},
+}
+
+
 def _patch_run_in_sample(monkeypatch, save_kwargs=_SAVE_KWARGS):
-    def _fake_run_in_sample(*a, record_fn=None, **kw):
+    def _fake_run_in_sample(*a, record_fn=None, direction_metrics_fn=None, **kw):
+        if direction_metrics_fn is not None:
+            direction_metrics_fn({side: dict(v) for side, v in _BY_DIRECTION.items()})
         record_fn(dict(save_kwargs))
         return dict(save_kwargs["metrics"])
     monkeypatch.setattr(
@@ -150,6 +161,8 @@ def test_run_backtest_skips_snapshot_when_ledger_not_open(
     assert "archive_tmp" not in result.save_kwargs
     assert not (loop_min._root / "plugins" / "_archive").exists()
     assert "archive_skipped_late" in (tmp_path / "activity.log").read_text()
+    assert result["by_direction"]["short"] == {"proposals": 0, **_BY_DIRECTION["short"]}
+    assert set(result["by_direction"]["long"]) == _DIRECTION_KEYS
 
 
 def test_run_backtest_skips_snapshot_when_rpc_abandoned_before_write(
@@ -324,9 +337,27 @@ def test_run_backtest_handler_returns_json_safe_limited_reply(
         "metrics": {"pf": 1.3, "trades": 40, "avg_r": 0.1, "evaluable": True},
         "trial_count": 1,
         "started": True,
+        "by_direction": {
+            "long": {"proposals": 10, **_BY_DIRECTION["long"]},
+            "short": {"proposals": 0, **_BY_DIRECTION["short"]},
+        },
     }
     assert "period" not in out and "now" not in out
     assert "content_hash" not in out
+
+
+def test_run_backtest_omits_the_breakdown_instead_of_reporting_zero_trades(
+        loop_min, tmp_path, monkeypatch):
+    _patch_strategy_lookup(monkeypatch)
+    monkeypatch.setattr(
+        "agentic_fx.loops.improve_loop.holdout.run_in_sample",
+        lambda *a, record_fn=None, **kw: record_fn(dict(_SAVE_KWARGS)))
+    (tmp_path / "staging" / "myst").mkdir(parents=True)
+    handler = loop_min._build_rpc_handlers(
+        ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
+        staging_dir=tmp_path / "staging")["run_backtest"]
+    result = handler({"name": "myst", "pair": "USDJPY"})
+    assert "error" not in result and "by_direction" not in result
 
 
 def test_run_backtest_reply_carries_skipped_bar_counts_by_reason_only(
@@ -1782,5 +1813,8 @@ def test_tool_responses_do_not_carry_past_verdicts(loop_min, conn, tmp_path, mon
 
     assert '"pf"' in out, out
     for word in ("停止候補", "停止の候補", "stop_candidate", "過去の週次", "past_verdict",
-                 content[:12], "重なり", "overlap", "proposals", "1234567890"):
+                 content[:12], "重なり", "overlap", "1234567890"):
         assert word not in out
+    parsed = json.loads(out)
+    assert "proposals" not in parsed
+    assert all(isinstance(v["proposals"], int) for v in parsed["by_direction"].values())

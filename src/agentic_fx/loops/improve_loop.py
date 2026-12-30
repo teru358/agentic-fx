@@ -276,7 +276,8 @@ class _BacktestReply(dict):
 def _backtest_reply_from_save_kwargs(
         save_kwargs: dict, *, submission_blocked: dict | None = None,
         started: bool = True,
-        skipped_bars_by_reason: dict | None = None) -> dict:
+        skipped_bars_by_reason: dict | None = None,
+        by_direction: dict | None = None) -> dict:
     """永続化用 save kwargs を JSON-safe な RPC 応答へ限定投影する。
     期間端点 (`period`) と保存時刻 (`now`) は agent に見せない (遮断 7、
     `improve_rpc_tools._FORBIDDEN_KEYS`) — 台帳用の元データは属性で運ぶ。
@@ -301,6 +302,10 @@ def _backtest_reply_from_save_kwargs(
         "metrics": agent_metrics(save_kwargs["metrics"]),
         "trial_count": 1,
     }
+    if by_direction is not None:
+        keys = ("proposals", "trades", "pf", "win_rate", "avg_r", "total_pnl", "evaluable")
+        reply["by_direction"] = {side: {key: by_direction[side][key] for key in keys}
+                                 for side in ("long", "short")}
     if submission_blocked is not None:
         reply["submission_blocked"] = submission_blocked
     if skipped_bars_by_reason:
@@ -1906,6 +1911,7 @@ class ImproveLoop:
                                 next_action="この参照を使わない候補にするか、"
                                             "backtest なしで作業を続けてください")}
                 proposals: list[dict] = []
+                direction_metrics: list[dict] = []
                 intent_source = ProposalRecorder(
                     strategy_adapter.build_intent_source(
                         meta, conn=conn, pair=args["pair"], dataset=dataset,
@@ -1932,6 +1938,8 @@ class ImproveLoop:
                     conn.close()
                     captured.append(dict(hit["save_kwargs"]))
                     proposals = list(hit["proposals"])
+                    if hit["direction_metrics"] is not None:
+                        direction_metrics.append(hit["direction_metrics"])
                 else:
                     try:
                         holdout.run_in_sample(
@@ -1943,6 +1951,7 @@ class ImproveLoop:
                                        f"{args['name']}",
                             content_hash=meta.content_hash, kind="strategy",
                             now=fixed.eval_now, record_fn=captured.append,
+                            direction_metrics_fn=direction_metrics.append,
                             **stop_kwargs)
                     finally:
                         # 親観測の診断は close が取り込む。`build_intent_source`
@@ -2077,6 +2086,12 @@ class ImproveLoop:
                         plugin=args["name"], pair=args["pair"],
                         deps=len(meta.indicators))
             save_kwargs = captured[0]
+            # 内訳が無いときに 0 件と返すと、取引が無かったように読める
+            direction_values = direction_metrics[0] if direction_metrics else None
+            by_direction = None if direction_values is None else {
+                side: {**values,
+                       "proposals": sum(p["direction"] == side for p in proposals)}
+                for side, values in direction_values.items()}
             if hit is None:
                 skipped_bars = dict(getattr(intent_source, "skip_counts", None) or {})
                 number = f"{staging_dir.name}:{next(evaluation_numbers)}"
@@ -2127,7 +2142,7 @@ class ImproveLoop:
                     _log.warning("backtest_cache_hit activity failed", exc_info=True)
                 reply = _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
-                    skipped_bars_by_reason=skipped_bars)
+                    skipped_bars_by_reason=skipped_bars, by_direction=by_direction)
                 reply["cached"] = True
                 reply["trial_count"] = 0
                 # 台帳に run として載せない (同じ計算を 2 回数えない)
@@ -2146,10 +2161,11 @@ class ImproveLoop:
                     f"mission={staging_dir.name} name={args.get('name')}")
                 return _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
-                    skipped_bars_by_reason=skipped_bars)
+                    skipped_bars_by_reason=skipped_bars, by_direction=by_direction)
             computed[key] = {"accepted": save_kwargs,
                              "save_kwargs": dict(save_kwargs), "number": number,
-                             "proposals": list(proposals), "skipped_bars": skipped_bars}
+                             "proposals": list(proposals), "skipped_bars": skipped_bars,
+                             "direction_metrics": direction_values}
             artifact_hash = artifact_hash_bytes(
                 plugin_py, config_yaml, test_plugin)
             archive_tmp = (self._root / "plugins" / "_archive" /
@@ -2196,7 +2212,7 @@ class ImproveLoop:
                     save_kwargs["archive_tmp"] = str(archive_tmp)
             return _backtest_reply_from_save_kwargs(
                 save_kwargs, submission_blocked=submission_blocked,
-                skipped_bars_by_reason=skipped_bars)
+                skipped_bars_by_reason=skipped_bars, by_direction=by_direction)
 
         def analyze_corr_handler(args: dict) -> dict:
             unconfigured = harness_fault(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -127,7 +128,10 @@ def cached_env(loop_min, conn, tmp_path, monkeypatch, replayed_proposals):
 
     monkeypatch.setattr("agentic_fx.plugin.resolve.resolve_indicator_deps", resolve)
 
-    def replay(settings, *, symbol, record_fn, **_kw):
+    def replay(settings, *, symbol, record_fn, direction_metrics_fn=None, **_kw):
+        if direction_metrics_fn:
+            direction_metrics_fn({"long": {"trades": 2, "pf": None, "win_rate": 1.0, "avg_r": 0.5, "total_pnl": 10, "evaluable": False, "start": "secret"},
+                                  "short": {"trades": 0, "pf": None, "win_rate": None, "avg_r": None, "total_pnl": 0, "evaluable": False}})
         computed.append(symbol)
         record_fn({**_SAVE_KWARGS, "pair": symbol, "metrics": dict(metrics),
                    "inputs_json": "{}", "snapshot_id": 1})
@@ -160,6 +164,13 @@ def test_the_same_candidate_is_computed_once_and_marked(cached_env):
     assert env.computed == ["USDJPY"]
     assert "cached" not in first and again["cached"] is True
     assert again["metrics"] == first["metrics"] and again["trial_count"] == 0
+    assert first["by_direction"]["long"]["proposals"] == 10
+    assert first["by_direction"]["short"]["proposals"] == 0
+    assert first["by_direction"]["long"]["trades"] == 2
+    assert again["by_direction"] == first["by_direction"]
+    assert set(first["by_direction"]["long"]) == {"proposals", "trades", "pf", "win_rate", "avg_r", "total_pnl", "evaluable"}
+    assert "by_direction" not in first.save_kwargs
+    assert "by_direction" not in json.loads((Path(first.save_kwargs["archive_tmp"]) / "meta.json").read_text())
     assert again["submission_blocked"] == first["submission_blocked"]
     assert again.save_kwargs["evaluation"].endswith(":1")
     assert env.fixed.db_path.exists()

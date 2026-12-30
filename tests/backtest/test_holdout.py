@@ -463,3 +463,52 @@ def test_replay_entry_points_stop_on_unconfigured_history_source(
             kind="strategy", now=WED + timedelta(days=120))
 
     assert calls == []
+
+
+def test_direction_callback_is_in_sample_only_and_never_saved(tmp_path, monkeypatch):
+    import inspect
+    hist = _conn(tmp_path)
+    _seed_history(hist)
+    monkeypatch.setattr(holdout, "core_commit", lambda: "testcommit")
+    monkeypatch.setattr(holdout, "run_replay", _make_fake_replay([]))
+    received, saved = [], []
+    out = run_in_sample(SETTINGS, history_conn=hist, symbol="USDJPY",
+                        dataset=DATASET_1M, intent_source=lambda b: None,
+                        eval_timeframe="1h", plugin_ref="p", content_hash="h",
+                        kind="strategy", now=WED + timedelta(days=120),
+                        record_fn=saved.append, direction_metrics_fn=received.append)
+    assert set(received[0]) == {"long", "short"}
+    assert all(v["trades"] == 0 for v in received[0].values())
+    assert "by_direction" not in out and "by_direction" not in saved[0]
+    assert "by_direction" not in saved[0]["metrics"]
+    assert "direction_metrics_fn" not in inspect.signature(run_holdout_gate).parameters
+
+
+def test_in_sample_callback_uses_replay_closed_orders(tmp_path, monkeypatch):
+    from tests.backtest.test_metrics import _closed_row
+    hist = _conn(tmp_path)
+    _seed_history(hist)
+    monkeypatch.setattr(holdout, "core_commit", lambda: "testcommit")
+
+    def replay(settings, *, symbol, dataset, start, end, intent_source,
+               eval_timeframe, history_conn):
+        return BacktestResult(
+            orders=[dict(_closed_row(100), direction="long"),
+                    dict(_closed_row(-50), direction="short"),
+                    {"status": "open", "direction": "short"},
+                    {"status": "pending", "direction": "long"}],
+            equity_curve=[(start.isoformat(), 1000000.0)], start=start, end=end, source=dataset.source,
+            fallback_spread_used=False, account_currency="JPY")
+
+    monkeypatch.setattr(holdout, "run_replay", replay)
+    received, saved = [], []
+    result = run_in_sample(
+        SETTINGS, history_conn=hist, symbol="USDJPY", dataset=DATASET_1M,
+        intent_source=lambda b: None, eval_timeframe="1h", plugin_ref="p",
+        content_hash="h", kind="strategy", now=WED + timedelta(days=120),
+        record_fn=saved.append, direction_metrics_fn=received.append)
+    assert received[0]["long"]["total_pnl"] == 100
+    assert received[0]["short"]["total_pnl"] == -50
+    assert sum(m["trades"] for m in received[0].values()) == result["trades"] == 2
+    assert sum(m["total_pnl"] for m in received[0].values()) == result["total_pnl"]
+    assert "by_direction" not in json.dumps(saved[0], default=str)

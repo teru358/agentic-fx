@@ -179,6 +179,23 @@ def _closed_metrics(closed: list[dict], account_currency: str) -> tuple[float, f
     return total_pnl, gross_profit, gross_loss, wins, r_multiples
 
 
+def compute_direction_metrics(result: BacktestResult) -> dict:
+    """決済済みの取引を向きごとに集計する。"""
+    output = {}
+    for direction in ("long", "short"):
+        closed = [row for row in result.orders
+                  if row["status"] == "closed" and row["direction"] == direction]
+        trades = len(closed)
+        total, profit, loss, wins, multiples = _closed_metrics(closed, result.account_currency)
+        output[direction] = {
+            "trades": trades, "pf": profit / loss if loss else None,
+            "win_rate": wins / trades if trades else None,
+            "avg_r": sum(multiples) / trades if trades else None,
+            "total_pnl": total, "evaluable": trades >= EVALUABLE_MIN_TRADES,
+        }
+    return output
+
+
 def compute_metrics(result: BacktestResult) -> dict:
     """``BacktestResult`` から成績指標 dict を集計する (closed のみ)。"""
     closed = [row for row in result.orders if row["status"] == "closed"]

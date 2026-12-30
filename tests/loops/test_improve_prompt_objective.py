@@ -39,6 +39,11 @@ FORBIDDEN = (
 )
 
 REQUIRED = (
+    "`by_direction` は合計の成績の内訳で、候補の仮説を見直すための診断です。",
+    "`evaluable` が false の向きは取引が足りず、良し悪しを言えません。",
+    "勝率が低いだけで、その向きが悪いとは限りません。",
+    "コードと `directions` の両方をその向きだけにし、`run_backtest` をやり直してください。",
+    "内訳の数字も成績値なので、note・申し送り・選んだ理由に書かないでください。",
     "理由非公開。同一候補を再提出しない",
     "not_submitted",
     "`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みまたは承認待ちの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。",
