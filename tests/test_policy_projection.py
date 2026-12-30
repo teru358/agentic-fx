@@ -425,3 +425,21 @@ def test_regenerate_matches_reconcile_output_bytes(tmp_path):
     regenerate_policy_file(conn, first)
     reconcile_policy_file(conn, second)
     assert first.read_bytes() == second.read_bytes()
+
+
+def test_not_delivered_matches_projected_tail(tmp_path):
+    from agentic_fx.policy_projection import policies_not_delivered, POLICY_TAIL_LIMIT
+
+    conn = _conn()
+    first = _policy(conn, 'a' * 100, 'first')
+    second = _policy(conn, 'b' * (POLICY_TAIL_LIMIT - 104), 'second')
+    rows = [(first, 'a' * 100), (second, 'b' * (POLICY_TAIL_LIMIT - 104))]
+    path = tmp_path / 'directives.md'
+    regenerate_policy_file(conn, path)
+    assert policies_not_delivered(rows) == []
+    assert 'a' * 100 in Policy(path).tail()
+    conn.execute('UPDATE ops_policies SET directive=directive || ? WHERE id=?', ('b', second))
+    rows[-1] = (second, rows[-1][1] + 'b')
+    regenerate_policy_file(conn, path)
+    assert policies_not_delivered(rows) == [first]
+    assert 'a' * 100 not in Policy(path).tail()

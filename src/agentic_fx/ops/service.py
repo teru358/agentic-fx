@@ -3018,7 +3018,8 @@ class OpsService:
         conn = self._decide_conn
         approve = decision == "approve"
         policy = row["kind"] in (supervise_requests.KIND_POLICY_ADD,
-                                 supervise_requests.KIND_POLICY_REMOVE)
+                                 supervise_requests.KIND_POLICY_REMOVE,
+                                 supervise_requests.KIND_POLICY_REPLACE)
         if approve and policy:
             # 端末と同じく、変更の前に既存の file を記録にそろえる
             self.regenerate_policy()
@@ -3063,18 +3064,22 @@ class OpsService:
                     if change_requests.body_has_secret(row["body"]) else row["body"][:200])
             if row["kind"] == supervise_requests.KIND_POLICY_ADD:
                 self._activity("SYSTEM", "policy_added", text)
-            else:
+            elif row["kind"] == supervise_requests.KIND_POLICY_REPLACE:
+                self._activity("SYSTEM", "policy_replaced", f"id={target['policy_id']} text={text}")
+            elif row["kind"] == supervise_requests.KIND_POLICY_REMOVE:
                 self._activity("SYSTEM", "policy_removed",
                                f"id={target['policy_id']} text={text}")
         elif row["kind"] == supervise_requests.KIND_NEWS_SOURCE_ADD:
             # 端末の追加と同じ行。名前と方式だけ
             self._activity("NEWS", "news_source_added",
                            f"{target['name']} ({target['fetcher']})")
-        else:
+        elif row["kind"] == supervise_requests.KIND_NEWS_SOURCE_SET:
             self._activity(
                 "SYSTEM",
                 "news_source_enabled" if target["enabled"] else "news_source_disabled",
                 f"name={target['name']} request={row['id']}")
+        else:
+            raise ValueError("unknown request kind")
 
     def _approve_settings_apply(self, principal: Caller, row, digest: str) -> bool:
         """前提を照合して「実行中」にする。進行役を起こしてよければ True。"""

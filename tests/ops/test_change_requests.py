@@ -1493,3 +1493,41 @@ def test_a_requested_reevaluation_runs_the_real_gate(tmp_path, monkeypatch):
         "SELECT json_extract(payload_json,'$.candidate_origin') FROM approval_requests "
         "WHERE status='pending'").fetchall()
     assert [row[0] for row in pending] == ["reevaluation"]
+
+
+def test_replace_policy_keeps_identity_and_records_both_texts(env):
+    env.service.add_policy(Principal.OPERATOR, 'p', '元の方針')
+    before = tuple(env.conn.execute('SELECT * FROM ops_policies').fetchone())
+    request_id = env.create({'kind': 'policy_replace', 'policy_id': 1,
+                             'text': '新しい方針', 'reason': '変更'})['request']['id']
+    view = env.view(request_id)
+    assert {'label': 'policy_before', 'text': '元の方針'} in view['written']
+    assert {'label': 'policy_text', 'text': '新しい方針'} in view['written']
+    assert env.decide(request_id)['result'] == {'outcome': 'applied', 'status': 'done'}
+    after = tuple(env.conn.execute('SELECT * FROM ops_policies').fetchone())
+    assert after[:2] == before[:2]
+    assert after[2] == '新しい方針'
+    assert after[3:] == before[3:]
+
+
+@pytest.mark.parametrize('waiting,new', [('policy_remove', 'policy_remove'),
+    ('policy_remove', 'policy_replace'), ('policy_replace', 'policy_remove'),
+    ('policy_replace', 'policy_replace')])
+def test_remove_and_replace_share_waiting_target(env, waiting, new):
+    env.service.add_policy(Principal.OPERATOR, 'p', '元の方針')
+    def body(kind):
+        value = {'kind': kind, 'policy_id': 1, 'reason': '変更'}
+        if kind == 'policy_replace':
+            value['text'] = '新しい方針'
+        return value
+    env.create(body(waiting))
+    assert env.create(body(new))['reason'] == 'already_waiting'
+
+
+def test_replace_invalidated_by_duplicate(env):
+    env.service.add_policy(Principal.OPERATOR, 'p', '元の方針')
+    request_id = env.create({'kind': 'policy_replace', 'policy_id': 1,
+                             'text': '新しい方針', 'reason': '変更'})['request']['id']
+    env.service.add_policy(Principal.OPERATOR, 'p2', '新しい方針')
+    assert env.decide(request_id)['result'] == {'outcome': 'target_changed', 'status': 'invalidated'}
+    assert env.conn.execute('SELECT directive FROM ops_policies WHERE id=1').fetchone()[0] == '元の方針'

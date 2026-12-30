@@ -27,6 +27,7 @@ from agentic_fx.plugin.logic_identity import (
     dependency_of, is_plain_name, is_plain_pair, parse_family_key,
     reference_family_key)
 from agentic_fx._safe_error import safe_text
+from agentic_fx.policy_projection import POLICY_TAIL_LIMIT
 from agentic_fx.policy import Policy, directives_path
 from agentic_fx.store import news_sources
 from agentic_fx.store.candidate_archives import family_attempt_projection
@@ -819,7 +820,7 @@ def _backlog_section(conn: "sqlite3.Connection",
 
 def _user_policy_section(root: Path) -> dict:
     policy = Policy(directives_path(root))
-    return {"tail": policy.tail(4000)}
+    return {"tail": policy.tail(POLICY_TAIL_LIMIT)}
 
 
 def _references_section() -> dict:

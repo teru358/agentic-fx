@@ -49,6 +49,7 @@ from agentic_fx.loops.summary import (
     ANSWER_SCHEMA, build_spread_section, build_state_summary, tradable_pairs_section,
     trade_intent_schema,
 )
+from agentic_fx.policy_projection import POLICY_TAIL_LIMIT
 from agentic_fx.policy import Policy
 from agentic_fx.runners.base import AgentRunner, Mission, MissionResult
 from agentic_fx.store import alert_state
@@ -1182,7 +1183,7 @@ class TradeLoop:
             timeframe_section,
             f"## day 建玉期限\n{day_horizon}",
         ]
-        tail = self.policy.tail(4000)
+        tail = self.policy.tail(POLICY_TAIL_LIMIT)
         if tail:
             parts.append(f"## ユーザー方針 (policy)\n{tail}")
         parts.append(build_state_summary(

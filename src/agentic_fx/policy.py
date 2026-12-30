@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agentic_fx.policy_projection import strip_managed_markers
+from agentic_fx.policy_projection import POLICY_TAIL_LIMIT, strip_managed_markers
 
 
 def directives_path(root: Path) -> Path:
@@ -15,7 +15,7 @@ class Policy:
     def __init__(self, path: Path) -> None:
         self._path = path
 
-    def tail(self, chars: int = 4000) -> str:
+    def tail(self, chars: int = POLICY_TAIL_LIMIT) -> str:
         if chars <= 0:
             return ""
         try:

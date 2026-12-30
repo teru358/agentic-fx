@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 POLICY_TEXT_LIMIT = 4000
+POLICY_TAIL_LIMIT = 4000
 _MIGRATION = "policy_directives_managed_v1"
 _START = re.compile(br"^<!-- afx:managed-policy id=([1-9][0-9]*) -->$")
 _END = re.compile(br"^<!-- /afx:managed-policy id=([1-9][0-9]*) -->$")
@@ -47,6 +48,19 @@ class _ParsedFile:
 
 def _render_directive(text: str) -> str:
     return "- " + " ".join(text.split())
+
+
+def policies_not_delivered(policies: list[tuple[int, str]]) -> list[int]:
+    """投影の末尾に本文の先頭が入らない番号を返す。"""
+    lines = [(identifier, _render_directive(text) + "\n") for identifier, text in policies]
+    cutoff = max(0, sum(len(line) for _, line in lines) - POLICY_TAIL_LIMIT)
+    position = 0
+    missing = []
+    for identifier, line in lines:
+        if position + 2 < cutoff:
+            missing.append(identifier)
+        position += len(line)
+    return missing
 
 
 def insert_policy(conn, text: str, *, request_id: str, now, commit: bool = True) -> int:

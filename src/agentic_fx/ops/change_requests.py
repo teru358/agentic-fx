@@ -22,7 +22,7 @@ import httpx
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, EntryType
 from agentic_fx.datafeed import news_url
 from agentic_fx.plugin import deploy_disable, deploy_ops, loader, switch
-from agentic_fx.policy_projection import POLICY_TEXT_LIMIT, insert_policy
+from agentic_fx.policy_projection import POLICY_TEXT_LIMIT, insert_policy, policies_not_delivered
 from agentic_fx.store import news_sources, order_sources
 from agentic_fx.store import plugin_deploy_ops as deploy_store
 from agentic_fx.store import supervise_requests as store
@@ -39,6 +39,7 @@ _POSITION_STATUSES = ("open", "protection_pending", "closing", "close_unknown")
 _FIELDS = {
     store.KIND_STRATEGY_STOP: frozenset({"kind", "name", "reason"}),
     store.KIND_POLICY_ADD: frozenset({"kind", "text", "reason"}),
+    store.KIND_POLICY_REPLACE: frozenset({"kind", "policy_id", "text", "reason"}),
     store.KIND_POLICY_REMOVE: frozenset({"kind", "policy_id", "reason"}),
     store.KIND_NEWS_SOURCE_SET: frozenset({"kind", "source_id", "enabled", "reason"}),
     store.KIND_NEWS_SOURCE_ADD: frozenset({"kind", "name", "url", "fetcher", "reason"}),
@@ -94,13 +95,16 @@ class NewRequest:
             return f"strategy_stop:{self.name}"
         if self.kind == store.KIND_POLICY_ADD:
             return f"policy_add:{sha(self.text)}"
-        if self.kind == store.KIND_POLICY_REMOVE:
+        # 配備前から待つ削除とも同じ番号を共有する。
+        if self.kind in (store.KIND_POLICY_REMOVE, store.KIND_POLICY_REPLACE):
             return f"policy_remove:{self.policy_id}"
         if self.kind == store.KIND_NEWS_SOURCE_ADD:
             return f"news_source_add:{sha(self.url)}"
         if self.kind == store.KIND_SETTINGS_APPLY:
             return store.KIND_SETTINGS_APPLY
-        return f"news_source_set:{self.source_id}"
+        if self.kind == store.KIND_NEWS_SOURCE_SET:
+            return f"news_source_set:{self.source_id}"
+        raise ValueError("unknown request kind")
 
 
 def sha(text: str) -> str:
@@ -150,17 +154,22 @@ def parse(body: object, has_secret: Callable[[str], bool]) -> NewRequest:
         fields["name"] = plugin_name(body["name"])
     elif kind == store.KIND_POLICY_ADD:
         fields["text"] = written_text(body["text"], POLICY_TEXT_LIMIT, has_secret)
+    elif kind == store.KIND_POLICY_REPLACE:
+        fields["text"] = written_text(body["text"], POLICY_TEXT_LIMIT, has_secret)
+        fields["policy_id"] = positive_id(body["policy_id"])
     elif kind == store.KIND_POLICY_REMOVE:
         fields["policy_id"] = positive_id(body["policy_id"])
     elif kind == store.KIND_NEWS_SOURCE_ADD:
         fields.update(_news_fields(body))
     elif kind == store.KIND_SETTINGS_APPLY:
         fields["changes"] = _settings_changes(body["changes"])
-    else:
+    elif kind == store.KIND_NEWS_SOURCE_SET:
         fields["source_id"] = positive_id(body["source_id"])
         if type(body["enabled"]) is not bool:
             raise invalid
         fields["enabled"] = body["enabled"]
+    else:
+        raise ValueError("unknown request kind")
     return NewRequest(**fields)
 
 
@@ -247,6 +256,21 @@ def _has_directive(conn: sqlite3.Connection, text: str) -> bool:
                for row in conn.execute("SELECT directive FROM ops_policies"))
 
 
+def _projected_missing(conn, text: str, policy_id: int | None = None) -> list[int]:
+    rows = [(int(row[0]), row[1]) for row in conn.execute(
+        "SELECT id, directive FROM ops_policies ORDER BY id")]
+    if policy_id is None:
+        sequence = conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name='ops_policies'").fetchone()
+        policy_id = max(max((row[0] for row in rows), default=0),
+                        sequence[0] if sequence else 0) + 1
+        rows.append((policy_id, text))
+    else:
+        rows = [(identifier, text if identifier == policy_id else old)
+                for identifier, old in rows]
+    return policies_not_delivered(rows)
+
+
 def register(conn: sqlite3.Connection, plugins_root: Path | None, request: NewRequest,
              now: datetime) -> tuple[str | None, int | None]:
     """transaction の中で呼ぶ。戻りは (作らない理由, 作った依頼か待っている依頼の番号)。"""
@@ -271,6 +295,21 @@ def register(conn: sqlite3.Connection, plugins_root: Path | None, request: NewRe
         if _has_directive(conn, request.text):
             return "no_change", None
         body, target, snapshot = request.text, {}, {}
+    elif request.kind == store.KIND_POLICY_REPLACE:
+        text = _policy(conn, request.policy_id)
+        if text is None:
+            return "target_not_found", None
+        if body_has_secret(text):
+            return "secret_text", None
+        if one_line(text) == request.text:
+            return "no_change", None
+        if any(one_line(row[1]) == request.text for row in conn.execute(
+                "SELECT id, directive FROM ops_policies WHERE id != ?", (request.policy_id,))):
+            return "duplicate_text", None
+        if request.policy_id in _projected_missing(conn, request.text, request.policy_id):
+            return "not_delivered", None
+        body, target = request.text, {"policy_id": request.policy_id}
+        snapshot = {"text": text, "text_sha256": sha(text)}
     elif request.kind == store.KIND_POLICY_REMOVE:
         text = _policy(conn, request.policy_id)
         if text is None:
@@ -279,7 +318,7 @@ def register(conn: sqlite3.Connection, plugins_root: Path | None, request: NewRe
             return "secret_text", None
         body, target = text, {"policy_id": request.policy_id}
         snapshot = {"text_sha256": sha(text)}
-    else:
+    elif request.kind == store.KIND_NEWS_SOURCE_SET:
         snapshot = _source(conn, request.source_id)
         if snapshot is None:
             return "target_not_found", None
@@ -287,6 +326,8 @@ def register(conn: sqlite3.Connection, plugins_root: Path | None, request: NewRe
             return "no_change", None
         target = {"source_id": request.source_id, "name": snapshot["name"],
                   "enabled": request.enabled}
+    else:
+        raise ValueError("unknown request kind")
     if store.waiting_count(conn) >= store.WAITING_LIMIT:
         return "too_many_waiting", None
     return None, store.create(
@@ -439,7 +480,20 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
             unreadable.append("url")
         written += [{"label": f"headline_{number}", "text": text}
                     for number, text in enumerate(snapshot["headlines"], 1)]
-    else:
+    elif kind == store.KIND_POLICY_REPLACE:
+        old = json.loads(row["snapshot_json"])["text"]
+        before, after = {"chars": len(one_line(old))}, {"chars": len(row["body"])}
+        effects = ["changes_policy_of_every_mission"]
+        for label, text in (("policy_before", old), ("policy_text", row["body"])):
+            if body_has_secret(text):
+                unreadable.append(label)
+            else:
+                written.append({"label": label, "text": one_line(text)})
+        missing = _projected_missing(conn, row["body"], target["policy_id"])
+        if missing:
+            extra["policies_not_delivered"] = missing
+            warnings.append(f"policies_not_delivered={len(missing)}")
+    elif kind in (store.KIND_POLICY_ADD, store.KIND_POLICY_REMOVE):
         count = conn.execute("SELECT COUNT(*) FROM ops_policies").fetchone()[0]
         step = 1 if kind == store.KIND_POLICY_ADD else -1
         before, after = {"policies": count}, {"policies": count + step}
@@ -448,6 +502,13 @@ def materials(conn: sqlite3.Connection, plugins_root: Path | None, row: sqlite3.
             unreadable.append("policy_text")
         else:
             written.append({"label": "policy_text", "text": one_line(row["body"])})
+        if kind == store.KIND_POLICY_ADD:
+            missing = _projected_missing(conn, row["body"])
+            if missing:
+                extra["policies_not_delivered"] = missing
+                warnings.append(f"policies_not_delivered={len(missing)}")
+    else:
+        raise ValueError("unknown request kind")
     view = {"target": target, "before": before, "after": after, "effects": effects,
             "warnings": warnings, "written": written, "unreadable": unreadable, **extra}
     digest = sha(json.dumps({"id": row["id"], "kind": kind, **view},
@@ -478,12 +539,21 @@ def target_matches(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     target = json.loads(row["target_json"])
     if row["kind"] == store.KIND_POLICY_ADD:
         return not _has_directive(conn, row["body"])
+    if row["kind"] == store.KIND_POLICY_REPLACE:
+        identifier = target["policy_id"]
+        text = _policy(conn, identifier)
+        return (text is not None and sha(text) == snapshot["text_sha256"]
+                and not any(one_line(item[0]) == row["body"] for item in conn.execute(
+                    "SELECT directive FROM ops_policies WHERE id != ?", (identifier,)))
+                and identifier not in _projected_missing(conn, row["body"], identifier))
     if row["kind"] == store.KIND_POLICY_REMOVE:
         text = _policy(conn, target["policy_id"])
         return text is not None and sha(text) == snapshot["text_sha256"]
     if row["kind"] == store.KIND_NEWS_SOURCE_ADD:
         return news_sources.find_duplicate(conn, target["name"], row["body"]) is None
-    return _source(conn, target["source_id"]) == snapshot
+    if row["kind"] == store.KIND_NEWS_SOURCE_SET:
+        return _source(conn, target["source_id"]) == snapshot
+    raise ValueError("unknown request kind")
 
 
 def apply_change(conn: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> None:
@@ -492,6 +562,11 @@ def apply_change(conn: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> N
     if row["kind"] == store.KIND_POLICY_ADD:
         insert_policy(conn, row["body"], request_id=f"supervise:{row['id']}", now=now,
                       commit=False)
+    elif row["kind"] == store.KIND_POLICY_REPLACE:
+        cursor = conn.execute("UPDATE ops_policies SET directive=? WHERE id=?",
+                              (row["body"], target["policy_id"]))
+        if cursor.rowcount != 1:
+            raise RuntimeError("policy update failed")
     elif row["kind"] == store.KIND_POLICY_REMOVE:
         conn.execute("DELETE FROM ops_policies WHERE id=?", (target["policy_id"],))
     elif row["kind"] == store.KIND_NEWS_SOURCE_ADD:
@@ -500,10 +575,12 @@ def apply_change(conn: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> N
         from agentic_fx.datafeed import guarded_fetch
         news_cli.add_requested_source(conn, target["name"], target["fetcher"], row["body"],
                                       guarded_fetch.ADDED_BY_REQUEST, now)
-    else:
+    elif row["kind"] == store.KIND_NEWS_SOURCE_SET:
         # 取得の library を読み込むので、使うときだけ import する
         from agentic_fx import news_cli
         news_cli.switch_source(conn, target["source_id"], target["name"], target["enabled"], now)
+    else:
+        raise ValueError("unknown request kind")
 
 
 def _finish(conn: sqlite3.Connection, request_id: int, state: str, outcome: str,

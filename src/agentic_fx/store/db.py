@@ -1218,7 +1218,7 @@ CREATE TABLE IF NOT EXISTS improve_directive_runs (
 _SUPERVISE_REQUEST_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS supervise_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind TEXT NOT NULL CHECK(kind IN ('strategy_stop','policy_add','policy_remove',
+  kind TEXT NOT NULL CHECK(kind IN ('strategy_stop','policy_add','policy_remove','policy_replace',
                                     'news_source_set','news_source_add',
                                     'settings_apply')),
   origin TEXT NOT NULL CHECK(origin IN ('supervisor','weekly')),
@@ -2989,7 +2989,7 @@ def _rebuild_supervise_requests(conn: sqlite3.Connection) -> None:
     def outdated() -> bool:
         row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' "
                            "AND name='supervise_requests'").fetchone()
-        return "'settings_apply'" not in row["sql"]
+        return "'policy_replace'" not in row["sql"]
 
     if not outdated():
         return
