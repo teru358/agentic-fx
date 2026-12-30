@@ -73,7 +73,6 @@
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 中 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [indicator-reference-oracle-gate](open/indicator-reference-oracle-gate.md) | 低 | 2026-09-15 | 凍結: indicator の正しさを確かめる門が無い |
 | [intent-evidence-timeframe-gate](open/intent-evidence-timeframe-gate.md) | 低 | 2026-09-27 | 凍結: 判断足と無関係な足を根拠にした OPEN を gate が弾かない |
 | [trade-cron-hybrid-mode](open/trade-cron-hybrid-mode.md) | 低 | 2026-09-28 | 凍結: 取引判断の起動を建玉の有無で切り替える |
@@ -87,6 +86,7 @@
 | [web-decision-close-vs-hold-r-compare](open/web-decision-close-vs-hold-r-compare.md) | 低 | 2026-11-19 | 凍結: 判断による決済と SL/TP まで持った場合の R の比較を見せる |
 | [web-price-chart-overlays](open/web-price-chart-overlays.md) | 低 | 2026-11-19 | 凍結: 価格チャートに指標・シグナル・建玉を重ねて見せる |
 | [live-kill-switch-unified-release](open/live-kill-switch-unified-release.md) | 低 | 2026-12-12 | 凍結: live の kill switch 解除を一確認の統合操作にする |
+| [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 低 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [plugin-naming-and-retention-policy](open/plugin-naming-and-retention-policy.md) | 低 | 2026-12-28 | 凍結: plugin の命名・由来の表示・保有上限の方針 |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 
