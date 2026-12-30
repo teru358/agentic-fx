@@ -25,3 +25,4 @@ related: [improve-runner-choice]
 ## 経緯
 
 - 2026-12-27: 起票。
+- 2026-12-30: 状態: 設計待ち、優先: 低 — 原因を実測で特定 (codex-cli 0.180.0、空の HOME、全要求を断る記録用 proxy)。`codex --version` は通信しない。モデル一覧の `codex app-server` は起動時に github.com・api.github.com・chatgpt.com へ接続を試みる。`-c features.plugins=false` を付けると 3 つとも無くなり、一覧の応答は同じ大きさで返った。`check_for_update_on_startup=false` では変わらない。直し方の案: `setup/checks.py` の一覧の起動にこの引数を足す。認証済みの環境で一覧の中身が変わらないことは未確認
