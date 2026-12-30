@@ -7,16 +7,6 @@
 
 配備済みと異なる市場仮説を、根拠と再現手順が明確な候補として 1 本ずつ増やす。候補の優先順位は仮説の違いと検証可能性で決め、収益指標は提出可否の床としてのみ用いる。既存仮説の調整は新規名を作らず、同名の更新として扱う。
 
-## 直近の成績レポート
-
-- 集計期間: 直近 {performance_window_days} 日
-- 勝率: {win_rate}
-- プロフィットファクター: {profit_factor}
-- ペア別成績: {by_pair}
-- 時間帯別分布: {by_hour}
-- 却下内訳 (reject_category 別。指標回避帯の却下 `econ_window` は含めない): {reject_breakdown}
-- hold 率 (裁量判断のみ。strategy signal の採否 mission と指標回避帯の却下 `econ_window` は母数に含めない): {hold_rate}
-
 ## 改善履歴
 
 過去のミッションが何を試し、どう終わったか (承認 / レポート / 観察) の
@@ -119,7 +109,7 @@ strategy は `config.yaml` の `directions` に使う向き (`long`・`short`) �
    `artifact` / `selection_rationale`) に従ってください。分析 ID・探索
    回数などの集計値はあなたが数える必要はありません (親が RPC 記録から
    生成します)。
-7. **strategy は配備済 indicator を `indicators:` で宣言して使ってください**
+7. **strategy は、同じ定義の indicator が配備済みなら `indicators:` で宣言して使ってください**
    (`list_deployed_plugins()` で一覧。`outputs` が `null` の indicator は
    依存先にできません)。**提出前に `lock_staging_deps(name="<候補名>")` で
    依存の版をロックし、ロック後に `run_backtest`、続けて `run_plugin_tests` を
@@ -127,14 +117,22 @@ strategy は `config.yaml` の `directions` に使う向き (`long`・`short`) �
    self-test を回せません。テストした artifact == 提出する artifact)。
    系列が全 NaN のままなら warmup 不足の兆候です — `max_bars` は
    「依存 indicator の warmup + 自分の lookback」を覆う値を宣言してください。
-   **無い指標を strategy の中で自前計算しないでください。** 無い指標は、この mission の候補を `kind: indicator` の plugin にして新設できます (self-test のみで提出。`run_backtest` は strategy 専用。strategy と同時には提出できず、承認・配備の後の mission で `indicators:` に書けます)。配備済みに同じ定義があれば別名で作らず再利用してください。今回は strategy を続けるなら、`不足指標: <名前と定義>` として `discoveries` に起票してください。
+   **配備済みに無い計算は、strategy の中に書いてかまいません。** そのまま backtest と self-test を受けます。複数の strategy で使い回す価値がある計算は、この mission の候補を `kind: indicator` の plugin にして新設できます (self-test のみで提出。`run_backtest` は strategy 専用。strategy と同時には提出できず、承認・配備の後の mission で `indicators:` に書けます)。配備済みに同じ定義があれば別名で作らず再利用してください。
    **参照系列は `symbol:` 宣言で取り、自前で別 symbol を読まないでください。**
    `symbol:` に書けるのは `list_deployed_plugins()` の `reference_symbols` (取引 pair と `watch_symbols`) だけです。pairs または watch_symbols に無い symbol は解決で拒否されます。`history_available` が false の symbol は backtest で評価できません。
    ```yaml
    indicators:
      ref_ema: {{plugin: ema, symbol: <reference_symbols の 1 つ>, timeframe: 1h, params: {{period: 50}}}}
    ```
-   生系列が要るときは、`list_deployed_plugins()` の配備済み indicator のうち outputs が open / high / low / close / volume の通過 indicator を `symbol:` 付きで宣言する (無ければ kind: indicator の候補として新設する)。主系列と参照系列の 2 本を同時に受け取る indicator の契約は未対応です。相対リターン差などの 2 銘柄関係の指標は作れないので、課題・note に繰り返し書かず、1 系列の指標と strategy 側の宣言で表せる仮説を選んでください。
+   生系列が要るときは、`list_deployed_plugins()` の配備済み indicator のうち outputs が open / high / low / close / volume の通過 indicator を `symbol:` 付きで宣言する (無ければ kind: indicator の候補として新設する)。主系列と参照系列の 2 本を同時に受け取る indicator の契約は未対応です。
+   **2 銘柄の関係 (リターンの差・相関など) は、この通過 indicator の値と主系列から strategy の中で計算できます。**
+   ```yaml
+   indicators:
+     ref_px: {{plugin: <通過 indicator の名前>, symbol: <reference_symbols の 1 つ>, timeframe: <strategy と同じ足>, max_age: 1m}}
+   ```
+   - 参照の足は strategy の `timeframe` と同じにし、`max_age` は最短の `1m` にします。既定のままだと、参照の足が欠けた所に前の値が入り、動きの無い 1 本と 2 本分の動きに化けます。`1m` なら、そこは空 (NaN) になります。
+   - 計算に使う範囲に空が 1 つでもあれば、その判断は見送ります。末尾が空の判断は afx が除きますが、途中の空は strategy に届きます。空を前の値で埋めないでください (`pct_change(fill_method=None)`)。
+   - `max_bars` は計算に使う本数を覆う値にします (n 本分のリターンには n+1 本)。参照する indicator の `max_bars` を超える値は拒否されます。
    `analyze_corr(request=…)` の `request` は次の 3 形のいずれかで、キーは過不足なく一致させます: `{{"kind": "corr_matrix", "timeframe": …}}` / `{{"kind": "rolling_corr_summary", "a": …, "b": …, "timeframe": …, "window": …}}` / `{{"kind": "lead_lag", "a": …, "b": …, "timeframe": …}}` (`a` ≠ `b` は `reference_symbols` から。`timeframe` は 15m / 1h / 4h / 1d、`window` は 20 / 60 / 120)。
 8. **`get_signals` は取引判断 loop 専用で、この改善 mission では利用できません。**
    配備済み strategy の直近 signal の方向・status・payload は、仮説の選択や

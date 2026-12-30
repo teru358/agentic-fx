@@ -1,12 +1,11 @@
 """AC-17 / AC-18: 取引 event の導入が、LLM に渡る既存の入力を 1 byte も変えない。
 
-`_performance_report` の canonical JSON、`build_state_summary`、reflection prompt を、固定 fixture・
+`build_state_summary` と reflection prompt を、固定 fixture・
 固定時刻・固定 settings で golden (UTF-8 の byte) と比べる。golden は event の無い版で作ってあり、
 observer と sink を有効にして遷移した後の入力も同じ byte になる。
 """
 from __future__ import annotations
 
-import json
 import os
 import threading
 from datetime import datetime, timedelta, timezone
@@ -22,7 +21,6 @@ from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.contracts import OrderStatus as S
 from agentic_fx.core.econ_window import EventView, WindowView
 from agentic_fx.core.paper_broker import PaperBroker
-from agentic_fx.loops.improve_context import _performance_report
 from agentic_fx.loops.reflection_cycle import ReflectionCycle
 from agentic_fx.loops.summary import build_state_summary
 from agentic_fx.runners.base import MissionResult
@@ -91,8 +89,6 @@ def _inputs(tmp_path: Path, *, observed: bool) -> dict[str, bytes]:
         stored = conn.execute("SELECT COUNT(*) FROM ops_events").fetchone()[0]
         assert stored == 5
     try:
-        report = json.dumps(_performance_report(conn, NOW), sort_keys=True,
-                            ensure_ascii=False, separators=(",", ":"))
         econ = MagicMock()
         econ.pair_currencies = {"USDJPY": ("USD", "JPY")}
         econ.window_view.return_value = WindowView(
@@ -111,14 +107,12 @@ def _inputs(tmp_path: Path, *, observed: bool) -> dict[str, bytes]:
     finally:
         _finish(sink, token)
         conn.close()
-    return {"performance_report.json": report.encode("utf-8"),
-            "state_summary.txt": summary.encode("utf-8"),
+    return {"state_summary.txt": summary.encode("utf-8"),
             "reflection_prompt.txt": prompt.encode("utf-8")}
 
 
 @pytest.mark.parametrize("observed", [False, True])
-@pytest.mark.parametrize("name", ["performance_report.json", "state_summary.txt",
-                                  "reflection_prompt.txt"])
+@pytest.mark.parametrize("name", ["state_summary.txt", "reflection_prompt.txt"])
 def test_ac18_llm_inputs_match_golden_bytes(tmp_path, name, observed):
     got = _inputs(tmp_path, observed=observed)[name]
     if os.environ.get("AFX_REGEN_GOLDEN") == "1" and not observed:

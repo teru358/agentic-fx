@@ -1058,8 +1058,8 @@ class ImproveLoop:
 
             # precheck 2026-08-22: T8-B8 追随 -- root= が欠落し戻り値キー
             # `prompt_text` も非実在だった (build_improve_context は
-            # performance_report/improvement_history/current_inventory/backlog/
-            # user_policy/references の 6 キーの生データ辞書を返すのみ)。
+            # improvement_history/current_inventory/backlog/
+            # user_policy/references の 5 キーの生データ辞書を返すのみ)。
             # レンダリング (テンプレート .format()) は本メソッドの責務 —
             # 8-I の対応表 (プレースホルダ⇔戻り値キー) に従って組み立てる。
             ctx_data = build_improve_context(
@@ -1385,7 +1385,6 @@ class ImproveLoop:
     # ImproveLoop.__new__ で検証できる理由)。
     def _render_improve_mission_prompt(self, ctx_data: dict, *, ctx,
                                        oneoff_comment: str | None = None) -> str:
-        perf = ctx_data["performance_report"]
         hist = ctx_data["improvement_history"]
         inv = ctx_data["current_inventory"]
         bl = ctx_data["backlog"]
@@ -1477,13 +1476,6 @@ class ImproveLoop:
             return ", ".join(f"{k}: {v}" for k, v in d.items())
 
         render_map = {
-            "performance_window_days": perf["window_days"],
-            "win_rate": perf["win_rate"],
-            "profit_factor": perf["profit_factor"],
-            "by_pair": _dict_to_line(perf["by_pair"]),
-            "by_hour": _dict_to_line(perf["by_hour"]),
-            "reject_breakdown": _dict_to_line(perf["reject_breakdown"]),
-            "hold_rate": perf["hold_rate"],
             "improvement_history_table": _history_table(hist["recent_runs"]),
             # precheck 2026-08-22 wave2: T10-B4 — improve_context.py:86-92 は
             # list[dict] (name/kind/pairs, name/enabled) を返す。list[str]

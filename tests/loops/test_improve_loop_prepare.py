@@ -304,11 +304,6 @@ def test_tx0_crash_between_mission_insert_and_run_insert_leaves_no_orphan(
 
 def _sample_ctx_data():
     return {
-        "performance_report": {
-            # 実 shape は集計日数の整数 (90)
-            "window_days": 90, "win_rate": 0.5, "profit_factor": 1.2,
-            "by_pair": {"USDJPY": 0.4}, "by_hour": {"9": 0.3},
-            "reject_breakdown": {"spread": 2}, "hold_rate": 0.1},
         "improvement_history": {
             "family_attempts": {"rows": [], "unkeyed_deployed": [], "entries_omitted": 0, "invalid_name_count": 0},
             "recent_runs": [
@@ -356,13 +351,11 @@ def test_render_improve_mission_prompt_fills_all_placeholders(tmp_path):
     text = loop._render_improve_mission_prompt(_sample_ctx_data(), ctx=ctx)
 
     assert isinstance(text, str)
-    # テンプレートの 18 プレースホルダが 1 つも未展開のまま残っていない
+    # テンプレートのプレースホルダが 1 つも未展開のまま残っていない
     # ことを確認する (`{plugin_name_pattern}` の値自体は正規表現なので
     # `{`/`}` を含みうる — ブランケットで全体を検査すると恒真になるため、
     # プレースホルダ名そのものが残っていないかを個別に見る)。
     for placeholder in (
-            "{performance_window_days}", "{win_rate}", "{profit_factor}",
-            "{by_pair}", "{by_hour}", "{reject_breakdown}", "{hold_rate}",
             "{improvement_history_table}", "{approved_plugins}",
             "{news_sources}", "{risk_gate_summary}", "{backlog_table}",
             "{user_policy_tail}", "{plugin_name_pattern}",
@@ -376,23 +369,6 @@ def test_render_improve_mission_prompt_fills_all_placeholders(tmp_path):
     # F7-5: 規律に「宣言全 pair を最低 1 回 backtest」が含まれる。
     assert "宣言した全 pair を" in text
     assert "最低 1 回 `run_backtest`" in text
-
-
-def test_render_improve_mission_prompt_states_the_real_ninety_day_window(tmp_path):
-    """実際の集計は 90 日窓だけなので、描画される集計期間も「直近 90 日」の 1 つだけ。"""
-    from agentic_fx.loops.improve_context import build_improve_context
-    from agentic_fx.loops.improve_loop import ImproveLoop
-
-    conn = connect(tmp_path / "t.db")
-    init_db(conn)
-    data = build_improve_context(conn, settings=SETTINGS,
-                                 now=datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc),
-                                 root=tmp_path, allowed_backlog_ids=None)
-    loop = ImproveLoop.__new__(ImproveLoop)
-    loop._settings = SETTINGS
-    ctx = _FakeRunContext(tmp_path / "staging", tmp_path / "source")
-    text = loop._render_improve_mission_prompt(data, ctx=ctx)
-    assert "- 集計期間: 直近 90 日\n" in text
 
 
 def test_render_improve_mission_prompt_states_sandbox_conversion_allowlist(tmp_path):

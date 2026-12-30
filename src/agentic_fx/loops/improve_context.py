@@ -1,17 +1,20 @@
 """改善 Mission への注入コンテキスト生成 (設計書 §3.2)。
 
 親が決定論的に集計してプロンプトへ焼く。各節の出所は設計書 §3.2 の表
-どおり: 成績レポート = trade_intents/orders、改善履歴 =
+どおり: 改善履歴 =
 improvement_runs/improvement_backlog/backtest_runs、現行構成インベントリ
 = registry/approved_plugins/news_sources/settings、バックログ =
 improvement_backlog、ユーザー方針 = Policy.tail、参照 = RunContext
 (サンプル plugin コピー・plugin 契約要約・パス・正規形・担当 backlog id)。
+
+実際の取引の記録 (orders / trade_intents) は読まない。記録の期間は、agent に
+隠す直近の期間と重なる。
 """
 from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, get_args
@@ -275,59 +278,6 @@ def priority_user_ids(conn: "sqlite3.Connection",
         if row["source"] == "user"
         and (allowed_backlog_ids is None or row["id"] in allowed_backlog_ids)
         and _awaits_result(conn, row))
-
-
-def _performance_report(conn: "sqlite3.Connection", now: datetime) -> dict:
-    # 集計は直近 90 日の窓だけ。
-    since_90 = (now - timedelta(days=90)).isoformat()
-    # 専用の signal 採否 mission の intent は裁量判断ではないので hold 率の母集団に
-    # 入れない。mission を持たない intent は裁量側に数える。指標回避帯の却下
-    # (econ_window) も却下内訳と同じく母数に入れない。
-    rows_90 = conn.execute(
-        "SELECT i.payload_json, i.action, i.gate_result, i.reject_category, "
-        "i.created_at FROM trade_intents i LEFT JOIN missions m "
-        "ON m.id = i.mission_id WHERE i.created_at >= ? "
-        "AND (m.trigger IS NULL OR (m.trigger != 'signal' "
-        "AND m.trigger NOT LIKE 'signal:%')) "
-        "AND NOT (COALESCE(i.gate_result, '') = 'rejected' "
-        "AND COALESCE(i.reject_category, '') = 'econ_window')",
-        (since_90,)).fetchall()
-    closed_orders = conn.execute(
-        "SELECT pair, realized_pnl, created_at FROM orders "
-        "WHERE status='closed' AND created_at >= ?", (since_90,)).fetchall()
-    wins = sum(1 for o in closed_orders if (o["realized_pnl"] or 0) > 0)
-    total = len(closed_orders)
-    gross_profit = sum(o["realized_pnl"] for o in closed_orders
-                       if (o["realized_pnl"] or 0) > 0)
-    gross_loss = abs(sum(o["realized_pnl"] for o in closed_orders
-                         if (o["realized_pnl"] or 0) < 0))
-    by_pair: dict[str, dict] = {}
-    for o in closed_orders:
-        d = by_pair.setdefault(o["pair"], {"count": 0, "pnl": 0.0})
-        d["count"] += 1
-        d["pnl"] += o["realized_pnl"] or 0
-    by_hour: dict[int, int] = {}
-    for o in closed_orders:
-        hour = datetime.fromisoformat(o["created_at"]).hour
-        by_hour[hour] = by_hour.get(hour, 0) + 1
-    reject_breakdown: dict[str, int] = {}
-    hold_count = 0
-    for r in rows_90:
-        if r["action"] == "hold":
-            hold_count += 1
-        if (r["gate_result"] == "rejected" and r["reject_category"]
-                and r["reject_category"] != "econ_window"):
-            reject_breakdown[r["reject_category"]] = (
-                reject_breakdown.get(r["reject_category"], 0) + 1)
-    return {
-        "window_days": 90,
-        "win_rate": (wins / total) if total else None,
-        "profit_factor": (gross_profit / gross_loss) if gross_loss else None,
-        "by_pair": by_pair,
-        "by_hour": by_hour,
-        "reject_breakdown": reject_breakdown,
-        "hold_rate": (hold_count / len(rows_90)) if rows_90 else None,
-    }
 
 
 def _improvement_history(conn: "sqlite3.Connection", *,
@@ -899,7 +849,6 @@ def build_improve_context(
     improvement_history["family_attempts"] = _family_attempts(
         conn, settings, current_inventory["deployed_families"])
     return {
-        "performance_report": _performance_report(conn, now),
         "improvement_history": improvement_history,
         "current_inventory": current_inventory,
         "backlog": _backlog_section(

@@ -29,7 +29,7 @@ def test_context_has_all_top_level_sections(tmp_path):
     ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
                                 allowed_backlog_ids=None)
     assert set(ctx.keys()) >= {
-        "performance_report", "improvement_history", "current_inventory",
+        "improvement_history", "current_inventory",
         "backlog", "user_policy", "references"}
 
 
@@ -97,58 +97,6 @@ def test_references_section_has_staging_and_naming_convention(tmp_path):
                                 allowed_backlog_ids=None)
     assert "plugin_name_pattern" in ctx["references"]
     assert ctx["references"]["plugin_name_pattern"] == "^[a-z][a-z0-9_]{0,63}$"
-
-
-def test_performance_report_has_win_rate_and_pf_keys(tmp_path):
-    c = connect(tmp_path / "t.db"); init_db(c)
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
-                                allowed_backlog_ids=None)
-    assert {"win_rate", "profit_factor", "by_pair", "by_hour", "reject_breakdown",
-           "hold_rate"} <= set(ctx["performance_report"].keys())
-
-
-def test_performance_report_window_is_90_days_not_30(tmp_path):
-    """集計窓 `timedelta(days=90)` を `days=30` にする変異が red になる pin。
-    `window_days` は 90 で、実集計窓も 90 日。60 日前 (30 日
-    窓なら圏外、90 日窓なら圏内) の closed order を仕込み、by_pair の
-    件数がそれを拾うことを見る。"""
-    c = connect(tmp_path / "t.db"); init_db(c)
-    old = NOW - timedelta(days=60)   # 30 日窓なら圏外、90 日窓なら圏内
-    recent = NOW - timedelta(days=10)
-    for created_at in (old, recent):
-        c.execute(
-            "INSERT INTO orders (pair,direction,entry_type,horizon,status,"
-            "realized_pnl,created_at,updated_at) VALUES "
-            "('USDJPY','long','market','day','closed',1.0,?,?)",
-            (created_at.isoformat(), created_at.isoformat()))
-    c.commit()
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
-                                allowed_backlog_ids=None)
-    assert ctx["performance_report"]["by_pair"]["USDJPY"]["count"] == 2
-    assert ctx["performance_report"]["window_days"] == 90
-
-
-def test_performance_report_window_boundary_narrows_to_90_days_not_61(tmp_path):
-    """A23 是正 (束D検収, verified-local-round1.md §11 #16):
-    上のテストは `-60d`/`-10d` の 2 点しか実測しておらず、窓が
-    `(60, 90]` の範囲では無防備だった (`days=90→61` の変異は両方が窓内
-    のまま SURVIVED、`days=45`/`30` は `-60d` が外れて KILLED — 詳細は
-    verified-local-round1.md §1)。`-85d` (90 日窓なら圏内、61 日窓なら
-    圏外) の closed order を 1 本足し、`days=61` への変異も red にする。"""
-    c = connect(tmp_path / "t.db"); init_db(c)
-    old = NOW - timedelta(days=85)   # 61 日窓なら圏外、90 日窓なら圏内
-    recent = NOW - timedelta(days=10)
-    for created_at in (old, recent):
-        c.execute(
-            "INSERT INTO orders (pair,direction,entry_type,horizon,status,"
-            "realized_pnl,created_at,updated_at) VALUES "
-            "('USDJPY','long','market','day','closed',1.0,?,?)",
-            (created_at.isoformat(), created_at.isoformat()))
-    c.commit()
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
-                                allowed_backlog_ids=None)
-    assert ctx["performance_report"]["by_pair"]["USDJPY"]["count"] == 2
-    assert ctx["performance_report"]["window_days"] == 90
 
 
 def test_inventory_view_overrides_the_live_plugins_dir(tmp_path):
@@ -299,70 +247,3 @@ def test_context_projects_named_redirects_against_its_deployed_families(
     }
 
 
-def _mission(c, trigger, started=NOW - timedelta(days=1)):
-    cur = c.execute(
-        "INSERT INTO missions (loop, runner, model, status, started_at, trigger) "
-        "VALUES ('trade','local','m','completed',?,?)", (started.isoformat(), trigger))
-    return cur.lastrowid
-
-
-def _intent(c, mission_id, action, gate=None, category=None):
-    c.execute(
-        "INSERT INTO trade_intents (mission_id, payload_json, action, "
-        "gate_result, reject_category, created_at) VALUES (?,?,?,?,?,?)",
-        (mission_id, "{}", action, gate, category,
-         (NOW - timedelta(days=1)).isoformat()))
-
-
-def test_performance_report_excludes_signal_missions_from_hold_rate(tmp_path):
-    c = connect(tmp_path / "t.db"); init_db(c)
-    cron = _mission(c, "cron")
-    named = _mission(c, "signal:rsi_div")
-    bare = _mission(c, "signal")
-    _intent(c, cron, "hold")
-    _intent(c, cron, "open", "accepted")
-    for mission in (named, bare):
-        _intent(c, mission, "open", "accepted")
-    c.commit()
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
-                                allowed_backlog_ids=None)
-    assert ctx["performance_report"]["hold_rate"] == 0.5
-
-
-def test_performance_report_keeps_cron_and_unlinked_intents_in_hold_rate(tmp_path):
-    c = connect(tmp_path / "t.db"); init_db(c)
-    cron = _mission(c, "cron")
-    ask = _mission(c, None)
-    _intent(c, cron, "hold")
-    _intent(c, ask, "hold")
-    _intent(c, ask, "open", "accepted")
-    _intent(c, cron, "open", "accepted")
-    c.commit()
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
-                                allowed_backlog_ids=None)
-    assert ctx["performance_report"]["hold_rate"] == 0.5
-
-
-def test_performance_report_reject_breakdown_omits_econ_window(tmp_path):
-    c = connect(tmp_path / "t.db"); init_db(c)
-    cron = _mission(c, "cron")
-    _intent(c, cron, "open", "rejected", "econ_window")
-    _intent(c, cron, "open", "rejected", "econ_window")
-    _intent(c, cron, "open", "rejected", "risk_gate")
-    c.commit()
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
-                                allowed_backlog_ids=None)
-    assert ctx["performance_report"]["reject_breakdown"] == {"risk_gate": 1}
-
-
-def test_performance_report_hold_rate_denominator_omits_econ_window_rejections(tmp_path):
-    c = connect(tmp_path / "t.db"); init_db(c)
-    cron = _mission(c, "cron")
-    _intent(c, cron, "hold")
-    _intent(c, cron, "open", "accepted")
-    for _ in range(4):
-        _intent(c, cron, "open", "rejected", "econ_window")
-    c.commit()
-    ctx = build_improve_context(c, settings=SETTINGS, now=NOW, root=tmp_path,
-                                allowed_backlog_ids=None)
-    assert ctx["performance_report"]["hold_rate"] == 0.5

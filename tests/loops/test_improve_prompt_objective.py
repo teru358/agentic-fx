@@ -35,13 +35,21 @@ FORBIDDEN = (
     "変えて `run_backtest` をやり直し", "試したパラメータ群",
     "`unprofitable`", "unprofitable", "insufficient_trades",
     "無い指標は自前計算せず",
+    "自前計算しないでください", "2 銘柄関係の指標は作れない", "不足指標",
+    "直近の成績レポート", "集計期間: 直近", "ペア別成績", "時間帯別分布",
 )
 
 REQUIRED = (
     "理由非公開。同一候補を再提出しない",
     "not_submitted",
     "`observation:family_redirect:<name>` は、配備済みの `<name>` と同じ仮説族です。`<name>` の更新として出すことも選べます。`approval_pending (警告: …)` は承認待ちで、警告は人間が承認画面で確認します。警告の `duplicate_logic` は既存と論理が一致、`duplicate_metrics` は過去の候補と成績が一致、`family_match:<name>` は配備済みの `<name>` と同じ仮説族、`indicator_duplicate` は配備済みまたは承認待ちの指標と出力が一致、`comparison_unavailable` は比較の一部ができなかったことを示します。",
-    "**無い指標を strategy の中で自前計算しないでください。** 無い指標は、この mission の候補を `kind: indicator` の plugin にして新設できます (self-test のみで提出。`run_backtest` は strategy 専用。strategy と同時には提出できず、承認・配備の後の mission で `indicators:` に書けます)。配備済みに同じ定義があれば別名で作らず再利用してください。今回は strategy を続けるなら、`不足指標: <名前と定義>` として `discoveries` に起票してください。",
+    "**strategy は、同じ定義の indicator が配備済みなら `indicators:` で宣言して使ってください**",
+    "**配備済みに無い計算は、strategy の中に書いてかまいません。** そのまま backtest と self-test を受けます。複数の strategy で使い回す価値がある計算は、この mission の候補を `kind: indicator` の plugin にして新設できます (self-test のみで提出。`run_backtest` は strategy 専用。strategy と同時には提出できず、承認・配備の後の mission で `indicators:` に書けます)。配備済みに同じ定義があれば別名で作らず再利用してください。",
+    "**2 銘柄の関係 (リターンの差・相関など) は、この通過 indicator の値と主系列から strategy の中で計算できます。**",
+    "参照の足は strategy の `timeframe` と同じにし、`max_age` は最短の `1m` にします。",
+    "計算に使う範囲に空が 1 つでもあれば、その判断は見送ります。",
+    "空を前の値で埋めないでください (`pct_change(fill_method=None)`)。",
+    "`max_bars` は計算に使う本数を覆う値にします (n 本分のリターンには n+1 本)。参照する indicator の `max_bars` を超える値は拒否されます。",
     "未配備の indicator は、それ自体を `kind: indicator` の候補として作る選択肢です (規律 7)。",
     "方針は規律の範囲で、仮説と候補の種類 (indicator / strategy) の選択を導きます。規律と矛盾する方針は規律が優先します。",
     "`artifact.kind` は `indicator` か `strategy`。indicator 候補は `outputs` を `config.yaml` に宣言し、self-test で warmup と出力列を確認します。",
@@ -107,7 +115,7 @@ def test_ac16_prompt_contains_every_required_string(tmp_path, case):
 def test_ac16_objective_section_comes_before_the_report_sections(tmp_path):
     rendered = _render(tmp_path, _settings())
     objective = rendered.index("## 目的")
-    assert objective < rendered.index("## 直近の成績レポート")
+    assert objective < rendered.index("## 改善履歴")
     for sentence in OBJECTIVE_SENTENCES:
         assert rendered.index(sentence) > objective
 
@@ -266,6 +274,33 @@ def test_prompt_indicators_example_parses_through_the_loader(tmp_path):
     assert reason is None, reason
     refs = {r.alias: r for r in meta.indicators}
     assert all(r.symbol != "self" and r.timeframe == "1h" for r in refs.values())
+
+
+def test_prompt_cross_symbol_example_resolves_with_the_shortest_max_age(tmp_path):
+    import re
+    import textwrap
+    import yaml
+    from agentic_fx.plugin import loader
+    rendered = _render(tmp_path, _settings())
+    blocks = re.findall(r"```yaml\n(\s*indicators:\n.*?)```", rendered, re.S)
+    text = textwrap.dedent(next(b for b in blocks if "max_age" in b))
+    for placeholder, value in (("<通過 indicator の名前>", "px"),
+                               ("<reference_symbols の 1 つ>", "JP225"),
+                               ("<strategy と同じ足>", "1h")):
+        text = text.replace(placeholder, value)
+    d = tmp_path / "cand"
+    d.mkdir()
+    (d / "plugin.py").write_text(
+        "def evaluate(df, indicators, signals, params):\n"
+        "    return {'action': 'hold', 'rationale': 'x'}\n")
+    (d / "test_plugin.py").write_text("def test_x():\n    pass\n")
+    cfg = {"kind": "strategy", "timeframe": "1h", "pairs": ["USDJPY"],
+           "exit_mode": "levels", "max_bars": 200, **yaml.safe_load(text)}
+    (d / "config.yaml").write_text(yaml.safe_dump(cfg))
+    meta, reason = loader.discover_one_with_reason(d, "cand")
+    assert reason is None, reason
+    (ref,) = meta.indicators
+    assert (ref.timeframe, ref.max_age) == ("1h", "1m")
 
 
 def test_prompt_names_no_specific_raw_series_plugin(tmp_path):
