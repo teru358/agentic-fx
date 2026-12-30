@@ -8,13 +8,15 @@ opened: 2026-12-05
 closed: null
 related: [rd-b6-v2-identity-weekly-judgment, harness-operations]
 ---
-# [rd-b12-auto-recovery-of-routine-failures] 通常失敗の自動回復 (cgroup・承認・通信)
+# [rd-b12-auto-recovery-of-routine-failures] 凍結: 承認後の配備の失敗を自動でやり直す
 
 **状態**: 実装待ち / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
-目的: cgroup 復旧・承認 retry・一時通信失敗の手作業を減らす。3件は別々に投入できる。
+残りは C21 だけ (C22 は配備済み、C14 は improve-gate-reopen-without-restart に分けた)。
+
+起票時の目的: cgroup 復旧・承認 retry・一時通信失敗の手作業を減らす。3件は別々に投入できる。
 
 含む差分 ID と要点 (出典: 差分表):
 - C14 (§8.3): 一度閉じると再起動まで開かない cgroup gate を、残存 worker 回収・隔離再検証後に自動再検査へ (M)
