@@ -34,6 +34,11 @@ WRITTEN_COLUMNS = 66
 KIND_WORDS = {"strategy_stop": "戦略の停止", "policy_add": "取引方針の追加",
               "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の有効・無効",
               "news_source_add": "ニュース源の追加", "settings_apply": "設定の反映"}
+# 最後の画面を Accept だけで承認にしてよい種類と、却下が「決めない」と違う効果を持つので
+# 選択肢を残す種類 (停止を却下すると、週次の評価がしばらく提案しない)
+ONE_STEP_KINDS = frozenset({"policy_add", "policy_remove", "news_source_set",
+                            "news_source_add", "settings_apply"})
+CHOICE_KINDS = frozenset({"strategy_stop"})
 STATE_WORDS = {"waiting": "待ち", "running": "実行中", "done": "完了", "failed": "失敗",
                "rejected": "却下", "withdrawn": "取下げ", "expired": "期限切れ",
                "invalidated": "無効", "unknown": "結果不明"}
@@ -426,7 +431,8 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     kind = detail.get("kind")
     kind = kind if isinstance(kind, str) and kind in KIND_WORDS else None
     title = KIND_WORDS.get(kind, "種類不明")
-    origin = _ORIGIN_WORDS.get(detail.get("origin"), "不明")
+    raw_origin = detail.get("origin")
+    origin = _ORIGIN_WORDS.get(raw_origin, "不明") if isinstance(raw_origin, str) else "不明"
     suffix = "" if origin == "監理" else (" (週次の評価が提案)" if origin == "週次の評価" else " (作成元: 不明)")
     material.add(f"依頼 {label(number)} {title}{suffix}")
     settings = kind == "settings_apply"
@@ -538,7 +544,7 @@ def _short_time(detail: dict, value: object) -> str:
     return f"{month}/{day} {clock}" + (" UTC" if zone == "+00:00" else "")
 
 
-def build_question(number: int, detail: dict, *, wide: bool) -> Question:
+def build_question(number: int, detail: dict, *, wide: bool, one_step: bool = False) -> Question:
     material, title = _materials(number, detail)
     limit, measure = (WIDE_CHARS, len) if wide else (NARROW_COLUMNS, _display_width)
 
@@ -561,10 +567,16 @@ def build_question(number: int, detail: dict, *, wide: bool) -> Question:
         choices.append(REJECT)
     if "approve" in offered and not material.blockers:
         choices.append(APPROVE_REQUEST)
-    last = f"依頼 {label(number)} をどうしますか"
+    empty_final = (one_step and detail.get("kind") in ONE_STEP_KINDS
+                   and detail.get("origin") == "supervisor"
+                   and APPROVE_REQUEST in choices and REJECT in choices)
+    last = (f"Accept で {label(number)} を承認" if empty_final
+            else f"依頼 {label(number)} をどうしますか")
     if APPROVE_REQUEST not in choices:
         last += " (承認は選べません)"
-    return Question(numbered(with_decision(screens, last, limit, measure)), tuple(choices), "")
+    alone = "Accept で承認" if empty_final else "どうしますか"
+    return Question(numbered(with_decision(screens, last, limit, measure, alone=alone)),
+                    tuple(choices), "", empty_final, one_step)
 
 
 # ------------------------------------------------------------ decision
@@ -660,7 +672,7 @@ def confirm(number: int, *, read: Callable[[], dict],
     digest = detail.get("digest")
     if not (isinstance(digest, str) and _HEX64.fullmatch(digest)):
         return not_sent("daemon が依頼の材料を返しません (" + UPDATE_NEEDED + ")")
-    question = build_question(number, detail, wide=channel.wide)
+    question = build_question(number, detail, wide=channel.wide, one_step=channel.one_step)
     if len(question.choices) == 1:
         return not_sent("選べる答えがありません")
     if channel.interrupted():
@@ -673,7 +685,8 @@ def confirm(number: int, *, read: Callable[[], dict],
     if again.get("state") != "waiting":
         return not_sent("先に決定済みになりました", status=display_text(again.get("state")))
     if (again.get("digest") != digest
-            or build_question(number, again, wide=channel.wide) != question):
+            or build_question(number, again, wide=channel.wide,
+                              one_step=channel.one_step) != question):
         return not_sent("見せた後に内容が変わりました")
     if channel.interrupted():
         return not_sent(INTERRUPTED)

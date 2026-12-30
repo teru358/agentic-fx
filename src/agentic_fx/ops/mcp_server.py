@@ -1205,6 +1205,7 @@ class _Client:
 
     elicits = False
     wide = False
+    one_step = False
 
     def read(self, params: dict) -> None:
         capabilities = params.get("capabilities")
@@ -1215,6 +1216,9 @@ class _Client:
         info = params.get("clientInfo")
         name = info.get("name") if isinstance(info, dict) else None
         self.wide = isinstance(name, str) and name in mcp_confirm.WIDE_CLIENTS
+        version = info.get("version") if isinstance(info, dict) else None
+        self.one_step = (isinstance(name, str) and isinstance(version, str)
+                         and version in mcp_confirm.ONE_STEP_CLIENTS.get(name, ()))
 
 
 @dataclass(frozen=True)
@@ -1419,6 +1423,10 @@ class _Session:
     @property
     def wide(self) -> bool:
         return self._client.wide
+
+    @property
+    def one_step(self) -> bool:
+        return self._client.one_step
 
     def ask(self, message: str, schema: dict, deadline: float) -> tuple[str, object]:
         """質問を 1 つ出して答えを待つ。("answer"・"cancelled"・"eof"・"timeout", result)。"""

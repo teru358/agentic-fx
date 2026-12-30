@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentic_fx.cli_surface import _display_width
 from agentic_fx.ops import change_requests, mcp_confirm, mcp_requests
 from .test_change_requests import env  # noqa: F401
 from .test_settings_requests import rig  # noqa: F401
@@ -10,7 +11,19 @@ from .test_mcp_confirm import strategy  # noqa: F401
 
 
 def count(view):
-    return len(mcp_requests.build_question(view['id'], view, wide=False).screens)
+    chosen = mcp_requests.build_question(view['id'], view, wide=False)
+    # 欄の無い画面にしても、画面は増えず、材料も幅も変わらない
+    one_step = mcp_requests.build_question(view['id'], view, wide=False, one_step=True)
+    assert len(one_step.screens) == len(chosen.screens)
+    assert one_step.empty_material
+    assert all(_display_width(screen) <= mcp_confirm.NARROW_COLUMNS for screen in one_step.screens)
+    if one_step.empty_final:
+        ending = "Accept で承認" if len(one_step.screens) == 1 else f"Accept で r{view['id']} を承認"
+        assert one_step.screens[-1].endswith(ending)
+        assert one_step.screens[:-1] == chosen.screens[:-1]
+    else:
+        assert one_step.screens == chosen.screens
+    return len(chosen.screens)
 
 
 @pytest.mark.parametrize('changes,expected', [

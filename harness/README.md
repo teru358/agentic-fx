@@ -25,10 +25,18 @@ claude / codex / opencode に、稼働中の afx を読む道具 (`afx mcp`) と
 利用者が承認か却下を選んだときだけ決定を送る。依頼の画面で `書いた文` と付いた行は、人やハーネスが書いた文、`外部の文` と付いた行は取得先の文である。
 
 - 確認画面 (MCP の elicitation) に対応したハーネスだけで使える。非対応なら Discord か端末で決める (ニュース源の追加は端末の `afx news add` で足す)。
-- 材料は 1〜数画面に分かれ、最後の画面で決める。それより前の画面では「続ける」を選ぶ。Claude Code では → で開いて選び、Accept を押す。
+- 材料は 1〜数画面に分かれ、最後の画面で決める。確認済みの Claude Code では途中は Accept で進み、欄の無い最後の画面は Accept で承認、Decline は保留。選択肢が出る画面では選んでから Accept を押す。
 - 端末の幅は 80 桁以上にする。狭いと文が切れる。
 - **自動応答 (Elicitation の hook など) を設定しない。** afx は人の答えと区別できない。
 - 同じ利用者の権限で鍵を読める process は、確認画面を通さずに決定を送れる。決定は Discord の知らせと `afx_health` で確かめる。
+
+Claude Code を更新したら、repo で次を実行する (本番の afx にはつながない。1〜2 分)。
+
+```sh
+uv run --with pyte python harness/check_confirm_screen.py
+```
+
+合格したら、その版を `src/agentic_fx/ops/mcp_confirm.py` の `ONE_STEP_CLIENTS` に足す。足すまでは、選択肢の画面のまま動く。
 
 ## 準備 (一度だけ)
 

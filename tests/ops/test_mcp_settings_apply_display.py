@@ -234,7 +234,7 @@ def test_restart_is_announced_only_for_settings(kind, expected):
     data = detail() if kind == "settings_apply" else _stop()
 
     class Channel:
-        elicits, wide = True, True
+        elicits, wide, one_step = True, True, False
 
         def interrupted(self):
             return False

@@ -29,6 +29,10 @@ _log = logging.getLogger(__name__)
 CONFIRM_TIMEOUT_SEC = 600.0
 # 1 画面の上限。全部が見えると分かっているハーネスだけ文字数で広く取る
 NARROW_COLUMNS = 220
+# 欄の無い画面を使ってよいハーネスの名乗りと版。Decline が選ばれた状態で開き、文が切れない
+# ことを harness/check_confirm_screen.py で確かめた版だけを足す
+ONE_STEP_CLIENTS = {"claude-code": frozenset({"2.1.358"})}
+EMPTY_SCHEMA = {"type": "object", "properties": {}}
 WIDE_CLIENTS = frozenset({"codex-mcp-client", "opencode"})
 WIDE_CHARS = 1200
 # 成績と比較で 8 画面、上乗せの行と警告で 4 画面
@@ -502,9 +506,13 @@ class Question:
     screens: tuple[str, ...]  # 最後の画面で決定を聞く
     choices: tuple[str, ...]
     name: str
+    # 欄の無い画面 (Accept / Decline だけ) にするか。最後と途中で別に決める
+    empty_final: bool = False
+    empty_material: bool = False
 
 
-def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
+def build_question(approval_id: int, detail: dict, *, wide: bool,
+                   one_step: bool = False) -> Question:
     material, name, _tz = _materials(approval_id, detail)
     limit, measure = (WIDE_CHARS, len) if wide else (NARROW_COLUMNS, _display_width)
     claims = _claims(detail)
@@ -551,14 +559,15 @@ def build_question(approval_id: int, detail: dict, *, wide: bool) -> Question:
         choices = (HOLD, REJECT)
     else:
         choices = (HOLD, REJECT, APPROVE)
-    return Question(numbered(with_decision(screens, last, limit, measure)), choices, name)
+    return Question(numbered(with_decision(screens, last, limit, measure)), choices, name,
+                    empty_material=one_step)
 
 
 def with_decision(screens: list[str], question: str, limit: int,
-                  measure: Callable[[str], int]) -> list[str]:
-    """最後の材料に問いが入れば同じ画面に置く。"""
+                  measure: Callable[[str], int], *, alone: str = "どうしますか") -> list[str]:
+    """最後の材料に問いが入れば同じ画面に置く。画面が 1 つだけなら、短い ``alone`` を使う。"""
     pages = list(screens)
-    text = "どうしますか" if len(pages) == 1 else question
+    text = alone if len(pages) == 1 else question
     if pages and measure(pages[-1] + _SEPARATOR + text) <= limit - _PREFIX_ROOM:
         pages[-1] += _SEPARATOR + text
     else:
@@ -654,8 +663,9 @@ def ask_screens(question: Question, channel) -> tuple[str | None, str | None]:
     deadline = time.monotonic() + CONFIRM_TIMEOUT_SEC
     for index, message in enumerate(question.screens):
         final = index == len(question.screens) - 1
-        schema = _MATERIAL_SCHEMA
-        if final:
+        empty = question.empty_final if final else question.empty_material
+        schema = EMPTY_SCHEMA if empty else _MATERIAL_SCHEMA
+        if final and not empty:
             schema = {"type": "object", "required": ["decision"], "properties": {
                 "decision": {"type": "string", "title": "決定", "enum": list(question.choices)}}}
         state, answer = channel.ask(message, schema, deadline)
@@ -665,6 +675,12 @@ def ask_screens(question: Question, channel) -> tuple[str | None, str | None]:
         if not isinstance(answer, dict) or answer.get("action") != "accept":
             return None, "確認画面が取り消されたか、辞退されました"
         content = answer.get("content")
+        if empty:
+            if "content" in answer and (not isinstance(content, dict) or content):
+                return None, "確認画面の答えの形が違います"
+            if final:
+                return question.choices[-1], None
+            continue
         if not final and not (isinstance(content, dict) and content.get("next") == NEXT):
             return None, f"材料の画面で「{NEXT}」が選ばれませんでした"
     content = answer.get("content")
@@ -696,7 +712,7 @@ def confirm(approval_id: int, *, read: Callable[[], dict],
     digest = detail.get("payload_sha256")
     if not (isinstance(digest, str) and _HEX64.fullmatch(digest)):
         return not_sent(OLD_DAEMON)
-    question = build_question(approval_id, detail, wide=channel.wide)
+    question = build_question(approval_id, detail, wide=channel.wide, one_step=channel.one_step)
     if channel.interrupted():
         return not_sent(INTERRUPTED)
 
@@ -708,7 +724,8 @@ def confirm(approval_id: int, *, read: Callable[[], dict],
     if again.get("status") != "pending":
         return not_sent("先に決定済みになりました", status=display_text(again.get("status")))
     if (again.get("payload_sha256") != digest
-            or build_question(approval_id, again, wide=channel.wide) != question):
+            or build_question(approval_id, again, wide=channel.wide,
+                              one_step=channel.one_step) != question):
         return not_sent("見せた後に内容が変わりました")
     if channel.interrupted():
         return not_sent(INTERRUPTED)
