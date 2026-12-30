@@ -1,6 +1,6 @@
 # 改善ループに買いと売りの別の成績を見せる
 
-状態: 設計 D3 (利用者が了承)。チケット `improve-direction-metrics`。
+状態: 実装済み D3 (利用者が了承)。チケット `improve-direction-metrics`。
 
 ## 1. 目的
 
