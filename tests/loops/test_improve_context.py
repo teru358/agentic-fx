@@ -6,7 +6,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from agentic_fx.config import load_settings
