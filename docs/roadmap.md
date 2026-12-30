@@ -19,7 +19,7 @@
 | 7b | 済み (2026-12-27) | 改善の監理を始めるときに backend とモデルを選ぶ (codex・claude。opencode は 1.x だけ)。設計は `2026-12-27-improve-runner-choice-design.md` | 閉じた |
 | 7c | 未着手 | opencode 2.x を隔離の下で動かす (7b は 1.x だけに対応) | `opencode-v2-under-isolation` |
 | 9 | 進行中。残りは、今は使っていない 1d の戦略だけなので、次は順 10 | 評価の正しさ | `daily-strategy-backtest-raises` |
-| 10 | 進行中 | 評価と材料の作り替え。左から順に | `rd-b4-holdout-removal-full-period-floor` `rd-b5-improve-material-opening` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
+| 10 | 進行中 | 評価と材料の作り替え。左から順に | `rd-b5-improve-material-opening` `improve-new-candidate-metric-reference-set-freeze` `trade-decision-structured-reasons` |
 | 11 | 未着手 | 段 D: 初期設定 | `paper-starting-balance-cashflow-history` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計)。常駐 agent に監理を任せるかも、ここで決める | `resident-agent-supervision` |
 
@@ -78,3 +78,4 @@
 | 2026-12-30 | 順 10 から rd-b6-v2-identity-weekly-judgment を外して閉じ、rd-b12-auto-recovery-of-routine-failures を外して凍結した。次は順 6 の rd-b11 | rd-b6 の残りは実装済みか不要。rd-b12 の残り (承認後の自動のやり直し) は、承認 168 件・切替 129 件で要る例が無い (利用者が了承) |
 | 2026-12-30 | 順 8 の codex-model-list-reaches-github を外した | 直して閉じた |
 | 2026-12-30 | 順 6 の rd-b11-notice-and-current-state を外して凍結し、順 6 を済みにした。次は順 10 の先頭 (rd-b4) | 累積の警告が「今の障害」に出続ける所だけ直した。残りは本番で起きた記録が無いか、設定で無効 (利用者が了承) |
+| 2026-12-30 | 順 10 から rd-b4-holdout-removal-full-period-floor を外して凍結した。次は rd-b5 | 標本を通貨ごとに見る所だけ直した。holdout は、代わりになる検査が無いので残す (利用者が了承) |

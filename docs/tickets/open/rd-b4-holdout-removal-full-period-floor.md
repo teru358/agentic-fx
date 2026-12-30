@@ -1,16 +1,16 @@
 ---
 id: rd-b4-holdout-removal-full-period-floor
-title: holdout 廃止と全期間の床
-status: 設計待ち
-priority: 中
+title: 凍結: holdout の廃止と評価区間の記録
+status: 実装待ち
+priority: 低
 kind: 保守
 opened: 2026-12-05
 closed: null
 related: [rd-b6-v2-identity-weekly-judgment]
 ---
-# [rd-b4-holdout-removal-full-period-floor] holdout 廃止と全期間の床
+# [rd-b4-holdout-removal-full-period-floor] 凍結: holdout の廃止と評価区間の記録
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+**状態**: 実装待ち / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -45,3 +45,4 @@ related: [rd-b6-v2-identity-weekly-judgment]
 - 2026-12-05: 起票。
 - 2026-12-14: rd-b10 から C09 (古い穴を `expired` にしない) を移した。理由: `expired` は「holdout の始まりより前になった」という意味しか持たず、境界を残したまま `expired` だけやめると、書込みを禁じた範囲の穴が open のまま残って同期が毎回「穴あり」で終わる。D03 で境界を消すときに一緒に扱う (設計 `docs/superpowers/specs/2026-12-14-online-history-maintenance-design.md` §2)。
 - 2026-12-16: 状態: 設計待ち — rd-b8 の C04 から、§9.2 の「DD の作動地点を成績と並べて表示する」を移した。審査用の期間の作動地点を出すと、その期間の情報が改善側に渡るため、holdout の廃止と一緒に入れる。作動地点は backtest の snapshot (source=auto_dd_cut) から取れるが、いまは保存していない
+- 2026-12-30: 状態: 実装待ち、優先: 低、題名: 凍結: holdout の廃止と評価区間の記録 — 標本を通貨ごとに 30 件求める変更だけ入れ、残りを凍結した (利用者が了承。設計は 2026-12-30-per-pair-floor-design.md)。残り: holdout・封印・`--rescan-holdout`・`expired` の廃止、DD の作動地点の表示、実評価区間の記録と共通区間での比較、経済指標の回避帯の backtest への適用。再開の条件: 隠した期間のせいで履歴の保守に手作業が続く、または holdout の結果が合否に効いていないと分かる

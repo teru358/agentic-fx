@@ -1,6 +1,6 @@
 # 通貨ごとの標本数の検査
 
-状態: 設計案 C2 (sol レビュー 0/3/2 を反映) (利用者の了承待ち) / チケット: `rd-b4-holdout-removal-full-period-floor`
+状態: 設計案 C2 (sol レビュー 0/3/2 を反映。利用者が 2026-12-30 に了承) / チケット: `rd-b4-holdout-removal-full-period-floor`
 
 ## 1. 何が困るか
 
