@@ -398,3 +398,36 @@ def test_condition_kinds_are_the_gate_kinds():
     kinds = tuple(i.kind for i in floor_fail_items(
         metrics, settings=SETTINGS, scope="in_sample"))
     assert kinds == FLOOR_CONDITION_KINDS
+
+
+# ---- 平均 R が数でない・有限でない -------------------------------------
+
+@pytest.mark.parametrize("avg_r", [
+    None, float("nan"), float("inf"), float("-inf"), "0.5", True])
+def test_avg_r_that_is_not_a_finite_number_fails(avg_r):
+    items = floor_fail_items(
+        {"USDJPY": _m(50, 1.5, avg_r)}, settings=SETTINGS, scope="in_sample")
+    assert [item.kind for item in items] == ["avg_r"]
+
+
+def test_unusable_avg_r_passes_when_the_avg_r_floor_is_off():
+    settings = SETTINGS.model_copy(deep=True)
+    settings.improve.gate.require_positive_avg_r = False
+    assert floor_fail_items(
+        {"USDJPY": _m(50, 1.5, float("nan"))}, settings=settings,
+        scope="in_sample") == []
+
+
+@pytest.mark.parametrize("require, trades, expected", [
+    (False, 0, []), (False, 29, []), (False, 30, ["avg_r"]),
+    (True, 0, ["holdout_not_evaluable"]), (True, 29, ["holdout_not_evaluable"]),
+    (True, 30, ["avg_r"]),
+])
+def test_holdout_exemptions_are_unchanged_for_unusable_avg_r(
+        require, trades, expected):
+    settings = SETTINGS.model_copy(deep=True)
+    settings.improve.gate.require_holdout_evaluable = require
+    items = floor_fail_items(
+        {"USDJPY": _m(trades, None, None, evaluable=trades >= 30)},
+        settings=settings, scope="holdout")
+    assert [item.kind for item in items] == expected

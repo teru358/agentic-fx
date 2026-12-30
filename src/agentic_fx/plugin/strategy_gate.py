@@ -289,7 +289,9 @@ def floor_fail_items(
         if pf_failed:  # pf is None (gross_loss==0) は PASS
             items.append(FloorFailItem(pair, "pf", f"pf={pf}"))
         avg_r = m["avg_r"]
-        if not pf_failed and g.require_positive_avg_r and avg_r is not None and avg_r <= 0.0:
+        # 数でない・有限でない値は比較が素通りするので、不合格に倒す。
+        if not pf_failed and g.require_positive_avg_r \
+                and not (_finite_number(avg_r) and avg_r > 0.0):
             items.append(FloorFailItem(pair, "avg_r", f"avg_r={avg_r}"))
         if scope == "in_sample":
             max_drawdown = m.get("max_drawdown")
