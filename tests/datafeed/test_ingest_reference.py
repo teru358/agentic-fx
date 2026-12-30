@@ -496,7 +496,7 @@ def test_a_rejected_watch_symbol_makes_no_request_and_is_a_soft_failure(tmp_path
 # --- status view -----------------------------------------------------------
 
 def _status_rows(tmp_path, *, fetch, bars=None, now=NOW, strategies=None, steps=1,
-                 settings=None):
+                 settings=None, rows_at=None):
     from agentic_fx.datafeed.reference_status import reference_rows
 
     conn = _db(tmp_path)
@@ -506,7 +506,7 @@ def _status_rows(tmp_path, *, fetch, bars=None, now=NOW, strategies=None, steps=
     for _ in range(steps):
         ingest.prepare(now, conn)
         ingest.commit(conn)
-    rows = reference_rows(conn, ingest, now,
+    rows = reference_rows(conn, ingest, rows_at or now,
                           symbols=[*settings.pairs, *settings.datafeed.watch_symbols],
                           storage_source="mt5-live")
     conn.close()
@@ -576,6 +576,16 @@ def test_status_uses_the_tightest_max_age_of_the_indicators_reading_the_key(tmp_
     [row] = _status_rows(tmp_path, fetch=_fetch_returning(4),
                          strategies=[_strategy(loose, tight)])
     assert row["state"] == "stale"
+
+
+@pytest.mark.parametrize("minutes, state", [(59, "ok"), (120, "ok"), (121, "stale")])
+def test_status_waits_for_the_next_bar_before_a_short_max_age_reads_stale(
+        tmp_path, minutes, state):
+    # 最新の足は NOW ちょうどに閉じる。次の足が閉じて届くまでは古くない
+    strict = IndicatorRef("a", "ema", {}, None, symbol="JP225", timeframe="1h", max_age="1m")
+    [row] = _status_rows(tmp_path, fetch=_fetch_returning(1),
+                         strategies=[_strategy(strict)], rows_at=NOW + timedelta(minutes=minutes))
+    assert row["state"] == state
 
 
 def test_status_lists_a_referenced_trading_pair_but_not_the_core_pair_keys(tmp_path):

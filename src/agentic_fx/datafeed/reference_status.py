@@ -39,9 +39,13 @@ def reference_rows(conn, ingest, now: datetime, *, symbols,
         else:
             end = datetime.fromisoformat(newest).astimezone(timezone.utc) + width
             age = max(0, int((now - end).total_seconds()))
+            bar = int(width.total_seconds())
             limit = registry.max_age_seconds(symbol, interval)
             if limit is None:
-                limit = DEFAULT_MAX_AGE_FACTOR * int(width.total_seconds())
+                limit = DEFAULT_MAX_AGE_FACTOR * bar
+            # max_age は判断の時刻との差。表示は足の途中でも読むので、次の足が閉じて
+            # 届くまでの分は古いと数えない
+            limit = max(limit, 2 * bar)
             state = "ok" if age <= limit else (problem or "stale")
         rows.append({"symbol": symbol, "interval": interval, "source": storage_source,
                      "state": state, "age_seconds": age if state == "stale" else None})
