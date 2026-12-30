@@ -1408,9 +1408,10 @@ class ImproveLoop:
                 f"{_cell(r.get('last_result'))} |" for r in rows)
 
         def _backlog_table(items: list[dict], *, notes: bool = False) -> str:
-            # `origin` 列は、起票した mission の候補が提出されなかった行だけ
+            # `origin` 列は、起票した mission の候補が採用に至らなかった行だけ
             # `not_submitted` を出す (他行は空文字)。理由 (収益性・取引数・
             # 比較不能) の区別は渡さない。移行前に書かれた旧値も同じ語に畳む。
+            # 「前回の結果」に渡すのは、投影済みの固定の語だけ。
             if not items:
                 return "(バックログなし)"
             extra = "出所" if notes else "前回の申し送り"

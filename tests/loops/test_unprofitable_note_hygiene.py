@@ -618,8 +618,11 @@ def test_s5_discipline_5_full_block_and_renumbering(tmp_path):
     繰り下げ) を逐語で pin する。"""
     text = _render(tmp_path)
 
-    assert ("5. **`not_submitted` は採用に至らなかったか採用の対象外だったことを示し、理由は出しません。**\n"
-            "   未試行という意味ではありません。選び直すときは前と違う仮説上の理由を示し、同じ条件や数値だけを変えた候補は出し直さないでください。\n") in text
+    assert ("5. **結果が `not_submitted` の課題は、採用に至らなかったか採用の対象外だったもので、理由は出しません。**\n"
+            "   未試行という意味ではありません。選び直すときは前と違う仮説上の理由を示し、同じ条件や数値だけを変えた候補は出し直さないでください。\n"
+            "   ただし「先に扱う課題」にある行は、利用者の仮説のまま作り直してかまいません。\n") in text
+    assert "`not_submitted` の読み方は規律 5 にあります。" in text
+    assert "`origin` 列は、その行を書いた mission の結果で、その行の内容を試したかどうかは示しません。" in text
     assert "6. 出力は必ず下の「最終出力」の形式" in text
 
 

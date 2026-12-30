@@ -12,12 +12,15 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from agentic_fx.activity import ActivityLog
 from agentic_fx.commands import Commands
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.core.health_latch import HealthLatch
 from agentic_fx.core.paper_broker import PaperBroker
+from agentic_fx.loops import improve_context
 from agentic_fx.loops.improve_context import _improvement_history
 from agentic_fx.loops.improve_loop import ImproveLoop
 from agentic_fx.store import approvals
@@ -137,24 +140,35 @@ def test_afx_approval_detail_shows_reason_for_rejected(tmp_path):
     assert "decided_by=shell" in out
 
 
-def test_backlog_table_does_not_verbatim_render_arbitrary_last_result(tmp_path):
-    """F5-5 (codex r1 是正、2026-09-13 / v2.0 で説明更新): backlog 表・
-    note 表は `last_result` を一切レンダしない。`origin` 列は専用列
-    `origin_outcome` の固定値 (`unprofitable`) だけを表示する (設計書
-    v2.0 §2-3/§2-5)。ここで pin するのは「backlog の任意の `last_result`
-    が本文に逐語で出ない」という契約 — 任意文字列のセンチネルが本文に
-    出ないことを固定する (遮断 8 の維持)。"""
+@pytest.mark.parametrize("stored, shown", [
+    ("BACKLOG_SENTINEL", "unclassified"),
+    ("observation:BACKLOG_SENTINEL PF 1.23", "observation"),
+    ("gate_failed:BACKLOG_SENTINEL", "gate_failed"),
+])
+def test_backlog_table_does_not_verbatim_render_arbitrary_last_result(
+        tmp_path, stored, shown):
+    """課題の表に出る「前回の結果」は固定の語だけで、保存された任意の文は
+    prompt のどこにも出ない。note の表は結果そのものを出さない。"""
+    conn = connect(tmp_path / "t.db")
+    init_db(conn)
+    for idea, status in (("task-idea", "observation"), ("note-idea", "note")):
+        conn.execute(
+            "INSERT INTO improvement_backlog (idea, source, status, created_at, "
+            "updated_at, last_result) VALUES (?,'agent',?,?,?,?)",
+            (idea, status, NOW.isoformat(), NOW.isoformat(), stored))
+    conn.commit()
     loop = ImproveLoop.__new__(ImproveLoop)
     loop._settings = SETTINGS
     ctx = _FakeRunContext(tmp_path / "staging", tmp_path / "source")
-    ctx_data = _sample_ctx_data(
-        [{"id": 1, "backlog_id": 2, "idea": "x", "result": "observation",
-          "attempts": 1, "last_result": "HISTORY_SENTINEL"}])
-    ctx_data["backlog"] = {"items": [
-        {"id": 3, "idea": "y", "status": "open", "attempts": 0,
-         "assigned": True, "last_result": "BACKLOG_SENTINEL"}], "notes": []}
+    ctx_data = _sample_ctx_data([])
+    ctx_data["backlog"] = improve_context._backlog_section(
+        conn, None, deployed_names=frozenset())
 
     rendered = loop._render_improve_mission_prompt(ctx_data, ctx=ctx)
 
-    assert "HISTORY_SENTINEL" in rendered
     assert "BACKLOG_SENTINEL" not in rendered
+    task = next(l for l in rendered.splitlines() if "| task-idea |" in l)
+    note = next(l for l in rendered.splitlines() if "| note-idea |" in l)
+    assert f"| {shown} |" in task
+    assert f"| {shown} |" not in note
+    conn.close()

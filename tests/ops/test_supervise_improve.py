@@ -706,10 +706,10 @@ def test_hypothesis_fills_empty_handover_and_is_masked(ops_env):
         conn.execute("UPDATE improve_run_summaries SET state='ok', summary_json=? WHERE mission_id=?",
                      (value, mission))
         conn.commit()
-    update_summary(json.dumps({"hypothesis": {"idea": "仮説文 PF 1.23 password=" + CANARY + "あ" * 320, "backlog_id": None}}))
+    update_summary(json.dumps({"hypothesis": {"idea": "仮説文 PF 1.23 12勝 password=" + CANARY + "あ" * 320, "backlog_id": None}}))
     shown = supervise_view._run_outcome(conn, mission)["handover"][0]
     assert shown.startswith("仮説: 仮説文")
-    assert "1.23" not in shown and CANARY not in shown
+    assert "1.23" not in shown and "12勝" not in shown and CANARY not in shown
     assert len(shown) <= 304
     conn.execute("UPDATE improve_run_notices SET observation_text='申し送り' WHERE mission_id=?", (mission,))
     conn.commit()
