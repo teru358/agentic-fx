@@ -11,7 +11,6 @@ import re
 import unicodedata
 from collections.abc import Callable
 from datetime import datetime
-from difflib import SequenceMatcher
 from urllib.parse import quote
 
 from agentic_fx.cli_surface import _display_width
@@ -20,8 +19,8 @@ from agentic_fx.plugin import loader
 
 from . import client, redactor
 from .mcp_confirm import (HOLD, INTERRUPTED, NARROW_COLUMNS, NO_SCREEN, NOT_SENT, REJECT,
-                          UPDATE_NEEDED, WIDE_CHARS, Question, _oversize, _safe,
-                          ask_screens, misreads, numbered, paginate, with_decision)
+                          UPDATE_NEEDED, WIDE_CHARS, Question, _FILLERS, _INVISIBLE, _SLASHES,
+                          _oversize, _safe, ask_screens, misreads, numbered, paginate, with_decision)
 
 _log = logging.getLogger(__name__)
 
@@ -60,7 +59,7 @@ _ADD_EFFECT_WORDS = {
     "starts_news_collection": "次の収集から使う。取引判断と改善の材料になる"}
 _COUNT_EFFECTS = {"open_positions": "建玉 {} 件",
                   "pending_limit_orders": "未約定の指値 {} 件"}
-_COUNT_WARNINGS = {"policies_not_delivered": "方針が長く、{} 件が全部は渡らなくなります",
+_COUNT_WARNINGS = {"policies_not_delivered": "方針が長く、{} 件が全部は渡りません",
                    "orders_of_unknown_source":
                    "出所の分からない注文が {} 件あり、この戦略のものか分かりません"}
 _UNREADABLE_WORDS = {"target": "対象の今の状態", "orders": "注文の件数",
@@ -115,6 +114,7 @@ UNREADABLE = "読めない材料があります"
 REDACTED_TEXT = "伏せ字にした所があります"
 TOO_LONG = f"材料が {MAX_REQUEST_SCREENS} 画面を超えます"
 UNSHOWABLE_TEXT = "そのまま表示できない字があります"
+LOOKS_SAME = "画面では同じに見える字の違いがあります"
 NOT_OFFERED = "afx が承認を受け付けない状態です"
 # 承認を確認画面に限る依頼 (Discord は却下だけ)
 _SCREEN_ONLY_KINDS = frozenset({"news_source_add", "settings_apply"})
@@ -165,6 +165,11 @@ _DECIDE_PATH = re.compile(r"/v1/requests/[0-9]+/decide")
 _PLAIN = str.maketrans({"*": "＊", "_": "＿", "~": "～", "`": "'", "|": "｜", "<": "＜",
                         ">": "＞", "#": "＃", "[": "［", "]": "］", "@": "＠", "\\": "＼",
                         "「": "『", "」": "』"})
+
+
+_SLASHED = frozenset(map(chr, _SLASHES))
+# 変わる所の両側に付ける字の数
+_EXCERPT_MARGIN = 10
 
 
 def label(number: int) -> str:
@@ -233,6 +238,10 @@ class _Material:
         if redactor.REDACTED.translate(_PLAIN) in text and redactor.REDACTED not in value:
             text = UNSHOWABLE_HEADLINE
         self._marked("外部の文(見出し)「", text)
+
+    def quote(self, title: str, text: str) -> None:
+        """確かめ終えた文を、字を直さずに引用する。"""
+        self._marked(f"書いた文({title})「", text)
 
     def written(self, title: str, value: object) -> None:
         """人やハーネスの書いた文。短い行に分け、どの行にも印を付ける。"""
@@ -437,71 +446,69 @@ def _settings_required(material: _Material, detail: dict) -> None:
         material.block(BAD_MATERIAL)
 
 
+def _own_char(ch: str) -> str:
+    """方針の 1 字の見せ方。引用符や区切りと紛れる字だけを替え、見えない字は落とす。"""
+    if ch in _FILLERS or unicodedata.category(ch) in _INVISIBLE:
+        return ""
+    folded = unicodedata.normalize("NFKC", ch).translate(_SLASHES)
+    shown = folded.translate(_PLAIN)
+    return shown if shown != folded or ch in _SLASHED else ch
+
+
+def _changed(before: str, after: str) -> tuple[int, int]:
+    """先頭から同じ字の数と、残りの末尾から同じ字の数。"""
+    limit = min(len(before), len(after))
+    start = next((i for i in range(limit) if before[i] != after[i]), limit)
+    end = next((i for i in range(limit - start) if before[-i - 1] != after[-i - 1]),
+               limit - start)
+    return start, end
+
+
+def _looks_same(before: str, after: str) -> bool:
+    """変わる所に、違う字なのに同じに見える字があるか。"""
+    start, end = _changed(before, after)
+    originals: dict[str, set[str]] = {}
+    for ch in before[start:len(before) - end] + after[start:len(after) - end]:
+        originals.setdefault(_own_char(ch), set()).add(ch)
+    return not originals or "" in originals or any(len(v) > 1 for v in originals.values())
+
+
 def _policy_excerpt(before: str, after: str) -> tuple[str, str]:
-    """共通部分の周りを残し、位置が曖昧なら全文にする。"""
-    start = 0
-    while start < min(len(before), len(after)) and before[start] == after[start]:
-        start += 1
-    end = 0
-    while (end < min(len(before) - start, len(after) - start)
-           and before[-end - 1] == after[-end - 1]):
-        end += 1
-    left = max(0, start - 10)
-    right = min(len(before), len(before) - end + 10)
-    while left and unicodedata.combining(before[left]):
-        left -= 1
-    while right < len(before) and unicodedata.combining(before[right]):
-        right += 1
-    after_right = min(len(after), len(after) - end + right - (len(before) - end))
-    sample = after[left:after_right]
-    first = after.find(sample)
-    if (left == 0 and right == len(before)) or after.find(sample, first + 1) >= 0:
+    """前の文の見出しと、変わる所の周り。後の全文のどこか決まらなければ前の全文。"""
+    start, end = _changed(before, after)
+    left = max(0, start - _EXCERPT_MARGIN)
+    tail = max(0, end - _EXCERPT_MARGIN)
+    sample = after[left:len(after) - tail]
+    whole = left == 0 and tail == 0
+    if whole or after.find(sample, after.find(sample) + 1) >= 0:
         return "前の全文", before
-    return "前の変わる所", before[left:right]
+    return "前の変わる所", before[left:len(before) - tail]
 
 
-def _similar_difference(before: str, after: str) -> bool:
-    """表示が重なる異なる字を検査する。"""
-    start = 0
-    while start < min(len(before), len(after)) and before[start] == after[start]:
-        start += 1
-    while start and ((start < len(before) and unicodedata.combining(before[start]))
-                     or (start < len(after) and unicodedata.combining(after[start]))):
-        start -= 1
-    end = 0
-    while (end < min(len(before) - start, len(after) - start)
-           and before[-end - 1] == after[-end - 1]):
-        end += 1
-    while end and (unicodedata.combining(before[len(before) - end])
-                   or unicodedata.combining(after[len(after) - end])):
-        end -= 1
-    before = before[start:len(before) - end if end else None]
-    after = after[start:len(after) - end if end else None]
-
-    def parts(text: str) -> list[str]:
-        result: list[str] = []
-        for ch in text:
-            if result and unicodedata.combining(ch):
-                result[-1] += ch
-            else:
-                result.append(ch)
-        return result
-    old, new = parts(before), parts(after)
-    cache = {ch: (" " if ch.isspace() else _plain(ch)) for ch in set(old + new)}
-    old_shown, new_shown = [cache[ch] for ch in old], [cache[ch] for ch in new]
-    variants: dict[str, set[str]] = {}
-    for original, shown in cache.items():
-        variants.setdefault(shown, set()).add(original)
-    possible = {shown for shown in set(old_shown) & set(new_shown)
-                if len(variants[shown]) > 1}
-    if not possible:
-        return False
-    matcher = SequenceMatcher(None, old_shown, new_shown)
-    for a, b, size in matcher.get_matching_blocks():
-        if any(old[a + i] != new[b + i] for i in range(size)):
-            return True
-    # 頻出する字を比較から省いたときは、見落とすより承認を止める。
-    return any(shown in matcher.bpopular for shown in possible)
+def _policy_change(material: _Material, detail: dict, before: object, after: object) -> None:
+    """前の変わる所と後の全文。字を直さずに見せ、見分けられない違いは承認させない。"""
+    if not all(isinstance(text, str) and text and not _oversize(text)
+               for text in (before, after)):
+        material.block(BAD_MATERIAL)
+        return
+    counts = [detail.get(key) for key in ("before", "after")]
+    if [c.get("chars") if isinstance(c, dict) else None for c in counts] != [
+            len(before), len(after)]:
+        material.block(BAD_MATERIAL)
+    if redactor.has_secret(before) or redactor.has_secret(after):
+        material.block(REDACTED_TEXT)
+        material.written("前の全文", before)
+        material.written("後の全文", after)
+        return
+    if misreads(before) or misreads(after):
+        material.block(UNSHOWABLE_TEXT)
+    before, after = (unicodedata.normalize("NFC", text) for text in (before, after))
+    if _looks_same(before, after):
+        material.block(LOOKS_SAME)
+    before, after = ("".join(map(_own_char, text)) for text in (before, after))
+    heading, excerpt = _policy_excerpt(before, after)
+    material.quote(heading, excerpt)
+    material.quote("後の全文", after)
 
 
 def _materials(number: int, detail: dict) -> tuple[_Material, str]:
@@ -596,26 +603,7 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
         if key in found:
             material.headline(found[key])
     if kind == "policy_replace":
-        before, after = found.get("policy_before"), found.get("policy_text")
-        if isinstance(before, str) and isinstance(after, str):
-            if not before or not after or _oversize(before) or _oversize(after):
-                material.block(BAD_MATERIAL)
-            old_count, new_count = detail.get("before"), detail.get("after")
-            if (not isinstance(old_count, dict) or old_count.get("chars") != len(before)
-                    or not isinstance(new_count, dict) or new_count.get("chars") != len(after)):
-                material.block(BAD_MATERIAL)
-            if any(redactor.REDACTED.translate(_PLAIN) in _plain(value)
-                   and redactor.REDACTED not in value for value in (before, after)):
-                material.block(REDACTED_TEXT)
-            if misreads(before) or misreads(after):
-                material.block(UNSHOWABLE_TEXT)
-            if _similar_difference(before, after):
-                material.block("画面では同じに見える字の違いがあります")
-            heading, excerpt = _policy_excerpt(before, after)
-            material.written(heading, excerpt)
-            material.written("後の全文", after)
-        else:
-            material.block(BAD_MATERIAL)
+        _policy_change(material, detail, found.get("policy_before"), found.get("policy_text"))
         if "reason" in found:
             material.written("理由", found["reason"])
     else:

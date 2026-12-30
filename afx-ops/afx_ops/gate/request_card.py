@@ -54,7 +54,7 @@ _EFFECTS = {
 _COUNTS = {"open_positions": "この戦略の建玉: {} 件",
            "pending_limit_orders": "この戦略の未約定の指値: {} 件",
            "orders_of_unknown_source": "出所の分からない注文: {} 件",
-           "policies_not_delivered": "方針が長く、{} 件が全部は渡らなくなります"}
+           "policies_not_delivered": "方針が長く、{} 件が全部は渡りません"}
 _UNREADABLE = {"target": "対象の今の状態", "orders": "注文",
                "policy_text": "方針の本文 (鍵のように見える部分があります)",
                "policy_before": "前の本文 (鍵のように見える部分があります)"}

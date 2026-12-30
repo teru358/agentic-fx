@@ -855,9 +855,9 @@ def test_policy_replace_card_shows_both_original_texts_and_counts():
     assert card.approve and card.reject
     for part in ("取引方針の書き換え", "対象: 取引方針 #3 を書き換え", "変更: 120 字 → 118 字",
                  r"前の本文\: 前の0.5 \*文\*", r"後の本文\: 後の0。5 \*文\*",
-                 "方針が長く、2 件が全部は渡らなくなります"):
+                 "方針が長く、2 件が全部は渡りません"):
         assert part in card.text
-    assert "方針が長く、2 件が全部は渡らなくなります" in cards.request_card(
+    assert "方針が長く、2 件が全部は渡りません" in cards.request_card(
         -7, material(warnings=["policies_not_delivered=2"])).text
 
 

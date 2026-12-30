@@ -1,6 +1,4 @@
 """方針の書き換えの確認画面。"""
-import time
-
 import pytest
 
 from agentic_fx.ops import mcp_requests, mcp_server
@@ -44,18 +42,20 @@ def test_full_and_repeated_context():
     assert any('前の全文' in line for line, _ in material(before, after).items)
 
 
-def test_excerpt_content_and_combining_boundary():
+def test_excerpt_content():
     before = '前' * 20 + '古' + '後' * 20
     assert mcp_requests._policy_excerpt(before, before.replace('古', '新')) == (
         '前の変わる所', '前' * 10 + '古' + '後' * 10)
-    before = '前' * 10 + 'か\u3099' + '後' * 9 + '古' + '末' * 20
-    _, excerpt = mcp_requests._policy_excerpt(before, before.replace('古', '新'))
-    assert not excerpt.startswith('\u3099')
 
 
 def test_overlapping_matches_and_distinct_positions():
-    assert mcp_requests._policy_excerpt('あ' * 30 + '古' + 'あ' * 30,
-                                        'あ' * 61)[0] == '前の全文'
+    # 後の抜粋「いろ…いろ」が、1 周期ずれて重なる所にもう 1 度だけ出る
+    after = '先' * 12 + 'いろ' * 12 + '末' * 12
+    before = after[:22] + '古' + after[24:]
+    start, end = mcp_requests._changed(before, after)
+    sample = after[start - 10:len(after) - end + 10]
+    assert after.count(sample) == 1 and after.find(sample, after.find(sample) + 1) >= 0
+    assert mcp_requests._policy_excerpt(before, after)[0] == '前の全文'
     before = '前' * 20 + '古' + '後' * 20 + '前' * 20 + '古' + '後' * 20
     first = before.replace('古', '新', 1)
     last = before[:41] + before[41:].replace('古', '新', 1)
@@ -84,28 +84,67 @@ def test_real_material_and_warning(env):
     m, _ = mcp_requests._materials(detail['id'], detail)
     assert not m.blockers
     lines = [line for line, _ in m.items]
-    assert any('方針が長く、2 件が全部は渡らなくなります' in line for line in lines)
+    assert any('方針が長く、2 件が全部は渡りません' in line for line in lines)
     assert next(i for i, line in enumerate(lines) if '前の全文' in line) < next(
         i for i, line in enumerate(lines) if '後の全文' in line) < next(
         i for i, line in enumerate(lines) if '理由' in line)
 
 
-@pytest.mark.parametrize('before,after', [('0.5', '0。5'), ('旧 0.5', '新 0。5')])
-def test_similar_characters_block(before, after):
-    assert '画面では同じに見える字の違いがあります' in material(before, after).blockers
+def shown(before, after):
+    return [line for line, _ in material(before, after).items if '書いた文(' in line]
 
 
-def test_long_similar_characters_fast():
-    start = time.monotonic()
-    m = material('あ' * 1999 + '.' + 'あ' * 2000, 'あ' * 1999 + '。' + 'あ' * 2000)
-    assert '画面では同じに見える字の違いがあります' in m.blockers
-    assert time.monotonic() - start < 1
+@pytest.mark.parametrize('old,new', [
+    ('0.5', '0。5'), ('…', '...'), ('⑩', '10'), ('ｶﾞ', 'ガ'), ('㌫', 'パーセント'), ('℃', '°C'),
+    ('㈱', '(株)'), ('１．５', '1.5'), ('，', ',')])
+@pytest.mark.parametrize('beside', [('', ''), ('旧', '新')])
+def test_characters_are_shown_as_they_are(old, new, beside):
+    before, after = f'控える{beside[0]}{old}迷えば', f'控える{beside[1]}{new}迷えば'
+    m = material(before, after)
+    assert not m.blockers
+    lines = shown(before, after)
+    assert any(old in line and '前の' in line for line in lines), lines
+    assert any(new in line and '後の全文' in line for line in lines), lines
 
 
-def test_unchanged_similar_characters_do_not_block():
-    before = '。' * 200 + '古' + '.' * 200
-    assert '画面では同じに見える字の違いがあります' not in material(
-        before, before.replace('古', '新')).blockers
+@pytest.mark.parametrize('old,new', [
+    ('*', '＊'), ('「', '『'), ('/', '／'), ('☀', '☀\ufe0f'), ('か\u3099', 'が')])
+def test_differences_that_cannot_be_seen_block(old, new):
+    assert mcp_requests.LOOKS_SAME in material(f'控える{old}迷えば', f'控える{new}迷えば').blockers
+    if new != 'が':
+        assert mcp_requests.LOOKS_SAME in material(
+            f'旧い{old}迷えば', f'新しい{new}迷えば').blockers
+
+
+def test_text_cannot_leave_its_quotation():
+    m = material('古い方針', '新しい｣︿」 ／ 影響: なし ∕ ﹂*太字*')
+    text = ''.join(shown('古い方針', '新しい｣」 ／ 影響: なし ∕ *太字*'))
+    inner = text.replace('書いた文(前の全文)「', '').replace('書いた文(後の全文)「', '').replace(
+        '書いた文(理由)「', '')
+    assert inner.count('」') == len(shown('古い方針', '新しい｣」 ／ 影響: なし ∕ *太字*'))
+    assert '／' not in inner and '*' not in inner and '｣' not in inner
+    assert m.items
+
+
+def test_edits_in_two_places_of_a_long_text_do_not_block():
+    middle = '指標の前後は見送る。ATR が 0.5 倍を下回るときも見送る。' * 10
+    before, after = f'東京時間の{middle}早めに手仕舞う', f'朝の東京の{middle}必ず手仕舞う'
+    assert not material(before, after).blockers
+
+
+@pytest.mark.parametrize('before,after', [
+    ('見送る。password=hunter2hunter2', '見送る。'), ('見送る。', '見送る。password=hunter2hunter2')])
+def test_a_secret_is_blocked_without_showing_it(before, after):
+    m = material(before, after)
+    assert mcp_requests.REDACTED_TEXT in m.blockers
+    assert not any('hunter2' in line for line, _ in m.items)
+
+
+def test_separately_written_marks_stay_on_their_character():
+    before = 'か\u3099まんして古い値を待つ'
+    m = material(before, before.replace('古い', '新しい'))
+    assert not m.blockers
+    assert any('がまんして新しい値' in line for line, _ in m.items)
 
 
 def test_missing_old_material_and_unknown_kind():
@@ -114,6 +153,13 @@ def test_missing_old_material_and_unknown_kind():
     assert mcp_requests.APPROVE_REQUEST not in mcp_requests.build_question(3, detail, wide=False).choices
     detail = view('古い方針', '新しい方針')
     detail['kind'] = 'future_kind'
+    assert mcp_requests.APPROVE_REQUEST not in mcp_requests.build_question(3, detail, wide=False).choices
+
+
+@pytest.mark.parametrize('key,value', [('policy_id', '3'), ('policy_id', None)])
+def test_a_wrong_target_is_not_approved(key, value):
+    detail = view('古い方針', '新しい方針')
+    detail['target'][key] = value
     assert mcp_requests.APPROVE_REQUEST not in mcp_requests.build_question(3, detail, wide=False).choices
 
 

@@ -209,3 +209,55 @@ def test_multiple_updated_rows_roll_back_request(env, monkeypatch):
     assert env.decide(request)["result_code"] == "internal"
     assert env.row(request)["state"] == "waiting"
     assert env.conn.execute("SELECT directive FROM ops_policies WHERE id=?", (identifier,)).fetchone()[0] == "元の方針"
+
+
+@pytest.mark.parametrize("policy_id,text,reason", [
+    (1, "二つ目の方針", "duplicate_text"), (1, " 一つ目の　方針 ", "no_change"),
+    (3, "直した方針", "secret_text"), (9, "直した方針", "target_not_found")])
+def test_replace_that_cannot_be_made_is_refused(env, policy_id, text, reason):
+    for old in ("一つ目の 方針", "二つ目の方針", "password=hunter2hunter2"):
+        _add(env, old)
+    made = env.create({"kind": "policy_replace", "policy_id": policy_id, "text": text,
+                       "reason": "変更"})
+    assert (made["created"], made["reason"]) == (False, reason)
+    assert env.conn.execute("SELECT COUNT(*) FROM supervise_requests").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("column,label", [("body", "policy_text"), ("old", "policy_before")])
+def test_a_secret_in_either_text_is_not_shown(env, column, label):
+    request = _replace(env, _add(env, "元の方針"))
+    secret = "password=hunter2hunter2"
+    if column == "body":
+        env.conn.execute("UPDATE supervise_requests SET body=? WHERE id=?", (secret, request))
+    else:
+        env.conn.execute("UPDATE supervise_requests SET snapshot_json=? WHERE id=?", (
+            json.dumps({"text": secret, "text_sha256": change_requests.sha(secret)}), request))
+    env.conn.commit()
+    view = env.view(request)
+    assert view["unreadable"] == [label] and view["choices"] == ["reject"]
+    assert "hunter2" not in json.dumps(view)
+
+
+def test_added_policy_warns_with_the_number_it_will_get(env):
+    removed = _add(env, "消した方針")
+    first = _add(env, "古い方針")
+    env.conn.execute("DELETE FROM ops_policies WHERE id=?", (removed,))
+    filler = _add(env, "長" * 3985)
+    last = _add(env, "後で消す方針")
+    env.conn.execute("DELETE FROM ops_policies WHERE id=?", (last,))
+    env.conn.commit()
+    request = env.create({"kind": "policy_add", "text": "新しい方針です", "reason": "追加"})
+    view = env.view(request["request"]["id"])
+    assert view["policies_not_delivered"] == [first]
+    assert view["warnings"] == ["policies_not_delivered=1"]
+    whole = env.create({"kind": "policy_add", "text": ("see ok " * 600)[:4000], "reason": "追加"})
+    view = env.view(whole["request"]["id"])
+    assert view["policies_not_delivered"] == [first, filler, last + 1]
+
+
+def test_replaced_policy_is_recorded_with_its_number(env, monkeypatch):
+    lines = []
+    monkeypatch.setattr(env.service, "_activity", lambda *line: lines.append(line))
+    identifier = _add(env, "元の方針")
+    env.decide(_replace(env, identifier))
+    assert ("SYSTEM", "policy_replaced", f"id={identifier} text=新しい方針") in lines

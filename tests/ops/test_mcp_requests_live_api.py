@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from agentic_fx.ops import keys, mcp_requests
+from agentic_fx.ops import keys, mcp_requests, redactor
 from agentic_fx.ops.client import ApiClient
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.policy_projection import insert_policy
@@ -84,7 +84,8 @@ def test_a_policy_read_from_config_can_be_rewritten_as_it_is(live, ops_env):
 
 @pytest.mark.parametrize("secret", [
     "ｐａｓｓｗｏｒｄ＝hunter2hunter2", "pass\u200bword=hunter2hunter2",
-    "見送る。password%3Dhunter2hunter2", "接続先は https://hunter2.example.com/x"])
+    "見送る。password%3Dhunter2hunter2", "接続先は https://hunter2.example.com/x",
+    "接続は bot:hunter2pw@db1:5432", "password:'a b\nhunter2hunter2'"])
 def test_config_never_returns_a_secret_in_a_policy_as_written(live, ops_env, secret):
     insert_policy(ops_env.conn, secret, request_id="seed", now=ops_env.wall())
     assert "hunter2" not in json.dumps(
@@ -122,3 +123,8 @@ def test_a_news_source_is_listed_without_its_url_and_a_request_is_rejected(live,
     _shown, result = _confirm(root, made["request"]["id"], "却下する")
     assert result["message"] == "却下しました (依頼の状態: 却下)"
     assert _call(root, "afx_config")["news_sources"][0]["enabled"] is True
+
+
+@pytest.mark.parametrize("text", ["1234\n5678\n9012", "接続は bot:hunter2pw@db1:5432"])
+def test_written_form_masks_what_only_one_check_finds(text):
+    assert redactor.written_form(text) == redactor.REDACTED

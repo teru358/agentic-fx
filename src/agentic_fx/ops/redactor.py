@@ -326,7 +326,11 @@ def written_form(text: str) -> str:
     """人が書いた文を、字を変えずに 1 行にする。伏せる部分があれば redaction を通した形にする。
     句点を点に直した形を返すと、それを写して書き直した文が元と違う字になる。"""
     line = " ".join(strip_controls(text).split())
-    return redact_strict(text) if has_secret(text) or has_secret(line) else line
+    if not (has_secret(text) or has_secret(line)):
+        return line
+    shown = redact_strict(line)
+    # 印が付かなかったか、まだ残っていれば、どこが鍵か分からないので全部を伏せる
+    return shown if REDACTED in shown and safe_text(shown) == shown else REDACTED
 
 
 _ODD_LINE_CHARS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")

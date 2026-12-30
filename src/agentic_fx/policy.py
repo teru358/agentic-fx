@@ -28,7 +28,7 @@ class Policy:
             text = strip_managed_markers(self._path.read_text(encoding="utf-8"))
             if len(text) > limit_chars:
                 return (f"警告: {self._path} が {limit_chars} 文字を超えています。"
-                        "注入は末尾 4000 文字のみです。手動で整理してください。")
+                        f"注入は末尾 {POLICY_TAIL_LIMIT} 文字のみです。手動で整理してください。")
         except OSError:
             pass
         return None
