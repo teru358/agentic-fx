@@ -1,16 +1,16 @@
 ---
 id: policy-replace-request
 title: 取引方針の書き換えを 1 件の依頼にする
-status: 実装中
+status: 是正済
 priority: 中
 kind: 機能
 opened: 2026-12-30
-closed: null
+closed: 2026-12-30
 related: [confirm-one-step-per-screen]
 ---
 # [policy-replace-request] 取引方針の書き換えを 1 件の依頼にする
 
-**状態**: 実装中 / **優先**: 中 / **種別**: 機能
+**状態**: 是正済 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -29,8 +29,11 @@ related: [confirm-one-step-per-screen]
 
 ## 修正内容
 
+- 2026-12-30: 依頼の種類 policy_replace を足し、番号と順番を保って本文だけを替える。MCP の確認画面は前の変わる所と後の全文、Discord は前後の全文を見せる。書き換えの画面では字を直さず、見分けられない違いがあれば承認させない。afx_config は方針を元の字のまま返す。旧い版は、待ち・完了・却下の書き換えが残る DB で起動できる (待ちは却下か取下げだけができる)。設計は 2026-12-30-policy-replace-request-design.md の C3
+
 ## 経緯
 
 - 2026-12-30: 起票。
 - 2026-12-30: 状態: 裁定待ち — 設計 C1 (2026-12-30-policy-replace-request-design.md)。codex sol のレビュー 0/5/2 を反映。利用者の了承待ち
 - 2026-12-30: 状態: 実装中 — 設計 C1 を利用者が了承
+- 2026-12-30: 是正内容 — 依頼の種類 policy_replace を足し、番号と順番を保って本文だけを替える。MCP の確認画面は前の変わる所と後の全文、Discord は前後の全文を見せる。書き換えの画面では字を直さず、見分けられない違いがあれば承認させない。afx_config は方針を元の字のまま返す。旧い版は、待ち・完了・却下の書き換えが残る DB で起動できる (待ちは却下か取下げだけができる)。設計は 2026-12-30-policy-replace-request-design.md の C3
