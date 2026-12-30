@@ -1,6 +1,6 @@
 # 改善の監理役に見せる情報
 
-状態: 設計 C2 (利用者の了承待ち)。チケット `improve-supervisor-visibility`。
+状態: 設計 C2 (利用者が了承)。チケット `improve-supervisor-visibility`。
 
 ## 1. 目的と前提
 
