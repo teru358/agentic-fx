@@ -102,7 +102,7 @@ def test_a_run_that_is_not_known_to_be_idle_restarts_the_streak(conn, idle):
     assert [_run(conn, directive_id, idle=True)[1] for _ in range(4)] == [None] * 4
 
 
-def test_a_directive_with_a_limit_is_not_stopped_for_idle_runs(conn):
+def test_without_an_idle_limit_only_the_run_count_stops_a_directive(conn):
     directive_id = _create(conn, max_runs=8)
     ends = [_run(conn, directive_id, idle=True)[1] for _ in range(8)]
     assert ends == [None] * 7 + ["used_up"]
@@ -233,3 +233,21 @@ def test_rebuild_preserves_existing_idle_limit_and_sequence(tmp_path):
     db_mod.init_db(conn, root=tmp_path)
     assert _rows(conn, "improve_directives") == before
     conn.close()
+
+
+def test_the_column_is_added_to_a_table_that_needs_no_rebuild(tmp_path):
+    connection = db_mod.connect(tmp_path / "current.db")
+    connection.executescript(
+        OLD_DDL.replace("'cancelled')", "'cancelled','idle_runs')")
+        .replace("INTEGER NOT NULL CHECK(max_runs BETWEEN 1 AND 24)",
+                 "INTEGER CHECK(max_runs BETWEEN 1 AND 1000)"))
+    connection.execute(
+        "INSERT INTO improve_directives (id, state, objective, created_at, deadline_at, max_runs) "
+        "VALUES (6,'active','o',?,?,NULL)", (NOW.isoformat(), DEADLINE.isoformat()))
+    connection.commit()
+    db_mod.init_db(connection, root=tmp_path)
+    row = store.latest(connection)
+    assert (row["id"], row["state"], row["max_runs"], row["idle_limit"]) == (6, "active", None, None)
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE improve_directives SET idle_limit=0")
+    connection.close()

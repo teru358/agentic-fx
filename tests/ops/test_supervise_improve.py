@@ -670,12 +670,25 @@ def test_start_rejects_invalid_idle_limit(env, value):
     assert exc.value.code == ErrorCode.INVALID_ARGUMENT
 
 
-def test_idle_limit_persists_across_continue(env):
-    env.start(max_runs=10, runs=1, idle_limit=3)
+def test_idle_limit_and_the_streak_carry_over_to_the_next_call(ops_env):
+    env = _Env(ops_env, script=[_IDLE_STEP] * 3)
+    env.start(max_runs=10, runs=2, idle_limit=3)
     env.settle()
     directive = env.read()["directive"]
-    assert directive["idle_limit"] == 3
-    assert isinstance(directive["consecutive_idle"], int)
-    env.post({"action": "continue", "seq": env.read()["seq"], "runs": 1})
+    assert (directive["state"], directive["idle_limit"], directive["consecutive_idle"]) == (
+        "active", 3, 2)
+    env.post({"action": "continue", "seq": env.read()["seq"], "runs": 5})
     env.settle()
-    assert env.read()["directive"]["idle_limit"] == 3
+    directive = env.read()["directive"]
+    assert (directive["end_reason"], directive["used_runs"], directive["idle_limit"],
+            directive["consecutive_idle"]) == ("idle_runs", 3, 3, 3)
+
+
+def test_the_answer_holds_only_the_newest_runs(ops_env, monkeypatch):
+    monkeypatch.setattr(supervise_view, "_MAX_DIRECTIVE_RUNS", 2)
+    env = _Env(ops_env, script=[_IDLE_STEP] * 4)
+    env.start(max_runs=4, runs=4)
+    env.settle()
+    state = env.read()
+    assert [run["no"] for run in state["runs"]] == [4, 3]
+    assert state["directive"]["used_runs"] == 4

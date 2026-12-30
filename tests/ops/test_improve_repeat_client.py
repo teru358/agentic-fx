@@ -448,13 +448,15 @@ def test_a_repeat_over_the_real_server_returns_on_acceptance_with_the_job_runnin
     api_env = make_api(ops_env, service_pid=0, service_kwargs={"improve_supervisor": sup})
     lock = acquire_instance_lock(ops_env.root / "data")
     try:
-        rc, out, err = run_ctl(ops_env.root, ["improve", "-n", "2", "-c", "メモ"])
+        rc, out, err = run_ctl(ops_env.root, ["improve", "-n", "2", "--idle-limit", "7", "-c", "メモ"])
         assert rc == 0, err
-        assert "improve を繰り返します: 期限 24h 後、最大 2 回、一時指示あり" in out
+        assert ("improve を繰り返します: 期限 24h 後、最大 2 回、空振り 7 回で停止、一時指示あり"
+                in out)
         job_id = re.search(r"job ([0-9a-f]{32}) を受理しました。状態は `afx ctl jobs get \1`",
                            out).group(1)
         assert api_env.service.get_job(Principal.OPERATOR, job_id)["state"] == "running"
         assert sup.repeat_calls[0]["max_runs"] == 2
+        assert sup.repeat_calls[0]["idle_limit"] == 7
         assert sup.repeat_calls[0]["comment_holder"] is not None
         # 走行中は 2 本目を受けない。
         rc, _, err = run_ctl(ops_env.root, ["improve"])

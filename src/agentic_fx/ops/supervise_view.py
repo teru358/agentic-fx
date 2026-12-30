@@ -626,8 +626,12 @@ def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
 
 # ------------------------------------------------------------ 改善の指示
 
+# 長く続く指示でも応答が遅くならないよう、載せる回を絞る。総数は used_runs で分かる
+_MAX_DIRECTIVE_RUNS = 200
+
+
 def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
-    """指示 (最新の 1 件) と、その回。成績の数値は返さず、段と合否だけを返す。"""
+    """指示 (最新の 1 件) と、その新しい回。成績の数値は返さず、段と合否だけを返す。"""
     latest = improve_directives.latest(conn)
     directive, rows = None, []
     if latest is not None:
@@ -642,7 +646,7 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
             "consecutive_failures": improve_directives.consecutive_failures(conn, latest["id"]),
             "consecutive_idle": improve_directives.consecutive_idle(conn, latest["id"])}
     runs = []
-    for row in rows:
+    for row in rows[:_MAX_DIRECTIVE_RUNS]:
         check()
         mission = conn.execute("SELECT runner, model FROM missions WHERE id=?",
                                (row["mission_id"],)).fetchone()

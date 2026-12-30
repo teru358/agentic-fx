@@ -50,7 +50,7 @@ def test_idle_limit_stops_after_three(tmp_path):
     assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 3)
 
 
-def test_a_repeat_with_a_count_is_not_stopped_for_idle_runs(tmp_path):
+def test_without_an_idle_limit_only_the_count_stops_a_repeat(tmp_path):
     repeat, _ = _repeat(tmp_path, [], max_runs=8)
     outcome = repeat.run()
     assert (outcome.stop_reason, outcome.runs) == ("max_runs", 8)
@@ -105,7 +105,7 @@ def test_an_unlimited_directive_counts_idle_runs_across_calls(tmp_path):
     assert _state(path, directive_id) == ("ended", "idle_runs")
 
 
-def test_a_directive_with_a_count_is_not_stopped_for_idle_runs(tmp_path):
+def test_without_an_idle_limit_only_the_count_stops_a_directive(tmp_path):
     path, sup, call, directive_id = _gated(tmp_path, max_runs=8)
     outcome = call(directive_id, max_runs=8)
     assert (outcome.stop_reason, outcome.runs) == ("used_up", 8)
