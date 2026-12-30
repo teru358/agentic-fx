@@ -11,7 +11,7 @@
 |---|---|---|---|
 | 11 | 未着手 | 段 D: 初期設定を、起動した後に会話で決める形に変える | `harness-operations` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計)。常駐 agent に監理を任せるかも、ここで決める | `harness-operations` `resident-agent-supervision` |
-| 14b | 未着手 | 方針の書き換えを 1 件の依頼にする | `policy-replace-request` |
+| 14b | 実装中 | 方針の書き換えを 1 件の依頼にする | `policy-replace-request` |
 
 ## 手が空いたときに進めるもの
 

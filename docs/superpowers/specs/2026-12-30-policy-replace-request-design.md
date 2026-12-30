@@ -1,6 +1,6 @@
 # 取引方針の書き換えを 1 件の依頼にする設計
 
-日付: 2026-12-30 / 状態: C1 (codex sol のレビュー 0/5/2 を反映、利用者の了承待ち) / チケット: `policy-replace-request`
+日付: 2026-12-30 / 状態: C1 (codex sol のレビュー 0/5/2 を反映、利用者が 2026-12-30 に了承) / チケット: `policy-replace-request`
 関連: `2026-12-25-supervision-and-requests-design.md` (依頼)、`2026-12-30-confirm-one-step-design.md` (確認画面)
 
 ## 1. 何が変わるか

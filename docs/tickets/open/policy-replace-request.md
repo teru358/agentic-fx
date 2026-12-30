@@ -1,7 +1,7 @@
 ---
 id: policy-replace-request
 title: 取引方針の書き換えを 1 件の依頼にする
-status: 裁定待ち
+status: 実装中
 priority: 中
 kind: 機能
 opened: 2026-12-30
@@ -10,7 +10,7 @@ related: [confirm-one-step-per-screen]
 ---
 # [policy-replace-request] 取引方針の書き換えを 1 件の依頼にする
 
-**状態**: 裁定待ち / **優先**: 中 / **種別**: 機能
+**状態**: 実装中 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -33,3 +33,4 @@ related: [confirm-one-step-per-screen]
 
 - 2026-12-30: 起票。
 - 2026-12-30: 状態: 裁定待ち — 設計 C1 (2026-12-30-policy-replace-request-design.md)。codex sol のレビュー 0/5/2 を反映。利用者の了承待ち
+- 2026-12-30: 状態: 実装中 — 設計 C1 を利用者が了承
