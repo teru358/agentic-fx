@@ -346,6 +346,26 @@ def test_run_backtest_handler_returns_json_safe_limited_reply(
     assert "content_hash" not in out
 
 
+def test_run_backtest_reports_both_sides_for_a_candidate_without_trades(
+        loop_min, tmp_path, monkeypatch):
+    _patch_strategy_lookup(monkeypatch)
+    none = {"trades": 0, "pf": None, "win_rate": None, "avg_r": None,
+            "total_pnl": 0.0, "evaluable": False}
+
+    def replay(*a, record_fn, direction_metrics_fn, **kw):
+        direction_metrics_fn({"long": dict(none), "short": dict(none)})
+        record_fn({**_SAVE_KWARGS, "metrics": {
+            "pf": None, "trades": 0, "avg_r": None, "evaluable": False}})
+
+    monkeypatch.setattr("agentic_fx.loops.improve_loop.holdout.run_in_sample", replay)
+    (tmp_path / "staging" / "myst").mkdir(parents=True)
+    result = loop_min._build_rpc_handlers(
+        ImproveRpcLedger(rpc_timeout_sec_by_kind={}),
+        staging_dir=tmp_path / "staging")["run_backtest"]({"name": "myst", "pair": "USDJPY"})
+    assert result["by_direction"] == {"long": {"proposals": 10, **none},
+                                      "short": {"proposals": 0, **none}}
+
+
 def test_run_backtest_omits_the_breakdown_instead_of_reporting_zero_trades(
         loop_min, tmp_path, monkeypatch):
     _patch_strategy_lookup(monkeypatch)
@@ -1816,5 +1836,6 @@ def test_tool_responses_do_not_carry_past_verdicts(loop_min, conn, tmp_path, mon
                  content[:12], "重なり", "overlap", "1234567890"):
         assert word not in out
     parsed = json.loads(out)
-    assert "proposals" not in parsed
-    assert all(isinstance(v["proposals"], int) for v in parsed["by_direction"].values())
+    assert all(isinstance(v["proposals"], int)
+               for v in parsed.pop("by_direction").values())
+    assert "proposals" not in json.dumps(parsed)

@@ -157,10 +157,14 @@ def _backtest(env, pair="USDJPY", *, accept=True):
     return reply
 
 
-def test_the_same_candidate_is_computed_once_and_marked(cached_env):
+def test_the_same_candidate_is_computed_once_and_marked(cached_env, monkeypatch):
     env = cached_env
     env.metrics["pf"] = 0.5          # 床に届かない結果も覚える
-    first, again = _backtest(env), _backtest(env)
+    first = _backtest(env)
+    # 2 回目は再生しないので、本物の控えには提案が 1 件も入らない
+    from agentic_fx.loops import improve_loop
+    monkeypatch.setattr(improve_loop, "ProposalRecorder", improve_loop.ProposalRecorder.__mro__[1])
+    again = _backtest(env)
     assert env.computed == ["USDJPY"]
     assert "cached" not in first and again["cached"] is True
     assert again["metrics"] == first["metrics"] and again["trial_count"] == 0
