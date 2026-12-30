@@ -50,6 +50,7 @@ def format_short_pairs(short: "tuple[tuple[str, int], ...]") -> str:
         return ""
     return " short_pairs=" + ",".join(f"{pair}:{n}" for pair, n in short)
 
+
 SPREAD_COUNT_KEYS = frozenset({
     "spread_fallback_bars", "spread_configured_bars", "spread_observed_bars",
     "spread_fallback_runs",

@@ -18,8 +18,8 @@ from agentic_fx.backtest import history_evidence, history_health, holdout
 from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.backtest.dataset import HISTORY_SOURCE_UNCONFIGURED_REASON
 from agentic_fx.backtest.metrics import (
-    SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS,
-    sample_floor)
+    SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS, sample_floor,
+)
 from agentic_fx.backtest.runner import parse_timeframe
 from agentic_fx.plugin import strategy_adapter
 from agentic_fx.plugin.loader import PluginMeta
