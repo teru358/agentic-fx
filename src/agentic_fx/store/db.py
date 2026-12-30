@@ -1184,6 +1184,7 @@ CREATE TABLE IF NOT EXISTS improve_directives (
   deadline_at TEXT NOT NULL,
   ended_at TEXT,
   max_runs INTEGER CHECK(max_runs BETWEEN 1 AND 1000),  -- NULL は期限まで
+  idle_limit INTEGER CHECK(idle_limit BETWEEN 1 AND 1000),
   backend TEXT,
   model TEXT,
   check_failures INTEGER NOT NULL DEFAULT 0,
@@ -2954,6 +2955,8 @@ def init_db(conn: sqlite3.Connection, *, root: Path | None = None) -> None:
                          ("check_failures", "INTEGER NOT NULL DEFAULT 0"),
                          ("check_failure", "TEXT")):
         _ensure_column(conn, "improve_directives", column, f"{column} {kind}")
+    _ensure_column(conn, "improve_directives", "idle_limit",
+                   "idle_limit INTEGER CHECK(idle_limit BETWEEN 1 AND 1000)")
     _ensure_column(conn, "improve_directive_runs", "idle", "idle INTEGER")
     _rebuild_improve_directives(conn)
     for column, kind in (("insufficient_reason", "TEXT"), ("gap_bars", "INTEGER"),

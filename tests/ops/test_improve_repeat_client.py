@@ -471,4 +471,14 @@ def test_an_unlimited_repeat_job_is_summarised_without_a_count_limit():
         "stop_reason": "idle_runs"}}
     assert client._repeat_job_summary(job) == (
         "improve の繰り返し: 終了、実施 30 回 (回数の上限なし)、経過 10m / 1h00m、"
-        "backtest も提出も無い回が 5 回続いたため終了しました")
+        "backtest も提出も無い回が決めた回数続いたため終了しました")
+
+
+def test_idle_limit_cli_requires_repeat_and_parses_long_option():
+    from agentic_fx.ops.client import _parse_improve, ClientError
+    assert _parse_improve(["--max-runs", "9", "--idle-limit", "3"]) == [None, 9, None, 3]
+    assert _parse_improve(["--max-runs", "9"]) == [None, 9, None]
+    for args in (["--idle-limit", "3"], ["-n", "3", "--idle-limit", "0"],
+                 ["-n", "3", "--idle-limit", "1001"], ["-n", "3", "--idle-limit", "true"]):
+        with pytest.raises(ClientError):
+            _parse_improve(args)

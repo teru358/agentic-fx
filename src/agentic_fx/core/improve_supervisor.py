@@ -940,7 +940,7 @@ class ImproveSupervisor:
 
     # ---- 繰り返し --------------------------------------------------------
 
-    def submit_repeat(self, *, duration_sec: "int | None", max_runs: "int | None",
+    def submit_repeat(self, *, duration_sec: "int | None", max_runs: "int | None", idle_limit: "int | None" = None,
                       comment_holder: "ir.CommentHolder | None",
                       on_progress: "Callable[[dict], None]",
                       cancel_event: threading.Event,
@@ -956,11 +956,12 @@ class ImproveSupervisor:
         `gate` を渡すと、順番が来て mission を作る前に回を予約し、終わったら結果を書く。
         予約できないときと書けないときは、次の mission を始めない。期限は 1 回目も見る。
         指示に backend とモデルが選んであれば、予約の前に確かめ、その回だけに使う。
-        `max_runs` が None なら回数では止めない。`gate` の無いその繰り返しは、空回りの回が
-        続くと止める (指示の回の空回りは指示の側が数える)。"""
+        `max_runs` が None なら回数では止めない。`idle_limit` があれば空振りで止める。
+        指示の回の空振りは指示の側だけが数える。"""
         if duration_sec is None and max_runs is None and gate is None:
             raise ValueError("duration or max runs is required")
         limit = None if max_runs is None else ir.validate_max_runs(max_runs)
+        idle_limit = None if idle_limit is None else ir.validate_idle_limit(idle_limit)
         if deadline_mono is None:
             span = ir.MAX_DURATION_SEC if duration_sec is None else duration_sec
             if (isinstance(span, bool) or not isinstance(span, (int, float))
@@ -992,7 +993,8 @@ class ImproveSupervisor:
                 last_resource_exhausted=False,
                 stop_requested=cancel_event.is_set(),
                 daemon_stopping=self._stop_event.is_set(),
-                consecutive_idle=idle_runs if gate is None else 0)
+                consecutive_idle=idle_runs if gate is None else 0,
+                idle_limit=idle_limit if gate is None else None)
             if reason is None and self._intake_owner is not None:
                 return ir.STOP_SETTINGS_RESTART
             return reason

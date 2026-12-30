@@ -197,7 +197,15 @@ def test_decide_without_a_limit_runs_on_until_the_deadline():
     assert _decide(runs=10_000, max_runs=None, mono_now=200.0) == "deadline"
 
 
-def test_decide_stops_an_unlimited_repeat_after_five_idle_runs():
-    assert _decide(max_runs=None, consecutive_idle=4) is None
-    assert _decide(max_runs=None, consecutive_idle=5) == "idle_runs"
-    assert _decide(max_runs=30, consecutive_idle=5) is None
+def test_decide_idle_limit_is_optional_and_independent_of_max_runs():
+    assert _decide(max_runs=None, consecutive_idle=20) is None
+    assert _decide(max_runs=30, consecutive_idle=2, idle_limit=3) is None
+    assert _decide(max_runs=30, consecutive_idle=3, idle_limit=3) == "idle_runs"
+    assert _decide(runs=3, max_runs=3, consecutive_idle=3, idle_limit=3) == "max_runs"
+    assert _decide(consecutive_idle=3, idle_limit=3, mono_now=999.0) == "idle_runs"
+
+
+@pytest.mark.parametrize("value", [0, 1001, True, "3", None])
+def test_validate_idle_limit_rejects_invalid_values(value):
+    with pytest.raises(ValueError):
+        ir.validate_idle_limit(value)

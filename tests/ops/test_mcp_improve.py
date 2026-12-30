@@ -156,6 +156,7 @@ def test_a_long_history_keeps_the_newest_runs(tmp_path, daemon):
 
 @pytest.mark.parametrize("arguments", [
     START,
+    {**START, "idle_limit": 3},
     {"action": "continue", "seq": 4, "runs": 3},
     {"action": "continue", "seq": 4, "runs": 3, "note": "足の長い戦略を"},
     {"action": "cancel", "seq": 4},
@@ -345,3 +346,11 @@ def test_a_directive_without_a_limit_reads_as_null_not_unknown(tmp_path, daemon)
     daemon(state)
     directive = _call(tmp_path, "afx_improve")["directive"]
     assert (directive["max_runs"], directive["remaining_runs"]) == (None, None)
+
+
+def test_idle_fields_are_returned_and_start_accepts_limit(tmp_path, daemon):
+    state = _state()
+    state["directive"].update(idle_limit=3, consecutive_idle=2)
+    daemon(state)
+    directive = _call(tmp_path, "afx_improve")["directive"]
+    assert (directive["idle_limit"], directive["consecutive_idle"]) == (3, 2)

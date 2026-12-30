@@ -85,7 +85,7 @@ def _repeat(loop, conn, tmp_path, artifact, **kw):
     supervisor._improve_loop = _CommitLoop(loop, conn, tmp_path, mono, artifact, **kw)
     fake_waits(supervisor, mono)
     return supervisor.submit_repeat(
-        duration_sec=86400, max_runs=None, comment_holder=None,
+        duration_sec=86400, max_runs=None, idle_limit=5, comment_holder=None,
         on_progress=lambda patch: None, cancel_event=threading.Event(), monotonic=mono)
 
 

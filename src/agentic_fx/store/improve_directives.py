@@ -191,8 +191,8 @@ def _end_if_due(conn: sqlite3.Connection, directive_id: int, now: datetime) -> s
     elif (directive["max_runs"] is not None
             and len(rows) >= directive["max_runs"] and not open_run):
         reason = END_USED_UP
-    elif (directive["max_runs"] is None
-            and consecutive_idle(conn, directive_id) >= ir.IDLE_RUNS_LIMIT):
+    elif (directive["idle_limit"] is not None
+            and consecutive_idle(conn, directive_id) >= directive["idle_limit"]):
         reason = END_IDLE_RUNS
     elif now >= datetime.fromisoformat(directive["deadline_at"]):
         reason = END_DEADLINE
@@ -211,14 +211,14 @@ def expire(conn: sqlite3.Connection, now: datetime) -> None:
 
 def create(conn: sqlite3.Connection, *, objective: str, deadline_at: datetime,
            max_runs: int | None, now: datetime, backend: str | None = None,
-           model: str | None = None) -> int:
+           model: str | None = None, idle_limit: int | None = None) -> int:
     """有効な指示が既にあれば DB の一意制約で失敗する。"""
     if (backend is None) != (model is None):
         raise ValueError("backend and model must be given together")
     return conn.execute(
         "INSERT INTO improve_directives (state, objective, created_at, deadline_at, max_runs, "
-        "backend, model) VALUES (?,?,?,?,?,?,?)",
-        (ACTIVE, objective, _iso(now), _iso(deadline_at), max_runs, backend, model)).lastrowid
+        "backend, model, idle_limit) VALUES (?,?,?,?,?,?,?,?)",
+        (ACTIVE, objective, _iso(now), _iso(deadline_at), max_runs, backend, model, idle_limit)).lastrowid
 
 
 def cancel(conn: sqlite3.Connection, directive_id: int, now: datetime) -> bool:

@@ -80,7 +80,7 @@ IMPROVE_PATH = "/v1/supervise/improve"
 IMPROVE_RUN_TOOL = "afx_improve_run"
 # action ごとの引数: (必須, 任意)。action と seq はどれにも要る
 _IMPROVE_ARGUMENTS = {
-    "start": (("objective", "deadline_at"), ("max_runs", "runs", "backend", "model")),
+    "start": (("objective", "deadline_at"), ("max_runs", "runs", "backend", "model", "idle_limit")),
     "continue": ((), ("runs", "note")),
     "cancel": ((), ()),
 }
@@ -91,7 +91,7 @@ _IMPROVE_RUN_SCHEMA = {
         "action": {"type": "string", "enum": list(_IMPROVE_ARGUMENTS)},
         "seq": {"type": "integer", "minimum": 0, "maximum": 2 ** 63 - 1},
         "objective": {"type": "string"}, "deadline_at": {"type": "string"},
-        "max_runs": _RUNS, "runs": _RUNS, "note": {"type": "string"},
+        "max_runs": _RUNS, "runs": _RUNS, "idle_limit": _RUNS, "note": {"type": "string"},
         "backend": {"type": "string", "enum": ["codex", "claude", "opencode"]},
         "model": {"type": "string"}}}
 # 指示の状態のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける
@@ -100,7 +100,7 @@ _IMPROVE_KEYS = frozenset({
     "runs", "value", "reason"})
 _DIRECTIVE_KEYS = frozenset({
     "id", "state", "end_reason", "created_at", "deadline_at", "ended_at", "max_runs",
-    "used_runs", "remaining_runs", "consecutive_failures", "backend", "model",
+    "used_runs", "remaining_runs", "consecutive_failures", "idle_limit", "consecutive_idle", "backend", "model",
     "check_failures", "check_failure", "value", "reason"})
 _RUN_KEYS = frozenset({
     "no", "state", "mission_id", "started_at", "finished_at", "failure", "candidates",
@@ -158,7 +158,7 @@ _WRITE_FAILURES = {
                    "afx の更新と再起動を利用者に依頼してください"),
     "invalid_argument": (
         "引数が受け付けられません",
-        "形と範囲を直してください。start は objective・deadline_at (max_runs と runs は任意。"
+        "形と範囲を直してください。start は objective・deadline_at (max_runs・runs・idle_limit は任意。"
         "backend と model は両方を渡すか、両方省く)、continue は runs と note (どちらも任意)、cancel は seq だけです。"
         "目的と補足に鍵・URL・path・長い番号に見える部分があると断られます。普通の文でも "
         "`+/-` や `5%/PF` の `/` は path に見えるので、言い換えてください"),
@@ -1154,6 +1154,7 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 guarded(approvals)),
         ToolDef("afx_improve",
                 "改善の監理の指示 (残りの回数・期限)、各回の結果・失敗の理由・申し送り。"
+                "idle_limit と consecutive_idle で空振りの設定と連続回数を返す。"
                 "成績の数値は無く、段と合否だけ。seq は afx_improve_run に添える",
                 schema(), guarded(improve)),
         ToolDef(IMPROVE_RUN_TOOL,
@@ -1167,8 +1168,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "ただし 1 回の呼び出しで次の回を始めるのは 24 時間まで (走行中の回は最後まで走る)。"
                 "期限がそれより先の指示は残るので、continue で続きを頼む。"
                 "有効な指示は 1 件で、目的・期限・回数は後から変えられない。"
-                "連続 2 回の失敗や枠切れで指示は終わる。max_runs の無い指示は、backtest も"
-                "提出も無い回が 5 回続いても終わる (idle_runs)。"
+                "連続 2 回の失敗や枠切れで指示は終わる。idle_limit は任意で 1〜1000。"
+                "指定すると空振りがその回数続けば終わり、省けば空振りでは止めない。"
                 "seq は直前に見た値を添える。結果が不明なら送り直さず afx_improve で確かめる",
                 _IMPROVE_RUN_SCHEMA, improve_run),
         ToolDef("afx_config",

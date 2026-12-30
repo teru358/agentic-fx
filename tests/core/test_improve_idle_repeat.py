@@ -38,10 +38,16 @@ def _repeat(tmp_path, script, *, default=IDLE, **kw):
     return Repeat(sup, mono=mono, **kw), mono
 
 
-def test_an_unlimited_repeat_stops_after_five_idle_runs(tmp_path):
-    repeat, _ = _repeat(tmp_path, [BUSY])
+def test_an_unlimited_repeat_does_not_stop_for_idle(tmp_path):
+    repeat, _ = _repeat(tmp_path, [], duration_sec=21000)
     outcome = repeat.run()
-    assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 6)
+    assert (outcome.stop_reason, outcome.runs) == ("deadline", 21)
+
+
+def test_idle_limit_stops_after_three(tmp_path):
+    repeat, _ = _repeat(tmp_path, [], idle_limit=3)
+    outcome = repeat.run()
+    assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 3)
 
 
 def test_a_repeat_with_a_count_is_not_stopped_for_idle_runs(tmp_path):
@@ -51,14 +57,14 @@ def test_a_repeat_with_a_count_is_not_stopped_for_idle_runs(tmp_path):
 
 
 def test_a_failed_run_does_not_restart_the_idle_streak(tmp_path):
-    repeat, _ = _repeat(tmp_path, [IDLE, IDLE, IDLE, IDLE, FAIL, IDLE])
+    repeat, _ = _repeat(tmp_path, [IDLE, IDLE, IDLE, IDLE, FAIL, IDLE], idle_limit=5)
     outcome = repeat.run()
     assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 6)
 
 
 @pytest.mark.parametrize("step", [BUSY, UNKNOWN, SUBMITTED])
 def test_a_run_not_known_to_be_idle_restarts_the_streak(tmp_path, step):
-    repeat, _ = _repeat(tmp_path, [IDLE, IDLE, IDLE, IDLE, step])
+    repeat, _ = _repeat(tmp_path, [IDLE, IDLE, IDLE, IDLE, step], idle_limit=5)
     outcome = repeat.run()
     assert (outcome.stop_reason, outcome.runs) == ("idle_runs", 10)
 
@@ -82,8 +88,16 @@ def _gated(tmp_path, *, default=IDLE, max_runs=None):
     return path, sup, call, _directive(path, max_runs=max_runs)
 
 
+def _write_limit(path, directive_id, limit):
+    conn = db_mod.connect(path)
+    conn.execute("UPDATE improve_directives SET idle_limit=? WHERE id=?", (limit, directive_id))
+    conn.commit()
+    conn.close()
+
+
 def test_an_unlimited_directive_counts_idle_runs_across_calls(tmp_path):
     path, sup, call, directive_id = _gated(tmp_path)
+    _write_limit(path, directive_id, 5)
     first = call(directive_id, max_runs=3)
     second = call(directive_id, max_runs=None)
     assert (first.stop_reason, first.runs) == (ir.STOP_MAX_RUNS, 3)

@@ -276,7 +276,7 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             scope="operate", endpoint_code="ask", daemon_required=True, exposed=True,
             daily_help=DailyHelp(6, "afx ctl ask")),
     _record(Group.GUIDANCE, Lane.CTL, "ctl improve",
-            "afx ctl improve [-t|--duration <h/m>] [-c|--comment '<文>'] [-n|--max-runs <N>]",
+            "afx ctl improve [-t|--duration <h/m>] [-c|--comment '<文>'] [-n|--max-runs <N>] [--idle-limit <N>]",
             Label.CHANGE,
             "improve を実行する (-t / -n で繰り返し、-c で今回だけの指示)", "ops/client.py",
             shell_usage="improve", shell=True,

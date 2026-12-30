@@ -782,7 +782,7 @@ def _in_sample_of(payload: dict) -> object:
 _NOTE_SEPARATOR = " / 今回の補足: "
 _DIRECTIVE_KEYS = {
     "start": (frozenset({"action", "seq", "objective", "deadline_at"}),
-              frozenset({"max_runs", "runs", "backend", "model"})),
+              frozenset({"max_runs", "runs", "backend", "model", "idle_limit"})),
     "continue": (frozenset({"action", "seq"}), frozenset({"runs", "note"})),
     "cancel": (frozenset({"action", "seq"}), frozenset()),
 }
@@ -796,6 +796,7 @@ class _DirectiveRequest:
     deadline_at: datetime | None = None
     max_runs: int | None = None
     runs: int | None = None
+    idle_limit: int | None = None
     note: str | None = None
     backend: str | None = None
     model: str | None = None
@@ -826,7 +827,7 @@ def _parse_directive_request(body: object, now: datetime) -> _DirectiveRequest:
     if type(fields["seq"]) is not int or fields["seq"] < 0:
         raise invalid
     try:
-        for key in ("max_runs", "runs"):
+        for key in ("max_runs", "runs", "idle_limit"):
             if key in body:
                 fields[key] = ir.validate_max_runs(body[key])
         for key in ("objective", "note"):
@@ -2532,7 +2533,7 @@ class OpsService:
                 directive_id = improve_directives.create(
                     conn, objective=request.objective, deadline_at=request.deadline_at,
                     max_runs=request.max_runs, now=now, backend=request.backend,
-                    model=request.model)
+                    model=request.model, idle_limit=request.idle_limit)
                 objective, remaining = request.objective, request.max_runs
             else:
                 directive_id, objective = latest["id"], latest["objective"]
@@ -3339,7 +3340,7 @@ class OpsService:
 
     def improve(self, principal: Caller, idempotency_key: str, *,
                 deadline: float | None = None, duration_sec=_UNSET, max_runs=_UNSET,
-                comment=_UNSET, asserted_actor: str | None = None, **unknown) -> dict:
+                idle_limit=_UNSET, comment=_UNSET, asserted_actor: str | None = None, **unknown) -> dict:
         _authorize(principal, "improve")
         actor = _actor(principal, asserted_actor, required=True)
         endpoint = ENDPOINTS["improve"]
@@ -3347,12 +3348,18 @@ class OpsService:
         if unknown:
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         given = {k: v for k, v in (("duration_sec", duration_sec), ("max_runs", max_runs),
-                                   ("comment", comment)) if v is not _UNSET}
+                                   ("idle_limit", idle_limit), ("comment", comment)) if v is not _UNSET}
         if any(v is None for v in given.values()):
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         duration_sec, max_runs, comment = (given.get("duration_sec"), given.get("max_runs"),
                                            given.get("comment"))
+        idle_limit = given.get("idle_limit")
         body: dict = {}
+        if idle_limit is not None:
+            try:
+                body["idle_limit"] = ir.validate_idle_limit(idle_limit)
+            except ValueError:
+                raise OpsError(ErrorCode.INVALID_ARGUMENT) from None
         if duration_sec is not None:
             try:
                 body["duration_sec"] = ir.validate_duration_sec(duration_sec)
@@ -3371,6 +3378,8 @@ class OpsService:
             # 本文 (とその digest) は監査・冪等の表に残さない。有無だけを写す。
             body["has_comment"] = True
         repeat = duration_sec is not None or max_runs is not None
+        if idle_limit is not None and not repeat:
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
         self._ensure_accepting()
         deadline = self._deadline(deadline)
         job_id = new_job_id()
@@ -3402,7 +3411,7 @@ class OpsService:
                 if repeat:
                     job = self._enqueue_repeat(principal, actor, job_id, accepted.audit_id,
                                                duration_sec, max_runs, holder,
-                                               started_mono, started_wall)
+                                               started_mono, started_wall, idle_limit=idle_limit)
                 else:
                     job = self.jobs.enqueue_single(
                         principal, actor, "improve", self._improve_action(holder),
@@ -3434,7 +3443,7 @@ class OpsService:
                         audit_id: int | None, duration_sec: int | None, max_runs: int | None,
                         holder: "ir.CommentHolder | None", started_mono: float,
                         started_wall: datetime, *,
-                        gate: "DirectiveGate | None" = None) -> Job:
+                        gate: "DirectiveGate | None" = None, idle_limit: int | None = None) -> Job:
         # 期限は受理の時点 (呼び出し側が採った時刻) で一度だけ決める。単調時計が判定の正本、
         # 壁時計は表示用。
         span = ir.MAX_DURATION_SEC if duration_sec is None else duration_sec
@@ -3451,7 +3460,7 @@ class OpsService:
         return self.jobs.enqueue_single(
             principal, actor, "improve",
             self._repeat_action(holder, duration_sec, max_runs, deadline_mono, deadline_at,
-                                gate=gate),
+                                gate=gate, idle_limit=idle_limit),
             deadline_seconds=self.limits.improve_start_deadline_seconds,
             busy_code=ErrorCode.IMPROVE_RUNNING, job_id=job_id, audit_id=audit_id,
             initial_result=initial, cancel_event=threading.Event(), repeat=True,
@@ -3480,7 +3489,7 @@ class OpsService:
     def _repeat_action(self, holder: "ir.CommentHolder | None", duration_sec: int | None,
                        max_runs: int | None, deadline_mono: float,
                        deadline_at: str, *,
-                       gate: "DirectiveGate | None" = None) -> Callable[[Job], dict]:
+                       gate: "DirectiveGate | None" = None, idle_limit: int | None = None) -> Callable[[Job], dict]:
         def run(job: Job) -> dict:
             try:
                 # 開始前の daemon 停止の判定は controller が行い、通常の停止として終える。
@@ -3490,7 +3499,8 @@ class OpsService:
                     cancel_event=job.cancel_event,
                     monotonic=self._monotonic, deadline_mono=deadline_mono,
                     deadline_at=deadline_at,
-                    **({"gate": gate} if gate is not None else {}))
+                    **({"gate": gate} if gate is not None else {}),
+                    **({"idle_limit": idle_limit} if idle_limit is not None else {}))
                 return {"stop_reason": outcome.stop_reason, "runs": outcome.runs,
                         "mission_id": outcome.last_mission_id}
             finally:

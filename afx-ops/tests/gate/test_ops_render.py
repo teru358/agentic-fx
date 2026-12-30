@@ -319,3 +319,9 @@ def test_invalid_generation_has_no_order_number_in_late_bar_text(generation):
                                  "state": "uncertain", "generation": generation}, None, None)
     assert text.startswith("注文: ")
     assert "#" not in text
+
+
+def test_idle_stop_notice_uses_the_configured_count():
+    rendered = render_event(_event("job_state_changed", {
+        "job_kind": "improve", "state": "done", "result_code": "idle_runs"}))
+    assert rendered.content == "改善を止めました: backtest も提出も無い回が決めた回数続きました。"

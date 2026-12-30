@@ -806,7 +806,7 @@ def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
         kind, state, reason = (_event_value(payload.get(key)) for key in ("job_kind", "state", "result_code"))
         if kind is None: return _generic_event(payload)
         if state == "done" and reason == "idle_runs":
-            return "改善を止めました: backtest も提出も無い回が 5 回続きました。"
+            return "改善を止めました: backtest も提出も無い回が決めた回数続きました。"
         labels = {"failed": "失敗しました", "cancelled": "取り消されました", "shutdown": "停止で中断しました", "done": "完了しました", "queued": "受け付けられました", "running": "実行中です"}
         suffix = f" (理由 code: {escape_discord(reason)})" if reason else ""
         if kind == "request_decide" and state == "failed":

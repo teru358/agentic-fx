@@ -220,11 +220,12 @@ class Repeat:
     """`submit_repeat` の呼び出しをまとめる。"""
 
     def __init__(self, sup, *, mono=None, duration_sec=None, max_runs=None,
-                 holder=None, cancel=None):
+                 holder=None, cancel=None, idle_limit=None):
         self.sup = sup
         self.mono = mono or Mono()
         self.duration_sec = duration_sec
         self.max_runs = max_runs
+        self.idle_limit = idle_limit
         self.holder = holder
         self.cancel = cancel or threading.Event()
         self.patches = []
@@ -234,7 +235,7 @@ class Repeat:
 
     def run(self):
         return self.sup.submit_repeat(
-            duration_sec=self.duration_sec, max_runs=self.max_runs,
+            duration_sec=self.duration_sec, max_runs=self.max_runs, idle_limit=self.idle_limit,
             comment_holder=self.holder, on_progress=self.on_progress,
             cancel_event=self.cancel, monotonic=self.mono)
 

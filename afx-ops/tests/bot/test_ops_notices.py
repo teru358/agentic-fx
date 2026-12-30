@@ -333,6 +333,6 @@ def test_an_improve_job_that_stopped_for_idle_runs_is_announced(tmp_path, fields
     try:
         asyncio.run(_deliver(adapter))
         assert channel.sent == (
-            ["改善を止めました: backtest も提出も無い回が 5 回続きました。"] if posted else [])
+            ["改善を止めました: backtest も提出も無い回が決めた回数続きました。"] if posted else [])
     finally:
         adapter.close(); os.close(fd)

@@ -1379,7 +1379,7 @@ def parse(tokens: list[str]) -> Op:
 
 _IMPROVE_FLAGS = {"-t": "duration", "--duration": "duration",
                   "-c": "comment", "--comment": "comment",
-                  "-n": "max_runs", "--max-runs": "max_runs"}
+                  "-n": "max_runs", "--max-runs": "max_runs", "--idle-limit": "idle_limit"}
 
 
 def _is_improve_flag(token: str) -> bool:
@@ -1388,7 +1388,7 @@ def _is_improve_flag(token: str) -> bool:
 
 
 def _parse_improve(args: list[str]) -> list:
-    """`improve` の option を読み、[duration_sec, max_runs, comment] を返す。
+    """`improve` の option を読み、期間・回数・コメントと、指定時は空振りの上限を返す。
 
     値は次の token を無条件に取る (`-c -n` の `-n` は値)。長形式は `--x=v` も受ける。
     違反はすべて usage (鍵を読む前・接続前)。位置引数は 1 つでもあれば違反。"""
@@ -1414,10 +1414,17 @@ def _parse_improve(args: list[str]) -> list:
             if re.fullmatch(r"[0-9]+", found["max_runs"]) is None:
                 raise ValueError("invalid max runs")
             max_runs = ir.validate_max_runs(int(found["max_runs"]))
+        idle_limit = None
+        if "idle_limit" in found:
+            if re.fullmatch(r"[0-9]+", found["idle_limit"]) is None:
+                raise ValueError("invalid idle limit")
+            idle_limit = ir.validate_idle_limit(int(found["idle_limit"]))
+            if duration is None and max_runs is None:
+                raise ValueError("idle limit requires repeat")
         comment = ir.normalize_comment(found["comment"]) if "comment" in found else None
     except ValueError:
         raise ClientError(RC_USAGE, _usage()) from None
-    return [duration, max_runs, comment]
+    return [duration, max_runs, comment] + ([idle_limit] if idle_limit is not None else [])
 
 
 def _parse_events(args: list[str]) -> list:
@@ -1661,7 +1668,7 @@ class Runner:
         return RC_OK
 
     def _op_improve(self, duration_sec: int | None = None, max_runs: int | None = None,
-                    comment: str | None = None, *, terminal) -> int:
+                    comment: str | None = None, idle_limit: int | None = None, *, terminal) -> int:
         """受理の応答と job id を確かめた時点で返る。経過は `afx ctl jobs get` で見る。"""
         repeat = duration_sec is not None or max_runs is not None
         body: dict = {}
@@ -1671,6 +1678,8 @@ class Runner:
             body["max_runs"] = max_runs
         if comment is not None:
             body["comment"] = comment
+        if idle_limit is not None:
+            body["idle_limit"] = idle_limit
         reply = self._post("/v1/improve/runs", body or None, idempotent=True)
         job_id = self._accepted_without_waiting(reply)
         if not repeat:
@@ -1679,6 +1688,7 @@ class Runner:
         self.say("improve を繰り返します: "
                  f"期限 {span} 後、"
                  + ("回数の上限なし" if max_runs is None else f"最大 {max_runs} 回")
+                 + (f"、空振り {idle_limit} 回で停止" if idle_limit is not None else "")
                  + ("、一時指示あり" if comment is not None else ""))
         self._improve_footer(job_id)
         return RC_OK
@@ -2119,7 +2129,7 @@ _STOP_REASON_TEXT = {
     "resource_exhausted": "利用枠などの上限で mission を続けられないため終了しました",
     "shutdown": "daemon の停止により終了しました",
     "settings_restart": "設定の反映で再起動するため終了しました",
-    "idle_runs": "backtest も提出も無い回が 5 回続いたため終了しました",
+    "idle_runs": "backtest も提出も無い回が決めた回数続いたため終了しました",
 }
 
 

@@ -45,7 +45,7 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 
 - 開始: `action=start`、`seq`、`objective`、`deadline_at`。任意で `max_runs` (指示の回数。省くと期限まで)、`runs` (今走らせる回数。省くと指示の残り全部)。最初の `runs` は 1〜2 にして、結果を見てから増やすのを基本にする。利用者が「任せる」「まとめて回して」と言えば、多くするか省いてよい。
 - 1 回の呼び出しで次の回を始めるのは 24 時間まで (走行中の回は最後まで走る)。`last_stop_reason` が `deadline` でも `directive.state` が `active` なら、指示の期限はまだ先なので `continue` で続きを頼める。
-- 回数の上限が無い指示は、backtest も提出も無い回が 5 回続くと終わる (`idle_runs`)。
+- 開始時に利用者が頼んだときだけ `idle_limit` (1〜1000) を渡す。省けば空振りでは止めない。`consecutive_idle` が増え続けるときは、目的の置き方を見直すよう利用者に相談する。
 - 続き: `action=continue`、`seq`。任意で `runs` (省くと指示の残り全部)。気づいたことは `note` に短く書く (任意)。`runs` が残りより多ければ、残りだけ走る。
 - `seq` は直前に読んだ値を添える。
 - 呼んだ後は待ち続けない。回は afx が走らせる。走行中と利用者に伝え、次に聞かれたときに `afx_improve` を読む。開始と終わりは Discord にも届く。
@@ -104,7 +104,7 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 - 利用者が止めると言った。
 - 失敗の理由が、回を重ねても直らないもの (認証・環境・設定)。利用者に直してもらう。
 
-指示の `end_reason` は `used_up` (使い切り)・`deadline` (期限)・`consecutive_failures` (連続失敗)・`resource_exhausted` (枠切れ)・`cancelled` (中止)・`idle_runs` (backtest も提出も無い回が 5 回続いた)。終わった指示は再開しない。
+指示の `end_reason` は `used_up` (使い切り)・`deadline` (期限)・`consecutive_failures` (連続失敗)・`resource_exhausted` (枠切れ)・`cancelled` (中止)・`idle_runs` (backtest も提出も無い回が決めた回数続いた)。終わった指示は再開しない。
 
 ## 中止
 

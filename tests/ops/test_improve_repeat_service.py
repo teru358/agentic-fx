@@ -698,3 +698,18 @@ def test_the_closed_intake_is_answered_at_the_request(ops_env, tmp_path, given):
     # 開いた後は同じ key で送り直せる
     assert real.open_intake("settings_apply:1")
     assert wait_job(service, service.improve(OPERATOR, "k1", **given)["job_id"])["state"] == "done"
+
+
+@pytest.mark.parametrize("value", [0, 1001, True, "3", None])
+def test_idle_limit_invalid_values_are_rejected(ops_env, value):
+    from agentic_fx.ops.contracts import OpsError, ErrorCode
+    with pytest.raises(OpsError) as exc:
+        ops_env.service().improve(OPERATOR, "idle-invalid", max_runs=3, idle_limit=value)
+    assert exc.value.code == ErrorCode.INVALID_ARGUMENT
+
+
+def test_idle_limit_requires_a_repeat(ops_env):
+    from agentic_fx.ops.contracts import OpsError, ErrorCode
+    with pytest.raises(OpsError) as exc:
+        ops_env.service().improve(OPERATOR, "idle-single", idle_limit=3)
+    assert exc.value.code == ErrorCode.INVALID_ARGUMENT

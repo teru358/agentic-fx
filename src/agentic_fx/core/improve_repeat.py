@@ -16,8 +16,6 @@ MAX_DURATION_SEC = 86400
 MAX_RUNS = 1000
 COMMENT_MAX_CHARS = 1000
 CONSECUTIVE_FAILURE_LIMIT = 2
-#: 回数の指定が無いとき、空回りの回がこれだけ続いたら止める
-IDLE_RUNS_LIMIT = 5
 BACKOFF_SEC = 300
 WAIT_RECHECK_SEC = 30
 
@@ -71,6 +69,10 @@ def validate_max_runs(n: object) -> int:
     if n < 1 or n > MAX_RUNS:
         raise ValueError("max runs out of range")
     return n
+
+
+def validate_idle_limit(n: object) -> int:
+    return validate_max_runs(n)
 
 
 def normalize_comment(text: str) -> str:
@@ -129,12 +131,12 @@ def decide_next(*, runs: int, max_runs: int | None, mono_now: float,
                 deadline_mono: float, consecutive_failures: int,
                 last_resource_exhausted: bool, stop_requested: bool,
                 daemon_stopping: bool,
-                consecutive_idle: int = 0) -> StopReason | None:
+                consecutive_idle: int = 0, idle_limit: int | None = None) -> StopReason | None:
     """次の mission を始めてよいか。止める理由を返し、始めてよければ `None`。
 
     停止系 (daemon 停止、利用者の停止) は 1 回目も見る。期限・回数・
     失敗による停止は 2 回目以降だけ。期限は等号で止まる。
-    空回りで止めるのは回数の上限が無い (`max_runs` が None) ときだけ。"""
+    空振りで止めるのは `idle_limit` を指定したときだけ。"""
     if daemon_stopping:
         return STOP_SHUTDOWN
     if stop_requested:
@@ -147,7 +149,7 @@ def decide_next(*, runs: int, max_runs: int | None, mono_now: float,
         return STOP_CONSECUTIVE_FAILURES
     if max_runs is not None and runs >= max_runs:
         return STOP_MAX_RUNS
-    if max_runs is None and consecutive_idle >= IDLE_RUNS_LIMIT:
+    if idle_limit is not None and consecutive_idle >= idle_limit:
         return STOP_IDLE_RUNS
     if mono_now >= deadline_mono:
         return STOP_DEADLINE

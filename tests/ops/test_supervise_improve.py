@@ -586,7 +586,7 @@ def test_a_start_without_counts_runs_until_something_else_stops_it(ops_env):
     env = _Env(ops_env, script=[
         {"calls": 0, "notice": codes.NOTICE_OBSERVATION_NOT_SUBMITTED}] * 5)
 
-    reply = _unlimited(env)
+    reply = _unlimited(env, idle_limit=5)
 
     assert (reply["applied"], reply["state"]["requested_runs"]) == (True, None)
     job = env.settle()
@@ -648,7 +648,7 @@ def _wait_events(ops_env, job_id):
 @pytest.mark.parametrize("script, result_code", [([_IDLE_STEP] * 5, "idle_runs"), ([], "ok")])
 def test_the_job_event_says_when_a_directive_stopped_for_idle_runs(ops_env, script, result_code):
     env = _Env(ops_env, script=script)
-    _unlimited(env, **({} if script else {"runs": 1}))
+    _unlimited(env, **({"idle_limit": 5} if script else {"runs": 1}))
     job = env.settle()
     assert _wait_events(ops_env, job.id) == [
         {"job_kind": "improve", "state": "done", "result_code": result_code}]
@@ -658,6 +658,24 @@ def test_the_job_event_says_when_a_directive_stopped_for_idle_runs(ops_env, scri
 
 def test_the_job_event_says_when_a_repeat_stopped_for_idle_runs(ops_env):
     env = _Env(ops_env, script=[_IDLE_STEP] * 5)
-    reply = env.service.improve(OPERATOR, "r1", duration_sec=600)
+    reply = env.service.improve(OPERATOR, "r1", duration_sec=600, idle_limit=5)
     assert _wait_events(ops_env, reply["job_id"]) == [
         {"job_kind": "improve", "state": "done", "result_code": "idle_runs"}]
+
+
+@pytest.mark.parametrize("value", [0, 1001, True, "3", None])
+def test_start_rejects_invalid_idle_limit(env, value):
+    with pytest.raises(OpsError) as exc:
+        env.start(idle_limit=value)
+    assert exc.value.code == ErrorCode.INVALID_ARGUMENT
+
+
+def test_idle_limit_persists_across_continue(env):
+    env.start(max_runs=10, runs=1, idle_limit=3)
+    env.settle()
+    directive = env.read()["directive"]
+    assert directive["idle_limit"] == 3
+    assert isinstance(directive["consecutive_idle"], int)
+    env.post({"action": "continue", "seq": env.read()["seq"], "runs": 1})
+    env.settle()
+    assert env.read()["directive"]["idle_limit"] == 3

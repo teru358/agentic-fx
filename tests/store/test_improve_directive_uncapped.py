@@ -54,9 +54,9 @@ def conn(tmp_path):
     connection.close()
 
 
-def _create(conn, *, max_runs=None, deadline=DEADLINE):
+def _create(conn, *, max_runs=None, deadline=DEADLINE, idle_limit=None):
     with store.transaction(conn):
-        return store.create(conn, objective="o", deadline_at=deadline, max_runs=max_runs, now=NOW)
+        return store.create(conn, objective="o", deadline_at=deadline, max_runs=max_runs, now=NOW, idle_limit=idle_limit)
 
 
 def _run(conn, directive_id, *, state="completed", idle=None, failure=None):
@@ -78,7 +78,7 @@ def test_a_directive_without_a_limit_goes_past_24_runs(conn):
 
 
 def test_five_idle_runs_in_a_row_end_an_unlimited_directive(conn):
-    directive_id = _create(conn)
+    directive_id = _create(conn, idle_limit=5)
     ends = [_run(conn, directive_id, idle=True)[1] for _ in range(5)]
     assert ends == [None] * 4 + ["idle_runs"]
     assert store.get(conn, directive_id)["end_reason"] == "idle_runs"
@@ -86,7 +86,7 @@ def test_five_idle_runs_in_a_row_end_an_unlimited_directive(conn):
 
 @pytest.mark.parametrize("state", ["failed", "interrupted"])
 def test_a_failed_run_neither_counts_nor_resets_the_idle_streak(conn, state):
-    directive_id = _create(conn)
+    directive_id = _create(conn, idle_limit=5)
     for _ in range(4):
         _run(conn, directive_id, idle=True)
     assert _run(conn, directive_id, state=state, failure=state)[1] is None
@@ -95,7 +95,7 @@ def test_a_failed_run_neither_counts_nor_resets_the_idle_streak(conn, state):
 
 @pytest.mark.parametrize("idle", [False, None])
 def test_a_run_that_is_not_known_to_be_idle_restarts_the_streak(conn, idle):
-    directive_id = _create(conn)
+    directive_id = _create(conn, idle_limit=5)
     for _ in range(4):
         _run(conn, directive_id, idle=True)
     assert _run(conn, directive_id, idle=idle)[1] is None
@@ -167,7 +167,7 @@ def test_an_old_table_is_rebuilt_without_losing_anything(tmp_path):
 
     db_mod.init_db(conn, root=tmp_path)
 
-    assert _rows(conn, "improve_directives") == directives
+    assert _rows(conn, "improve_directives") == [{**r, "idle_limit": None} for r in directives]
     assert _rows(conn, "improve_directive_runs") == [{**r, "idle": None} for r in runs]
     assert "REFERENCES improve_directives(id)" in _table_sql(conn, "improve_directive_runs")
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -207,6 +207,29 @@ def test_a_rebuild_that_dies_leaves_the_old_table(tmp_path, monkeypatch):
     assert "BETWEEN 1 AND 24" in _table_sql(conn, "improve_directives")
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     db_mod.init_db(conn, root=tmp_path)
-    assert _rows(conn, "improve_directives") == directives
+    assert _rows(conn, "improve_directives") == [{**r, "idle_limit": None} for r in directives]
     assert "BETWEEN 1 AND 1000" in _table_sql(conn, "improve_directives")
+    conn.close()
+
+
+def test_idle_limit_optional_and_independent(conn):
+    directive_id = _create(conn)
+    assert [_run(conn, directive_id, idle=True)[1] for _ in range(20)] == [None] * 20
+    with store.transaction(conn):
+        store.cancel(conn, directive_id, NOW)
+    directive_id = _create(conn, max_runs=8, idle_limit=3)
+    assert [_run(conn, directive_id, idle=True)[1] for _ in range(3)] == [None, None, "idle_runs"]
+
+
+def test_rebuild_preserves_existing_idle_limit_and_sequence(tmp_path):
+    conn = _old_database(tmp_path)
+    conn.execute("ALTER TABLE improve_directives ADD COLUMN idle_limit INTEGER CHECK(idle_limit BETWEEN 1 AND 1000)")
+    conn.execute("UPDATE improve_directives SET idle_limit=3 WHERE id=7")
+    conn.commit()
+    before = _rows(conn, "improve_directives")
+    db_mod.init_db(conn, root=tmp_path)
+    assert _rows(conn, "improve_directives") == before
+    assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name='improve_directives'").fetchone()[0] == 11
+    db_mod.init_db(conn, root=tmp_path)
+    assert _rows(conn, "improve_directives") == before
     conn.close()
