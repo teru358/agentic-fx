@@ -1,16 +1,16 @@
 ---
 id: rd-b5-improve-material-opening
-title: 改善材料と探索の開放
-status: 設計待ち
-priority: 中
+title: 凍結: 改善材料と探索の開放
+status: 実装待ち
+priority: 低
 kind: 保守
 opened: 2026-12-05
 closed: null
 related: [rd-b4-holdout-removal-full-period-floor, rd-x-improve-tool-responses]
 ---
-# [rd-b5-improve-material-opening] 改善材料と探索の開放
+# [rd-b5-improve-material-opening] 凍結: 改善材料と探索の開放
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 保守
+**状態**: 実装待ち / **優先**: 低 / **種別**: 保守
 
 ## 現象
 
@@ -49,3 +49,4 @@ related: [rd-b4-holdout-removal-full-period-floor, rd-x-improve-tool-responses]
 
 - 2026-12-05: 起票。
 - 2026-12-25: 関連: [rd-b4-holdout-removal-full-period-floor, rd-x-improve-tool-responses] — 前の回の申し送り (300 字、成績の値は伏せる)、利用者の課題の優先、試行の表の短縮を先に入れた (2026-12-25-improve-handoff-design.md)。数値・人の却下理由・反応の開放は holdout の廃止の後
+- 2026-12-30: 状態: 実装待ち、優先: 低 — 凍結。holdout を残すので全面の開放はやめ、直近 90 日の成績を prompt から外すことと、戦略の中の指標の計算を許すことだけ行った。残り (過去の成績の数値の引き継ぎ、境界より前の signal・取引・ニュースなどの読取、2 系列の indicator、指標の分析の道具、参照系列の取得元の追加) と再開の条件は 2026-12-30-improve-material-design.md §3

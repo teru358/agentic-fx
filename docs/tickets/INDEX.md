@@ -17,7 +17,7 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 実装待ち (5)
+## 実装待ち (6)
 
 ### 機能 (1)
 
@@ -25,13 +25,14 @@
 |---|---|---|---|
 | [shrink-size-to-leverage-cap](open/shrink-size-to-leverage-cap.md) | 低 | 2026-12-30 | 凍結: レバレッジの上限を超える発注は、数量を縮めて出す |
 
-### 保守 (4)
+### 保守 (5)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [rd-b11-notice-and-current-state](open/rd-b11-notice-and-current-state.md) | 低 | 2026-12-05 | 凍結: 通知と現在状態の表示の残り |
 | [rd-b12-auto-recovery-of-routine-failures](open/rd-b12-auto-recovery-of-routine-failures.md) | 低 | 2026-12-05 | 凍結: 承認後の配備の失敗を自動でやり直す |
 | [rd-b4-holdout-removal-full-period-floor](open/rd-b4-holdout-removal-full-period-floor.md) | 低 | 2026-12-05 | 凍結: holdout の廃止と評価区間の記録 |
+| [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 低 | 2026-12-05 | 凍結: 改善材料と探索の開放 |
 | [improve-gate-reopen-without-restart](open/improve-gate-reopen-without-restart.md) | 低 | 2026-12-28 | 凍結: 改善の隔離 gate が閉じると afx の再起動まで開かない |
 
 ## 裁定待ち (1)
@@ -42,7 +43,7 @@
 |---|---|---|---|
 | [mt5-import-window-before-data-start](open/mt5-import-window-before-data-start.md) | 低 |  | 凍結: --from がデータ開始より前だと importer が停止する |
 
-## 設計待ち (47)
+## 設計待ち (46)
 
 ### 不具合 (20)
 
@@ -91,11 +92,10 @@
 | [plugin-naming-and-retention-policy](open/plugin-naming-and-retention-policy.md) | 低 | 2026-12-28 | 凍結: plugin の命名・由来の表示・保有上限の方針 |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 
-### 保守 (10)
+### 保守 (9)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [rd-b5-improve-material-opening](open/rd-b5-improve-material-opening.md) | 中 | 2026-12-05 | 改善材料と探索の開放 |
 | [rd-x-test-infra](open/rd-x-test-infra.md) | 中 | 2026-12-05 | テスト基盤 (flake・順序依存・資源漏れ) |
 | [live-storage-source-mapping-scattered](open/live-storage-source-mapping-scattered.md) | 低 | 2026-09-28 | 凍結: 価格源からライブ保存名への写像が 8 箇所に散在する |
 | [improve-admission-hashes-cli-every-mission](open/improve-admission-hashes-cli-every-mission.md) | 低 | 2026-10-11 | 凍結: 改善の受付が毎回 CLI の実行 file を hash する |

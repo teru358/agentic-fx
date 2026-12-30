@@ -1,6 +1,6 @@
 # 改善ループの材料の見直し
 
-状態: 設計案 C1 (利用者の了承前)。チケット `rd-b5-improve-material-opening`。
+状態: 設計 C1 (利用者が了承)。チケット `rd-b5-improve-material-opening`。
 
 ## 1. 前提の見直し
 
