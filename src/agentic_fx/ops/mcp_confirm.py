@@ -78,11 +78,9 @@ _REFRESH_REASONS = frozenset({history_reasons.EVIDENCE_REFRESH_REQUIRED,
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 # 改行として扱われうる文字は空白にする
 _BREAKS = str.maketrans({ch: " " for ch in "\n\r\t\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"})
-# 区切りの「／」に見える文字
-_SLASHES = str.maketrans({ch: "/" for ch in "\uff0f\u2044\u2215\u2571\u29f8"})
-# 幅の無い文字の category と、category では分からない空白状の文字
-_INVISIBLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me"})
-_FILLERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+_SLASHES = redactor.SLASHES
+_INVISIBLE = redactor.INVISIBLE
+_FILLERS = redactor.FILLERS
 # 絵文字か文字かの見た目だけを選ぶ印
 _EMOJI_STYLE = frozenset("\ufe0e\ufe0f")
 # 数字がそのまま同じ数字になる変換と、大きさや位置で意味を持つ数字の変換

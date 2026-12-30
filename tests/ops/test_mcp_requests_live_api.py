@@ -125,6 +125,7 @@ def test_a_news_source_is_listed_without_its_url_and_a_request_is_rejected(live,
     assert _call(root, "afx_config")["news_sources"][0]["enabled"] is True
 
 
-@pytest.mark.parametrize("text", ["1234\n5678\n9012", "接続は bot:hunter2pw@db1:5432"])
+@pytest.mark.parametrize("text", ["1234\n5678\n9012", "接続は bot:hunter2pw@db1:5432",
+                                  "pa\u034fssword=hunter2hunter2"])
 def test_written_form_masks_what_only_one_check_finds(text):
     assert redactor.written_form(text) == redactor.REDACTED

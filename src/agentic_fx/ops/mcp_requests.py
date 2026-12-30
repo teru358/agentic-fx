@@ -465,12 +465,19 @@ def _changed(before: str, after: str) -> tuple[int, int]:
 
 
 def _looks_same(before: str, after: str) -> bool:
-    """変わる所に、違う字なのに同じに見える字があるか。"""
-    start, end = _changed(before, after)
+    """違う字なのに同じに見える所があるか。同じに見える字どうしを、出る順に照らす。"""
     originals: dict[str, set[str]] = {}
-    for ch in before[start:len(before) - end] + after[start:len(after) - end]:
+    for ch in before + after:
         originals.setdefault(_own_char(ch), set()).add(ch)
-    return not originals or "" in originals or any(len(v) > 1 for v in originals.values())
+
+    def placed(text: str, shown: str, chars: set[str]) -> list[str]:
+        # 見えない字は、付いている前の字ごと照らす
+        return [text[max(at - 1, 0):at + 1] if not shown else ch
+                for at, ch in enumerate(text) if ch in chars]
+
+    return before == after or any(
+        placed(before, shown, chars) != placed(after, shown, chars)
+        for shown, chars in originals.items() if not shown or len(chars) > 1)
 
 
 def _policy_excerpt(before: str, after: str) -> tuple[str, str]:
@@ -495,10 +502,11 @@ def _policy_change(material: _Material, detail: dict, before: object, after: obj
     if [c.get("chars") if isinstance(c, dict) else None for c in counts] != [
             len(before), len(after)]:
         material.block(BAD_MATERIAL)
-    if redactor.has_secret(before) or redactor.has_secret(after):
+    if redactor.has_shown_secret(before) or redactor.has_shown_secret(after):
         material.block(REDACTED_TEXT)
-        material.written("前の全文", before)
-        material.written("後の全文", after)
+        for title, text in (("前の全文", before), ("後の全文", after)):
+            hidden = redactor.has_shown_secret(text)
+            material.written(title, redactor.REDACTED if hidden else text)
         return
     if misreads(before) or misreads(after):
         material.block(UNSHOWABLE_TEXT)

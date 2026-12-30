@@ -261,3 +261,14 @@ def test_replaced_policy_is_recorded_with_its_number(env, monkeypatch):
     identifier = _add(env, "元の方針")
     env.decide(_replace(env, identifier))
     assert ("SYSTEM", "policy_replaced", f"id={identifier} text=新しい方針") in lines
+
+
+@pytest.mark.parametrize("text", ["pa\u034fssword=hunter2hunter2", "置き場は ∕home∕alice∕private"])
+def test_a_secret_that_only_shows_on_screen_is_refused(env, text):
+    identifier = _add(env, "元の方針")
+    for body in ({"kind": "policy_replace", "policy_id": identifier, "text": text},
+                 {"kind": "policy_add", "text": text}):
+        assert _code(lambda: env.create({**body, "reason": "変更"})) is ErrorCode.INVALID_ARGUMENT
+    stored = _add(env, text)
+    made = env.create({"kind": "policy_replace", "policy_id": stored, "text": "新", "reason": "変更"})
+    assert made["reason"] == "secret_text"

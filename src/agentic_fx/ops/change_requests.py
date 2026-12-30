@@ -118,7 +118,7 @@ def one_line(text: str) -> str:
 
 def body_has_secret(text: str) -> bool:
     """端末で書かれた方針は検査を通っていないので、出す前と写す前に見る。"""
-    return has_secret(text) or has_secret(one_line(text))
+    return has_secret(text) or redactor.has_shown_secret(one_line(text))
 
 
 def written_text(value: object, limit: int, has_secret: Callable[[str], bool]) -> str:
@@ -126,7 +126,7 @@ def written_text(value: object, limit: int, has_secret: Callable[[str], bool]) -
     if not isinstance(value, str) or len(value) > limit:
         raise OpsError(ErrorCode.INVALID_ARGUMENT)
     text = one_line(value)
-    if not text or has_secret(value) or has_secret(text):
+    if not text or has_secret(value) or has_secret(text) or redactor.has_shown_secret(text):
         raise OpsError(ErrorCode.INVALID_ARGUMENT)
     return text
 

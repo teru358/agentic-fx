@@ -316,6 +316,20 @@ def redact(text: str, spans=None, *, entropy: bool = True, embedded: bool = Fals
     return REDACTED if _has_percent(segments) else out
 
 
+# 区切りの「／」に見える文字
+SLASHES = str.maketrans({ch: "/" for ch in "\uff0f\u2044\u2215\u2571\u29f8"})
+# 幅の無い文字の category と、category では分からない空白状の文字
+INVISIBLE = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me"})
+FILLERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+
+
+def has_shown_secret(text: str) -> bool:
+    """画面で見える形に鍵などがあるか。見えない字を挟んだ形や、似た区切りで書いた形も見る。"""
+    shown = "".join(ch for ch in unicodedata.normalize("NFC", text)
+                    if ch not in FILLERS and unicodedata.category(ch) not in INVISIBLE)
+    return has_secret(text) or has_secret(shown.translate(SLASHES))
+
+
 def has_secret(text: str) -> bool:
     """保存してはいけない形 (鍵の値・URL・path・接続先・長い token や番号) を含むか。"""
     # 印の数では比べない (値の全体が伏せられると減る)。元から印のある文も断る
@@ -326,7 +340,7 @@ def written_form(text: str) -> str:
     """人が書いた文を、字を変えずに 1 行にする。伏せる部分があれば redaction を通した形にする。
     句点を点に直した形を返すと、それを写して書き直した文が元と違う字になる。"""
     line = " ".join(strip_controls(text).split())
-    if not (has_secret(text) or has_secret(line)):
+    if not (has_secret(text) or has_shown_secret(line)):
         return line
     shown = redact_strict(line)
     # 印が付かなかったか、まだ残っていれば、どこが鍵か分からないので全部を伏せる

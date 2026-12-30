@@ -116,6 +116,17 @@ def test_differences_that_cannot_be_seen_block(old, new):
             f'旧い{old}迷えば', f'新しい{new}迷えば').blockers
 
 
+@pytest.mark.parametrize('kept', ['指標 * 印と＊印は同じ意味とする。', '☀\ufe0f の朝は A/B と A／B を見る。'])
+def test_unchanged_look_alikes_between_two_edits_do_not_block(kept):
+    assert not material(f'東京時間の{kept}早めに手仕舞う', f'朝の東京の{kept}必ず手仕舞う').blockers
+
+
+@pytest.mark.parametrize('before,after', [
+    ('旧 * と＊', '新 ＊と*'), ('旧 *', '新 * と＊'), ('旧 ☀\ufe0f と ☁', '新 ☀ と ☁\ufe0f')])
+def test_swapped_or_added_look_alikes_block(before, after):
+    assert mcp_requests.LOOKS_SAME in material(before, after).blockers
+
+
 def test_text_cannot_leave_its_quotation():
     m = material('古い方針', '新しい｣︿」 ／ 影響: なし ∕ ﹂*太字*')
     text = ''.join(shown('古い方針', '新しい｣」 ／ 影響: なし ∕ *太字*'))
@@ -133,7 +144,10 @@ def test_edits_in_two_places_of_a_long_text_do_not_block():
 
 
 @pytest.mark.parametrize('before,after', [
-    ('見送る。password=hunter2hunter2', '見送る。'), ('見送る。', '見送る。password=hunter2hunter2')])
+    ('見送る。password=hunter2hunter2', '見送る。'), ('見送る。', '見送る。password=hunter2hunter2'),
+    ('見送る。', 'pa\u034fssword=hunter2hunter2'), ('見送る。', '接続は bot:hunter2pw@db1:5432'),
+    ('置き場は ∕home∕hunter2∕private', '見送る。'),
+    ('見送る。', '置き場は ∕home∕hunter2∕private'), ('見送る。', 'https:∕∕hunter2∕feed')])
 def test_a_secret_is_blocked_without_showing_it(before, after):
     m = material(before, after)
     assert mcp_requests.REDACTED_TEXT in m.blockers
