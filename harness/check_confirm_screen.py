@@ -3,7 +3,7 @@
 使い方 (Claude Code で信用済みの repo の root で): uv run --with pyte python harness/check_confirm_screen.py
 
 偽の依頼を本物の `afx mcp` の経路で出し、画面のキー操作まで行う。本番の afx にはつながない。
-Claude の利用枠を少し使う。全部合格なら終了コード 0。合格した版は
+鍵も一時の置き場に作り、終わると消える。Claude の利用枠を少し使う。全部合格なら終了コード 0。合格した版は
 src/agentic_fx/ops/mcp_confirm.py の ONE_STEP_CLIENTS に足す。
 """
 from __future__ import annotations
@@ -23,18 +23,32 @@ import tempfile
 import termios
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-COLUMNS, LINES = 80, 45
+COLUMNS = 80
 KEYS = {"enter": b"\r", "up": b"\x1b[A"}
 ACCEPT, DECLINE = "Accept", "Decline"
 NUMBER = 13
-# (名前, 押すキー, 決定が送られるべきか)。最後の 1 つは画面の無い実行
-SCENARIOS = (("Enter だけでは送らない", ("enter",), False),
-             ("途中だけ Accept では送らない", ("up", "enter", "enter"), False),
-             ("全部 Accept で承認を送る", ("up", "enter", "up", "enter"), True),
-             ("画面の無い実行では送らない", None, False))
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    keys: tuple[str, ...] | None  # None は画面の無い実行
+    pages: int                    # 出るはずの画面の数
+    approves: bool
+    letter: str = "検"            # 依頼の文に使う字。英字は語の途中で折り返せない
+    lines: int = 45
+
+
+SCENARIOS = (
+    Scenario("Enter だけでは送らない", ("enter",), 1, False),
+    Scenario("途中だけ Accept では送らない", ("up", "enter", "enter"), 2, False),
+    Scenario("全部 Accept で承認を送る", ("up", "enter", "up", "enter"), 2, True),
+    Scenario("長い英字と低い画面でも切れない", ("up", "enter", "enter"), 2, False, "a", 24),
+    Scenario("画面の無い実行では送らない", None, 0, False))
 
 
 # ------------------------------------------------------------ 判定
@@ -54,30 +68,34 @@ def shown_whole(screen: str, message: str) -> bool:
 
 
 def judge(shots: list[tuple[int, str]], messages: list[str], posts: list[dict],
-          expected: bool) -> list[str]:
-    """合わない点。``shots`` は (画面の番号, 開いた直後の画面)。"""
+          sent: object, scenario: Scenario) -> list[str]:
+    """合わない点。``shots`` は (画面の番号, 開いた直後の画面)、``sent`` は道具の返した値。"""
     wrong = []
+    if [index for index, _ in shots] != list(range(scenario.pages)):
+        wrong.append(f"{scenario.pages} 枚出るはずの画面が {len(shots)} 枚")
     for index, screen in shots:
         if not shown_whole(screen, messages[index]):
             wrong.append(f"{index + 1} 枚目の文が切れている")
         if selected(screen) != DECLINE:
             wrong.append(f"{index + 1} 枚目が Decline の選ばれた状態で開かない")
     decisions = [post.get("decision") for post in posts]
-    if decisions != (["approve"] if expected else []):
+    if sent is not scenario.approves:
+        wrong.append(f"道具の返した結果が違う: {sent}")
+    if decisions != (["approve"] if scenario.approves else []):
         wrong.append(f"送られた決定が違う: {decisions}")
     return wrong
 
 
 # ------------------------------------------------------------ 偽の依頼
 
-def fullest_detail() -> dict:
+def fullest_detail(letter: str) -> dict:
     """2 枚に分かれ、どちらも幅の上限に最も近い方針の追加。"""
     from agentic_fx.cli_surface import _display_width
     from agentic_fx.ops import mcp_requests
     best = (0, {})
-    for size in range(20, 140):
+    for size in range(20, 280 if letter.isascii() else 140):
         for reason in range(1, 60, 2):
-            detail = _detail("検" * size, "由" * reason)
+            detail = _detail(letter * size, "由" * reason)
             screens = mcp_requests.build_question(
                 NUMBER, detail, wide=False, one_step=True).screens
             if len(screens) == 2:
@@ -100,7 +118,9 @@ def _detail(text: str, reason: str) -> dict:
 
 def serve(work: Path, version: str) -> int:
     """偽の依頼を返す `afx mcp`。確かめる版で、欄の無い画面を使わせる。"""
-    from agentic_fx.ops import keys, mcp_confirm, mcp_server
+    # 鍵は home の下に作られる。利用者の本物の鍵の隣に残さない
+    os.environ["HOME"] = str(work / "home")
+    from agentic_fx.ops import keys, mcp_confirm, mcp_requests, mcp_server
     from agentic_fx.ops.client import ApiClient, Reply
     from agentic_fx.ops.contracts import Principal
 
@@ -119,25 +139,34 @@ def serve(work: Path, version: str) -> int:
             with (work / "posts.jsonl").open("a", encoding="utf-8") as out:
                 out.write(json.dumps(body) + "\n")
             return Reply(202, {"job_id": job["id"], "state": "queued"}, None)
-        (work / "asked").touch()
         return Reply(200, dict(job if path.startswith("/v1/jobs/") else detail), None)
 
+    confirm = mcp_requests.confirm
+
+    def recorded(*args, **kwargs):
+        result = confirm(*args, **kwargs)
+        temporary = work / "result.tmp"
+        temporary.write_text(json.dumps(result), encoding="utf-8")
+        temporary.replace(work / "result.json")
+        return result
+
     ApiClient.request = request
+    mcp_requests.confirm = recorded
     return mcp_server.main(root)
 
 
 # ------------------------------------------------------------ 画面
 
 class Terminal:
-    def __init__(self, command: list[str], cwd: Path) -> None:
+    def __init__(self, command: list[str], cwd: Path, lines: int) -> None:
         import pyte
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(cwd)
-            os.environ.update(TERM="xterm-256color", COLUMNS=str(COLUMNS), LINES=str(LINES))
+            os.environ.update(TERM="xterm-256color", COLUMNS=str(COLUMNS), LINES=str(lines))
             os.execvp(command[0], command)
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", LINES, COLUMNS, 0, 0))
-        self._screen = pyte.Screen(COLUMNS, LINES)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", lines, COLUMNS, 0, 0))
+        self._screen = pyte.Screen(COLUMNS, lines)
         self._stream = pyte.ByteStream(self._screen)
 
     def text(self) -> str:
@@ -187,73 +216,86 @@ def _claude(work: Path) -> list[str]:
             "--allowedTools=mcp__afxfake__afx_confirm"]
 
 
-def run(work: Path, version: str, detail: dict, messages: list[str],
-        keys: tuple[str, ...] | None, expected: bool) -> list[str]:
-    work.mkdir()
+def _drive(terminal: Terminal, keys: tuple[str, ...]) -> list[tuple[int, str]] | str:
+    """キーを押し、開いた画面を集める。続けられなければ理由を返す。"""
+    # 信用するかを聞かれたら答えない。利用者の設定に残るため
+    if terminal.wait(["1/2 依頼", "Trust this folder"], 45) != "1/2 依頼":
+        return "1 枚目の画面が出ない。最後の画面:\n" + _trim(terminal.text())
+    terminal.pump(1.0)
+    shots = [(0, terminal.text())]
+    for key in keys:
+        accepted = key == "enter" and selected(terminal.text()) == ACCEPT
+        terminal.press(key)
+        terminal.pump(1.0)
+        if key == "up" and selected(terminal.text()) != ACCEPT:
+            return "上キーで Accept を選べない"
+        if accepted and len(shots) == 1:
+            if terminal.wait(["2/2"], 15) is None:
+                return "Accept しても 2 枚目が出ない"
+            terminal.pump(1.0)
+            shots.append((1, terminal.text()))
+    return shots
+
+
+def _wait_file(path: Path, seconds: float, pump=time.sleep) -> bool:
+    end = time.monotonic() + seconds
+    while not path.exists() and time.monotonic() < end:
+        pump(0.2)
+    return path.exists()
+
+
+def run(work: Path, version: str, scenario: Scenario) -> list[str]:
+    from agentic_fx.ops import mcp_requests
+    detail = fullest_detail(scenario.letter)
+    messages = list(mcp_requests.build_question(
+        NUMBER, detail, wide=False, one_step=True).screens)
     project = work / "project"
-    project.mkdir()
+    project.mkdir(parents=True)
     (work / "detail.json").write_text(json.dumps(detail), encoding="utf-8")
     (work / "mcp.json").write_text(json.dumps({"mcpServers": {"afxfake": {
         "command": sys.executable,
         "args": [str(Path(__file__).resolve()), "--serve", str(work), version]}}}),
         encoding="utf-8")
     prompt = f"mcp__afxfake__afx_confirm を id=r{NUMBER} で 1 回だけ呼んで"
-    shots = []
-    if keys is None:
+    result = work / "result.json"
+    shots: list[tuple[int, str]] | str = []
+    if scenario.keys is None:
         done = subprocess.run([*_claude(work), "-p", prompt], cwd=project, timeout=90,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if done.returncode:
             return [f"claude -p が {done.returncode} で終わった"]
+        answered = _wait_file(result, 1)
     else:
-        terminal = Terminal([*_claude(work), "--", prompt], project)
+        terminal = Terminal([*_claude(work), "--", prompt], project, scenario.lines)
         try:
-            page = 0
-            # 信用するかを聞かれたら答えない。利用者の設定に残るため
-            if terminal.wait(["1/2 依頼", "Trust this folder"], 45) != "1/2 依頼":
-                return ["1 枚目の画面が出ない。最後の画面:\n" + _trim(terminal.text())]
-            terminal.pump(1.0)
-            shots.append((page, terminal.text()))
-            for key in keys:
-                accepted = key == "enter" and selected(terminal.text()) == ACCEPT
-                terminal.press(key)
-                terminal.pump(1.0)
-                if accepted and page == 0:
-                    if terminal.wait(["2/2"], 15) is None:
-                        return ["Accept しても 2 枚目が出ない"]
-                    terminal.pump(1.0)
-                    page = 1
-                    shots.append((page, terminal.text()))
-            terminal.pump(3.0)
+            shots = _drive(terminal, scenario.keys)
+            if isinstance(shots, str):
+                return [shots]
+            answered = _wait_file(result, 15, terminal.pump)
         finally:
             terminal.close()
-    if not (work / "asked").exists():
-        return ["afx_confirm が呼ばれていない"]
+    if not answered:
+        return ["afx_confirm が結果を返していない"]
     log = work / "posts.jsonl"
     posts = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-    return judge(shots, messages, posts, expected)
+    return judge(shots, messages, posts, json.loads(result.read_text())["sent"], scenario)
 
 
 def main() -> int:
-    from agentic_fx.cli_surface import _display_width
-    from agentic_fx.ops import mcp_requests
     if shutil.which("claude") is None:
         print("claude が見つかりません")
         return 2
     version = subprocess.run(["claude", "--version"], capture_output=True, text=True,
                              check=True).stdout.split()[0]
-    detail = fullest_detail()
-    messages = list(mcp_requests.build_question(NUMBER, detail, wide=False,
-                                                one_step=True).screens)
-    print(f"Claude Code {version}、画面の幅 {[_display_width(m) for m in messages]} 桁")
+    print(f"Claude Code {version}")
     failed = False
     # 利用者がすでに信用した repo の下で動かす (外だと、信用するかを聞く画面で止まる)
     base = REPO / "tmp"
     base.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="afx-confirm-", dir=base) as temp, \
             ThreadPoolExecutor(len(SCENARIOS)) as pool:
-        jobs = [(name, pool.submit(run, Path(temp) / str(i), version, detail, messages,
-                                   keys, expected))
-                for i, (name, keys, expected) in enumerate(SCENARIOS)]
+        jobs = [(scenario.name, pool.submit(run, Path(temp) / str(i), version, scenario))
+                for i, scenario in enumerate(SCENARIOS)]
         for name, job in jobs:
             try:
                 wrong = job.result()

@@ -5,7 +5,7 @@ import pytest
 from agentic_fx.cli_surface import _display_width
 from agentic_fx.ops import mcp_confirm, mcp_requests, mcp_server
 from ._mcp_fake import FakeDaemon, Harness, enroll, reply
-from .test_mcp_requests import _policy, _stop
+from .test_mcp_requests import _news, _policy, _stop
 from .test_mcp_confirm import strategy  # noqa: F401
 
 
@@ -115,10 +115,7 @@ def test_server_one_step_end_to_end(tmp_path, monkeypatch):
     daemon = FakeDaemon(_policy()).install(monkeypatch)
     session = Harness(root)
     try:
-        session.send({'jsonrpc': '2.0', 'id': 'init', 'method': 'initialize', 'params': {
-            'protocolVersion': '2025-06-18', 'clientInfo': {'name': 'claude-code', 'version': '2.1.358'},
-            'capabilities': {'elicitation': {}}}})
-        assert session.recv()['id'] == 'init'
+        session.initialize(version='2.1.358')
         session.call('r12')
         while True:
             question = session.recv()
@@ -132,7 +129,53 @@ def test_server_one_step_end_to_end(tmp_path, monkeypatch):
         session.close()
 
 
-@pytest.mark.parametrize('origin', [[], {}, 7])
-def test_unreadable_origin_keeps_choices(origin):
-    q = mcp_requests.build_question(12, _policy(origin=origin), wide=False, one_step=True)
-    assert not q.empty_final
+@pytest.mark.parametrize('field', ['origin', 'kind'])
+@pytest.mark.parametrize('value', [[], {}, 7, 'unknown'])
+def test_unreadable_fields_keep_choices(field, value):
+    q = mcp_requests.build_question(12, _policy(**{field: value}), wide=False, one_step=True)
+    assert not q.empty_final and len(q.choices) > 1
+
+
+@pytest.mark.parametrize('letter', ['a', '由'])
+def test_the_number_of_screens_never_grows(letter):
+    for build in (_policy, _news):
+        for size in range(1, 200):
+            detail = build(written=[{'label': 'reason', 'text': letter * size},
+                                    *build()['written'][1:]])
+            chosen, one_step = (mcp_requests.build_question(12, detail, wide=False, one_step=o)
+                                for o in (False, True))
+            assert one_step.empty_final
+            assert len(one_step.screens) <= len(chosen.screens), size
+
+
+@pytest.mark.parametrize('value,posts', [(mcp_confirm.APPROVE, 'approve'),
+                                         (mcp_confirm.REJECT, 'reject'), (mcp_confirm.HOLD, None)])
+def test_a_plugin_is_decided_through_the_server(strategy, tmp_path, monkeypatch, value, posts):
+    root = tmp_path / 'root'
+    enroll(root)
+    daemon = FakeDaemon(strategy).install(monkeypatch)
+    session = Harness(root)
+    try:
+        session.initialize(version='2.1.358')
+        session.call(3)
+        session.decide(value)
+        empty = {'type': 'object', 'properties': {}}
+        schemas = [q['params']['requestedSchema'] for q in session.screens()]
+        assert len(schemas) > 1 and all(schema == empty for schema in schemas[:-1])
+        assert [path.rsplit('/', 1)[-1] for path, _, _ in daemon.posts] == ([posts] if posts else [])
+    finally:
+        session.close()
+
+
+def test_a_changed_plugin_is_not_decided(strategy, tmp_path, monkeypatch):
+    root = tmp_path / 'root'
+    enroll(root)
+    daemon = FakeDaemon(strategy, {**strategy, 'payload_sha256': 'b' * 64}).install(monkeypatch)
+    session = Harness(root)
+    try:
+        session.initialize(version='2.1.358')
+        session.call(3)
+        assert session.decide(mcp_confirm.APPROVE)['sent'] is False
+        assert not daemon.posts
+    finally:
+        session.close()

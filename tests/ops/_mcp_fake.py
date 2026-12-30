@@ -104,8 +104,9 @@ class Harness:
         self.sent.append(message)
         return message
 
-    def initialize(self, capabilities=None, name="claude-code") -> None:
-        params = {"protocolVersion": "2025-06-18", "clientInfo": {"name": name},
+    def initialize(self, capabilities=None, name="claude-code", version=None) -> None:
+        info = {"name": name} if version is None else {"name": name, "version": version}
+        params = {"protocolVersion": "2025-06-18", "clientInfo": info,
                   "capabilities": {"elicitation": {}} if capabilities is None else capabilities}
         self.send({"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": params})
         assert self.recv()["id"] == "init"

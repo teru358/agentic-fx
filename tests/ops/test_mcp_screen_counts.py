@@ -18,7 +18,7 @@ def count(view):
     assert one_step.empty_material
     assert all(_display_width(screen) <= mcp_confirm.NARROW_COLUMNS for screen in one_step.screens)
     if one_step.empty_final:
-        ending = "Accept で承認" if len(one_step.screens) == 1 else f"Accept で r{view['id']} を承認"
+        ending = "Acceptで承認" if len(one_step.screens) == 1 else f"Accept で r{view['id']} を承認"
         assert one_step.screens[-1].endswith(ending)
         assert one_step.screens[:-1] == chosen.screens[:-1]
     else:

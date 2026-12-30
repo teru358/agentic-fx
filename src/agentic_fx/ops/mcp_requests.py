@@ -567,14 +567,16 @@ def build_question(number: int, detail: dict, *, wide: bool, one_step: bool = Fa
         choices.append(REJECT)
     if "approve" in offered and not material.blockers:
         choices.append(APPROVE_REQUEST)
-    empty_final = (one_step and detail.get("kind") in ONE_STEP_KINDS
+    kind = detail.get("kind")
+    empty_final = (one_step and isinstance(kind, str) and kind in ONE_STEP_KINDS
                    and detail.get("origin") == "supervisor"
                    and APPROVE_REQUEST in choices and REJECT in choices)
     last = (f"Accept で {label(number)} を承認" if empty_final
             else f"依頼 {label(number)} をどうしますか")
     if APPROVE_REQUEST not in choices:
         last += " (承認は選べません)"
-    alone = "Accept で承認" if empty_final else "どうしますか"
+    # 欄のある画面の問いと同じ幅にして、画面を増やさない
+    alone = "Acceptで承認" if empty_final else "どうしますか"
     return Question(numbered(with_decision(screens, last, limit, measure, alone=alone)),
                     tuple(choices), "", empty_final, one_step)
 
