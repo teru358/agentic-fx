@@ -53,10 +53,12 @@ _EFFECTS = {
 }
 _COUNTS = {"open_positions": "この戦略の建玉: {} 件",
            "pending_limit_orders": "この戦略の未約定の指値: {} 件",
-           "orders_of_unknown_source": "出所の分からない注文: {} 件"}
+           "orders_of_unknown_source": "出所の分からない注文: {} 件",
+           "policies_not_delivered": "方針が長く、{} 件が全部は渡らなくなります"}
 _UNREADABLE = {"target": "対象の今の状態", "orders": "注文",
-               "policy_text": "方針の本文 (鍵のように見える部分があります)"}
-_LABELS = {"reason": "理由", "policy_text": "方針の本文"}
+               "policy_text": "方針の本文 (鍵のように見える部分があります)",
+               "policy_before": "前の本文 (鍵のように見える部分があります)"}
+_LABELS = {"reason": "理由", "policy_text": "方針の本文", "policy_before": "前の本文"}
 _POLICY_KINDS = frozenset({"policy_add", "policy_remove"})
 
 WRITTEN_MARK = "> 【書いた文】"
@@ -146,6 +148,12 @@ def _target(data: dict) -> _Lines:
         return _Lines([f"対象: 戦略 {render.escape_discord(name)} "
                        f"(内容 {render.escape_discord(digest[:12])})",
                        "変更: 配備中 → 停止"], True)
+    if kind == "policy_replace":
+        old, new = before.get("chars"), after.get("chars")
+        if type(target.get("policy_id")) is not int or type(old) is not int or type(new) is not int:
+            return bad
+        return _Lines([f"対象: 取引方針 #{target['policy_id']} を書き換え",
+                       f"変更: {old} 字 → {new} 字"], True)
     if kind in _POLICY_KINDS:
         counts = (before.get("policies"), after.get("policies"))
         if not all(type(count) is int for count in counts):
@@ -234,8 +242,11 @@ def _written(data: dict) -> _Lines:
             complete = False
             continue
         labels.add(label)
-        lines += _marked(render.escape_discord(f"{_LABELS[label]}: {text}"))
-    needed = {"reason", "policy_text"} if data.get("kind") in _POLICY_KINDS else {"reason"}
+        title = ({"policy_before": "前の本文", "policy_text": "後の本文"}.get(label, _LABELS.get(label))
+                 if data.get("kind") == "policy_replace" else _LABELS[label])
+        lines += _marked(render.escape_discord(f"{title}: {text}"))
+    needed = ({"reason", "policy_before", "policy_text"} if data.get("kind") == "policy_replace"
+              else {"reason", "policy_text"} if data.get("kind") in _POLICY_KINDS else {"reason"})
     return _Lines(["書いた文 (afx が確かめた内容ではありません):", *lines],
                   complete and needed <= labels)
 

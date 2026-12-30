@@ -443,3 +443,30 @@ def test_not_delivered_matches_projected_tail(tmp_path):
     regenerate_policy_file(conn, path)
     assert policies_not_delivered(rows) == [first]
     assert 'a' * 100 not in Policy(path).tail()
+
+
+@pytest.mark.parametrize("extra,unmanaged,multiline", [
+    (0, b"", False), (1, b"", False),
+    (1, b"hand before\n", False), (1, b"hand after\n", False),
+    (1, b"hand before\r\n", False), (1, b"hand without newline", False),
+    (1, b"hand before\n", True),
+])
+def test_missing_ids_agree_with_actual_projected_tail(tmp_path, extra, unmanaged, multiline):
+    from agentic_fx.policy_projection import policies_not_delivered
+
+    conn = _conn()
+    first_text = "a" * 100
+    second_text = "b" * (3896 + extra)
+    if multiline:
+        second_text = "b" * 100 + "\n" + "b" * (3795 + extra)
+    first = _policy(conn, first_text, "first")
+    second = _policy(conn, second_text, "second")
+    _migrated(conn)
+    path = tmp_path / "policy.md"
+    block = _block(first, _render_directive(first_text)) + _block(second, _render_directive(second_text))
+    path.write_bytes(block + unmanaged if unmanaged in (b"hand after\n", b"hand without newline") else unmanaged + block)
+    regenerate_policy_file(conn, path)
+    tail = Policy(path).tail()
+    rows = [(first, first_text), (second, second_text)]
+    actual = [identifier for identifier, text in rows if _render_directive(text)[2:] not in tail]
+    assert policies_not_delivered(rows) == actual == ([first] if extra else [])

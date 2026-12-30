@@ -49,10 +49,12 @@ def _insert(conn, request_id, kind="policy_add", state="done", key=None):
 _NEWS_DDL = _OLD_DDL.replace("'news_source_set'", "'news_source_set','news_source_add'")
 
 
+_SETTINGS_DDL = _NEWS_DDL.replace("'news_source_add'", "'news_source_add','settings_apply'")
+
 _current = {"ddl": _OLD_DDL}
 
 
-@pytest.fixture(params=[_OLD_DDL, _NEWS_DDL], ids=["before_news", "before_settings"], autouse=True)
+@pytest.fixture(params=[_OLD_DDL, _NEWS_DDL, _SETTINGS_DDL], ids=["before_news", "before_settings", "before_replace"], autouse=True)
 def old_ddl(request, monkeypatch):
     monkeypatch.setitem(_current, "ddl", request.param)
 

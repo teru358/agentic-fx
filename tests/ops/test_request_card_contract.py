@@ -61,17 +61,19 @@ def _create(env, kind):
         return env.stop()["request"]["id"]
     if kind == "policy_add":
         return env.policy()["request"]["id"]
-    if kind == "policy_remove":
+    if kind in ("policy_remove", "policy_replace"):
         added = env.policy()["request"]["id"]
         env.decide(added)
         policy_id = env.conn.execute("SELECT id FROM ops_policies").fetchone()[0]
-        return env.create({"kind": "policy_remove", "policy_id": policy_id,
-                           "reason": "古い"})["request"]["id"]
+        body = {"kind": kind, "policy_id": policy_id, "reason": "古い"}
+        if kind == "policy_replace":
+            body["text"] = "新しい方針"
+        return env.create(body)["request"]["id"]
     env.add_source()
     return env.news()["request"]["id"]
 
 
-KINDS = ("strategy_stop", "policy_add", "policy_remove", "news_source_set")
+KINDS = ("strategy_stop", "policy_add", "policy_remove", "policy_replace", "news_source_set")
 
 
 def _record(env, request_id):

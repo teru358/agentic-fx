@@ -64,6 +64,34 @@ def test_a_policy_is_requested_and_approved_through_the_tools(live, ops_env):
     assert again["requests"][0]["state"] == "done"
 
 
+def test_a_policy_read_from_config_can_be_rewritten_as_it_is(live, ops_env):
+    root = ops_env.root
+    old = "東京時間（仲値）の前後は見送る。ATR が 0.5 倍を下回るときも見送る。迷ったら見送る。"
+    identifier = insert_policy(ops_env.conn, old, request_id="seed", now=ops_env.wall())
+    policy, = _call(root, "afx_config")["untrusted_text"]["policies"]
+    assert policy["text"] == old
+    text = policy["text"].replace("0.5", "0.6")
+    made = _call(root, "afx_request", {
+        "action": "create", "kind": "policy_replace", "policy_id": identifier, "text": text,
+        "reason": "利用者の依頼"})
+    assert made["applied"] is True, made
+    shown, result = _confirm(root, made["request"]["id"], mcp_requests.APPROVE_REQUEST)
+    assert "前の変わる所" in shown and "後の全文" in shown, shown
+    assert result["sent"] is True, result
+    assert [tuple(row) for row in ops_env.conn.execute(
+        "SELECT id, directive FROM ops_policies")] == [(identifier, text)]
+
+
+@pytest.mark.parametrize("secret", [
+    "ｐａｓｓｗｏｒｄ＝hunter2hunter2", "pass\u200bword=hunter2hunter2",
+    "見送る。password%3Dhunter2hunter2", "接続先は https://hunter2.example.com/x"])
+def test_config_never_returns_a_secret_in_a_policy_as_written(live, ops_env, secret):
+    insert_policy(ops_env.conn, secret, request_id="seed", now=ops_env.wall())
+    assert "hunter2" not in json.dumps(
+        live.service.supervise_config(Principal.SUPERVISOR), ensure_ascii=False)
+    assert "hunter2" not in json.dumps(_call(ops_env.root, "afx_config"), ensure_ascii=False)
+
+
 def test_config_redacts_what_is_stored(live, ops_env):
     # API は秘密の形の文を受けないので、記録に直接入れる
     secret = "password=" + "".join(["hunter2", "hunter2"])

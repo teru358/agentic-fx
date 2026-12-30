@@ -95,11 +95,12 @@ def _short_hash(value: object) -> object:
 # ------------------------------------------------------------ config
 
 def config(conn: sqlite3.Connection, check, *,
-           text: Callable[[object], tuple[str | None, bool]]) -> dict:
+           text: Callable[[object], tuple[str | None, bool]],
+           policy_text: Callable[[object], tuple[str | None, bool]]) -> dict:
     """依頼の対象を選ぶための、方針・ニュース源・改善の課題。ニュース源の URL は読まない。
 
-    ``text`` は書かれた文を伏せて長さを限る (戻りは文と、切ったか)。"""
-    def written(rows) -> list[dict]:
+    ``text`` と ``policy_text`` は書かれた文を伏せて長さを限る (戻りは文と、切ったか)。"""
+    def written(rows, text=text) -> list[dict]:
         out = []
         for row in rows:
             check()
@@ -122,7 +123,7 @@ def config(conn: sqlite3.Connection, check, *,
         "SELECT id, name, enabled FROM news_sources ORDER BY id LIMIT ?",
         (MAX_CONFIG_ROWS,)).fetchall()
     return {
-        "policies": written(policies), "policies_total": count("ops_policies"),
+        "policies": written(policies, policy_text), "policies_total": count("ops_policies"),
         "news_sources": [{"id": row["id"], "name": redactor.redact_identifier(row["name"]),
                           "enabled": bool(row["enabled"])} for row in sources],
         "news_sources_total": count("news_sources"),

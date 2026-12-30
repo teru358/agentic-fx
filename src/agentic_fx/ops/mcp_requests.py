@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 from datetime import datetime
+from difflib import SequenceMatcher
 from urllib.parse import quote
 
 from agentic_fx.cli_surface import _display_width
@@ -32,11 +33,12 @@ MAX_REQUEST_SCREENS = 30
 WRITTEN_COLUMNS = 66
 
 KIND_WORDS = {"strategy_stop": "戦略の停止", "policy_add": "取引方針の追加",
-              "policy_remove": "取引方針の削除", "news_source_set": "ニュース源の有効・無効",
+              "policy_remove": "取引方針の削除", "policy_replace": "取引方針の書き換え",
+              "news_source_set": "ニュース源の有効・無効",
               "news_source_add": "ニュース源の追加", "settings_apply": "設定の反映"}
 # 最後の画面を Accept だけで承認にしてよい種類と、却下が「決めない」と違う効果を持つので
 # 選択肢を残す種類 (停止を却下すると、週次の評価がしばらく提案しない)
-ONE_STEP_KINDS = frozenset({"policy_add", "policy_remove", "news_source_set",
+ONE_STEP_KINDS = frozenset({"policy_add", "policy_remove", "policy_replace", "news_source_set",
                             "news_source_add", "settings_apply"})
 CHOICE_KINDS = frozenset({"strategy_stop"})
 STATE_WORDS = {"waiting": "待ち", "running": "実行中", "done": "完了", "failed": "失敗",
@@ -58,10 +60,12 @@ _ADD_EFFECT_WORDS = {
     "starts_news_collection": "次の収集から使う。取引判断と改善の材料になる"}
 _COUNT_EFFECTS = {"open_positions": "建玉 {} 件",
                   "pending_limit_orders": "未約定の指値 {} 件"}
-_COUNT_WARNINGS = {"orders_of_unknown_source":
+_COUNT_WARNINGS = {"policies_not_delivered": "方針が長く、{} 件が全部は渡らなくなります",
+                   "orders_of_unknown_source":
                    "出所の分からない注文が {} 件あり、この戦略のものか分かりません"}
 _UNREADABLE_WORDS = {"target": "対象の今の状態", "orders": "注文の件数",
                      "policy_text": "方針の本文 (鍵のように見える部分があります)",
+                     "policy_before": "前の方針の本文 (鍵のように見える部分があります)",
                    "changes": "変わる項目の値 (鍵を含みうるので出せません)",
                    "improve_state": "改善の今の状態", "next_improve": "次の改善の時刻",
                    "url": "URL", "omitted_for_channel": "URL (この画面には出ません)"}
@@ -303,12 +307,19 @@ def _target_lines(kind: str, detail: dict) -> list[str] | None:
                 f"変更前: {word[not enabled]} → 変更後: {word[enabled]}"]
     if kind == "news_source_add":
         return _new_source_lines(detail, target, before, after)
+    if kind == "policy_replace":
+        number, old, new = target.get("policy_id"), before.get("chars"), after.get("chars")
+        if not all(type(v) is int and v > 0 for v in (number, old, new)):
+            return None
+        return [f"対象: 取引方針 {number} を書き換え ({old} 字 → {new} 字)"]
+    if kind not in ("policy_add", "policy_remove"):
+        return None
     old, new = before.get("policies"), after.get("policies")
     if type(old) is not int or type(new) is not int:
         return None
     if kind == "policy_add":
         head = "対象: 取引方針に 1 件を追加"
-    elif type(target.get("policy_id")) is int:
+    elif kind == "policy_remove" and type(target.get("policy_id")) is int:
         head = f"対象: 取引方針 {target['policy_id']} を削除"
     else:
         return None
@@ -426,6 +437,73 @@ def _settings_required(material: _Material, detail: dict) -> None:
         material.block(BAD_MATERIAL)
 
 
+def _policy_excerpt(before: str, after: str) -> tuple[str, str]:
+    """共通部分の周りを残し、位置が曖昧なら全文にする。"""
+    start = 0
+    while start < min(len(before), len(after)) and before[start] == after[start]:
+        start += 1
+    end = 0
+    while (end < min(len(before) - start, len(after) - start)
+           and before[-end - 1] == after[-end - 1]):
+        end += 1
+    left = max(0, start - 10)
+    right = min(len(before), len(before) - end + 10)
+    while left and unicodedata.combining(before[left]):
+        left -= 1
+    while right < len(before) and unicodedata.combining(before[right]):
+        right += 1
+    after_right = min(len(after), len(after) - end + right - (len(before) - end))
+    sample = after[left:after_right]
+    first = after.find(sample)
+    if (left == 0 and right == len(before)) or after.find(sample, first + 1) >= 0:
+        return "前の全文", before
+    return "前の変わる所", before[left:right]
+
+
+def _similar_difference(before: str, after: str) -> bool:
+    """表示が重なる異なる字を検査する。"""
+    start = 0
+    while start < min(len(before), len(after)) and before[start] == after[start]:
+        start += 1
+    while start and ((start < len(before) and unicodedata.combining(before[start]))
+                     or (start < len(after) and unicodedata.combining(after[start]))):
+        start -= 1
+    end = 0
+    while (end < min(len(before) - start, len(after) - start)
+           and before[-end - 1] == after[-end - 1]):
+        end += 1
+    while end and (unicodedata.combining(before[len(before) - end])
+                   or unicodedata.combining(after[len(after) - end])):
+        end -= 1
+    before = before[start:len(before) - end if end else None]
+    after = after[start:len(after) - end if end else None]
+
+    def parts(text: str) -> list[str]:
+        result: list[str] = []
+        for ch in text:
+            if result and unicodedata.combining(ch):
+                result[-1] += ch
+            else:
+                result.append(ch)
+        return result
+    old, new = parts(before), parts(after)
+    cache = {ch: (" " if ch.isspace() else _plain(ch)) for ch in set(old + new)}
+    old_shown, new_shown = [cache[ch] for ch in old], [cache[ch] for ch in new]
+    variants: dict[str, set[str]] = {}
+    for original, shown in cache.items():
+        variants.setdefault(shown, set()).add(original)
+    possible = {shown for shown in set(old_shown) & set(new_shown)
+                if len(variants[shown]) > 1}
+    if not possible:
+        return False
+    matcher = SequenceMatcher(None, old_shown, new_shown)
+    for a, b, size in matcher.get_matching_blocks():
+        if any(old[a + i] != new[b + i] for i in range(size)):
+            return True
+    # 頻出する字を比較から省いたときは、見落とすより承認を止める。
+    return any(shown in matcher.bpopular for shown in possible)
+
+
 def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     material = _Material()
     kind = detail.get("kind")
@@ -491,6 +569,8 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     rows = written if isinstance(written, list) else []
     found = {}
     labels = {*_WRITTEN_LABELS}
+    if kind == "policy_replace":
+        labels.add("policy_before")
     if kind == "news_source_add":
         labels |= {"url", *_HEADLINE_LABELS}
     for row in rows:
@@ -500,6 +580,8 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
         else:
             material.block(BAD_MATERIAL)
     needed = {"reason"} | ({"policy_text"} if kind in ("policy_add", "policy_remove") else set())
+    if kind == "policy_replace":
+        needed |= {"policy_before", "policy_text"}
     if kind == "news_source_add":
         needed |= {"url"}
     if not needed <= set(found):
@@ -513,9 +595,33 @@ def _materials(number: int, detail: dict) -> tuple[_Material, str]:
     for key in _HEADLINE_LABELS:
         if key in found:
             material.headline(found[key])
-    for key in _WRITTEN_LABELS:
-        if key in found:
-            material.written(_WRITTEN_LABELS[key], found[key])
+    if kind == "policy_replace":
+        before, after = found.get("policy_before"), found.get("policy_text")
+        if isinstance(before, str) and isinstance(after, str):
+            if not before or not after or _oversize(before) or _oversize(after):
+                material.block(BAD_MATERIAL)
+            old_count, new_count = detail.get("before"), detail.get("after")
+            if (not isinstance(old_count, dict) or old_count.get("chars") != len(before)
+                    or not isinstance(new_count, dict) or new_count.get("chars") != len(after)):
+                material.block(BAD_MATERIAL)
+            if any(redactor.REDACTED.translate(_PLAIN) in _plain(value)
+                   and redactor.REDACTED not in value for value in (before, after)):
+                material.block(REDACTED_TEXT)
+            if misreads(before) or misreads(after):
+                material.block(UNSHOWABLE_TEXT)
+            if _similar_difference(before, after):
+                material.block("画面では同じに見える字の違いがあります")
+            heading, excerpt = _policy_excerpt(before, after)
+            material.written(heading, excerpt)
+            material.written("後の全文", after)
+        else:
+            material.block(BAD_MATERIAL)
+        if "reason" in found:
+            material.written("理由", found["reason"])
+    else:
+        for key in _WRITTEN_LABELS:
+            if key in found:
+                material.written(_WRITTEN_LABELS[key], found[key])
     body = found.get("policy_text")
     if kind == "policy_add" and isinstance(body, str) and misreads(body):
         material.block(UNSHOWABLE_TEXT)       # 画面と保存される方針が食い違う

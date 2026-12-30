@@ -322,6 +322,13 @@ def has_secret(text: str) -> bool:
     return safe_text(text) != text or REDACTED in redact_strict(text)
 
 
+def written_form(text: str) -> str:
+    """人が書いた文を、字を変えずに 1 行にする。伏せる部分があれば redaction を通した形にする。
+    句点を点に直した形を返すと、それを写して書き直した文が元と違う字になる。"""
+    line = " ".join(strip_controls(text).split())
+    return redact_strict(text) if has_secret(text) or has_secret(line) else line
+
+
 _ODD_LINE_CHARS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _FSTRING_START = getattr(tokenize, "FSTRING_START", None)
 _FSTRING_END = getattr(tokenize, "FSTRING_END", None)

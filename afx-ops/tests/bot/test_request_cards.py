@@ -838,3 +838,57 @@ def test_settings_apply_card_stays_within_the_limit():
 def test_settings_apply_terminal(outcome):
     text = cards.request_terminal(-7, settings_material(state="failed", outcome=outcome))
     assert "結果: " in text and "runner.trade.model" in text and "読め" not in text
+
+
+def replace_material(**changes):
+    data = material(kind="policy_replace", target={"policy_id": 3},
+                    before={"chars": 120}, after={"chars": 118},
+                    written=[{"label": "reason", "text": "理由"},
+                             {"label": "policy_before", "text": "前の0.5 *文*"},
+                             {"label": "policy_text", "text": "後の0。5 *文*"}])
+    data.update(changes)
+    return data
+
+
+def test_policy_replace_card_shows_both_original_texts_and_counts():
+    card = cards.request_card(-7, replace_material(warnings=["policies_not_delivered=2"]))
+    assert card.approve and card.reject
+    for part in ("取引方針の書き換え", "対象: 取引方針 #3 を書き換え", "変更: 120 字 → 118 字",
+                 r"前の本文\: 前の0.5 \*文\*", r"後の本文\: 後の0。5 \*文\*",
+                 "方針が長く、2 件が全部は渡らなくなります"):
+        assert part in card.text
+    assert "方針が長く、2 件が全部は渡らなくなります" in cards.request_card(
+        -7, material(warnings=["policies_not_delivered=2"])).text
+
+
+@pytest.mark.parametrize("label", ["reason", "policy_before", "policy_text"])
+def test_policy_replace_requires_each_written_item(label):
+    data = replace_material()
+    data["written"] = [item for item in data["written"] if item["label"] != label]
+    assert cards.blocks(-7, data) == (True, False)
+
+
+@pytest.mark.parametrize("label", ["policy_before", "policy_text"])
+def test_policy_replace_unreadable_text_blocks_approval(label):
+    card = cards.request_card(-7, replace_material(unreadable=[label]))
+    assert not card.approve and card.reject
+    assert "その他" not in card.text and "読めない項目" in card.text
+
+
+def test_policy_replace_long_text_blocks_approval():
+    data = replace_material()
+    data["written"][1]["text"] = "前" * 1800
+    data["written"][2]["text"] = "後" * 1800
+    card = cards.request_card(-7, data)
+    assert not card.approve and card.reject and cards.LONG_NOTE in card.text
+    assert len(card.text) <= render.BODY_CHARS
+
+
+def test_all_request_kind_names_and_replace_notification():
+    assert render.REQUEST_KIND_WORDS == {
+        "strategy_stop": "戦略の停止", "policy_add": "取引方針の追加",
+        "policy_remove": "取引方針の削除", "policy_replace": "取引方針の書き換え",
+        "news_source_set": "ニュース源の切替", "news_source_add": "ニュース源の追加",
+        "settings_apply": "設定の反映"}
+    assert render._request_event_text({"state": "waiting", "kind": "policy_replace",
+                                       "ref": "request:7"}) == "依頼 r7 (取引方針の書き換え) が承認待ちです。"

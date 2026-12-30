@@ -289,10 +289,19 @@ def _is_token_boundary(ch: str) -> bool:
 
 def _backlog_text(value: object) -> tuple[str | None, bool]:
     """Redact and bound user guidance before it crosses the API boundary."""
+    return _bounded_text(value, redactor.redact_value)
+
+
+def _policy_text(value: object) -> tuple[str | None, bool]:
+    """方針の本文。書き直しに使えるよう、伏せる部分が無ければ元の字のまま返す。"""
+    return _bounded_text(value, redactor.written_form)
+
+
+def _bounded_text(value: object, redact: Callable) -> tuple[str | None, bool]:
     if value is None:
         return None, False
     value, precut = _precut(value)
-    text = redactor.redact_value(value)
+    text = redact(value)
     text = " ".join(text.split())
     encoded = text.encode("utf-8")
     if len(encoded) <= _BACKLOG_TEXT_LIMIT and not precut:
@@ -1417,7 +1426,8 @@ class OpsService:
     def supervise_config(self, principal: Caller, *, deadline: float | None = None) -> dict:
         _authorize(principal, "supervise_config")
         deadline = self._deadline(deadline)
-        build = functools.partial(supervise_view.config, text=_backlog_text)
+        build = functools.partial(supervise_view.config, text=_backlog_text,
+                                  policy_text=_policy_text)
         if self._settings_view is not None:
             # 枠の外で待つ。枠を持って待つと、その間の health などが受けられない
             self._settings_view.refresh(deadline - self._monotonic() - 1.0)

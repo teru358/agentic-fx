@@ -177,6 +177,7 @@ _REQUEST_KINDS = {
     "strategy_stop": ("name",),
     "policy_add": ("text",),
     "policy_remove": ("policy_id",),
+    "policy_replace": ("policy_id", "text"),
     "news_source_set": ("source_id", "enabled"),
     "news_source_add": ("name", "url"),
     "settings_apply": (),
@@ -208,6 +209,9 @@ _REQUEST_SCHEMA = {
 _REQUEST_KEYS = ("kind", "state", "origin", "created_at", "expires_at", "decided_at",
                  "decided_via", "finished_at", "outcome", "target", "stage")
 _REQUEST_NOT_APPLIED = {
+    "duplicate_text": ("同じ本文の方針がすでにあります", "今の方針を利用者に伝えてください"),
+    "not_delivered": ("書き換えた方針が全部は渡りません",
+                      "本文を短くするか、先に別の方針を消してください"),
     "already_waiting": ("同じ対象の依頼がすでに待っています。新しくは作っていません",
                         "request の id を利用者に伝えてください"),
     "too_many_waiting": ("待ちの依頼が上限に達しています",
@@ -1088,7 +1092,12 @@ def build_registry(reader: Reader) -> ToolRegistry:
         totals: dict = {}
         for key, value in data.items():
             if key in ("policies", "backlog") and isinstance(value, list):
-                written[key] = clean(value, key, trusted=False)
+                rows = clean(value, key, trusted=False)
+                if key == "policies":
+                    for row, raw in zip(rows, value):
+                        if isinstance(raw, dict) and isinstance(raw.get("text"), str):
+                            row["text"] = redactor.written_form(raw["text"])
+                written[key] = rows
                 totals[f"untrusted_text.{key}"] = data.get(f"{key}_total")
             elif key == "settings":
                 out[key] = settings_view(value)
@@ -1173,7 +1182,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "news_source_add (name, url, fetcher。fetcher は feed か web で既定は feed。"
                 "afx が 1 回取得して確かめてから作る。鍵を含む URL は受けない)、"
                 "登録済みの源の切替は news_source_set (source_id, enabled)、ほかに "
-                "strategy_stop (name)・policy_add (text)・policy_remove (policy_id)。"
+                "strategy_stop (name)・policy_add (text)・policy_remove (policy_id)・"
+                "policy_replace (policy_id, text は直した後の全文)。"
                 "設定の反映は settings_apply (changes は項目と値の object。省略か null で、"
                 "直接編集した file をそのまま反映する)。changes で変えられる項目は "
                 + "・".join(sorted(MCP_FIELDS))
