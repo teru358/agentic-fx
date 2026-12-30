@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 10 件。完了分は closed/。凍結: 44 件 (末尾)。
+未完了: 11 件。完了分は closed/。凍結: 44 件 (末尾)。
 
 ## 実装中 (2)
 
@@ -16,6 +16,14 @@
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
+
+## 裁定待ち (1)
+
+### 不具合 (1)
+
+| id | 優先 | 起票 | 概要 |
+|---|---|---|---|
+| [improve-tried-hypothesis-reads-untried](open/improve-tried-hypothesis-reads-untried.md) | 中 | 2026-12-30 | 評価まで済んだ仮説が、未提出として選び直される |
 
 ## 設計待ち (8)
 
