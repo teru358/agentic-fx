@@ -1,6 +1,6 @@
 # 確認画面を 1 画面 1 操作にする設計
 
-日付: 2026-12-30 / 状態: C2 (codex sol のレビュー 1/6/1 を反映、利用者が 2026-12-30 に了承) / チケット: `confirm-one-step-per-screen`
+日付: 2026-12-30 / 状態: 実装済み C2 (codex sol のレビュー 1/6/1 を反映、利用者が 2026-12-30 に了承) / チケット: `confirm-one-step-per-screen`
 関連: `2026-12-24-mcp-approval-confirm-design.md` 3.1・3.2 節、`2026-12-28-confirm-fewer-steps-design.md`、`2026-12-25-supervision-and-requests-design.md` (依頼)
 
 ## 1. 何が変わるか
