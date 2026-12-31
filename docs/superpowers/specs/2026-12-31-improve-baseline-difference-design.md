@@ -1,6 +1,6 @@
 # 改善の backtest に「条件なしとの差」を返す設計
 
-日付: 2026-12-31 / 状態: 設計案 C1 (sol 0/6/2 → 閉鎖確認 0/0/1、全部反映。利用者の了承待ち) / チケット: `improve-backtest-baseline-difference`
+日付: 2026-12-31 / 状態: 設計案 C1 (sol 0/6/2 → 閉鎖確認 0/0/1、全部反映。利用者が 2026-12-31 に了承) / チケット: `improve-backtest-baseline-difference`
 関連: `2026-12-29-strategy-gate-excess-design.md` (上乗せ)、`2026-12-30-direction-metrics-design.md` (向き別の成績)、`2026-12-31-improve-supervisor-visibility-design.md`
 
 ## 1. 何が変わるか

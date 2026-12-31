@@ -3,13 +3,14 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 12 件。完了分は closed/。凍結: 44 件 (末尾)。
 
-## 実装中 (2)
+## 実装中 (3)
 
-### 機能 (1)
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
+| [improve-backtest-baseline-difference](open/improve-backtest-baseline-difference.md) | 高 | 2026-12-31 | 改善の backtest に、条件なしで建てた場合との差を返す |
 
 ### 保守 (1)
 
@@ -17,7 +18,7 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 設計待ち (10)
+## 設計待ち (9)
 
 ### 不具合 (5)
 
@@ -29,11 +30,10 @@
 | [daily-strategy-backtest-raises](open/daily-strategy-backtest-raises.md) | 低 | 2026-12-29 | 1d の戦略は backtest が例外になり評価できない |
 | [reference-late-bar-retry](open/reference-late-bar-retry.md) | 低 | 2026-12-30 | 監視だけの銘柄の足が遅れて届くと、戦略がその回の判断を見送る |
 
-### 機能 (4)
+### 機能 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
-| [improve-backtest-baseline-difference](open/improve-backtest-baseline-difference.md) | 高 | 2026-12-31 | 改善の backtest に、条件なしで建てた場合との差を返す |
 | [improve-directive-constraints](open/improve-directive-constraints.md) | 中 | 2026-12-31 | 改善の指示の条件を、機械が確かめる設定として渡す |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 低 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |

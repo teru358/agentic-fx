@@ -1,7 +1,7 @@
 ---
 id: improve-backtest-baseline-difference
 title: 改善の backtest に、条件なしで建てた場合との差を返す
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 機能
 opened: 2026-12-31
@@ -10,7 +10,7 @@ related: [improve-direction-metrics, strategy-overlap-and-buy-hold-comparison]
 ---
 # [improve-backtest-baseline-difference] 改善の backtest に、条件なしで建てた場合との差を返す
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 機能
+**状態**: 実装中 / **優先**: 高 / **種別**: 機能
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [improve-direction-metrics, strategy-overlap-and-buy-hold-comparison]
 ## 経緯
 
 - 2026-12-31: 起票。
+- 2026-12-31: 状態: 実装中 — 設計 C1 を了承。実装に着手
