@@ -64,6 +64,7 @@ from agentic_fx.core.history_promote import (
     HistoryPromoteTick, eligible as history_promote_eligible, reconcile_interval)
 from agentic_fx.core.history_reference import (
     HistoryReferenceTick, eligible_reference as history_reference_eligible, reference_symbols)
+from agentic_fx.core.market_map_build import build_market_map
 from agentic_fx.core.market_map_fetch import (
     MarketMapFetchTick, eligible as market_map_eligible)
 from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
@@ -2295,7 +2296,13 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 state_fn=outage.state_from,
                 grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
                 write_scope=writer_admission.deferred_write,
-                stop_event=stop_event, clock=clock.now, fetch_lock_dir=root / "data")
+                stop_event=stop_event, clock=clock.now, fetch_lock_dir=root / "data",
+                after_fetch=functools.partial(
+                    build_market_map, currencies=dict(settings.market_map.symbols),
+                    pairs=list(settings.pairs),
+                    base_interval=settings.backtest.base_interval, pip_size_fn=pip_size_fn,
+                    write_scope=writer_admission.deferred_write, stop_event=stop_event,
+                    clock=clock.now))
             scheduler.register_market_map(market_map_tick.poll)
         # 取りこぼした改善通知と kill switch 遷移の event を、listener を開く前・
         # supervisor の開始前に出す。失敗は固定語で保留し、起動は続ける。

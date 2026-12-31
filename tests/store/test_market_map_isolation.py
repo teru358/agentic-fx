@@ -16,6 +16,7 @@ from agentic_fx import symbols
 from agentic_fx.backtest import analysis, eval_input, history_sync
 from agentic_fx.config import Settings
 from agentic_fx.core import history_reference, market_map_fetch
+from agentic_fx.store import market_maps
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.market_map_bars import Progress, insert_bars, save_progress
 from agentic_fx.tools import market_tools
@@ -26,12 +27,12 @@ from tests.loops.test_improve_e2e import improve_env  # noqa: F401 - fixture
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "agentic_fx"
 NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
-TABLES = ("market_map_bars", "market_map_progress")
+TABLES = ("market_map_bars", "market_map_progress", "market_maps")
 
 
 @pytest.fixture
 def deny(monkeypatch):
-    """呼んだ後に使う接続で 2 表の読み取りを拒み、試みを集める。
+    """呼んだ後に使う接続で 3 表の読み取りを拒み、試みを集める。
 
     表と索引を作る文も列を読むので、DB を作ってから呼ぶ。
     """
@@ -55,7 +56,7 @@ def deny(monkeypatch):
             conn.set_authorizer(authorizer)
             for table in TABLES:
                 with pytest.raises(sqlite3.DatabaseError, match="prohibited"):
-                    conn.execute(f"SELECT symbol FROM {table}")
+                    conn.execute(f"SELECT * FROM {table}")
         attempts.clear()
         return attempts
 
@@ -112,6 +113,9 @@ def test_the_history_copy_given_to_the_improve_run_has_no_market_map(tmp_path):
     insert_bars(conn, progress, [(NOW.isoformat(), 1, 1, 1, 1, 1, None)],
                 received_at=NOW.isoformat())
     save_progress(conn, progress)
+    market_maps.insert(conn, created_at=NOW.isoformat(), last_bar_at=NOW.isoformat(),
+                       result={"rules_version": 1, "strength": {}, "mark": "RECORDEDMAP"},
+                       quotes={})
     conn.execute(
         "INSERT INTO ohlcv_history (symbol, interval, bar_time, source, open, high, low, "
         "close, volume) VALUES ('USDJPY', '1m', ?, 'mt5', 1, 1, 1, 1, 1)", (NOW.isoformat(),))
@@ -119,6 +123,7 @@ def test_the_history_copy_given_to_the_improve_run_has_no_market_map(tmp_path):
     copy = eval_input.capture(conn, eval_now=NOW)
     try:
         assert b"RECORDEDSYMBOL" not in copy.db_path.read_bytes()
+        assert b"RECORDEDMAP" not in copy.db_path.read_bytes()
         restored = sqlite3.connect(copy.db_path)
         tables = {r[0] for r in restored.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -152,7 +157,7 @@ def test_a_market_map_symbol_joins_no_list_of_symbols():
     assert analysis.request_error(settings, request) == {"error": "unknown_symbol"}
 
 
-def test_only_the_fetch_reads_the_tables_and_the_setting():
+def test_only_the_market_map_reads_the_tables_and_the_setting():
     """読む所の増え方を止める。足すときは、判断・改善・発注に渡らないことを確かめる。"""
     tables, setting = set(), set()
     for path in SRC.rglob("*.py"):
@@ -165,8 +170,11 @@ def test_only_the_fetch_reads_the_tables_and_the_setting():
                 setting.add(relative)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 names = {a.name for a in node.names} | {getattr(node, "module", None) or ""}
-                if any(n.rsplit(".", 1)[-1] == "market_map_bars" for n in names):
+                if any(n.rsplit(".", 1)[-1] in ("market_map_bars", "market_maps")
+                       for n in names):
                     tables.add(relative)
-    assert tables == {"core/market_map_fetch.py", "store/db.py", "store/market_map_bars.py"}
+    assert tables == {"core/market_map_build.py", "core/market_map_fetch.py",
+                      "store/db.py", "store/market_map_bars.py",
+                      "store/market_maps.py"}
     assert setting == {"core/market_map_fetch.py", "service.py"}
     assert market_map_fetch.eligible(_settings({})) is False

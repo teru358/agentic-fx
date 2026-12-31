@@ -32,7 +32,7 @@ EXPECTED = {
     "supervise_requests", "supervise_tasks",
     "history_chunks", "history_snapshots", "history_snapshot_chunks",
     "strategy_proposals",
-    "news_records", "market_map_bars", "market_map_progress",
+    "news_records", "market_map_bars", "market_map_progress", "market_maps",
 }
 
 
