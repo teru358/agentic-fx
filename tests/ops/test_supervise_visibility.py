@@ -87,6 +87,25 @@ def test_history_pages_and_paired_truncation(ops_env):
     assert result['narrow_by'] == mcp_server._HISTORY_OMITTED
 
 
+def test_history_can_continue_when_no_run_fits():
+    from agentic_fx.ops import mcp_server
+    big = '文' * mcp_server.MAX_RESPONSE_BYTES
+    payload = {'history': {'runs': [{'mission_id': 9, 'x': big}, {'mission_id': 8, 'x': big}],
+                           'before': 8}}
+    result = mcp_server._fit_improve(payload, 'history.runs')
+    assert result['history'] == {'runs': [], 'before': 9}
+
+
+def test_history_continues_from_the_last_numbered_run():
+    from agentic_fx.ops import mcp_server
+    big = '文' * mcp_server.MAX_RESPONSE_BYTES
+    odd = {'value': '不明', 'reason': 'invalid_shape'}
+    payload = {'history': {'runs': [{'mission_id': 9}, odd, {'mission_id': 8, 'x': big}],
+                           'before': 8}}
+    result = mcp_server._fit_improve(payload, 'history.runs')
+    assert result['history'] == {'runs': [{'mission_id': 9}, odd], 'before': 9}
+
+
 def test_holdout_changes_do_not_affect_full_response(ops_env):
     from agentic_fx.ops import mcp_server
     conn = sqlite3.connect(ops_env.db_path)

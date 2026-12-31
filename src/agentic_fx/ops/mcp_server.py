@@ -818,7 +818,9 @@ def _fit_improve(payload: dict, path: str) -> dict:
         owner["omitted_runs"] = base_omitted + total - len(runs)
         payload["shown_items"] = {p: len(items) for p, items in found.items()}
         if path == "history.runs":
-            payload["history"]["before"] = runs[-1]["mission_id"] if runs else None
+            # 1 件も残らないときは、外した回を飛ばして続きを読めるようにする
+            numbers = [run["mission_id"] for run in runs if run.get("mission_id") is not None]
+            payload["history"]["before"] = numbers[-1] if numbers else removed.get("mission_id")
     return fit(payload, (), narrow)
 
 

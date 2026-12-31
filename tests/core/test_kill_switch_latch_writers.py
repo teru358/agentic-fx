@@ -190,6 +190,8 @@ def test_state_updates_by_keyword_are_limited_to_known_fields():
          ("requested_runs", "running"), 0),
         ("src/agentic_fx/ops/mcp_server.py", "fit",
          ("narrow_by", "shown_items", "total_items", "truncated"), 0),
+        ("src/agentic_fx/ops/mcp_server.py", "_fit_improve",
+         ("narrow_by", "shown_items", "total_items", "truncated"), 0),
         ("src/agentic_fx/store/run_marker.py", "mark_started",
          ("notified_at", "suppressed"), 0),
         ("src/agentic_fx/store/run_marker.py", "mark_started",
