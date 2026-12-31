@@ -12,6 +12,7 @@
 | 11 | 未着手 | 段 D: 初期設定を、起動した後に会話で決める形に変える | `harness-operations` |
 | 19 | 設計から | 日本語のニュース検索を内容で当て、新しい記事を優先する | `news-search-language` |
 | 20 | 実装中 | 通貨の強弱と銘柄ごとの流れを 1 枚で見て、当たるかを記録で確かめる | `market-map` |
+| 21 | 設計から | 定期の取引判断に、世界のお金の流れとニュースの後の動きを渡す | `world-view-judgment` |
 | 12 | 未着手 | 運用の session の隔離 (別の設計)。常駐 agent に監理を任せるかも、ここで決める | `harness-operations` `resident-agent-supervision` |
 
 ## 手が空いたときに進めるもの
