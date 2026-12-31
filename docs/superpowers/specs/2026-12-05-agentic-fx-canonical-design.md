@@ -1007,7 +1007,7 @@ backend・model の変更は job として受け付け、役割の許可範囲�
 | 観測・週次 | 評価 ID、固定 identity、配備世代、観測起点、判定規則、review_weeks、戦略評価、利用棚卸し |
 | 振り返り | reflections、reflection_attempts |
 | 操作・通知 | ops_requests、ops_idempotency、ops_events |
-| 方針・管理 | ops_policies、alert_state、news_sources、news_records（判断に渡さない）、data_migrations |
+| 方針・管理 | ops_policies、alert_state、news_sources、news_records（判断に渡さない）、market_map_bars・market_map_progress（見取り図の価格。判断・改善・評価に渡さない）、data_migrations |
 | DD | paper の仮想 HWM・cut・作動台帳、将来の live の承認・実行証跡 |
 
 目標記録の table 名をここで新設決定しない。

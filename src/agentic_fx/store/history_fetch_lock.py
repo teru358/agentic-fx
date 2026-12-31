@@ -1,7 +1,7 @@
 """bridge から履歴を取る処理を同時に 1 つへ絞る advisory lock。
 
-手動の `afx history sync`・`afx history import --source mt5` と、daemon の参照銘柄の自動取得の
-1 回が、取得の前から終わりまで持つ。DB と同じ directory の lock file への `flock(LOCK_EX)`
+手動の `afx history sync`・`afx history import --source mt5` と、daemon の参照銘柄の自動取得・
+見取り図の価格の取得の 1 回が、取得の前から終わりまで持つ。DB と同じ directory の lock file への `flock(LOCK_EX)`
 で、取得のたびに別に開く (別の open file description)。process が落ちれば OS が放す。
 Dukascopy の取込と衝突の解決は bridge を使わないので取らない。書込みどうしの排他は
 `history-mutation.lock` (`history_lease`) が受け持つ。

@@ -892,6 +892,26 @@ CREATE TABLE IF NOT EXISTS news_records (
   UNIQUE (article_key, title_key)
 );
 CREATE INDEX IF NOT EXISTS ix_news_records_first_seen ON news_records(first_seen_at);
+-- 相場の見取り図の 1 時間足。見取り図だけが読み、取引判断・改善・発注・評価には渡さない
+CREATE TABLE IF NOT EXISTS market_map_bars (
+  symbol TEXT NOT NULL,          -- bridge の raw 名
+  ts TEXT NOT NULL,              -- 足の始まり (UTC)
+  open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL,
+  volume REAL NOT NULL, spread REAL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY (symbol, ts)
+);
+-- 銘柄ごとの取得の進み。backfill_to / forward_from は、足の無い期間を越えた位置
+CREATE TABLE IF NOT EXISTS market_map_progress (
+  symbol TEXT PRIMARY KEY,
+  oldest_ts TEXT, newest_ts TEXT,
+  backfill_done INTEGER NOT NULL DEFAULT 0,
+  mismatch_count INTEGER NOT NULL DEFAULT 0,
+  backfill_to TEXT,
+  backfill_empty INTEGER NOT NULL DEFAULT 0,
+  forward_from TEXT,
+  forward_empty INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS backtest_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   plugin_ref TEXT NOT NULL, content_hash TEXT NOT NULL, kind TEXT NOT NULL,
@@ -1285,7 +1305,7 @@ TABLE_NAMES = frozenset({
     "history_sync_resume", "history_sync_daily", "history_revisions", "data_migrations", "missions", "trade_intents", "orders",
     "reflections", "account_snapshots", "improvement_backlog",
     "improvement_runs", "econ_events", "approval_requests", "news_sources",
-    "news_records",
+    "news_records", "market_map_bars", "market_map_progress",
     "backtest_runs", "analysis_runs", "signals", "reflection_attempts",
     "alert_state", "improve_waves", "improve_wave_slots", "plugin_switch_journal",
     "candidate_archives", "datafeed_outage_state", "datafeed_outage_gap",

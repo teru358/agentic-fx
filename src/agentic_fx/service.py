@@ -64,6 +64,8 @@ from agentic_fx.core.history_promote import (
     HistoryPromoteTick, eligible as history_promote_eligible, reconcile_interval)
 from agentic_fx.core.history_reference import (
     HistoryReferenceTick, eligible_reference as history_reference_eligible, reference_symbols)
+from agentic_fx.core.market_map_fetch import (
+    MarketMapFetchTick, eligible as market_map_eligible)
 from agentic_fx.core.weekly_review_tick import WeeklyReviewTick
 from agentic_fx.core.supervisor import MissionSupervisor, SubmitResult
 from agentic_fx.core.writer_admission import WriterAdmission
@@ -852,6 +854,7 @@ class App:
     history_promote_tick: object | None = None
     # 参照銘柄の履歴を bridge から取る専用 thread (scheduler の tick が起こす)
     history_reference_tick: object | None = None
+    market_map_tick: object | None = None
     # ニュースと経済指標の裏の取得。停止はこれらの終了を待つ
     fetches: tuple = ()
     # 決済だけの通貨について起動画面に出す文
@@ -2282,6 +2285,18 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 admission=writer_admission, write_scope=writer_admission.deferred_write,
                 stop_event=stop_event, clock=clock.now, fetch_lock_dir=root / "data")
             scheduler.register_history_reference(reference_tick.poll)
+        # 相場の見取り図の足と気配を専用の表に取る (銘柄を設定した構成だけ)
+        market_map_tick = None
+        if market_map_eligible(settings):
+            market_map_tick = MarketMapFetchTick(
+                open_conn=lambda: connect(root / "data" / "agentic.db"),
+                symbols=list(settings.market_map.symbols.values()),
+                base_url=settings.datafeed.mt5.bridge_url,
+                state_fn=outage.state_from,
+                grace=timedelta(seconds=settings.datafeed.closed_bar_grace_sec),
+                write_scope=writer_admission.deferred_write,
+                stop_event=stop_event, clock=clock.now, fetch_lock_dir=root / "data")
+            scheduler.register_market_map(market_map_tick.poll)
         # 取りこぼした改善通知と kill switch 遷移の event を、listener を開く前・
         # supervisor の開始前に出す。失敗は固定語で保留し、起動は続ける。
         ops_service.emit_pending_notices(improve_enabled=settings.notify.improve_events)
@@ -2334,6 +2349,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                    econ_status_cache=econ_status_cache, weekly_review_tick=weekly_tick,
                    history_promote_tick=promote_tick,
                    history_reference_tick=reference_tick,
+                   market_map_tick=market_map_tick,
                    fetches=(news_fetching, econ_fetching),
                    close_only_notices=close_only.notices,
                    protection_unverified=close_only.unverified)
@@ -3904,6 +3920,13 @@ def _serve(root: Path, running: RunningSettings, *, daemon: bool,
                 timeout=_ECON_WORKER_JOIN_TIMEOUT_SEC):
             # 参照銘柄の履歴を取る thread も DB に書ける。残っている間は使う資源を閉じない。
             _log.warning("history reference thread did not stop within %.0fs",
+                         _ECON_WORKER_JOIN_TIMEOUT_SEC)
+            report_still_busy = True
+        market_map_tick = getattr(app, "market_map_tick", None)
+        if market_map_tick is not None and not market_map_tick.join(
+                timeout=_ECON_WORKER_JOIN_TIMEOUT_SEC):
+            # 見取り図の取得の thread も DB に書ける。残っている間は使う資源を閉じない。
+            _log.warning("market map fetch thread did not stop within %.0fs",
                          _ECON_WORKER_JOIN_TIMEOUT_SEC)
             report_still_busy = True
         # ニュースと経済指標の取得。待ちの上限は 2 つの合計

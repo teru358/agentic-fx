@@ -21,7 +21,6 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import nullcontext
 from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -36,6 +35,7 @@ from agentic_fx.core.history_promote import (
     EXCEPTION_REASON, FAILED, INTERVAL_OK, INTERVAL_RETRY, OK, PARTIAL, REASONS as PROMOTE_REASONS,
     SETTLE, StopAwareAdmission, eligible, interval_minutes)
 from agentic_fx.core.market_hours import is_market_open
+from agentic_fx.core.polled_tick import PolledTick, RequestRound as _Round
 from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed import bridge_observe
 from agentic_fx.datafeed.history_request import ERROR_CODE_HEADER, HISTORY_ID_HEADER
@@ -99,17 +99,6 @@ class _Abort(Exception):
 
 
 @dataclass
-class _Round:
-    started: float
-    last_start: float | None = None
-    reason: str | None = None
-
-    def end(self, reason: str) -> None:
-        if self.reason is None:
-            self.reason = reason
-
-
-@dataclass
 class _Held:
     """1 窓の最後に受けた応答。採られる応答は必ず最後のものなので、書込みだけをやり直すとき
     (`replay`) は何度呼ばれてもこれを返せば、読み直しがあった窓でも同じ判定になる。"""
@@ -148,7 +137,11 @@ def _midnight(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
 
-class HistoryReferenceTick:
+class HistoryReferenceTick(PolledTick):
+    thread_name = "history-reference"
+    log_name = "history reference"
+    log = _log
+
     def __init__(self, *, open_conn: Callable[[], sqlite3.Connection], symbols: list[str],
                  base_interval: str, base_url: str, state_fn: Callable[[sqlite3.Connection], str],
                  admission=None, write_scope: Callable | None = None,
@@ -158,75 +151,24 @@ class HistoryReferenceTick:
                  is_open: Callable[[datetime], bool] = is_market_open,
                  request: Callable | None = None, wait: Callable[[float], bool] | None = None,
                  history_source: str = "mt5", fetch_lock_dir: Path | None = None) -> None:
+        super().__init__(write_scope=write_scope, stop_event=stop_event, clock=clock,
+                         monotonic=monotonic, wait=wait)
         self._open_conn = open_conn
         self._symbols = list(symbols)
         self._base = base_interval
         self._base_url = base_url.rstrip("/")
         self._state_fn = state_fn
         self._admission = admission
-        self._write_scope = write_scope
-        self._stop_event = stop_event if stop_event is not None else threading.Event()
-        self._clock = clock or (lambda: datetime.now(timezone.utc))
-        self._monotonic = monotonic
         self._is_open = is_open
         self._request = request or bridge_observe.bridge_get
-        self._wait_for = wait
         self._history = history_source
         self._fetch_lock_dir = fetch_lock_dir
-        self._lock = threading.Lock()
-        self._thread: threading.Thread | None = None
-        self._next_due: datetime | None = self._clock() + FIRST_DELAY
+        self._next_due = self._clock() + FIRST_DELAY
 
-    # ---- scheduler tick から -------------------------------------------------
-
-    def poll(self, now: datetime) -> None:
-        """thread が止まっていて次の予定を過ぎていれば起こす。待たず、送出しない。"""
-        try:
-            if self._stopped():
-                return
-            with self._lock:
-                if self._thread is not None and self._thread.is_alive():
-                    return
-                if self._next_due is not None and now < self._next_due:
-                    return
-                thread = threading.Thread(target=self._main, name="history-reference",
-                                          daemon=True)
-                self._thread = thread
-                thread.start()
-        except Exception as exc:  # noqa: BLE001 - 発注の tick を巻き込まない
-            _log.warning("history reference poll failed: %s", safe_error_text(exc))
-
-    def join(self, timeout: float | None = None) -> bool:
-        with self._lock:
-            thread = self._thread
-        if thread is None:
-            return True
-        thread.join(timeout)
-        return not thread.is_alive()
-
-    def _stopped(self) -> bool:
-        return self._stop_event.is_set()
-
-    def _wait(self, seconds: float) -> bool:
-        """停止の合図で中断できる待ち。止められたら True。"""
-        if self._wait_for is not None:
-            return self._wait_for(seconds)
-        return self._stop_event.wait(seconds)
-
-    def _main(self) -> None:
-        settled = False
-        try:
-            settled = self.run_once()
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("history reference run failed: %s", safe_error_text(exc))
-        finally:
-            with self._lock:
-                self._next_due = self._clock() + (INTERVAL_OK if settled else INTERVAL_RETRY)
+    def _next_after(self, settled: bool) -> datetime:
+        return self._clock() + (INTERVAL_OK if settled else INTERVAL_RETRY)
 
     # ---- 1 回の実行 --------------------------------------------------------------
-
-    def _scope(self):
-        return self._write_scope() if self._write_scope is not None else nullcontext()
 
     def run_once(self) -> bool:
         """1 回処理する。True なら次は 1 時間後、False (始められなかった・記録できなかった) なら
@@ -273,19 +215,7 @@ class HistoryReferenceTick:
         return self._record(conn, results, ctx, started_at, previous, old)
 
     def _gate(self, conn: sqlite3.Connection, ctx: _Round) -> str | None:
-        """要求の直前に見る: 停止の合図・開場中・outage が ready・残り時間。"""
-        if self._stopped():
-            return "stopped"
-        if not self._is_open(self._clock()):
-            return "market_closed"
-        try:
-            if self._state_fn(conn) != "ready":
-                return "not_ready"
-        except Exception:  # noqa: BLE001 - 読めなければ始めない
-            return "not_ready"
-        if self._monotonic() - ctx.started >= ROUND_LIMIT_SEC:
-            return "time_budget"
-        return None
+        return self._gate_within(conn, ctx, ROUND_LIMIT_SEC)
 
     def _run_symbol(self, conn, symbol: str, ctx: _Round, prior: dict) -> _Symbol:
         result = _Symbol(review_day=prior.get("review_day"),
@@ -518,19 +448,7 @@ class HistoryReferenceTick:
         return fetch
 
     def _pace(self, ctx: _Round) -> bool:
-        """前の要求の開始から 5 秒空ける。停止・時間切れで待てなければ回を終えて True。"""
-        if ctx.last_start is None:
-            return False
-        wait = REQUEST_SPACING_SEC - (self._monotonic() - ctx.last_start)
-        if wait <= 0:
-            return False
-        if self._monotonic() + wait - ctx.started >= ROUND_LIMIT_SEC:
-            ctx.end("time_budget")
-            return True
-        if self._wait(wait):
-            ctx.end("stopped")
-            return True
-        return False
+        return self._pace_within(ctx, REQUEST_SPACING_SEC, ROUND_LIMIT_SEC)
 
     # ---- 記録 --------------------------------------------------------------------
 

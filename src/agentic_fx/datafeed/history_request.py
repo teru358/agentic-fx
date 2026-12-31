@@ -51,14 +51,17 @@ class RequestAbort(Exception):
 
 
 def history_fetch(url: str, *, request: Callable | None = None,
-                  timeout: float = TIMEOUT_SEC) -> dict:
-    """履歴用の枠・caller=history で 1 回要求し、応答の本文を返す。
+                  timeout: float = TIMEOUT_SEC, history_id: bool = True) -> dict:
+    """履歴用の枠・caller=history で 1 回要求し、応答の本文を返す。`history_id` を偽にすると枠の
+    header を付けない (枠の無い口に使う)。
 
     409 は `BridgeBusy`、timeout・接続失敗・503 は `RequestAbort`、bridge の時刻規則の 503 は
     `BridgeTimeRuleMismatch` / `BridgeTimeUnverified`。それ以外の失敗の status は
     `httpx.HTTPStatusError` のまま上げる。URL・ヘッダは出さない。"""
     send = request or bridge_observe.bridge_get
-    headers = {**_mt5_headers(), HISTORY_ID_HEADER: uuid.uuid4().hex}
+    headers = _mt5_headers()
+    if history_id:
+        headers = {**headers, HISTORY_ID_HEADER: uuid.uuid4().hex}
     try:
         with bridge_observe.caller_scope("history"):
             response = send(url, headers=headers, timeout=timeout)

@@ -175,13 +175,17 @@ def mt5_quote(bridge_url: str, pair: str) -> Quote:
     r = bridge_observe.bridge_get(f"{bridge_url}/quote/{sym}",
                   headers=_mt5_headers(), timeout=10)
     _raise_mt5_time_rule_error(r)
-    d = r.json()   # {symbol, bid, ask, spread_points, time}
+    return parse_mt5_quote(pair, r.json())
+
+
+def parse_mt5_quote(symbol: str, d: dict) -> Quote:
+    """bridge の `/quote` の本文 {symbol, bid, ask, spread_points, time} を Quote にする。"""
     # bridge は現行 +00:00 付き ISO を返すが、_to_utc を通すことで
     # 非 UTC オフセット・naive を無言で受けない形にしておく
     # (修正ラウンド 1: 指摘 3 の前提。MT5 サーバ時刻が UTC でない場合の
     # 実害は bridge 改修が必要だが、少なくとも sources.py 側は fail closed にする)。
     bid, ask = float(d["bid"]), float(d["ask"])
-    return Quote(pair, bid, ask,
+    return Quote(symbol, bid, ask,
                  _to_utc(datetime.fromisoformat(d["time"]), "mt5"), "mt5",
                  observed_spread=ask - bid if ask > bid else None)
 

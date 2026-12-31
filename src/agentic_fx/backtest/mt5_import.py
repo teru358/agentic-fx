@@ -123,7 +123,8 @@ def _normalize_bar_time(raw: str) -> str:
 
 def _validated_window_rows(payload, *, symbol: str, interval: str,
                            current: datetime, window_end: datetime,
-                           now: datetime, grace: timedelta
+                           now: datetime, grace: timedelta,
+                           width_sec: int | None = None
                            ) -> tuple[list[tuple], int]:
     """Validate a complete bridge response before returning import rows."""
     if not isinstance(payload, dict):
@@ -142,7 +143,8 @@ def _validated_window_rows(payload, *, symbol: str, interval: str,
             f"import_mt5: payload interval={payload['interval']!r} does not "
             f"match requested interval={interval!r}")
 
-    width_sec = _INTERVAL_SECONDS[interval]
+    # 取込の対象でない足幅 (1h など) の呼び手は、幅を渡して検査だけを使う。
+    width_sec = width_sec or _INTERVAL_SECONDS[interval]
     capacity = int((window_end - current).total_seconds()) // width_sec
     if len(payload["bars"]) > capacity + 1:       # 格子数 + 右端 1 行
         raise ValueError(
