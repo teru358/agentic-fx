@@ -111,11 +111,12 @@ def test_only_the_needed_period_is_read(conn, monkeypatch):
 
     def spy(bars, as_of, symbols=()):
         seen.update(bars)
-        assert not conn.in_transaction
+        seen["in_transaction"] = conn.in_transaction
         return real(bars, as_of, symbols)
 
     monkeypatch.setattr(build, "calculate_market_map", spy)
     _run(conn)
+    assert seen["in_transaction"] is False
     assert seen["JPY"].index.min() >= AS_OF - timedelta(days=110)
     assert seen["JPY"].index.max() == AS_OF - timedelta(hours=1)
 
@@ -200,9 +201,11 @@ def test_a_history_that_lags_a_little_is_used(conn):
 def test_only_the_last_five_days_make_the_price_zones(conn):
     seed_bars(conn)
     seed_history(conn, "USDJPY")
-    old = (AS_OF - timedelta(days=30)).isoformat()
-    conn.execute("INSERT INTO ohlcv_history (symbol, interval, bar_time, open, high, low, "
-                 "close, volume, source) VALUES ('USDJPY','1m',?,10,10,10,10,1e12,'mt5')", (old,))
+    # 期間より前の足と、まだ確定していない足
+    for t in (AS_OF - timedelta(days=30), AS_OF):
+        conn.execute("INSERT INTO ohlcv_history (symbol, interval, bar_time, open, high, low, "
+                     "close, volume, source) VALUES ('USDJPY','1m',?,10,10,10,10,1e12,'mt5')",
+                     (t.isoformat(),))
     conn.commit()
     _run(conn, pairs=["USDJPY"])
     _, result = _only(conn)

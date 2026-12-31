@@ -159,3 +159,9 @@ def test_each_missing_case_says_why(conn):
     assert off["state"] == "not_configured" and "strength" not in off
     conn.execute("DROP TABLE market_maps")
     assert _view(conn)["state"] == "no_table"
+
+
+def test_just_after_reopening_the_map_is_old_by_the_clock(conn):
+    _add(conn, FRIDAY_CLOSE)
+    view = _view(conn, now=datetime(2026, 7, 26, 21, 5, tzinfo=UTC))
+    assert view["market_open"] is True and view["state"] == "古い"
