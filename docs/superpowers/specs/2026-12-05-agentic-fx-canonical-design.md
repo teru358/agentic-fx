@@ -1007,7 +1007,7 @@ backend・model の変更は job として受け付け、役割の許可範囲�
 | 観測・週次 | 評価 ID、固定 identity、配備世代、観測起点、判定規則、review_weeks、戦略評価、利用棚卸し |
 | 振り返り | reflections、reflection_attempts |
 | 操作・通知 | ops_requests、ops_idempotency、ops_events |
-| 方針・管理 | ops_policies、alert_state、news_sources、data_migrations |
+| 方針・管理 | ops_policies、alert_state、news_sources、news_records（判断に渡さない）、data_migrations |
 | DD | paper の仮想 HWM・cut・作動台帳、将来の live の承認・実行証跡 |
 
 目標記録の table 名をここで新設決定しない。
@@ -1162,6 +1162,7 @@ day の建玉の日次の精算は、1 日の区切り (NY 17:00) の何分前�
 | 2026-12-29 | C31 | §9.4：週次の合格に上乗せ > +0.05R の条件を足す (規則の版 3)。live には配備後の記録で上乗せが誤差の外にあることを要する | 平均 R だけでは、相場の上昇に乗っただけの戦略が合格と読めた。詳細は `2026-12-29-strategy-gate-excess-design.md` | §9.4 | — |
 | 2026-12-29 | C32 | §8.1：手動の改善の 24 回の上限と指示の必須の回数をなくし、期限で区切る。回数の無いものは空回り 5 回で止める | 1 回が短いと期限より前に使い切る。上限を外すだけでは空回りが期限まで続く。詳細はチケット `improve-manual-run-cap-removal` | §8.1 | — |
 | 2026-12-29 | C33 | §8.4・§9.3・§15.1：評価の始めに履歴を写して固定し、入力を run に残し、`afx backtest rerun` で回し直せるようにする。同じ改善の回の同じ backtest は前の結果を返す | 同じ候補の成績が、走るたびに変わる履歴と時刻で変わった。詳細は `2026-12-29-backtest-reproducible-input-design.md` | §8.4・§9.3・§15.1 | — |
+| 2026-12-31 | C34 | §15.1：取り込んだ記事の見出しと短い要約を news_records に残し、検証の道具だけが読む。発表か、知ってから 48 時間以上の記事は feed の源から取り込み直さない | 記事は RAG から 48 時間で消え、後の比較に使えなかった。配信に残る古い記事が新着になった。詳細は `2026-12-31-news-record-design.md` | §15.1 | — |
 
 ### 改善の監理の backend とモデル
 

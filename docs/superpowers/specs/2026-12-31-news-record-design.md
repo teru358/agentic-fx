@@ -1,6 +1,6 @@
 # ニュースの記録と古い記事の除外 設計
 
-状態: 設計 C2 (sol 0/3/3 → 0/2/2、全部反映。利用者が 2026-12-31 に了承)。チケット: `news-record`・`news-old-article-looks-new`
+状態: 実装済み (設計 C2: sol 0/3/3 → 0/2/2、全部反映。利用者が 2026-12-31 に了承)。チケット: `news-record`・`news-old-article-looks-new`
 
 ## 1. 目的
 
