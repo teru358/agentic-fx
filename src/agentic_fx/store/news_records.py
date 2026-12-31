@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -54,7 +55,7 @@ def plain_text(raw: str) -> str:
         parser.close()
         text = "".join(parser.parts)
     except Exception:  # noqa: BLE001 — 壊れた markup は tag の形だけを落とす
-        text = re.sub(r"<[^>]*>", " ", raw)
+        text = html.unescape(re.sub(r"<[^>]*>", " ", raw))
     # 文字参照を戻した後に置き換える (参照で書いた URL を残さない)
     return " ".join(_URL.sub("[URL]", text).split())
 

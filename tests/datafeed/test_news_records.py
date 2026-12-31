@@ -4,6 +4,7 @@ RAG の初回時刻と掃除が関わるので、本物の `Rag` (固定の埋�
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import timedelta, timezone
@@ -12,13 +13,15 @@ import pytest
 
 from agentic_fx.activity import ActivityLog
 from agentic_fx.core.writer_admission import WriteDeferred
+from agentic_fx.datafeed import _guarded_child, fetchers, guarded_fetch
 from agentic_fx.datafeed.fetchers import Article
 from agentic_fx.datafeed.news_collector import STORE_BATCH, NewsCollector
 from agentic_fx.store import news_health, news_records
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.rag import Rag
 from tests.datafeed.news_support import (
-    T0, MutableClock, activity_details, activity_lines, add_source)
+    T0, MutableClock, activity_details, activity_lines, add_source,
+    rss, rss_item)
 from tests.store.test_rag import FakeEmbedding
 
 FETCH = "agentic_fx.datafeed.news_collector.fetch_source"
@@ -433,6 +436,50 @@ def test_an_old_database_gains_the_table_once_and_keeps_its_rows(tmp_path):
     once = schema()
     assert any(r[1] == "news_records" for r in once)
     assert any(r[1] == "ix_news_records_first_seen" for r in once)
+    news_records.insert(conn, [news_records.make_record(
+        rag_id="id", source_name="kept", title="t", body="b", published=None,
+        known_since=T0.isoformat(), now=T0)])
     init_db(conn)
     assert schema() == once
     assert [r[0] for r in conn.execute("SELECT name FROM news_sources")] == ["kept"]
+    assert conn.execute("SELECT COUNT(*) FROM news_records").fetchone()[0] == 1
+
+
+# ---- 取得の境界: 実物の配信から ---------------------------------------------
+
+_ATOM = """<?xml version='1.0' encoding='utf-8'?><feed xmlns='http://www.w3.org/2005/Atom'>
+<title>f</title>
+<entry><title>updated only</title><link href='https://example.invalid/u'/>
+<updated>2026-10-25T09:00:00Z</updated></entry>
+<entry><title>both</title><link href='https://example.invalid/b'/>
+<published>2026-10-20T09:00:00Z</published><updated>2026-10-25T10:00:00Z</updated></entry>
+</feed>""".encode()
+_UPDATED = T0.replace(hour=9)
+_PUBLISHED = T0.replace(day=20, hour=9)
+
+
+def test_the_feed_parser_keeps_publication_and_update_times_apart():
+    rss_bytes = rss(rss_item("https://example.invalid/r", pub="Sun, 25 Oct 2026 09:00:00 GMT"))
+    (from_rss,) = fetchers.parse_feed(rss_bytes, {}, "src")
+    assert (from_rss.published, from_rss.updated) == (_UPDATED, None)
+    updated_only, both = fetchers.parse_feed(_ATOM, {}, "src")
+    assert (updated_only.published, updated_only.updated) == (None, _UPDATED)
+    assert (both.published, both.updated) == (_PUBLISHED, None)
+
+
+def test_the_two_times_survive_the_child_process_boundary(monkeypatch):
+    monkeypatch.setattr(_guarded_child, "_download",
+                        lambda url: (_ATOM, {}, "https://example.invalid/feed"))
+    request = {"fetcher": "feed", "url": "https://example.invalid/feed", "name": "src"}
+    sent = _guarded_child.handle({**request, "mode": "articles"})
+    updated_only, both = guarded_fetch._articles(json.loads(_guarded_child._encode(sent)))
+    assert (updated_only.published, updated_only.updated) == (None, _UPDATED)
+    assert (both.published, both.updated) == (_PUBLISHED, None)
+
+
+def test_the_source_check_still_shows_the_latest_date_of_an_updated_only_feed(monkeypatch):
+    monkeypatch.setattr(_guarded_child, "_download",
+                        lambda url: (_ATOM, {}, "https://example.invalid/feed"))
+    result = _guarded_child.handle({"fetcher": "feed", "url": "https://example.invalid/feed",
+                                    "name": "src", "mode": "check"})
+    assert result["latest"] == _UPDATED.isoformat()

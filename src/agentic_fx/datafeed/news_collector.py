@@ -37,7 +37,7 @@ STORE_BATCH = 16
 # RAG に記事を置く時間。これより古い記事は取り込み直さない。
 KEEP_HOURS = 48
 
-# 1 行を書く順番を待つ上限と、取り直すまでの間隔。
+# 書く順番を待つ上限と、取り直すまでの間隔。
 WRITE_WAIT_SEC = 30.0
 WRITE_RETRY_SEC = 0.05
 
@@ -66,7 +66,7 @@ class NewsCollector:
     拒否が続く源は段階的に間引かれる。健康記録を読めない周期は取得を見送る。
 
     scheduler とは別の thread で走る。DB の接続は 1 回の収集ごとに `open_conn`
-    で開いて閉じ、書込みは 1 行ずつ `write_scope` の順番を取る。通信と記事の保存の
+    で開いて閉じ、書込みは小分け (状態は 1 行、記事の記録は束) に `write_scope` の順番を取る。通信と記事の保存の
     間は順番も transaction も持たない。`stop_event` が立った後は書かずに終わる。
     """
 
@@ -94,7 +94,7 @@ class NewsCollector:
         self._records_off = False
 
     def collect(self) -> int:
-        """1 サイクル分の収集を実行する。取得記事総数を返す。
+        """1 サイクル分の収集を実行する。保存できた記事の数を返す。
 
         個別ソースの失敗 (フェッチ層の例外) はスキップして次のソースへ
         進む — 1 ソースの障害で全体を止めない (グローバル制約)。停止の指示と、
@@ -167,7 +167,7 @@ class NewsCollector:
 
     def _write(self, conn: sqlite3.Connection,
                op: Callable[[sqlite3.Connection], _T]) -> _T:
-        """`op` (1 行を書いて commit する) を、書く順番を取って実行する。
+        """`op` (書いて commit する) を、書く順番を取って実行する。
 
         順番が取れない間と DB が他の書込みで塞がる間は取り直し、`WRITE_WAIT_SEC`
         を過ぎたら `_WriteTimeout`。失敗はその場で rollback する。
