@@ -2417,7 +2417,7 @@ class OpsService:
 
     def supervise_improve(self, principal: Caller, *, history: bool = False, before: int | None = None, deadline: float | None = None) -> dict:
         _authorize(principal, "supervise_improve")
-        if type(history) is not bool or (before is not None and (type(before) is not int or not 1 <= before <= 2 ** 63 - 1 or not history)):
+        if not supervise_view.valid_history_args(history, before):
             raise OpsError(ErrorCode.INVALID_ARGUMENT)
         deadline = self._deadline(deadline)
         with self._supervise_slot():

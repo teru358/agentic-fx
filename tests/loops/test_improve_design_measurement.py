@@ -27,7 +27,7 @@ def test_insufficient_limit_missing_profit_and_invalid_width():
     assert measure_design([proposal()] * 9, None)['stop_width'] is None
     assert measure_design([proposal()] * 9 + [proposal(entry_type='limit')], None)['reward_ratio'] is None
     result = measure_design([proposal()] * 9 + [proposal(reward=None)], ('short',))
-    assert result['stop_width'] == 'constant' and result['reward_ratio'] is None
+    assert result['stop_width'] == 'constant' and result['reward_ratio'] == 'none'
     for width in (0, math.inf, math.nan):
         result = measure_design([proposal(width=width)] * 10, None)
         assert result['stop_width'] is None and result['reward_ratio'] is None
@@ -54,3 +54,12 @@ def test_old_database_gains_nullable_column(tmp_path):
     assert 'design_json' in {row[1] for row in conn.execute('PRAGMA table_info(backtest_runs)')}
     assert conn.execute('SELECT design_json FROM backtest_runs').fetchone()[0] is None
     conn.close()
+
+
+def test_reward_unknown_and_no_take_profit_are_distinct():
+    assert measure_design([proposal()] * 3, None)['reward_ratio'] is None
+    assert measure_design([proposal(entry_type='limit')] * 12, None)['reward_ratio'] is None
+    missing = measure_design([proposal(reward=None)] * 12, None)
+    assert missing['reward_ratio'] == 'none'
+    assert json.loads(design_json(missing)) == missing
+    assert measure_design([proposal(reward=0)] * 12, None)['reward_ratio'] is None

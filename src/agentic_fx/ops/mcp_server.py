@@ -32,7 +32,7 @@ from agentic_fx.setup.settings_change import MCP_FIELDS
 from agentic_fx.tools.mcp_shim import _SUPPORTED_PROTOCOL_VERSIONS, McpShimDispatcher
 from agentic_fx.tools.registry import ToolDef, ToolRegistry
 
-from . import keys, mcp_confirm, mcp_requests, redactor
+from . import keys, mcp_confirm, mcp_requests, redactor, supervise_view
 from .client import (_JOB_ID, _TERMINAL_JOB_STATES, MESSAGES, RC_UNREACHABLE, ApiClient,
                      ClientError)
 from .contracts import Principal
@@ -108,6 +108,7 @@ _RUN_KEYS = frozenset({
     "backend", "model", "trials"})
 _CANDIDATE_KEYS = frozenset({"name", "kind", "stage", "passed"})
 _UNKNOWN_KEYS = frozenset({"value", "reason"})
+_HISTORY_OMITTED = "続きは返された before を history=true と共に渡してください"
 _OLDER_RUNS_OMITTED = "新しい回から順に載せています。古い回は省きました"
 
 # 何もしなかったと daemon が返したときの固定語: (何が起きているか, 次にすること)
@@ -430,19 +431,41 @@ def improve_view(state: object) -> tuple[dict, dict]:
                 rows.append(odd(row, f"{where}.{index}"))
                 continue
             row = dict(row)
-            rows.append(each(row) if each else split(row, trusted, f"{where}.{index}."))
+            rows.append(each(row, index) if each else split(row, trusted, f"{where}.{index}."))
         return rows
 
-    def one_run(run: dict) -> dict:
+    def structured(value, keys, where, children=None):
+        if not isinstance(value, dict):
+            return odd(value, where)
+        value = dict(value)
+        result = {}
+        for key, handler in (children or {}).items():
+            if key in value:
+                result[key] = handler(value.pop(key), f"{where}.{key}")
+        return {**split(value, frozenset(keys), f"{where}."), **result}
+
+    def trial(value, where):
+        def item(value, where):
+            return structured(value, ("name", "pair", "timeframes", "versions", "mixed"), where, {
+                "last": lambda v, w: structured(v, ("directions", "stop_width", "reward_ratio"), w),
+                "levels": lambda v, w: structured(v, ("met", "near", "far", "few_trades"), w)})
+        return structured(value, ("state", "omitted"), where, {
+            "items": lambda v, w: rows_of(v, frozenset(), w, lambda row, index: item(row, f"{w}.{index}"))})
+
+    def run_fields(run, where, keys):
+        candidates = run.pop("candidates", None)
+        trials = run.pop("trials", None)
+        kept = split(run, keys, f"{where}.")
+        if candidates is not None:
+            kept["candidates"] = rows_of(candidates, _CANDIDATE_KEYS, f"{where}.candidates")
+        if trials is not None:
+            kept["trials"] = trial(trials, f"{where}.trials")
+        return kept
+
+    def one_run(run: dict, _index: int) -> dict:
         lines = run.pop("handover", None)
         number = clean(run.get("no"))
-        if "candidates" in run:
-            candidates = run.pop("candidates")
-            kept = split(run, _RUN_KEYS, f"runs.{number}.")
-            kept["candidates"] = rows_of(candidates, _CANDIDATE_KEYS,
-                                         f"runs.{number}.candidates")
-        else:
-            kept = split(run, _RUN_KEYS, f"runs.{number}.")
+        kept = run_fields(run, f"runs.{number}", _RUN_KEYS)
         if lines:
             handover.append({"no": number, "mission_id": clean(run.get("mission_id")),
                              "lines": clean(lines, "handover", trusted=False)})
@@ -464,16 +487,17 @@ def improve_view(state: object) -> tuple[dict, dict]:
         nested["runs"] = rows_of(top.pop("runs"), _RUN_KEYS, "runs", one_run)
     if isinstance(top.get("history"), dict):
         history = top.pop("history")
-        history_runs = []
         notes = []
-        for row in history.get("runs", []):
-            if not isinstance(row, dict):
-                continue
+        def history_run(row, _index):
             mission_id = row.get("mission_id")
-            history_runs.append({key: clean(row.get(key), key) for key in
-                                 ("mission_id", "finished_at", "trials", "candidates")})
-            notes.append({"mission_id": mission_id, "note": clean(row.get("note"), trusted=False)})
-        nested["history"] = {"runs": history_runs, "before": history.get("before")}
+            note = row.pop("note", None)
+            notes.append({"mission_id": mission_id, "note": clean(note, trusted=False)})
+            return run_fields(row, f"history.runs.{mission_id}",
+                              frozenset(("mission_id", "finished_at")))
+        history = dict(history)
+        history_runs = rows_of(history.pop("runs", []), frozenset(), "history.runs", history_run)
+        nested["history"] = {**split(history, frozenset(("before",)), "history."),
+                             "runs": history_runs}
         untrusted["notes"] = notes
     out = {**split(top, _IMPROVE_KEYS, ""), **nested}
     if handover:
@@ -759,31 +783,43 @@ def _result_unknown() -> dict:
             "fetched_at": _now()}
 
 
+def _belongs_to_run(item: dict, run: dict) -> bool:
+    return ((item.get("mission_id") is not None and item.get("mission_id") == run.get("mission_id"))
+            or ("no" in item and item.get("no") == run.get("no")))
+
+
 def _fit_improve(payload: dict, path: str) -> dict:
+    narrow = (_HISTORY_OMITTED if path == "history.runs" else _OLDER_RUNS_OMITTED)
     runs = _container(payload, path)
-    if runs is None or _size(payload) <= MAX_RESPONSE_BYTES:
+    if runs is None:
+        return fit(payload, (), narrow)
+    if _size(payload) <= MAX_RESPONSE_BYTES:
         return payload
+    paired = "untrusted_text.notes" if path == "history.runs" else "untrusted_text.handover"
+    found = {p: items for p in (path, paired) if (items := _container(payload, p)) is not None}
+    totals = {p: len(items) for p, items in found.items()}
     total = len(runs)
-    payload["truncated"] = True
-    payload["narrow_by"] = _OLDER_RUNS_OMITTED
-    base_omitted = (payload.get("state", {}).get("omitted_runs", 0) if path == "state.runs"
-                    else payload.get("omitted_runs", 0))
-    payload["omitted_runs"] = base_omitted
+    owner = payload.get("state", {}) if path == "state.runs" else payload
+    base_omitted = owner.get("omitted_runs", 0)
+    owner["omitted_runs"] = base_omitted
+    payload.update(truncated=True, narrow_by=narrow, total_items=totals,
+                   shown_items={p: len(items) for p, items in found.items()})
     while runs and _size(payload) > MAX_RESPONSE_BYTES:
         removed = runs.pop()
         untrusted = payload.get("untrusted_text", {})
         for key in ("handover", "notes"):
             if isinstance(untrusted.get(key), list):
-                untrusted[key] = [item for item in untrusted[key] if not ((item.get("mission_id") is not None and item.get("mission_id") == removed.get("mission_id"))
-                                          or ("no" in item and item.get("no") == removed.get("no")))]
-        if isinstance(untrusted.get("extra"), dict) and removed.get("no") is not None:
-            prefix = f"runs.{removed['no']}."
+                untrusted[key][:] = [item for item in untrusted[key] if not _belongs_to_run(item, removed)]
+        if isinstance(untrusted.get("extra"), dict):
+            prefix = (f"history.runs.{removed.get('mission_id')}." if path == "history.runs"
+                      else f"runs.{removed.get('no')}.")
             untrusted["extra"] = {key: value for key, value in untrusted["extra"].items()
                                   if not key.startswith(prefix)}
-        payload["omitted_runs"] = base_omitted + total - len(runs)
+        owner["omitted_runs"] = base_omitted + total - len(runs)
+        payload["shown_items"] = {p: len(items) for p, items in found.items()}
         if path == "history.runs":
             payload["history"]["before"] = runs[-1]["mission_id"] if runs else None
-    return fit(payload, (), _OLDER_RUNS_OMITTED)
+    return fit(payload, (), narrow)
 
 
 def _improve_result(data: object) -> dict:
@@ -1055,7 +1091,7 @@ def build_registry(reader: Reader) -> ToolRegistry:
                    f"全文は利用者の端末の `afx ctl approval show {id}` で確認してください")
 
     def improve(history: bool = False, before: int | None = None) -> dict:
-        if type(history) is not bool or (before is not None and (type(before) is not int or not 1 <= before <= 2 ** 63 - 1 or not history)):
+        if not supervise_view.valid_history_args(history, before):
             raise _Failed("invalid_argument")
         params = {"history": "true"} if history else None
         if before is not None:

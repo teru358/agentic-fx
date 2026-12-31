@@ -631,7 +631,7 @@ _MAX_DIRECTIVE_RUNS = 200
 
 
 def _design(raw: object) -> dict:
-    empty = {"directions": None, "stop_width": None, "reward_ratio": None}
+    empty = {"directions": "unknown", "stop_width": "unknown", "reward_ratio": "unknown"}
     try:
         value = json.loads(raw)
     except (TypeError, ValueError, RecursionError):
@@ -640,15 +640,17 @@ def _design(raw: object) -> dict:
         return empty
     directions = value.get("directions")
     if directions not in (["long"], ["short"], ["long", "short"]):
-        directions = None
+        directions = "unknown"
     width = value.get("stop_width")
     if width not in ("constant", "varies"):
-        width = None
+        width = "unknown"
     ratio = value.get("reward_ratio")
-    if (type(ratio) not in (int, float) or not 0 < ratio <= 1000000
+    if ratio == "none":
+        ratio = None
+    elif (type(ratio) not in (int, float) or not 0 < ratio <= 1000000
             or not math.isfinite(ratio)
             or not math.isclose(ratio * 10, round(ratio * 10), abs_tol=1e-7)):
-        ratio = None
+        ratio = "unknown"
     return {"directions": directions, "stop_width": width, "reward_ratio": ratio}
 
 
@@ -667,14 +669,14 @@ def _level(raw: object, settings, pair: str) -> str:
                 or "pf" not in metrics or (metrics["pf"] is not None and
                                            (not number(metrics["pf"]) or metrics["pf"] < 0))
                 or not number(metrics.get("max_drawdown")) or metrics["max_drawdown"] < 0
-                or type(metrics.get("eval_bars")) is not int or metrics["eval_bars"] <= 0
-                or settings is None):
+                or type(metrics.get("eval_bars")) is not int or metrics["eval_bars"] <= 0):
             return "far"
         failed = floor_fail_items({pair: metrics}, settings=settings, scope="in_sample")
         if not failed:
             return "met"
         if (all(item.kind in ("pf", "avg_r") for item in failed)
-                and (metrics["pf"] is None or metrics["pf"] >= settings.improve.gate.min_pf * 0.9)):
+                and (metrics["pf"] is None or (metrics["pf"] >= settings.improve.gate.min_pf * 0.9
+                     or math.isclose(metrics["pf"], settings.improve.gate.min_pf * 0.9, rel_tol=1e-10)))):
             return "near"
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError, OverflowError):
         pass
@@ -700,7 +702,8 @@ def _trials(conn: sqlite3.Connection, mission_id: int | None, settings, *, level
         group = groups.setdefault(key, {})
         group[row["content_hash"]] = row
     items = []
-    for (name, pair), versions in groups.items():
+    ordered = sorted(groups.items(), key=lambda entry: max(r["id"] for r in entry[1].values()), reverse=True)
+    for (name, pair), versions in ordered:
         records = sorted(versions.values(), key=lambda row: row["id"])
         designs = [_design(row["design_json"]) for row in records]
         item = {"name": _name(name), "pair": pair,
@@ -717,12 +720,17 @@ def _trials(conn: sqlite3.Connection, mission_id: int | None, settings, *, level
             "items": items[:5], "omitted": max(0, len(items) - 5)}
 
 
+def valid_history_args(history: object, before: object) -> bool:
+    return (type(history) is bool and
+            (before is None or (history and type(before) is int and 1 <= before <= 2 ** 63 - 1)))
+
+
 def history(conn: sqlite3.Connection, check, *, before: int | None) -> dict:
     rows = conn.execute(
         "SELECT id,finished_at FROM missions WHERE loop='improve' AND finished_at IS NOT NULL "
-        "AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 15", (before, before)).fetchall()
+        "AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 16", (before, before)).fetchall()
     runs = []
-    for row in rows:
+    for row in rows[:15]:
         check()
         outcome = _run_outcome(conn, row["id"])
         from agentic_fx.loops.improve_context import project_handover
@@ -735,10 +743,10 @@ def history(conn: sqlite3.Connection, check, *, before: int | None) -> dict:
         runs.append({"mission_id": row["id"], "finished_at": row["finished_at"],
                      "trials": _trials(conn, row["id"], None, levels=False),
                      "candidates": outcome["candidates"], "note": note[:200] if note else "記録なし"})
-    return {"history": {"runs": runs, "before": runs[-1]["mission_id"] if runs else None}}
+    return {"history": {"runs": runs, "before": runs[-1]["mission_id"] if len(rows) > 15 else None}}
 
 
-def improve(conn: sqlite3.Connection, check, *, now: datetime, settings=None) -> dict:
+def improve(conn: sqlite3.Connection, check, *, now: datetime, settings) -> dict:
     """指示 (最新の 1 件) と、その新しい回。成績の数値は返さず、段と合否だけを返す。"""
     latest = improve_directives.latest(conn)
     directive, rows = None, []

@@ -13,6 +13,8 @@ def measure_design(proposals, declared):
     result = dict(_EMPTY)
     if declared is not None:
         result['directions'] = [side for side in ('long', 'short') if side in declared]
+    if any(p.get('take_profit') is None for p in proposals):
+        result['reward_ratio'] = 'none'
     if len(proposals) < 10 or any(p['entry_type'] != 'market' for p in proposals):
         return result
     widths = [abs(float(p['signal_close']) - float(p['stop_loss'])) for p in proposals]
@@ -48,7 +50,7 @@ def design_json(value):
             return EMPTY_DESIGN_JSON
         if width not in (None, 'constant', 'varies'):
             return EMPTY_DESIGN_JSON
-        if ratio is not None and (type(ratio) not in (int, float) or not math.isfinite(ratio)
+        if ratio not in (None, 'none') and (type(ratio) not in (int, float) or not math.isfinite(ratio)
                                   or ratio <= 0 or ratio > 1_000_000
                                   or not math.isclose(ratio * 10, round(ratio * 10), abs_tol=1e-8)):
             return EMPTY_DESIGN_JSON

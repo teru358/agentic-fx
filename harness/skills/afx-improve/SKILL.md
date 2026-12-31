@@ -19,7 +19,7 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 
 始める前に `afx_improve` を読む。`directive.state` が `active` なら、新しく始めずに残り (`remaining_runs`・`deadline_at`) と目的を利用者に伝えて、続けるかを聞く。
 
-次の指示の案を出す前に `afx_improve(history=true)` を読み、読んだ範囲を利用者に伝える。続きは最後に返った `before` を渡して読む。過去に試した仮説を案から除く。ただし一覧に無いことは未試行を意味しない。仮説の文は各回の最後の自己申告で、個々の試行に対応するとは限らない。
+次の指示の案を出す前に `afx_improve(history=true)` を読み、読んだ範囲を利用者に伝える。続きは `before` を渡して読み、null なら終わり。過去に試した仮説を案から除く。ただし一覧に無いことは未試行を意味しない。仮説の文は各回の最後の自己申告で、個々の試行に対応するとは限らない。
 
 目的には方向・条件・除く仮説を書く。床までの距離や合否は書かない。
 
@@ -85,7 +85,7 @@ description: 利用者が決めた範囲で afx の改善を走らせ、回ご�
 - `directive`: `state`・`end_reason`・`remaining_runs`・`consecutive_failures`・`deadline_at`。回数の上限が無い指示の `max_runs`・`remaining_runs` は null。
 - `runs` (新しい順、200 回まで。総数は `directive.used_runs`): `state` (`reserved`・`running`・`completed`・`failed`・`interrupted`)、`failure` (固定語)、`candidates` (名前・種類・段・合否)。
 - `untrusted_text.handover`: 回ごとの申し送り。申し送りの無い回 (提出した回など) は、その回で扱った仮説を「仮説: 」付きで返す。どちらも agent の自己申告で、何を試したか、次に何を試すかの参考にする。
-- `trials` は試した候補と通貨、足、版の数、最後の版と版による違いを示す。記録が無い回もある。目的の条件に合わないように見える回があれば利用者に伝える。幅と比は再生で測った値であり、条件を守った証明ではない。
+- `trials` は試した候補と通貨、足、版の数、最後の版と版による違いを示す。記録が無い回もある。目的の条件に合わないように見える回があれば利用者に伝える。幅 (`stop_width`) と利確の倍率 (`reward_ratio`) は再生で測った値であり、条件を守った証明ではない。`unknown` は測れなかった、倍率の null は利確の無い提案があった、の意味。
 - `levels` は版を床までの距離で分けた件数で、どの版がどの区分かは示さない。床は目的の目標とは違う。成績の数値は無い。
 - `truncated` が true なら、古い回を見ていない。
 
