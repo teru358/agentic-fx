@@ -48,7 +48,7 @@ description: 人の候補として plugin を作り、afx に提出する。ア�
 1. **決めてもらう**: 仮説 (なぜその向きに動くか)、足、通貨、向き、試す版の上限。言われていないものは案を出して返事を待つ。上限の案は 5 版。
 2. **重なりを見る**: `afx plugin list` と `afx_improve(history=true)`。同じ仮説が試し済みなら伝える。一覧に無くても、未試行とは限らない。
 3. **作る**: 使える指標があれば使う。無ければ、戦略の中で計算するか、指標を先に作って承認を受けるかを聞く。
-4. **試す**: `lock` してから `try`。指標の宣言を変えたら `lock` し直す。向きや選び方の条件を足した仮説では、その条件だけを外した版を `<名前>_base` で置いて比べる。`vs_unconditional` は全部の足に建てた場合との比較で、足した条件だけの効き目は分からないため。`_base` は提出しない。`period`・`history_epoch`・`settings_hash` と指標の版が 2 つで同じことを確かめ、違えば両方を試し直す。
+4. **試す**: `lock` してから `try`。1 時間足 1 pair で 2 分ほどかかる。指標の宣言を変えたら `lock` し直す。向きや選び方の条件を足した仮説では、その条件だけを外した版を `<名前>_base` で置いて比べる。`vs_unconditional` は全部の足に建てた場合との比較で、足した条件だけの効き目は分からないため。`_base` は提出しない。`period`・`history_epoch`・`settings_hash` と指標の版が 2 つで同じことを確かめ、違えば両方を試し直す。
 5. **見直す**: `vs_unconditional` が `below` か、付けた版が外した版より良くなければ、数値を刻まず条件の種類を替える。上限に達したら止めて、結果を伝える。上限は見直した回数で数え、`_base` と `lock` だけの違いは数えない。
 6. **提出する**: 床に届き (`floor` が `met`)、条件に効き目があるときだけ、利用者に結果を見せ、了承を得てから `submit` を 1 回。最後に `try` した `content_hash` から変えない。
 7. **落ちたら**: holdout の結果に合わせて直さない。そのまま伝えて、仮説を替えるかを聞く。
@@ -98,7 +98,9 @@ description: 人の候補として plugin を作り、afx に提出する。ア�
 
 - df の列は `open`・`high`・`low`・`close`・`volume`・`spread`。`spread` は価格単位で、足の中の最小値なので実際はこれ以上になる。値の無い足は NaN (空) で、全行が空のこともある。`dropna()` は使う列を指定する。指標の検査用の固定データには `spread` が無いので、`spread` だけから計算する指標は検査を通らない。
 - 指標は `compute(df, params)` で、`{出力の名前: pd.Series}` の dict を返す。名前は `config.yaml` の `outputs` とちょうど同じ、index は df と同じにする。足りない行は NaN にする。
-- 戦略は `evaluate(df, indicators, signals, params)` で、最後の行 (今確定した足) について `open` か `hold` を返す。`open` には `direction` (`long`・`short`)・`entry_type` (`market`)・`stop_loss`・`rationale` が要る。`take_profit` は省ける。SL と TP は価格で書く。
+- 戦略は `evaluate(df, indicators, signals, params)` で、最後の行 (今確定した足) について `open` か `hold` を返す。`open` も `hold` も `rationale` が要る。`open` にはさらに `direction` (`long`・`short`)・`entry_type` (`market`)・`stop_loss` が要る。`take_profit` は省ける。SL と TP は価格で書く。
+- 戦略の `config.yaml` には `exit_mode: levels` が要る。
+- 戦略の df は、履歴の先頭では 1 本から始まる。指標や計算に要る本数が足りなければ `hold` を返す。
 - 使えるのは pandas・numpy・math・statistics だけ。file・通信・乱数・時計は使えない。
 - Pine の `input` は `params` にし、`config.yaml` に値を書く。
 - `max_bars` は、計算の助走と使う指標の助走を覆う本数にする。
