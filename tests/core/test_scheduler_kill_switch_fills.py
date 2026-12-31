@@ -274,6 +274,17 @@ def _release(fd):
     os.close(fd)
 
 
+def _recording_sleep(sleeps):
+    """待ちを記録し、実際にも待つ。差し替えは process 全体に効くので、待たずに返すと、
+    待ちのループに居る別の thread が回り続けてメモリを使い切る。"""
+    real_sleep = time.sleep
+
+    def sleep(seconds):
+        sleeps.append((threading.get_ident(), seconds))
+        real_sleep(seconds)
+    return sleep
+
+
 def test_lock_contention_stops_only_the_fill_and_never_waits(
         tmp_path, monkeypatch):
     env = Env(tmp_path)
@@ -291,8 +302,7 @@ def test_lock_contention_stops_only_the_fill_and_never_waits(
 
         monkeypatch.setattr(state_module.fcntl, "flock", counting)
         ticking = threading.get_ident()
-        monkeypatch.setattr(state_module.time, "sleep",
-                            lambda s: sleeps.append((threading.get_ident(), s)))
+        monkeypatch.setattr(state_module.time, "sleep", _recording_sleep(sleeps))
         env.bars["USDJPY"] = _bar(WED, o=148.0, h=148.05, l=147.5, c=147.6)
         started = time.monotonic()
         env.sched.tick(WED + timedelta(minutes=1))
@@ -317,8 +327,7 @@ def test_sleeps_of_other_threads_are_not_counted_as_the_ticks_wait(
     stop = threading.Event()
     sleeps = []
     ticking = threading.get_ident()
-    monkeypatch.setattr(state_module.time, "sleep",
-                        lambda s: sleeps.append((threading.get_ident(), s)))
+    monkeypatch.setattr(state_module.time, "sleep", _recording_sleep(sleeps))
 
     def background():
         while not stop.is_set():
