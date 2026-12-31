@@ -91,4 +91,4 @@ def test_hypothesis_reaches_mcp_through_http(live, ops_env):
     assert response.status_code == 200
     assert response.json()["data"]["runs"][0]["handover"] == ["仮説: 値動きの仮説"]
     assert _call(ops_env.root, "afx_improve")["untrusted_text"]["handover"] == [
-        {"no": 1, "lines": ["仮説: 値動きの仮説"]}]
+        {"no": 1, "mission_id": mission, "lines": ["仮説: 値動きの仮説"]}]

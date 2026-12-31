@@ -387,7 +387,16 @@ def _call(ops, route: Route, params: dict, request: Request, principal: Principa
     if name == "supervise_strategies":
         return ops.supervise_strategies(principal, name=q.get("name"), deadline=deadline)
     if name == "supervise_improve":
-        return ops.supervise_improve(principal, deadline=deadline)
+        raw_history = q.get("history", "false")
+        if raw_history not in ("true", "false") or ("before" in q and raw_history != "true"):
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
+        raw_before = q.get("before")
+        if raw_before is not None and re.fullmatch(r"[0-9]{1,19}", raw_before) is None:
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
+        before = int(raw_before) if raw_before is not None else None
+        if before is not None and not 1 <= before <= 2 ** 63 - 1:
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
+        return ops.supervise_improve(principal, history=raw_history == "true", before=before, deadline=deadline)
     if name == "supervise_config":
         return ops.supervise_config(principal, deadline=deadline)
     if name == "request_list":

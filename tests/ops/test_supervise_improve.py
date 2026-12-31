@@ -465,6 +465,15 @@ def test_the_run_view_has_stages_and_verdicts_but_no_figures(ops_env):
     for figure in ("250", "3R", "12000", "12W"):
         assert figure not in shown
     assert "1.23" not in text and CANARY not in text and "min_pf" not in text
+    before = json.dumps(env.read(), ensure_ascii=False, sort_keys=True)
+    items["floor"]["failed_conditions"] = ["avg_r"]
+    items["floor"]["thresholds"]["min_pf"] = 9.87654321
+    conn = ops_env.connect()
+    conn.execute("UPDATE improve_run_summaries SET summary_json=? WHERE mission_id=?",
+                 (json.dumps(items), second))
+    conn.commit()
+    conn.close()
+    assert json.dumps(env.read(), ensure_ascii=False, sort_keys=True) == before
 
 
 def test_an_unreadable_database_is_reported_as_unknown(env, monkeypatch):
