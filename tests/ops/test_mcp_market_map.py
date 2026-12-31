@@ -55,6 +55,7 @@ def _bridge(url, headers=None, timeout=None):
 def live(ops_env, monkeypatch):
     raw = yaml.safe_load((REPO / "config" / "settings.yaml.example").read_text(encoding="utf-8"))
     raw["market_map"] = {"symbols": SYMBOLS}
+    raw["display_timezone"] = "Asia/Tokyo"
     ops_env.settings = Settings.model_validate(raw)
     ops_env.wall.now = NOW + timedelta(minutes=5)
     directory = keys.key_dir(ops_env.root)
@@ -96,6 +97,7 @@ def test_the_map_made_after_the_fetch_is_read_by_the_tool(live, ops_env):
     assert response["note"] == "今の状態の説明で、予測ではない。未採点"
     assert response["price_zones"]["name"] == "取引の多い価格帯 (近似。建玉ではない)"
     assert response["as_of"]["utc"] == AS_OF.isoformat()
+    assert response["as_of"]["local"] == (AS_OF + timedelta(hours=9)).strftime("%Y-%m-%dT%H:%M:%S+09:00")
     assert [r["currency"] for r in response["strength"]["5d"]["ranking"]][0] != "NZD"
     assert len(response["strength"]["5d"]["ranking"]) == 8
     assert set(response["trends"]) == set(SYMBOLS.values())

@@ -39,6 +39,7 @@ from agentic_fx.core.app_state_health import (
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core import improve_choice
 from agentic_fx.core import market_hours
+from agentic_fx.core.display_time import resolve_zone
 from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
@@ -1444,7 +1445,9 @@ class OpsService:
         deadline = self._deadline(deadline)
         now = self._wall_clock()
         configured = bool(self._settings is not None and self._settings.market_map.symbols)
-        build = functools.partial(market_map_view.market_map, configured=configured, now=now)
+        zone = resolve_zone(getattr(self._settings, "display_timezone", None)) or timezone.utc
+        build = functools.partial(market_map_view.market_map, configured=configured, now=now,
+                                  zone=zone)
         with self._supervise_slot():
             return {"fetched_at": now.isoformat(),
                     **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}

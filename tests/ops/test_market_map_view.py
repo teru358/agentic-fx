@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -52,7 +53,8 @@ def conn(tmp_path):
 
 
 def _view(conn, now=WED + timedelta(minutes=10), configured=True):
-    return market_map_view.market_map(conn, lambda: None, configured=configured, now=now)
+    return market_map_view.market_map(conn, lambda: None, configured=configured, now=now,
+                                      zone=ZoneInfo("America/New_York"))
 
 
 def test_the_latest_map(conn):
@@ -60,7 +62,7 @@ def test_the_latest_map(conn):
     _add(conn, WED)
     view = _view(conn)
     assert view["state"] == "現在"
-    assert view["as_of"] == {"jst": "2026-07-22T21:00:00+09:00",
+    assert view["as_of"] == {"local": "2026-07-22T08:00:00-04:00",
                              "utc": "2026-07-22T12:00:00+00:00"}
     assert view["created_at"]["utc"] == "2026-07-22T12:03:00+00:00"
     assert view["note"] == "今の状態の説明で、予測ではない。未採点"

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 
 from agentic_fx.core.market_hours import is_market_open, open_time_between
 from agentic_fx.store import market_maps
@@ -17,7 +17,6 @@ ZONES_NAME = "取引の多い価格帯 (近似。建玉ではない)"
 CURRENT, STALE, CLOSED = "現在", "古い", "閉場中。最後の状態"
 _PERIODS = ("4h", "24h", "5d")
 _TIMEFRAMES = ("1d", "4h", "1h")
-_JST = timezone(timedelta(hours=9))
 _HOUR = timedelta(hours=1)
 _MISSING = {
     "not_configured": "market_map.symbols が空なので、見取り図は作りません",
@@ -28,9 +27,9 @@ _MISSING = {
 FIXED_TEXTS = frozenset({NOTE, ZONES_NAME, CURRENT, STALE, CLOSED, *_MISSING.values()})
 
 
-def _times(value: str) -> dict:
+def _times(value: str, zone: tzinfo) -> dict:
     t = datetime.fromisoformat(value)
-    return {"jst": t.astimezone(_JST).isoformat(), "utc": t.astimezone(timezone.utc).isoformat()}
+    return {"local": t.astimezone(zone).isoformat(), "utc": t.astimezone(timezone.utc).isoformat()}
 
 
 def _rounded(value: float | None, digits: int = 4) -> float | None:
@@ -56,7 +55,7 @@ def _day_before(end: datetime) -> datetime:
     return t
 
 
-def _strength(row: dict, before: dict | None) -> dict:
+def _strength(row: dict, before: dict | None, zone: tzinfo) -> dict:
     result = row["result"]
     if before is not None and before["rules_version"] != row["rules_version"]:
         before = None
@@ -74,7 +73,7 @@ def _strength(row: dict, before: dict | None) -> dict:
                 then = before["result"]["strength"][label]
                 if then["ranking"] is not None and then["included"] == period["included"]:
                     previous = then["ranking"]
-                    entry["compared_with"] = _times(before["last_bar_at"])
+                    entry["compared_with"] = _times(before["last_bar_at"], zone)
             entry["ranking"] = []
             for place, currency in enumerate(ranking):
                 item = {"currency": currency,
@@ -108,8 +107,9 @@ def _zones(profiles: dict) -> dict:
 
 
 def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configured: bool,
-               now: datetime) -> dict:
-    """古い (最後の足が 3 時間以上前) ときは強弱を出さない。閉場中は、開場している時間で数える。"""
+               now: datetime, zone: tzinfo = timezone.utc) -> dict:
+    """古い (最後の足が 3 時間以上前) ときは強弱を出さない。閉場中は、開場している時間で数える。
+    時刻は `zone` (利用者の時間帯) と UTC の両方で返す。"""
     def missing(state: str) -> dict:
         return {"state": state, "message": _MISSING[state]}
 
@@ -127,11 +127,12 @@ def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configure
     state = STALE if age >= STALE_AFTER else CURRENT if market_open else CLOSED
     result = row["result"]
     out = {"state": state, "market_open": market_open, "note": NOTE,
-           "as_of": _times(row["last_bar_at"]), "created_at": _times(row["created_at"]),
+           "as_of": _times(row["last_bar_at"], zone),
+           "created_at": _times(row["created_at"], zone),
            "rules_version": row["rules_version"]}
     if state != STALE:
         before = market_maps.at(conn, _day_before(last).isoformat())
-        out["strength"] = _strength(row, before)
+        out["strength"] = _strength(row, before, zone)
     out["trends"] = _trends(result["trends"])
     out["price_zones"] = _zones(result["profiles"])
     return out
