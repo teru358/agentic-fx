@@ -172,7 +172,8 @@ def save_human_run(conn: sqlite3.Connection, *, plugin_ref: str,
                     initial_balance: float, now: datetime,
                     params: dict | None = None,
                     snapshot_id: int | None = None,
-                    inputs_json: str | None = None) -> int:
+                    inputs_json: str | None = None,
+                    commit: bool = True) -> int:
     """CLI 用の人間発行 (scope='human_custom' / issued_by='human_cli' 固定)。
 
     scope 引数を持たない — in_sample を呼び出し引数から偽装できない
@@ -184,7 +185,7 @@ def save_human_run(conn: sqlite3.Connection, *, plugin_ref: str,
         pair=pair, timeframe=timeframe, source=source, base_interval=base_interval, period=period,
         metrics=metrics, settings_hash=settings_hash, core_commit=core_commit,
         initial_balance=initial_balance, now=now, params=params,
-        snapshot_id=snapshot_id, inputs_json=inputs_json)
+        snapshot_id=snapshot_id, inputs_json=inputs_json, commit=commit)
 
 
 def run_ids_of(rows, written) -> dict:
