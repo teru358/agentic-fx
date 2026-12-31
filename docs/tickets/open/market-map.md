@@ -1,7 +1,7 @@
 ---
 id: market-map
 title: 通貨の強弱と銘柄ごとの流れを 1 枚で見る
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 機能
 opened: 2026-12-31
@@ -10,7 +10,7 @@ related: [news-search-language]
 ---
 # [market-map] 通貨の強弱と銘柄ごとの流れを 1 枚で見る
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
+**状態**: 実装中 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [news-search-language]
 ## 経緯
 
 - 2026-12-31: 起票。
+- 2026-12-31: 状態: 実装中 — 設計 M3 の了承を得て着手した
