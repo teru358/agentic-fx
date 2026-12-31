@@ -52,8 +52,9 @@ def conn(tmp_path):
     c.close()
 
 
-def _view(conn, now=WED + timedelta(minutes=10), configured=True):
+def _view(conn, now=WED + timedelta(minutes=10), configured=True, fetching=True):
     return market_map_view.market_map(conn, lambda: None, configured=configured, now=now,
+                                      fetching=fetching,
                                       zone=ZoneInfo("America/New_York"))
 
 
@@ -126,6 +127,20 @@ def test_24_hours_before_skips_the_closed_market(conn):
     _add(conn, monday)
     day = _view(conn, now=monday)["strength"]["24h"]
     assert day["compared_with"]["utc"] == friday.isoformat()
+
+
+def test_the_first_day_of_the_week_is_compared_with_the_friday_close(conn):
+    monday_close = FRIDAY_CLOSE + timedelta(days=3)
+    _add(conn, FRIDAY_CLOSE)
+    _add(conn, monday_close)
+    day = _view(conn, now=monday_close + timedelta(minutes=5))["strength"]["24h"]
+    assert day["compared_with"]["utc"] == FRIDAY_CLOSE.isoformat()
+
+
+def test_a_configuration_that_cannot_fetch_is_told_apart_from_waiting(conn):
+    assert _view(conn, fetching=False)["state"] == "source_disabled"
+    _add(conn, WED)
+    assert _view(conn, fetching=False)["state"] == "現在"
 
 
 @pytest.mark.parametrize("kwargs,ranking", [

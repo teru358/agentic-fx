@@ -55,6 +55,8 @@ def _bridge(url, headers=None, timeout=None):
 def live(ops_env, monkeypatch):
     raw = yaml.safe_load((REPO / "config" / "settings.yaml.example").read_text(encoding="utf-8"))
     raw["market_map"] = {"symbols": SYMBOLS}
+    raw["datafeed"]["mt5"]["enabled"] = True
+    raw["datafeed"]["primary"] = "yfinance"
     raw["display_timezone"] = "Asia/Tokyo"
     ops_env.settings = Settings.model_validate(raw)
     ops_env.wall.now = NOW + timedelta(minutes=5)

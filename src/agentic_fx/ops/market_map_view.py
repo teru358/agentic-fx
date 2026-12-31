@@ -20,6 +20,7 @@ _TIMEFRAMES = ("1d", "4h", "1h")
 _HOUR = timedelta(hours=1)
 _MISSING = {
     "not_configured": "market_map.symbols が空なので、見取り図は作りません",
+    "source_disabled": "MT5 の価格 (datafeed.mt5) が使えない設定なので、見取り図は作りません",
     "no_table": "見取り図の表がありません。daemon の版を確かめてください",
     "not_created_yet": "見取り図はまだ作られていません",
 }
@@ -46,13 +47,13 @@ def _cross(entry: dict) -> dict:
 
 
 def _day_before(end: datetime) -> datetime:
-    """開場している時間で 24 時間前。"""
-    t, count = end, 24
+    """開場している時間で 24 時間前に終わった足の終わり。"""
+    t, count = end, 25
     while count:
         t -= _HOUR
         if is_market_open(t):
             count -= 1
-    return t
+    return t + _HOUR
 
 
 def _strength(row: dict, before: dict | None, zone: tzinfo) -> dict:
@@ -106,7 +107,7 @@ def _zones(profiles: dict) -> dict:
     return {"name": ZONES_NAME, "pairs": pairs}
 
 
-def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configured: bool,
+def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configured: bool, fetching: bool,
                now: datetime, zone: tzinfo = timezone.utc) -> dict:
     """古い (最後の足が 3 時間以上前) ときは強弱を出さない。閉場中は、開場している時間で数える。
     時刻は `zone` (利用者の時間帯) と UTC の両方で返す。"""
@@ -119,7 +120,7 @@ def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configure
         return missing("no_table")
     row = market_maps.latest(conn)
     if row is None:
-        return missing("not_created_yet")
+        return missing("not_created_yet" if fetching else "source_disabled")
     check()
     last = datetime.fromisoformat(row["last_bar_at"])
     market_open = is_market_open(now)

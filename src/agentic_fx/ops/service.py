@@ -40,6 +40,7 @@ from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core import improve_choice
 from agentic_fx.core import market_hours
 from agentic_fx.core.display_time import resolve_zone
+from agentic_fx.core.market_map_fetch import eligible as market_map_eligible
 from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
@@ -1446,7 +1447,8 @@ class OpsService:
         now = self._wall_clock()
         configured = bool(self._settings is not None and self._settings.market_map.symbols)
         zone = resolve_zone(getattr(self._settings, "display_timezone", None)) or timezone.utc
-        build = functools.partial(market_map_view.market_map, configured=configured, now=now,
+        build = functools.partial(market_map_view.market_map, configured=configured,
+                                  fetching=configured and market_map_eligible(self._settings), now=now,
                                   zone=zone)
         with self._supervise_slot():
             return {"fetched_at": now.isoformat(),
