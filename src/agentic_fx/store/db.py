@@ -878,6 +878,20 @@ CREATE TABLE IF NOT EXISTS news_sources (
   status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL
 );
+-- 取り込んだ記事の見出しと短い要約。検証の道具だけが読み、取引判断・振り返り・改善には渡さない
+CREATE TABLE IF NOT EXISTS news_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  article_key TEXT NOT NULL,     -- RAG の ID の SHA-256 (URL は残さない)
+  source_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  title_key TEXT NOT NULL,       -- 切る前の見出しの SHA-256
+  published_at TEXT,
+  known_since TEXT NOT NULL,     -- この記事を知った時刻
+  first_seen_at TEXT NOT NULL,   -- この見出しを初めて記録した時刻
+  UNIQUE (article_key, title_key)
+);
+CREATE INDEX IF NOT EXISTS ix_news_records_first_seen ON news_records(first_seen_at);
 CREATE TABLE IF NOT EXISTS backtest_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   plugin_ref TEXT NOT NULL, content_hash TEXT NOT NULL, kind TEXT NOT NULL,
@@ -1271,6 +1285,7 @@ TABLE_NAMES = frozenset({
     "history_sync_resume", "history_sync_daily", "history_revisions", "data_migrations", "missions", "trade_intents", "orders",
     "reflections", "account_snapshots", "improvement_backlog",
     "improvement_runs", "econ_events", "approval_requests", "news_sources",
+    "news_records",
     "backtest_runs", "analysis_runs", "signals", "reflection_attempts",
     "alert_state", "improve_waves", "improve_wave_slots", "plugin_switch_journal",
     "candidate_archives", "datafeed_outage_state", "datafeed_outage_gap",

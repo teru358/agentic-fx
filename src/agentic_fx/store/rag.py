@@ -102,6 +102,15 @@ class Rag:
         """lock を取らない count_news の内部実装 (search_news が内部呼び出しするため)。"""
         return self._news.count()
 
+    def _added_at_unlocked(self, ids: list[str]) -> dict[str, str]:
+        got = self._news.get(ids=ids, include=["metadatas"])
+        return {i: m["added_at"] for i, m in zip(got["ids"], got["metadatas"])}
+
+    def news_added_at(self, ids: list[str]) -> dict[str, str]:
+        """ある記事の ID と、その初回取り込み時刻。"""
+        with self._locked():
+            return self._added_at_unlocked(ids) if ids else {}
+
     def add_news(self, articles: list[dict], now: datetime) -> int:
         """記事を upsert する (ID は任意の `rag_id`、無ければ url。重複投入は上書き)。保存件数を返す。
         同一バッチ内の同じ ID は後勝ちで 1 件に畳む。
@@ -146,9 +155,7 @@ class Rag:
             ids = list(by_id)
             articles = list(by_id.values())
             # 既存の added_at をまとめて 1 回で引く (N 件を N 回 get しない)
-            existing = self._news.get(ids=ids, include=["metadatas"])
-            existing_added_at = {i: m["added_at"] for i, m in
-                                 zip(existing["ids"], existing["metadatas"])}
+            existing_added_at = self._added_at_unlocked(ids)
             self._news.upsert(
                 ids=ids,
                 documents=[f"{a['title']}\n{a['body']}" for a in articles],

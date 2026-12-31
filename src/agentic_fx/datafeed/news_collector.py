@@ -14,7 +14,7 @@ import sqlite3
 import threading
 import time
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, ContextManager, TypeVar
 
 from agentic_fx.activity import ActivityLog, Category
@@ -24,7 +24,7 @@ from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed.econ_fetch import FetchCancelled
 from agentic_fx.datafeed.news_fetch import fetch_source
 from agentic_fx.datafeed.news_probe import classify_failure
-from agentic_fx.store import fetch_attempts, news_health, news_sources
+from agentic_fx.store import fetch_attempts, news_health, news_records, news_sources
 from agentic_fx.store.rag import Rag
 
 _log = logging.getLogger("agentic_fx.news")
@@ -33,6 +33,9 @@ UNKNOWN_FETCHER_REASON = "未知の取得方式"
 
 # 保存 (埋め込み) を 1 回で行う記事の数。束ごとに RAG の lock を一度放し、停止を確かめる。
 STORE_BATCH = 16
+
+# RAG に記事を置く時間。これより古い記事は取り込み直さない。
+KEEP_HOURS = 48
 
 # 1 行を書く順番を待つ上限と、取り直すまでの間隔。
 WRITE_WAIT_SEC = 30.0
@@ -85,6 +88,10 @@ class NewsCollector:
         # 組の原文と文字列として一致する間だけ、現在の記録として使う。
         self._health_overlay: dict[str, tuple[news_health.Health, str | None]] = {}
         self._gate_errors: set[str] = set()
+        # 1 回の収集の中で数えるものと、記録を打ち切った印
+        self._stored = 0
+        self._excluded = 0
+        self._records_off = False
 
     def collect(self) -> int:
         """1 サイクル分の収集を実行する。取得記事総数を返す。
@@ -103,7 +110,9 @@ class NewsCollector:
 
     def _collect(self, conn: sqlite3.Connection) -> int:
         now = self.clock.now()
-        total = 0
+        self._stored = 0
+        self._excluded = 0
+        self._records_off = False
         for src in news_sources.list_enabled(conn):
             self._check_stop()
             name = src["name"]
@@ -137,7 +146,7 @@ class NewsCollector:
                 self._record_failure(name, failure.reason)
                 continue
             try:
-                total += self._store(articles, now)
+                self._store(conn, src, articles, now)
             except Exception as e:  # noqa: BLE001 — 保存側の障害は源の失敗に数えない
                 self._check_stop()
                 _log.warning("news source %s store failed (%s)", name, type(e).__name__)
@@ -145,11 +154,12 @@ class NewsCollector:
                 continue
             self._update_health(conn, name, raw, current, "ok", now, count=len(articles))
         self._check_stop()
-        removed = self.rag.cleanup_news(now, hours=48)
+        removed = self.rag.cleanup_news(now, hours=KEEP_HOURS)
         self._check_stop()
-        self.activity.write(Category.NEWS, "collected",
-                            f"{total} articles ({removed} cleaned)")
-        return total
+        self.activity.write(
+            Category.NEWS, "collected",
+            f"{self._stored} articles ({removed} cleaned, {self._excluded} old)")
+        return self._stored
 
     def _check_stop(self) -> None:
         if self._stop_event.is_set():
@@ -198,18 +208,67 @@ class NewsCollector:
             _log.warning("news cycle ended: rollback failed")
             raise _EndCycle()
 
-    def _store(self, articles, now: datetime) -> int:
-        """束に分けて保存し、保存件数を返す。同じ ID は束をまたがないよう先に後勝ちで畳む。"""
-        by_id = {a.rag_id or a.url: {
-            "url": a.url, "title": a.title, "body": a.body,
-            "source_name": a.source_name, "published": a.published,
-            **({"rag_id": a.rag_id} if a.rag_id else {})} for a in articles}
-        rows = list(by_id.values())
-        stored = 0
-        for start in range(0, len(rows), STORE_BATCH):
+    def _store(self, conn: sqlite3.Connection, src, articles, now: datetime) -> None:
+        """束に分けて保存し、保存できた束を記録する。
+
+        同じ ID は束をまたがないよう先に後勝ちで畳み、古い記事はその後に除く。
+        """
+        by_id = {a.rag_id or a.url: a for a in articles}
+        fetched = len(by_id)
+        # web の源は同じ URL と見出しのまま中身が変わるので、除かない
+        if src["fetcher"] == "feed":
+            old = self._old_ids(conn, src["name"], by_id, now)
+            by_id = {i: a for i, a in by_id.items() if i not in old}
+        self._excluded += fetched - len(by_id)
+        items = list(by_id.items())
+        for start in range(0, len(items), STORE_BATCH):
             self._check_stop()
-            stored += self.rag.add_news(rows[start:start + STORE_BATCH], now)
-        return stored
+            batch = items[start:start + STORE_BATCH]
+            self._stored += self.rag.add_news([{
+                "url": a.url, "title": a.title, "body": a.body,
+                "source_name": a.source_name, "published": a.published,
+                **({"rag_id": a.rag_id} if a.rag_id else {})} for _, a in batch], now)
+            self._record(conn, src["name"], batch, now)
+
+    def _old_ids(self, conn: sqlite3.Connection, name: str, by_id: dict,
+                 now: datetime) -> set[str]:
+        """発表か、知ってからが `KEEP_HOURS` 時間以上の記事の ID。"""
+        cutoff = now - timedelta(hours=KEEP_HOURS)
+        old = {i for i, a in by_id.items()
+               if a.published is not None and a.published <= cutoff}
+        try:
+            keys = {i: news_records.record_key(i, a.title)
+                    for i, a in by_id.items() if a.published is None}
+            seen = news_records.known_since(conn, keys.values())
+            old.update(i for i, key in keys.items()
+                       if key in seen and datetime.fromisoformat(seen[key]) <= cutoff)
+        except Exception as exc:  # noqa: BLE001 — 読めなければ除かずに進む
+            _log.warning("news source %s record read failed (%s)", name, type(exc).__name__)
+        return old
+
+    def _record(self, conn: sqlite3.Connection, name: str, batch: list,
+                now: datetime) -> None:
+        """保存できた束を記録する。失敗しても収集は続ける。"""
+        if self._records_off:
+            return
+        try:
+            added = self.rag.news_added_at([i for i, _ in batch])
+            records = [news_records.make_record(
+                rag_id=i, source_name=a.source_name, title=a.title, body=a.body,
+                published=a.published, now=now,
+                known_since=added.get(i) or now.astimezone(timezone.utc).isoformat())
+                for i, a in batch]
+            seen = news_records.known_since(conn, [r.key for r in records])
+            new = [r for r in records if r.key not in seen]
+            if new:
+                self._write(conn, lambda c: news_records.insert(c, new))
+        except Exception as exc:  # noqa: BLE001 — 記録の失敗は保存の失敗にしない
+            if isinstance(exc, _WriteTimeout):
+                # 待ちを積み上げて、後の源と掃除を遅らせない
+                self._records_off = True
+            _log.warning("news source %s record failed (%s)", name, type(exc).__name__)
+            self.activity.write(Category.NEWS, "news_record_failed",
+                                f"{name}: {type(exc).__name__}")
 
     def _gate(self, conn: sqlite3.Connection, name: str, key: str, now: datetime):
         """(取得前の原文, 現在の記録, 実効待機) を返す。読めなければ None (見送り)。"""

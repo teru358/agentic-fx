@@ -101,7 +101,7 @@ def test_a_failed_batch_fails_the_source_store(tmp_path):
     rag.add_news = add
     with patch("agentic_fx.datafeed.fetchers.fetch_feed",
                return_value=_articles(40)):
-        assert collector.collect() == 0
+        assert collector.collect() == 16    # 保存できた束の分は数える
     assert len(calls) == 2
     assert "news_store_failed" in (tmp_path / "a.log").read_text(encoding="utf-8")
 

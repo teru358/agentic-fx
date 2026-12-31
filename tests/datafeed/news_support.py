@@ -38,6 +38,9 @@ class FakeRag:
         self.added.append(list(articles))
         return len(articles)
 
+    def news_added_at(self, ids) -> dict:
+        return {}
+
     def cleanup_news(self, now, hours=48) -> int:
         return 0
 

@@ -91,7 +91,7 @@ def test_nothing_is_held_while_fetching_or_storing(tmp_path, monkeypatch):
     monkeypatch.setattr("agentic_fx.datafeed.news_collector.fetch_source", fetch)
     collector.collect()
     assert seen == [("fetch", 0, False), ("store", 0, False)]
-    assert admission.stats().admitted == 2    # 試行の記録と健康記録
+    assert admission.stats().admitted == 3    # 試行の記録、記事の記録、健康記録
     assert news_health.read(other, "a").record.last_outcome == "ok"
 
 
@@ -112,8 +112,8 @@ def test_a_row_waits_thirty_seconds_for_its_turn_then_the_next_source_is_tried(
         collector.collect()
     assert fetched == ["a", "b"]
     assert _dump(other) == []
-    # 源ごとに試行の記録と健康記録の 2 行を、それぞれ 30 秒まで待つ
-    assert 4 * 30 <= clock.t <= 4 * 32
+    # 源ごとの試行と健康の 2 行と、最初の 1 回だけの記事の記録を、それぞれ 30 秒まで待つ
+    assert 5 * 30 <= clock.t <= 5 * 32
     assert set(collector._health_overlay) == {"a", "b"}
 
 
@@ -185,11 +185,17 @@ def test_a_failed_write_leaves_no_transaction_and_others_can_write(tmp_path, mon
             probes.append("written")
         return real_load(conn, key)
 
+    real_next = news_health.next_record
+
+    def next_record(current, *args, **kwargs):
+        if not probes:    # a の健康記録の直前。次の commit を落とす
+            _FailingCommit.failures = 1
+        return real_next(current, *args, **kwargs)
+
     def fetch(row, **_):
-        if row["name"] == "a":
-            _FailingCommit.failures = 1    # 次の commit (a の健康記録) を落とす
         return [article()]
 
+    monkeypatch.setattr(news_health, "next_record", next_record)
     monkeypatch.setattr(news_health, "load_attempt", load_attempt)
     monkeypatch.setattr("agentic_fx.datafeed.news_collector.fetch_source", fetch)
     collector.collect()

@@ -36,8 +36,8 @@ def _handler(request: httpx.Request) -> httpx.Response:
     last = request.url.path.rsplit("/", 1)[-1]
     if last == "feed-ok":
         return httpx.Response(200, content=rss(
-            rss_item("https://example.invalid/story-1", pub="Wed, 29 Jul 2026 18:20:42 JST"),
-            rss_item("https://example.invalid/story-2", pub="Wed, 29 Jul 2026 18:20:42 GMT"),
+            rss_item("https://example.invalid/story-1", pub="Sun, 25 Oct 2026 11:20:42 JST"),
+            rss_item("https://example.invalid/story-2", pub="Sun, 25 Oct 2026 11:20:42 GMT"),
             rss_item("web:web-one"), rss_item("javascript:void(0)")))
     if last == "feed-cross":
         return httpx.Response(200, content=rss(rss_item(f"{BASE}/web-same"),
