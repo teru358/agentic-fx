@@ -22,11 +22,11 @@ def load_hourly(conn: sqlite3.Connection, symbol: str, *, since: str, before: st
 
 def insert(conn: sqlite3.Connection, *, created_at: str, last_bar_at: str, result: dict,
            quotes: dict) -> None:
-    """同じ `last_bar_at` の行があれば足さない。"""
+    """足が進んでいない回も残す (気配は新しい)。"""
     included = {label: period["included"] for label, period in result["strength"].items()}
     conn.execute(
         "INSERT INTO market_maps (created_at, rules_version, last_bar_at, currencies_json, "
-        "result_json, quotes_json) VALUES (?,?,?,?,?,?) ON CONFLICT(last_bar_at) DO NOTHING",
+        "result_json, quotes_json) VALUES (?,?,?,?,?,?)",
         (created_at, result["rules_version"], last_bar_at, _json(included), _json(result),
          _json(quotes)))
 
@@ -47,8 +47,10 @@ _SELECT = "SELECT created_at, rules_version, last_bar_at, result_json FROM marke
 
 
 def latest(conn: sqlite3.Connection) -> dict | None:
-    return _load(conn.execute(_SELECT + "ORDER BY last_bar_at DESC LIMIT 1").fetchone())
+    return _load(conn.execute(_SELECT + "ORDER BY id DESC LIMIT 1").fetchone())
 
 
 def at(conn: sqlite3.Connection, last_bar_at: str) -> dict | None:
-    return _load(conn.execute(_SELECT + "WHERE last_bar_at=?", (last_bar_at,)).fetchone())
+    """その足までで作った最初の行。"""
+    return _load(conn.execute(_SELECT + "WHERE last_bar_at=? ORDER BY id LIMIT 1",
+                              (last_bar_at,)).fetchone())

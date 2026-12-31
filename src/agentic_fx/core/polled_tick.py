@@ -9,7 +9,7 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
@@ -27,6 +27,24 @@ class RequestRound:
     def end(self, reason: str) -> None:
         if self.reason is None:
             self.reason = reason
+
+
+@contextmanager
+def immediate_write(conn: sqlite3.Connection):
+    """1 つの書込みの transaction。ほかの書き手が DB を持っていれば待たずに失敗する
+    (書込みの枠の中で待つと、保護の書込みがその後ろに並ぶ)。"""
+    previous_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    try:
+        conn.execute("PRAGMA busy_timeout=0")
+        conn.execute("BEGIN IMMEDIATE")
+        yield
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.execute(f"PRAGMA busy_timeout={int(previous_timeout)}")
 
 
 class PolledTick:

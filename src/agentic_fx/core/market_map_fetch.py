@@ -33,7 +33,7 @@ from agentic_fx._safe_error import safe_error_text
 from agentic_fx.backtest.history_sync_plan import has_open_time
 from agentic_fx.backtest.mt5_import import _validated_window_rows, _window_url
 from agentic_fx.core.market_hours import is_market_open
-from agentic_fx.core.polled_tick import PolledTick, RequestRound
+from agentic_fx.core.polled_tick import PolledTick, RequestRound, immediate_write
 from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed import bridge_observe
 from agentic_fx.datafeed.history_request import (
@@ -391,21 +391,10 @@ class MarketMapFetchTick(PolledTick):
         began = self._monotonic()
         while not self._stopped():
             try:
-                with self._scope():
-                    previous_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-                    try:
-                        conn.execute("PRAGMA busy_timeout=0")     # 保護側が持っていれば待たない
-                        conn.execute("BEGIN IMMEDIATE")
-                        progress = load_progress(conn, symbol)
-                        apply(progress)
-                        save_progress(conn, progress)
-                        conn.commit()
-                    except BaseException:
-                        if conn.in_transaction:
-                            conn.rollback()
-                        raise
-                    finally:
-                        conn.execute(f"PRAGMA busy_timeout={int(previous_timeout)}")
+                with self._scope(), immediate_write(conn):
+                    progress = load_progress(conn, symbol)
+                    apply(progress)
+                    save_progress(conn, progress)
                 return True
             except WriteDeferred:
                 pass

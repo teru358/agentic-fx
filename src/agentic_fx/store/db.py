@@ -918,11 +918,12 @@ CREATE TABLE IF NOT EXISTS market_maps (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at TEXT NOT NULL,
   rules_version INTEGER NOT NULL,
-  last_bar_at TEXT NOT NULL UNIQUE,  -- 使った最後の足の終わり (UTC)
+  last_bar_at TEXT NOT NULL,         -- 使った最後の足の終わり (UTC)
   currencies_json TEXT NOT NULL,     -- 期間ごとの入った通貨
   result_json TEXT NOT NULL,
   quotes_json TEXT NOT NULL          -- 銘柄ごとの買値・売値・気配の時刻・受け取った時刻
 );
+CREATE INDEX IF NOT EXISTS ix_market_maps_last_bar ON market_maps(last_bar_at);
 CREATE TABLE IF NOT EXISTS backtest_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   plugin_ref TEXT NOT NULL, content_hash TEXT NOT NULL, kind TEXT NOT NULL,

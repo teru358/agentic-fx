@@ -94,14 +94,44 @@ def test_as_of_is_the_end_of_the_last_confirmed_open_hour(started, as_of):
         tzinfo=timezone.utc)
 
 
-def test_the_same_last_bar_makes_one_row(conn):
+def test_quotes_are_kept_even_when_the_bars_have_stopped(conn):
     seed_bars(conn)
+    for hours, bid in ((0, 150.0), (1, 151.0)):
+        now = NOW + timedelta(hours=hours)
+        _run(conn, started=now,
+             quotes={"USDJPY": MarketQuote("USDJPY", bid, bid + 0.02, now, now)})
+    first, second = _rows(conn)
+    assert first["last_bar_at"] == second["last_bar_at"]
+    assert json.loads(second["quotes_json"])["USDJPY"]["bid"] == 151.0
+
+
+def test_created_at_is_when_the_row_was_written(conn):
+    seed_bars(conn)
+    mono, tries = Mono(), []
+
+    @contextmanager
+    def scope():
+        tries.append(1)
+        if len(tries) < 61:
+            raise WriteDeferred()
+        yield
+
+    _run(conn, mono=mono, write_scope=scope,
+         clock=lambda: NOW + timedelta(seconds=mono.now - 1000.0))
+    row, _ = _only(conn)
+    assert row["created_at"] == (NOW + timedelta(seconds=60)).isoformat()
+
+
+def test_the_write_never_waits_inside_the_scope(conn):
+    seed_bars(conn)
+    conn.execute("PRAGMA busy_timeout=250")
+    seen = []
+    conn.set_trace_callback(seen.append)
     _run(conn)
-    _run(conn, started=NOW + timedelta(minutes=10))
-    assert len(_rows(conn)) == 1
-    # 足が進んでいなければ、次の時刻でも行は増えない
-    _run(conn, started=NOW + timedelta(hours=1))
-    assert len(_rows(conn)) == 1
+    conn.set_trace_callback(None)
+    begin = seen.index("BEGIN IMMEDIATE")
+    assert [s for s in seen[:begin] if s.startswith("PRAGMA busy_timeout=")][-1].endswith("=0")
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 250
 
 
 def test_only_the_needed_period_is_read(conn, monkeypatch):

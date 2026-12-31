@@ -18,6 +18,7 @@ import pandas as pd
 from agentic_fx.core.market_hours import is_market_open, open_time_between
 from agentic_fx.core.market_map import DOLLAR_POSITION, calculate_market_map, volume_profile
 from agentic_fx.core.market_map_fetch import FetchResult
+from agentic_fx.core.polled_tick import immediate_write
 from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.store import market_maps
 from agentic_fx.store.ohlcv import load_history_bars
@@ -111,7 +112,7 @@ def _profile(conn, pair: str, as_of: datetime, base_interval: str,
     return {"zones": zones}
 
 
-def _save(conn, row: dict, *, deadline: float, write_scope, stop_event: threading.Event,
+def _save(conn, row: dict, *, clock: Callable[[], datetime], deadline: float, write_scope, stop_event: threading.Event,
           monotonic: Callable[[], float], wait: Callable[[float], bool]) -> str | None:
     """残せなかった理由 (固定の語)。残せたら None。"""
     began = monotonic()
@@ -119,15 +120,10 @@ def _save(conn, row: dict, *, deadline: float, write_scope, stop_event: threadin
         if monotonic() >= deadline:
             return "deadline"
         try:
-            with write_scope() if write_scope is not None else nullcontext():
-                try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    market_maps.insert(conn, **row)
-                    conn.commit()
-                except BaseException:
-                    if conn.in_transaction:
-                        conn.rollback()
-                    raise
+            with write_scope() if write_scope is not None else nullcontext(), \
+                    immediate_write(conn):
+                # 書込みを待った分も入れる。採点は、この時刻より後の値動きだけを見る
+                market_maps.insert(conn, created_at=clock().isoformat(), **row)
             return None
         except (WriteDeferred, sqlite3.OperationalError):
             pass
@@ -160,9 +156,9 @@ def build_market_map(
                                "received_at": q.received_at.isoformat()}
                       for symbol, q in result.quotes.items()}
             reason = _save(
-                conn, {"created_at": clock().isoformat(), "last_bar_at": last_bar_at.isoformat(),
-                       "result": market_map, "quotes": quotes},
-                deadline=result.deadline, write_scope=write_scope, stop_event=stop_event,
+                conn, {"last_bar_at": last_bar_at.isoformat(), "result": market_map,
+                       "quotes": quotes},
+                clock=clock, deadline=result.deadline, write_scope=write_scope, stop_event=stop_event,
                 monotonic=monotonic, wait=wait or stop_event.wait)
         if reason is not None:
             _log.warning("market map not built: %s", reason)
