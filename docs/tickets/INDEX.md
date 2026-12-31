@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 11 件。完了分は closed/。凍結: 44 件 (末尾)。
+未完了: 13 件。完了分は closed/。凍結: 44 件 (末尾)。
 
 ## 実装中 (2)
 
@@ -17,23 +17,25 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 設計待ち (9)
+## 設計待ち (11)
 
-### 不具合 (5)
+### 不具合 (6)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [news-search-language](open/news-search-language.md) | 中 | 2026-12-31 | 日本語のニュース検索が内容で当たらない |
 | [paper-starting-balance-cashflow-history](open/paper-starting-balance-cashflow-history.md) | 低 | 2026-11-15 | paper.starting_balance の変更が cashflow 履歴に残らない |
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
 | [bridge-keeps-running-abandoned-requests](open/bridge-keeps-running-abandoned-requests.md) | 低 | 2026-12-28 | bridge が、切断された足の取得を最後まで続けて次を待たせる |
 | [daily-strategy-backtest-raises](open/daily-strategy-backtest-raises.md) | 低 | 2026-12-29 | 1d の戦略は backtest が例外になり評価できない |
 | [reference-late-bar-retry](open/reference-late-bar-retry.md) | 低 | 2026-12-30 | 監視だけの銘柄の足が遅れて届くと、戦略がその回の判断を見送る |
 
-### 機能 (3)
+### 機能 (4)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [improve-directive-constraints](open/improve-directive-constraints.md) | 中 | 2026-12-31 | 改善の指示の条件を、機械が確かめる設定として渡す |
+| [news-record](open/news-record.md) | 中 | 2026-12-31 | ニュースの見出しと要約を残す |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 低 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 
