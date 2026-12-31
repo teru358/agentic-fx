@@ -1,7 +1,7 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 13 件。完了分は closed/。凍結: 44 件 (末尾)。
+未完了: 14 件。完了分は closed/。凍結: 44 件 (末尾)。
 
 ## 実装中 (2)
 
@@ -17,12 +17,13 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 設計待ち (11)
+## 設計待ち (12)
 
-### 不具合 (6)
+### 不具合 (7)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
+| [news-old-article-looks-new](open/news-old-article-looks-new.md) | 高 | 2026-12-31 | 古いニュースが新着として入り直す |
 | [news-search-language](open/news-search-language.md) | 中 | 2026-12-31 | 日本語のニュース検索が内容で当たらない |
 | [paper-starting-balance-cashflow-history](open/paper-starting-balance-cashflow-history.md) | 低 | 2026-11-15 | paper.starting_balance の変更が cashflow 履歴に残らない |
 | [tick-quote-fetch-holds-core-lock](open/tick-quote-fetch-holds-core-lock.md) | 低 | 2026-12-26 | 資金保護の処理が排他の中で価格の取得を待つ |
