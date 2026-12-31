@@ -715,6 +715,16 @@ def _trials(conn: sqlite3.Connection, mission_id: int | None, settings, *, level
             for row in records:
                 counts[_level(row["metrics_json"], settings, pair)] += 1
             item["levels"] = counts
+            base_counts = dict.fromkeys(("above", "below", "unknown"), 0)
+            for row in records:
+                try:
+                    base = json.loads(row["design_json"]).get("base")
+                    if base not in base_counts:
+                        base = "unknown"
+                except (ValueError, TypeError, AttributeError):
+                    base = "unknown"
+                base_counts[base] += 1
+            item["base"] = base_counts
         items.append(item)
     return {"state": "recorded" if items else "not_recorded",
             "items": items[:5], "omitted": max(0, len(items) - 5)}

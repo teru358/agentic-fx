@@ -159,6 +159,7 @@ def test_run_backtest_skips_snapshot_when_ledger_not_open(
             {"name": "myst", "pair": "USDJPY"})
     assert "error" not in result
     assert "archive_tmp" not in result.save_kwargs
+    assert result["vs_unconditional"] == {"long": "unknown", "short": "unknown", "reason": "measure_failed"}
     assert not (loop_min._root / "plugins" / "_archive").exists()
     assert "archive_skipped_late" in (tmp_path / "activity.log").read_text()
     assert result["by_direction"]["short"] == {"proposals": 0, **_BY_DIRECTION["short"]}
@@ -192,7 +193,33 @@ def test_run_backtest_skips_snapshot_when_rpc_abandoned_before_write(
     result = loop_min._build_rpc_handlers(
         ledger, staging_dir=staging.parent,
         rpc_slot=slot)["run_backtest"]({"name": "myst", "pair": "USDJPY"})
+    assert result == {"error": "backtest_failed"}
+    assert not (loop_min._root / "plugins" / "_archive").exists()
+
+
+def test_run_backtest_skips_snapshot_when_rpc_abandoned_after_measurement(
+        loop_min, tmp_path, monkeypatch):
+    """比較の計算が終わった直後に放棄されても、snapshot を書かず、語は返す。"""
+    slot = RpcSlot()
+    call = slot.begin()
+    _patch_strategy_lookup(monkeypatch)
+    _patch_run_in_sample(monkeypatch)
+    words = {"long": "above", "short": "unknown", "reason": None}
+
+    def _measure(*a, **kw):
+        assert kw["should_stop"] == call.is_abandoned
+        call.abandon()
+        return words
+
+    monkeypatch.setattr(
+        "agentic_fx.plugin.strategy_gate.measure_in_sample_excess", _measure)
+    staging = tmp_path / "staging" / "myst"
+    staging.mkdir(parents=True)
+    result = loop_min._build_rpc_handlers(
+        ImproveRpcLedger(rpc_timeout_sec_by_kind={}), staging_dir=staging.parent,
+        rpc_slot=slot)["run_backtest"]({"name": "myst", "pair": "USDJPY"})
     assert "error" not in result
+    assert result["vs_unconditional"] == words
     assert "archive_tmp" not in result.save_kwargs
     assert not (loop_min._root / "plugins" / "_archive").exists()
     assert "archive_skipped_late" in (tmp_path / "activity.log").read_text()
@@ -337,6 +364,7 @@ def test_run_backtest_handler_returns_json_safe_limited_reply(
         "metrics": {"pf": 1.3, "trades": 40, "avg_r": 0.1, "evaluable": True},
         "trial_count": 1,
         "started": True,
+        "vs_unconditional": {"long": "unknown", "short": "unknown", "reason": "measure_failed"},
         "by_direction": {
             "long": {"proposals": 10, **_BY_DIRECTION["long"]},
             "short": {"proposals": 0, **_BY_DIRECTION["short"]},

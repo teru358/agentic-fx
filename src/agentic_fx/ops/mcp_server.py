@@ -448,7 +448,8 @@ def improve_view(state: object) -> tuple[dict, dict]:
         def item(value, where):
             return structured(value, ("name", "pair", "timeframes", "versions", "mixed"), where, {
                 "last": lambda v, w: structured(v, ("directions", "stop_width", "reward_ratio"), w),
-                "levels": lambda v, w: structured(v, ("met", "near", "far", "few_trades"), w)})
+                "levels": lambda v, w: structured(v, ("met", "near", "far", "few_trades"), w),
+                "base": lambda v, w: structured(v, ("above", "below", "unknown"), w)})
         return structured(value, ("state", "omitted"), where, {
             "items": lambda v, w: rows_of(v, frozenset(), w, lambda row, index: item(row, f"{w}.{index}"))})
 
@@ -1240,7 +1241,7 @@ def build_registry(reader: Reader) -> ToolRegistry:
         ToolDef("afx_improve",
                 "改善の監理の指示 (残りの回数・期限)、各回の結果・失敗の理由・申し送り。"
                 "idle_limit と consecutive_idle で空振りの設定と連続回数を返す。"
-                "試した内容と床までの距離の版数を返す。床は目的の目標とは違う。"
+                "試した内容と床までの距離、条件なしとの比較の版数を最新の指示について返す。床は目的の目標とは違う。"
                 "history で過去の回を読み、一覧に無くても未試行とは限らない。"
                 "目的に距離や合否を書かない。seq は afx_improve_run に添える",
                 schema(history={"type": "boolean"}, before={"type": "integer", "minimum": 1, "maximum": 2 ** 63 - 1}), guarded(improve)),

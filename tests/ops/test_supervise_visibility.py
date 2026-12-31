@@ -308,3 +308,20 @@ def test_truncated_history_cursor_covers_all_runs(ops_env):
         if before is None:
             break
     assert seen == list(range(20, 0, -1))
+
+
+def test_base_counts_only_on_latest_projection():
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    make_backtest_table(conn)
+    for i, base in enumerate(('above', 'below', 'invalid', None), 1):
+        value = {'v': 1, 'directions': ['long'], 'stop_width': 'constant', 'reward_ratio': 2.0}
+        if base is not None:
+            value['base'] = base
+        conn.execute('INSERT INTO backtest_runs VALUES (?,?,?,?,?,?,?,?,?,?)',
+            (i, 1, 'plugins/alpha', 'EURUSD', '1h', str(i), 'in_sample', 'candidate', json.dumps(value), '{}'))
+    latest = supervise_view._trials(conn, 1, None, levels=True)['items'][0]
+    history = supervise_view._trials(conn, 1, None, levels=False)['items'][0]
+    assert latest['base'] == {'above': 1, 'below': 1, 'unknown': 2}
+    assert 'base' not in latest['last'] and 'base' not in latest['mixed']
+    assert 'base' not in history

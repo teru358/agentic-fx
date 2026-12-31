@@ -159,6 +159,11 @@ def _backtest(env, pair="USDJPY", *, accept=True):
 
 def test_the_same_candidate_is_computed_once_and_marked(cached_env, monkeypatch):
     env = cached_env
+    calls = []
+    def measure(*args, **kwargs):
+        calls.append(1)
+        return {"long": "above", "short": "unknown", "reason": None}
+    monkeypatch.setattr("agentic_fx.plugin.strategy_gate.measure_in_sample_excess", measure)
     env.metrics["pf"] = 0.5          # 床に届かない結果も覚える
     first = _backtest(env)
     # 2 回目は再生しないので、本物の控えには提案が 1 件も入らない
@@ -166,6 +171,8 @@ def test_the_same_candidate_is_computed_once_and_marked(cached_env, monkeypatch)
     monkeypatch.setattr(improve_loop, "ProposalRecorder", improve_loop.ProposalRecorder.__mro__[1])
     again = _backtest(env)
     assert env.computed == ["USDJPY"]
+    assert calls == [1]
+    assert first["vs_unconditional"] == again["vs_unconditional"] == {"long": "above", "short": "unknown", "reason": None}
     assert "cached" not in first and again["cached"] is True
     assert again["metrics"] == first["metrics"] and again["trial_count"] == 0
     assert first["by_direction"]["long"]["proposals"] == 10
@@ -313,7 +320,7 @@ def test_design_measurement_failure_does_not_stop_backtest(cached_env, monkeypat
     reply = _backtest(cached_env)
     assert 'error' not in reply
     assert json.loads(reply.save_kwargs['design_json']) == {
-        'v': 1, 'directions': None, 'stop_width': None, 'reward_ratio': None}
+        'v': 1, 'directions': None, 'stop_width': None, 'reward_ratio': None, 'base': 'unknown'}
 
 
 def test_invalid_design_in_ledger_is_replaced(loop_min, conn):
@@ -350,3 +357,26 @@ def test_backtest_reply_is_unchanged_by_design():
     before = _backtest_reply_from_save_kwargs(dict(_SAVE_KWARGS))
     after = _backtest_reply_from_save_kwargs({**_SAVE_KWARGS, 'design_json': 'private'})
     assert dict(before) == dict(after)
+
+
+def test_abandon_during_measurement_does_not_record_or_cache(cached_env, monkeypatch):
+    from agentic_fx.backtest.excess import MeasureAbandoned
+    env = cached_env
+    def abandoned(*args, **kwargs):
+        raise MeasureAbandoned()
+    monkeypatch.setattr('agentic_fx.plugin.strategy_gate.measure_in_sample_excess', abandoned)
+    outcomes = []
+    monkeypatch.setattr(env.loop, '_write_backtest_cpu',
+                        lambda outcome, source, **kw: outcomes.append(outcome))
+    assert _backtest(env) == {'error': 'backtest_failed'}
+    assert outcomes == ['abandoned']
+    assert not (env.loop._root / 'plugins' / '_archive').exists()
+    monkeypatch.setattr('agentic_fx.plugin.strategy_gate.measure_in_sample_excess',
+                        lambda *a, **kw: {'long': 'unknown', 'short': 'unknown', 'reason': 'timeout'})
+    reply = _backtest(env)
+    assert reply['vs_unconditional']['reason'] == 'timeout'
+    assert len(env.computed) == 2
+    env.ledger.freeze()
+    assert len(env.ledger.entries()) == 1
+    env.fixed.release()
+    assert not env.fixed.directory.exists()

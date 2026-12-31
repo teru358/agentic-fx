@@ -188,6 +188,10 @@ class _ArrayFeed:
             current[ids] += 1
         return [_Result(float(r[i]) if status[i] == 'scored' else None, status[i], bool(filled[i])) for i in range(n)]
 
+class MeasureAbandoned(Exception):
+    """The caller stopped waiting for the measurement."""
+
+
 class _TimedOut(Exception):
     pass
 
@@ -231,17 +235,24 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
                    baseline_start: datetime | None = None,
                    replay_restarts: Sequence[datetime] = (),
                    pair_starts: Mapping[str, datetime] | None = None,
-                   clock: Callable[[], float] = time.monotonic) -> dict:
+                   clock: Callable[[], float] = time.monotonic,
+                   should_stop: Callable[[], bool] | None = None,
+                   max_seconds: float = MAX_SECONDS) -> dict:
     """`replay_restarts` は、候補の再生を始め直した時刻。再生はそこから 1 本目の足を
     評価しないので、基準からも同じ足を外す。`pair_starts` は銘柄ごとの再生の始まり
     (換算の足が揃う時刻が、その銘柄の最初の足より後のことがある)。"""
     began = clock()
 
+    def stop_check():
+        if should_stop is not None and should_stop():
+            raise MeasureAbandoned
+
     def check():
-        if clock() - began > MAX_SECONDS:
+        stop_check()
+        if clock() - began > max_seconds:
             raise _TimedOut
     limits = {'min_scored': MIN_SCORED, 'max_unscorable_share': MAX_UNSCORABLE,
-              'timeout_seconds': MAX_SECONDS, 'width_groups': GROUPS,
+              'timeout_seconds': max_seconds, 'width_groups': GROUPS,
               'bootstrap_draws': DRAWS, 'max_empty_draw_share': MAX_EMPTY_DRAWS}
     directions = {d: {'proposals': sum(p.direction == d for p in proposals),
                       'scored': 0, 'mean_r': None, 'baseline_r': None, 'value': None}
@@ -250,6 +261,7 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
            'scored': 0, 'reason': None, 'skipped': {'no_bar': 0, 'no_tp': 0, 'crossed': 0},
            'unscorable_share': 0.0, 'baseline_unscorable_share': 0.0,
            'spread_filled_share': 0.0, 'by_direction': directions, 'limits': limits}
+    stop_check()
     for p in proposals:
         if p.direction not in ('long', 'short'):
             raise ValueError('invalid direction')
@@ -267,19 +279,23 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
     if not all(day_close_on_grid(settings.risk.pair_rules.get(pair), dataset.width)
                for pair in pairs):
         raise ValueError('day_close_before_min must be a multiple of base_interval')
+    stop_check()
     feeds = {pair: BarFeed(history_conn, pair, dataset=dataset, start=start, end=end - dataset.width)
              for pair in pairs}
-    if clock() - began > MAX_SECONDS:
+    stop_check()
+    if clock() - began > max_seconds:
         out['reason'] = 'timeout'
         return _finite_result(out)
     candidates = defaultdict(list)
     unscorable = filled = entered = 0
     for p in proposals:
-        if clock() - began > MAX_SECONDS:
+        stop_check()
+        if clock() - began > max_seconds:
             out['reason'] = 'timeout'
             return _finite_result(out)
         result = _score_one(p, feeds[p.pair], dataset.width, dataset.source,
                             settings.risk.pair_rules.get(p.pair), _SPECS[p.pair])
+        stop_check()
         if result.status in out['skipped']:
             out['skipped'][result.status] += 1
         else:
@@ -292,7 +308,8 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
                                                            abs(p.signal_close-p.take_profit), result.r))
                 out['scored'] += 1
                 directions[p.direction]['scored'] += 1
-    if clock() - began > MAX_SECONDS:
+    stop_check()
+    if clock() - began > max_seconds:
         out['reason'] = 'timeout'
         return _finite_result(out)
     out['unscorable_share'] = unscorable / entered if entered else 0.0
@@ -329,6 +346,10 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
                  if bars and baseline_start is None else since)
         t = ceil_to_bucket(first, eval_timeframe) + tf
         while t + dataset.width < end:
+            stop_check()
+            if clock() - began > max_seconds:
+                out['reason'] = 'timeout'
+                return _finite_result(out)
             a = bisect_left(bars, t-tf, key=lambda b: b.ts)
             b = bisect_left(bars, t, key=lambda b: b.ts)
             if (a < b and market_hours.is_market_open(t)
@@ -364,7 +385,8 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
                         bs[i] += result.r
                         bn[i] += 1
             all_groups.append((direction, cs, cn, bs, bn))
-    if clock() - began > MAX_SECONDS:
+    stop_check()
+    if clock() - began > max_seconds:
         out['reason'] = 'timeout'
         return _finite_result(out)
     out['baseline_unscorable_share'] = base_bad / base_total if base_total else 0.0
@@ -395,7 +417,8 @@ def measure_excess(proposals: Sequence[Proposal], *, history_conn, settings, dat
         numerator += csum - np.divide(n * bsum, bcount, out=np.zeros(DRAWS), where=bcount > 0)
         count += n
     draws = (numerator[valid & (count > 0)] / count[valid & (count > 0)]).tolist()
-    if clock() - began > MAX_SECONDS:
+    stop_check()
+    if clock() - began > max_seconds:
         out['value'] = None
         out['reason'] = 'timeout'
         return _finite_result(out)

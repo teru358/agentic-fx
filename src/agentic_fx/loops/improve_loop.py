@@ -45,6 +45,7 @@ from agentic_fx.backtest.metrics import (
 )
 from agentic_fx.backtest.runner import UnsupportedPairError
 from agentic_fx.backtest.runner import ReplayAbandoned
+from agentic_fx.backtest.excess import MeasureAbandoned
 from agentic_fx.backtest import holdout  # precheck 2026-08-22 wave2: 型6#5 —
     # module-level で import する (関数内 import だと monkeypatch.setattr
     # ("agentic_fx.loops.improve_loop.holdout.run_in_sample", ...) が
@@ -278,7 +279,8 @@ def _backtest_reply_from_save_kwargs(
         save_kwargs: dict, *, submission_blocked: dict | None = None,
         started: bool = True,
         skipped_bars_by_reason: dict | None = None,
-        by_direction: dict | None = None) -> dict:
+        by_direction: dict | None = None,
+        vs_unconditional: dict | None = None) -> dict:
     """永続化用 save kwargs を JSON-safe な RPC 応答へ限定投影する。
     期間端点 (`period`) と保存時刻 (`now`) は agent に見せない (遮断 7、
     `improve_rpc_tools._FORBIDDEN_KEYS`) — 台帳用の元データは属性で運ぶ。
@@ -303,6 +305,8 @@ def _backtest_reply_from_save_kwargs(
         "metrics": agent_metrics(save_kwargs["metrics"]),
         "trial_count": 1,
     }
+    if vs_unconditional is not None:
+        reply["vs_unconditional"] = vs_unconditional
     if by_direction is not None:
         keys = ("proposals", "trades", "pf", "win_rate", "avg_r", "total_pnl", "evaluable")
         reply["by_direction"] = {side: {key: by_direction[side][key] for key in keys}
@@ -1942,6 +1946,7 @@ class ImproveLoop:
                     conn.close()
                     captured.append(dict(hit["save_kwargs"]))
                     proposals = list(hit["proposals"])
+                    vs_unconditional = hit["vs_unconditional"]
                     if hit["direction_metrics"] is not None:
                         direction_metrics.append(hit["direction_metrics"])
                 else:
@@ -1957,6 +1962,12 @@ class ImproveLoop:
                             now=fixed.eval_now, record_fn=captured.append,
                             direction_metrics_fn=direction_metrics.append,
                             **stop_kwargs)
+                        from agentic_fx.plugin.strategy_gate import measure_in_sample_excess
+                        vs_unconditional = measure_in_sample_excess(
+                            proposals, history_conn=conn, settings=self._settings,
+                            dataset=dataset, pair=args["pair"], eval_timeframe=meta.timeframe,
+                            eval_now=fixed.eval_now, content_hash=meta.content_hash,
+                            **stop_kwargs)
                     finally:
                         # 親観測の診断は close が取り込む。`build_intent_source`
                         # を `close` だけの SimpleNamespace で差し替える既存
@@ -1964,7 +1975,7 @@ class ImproveLoop:
                         intent_source.close()
                         conn.close()
                 outcome = "ok"
-            except ReplayAbandoned:
+            except (ReplayAbandoned, MeasureAbandoned):
                 # 応答は待つ側が捨てる。ここでは記録の分類だけを残す
                 outcome = "abandoned"
                 return {"error": "backtest_failed"}
@@ -2092,10 +2103,15 @@ class ImproveLoop:
             save_kwargs = captured[0]
             if hit is None:
                 try:
+                    declared = declared_directions(meta)
+                    labels = [vs_unconditional[side] for side in (declared or ())]
+                    base = ('below' if 'below' in labels else
+                            'above' if labels and all(v == 'above' for v in labels) else 'unknown')
                     save_kwargs["design_json"] = design_json(
-                        measure_design(proposals, declared_directions(meta)))
+                        {**measure_design(proposals, declared), 'base': base})
                 except Exception:
-                    save_kwargs["design_json"] = EMPTY_DESIGN_JSON
+                    save_kwargs["design_json"] = design_json(
+                        {**json.loads(EMPTY_DESIGN_JSON), "base": "unknown"})
             # 内訳が無いときに 0 件と返すと、取引が無かったように読める
             direction_values = direction_metrics[0] if direction_metrics else None
             by_direction = None if direction_values is None else {
@@ -2152,7 +2168,8 @@ class ImproveLoop:
                     _log.warning("backtest_cache_hit activity failed", exc_info=True)
                 reply = _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
-                    skipped_bars_by_reason=skipped_bars, by_direction=by_direction)
+                    skipped_bars_by_reason=skipped_bars, by_direction=by_direction,
+                    vs_unconditional=vs_unconditional)
                 reply["cached"] = True
                 reply["trial_count"] = 0
                 # 台帳に run として載せない (同じ計算を 2 回数えない)
@@ -2171,11 +2188,12 @@ class ImproveLoop:
                     f"mission={staging_dir.name} name={args.get('name')}")
                 return _backtest_reply_from_save_kwargs(
                     save_kwargs, submission_blocked=submission_blocked,
-                    skipped_bars_by_reason=skipped_bars, by_direction=by_direction)
+                    skipped_bars_by_reason=skipped_bars, by_direction=by_direction,
+                    vs_unconditional=vs_unconditional)
             computed[key] = {"accepted": save_kwargs,
                              "save_kwargs": dict(save_kwargs), "number": number,
                              "proposals": list(proposals), "skipped_bars": skipped_bars,
-                             "direction_metrics": direction_values}
+                             "direction_metrics": direction_values, "vs_unconditional": vs_unconditional}
             artifact_hash = artifact_hash_bytes(
                 plugin_py, config_yaml, test_plugin)
             archive_tmp = (self._root / "plugins" / "_archive" /
@@ -2222,7 +2240,8 @@ class ImproveLoop:
                     save_kwargs["archive_tmp"] = str(archive_tmp)
             return _backtest_reply_from_save_kwargs(
                 save_kwargs, submission_blocked=submission_blocked,
-                skipped_bars_by_reason=skipped_bars, by_direction=by_direction)
+                skipped_bars_by_reason=skipped_bars, by_direction=by_direction,
+                vs_unconditional=vs_unconditional)
 
         def analyze_corr_handler(args: dict) -> dict:
             unconfigured = harness_fault(

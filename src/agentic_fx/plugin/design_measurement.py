@@ -43,7 +43,7 @@ def design_json(value):
     try:
         if isinstance(value, str):
             value = json.loads(value)
-        if not isinstance(value, dict) or set(value) != set(_EMPTY) or type(value['v']) is not int or value['v'] != 1:
+        if not isinstance(value, dict) or set(value) not in (set(_EMPTY), set(_EMPTY) | {'base'}) or type(value['v']) is not int or value['v'] != 1:
             return EMPTY_DESIGN_JSON
         directions, width, ratio = value['directions'], value['stop_width'], value['reward_ratio']
         if directions not in (None, ['long'], ['short'], ['long', 'short']):
@@ -54,6 +54,8 @@ def design_json(value):
                                   or ratio <= 0 or ratio > 1_000_000
                                   or not math.isclose(ratio * 10, round(ratio * 10), abs_tol=1e-8)):
             return EMPTY_DESIGN_JSON
+        if 'base' in value and value['base'] not in ('above', 'below', 'unknown'):
+            value = {**value, 'base': 'unknown'}
         return json.dumps(value, allow_nan=False, separators=(',', ':'))
     except Exception:
         return EMPTY_DESIGN_JSON

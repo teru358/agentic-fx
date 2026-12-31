@@ -216,6 +216,41 @@ def _measure_excess(proposals: list, *, history_conn, settings, dataset, pairs,
                 "error": type(exc).__name__}
 
 
+# 改善 agent への参考の語なので、関門の計算より短く切り上げる
+IN_SAMPLE_EXCESS_SECONDS = 10
+
+
+def measure_in_sample_excess(proposals, *, history_conn, settings, dataset, pair,
+                             eval_timeframe, eval_now, content_hash, should_stop=None):
+    """Return only the direction labels for the replay period."""
+    from agentic_fx.backtest import excess
+    try:
+        if should_stop is not None and should_stop():
+            raise excess.MeasureAbandoned
+        start = holdout.evaluation_start(history_conn, pair, dataset, settings.account_currency)
+        now = holdout._normalize_now(eval_now, dataset.base_interval)
+        end = holdout.in_sample_until(now, settings.backtest.holdout_months,
+                                      base_interval=dataset.base_interval)
+        result = excess.measure_excess(
+            [excess.Proposal(**p) for p in proposals], history_conn=history_conn,
+            settings=settings, dataset=dataset, pairs=[pair], eval_timeframe=eval_timeframe,
+            start=start, end=end, content_hash=content_hash, should_stop=should_stop,
+            max_seconds=IN_SAMPLE_EXCESS_SECONDS)
+        reason = result.get('reason')
+        labels = {'long': 'unknown', 'short': 'unknown', 'reason': reason}
+        if reason is None:
+            for side in ('long', 'short'):
+                direction = result['by_direction'][side]
+                if direction['scored'] >= 10 and direction['value'] is not None:
+                    labels[side] = 'above' if direction['value'] > 0 else 'below'
+        return labels
+    except excess.MeasureAbandoned:
+        raise
+    except Exception:
+        _log.warning('in-sample excess measurement failed', exc_info=True)
+        return {'long': 'unknown', 'short': 'unknown', 'reason': 'measure_failed'}
+
+
 def _excess_reason(result: dict) -> str:
     value = result.get("value")
     if not _finite_number(value):
