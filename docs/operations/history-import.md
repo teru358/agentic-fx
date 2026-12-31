@@ -14,7 +14,7 @@
 
 `afx history repair-time --apply` は例外で、daemon・sync・mt5 import のどれが動いていても断られます。daemon を止めてから行います (停止中は建玉の保護と kill switch の監視も止まります)。
 
-履歴を書く処理どうし (import・time repair・衝突の置換) は、DB と同じ directory の `history-mutation.lock` で排他され、取れなければ `database_busy` で何も書かずに終わります。bridge から取る処理 (`afx history sync`・`afx history import --source mt5`・参照銘柄の自動取得) は `history-fetch.lock` で 1 つずつです。daemon の通常の取引 DB 書込みは止めません。
+履歴を書く処理どうし (import・time repair・衝突の置換) は、DB と同じ directory の `history-mutation.lock` で排他され、取れなければ `database_busy` で何も書かずに終わります。bridge から取る処理 (`afx history sync`・`afx history import --source mt5`・参照銘柄の自動取得・見取り図の価格の取得) は `history-fetch.lock` で 1 つずつです。daemon の通常の取引 DB 書込みは止めません。
 
 ## 1a. 初回の導入と、その後の同期
 
@@ -29,7 +29,7 @@
 
 ## 1c. 動かしたままの手動操作の注意
 
-- **取得中の待ち。** `afx history sync`・`afx history import --source mt5` は、ほかの取得 (別の手動操作・参照銘柄の自動取得) が進行中だと最長 12 分待ちます (待ち始めに 1 行出ます)。取れなければ `history_fetch_busy` (rc 1) で終わるので、終わってから打ち直します。参照銘柄の自動取得は待たず、手動が動いている間は 10 分後に回ります。
+- **取得中の待ち。** `afx history sync`・`afx history import --source mt5` は、ほかの取得 (別の手動操作・参照銘柄の自動取得・見取り図の価格の取得) が進行中だと最長 22 分待ちます (待ち始めに 1 行出ます)。取れなければ `history_fetch_busy` (rc 1) で終わるので、終わってから打ち直します。参照銘柄の自動取得と見取り図の価格の取得は待たず、ほかの取得が動いている間は 10 分後に回ります (参照銘柄の状態には `fetch_in_progress` と出ます)。
 - **bridge の失敗。** timeout・接続失敗・503・`not_ready` (daemon が「使用中」でデータ取得が ready でないとき) は、そのコマンド全体を終えます。`sync` は再開点があるので打ち直せば続きから進みます。import は 0 件で、最初からやり直します。
 - **重い書込み。** 審査などが履歴を読んでいる間は、書込みの順番を最長 10 分待ちます。取れなければ `database_busy` で 0 件です。書込み中に lease を持てるのは約 8 秒で、超えると `partial` (`lease_budget`) で放します。`database_busy` や `lease_budget` の `partial` になっても、同じコマンドを**打ち直せば続きから**進みます (済んだ行は unchanged になり、残りが入ります)。自動ではやり直しません。
 - **取込の上限。** 1 回の取込は 25 万行までで、超えると取得の前に何も書かずに断られます。期間を分けます。数えるのは閉場中も含めた期間の長さで、1 回に入るのは 1 分足で約 5 か月半、5 分足で約 2 年 4 か月、15 分足で約 7 年です。例: 5 分足を 1 年ごとに `--from 2024-01-01 --to 2025-01-01`、`--from 2025-01-01 --to 2026-01-01` と分けます (`--to` の時刻は含まないので、次の `--from` に同じ日を書けば抜けも重なりも出ません)。

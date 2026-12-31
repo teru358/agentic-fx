@@ -1487,10 +1487,24 @@ def test_market_map_symbols_are_empty_by_default_and_may_overlap_the_trading_pai
     ({"SEK": "USDSEK"}, "literal_error"),
     ({"GBP": "EURUSD"}, "market_map_symbol_mismatch"),
     ({"GBP": "EURGBP"}, "market_map_symbol_mismatch"),
+    ({"GBP": "USDGBP"}, "market_map_symbol_mismatch"),
+    ({"JPY": "JPYUSD"}, "market_map_symbol_mismatch"),
+    ({"EUR": "EUR.USD"}, "market_map_symbol_mismatch"),
     ({"GBP": "GBPUSD" + "x" * 27}, "market_map_symbol_mismatch"),
-    ({"GBP": "GBPAUDUSD", "AUD": "GBPAUDUSD"}, "market_map_symbols_duplicate"),
+    ({"GBP": "GBPUSDAUDUSD", "AUD": "GBPUSDAUDUSD"}, "market_map_symbols_duplicate"),
 ])
 def test_market_map_symbols_reject_other_currencies_wrong_names_and_duplicates(symbols, word):
     with pytest.raises(ValidationError) as caught:
         _with_market_map(symbols)
     assert word in str(caught.value)
+
+
+def test_market_map_names_follow_the_dollar_position_of_the_calculation():
+    from agentic_fx.core.market_map import DOLLAR_POSITION
+
+    for currency, position in DOLLAR_POSITION.items():
+        pair = currency + "USD" if position == "quote" else "USD" + currency
+        for name in (pair, pair + ".a", "m" + pair):
+            assert _with_market_map({currency: name}).market_map.symbols == {currency: name}
+        with pytest.raises(ValidationError, match="market_map_symbol_mismatch"):
+            _with_market_map({currency: pair[3:] + pair[:3]})

@@ -50,16 +50,24 @@ def test_a_round_that_fails_midway_still_frees_the_lock(rig):
     assert not _is_held(rig.path.parent)
 
 
-def test_a_held_lock_means_no_request_and_the_round_is_recorded_as_manual_running(rig):
+def test_a_held_lock_means_no_request_and_the_round_is_recorded_as_another_fetch(rig):
     with history_fetch_lock(rig.path.parent):
         assert _tick(rig).run_once() is False
     assert rig.bridge.calls == []
     state = rig.state()
-    assert state["reason"] == "manual_running" and state["last_ok_at"] is None
+    assert state["reason"] == "fetch_in_progress" and state["last_ok_at"] is None
 
 
-def test_manual_running_is_a_known_round_reason():
-    assert "manual_running" in hr.ROUND_REASONS and "manual_running" in hr.REASONS
+@pytest.mark.parametrize("word", ["fetch_in_progress", "manual_running"])
+def test_the_word_of_a_held_lock_and_the_one_older_versions_left_are_known(word):
+    assert word in hr.ROUND_REASONS and word in hr.REASONS
+
+
+def test_a_manual_run_waits_longer_than_two_automatic_rounds():
+    from agentic_fx.core import market_map_fetch as mm
+    from agentic_fx.store.history_fetch_lock import MANUAL_WAIT_SEC
+
+    assert MANUAL_WAIT_SEC > hr.ROUND_LIMIT_SEC + mm.ROUND_LIMIT_SEC
 
 
 def test_after_a_manual_run_blocks_it_the_next_round_is_ten_minutes_later(rig):

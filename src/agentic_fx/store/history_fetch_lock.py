@@ -16,8 +16,12 @@ from typing import Callable, Iterator
 
 FETCH_LOCK_FILE = "history-fetch.lock"
 
-#: 手動の取得が、ほかの取得の終わりを待つ最長
-MANUAL_WAIT_SEC = 720.0
+#: 自動の取得の 1 回の上限 (参照銘柄の履歴・見取り図の価格)
+REFERENCE_ROUND_LIMIT_SEC = 600.0
+MARKET_MAP_ROUND_LIMIT_SEC = 600.0
+#: 手動の取得が、ほかの取得の終わりを待つ最長。lock は順番待ちをしないので、自動の 2 つが
+#: 続けて取っても待ち切れる長さにする (余りは、上限の間際に始めた要求と書込みの分)
+MANUAL_WAIT_SEC = REFERENCE_ROUND_LIMIT_SEC + MARKET_MAP_ROUND_LIMIT_SEC + 120.0
 _POLL_SEC = 0.1
 
 

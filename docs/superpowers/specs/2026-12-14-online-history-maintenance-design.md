@@ -23,7 +23,7 @@
 bridge から履歴を取る処理は、同時に 1 つだけにする。flock で、次の 3 つが取得の前から終わりまで持つ: `afx history sync`、`afx history import --source mt5`、daemon の参照銘柄の自動取得の 1 回。
 
 - 手動は最長 12 分待つ (自動の 1 回は最長 10 分)。待ち始めに 1 行出す。取れなければ `history_fetch_busy`、rc 1。
-- 自動は待たない。取れなければ要求せず、10 分後にやり直す (理由 `manual_running`)。
+- 自動は待たない。取れなければ要求せず、10 分後にやり直す (理由 `fetch_in_progress`。以前の版は `manual_running`)。
 - 同期の run の記録 (`mark_interrupted` が走行中の行を全部終端する) はこの lock の中だけで行うので、生きている run を落とさない。
 - Dukascopy の取込と衝突の解決は bridge を使わないので取らない。書込みどうしは今までどおり `history-mutation.lock` が排他する。
 

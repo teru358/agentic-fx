@@ -595,7 +595,7 @@ def _history_repair_time(conn, args: argparse.Namespace, root: Path, settings) -
             lock = acquire_instance_lock(db_path.parent)
         except InstanceAlreadyRunning as exc:
             raise time_repair.RepairError(str(exc), 1) from exc
-        # 手動の同期・mt5 取込・参照銘柄の自動取得とは重ならない (待たずに断る)。
+        # 手動の同期・mt5 取込・参照銘柄や見取り図の自動取得とは重ならない (待たずに断る)。
         fetch_stack = ExitStack()
         try:
             fetch_stack.enter_context(history_fetch_lock(db_path.parent))

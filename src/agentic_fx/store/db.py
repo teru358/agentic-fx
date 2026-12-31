@@ -901,7 +901,8 @@ CREATE TABLE IF NOT EXISTS market_map_bars (
   received_at TEXT NOT NULL,
   PRIMARY KEY (symbol, ts)
 );
--- 銘柄ごとの取得の進み。backfill_to / forward_from は、足の無い期間を越えた位置
+-- 銘柄ごとの取得の進み。backfill_to / forward_from は取り終えた所、*_empty はその次の窓への
+-- 足が足りなかった応答の回数
 CREATE TABLE IF NOT EXISTS market_map_progress (
   symbol TEXT PRIMARY KEY,
   oldest_ts TEXT, newest_ts TEXT,

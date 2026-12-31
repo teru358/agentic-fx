@@ -18,10 +18,10 @@ class Progress:
     newest_ts: str | None = None
     backfill_done: int = 0
     mismatch_count: int = 0
-    backfill_to: str | None = None      # 足の無い期間を越えて、ここより前から取る
-    backfill_empty: int = 0
-    forward_from: str | None = None     # 足の無い期間を越えて、ここより後から取る
-    forward_empty: int = 0
+    backfill_to: str | None = None      # 過去の分を終えた所。ここより前を次に取る
+    backfill_empty: int = 0             # その窓への、足が足りなかった応答の回数
+    forward_from: str | None = None     # 追いつきを終えた所。ここより後を次に取る
+    forward_empty: int = 0              # その窓への、足が足りなかった応答の回数
 
 
 def load_progress(conn: sqlite3.Connection, symbol: str) -> Progress:
@@ -37,6 +37,11 @@ def save_progress(conn: sqlite3.Connection, progress: Progress) -> None:
     conn.execute(
         f"INSERT OR REPLACE INTO market_map_progress ({', '.join(values)}) "
         f"VALUES ({', '.join('?' * len(values))})", tuple(values.values()))
+
+
+def first_bar_since(conn: sqlite3.Connection, symbol: str, ts: str) -> str | None:
+    return conn.execute("SELECT MIN(ts) FROM market_map_bars WHERE symbol=? AND ts>=?",
+                        (symbol, ts)).fetchone()[0]
 
 
 def insert_bars(conn: sqlite3.Connection, progress: Progress, rows: list[tuple],

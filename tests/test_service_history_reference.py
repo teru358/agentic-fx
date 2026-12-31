@@ -184,6 +184,6 @@ def test_a_scheduler_tick_makes_no_request_while_a_manual_run_holds_the_fetch_lo
             assert tick.join(60)
         assert requests == []
         state = json.loads(alert_state.get(app.conn_core, alert_state.HISTORY_REFERENCE_STATE_KEY))
-        assert state["reason"] == "manual_running"
+        assert state["reason"] == "fetch_in_progress"
     finally:
         app.close()

@@ -676,6 +676,12 @@ def test_a_recorded_reference_round_shows_the_runs_the_symbols_and_the_ending_re
     assert "取り直しても食い違いが出ない場合は、そのままでよい" in text
 
 
+@pytest.mark.parametrize("word", ["fetch_in_progress", "manual_running"])
+def test_a_round_that_found_the_lock_held_is_shown_by_its_word(world, word):
+    _reference_record(world[1], reason=word, last_ok_at=None, symbols={})
+    assert f"; the round ended: {word}" in _text(world)
+
+
 def test_a_disabled_or_out_of_scope_reference_fetch_is_shown_by_its_cause_and_never_reads(world):
     _reference_record(world[1])
     off = _settings_with_reference()

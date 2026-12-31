@@ -248,6 +248,8 @@ class Mt5Settings(SourceToggle):
 
 
 MARKET_MAP_CURRENCIES = ("EUR", "JPY", "GBP", "AUD", "NZD", "CAD", "CHF")
+# ドルが後ろの銘柄になる通貨 (EURUSD の形)。ほかはドルが前 (USDJPY の形)
+_DOLLAR_IS_QUOTE = frozenset({"EUR", "GBP", "AUD", "NZD"})
 
 
 class MarketMapSettings(_Strict):
@@ -261,8 +263,9 @@ class MarketMapSettings(_Strict):
     @classmethod
     def _one_usd_symbol_per_currency(cls, value: dict[str, str]) -> dict[str, str]:
         for currency, name in value.items():
-            upper = name.upper()
-            if currency not in upper or "USD" not in upper or len(name.encode("utf-8")) > 32:
+            # 向きが逆の銘柄は強弱の符号が逆になる。前後の業者の文字は許す
+            pair = currency + "USD" if currency in _DOLLAR_IS_QUOTE else "USD" + currency
+            if pair not in name.upper() or len(name.encode("utf-8")) > 32:
                 raise ValueError("market_map_symbol_mismatch")
         if len(set(value.values())) != len(value):
             raise ValueError("market_map_symbols_duplicate")

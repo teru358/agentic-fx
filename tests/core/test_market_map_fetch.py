@@ -382,12 +382,90 @@ def test_after_a_stop_the_bars_continue_from_the_newest_one_a_month_at_a_time(on
     later = NOW + timedelta(days=75)
     one.run(later)
     first = one.bridge.of("ohlcv")[0]
-    assert (first[2], first[3]) == (newest, newest + timedelta(days=31))
-    assert one.times("GBPUSD")[-1] < newest + timedelta(days=31)
+    # 終わりは、右端の足がある開場の時刻まで進める
+    edge = next(t for t in (newest + timedelta(days=31) + i * HOUR for i in range(100))
+                if is_market_open(t))
+    assert (first[2], first[3]) == (newest, edge)
+    assert one.times("GBPUSD")[-1] == max(open_hours(newest, edge - HOUR))
     one.run(later + HOUR)
     one.run(later + 2 * HOUR)
     assert one.times("GBPUSD")[-1] == (later + 2 * HOUR).replace(minute=0) - HOUR
     assert one.holes("GBPUSD") == []
+
+
+def _cut(keep):
+    """応答の足を `keep(時刻)` で絞る。"""
+    return lambda p: {**p, "bars": [b for b in p["bars"]
+                                    if keep(datetime.fromisoformat(b["time"]))]}
+
+
+def test_an_older_window_without_its_right_edge_is_asked_again(one):
+    """端末の古い控えは途中で終わり、最後の足は途中の値かもしれない。"""
+    half = NOW - timedelta(days=12)
+
+    def stale(payload):
+        bars = [b for b in payload["bars"] if datetime.fromisoformat(b["time"]) <= half]
+        bars[-1]["close"] = 1.05
+        return {**payload, "bars": bars}
+
+    one.bridge.script[("ohlcv", "GBPUSD")] = [None, stale]
+    one.run()
+    asked = _back_requests(one)[0]
+    cut = max(t for t in one.times("GBPUSD") if t <= half)
+    assert cut < half.replace(minute=0) and one.progress("GBPUSD").backfill_to == asked[3].isoformat()
+    one.run(NOW + HOUR)
+    assert _back_requests(one)[0][2:4] == asked[2:4]
+    assert one.holes("GBPUSD") == [] and one.progress("GBPUSD").mismatch_count == 0
+    assert one.progress("GBPUSD").backfill_to == asked[2].isoformat()
+
+
+@pytest.mark.parametrize("answers", [1, 3])
+def test_an_older_window_with_a_hole_is_passed_only_on_the_third_answer(one, answers):
+    low, high = NOW - timedelta(days=15), NOW - timedelta(days=14)
+    gap = _cut(lambda t: not low <= t < high)
+    one.bridge.script[("ohlcv", "GBPUSD")] = [None, gap]
+    one.run()
+    asked = _back_requests(one)[0]
+    assert one.holes("GBPUSD")            # 取れた足は入れる
+    assert one.progress("GBPUSD").backfill_to == asked[3].isoformat()
+    for i in range(1, answers):
+        one.bridge.script[("ohlcv", "GBPUSD")] = [None, gap]
+        one.run(NOW + i * HOUR)
+        assert _back_requests(one)[0][2:4] == asked[2:4]
+    if answers == 1:
+        one.run(NOW + HOUR)
+        assert one.holes("GBPUSD") == []
+    assert one.progress("GBPUSD").backfill_to == asked[2].isoformat()
+    assert one.progress("GBPUSD").backfill_empty == 0
+    one.run(NOW + 5 * HOUR)
+    assert _back_requests(one)[0][3] < asked[3]
+
+
+def test_a_partial_answer_while_catching_up_is_asked_again_from_the_same_place(one):
+    one.run()
+    newest = one.times("GBPUSD")[-1]
+    later = NOW + timedelta(days=75)
+    one.bridge.script[("ohlcv", "GBPUSD")] = [_cut(lambda t: t <= newest + timedelta(days=10))]
+    one.run(later)
+    first = one.bridge.of("ohlcv")[0]
+    assert one.times("GBPUSD")[-1] > newest
+    one.run(later + HOUR)
+    assert one.bridge.of("ohlcv")[0][2:4] == first[2:4] == (newest, first[3])
+    assert one.progress("GBPUSD").forward_from == first[3].isoformat()
+    assert one.holes("GBPUSD") == []
+
+
+def test_a_hole_while_catching_up_is_passed_on_the_third_answer(one):
+    one.run()
+    newest = one.times("GBPUSD")[-1]
+    later = NOW + timedelta(days=75)
+    missing = newest + timedelta(days=7)
+    one.bridge.has = lambda s, t: t != missing
+    for i in range(3):
+        one.run(later + i * HOUR)
+        assert one.bridge.of("ohlcv")[0][2] == newest
+    one.run(later + 3 * HOUR)
+    assert one.bridge.of("ohlcv")[0][2] > newest + timedelta(days=30)
 
 
 def test_a_range_without_bars_ahead_is_passed_after_three_answers(one):
@@ -399,8 +477,9 @@ def test_a_range_without_bars_ahead_is_passed_after_three_answers(one):
     for i in range(3):
         one.run(later + i * HOUR)
         assert one.bridge.of("ohlcv")[0][2] == newest
-    assert one.progress("GBPUSD").forward_from == (newest + timedelta(days=31)).isoformat()
-    for i in range(3, 7):
+    edge = one.bridge.of("ohlcv")[0][3]
+    assert one.progress("GBPUSD").forward_from == edge.isoformat()
+    for i in range(3, 12):
         one.run(later + i * HOUR)
     assert one.times("GBPUSD")[-1] > resume + timedelta(days=30)
 
@@ -418,7 +497,7 @@ def test_the_older_months_resume_after_a_restart_and_stop_at_the_floor(one):
             break
     assert one.progress("GBPUSD").backfill_done == 1
     assert spans[-1][0] == datetime(2025, 5, 1, tzinfo=UTC)
-    assert all(b - a <= timedelta(days=31) for a, b in spans)
+    assert all(b - a <= timedelta(days=35) for a, b in spans)
     assert [b for _, b in spans] == sorted({b for _, b in spans}, reverse=True)
     assert one.times("GBPUSD")[0] == datetime(2025, 5, 1, tzinfo=UTC)
     assert one.holes("GBPUSD") == []
@@ -430,7 +509,7 @@ def test_one_empty_answer_does_not_skip_the_month(one):
     one.bridge.script[("ohlcv", "GBPUSD")] = [None, lambda p: {**p, "bars": []}]
     one.run()
     asked = _back_requests(one)[0]
-    assert one.progress("GBPUSD").backfill_to is None
+    assert one.progress("GBPUSD").backfill_to == asked[3].isoformat()
     one.run(NOW + HOUR)
     assert _back_requests(one)[0][2:4] == asked[2:4]
     assert one.holes("GBPUSD") == [] and one.progress("GBPUSD").backfill_empty == 0
@@ -507,6 +586,64 @@ def test_a_slow_last_quote_still_hands_over_and_skips_the_backfill(one):
     one.bridge.script[("quote", "GBPUSD")] = [("slow", 2.5)]
     one.run()
     assert len(one.bridge.calls) == 2 and set(one.results[0].quotes) == {"GBPUSD"}
+
+
+@pytest.mark.parametrize("response", [
+    lambda: _response(404), lambda: httpx.Response(200, content=b"<html>"),
+], ids=["404", "not_json"])
+def test_a_slow_answer_of_any_kind_ends_the_round(tmp_path, response, caplog):
+    rig = Rig(tmp_path, symbols=["GBPUSD", "AUDUSD"])
+    name = ["GBPUSD", "AUDUSD"][int(NOW.timestamp() // 3600) % 2]
+
+    def slow(payload=None):
+        rig.mono += 3
+        return response()
+
+    real = rig.bridge.__call__
+
+    def request(url, headers=None, timeout=None):
+        answer = real(url, headers=headers, timeout=timeout)
+        if f"/{name}" not in url:
+            return answer
+        answer = slow()
+        answer.request = httpx.Request("GET", url)
+        return answer
+
+    tick = rig.tick()
+    tick._request = request
+    with caplog.at_level("INFO"):
+        rig.run(tick=tick)
+    assert len(rig.bridge.calls) == 1 and "ended early: slow_response" in caplog.text
+
+
+def test_the_write_does_not_wait_for_another_writer(one):
+    """保護側が DB を持つ間は待たずに退く (待つと、放された直後に背景が先に書く)。"""
+    protection = connect(one.path)
+    protection.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.1, protection.rollback)
+    seen = []
+
+    def wait(seconds):
+        if seconds == mm.WRITE_RETRY_WAIT_SEC:
+            seen.append(one.times("GBPUSD"))
+            release.join()
+        return False
+
+    one.on_wait = wait
+    one.bridge.script[("quote", "GBPUSD")] = [None]
+    started = []
+    one.bridge.during = lambda: started or (started.append(True), release.start())
+    one.run()
+    assert seen and seen[0] == []
+    assert len(one.times("GBPUSD")) > 48
+
+
+def test_the_busy_timeout_is_restored_after_a_write(one):
+    seen = []
+    tick = one.tick(after_fetch=lambda conn, result: seen.append(
+        conn.execute("PRAGMA busy_timeout").fetchone()[0]))
+    one.run(tick=tick)
+    assert seen == [mm.STATE_BUSY_TIMEOUT_MS]
 
 
 def test_a_failure_in_the_backfill_keeps_the_quotes_of_the_round(one):

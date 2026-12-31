@@ -34,7 +34,7 @@ LOCKED_CODE = "instance_locked"
 LOCKED_TEXT = (f"{LOCKED_CODE}: setup / enroll の実行中のため実行できません。"
                "終わってから再実行してください")
 FETCH_BUSY_CODE = "history_fetch_busy"
-FETCH_WAIT_TEXT = ("別の履歴の取得 (afx history sync・import・参照銘柄の自動取得) が進行中です。"
+FETCH_WAIT_TEXT = ("別の履歴の取得 (afx history sync・import・参照銘柄や見取り図の自動取得) が進行中です。"
                    "終わるまで最長 {minutes} 分待ちます")
 FETCH_BUSY_TEXT = (f"{FETCH_BUSY_CODE}: 別の履歴の取得が終わらなかったため実行できません。"
                    "終わってから再実行してください")
@@ -138,7 +138,7 @@ def open_history_db(root: Path) -> Iterator[HistoryDb]:
 
 
 def hold_fetch_lock(stack: ExitStack, root: Path) -> bool:
-    """bridge から取る手動の操作が、取得の前から終わりまで持つ lock。最長 12 分待つ。取れなければ
+    """bridge から取る手動の操作が、取得の前から終わりまで持つ lock。最長 `MANUAL_WAIT_SEC` 待つ。取れなければ
     固定理由を出して False。"""
     def announce() -> None:
         print(FETCH_WAIT_TEXT.format(minutes=int(MANUAL_WAIT_SEC // 60)), file=sys.stderr)

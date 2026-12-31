@@ -4,11 +4,11 @@ scheduler の tick からは `poll` を呼ぶだけで、仕事は専用の 1 �
 (`core_lock` は取らない)。開場中の毎時 2 分に 1 回、足を全銘柄、次に気配を全銘柄、残りで過去の
 1 か月分を古い方へ取り、専用の表 (`store.market_map_bars`) だけに書く。
 
-- 足は直近 48 本。最後に取れた足がそれより古ければ、そこから 1 回に 1 か月までの範囲で追いつく。
-- 新しい側の窓では、より新しい足が続かない最後の足は途中の値かもしれないので入れない
-  (次の回が拾う)。
+- 足は直近 48 本。取り終えた所がそれより古ければ、そこから 1 回に 1 か月までの範囲で追いつく。
+- 窓の右端の足が応答に無ければ、最後の足は途中の値かもしれないので入れない。
 - 同じ時刻の足が違う値で来たら上書きせず、数だけを残す。
-- 足が進まない範囲は 3 回の応答で確かめてから越える。
+- 追いつきと過去の分の窓は、暦で開いている時間の足がそろうまで位置を進めない。同じ窓への
+  3 回目の応答でも欠けていれば、欠けたまま進める。
 - 要求は単一 in-flight・開始間隔 5 秒以上で、時間切れ・接続失敗・409・503・遅い応答はその回を終える。
   1 回は 10 分まで。銘柄が無い・応答が壊れている場合は、その銘柄だけを飛ばす。
 - 1 回の間は `history-fetch.lock` を持ち、履歴の取得と重ならない。取れなければ 10 分後。
@@ -40,14 +40,16 @@ from agentic_fx.datafeed.history_request import (
     ERROR_CODE_HEADER, BridgeBusy, RequestAbort, history_fetch)
 from agentic_fx.datafeed.sources import (
     BridgeTimeRuleMismatch, BridgeTimeUnverified, parse_mt5_quote)
-from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
-from agentic_fx.store.market_map_bars import insert_bars, load_progress, save_progress
+from agentic_fx.store.history_fetch_lock import (
+    MARKET_MAP_ROUND_LIMIT_SEC, HistoryFetchBusy, history_fetch_lock)
+from agentic_fx.store.market_map_bars import (
+    first_bar_since, insert_bars, load_progress, save_progress)
 
 _log = logging.getLogger(__name__)
 
 AFTER_HOUR = timedelta(minutes=2)
 LOCK_RETRY = timedelta(minutes=10)
-ROUND_LIMIT_SEC = 600.0
+ROUND_LIMIT_SEC = MARKET_MAP_ROUND_LIMIT_SEC
 REQUEST_SPACING_SEC = 5.0
 HTTP_TIMEOUT_SEC = 5.0
 SLOW_RESPONSE_SEC = 2.0
@@ -60,7 +62,7 @@ RECENT_BARS = 48
 WINDOW = timedelta(days=31)
 BACKFILL_REQUESTS = 7
 BACKFILL_FLOOR = datetime(2025, 5, 1, tzinfo=timezone.utc)
-EMPTY_LIMIT = 3
+ANSWER_LIMIT = 3        # 同じ窓を頼む回数の上限
 _HOUR = timedelta(hours=1)
 
 
@@ -219,37 +221,54 @@ class MarketMapFetchTick(PolledTick):
         end = _floor_hour(self._clock())
         start = self._open_hours_back(end, RECENT_BARS)
         progress = load_progress(conn, symbol)
-        known = [t for t in (_time(progress.newest_ts), _time(progress.forward_from))
-                 if t is not None]
-        anchor = max(known) if known else None
+        # 取り終えた所。追いつきの途中は `forward_from`、ふだんは一番新しい足
+        position = _time(progress.forward_from or progress.newest_ts)
         stop = end
-        if anchor is not None and anchor < start:
-            start, stop = anchor, min(anchor + WINDOW, end)
-        fetched = self._bars(conn, symbol, ctx, start, stop, newest_side=True)
+        catching_up = position is not None and position < start
+        if catching_up:
+            start, stop = position, min(position + WINDOW, end)
+            while stop < end and not self._is_open(stop):
+                stop += _HOUR           # 右端の足がある時刻で区切る
+        fetched = self._bars(conn, symbol, ctx, start, stop)
         if fetched is None:
             return
         rows, received_at = fetched
 
         def apply(p) -> None:
             insert_bars(conn, p, rows, received_at=received_at.isoformat())
-            if stop == end or any(row[0] > start.isoformat() for row in rows):
+            if not catching_up:
+                if p.forward_from and p.newest_ts and p.newest_ts >= p.forward_from:
+                    p.forward_from = None
                 p.forward_empty = 0
-                return
-            p.forward_empty += 1
-            if p.forward_empty >= EMPTY_LIMIT:
+            elif self._window_done(rows, start, stop, p.forward_empty):
                 p.forward_from, p.forward_empty = stop.isoformat(), 0
+            else:
+                p.forward_from, p.forward_empty = start.isoformat(), p.forward_empty + 1
 
         self._write(conn, ctx, symbol, apply)
 
+    def _window_done(self, rows: list[tuple], start: datetime, end: datetime,
+                     answered: int) -> bool:
+        """[start, end) を終えてよいか。開いている時間の足がそろったか、これが上限の回の応答。"""
+        if answered + 1 >= ANSWER_LIMIT:
+            return True
+        have = {row[0] for row in rows}
+        t = start
+        while t < end:
+            if t.isoformat() not in have and self._is_open(t):
+                return False
+            t += _HOUR
+        return True
+
     def _backfill(self, conn, ctx: RequestRound) -> None:
-        """取れている一番古い足から 1 か月ずつ遡る。1 回の実行で銘柄ごとに 1 要求まで、
+        """取り終えた所から 1 か月ずつ遡る。1 回の実行で銘柄ごとに 1 要求まで、
         新しい側が足りない銘柄から。"""
         pending: list[tuple[datetime, str]] = []
         for symbol in self._symbols:
             progress = load_progress(conn, symbol)
             if progress.backfill_done or progress.oldest_ts is None:
                 continue
-            anchor = self._backfill_anchor(progress)
+            anchor = self._backfill_position(progress)
             if has_open_time(BACKFILL_FLOOR, anchor, is_open=self._is_open):
                 pending.append((anchor, symbol))
             else:
@@ -262,40 +281,37 @@ class MarketMapFetchTick(PolledTick):
                           lambda c, s, x, anchor=anchor: self._backfill_one(c, s, x, anchor), ctx)
 
     @staticmethod
-    def _backfill_anchor(progress) -> datetime:
-        return min(t for t in (_time(progress.oldest_ts), _time(progress.backfill_to))
-                   if t is not None)
+    def _backfill_position(progress) -> datetime:
+        """過去の分を終えた所。まだ 1 つも窓を頼んでいなければ、一番古い足。"""
+        return _time(progress.backfill_to or progress.oldest_ts)
 
     @staticmethod
     def _finish_backfill(progress) -> None:
         progress.backfill_done = 1
 
-    def _backfill_one(self, conn, symbol: str, ctx: RequestRound, anchor: datetime) -> None:
-        start = max(anchor - WINDOW, BACKFILL_FLOOR)
-        fetched = self._bars(conn, symbol, ctx, start, anchor, newest_side=False)
+    def _backfill_one(self, conn, symbol: str, ctx: RequestRound, position: datetime) -> None:
+        start = max(position - WINDOW, BACKFILL_FLOOR)
+        # 窓の右端は、応答が届いたと分かる取得済みの足
+        edge = _time(first_bar_since(conn, symbol, position.isoformat())) or position
+        fetched = self._bars(conn, symbol, ctx, start, edge)
         if fetched is None:
             return
         rows, received_at = fetched
 
         def apply(p) -> None:
             insert_bars(conn, p, rows, received_at=received_at.isoformat())
-            if any(row[0] < anchor.isoformat() for row in rows):
-                p.backfill_empty = 0
-            else:
-                p.backfill_empty += 1
-                if p.backfill_empty >= EMPTY_LIMIT:
-                    p.backfill_to, p.backfill_empty = start.isoformat(), 0
-            if not has_open_time(BACKFILL_FLOOR, self._backfill_anchor(p),
-                                 is_open=self._is_open):
+            if not self._window_done(rows, start, position, p.backfill_empty):
+                p.backfill_to, p.backfill_empty = position.isoformat(), p.backfill_empty + 1
+                return
+            p.backfill_to, p.backfill_empty = start.isoformat(), 0
+            if not has_open_time(BACKFILL_FLOOR, start, is_open=self._is_open):
                 self._finish_backfill(p)
 
         self._write(conn, ctx, symbol, apply)
 
-    def _bars(self, conn, symbol: str, ctx: RequestRound, start: datetime, end: datetime,
-              *, newest_side: bool) -> tuple[list[tuple], datetime] | None:
-        """[start, end) の確定した足と受け取った時刻。取れない・壊れていれば None。
-
-        `newest_side` は取れている足より新しい側の窓。過去の側の足は確定しきっている。"""
+    def _bars(self, conn, symbol: str, ctx: RequestRound, start: datetime,
+              end: datetime) -> tuple[list[tuple], datetime] | None:
+        """[start, end) の確定した足と受け取った時刻。取れない・壊れていれば None。"""
         got = self._ask(conn, ctx, _window_url(self._base_url, symbol, start, end, "1h"),
                         symbol, history_id=True)
         if got is None:
@@ -308,8 +324,7 @@ class MarketMapFetchTick(PolledTick):
         except ValueError as exc:
             _log.warning("market map bars of %s refused: %s", symbol, safe_error_text(exc))
             return None
-        # より新しい足が続かない最後の足は、途中の値かもしれない
-        if newest_side and not right_edges:
+        if not right_edges:     # 右端まで届いていない応答の最後の足は、途中の値かもしれない
             rows = rows[:-1]
         return [row[2:] for row in rows], received_at
 
@@ -344,6 +359,7 @@ class MarketMapFetchTick(PolledTick):
             ctx.end(reason)
             return None
         began = ctx.last_start = self._monotonic()
+        answer = None
         try:
             payload = history_fetch(url, request=self._request, timeout=HTTP_TIMEOUT_SEC,
                                     history_id=history_id)
@@ -364,10 +380,10 @@ class MarketMapFetchTick(PolledTick):
         except ValueError:
             _log.warning("market map response of %s is not JSON", symbol)
         else:
-            if self._monotonic() - began > SLOW_RESPONSE_SEC:
-                ctx.end("slow_response")
-            return payload, self._clock()
-        return None
+            answer = payload, self._clock()
+        if self._monotonic() - began > SLOW_RESPONSE_SEC:     # 失敗の応答も遅ければ打ち切る
+            ctx.end("slow_response")
+        return answer
 
     def _write(self, conn, ctx: RequestRound, symbol: str, apply: Callable) -> bool:
         """銘柄の進みを読んで `apply` し、1 つの transaction で残す。保護の書込みに譲り、
@@ -376,7 +392,9 @@ class MarketMapFetchTick(PolledTick):
         while not self._stopped():
             try:
                 with self._scope():
+                    previous_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
                     try:
+                        conn.execute("PRAGMA busy_timeout=0")     # 保護側が持っていれば待たない
                         conn.execute("BEGIN IMMEDIATE")
                         progress = load_progress(conn, symbol)
                         apply(progress)
@@ -386,6 +404,8 @@ class MarketMapFetchTick(PolledTick):
                         if conn.in_transaction:
                             conn.rollback()
                         raise
+                    finally:
+                        conn.execute(f"PRAGMA busy_timeout={int(previous_timeout)}")
                 return True
             except WriteDeferred:
                 pass

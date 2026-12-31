@@ -11,7 +11,8 @@ scheduler の tick からは `poll` を呼ぶだけで、仕事は専用の 1 �
 - 要求は単一 in-flight・開始間隔 5 秒以上で、時間切れ・接続失敗・409・503・遅い応答はその回を終える。
   取得済みの応答は手元に持ち、書込みが busy なら要求し直さずに書込みだけやり直す。
 - 手動の同期・mt5 取込と重ならないよう、1 回の間は `history-fetch.lock` を持つ (thread が終わるまで
-  放さない)。0.5 秒で取れなければ、要求しないまま `manual_running` で 10 分後にやり直す。
+  放さない)。0.5 秒で取れなければ (手動の操作か見取り図の取得が
+  持っている)、要求しないまま `fetch_in_progress` で 10 分後にやり直す。
 """
 from __future__ import annotations
 
@@ -43,13 +44,14 @@ from agentic_fx.datafeed.price_provider import history_symbols
 from agentic_fx.datafeed.sources import (
     BridgeTimeRuleMismatch, BridgeTimeUnverified, _mt5_headers, _raise_mt5_time_rule_error)
 from agentic_fx.store import alert_state
-from agentic_fx.store.history_fetch_lock import HistoryFetchBusy, history_fetch_lock
+from agentic_fx.store.history_fetch_lock import (
+    REFERENCE_ROUND_LIMIT_SEC, HistoryFetchBusy, history_fetch_lock)
 
 _log = logging.getLogger(__name__)
 
 STATE_VERSION = 1
 FIRST_DELAY = timedelta(minutes=10)
-ROUND_LIMIT_SEC = 600.0
+ROUND_LIMIT_SEC = REFERENCE_ROUND_LIMIT_SEC
 REQUEST_SPACING_SEC = 5.0
 HTTP_TIMEOUT_SEC = 5.0
 SLOW_RESPONSE_SEC = 2.0
@@ -70,7 +72,8 @@ SKIPPED = "skipped"
 ROUND_REASONS = frozenset({
     "stopped", "market_closed", "not_ready", "time_budget", "timeout", "bridge_unreachable",
     "bridge_busy", "bridge_unavailable", "bridge_error", "time_rule_mismatch",
-    "time_rule_unverified", "slow_response", "database_busy", "manual_running"})
+    "time_rule_unverified", "slow_response", "database_busy", "fetch_in_progress",
+    "manual_running"})      # 前の版が lock の競合に残した語 (読むだけ)
 SYMBOL_REASONS = frozenset({
     "no_history", "too_old", "symbol_not_found", "inspection_insufficient",
     "response_unstable"})
@@ -187,7 +190,7 @@ class HistoryReferenceTick(PolledTick):
                 with history_fetch_lock(self._fetch_lock_dir, wait_sec=FETCH_LOCK_WAIT_SEC):
                     return self._run_round(conn, started_at)
             except HistoryFetchBusy:
-                return self._record_not_started(conn, started_at, "manual_running")
+                return self._record_not_started(conn, started_at, "fetch_in_progress")
         finally:
             conn.close()
 
