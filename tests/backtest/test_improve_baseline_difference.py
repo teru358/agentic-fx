@@ -147,3 +147,74 @@ def test_label_uses_the_real_boundary_and_ignores_later_bars():
     last = (end - width).isoformat()
     assert any(last in q for q in seen)
     assert not any(q for q in seen if 'bar_time<=' in q and last not in q)
+
+
+@pytest.mark.parametrize('long,short,declared,expected', [
+    ('above', 'above', ('long', 'short'), 'above'),
+    ('above', 'below', ('long', 'short'), 'below'),
+    ('below', 'unknown', ('long', 'short'), 'below'),
+    ('above', 'unknown', ('long', 'short'), 'unknown'),
+    ('above', 'below', ('long',), 'above'),
+    ('above', 'below', ('short',), 'below'),
+    ('above', 'above', None, 'unknown'),
+    ('above', 'above', (), 'unknown'),
+])
+def test_base_word(long, short, declared, expected):
+    from agentic_fx.plugin.design_measurement import base_word
+    assert base_word({'long': long, 'short': short, 'reason': None}, declared) == expected
+
+
+def _measure_env():
+    """手作りの履歴と、そこから語を測る関数。"""
+    import sqlite3
+    from dataclasses import asdict
+    from datetime import datetime, timedelta, timezone
+    from agentic_fx.backtest import holdout
+    from agentic_fx.backtest.dataset import HistoryDataset
+    from agentic_fx.plugin import strategy_gate
+    from tests.backtest.factories import SETTINGS
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute('CREATE TABLE ohlcv_history (symbol, interval, bar_time, open, high, low, close, volume, source, spread)')
+    now = datetime(2026, 6, 10, tzinfo=timezone.utc)
+    end = holdout.in_sample_until(now, SETTINGS.backtest.holdout_months, base_interval='5m')
+    start = end - timedelta(days=5)
+    conn.executemany('INSERT INTO ohlcv_history VALUES (?,?,?,?,?,?,?,?,?,?)', [
+        ('USDJPY', '5m', (start + timedelta(minutes=5 * i)).isoformat(), 100, 103, 97, 100, 1, 'mt5', 0.)
+        for i in range(5 * 24 * 12)])
+    proposals = [asdict(excess.Proposal('USDJPY', start + timedelta(hours=i + 1), 'long', 'market', 98, 102, 100))
+                 for i in range(30)]
+
+    def call(**kw):
+        return strategy_gate.measure_in_sample_excess(
+            proposals, history_conn=conn, settings=SETTINGS, dataset=HistoryDataset('mt5', '5m'),
+            pair='USDJPY', eval_timeframe='1h', eval_now=now, content_hash='x', **kw)
+    return call
+
+
+def test_abandoned_while_scanning_the_bars_stops(monkeypatch):
+    call = _measure_env()
+    scanning, scanned = [], []
+    original = excess._ArrayFeed.score
+
+    def score(self, proposals, *, check=lambda: None):
+        scanning.append(1)
+        result = original(self, proposals, check=check)
+        scanned.append(1)
+        return result
+    monkeypatch.setattr(excess._ArrayFeed, 'score', score)
+    with pytest.raises(excess.MeasureAbandoned):
+        call(should_stop=lambda: bool(scanning))
+    assert scanning == [1] and scanned == []
+
+
+def test_measurement_uses_its_own_short_limit(monkeypatch):
+    call = _measure_env()
+    original = excess.measure_excess
+    ticks = iter([0.0])
+
+    def late(*a, **kw):
+        assert kw['max_seconds'] == 10
+        return original(*a, **kw, clock=lambda: next(ticks, 10.5))
+    monkeypatch.setattr(excess, 'measure_excess', late)
+    assert call() == {'long': 'unknown', 'short': 'unknown', 'reason': 'timeout'}

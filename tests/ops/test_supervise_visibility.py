@@ -1,6 +1,8 @@
 import json
 import sqlite3
 
+import pytest
+
 from types import SimpleNamespace
 from agentic_fx.ops import supervise_view
 
@@ -200,16 +202,18 @@ def test_fit_improve_counts_and_nested_omitted():
 def test_nested_fields_are_separated():
     from agentic_fx.ops import mcp_server
     trial = {'state': 'recorded', 'items': [{'name': 'alpha', 'last': {'directions': ['long'], 'secret': 'lastsecret'},
-             'levels': {'met': 1, 'secret': 'levelsecret'}, 'secret': 'itemsecret'}], 'secret': 'trialsecret'}
+             'levels': {'met': 1, 'secret': 'levelsecret'}, 'base': {'above': 1, 'below': 2, 'unknown': 3, 'secret': 'basesecret'}, 'secret': 'itemsecret'}], 'secret': 'trialsecret'}
     row = {'mission_id': 1, 'trials': trial, 'candidates': [{'name': 'alpha', 'secret': 'candsecret'}]}
     for state in ({'runs': [row]}, {'history': {'runs': [row], 'before': None}}):
         trusted, untrusted = mcp_server.improve_view(state)
-        assert all(s not in json.dumps(trusted) for s in ('lastsecret', 'levelsecret', 'itemsecret', 'trialsecret', 'candsecret'))
-        assert len(untrusted['extra']) == 5
+        assert all(s not in json.dumps(trusted) for s in ('lastsecret', 'levelsecret', 'basesecret', 'itemsecret', 'trialsecret', 'candsecret'))
+        assert len(untrusted['extra']) == 6
+        shown = (trusted['runs'] if 'runs' in trusted else trusted['history']['runs'])[0]
+        assert shown['trials']['items'][0]['base'] == {'above': 1, 'below': 2, 'unknown': 3}
     mcp_server.improve_view({'history': {'runs': 5}})
     trial['items'].append({'name': 'beta', 'secret': 'another'})
     _, written = mcp_server.improve_view({'runs': [row]})
-    assert len([key for key in written['extra'] if key.endswith('.secret')]) == 6
+    assert len([key for key in written['extra'] if key.endswith('.secret')]) == 7
 
 
 def test_level_floating_point_boundary():
@@ -325,3 +329,10 @@ def test_base_counts_only_on_latest_projection():
     assert latest['base'] == {'above': 1, 'below': 1, 'unknown': 2}
     assert 'base' not in latest['last'] and 'base' not in latest['mixed']
     assert 'base' not in history
+
+
+@pytest.mark.parametrize('raw', [
+    '[' * 100000, 'x', None, '[]', '{"v":2,"base":"above"}', '{"base":"above"}',
+    '{"v":1,"base":["above"]}', '{"v":1}'])
+def test_unreadable_base_is_unknown(raw):
+    assert supervise_view._base(raw) == 'unknown'

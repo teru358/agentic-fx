@@ -37,7 +37,8 @@ from agentic_fx.activity import Category
 from agentic_fx.backtest.dataset import (
     HISTORY_SOURCE_UNCONFIGURED_REASON, reference_history_missing_error,
 )
-from agentic_fx.plugin.design_measurement import EMPTY_DESIGN_JSON, design_json, measure_design
+from agentic_fx.plugin.design_measurement import (
+    EMPTY_DESIGN_JSON, base_word, design_json, measure_design)
 from agentic_fx.store import backtest_runs, strategy_proposals
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import (
@@ -87,7 +88,7 @@ from agentic_fx.improve_notice_codes import (
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
 from agentic_fx.runners.base import is_tool_budget_abort
 from agentic_fx.loops.summary import IMPROVE_OUTPUT_SCHEMA  # precheck 2026-08-22 wave2: T10-B12
-from agentic_fx.plugin import excess_payload
+from agentic_fx.plugin import excess_payload, strategy_gate
 from agentic_fx.plugin.gate_pytest import (
     CandidateReadError, CandidateSnapshotError, check_candidate_snapshot,
     environment_read_error, hashes_of,
@@ -1951,28 +1952,30 @@ class ImproveLoop:
                         direction_metrics.append(hit["direction_metrics"])
                 else:
                     try:
-                        holdout.run_in_sample(
-                            self._settings, history_conn=conn, symbol=args["pair"],
-                            dataset=dataset,
-                            intent_source=intent_source,
-                            eval_timeframe=meta.timeframe,
-                            plugin_ref=f"plugins/_staging/{staging_dir.name}/"
-                                       f"{args['name']}",
-                            content_hash=meta.content_hash, kind="strategy",
-                            now=fixed.eval_now, record_fn=captured.append,
-                            direction_metrics_fn=direction_metrics.append,
-                            **stop_kwargs)
-                        from agentic_fx.plugin.strategy_gate import measure_in_sample_excess
-                        vs_unconditional = measure_in_sample_excess(
+                        try:
+                            holdout.run_in_sample(
+                                self._settings, history_conn=conn, symbol=args["pair"],
+                                dataset=dataset,
+                                intent_source=intent_source,
+                                eval_timeframe=meta.timeframe,
+                                plugin_ref=f"plugins/_staging/{staging_dir.name}/"
+                                           f"{args['name']}",
+                                content_hash=meta.content_hash, kind="strategy",
+                                now=fixed.eval_now, record_fn=captured.append,
+                                direction_metrics_fn=direction_metrics.append,
+                                **stop_kwargs)
+                        finally:
+                            # 親観測の診断は close が取り込む。`build_intent_source`
+                            # を `close` だけの SimpleNamespace で差し替える既存
+                            # テストがあるので、診断は getattr で読む。
+                            intent_source.close()
+                        # 提案は再生でそろっているので、worker を閉じてから比べる
+                        vs_unconditional = strategy_gate.measure_in_sample_excess(
                             proposals, history_conn=conn, settings=self._settings,
-                            dataset=dataset, pair=args["pair"], eval_timeframe=meta.timeframe,
-                            eval_now=fixed.eval_now, content_hash=meta.content_hash,
-                            **stop_kwargs)
+                            dataset=dataset, pair=args["pair"],
+                            eval_timeframe=meta.timeframe, eval_now=fixed.eval_now,
+                            content_hash=meta.content_hash, **stop_kwargs)
                     finally:
-                        # 親観測の診断は close が取り込む。`build_intent_source`
-                        # を `close` だけの SimpleNamespace で差し替える既存
-                        # テストがあるので、診断は getattr で読む。
-                        intent_source.close()
                         conn.close()
                 outcome = "ok"
             except (ReplayAbandoned, MeasureAbandoned):
@@ -2104,11 +2107,9 @@ class ImproveLoop:
             if hit is None:
                 try:
                     declared = declared_directions(meta)
-                    labels = [vs_unconditional[side] for side in (declared or ())]
-                    base = ('below' if 'below' in labels else
-                            'above' if labels and all(v == 'above' for v in labels) else 'unknown')
                     save_kwargs["design_json"] = design_json(
-                        {**measure_design(proposals, declared), 'base': base})
+                        {**measure_design(proposals, declared),
+                         "base": base_word(vs_unconditional, declared)})
                 except Exception:
                     save_kwargs["design_json"] = design_json(
                         {**json.loads(EMPTY_DESIGN_JSON), "base": "unknown"})

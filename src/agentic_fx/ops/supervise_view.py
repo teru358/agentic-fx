@@ -654,6 +654,17 @@ def _design(raw: object) -> dict:
     return {"directions": directions, "stop_width": width, "reward_ratio": ratio}
 
 
+def _base(raw: object) -> str:
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return "unknown"
+    if not isinstance(value, dict) or type(value.get("v")) is not int or value["v"] != 1:
+        return "unknown"
+    base = value.get("base")
+    return base if base in ("above", "below") else "unknown"
+
+
 def _level(raw: object, settings, pair: str) -> str:
     from agentic_fx.plugin.strategy_gate import floor_fail_items
     try:
@@ -717,13 +728,7 @@ def _trials(conn: sqlite3.Connection, mission_id: int | None, settings, *, level
             item["levels"] = counts
             base_counts = dict.fromkeys(("above", "below", "unknown"), 0)
             for row in records:
-                try:
-                    base = json.loads(row["design_json"]).get("base")
-                    if base not in base_counts:
-                        base = "unknown"
-                except (ValueError, TypeError, AttributeError):
-                    base = "unknown"
-                base_counts[base] += 1
+                base_counts[_base(row["design_json"])] += 1
             item["base"] = base_counts
         items.append(item)
     return {"state": "recorded" if items else "not_recorded",

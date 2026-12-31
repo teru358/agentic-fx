@@ -38,6 +38,14 @@ def measure_design(proposals, declared):
     return result
 
 
+def base_word(words, declared):
+    """向きごとの語を、宣言した向きについて 1 語にまとめる。"""
+    found = [words[side] for side in declared or ()]
+    if 'below' in found:
+        return 'below'
+    return 'above' if found and all(word == 'above' for word in found) else 'unknown'
+
+
 def design_json(value):
     """Validate the entire summary before serializing it for the ledger."""
     try:

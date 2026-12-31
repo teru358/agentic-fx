@@ -145,6 +145,41 @@ def test_cpu_limit_death_reports_the_parent_observed_classification(
     assert "signal=9" in line
 
 
+def test_real_worker_result_is_compared_with_unconditional_entries(
+        tmp_path, monkeypatch):
+    """再生から比較までを差し替えずに通す。比較の失敗は語の中に隠れるので、
+    理由が無いことと、測った期間が再生の期間と同じことを確かめる。"""
+    from agentic_fx.backtest import excess
+
+    monkeypatch.setitem(_PLUGINS, "both", (
+        "def evaluate(df, indicators, signals, params):\n"
+        "    close = float(df['close'].iloc[-1])\n"
+        "    prev = float(df['close'].iloc[-2]) if len(df) > 1 else close\n"
+        "    if prev < 148.6 <= close or prev < 151.0 <= close:\n"
+        "        side, d = (('long', 0.3) if close < 150 else ('short', -0.3))\n"
+        "        return {'action': 'open', 'direction': side, 'entry_type': 'market',\n"
+        "                'stop_loss': close - d, 'take_profit': close + 2 * d,\n"
+        "                'rationale': 'cross'}\n"
+        "    return {'action': 'hold', 'rationale': 'flat'}\n"))
+    monkeypatch.setitem(globals(), "_CONFIG", _CONFIG + "directions: [long, short]\n")
+    seen = {}
+    original = excess.measure_excess
+
+    def spy(proposals, **kw):
+        seen.update(kw, proposals=proposals)
+        return original(proposals, **kw)
+    monkeypatch.setattr(excess, "measure_excess", spy)
+    loop, ctx, _activity = _arrange(tmp_path, "both", {})
+
+    out = ctx.rpc_handlers["run_backtest"]({"name": "probe", "pair": "USDJPY"})
+
+    # 上がり始めの買いは選ばず買うより良く、上がる途中の売りは悪い
+    assert out["vs_unconditional"] == {"long": "above", "short": "below", "reason": None}
+    assert json.loads(out.save_kwargs["design_json"])["base"] == "below"
+    assert (seen["start"], seen["end"]) == tuple(out.save_kwargs["period"])
+    assert seen["pairs"] == ["USDJPY"] and len(seen["proposals"]) >= 30
+
+
 # --- commit gate 経路 ------------------------------------------------------
 
 _MIN3_TEST_PY = (
