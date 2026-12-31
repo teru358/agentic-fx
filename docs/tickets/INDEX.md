@@ -1,16 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 12 件。完了分は closed/。凍結: 44 件 (末尾)。
+未完了: 11 件。完了分は closed/。凍結: 44 件 (末尾)。
 
-## 実装中 (3)
+## 実装中 (2)
 
-### 機能 (2)
+### 機能 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
-| [improve-backtest-baseline-difference](open/improve-backtest-baseline-difference.md) | 高 | 2026-12-31 | 改善の backtest に、条件なしで建てた場合との差を返す |
 
 ### 保守 (1)
 
