@@ -1,7 +1,7 @@
 ---
 id: news-old-article-looks-new
 title: 古いニュースが新着として入り直す
-status: 設計待ち
+status: 実装中
 priority: 高
 kind: 不具合
 opened: 2026-12-31
@@ -10,7 +10,7 @@ related: [news-record, news-search-language]
 ---
 # [news-old-article-looks-new] 古いニュースが新着として入り直す
 
-**状態**: 設計待ち / **優先**: 高 / **種別**: 不具合
+**状態**: 実装中 / **優先**: 高 / **種別**: 不具合
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [news-record, news-search-language]
 ## 経緯
 
 - 2026-12-31: 起票。
+- 2026-12-31: 状態: 実装中 — 設計 C2 を利用者が了承し、実装に着手した
