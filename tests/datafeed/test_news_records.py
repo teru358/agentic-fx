@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import warnings
+from contextlib import contextmanager
 from datetime import timedelta, timezone
 
 import pytest
@@ -137,12 +139,66 @@ def test_no_url_or_rag_id_is_stored(tmp_path, monkeypatch, text):
 @pytest.mark.parametrize("raw,plain", [
     ("<p>one</p><p>two</p>", "one two"),
     ("US<b>D</b>  rises\n\t<br>today", "USD rises today"),
-    ("see https://example.invalid/a) after", "see [URL]) after"),
+    ("see https://example.invalid/a) after", "see [URL] after"),
+    ("（https://example.invalid/a）の件", "（[URL]）の件"),
+    ("1.05 < 1.06 and 2 <= 3 > 1", "1.05 < 1.06 and 2 <= 3 > 1"),
+    ("USD/JPY and/or 4.5/10 U.S./Iran e.g. this?", "USD/JPY and/or 4.5/10 U.S./Iran e.g. this?"),
+    ("go to example.invalid/x now", "go to [URL] now"),
+    ('<p title="a>b">kept</p> x', "kept x"),
+    ("&amp;lt;b&amp;gt;news&amp;lt;/b&amp;gt; today", "news today"),
     ('quote "https://example.invalid/a" end', 'quote "[URL]" end'),
     ("USD/JPY < 150 &amp; falling", "USD/JPY < 150 & falling"),
 ])
 def test_text_is_plain(raw, plain):
     assert news_records.plain_text(raw) == plain
+
+
+_LEAKS = [
+    f"https://[2001:db8::1]/p?key={SECRET}",
+    f"https://example.invalid/a)b?key={SECRET}",
+    f"https://example.invalid/a]b?key={SECRET}",
+    f"https://example.invalid/a'b?key={SECRET}",
+    f"https://example.invalid/a&#41;b?key={SECRET}",
+    f"https://example.invalid/a&#39;b?key={SECRET}",
+    f"https://example.invalid/a&apos;b?key={SECRET}",
+    f"https://example.invalid/a&amp;#41;b?key={SECRET}",
+    f"ftp://example.invalid/{SECRET}",
+    f"&lt;a href=&quot;https://example.invalid/&quot; data-token=&quot;{SECRET}&quot;&gt;news&lt;/a&gt;",
+    f"&amp;lt;a data-token=&amp;quot;{SECRET}&amp;quot;&amp;gt;news",
+    f'< a href="https://example.invalid/" data-token="{SECRET}">news',
+    f'news <a data-token="{SECRET}"',
+    f'news <a data-token="x>{SECRET}',
+    f"&amp;#104;ttps://example.invalid/?k={SECRET}",
+    f"&amp;amp;amp;amp;amp;amp;lt;a data-token={SECRET}&gt;",
+    f"//example.invalid/p?key={SECRET}",
+    f"//192.0.2.1/p?key={SECRET}",
+    f"//[2001:db8::1]/p?key={SECRET}",
+    f"//localhost/{SECRET}",
+    f"example.invalid/p?key={SECRET}",
+    f"example.invalid?key={SECRET}",
+    f"sub.example.invalid:8080/{SECRET}",
+    f"user:{SECRET}@example.invalid/p",
+    f"詳しくはexample.invalid/{SECRET}",
+]
+
+
+@pytest.mark.parametrize("text", _LEAKS)
+def test_the_secret_is_left_in_neither_title_nor_summary(text):
+    record = news_records.make_record(
+        rag_id="id", source_name="src", title=text, body=text, published=None,
+        known_since=T0.isoformat(), now=T0)
+    assert SECRET not in record.title
+    assert SECRET not in record.summary
+
+
+def test_an_entity_deeper_than_the_limit_is_removed():
+    text = "&" + "amp;" * 7 + "lt;b"
+    assert "&" not in news_records.plain_text(text)
+
+
+def test_a_long_run_without_separators_is_handled_quickly():
+    for text in ("a" * 200_000, "a." * 100_000, "<" * 100_000, "a@" * 100_000):
+        news_records.plain_text(text)
 
 
 def test_an_exception_text_with_a_url_reaches_neither_log_nor_activity(
@@ -239,13 +295,20 @@ def test_nothing_is_recorded_after_the_stop_signal(tmp_path, monkeypatch):
 
 
 def test_no_write_turn_is_taken_when_there_is_nothing_new(tmp_path, monkeypatch):
-    env = Env(tmp_path)
+    turns = []
+
+    @contextmanager
+    def counting():
+        turns.append(1)
+        yield
+
+    env = Env(tmp_path, write_scope=counting)
     env.cycle(monkeypatch, art())
-    writes = []
-    monkeypatch.setattr("agentic_fx.store.news_records.insert",
-                        lambda *a: writes.append(a))
+    first = len(turns)
+    env.clock.advance(timedelta(minutes=30))
     env.cycle(monkeypatch)
-    assert writes == []
+    # 試行の記録と健康記録の 2 回。初回はそれに記事の記録が加わる
+    assert (first, len(turns) - first) == (3, 2)
 
 
 class _Ticking:
@@ -483,3 +546,24 @@ def test_the_source_check_still_shows_the_latest_date_of_an_updated_only_feed(mo
     result = _guarded_child.handle({"fetcher": "feed", "url": "https://example.invalid/feed",
                                     "name": "src", "mode": "check"})
     assert result["latest"] == _UPDATED.isoformat()
+
+
+@pytest.mark.parametrize("zone", ["HST", "JST"])
+def test_a_date_in_an_unknown_zone_is_not_used(zone, tmp_path, monkeypatch, caplog):
+    pub = f"Sat, 17 Oct 2026 08:00:00 {zone}"
+    atom = ("<?xml version='1.0' encoding='utf-8'?><feed xmlns='http://www.w3.org/2005/Atom'>"
+            "<title>f</title><entry><title>u</title><link href='https://example.invalid/u'/>"
+            f"<updated>{pub}</updated></entry></feed>").encode()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        (from_rss,) = fetchers.parse_feed(
+            rss(rss_item("https://example.invalid/r", pub=pub)), {}, "src")
+        (from_atom,) = fetchers.parse_feed(atom, {}, "src")
+    for article in (from_rss, from_atom):
+        assert (article.published, article.updated) == (None, None)
+    assert [zone in r.getMessage() for r in caplog.records] == [True, True]
+    # 日付の無い記事と同じく、知ってからの時間で判定する
+    env = Env(tmp_path)
+    assert env.cycle(monkeypatch, from_rss) == 1
+    env.clock.advance(KEEP)
+    assert env.cycle(monkeypatch) == 0

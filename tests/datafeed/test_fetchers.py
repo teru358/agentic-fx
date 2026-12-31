@@ -153,14 +153,14 @@ def test_fetch_feed_warns_on_unrecognized_tz_abbreviation(caplog):
     entry = MagicMock(
         link="https://ex.com/jst", title="JST article", summary="",
         published_parsed=(2026, 7, 22, 1, 0, 0, 2, 203, 0),
-        published="Wed, 22 Jul 2026 10:00:00 JST")
+        published="Wed, 22 Jul 2026 10:00:00 JST", updated_parsed=None)
     parsed = _parsed(entries=[entry])
     with patch("feedparser.parse", return_value=parsed):
         with caplog.at_level(logging.WARNING, logger="agentic_fx.news"):
             arts = fetch_feed("https://ex.com/rss", "example", timeout_sec=10)
-    # 記事は捨てない (ニュースは fail-open、価格と違い欠損で取引を止めない)
+    # 記事は捨てない。ずれうる時刻は使わない
     assert len(arts) == 1
-    assert arts[0].published is not None
+    assert arts[0].published is None
     messages = [r.getMessage() for r in caplog.records]
     assert any("JST" in m and "example" in m for m in messages)
 

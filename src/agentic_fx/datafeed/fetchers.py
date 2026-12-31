@@ -103,9 +103,11 @@ def _feed_dates(entry: object, source_name: str
                 ) -> tuple[datetime | None, datetime | None]:
     """(発表時刻, 発表時刻が無いときの更新時刻)。"""
     published = _feed_date(entry, "published", source_name)
-    # 発表時刻があるときは更新時刻を読まない (feedparser は無い updated を published で返す)
-    updated = None if published else _feed_date(entry, "updated", source_name)
-    return published, updated
+    # feedparser は無い updated を published で返すので、無いことを先に確かめる
+    if published or (isinstance(entry, dict)
+                     and not dict.__contains__(entry, "updated_parsed")):
+        return published, None
+    return None, _feed_date(entry, "updated", source_name)
 
 
 def _feed_date(entry: object, field: str, source_name: str) -> datetime | None:
@@ -121,15 +123,11 @@ def _feed_date(entry: object, field: str, source_name: str) -> datetime | None:
     sources.py の `_to_utc` が拒否する「vendor API が naive を返す」ケース
     (yfinance 等、実際には非 UTC) とは性質が異なる。
 
-    既知の限界 (修正ラウンド 1 で「無音」を解消): feedparser の RFC822/W3CDTF
-    タイムゾーン略号表は米国略号 (EST/PST 等) と UT/GMT/Z/MET/MEST のみを
-    収録し、JST 等の非収録略号は未知語として黙って offset=0 (UTC 扱い) に
-    フォールバックする。これ自体は feedparser 側の挙動でここでは是正しない
-    (略号変換表を自前で持つのは、どの news ソースを使うか未確定な現時点では
-    投機的 — Task 5 修正ラウンド 1 の指摘どおり)。代わりに
-    `_unrecognized_tz_abbrev` で「無音の間違い」を検知し、技術ログに残す。
-    記事は捨てない (ニュースは fail-open — 価格と違い欠損で取引を止める
-    種類のデータではない)。
+    feedparser の RFC822/W3CDTF タイムゾーン略号表は米国略号 (EST/PST 等) と
+    UT/GMT/Z/MET/MEST 等しか持たず、JST 等の非収録略号は未知語として黙って
+    offset=0 (UTC 扱い) にする。略号の変換表は自前で持たず、
+    `_unrecognized_tz_abbrev` で見つけた日時は使わない (None)。古い記事を
+    除く判定に、ずれた時刻を使わないため。記事そのものは捨てない。
 
     `published_parsed` も `updated_parsed` も同じ GMT 正規化コードパスを通る
     ため、上記の理由がそのまま成り立つ。無ければ None を返す (捏造しない)。
@@ -142,9 +140,9 @@ def _feed_date(entry: object, field: str, source_name: str) -> datetime | None:
     if abbrev is not None:
         _log.warning(
             "feed %s: date %r has unrecognized timezone abbreviation "
-            "%r; feedparser silently treats it as +0000 (UTC), which may "
-            "be wrong — article is kept but its published time may be off",
+            "%r; the date is not used (article is kept)",
             source_name, raw, abbrev)
+        return None
     return datetime(*parsed[:6], tzinfo=timezone.utc)
 
 

@@ -10,54 +10,109 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from html.parser import HTMLParser
 from typing import Iterable
 
 TEXT_LIMIT = 300
 
-# 空白か、閉じ括弧・引用符の手前までを URL とみなす
-_URL = re.compile(r"""https?://[^\s)\]}>"'`）］｝〉》」』】”’»]*""", re.IGNORECASE)
+# 平文化は、表示が崩れても URL や属性を残さない側に倒す
+_UNESCAPE_LIMIT = 5
+_ENTITY = re.compile(r"&#?[0-9A-Za-z]+;?")
+# `<` の後 (空白を挟んでもよい) が英字・記号なら tag。「1.05 < 1.06」は残る
+_TAG_START = re.compile(r"<\s*(?=[A-Za-z/!?])")
+_TAG_NAME = re.compile(r"(/?)\s*([A-Za-z0-9]*)")
 _BLOCK_TAGS = frozenset("""
 address article aside blockquote br caption dd div dl dt figcaption figure footer
 h1 h2 h3 h4 h5 h6 header hr img li main nav ol p pre section table td th tr ul
 """.split())
 _HIDDEN_TAGS = frozenset({"script", "style"})
 
+# URL を探す範囲。半角の `)` `]` `'` は URL の中にもあるので切らない
+_TOKEN = re.compile(r"""[^\s"<>）］｝〉》」』】〕]+""")
+_SCHEME = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]*://")
+_NETWORK_PATH = re.compile(r"//(?=[^/])")
+# scheme の無い `host.tld/…`・`host.tld?…` の、host の末尾
+_HOST_END = re.compile(r"(?<=[\w\-])\.[A-Za-z]{2,}\.?(?::[0-9]*)?(?=[/?])")
 
-class _PlainText(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self._hidden = 0
 
-    def handle_starttag(self, tag, attrs) -> None:
-        if tag in _HIDDEN_TAGS:
-            self._hidden += 1
-        elif tag in _BLOCK_TAGS:
-            self.parts.append(" ")
+def _unescape(text: str) -> str:
+    """文字参照を、変わらなくなるまで戻す。上限を過ぎても変わるなら、残る参照から後ろを除く。"""
+    for _ in range(_UNESCAPE_LIMIT):
+        restored = html.unescape(text)
+        if restored == text:
+            return text
+        text = restored
+    if html.unescape(text) == text:
+        return text
+    return text[:_ENTITY.search(text).start()]
 
-    def handle_endtag(self, tag) -> None:
-        if tag in _HIDDEN_TAGS:
-            self._hidden = max(0, self._hidden - 1)
-        elif tag in _BLOCK_TAGS:
-            self.parts.append(" ")
 
-    def handle_data(self, data) -> None:
-        if not self._hidden:
-            self.parts.append(data)
+def _tag_end(text: str, start: int) -> int:
+    """tag の `>` の次の位置。閉じない tag と閉じない引用符は、文の終わりまで。"""
+    i, previous = start, ""
+    while i < len(text):
+        char = text[i]
+        if char == ">":
+            return i + 1
+        if char in "\"'" and previous == "=":
+            close = text.find(char, i + 1)
+            if close < 0:
+                break
+            i = close
+        if not char.isspace():
+            previous = char
+        i += 1
+    return len(text)
+
+
+def _after(text: str, mark: str, start: int) -> int:
+    found = text.find(mark, start)
+    return len(text) if found < 0 else found + len(mark)
+
+
+def _strip_tags(text: str) -> str:
+    """tag を属性ごと除く。script と style は中身も除く。"""
+    parts, position = [], 0
+    while (opened := _TAG_START.search(text, position)) is not None:
+        parts.append(text[position:opened.start()])
+        start = opened.end()
+        if text.startswith("!--", start):
+            position = _after(text, "-->", start + 3)
+            continue
+        if text.startswith("![CDATA[", start):
+            position = _after(text, "]]>", start)
+            continue
+        closing, name = _TAG_NAME.match(text, start).groups()
+        name = name.lower()
+        position = _tag_end(text, start)
+        if name in _HIDDEN_TAGS and not closing:
+            end = re.compile(rf"</\s*{name}", re.IGNORECASE).search(text, position)
+            position = len(text) if end is None else _tag_end(text, end.end())
+        elif name in _BLOCK_TAGS:
+            parts.append(" ")
+    parts.append(text[position:])
+    return "".join(parts)
+
+
+def _hide_url(match: re.Match) -> str:
+    """区切りまでの 1 語の中の URL を、始まりから語の終わりまで `[URL]` にする。"""
+    token = match.group()
+    starts = [found.start() for found in (_SCHEME.search(token), _NETWORK_PATH.search(token))
+              if found is not None]
+    host = _HOST_END.search(token)
+    if host is not None:
+        start = host.start()
+        while start and (token[start - 1].isalnum() or token[start - 1] in "_-."):
+            start -= 1
+        # `user:password@host` は前も残さない
+        starts.append(0 if start and token[start - 1] == "@" else start)
+    return token[:min(starts)] + "[URL]" if starts else token
 
 
 def plain_text(raw: str) -> str:
     """tag を除き、URL を `[URL]` に替え、空白を詰めた平文 (切る前)。"""
-    parser = _PlainText()
-    try:
-        parser.feed(raw)
-        parser.close()
-        text = "".join(parser.parts)
-    except Exception:  # noqa: BLE001 — 壊れた markup は tag の形だけを落とす
-        text = html.unescape(re.sub(r"<[^>]*>", " ", raw))
-    # 文字参照を戻した後に置き換える (参照で書いた URL を残さない)
-    return " ".join(_URL.sub("[URL]", text).split())
+    # 参照を戻してから tag と URL を探す (参照で書いたものを残さない)
+    text = _strip_tags(_unescape(raw))
+    return " ".join(_TOKEN.sub(_hide_url, text).split())
 
 
 def _sha256(text: str) -> str:
