@@ -173,7 +173,7 @@ class MarketMapFetchTick(PolledTick):
                 conn.rollback()
 
     def _run_round(self, conn, ctx: RequestRound, started_at: datetime) -> FetchResult | None:
-        """足・気配・過去の分の順に取る。足と気配を全銘柄分終えた回だけ結果を返す。"""
+        """足・気配・遅れた足・過去の分の順に取る。足と気配を全銘柄分終えた回だけ結果を返す。"""
         offset = int(started_at.timestamp() // 3600) % len(self._symbols)
         symbols = self._symbols[offset:] + self._symbols[:offset]
         quotes: dict[str, MarketQuote] = {}
@@ -187,6 +187,10 @@ class MarketMapFetchTick(PolledTick):
                 if got is not None:
                     quotes[symbol] = got
         complete = attempted == 2 * len(symbols) and ctx.reason in (None, "slow_response")
+        for symbol in symbols:
+            if ctx.reason is not None:
+                break
+            self._guarded(conn, symbol, self._recent_if_late, ctx)
         if ctx.reason is None:
             self._guarded(conn, "backfill", lambda c, _, x: self._backfill(c, x), ctx)
         if not complete:
@@ -246,6 +250,15 @@ class MarketMapFetchTick(PolledTick):
                 p.forward_from, p.forward_empty = start.isoformat(), p.forward_empty + 1
 
         self._write(conn, ctx, symbol, apply)
+
+    def _recent_if_late(self, conn, symbol: str, ctx: RequestRound) -> None:
+        """直近の足が無い銘柄だけ、もう一度頼む。MT5 は、普段使わない銘柄の最初の要求に手元の
+        古い履歴で答え、新しい足はその後に読み込む。追いつきの途中は頼み直さない。"""
+        end = _floor_hour(self._clock())
+        newest = _time(load_progress(conn, symbol).newest_ts)
+        if newest is None or (self._open_hours_back(end, RECENT_BARS) <= newest
+                              < self._open_hours_back(end, 1)):
+            self._recent(conn, symbol, ctx)
 
     def _window_done(self, rows: list[tuple], start: datetime, end: datetime,
                      answered: int) -> bool:

@@ -307,6 +307,49 @@ def test_the_last_bar_without_a_newer_one_is_not_stored(one):
     assert NOW.replace(hour=11, minute=0) in one.times("GBPUSD") and one.holes("GBPUSD") == []
 
 
+def _old_history(payload):
+    """MT5 が手元の古い履歴で答えた形: 直近の 2 本 (確定した 1 本と形成中) がまだ無い。"""
+    return {**payload, "bars": payload["bars"][:-2]}
+
+
+@pytest.mark.parametrize("first", [_old_history, lambda p: {**p, "bars": []},
+                                   lambda p: {**p, "bars": p["bars"][:-1]}])
+def test_a_symbol_without_the_latest_bar_is_asked_once_more_after_the_quotes(rig, first):
+    rig.bridge.script[("ohlcv", "NZDUSD")] = [first]
+    newest = []
+    rig.run(tick=rig.tick(after_fetch=lambda conn, result: newest.append(
+        load_progress(conn, "NZDUSD").newest_ts)))
+    calls = rig.bridge.calls
+    assert [c[0] for c in calls[:15]] == ["ohlcv"] * 7 + ["quote"] * 7 + ["ohlcv"]
+    again = calls[14]
+    before = next(c for c in calls if c[:2] == ("ohlcv", "NZDUSD"))
+    assert again[1] == "NZDUSD" and again[2:4] == before[2:4]
+    assert again[6] - calls[13][6] >= 5.0 and "X-Bridge-History-Request-Id" in again[4]
+    assert newest == [(NOW.replace(minute=0) - HOUR).isoformat()]
+    assert len(calls) == 7 + 7 + 1 + 7
+
+
+def test_the_latest_bar_is_asked_again_only_once_in_a_round(one):
+    one.bridge.script[("ohlcv", "GBPUSD")] = [_old_history] * 3
+    one.run()
+    recent = [c for c in one.bridge.of("ohlcv") if c[3] == NOW.replace(minute=0)]
+    assert len(recent) == 2 and len(one.results) == 1
+
+
+def test_a_failure_while_asking_again_still_hands_over_the_round(one):
+    one.bridge.script[("ohlcv", "GBPUSD")] = [_old_history, httpx.Response(503, json={})]
+    one.run()
+    [result] = one.results
+    assert "GBPUSD" in result.quotes
+
+
+def test_the_older_months_are_not_asked_again_as_a_late_bar(one):
+    """長い停止の後の追いつきは 1 か月ずつで、同じ回に 2 か月は進めない。"""
+    one.run()
+    one.run(NOW + timedelta(days=75))
+    assert [c[0] for c in one.bridge.calls] == ["ohlcv", "quote", "ohlcv"]
+
+
 def test_a_bar_that_is_not_closed_yet_is_not_stored(one):
     one.now = NOW.replace(minute=0, second=10)          # 猶予 30 秒の前
     one.run()
@@ -330,7 +373,7 @@ def _broken(field, value):
         "naive_time", "off_grid", "other_symbol", "other_interval", "no_bars"])
 def test_a_broken_response_stores_nothing_and_the_other_symbols_go_on(tmp_path, edit):
     rig = Rig(tmp_path, symbols=["GBPUSD", "AUDUSD"])
-    rig.bridge.script[("ohlcv", "GBPUSD")] = [edit]
+    rig.bridge.script[("ohlcv", "GBPUSD")] = [edit, edit]
     rig.run()
     assert rig.times("GBPUSD") == [] and len(rig.times("AUDUSD")) > 48
     assert set(rig.results[0].quotes) == {"GBPUSD", "AUDUSD"}
@@ -654,13 +697,13 @@ def test_a_failure_in_the_backfill_keeps_the_quotes_of_the_round(one):
 
 def test_a_name_the_bridge_does_not_have_skips_only_that_symbol(tmp_path):
     rig = Rig(tmp_path, symbols=["GBPUSDx", "AUDUSD"])
-    missing = _response(404, **{"X-Bridge-Error-Code": "symbol_unavailable"})
-    rig.bridge.script[("ohlcv", "GBPUSDx")] = [missing]
+    rig.bridge.script[("ohlcv", "GBPUSDx")] = [
+        _response(404, **{"X-Bridge-Error-Code": "symbol_unavailable"}) for _ in range(2)]
     rig.bridge.script[("quote", "GBPUSDx")] = [_response(404)]
     rig.run()
     assert rig.times("GBPUSDx") == [] and rig.times("AUDUSD")
     assert set(rig.results[0].quotes) == {"AUDUSD"}
-    assert [c[1] for c in rig.bridge.calls[4:]] == ["AUDUSD"]
+    assert [c[1] for c in rig.bridge.calls[4:]] == ["GBPUSDx", "AUDUSD"]
 
 
 @pytest.mark.parametrize("why", ["stopped", "closed", "not_ready"])
