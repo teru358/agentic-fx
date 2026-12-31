@@ -1,7 +1,7 @@
 ---
 id: human-candidate-try
 title: 人の候補を、提出の前に改善用の期間だけで試せない
-status: 設計待ち
+status: 裁定待ち
 priority: 中
 kind: 機能
 opened: 2026-12-31
@@ -10,7 +10,7 @@ related: [harness-operations]
 ---
 # [human-candidate-try] 人の候補を、提出の前に改善用の期間だけで試せない
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
+**状態**: 裁定待ち / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [harness-operations]
 ## 経緯
 
 - 2026-12-31: 起票。
+- 2026-12-31: 状態: 裁定待ち — 設計 2026-12-31-human-candidate-try-design.md (C2)。sol のレビュー 0/8/2 と閉鎖確認 0/3/1 を反映し、了承待ち
