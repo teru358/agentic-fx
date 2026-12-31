@@ -26,24 +26,12 @@ h1 h2 h3 h4 h5 h6 header hr img li main nav ol p pre section table td th tr ul
 """.split())
 _HIDDEN_TAGS = frozenset({"script", "style"})
 
-# URL を探す範囲。半角の `)` `]` `'` は URL の中にもあるので切らない
-_TOKEN = re.compile(r"""[^\s"<>）］｝〉》」』】〕]+""")
+# URL を探す範囲。括弧と `'` は全角も含めて URL の中にもあるので切らない
+_TOKEN = re.compile(r"""[^\s"<>]+""")
 _SCHEME = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]*://")
 _NETWORK_PATH = re.compile(r"//(?=[^/])")
 # scheme の無い `host.tld/…`・`host.tld?…` の、host の末尾
 _HOST_END = re.compile(r"(?<=[\w\-])\.[A-Za-z]{2,}\.?(?::[0-9]*)?(?=[/?])")
-
-
-def _unescape(text: str) -> str:
-    """文字参照を、変わらなくなるまで戻す。上限を過ぎても変わるなら、残る参照から後ろを除く。"""
-    for _ in range(_UNESCAPE_LIMIT):
-        restored = html.unescape(text)
-        if restored == text:
-            return text
-        text = restored
-    if html.unescape(text) == text:
-        return text
-    return text[:_ENTITY.search(text).start()]
 
 
 def _tag_end(text: str, start: int) -> int:
@@ -93,6 +81,24 @@ def _strip_tags(text: str) -> str:
     return "".join(parts)
 
 
+def _strip_markup(text: str) -> str:
+    """tag を除き、文字参照を 1 段戻すことを、変わらなくなるまで繰り返す。
+
+    先に戻すと、属性の中の参照が引用符や `>` になって tag の範囲がずれる。
+    上限を過ぎても変わるなら、残る参照から後ろを除く。
+    """
+    for _ in range(_UNESCAPE_LIMIT):
+        text = _strip_tags(text)
+        restored = html.unescape(text)
+        if restored == text:
+            return text
+        text = restored
+    text = _strip_tags(text)
+    if html.unescape(text) == text:
+        return text
+    return text[:_ENTITY.search(text).start()]
+
+
 def _hide_url(match: re.Match) -> str:
     """区切りまでの 1 語の中の URL を、始まりから語の終わりまで `[URL]` にする。"""
     token = match.group()
@@ -110,9 +116,7 @@ def _hide_url(match: re.Match) -> str:
 
 def plain_text(raw: str) -> str:
     """tag を除き、URL を `[URL]` に替え、空白を詰めた平文 (切る前)。"""
-    # 参照を戻してから tag と URL を探す (参照で書いたものを残さない)
-    text = _strip_tags(_unescape(raw))
-    return " ".join(_TOKEN.sub(_hide_url, text).split())
+    return " ".join(_TOKEN.sub(_hide_url, _strip_markup(raw)).split())
 
 
 def _sha256(text: str) -> str:
