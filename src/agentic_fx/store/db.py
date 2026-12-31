@@ -913,6 +913,16 @@ CREATE TABLE IF NOT EXISTS market_map_progress (
   forward_from TEXT,
   forward_empty INTEGER NOT NULL DEFAULT 0
 );
+-- 相場の見取り図。作った時に見えていた値を 1 行ずつ足し、後から直さない
+CREATE TABLE IF NOT EXISTS market_maps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  rules_version INTEGER NOT NULL,
+  last_bar_at TEXT NOT NULL UNIQUE,  -- 使った最後の足の終わり (UTC)
+  currencies_json TEXT NOT NULL,     -- 期間ごとの入った通貨
+  result_json TEXT NOT NULL,
+  quotes_json TEXT NOT NULL          -- 銘柄ごとの買値・売値・気配の時刻・受け取った時刻
+);
 CREATE TABLE IF NOT EXISTS backtest_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   plugin_ref TEXT NOT NULL, content_hash TEXT NOT NULL, kind TEXT NOT NULL,
@@ -1306,7 +1316,7 @@ TABLE_NAMES = frozenset({
     "history_sync_resume", "history_sync_daily", "history_revisions", "data_migrations", "missions", "trade_intents", "orders",
     "reflections", "account_snapshots", "improvement_backlog",
     "improvement_runs", "econ_events", "approval_requests", "news_sources",
-    "news_records", "market_map_bars", "market_map_progress",
+    "news_records", "market_map_bars", "market_map_progress", "market_maps",
     "backtest_runs", "analysis_runs", "signals", "reflection_attempts",
     "alert_state", "improve_waves", "improve_wave_slots", "plugin_switch_journal",
     "candidate_archives", "datafeed_outage_state", "datafeed_outage_gap",

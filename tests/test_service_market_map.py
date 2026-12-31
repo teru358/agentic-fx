@@ -13,6 +13,7 @@ import pytest
 
 from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
+from agentic_fx.core.market_map_build import build_market_map
 from agentic_fx.core.market_hours import is_market_open
 from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.service import _scheduler_tick_once, build_app, run_service
@@ -132,3 +133,18 @@ def test_run_service_keeps_resources_only_while_the_fetch_thread_runs(tmp_path, 
     else:
         assert rc == 1
         assert {"conn_core", "conn_signal", "conn_admission", "instance_lock"} <= closed["busy"]
+
+
+def test_the_fetch_hands_over_to_the_map_builder(tmp_path):
+    app = _build(tmp_path, _config(tmp_path))
+    try:
+        hand_over = app.market_map_tick._after_fetch
+        assert hand_over.func is build_market_map
+        assert hand_over.keywords["currencies"] == {"GBP": "GBPUSD"}
+        assert hand_over.keywords["pairs"] == list(app.settings.pairs)
+        assert hand_over.keywords["base_interval"] == app.settings.backtest.base_interval
+        assert hand_over.keywords["write_scope"] == app.writer_admission.deferred_write
+        assert hand_over.keywords["stop_event"] is app.market_map_tick._stop_event
+        assert hand_over.keywords["pip_size_fn"]("USDJPY") == 0.01
+    finally:
+        app.close()

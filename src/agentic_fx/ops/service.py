@@ -39,6 +39,7 @@ from agentic_fx.core.app_state_health import (
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core import improve_choice
 from agentic_fx.core import market_hours
+from agentic_fx.core.display_time import resolve_zone
 from agentic_fx.core.improve_gate import DirectiveGate
 from agentic_fx.loops.econ_signal_report import (ABANDON_REASONS, KNOWN_MISSION_TERMINALS,
                                                   OTHER_KIND)
@@ -68,7 +69,7 @@ from .contracts import (ACTOR_PRINCIPALS, IMPROVE_RUNS_DEFAULT_LIMIT,
                         validate_asserted_actor)
 from . import events as events_mod
 from .events import EventSchemaError, EventStore
-from . import paper_dd_view, performance_view, supervise_view
+from . import market_map_view, paper_dd_view, performance_view, supervise_view
 from .jobs import Job, JobRegistry, JobState, new_job_id
 from .tail import activity_filter, tail_lines
 
@@ -217,6 +218,7 @@ ENDPOINTS: dict[str, Endpoint] = {e.code: e for e in (
     Endpoint("supervise_improve_write", "POST /v1/supervise/improve", Scope.SUPERVISE_IMPROVE,
              True, idempotent=True),
     Endpoint("supervise_config", "GET /v1/supervise/config", Scope.SUPERVISE_READ, False),
+    Endpoint("supervise_market", "GET /v1/supervise/market", Scope.SUPERVISE_READ, False),
     Endpoint("request_list", "GET /v1/supervise/requests", Scope.SUPERVISE_READ, False),
     # 決める経路 (bot を含む) が材料を読めるよう、承認の詳細と同じ権限にする
     Endpoint("request_get", "GET /v1/supervise/requests/{id}", Scope.APPROVALS_DETAIL, False),
@@ -1437,6 +1439,18 @@ class OpsService:
             if self._settings_view is not None:
                 view = {**view, "settings": self._settings_view.config()}
             return {"fetched_at": self._wall_clock().isoformat(), **view}
+
+    def supervise_market(self, principal: Caller, *, deadline: float | None = None) -> dict:
+        _authorize(principal, "supervise_market")
+        deadline = self._deadline(deadline)
+        now = self._wall_clock()
+        configured = bool(self._settings is not None and self._settings.market_map.symbols)
+        zone = resolve_zone(getattr(self._settings, "display_timezone", None)) or timezone.utc
+        build = functools.partial(market_map_view.market_map, configured=configured, now=now,
+                                  zone=zone)
+        with self._supervise_slot():
+            return {"fetched_at": now.isoformat(),
+                    **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
 
     def _deploy_ops_status(self, deadline: float) -> dict | None:
         """Blocking deploy ops and ops needing attention, or an ``unavailable`` marker."""
