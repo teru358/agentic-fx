@@ -188,7 +188,8 @@ def _request(fetcher, url, name, mode, cancelled):
 
 
 def _articles(rows):
-    return [Article(**{**row, 'published': datetime.fromisoformat(row['published']) if row['published'] else None}) for row in rows]
+    return [Article(**{**row, **{key: datetime.fromisoformat(row[key]) if row.get(key) else None
+                                 for key in ('published', 'updated')}}) for row in rows]
 
 
 def check_source(fetcher, url, name):

@@ -134,7 +134,7 @@ def main(request):
     else:
         raise ValueError('fetcher')
     if request['mode'] == 'check':
-        dates = [a.published.astimezone(timezone.utc) for a in articles if a.published]
+        dates = [d.astimezone(timezone.utc) for a in articles if (d := a.published or a.updated)]
         return {'articles': len(articles), 'with_body': sum(bool(a.body) for a in articles),
                 'latest': max(dates).isoformat() if dates else None,
                 'headlines': [a.title[:80] for a in articles[:3]],
@@ -151,7 +151,8 @@ def main(request):
 
 def _row(article):
     row = asdict(article)
-    row['published'] = article.published.isoformat() if article.published else None
+    for key in ('published', 'updated'):
+        row[key] = row[key].isoformat() if row[key] else None
     return row
 
 

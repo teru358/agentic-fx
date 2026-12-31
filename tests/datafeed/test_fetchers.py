@@ -71,7 +71,7 @@ def test_fetch_feed_published_is_utc_from_gmt_normalized_tuple():
     assert arts[0].published.utcoffset() == timedelta(0)
 
 
-def test_fetch_feed_falls_back_to_updated_parsed_for_atom():
+def test_fetch_feed_keeps_the_update_time_apart_from_the_publication_time():
     # Atom は <published> が任意・<updated> が必須。published_parsed が
     # 無いフィードで日時を丸ごと失わないことを確認する。
     # 秒をあえて非 0 (45) にする: [:5] スライス (秒切り捨て) の回帰を
@@ -82,8 +82,9 @@ def test_fetch_feed_falls_back_to_updated_parsed_for_atom():
     parsed = _parsed(entries=[entry])
     with patch("feedparser.parse", return_value=parsed):
         arts = fetch_feed("https://ex.com/atom", "example", timeout_sec=10)
-    assert arts[0].published == datetime(2026, 7, 21, 9, 30, 45,
-                                         tzinfo=timezone.utc)
+    assert arts[0].published is None
+    assert arts[0].updated == datetime(2026, 7, 21, 9, 30, 45,
+                                       tzinfo=timezone.utc)
 
 
 def test_fetch_feed_skips_entry_missing_link():

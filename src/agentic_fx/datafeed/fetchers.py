@@ -85,6 +85,8 @@ class Article:
     published: datetime | None
     source_name: str
     rag_id: str | None = None
+    #: 発表時刻が無いときの更新時刻。発表時刻の代わりにはしない
+    updated: datetime | None = None
 
 
 def _is_http_link(link: object) -> bool:
@@ -97,7 +99,16 @@ def _is_http_link(link: object) -> bool:
         return False
 
 
-def _feed_published(entry: object, source_name: str) -> datetime | None:
+def _feed_dates(entry: object, source_name: str
+                ) -> tuple[datetime | None, datetime | None]:
+    """(発表時刻, 発表時刻が無いときの更新時刻)。"""
+    published = _feed_date(entry, "published", source_name)
+    # 発表時刻があるときは更新時刻を読まない (feedparser は無い updated を published で返す)
+    updated = None if published else _feed_date(entry, "updated", source_name)
+    return published, updated
+
+
+def _feed_date(entry: object, field: str, source_name: str) -> datetime | None:
     """entry の日付を tz-aware UTC datetime にする (naive は作らない)。
 
     feedparser は RFC822/W3CDTF 等あらゆる日付形式を解釈し、**GMT に
@@ -120,19 +131,13 @@ def _feed_published(entry: object, source_name: str) -> datetime | None:
     記事は捨てない (ニュースは fail-open — 価格と違い欠損で取引を止める
     種類のデータではない)。
 
-    Atom フィードは `<published>` が任意・`<updated>` が必須のため、
-    `published_parsed` が無い場合は `updated_parsed` にフォールバックする
-    (同じ GMT 正規化コードパスを通るため、上記の理由がそのまま成り立つ)。
-    どちらも無ければ日時不明として None を返す (捏造しない)。
+    `published_parsed` も `updated_parsed` も同じ GMT 正規化コードパスを通る
+    ため、上記の理由がそのまま成り立つ。無ければ None を返す (捏造しない)。
     """
-    if getattr(entry, "published_parsed", None):
-        parsed = entry.published_parsed
-        raw = getattr(entry, "published", None)
-    elif getattr(entry, "updated_parsed", None):
-        parsed = entry.updated_parsed
-        raw = getattr(entry, "updated", None)
-    else:
+    parsed = getattr(entry, f"{field}_parsed", None)
+    if not parsed:
         return None
+    raw = getattr(entry, field, None)
     abbrev = _unrecognized_tz_abbrev(raw)
     if abbrev is not None:
         _log.warning(
@@ -218,10 +223,11 @@ def parse_feed(content: bytes, headers: dict, source_name: str) -> list[Article]
         if not _is_http_link(link):
             skipped_links += 1
             continue
+        published, updated = _feed_dates(e, source_name)
         out.append(Article(
             url=link, title=title,
             body=getattr(e, "summary", "") or "",
-            published=_feed_published(e, source_name),
+            published=published, updated=updated,
             source_name=source_name))
     if skipped_links:
         _log.warning("feed %s: %d article link(s) skipped (not http/https)",
