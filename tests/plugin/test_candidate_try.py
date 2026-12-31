@@ -582,3 +582,120 @@ def test_a_missing_candidate_is_refused_like_submit(world, monkeypatch, capsys):
     assert tried[0] == submitted[0] == 1
     assert tried[1] == ""
     assert tried[2] == submitted[2] != ""
+
+
+# --- 名前・pair・保存の直前 -------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["relative", "absolute"])
+def test_a_name_that_leaves_the_human_area_is_refused_like_submit(
+        world, monkeypatch, capsys, kind):
+    outside = world.plugins / "other"
+    outside.mkdir()
+    source = world.candidate()
+    for name in ("plugin.py", "config.yaml", "test_plugin.py"):
+        (outside / name).write_bytes((source / name).read_bytes())
+    name = "../other" if kind == "relative" else str(outside)
+    monkeypatch.setattr(switch, "inspect_candidate", _must_not_run)
+
+    rc, out, err = _cli(world, monkeypatch, capsys,
+                        "plugin", "try", name, "--from", "_human")
+    monkeypatch.undo()
+    monkeypatch.setattr(switch, "run_gate_pytest", _fake_pytest_ok)
+    submitted = _cli(world, monkeypatch, capsys,
+                     "plugin", "submit", name, "--from", "_human")
+
+    assert (rc, out) == (1, "")
+    assert err == submitted[2]
+    assert "invalid plugin name" in err
+    assert world.rows() == []
+
+
+def _must_not_run(*a, **kw):
+    raise AssertionError("the candidate was read")
+
+
+def test_a_pair_that_cannot_be_traded_is_refused_before_any_replay(
+        world, monkeypatch, real_replay):
+    world.candidate(py=scaled_py(), config=TWO_PAIR_CONFIG)
+    world.settings.pairs = ["USDJPY"]
+    real_replay(monkeypatch, before=_must_not_run)
+    with pytest.raises(candidate_try.TryRefused) as raised:
+        world.try_()
+    assert "EURUSD" in str(raised.value)
+    assert "取引できる pair: USDJPY" in str(raised.value)
+    assert world.rows() == []
+    assert world.leftover_inputs() == []
+
+
+@pytest.mark.parametrize("how", ["deadline", "interrupt"])
+def test_stopping_between_the_inserts_and_the_commit_writes_nothing(
+        world, monkeypatch, how):
+    world.candidate(py=scaled_py(), config=TWO_PAIR_CONFIG)
+    stopped: list = []
+    inserted: list = []
+    real = backtest_runs.save_human_run
+
+    def stop_after_insert(conn, **kwargs):
+        run_id = real(conn, **kwargs)
+        inserted.append(run_id)
+        stopped.append(True)
+        return run_id
+
+    monkeypatch.setattr(backtest_runs, "save_human_run", stop_after_insert)
+    overrides = ({"deadline": 1.0, "clock": lambda: 2.0 if stopped else 0.0}
+                 if how == "deadline" else {"interrupted": lambda: bool(stopped)})
+    with pytest.raises(candidate_try.TryAborted):
+        world.try_(**overrides)
+    assert len(inserted) == 2
+    assert world.rows() == []
+    assert not world.conn.in_transaction
+
+
+# --- 実際の行と入口 ---------------------------------------------------------------
+
+def test_holdout_seen_counts_the_rows_that_bless_writes(world, monkeypatch):
+    monkeypatch.setattr(switch, "run_gate_pytest", _fake_pytest_ok)
+    directory = world.candidate()
+    switch.bless_candidate(
+        world.conn, name="cand", human_dir=directory, settings=world.settings,
+        now=NOW, decided_by="human_cli")
+    assert "holdout_gate" in {r["scope"] for r in world.rows()}
+    assert _seen(world) == 1
+
+
+def test_a_try_row_can_be_rerun_until_the_candidate_is_edited(
+        world, monkeypatch, capsys):
+    directory = world.candidate()
+    world.try_()
+    run_id = str(world.rows()[0]["id"])
+
+    rc, out, err = _cli(world, monkeypatch, capsys, "backtest", "rerun", run_id)
+    assert rc == 0, err
+    assert f"run {run_id} の再実行" in out
+    assert not [line for line in out.splitlines() if line.endswith("\t*")]
+
+    (directory / "plugin.py").write_text(strategy_py(note="edited"))
+    rc, _out, err = _cli(world, monkeypatch, capsys, "backtest", "rerun", run_id)
+    assert rc == 1
+    assert "当時の版が残っていません" in err
+
+
+def test_an_improve_candidate_approval_counts_the_human_try(tmp_path):
+    with bw.open_world(tmp_path / "w") as improve:
+        human = improve.root / "plugins" / "_human" / "mine"
+        human.mkdir(parents=True)
+        files = bw.candidate_files(name="mine", py=bw.strategy_py(note="human"))
+        for filename, text in zip(("plugin.py", "config.yaml", "test_plugin.py"),
+                                  files[1:]):
+            (human / filename).write_text(text, encoding="utf-8")
+        candidate_try.run_try(
+            improve.conn, root=improve.root, name="mine", settings=improve.settings,
+            now=bw.NOW, deadline=float("inf"))
+
+        bw.run_manual(improve, bw.candidate_files(name="fresh"))
+
+        payload = json.loads(improve.conn.execute(
+            "SELECT payload_json FROM approval_requests WHERE status='pending'"
+        ).fetchone()[0])
+        assert payload["name"] == "fresh"
+        assert payload["excess"]["tried_versions"] == {"USDJPY": 2}

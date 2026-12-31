@@ -16,7 +16,9 @@ from agentic_fx.backtest import eval_input as eval_inputs
 from agentic_fx.backtest import excess, history_evidence, holdout
 from agentic_fx.backtest.metrics import sample_floor
 from agentic_fx.backtest.runner import ReplayAbandoned
-from agentic_fx.plugin import excess_payload, strategy_adapter, strategy_gate, switch
+from agentic_fx.plugin import (
+    excess_payload, loader, strategy_adapter, strategy_gate, switch,
+)
 from agentic_fx.plugin.resolve import IndicatorResolutionError, resolve_indicator_deps
 from agentic_fx.plugin.sandbox import SandboxError
 from agentic_fx.store import backtest_runs
@@ -61,6 +63,9 @@ def run_try(conn: sqlite3.Connection, *, root: Path, name: str, settings,
             raise TryAborted(
                 f"期限 ({TRY_SECONDS // 60} 分) を過ぎたので止めました (記録していません)")
 
+    # path を組む前に確かめる。文は submit の名前の拒否と同じにする
+    if not loader.is_canonical_plugin_name(name):
+        raise TryRefused(f"invalid plugin name for lock: {name!r}")
     plugins_dir = root / "plugins"
     candidate_dir = plugins_dir / "_human" / name
     meta, content_hash, artifact_hash = switch.inspect_candidate(
@@ -69,6 +74,14 @@ def run_try(conn: sqlite3.Connection, *, root: Path, name: str, settings,
         raise TryRefused(
             f"plugin {name!r} の kind は {meta.kind!r} です。try は kind=strategy だけが"
             f"対象です。指標は `afx plugin submit --from _human {name}` を使ってください")
+
+    # 取引できない pair の再生は注文が全部断られ、取引 0 と区別できない
+    untradable = [pair for pair in meta.pairs if pair not in settings.pairs]
+    if untradable:
+        raise TryRefused(
+            f"plugin {name!r}: pair {', '.join(untradable)} は取引できません "
+            f"(取引できる pair: {', '.join(settings.pairs)})。"
+            "config.yaml の pairs を直してください")
 
     def resolve():
         inventory = tools_plugin_loader.approved_plugins(
@@ -232,6 +245,7 @@ def _save(conn: sqlite3.Connection, rows: list[dict], check_stop) -> None:
         check_stop()
         for row in rows:
             backtest_runs.save_human_run(conn, commit=False, **row)
+        check_stop()
         conn.commit()
     except BaseException:
         conn.rollback()
