@@ -350,6 +350,21 @@ def test_the_older_months_are_not_asked_again_as_a_late_bar(one):
     assert [c[0] for c in one.bridge.calls] == ["ohlcv", "quote", "ohlcv"]
 
 
+def test_a_hole_while_catching_up_is_counted_once_in_a_round(one):
+    """追いつきの窓に穴が残り、直近の足も遅れている回。頼み直すと、穴を飛ばすまでの回数が早く減る。"""
+    one.run(datetime(2026, 12, 1, 13, 2, tzinfo=UTC))
+    hole = datetime(2026, 12, 4, 12, tzinfo=UTC)
+    one.bridge.has = lambda symbol, t: t != hole
+    one.bridge.script[("ohlcv", "GBPUSD")] = [_old_history]
+    one.run(NOW)
+    assert one.progress("GBPUSD").forward_empty == 1
+    one.run(NOW + HOUR)
+    assert one.progress("GBPUSD").forward_empty == 2
+    one.bridge.has = lambda symbol, t: True
+    one.run(NOW + 2 * HOUR)
+    assert hole in one.times("GBPUSD")
+
+
 def test_a_bar_that_is_not_closed_yet_is_not_stored(one):
     one.now = NOW.replace(minute=0, second=10)          # 猶予 30 秒の前
     one.run()

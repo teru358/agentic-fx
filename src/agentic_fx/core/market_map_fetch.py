@@ -255,8 +255,10 @@ class MarketMapFetchTick(PolledTick):
         """直近の足が無い銘柄だけ、もう一度頼む。MT5 は、普段使わない銘柄の最初の要求に手元の
         古い履歴で答え、新しい足はその後に読み込む。追いつきの途中は頼み直さない。"""
         end = _floor_hour(self._clock())
-        newest = _time(load_progress(conn, symbol).newest_ts)
-        if newest is None or (self._open_hours_back(end, RECENT_BARS) <= newest
+        progress = load_progress(conn, symbol)
+        newest = _time(progress.newest_ts)
+        if newest is None or (progress.forward_from is None
+                              and self._open_hours_back(end, RECENT_BARS) <= newest
                               < self._open_hours_back(end, 1)):
             self._recent(conn, symbol, ctx)
 
