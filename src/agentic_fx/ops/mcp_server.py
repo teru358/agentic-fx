@@ -32,7 +32,7 @@ from agentic_fx.setup.settings_change import MCP_FIELDS
 from agentic_fx.tools.mcp_shim import _SUPPORTED_PROTOCOL_VERSIONS, McpShimDispatcher
 from agentic_fx.tools.registry import ToolDef, ToolRegistry
 
-from . import keys, mcp_confirm, mcp_requests, redactor, supervise_view
+from . import keys, market_map_view, mcp_confirm, mcp_requests, redactor, supervise_view
 from .client import (_JOB_ID, _TERMINAL_JOB_STATES, MESSAGES, RC_UNREACHABLE, ApiClient,
                      ClientError)
 from .contracts import Principal
@@ -1038,6 +1038,17 @@ def _request_result(action: str, data: dict) -> dict:
     return fit(out, ("detail.models", "detail.paths"), "一覧は途中までです")
 
 
+def _market_result(data: dict) -> dict:
+    """伏せ字に通す。固定の文は句点を含むので、元の字のまま返す。"""
+    out = clean(data)
+    holders = ((data, out), (data.get("price_zones"), out.get("price_zones")))
+    for source, target in holders:
+        if isinstance(source, dict):
+            target.update({key: value for key, value in source.items()
+                           if isinstance(value, str) and value in market_map_view.FIXED_TEXTS})
+    return fit(out, (), "応答が大きすぎるので欄を省きました")
+
+
 class _Registry(ToolRegistry):
     def arguments_failure(self, name: str, error: str) -> str:
         # 検証の文面は値を引用する。目的と補足は応答に書き戻さない
@@ -1171,6 +1182,9 @@ def build_registry(reader: Reader) -> ToolRegistry:
         return fit(out, ("requests", "untrusted_text.reasons"),
                    "新しいものから順に省きました", {"requests": len(views)})
 
+    def market() -> dict:
+        return _market_result(_supervise(reader, "/v1/supervise/market"))
+
     def config() -> dict:
         data = _supervise(reader, CONFIG_PATH)
         out: dict = {"fetched_at": _now()}
@@ -1260,6 +1274,11 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "指定すると空振りがその回数続けば終わり、省けば空振りでは止めない。"
                 "seq は直前に見た値を添える。結果が不明なら送り直さず afx_improve で確かめる",
                 _IMPROVE_RUN_SCHEMA, improve_run),
+        ToolDef("afx_market",
+                "相場の見取り図の最新: 主な通貨の強弱の順、銘柄ごとの日足・4 時間足・1 時間足の流れ、"
+                "取引の多い価格帯 (近似。建玉ではない)。今の状態の説明で、予測ではなく未採点。"
+                "state が「古い」なら強弱は出ない",
+                schema(), guarded(market)),
         ToolDef("afx_config",
                 "取引方針・ニュース源 (URL は出ない)・改善の課題の今の内容と、settings (file が反映済みか、"
                 "変えてよい項目の稼働中の値、backend ごとのモデル一覧)。依頼の対象を選ぶために読む",

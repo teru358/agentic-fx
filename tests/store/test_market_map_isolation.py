@@ -19,6 +19,8 @@ from agentic_fx.core import history_reference, market_map_fetch
 from agentic_fx.store import market_maps
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.market_map_bars import Progress, insert_bars, save_progress
+from agentic_fx.ops import mcp_server
+from agentic_fx.runners.fake_runner import FakeRunner
 from agentic_fx.tools import market_tools
 from tests import test_e2e_plugin_signal
 from tests.loops import test_improve_e2e, test_reflection_cycle, test_trade_loop
@@ -157,6 +159,15 @@ def test_a_market_map_symbol_joins_no_list_of_symbols():
     assert analysis.request_error(settings, request) == {"error": "unknown_symbol"}
 
 
+def test_afx_market_is_not_a_tool_of_the_trade_decision(tmp_path):
+    test_e2e_plugin_signal._install_settings(tmp_path)
+    app = test_e2e_plugin_signal._build_app(tmp_path, runner=FakeRunner([]), bars={})
+    decision = set(app.registry._tools)
+    harness = set(mcp_server.build_registry(mcp_server.Reader(tmp_path))._tools)
+    assert "afx_market" in harness and "get_ohlcv" in decision
+    assert not decision & harness
+
+
 def test_only_the_market_map_reads_the_tables_and_the_setting():
     """読む所の増え方を止める。足すときは、判断・改善・発注に渡らないことを確かめる。"""
     tables, setting = set(), set()
@@ -174,7 +185,7 @@ def test_only_the_market_map_reads_the_tables_and_the_setting():
                        for n in names):
                     tables.add(relative)
     assert tables == {"core/market_map_build.py", "core/market_map_fetch.py",
-                      "store/db.py", "store/market_map_bars.py",
+                      "ops/market_map_view.py", "store/db.py", "store/market_map_bars.py",
                       "store/market_maps.py"}
-    assert setting == {"core/market_map_fetch.py", "service.py"}
+    assert setting == {"core/market_map_fetch.py", "ops/service.py", "service.py"}
     assert market_map_fetch.eligible(_settings({})) is False

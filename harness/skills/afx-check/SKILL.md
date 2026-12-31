@@ -5,7 +5,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 
 # afx の稼働確認
 
-読むだけの作業である。道具は `afx_health`・`afx_positions`・`afx_strategies`・`afx_approvals`。
+読むだけの作業である。道具は `afx_health`・`afx_positions`・`afx_strategies`・`afx_approvals`・`afx_market`。
 
 ## 守ること
 
@@ -23,6 +23,7 @@ description: 稼働中の afx の状態を確かめる。利用者に「動い�
 4. `anomalies` (時間内の異常)。過去の記録であり、今の障害と混ぜない。
 5. `afx_positions`。`version_notes` があれば、配備中と違う版の注文として伝える。
 6. 戦略の様子を聞かれたら `afx_strategies`、承認待ちは `afx_approvals`。
+7. 相場の全体 (通貨の強弱や流れ) を聞かれたら `afx_market`。今の状態の説明で、予測ではなく未採点と添える。`state` が `古い` なら強弱は出ない。稼働の正常・異常の判断には使わない。
 
 ## 正常の見分け方
 
