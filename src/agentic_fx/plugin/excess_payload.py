@@ -56,17 +56,20 @@ def build(conn, *, excess: dict | None, directions: dict | None,
 
 
 def _tried_versions(conn, *, pairs, timeframe, content_hash, pending_rows) -> dict | None:
-    """改善ループと人の提出で in-sample を回した、同じ pair・足の内容の違う版の数。
-    再評価の行は新しい版を試したものではないので数えない。"""
+    """改善ループ・人の提出・`plugin try` で in-sample を回した、同じ pair・足の内容の
+    違う版の数。再評価の行と `backtest run` の行は数えない。"""
     try:
         pending = list(pending_rows)
         counts = {}
         for pair in pairs:
             seen = {row[0] for row in conn.execute(
-                "SELECT DISTINCT content_hash FROM backtest_runs WHERE scope='in_sample' "
-                "AND issued_by='harness' AND variant='candidate' AND kind='strategy' "
-                "AND pair=? AND timeframe=? "
-                "AND COALESCE(mission_outcome,'')!='reevaluation'", (pair, timeframe))}
+                "SELECT DISTINCT content_hash FROM backtest_runs WHERE "
+                "((scope='in_sample' AND issued_by='harness' "
+                "AND COALESCE(mission_outcome,'')!='reevaluation') "
+                "OR (scope='human_custom' AND issued_by='human_cli' "
+                "AND json_extract(params_json,'$.try')=1)) "
+                "AND variant='candidate' AND kind='strategy' "
+                "AND pair=? AND timeframe=?", (pair, timeframe))}
             seen.update(
                 row.get("content_hash") for row in pending
                 if row.get("scope") == "in_sample" and row.get("kind") == "strategy"

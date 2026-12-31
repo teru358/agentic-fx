@@ -16,8 +16,11 @@ import difflib
 import hashlib
 import json
 import os
+import signal
 import sqlite3
 import sys
+import threading
+import time
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
@@ -59,6 +62,7 @@ from agentic_fx.datafeed.sources import BridgeTimeRuleMismatch, BridgeTimeUnveri
 from agentic_fx.loops.verify_backend import VerifyBackendGateError
 from agentic_fx.plugin.gate_pytest import GateEnvironmentError
 from agentic_fx.plugin.history_git import HistoryGitError
+from agentic_fx.plugin import candidate_try
 from agentic_fx.plugin import loader as plugin_loader
 from agentic_fx.plugin import sandbox as plugin_sandbox
 from agentic_fx.plugin import strategy_adapter
@@ -215,6 +219,11 @@ def register_subparsers(sub: "argparse._SubParsersAction") -> None:
         "--from", dest="from_kind", choices=["_human"], default=None,
         help="'_human' なら plugins/_human/<name> の候補を submit する "
              "(P1 candidate_origin=human、プラン10 Task11)")
+    try_parser = plugin_sub.add_parser("try", **_surface_parser_kw("plugin try", leaf=True))
+    try_parser.add_argument("name")
+    try_parser.add_argument(
+        "--from", dest="from_kind", choices=["_human"], default=None,
+        help="'_human' 必須 (plugins/_human/<name> の戦略を試す)")
     bless_parser = plugin_sub.add_parser("bless", **_surface_parser_kw("plugin bless", leaf=True))
     bless_parser.add_argument("name")
     bless_parser.add_argument(
@@ -1023,6 +1032,54 @@ _GATE_NOT_EVALUATED = (
     "していません): {}")
 
 
+_TRY_NO_FROM_ERROR = (
+    "afx plugin try は候補領域を明示する必要があります。"
+    "'afx plugin try --from _human <name>' を実行してください "
+    "(配備済の plugin は 'afx plugin materialize <name>' で候補を書き出します)。")
+
+
+@contextmanager
+def _interrupt_flag():
+    """Ctrl-C を 1 回目は印にして、再生と比較の区切りで止める。2 回目はすぐ中断する。"""
+    pressed = threading.Event()
+
+    def handler(signum, frame):
+        if pressed.is_set():
+            raise KeyboardInterrupt
+        pressed.set()
+
+    previous = signal.signal(signal.SIGINT, handler)
+    try:
+        yield pressed.is_set
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def _plugin_try(conn, settings, args: argparse.Namespace, root: Path) -> int:
+    if getattr(args, "from_kind", None) != "_human":
+        print(_TRY_NO_FROM_ERROR, file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + candidate_try.TRY_SECONDS
+    try:
+        with _interrupt_flag() as interrupted:
+            result = candidate_try.run_try(
+                conn, root=root, name=args.name, settings=settings,
+                now=datetime.now(timezone.utc), deadline=deadline,
+                interrupted=interrupted)
+    except (GateEnvironmentError, candidate_try.TryNotEvaluated) as e:
+        print(_GATE_NOT_EVALUATED.format(e), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("エラー: 中断しました (記録していません)", file=sys.stderr)
+        return 1
+    except (candidate_try.TryRefused, candidate_try.TryAborted, ValueError,
+            plugin_sandbox.SandboxError, plugin_switch.CandidateMissingError) as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _plugin_submit(conn, settings, args: argparse.Namespace, root: Path) -> int:
     if getattr(args, "from_kind", None) == "_human":
         # 11d/11e: --from _human は switch.submit_candidate (P1) を通す
@@ -1400,6 +1457,8 @@ def dispatch(args: argparse.Namespace, root: Path) -> int:
             if args.command == "plugin":
                 if args.plugin_command == "submit":
                     return _plugin_submit(conn, settings, args, root)
+                if args.plugin_command == "try":
+                    return _plugin_try(conn, settings, args, root)
                 if args.plugin_command == "materialize":
                     return _plugin_materialize(conn, settings, args, root)
                 if args.plugin_command == "lock":

@@ -333,6 +333,8 @@ _BASE_COMMANDS: tuple[CommandRecord, ...] = (
             Label.CHANGE, "plugin を実体化する", "backtest/cli.py", exposed=True),
     _record(Group.PLUGIN, Lane.LOCAL, "plugin lock", "afx plugin lock <name> --from _human",
             Label.CHANGE, "plugin を固定する", "backtest/cli.py", exposed=True),
+    _record(Group.PLUGIN, Lane.LOCAL, "plugin try", "afx plugin try <name> --from _human",
+            Label.CHANGE, "候補の戦略を提出の前に試す", "backtest/cli.py", exposed=True),
     _record(Group.PLUGIN, Lane.LOCAL, "plugin retire", "afx plugin retire <name> …", Label.CHANGE,
             "plugin を引退させる", "backtest/cli.py", confirm=True, condition="運用時間外", exposed=True),
     _record(Group.PLUGIN, Lane.LOCAL, "plugin disable", "afx plugin disable <name> …", Label.CHANGE,

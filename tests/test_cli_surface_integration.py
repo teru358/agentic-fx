@@ -732,7 +732,7 @@ def test_the_plugin_group_usage_lists_every_subcommand_within_the_help_width(cap
     assert usage.startswith("usage: afx plugin [-h]\n")
     assert all(cli_surface._display_width(line) <= 100 for line in usage.splitlines())
     flat = "".join(usage.split())
-    expected = ",".join(["submit", "bless", "materialize", "lock", "retire", "disable",
+    expected = ",".join(["submit", "try", "bless", "materialize", "lock", "retire", "disable",
                          "rollback", "revoke", "reevaluate", "versions", "list"])
     assert flat.endswith("[-h]{" + expected + "}...")
 

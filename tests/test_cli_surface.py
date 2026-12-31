@@ -119,6 +119,7 @@ EXPECTED = (
     ('plugin bless', G.PLUGIN, "LOCAL", 'afx plugin bless <name> --from _human', None, "CHANGE", True, False, None, None, False, None),
     ('plugin materialize', G.PLUGIN, "LOCAL", 'afx plugin materialize <name>', None, "CHANGE", False, False, None, None, False, None),
     ('plugin lock', G.PLUGIN, "LOCAL", 'afx plugin lock <name> --from _human', None, "CHANGE", False, False, None, None, False, None),
+    ('plugin try', G.PLUGIN, "LOCAL", 'afx plugin try <name> --from _human', None, "CHANGE", False, False, None, None, False, None),
     ('plugin retire', G.PLUGIN, "LOCAL", 'afx plugin retire <name> …', None, "CHANGE", True, False, None, None, False, '運用時間外'),
     ('plugin disable', G.PLUGIN, "LOCAL", 'afx plugin disable <name> …', None, "CHANGE", True, False, None, None, False, '再起動後反映'),
     ('plugin rollback', G.PLUGIN, "LOCAL", 'afx plugin rollback <name> …', None, "CHANGE", True, False, None, None, False, '再起動後反映'),
