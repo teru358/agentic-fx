@@ -32,7 +32,7 @@ from .conftest import wait_job
 from .test_change_requests import BOT, SUP, _Env, env  # noqa: F401
 
 CANARY = "canary-private-comment-5519"
-TEXT = ((Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text()
+TEXT = ((Path(__file__).parents[1] / "fixtures/settings_examples/v11.yaml").read_text()
         .replace("pairs: [USDJPY]", "pairs: [USDJPY, EURUSD]") + f"\n# {CANARY}\n")
 RUNNING = load_settings_text(TEXT)
 ALERT = "alert.consecutive_gate_reject"

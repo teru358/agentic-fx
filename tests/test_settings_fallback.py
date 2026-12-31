@@ -24,7 +24,7 @@ from agentic_fx.store.enroll_marker import EnrollInProgress
 from agentic_fx.store.instance_lock import InstanceAlreadyRunning
 from agentic_fx.store.setup_marker import SetupInProgress
 
-TEXT = (Path(__file__).parent / "fixtures/settings_examples/v10.yaml").read_text()
+TEXT = (Path(__file__).parent / "fixtures/settings_examples/v11.yaml").read_text()
 GOOD = settings_change.candidate_text(TEXT, {"alert.consecutive_gate_reject": 99}).text
 NOW = datetime(2026, 12, 27, 3, 0, tzinfo=timezone.utc)
 FROM_FILE = RunningSettings(TEXT, load_settings_text(TEXT))

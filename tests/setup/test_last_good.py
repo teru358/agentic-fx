@@ -27,7 +27,7 @@ from agentic_fx.store.state import StateError
 from tests.setup.wizard_support import (
     ScriptedWizardIO, fresh_responder, make_deps, make_root)
 
-TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text()
+TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v11.yaml").read_text()
 GOOD = "# 控え\n" + TEXT.replace("consecutive_gate_reject: 10", "consecutive_gate_reject: 11")
 NOW = datetime(2026, 12, 27, 3, 0, tzinfo=timezone.utc)
 CANARY = "canary-value-7f3a"
@@ -56,8 +56,8 @@ FILES = {
     "missing": None,
     "not_utf8": b"\xff" + TEXT.encode(),
     "not_yaml": f"{CANARY}: [\n".encode(),
-    "old": bad("schema_version: 10", "schema_version: 6"),
-    "new": bad("schema_version: 10", "schema_version: 11"),
+    "old": bad("schema_version: 11", "schema_version: 6"),
+    "new": bad("schema_version: 11", "schema_version: 12"),
     "bad_value": bad("consecutive_gate_reject: 10", f"consecutive_gate_reject: {CANARY}"),
     "bad_check": bad("level: INFO", f"level: {CANARY}"),
     # YAML の解釈器が、YAML の誤りでない例外で落ちる
@@ -82,7 +82,7 @@ def set_record(root, how, file):
     elif how == "same":
         L.write_record(root, (file or b"").decode("utf-8", "replace"), NOW)
     elif how == "old_version":
-        L.write_record(root, GOOD.replace("schema_version: 10", "schema_version: 6"), NOW)
+        L.write_record(root, GOOD.replace("schema_version: 11", "schema_version: 6"), NOW)
     elif how == "fails_check":
         L.write_record(root, GOOD.replace("level: INFO", "level: VERBOSE"), NOW)
     elif how == "wrong_hash":
@@ -305,7 +305,7 @@ def test_marking_never_raises(root, monkeypatch, caplog):
     ("account_currency: JPY", "account_currency: USD", False),
     ("starting_balance: 1000000", "starting_balance: 2000000", False),
     ("consecutive_gate_reject: 10", "consecutive_gate_reject: 9", True),
-    ("schema_version: 10", "schema_version: 6", False)])
+    ("schema_version: 11", "schema_version: 6", False)])
 def test_a_record_of_another_account_is_dropped(root, old, new, kept):
     text = TEXT if old is None else TEXT.replace(old, new, 1)
     assert old is None or text != TEXT
@@ -381,23 +381,23 @@ def test_start_failure_never_exposes_settings_values(root, monkeypatch, capsys, 
 
     secret = "private" + "-sample-8347"
     if kind == "quote":
-        payload = f'schema_version: 10\nkey: "{secret}\n'.encode()
+        payload = f'schema_version: 11\nkey: "{secret}\n'.encode()
         line = 2
     elif kind == "tab":
-        payload = f"schema_version: 10\n\tkey: {secret}\n".encode()
+        payload = f"schema_version: 11\n\tkey: {secret}\n".encode()
         line = 2
     elif kind == "duplicate":
         payload = (TEXT + f"\n{secret}: 1\n{secret}: 2\n").encode()
         line = len(TEXT.splitlines()) + 3
     elif kind == "raised":
-        payload = f"schema_version: 10\n{secret}: 2026-13-01\n".encode()
+        payload = f"schema_version: 11\n{secret}: 2026-13-01\n".encode()
         line = 2
     elif kind == "type":
         value = TEXT.replace("consecutive_gate_reject: 10", f"consecutive_gate_reject: {secret}")
         payload = value.encode()
         line = next(i for i, row in enumerate(value.splitlines(), 1) if secret in row)
     else:
-        payload = f"schema_version: 10\nkey: {secret}".encode() + b"\xff\n"
+        payload = f"schema_version: 11\nkey: {secret}".encode() + b"\xff\n"
         line = 2
     path(root).write_bytes(payload)
     monkeypatch.setattr(service, "ensure_initialized", lambda _root: None)
@@ -459,7 +459,7 @@ def test_a_wrong_indent_is_shown_at_the_line_that_is_wrong(root):
 
 
 def test_an_unclosed_quote_is_shown_with_the_line_where_it_starts(root):
-    error = _failure(root, 'schema_version: 10\nkey: "abc\nother: 1\n')
+    error = _failure(root, 'schema_version: 11\nkey: "abc\nother: 1\n')
     assert "始まり: 行 2, 列 6" in error
 
 

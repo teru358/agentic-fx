@@ -68,12 +68,12 @@ def test_default_is_fifteen_minutes_also_for_a_pair_without_rules():
 
 # ---- 再生の足の幅との組み合わせ ----------------------------------------------
 
-def _text(base_interval, usdjpy=15, eurusd=15, version=10):
+def _text(base_interval, usdjpy=15, eurusd=15, version=11):
     """example の文書で、再生の足の幅と 2 銘柄の値だけを替える。EURUSD は取引しない銘柄。"""
     text = EXAMPLE.read_text(encoding="utf-8")
     for old, new in [('base_interval: "1m"', f'base_interval: "{base_interval}"'),
                      ("day_close_before_min: 15}", f"day_close_before_min: {usdjpy}}}"),
-                     ("schema_version: 10", f"schema_version: {version}")]:
+                     ("schema_version: 11", f"schema_version: {version}")]:
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     eur = next(line for line in text.splitlines() if line.startswith("    EURUSD: {"))

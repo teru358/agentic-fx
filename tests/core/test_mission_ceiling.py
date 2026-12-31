@@ -70,7 +70,7 @@ def test_improve_ceiling_covers_the_run_and_what_follows_it():
     from agentic_fx.core.mission_ceiling import improve_ceiling_sec
 
     settings = load_settings_text(
-        (Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text())
+        (Path(__file__).parents[1] / "fixtures/settings_examples/v11.yaml").read_text())
     improve, worker = settings.improve, settings.worker
     assert improve_ceiling_sec(settings) > (
         improve.mission_timeout_sec + worker.worker_startup_timeout_sec

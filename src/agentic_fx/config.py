@@ -247,6 +247,28 @@ class Mt5Settings(SourceToggle):
         return None if url is None else url.get_secret_value()
 
 
+MARKET_MAP_CURRENCIES = ("EUR", "JPY", "GBP", "AUD", "NZD", "CAD", "CHF")
+
+
+class MarketMapSettings(_Strict):
+    """相場の見取り図の価格。通貨ごとに、bridge (MT5) の対ドル銘柄の raw 名を指定する。
+
+    空なら取得しない。取引する銘柄 (`pairs`) と重なってよい (価格は専用の表に取る)。"""
+    symbols: dict[Literal["EUR", "JPY", "GBP", "AUD", "NZD", "CAD", "CHF"], str] = Field(
+        default_factory=dict)
+
+    @field_validator("symbols")
+    @classmethod
+    def _one_usd_symbol_per_currency(cls, value: dict[str, str]) -> dict[str, str]:
+        for currency, name in value.items():
+            upper = name.upper()
+            if currency not in upper or "USD" not in upper or len(name.encode("utf-8")) > 32:
+                raise ValueError("market_map_symbol_mismatch")
+        if len(set(value.values())) != len(value):
+            raise ValueError("market_map_symbols_duplicate")
+        return value
+
+
 class DatafeedSettings(_Strict):
     yfinance: SourceToggle
     mt5: Mt5Settings
@@ -717,6 +739,7 @@ class Settings(_Strict):
     alert: AlertSettings = Field(default_factory=AlertSettings)
     notify: NotifySettings = Field(default_factory=NotifySettings)
     econ: EconSettings = Field(default_factory=EconSettings)
+    market_map: MarketMapSettings = Field(default_factory=MarketMapSettings)
 
     @model_validator(mode="before")
     @classmethod

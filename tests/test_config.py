@@ -3,6 +3,7 @@ from copy import deepcopy
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 from agentic_fx.config import ImproveToolBudgetSettings
 
@@ -1272,10 +1273,10 @@ def test_econ_section_is_optional_and_defaults_to_the_window_rule():
     assert s.econ.signal_capacity_daily_max == 5
 
 
-def test_example_states_the_econ_window_defaults_and_the_schema_is_v10():
+def test_example_states_the_econ_window_defaults_and_the_schema_is_v11():
     import yaml
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 10
+    assert raw["schema_version"] == CURRENT_SCHEMA_VERSION == 11
     assert raw["econ"] == {"window": {"importance_min": 3, "before_min": 30,
                                       "after_min": 15}}
     s = load_settings(EXAMPLE)
@@ -1467,3 +1468,29 @@ def test_settings_secret_error_reports_location_without_input():
     assert 'input_value' not in str(exc.value)
     assert canary not in str(exc.value)
     assert canary[:8] not in str(exc.value)
+
+
+def _with_market_map(symbols: dict):
+    raw = yaml.safe_load(Path("config/settings.yaml.example").read_text(encoding="utf-8"))
+    raw["market_map"] = {"symbols": symbols}
+    return Settings.model_validate(raw)
+
+
+def test_market_map_symbols_are_empty_by_default_and_may_overlap_the_trading_pairs():
+    assert _with_market_map({}).market_map.symbols == {}
+    named = {"JPY": "USDJPY", "GBP": "GBPUSD.a", "CHF": "usdchf"}
+    assert _with_market_map(named).market_map.symbols == named
+
+
+@pytest.mark.parametrize("symbols,word", [
+    ({"USD": "USDUSD"}, "literal_error"),
+    ({"SEK": "USDSEK"}, "literal_error"),
+    ({"GBP": "EURUSD"}, "market_map_symbol_mismatch"),
+    ({"GBP": "EURGBP"}, "market_map_symbol_mismatch"),
+    ({"GBP": "GBPUSD" + "x" * 27}, "market_map_symbol_mismatch"),
+    ({"GBP": "GBPAUDUSD", "AUD": "GBPAUDUSD"}, "market_map_symbols_duplicate"),
+])
+def test_market_map_symbols_reject_other_currencies_wrong_names_and_duplicates(symbols, word):
+    with pytest.raises(ValidationError) as caught:
+        _with_market_map(symbols)
+    assert word in str(caught.value)

@@ -13,7 +13,7 @@ from agentic_fx.config import load_settings_text
 from agentic_fx.datafeed import bridge_observe
 from agentic_fx.setup.preflight import PreflightFailure, run_check
 
-TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text()
+TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v11.yaml").read_text()
 
 
 def unsupported_pair():

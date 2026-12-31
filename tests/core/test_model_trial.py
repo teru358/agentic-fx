@@ -18,7 +18,7 @@ from agentic_fx.runners import worker_runner
 from agentic_fx.setup import time_limit
 from agentic_fx.runners.base import MissionResult
 
-TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text()
+TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v11.yaml").read_text()
 CLOCK = FixedClock(datetime(2026, 12, 27, tzinfo=timezone.utc))
 
 

@@ -86,13 +86,13 @@ def test_fatal_broken_settings_syntax(tmp_path):
 
 @pytest.mark.parametrize(("version", "code", "hint"), [
     (6, "settings_schema_old", "afx init"),
-    (11, "settings_schema_new", "afx を更新"),
+    (12, "settings_schema_new", "afx を更新"),
 ])
 def test_schema_mismatch_has_a_specific_preflight_finding(tmp_path, version, code, hint):
     root = make_root(tmp_path)
     path = root / "config" / "settings.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace(
-        "schema_version: 10", f"schema_version: {version}", 1), encoding="utf-8")
+        "schema_version: 11", f"schema_version: {version}", 1), encoding="utf-8")
 
     report = run_check(root)
 

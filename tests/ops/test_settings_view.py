@@ -18,7 +18,7 @@ from agentic_fx.store import db
 
 from .test_change_requests import SUP
 
-TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v10.yaml").read_text()
+TEXT = (Path(__file__).parents[1] / "fixtures/settings_examples/v11.yaml").read_text()
 NOW = datetime(2026, 12, 27, tzinfo=timezone.utc)
 
 
@@ -243,7 +243,7 @@ def test_a_file_that_only_differs_in_comments_has_nothing_to_apply(rig, fallback
     view = SettingsView(rig.root, running, connect=rig.connect, clock=lambda: NOW)
     assert running.settings.alert.consecutive_gate_reject != 99
     cases = [("# 直した\n" + TEXT + "\n", False), ("broken: [\n", True), (TEXT, False),
-             (TEXT.replace("schema_version: 10", "schema_version: 9"), True),
+             (TEXT.replace("schema_version: 11", "schema_version: 9"), True),
              (settings_change.candidate_text(
                  TEXT, {"alert.consecutive_gate_reject": 99}).text, True), (TEXT, False)]
     assert cases[3][0] != TEXT

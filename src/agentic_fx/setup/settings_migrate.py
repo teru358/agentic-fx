@@ -11,8 +11,8 @@ from agentic_fx.config import find_duplicate_keys, load_settings_text
 from agentic_fx.setup.settings_edit import EditResult
 
 
-CURRENT_SCHEMA_VERSION = 10
-_SCHEMA_LINE = "schema_version: 10  # [init] settings の版。`afx init` が移行する\n"
+CURRENT_SCHEMA_VERSION = 11
+_SCHEMA_LINE = "schema_version: 11  # [init] settings の版。`afx init` が移行する\n"
 _V1_SCHEMA_LINE = "schema_version: 1  # settings の版。`afx init` が移行する\n"
 
 
@@ -607,6 +607,26 @@ def _migrate_nine_to_ten(text: str, validate: Callable[[str], object] = load_set
     return EditResult(ok=True, text=updated)
 
 
+_VERSION_TEN_LINE = re.compile(r"(schema_version:[ \t]*)10(([ \t]+#.*)?\r?\n?)")
+
+
+def _migrate_ten_to_eleven(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
+    """版の行だけを 11 にする。``market_map`` は省けば空 (取得しない) なので書き足さない。"""
+    lines = text.splitlines(keepends=True)
+    marker = next((i for i, line in enumerate(lines) if _VERSION_TEN_LINE.fullmatch(line)), None)
+    if marker is None:
+        return _failure("schema_version: 10 の行を見つけられません。手で編集してください。")
+    lines[marker], count = _VERSION_TEN_LINE.subn(r"\g<1>11\g<2>", lines[marker], count=1)
+    if count != 1:
+        return _failure("schema_version: 10 の行を書き換えられませんでした。手で編集してください。")
+    updated = "".join(lines)
+    try:
+        _validate_projected(updated, validate)
+    except Exception as error:
+        return _failure(f"移行後の型検証に失敗しました: {error}。手で編集してください。")
+    return EditResult(ok=True, text=updated)
+
+
 def migrate(text: str, validate: Callable[[str], object] = load_settings_text) -> EditResult:
     """Migrate a settings document only through the explicitly listed versions.
 
@@ -643,6 +663,8 @@ def migrate(text: str, validate: Callable[[str], object] = load_settings_text) -
             result = _migrate_eight_to_nine(text, validate)
         elif version == 9:
             result = _migrate_nine_to_ten(text, validate)
+        elif version == 10:
+            result = _migrate_ten_to_eleven(text, validate)
         else:
             return _failure("この settings の移行経路がありません。手で編集してください。")
         if not result.ok or result.text is None:

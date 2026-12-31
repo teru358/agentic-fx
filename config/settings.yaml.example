@@ -1,5 +1,5 @@
 # agentic-fx 設定 (このファイルを settings.yaml にコピーして編集。新キー追加時は両方を同期)
-schema_version: 10  # [init] settings の版。`afx init` が移行する
+schema_version: 11  # [init] settings の版。`afx init` が移行する
 # 変えるもの
 
 risk:
@@ -76,6 +76,9 @@ backtest:                      # コア所有 (§6) — holdout_months の変更
   eval_source: "none"          # [init] 評価用 history source。MT5 bridge をつなげたら "mt5"
   base_interval: "1m"          # [init] バックテスト基底足。1m/5m/15m。ライブの datafeed.intervals とは別軸
   history_sync: {auto_enabled: true, lookback_days: 7}  # 評価用履歴の同期 (eval_source: mt5 のときだけ働く。省略時はこの既定値)。auto_enabled=false で、daemon が取り込み済みの 1 分足を履歴へ写す処理 (取引 pair、価格源が mt5 のとき) と、参照銘柄 (datafeed.watch_symbols) の履歴を bridge から取る処理を止める (手動の afx history sync は常に使える。初回・60 日を超える遅れ・21 日より古い穴は手動)。lookback_days は手動同期の後ろ窓の日数 (始端は E - lookback_days 日、2〜31)
+
+market_map:                    # 相場の見取り図の価格。省略可 (省略時・空なら取得しない)
+  symbols: {}                  # USD 以外の通貨 (EUR JPY GBP AUD NZD CAD CHF) ごとの bridge (MT5) の銘柄名。例 {AUD: AUDUSD, NZD: NZDUSD}。datafeed.mt5 が有効なときだけ取り、取引・改善の対象は増えない。名前は bridge の一覧で確かめる
 
 econ:                          # 経済指標の回避帯。省略可 (省略時は下の既定値)
   window:

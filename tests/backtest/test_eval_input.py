@@ -513,7 +513,7 @@ def test_rerun_reads_the_env_file(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_env_file", lambda path: calls.append(path))
     monkeypatch.setattr(cli.backtest_rerun, "run_command", lambda root, run_id: len(calls))
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "settings.yaml").write_text("schema_version: 10\n")
+    (tmp_path / "config" / "settings.yaml").write_text("schema_version: 11\n")
     args = argparse.Namespace(command="backtest", backtest_command="rerun", run_id=1)
     monkeypatch.setattr(
         "agentic_fx.setup.settings_migrate.classify_schema_version", lambda _s: ("ok", None))
