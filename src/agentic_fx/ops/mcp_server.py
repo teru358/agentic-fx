@@ -57,6 +57,7 @@ NO_WARNINGS_FIELD = "警告の欄が無い"
 
 # 失敗の固定文: (何が起きているか, 次にすること)
 _FAILURES = {
+    "invalid_argument": ("引数が受け付けられません", "history と before の値を確かめてください"),
     "no_key": ("supervisor の鍵を読めません",
                "作業 root (--root) を確かめ、daemon を止めて `afx keys enroll supervisor` を"
                "実行してから起動し直すよう利用者に依頼してください"),
@@ -97,14 +98,14 @@ _IMPROVE_RUN_SCHEMA = {
 # 指示の状態のうち、親の process が作る欄。ここに無い欄は untrusted_text へ分ける
 _IMPROVE_KEYS = frozenset({
     "fetched_at", "seq", "directive", "running", "requested_runs", "last_stop_reason", "manual_runs_24h",
-    "runs", "value", "reason"})
+    "runs", "history", "omitted_runs", "value", "reason"})
 _DIRECTIVE_KEYS = frozenset({
     "id", "state", "end_reason", "created_at", "deadline_at", "ended_at", "max_runs",
     "used_runs", "remaining_runs", "consecutive_failures", "idle_limit", "consecutive_idle", "backend", "model",
     "check_failures", "check_failure", "value", "reason"})
 _RUN_KEYS = frozenset({
     "no", "state", "mission_id", "started_at", "finished_at", "failure", "candidates",
-    "backend", "model"})
+    "backend", "model", "trials"})
 _CANDIDATE_KEYS = frozenset({"name", "kind", "stage", "passed"})
 _UNKNOWN_KEYS = frozenset({"value", "reason"})
 _OLDER_RUNS_OMITTED = "新しい回から順に載せています。古い回は省きました"
@@ -443,7 +444,8 @@ def improve_view(state: object) -> tuple[dict, dict]:
         else:
             kept = split(run, _RUN_KEYS, f"runs.{number}.")
         if lines:
-            handover.append({"no": number, "lines": clean(lines, "handover", trusted=False)})
+            handover.append({"no": number, "mission_id": clean(run.get("mission_id")),
+                             "lines": clean(lines, "handover", trusted=False)})
         return kept
 
     top = dict(state)
@@ -460,6 +462,19 @@ def improve_view(state: object) -> tuple[dict, dict]:
             nested["directive"] = None if directive is None else odd(directive, "directive")
     if "runs" in top:
         nested["runs"] = rows_of(top.pop("runs"), _RUN_KEYS, "runs", one_run)
+    if isinstance(top.get("history"), dict):
+        history = top.pop("history")
+        history_runs = []
+        notes = []
+        for row in history.get("runs", []):
+            if not isinstance(row, dict):
+                continue
+            mission_id = row.get("mission_id")
+            history_runs.append({key: clean(row.get(key), key) for key in
+                                 ("mission_id", "finished_at", "trials", "candidates")})
+            notes.append({"mission_id": mission_id, "note": clean(row.get("note"), trusted=False)})
+        nested["history"] = {"runs": history_runs, "before": history.get("before")}
+        untrusted["notes"] = notes
     out = {**split(top, _IMPROVE_KEYS, ""), **nested}
     if handover:
         untrusted["handover"] = handover
@@ -744,6 +759,33 @@ def _result_unknown() -> dict:
             "fetched_at": _now()}
 
 
+def _fit_improve(payload: dict, path: str) -> dict:
+    runs = _container(payload, path)
+    if runs is None or _size(payload) <= MAX_RESPONSE_BYTES:
+        return payload
+    total = len(runs)
+    payload["truncated"] = True
+    payload["narrow_by"] = _OLDER_RUNS_OMITTED
+    base_omitted = (payload.get("state", {}).get("omitted_runs", 0) if path == "state.runs"
+                    else payload.get("omitted_runs", 0))
+    payload["omitted_runs"] = base_omitted
+    while runs and _size(payload) > MAX_RESPONSE_BYTES:
+        removed = runs.pop()
+        untrusted = payload.get("untrusted_text", {})
+        for key in ("handover", "notes"):
+            if isinstance(untrusted.get(key), list):
+                untrusted[key] = [item for item in untrusted[key] if not ((item.get("mission_id") is not None and item.get("mission_id") == removed.get("mission_id"))
+                                          or ("no" in item and item.get("no") == removed.get("no")))]
+        if isinstance(untrusted.get("extra"), dict) and removed.get("no") is not None:
+            prefix = f"runs.{removed['no']}."
+            untrusted["extra"] = {key: value for key, value in untrusted["extra"].items()
+                                  if not key.startswith(prefix)}
+        payload["omitted_runs"] = base_omitted + total - len(runs)
+        if path == "history.runs":
+            payload["history"]["before"] = runs[-1]["mission_id"] if runs else None
+    return fit(payload, (), _OLDER_RUNS_OMITTED)
+
+
 def _improve_result(data: object) -> dict:
     """POST の応答を道具の応答にする。``applied`` が真偽値でなければ結果不明。"""
     if not isinstance(data, dict) or not isinstance(data.get("applied"), bool):
@@ -758,7 +800,7 @@ def _improve_result(data: object) -> dict:
     out["state"] = state
     if untrusted:
         out["untrusted_text"] = untrusted
-    return fit(out, ("state.runs", "untrusted_text.handover"), _OLDER_RUNS_OMITTED)
+    return _fit_improve(out, "state.runs")
 
 
 def request_view(row: object) -> tuple[dict, dict | None]:
@@ -1012,12 +1054,17 @@ def build_registry(reader: Reader) -> ToolRegistry:
         return fit({"fetched_at": fetched_at, **view}, (),
                    f"全文は利用者の端末の `afx ctl approval show {id}` で確認してください")
 
-    def improve() -> dict:
-        state, untrusted = improve_view(_supervise(reader, IMPROVE_PATH))
+    def improve(history: bool = False, before: int | None = None) -> dict:
+        if type(history) is not bool or (before is not None and (type(before) is not int or not 1 <= before <= 2 ** 63 - 1 or not history)):
+            raise _Failed("invalid_argument")
+        params = {"history": "true"} if history else None
+        if before is not None:
+            params["before"] = str(before)
+        state, untrusted = improve_view(_supervise(reader, IMPROVE_PATH, params))
         data = {"fetched_at": _now(), **state}
         if untrusted:
             data["untrusted_text"] = untrusted
-        return fit(data, ("runs", "untrusted_text.handover"), _OLDER_RUNS_OMITTED)
+        return _fit_improve(data, "history.runs" if history else "runs")
 
     def improve_run(action: str, seq: int, **given) -> dict:
         required, optional = _IMPROVE_ARGUMENTS[action]
@@ -1155,8 +1202,10 @@ def build_registry(reader: Reader) -> ToolRegistry:
         ToolDef("afx_improve",
                 "改善の監理の指示 (残りの回数・期限)、各回の結果・失敗の理由・申し送り。"
                 "idle_limit と consecutive_idle で空振りの設定と連続回数を返す。"
-                "成績の数値は無く、段と合否だけ。seq は afx_improve_run に添える",
-                schema(), guarded(improve)),
+                "試した内容と床までの距離の版数を返す。床は目的の目標とは違う。"
+                "history で過去の回を読み、一覧に無くても未試行とは限らない。"
+                "目的に距離や合否を書かない。seq は afx_improve_run に添える",
+                schema(history={"type": "boolean"}, before={"type": "integer", "minimum": 1, "maximum": 2 ** 63 - 1}), guarded(improve)),
         ToolDef(IMPROVE_RUN_TOOL,
                 "改善の監理の開始 (start)・続き (continue)・中止 (cancel)。"
                 "開始は利用者が範囲 (目的と期限。回数は任意) を決めたときだけ呼ぶ。"

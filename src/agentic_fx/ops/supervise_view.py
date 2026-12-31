@@ -630,7 +630,115 @@ def strategies(conn: sqlite3.Connection, check, *, plugins_root: Path | None,
 _MAX_DIRECTIVE_RUNS = 200
 
 
-def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
+def _design(raw: object) -> dict:
+    empty = {"directions": None, "stop_width": None, "reward_ratio": None}
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return empty
+    if not isinstance(value, dict) or type(value.get("v")) is not int or value["v"] != 1:
+        return empty
+    directions = value.get("directions")
+    if directions not in (["long"], ["short"], ["long", "short"]):
+        directions = None
+    width = value.get("stop_width")
+    if width not in ("constant", "varies"):
+        width = None
+    ratio = value.get("reward_ratio")
+    if (type(ratio) not in (int, float) or not 0 < ratio <= 1000000
+            or not math.isfinite(ratio)
+            or not math.isclose(ratio * 10, round(ratio * 10), abs_tol=1e-7)):
+        ratio = None
+    return {"directions": directions, "stop_width": width, "reward_ratio": ratio}
+
+
+def _level(raw: object, settings, pair: str) -> str:
+    from agentic_fx.plugin.strategy_gate import floor_fail_items
+    try:
+        metrics = json.loads(raw)
+        if not isinstance(metrics, dict) or type(metrics.get("evaluable")) is not bool:
+            return "far"
+        if not metrics["evaluable"]:
+            return "few_trades"
+        def number(v):
+            return type(v) in (int, float) and math.isfinite(v)
+        if (type(metrics.get("trades")) is not int or metrics["trades"] <= 0
+                or not number(metrics.get("avg_r"))
+                or "pf" not in metrics or (metrics["pf"] is not None and
+                                           (not number(metrics["pf"]) or metrics["pf"] < 0))
+                or not number(metrics.get("max_drawdown")) or metrics["max_drawdown"] < 0
+                or type(metrics.get("eval_bars")) is not int or metrics["eval_bars"] <= 0
+                or settings is None):
+            return "far"
+        failed = floor_fail_items({pair: metrics}, settings=settings, scope="in_sample")
+        if not failed:
+            return "met"
+        if (all(item.kind in ("pf", "avg_r") for item in failed)
+                and (metrics["pf"] is None or metrics["pf"] >= settings.improve.gate.min_pf * 0.9)):
+            return "near"
+    except (TypeError, ValueError, KeyError, AttributeError, RecursionError, OverflowError):
+        pass
+    return "far"
+
+
+def _trials(conn: sqlite3.Connection, mission_id: int | None, settings, *, levels: bool) -> dict:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(backtest_runs)")}
+    if "design_json" not in columns:
+        return {"state": "not_recorded", "items": [], "omitted": 0}
+    rows = conn.execute(
+        "SELECT id,plugin_ref,pair,timeframe,content_hash,design_json,"
+        + ("metrics_json " if levels else "NULL AS metrics_json ") +
+        "FROM backtest_runs WHERE mission_id=? AND scope='in_sample' "
+        "AND variant='candidate' AND design_json IS NOT NULL ORDER BY id", (mission_id,)).fetchall()
+    groups = {}
+    timeframes = {}
+    for row in rows:
+        ref = row["plugin_ref"]
+        name = ref.rsplit("/", 1)[-1] if isinstance(ref, str) else ""
+        key = (name, row["pair"])
+        timeframes.setdefault(key, set()).add(row["timeframe"])
+        group = groups.setdefault(key, {})
+        group[row["content_hash"]] = row
+    items = []
+    for (name, pair), versions in groups.items():
+        records = sorted(versions.values(), key=lambda row: row["id"])
+        designs = [_design(row["design_json"]) for row in records]
+        item = {"name": _name(name), "pair": pair,
+                "timeframes": sorted(timeframes[(name, pair)]),
+                "versions": len(records), "last": designs[-1],
+                "mixed": [key for key in designs[-1] if any(d[key] != designs[0][key] for d in designs[1:])]}
+        if levels:
+            counts = dict.fromkeys(("met", "near", "far", "few_trades"), 0)
+            for row in records:
+                counts[_level(row["metrics_json"], settings, pair)] += 1
+            item["levels"] = counts
+        items.append(item)
+    return {"state": "recorded" if items else "not_recorded",
+            "items": items[:5], "omitted": max(0, len(items) - 5)}
+
+
+def history(conn: sqlite3.Connection, check, *, before: int | None) -> dict:
+    rows = conn.execute(
+        "SELECT id,finished_at FROM missions WHERE loop='improve' AND finished_at IS NOT NULL "
+        "AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 15", (before, before)).fetchall()
+    runs = []
+    for row in rows:
+        check()
+        outcome = _run_outcome(conn, row["id"])
+        from agentic_fx.loops.improve_context import project_handover
+        from agentic_fx.loops.improve_run_summary import dto_of
+        summary = dto_of(conn.execute("SELECT summary_version,state,summary_json FROM improve_run_summaries WHERE mission_id=?", (row["id"],)).fetchone())
+        idea = ((summary or {}).get("items", {}).get("hypothesis") or {}).get("idea")
+        note = _without_figures(project_handover(idea)) if idea else ""
+        if not note and outcome["handover"]:
+            note = outcome["handover"][0]
+        runs.append({"mission_id": row["id"], "finished_at": row["finished_at"],
+                     "trials": _trials(conn, row["id"], None, levels=False),
+                     "candidates": outcome["candidates"], "note": note[:200] if note else "記録なし"})
+    return {"history": {"runs": runs, "before": runs[-1]["mission_id"] if runs else None}}
+
+
+def improve(conn: sqlite3.Connection, check, *, now: datetime, settings=None) -> dict:
     """指示 (最新の 1 件) と、その新しい回。成績の数値は返さず、段と合否だけを返す。"""
     latest = improve_directives.latest(conn)
     directive, rows = None, []
@@ -654,9 +762,10 @@ def improve(conn: sqlite3.Connection, check, *, now: datetime) -> dict:
             "no", "state", "mission_id", "started_at", "finished_at", "failure")},
             "backend": mission["runner"] if mission else None,
             "model": mission["model"] if mission else None,
-            **_run_outcome(conn, row["mission_id"])})
+            **_run_outcome(conn, row["mission_id"]),
+            "trials": _trials(conn, row["mission_id"], settings, levels=True)})
     return {"seq": improve_directives.seq(conn), "directive": directive, "runs": runs,
-            "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}
+            "omitted_runs": max(0, len(rows) - len(runs)), "manual_runs_24h": improve_directives.manual_runs_24h(conn, now)}
 
 
 # 残すのは参照系列の名前と時間足だけ。名前らしい形で見分けると `win12` のような成績が残る

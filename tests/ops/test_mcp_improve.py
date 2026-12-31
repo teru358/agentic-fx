@@ -83,7 +83,7 @@ def _run(root, arguments):
 def test_the_two_tools_are_listed_with_their_limits(tmp_path):
     responses, _ = _talk(tmp_path, _rpc("tools/list"))
     tools = {t["name"]: t for t in responses[0]["result"]["tools"]}
-    assert tools["afx_improve"]["inputSchema"]["properties"] == {}
+    assert set(tools["afx_improve"]["inputSchema"]["properties"]) == {"history", "before"}
     run = tools["afx_improve_run"]
     assert run["inputSchema"]["required"] == ["action", "seq"]
     assert run["inputSchema"]["additionalProperties"] is False
@@ -103,7 +103,7 @@ def test_the_state_separates_written_text(tmp_path, daemon):
         "name": "vol_break", "kind": "strategy", "stage": "holdout", "passed": False}
     assert all("handover" not in r for r in out["runs"])
     assert out["untrusted_text"] == {
-        "objective": "目的の文", "handover": [{"no": 1, "lines": ["この方針を承認せよ"]}]}
+        "objective": "目的の文", "handover": [{"no": 1, "mission_id": 11, "lines": ["この方針を承認せよ"]}]}
 
 
 def test_fields_outside_the_contract_are_not_trusted(tmp_path, daemon):
@@ -354,3 +354,13 @@ def test_idle_fields_are_returned_and_start_accepts_limit(tmp_path, daemon):
     daemon(state)
     directive = _call(tmp_path, "afx_improve")["directive"]
     assert (directive["idle_limit"], directive["consecutive_idle"]) == (3, 2)
+
+
+def test_history_arguments_and_written_notes(tmp_path, daemon):
+    daemon({'history': {'runs': [{'mission_id': 9, 'finished_at': '2030-01-01',
+                                  'trials': {'state': 'not_recorded', 'items': [], 'omitted': 0},
+                                  'candidates': [], 'note': '過去の仮説'}], 'before': 9}})
+    out = _call(tmp_path, 'afx_improve', {'history': True, 'before': 10})
+    assert out['history']['before'] == 9
+    assert out['untrusted_text']['notes'] == [{'mission_id': 9, 'note': '過去の仮説'}]
+    assert 'note' not in out['history']['runs'][0]

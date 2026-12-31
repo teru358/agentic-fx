@@ -2415,10 +2415,15 @@ class OpsService:
 
     # ------------------------------------------------------- 改善の指示
 
-    def supervise_improve(self, principal: Caller, *, deadline: float | None = None) -> dict:
+    def supervise_improve(self, principal: Caller, *, history: bool = False, before: int | None = None, deadline: float | None = None) -> dict:
         _authorize(principal, "supervise_improve")
+        if type(history) is not bool or (before is not None and (type(before) is not int or not 1 <= before <= 2 ** 63 - 1 or not history)):
+            raise OpsError(ErrorCode.INVALID_ARGUMENT)
         deadline = self._deadline(deadline)
         with self._supervise_slot():
+            if history:
+                build = functools.partial(supervise_view.history, before=before)
+                return {"fetched_at": _aware(self._wall_clock()).isoformat(), **supervise_view.read(self._db_path, self._interrupt_at(deadline), build)}
             view = self._improve_directive_view(deadline)
             directive = view.get("directive")
             now = _aware(self._wall_clock())
@@ -2437,7 +2442,7 @@ class OpsService:
 
     def _improve_directive_view(self, deadline: float) -> dict:
         fetched_at = _aware(self._wall_clock())
-        build = functools.partial(supervise_view.improve, now=fetched_at)
+        build = functools.partial(supervise_view.improve, now=fetched_at, settings=self._settings)
         stored = supervise_view.read(self._db_path, self._interrupt_at(deadline), build)
         if "reason" in stored:
             return {"fetched_at": fetched_at.isoformat(), **stored}
