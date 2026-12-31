@@ -1,6 +1,6 @@
 # 人の候補を提出の前に試す設計
 
-日付: 2026-12-31 / 状態: 設計 C2 (sol 0/8/2 → 閉鎖確認 0/3/1、全部反映。了承待ち) / チケット: `human-candidate-try`
+日付: 2026-12-31 / 状態: 設計 C2 (sol 0/8/2 → 閉鎖確認 0/3/1、全部反映。利用者が 2026-12-31 に了承) / チケット: `human-candidate-try`
 関連: 正本 §10.3、`2026-12-31-improve-baseline-difference-design.md` (条件なしとの比較)、`harness/skills/afx-plugin/SKILL.md`
 
 ## 1. 何が変わるか

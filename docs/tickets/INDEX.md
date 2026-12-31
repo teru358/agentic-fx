@@ -3,27 +3,20 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 12 件。完了分は closed/。凍結: 44 件 (末尾)。
 
-## 実装中 (2)
+## 実装中 (3)
 
-### 機能 (1)
+### 機能 (2)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
+| [human-candidate-try](open/human-candidate-try.md) | 中 | 2026-12-31 | 人の候補を、提出の前に改善用の期間だけで試せない |
 
 ### 保守 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
-
-## 裁定待ち (1)
-
-### 機能 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [human-candidate-try](open/human-candidate-try.md) | 中 | 2026-12-31 | 人の候補を、提出の前に改善用の期間だけで試せない |
 
 ## 設計待ち (9)
 
