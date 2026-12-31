@@ -98,6 +98,8 @@ def test_cli_try_runs_a_real_worker_and_records_one_row_per_pair(
     assert usd["floor"] in ("met", "not_met")
     assert set(usd["by_direction"]) == {"long", "short"}
     assert set(usd["vs_unconditional"]) == {"long", "short", "reason"}
+    assert usd["vs_unconditional"]["reason"] is None
+    assert usd["vs_unconditional"]["long"] in ("above", "below")
     assert result["tried_versions"] == {"USDJPY": 1, "EURUSD": 1}
     assert result["holdout_seen"] == 0
 
@@ -573,3 +575,10 @@ def test_missing_reference_history_reads_like_the_submit_gate(world, monkeypatch
     assert str(tried.value) == str(submitted.value)
     assert world.leftover_inputs() == []
     assert child_pids() <= before
+
+
+def test_a_missing_candidate_is_refused_like_submit(world, monkeypatch, capsys):
+    tried, submitted = _both_messages(world, monkeypatch, capsys)
+    assert tried[0] == submitted[0] == 1
+    assert tried[1] == ""
+    assert tried[2] == submitted[2] != ""

@@ -1430,7 +1430,7 @@ def inspect_candidate(candidate_dir: Path, *, name: str, settings,
     submit・bless の gate と `plugin try` が同じものを通る。段に入るたびに
     `enter_stage` を呼ぶので、呼び出し元は例外がどの段で出たかを知れる。"""
     enter_stage("snapshot")
-    check_candidate_snapshot(candidate_dir)  # 手順 2 (B-5: 名指し再利用)
+    check_candidate_snapshot(candidate_dir)  # 手順 2
     content_hash, artifact_hash = hashes_of(candidate_dir)  # 手順 3
 
     # 順序は改善ループの plugin gate と同じ: snapshot → ソース検査 → loader →
@@ -1451,13 +1451,11 @@ def inspect_candidate(candidate_dir: Path, *, name: str, settings,
             f"plugin {name!r}: candidate at {candidate_dir} failed discovery "
             "validation (config/AST ゲート不合格 — ログ参照)")
 
-    # [indicator-consumption-wiring] U4 (2026-09-14): 新規承認では
-    # kind=indicator の `outputs` 宣言を必須にする。固定文言のみ
+    # 新規承認では kind=indicator の `outputs` 宣言を必須にする。固定文言のみ
     # (候補名も理由も足さない — Global Constraints の語彙一覧)。
     # 位置は `assert_max_bars_within_limit` と同じ「ゲート本体の手前」。
-    # /code-review 2 周目 CR7 (2026-09-18): 条件式は
-    # `approval.outputs_required_violation` に一本化 (improve_loop の
-    # commit gate と共有 — 挙動不変)。
+    # 条件式は `approval.outputs_required_violation` (improve_loop の
+    # commit gate と共有)。
     enter_stage("contract")
     if approval.outputs_required_violation(meta):
         raise ValueError("outputs_required")
