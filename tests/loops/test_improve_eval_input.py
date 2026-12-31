@@ -287,3 +287,66 @@ def test_an_input_copied_late_is_closed_with_the_mission(loop_no_seam, clock):
     assert late.directory.exists()
     loop.compensate_launch_failure(ctx=ctx, now=clock.now())
     assert not late.directory.exists()
+
+
+def test_design_is_private_saved_once_and_not_archived(cached_env, conn):
+    env = cached_env
+    first = _backtest(env)
+    again = _backtest(env)
+    assert 'design_json' in first.save_kwargs
+    assert 'design_json' not in first and 'design_json' not in again
+    assert 'design_json' not in again.save_kwargs
+    assert 'design_json' not in json.loads((Path(first.save_kwargs['archive_tmp']) / 'meta.json').read_text())
+    env.ledger.freeze()
+    env.loop._persist_ledger_rows(conn, ledger_entries=env.ledger.entries(), now=_NOW,
+                                  mission_id=1, mission_outcome='approval')
+    rows = conn.execute('SELECT design_json, metrics_json FROM backtest_runs').fetchall()
+    assert len(rows) == 1
+    assert json.loads(rows[0][0])['directions'] == ['long']
+    assert 'design_json' not in rows[0][1]
+
+
+def test_design_measurement_failure_does_not_stop_backtest(cached_env, monkeypatch):
+    def broken(*args):
+        raise RuntimeError('broken')
+    monkeypatch.setattr('agentic_fx.loops.improve_loop.measure_design', broken)
+    reply = _backtest(cached_env)
+    assert 'error' not in reply
+    assert json.loads(reply.save_kwargs['design_json']) == {
+        'v': 1, 'directions': None, 'stop_width': None, 'reward_ratio': None}
+
+
+def test_invalid_design_in_ledger_is_replaced(loop_min, conn):
+    entry = {"kind": "run_backtest", "params": {}, "trial_count": 1,
+             "opaque_ref": "r", "result_summary": {
+                 **_SAVE_KWARGS, "design_json": '{"secret": "x"}'}}
+    loop_min._persist_ledger_rows(conn, ledger_entries=[entry], now=_NOW,
+                                  mission_id=1, mission_outcome="approval")
+    assert json.loads(conn.execute("SELECT design_json FROM backtest_runs").fetchone()[0]) == {
+        "v": 1, "directions": None, "stop_width": None, "reward_ratio": None}
+
+
+def test_late_completion_is_not_recorded(cached_env, conn):
+    env = cached_env
+    env.ledger.freeze()
+    reply = _backtest(env, accept=False)
+    assert 'error' not in reply
+    assert not env.ledger.record(opaque_ref='late', kind='run_backtest', params={},
+                                 result_summary=reply.save_kwargs, trial_count=1)
+    env.loop._persist_ledger_rows(conn, ledger_entries=env.ledger.entries(), now=_NOW,
+                                  mission_id=1, mission_outcome='approval')
+    assert conn.execute('SELECT count(*) FROM backtest_runs').fetchone()[0] == 0
+
+
+def test_gate_rows_have_no_design(loop_min, conn):
+    loop_min._persist_gate_rows(conn, gate_rows=[dict(_SAVE_KWARGS)], now=_NOW, mission_id=1,
+                                mission_outcome='approval')
+    assert conn.execute('SELECT design_json FROM backtest_runs').fetchone()[0] is None
+
+
+def test_backtest_reply_is_unchanged_by_design():
+    from agentic_fx.loops.improve_loop import _backtest_reply_from_save_kwargs
+
+    before = _backtest_reply_from_save_kwargs(dict(_SAVE_KWARGS))
+    after = _backtest_reply_from_save_kwargs({**_SAVE_KWARGS, 'design_json': 'private'})
+    assert dict(before) == dict(after)

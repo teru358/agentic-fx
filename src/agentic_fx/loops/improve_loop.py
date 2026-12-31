@@ -37,6 +37,7 @@ from agentic_fx.activity import Category
 from agentic_fx.backtest.dataset import (
     HISTORY_SOURCE_UNCONFIGURED_REASON, reference_history_missing_error,
 )
+from agentic_fx.plugin.design_measurement import EMPTY_DESIGN_JSON, design_json, measure_design
 from agentic_fx.store import backtest_runs, strategy_proposals
 from agentic_fx.backtest import history_evidence
 from agentic_fx.backtest.metrics import (
@@ -2089,6 +2090,12 @@ class ImproveLoop:
                         plugin=args["name"], pair=args["pair"],
                         deps=len(meta.indicators))
             save_kwargs = captured[0]
+            if hit is None:
+                try:
+                    save_kwargs["design_json"] = design_json(
+                        measure_design(proposals, declared_directions(meta)))
+                except Exception:
+                    save_kwargs["design_json"] = EMPTY_DESIGN_JSON
             # 内訳が無いときに 0 件と返すと、取引が無かったように読める
             direction_values = direction_metrics[0] if direction_metrics else None
             by_direction = None if direction_values is None else {
@@ -3058,6 +3065,8 @@ class ImproveLoop:
                 row_kwargs = {k: summary[k] for k in self._BACKTEST_ROW_KEYS}
                 row_kwargs.update({k: summary[k] for k in ("snapshot_id", "inputs_json")
                                    if k in summary})
+                if "design_json" in summary:
+                    row_kwargs["design_json"] = design_json(summary["design_json"])
                 backtest_runs_store.save_harness_run(
                     conn, commit=False, variant="candidate",
                     mission_id=mission_id, mission_outcome=mission_outcome,

@@ -102,7 +102,7 @@ def _insert(conn: sqlite3.Connection, *, scope: str, issued_by: str,
             mission_id: int | None = None, params: dict | None = None,
             mission_outcome: str | None = None,
             snapshot_id: int | None = None, inputs_json: str | None = None,
-            commit: bool = True) -> int:
+            design_json: str | None = None, commit: bool = True) -> int:
     params = dict(params or {})
     start, end = period
     start_utc = _require_utc(start, "period[0]")
@@ -120,13 +120,13 @@ def _insert(conn: sqlite3.Connection, *, scope: str, issued_by: str,
         "timeframe, source, base_interval, params_json, period_start, period_end, scope, issued_by, "
         "metrics_json, settings_hash, core_commit, initial_balance, "
         "created_at, variant, ref_plugin_ref, ref_content_hash, mission_id, "
-        "mission_outcome, snapshot_id, inputs_json) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "mission_outcome, snapshot_id, inputs_json, design_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (plugin_ref, content_hash, kind, pair, timeframe, source, base_interval,
          json.dumps(params, sort_keys=True), start_utc.isoformat(), end_utc.isoformat(),
          scope, issued_by, metrics_json, settings_hash, core_commit, initial_balance,
          now_utc.isoformat(), variant, ref_plugin_ref, ref_content_hash, mission_id,
-         mission_outcome, snapshot_id, inputs_json))
+         mission_outcome, snapshot_id, inputs_json, design_json))
     if commit:
         conn.commit()
     return cur.lastrowid
@@ -143,7 +143,7 @@ def save_harness_run(conn: sqlite3.Connection, *, scope: str, plugin_ref: str,
                       mission_id: int | None = None, params: dict | None = None,
                       mission_outcome: str | None = None,
                       snapshot_id: int | None = None, inputs_json: str | None = None,
-                      commit: bool = True) -> int:
+                      design_json: str | None = None, commit: bool = True) -> int:
     """ハーネス発行 (issued_by='harness' 固定)。scope は in_sample/holdout_gate のみ。
 
     呼び出し元は Task 9 の run_in_sample / run_holdout_gate だけ (規約 —
@@ -162,7 +162,7 @@ def save_harness_run(conn: sqlite3.Connection, *, scope: str, plugin_ref: str,
         initial_balance=initial_balance, now=now, variant=variant,
         ref_plugin_ref=ref_plugin_ref, ref_content_hash=ref_content_hash,
         mission_id=mission_id, params=params, mission_outcome=mission_outcome,
-        snapshot_id=snapshot_id, inputs_json=inputs_json, commit=commit)
+        snapshot_id=snapshot_id, inputs_json=inputs_json, design_json=design_json, commit=commit)
 
 
 def save_human_run(conn: sqlite3.Connection, *, plugin_ref: str,
