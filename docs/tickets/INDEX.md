@@ -1,22 +1,15 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 15 件。完了分は closed/。凍結: 44 件 (末尾)。
+未完了: 13 件。完了分は closed/。凍結: 44 件 (末尾)。
 
-## 実装中 (4)
+## 実装中 (2)
 
-### 不具合 (1)
-
-| id | 優先 | 起票 | 概要 |
-|---|---|---|---|
-| [news-old-article-looks-new](open/news-old-article-looks-new.md) | 高 | 2026-12-31 | 古いニュースが新着として入り直す |
-
-### 機能 (2)
+### 機能 (1)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
-| [news-record](open/news-record.md) | 中 | 2026-12-31 | ニュースの見出しと要約を残す |
 
 ### 保守 (1)
 
