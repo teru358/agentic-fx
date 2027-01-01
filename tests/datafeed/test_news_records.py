@@ -18,6 +18,7 @@ from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed import _guarded_child, fetchers, guarded_fetch
 from agentic_fx.datafeed.fetchers import Article
 from agentic_fx.datafeed.news_collector import STORE_BATCH, NewsCollector
+from agentic_fx.ops import news_freshness_notices
 from agentic_fx.store import news_health, news_records
 from agentic_fx.store.db import connect, init_db
 from agentic_fx.store.rag import Rag
@@ -49,7 +50,7 @@ class Env:
         add_source(self.conn, "src", fetcher=fetcher)
         self.collector = NewsCollector(
             lambda: connect(self.path), self.rag, ActivityLog(tmp_path / "a.log"),
-            self.clock, timeout_sec=10, **kwargs)
+            self.clock, timeout_sec=10, record_freshness=news_freshness_notices.record, **kwargs)
         self.feed: list[Article] = []
 
     def cycle(self, monkeypatch, *articles) -> int:

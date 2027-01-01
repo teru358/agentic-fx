@@ -24,9 +24,8 @@ from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed.econ_fetch import FetchCancelled
 from agentic_fx.datafeed.news_fetch import fetch_source
 from agentic_fx.datafeed.news_probe import classify_failure
-from agentic_fx.ops.events import EventStore
-from agentic_fx.store import (alert_state, fetch_attempts, news_freshness, news_health,
-                              news_records, news_sources)
+from agentic_fx.store import (fetch_attempts, news_freshness, news_health, news_records,
+                              news_sources)
 from agentic_fx.store.rag import Rag
 
 _log = logging.getLogger("agentic_fx.news")
@@ -76,7 +75,10 @@ class NewsCollector:
                  activity: ActivityLog, clock: Clock, *, timeout_sec: float,
                  stop_event: threading.Event | None = None,
                  write_scope: Callable[[], ContextManager] = nullcontext,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 monotonic: Callable[[], float] = time.monotonic,
+                 record_freshness: Callable[..., news_freshness.Notice | None] | None = None,
+                 ) -> None:
+        self._record_freshness = record_freshness
         self._open_conn = open_conn
         self._stop_event = stop_event if stop_event is not None else threading.Event()
         self._write_scope = write_scope
@@ -239,10 +241,11 @@ class NewsCollector:
     def _update_freshness(self, conn: sqlite3.Connection, src, articles,
                           now: datetime) -> None:
         """取得に成功した源の、更新が止まったかの記録と通知。失敗しても収集は続ける。"""
-        if self._freshness_off:
+        record = self._record_freshness
+        if record is None or self._freshness_off:
             return
         try:
-            notice = self._write(conn, lambda c: self._freshness_op(c, src, articles, now))
+            notice = self._write(conn, lambda c: record(c, src, articles, now))
         except Exception as exc:  # noqa: BLE001
             if isinstance(exc, _WriteTimeout):
                 self._freshness_off = True
@@ -255,28 +258,6 @@ class NewsCollector:
         self.activity.write(
             Category.NEWS, "news_source_stale" if stale else "news_source_recovered",
             f"{src['name']}: {notice.days} 日" if stale else src["name"])
-
-    def _freshness_op(self, conn: sqlite3.Connection, src, articles,
-                      now: datetime) -> news_freshness.Notice | None:
-        """源の行を読み直し、状態の行と通知を 1 つの transaction で書く。"""
-        conn.execute("BEGIN IMMEDIATE")
-        current = conn.execute("SELECT enabled, changed_at FROM news_sources WHERE id=?",
-                               (src["id"],)).fetchone()
-        if (current is None or not current["enabled"]
-                or current["changed_at"] != src["changed_at"]):
-            conn.rollback()
-            return None
-        key = news_freshness.key(src["id"])
-        row, notice = news_freshness.next_row(
-            news_freshness.parse(alert_state.get(conn, key)), changed_at=src["changed_at"],
-            fetcher=src["fetcher"], articles=articles, now=now)
-        alert_state.set(conn, key, news_freshness.encode(row), now=now, commit=False)
-        if notice is not None:
-            EventStore(conn, wall_clock=self.clock.now).insert(
-                "news_source_freshness", f"news:{src['id']}",
-                news_freshness.event_fields(src["name"], notice))
-        conn.commit()
-        return notice
 
     def _old_ids(self, conn: sqlite3.Connection, name: str, by_id: dict,
                  now: datetime) -> set[str]:

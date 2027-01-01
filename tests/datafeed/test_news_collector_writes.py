@@ -10,6 +10,7 @@ from agentic_fx.activity import ActivityLog
 from agentic_fx.core.writer_admission import WriterAdmission
 from agentic_fx.datafeed.econ_fetch import FetchCancelled
 from agentic_fx.datafeed.news_collector import NewsCollector
+from agentic_fx.ops import news_freshness_notices
 from agentic_fx.store import fetch_attempts, news_health
 from agentic_fx.store.db import connect
 from tests.datafeed.news_support import (
@@ -28,7 +29,7 @@ def _collector(tmp_path, *, rag=None, factory=sqlite3.Connection, **kwargs):
 
     collector = NewsCollector(
         open_conn, rag if rag is not None else FakeRag(), ActivityLog(tmp_path / "a.log"),
-        MutableClock(), timeout_sec=10, **kwargs)
+        MutableClock(), timeout_sec=10, record_freshness=news_freshness_notices.record, **kwargs)
     return collector, opened
 
 

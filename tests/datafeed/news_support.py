@@ -10,6 +10,7 @@ import httpx
 from agentic_fx.activity import ActivityLog
 from agentic_fx.datafeed.fetchers import Article
 from agentic_fx.datafeed.news_collector import NewsCollector
+from agentic_fx.ops import news_freshness_notices
 from agentic_fx.store import news_sources
 from agentic_fx.store.db import connect, init_db
 
@@ -91,7 +92,7 @@ def make_env(tmp_path, *, rag=None, clock: MutableClock | None = None,
     rag = rag if rag is not None else FakeRag()
     collector = NewsCollector(lambda: connect(tmp_path / db_name), rag,
                               ActivityLog(tmp_path / "a.log"), clock,
-                              timeout_sec=10)
+                              timeout_sec=10, record_freshness=news_freshness_notices.record)
     return conn, rag, clock, collector
 
 

@@ -9,6 +9,7 @@ import pytest
 
 from agentic_fx.datafeed.econ_calendar import CalendarFetch
 from agentic_fx.datafeed.econ_fetch import FetchCancelled
+from agentic_fx.ops import news_freshness_notices
 from agentic_fx.service import _busy_resources_after_join, _scheduler_tick_once, build_app
 from agentic_fx.store import fetch_attempts, news_sources
 from agentic_fx.store.instance_lock import InstanceAlreadyRunning, acquire_instance_lock
@@ -69,6 +70,7 @@ def test_build_app_hands_the_collector_the_stop_event_and_the_writers_turn(tmp_p
     try:
         assert app.collector._stop_event is app.stop_event
         assert app.collector._write_scope == app.writer_admission.deferred_write
+        assert app.collector._record_freshness is news_freshness_notices.record
         assert app.fetches == (app.scheduler.on_news_cycle, app.scheduler.on_econ_cycle)
     finally:
         app.close()

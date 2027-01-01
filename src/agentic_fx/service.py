@@ -85,8 +85,8 @@ from agentic_fx.datafeed.news_collector import NewsCollector
 from agentic_fx.datafeed.price_provider import PriceProvider, validate_instrument_specs
 from agentic_fx.logging_setup import setup_technical_logging
 from agentic_fx.ops import (
-    bot_health, change_requests, paper_dd_view, settings_apply, settings_requests,
-    state_error_view)
+    bot_health, change_requests, news_freshness_notices, paper_dd_view, settings_apply,
+    settings_requests, state_error_view)
 from agentic_fx.ops.kill_switch_marker_view import MARKER_PENDING_NOTICE
 from agentic_fx.ops import keys as ops_keys
 from agentic_fx.ops.api_server import ApiLimits, ApiServer, ApiStartError
@@ -1670,7 +1670,8 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
         collector = NewsCollector(
             lambda: connect(root / "data" / "agentic.db"), rag, activity, clock,
             timeout_sec=settings.worker.data_hook_timeout_sec,
-            stop_event=stop_event, write_scope=writer_admission.deferred_write)
+            stop_event=stop_event, write_scope=writer_admission.deferred_write,
+            record_freshness=news_freshness_notices.record)
         notifier = Notifier(enabled=settings.discord.enabled,
                             webhook_url=os.environ.get("DISCORD_WEBHOOK_URL"))
         # `outage` (OutageStateMachine) はこの後で構築される (hard_keys が
