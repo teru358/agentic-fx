@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import math
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -122,7 +123,7 @@ def _move(period: dict, zone: tzinfo) -> dict:
     out = {}
     for key, value in period.items():
         if key in ("change", "average_change"):
-            out[f"{key}_pct"] = _percent(value)
+            out[f"{key}_pct"] = None if value is None else _percent(math.expm1(value))
         elif key == "vs_usual":
             out[key] = _rounded(value, 2)
         elif key in ("start_price_at", "end_price_at") and value:

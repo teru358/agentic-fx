@@ -57,7 +57,7 @@ def _load(conn, *watch, now=END, currencies=SYMBOLS, monotonic=time.monotonic):
     conn.commit()
     return market_map_build._assets(
         conn, watch_symbols=list(watch), currencies=currencies, interval="5m", now=now,
-        monotonic=monotonic)
+        run_deadline=math.inf, monotonic=monotonic)
 
 
 def _reader(bars: dict[datetime, float]):
@@ -112,6 +112,14 @@ def test_what_cannot_be_known():
     assert short["usual_reason"] == "insufficient_history"
     assert world_moves.movement(0.1, "USD", legs, [0.0] * 40)["usual_reason"] == "zero_median"
     assert world_moves.movement(0.1, "USD", legs, [1.0] * 40)["direction"] == "flat"
+
+
+@pytest.mark.parametrize("sign,name", [(1, "up"), (-1, "down")])
+def test_the_direction_starts_at_half_the_usual(sign, name):
+    def direction(size):
+        return world_moves.movement(sign * size, "USD", dict.fromkeys(SEVEN, 0.0),
+                                    [1.0] * 40)["direction"]
+    assert [direction(size) for size in (0.49, 0.5, 0.51)] == ["flat", name, name]
 
 
 def test_the_sixty_weekdays():
@@ -311,7 +319,7 @@ def _stored(end):
 
 def test_the_values_are_shown_in_percent():
     period = _assets(_stored(END), END, UTC)["items"]["XAUUSD"]["periods"]["24h"]
-    assert period["change_pct"] == 1.2346 and period["average_change_pct"] == -0.1
+    assert period["change_pct"] == 1.2422 and period["average_change_pct"] == -0.1
     assert period["vs_usual"] == 1.23
     assert period["end_price_at"]["utc"] == END.isoformat()
     assert not {"change", "average_change"} & set(period)

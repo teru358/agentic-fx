@@ -366,6 +366,27 @@ def test_a_failure_of_the_assets_keeps_the_map(conn, monkeypatch, caplog, error,
     assert "private detail" not in caplog.text + json.dumps(result)
 
 
+def test_the_assets_leave_time_to_save_the_map(conn, monkeypatch):
+    seed_bars(conn)
+    mono = Mono()
+    limits = []
+
+    def until_the_deadline(*args, check, **kwargs):
+        began = mono.now
+        try:
+            while True:
+                check()
+                mono.now += 0.5
+        finally:
+            limits.append(mono.now - began)
+
+    monkeypatch.setattr(build.world_moves, "calculate", until_the_deadline)
+    for budget in (600, build.SAVE_ROOM_SEC + 1, 1):
+        _run(conn, mono=mono, deadline=mono.now + budget)
+    assert limits == [2.0, 1.0, 0.0]
+    assert len(_rows(conn)) == 3
+
+
 def test_the_assets_past_their_deadline_keep_the_map(conn, monkeypatch):
     seed_bars(conn)
     monkeypatch.setattr(build.world_moves, "LIMIT_SEC", 0)

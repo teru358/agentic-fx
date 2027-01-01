@@ -126,7 +126,7 @@ def test_the_map_made_after_the_fetch_is_read_by_the_tool(live, ops_env):
     assert assets["note"] == "値動きは資金の移動量ではない。8 通貨の平均で見た変化。7 日の普段との比は目安。"
     gold = assets["items"]["XAUUSD"]
     assert gold["group"] == "金" and gold["end"]["utc"] == AS_OF.isoformat()
-    assert gold["periods"]["24h"]["change_pct"] == pytest.approx(9.531)
+    assert gold["periods"]["24h"]["change_pct"] == pytest.approx(10.0)
     assert gold["periods"]["24h"]["average_change_pct"] is not None
     assert "truncated" not in response
 

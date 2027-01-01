@@ -36,6 +36,8 @@ PROFILE_HOURS = 120
 PROFILE_COVERAGE = 0.9
 PROFILE_MAX_LAG = timedelta(hours=3)
 WRITE_RETRY_WAIT_SEC = 1.0
+#: 世界の値動きの計算が、回の期限の前に空けておく保存の時間
+SAVE_ROOM_SEC = 10.0
 WRITE_RETRY_LIMIT_SEC = 300.0
 
 _CURRENCIES = ("USD", *DOLLAR_POSITION)
@@ -115,10 +117,10 @@ def _profile(conn, pair: str, as_of: datetime, base_interval: str,
 
 
 def _assets(conn, *, watch_symbols: list[str], currencies: dict[str, str], interval: str,
-            now: datetime, monotonic: Callable[[], float]) -> dict:
+            now: datetime, run_deadline: float, monotonic: Callable[[], float]) -> dict:
     """世界の値動き。失敗しても見取り図は残すので、理由の固定語を返す。"""
     try:
-        deadline = monotonic() + world_moves.LIMIT_SEC
+        deadline = min(monotonic() + world_moves.LIMIT_SEC, run_deadline - SAVE_ROOM_SEC)
 
         def expired() -> bool:
             return monotonic() >= deadline
@@ -179,7 +181,8 @@ def build_market_map(
                 pair: _profile(conn, pair, as_of, base_interval, pip_size_fn) for pair in pairs}
             market_map["assets"] = _assets(
                 conn, watch_symbols=watch_symbols, currencies=currencies,
-                interval=base_interval, now=result.started_at, monotonic=monotonic)
+                interval=base_interval, now=result.started_at, run_deadline=result.deadline,
+                monotonic=monotonic)
             quotes = {symbol: {"bid": q.bid, "ask": q.ask,
                                "quote_time": q.quote_time.isoformat(),
                                "received_at": q.received_at.isoformat()}
