@@ -248,6 +248,10 @@ def test_a_statement_past_the_deadline_is_stopped_and_the_handler_removed(conn):
     with pytest.raises(sqlite3.OperationalError):
         with world_closes.closes(conn, interval="5m", expired=lambda: False):
             conn.execute("SELECT * FROM no_such_table")
+    # SQLite を経ずに作られた例外は、番号の欄を持たない
+    with pytest.raises(sqlite3.OperationalError):
+        with world_closes.closes(conn, interval="5m", expired=lambda: False):
+            raise sqlite3.OperationalError("refused")
 
 
 def test_the_deadline_gives_a_fixed_reason_and_removes_the_handler(conn):
@@ -331,7 +335,9 @@ def test_only_the_fixed_texts_keep_their_punctuation():
     assert _assets(None, END, UTC) == {"message": ASSETS_MISSING}
     outside = "外の文。https://user:pass@example.com/private"
     result = _market_result({"assets": {"note": ASSETS_NOTE, "other": outside,
+                                        "near": ASSETS_NOTE + "外の文。",
                                         "items": {"XAUUSD": {"group": outside}}}})
     assert result["assets"]["note"] == ASSETS_NOTE
     text = json.dumps(result, ensure_ascii=False)
     assert "外の文。" not in text and "user:pass" not in text
+    assert result["assets"]["near"] != ASSETS_NOTE + "外の文。"

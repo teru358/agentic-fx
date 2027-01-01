@@ -49,7 +49,7 @@ def closes(conn: sqlite3.Connection, *, interval: str,
     try:
         yield asset, currency
     except sqlite3.OperationalError as exc:
-        if exc.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
             raise TimeoutError from None
         raise
     finally:
