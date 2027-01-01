@@ -134,8 +134,11 @@ def config(conn: sqlite3.Connection, check, *,
     backlog = conn.execute(
         f"SELECT id, status, idea AS body FROM {listed} ORDER BY id DESC LIMIT ?",
         (MAX_CONFIG_ROWS,)).fetchall()
+    # 列がまだ無い DB でも一覧は返す
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(news_sources)")}
+    changed_at = ", changed_at" if "changed_at" in columns else ""
     sources = conn.execute(
-        "SELECT id, name, enabled, changed_at FROM news_sources ORDER BY id LIMIT ?",
+        f"SELECT id, name, enabled{changed_at} FROM news_sources ORDER BY id LIMIT ?",
         (MAX_CONFIG_ROWS,)).fetchall()
     return {
         "policies": written(policies, policy_text), "policies_total": count("ops_policies"),

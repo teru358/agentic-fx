@@ -52,13 +52,23 @@ class View:
     days: int | None
 
 
-def event_fields(name: str, notice: Notice) -> dict:
-    """通知に載せる項目。名前は登録の文法に合うものだけ。"""
+def _registrable_name(name: str) -> str | None:
+    """記録と通知に出してよい名前。登録の文法に合わなければ None。"""
     try:
         validate_name(name)
     except NewsInputError:
-        name = None
-    return {"name": name, "state": notice.state, "days": notice.days,
+        return None
+    return name
+
+
+def label(source) -> str:
+    """activity と log で源を指す語。"""
+    return _registrable_name(source["name"]) or f"#{int(source['id'])}"
+
+
+def event_fields(name: str, notice: Notice) -> dict:
+    """通知に載せる項目。"""
+    return {"name": _registrable_name(name), "state": notice.state, "days": notice.days,
             "line_days": notice.line_days, "empty": int(notice.empty)}
 
 
@@ -147,12 +157,17 @@ def parse(raw: str | None) -> Row | None:
                   data["line_sec"], _instant(data["empty_since"]), data["notified"],
                   _instant(data["checked_at"]))
         line = row.line_sec
-        if (data["v"] != 1 or row.state not in STATES or row.checked_at is None
+        since = (row.newest_at, row.empty_since)
+        if (type(data["v"]) is not int or data["v"] != 1
+                or row.state not in STATES or row.checked_at is None
                 or row.notified not in (None, "fresh", "stale")
                 or not (row.changed_at is None or isinstance(row.changed_at, str))
                 or not (line is None or type(line) is int
-                        and 0 <= line <= MAX_LINE.total_seconds())
-                or row.newest_at is not None and line is None):
+                        and MIN_LINE.total_seconds() <= line <= MAX_LINE.total_seconds())
+                or row.newest_at is not None and line is None
+                or row.state == "fresh" and row.newest_at is None
+                or row.state == "stale" and since == (None, None)
+                or any(when is not None and when > row.checked_at for when in since)):
             return None
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return None
@@ -170,7 +185,12 @@ def view(raw: str | None, *, enabled: bool, changed_at: str | None) -> View:
 
 
 def read_view(conn: sqlite3.Connection, source) -> View:
-    """源の行 (id・enabled・changed_at) の今の保存の状態。読むだけ。"""
+    """源の行 (id・enabled・changed_at) の今の保存の状態。読むだけ。
+
+    ``changed_at`` の列がまだ無い DB の行は分からないとする。
+    """
+    if "changed_at" not in source.keys():
+        return View("unknown", None, None)
     enabled = bool(source["enabled"])
     raw = alert_state.get(conn, key(source["id"])) if enabled else None
     return view(raw, enabled=enabled, changed_at=source["changed_at"])

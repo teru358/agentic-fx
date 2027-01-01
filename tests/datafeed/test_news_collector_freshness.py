@@ -233,7 +233,9 @@ def test_notices_reach_the_bot_as_fixed_sentences(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("change", [
-    {"url": "x"}, {"name": "two words"}, {"empty": True}, {"days": -1}])
+    {"url": "x"}, {"name": "two words"}, {"name": 5}, {"empty": True}, {"empty": 2},
+    {"days": -1}, {"days": 1_000_000}, {"line_days": -1}, {"line_days": 1_000_000},
+    {"state": "other"}, {"state": None}])
 def test_unknown_or_unsafe_fields_are_refused(tmp_path, change):
     conn = make_env(tmp_path)[0]
     fields = {"name": "src", "state": "stale", "days": 1, "line_days": 4, "empty": 0}
@@ -241,10 +243,9 @@ def test_unknown_or_unsafe_fields_are_refused(tmp_path, change):
              "ref": "news:1", "fields": {**fields, **change}}
     with pytest.raises(PayloadError):
         encode_event(event)
-    if change != {"days": -1}:
-        with pytest.raises(EventSchemaError):
-            EventStore(conn, wall_clock=lambda: T0).insert(
-                "news_source_freshness", "news:1", event["fields"])
+    with pytest.raises(EventSchemaError):
+        EventStore(conn, wall_clock=lambda: T0).insert(
+            "news_source_freshness", "news:1", event["fields"])
     with pytest.raises(PayloadError):
         encode_event({**event, "fields": fields, "ref": "news:x"})
 
@@ -261,3 +262,34 @@ def test_an_updated_only_feed_is_dated_across_the_child_process(tmp_path, monkey
     conn, _rag, _clock, collector, sid = env(tmp_path, monkeypatch, received)
     collector.collect()
     assert stored(conn, sid).newest_at.isoformat() == "2026-10-19T23:00:00+00:00"
+
+
+def test_a_broken_threshold_does_not_keep_a_live_source_stale(tmp_path, monkeypatch):
+    conn, rag, clock, collector, sid = env(tmp_path, monkeypatch, OLD)
+    collector.collect()
+    key = news_freshness.key(sid)
+    data = json.loads(alert_state.get(conn, key))
+    alert_state.set(conn, key, json.dumps({**data, "line_sec": 0}), now=T0)
+    clock.advance(DAY)
+    serve(monkeypatch, entries(timedelta(hours=1), base=clock.now()))
+    collector.collect()
+    assert stored(conn, sid).state == "fresh"
+
+
+def test_a_name_outside_the_grammar_is_not_written_to_activity_or_log(
+        tmp_path, monkeypatch, caplog):
+    name = "https://example.invalid/?k=namecanary"
+    conn, rag, clock, collector, sid = env(tmp_path, monkeypatch, OLD, name=name)
+    collector.collect()
+    clock.advance(DAY)
+    serve(monkeypatch, entries(timedelta(0), base=clock.now()))
+    collector.collect()
+    lines = [line for line in activity_lines(tmp_path)
+             if line.split("\t")[2] in ("news_source_stale", "news_source_recovered")]
+    assert [line.split("\t")[3] for line in lines] == [f"#{sid}: 10 日", f"#{sid}"]
+    monkeypatch.setattr(news_freshness, "next_row",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    caplog.clear()
+    collector.collect()
+    warned = [r.getMessage() for r in caplog.records if "freshness" in r.getMessage()]
+    assert warned == [f"news source #{sid} freshness update failed (RuntimeError)"]

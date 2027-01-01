@@ -96,7 +96,8 @@ def read(conn: sqlite3.Connection, name: str) -> HealthRead:
     raw = row[0]
     try:
         return HealthRead(raw, _parse(raw), False)
-    except (ValueError, TypeError, KeyError, json.JSONDecodeError, OverflowError):
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError, OverflowError,
+            RecursionError):
         return HealthRead(raw, None, True)
 
 

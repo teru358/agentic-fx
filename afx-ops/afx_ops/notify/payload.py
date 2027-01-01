@@ -67,6 +67,21 @@ def _fields_match(code: str, fields: dict) -> bool:
     return allowed - _OPTIONAL_FIELDS <= set(fields) <= allowed
 
 
+# daemon の側の検査 (agentic_fx/ops/events.py) と同じ範囲
+_NEWS_DAYS_MAX = 999_999
+
+
+def _valid_news_fields(fields: dict) -> bool:
+    def count(value: object, top: int) -> bool:
+        return type(value) is int and 0 <= value <= top
+    name = fields["name"]
+    return ((name is None or type(name) is str and _SAFE_VALUE.fullmatch(name) is not None)
+            and fields["state"] in ("stale", "fresh")
+            and all(fields[key] is None or count(fields[key], _NEWS_DAYS_MAX)
+                    for key in ("days", "line_days"))
+            and count(fields["empty"], 1))
+
+
 def _event_valid(code: str, ref: str, fields: dict) -> bool:
     if code in trade_events.TRADE_CODES:
         # 取引 event は field ごとの grammar と canonical で見る。範囲は ref も整数で確かめる
@@ -74,6 +89,8 @@ def _event_valid(code: str, ref: str, fields: dict) -> bool:
     if code == improve_events.CODE:
         # 改善 event は field ごとの文法だけで見る (語は列挙しない)
         return improve_events.valid_fields(fields)
+    if code == "news_source_freshness":
+        return _fields_match(code, fields) and _valid_news_fields(fields)
     return (_fields_match(code, fields)
             and all(_safe_value(value) for value in fields.values()))
 

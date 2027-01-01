@@ -250,14 +250,15 @@ class NewsCollector:
             if isinstance(exc, _WriteTimeout):
                 self._freshness_off = True
             _log.warning("news source %s freshness update failed (%s)",
-                         src["name"], type(exc).__name__)
+                         news_freshness.label(src), type(exc).__name__)
             return
         if notice is None:
             return
         stale = notice.state == "stale"
+        name = news_freshness.label(src)
         self.activity.write(
             Category.NEWS, "news_source_stale" if stale else "news_source_recovered",
-            f"{src['name']}: {notice.days} 日" if stale else src["name"])
+            f"{name}: {notice.days} 日" if stale else name)
 
     def _old_ids(self, conn: sqlite3.Connection, name: str, by_id: dict,
                  now: datetime) -> set[str]:

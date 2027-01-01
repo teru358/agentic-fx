@@ -214,3 +214,20 @@ def test_view_ignores_disabled_missing_and_outdated_rows():
     assert nf.view(raw, enabled=True, changed_at="x") == nf.View("unknown", None, None)
     assert nf.view(None, enabled=True, changed_at=CHANGED) == nf.View("unknown", None, None)
     assert nf.view("{", enabled=True, changed_at=CHANGED) == nf.View("unknown", None, None)
+
+
+def test_rows_with_impossible_values_are_dropped():
+    row, _ = step(None, NEW)
+    good = json.loads(nf.encode(row))
+    later = (NOW + DAY).isoformat()
+    for change in ({"line_sec": 0}, {"line_sec": 4 * 86400 - 1}, {"line_sec": 60 * 86400 + 1},
+                   {"v": True}, {"v": 1.0}, {"newest_at": None, "line_sec": None},
+                   {"state": "stale", "newest_at": None, "line_sec": None},
+                   {"newest_at": later}, {"empty_since": later}):
+        assert nf.parse(json.dumps({**good, **change})) is None, change
+    for line in (4 * 86400, 60 * 86400):
+        assert nf.parse(json.dumps({**good, "line_sec": line})) is not None
+
+
+def test_a_source_row_without_changed_at_column_is_unknown():
+    assert nf.read_view(None, {"id": 1, "enabled": 1}) == nf.View("unknown", None, None)

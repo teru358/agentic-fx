@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agentic_fx.ops import keys, mcp_requests, redactor
+from agentic_fx.ops import keys, mcp_requests, redactor, supervise_view
 from agentic_fx.ops.client import ApiClient
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.policy_projection import insert_policy
@@ -154,3 +154,38 @@ def test_config_shows_the_stored_freshness_beside_the_last_fetch(live, ops_env):
                                   "pa\u034fssword=hunter2hunter2"])
 def test_written_form_masks_what_only_one_check_finds(text):
     assert redactor.written_form(text) == redactor.REDACTED
+
+
+def _config_view(conn):
+    return supervise_view.config(conn, lambda: None, text=lambda v: (v, False),
+                                 policy_text=lambda v: (v, False))
+
+
+def _add_feed(ops_env, name):
+    return news_sources.add(ops_env.conn, name=name, fetcher="feed",
+                            url=f"https://example.invalid/{name}", added_by="user",
+                            now=ops_env.wall(), enabled=True)
+
+
+def test_config_works_on_a_database_without_changed_at(ops_env):
+    _add_feed(ops_env, "feed1")
+    backlog.add(ops_env.conn, "課題", "user", ops_env.wall())
+    ops_env.conn.execute("ALTER TABLE news_sources DROP COLUMN changed_at")
+    ops_env.conn.commit()
+    shown = _config_view(ops_env.conn)
+    assert [(s["name"], s["freshness"], s["newest_at"]) for s in shown["news_sources"]] == [
+        ("feed1", "unknown", None)]
+    assert shown["backlog_total"] == 1
+
+
+@pytest.mark.parametrize("raw", ["{", "[" * 1100 + "]" * 1100, "[" * 100000])
+def test_config_marks_only_the_source_with_a_broken_health_record(ops_env, raw):
+    for name in ("feed1", "feed2"):
+        _add_feed(ops_env, name)
+    health = news_health.next_record(None, "ok", ops_env.wall(), count=0)
+    news_health.write_if_unchanged(ops_env.conn, "feed2", None, health, ops_env.wall())
+    ops_env.conn.execute("INSERT INTO alert_state (key,value,updated_at) VALUES (?,?,?)",
+                         ("news_source_health.feed1", raw, "x"))
+    ops_env.conn.commit()
+    shown = _config_view(ops_env.conn)["news_sources"]
+    assert [s["last_fetch_outcome"] for s in shown] == [None, "ok"]

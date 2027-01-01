@@ -804,3 +804,15 @@ def test_list_marks_only_the_enabled_source_that_stopped_updating(tmp_path, monk
     lines = {line.split()[0]: line for line in out.splitlines() if line.split()[0] in names}
     assert lines["stale-one"].endswith("更新なし 10 日")
     assert all("更新なし" not in lines[name] for name in names[1:])
+
+
+def test_list_works_on_a_database_without_changed_at(tmp_path, monkeypatch, capsys):
+    root = make_root(tmp_path, sources=(("old-db", "feed", OK_URL, True),))
+    _freshness_row(root, "old-db")
+    conn = connect(db_path(root))
+    conn.execute("ALTER TABLE news_sources DROP COLUMN changed_at")
+    conn.commit()
+    conn.close()
+    rc, out, err = run_news(capsys, monkeypatch, root, "list")
+    assert (rc, err) == (0, "")
+    assert "old-db" in out and "更新なし" not in out

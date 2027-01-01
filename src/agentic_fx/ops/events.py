@@ -104,6 +104,21 @@ def _validate_improve_fields(fields: dict, ref: str | None) -> None:
         raise EventSchemaError(IMPROVE_CODE) from None
 
 
+# bot の側の検査 (afx_ops/notify/payload.py) と同じ範囲
+_NEWS_DAYS_MAX = 999_999
+
+
+def _valid_news_fields(fields: dict) -> bool:
+    def count(value: object, top: int) -> bool:
+        return type(value) is int and 0 <= value <= top
+    name = fields["name"]
+    return ((name is None or type(name) is str and _SAFE_VALUE.fullmatch(name) is not None)
+            and fields["state"] in ("stale", "fresh")
+            and all(fields[key] is None or count(fields[key], _NEWS_DAYS_MAX)
+                    for key in ("days", "line_days"))
+            and count(fields["empty"], 1))
+
+
 class EventSchemaError(ValueError):
     """固定 schema 外の field または自由文を event に入れようとした。"""
 
@@ -126,6 +141,8 @@ def validate_fields(code: str, fields: dict, ref: str | None = None) -> None:
         _validate_improve_fields(fields, ref)
         return
     if ref is not None and (not isinstance(ref, str) or _REF[code].fullmatch(ref) is None):
+        raise EventSchemaError(code)
+    if code == "news_source_freshness" and not _valid_news_fields(fields):
         raise EventSchemaError(code)
     for value in fields.values():
         if value is None or (isinstance(value, int) and not isinstance(value, bool)):
