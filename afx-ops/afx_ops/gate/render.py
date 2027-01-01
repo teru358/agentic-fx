@@ -771,9 +771,27 @@ def _request_event_text(payload: dict[str, object]) -> str:
     return f"{subject} {ending}"
 
 
+def _news_source_event_text(payload: dict[str, object]) -> str:
+    name = _event_value(payload.get("name"))
+    label = escape_discord(name) if name else f"#{int(payload['ref'].split(':', 1)[1])}"
+    state, empty = _event_value(payload.get("state")), payload.get("empty")
+    days = _event_integer(payload.get("days"), limit=18)
+    line = _event_integer(payload.get("line_days"), limit=18)
+    if state == "fresh":
+        return f"ニュース源 {label} の更新が戻りました。"
+    if state == "stale" and empty == 1 and days is not None:
+        return f"ニュース源 {label} から、記事が 1 件も届かない状態が {days} 日続いています。"
+    if state == "stale" and empty == 0 and days is not None and line is not None:
+        return (f"ニュース源 {label} の更新が止まっています (最新の記事は {days} 日前、"
+                f"ふだんの線は {line} 日)。続けるか止めるかを決めてください。")
+    return _generic_event(payload)
+
+
 def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
                          approval_id: int | None, *, integer_limit: int = 18) -> str:
     code = payload["code"]
+    if code == "news_source_freshness":
+        return _news_source_event_text(payload)
     if code == "request_state_changed":
         return _request_event_text(payload)
     if code == "plugin_deploy_changed":
@@ -863,6 +881,7 @@ OPS_EVENT_SPECS = {
     "service_health_changed": (True, _event_text_for_code),
     "ops_request_terminal": (False, _event_text_for_code),
     "event_stream_health": (False, _event_text_for_code),
+    "news_source_freshness": (True, _event_text_for_code),
 }
 
 

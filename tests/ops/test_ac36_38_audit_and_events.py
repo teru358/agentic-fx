@@ -289,6 +289,8 @@ def test_terminal_is_appended_only_once_per_accepted_request(ops_env):
 
 
 _VALID_FIELDS = {
+    "news_source_freshness": {"name": "boj", "state": "stale", "days": 10, "line_days": 4,
+                              "empty": 0},
     "ops_request_terminal": {"endpoint_code": "policy", "result_code": "ok",
                              "authenticated_principal": "operator"},
     "approval_state_changed": {"state": "rejected", "decision_code": "reject",
@@ -301,6 +303,7 @@ _VALID_FIELDS = {
                             "last_failed_at": None},
 }
 _VALID_REF = {
+    "news_source_freshness": "news:4",
     "ops_request_terminal": "audit:12",
     "approval_state_changed": "approval:3",
     "job_state_changed": "job:" + "0123456789abcdef" * 2,

@@ -8,6 +8,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 
+from agentic_fx.datafeed.news_url import NewsInputError, validate_name
 from agentic_fx.store import alert_state
 
 PREFIX = alert_state.NEWS_FRESHNESS_PREFIX
@@ -48,6 +49,16 @@ class View:
     state: str
     newest_at: datetime | None
     days: int | None
+
+
+def event_fields(name: str, notice: Notice) -> dict:
+    """通知に載せる項目。名前は登録の文法に合うものだけ。"""
+    try:
+        validate_name(name)
+    except NewsInputError:
+        name = None
+    return {"name": name, "state": notice.state, "days": notice.days,
+            "line_days": notice.line_days, "empty": int(notice.empty)}
 
 
 def _dates(articles, now: datetime) -> list[datetime]:

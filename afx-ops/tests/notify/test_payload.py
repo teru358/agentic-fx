@@ -6,6 +6,9 @@ from afx_ops.notify.payload import PayloadError, encode_event
 
 
 EVENTS = {
+    "news_source_freshness": ("news:4", {
+        "name": "boj", "state": "stale", "days": 10, "line_days": 4, "empty": 0,
+    }),
     "ops_request_terminal": ("audit:12", {
         "endpoint_code": "policy", "result_code": "ok",
         "authenticated_principal": "operator",

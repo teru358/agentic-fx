@@ -24,7 +24,9 @@ from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.datafeed.econ_fetch import FetchCancelled
 from agentic_fx.datafeed.news_fetch import fetch_source
 from agentic_fx.datafeed.news_probe import classify_failure
-from agentic_fx.store import fetch_attempts, news_health, news_records, news_sources
+from agentic_fx.ops.events import EventStore
+from agentic_fx.store import (alert_state, fetch_attempts, news_freshness, news_health,
+                              news_records, news_sources)
 from agentic_fx.store.rag import Rag
 
 _log = logging.getLogger("agentic_fx.news")
@@ -92,6 +94,7 @@ class NewsCollector:
         self._stored = 0
         self._excluded = 0
         self._records_off = False
+        self._freshness_off = False
 
     def collect(self) -> int:
         """1 サイクル分の収集を実行する。保存できた記事の数を返す。
@@ -113,6 +116,7 @@ class NewsCollector:
         self._stored = 0
         self._excluded = 0
         self._records_off = False
+        self._freshness_off = False
         for src in news_sources.list_enabled(conn):
             self._check_stop()
             name = src["name"]
@@ -151,8 +155,10 @@ class NewsCollector:
                 self._check_stop()
                 _log.warning("news source %s store failed (%s)", name, type(e).__name__)
                 self.activity.write(Category.NEWS, "news_store_failed", name)
+                self._update_freshness(conn, src, articles, now)
                 continue
             self._update_health(conn, name, raw, current, "ok", now, count=len(articles))
+            self._update_freshness(conn, src, articles, now)
         self._check_stop()
         removed = self.rag.cleanup_news(now, hours=KEEP_HOURS)
         self._check_stop()
@@ -229,6 +235,48 @@ class NewsCollector:
                 "source_name": a.source_name, "published": a.published,
                 **({"rag_id": a.rag_id} if a.rag_id else {})} for _, a in batch], now)
             self._record(conn, src["name"], batch, now)
+
+    def _update_freshness(self, conn: sqlite3.Connection, src, articles,
+                          now: datetime) -> None:
+        """取得に成功した源の、更新が止まったかの記録と通知。失敗しても収集は続ける。"""
+        if self._freshness_off:
+            return
+        try:
+            notice = self._write(conn, lambda c: self._freshness_op(c, src, articles, now))
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, _WriteTimeout):
+                self._freshness_off = True
+            _log.warning("news source %s freshness update failed (%s)",
+                         src["name"], type(exc).__name__)
+            return
+        if notice is None:
+            return
+        stale = notice.state == "stale"
+        self.activity.write(
+            Category.NEWS, "news_source_stale" if stale else "news_source_recovered",
+            f"{src['name']}: {notice.days} 日" if stale else src["name"])
+
+    def _freshness_op(self, conn: sqlite3.Connection, src, articles,
+                      now: datetime) -> news_freshness.Notice | None:
+        """源の行を読み直し、状態の行と通知を 1 つの transaction で書く。"""
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute("SELECT enabled, changed_at FROM news_sources WHERE id=?",
+                               (src["id"],)).fetchone()
+        if (current is None or not current["enabled"]
+                or current["changed_at"] != src["changed_at"]):
+            conn.rollback()
+            return None
+        key = news_freshness.key(src["id"])
+        row, notice = news_freshness.next_row(
+            news_freshness.parse(alert_state.get(conn, key)), changed_at=src["changed_at"],
+            fetcher=src["fetcher"], articles=articles, now=now)
+        alert_state.set(conn, key, news_freshness.encode(row), now=now, commit=False)
+        if notice is not None:
+            EventStore(conn, wall_clock=self.clock.now).insert(
+                "news_source_freshness", f"news:{src['id']}",
+                news_freshness.event_fields(src["name"], notice))
+        conn.commit()
+        return notice
 
     def _old_ids(self, conn: sqlite3.Connection, name: str, by_id: dict,
                  now: datetime) -> set[str]:
