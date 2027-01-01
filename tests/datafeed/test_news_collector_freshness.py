@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_fx.datafeed import news_collector
+from agentic_fx.datafeed import _guarded_child, guarded_fetch
 from agentic_fx.datafeed.fetchers import parse_feed
 from agentic_fx.ops.events import EventSchemaError, EventStore
 from agentic_fx.store import alert_state, news_freshness, news_sources
@@ -247,3 +247,17 @@ def test_unknown_or_unsafe_fields_are_refused(tmp_path, change):
                 "news_source_freshness", "news:1", event["fields"])
     with pytest.raises(PayloadError):
         encode_event({**event, "fields": fields, "ref": "news:x"})
+
+
+def test_an_updated_only_feed_is_dated_across_the_child_process(tmp_path, monkeypatch):
+    atom = ("<?xml version='1.0' encoding='utf-8'?><feed xmlns='http://www.w3.org/2005/Atom'>"
+            "<title>f</title><entry><title>u</title><link href='https://example.invalid/u'/>"
+            "<updated>2026-10-20T08:00:00+09:00</updated></entry></feed>").encode()
+    monkeypatch.setattr(_guarded_child, "_download",
+                        lambda url: (atom, {}, "https://example.invalid/feed"))
+    sent = _guarded_child.handle({"fetcher": "feed", "url": "https://example.invalid/feed",
+                                  "name": "src", "mode": "articles"})
+    received = guarded_fetch._articles(json.loads(_guarded_child._encode(sent)))
+    conn, _rag, _clock, collector, sid = env(tmp_path, monkeypatch, received)
+    collector.collect()
+    assert stored(conn, sid).newest_at.isoformat() == "2026-10-19T23:00:00+00:00"
