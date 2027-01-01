@@ -1,7 +1,7 @@
 ---
 id: world-view-judgment
 title: 定期の取引判断に、世界のお金の流れとニュースの影響を渡す
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 機能
 opened: 2027-01-01
@@ -10,7 +10,7 @@ related: [market-map, news-search-language]
 ---
 # [world-view-judgment] 定期の取引判断に、世界のお金の流れとニュースの影響を渡す
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
+**状態**: 実装中 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [market-map, news-search-language]
 ## 経緯
 
 - 2027-01-01: 起票。
+- 2027-01-01: 状態: 実装中 — 世界の値動きの計算と afx_market の表示を実装した (参照銘柄 4 つの今ある足だけを使い、取得は増えない)。判断にはまだ渡さない。残り: 指示文と過去の場面の確認、並行の記録の設計
