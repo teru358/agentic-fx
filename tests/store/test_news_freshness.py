@@ -121,6 +121,9 @@ def test_line_is_kept_while_the_newest_article_does_not_advance():
     assert stale.state == "stale"
     back, notice = step(stale, five[:3], now=NOW + 6 * DAY)
     assert (back.state, back.line_sec, notice) == ("stale", 4 * 86400, None)
+    # 最新が同じなら、間隔の広い中身に替わっても測り直さない
+    sparse, _ = step(row, every(10 * DAY, 6), now=NOW + DAY)
+    assert sparse.line_sec == 4 * 86400
     # 最新が後ろに下がっても、古くはしない
     older, _ = step(row, every(DAY, 8, 3 * DAY))
     assert (older.newest_at, older.line_sec) == (NOW, 4 * 86400)
