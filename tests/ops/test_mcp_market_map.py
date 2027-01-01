@@ -81,8 +81,22 @@ def test_the_map_made_after_the_fetch_is_read_by_the_tool(live, ops_env):
         return False
 
     stop = threading.Event()
+    # 参照銘柄は評価用の履歴だけを読む。業者には頼まない
+    ops_env.conn.executemany(
+        "INSERT INTO ohlcv_history (symbol, interval, bar_time, open, high, low, close, "
+        "volume, source) VALUES ('XAUUSD', '1m', ?, ?, ?, ?, ?, 1, 'mt5')",
+        [((t - timedelta(minutes=1)).isoformat(), *[price] * 4)
+         for t, price in ((AS_OF - timedelta(days=1), 100.0), (AS_OF, 110.0))])
+    ops_env.conn.commit()
+    asked = []
+
+    def bridge(url, **kwargs):
+        asked.append(urlparse(url).path.split("/")[2])
+        return _bridge(url, **kwargs)
+
     build = functools.partial(
         build_market_map, currencies=dict(SYMBOLS), pairs=["USDJPY", "EURUSD"],
+        watch_symbols=["XAUUSD"],
         base_interval="1m", pip_size_fn=lambda pair: instrument_spec(pair).pip_size,
         write_scope=None, stop_event=stop, clock=lambda: NOW,
         monotonic=lambda: mono[0], wait=wait)
@@ -90,7 +104,7 @@ def test_the_map_made_after_the_fetch_is_read_by_the_tool(live, ops_env):
         open_conn=lambda: connect(ops_env.db_path), symbols=list(SYMBOLS.values()),
         base_url="http://bridge.invalid", state_fn=lambda conn: "ready",
         grace=timedelta(seconds=30), stop_event=stop, clock=lambda: NOW,
-        monotonic=lambda: mono[0], wait=wait, request=_bridge, after_fetch=build)
+        monotonic=lambda: mono[0], wait=wait, request=bridge, after_fetch=build)
     assert tick.run_once() is True
 
     response = _call(ops_env.root, "afx_market")
@@ -107,6 +121,14 @@ def test_the_map_made_after_the_fetch_is_read_by_the_tool(live, ops_env):
     assert response["price_zones"]["pairs"]["EURUSD"]["zones"]
     quotes = ops_env.conn.execute("SELECT quotes_json FROM market_maps").fetchone()[0]
     assert set(json.loads(quotes)) == set(SYMBOLS.values())
+    assert set(asked) == set(SYMBOLS.values())
+    assets = response["assets"]
+    assert assets["note"] == "値動きは資金の移動量ではない。8 通貨の平均で見た変化。7 日の普段との比は目安。"
+    gold = assets["items"]["XAUUSD"]
+    assert gold["group"] == "金" and gold["end"]["utc"] == AS_OF.isoformat()
+    assert gold["periods"]["24h"]["change_pct"] == pytest.approx(9.531)
+    assert gold["periods"]["24h"]["average_change_pct"] is not None
+    assert "truncated" not in response
 
 
 def test_no_map_yet_and_a_daemon_that_is_down(live, ops_env):
@@ -116,7 +138,7 @@ def test_no_map_yet_and_a_daemon_that_is_down(live, ops_env):
     seed_bars(ops_env.conn)
     build_market_map(
         ops_env.conn, FetchResult(NOW, {}, time.monotonic() + 600), currencies=dict(SYMBOLS),
-        pairs=["USDJPY"], base_interval="1m", pip_size_fn=lambda pair: 0.01, write_scope=None,
+        pairs=["USDJPY"], watch_symbols=[], base_interval="1m", pip_size_fn=lambda pair: 0.01, write_scope=None,
         stop_event=threading.Event(), clock=lambda: NOW)
     ops_env.wall.now = datetime(2026, 7, 22, 14, 0, tzinfo=timezone.utc)
     ops_env.conn.execute("UPDATE market_maps SET last_bar_at=?",

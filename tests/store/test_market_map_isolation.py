@@ -186,6 +186,6 @@ def test_only_the_market_map_reads_the_tables_and_the_setting():
                     tables.add(relative)
     assert tables == {"core/market_map_build.py", "core/market_map_fetch.py",
                       "ops/market_map_view.py", "store/db.py", "store/market_map_bars.py",
-                      "store/market_maps.py"}
+                      "store/market_maps.py", "store/world_moves.py"}
     assert setting == {"core/market_map_fetch.py", "ops/service.py", "service.py"}
     assert market_map_fetch.eligible(_settings({})) is False

@@ -2299,7 +2299,7 @@ def build_app(root: Path, *, settings, runner: AgentRunner | None = None,
                 stop_event=stop_event, clock=clock.now, fetch_lock_dir=root / "data",
                 after_fetch=functools.partial(
                     build_market_map, currencies=dict(settings.market_map.symbols),
-                    pairs=list(settings.pairs),
+                    pairs=list(settings.pairs), watch_symbols=list(settings.datafeed.watch_symbols),
                     base_interval=settings.backtest.base_interval, pip_size_fn=pip_size_fn,
                     write_scope=writer_admission.deferred_write, stop_event=stop_event,
                     clock=clock.now))

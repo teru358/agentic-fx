@@ -47,7 +47,7 @@ def _run(conn, *, started=NOW, pairs=("USDJPY", "EURUSD"), currencies=SYMBOLS, m
     mono = mono or Mono()
     result = FetchResult(started, quotes or {}, mono.now + 600 if deadline is None else deadline)
     build.build_market_map(
-        conn, result, currencies=dict(currencies), pairs=list(pairs), base_interval="1m",
+        conn, result, currencies=dict(currencies), pairs=list(pairs), watch_symbols=[], base_interval="1m",
         pip_size_fn=pip_size_fn or (lambda pair: instrument_spec(pair).pip_size),
         write_scope=write_scope, stop_event=stop_event or threading.Event(),
         clock=clock or (lambda: started), monotonic=mono, wait=mono.wait)
@@ -347,3 +347,29 @@ def test_a_failure_is_logged_with_fixed_words(conn, monkeypatch, caplog):
     assert "market map not built: build_failed (RuntimeError)" in caplog.text
     assert "secret text" not in caplog.text
     assert not conn.in_transaction and _rows(conn) == []
+
+
+@pytest.mark.parametrize("error,reason", [(TimeoutError, "deadline"), (RuntimeError, "read_failed")])
+def test_a_failure_of_the_assets_keeps_the_map(conn, monkeypatch, caplog, error, reason):
+    seed_bars(conn)
+
+    def fail(*args, **kwargs):
+        raise error("private detail")
+
+    monkeypatch.setattr(build.world_moves, "calculate", fail)
+    with caplog.at_level(logging.WARNING, logger=build._log.name):
+        _run(conn)
+    _, result = _only(conn)
+    assert result["assets"] == {"version": 1, "reason": reason}
+    assert "strength" in result
+    assert f"market map assets not built: {reason} ({error.__name__})" in caplog.text
+    assert "private detail" not in caplog.text + json.dumps(result)
+
+
+def test_the_assets_past_their_deadline_keep_the_map(conn, monkeypatch):
+    seed_bars(conn)
+    monkeypatch.setattr(build.world_moves, "LIMIT_SEC", 0)
+    _run(conn)
+    _, result = _only(conn)
+    assert result["assets"] == {"version": 1, "reason": "deadline"}
+    assert result["strength"]

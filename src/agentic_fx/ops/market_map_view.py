@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone, tzinfo
 
 from agentic_fx.core.market_hours import is_market_open, open_time_between
+from agentic_fx.core.world_moves import ASSETS
 from agentic_fx.store import market_maps
 
 STALE_AFTER = timedelta(hours=3)
@@ -24,8 +25,13 @@ _MISSING = {
     "no_table": "見取り図の表がありません。daemon の版を確かめてください",
     "not_created_yet": "見取り図はまだ作られていません",
 }
+ASSETS_MISSING = "世界の値動きはまだ作られていません"
+ASSETS_NOTE = "値動きは資金の移動量ではない。8 通貨の平均で見た変化。7 日の普段との比は目安。"
+ASSETS_DELAYED = "閉場中か遅れ"
 #: 応答に出る固定の文。読み手の側は、伏せ字の整形で字を変えずにそのまま出す
-FIXED_TEXTS = frozenset({NOTE, ZONES_NAME, CURRENT, STALE, CLOSED, *_MISSING.values()})
+FIXED_TEXTS = frozenset({
+    NOTE, ZONES_NAME, CURRENT, STALE, CLOSED, *_MISSING.values(),
+    ASSETS_MISSING, ASSETS_NOTE, ASSETS_DELAYED, *(group for group, _ in ASSETS.values())})
 
 
 def _times(value: str, zone: tzinfo) -> dict:
@@ -107,6 +113,47 @@ def _zones(profiles: dict) -> dict:
     return {"name": ZONES_NAME, "pairs": pairs}
 
 
+def _age(last: datetime, now: datetime) -> timedelta:
+    """閉場中は、開場している時間で数える。"""
+    return now - last if is_market_open(now) else open_time_between(last, now)
+
+
+def _move(period: dict, zone: tzinfo) -> dict:
+    out = {}
+    for key, value in period.items():
+        if key in ("change", "average_change"):
+            out[f"{key}_pct"] = _percent(value)
+        elif key == "vs_usual":
+            out[key] = _rounded(value, 2)
+        elif key in ("start_price_at", "end_price_at") and value:
+            out[key] = _times(value, zone)
+        else:
+            out[key] = value
+    return out
+
+
+def _assets(assets: dict | None, now: datetime, zone: tzinfo) -> dict:
+    """終わりの時刻が古い銘柄は、今の動きと分けて出す。"""
+    if assets is None:
+        return {"message": ASSETS_MISSING}
+    out = {"note": ASSETS_NOTE, "version": assets.get("version"), "items": {}, "delayed": {}}
+    if "reason" in assets:
+        out["reason"] = assets["reason"]
+    for symbol, item in assets.get("items", {}).items():
+        value = dict(item)
+        group = "items"
+        if "end" in item:
+            if _age(datetime.fromisoformat(item["end"]), now) >= STALE_AFTER:
+                group = "delayed"
+            value["end"] = _times(item["end"], zone)
+            value["periods"] = {label: _move(period, zone)
+                                for label, period in item["periods"].items()}
+        out[group][symbol] = value
+    if out["delayed"]:
+        out["delayed_name"] = ASSETS_DELAYED
+    return out
+
+
 def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configured: bool, fetching: bool,
                now: datetime, zone: tzinfo = timezone.utc) -> dict:
     """古い (最後の足が 3 時間以上前) ときは強弱を出さない。閉場中は、開場している時間で数える。
@@ -124,7 +171,7 @@ def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configure
     check()
     last = datetime.fromisoformat(row["last_bar_at"])
     market_open = is_market_open(now)
-    age = now - last if market_open else open_time_between(last, now)
+    age = _age(last, now)
     state = STALE if age >= STALE_AFTER else CURRENT if market_open else CLOSED
     result = row["result"]
     out = {"state": state, "market_open": market_open, "note": NOTE,
@@ -136,4 +183,5 @@ def market_map(conn: sqlite3.Connection, check: Callable[[], None], *, configure
         out["strength"] = _strength(row, before, zone)
     out["trends"] = _trends(result["trends"])
     out["price_zones"] = _zones(result["profiles"])
+    out["assets"] = _assets(result.get("assets"), now, zone)
     return out

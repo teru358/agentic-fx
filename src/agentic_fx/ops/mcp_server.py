@@ -1041,7 +1041,7 @@ def _request_result(action: str, data: dict) -> dict:
 def _market_result(data: dict) -> dict:
     """伏せ字に通す。固定の文は句点を含むので、元の字のまま返す。"""
     out = clean(data)
-    holders = ((data, out), (data.get("price_zones"), out.get("price_zones")))
+    holders = ((data, out), *((data.get(key), out.get(key)) for key in ("price_zones", "assets")))
     for source, target in holders:
         if isinstance(source, dict):
             target.update({key: value for key, value in source.items()

@@ -15,12 +15,14 @@ from typing import Callable
 
 import pandas as pd
 
+from agentic_fx.core import world_moves
 from agentic_fx.core.market_hours import is_market_open, open_time_between
 from agentic_fx.core.market_map import DOLLAR_POSITION, calculate_market_map, volume_profile
 from agentic_fx.core.market_map_fetch import FetchResult
 from agentic_fx.core.polled_tick import immediate_write
 from agentic_fx.core.writer_admission import WriteDeferred
 from agentic_fx.store import market_maps
+from agentic_fx.store import world_moves as world_closes
 from agentic_fx.store.ohlcv import load_history_bars
 
 _log = logging.getLogger(__name__)
@@ -112,6 +114,29 @@ def _profile(conn, pair: str, as_of: datetime, base_interval: str,
     return {"zones": zones}
 
 
+def _assets(conn, *, watch_symbols: list[str], currencies: dict[str, str], interval: str,
+            now: datetime, monotonic: Callable[[], float]) -> dict:
+    """世界の値動き。失敗しても見取り図は残すので、理由の固定語を返す。"""
+    try:
+        deadline = monotonic() + world_moves.LIMIT_SEC
+
+        def expired() -> bool:
+            return monotonic() >= deadline
+
+        def check() -> None:
+            if expired():
+                raise TimeoutError
+
+        with world_closes.closes(conn, interval=interval, expired=expired) as (asset, currency):
+            return world_moves.calculate(
+                asset, currency, watch_symbols=watch_symbols, currencies=currencies,
+                now=now, check=check)
+    except Exception as exc:  # noqa: BLE001 - この節だけを出さない
+        reason = "deadline" if isinstance(exc, TimeoutError) else "read_failed"
+        _log.warning("market map assets not built: %s (%s)", reason, type(exc).__name__)
+        return {"version": world_moves.VERSION, "reason": reason}
+
+
 def _save(conn, row: dict, *, clock: Callable[[], datetime], deadline: float, write_scope, stop_event: threading.Event,
           monotonic: Callable[[], float], wait: Callable[[float], bool]) -> str | None:
     """残せなかった理由 (固定の語)。残せたら None。"""
@@ -137,7 +162,8 @@ def _save(conn, row: dict, *, clock: Callable[[], datetime], deadline: float, wr
 
 def build_market_map(
         conn: sqlite3.Connection, result: FetchResult, *, currencies: dict[str, str],
-        pairs: list[str], base_interval: str, pip_size_fn: Callable[[str], float],
+        pairs: list[str], watch_symbols: list[str], base_interval: str,
+        pip_size_fn: Callable[[str], float],
         write_scope: Callable | None, stop_event: threading.Event,
         clock: Callable[[], datetime], monotonic: Callable[[], float] = time.monotonic,
         wait: Callable[[float], bool] | None = None) -> None:
@@ -151,6 +177,9 @@ def build_market_map(
             market_map, last_bar_at = calculated
             market_map["profiles"] = {
                 pair: _profile(conn, pair, as_of, base_interval, pip_size_fn) for pair in pairs}
+            market_map["assets"] = _assets(
+                conn, watch_symbols=watch_symbols, currencies=currencies,
+                interval=base_interval, now=result.started_at, monotonic=monotonic)
             quotes = {symbol: {"bid": q.bid, "ask": q.ask,
                                "quote_time": q.quote_time.isoformat(),
                                "received_at": q.received_at.isoformat()}

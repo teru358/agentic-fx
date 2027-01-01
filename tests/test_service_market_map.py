@@ -142,6 +142,7 @@ def test_the_fetch_hands_over_to_the_map_builder(tmp_path):
         assert hand_over.func is build_market_map
         assert hand_over.keywords["currencies"] == {"GBP": "GBPUSD"}
         assert hand_over.keywords["pairs"] == list(app.settings.pairs)
+        assert hand_over.keywords["watch_symbols"] == list(app.settings.datafeed.watch_symbols)
         assert hand_over.keywords["base_interval"] == app.settings.backtest.base_interval
         assert hand_over.keywords["write_scope"] == app.writer_admission.deferred_write
         assert hand_over.keywords["stop_event"] is app.market_map_tick._stop_event
