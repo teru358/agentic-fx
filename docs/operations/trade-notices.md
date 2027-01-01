@@ -14,21 +14,30 @@
 bot の通常の文面は、たとえば次の形です。実際の識別子や取引値は各 event の値で置き換わります。
 
 ```text
-[ペーパー] 約定しました #<order-id> <PAIR> 買い
+[ペーパー] 学習中
+#<order-id> <PAIR> - LONG 約定しました
 数量 <qty> lot / 価格 <price>
 SL <sl> / TP <tp>
 起点 <origin>
 
-[ペーパー] 決済しました #<order-id> <PAIR> 買い (<reason>)
+[ペーパー] 学習中
+#<order-id> <PAIR> - LONG 決済しました(<reason>)
 決済価格 <close-price> (約定 <entry-price>) / 数量 <qty> lot
 損益 <pnl> <CCY> (値幅 <pnl-r>R) / 保有 <duration>
 起点 <origin>
+
+[ペーパー] 学習中
+#<order-id> <PAIR> - LONG 取消しました(<reason>)
+数量 <qty> lot / 価格 <price>
 ```
+
+1 段目は口座の種類 (`[ペーパー]`・`[実発注]`) と、学習中ならその印です。2 段目の向きは `LONG`・`SHORT`、出来事は「指値を入れました」「約定しました」「決済しました」「取消しました」「発注が拒否されました」「指値が失効しました」です。決済と取消には理由が付きます (強制決済・損切り・利確・判断による決済・判断による取消など)。取消・拒否・失効は SL / TP と起点を出しません。
 
 `trade_amounts = "absolute"`（既定）は上記のように数量と損益の絶対額を出します。`relative` は Discord の文面から数量と損益の絶対額を省き、決済を次の形にします。event 自体と webhook の payload から数量・損益が消える設定ではありません。
 
 ```text
-[ペーパー] 決済しました #<order-id> <PAIR> 買い (<reason>)
+[ペーパー] 学習中
+#<order-id> <PAIR> - LONG 決済しました(<reason>)
 決済価格 <close-price> (約定 <entry-price>)
 損益 値幅 <pnl-r>R (価格 <change>%) / 保有 <duration>
 ```

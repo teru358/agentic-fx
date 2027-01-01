@@ -559,8 +559,8 @@ def test_ac24_trade_settings_read_before_isolation_apply_in_the_isolated_bot(
     posts = [c for c in fake.channel_posts(CHANNEL) if not c.body.get("embeds")]
     contents = [c.body["content"] for c in posts]
     assert len(contents) == 3
-    assert contents[0].startswith("[ペーパー] 約定しました #12 USDJPY 買い")
-    assert contents[1].startswith("[ペーパー] 決済しました #12 USDJPY 買い (利確到達)")
+    assert contents[0].startswith("[ペーパー]\n#12 USDJPY - LONG 約定しました\n")
+    assert contents[1].startswith("[ペーパー]\n#12 USDJPY - LONG 決済しました(利確)\n")
     assert "lot" not in contents[0] + contents[1] and "7,770" not in contents[1]
     # 取引通知は設定済みの mention を付けない。承認以外の既存の event は従来どおり付ける
     for post in posts[:2]:

@@ -135,9 +135,9 @@ def make_bot(tmp_path):
 def _posted_kinds(bot: _Bot) -> list[str]:
     kinds = []
     for text in bot.texts:
-        head = text.splitlines()[0]
+        head = text.splitlines()[1]
         for key, kind in (("指値を入れ", "placed"), ("約定", "filled"), ("拒否", "rejected"),
-                          ("取り消", "cancelled"), ("失効", "expired"), ("決済", "closed")):
+                          ("取消し", "cancelled"), ("失効", "expired"), ("決済", "closed")):
             if key in head:
                 kinds.append(kind)
     return kinds
@@ -298,11 +298,13 @@ def test_ac20_the_posted_text_is_the_golden_text(make_bot):
     bot.poll()
 
     assert bot.texts == [
-        "[ペーパー] 学習中 約定しました #12 USDJPY 買い\n"
+        "[ペーパー] 学習中\n"
+        "#12 USDJPY - LONG 約定しました\n"
         "数量 0.1 lot / 価格 150.123\n"
         "SL 149.8 / TP 150.9\n"
         "起点 signal\\:rsi\\_div",
-        "[ペーパー] 決済しました #12 USDJPY 買い (利確到達)\n"
+        "[ペーパー]\n"
+        "#12 USDJPY - LONG 決済しました(利確)\n"
         "決済価格 150.9 (約定 150.123) / 数量 0.1 lot\n"
         "損益 +7,770 JPY (値幅 +2.40R) / 保有 3 時間 12 分\n"
         "起点 signal\\:rsi\\_div",

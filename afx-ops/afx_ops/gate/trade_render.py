@@ -16,15 +16,15 @@ _STATE_TITLES = {
     "placed": "指値を入れました",
     "filled": "約定しました",
     "rejected": "発注が拒否されました",
-    "cancelled": "指値を取り消しました",
+    "cancelled": "取消しました",
     "expired": "指値が失効しました",
 }
-_SIDES = {"long": "買い", "short": "売り"}
+_SIDES = {"long": "LONG", "short": "SHORT"}
 _PREFIX = {"paper": "[ペーパー]", "live": "[実発注]"}
 _REASONS = {
-    "sl": "損切り到達",
-    "tp": "利確到達",
-    "day_rollover": "日次の強制決済",
+    "sl": "損切り",
+    "tp": "利確",
+    "day_rollover": "強制決済",
     "llm_close": "判断による決済",
     "llm_cancel": "判断による取消",
     "market_close": "市場クローズ前の取消",
@@ -85,16 +85,20 @@ def _held(seconds: int) -> str:
 
 
 def _reason(code: object) -> str:
-    return _REASONS.get(code, UNKNOWN_REASON) if type(code) is str else UNKNOWN_REASON
+    """出来事の後ろに付ける理由。event に無ければ付けない。"""
+    if code is None:
+        return ""
+    return f"({_REASONS.get(code, UNKNOWN_REASON) if type(code) is str else UNKNOWN_REASON})"
 
 
-def _head(payload: dict, title: str) -> str:
-    prefix = _PREFIX[payload["mode"]]
+def _head(payload: dict, title: str) -> list[str]:
+    """1 段目は口座の種類、2 段目は注文と出来事。"""
+    account = _PREFIX[payload["mode"]]
     if payload["state_mode"] == "learning":
-        prefix += " 学習中"
+        account += " 学習中"
     order_id = int(payload["ref"].split(":", 1)[1])
-    return (f"{prefix} {title} #{order_id} {escape_discord(payload['pair'])} "
-            f"{_SIDES[payload['side']]}")
+    return [account, f"#{order_id} {escape_discord(payload['pair'])} - "
+                     f"{_SIDES[payload['side']]} {title}{_reason(payload['reason_code'])}"]
 
 
 def _origin_line(payload: dict) -> list[str]:
@@ -104,21 +108,18 @@ def _origin_line(payload: dict) -> list[str]:
 
 def _render_order(payload: dict, amounts: str) -> str:
     head = _head(payload, _STATE_TITLES[payload["state"]])
-    price = _group(payload["price"])
-    if payload["state"] in ("placed", "filled"):
-        first = f"数量 {_group(payload['qty'])} lot / 価格 {price}" if amounts == "absolute" \
-            else f"価格 {price}"
-        tp = "なし" if payload["tp"] is None else _group(payload["tp"])
-        return "\n".join([head, first, f"SL {_group(payload['sl'])} / TP {tp}",
-                          *_origin_line(payload)])
-    qty = f" {_group(payload['qty'])} lot" if amounts == "absolute" else ""
-    reason = payload["reason_code"]
-    tail = "" if reason is None else f" ({_reason(reason)})"
-    return f"{head}{qty} @{price}{tail}"
+    price = f"価格 {_group(payload['price'])}"
+    if amounts == "absolute":
+        price = f"数量 {_group(payload['qty'])} lot / {price}"
+    if payload["state"] not in ("placed", "filled"):
+        return "\n".join([*head, price])
+    tp = "なし" if payload["tp"] is None else _group(payload["tp"])
+    return "\n".join([*head, price, f"SL {_group(payload['sl'])} / TP {tp}",
+                      *_origin_line(payload)])
 
 
 def _render_close(payload: dict, amounts: str) -> str:
-    head = _head(payload, "決済しました") + f" ({_reason(payload['reason_code'])})"
+    head = _head(payload, "決済しました")
     prices = f"決済価格 {_group(payload['close_price'])} (約定 {_group(payload['entry_price'])})"
     # pnl_r は値動きを SL の幅で割った値で、手数料と換算の動きを含まない
     r_text = None if payload["pnl_r"] is None else f"値幅 {_signed(payload['pnl_r'])}R"
@@ -131,7 +132,7 @@ def _render_close(payload: dict, amounts: str) -> str:
         result = percent if r_text is None else f"{r_text} ({percent})"
     held = payload["held_sec"]
     line = f"損益 {result}" + ("" if held is None else f" / 保有 {_held(held)}")
-    return "\n".join([head, prices, line, *_origin_line(payload)])
+    return "\n".join([*head, prices, line, *_origin_line(payload)])
 
 
 def render_trade(payload: dict, *, amounts: str = "absolute") -> str:
