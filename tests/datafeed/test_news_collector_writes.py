@@ -91,7 +91,7 @@ def test_nothing_is_held_while_fetching_or_storing(tmp_path, monkeypatch):
     monkeypatch.setattr("agentic_fx.datafeed.news_collector.fetch_source", fetch)
     collector.collect()
     assert seen == [("fetch", 0, False), ("store", 0, False)]
-    assert admission.stats().admitted == 3    # 試行の記録、記事の記録、健康記録
+    assert admission.stats().admitted == 4    # 試行の記録、記事の記録、健康記録、更新の状態
     assert news_health.read(other, "a").record.last_outcome == "ok"
 
 
@@ -112,8 +112,8 @@ def test_a_row_waits_thirty_seconds_for_its_turn_then_the_next_source_is_tried(
         collector.collect()
     assert fetched == ["a", "b"]
     assert _dump(other) == []
-    # 源ごとの試行と健康の 2 行と、最初の 1 回だけの記事の記録を、それぞれ 30 秒まで待つ
-    assert 5 * 30 <= clock.t <= 5 * 32
+    # 源ごとの試行と健康の 2 行と、最初の 1 回だけの記事の記録と更新の状態を、それぞれ 30 秒まで待つ
+    assert 6 * 30 <= clock.t <= 6 * 32
     assert set(collector._health_overlay) == {"a", "b"}
 
 

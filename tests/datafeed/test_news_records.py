@@ -313,8 +313,8 @@ def test_no_write_turn_is_taken_when_there_is_nothing_new(tmp_path, monkeypatch)
     first = len(turns)
     env.clock.advance(timedelta(minutes=30))
     env.cycle(monkeypatch)
-    # 試行の記録と健康記録の 2 回。初回はそれに記事の記録が加わる
-    assert (first, len(turns) - first) == (3, 2)
+    # 試行の記録・健康記録・更新の状態の 3 回。初回はそれに記事の記録が加わる
+    assert (first, len(turns) - first) == (4, 3)
 
 
 class _Ticking:
