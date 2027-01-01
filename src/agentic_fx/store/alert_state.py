@@ -36,6 +36,9 @@ WEEKLY_REVIEW_START_KEY = "weekly_review.start"
 # 週次の確定の試行: `<prefix><週>|<UTC 日>` ごとの JSON {"count", "attempts": [{"id", "state"}]}
 WEEKLY_REVIEW_ATTEMPT_PREFIX = "weekly_review.attempt."
 
+# ニュース源の更新の状態: `<prefix><源の番号>` ごとの JSON (store/news_freshness)
+NEWS_FRESHNESS_PREFIX = "news_source_freshness."
+
 _KNOWN_KEYS = frozenset({
     GATE_REJECT_STREAK_KEY, DAILY_REPORT_KEY, WAIT_BUDGET_NOTIFIED_KEY,
     WAIT_BUDGET_SNAPSHOT_KEY, CALENDAR_FRESHNESS_KEY, DATAFEED_NOTICE_PRODUCER_KEY,
@@ -43,7 +46,7 @@ _KNOWN_KEYS = frozenset({
     HISTORY_REFERENCE_STATE_KEY, SERVICE_RUN_KEY, CLOCK_SYNC_NOTIFIED_KEY,
     MODEL_CHECK_KEY})
 _KNOWN_PREFIXES = (LIMIT_SUPPRESS_PREFIX, WAIT_BUDGET_NOTIFIED_PREFIX,
-                   WEEKLY_REVIEW_ATTEMPT_PREFIX)
+                   WEEKLY_REVIEW_ATTEMPT_PREFIX, NEWS_FRESHNESS_PREFIX)
 
 
 def _check(key: str) -> None:

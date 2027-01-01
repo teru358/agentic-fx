@@ -1,7 +1,7 @@
 ---
 id: news-source-stale-feed-notice
 title: 更新が止まったニュース源に気づけない
-status: 設計待ち
+status: 実装中
 priority: 中
 kind: 機能
 opened: 2026-12-31
@@ -10,7 +10,7 @@ related: [news-old-article-looks-new]
 ---
 # [news-source-stale-feed-notice] 更新が止まったニュース源に気づけない
 
-**状態**: 設計待ち / **優先**: 中 / **種別**: 機能
+**状態**: 実装中 / **優先**: 中 / **種別**: 機能
 
 ## 現象
 
@@ -25,3 +25,4 @@ related: [news-old-article-looks-new]
 ## 経緯
 
 - 2026-12-31: 起票。
+- 2027-01-01: 状態: 実装中 — 設計 R1 に沿って実装中
