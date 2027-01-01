@@ -21,7 +21,7 @@ uv run afx init
 
 ## ニュース源
 
-利用者が選んだ源を `afx news list`、`afx news add <name> <url>`、`afx news enable <name>`、`afx news disable <name>`、`afx news test <name>` で管理します。
+利用者が選んだ源を `afx news list`、`afx news add <name> <url>`、`afx news enable <name>`、`afx news disable <name>`、`afx news test <name>` で管理します。更新が止まった源は Discord (bot) に 1 回知らせ、`afx news list` に「更新なし <日数> 日」と出ます。自動では無効にしません。
 
 | 名前 | URL | 取得方式 |
 | --- | --- | --- |

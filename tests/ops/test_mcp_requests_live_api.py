@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -9,7 +10,7 @@ from agentic_fx.ops import keys, mcp_requests, redactor
 from agentic_fx.ops.client import ApiClient
 from agentic_fx.ops.contracts import Principal
 from agentic_fx.policy_projection import insert_policy
-from agentic_fx.store import backlog, news_sources
+from agentic_fx.store import alert_state, backlog, news_freshness, news_health, news_sources
 from agentic_fx.store import supervise_requests as store
 
 from ._api import make_api
@@ -112,7 +113,9 @@ def test_a_news_source_is_listed_without_its_url_and_a_request_is_rejected(live,
                      url=f"https://example.invalid/{canary}?k={canary}",
                      added_by="user", now=ops_env.wall(), enabled=True)
     config = _call(root, "afx_config")
-    assert config["news_sources"] == [{"id": 1, "name": "feed1", "enabled": True}]
+    assert config["news_sources"] == [{
+        "id": 1, "name": "feed1", "enabled": True, "freshness": "unknown", "newest_at": None,
+        "last_fetch_at": None, "last_fetch_outcome": None}]
     assert canary not in json.dumps(config)
     _call(root, "afx_request", {"action": "backlog_add", "text": "別の足を試す"})
     added = _call(root, "afx_config")["untrusted_text"]["backlog"]
@@ -123,6 +126,28 @@ def test_a_news_source_is_listed_without_its_url_and_a_request_is_rejected(live,
     _shown, result = _confirm(root, made["request"]["id"], "却下する")
     assert result["message"] == "却下しました (依頼の状態: 却下)"
     assert _call(root, "afx_config")["news_sources"][0]["enabled"] is True
+
+
+def test_config_shows_the_stored_freshness_beside_the_last_fetch(live, ops_env):
+    newest = datetime(2026, 9, 1, 8, 30, 15, 123456, tzinfo=timezone.utc)
+    sids = [news_sources.add(ops_env.conn, name=name, fetcher="feed",
+                             url=f"https://example.invalid/{name}", added_by="user",
+                             now=ops_env.wall(), enabled=enabled)
+            for name, enabled in (("feed1", True), ("feed2", False))]
+    changed = {row["id"]: row["changed_at"] for row in news_sources.list_all(ops_env.conn)}
+    for sid in sids:
+        row = news_freshness.Row(changed[sid], "stale", newest, 4 * 86400, None, "stale",
+                                 newest)
+        alert_state.set(ops_env.conn, news_freshness.key(sid), news_freshness.encode(row),
+                        now=newest)
+    health = news_health.next_record(None, "ok", newest, count=0)
+    news_health.write_if_unchanged(ops_env.conn, "feed1", None, health, newest)
+    shown = _call(ops_env.root, "afx_config")["news_sources"]
+    assert shown[0]["freshness"] == "stale"
+    assert datetime.fromisoformat(shown[0]["newest_at"]) == newest
+    assert datetime.fromisoformat(shown[0]["last_fetch_at"]) == newest
+    assert shown[0]["last_fetch_outcome"] == "ok"
+    assert (shown[1]["freshness"], shown[1]["newest_at"]) == ("unknown", None)
 
 
 @pytest.mark.parametrize("text", ["1234\n5678\n9012", "接続は bot:hunter2pw@db1:5432",

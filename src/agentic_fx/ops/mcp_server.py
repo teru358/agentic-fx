@@ -1280,7 +1280,8 @@ def build_registry(reader: Reader) -> ToolRegistry:
                 "state が「古い」なら強弱は出ない",
                 schema(), guarded(market)),
         ToolDef("afx_config",
-                "取引方針・ニュース源 (URL は出ない)・改善の課題の今の内容と、settings (file が反映済みか、"
+                "取引方針・ニュース源 (URL は出ない。freshness は最後に取得できた時点で更新が止まって"
+                "いるか、newest_at は最新の記事の時刻)・改善の課題の今の内容と、settings (file が反映済みか、"
                 "変えてよい項目の稼働中の値、backend ごとのモデル一覧)。依頼の対象を選ぶために読む",
                 schema(), guarded(config)),
         ToolDef(REQUEST_TOOL,

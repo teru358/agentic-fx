@@ -23,7 +23,7 @@ from agentic_fx.core.display_time import PRECISION_MINUTE, convert_or_raw
 from agentic_fx.datafeed import news_probe
 from agentic_fx.display_tz import read_display_timezone
 from agentic_fx.datafeed.news_url import NewsInputError, fold_url, normalize_url, validate_name, validate_url
-from agentic_fx.store import news_health, news_sources
+from agentic_fx.store import news_freshness, news_health, news_sources
 from agentic_fx.store.db import connect_existing_rw, connect_observer_readonly
 
 _log = logging.getLogger("agentic_fx.news_cli")
@@ -165,10 +165,16 @@ def _list(conn: sqlite3.Connection, tz: str = "UTC") -> int:
         except (sqlite3.Error, ValueError, TypeError, OverflowError):
             detail, when, note = "読めません", "", ""
         try:
+            seen = news_freshness.read_view(conn, row)
+        except sqlite3.Error:
+            seen = None
+        stopped = (f"更新なし {seen.days} 日"
+                   if seen and seen.state == "stale" and seen.days is not None else "")
+        try:
             folded = fold_url(row["url"])
         except ValueError:
             folded = "(URL を表示できません)"
-        tail = "  ".join(part for part in (when, note) if part)
+        tail = "  ".join(part for part in (when, note, stopped) if part)
         lines.append((name, state, row["fetcher"], f"直近: {detail}", tail, folded))
     name_width = max(_width(line[0]) for line in lines)
     fetcher_width = max(_width(line[2]) for line in lines)

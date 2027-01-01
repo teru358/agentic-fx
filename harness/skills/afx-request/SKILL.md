@@ -23,7 +23,7 @@ description: 戦略の停止・取引方針の追加と書き換えと削除・�
 | 取引方針を足す | `kind=policy_add`、`text` | `afx_config` の `policies` |
 | 取引方針を直す | `kind=policy_replace`、`policy_id`、`text` (直した後の全文) | 同上 |
 | 取引方針を消す | `kind=policy_remove`、`policy_id` | 同上 |
-| ニュース源の有効・無効 | `kind=news_source_set`、`source_id`、`enabled` | `afx_config` の `news_sources` |
+| ニュース源の有効・無効 | `kind=news_source_set`、`source_id`、`enabled` | `afx_config` の `news_sources` (`freshness` が `stale` なら更新が止まっている) |
 | ニュース源の追加 | `kind=news_source_add`、`name`、`url`、`fetcher` | 同上 (同じ源が無いか) |
 
 方針を直すときは `policy_replace` を使い、削除と追加を使わない。変えない部分の字をそのまま写す。`afx_config` の本文に `text_truncated` か伏せ字があれば依頼を作らず、利用者に新しい全文を書いてもらう。

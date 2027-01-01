@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from agentic_fx import entry, news_cli
 from agentic_fx.datafeed import news_probe
 from agentic_fx.store import db as store_db
-from agentic_fx.store import news_health, news_sources
+from agentic_fx.store import alert_state, news_freshness, news_health, news_sources
 from agentic_fx.store.db import connect, connect_existing_rw
 from tests.fixtures.fs_tree import tree_snapshot
 from tests.news_cli_support import (NOW, OK_URL, RSS_EMPTY, RSS_TWO, FakeHttp, FakeStdin, db_path,
@@ -772,3 +773,34 @@ def test_test_request_source_uses_guarded_fetch(tmp_path, monkeypatch, capsys):
     rc, out, err = run_news(capsys, monkeypatch, root, 'test', 'src')
     assert (rc, out, err) == (0, '取得: 1 件 (うち本文・要約あり 1 件)\n', '')
     assert calls == [('feed', OK_URL, 'src')]
+
+
+def _freshness_row(root, name, *, state="stale", changed=None, newest_days=10, enabled=True):
+    conn = connect(db_path(root))
+    try:
+        source = conn.execute("SELECT id, changed_at FROM news_sources WHERE name=?",
+                              (name,)).fetchone()
+        row = news_freshness.Row(
+            source["changed_at"] if changed is None else changed, state,
+            NOW - timedelta(days=newest_days), 4 * 86400, None,
+            "stale" if state == "stale" else None, NOW)
+        alert_state.set(conn, news_freshness.key(source["id"]), news_freshness.encode(row),
+                        now=NOW)
+    finally:
+        conn.close()
+
+
+def test_list_marks_only_the_enabled_source_that_stopped_updating(tmp_path, monkeypatch, capsys):
+    names = ("stale-one", "fresh-one", "disabled-one", "reenabled-one")
+    root = make_root(tmp_path, sources=tuple(
+        (name, "feed", f"https://example.invalid/{name}", name != "disabled-one")
+        for name in names))
+    _freshness_row(root, "stale-one")
+    _freshness_row(root, "fresh-one", state="fresh")
+    _freshness_row(root, "disabled-one")
+    _freshness_row(root, "reenabled-one", changed="2026-01-01T00:00:00+00:00")
+    rc, out, _err = run_news(capsys, monkeypatch, root, "list")
+    assert rc == 0
+    lines = {line.split()[0]: line for line in out.splitlines() if line.split()[0] in names}
+    assert lines["stale-one"].endswith("更新なし 10 日")
+    assert all("更新なし" not in lines[name] for name in names[1:])

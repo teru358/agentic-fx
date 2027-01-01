@@ -17,8 +17,8 @@ from pathlib import Path
 from agentic_fx.core import accounting, market_hours
 from agentic_fx.core.contracts import NON_TERMINAL_STATUSES, Direction, EntryType
 from agentic_fx.plugin import loader
-from agentic_fx.store import (improve_directives, order_sources, signal_forward, snapshots,
-                              weekly_review)
+from agentic_fx.store import (improve_directives, news_freshness, news_health, order_sources,
+                              signal_forward, snapshots, weekly_review)
 from agentic_fx.store.db import connect_readonly
 from agentic_fx import overlap_view, weekly_review_labels
 from agentic_fx import weekly_review as weekly_review_rules
@@ -94,6 +94,21 @@ def _short_hash(value: object) -> object:
 
 # ------------------------------------------------------------ config
 
+def _news_source(conn: sqlite3.Connection, check, row) -> dict:
+    """ニュース源 1 件。保存した更新の状態と、最後の取得の記録を並べる。取得はしない。"""
+    check()
+    seen = news_freshness.read_view(conn, row)
+    try:
+        record = news_health.read(conn, row["name"]).record
+    except ValueError:
+        record = None
+    return {
+        "id": row["id"], "name": redactor.redact_identifier(row["name"]),
+        "enabled": bool(row["enabled"]), "freshness": seen.state,
+        "newest_at": seen.newest_at.isoformat() if seen.newest_at else None,
+        "last_fetch_at": record.last_at.isoformat() if record and record.last_at else None,
+        "last_fetch_outcome": record.last_outcome if record else None}
+
 def config(conn: sqlite3.Connection, check, *,
            text: Callable[[object], tuple[str | None, bool]],
            policy_text: Callable[[object], tuple[str | None, bool]]) -> dict:
@@ -120,12 +135,11 @@ def config(conn: sqlite3.Connection, check, *,
         f"SELECT id, status, idea AS body FROM {listed} ORDER BY id DESC LIMIT ?",
         (MAX_CONFIG_ROWS,)).fetchall()
     sources = conn.execute(
-        "SELECT id, name, enabled FROM news_sources ORDER BY id LIMIT ?",
+        "SELECT id, name, enabled, changed_at FROM news_sources ORDER BY id LIMIT ?",
         (MAX_CONFIG_ROWS,)).fetchall()
     return {
         "policies": written(policies, policy_text), "policies_total": count("ops_policies"),
-        "news_sources": [{"id": row["id"], "name": redactor.redact_identifier(row["name"]),
-                          "enabled": bool(row["enabled"])} for row in sources],
+        "news_sources": [_news_source(conn, check, row) for row in sources],
         "news_sources_total": count("news_sources"),
         "backlog": written(backlog), "backlog_total": count(listed)}
 

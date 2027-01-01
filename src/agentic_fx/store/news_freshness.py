@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -166,3 +167,10 @@ def view(raw: str | None, *, enabled: bool, changed_at: str | None) -> View:
     since = row.newest_at or row.empty_since
     days = (row.checked_at - since).days if since else None
     return View(row.state, row.newest_at, days)
+
+
+def read_view(conn: sqlite3.Connection, source) -> View:
+    """源の行 (id・enabled・changed_at) の今の保存の状態。読むだけ。"""
+    enabled = bool(source["enabled"])
+    raw = alert_state.get(conn, key(source["id"])) if enabled else None
+    return view(raw, enabled=enabled, changed_at=source["changed_at"])
