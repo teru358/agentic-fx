@@ -816,3 +816,18 @@ def test_list_works_on_a_database_without_changed_at(tmp_path, monkeypatch, caps
     rc, out, err = run_news(capsys, monkeypatch, root, "list")
     assert (rc, err) == (0, "")
     assert "old-db" in out and "更新なし" not in out
+
+
+@pytest.mark.parametrize(("outcome", "tail"), [
+    ("ok", "更新なし 10 日"), ("failure", "更新なし 10 日 (2026-10-25 18:30 +09:00 の時点)")])
+def test_list_says_as_of_when_only_when_the_last_fetch_failed(
+        tmp_path, monkeypatch, capsys, outcome, tail):
+    root = make_root(tmp_path, sources=(("src", "feed", OK_URL, True),))
+    _freshness_row(root, "src")
+    conn = connect(db_path(root))
+    health = news_health.next_record(None, outcome, NOW + timedelta(days=30), count=0)
+    news_health.write_if_unchanged(conn, "src", None, health, NOW)
+    conn.close()
+    rc, out, _err = run_news(capsys, monkeypatch, root, "list")
+    assert rc == 0
+    assert out.splitlines()[1].endswith(tail)

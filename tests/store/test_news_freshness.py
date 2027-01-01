@@ -50,7 +50,7 @@ def test_one_very_old_article_does_not_stretch_the_line():
     assert row.line_sec == 6 * 86400
 
 
-def test_line_uses_the_ninety_percent_point_not_the_maximum():
+def test_line_uses_the_second_longest_interval():
     # 間隔は 1 日が 8 本と 10 日が 1 本
     ages = [DAY * i for i in range(9)] + [18 * DAY]
     row, _ = step(None, feed(*ages))
@@ -165,14 +165,11 @@ def test_state_changes_are_told_once(events, expected):
 
 
 def test_unknown_in_between_does_not_repeat_the_notice():
-    row, notice = step(None, [])
-    row, notice = step(row, [], now=NOW + 5 * DAY)
+    row, notice = step(None, OLD)
     assert notice.state == "stale"
-    row, notice = step(row, UNDATED, now=NOW + 6 * DAY)
+    row, notice = step(row, UNDATED, now=NOW + DAY)
     assert (row.state, notice) == ("unknown", None)
-    row, notice = step(row, [], now=NOW + 7 * DAY)
-    assert (row.state, notice) == ("unknown", None)
-    row, notice = step(row, [], now=NOW + 12 * DAY)
+    row, notice = step(row, OLD, now=NOW + 2 * DAY)
     assert (row.state, notice) == ("stale", None)
 
 
@@ -209,11 +206,12 @@ def test_alert_state_accepts_the_key():
 def test_view_ignores_disabled_missing_and_outdated_rows():
     row, _ = step(None, OLD)
     raw = nf.encode(row)
-    assert nf.view(raw, enabled=True, changed_at=CHANGED) == nf.View("stale", row.newest_at, 10)
-    assert nf.view(raw, enabled=False, changed_at=CHANGED) == nf.View("unknown", None, None)
-    assert nf.view(raw, enabled=True, changed_at="x") == nf.View("unknown", None, None)
-    assert nf.view(None, enabled=True, changed_at=CHANGED) == nf.View("unknown", None, None)
-    assert nf.view("{", enabled=True, changed_at=CHANGED) == nf.View("unknown", None, None)
+    assert nf.view(raw, enabled=True, changed_at=CHANGED) == nf.View(
+        "stale", row.newest_at, 10, NOW)
+    assert nf.view(raw, enabled=False, changed_at=CHANGED) == nf.View("unknown", None, None, None)
+    assert nf.view(raw, enabled=True, changed_at="x") == nf.View("unknown", None, None, None)
+    assert nf.view(None, enabled=True, changed_at=CHANGED) == nf.View("unknown", None, None, None)
+    assert nf.view("{", enabled=True, changed_at=CHANGED) == nf.View("unknown", None, None, None)
 
 
 def test_rows_with_impossible_values_are_dropped():
@@ -230,4 +228,58 @@ def test_rows_with_impossible_values_are_dropped():
 
 
 def test_a_source_row_without_changed_at_column_is_unknown():
-    assert nf.read_view(None, {"id": 1, "enabled": 1}) == nf.View("unknown", None, None)
+    assert nf.read_view(None, {"id": 1, "enabled": 1}) == nf.View("unknown", None, None, None)
+
+
+def test_weekly_batches_are_not_reported_as_stopped():
+    # 週に 1 回、分単位でずれた 5 本。配信には 15 本残る
+    start = NOW - 30 * 7 * DAY
+    published = [start + 7 * DAY * week + timedelta(minutes=3 * i)
+                 for week in range(40) for i in range(5)]
+    row, told, now = None, [], start + 3 * 7 * DAY + HOUR
+    while now < start + 38 * 7 * DAY:
+        row, notice = step(row, [art(when) for when in
+                                 [w for w in published if w <= now][-15:]], now=now)
+        told += [notice] if notice else []
+        now += 6 * HOUR
+    assert (told, row.line_sec) == ([], 21 * 86400 - 36 * 60)
+
+
+def test_hourly_feed_with_one_article_from_300_days_ago_keeps_four_days():
+    row, _ = step(None, every(HOUR, 30) + feed(300 * DAY))
+    assert row.line_sec == 4 * 86400
+
+
+def test_articles_arriving_end_a_notice_for_an_empty_source():
+    row, _ = step(None, [])
+    row, notice = step(row, [], now=NOW + 5 * DAY)
+    assert notice.empty
+    row, notice = step(row, UNDATED, now=NOW + 6 * DAY)
+    assert (row.state, notice) == ("unknown", nf.Notice("fresh", None, None, False))
+    row, notice = step(row, UNDATED, now=NOW + 7 * DAY)
+    assert notice is None
+    row, notice = step(row, [], now=NOW + 8 * DAY)
+    assert notice is None
+    row, notice = step(row, [], now=NOW + 12 * DAY)
+    assert notice == nf.Notice("stale", days=4, line_days=None, empty=True)
+
+
+def test_old_articles_after_an_empty_notice_are_not_a_recovery():
+    row, _ = step(None, [])
+    row, _ = step(row, [], now=NOW + 5 * DAY)
+    row, notice = step(row, OLD, now=NOW + 6 * DAY)
+    assert (row.state, notice) == ("stale", None)
+
+
+@pytest.mark.parametrize("articles", [UNDATED, [art(NOW + 400 * DAY)]])
+def test_articles_without_usable_dates_are_unknown_and_tell_nothing(articles):
+    row, _ = step(None, NEW)
+    later, notice = step(row, articles, now=NOW + 30 * DAY)
+    assert (later.state, later.notified, notice) == ("unknown", None, None)
+    assert (later.newest_at, later.line_sec) == (row.newest_at, row.line_sec)
+    stale, _ = step(None, OLD)
+    kept, notice = step(stale, articles, now=NOW + DAY)
+    assert (kept.state, kept.notified, notice) == ("unknown", "stale", None)
+    # 0 件の回は保存した時刻と線で判断する
+    empty, notice = step(later, [], now=NOW + 31 * DAY)
+    assert (empty.state, notice.state) == ("stale", "stale")

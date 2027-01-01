@@ -148,9 +148,12 @@ def _list(conn: sqlite3.Connection, tz: str = "UTC") -> int:
     for row in rows:
         name = _plain(row["name"])
         state = "有効" if row["enabled"] else "無効"
+        fetch_failed = False
         try:
             observed = news_health.read(conn, row["name"])
             detail, when = _latest(observed, tz)
+            fetch_failed = bool(observed.record
+                                and observed.record.last_outcome in ("failed", "rate_limited"))
             wait = news_health.read_effective_wait(conn, row["name"], now)
             streak = (max(observed.record.consecutive_failures, observed.record.retry_after_streak)
                       if observed.record else 0)
@@ -168,8 +171,12 @@ def _list(conn: sqlite3.Connection, tz: str = "UTC") -> int:
             seen = news_freshness.read_view(conn, row)
         except sqlite3.Error:
             seen = None
-        stopped = (f"更新なし {seen.days} 日"
-                   if seen and seen.state == "stale" and seen.days is not None else "")
+        stopped = ""
+        if seen and seen.state == "stale" and seen.days is not None:
+            stopped = f"更新なし {seen.days} 日"
+            # 取れていない間は、日数は最後に取得できた時点のもの
+            if fetch_failed:
+                stopped += f" ({_when_text(seen.checked_at, tz)} の時点)"
         try:
             folded = fold_url(row["url"])
         except ValueError:

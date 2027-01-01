@@ -50,6 +50,7 @@ class View:
     state: str
     newest_at: datetime | None
     days: int | None
+    checked_at: datetime | None
 
 
 def _registrable_name(name: str) -> str | None:
@@ -86,8 +87,8 @@ def _line(dates: list[datetime]) -> timedelta | None:
     if len(dates) < MIN_DATES:
         return None
     gaps = sorted(b - a for a, b in zip(dates, dates[1:]))
-    # 下側の順位を取る。本数が少なくても最大の間隔は選ばれない
-    point = gaps[(len(gaps) - 1) * 9 // 10]
+    # まとめて出す源のまとまりの間を残し、飛び抜けて古い 1 件の間隔は使わない
+    point = gaps[-2]
     return min(max(point * LINE_FACTOR, MIN_LINE), MAX_LINE)
 
 
@@ -103,6 +104,8 @@ def next_row(previous: Row | None, *, changed_at: str | None, fetcher: str, arti
     notified = previous.notified if previous else None
     newest = min(newest, now) if newest else None
     state, days, line_days, empty = "unknown", None, None, False
+    # 最新の時刻が無いまま知らせた「止まった」は、0 件が続いたことだけが根拠
+    was_empty = notified == "stale" and newest is None
     if fetcher == "feed":
         dates = _dates(articles, now)
         if dates and (newest is None or dates[-1] > newest):
@@ -113,7 +116,9 @@ def next_row(previous: Row | None, *, changed_at: str | None, fetcher: str, arti
             elif line_sec is None:
                 line_sec = int(MAX_LINE.total_seconds())
         empty_since = None if articles else min(empty_since or now, now)
-        if newest is not None:
+        if articles and not dates:
+            pass  # 届いているが日時が使えない回は、止まったとも戻ったとも言えない
+        elif newest is not None:
             line = timedelta(seconds=line_sec)
             state = "stale" if now - newest > line else "fresh"
             days, line_days = (now - newest).days, line.days
@@ -123,7 +128,8 @@ def next_row(previous: Row | None, *, changed_at: str | None, fetcher: str, arti
     if state == "stale" and notified != "stale":
         notice = Notice("stale", days, line_days, empty)
         notified = "stale"
-    elif state == "fresh" and notified == "stale":
+    elif notified == "stale" and (state == "fresh"
+                                  or state == "unknown" and was_empty and articles):
         notice = Notice("fresh", None, None, False)
         notified = "fresh"
     return Row(changed_at, state, newest, line_sec, empty_since, notified, now), notice
@@ -178,10 +184,10 @@ def view(raw: str | None, *, enabled: bool, changed_at: str | None) -> View:
     """一覧に出す状態。無効な源と、有効にし直す前の行は分からないとする。"""
     row = parse(raw) if enabled else None
     if row is None or row.changed_at != changed_at:
-        return View("unknown", None, None)
+        return View("unknown", None, None, None)
     since = row.newest_at or row.empty_since
     days = (row.checked_at - since).days if since else None
-    return View(row.state, row.newest_at, days)
+    return View(row.state, row.newest_at, days, row.checked_at)
 
 
 def read_view(conn: sqlite3.Connection, source) -> View:
@@ -190,7 +196,7 @@ def read_view(conn: sqlite3.Connection, source) -> View:
     ``changed_at`` の列がまだ無い DB の行は分からないとする。
     """
     if "changed_at" not in source.keys():
-        return View("unknown", None, None)
+        return View("unknown", None, None, None)
     enabled = bool(source["enabled"])
     raw = alert_state.get(conn, key(source["id"])) if enabled else None
     return view(raw, enabled=enabled, changed_at=source["changed_at"])
