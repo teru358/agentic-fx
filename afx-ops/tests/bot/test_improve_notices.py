@@ -282,7 +282,7 @@ FULL_TEXTS = {
                     _improve(1, 2040, result="gate_failed", reason="unprofitable", tool=10)),
     "failed": ("[改善]\n#2040 - 失敗 (commit\\_crashed)\n(詳細を取得できませんでした)",
                _improve(1, 2040, result="failed", reason="commit_crashed", tool=None)),
-    "report": ("[改善]\n#2040 - レポートを公開\ntool 2 回\n(詳細を取得できませんでした)",
+    "report": ("[改善]\n#2040 - レポートを作成 (公開は未確認)\ntool 2 回\n(詳細を取得できませんでした)",
                _improve(1, 2040, result="report", tool=2)),
 }
 
@@ -492,9 +492,9 @@ def _mixed_runs() -> dict:
 
 
 @pytest.mark.parametrize("setting,expected", [
-    (None, ["[改善]\n#2040 - 開始しました (手動)", "[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - 開始しました (週次)", "[改善]\n#2041 - レポートを公開"]),
-    ("all", ["[改善]\n#2040 - 開始しました (手動)", "[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - 開始しました (週次)", "[改善]\n#2041 - レポートを公開"]),
-    ("results", ["[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - レポートを公開"]),
+    (None, ["[改善]\n#2040 - 開始しました (手動)", "[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - 開始しました (週次)", "[改善]\n#2041 - レポートを作成 (公開は未確認)"]),
+    ("all", ["[改善]\n#2040 - 開始しました (手動)", "[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - 開始しました (週次)", "[改善]\n#2041 - レポートを作成 (公開は未確認)"]),
+    ("results", ["[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - レポートを作成 (公開は未確認)"]),
     ("off", []),
 ])
 def test_improve_notices_selects_started_and_finished_posts(make_bot, setting, expected):

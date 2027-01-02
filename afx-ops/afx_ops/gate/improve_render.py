@@ -15,9 +15,9 @@ from dataclasses import dataclass
 from afx_ops import improve_events
 
 from .render import (IMPROVE_BASE_WORDS, IMPROVE_HEADINGS, IMPROVE_OBSERVATION_CHARS,
-                     IMPROVE_REPORT_FAILED_HEADING, IMPROVE_START_HEADING,
-                     IMPROVE_UNKNOWN_HEADING, cut_escaped, escape_discord, notice_heading,
-                     plugin_name_or_none)
+                     IMPROVE_REPORT_FAILED_HEADING, IMPROVE_REPORT_STATE_WORDS,
+                     IMPROVE_SHORT_WORDS, IMPROVE_START_HEADING, IMPROVE_UNKNOWN_HEADING,
+                     cut_escaped, escape_discord, notice_heading, plugin_name_or_none)
 
 _DTO_KEYS = frozenset({"id", "backend", "model", "elapsed_sec", "snapshot", "report_state",
                       "approval", "floor"})
@@ -340,17 +340,36 @@ def _phrase(result_code: object, reason_code: object, report_state: object) -> s
     if result_code == "report" and report_state == "failed":
         return IMPROVE_REPORT_FAILED_HEADING
     known = IMPROVE_HEADINGS.get((result_code, reason_code))
-    if known is not None:
-        return known
-    text = IMPROVE_BASE_WORDS[result_code]
-    if reason_code is not None:
-        text += f" ({escape_discord(reason_code)})"
-    return text
+    if known is None:
+        known = IMPROVE_BASE_WORDS[result_code]
+        if reason_code is not None:
+            known += f" ({escape_discord(reason_code)})"
+    if result_code == "report" and type(report_state) is str:
+        word = IMPROVE_REPORT_STATE_WORDS.get(report_state)
+        if word is not None:
+            # 表の語の先頭を公開の状態の語に替え、後ろの reason は残す
+            known = word + known.removeprefix(IMPROVE_BASE_WORDS["report"])
+    return known
 
 
-def _heading(mission_id: int, what: str, name: str | None = None) -> str:
-    return notice_heading("改善", what, number=f"#{mission_id}",
+def _short_phrase(phrase: str) -> str:
+    for long, short in IMPROVE_SHORT_WORDS.items():
+        if phrase.startswith(long):
+            return short + phrase.removeprefix(long)
+    return phrase
+
+
+def _mission_headings(mission_id: int, phrase: str, name: str | None = None) -> tuple[str, str]:
+    """(通常の見出し, 短い見出し)。短い形は名前と区切りを省き、語も詰める。"""
+    number = f"#{mission_id}"
+    long = notice_heading("改善", phrase, number=number,
                           target="" if name is None else cut_escaped(name, FIELD_CHARS))
+    return long, notice_heading("改善", "", number=f"{number} {_short_phrase(phrase)}")
+
+
+def _headings(mission_id: int, result_code: object, reason_code: object, report_state: object,
+              name: str | None) -> tuple[str, str]:
+    return _mission_headings(mission_id, _phrase(result_code, reason_code, report_state), name)
 
 
 def _plugin_of(detail: dict) -> str | None:
@@ -709,30 +728,33 @@ def _body_lines(snapshot: dict, detail: dict) -> list[str]:
     return []
 
 
-def _fit(lines: list[str]) -> str:
-    """Discord の本文上限に収める。超えるときは見出し (先頭の要素) と固定の省略行だけにする。"""
-    text = "\n".join(lines)
-    if len(text) <= IMPROVE_BODY_LIMIT:
-        return text
-    return f"{lines[0]}\n{OMITTED_LINE}"
+def _fit(headings: tuple[str, str], body: list[str]) -> str:
+    """Discord の本文上限に収める。本文を落とす前に短い見出しを試し、それでも超えるときは
+    通常の見出しと固定の省略行だけにする。"""
+    for heading in headings:
+        text = "\n".join([heading, *body])
+        if len(text) <= IMPROVE_BODY_LIMIT:
+            return text
+    return f"{headings[0]}\n{OMITTED_LINE}"
 
 
 def render_improve_start(payload: Mapping[str, object], detail: dict | None) -> str:
     """開始通知。detail (検査済みの応答) があれば backend / model の行を添える。"""
-    head = _heading(mission_id_of(payload),
-                    IMPROVE_START_HEADING.format(trigger=TRIGGER_LABELS[payload["trigger"]]))
+    headings = _mission_headings(
+        mission_id_of(payload),
+        IMPROVE_START_HEADING.format(trigger=TRIGGER_LABELS[payload["trigger"]]))
     directive = _directive_line(payload)
     if detail is None:
-        return head if directive is None else f"{head}\n{directive}"
+        return headings[0] if directive is None else f"{headings[0]}\n{directive}"
     backend = cut_escaped(detail["backend"], FIELD_CHARS)
     model = cut_escaped(detail["model"], FIELD_CHARS)
-    lines = [head, f"backend {backend} / {model}"]
+    lines = [f"backend {backend} / {model}"]
     repeat = _repeat_line(_event_repeat(payload))
     if repeat is not None:
         lines.append(repeat)
     if directive is not None:
         lines.append(directive)
-    return _fit(lines)
+    return _fit(headings, lines)
 
 
 def render_improve_finish(payload: Mapping[str, object], detail: dict | None) -> str:
@@ -741,8 +763,9 @@ def render_improve_finish(payload: Mapping[str, object], detail: dict | None) ->
     mission_id = mission_id_of(payload)
     snapshot = None if detail is None else detail["snapshot"]
     if snapshot is None:
-        lines = [_heading(mission_id,
-                          _phrase(payload["result_code"], payload["reason_code"], "none"))]
+        report_state = None if detail is None else detail["report_state"]
+        lines = [_headings(mission_id, payload["result_code"], payload["reason_code"],
+                           report_state, None)[0]]
         if payload["tool_calls"] is not None:
             lines.append(f"tool {payload['tool_calls']} 回")
         directive = _directive_line(payload)
@@ -750,18 +773,20 @@ def render_improve_finish(payload: Mapping[str, object], detail: dict | None) ->
             lines.append(directive)
         lines.append(UNAVAILABLE_LINE)
         return "\n".join(lines)
-    heading = _heading(mission_id, _phrase(snapshot["result_code"], snapshot["reason_code"],
-                                           detail["report_state"]), _plugin_of(detail))
+    headings = _headings(mission_id, snapshot["result_code"], snapshot["reason_code"],
+                         detail["report_state"], _plugin_of(detail))
     repeat = _repeat_line(_event_repeat(payload))
     directive = _directive_line(payload)
     tail = [line for line in (repeat, directive) if line is not None] + [
         _last_line(detail["elapsed_sec"], snapshot["tool_calls"])]
     summary = detail.get("summary")
     if summary is None:
-        return _fit([heading, *_body_lines(snapshot, detail), *tail])
+        return _fit(headings, [*_body_lines(snapshot, detail), *tail])
+    # 段ごとに長い見出し、短い見出しの順で試し、入らないときだけ次の段を削る
     for level in range(LEVEL_INDICATORS + 1):
-        lines = [heading, *_summary_lines(snapshot, detail, summary, level), *tail]
-        text = "\n".join(lines)
-        if len(text) <= IMPROVE_BODY_LIMIT:
-            return text
-    return f"{heading}\n{OMITTED_LINE}"
+        body = [*_summary_lines(snapshot, detail, summary, level), *tail]
+        for heading in headings:
+            text = "\n".join([heading, *body])
+            if len(text) <= IMPROVE_BODY_LIMIT:
+                return text
+    return f"{headings[0]}\n{OMITTED_LINE}"

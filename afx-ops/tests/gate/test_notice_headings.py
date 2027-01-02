@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from afx_ops.gate import reconcile, request_card
+from afx_ops.gate import improve_render, render, reconcile, request_card
 from afx_ops.gate.improve_render import (render_improve_finish, render_improve_start,
                                          validate_improve_run)
 from afx_ops.gate.render import (BODY_CHARS, notice_heading, render_approval, render_event,
@@ -68,6 +68,7 @@ def news(state, *, name="marketpulse", days=None, line=None, empty=0):
                    "empty": empty}, "news:3")
 
 
+CHECK = "反映まで済んだかは、依頼のカードか確認画面で確かめてください。"
 S = r"戦略 sma\_cross"
 A = f"[承認]\n#170 {S} - "
 NAME = {"plugin_name": "sma_cross"}
@@ -116,7 +117,7 @@ EVENTS = {
     "配備_不明な操作": (deploy("other"), {},
                  "[運用]\n" r"イベント plugin\_deploy\_changed - 記録されました (経路: MCP)"),
     "依頼_承認待ち": (asked("waiting"), {}, "[依頼]\n#r18 設定の反映 - 承認待ちです"),
-    "依頼_実行": (asked("done"), {}, "[依頼]\n#r18 設定の反映 - 実行しました"),
+    "依頼_実行": (asked("done"), {}, "[依頼]\n#r18 設定の反映 - 変更しました\n" + CHECK),
     "依頼_失敗": (asked("failed"), {}, "[依頼]\n#r18 設定の反映 - 実行に失敗しました"),
     "依頼_却下": (asked("rejected"), {}, "[依頼]\n#r18 設定の反映 - 却下されました"),
     "依頼_取下げ": (asked("withdrawn"), {}, "[依頼]\n#r18 設定の反映 - 取り下げられました"),
@@ -270,8 +271,8 @@ IMPROVE_PHRASES = [
     (("gate_failed", "not_improved"), "配備中の版を上回らず見送り"),
     (("gate_failed", "same_name_contract_changed"), "見送り (同名更新の条件変更)"),
     (("gate_failed", "history_not_ready"), "履歴条件のため提出を保留"),
-    (("report", None), "レポートを公開"),
-    (("report", "duplicate_skipped"), "レポートを公開 (duplicate_skipped)"),
+    (("report", None), "レポートを作成 (公開は未確認)"),
+    (("report", "duplicate_skipped"), "レポートを作成 (公開は未確認) (duplicate_skipped)"),
     (("failed", "commit_crashed"), r"失敗 (commit\_crashed)"),
     (("failed", None), "失敗"),
     (("new_word", None), "終了"),
@@ -298,7 +299,125 @@ def test_the_finish_takes_the_name_from_the_approval_first_and_keeps_the_guide_l
 
 def test_a_failed_report_is_not_written_as_published():
     text = finish("report", None, report="failed")
-    assert text.split("\n")[:2] == ["[改善]", "#7840 - レポートの公開に失敗"]
+    assert text.split("\n")[:2] == ["[改善]", "#7840 - レポートの公開に失敗しました"]
+
+
+REPORT_PHRASES = {"published": "レポートを公開しました", "prepared": "レポートの公開を準備中",
+                  "none": "レポートを作成 (公開は未確認)",
+                  "failed": "レポートの公開に失敗しました"}
+
+
+@pytest.mark.parametrize("state", sorted(REPORT_PHRASES))
+@pytest.mark.parametrize("reason,suffix", [
+    (None, ""), ("duplicate_skipped", " (duplicate_skipped)"), ("new_word", r" (new\_word)")])
+def test_a_report_says_published_only_when_the_daemon_says_so(state, reason, suffix):
+    want = REPORT_PHRASES[state] + ("" if state == "failed" else suffix)
+    text = finish("report", reason, report=state)
+    assert text.split("\n")[:2] == ["[改善]", f"#7840 - {want}"]
+
+
+@pytest.mark.parametrize("state", sorted(REPORT_PHRASES))
+def test_a_detail_without_a_snapshot_keeps_the_report_state(state):
+    detail = {**_detail("report", None, report=state), "snapshot": None}
+    text = render_improve_finish(_finished("report", None), detail)
+    assert text.split("\n")[:2] == ["[改善]", f"#7840 - {REPORT_PHRASES[state]}"]
+
+
+def test_a_report_without_detail_is_not_written_as_published():
+    assert render_improve_finish(_finished("report", None), None) == (
+        "[改善]\n#7840 - レポートを作成 (公開は未確認)\ntool 11 回\n(詳細を取得できませんでした)")
+
+
+# 変える前の見出し (1 行)。長さの物差しにする
+OLD_HEADINGS = {
+    ("submitted", None): "[改善] 候補を提出 #{id}",
+    ("observation", None): "[改善] 提出なし (agent の申告) #{id}",
+    ("observation", "not_submitted"): "[改善] 提出なし #{id}",
+    ("observation", "demoted_recovered"): "[改善] 提出なし (降格) #{id}",
+    ("observation", "risk_gate_unsupported"): "[改善] 提出なし (risk_gate は未対応) #{id}",
+    ("observation", "duplicate_logic"): "[改善] 見送り (既存候補と同じロジック) #{id}",
+    ("observation", "duplicate_metrics"): "[改善] 見送り (既存候補と同じ成績) #{id}",
+    ("observation", "family_redirect"): "[改善] 見送り (既存系統への誘導) #{id}",
+    ("gate_failed", "unprofitable"): "[改善] 床未達で見送り #{id} (unprofitable)",
+    ("gate_failed", "not_improved"): "[改善] 配備中の版を上回らず見送り #{id}",
+    ("gate_failed", "same_name_contract_changed"): "[改善] 見送り #{id} (同名更新の条件変更)",
+    ("gate_failed", "history_not_ready"): "[改善] 履歴条件のため提出を保留 #{id}",
+    ("report", None): "[改善] レポートを公開 #{id}",
+    ("report", "duplicate_skipped"): "[改善] レポートを公開 #{id} (duplicate_skipped)",
+    ("submitted", "new_word"): r"[改善] 候補を提出 #{id} (new\_word)",
+    ("failed", None): "[改善] 失敗 #{id}",
+    ("failed", "commit_crashed"): r"[改善] 失敗 #{id} (commit\_crashed)",
+    ("new_word", None): "[改善] 終了 #{id}",
+}
+
+
+@pytest.mark.parametrize("pair", sorted(OLD_HEADINGS, key=str))
+@pytest.mark.parametrize("state", sorted(REPORT_PHRASES))
+def test_the_short_improve_heading_is_not_longer_than_the_old_one(pair, state):
+    result, reason = pair
+    old = OLD_HEADINGS[pair]
+    if result == "report" and state == "failed":
+        old = "[改善] レポートの公開に失敗 #{id}"
+    long, short = improve_render._headings(7840, result, reason, state, "x" * 64)
+    assert len(short) <= len(old.format(id=7840)) < len(long)
+    assert short.split("\n")[0] == "[改善]" and short.split("\n")[1].startswith("#7840 ")
+
+
+@pytest.mark.parametrize("state,short", [
+    ("published", "レポートを公開"), ("prepared", "公開準備中"), ("none", "公開は未確認"),
+    ("failed", "レポートの公開に失敗")])
+def test_the_short_report_words_do_not_claim_more_than_the_long_ones(state, short):
+    assert improve_render._headings(7, "report", None, state, None)[1] == f"[改善]\n#7 {short}"
+
+
+def test_the_start_notice_uses_the_short_heading_before_dropping_the_body(monkeypatch):
+    payload = {"ref": "improve:7840", "trigger": "manual"}
+    detail = {"backend": "codex", "model": "m"}
+    old = "[改善] 開始 #7840 (手動)\nbackend codex / m"
+    for spare in range(3):
+        monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", len(old) + spare)
+        assert render_improve_start(payload, detail) == (
+            "[改善]\n#7840 開始 (手動)\nbackend codex / m")
+
+
+def test_the_body_without_a_summary_keeps_every_line_at_the_old_length(monkeypatch):
+    approval = {"id": 170, "plugin": "x" * 64, "kind": "strategy"}
+    body = f"plugin {'x' * 64} (strategy) / 承認 #170\n所要 1分01秒 / tool 11 回"
+    old = f"[改善] 候補を提出 #7840\n{body}"
+    for spare in range(3):
+        monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", len(old) + spare)
+        assert finish("submitted", None, approval=approval) == (
+            f"[改善]\n#7840 候補を提出\n{body}")
+
+
+# ---------------------------------------------------------------- 依頼の done
+
+PARTIAL_KINDS = ("policy_add", "policy_remove", "policy_replace", "settings_apply")
+COMPLETE_KINDS = ("strategy_stop", "news_source_set", "news_source_add")
+
+
+def test_every_request_kind_is_either_complete_or_partial():
+    assert sorted(PARTIAL_KINDS + COMPLETE_KINDS) == sorted(render.REQUEST_KIND_WORDS)
+    assert render.REQUEST_COMPLETE_KINDS == set(COMPLETE_KINDS)
+
+
+@pytest.mark.parametrize("kind", PARTIAL_KINDS)
+def test_a_done_request_that_may_be_partial_does_not_claim_it_was_carried_out(kind):
+    text = render_event(asked("done", kind)).content
+    word = render.REQUEST_KIND_WORDS[kind]
+    assert text == f"[依頼]\n#r18 {word} - 変更しました\n{CHECK}"
+
+
+@pytest.mark.parametrize("kind", COMPLETE_KINDS)
+def test_a_done_request_that_cannot_be_partial_says_it_was_carried_out(kind):
+    word = render.REQUEST_KIND_WORDS[kind]
+    assert render_event(asked("done", kind)).content == f"[依頼]\n#r18 {word} - 実行しました"
+
+
+@pytest.mark.parametrize("kind", [None, "new_kind"])
+def test_a_done_request_of_an_unreadable_kind_only_says_it_ended(kind):
+    assert render_event(asked("done", kind)).content == (
+        f"[依頼]\n#r18 - 処理が終わりました\n{CHECK}")
 
 
 def test_the_finish_without_detail_keeps_everything_it_had():
@@ -316,7 +435,6 @@ def test_the_start_heading_and_omitted_bodies_keep_both_heading_lines():
 
 @pytest.mark.parametrize("with_summary", [False, True])
 def test_an_over_long_finish_keeps_both_heading_lines(monkeypatch, with_summary):
-    from afx_ops.gate import improve_render
     monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", 10)
     text = finish("observation", None, **({"name": "sma_cross"} if with_summary else {}))
     target = r" sma\_cross" if with_summary else ""
@@ -430,7 +548,7 @@ def test_request_cards():
 
 
 @pytest.mark.parametrize("state,outcome,word", [
-    ("done", "applied", "実行しました"), ("done", None, "実行しました"),
+    ("done", "applied", "実行しました"), ("done", None, "実行済み・結果は要確認"),
     ("done", "applied_file_pending", "変更済み・file への反映待ち"),
     ("done", "applied_unverified", "反映済み・保護は未確認"),
     ("done", "needs_retry", "停止済み・後始末が未完"),
@@ -444,6 +562,11 @@ def test_finished_request_posts(state, outcome, word):
     text = request_card.request_terminal(-18, _request(state, outcome=outcome))
     assert _head(text) == ["[依頼]", f"#r18 取引方針の追加 - {word}"]
     assert "\n状態: " in text and "対象: 取引方針を 1 件追加" in text
+
+
+def test_a_done_request_without_an_outcome_is_complete_only_for_complete_kinds():
+    text = request_card.request_terminal(-18, _request("done", kind="strategy_stop", outcome=None))
+    assert _head(text)[1] == "#r18 戦略の停止 - 実行しました"
 
 
 @pytest.mark.parametrize("origin", ["supervisor", "weekly", None])
@@ -467,6 +590,27 @@ def test_a_long_request_card_keeps_the_room_for_the_approve_button(monkeypatch, 
             assert shown.text.startswith("[依頼]\n#r18") and shown.text.endswith(rest)
             fitted.append(length)
     assert fitted and not card(fitted[-1] + 60).approve
+
+
+@pytest.mark.parametrize("origin", ["supervisor", "weekly", None])
+def test_a_long_settings_card_keeps_the_written_lines_that_used_to_fit(monkeypatch, origin):
+    from afx_ops.gate import render
+
+    def card(length):
+        return request_card.request_card(-18, _request(
+            kind="settings_apply", origin=origin, target={"paths": ["a.b"]},
+            written=[{"label": "reason", "text": "a" * length}]))
+    old = "依頼 r18 設定の反映" + {"supervisor": " (作成: 監理)", "weekly": " (作成: 週次の評価)",
+                                 None: ""}[origin]
+    with monkeypatch.context() as patch:
+        patch.setattr(render, "BODY_CHARS", 10 ** 6)
+        rest = card(300).text.split("\n", 2)[2]
+    # 1 行の見出しで全部入る上限では、書いた文も残る
+    for spare in range(4):
+        monkeypatch.setattr(render, "BODY_CHARS", len(old) + 1 + len(rest) + spare)
+        shown = card(300)
+        assert len(shown.text) <= render.BODY_CHARS and shown.text.endswith(rest), spare
+        assert shown.text.startswith("[依頼]\n#r18") and not shown.approve
 
 
 def test_the_retired_post_does_not_claim_a_result():

@@ -95,8 +95,8 @@ def test_the_heading_table_is_a_plain_dict_literal_the_daemon_side_can_read_by_a
     ("gate_failed", "not_improved", "[改善]\n#9 - 配備中の版を上回らず見送り"),
     ("gate_failed", "same_name_contract_changed", "[改善]\n#9 - 見送り (同名更新の条件変更)"),
     ("gate_failed", "history_not_ready", "[改善]\n#9 - 履歴条件のため提出を保留"),
-    ("report", None, "[改善]\n#9 - レポートを公開"),
-    ("report", "duplicate_skipped", "[改善]\n#9 - レポートを公開 (duplicate_skipped)"),
+    ("report", None, "[改善]\n#9 - レポートを作成 (公開は未確認)"),
+    ("report", "duplicate_skipped", "[改善]\n#9 - レポートを作成 (公開は未確認) (duplicate_skipped)"),
 ])
 def test_every_dedicated_heading_is_the_first_line(result, reason, heading):
     assert finish(result, reason, mission_id=9).splitlines()[:2] == heading.split("\n")
@@ -109,7 +109,7 @@ def test_every_dedicated_heading_is_the_first_line(result, reason, heading):
     ("gate_failed", None, "[改善]\n#9 - 見送り"),
     ("failed", "commit_crashed", "[改善]\n#9 - 失敗 (commit\\_crashed)"),
     ("failed", None, "[改善]\n#9 - 失敗"),
-    ("report", "new_word", "[改善]\n#9 - レポートを公開 (new\\_word)"),
+    ("report", "new_word", "[改善]\n#9 - レポートを作成 (公開は未確認) (new\\_word)"),
 ])
 def test_a_known_result_without_a_dedicated_row_uses_the_base_word_and_a_parenthesised_reason(
         result, reason, heading):
@@ -135,9 +135,9 @@ def test_an_unknown_result_code_is_a_plain_finished_heading_without_a_body():
 
 def test_a_failed_report_publication_has_its_own_heading_for_result_report_only():
     text = finish("report", None, mission_id=9, report_state="failed")
-    assert text.splitlines()[:2] == "[改善]\n#9 - レポートの公開に失敗".split("\n")
+    assert text.splitlines()[:2] == "[改善]\n#9 - レポートの公開に失敗しました".split("\n")
     text = finish("report", "duplicate_skipped", mission_id=9, report_state="failed")
-    assert text.splitlines()[:2] == "[改善]\n#9 - レポートの公開に失敗".split("\n")
+    assert text.splitlines()[:2] == "[改善]\n#9 - レポートの公開に失敗しました".split("\n")
     # 他の結果は report_state=failed でも見出しを変えない
     assert finish("failed", "x", mission_id=9, report_state="failed").splitlines()[:2] == \
         "[改善]\n#9 - 失敗 (x)".split("\n")
@@ -467,8 +467,10 @@ def test_a_body_over_the_discord_limit_falls_back_to_the_heading_and_a_fixed_lin
 
 def test_the_fit_helper_keeps_a_short_text_and_cuts_a_long_one_to_the_first_line():
     from afx_ops.gate.improve_render import _fit
-    assert _fit(["a", "b"]) == "a\nb"
-    assert _fit(["head", "x" * 3000]) == "head\n(本文を省略)"
+    assert _fit(("a", "s"), ["b"]) == "a\nb"
+    assert _fit(("head", "h"), ["x" * 1995]) == "head\n" + "x" * 1995
+    assert _fit(("head", "h"), ["x" * 1996]) == "h\n" + "x" * 1996
+    assert _fit(("head", "h"), ["x" * 3000]) == "head\n(本文を省略)"
 
 
 # ------------------------------------------------------------ 床の条件と形
@@ -544,7 +546,7 @@ def test_a_floor_that_breaks_the_stage_contract_is_dropped_but_the_detail_is_kep
     ("failed", "commit_crashed", None,
      "[改善]\n#2040 - 失敗 (commit\\_crashed)\n(詳細を取得できませんでした)"),
     ("submitted", None, 14, "[改善]\n#2040 - 候補を提出しました\ntool 14 回\n(詳細を取得できませんでした)"),
-    ("report", None, 0, "[改善]\n#2040 - レポートを公開\ntool 0 回\n(詳細を取得できませんでした)"),
+    ("report", None, 0, "[改善]\n#2040 - レポートを作成 (公開は未確認)\ntool 0 回\n(詳細を取得できませんでした)"),
 ])
 def test_finish_without_detail_is_built_from_the_event_only(result, reason, tool, expected):
     assert render_improve_finish(finished(2040, result, reason, tool), None) == expected

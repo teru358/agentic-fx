@@ -105,8 +105,10 @@ def _post_state(data: dict) -> str:
     """終わった依頼の見出しに出す語。一部だけ済んだ結果は、そう書く。"""
     if data.get("state") != "done":
         return state_word(data.get("state"))
-    outcome = data.get("outcome")
-    if outcome is None or (type(outcome) is str and outcome in _COMPLETE_OUTCOMES):
+    outcome, kind = data.get("outcome"), data.get("kind")
+    complete_kind = type(kind) is str and kind in render.REQUEST_COMPLETE_KINDS
+    if (outcome is None and complete_kind) or (
+            type(outcome) is str and outcome in _COMPLETE_OUTCOMES):
         return "実行しました"
     partial = _PARTIAL_WORDS.get(outcome) if type(outcome) is str else None
     return partial or "実行済み・結果は要確認"
@@ -305,7 +307,7 @@ def request_card(key: int, data: object) -> RequestCard:
     if data.get("state") != "waiting":
         head.append(f"状態: {state_word(data.get('state'))}")
     if data.get("kind") == "settings_apply":
-        return _settings_card(data, head, choices)
+        return _settings_card(data, headings, head, choices)
     target = _target(data)
     checked = _checked(data)
     effects = _fixed("影響", data.get("effects"))
@@ -329,14 +331,7 @@ def request_card(key: int, data: object) -> RequestCard:
     if not complete:
         top.append(UNREADABLE_NOTE)
     approve = "approve" in choices and complete and data.get("kind") != "news_source_add"
-    body = "\n".join([*top, *written.lines, *tail])
-    # 見出しが長い分で全文が入らないときは、短い見出しにする
-    for shorter in headings[1:]:
-        if len(body) <= render.BODY_CHARS:
-            break
-        candidate = "\n".join([shorter, *top[1:], *written.lines, *tail])
-        if len(candidate) <= render.BODY_CHARS:
-            body = candidate
+    body = _with_fitting_heading(headings, [*top[1:], *written.lines, *tail])
     if len(body) > render.BODY_CHARS:
         approve = False
         fixed = [*top, LONG_NOTE, *tail, _CONTINUED]
@@ -351,12 +346,22 @@ def request_card(key: int, data: object) -> RequestCard:
     return RequestCard(body, approve, "reject" in choices)
 
 
-def _settings_card(data: dict, head: list[str], choices: list) -> RequestCard:
+def _with_fitting_heading(headings: list[str], rest: list[str]) -> str:
+    """見出しと本文を組む。長い見出しの分で全文が入らないときは、入る短い見出しにする。
+    どれでも入らなければ通常の見出しのまま返し、削るのは呼び出し側が決める。"""
+    for heading in headings:
+        body = "\n".join([heading, *rest])
+        if len(body) <= render.BODY_CHARS:
+            return body
+    return "\n".join([headings[0], *rest])
+
+
+def _settings_card(data: dict, headings: list[str], head: list[str], choices: list) -> RequestCard:
     """差分の値と影響はここに出し切れないので、承認のボタンは出さない。"""
     expires = render._moment(data.get("expires_at"), zone_of(data))
     tail = [f"期限: {expires}" if expires is not None else "期限: 不明"]
     top = [*head, *_target(data).lines, SETTINGS_NOTE]
-    body = "\n".join([*top, *_written(data).lines, *tail])
+    body = _with_fitting_heading(headings, [*top[1:], *_written(data).lines, *tail])
     if len(body) > render.BODY_CHARS:
         body = "\n".join([*top, _CONTINUED, *tail])[:render.BODY_CHARS]
     return RequestCard(body, False, "reject" in choices)

@@ -678,7 +678,13 @@ def test_the_length_is_counted_after_escaping(monkeypatch):
     assert text.count("\\") >= 3
     monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", len(text))
     assert render(dto_of("unprofitable_in_sample", _fat)) == text
+    # 本文を削る前に、見出しから名前を落とす
+    short = "\n".join([full[0], full[1].replace(" cand -", ""), *full[2:]])
     monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", len(text) - 1)
+    assert render(dto_of("unprofitable_in_sample", _fat)) == short
+    monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", len(short))
+    assert render(dto_of("unprofitable_in_sample", _fat)) == short
+    monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", len(short) - 1)
     assert render(dto_of("unprofitable_in_sample", _fat)) == "\n".join(no_handoff)
 
 
@@ -724,6 +730,47 @@ def test_a_body_that_still_does_not_fit_falls_back_to_the_heading_and_the_omissi
     data = dto_of("unprofitable_in_sample", _fat)
     text = render(data)
     assert text == f"[改善]\n#{data['id']} cand - 床未達で見送り (unprofitable)\n(本文を省略)"
+
+
+def _old_and_body(text: str, key: int) -> tuple[str, list[str]]:
+    """変える前の形 (1 行の見出し + 同じ本文) と、その本文の行。"""
+    body = text.split("\n")[2:]
+    return "\n".join([f"[改善] 床未達で見送り #{key} (unprofitable)", *body]), body
+
+
+def test_every_level_keeps_the_lines_that_fit_in_the_old_form(monkeypatch):
+    key = DTOS["unprofitable_in_sample"]["id"]
+    for level in _levels("unprofitable_in_sample", _fat):
+        old, body = _old_and_body("\n".join(level), key)
+        for spare in range(11):
+            monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", len(old) + spare)
+            lines = render(dto_of("unprofitable_in_sample", _fat)).split("\n")
+            assert lines[0] == "[改善]" and lines[2:] == body, (len(old), spare)
+
+
+def _handoff_of(digits: int):
+    """申し送りの行の長さを、件数の桁で 1 字ずつ変えられる要約。"""
+    def mutate(data):
+        _fat(data)
+        items_of(data)["handoff"]["outcomes"] = {"pending": 10 ** digits}
+    return mutate
+
+
+def test_an_old_body_of_1990_to_2000_characters_keeps_every_line_under_the_real_limit(
+        monkeypatch):
+    key = DTOS["unprofitable_in_sample"]["id"]
+    limit = improve_render.IMPROVE_BODY_LIMIT
+    seen = set()
+    for digits in range(1, 700):
+        monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", 10**6)
+        old, body = _old_and_body(render(dto_of("unprofitable_in_sample", _handoff_of(digits))), key)
+        monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", limit)
+        if not 1990 <= len(old) <= 2000:
+            continue
+        seen.add(len(old))
+        text = render(dto_of("unprofitable_in_sample", _handoff_of(digits)))
+        assert len(text) <= 2000 and text.split("\n")[2:] == body, len(old)
+    assert seen == set(range(1990, 2001))
 
 
 def test_the_default_limit_is_two_thousand_and_every_rendering_respects_it():

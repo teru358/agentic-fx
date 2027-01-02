@@ -928,6 +928,9 @@ _REQUEST_EVENT_ENDINGS = {
     "unknown": "結果が不明です",
 }
 _UNKNOWN_RESULT_DETAIL = "対象の今の状態を確かめてください。"
+# 終われば全部済んでいる種類。ほかは反映待ちや保護の未確認を残して終わることがある
+REQUEST_COMPLETE_KINDS = frozenset({"strategy_stop", "news_source_set", "news_source_add"})
+_PARTIAL_DETAIL = "反映まで済んだかは、依頼のカードか確認画面で確かめてください。"
 
 
 def _request_event(payload: dict[str, object]) -> _Notice:
@@ -935,9 +938,13 @@ def _request_event(payload: dict[str, object]) -> _Notice:
     ending = _REQUEST_EVENT_ENDINGS.get(state)
     if ending is None:
         return _generic_event(payload)
+    kind = _event_value(payload.get("kind"))
+    detail = _UNKNOWN_RESULT_DETAIL if state == "unknown" else ""
+    if state == "done" and kind not in REQUEST_COMPLETE_KINDS:
+        ending = "変更しました" if kind in REQUEST_KIND_WORDS else "処理が終わりました"
+        detail = _PARTIAL_DETAIL
     return _Notice("依頼", ending, number=f"#r{int(payload['ref'].split(':', 1)[1])}",
-                   target=REQUEST_KIND_WORDS.get(_event_value(payload.get("kind")), ""),
-                   detail=_UNKNOWN_RESULT_DETAIL if state == "unknown" else "")
+                   target=REQUEST_KIND_WORDS.get(kind, ""), detail=detail)
 
 
 def _news_source_event(payload: dict[str, object]) -> _Notice:
@@ -1107,19 +1114,31 @@ IMPROVE_HEADINGS = {
     ("gate_failed", "not_improved"): "配備中の版を上回らず見送り",
     ("gate_failed", "same_name_contract_changed"): "見送り (同名更新の条件変更)",
     ("gate_failed", "history_not_ready"): "履歴条件のため提出を保留",
-    ("report", None): "レポートを公開",
-    ("report", "duplicate_skipped"): "レポートを公開 (duplicate_skipped)",
+    ("report", None): "レポートを作成 (公開は未確認)",
+    ("report", "duplicate_skipped"): "レポートを作成 (公開は未確認) (duplicate_skipped)",
 }
 IMPROVE_BASE_WORDS = {
     "submitted": "候補を提出しました",
     "observation": "提出なし",
     "gate_failed": "見送り",
     "failed": "失敗",
-    "report": "レポートを公開",
+    "report": "レポートを作成 (公開は未確認)",
 }
-IMPROVE_REPORT_FAILED_HEADING = "レポートの公開に失敗"
+# report の公開の状態ごとの語。ここに無い状態は、公開を確かめられていないので上の語のまま
+IMPROVE_REPORT_STATE_WORDS = {"published": "レポートを公開しました",
+                              "prepared": "レポートの公開を準備中"}
+IMPROVE_REPORT_FAILED_HEADING = "レポートの公開に失敗しました"
 IMPROVE_UNKNOWN_HEADING = "終了"
 IMPROVE_START_HEADING = "開始しました ({trigger})"
+# 本文が入りきらないときの見出しの語。1 行の見出し (`[改善] 実施内容 #番号`) より長くしない
+IMPROVE_SHORT_WORDS = {
+    "候補を提出しました": "候補を提出",
+    "レポートを公開しました": "レポートを公開",
+    "レポートの公開に失敗しました": "レポートの公開に失敗",
+    "レポートの公開を準備中": "公開準備中",
+    "レポートを作成 (公開は未確認)": "公開は未確認",
+    "開始しました": "開始",
+}
 IMPROVE_OBSERVATION_CHARS = 300
 
 
