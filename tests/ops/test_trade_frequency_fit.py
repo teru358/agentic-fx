@@ -295,3 +295,21 @@ def test_the_warning_room_is_the_same_as_without_the_additions(reevaluation, lim
                 "eval_bars": 6257, "spread_fallback_bars": 5234}
     assert render.approval_blocks(7, _plain(detail))[0] is False
     assert render.approval_blocks(7, detail)[0] is False
+
+
+def test_additions_never_cut_more_of_a_reevaluation_row():
+    """比較の 1 行の字数の上限の端。頻度を足して行の後ろが切れるなら、頻度を付けない。"""
+    for size in range(0, 420, 5):
+        detail = _card_detail(reevaluation=True)
+        for row in detail["reevaluation"]["rows"]:
+            row["pair"] = "P" * size
+        base_body, body = _assert_card_keeps(detail)
+        assert _card_lines(body) == _card_lines(base_body), size
+
+
+@pytest.mark.parametrize("worse", [{"incomplete": True}, {"overlaps": 0}, {"kept": (False,)},
+                                   {"cut_rows": ("切れた行…",)}])
+def test_the_card_rejects_a_form_that_loses_something(worse):
+    base = render._Card("", False, (True,), 1, ())
+    assert render._keeps(base, base)
+    assert not render._keeps(base._replace(**worse), base)
