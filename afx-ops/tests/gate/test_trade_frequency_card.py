@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from afx_ops import reevaluation_text
-from afx_ops.gate.render import approval_blocks, escape_discord, render_approval
+from afx_ops.gate.render import (BODY_CHARS, PARAM_ROWS, PERFORMANCE_ROWS, approval_blocks,
+                                 escape_discord, render_approval)
 from afx_ops.web.render import _performance_section
 from tests.gate.test_render_reconcile import _change, _record
 
@@ -36,15 +37,20 @@ def test_the_card_shows_the_heading_once_and_the_items_per_pair():
 
 
 def test_the_crowded_card_keeps_every_item_and_the_approve_button():
-    """2 銘柄に spread の内訳・10 件の設定の差・警告・長い申告を重ねる。"""
-    items = [{"key": f"params.value_{n}", "old": "14", "new": "10"} for n in range(6)]
+    """成績の行と設定の差を上限の件数まで並べ、spread の内訳・警告・長い申告を重ねる。"""
+    rows = [_row(pair) for pair in ("USDJPY", "EURUSD", "GBPUSD", "AUDUSD")]
+    assert len(rows) == PERFORMANCE_ROWS
     detail = _detail(warnings=[{"code": "floor_failed", "text": "警告: " + "あ" * 150}])
-    detail["change"]["params"]["items"] = items
+    detail["change"]["performance"] = {"in_sample": rows, "holdout": rows}
+    detail["change"]["params"]["items"] = [
+        {"key": f"params.value_{n}", "old": "14", "new": "10"} for n in range(PARAM_ROWS)]
     detail["change"]["summary"] = "申告" * 500
     assert approval_blocks(7, detail) == (False, False)
     body = render_approval(_record(), detail)
-    assert len(body) <= 2000
-    assert body.count(RATE) == 2 and body.count(BIAS) == 2 and "params.value\\_5" in body
+    assert len(body) <= BODY_CHARS
+    assert body.count(RATE) == len(rows) and body.count(BIAS) == len(rows)
+    assert all(escape_discord(item["key"]) in body
+               for item in detail["change"]["params"]["items"])
 
 
 def test_an_old_daemon_or_payload_is_silently_omitted():
@@ -85,6 +91,5 @@ def test_the_crowded_reevaluation_card_keeps_every_row_and_the_buttons():
     assert all(BIAS in text and f"{RATE} (足の数から概算)" in text for _, text in described.rows)
     assert approval_blocks(7, detail) == (False, False)
     body = render_approval(_record(), detail)
-    print(len(body), max(len(escape_discord(f"{label}: {text}")) for label, text in described.rows))
     assert f"前回 → 今回 ({HEAD}):" in body
     assert body.count(escape_discord(RATE)) == 8 and body.count(escape_discord(BIAS)) == 4
