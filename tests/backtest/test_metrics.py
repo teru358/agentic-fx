@@ -68,6 +68,9 @@ def test_zero_trades_returns_none_metrics_but_not_evaluable():
         "total_pnl": 0.0, "max_drawdown": 0.0, "evaluable": False,
         "fallback_spread_used": True, "dd_trips": 0, "replay_rules": 7,
         "eval_bars": 0,
+        # 最初の判断の時刻が無いので、期間と偏りは分からない
+        "eval_days": None, "month_blocks": None, "month_blocks_active": None,
+        "month_blocks_peak": None,
         "spread_fallback_bars": 0, "spread_configured_bars": 0, "spread_observed_bars": 0,
         "spread_fallback_runs": 0, "spread_fallback_first_at": None,
         "spread_fallback_last_at": None, "spread_configured_pips": None,

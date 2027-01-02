@@ -3,15 +3,16 @@
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
 未完了: 16 件。完了分は closed/。凍結: 44 件 (末尾)。
 
-## 実装中 (4)
+## 実装中 (5)
 
-### 機能 (3)
+### 機能 (4)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [harness-operations](open/harness-operations.md) | 高 | 2026-12-24 | ハーネスに運用の監理を代行させる (小さな MCP + 手順書) |
 | [market-map](open/market-map.md) | 中 | 2026-12-31 | 通貨の強弱と銘柄ごとの流れを 1 枚で見る |
 | [world-view-judgment](open/world-view-judgment.md) | 中 | 2027-01-01 | 定期の取引判断に、世界のお金の流れとニュースの影響を渡す |
+| [backtest-trade-frequency](open/backtest-trade-frequency.md) | 中 | 2027-01-02 | 成績に検証の時間足・取引の頻度・月ごとの偏りを出す |
 
 ### 保守 (1)
 
@@ -19,7 +20,7 @@
 |---|---|---|---|
 | [rd-b13-evidence-retention-backup](open/rd-b13-evidence-retention-backup.md) | 低 | 2026-12-05 | 証跡保持と backup |
 
-## 設計待ち (12)
+## 設計待ち (11)
 
 ### 不具合 (7)
 
@@ -33,12 +34,11 @@
 | [reference-late-bar-retry](open/reference-late-bar-retry.md) | 低 | 2026-12-30 | 監視だけの銘柄の足が遅れて届くと、戦略がその回の判断を見送る |
 | [news-stale-line-old-articles](open/news-stale-line-old-articles.md) | 低 | 2027-01-01 | 古い記事が何件も混ざる源で、更新停止の知らせが遅い |
 
-### 機能 (4)
+### 機能 (3)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
 | [improve-directive-constraints](open/improve-directive-constraints.md) | 中 | 2026-12-31 | 改善の指示の条件を、機械が確かめる設定として渡す |
-| [backtest-trade-frequency](open/backtest-trade-frequency.md) | 中 | 2027-01-02 | 成績に検証の時間足・取引の頻度・月ごとの偏りを出す |
 | [opencode-v2-under-isolation](open/opencode-v2-under-isolation.md) | 低 | 2026-12-27 | opencode 2.x を改善の隔離の下で動かす |
 | [resident-agent-supervision](open/resident-agent-supervision.md) | 低 | 2026-12-29 | 常駐 agent (Hermes Agent など) に監理を任せる部品 |
 

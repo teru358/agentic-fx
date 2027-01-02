@@ -13,6 +13,7 @@ fail closed 方針 (上書き節 A + fix round 1 F2): closed 行の
 from __future__ import annotations
 
 import math
+from datetime import datetime, timedelta
 from typing import Iterable, Mapping, NamedTuple
 
 from agentic_fx.backtest.runner import BacktestResult
@@ -57,12 +58,17 @@ SPREAD_COUNT_KEYS = frozenset({
 })
 SPREAD_TIME_KEYS = frozenset({"spread_fallback_first_at", "spread_fallback_last_at"})
 SPREAD_METRIC_KEYS = SPREAD_COUNT_KEYS | SPREAD_TIME_KEYS | {"spread_configured_pips"}
+# 評価した期間と取引の偏り。期間の長さが分かるので agent には出さない。
+FREQUENCY_METRIC_KEYS = ("eval_days", "month_blocks", "month_blocks_active",
+                         "month_blocks_peak")
+# 人の面へ渡すときに非負の整数だけを通す key (足の数は古い成績の期間の概算に使う)
+FREQUENCY_DISPLAY_KEYS = FREQUENCY_METRIC_KEYS + ("eval_bars",)
 # 保存し、人の画面・承認の材料に出す key。代用の時刻は保存だけに留める。
 METRIC_KEYS = frozenset({
     "trades", "pf", "win_rate", "avg_r", "max_drawdown", "total_pnl",
     "evaluable", "fallback_spread_used", "kill_switch_latches", "eval_bars",
     "dd_trips", "replay_rules", "spread_configured_pips",
-}) | SPREAD_COUNT_KEYS
+}) | SPREAD_COUNT_KEYS | frozenset(FREQUENCY_METRIC_KEYS)
 PUBLIC_METRIC_KEYS = METRIC_KEYS | SPREAD_TIME_KEYS
 # 改善と判断の agent に見せてよい key。代用の時刻・件数と足の本数は期間の端と
 # 長さが分かるので入れない。新しい key は、ここに足すまで agent には出ない。
@@ -179,6 +185,41 @@ def _closed_metrics(closed: list[dict], account_currency: str) -> tuple[float, f
     return total_pnl, gross_profit, gross_loss, wins, r_multiples
 
 
+def _fill_time(row: Mapping[str, object]) -> datetime | None:
+    value = row.get("filled_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.utcoffset() is not None else None
+
+
+def _frequency_metrics(result: BacktestResult, closed: list[dict]) -> dict:
+    """評価した期間 ``[first_decision_at, end)`` の日数と、期間を約 1 か月ずつに
+    等分した区切りごとの取引数。区切りに入れられない取引が 1 件でもあれば偏りは出さない。"""
+    first = result.first_decision_at
+    if first is None or result.end <= first:
+        return dict.fromkeys(FREQUENCY_METRIC_KEYS)
+    length = result.end - first
+    day = timedelta(days=1)
+    # 四捨五入を整数の計算で行う (1 か月 = 30.44 日)
+    month = timedelta(days=3044)
+    blocks = max(1, (length * 200 + month) // (month * 2))
+    counts = [0] * blocks
+    active = peak = None
+    for row in closed:
+        at = _fill_time(row)
+        if at is None or not first <= at < result.end:
+            break
+        counts[(at - first) * blocks // length] += 1
+    else:
+        active, peak = sum(1 for n in counts if n), max(counts)
+    return {"eval_days": max(1, (length + day / 2) // day), "month_blocks": blocks,
+            "month_blocks_active": active, "month_blocks_peak": peak}
+
+
 def compute_direction_metrics(result: BacktestResult) -> dict:
     """決済済みの取引を向きごとに集計する。"""
     output = {}
@@ -207,9 +248,11 @@ def compute_metrics(result: BacktestResult) -> dict:
         **{key: None for key in SPREAD_TIME_KEYS}, "spread_configured_pips": None,
         **result.spread_metrics,
     }
+    frequency = _frequency_metrics(result, closed)
     if trades == 0:
         return {
             **spread_metrics,
+            **frequency,
             "trades": 0,
             "pf": None,
             "win_rate": None,
@@ -232,6 +275,7 @@ def compute_metrics(result: BacktestResult) -> dict:
 
     return {
         **spread_metrics,
+        **frequency,
         "trades": trades,
         "pf": pf,
         "win_rate": win_rate,

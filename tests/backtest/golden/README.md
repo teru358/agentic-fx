@@ -103,6 +103,11 @@ v10 は保持する。注文に約定時の換算レート (`fill_quote_rate`) �
 この fixture は決済通貨と口座通貨が同じなので、値はすべて 1.0。
 `tests/backtest/test_golden_diff_v10_v11.py` が、足した行を除くと v10 と byte 一致することを検証する。
 
+## 成績の期間と偏りの key
+
+`compute_metrics` が `eval_days`・`month_blocks`・`month_blocks_active`・`month_blocks_peak` を返すようになった。
+再生の規則と結果は変わらないので版は上げず、v11・eurusd-v1・5m-v1 の `metrics` にこの 4 行を足した。
+
 ## golden-eurusd-v1
 
 円の口座で EURUSD を再生した基線。建玉の間と、指値の発注から約定までの間に USDJPY が動く。
