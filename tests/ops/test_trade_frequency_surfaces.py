@@ -115,7 +115,7 @@ def test_the_crowded_confirm_screen_shows_every_item_and_offers_approval(ops_env
 
 
 def test_the_crowded_reevaluation_screen_offers_approval(fx, ops_env):
-    """比較の行には頻度を足さない (画面の数の上限)。今回の頻度は成績の行で読める。"""
+    """比較の行まで頻度を足すと画面に入らないときは、成績の行だけに頻度を付ける。"""
     both = {"USDJPY": _result(), "EURUSD": _result()}
     old = {"trades": 36, "pf": 1.1, "avg_r": 0.01, "max_drawdown": 0.2, "eval_bars": 6257,
            "spread_fallback_bars": 5234}

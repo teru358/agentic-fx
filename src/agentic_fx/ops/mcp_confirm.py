@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import functools
 import io
 import logging
 import re
@@ -12,6 +13,7 @@ import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from agentic_fx.cli_surface import _display_width
 from agentic_fx.commands import Commands
@@ -20,6 +22,7 @@ from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.plugin import base_identity, history_reasons, loader
 
 from agentic_fx import metric_words, overlap_view
+from agentic_fx.backtest.metrics import FREQUENCY_DISPLAY_KEYS
 from . import (approval_warnings, base_view, change_limits, client, excess_view, past_verdict_view,
                redactor, reevaluation_view)
 
@@ -65,6 +68,7 @@ BAD_EXCESS = "上乗せを読めません"
 BAD_REEVALUATION = "再評価の比較を読めません"
 SHORTENED = "表示で縮めた項目があります"
 _REEVALUATION_HEAD = "再評価の依頼です。"
+FREQUENCY_OMITTED = "取引の頻度は画面の上限のため省略"
 TOO_LONG = f"材料が {MAX_MATERIAL_SCREENS} 画面を超えます"
 # 中身は全部見えていて、配備できないだけの理由。ほかの理由は、読めないか省いたもの
 _NOT_DEPLOYABLE = frozenset({STALE_BASE, STALE_EVIDENCE})
@@ -386,9 +390,7 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
                 and _covers_every_row(rows, (value, holdout))):
             material.block(BAD_REEVALUATION)
         warned = {text.removeprefix(_REEVALUATION_HEAD) for text, _ in material.items}
-        # 比較の行に頻度を足すと画面の数の上限を超える。今回の頻度は上の成績の行で出す
-        for line in reevaluation_view.lines(view, lambda v: client._when(v, tz),
-                                            frequency=False):
+        for line in reevaluation_view.lines(view, lambda v: client._when(v, tz)):
             # 警告と冒頭で出した文は繰り返さない (画面が増えるほど選ぶ回数が増える)
             if warned.isdisjoint((_safe(line, redactor.redact_identifier),
                                   _safe("警告: " + line, redactor.redact_identifier))):
@@ -436,7 +438,16 @@ def _claims(detail: dict) -> list[str]:
             ] if isinstance(lines, list) else []
 
 
-def _materials(approval_id: int, detail: dict) -> tuple[_Material, str, str]:
+def _without_frequency(value: object) -> object:
+    """取引の頻度と時間足の材料を除いた写し。"""
+    if isinstance(value, dict):
+        return {key: _without_frequency(item) for key, item in value.items()
+                if key not in (*FREQUENCY_DISPLAY_KEYS, "eval_timeframe")}
+    return [_without_frequency(item) for item in value] if isinstance(value, list) else value
+
+
+def _materials(approval_id: int, detail: dict, *,
+               omitted: bool = False) -> tuple[_Material, str, str]:
     material = _Material()
     tz = client._tz_of(detail)
     change = detail.get("change")
@@ -460,6 +471,8 @@ def _materials(approval_id: int, detail: dict) -> tuple[_Material, str, str]:
     _warnings(material, detail)
     _change(material, detail.get("change"), tz)
     _results(material, detail, kind, tz)
+    if omitted:
+        material.add(FREQUENCY_OMITTED)
     expires = detail.get("expires_at")
     material.add("期限: " + (client._when(expires, tz) if isinstance(expires, str) else "なし"))
     return material, name, tz
@@ -516,9 +529,36 @@ class Question:
     empty_material: bool = False
 
 
+class _Built(NamedTuple):
+    question: Question
+    blockers: tuple[str, ...]
+    claim_cap: int | None   # agent の申告を縮めた長さ。None は全文
+    optional_shown: int     # 参考の行を出せた数
+
+
 def build_question(approval_id: int, detail: dict, *, wide: bool,
                    one_step: bool = False) -> Question:
-    material, name, _tz = _materials(approval_id, detail)
+    """取引の頻度と時間足は補助の表示。そのせいで承認・却下を選べなくなったり、ほかの材料が
+    減ったりするときは、多く出す形から順に試して、追加分を先に落とす。"""
+    build = functools.partial(_build, approval_id, wide=wide, one_step=one_step)
+    plain = {key: _without_frequency(value) for key, value in detail.items()
+             if key not in ("eval_timeframe", "base_interval")}
+    base = build(plain)
+    if plain == detail or TOO_LONG in base.blockers:
+        return base.question
+    # 全部 → 比較の行の頻度を外す → 全部外して省略の 1 行。どれも駄目なら追加なし
+    rows_plain = {**detail, "reevaluation": plain.get("reevaluation")}
+    for candidate, omitted in ((detail, False), (rows_plain, False), (plain, True)):
+        built = build(candidate, omitted=omitted)
+        if (built.blockers == base.blockers and built.claim_cap == base.claim_cap
+                and built.optional_shown >= base.optional_shown):
+            return built.question
+    return base.question
+
+
+def _build(approval_id: int, detail: dict, *, wide: bool, one_step: bool,
+           omitted: bool = False) -> _Built:
+    material, name, _tz = _materials(approval_id, detail, omitted=omitted)
     limit, measure = (WIDE_CHARS, len) if wide else (NARROW_COLUMNS, _display_width)
     claims = _claims(detail)
     full = f"全文: afx ctl approval show {approval_id}"
@@ -564,8 +604,9 @@ def build_question(approval_id: int, detail: dict, *, wide: bool,
         choices = (HOLD, REJECT)
     else:
         choices = (HOLD, REJECT, APPROVE)
-    return Question(numbered(with_decision(screens, last, limit, measure)), choices, name,
-                    empty_material=one_step)
+    question = Question(numbered(with_decision(screens, last, limit, measure)), choices, name,
+                        empty_material=one_step)
+    return _Built(question, tuple(material.blockers), used, shown)
 
 
 def with_decision(screens: list[str], question: str, limit: int,

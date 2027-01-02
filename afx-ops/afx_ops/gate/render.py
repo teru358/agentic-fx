@@ -1,11 +1,14 @@
 """gate が外部へ出してよい固定文字列と View model。"""
 from __future__ import annotations
 
+import functools
 import math
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import NamedTuple
 
 from afx_ops import base_text, display_time, history_text, reevaluation_text
 from afx_ops.display_zone import zone_of
@@ -13,7 +16,8 @@ from afx_ops.notify.payload import encode_event
 from afx_ops import warning_text as warnings_text
 from afx_ops.warning_text import WARNINGS_UNREADABLE
 
-from afx_ops.metric_words import frequency_items, metric_items, timeframe_text
+from afx_ops.metric_words import (frequency_items, metric_items, timeframe_text,
+                                  without_frequency)
 
 from .state import ApprovalRecord
 from .types import ViewComponent, ViewModel, encode_custom_id, is_request
@@ -233,7 +237,7 @@ def _second_time(value: str, tz: str) -> str:
                                        raw=value, utc_fallback=True)
 
 
-def _reevaluation_parts(data: dict, tz: str) -> list[tuple[str, int]]:
+def _reevaluation_parts(data: dict, tz: str, note: str = "") -> list[tuple[str, int]]:
     """再評価の依頼の段落 (前回 → 今回)。再評価でなければ空。"""
     described = reevaluation_text.describe(data, lambda value: _second_time(value, tz))
     if described is None:
@@ -245,7 +249,7 @@ def _reevaluation_parts(data: dict, tz: str) -> list[tuple[str, int]]:
         head = "前回 → 今回" + (f" ({timeframe})" if timeframe else "")
         parts.append((head + ":\n" + "\n".join(
             cut_escaped(f"{label}: {text}", _REEVALUATION_ROW_CHARS)
-            for label, text in described.rows[:12]), 3))
+            for label, text in described.rows[:12]) + note, 3))
     return parts
 
 
@@ -493,6 +497,38 @@ def render_approval(record: ApprovalRecord, detail: object | None = None) -> str
     return _approval_card(record.approval_id, detail)[0]
 
 
+FREQUENCY_OMITTED = "取引の頻度は字数の上限のため省略"
+
+
+class _Card(NamedTuple):
+    body: str
+    incomplete: bool
+    kept: tuple[bool, ...]  # 段落ごとに、本文に残ったか
+    overlaps: int           # 本文に出た戦略の重なりの行数
+    cut_rows: tuple[str, ...]  # 字数で切れた再評価の行 (切ったあとの文)
+
+
+def _keeps(card: _Card, base: _Card) -> bool:
+    """`base` で読める材料と選べる操作が、`card` でも残るか。"""
+    return (card.incomplete == base.incomplete and card.overlaps >= base.overlaps
+            and card.cut_rows in ((), base.cut_rows)
+            and all(now or not before for now, before in zip(card.kept, base.kept)))
+
+
+def _fit_frequency(data: dict, build: Callable[[dict, str], _Card]) -> _Card:
+    """取引の頻度と時間足は、ほかの材料を減らさずに入るときだけ出す。
+    付ける → 省略の 1 行 → 無し の順に試す。"""
+    plain = without_frequency(data)
+    base = build(plain, "")
+    if plain == data:
+        return base
+    for candidate, note in ((data, ""), (plain, "\n" + FREQUENCY_OMITTED)):
+        card = build(candidate, note)
+        if _keeps(card, base):
+            return card
+    return base
+
+
 def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     """本文と、読めない・省いた項目があるか。"""
     data, code = _detail_parts(detail)
@@ -505,6 +541,13 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     if any(type(change.get(key)) is not str for key in ("kind", "classification")
            if change.get(key) is not None):
         return _fallback(approval_id, "legacy_payload", data), True
+    card = _fit_frequency(data, functools.partial(_compose_card, approval_id))
+    return card.body, card.incomplete
+
+
+def _compose_card(approval_id: int, data: dict, note: str) -> _Card:
+    change = data["change"]
+    reason = change.get("reason")
     expires = _moment(data.get("expires_at"), zone_of(data))
     reeval = reevaluation_text.is_reevaluation(data)
     parts = [(_heading(approval_id, change, reeval), 0)]
@@ -532,8 +575,8 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     held = history_text.text_for(data.get("reason"))
     if held is not None:
         parts.append((escape_discord(held), 1))
-    parts += _reevaluation_parts(data, zone_of(data))
-    parts += _summary_parts(change, data, performance=not reeval)
+    parts += _reevaluation_parts(data, zone_of(data), note)
+    parts += _summary_parts(change, data, performance=not reeval, note=note)
     parts.append((f"期限: {expires}" if expires is not None else "期限: なし", 1))
     parts.append((_guide(approval_id), 0))
     # rank 4 は agent の申告。申告だけが落ちるのは省いた項目に数えない。ほかの段落は、組み上げた
@@ -542,10 +585,22 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     incomplete = (_incomplete(data, change)
                   or any(text not in body for text, rank in parts if rank < 4))
     if incomplete or (reeval and findings_hidden(data)):
-        note = MATERIALS_HIDDEN_REEVALUATION_NOTE if reeval else MATERIALS_HIDDEN_NOTE
-        parts.insert(1, (note.format(id=approval_id), 0))
+        hidden = MATERIALS_HIDDEN_REEVALUATION_NOTE if reeval else MATERIALS_HIDDEN_NOTE
+        parts.insert(1, (hidden.format(id=approval_id), 0))
         overlap_at += 1
-    return _with_overlap(parts, overlap_at, data), incomplete
+    body = _with_overlap(parts, overlap_at, data)
+    return _card_of(body, incomplete, parts, data)
+
+
+def _card_of(body: str, incomplete: bool, parts: list[tuple[str, int]], data: dict) -> _Card:
+    overlaps = sum(cut_escaped(line, OVERLAP_CHARS) in body
+                   for line in warnings_text.overlap_lines(data))
+    described = reevaluation_text.describe(data, lambda value: value)
+    cut_rows = () if described is None else tuple(
+        cut_escaped(f"{label}: {text}", _REEVALUATION_ROW_CHARS)
+        for label, text in described.rows[:12]
+        if _too_long(f"{label}: {text}", _REEVALUATION_ROW_CHARS))
+    return _Card(body, incomplete, tuple(text in body for text, _ in parts), overlaps, cut_rows)
 
 
 def _with_overlap(parts: list[tuple[str, int]], at: int, data: dict) -> str:
@@ -583,13 +638,13 @@ def _with_overlap(parts: list[tuple[str, int]], at: int, data: dict) -> str:
     return body
 
 
-def _summary_parts(change: dict, data: dict, *,
-                   performance: bool = True) -> list[tuple[str, int]]:
+def _summary_parts(change: dict, data: dict, *, performance: bool = True,
+                   note: str = "") -> list[tuple[str, int]]:
     """変更・成績・申告の段落 (残す優先度は 変更 > 成績 > 申告)。`performance` を偽にすると
     成績の段落を出さない (再評価は前回 → 今回の比較が成績を兼ねる)。"""
     parts: list[tuple[str, int]] = []
     for paragraph, rank in ((_params_paragraph(change), 2),
-                            (_performance_paragraph(change, data) if performance else None, 3),
+                            (_performance_paragraph(change, data) + note if performance else None, 3),
                             (_claim_paragraph(change), 4)):
         if paragraph is not None:
             parts.append((paragraph, rank))
@@ -626,9 +681,15 @@ def render_terminal(record: ApprovalRecord, detail: object | None) -> str | None
     status_line = f"状態: {label}" + (f" ({decided})" if decided is not None else "")
     if code is not None:
         return f"承認 #{record.approval_id}\n\n{status_line}\n\n{REASON_TEXT[code]}"
+    return _fit_frequency(
+        data, functools.partial(_compose_terminal, record.approval_id, state, status_line)).body
+
+
+def _compose_terminal(approval_id: int, state: str, status_line: str, data: dict,
+                      note: str) -> _Card:
     change = data["change"]
     reeval = reevaluation_text.is_reevaluation(data)
-    parts = [(_heading(record.approval_id, change, reeval), 0), (status_line, 0)]
+    parts = [(_heading(approval_id, change, reeval), 0), (status_line, 0)]
     outcome = _reevaluation_outcome(data) if reeval else None
     if outcome is not None:
         parts.append((outcome, 0))
@@ -637,10 +698,10 @@ def render_terminal(record: ApprovalRecord, detail: object | None) -> str | None
     held = history_text.text_for(data.get("reason"))
     if state == "invalidated" and held is not None:
         parts.append((escape_discord(held), 0))
-    parts += _reevaluation_parts(data, zone_of(data))
-    parts += _summary_parts(change, data, performance=not reeval)
-    parts.append((_guide(record.approval_id), 0))
-    return _assemble(parts)
+    parts += _reevaluation_parts(data, zone_of(data), note)
+    parts += _summary_parts(change, data, performance=not reeval, note=note)
+    parts.append((_guide(approval_id), 0))
+    return _card_of(_assemble(parts), False, parts, data)
 
 
 def primary_view(record: ApprovalRecord) -> ViewModel:

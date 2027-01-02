@@ -113,3 +113,27 @@ def frequency_items(metrics: object, eval_timeframe: object = None) -> list[str]
             and _count(peak) and peak <= trades):
         items.append(f"取引のあった月 {active}/{blocks}・最多の月 {peak} 回")
     return items
+
+
+# 取引の頻度と時間足は補助の表示。上限のある面では、入りきらないときに先に落とす
+FREQUENCY_KEYS = ("eval_days", "month_blocks", "month_blocks_active", "month_blocks_peak",
+                  "eval_bars", "eval_timeframe")
+
+
+def _without_keys(value: object) -> object:
+    if isinstance(value, dict):
+        return {key: _without_keys(item) for key, item in value.items()
+                if key not in FREQUENCY_KEYS}
+    return [_without_keys(item) for item in value] if isinstance(value, list) else value
+
+
+def without_frequency(data: dict) -> dict:
+    """承認の詳細から、取引の頻度と時間足の材料を除いた写し。"""
+    plain = {key: value for key, value in data.items()
+             if key not in ("eval_timeframe", "base_interval")}
+    change = plain.get("change")
+    if isinstance(change, dict) and "performance" in change:
+        plain["change"] = {**change, "performance": _without_keys(change["performance"])}
+    if "reevaluation" in plain:
+        plain["reevaluation"] = _without_keys(plain["reevaluation"])
+    return plain

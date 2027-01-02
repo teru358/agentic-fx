@@ -207,8 +207,7 @@ def _rounded(value: object) -> str | None:
     return None
 
 
-def _cells(metrics: dict | None, eval_timeframe: object = None, *,
-           frequency: bool = True) -> str:
+def _cells(metrics: dict | None, eval_timeframe: object = None) -> str:
     if metrics is None:
         return "不明"
     cells = [f"{key}={approval_facts.num_text(_rounded(metrics.get(key)))}"
@@ -216,12 +215,11 @@ def _cells(metrics: dict | None, eval_timeframe: object = None, *,
     coverage = metric_words.spread_short(metrics)
     if coverage is not None:
         cells.append(coverage)
-    if frequency:
-        cells += metric_words.frequency_items(metrics, eval_timeframe)
+    cells += metric_words.frequency_items(metrics, eval_timeframe)
     return " ".join(cells)
 
 
-def row_text(row: dict, eval_timeframe: object = None, *, frequency: bool = True) -> str:
+def row_text(row: dict, eval_timeframe: object = None) -> str:
     before = row.get("previous") if isinstance(row.get("previous"), dict) else {}
     metrics = before.get("metrics") if isinstance(before.get("metrics"), dict) else None
     if metrics is None:
@@ -230,18 +228,16 @@ def row_text(row: dict, eval_timeframe: object = None, *, frequency: bool = True
         origin = (f"run #{before['run_id']}"
                   if before.get("source") == "run" and type(before.get("run_id")) is int
                   else _SOURCE_TEXT.get(before.get("source"), "不明"))
-        before_text = f"{_cells(metrics, eval_timeframe, frequency=frequency)} ({origin})"
+        before_text = f"{_cells(metrics, eval_timeframe)} ({origin})"
     current = row.get("current")
-    now = (_cells(current, eval_timeframe, frequency=frequency)
-           if isinstance(current, dict) else "-")
+    now = _cells(current, eval_timeframe) if isinstance(current, dict) else "-"
     return (f"{approval_facts.display_text(row.get('pair'))} "
             f"{approval_facts.display_text(row.get('scope'))}: "
             f"前回 {before_text} → 今回 {now}")
 
 
-def lines(view: object, when: Callable[[str], str], *, frequency: bool = True) -> list[str]:
-    """承認の詳細に足す行。`when` は ISO の時刻を利用者 tz の表記にする。
-    `frequency` を偽にすると、比較の行から取引の頻度と偏りを外す (画面の数に上限がある面)。"""
+def lines(view: object, when: Callable[[str], str]) -> list[str]:
+    """承認の詳細に足す行。`when` は ISO の時刻を利用者 tz の表記にする。"""
     if not isinstance(view, dict):
         return []
     previous_id = view.get("reevaluates_approval_id")
@@ -259,5 +255,5 @@ def lines(view: object, when: Callable[[str], str], *, frequency: bool = True) -
         out.append(RULES_NOTE)
     for row in view.get("rows") or []:
         if isinstance(row, dict):
-            out.append(row_text(row, view.get("eval_timeframe"), frequency=frequency))
+            out.append(row_text(row, view.get("eval_timeframe")))
     return out

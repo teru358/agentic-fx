@@ -11,7 +11,8 @@ from afx_ops import (base_text, display_time, evaluated_until_text, guidance_tex
 from afx_ops.display_zone import zone_of
 from afx_ops import warning_text as warnings_text
 from afx_ops.warning_text import WARNINGS_UNREADABLE
-from afx_ops.metric_words import frequency_items, metric_items, timeframe_text
+from afx_ops.metric_words import (frequency_items, metric_items, timeframe_text,
+                                  without_frequency)
 from afx_ops.web import marks
 from afx_ops.web import tabs as tab_table
 from afx_ops.web.routes import ROUTE_TABLE, resolve_route
@@ -845,6 +846,14 @@ def _approval_at(data: Mapping[str, object], approval_id: int | None) -> str:
     return f"/approvals/{number}" if type(number) is int and number >= 1 else "/approvals"
 
 
+FREQUENCY_OMITTED = "取引の頻度は画面の上限のため省略"
+
+
+def _keeps_page(page: ApprovalPage, base: ApprovalPage) -> bool:
+    return (page.shrunk == base.shrunk and page.omitted_tabs <= base.omitted_tabs
+            and len(page.extras) >= len(base.extras) and (base.clipped or not page.clipped))
+
+
 def render_approval_view(data: Mapping[str, object], change_data: Mapping[str, object] | None = None,
                          tab: str = "overview", approval_id: int | None = None) -> ApprovalView:
     """承認 #N の 1 タブ。``change_data`` は daemon の変更内容 endpoint の応答 (取れなければ None)。
@@ -855,14 +864,27 @@ def render_approval_view(data: Mapping[str, object], change_data: Mapping[str, o
     if type(change_data) is dict and type(change_data.get("change")) is dict:
         change = change_data["change"]
     at = _approval_at(data, approval_id)
-    tagged = _tagged_extras(data)
-    if change is None:
-        virtual = _unchanged_virtual(data, REASON_TEXT["unavailable"], tagged, at)
-    elif not _change_is_well_formed(change):
-        virtual = _unchanged_virtual(data, INVALID_CHANGE_TEXT, tagged, at)
-    else:
-        virtual = compose_approval_page(data, change, change_data if type(change_data) is dict else None,
-                                        extra_sections=tagged, approval_id=approval_id)
+    change_data = change_data if type(change_data) is dict else None
+
+    def page_for(data: Mapping[str, object], change: Mapping[str, object] | None,
+                 note: str = "") -> ApprovalPage:
+        tagged = _tagged_extras(data)
+        if change is None:
+            return _unchanged_virtual(data, REASON_TEXT["unavailable"], tagged, at)
+        if not _change_is_well_formed(change):
+            return _unchanged_virtual(data, INVALID_CHANGE_TEXT, tagged, at)
+        return compose_approval_page(data, change, change_data, extra_sections=tagged,
+                                     approval_id=approval_id, note=note)
+
+    # 取引の頻度と時間足は補助の表示。ほかの節が減らないときだけ出す (付ける → 省略の 1 行 → 無し)
+    with_change = {**data, "change": change}
+    plain = without_frequency(with_change)
+    virtual = page_for(data, change)
+    if plain != with_change:
+        base = page_for(plain, plain["change"])
+        if not _keeps_page(virtual, base):
+            omitted = page_for(plain, plain["change"], FREQUENCY_OMITTED)
+            virtual = omitted if _keeps_page(omitted, base) else base
     return virtual.view(data, tab, at)
 
 
@@ -1297,7 +1319,7 @@ class ApprovalPage:
     """
 
     __slots__ = ("sections", "extras", "omitted_tabs", "total_bytes", "diff_bytes", "other_bytes",
-                 "plans", "params_total")
+                 "plans", "params_total", "shrunk")
 
     def __init__(self, sections: Mapping[str, str], extras: Sequence[tuple[str, str]],
                  omitted_tabs: frozenset[str], total_bytes: int, diff_bytes: int, other_bytes: int,
@@ -1310,6 +1332,7 @@ class ApprovalPage:
         self.other_bytes = other_bytes
         self.plans = plans
         self.params_total = params_total
+        self.shrunk: tuple = ()   # 上限に収めるために選んだ縮め方
 
     @property
     def clipped(self) -> bool:
@@ -1368,7 +1391,7 @@ def _unchanged_virtual(data: Mapping[str, object], message: str,
 def compose_approval_page(data: Mapping[str, object], change: Mapping[str, object],
                           change_data: Mapping[str, object] | None,
                           extra_sections: Sequence[tuple[str, str]] = (),
-                          approval_id: int | None = None) -> ApprovalPage:
+                          approval_id: int | None = None, note: str = "") -> ApprovalPage:
     """全タブの節を並べた仮想の 1 ページを組み、64 KiB 未満に収める。
     diff は 48 KiB 以下、それ以外 (帯を含む骨格を含む) は 15 KiB 以下。超えるときは params の差分 →
     申告 → 親の記録 の順で省略する。``extra_sections`` は (タブ, 節) で、配備中の版の比較・indicator gate
@@ -1389,10 +1412,14 @@ def compose_approval_page(data: Mapping[str, object], change: Mapping[str, objec
     skeleton = _approval_skeleton(tz, at)
     params_total = len(_params_rows(change)[0])
 
+    result_html = _performance_section(change, data)
+    if note:
+        result_html = result_html.replace("</section>", f"<p>{note}</p></section>")
+
     def build(show_params: int | None, claim_limit: int, parent: bool) -> dict[str, str]:
         params_html, _ = _params_section(change, show_params)
         return {"overview": _overview_section(data, change, parent, tz),
-                "result": _performance_section(change, data),
+                "result": result_html,
                 "change": params_html,
                 "claims": _claims_section(summary, rationale, claim_limit)}
 
@@ -1409,8 +1436,10 @@ def compose_approval_page(data: Mapping[str, object], change: Mapping[str, objec
             break
     fit = _fit_tagged_extras(fixed + sum(_bytes(section) for section in others.values()), extra_sections)
     others["change"] += diff_html if diff_body else ""
-    return _virtual_page(data, at, others, fit, diff_bytes=diff_bytes, plans=plans,
+    page = _virtual_page(data, at, others, fit, diff_bytes=diff_bytes, plans=plans,
                          params_total=params_total, tz=tz)
+    page.shrunk = (show, limit, parent)
+    return page
 
 
 def render_log(data: Mapping[str, object]) -> bytes:
