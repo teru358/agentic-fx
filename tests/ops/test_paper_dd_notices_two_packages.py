@@ -44,9 +44,11 @@ def test_both_packages_accept_the_events_and_render_the_fixed_sentences():
                           check=True, timeout=60)
     rendered = json.loads(done.stdout)
     assert rendered[0][1] == (
+        "[警告]\npaper の DD - 作動を記録しました (作動 #12)\n"
         "paper の DD 作動を記録しました (作動 #12)。記録のみで、取引は続けています。"
         "操作は不要です。live なら新規の約定を止めていた地点で、HWM を付け直しました。")
     assert "%" not in rendered[0][1]
     assert "口座記録の故障 (DD 記録を含む)" in rendered[1][1]
     assert "口座記録の故障 (DD 記録を含む)" in rendered[2][1]
-    assert rendered[1][1] != rendered[2][1]
+    assert rendered[1][1].startswith("[警告]\n口座記録 - 故障を検出しました\n")
+    assert rendered[2][1].startswith("[回復]\n口座記録 - 回復しました\n")

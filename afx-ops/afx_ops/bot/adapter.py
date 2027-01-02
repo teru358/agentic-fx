@@ -41,6 +41,7 @@ from afx_ops.gate.reconcile import MessageMetadata
 from afx_ops.api_client import ApiError
 from afx_ops.gate.improve_render import mission_id_of, validate_improve_run
 from afx_ops.gate.render import footer as gate_footer
+from afx_ops.gate.render import notice_heading
 from afx_ops.gate.render import (FINDINGS_HIDDEN_NOTE, MATERIALS_HIDDEN_NOTE,
                                  MATERIALS_HIDDEN_REEVALUATION_NOTE, findings_hidden,
                                  footer_identity, plugin_name_or_none, primary_view,
@@ -439,7 +440,7 @@ class BotAdapter:
         if committed is None:
             # footer の世代と record の意図が食い違った: この投稿は採用せず、View を外した表示にする
             await self._edit(message_id, cleanup=True, deadline=self._response_deadline,
-                             content=gate_reconcile.NO_LONGER_ACTIVE, view=None)
+                             content=gate_reconcile.no_longer_active(record.approval_id), view=None)
             return False
         if committed.message_id != current.message_id:
             self._unregister(current.message_id)
@@ -880,7 +881,8 @@ class BotAdapter:
             failures += 1
             if record.state in _TERMINAL and failures >= EDIT_RETRY_LIMIT and read_failed:
                 # 正本を読めないままでも View は外す: 固定文の edit を成功するまで改めて試す
-                self._terminal_text[record.approval_id] = gate_reconcile.NO_LONGER_ACTIVE
+                self._terminal_text[record.approval_id] = (
+                    gate_reconcile.no_longer_active(record.approval_id))
                 self._edit_retry[record.approval_id] = (target, 0, 0.0)
                 await self._update_display_locked(record)
                 return
@@ -946,9 +948,9 @@ class BotAdapter:
                         if is_request(record.approval_id) else render_terminal(record, data))
             except Exception:  # noqa: BLE001 — 文面を作れなくても View は外す
                 text = None
-            text = text or gate_reconcile.NO_LONGER_ACTIVE
+            text = text or gate_reconcile.no_longer_active(record.approval_id)
         elif status == 404:
-            text = gate_reconcile.NO_LONGER_ACTIVE
+            text = gate_reconcile.no_longer_active(record.approval_id)
         else:
             return None
         self._terminal_text[record.approval_id] = text
@@ -1095,7 +1097,8 @@ class BotAdapter:
         代替文も拒否されたら恒久。event の本文・例外文は含めない。
         """
         try:
-            await self._channel.send(f"この通知は表示できませんでした (event {event_id})",
+            await self._channel.send(notice_heading("運用", f"表示できませんでした (event {event_id})",
+                                                    target="この通知"),
                                      allowed_mentions=discord.AllowedMentions.none())
         except REST_ERRORS as exc:
             if is_message_local_rejection(exc) or classify(exc) == PERMANENT:

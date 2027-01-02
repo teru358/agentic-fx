@@ -149,17 +149,44 @@ def _hashable_str(value: object) -> bool:
     return type(value) is str
 
 
-def _heading(approval_id: int, change: object, reevaluation: bool = False) -> str:
-    head = f"承認 #{approval_id}" + (f" {reevaluation_text.HEADING}" if reevaluation else "")
+def notice_heading(category: str, what: str, *, number: str = "", target: str = "") -> str:
+    """知らせの見出し。1 行目は種別、2 行目は `番号 対象 - 実施内容`。無い語は省く。
+
+    `target` と `what` の非信頼値は、呼び出し側が escape して渡す。
+    """
+    subject = " ".join(word for word in (number, target) if word)
+    line = " - ".join(word for word in (subject, what) if word)
+    return f"[{category}]\n{_defuse_line_start(line)}"
+
+
+def _approval_headings(approval_id: int, change: object, state: str,
+                       reevaluation: bool = False) -> tuple[str, str]:
+    """承認の投稿の見出し (通常, 短い形)。短い形は状態の語を省き、1 行の見出しより長くしない。"""
+    number = f"#{approval_id}"
     if type(change) is not dict:
-        return head
+        return (notice_heading("承認", state, number=number),
+                notice_heading("承認", "", number=number))
     kind = KIND_LABELS.get(change.get("kind"), "plugin") if _hashable_str(change.get("kind")) else "plugin"
     name = change.get("name")
     name = escape_discord(name) if type(name) is str and _NAME.fullmatch(name) else "(名前不明)"
     classification = change.get("classification")
     label = CLASS_LABELS.get(classification, CLASS_LABELS["unknown"]) if _hashable_str(
         classification) else CLASS_LABELS["unknown"]
-    return f"{head} / {kind} {name} ({label})"
+    if reevaluation:
+        label = f"{reevaluation_text.HEADING}・{label}"
+    target = f"{kind} {name}"
+    return (notice_heading("承認", f"{state} ({label})", number=number, target=target),
+            notice_heading("承認", "", number=number, target=f"{target} ({label})"))
+
+
+def _card_state(data: object) -> str:
+    """投稿の見出しに出す状態。正本を読めないときは待ちとも言わない。"""
+    if type(data) is not dict:
+        return "状態を確認できません"
+    state = data.get("status")
+    if state is None or state == "pending":
+        return "承認待ち"
+    return STATUS_LABELS.get(state, "状態不明") if type(state) is str else "状態不明"
 
 
 _LIST_MARK = re.compile(r"(?:([-+])|(\d+)([.)]))(?=\s|\Z)")
@@ -292,12 +319,15 @@ def _escape_units(text: str) -> list[str]:
 def _cut_heading(kept: list[tuple[str, int]], dropped: bool) -> str:
     """残せる段落だけで上限を超えるとき: 操作案内など見出し以外は残し、見出しを escape の単位で切る。"""
     rest = "".join("\n\n" + text for text, _ in kept[1:]) + ("\n\n" + OMITTED_NOTE if dropped else "")
+    # 種別の行と番号は残す
+    keep = kept[0][0].split(" ", 1)[0]
     budget = BODY_CHARS - len(rest) - len(_MARK)
-    if budget < 0:
+    if budget < len(keep):
         rest = "".join("\n\n" + text for text, _ in kept[1:])
         budget = BODY_CHARS - len(rest) - len(_MARK)
-    if budget < 0:
-        return rest.lstrip("\n")[-BODY_CHARS:]
+    if budget < len(keep):
+        room = max(0, BODY_CHARS - len(keep) - len(_MARK))
+        return (keep + _MARK + rest[len(rest) - room:])[:BODY_CHARS]
     head: list[str] = []
     used = 0
     for unit in _escape_units(kept[0][0]):
@@ -373,7 +403,8 @@ def warning_lines(data: object) -> list[str]:
 
 
 def _fallback(approval_id: int, code: str, data: object = None) -> str:
-    return "\n".join([f"承認 #{approval_id}", *warning_lines(data), REASON_TEXT[code]])
+    heading = _approval_headings(approval_id, None, _card_state(data))[0]
+    return "\n".join([heading, *warning_lines(data), REASON_TEXT[code]])
 
 
 MATERIALS_HIDDEN_NOTE = ("読めないか省いた項目があるため、承認のボタンを外しています。"
@@ -515,6 +546,14 @@ def _keeps(card: _Card, base: _Card) -> bool:
             and all(now or not before for now, before in zip(card.kept, base.kept)))
 
 
+def _with_heading(headings: tuple[str, str], data: dict,
+                  compose: Callable[[str, dict, str], _Card]) -> _Card:
+    """見出しが長い分で材料や操作が減るときだけ、短い形にする。"""
+    full, short = (_fit_frequency(data, functools.partial(compose, heading))
+                   for heading in headings)
+    return full if _keeps(full, short) else short
+
+
 def _fit_frequency(data: dict, build: Callable[[dict, str], _Card]) -> _Card:
     """取引の頻度と時間足は、ほかの材料を減らさずに入るときだけ出す。
     付ける → 省略の 1 行 → 無し の順に試す。"""
@@ -541,16 +580,18 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     if any(type(change.get(key)) is not str for key in ("kind", "classification")
            if change.get(key) is not None):
         return _fallback(approval_id, "legacy_payload", data), True
-    card = _fit_frequency(data, functools.partial(_compose_card, approval_id))
+    headings = _approval_headings(approval_id, change, _card_state(data),
+                                  reevaluation_text.is_reevaluation(data))
+    card = _with_heading(headings, data, functools.partial(_compose_card, approval_id))
     return card.body, card.incomplete
 
 
-def _compose_card(approval_id: int, data: dict, note: str) -> _Card:
+def _compose_card(approval_id: int, heading: str, data: dict, note: str) -> _Card:
     change = data["change"]
     reason = change.get("reason")
     expires = _moment(data.get("expires_at"), zone_of(data))
     reeval = reevaluation_text.is_reevaluation(data)
-    parts = [(_heading(approval_id, change, reeval), 0)]
+    parts = [(heading, 0)]
     warnings = warning_lines(data)
     if warnings:
         parts.append(("\n".join(warnings), 0))
@@ -680,16 +721,21 @@ def render_terminal(record: ApprovalRecord, detail: object | None) -> str | None
     decided = _moment(data.get("decided_at"), zone_of(data))
     status_line = f"状態: {label}" + (f" ({decided})" if decided is not None else "")
     if code is not None:
-        return f"承認 #{record.approval_id}\n\n{status_line}\n\n{REASON_TEXT[code]}"
-    return _fit_frequency(
-        data, functools.partial(_compose_terminal, record.approval_id, state, status_line)).body
+        heading = _approval_headings(record.approval_id, None, label)[0]
+        return f"{heading}\n\n{status_line}\n\n{REASON_TEXT[code]}"
+    reeval = reevaluation_text.is_reevaluation(data)
+    if reeval and state == "rejected" and data.get("deploy_phase") in ("needs_retry", "foreign"):
+        label += "・後始末が未完"
+    headings = _approval_headings(record.approval_id, data["change"], label, reeval)
+    return _with_heading(headings, data, functools.partial(
+        _compose_terminal, record.approval_id, state, status_line)).body
 
 
-def _compose_terminal(approval_id: int, state: str, status_line: str, data: dict,
-                      note: str) -> _Card:
+def _compose_terminal(approval_id: int, state: str, status_line: str, heading: str,
+                      data: dict, note: str) -> _Card:
     change = data["change"]
     reeval = reevaluation_text.is_reevaluation(data)
-    parts = [(_heading(approval_id, change, reeval), 0), (status_line, 0)]
+    parts = [(heading, 0), (status_line, 0)]
     outcome = _reevaluation_outcome(data) if reeval else None
     if outcome is not None:
         parts.append((outcome, 0))
@@ -730,22 +776,43 @@ def _event_value(value: object) -> str | None:
     return value if type(value) is str and _SAFE_EVENT_VALUE.fullmatch(value) else None
 
 
-def _generic_event(payload: dict[str, object], *_args, **_kwargs) -> str:
-    return f"イベント {escape_discord(payload['code'])} が記録されました。"
+class _Notice(NamedTuple):
+    """event の知らせ。`detail` は見出しの下の文。"""
+    category: str
+    what: str
+    number: str = ""
+    target: str = ""
+    detail: str = ""
+
+    def text(self, route: str = "") -> str:
+        head = notice_heading(self.category, self.what + route, number=self.number,
+                              target=self.target)
+        return f"{head}\n{self.detail}" if self.detail else head
 
 
-def _reevaluation_event_text(state: str | None, phase: str | None, name: str | None,
-                             decision: str | None = None) -> str | None:
-    """再評価の依頼の決定の通知文。承認は根拠の差し替えだけ、却下は配備停止の段階ごと。"""
+def _generic_event(payload: dict[str, object], *_args, **_kwargs) -> _Notice:
+    return _Notice("運用", "記録されました", target=f"イベント {escape_discord(payload['code'])}")
+
+
+# 再評価の却下で、配備の後始末が残る段階
+_LEFT_PHASES = frozenset({"needs_retry", "foreign"})
+
+
+def _reevaluation_event(state: str | None, phase: str | None, name: str | None,
+                        decision: str | None = None) -> tuple[str, str] | None:
+    """再評価の依頼の決定の (見出しの語, 本文)。承認は根拠の差し替えだけ、却下は配備停止の段階ごと。"""
     if state == "approved":
-        return reevaluation_text.CONFIRMED_TEXT + "。"
+        return "再評価の根拠を差し替えました", reevaluation_text.CONFIRMED_TEXT + "。"
     if state == "invalidated":
         hint = (escape_discord(reevaluation_text.STOP_HINT.format(name=name or "<name>")) + "。"
                 if decision == "reject" else "")
-        return reevaluation_text.STALE_TEXT + "。" + hint
+        return "再評価の依頼を無効にしました", reevaluation_text.STALE_TEXT + "。" + hint
     if state == "rejected":
         text = reevaluation_text.reject_text(name or "<name>", phase)
-        return None if text is None else escape_discord(text) + "。"
+        if text is None:
+            return None
+        what = "却下しました (後始末が未完)" if phase in _LEFT_PHASES else "却下し、配備を停止しました"
+        return what, escape_discord(text) + "。"
     return None
 
 
@@ -765,10 +832,28 @@ DATA_FEED_REQUEST_TEXT = "再開要求を記録しました。次の開場中の
 DATA_FEED_LEGACY_REQUEST_TEXT = "データ取得の再開を要求しました。"
 
 
+# データの停止・再開の知らせの (種別, 見出しの語)
+_DATA_FEED_HEADINGS = {
+    "stopped": ("警告", "停止しました"),
+    "contact_stopped": ("警告", "停止しました (注文と足の確認が必要)"),
+    "awaiting_resume": ("警告", "再開の操作を待っていた記録です"),
+    "resume_requested": ("運用", "再開の要求を記録しました"),
+    "resume_accepted": ("運用", "再開の要求を受理しました"),
+    "resume_already_ready": ("回復", "停止は既に解除されています"),
+    "resume_rejected": ("警告", "再開の要求は受理されませんでした"),
+    "resumed": ("回復", "再開しました"),
+}
+
+
 PAPER_DD_TRIPPED_TEXT = (
     "paper の DD 作動を記録しました ({label})。記録のみで、取引は続けています。"
     "操作は不要です。live なら新規の約定を止めていた地点で、HWM を付け直しました。")
 PAPER_ACCOUNT_RECORD_COMPONENT = "paper_account_record"
+_PAPER_ACCOUNT_RECORD_HEADINGS = {
+    "failed": ("警告", "故障を検出しました"),
+    "residual": ("警告", "故障を検出しました (決済も止まっている可能性)"),
+    "restored": ("回復", "回復しました"),
+}
 PAPER_ACCOUNT_RECORD_TEXTS = {
     "failed": ("口座記録の故障 (DD 記録を含む) を検出しました。新規の注文と指値約定を止めています "
                "(決済・取消・exits は続けています)。回復すれば自動で再開します。"),
@@ -780,6 +865,11 @@ PAPER_ACCOUNT_RECORD_TEXTS = {
 
 
 APP_STATE_COMPONENT = "app_state"
+_APP_STATE_HEADINGS = {"failed": ("警告", "読めなくなりました"),
+                       "ok": ("回復", "読取が回復しました")}
+# ほかの構成要素の健全性の語と種別。載っていない語は良し悪しを決めない
+_HEALTH_CATEGORIES = {"ok": "回復", "restored": "回復", "degraded": "警告", "failed": "警告",
+                      "residual": "警告"}
 APP_STATE_TEXTS = {
     "failed": ("状態ファイルを読めなくなりました。新規発注・指値約定・判断の起動を止めています。"
                "建玉の保護は続いています。docs/operations/bot-and-killswitch.md の"
@@ -789,19 +879,28 @@ APP_STATE_TEXTS = {
 }
 
 
-def _data_feed_event_text(state: str, generation: object) -> str | None:
-    """data_feed の guard 通知の固定本文。受付は generation が無ければ結果を約束しない互換本文。"""
+def _data_feed_event(state: str, generation: object) -> _Notice | None:
+    """data_feed の guard 通知。受付は generation が無ければ結果を約束しない互換本文。"""
+    text = DATA_FEED_EVENT_TEXTS.get(state)
+    heading = _DATA_FEED_HEADINGS.get(state)
     if state == "resume_requested":
-        return DATA_FEED_LEGACY_REQUEST_TEXT if type(generation) is not int else DATA_FEED_REQUEST_TEXT
-    return DATA_FEED_EVENT_TEXTS.get(state)
+        if type(generation) is not int:
+            text, heading = DATA_FEED_LEGACY_REQUEST_TEXT, ("運用", "再開を要求しました")
+        else:
+            text = DATA_FEED_REQUEST_TEXT
+    if text is None or heading is None:
+        return None
+    return _Notice(*heading, target="データの取得", detail=text)
 
 
 # 決定の経路。`decided_by` は daemon が認証済みの主体から作った値
 _DECISION_ROUTES = {"api:ops-bot": "Discord", "api:ops-web-write": "web",
                     "api:supervisor": "MCP", "api:approver": "afx ctl", "shell": "対話シェル",
                     "human_cli": "この機械の afx plugin の命令", "system_reconcile": "自動の収束"}
-_DEPLOY_ACTIONS = {"disabled": "の配備を停止しました", "rolled_back": "を前の版に戻しました",
-                   "retired": "の旧式の配置を退避しました"}
+# 配備の変更の (済んだときの語, 終わっていないときの語)
+_DEPLOY_ACTIONS = {"disabled": ("停止しました", "停止は未完です"),
+                   "rolled_back": ("前の版に戻しました", "巻き戻しは未完です"),
+                   "retired": ("旧式の配置を退避しました", "退避は未完です")}
 
 
 def _route_suffix(event: dict) -> str:
@@ -822,166 +921,204 @@ REQUEST_KIND_WORDS = {"strategy_stop": "戦略の停止", "policy_add": "取引�
                       "news_source_set": "ニュース源の切替",
                       "news_source_add": "ニュース源の追加", "settings_apply": "設定の反映"}
 _REQUEST_EVENT_ENDINGS = {
-    "waiting": "が承認待ちです。", "done": "を実行しました。", "failed": "の実行に失敗しました。",
-    "rejected": "は却下されました。", "withdrawn": "は取り下げられました。",
-    "expired": "は期限切れになりました。",
-    "invalidated": "は対象が変わったため、実行せず無効にしました。",
-    "unknown": "の結果が不明です。対象の今の状態を確かめてください。",
+    "waiting": "承認待ちです", "done": "実行しました", "failed": "実行に失敗しました",
+    "rejected": "却下されました", "withdrawn": "取り下げられました",
+    "expired": "期限切れになりました",
+    "invalidated": "対象が変わったため、実行せず無効にしました",
+    "unknown": "結果が不明です",
 }
+_UNKNOWN_RESULT_DETAIL = "対象の今の状態を確かめてください。"
 
 
-def _request_event_text(payload: dict[str, object]) -> str:
+def _request_event(payload: dict[str, object]) -> _Notice:
     state = _event_value(payload.get("state"))
     ending = _REQUEST_EVENT_ENDINGS.get(state)
     if ending is None:
         return _generic_event(payload)
-    kind = REQUEST_KIND_WORDS.get(_event_value(payload.get("kind")))
-    subject = f"依頼 r{int(payload['ref'].split(':', 1)[1])}" + (f" ({kind})" if kind else "")
-    return f"{subject} {ending}"
+    return _Notice("依頼", ending, number=f"#r{int(payload['ref'].split(':', 1)[1])}",
+                   target=REQUEST_KIND_WORDS.get(_event_value(payload.get("kind")), ""),
+                   detail=_UNKNOWN_RESULT_DETAIL if state == "unknown" else "")
 
 
-def _news_source_event_text(payload: dict[str, object]) -> str:
+def _news_source_event(payload: dict[str, object]) -> _Notice:
     name = _event_value(payload.get("name"))
-    label = escape_discord(name) if name else f"#{int(payload['ref'].split(':', 1)[1])}"
+    number = "" if name else f"#{int(payload['ref'].split(':', 1)[1])}"
+    target = escape_discord(name) if name else ""
     state, empty = _event_value(payload.get("state")), payload.get("empty")
     days = _event_integer(payload.get("days"), limit=18)
     line = _event_integer(payload.get("line_days"), limit=18)
+    notice = functools.partial(_Notice, "ニュース", number=number, target=target)
     if state == "fresh":
-        return f"ニュース源 {label} の更新が戻りました。"
+        return notice("更新が戻りました")
     if state == "stale" and empty == 1 and days is not None:
-        return f"ニュース源 {label} から、記事が 1 件も届かない状態が {days} 日続いています。"
+        return notice("記事が届いていません",
+                      detail=f"記事が 1 件も届かない状態が {days} 日続いています。")
     if state == "stale" and empty == 0 and days is not None and line is not None:
-        return (f"ニュース源 {label} の更新が止まっています (最新の記事は {days} 日前、"
-                f"ふだんの線は {line} 日)。続けるか止めるかを決めてください。")
+        return notice("更新が止まっています",
+                      detail=f"最新の記事は {days} 日前、ふだんの線は {line} 日。"
+                             "続けるか止めるかを決めてください。")
     return _generic_event(payload)
 
 
-def _event_text_for_code(payload: dict[str, object], plugin_name: str | None,
-                         approval_id: int | None, *, integer_limit: int = 18) -> str:
+def _event_notice(payload: dict[str, object], plugin_name: str | None,
+                  approval_id: int | None, *, integer_limit: int = 18) -> _Notice:
     code = payload["code"]
     if code == "news_source_freshness":
-        return _news_source_event_text(payload)
+        return _news_source_event(payload)
     if code == "request_state_changed":
-        return _request_event_text(payload)
+        return _request_event(payload)
     if code == "plugin_deploy_changed":
-        action = _DEPLOY_ACTIONS.get(_event_value(payload.get("action")))
+        words = _DEPLOY_ACTIONS.get(_event_value(payload.get("action")))
         name = plugin_name_or_none(payload.get("plugin"))
-        if action is None or name is None:
+        if words is None or name is None:
             return _generic_event(payload)
-        text = f"plugin {escape_discord(name)} {action}"
+        done = _event_value(payload.get("state")) == "done"
+        what = words[0] if done else words[1]
         if payload.get("revoked") == 1:
-            text += " (版も失効)"
-        if _event_value(payload.get("state")) != "done":
-            text += "。操作は未完です。`afx plugin versions` で確かめてください"
-        return text + "。"
+            what += " (版も失効)"
+        return _Notice("配備", what, target=escape_discord(name),
+                       detail="" if done else "操作は未完です。`afx plugin versions` で確かめてください。")
     if code == "approval_state_changed":
-        approval, state = payload["ref"].split(":", 1)[1], _event_value(payload.get("state"))
+        state = _event_value(payload.get("state"))
         name = plugin_name_or_none(plugin_name)
         kind = {"strategy": "戦略", "indicator": "指標"}.get(
             _event_value(payload.get("plugin_kind")), "plugin")
-        subject = f"承認 #{approval}" + (f" ({kind} {escape_discord(name)})" if name else "")
+        notice = functools.partial(
+            _Notice, "承認", number=f"#{payload['ref'].split(':', 1)[1]}",
+            target=f"{kind} {escape_discord(name)}" if name else "")
         if _event_value(payload.get("decision_code")) == "revoke":
-            return f"{subject} の承認が取り消されました (版の失効)。"
+            return notice("承認が取り消されました (版の失効)")
         if _event_value(payload.get("candidate_origin")) == reevaluation_text.ORIGIN:
-            text = _reevaluation_event_text(state, _event_value(payload.get("deploy_phase")), name,
-                                            _event_value(payload.get("decision_code")))
-            if text is not None:
-                return f"{subject}: {text}"
-        endings = {"approved": "が承認・配備されました", "rejected": "が却下されました", "expired": "は期限切れになりました"}
-        return f"{subject} {endings[state]}。" if state in endings else f"承認 #{approval} の状態が変わりました" + (f" ({escape_discord(state)})" if state else "") + "。"
+            told = _reevaluation_event(state, _event_value(payload.get("deploy_phase")), name,
+                                       _event_value(payload.get("decision_code")))
+            if told is not None:
+                return notice(told[0], detail=told[1])
+        endings = {"approved": "承認・配備しました", "rejected": "却下しました",
+                   "expired": "期限切れになりました"}
+        if state in endings:
+            return notice(endings[state])
+        return notice("状態が変わりました" + (f" ({escape_discord(state)})" if state else ""))
     if code == "job_state_changed":
         kind, state, reason = (_event_value(payload.get(key)) for key in ("job_kind", "state", "result_code"))
-        if kind is None: return _generic_event(payload)
+        if kind is None:
+            return _generic_event(payload)
         if state == "done" and reason == "idle_runs":
-            return "改善を止めました: backtest も提出も無い回が決めた回数続きました。"
+            return _Notice("運用", "止めました", target="改善",
+                           detail="backtest も提出も無い回が決めた回数続きました。")
         labels = {"failed": "失敗しました", "cancelled": "取り消されました", "shutdown": "停止で中断しました", "done": "完了しました", "queued": "受け付けられました", "running": "実行中です"}
         suffix = f" (理由 code: {escape_discord(reason)})" if reason else ""
         if kind == "request_decide" and state == "failed":
             # 変更できていて反映だけ待つ形も failed で終わるので、結果は言い切らない
-            number = f" r{-approval_id}" if approval_id is not None and is_request(approval_id) else ""
-            return (f"依頼{number} の決定の処理が、完了以外で終わりました{suffix}。"
-                    "今の状態は依頼のカードか確認画面で確かめてください。")
-        if approval_id is not None and state == "failed": return f"承認 #{approval_id} の配備ジョブが失敗しました{suffix}。"
-        return f"ジョブ {escape_discord(kind)} が{labels.get(state, '状態が変わりました')}{suffix if state in {'failed', 'cancelled', 'shutdown'} else ''}。"
+            number = f"#r{-approval_id}" if approval_id is not None and is_request(approval_id) else ""
+            return _Notice("運用", f"完了以外で終わりました{suffix}", number=number,
+                           target="依頼の決定の処理",
+                           detail="今の状態は依頼のカードか確認画面で確かめてください。")
+        if approval_id is not None and state == "failed":
+            return _Notice("運用", f"失敗しました{suffix}", number=f"#{approval_id}",
+                           target="承認の配備ジョブ")
+        what = labels.get(state, "状態が変わりました")
+        if state in {"failed", "cancelled", "shutdown"}:
+            what += suffix
+        return _Notice("運用", what, target=f"ジョブ {escape_discord(kind)}")
     if code == "guard_state_changed":
         guard, state = _event_value(payload.get("guard_kind")), _event_value(payload.get("state"))
-        if guard is None or state is None: return _generic_event(payload)
+        if guard is None or state is None:
+            return _generic_event(payload)
         if guard == "kill_switch" and state in {"latched", "released"}:
-            text, generation = ("kill switch が作動しました" if state == "latched" else "kill switch が解除されました"), _event_integer(payload.get("generation"), limit=integer_limit)
-            return text + (f" (世代 {generation})" if generation is not None else "") + "。"
+            category, what = (("警告", "作動しました") if state == "latched"
+                              else ("回復", "解除されました"))
+            generation = _event_integer(payload.get("generation"), limit=integer_limit)
+            if generation is not None:
+                what += f" (世代 {generation})"
+            return _Notice(category, what, target="kill switch")
         if guard == "paper_dd" and state == "tripped":
             trip = _event_integer(payload.get("generation"), limit=_SQLITE_ID_DIGITS)
-            if trip is not None and not 0 < int(trip) <= _SQLITE_ID_MAX: trip = None
-            return PAPER_DD_TRIPPED_TEXT.format(
-                label=f"作動 #{trip}" if trip is not None else "作動")
+            if trip is not None and not 0 < int(trip) <= _SQLITE_ID_MAX:
+                trip = None
+            label = f"作動 #{trip}" if trip is not None else "作動"
+            return _Notice("警告", f"作動を記録しました ({label})", target="paper の DD",
+                           detail=PAPER_DD_TRIPPED_TEXT.format(label=label))
         if guard == "late_bar" and state == "uncertain":
             generation = payload.get("generation")
-            label = f"注文 #{generation}" if type(generation) is int and generation > 0 else "注文"
-            return (f"{label}: 後から届いた足が注文の記録と食い違うか、照合できませんでした。"
-                    "注文の記録は変えていません。この通知への操作は不要です。")
+            number = f"#{generation}" if type(generation) is int and generation > 0 else ""
+            return _Notice("警告", "後から届いた足が記録と合わないか、照合できません",
+                           number=number, target="注文",
+                           detail="後から届いた足が注文の記録と食い違うか、照合できませんでした。"
+                                  "注文の記録は変えていません。この通知への操作は不要です。")
         if guard == "data_feed":
-            text = _data_feed_event_text(state, payload.get("generation"))
-            if text is not None: return text
-        return f"ガード {escape_discord(guard)} の状態が {escape_discord(state)} になりました。"
+            notice = _data_feed_event(state, payload.get("generation"))
+            if notice is not None:
+                return notice
+        return _Notice("運用", f"状態が {escape_discord(state)} になりました",
+                       target=f"ガード {escape_discord(guard)}")
     if code == "service_health_changed":
         component, health = _event_value(payload.get("component_code")), _event_value(payload.get("health_code"))
         if component == PAPER_ACCOUNT_RECORD_COMPONENT and health in PAPER_ACCOUNT_RECORD_TEXTS:
-            return PAPER_ACCOUNT_RECORD_TEXTS[health]
+            return _Notice(*_PAPER_ACCOUNT_RECORD_HEADINGS[health], target="口座記録",
+                           detail=PAPER_ACCOUNT_RECORD_TEXTS[health])
         if component == APP_STATE_COMPONENT and health in APP_STATE_TEXTS:
-            return APP_STATE_TEXTS[health]
-        return _generic_event(payload) if component is None or health is None else f"{escape_discord(component)} の健全性が {escape_discord(health)} になりました。"
+            return _Notice(*_APP_STATE_HEADINGS[health], target="状態ファイル",
+                           detail=APP_STATE_TEXTS[health])
+        if component is None or health is None:
+            return _generic_event(payload)
+        return _Notice(_HEALTH_CATEGORIES.get(health, "運用"),
+                       f"健全性が {escape_discord(health)} になりました",
+                       target=escape_discord(component))
     if code == "ops_request_terminal":
         endpoint, result = _event_value(payload.get("endpoint_code")), _event_value(payload.get("result_code"))
-        return _generic_event(payload) if endpoint is None else f"操作 {escape_discord(endpoint)} が終了しました" + (f" (結果 code: {escape_discord(result)})" if result else "") + "。"
+        if endpoint is None:
+            return _generic_event(payload)
+        return _Notice("運用", "終了しました" + (f" (結果 code: {escape_discord(result)})" if result else ""),
+                       target=f"操作 {escape_discord(endpoint)}")
     return _generic_event(payload)
 
 
 OPS_EVENT_SPECS = {
-    "approval_state_changed": (True, _event_text_for_code),
-    "plugin_deploy_changed": (True, _event_text_for_code),
+    "approval_state_changed": (True, _event_notice),
+    "plugin_deploy_changed": (True, _event_notice),
     # 中身と決定はカードが持つ。ここは状態の知らせ (承認の通知と同じく mention が付く)
     "request_state_changed": (lambda payload: payload.get("state") in _REQUEST_EVENT_ENDINGS,
-                              _event_text_for_code),
+                              _event_notice),
     # 完了は知らせないが、空回りで止まった改善だけは知らせる
     "job_state_changed": (lambda payload: payload.get("state") in {"failed", "cancelled", "shutdown"}
                           or (payload.get("state"), payload.get("result_code")) == ("done", "idle_runs"),
-                          _event_text_for_code),
-    "guard_state_changed": (True, _event_text_for_code),
-    "service_health_changed": (True, _event_text_for_code),
-    "ops_request_terminal": (False, _event_text_for_code),
-    "event_stream_health": (False, _event_text_for_code),
-    "news_source_freshness": (True, _event_text_for_code),
+                          _event_notice),
+    "guard_state_changed": (True, _event_notice),
+    "service_health_changed": (True, _event_notice),
+    "ops_request_terminal": (False, _event_notice),
+    "event_stream_health": (False, _event_notice),
+    "news_source_freshness": (True, _event_notice),
 }
 
 
 # 改善通知の見出し。鍵は (result_code, reason_code)。専用の見出しを持つ対だけで、表に無い対は
 # `IMPROVE_BASE_WORDS` の基本語に reason を括弧で添える。daemon 側の許可対と語を揃える
 IMPROVE_HEADINGS = {
-    ("submitted", None): "[改善] 候補を提出 #{id}",
-    ("observation", None): "[改善] 提出なし (agent の申告) #{id}",
-    ("observation", "not_submitted"): "[改善] 提出なし #{id}",
-    ("observation", "demoted_recovered"): "[改善] 提出なし (降格) #{id}",
-    ("observation", "risk_gate_unsupported"): "[改善] 提出なし (risk_gate は未対応) #{id}",
-    ("observation", "duplicate_logic"): "[改善] 見送り (既存候補と同じロジック) #{id}",
-    ("observation", "duplicate_metrics"): "[改善] 見送り (既存候補と同じ成績) #{id}",
-    ("observation", "family_redirect"): "[改善] 見送り (既存系統への誘導) #{id}",
-    ("gate_failed", "unprofitable"): "[改善] 床未達で見送り #{id} (unprofitable)",
-    ("gate_failed", "not_improved"): "[改善] 配備中の版を上回らず見送り #{id}",
-    ("gate_failed", "same_name_contract_changed"): "[改善] 見送り #{id} (同名更新の条件変更)",
-    ("gate_failed", "history_not_ready"): "[改善] 履歴条件のため提出を保留 #{id}",
-    ("report", None): "[改善] レポートを公開 #{id}",
-    ("report", "duplicate_skipped"): "[改善] レポートを公開 #{id} (duplicate_skipped)",
+    ("submitted", None): "候補を提出しました",
+    ("observation", None): "提出なし (agent の申告)",
+    ("observation", "not_submitted"): "提出なし",
+    ("observation", "demoted_recovered"): "提出なし (降格)",
+    ("observation", "risk_gate_unsupported"): "提出なし (risk_gate は未対応)",
+    ("observation", "duplicate_logic"): "見送り (既存候補と同じロジック)",
+    ("observation", "duplicate_metrics"): "見送り (既存候補と同じ成績)",
+    ("observation", "family_redirect"): "見送り (既存系統への誘導)",
+    ("gate_failed", "unprofitable"): "床未達で見送り (unprofitable)",
+    ("gate_failed", "not_improved"): "配備中の版を上回らず見送り",
+    ("gate_failed", "same_name_contract_changed"): "見送り (同名更新の条件変更)",
+    ("gate_failed", "history_not_ready"): "履歴条件のため提出を保留",
+    ("report", None): "レポートを公開",
+    ("report", "duplicate_skipped"): "レポートを公開 (duplicate_skipped)",
 }
 IMPROVE_BASE_WORDS = {
-    "submitted": "候補を提出",
+    "submitted": "候補を提出しました",
     "observation": "提出なし",
     "gate_failed": "見送り",
     "failed": "失敗",
     "report": "レポートを公開",
 }
-IMPROVE_REPORT_FAILED_HEADING = "[改善] レポートの公開に失敗 #{id}"
-IMPROVE_UNKNOWN_HEADING = "[改善] 終了 #{id}"
-IMPROVE_START_HEADING = "[改善] 開始 #{id} ({trigger})"
+IMPROVE_REPORT_FAILED_HEADING = "レポートの公開に失敗"
+IMPROVE_UNKNOWN_HEADING = "終了"
+IMPROVE_START_HEADING = "開始しました ({trigger})"
 IMPROVE_OBSERVATION_CHARS = 300
 
 
@@ -990,8 +1127,8 @@ def wants_ops_event(payload: dict[str, object], ops_notices: str) -> bool:
     return ops_notices == "all" or (default(payload) if callable(default) else default)
 
 
-def _event_text(payload: dict[str, object], plugin_name: str | None,
-                approval_id: int | None, *, integer_limit: int = 18) -> str:
+def _event_build(payload: dict[str, object], plugin_name: str | None,
+                 approval_id: int | None, *, integer_limit: int = 18) -> _Notice:
     _default, template = OPS_EVENT_SPECS[payload["code"]]
     return template(payload, plugin_name, approval_id, integer_limit=integer_limit)
 
@@ -1015,12 +1152,12 @@ def _event_integer(value: object, *, limit: int) -> str | None:
 def render_event(event: object, *, mention_role_id: int | None = None,
                  mention_user_ids: tuple[int, ...] = (), plugin_name: str | None = None,
                  approval_id: int | None = None) -> RenderedEvent:
-    """完全検証済み event を固定 template の 1 行通知にする。"""
+    """完全検証済み event を固定 template の通知にする。"""
     payload = encode_event(event)
-    text = _event_text(payload, plugin_name, approval_id)
+    route = _route_suffix(event)
+    text = _event_build(payload, plugin_name, approval_id).text(route)
     if len(text) > BODY_CHARS:
-        text = _generic_event(payload)
-    text += _route_suffix(event)
+        text = _generic_event(payload).text(route)
     mentions: list[str] = []
     if type(mention_role_id) is int:
         mentions.append(f"<@&{mention_role_id}>")

@@ -205,7 +205,7 @@ def test_name_outside_the_grammar_is_left_out_of_the_notice(tmp_path, monkeypatc
     collector.collect()
     [(_code, _ref, fields)] = events(conn)
     assert fields["name"] is None
-    assert _text(conn).startswith(f"ニュース源 #{sid} の更新が止まっています")
+    assert _text(conn).startswith(f"[ニュース]\n#{sid} - 更新が止まっています\n")
 
 
 def _event(conn):
@@ -221,15 +221,16 @@ def _text(conn):
 def test_notices_reach_the_bot_as_fixed_sentences(tmp_path, monkeypatch):
     conn, rag, clock, collector, sid = env(tmp_path, monkeypatch, OLD, name="boj")
     collector.collect()
-    assert _text(conn) == ("ニュース源 boj の更新が止まっています (最新の記事は 10 日前、"
-                           "ふだんの線は 4 日)。続けるか止めるかを決めてください。")
+    assert _text(conn) == ("[ニュース]\nboj - 更新が止まっています\n最新の記事は 10 日前、"
+                           "ふだんの線は 4 日。続けるか止めるかを決めてください。")
     event = _event(conn)
     assert wants_ops_event(encode_event(event), "default")
     serve(monkeypatch, entries(timedelta(0)))
     collector.collect()
-    assert _text(conn) == "ニュース源 boj の更新が戻りました。"
+    assert _text(conn) == "[ニュース]\nboj - 更新が戻りました"
     empty = {**event, "fields": {**event["fields"], "empty": 1, "line_days": None, "days": 5}}
-    assert render_event(empty).content == "ニュース源 boj から、記事が 1 件も届かない状態が 5 日続いています。"
+    assert render_event(empty).content == ("[ニュース]\nboj - 記事が届いていません\n"
+                                           "記事が 1 件も届かない状態が 5 日続いています。")
 
 
 @pytest.mark.parametrize("change", [

@@ -22,7 +22,7 @@ def test_renderer_only_projects_the_fixed_event_schema_and_configured_mentions()
                             mention_role_id=12345678901234569,
                             mention_user_ids=(12345678901234570,))
     assert rendered.mentions == ("<@&12345678901234569>", "<@12345678901234570>")
-    assert rendered.content == "api の健全性が ok になりました。"
+    assert rendered.content == "[回復]\napi - 健全性が ok になりました"
     assert "instance" not in rendered.content
 
 
@@ -88,7 +88,7 @@ def test_reconcile_reposts_when_no_matching_message_exists_and_puts_the_next_gen
     plan = plan_reconcile(BotState.empty().with_record(record), ())
     assert [effect.kind for effect in plan.effects] == ["repost"]
     assert "Approval pending." not in plan.effects[0].content
-    assert plan.effects[0].content == "承認 #7\n詳細を取得できません"
+    assert plan.effects[0].content == "[承認]\n#7 - 状態を確認できません\n詳細を取得できません"
     assert plan.effects[0].footer.endswith(":2")
     intended = mark_repost_intent(plan.state, record.approval_id)
     committed = record_reposted(intended, record.approval_id, 202, generation=2)

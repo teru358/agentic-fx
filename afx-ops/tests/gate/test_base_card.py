@@ -58,7 +58,7 @@ def test_ac14_the_card_shows_the_base_warning(view, expected):
 
 def test_ac14_the_warning_is_its_own_paragraph_before_the_change():
     sections = _sections(_plain(render_approval(RECORD, _detail(NONE_BUT_LIVE))))
-    assert sections[0].startswith("承認 #7")
+    assert sections[0].startswith("[承認]\n#7 ")
     assert sections[1].startswith("警告: この候補は同名")
     assert sections[2].startswith("変更:")
 
@@ -144,7 +144,7 @@ def test_ac13_base_changed_adds_the_fixed_paragraph():
     sections = _sections(content)
     assert "状態: 無効 (2026-10-19 14:16 +00:00)" in sections
     assert base_text.BASE_CHANGED_TEXT in sections
-    assert sections[0] == "承認 #7 / 戦略 sma\\_cross (更新)"
+    assert sections[0] == "[承認]\n#7 戦略 sma\\_cross - 無効 (更新)"
     assert any(s.startswith("変更:") for s in sections)
     assert content.count(base_text.BASE_CHANGED_TEXT) == 1
 
@@ -162,7 +162,7 @@ def test_ac13_the_superseded_invalidated_card_is_a_plain_invalid_card():
     content = render_terminal(RECORD, _terminal(None))
     sections = _sections(content)
     assert len(sections) == 6
-    assert sections[:3] == ["承認 #7 / 戦略 sma\\_cross (更新)",
+    assert sections[:3] == ["[承認]\n#7 戦略 sma\\_cross - 無効 (更新)",
                             "状態: 無効 (2026-10-19 14:16 +00:00)",
                             "変更:\nparams.period: 14 → 10"]
     assert sections[3].startswith("成績 (in-sample):")
@@ -178,7 +178,7 @@ def test_ac13_a_legacy_invalidated_card_keeps_the_fixed_sentence_path():
     detail = {"status": "invalidated", "change": None, "reason": "base_changed",
               "decided_at": "2026-10-19T14:16:00+00:00"}
     content = render_terminal(RECORD, detail)
-    assert content.startswith("承認 #7\n\n状態: 無効")
+    assert content.startswith("[承認]\n#7 - 無効\n\n状態: 無効")
     assert "旧形式のため要約なし" in content
 
 

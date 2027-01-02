@@ -56,7 +56,7 @@ def test_ac7_the_post_has_heading_params_performance_claim_deadline_and_guide_in
     content = render_approval(_record(), _detail())
     sections = _sections(content)
     assert sections == [
-        "承認 #7 / 戦略 sma\\_cross (更新)",
+        "[承認]\n#7 戦略 sma\\_cross - 承認待ち (更新)",
         "変更:\nparams.period: 14 → 10",
         "成績 (in-sample):\nUSDJPY / trades 120 / PF 1.25 / avg R 0.05",
         "agent の申告 (未検証):\n> 短い申告です",
@@ -129,7 +129,7 @@ def test_ac8_other_untrusted_values_are_escaped_too():
     content = render_approval(_record(), _detail(change))
     for dangerous in ("@everyone", "@here", "<@123>", "```", "://", "**b**"):
         assert dangerous not in content
-    assert "承認 #7 / 戦略 (名前不明) (更新)" in content
+    assert "[承認]\n#7 戦略 (名前不明) - 承認待ち (更新)" in content
 
 
 def test_ac8_summary_is_cut_after_escaping_at_300_characters_without_splitting_an_escape():
@@ -178,22 +178,27 @@ def test_ac9_the_final_body_is_at_most_2000_chars_and_drops_whole_paragraphs_fro
             return len(body(rows, first, last))
 
     assert BODY_CHARS == 2000
+    # 通常の見出しで入らないぶんは、状態の語を省いた短い見出しにしてから段落を落とす
+    saved = len(" - 承認待ち")
+    targets = (1999, 2000, 2001, 2000 + saved, 2001 + saved)
     found = {}
     for rows in range(2, 11):
         for first in range(0, 81):
             base = full_length(rows, first, 0)
-            for target in (1999, 2000, 2001):
+            for target in targets:
                 if 0 <= target - base <= 80:
                     found.setdefault(target, (rows, first, target - base))
-    for target in (1999, 2000, 2001):
+    for target in targets:
         assert target in found, target
         assert full_length(*found[target]) == target
-    for target, claim_kept in ((1999, True), (2000, True), (2001, False)):
+    for target, claim_kept, full in ((1999, True, True), (2000, True, True), (2001, True, False),
+                                     (2000 + saved, True, False), (2001 + saved, False, True)):
         text = body(*found[target])
         assert len(text) <= 2000
-        assert ("agent の申告" in text) is claim_kept
+        assert ("agent の申告" in text) is claim_kept, target
+        assert text.startswith("[承認]\n#7 戦略 sma\\_cross - 承認待ち (更新)\n") is full, target
         assert (OMITTED_NOTE in text) is (not claim_kept)
-        assert text.startswith("承認 #7") and "詳細: web の承認 #7" in text
+        assert text.startswith("[承認]\n#7 ") and "詳細: web の承認 #7" in text
         assert "変更:" in text and "成績 (in-sample)" in text and "期限:" in text
 
 
@@ -203,7 +208,7 @@ def test_ac9_oversized_paragraphs_are_dropped_in_priority_order_keeping_heading_
                              "flatten_omitted": 0, "reason": None}, summary="*" * 300)
     text = render_approval(_record(), _detail(change))
     assert len(text) <= 2000
-    assert text.startswith("承認 #7 / 戦略 sma\\_cross (更新)")
+    assert text.startswith("[承認]\n#7 戦略 sma\\_cross - 承認待ち (更新)")
     assert text.endswith("詳細: web の承認 #7 / `afx ctl approval 7`") or OMITTED_NOTE in text
     assert "詳細: web の承認 #7" in text and OMITTED_NOTE in text
     # 申告、成績、params の順に落ち、期限が最後まで残る
@@ -225,10 +230,11 @@ def test_ac9_a_failure_free_post_for_every_boundary_of_the_summary_and_params_li
 def test_ac10_without_a_usable_detail_the_post_is_two_lines_with_the_fixed_text(detail):
     content = render_approval(_record(), detail)
     lines = content.split("\n")
-    assert len(lines) == 2 and lines[0] == "承認 #7"
-    assert lines[1] in {REASON_TEXT["detail_unavailable"], REASON_TEXT["legacy_payload"]}
+    word = "承認待ち" if isinstance(detail, dict) else "状態を確認できません"
+    assert len(lines) == 3 and lines[:2] == ["[承認]", "#7 - " + word]
+    assert lines[2] in {REASON_TEXT["detail_unavailable"], REASON_TEXT["legacy_payload"]}
     if detail is None or not isinstance(detail, dict):
-        assert lines[1] == "詳細を取得できません"
+        assert lines[2] == "詳細を取得できません"
 
 
 @pytest.mark.parametrize("change", [None, "x", [], 5])
@@ -236,16 +242,16 @@ def test_ac10_a_legacy_payload_without_a_change_is_two_lines(change):
     content = render_approval(_record(), {"kind": "plugin", "status": "pending", "change": change,
                                           "agent_claims": {"summary": "FREE_TEXT"},
                                           "facts_lines": ["FREE_FACTS"]})
-    assert content == "承認 #7\n旧形式のため要約なし"
-    assert render_approval(_record()) == "承認 #7\n詳細を取得できません"
+    assert content == "[承認]\n#7 - 承認待ち\n旧形式のため要約なし"
+    assert render_approval(_record()) == "[承認]\n#7 - 状態を確認できません\n詳細を取得できません"
 
 
 def test_ac31b_the_two_discord_reason_codes_show_only_their_fixed_sentences():
     assert REASON_TEXT["detail_unavailable"] == "詳細を取得できません"
     assert REASON_TEXT["legacy_payload"] == "旧形式のため要約なし"
     free = {"error": "FREE_ERROR", "reason": "FREE_REASON", "message": "FREE_MESSAGE"}
-    assert render_approval(_record(), None) == "承認 #7\n詳細を取得できません"
-    assert render_approval(_record(), dict(free, change=None)) == "承認 #7\n旧形式のため要約なし"
+    assert render_approval(_record(), None) == "[承認]\n#7 - 状態を確認できません\n詳細を取得できません"
+    assert render_approval(_record(), dict(free, change=None)) == "[承認]\n#7 - 承認待ち\n旧形式のため要約なし"
     assert "FREE" not in render_approval(_record(), free)
 
 
@@ -265,8 +271,8 @@ def test_ac11_facts_sections_never_contain_the_claim():
         if canary in section or section.startswith("agent の申告"):
             assert section == f"agent の申告 (未検証):\n> {canary}"
         else:
-            assert section.split("\n")[0] in {
-                "承認 #7 / 戦略 sma\\_cross (更新)", "期限: 2026-10-26 00:00 +00:00", "変更:",
+            assert section == "[承認]\n#7 戦略 sma\\_cross - 承認待ち (更新)" or section.split("\n")[0] in {
+                "期限: 2026-10-26 00:00 +00:00", "変更:",
                 "成績 (in-sample):", "詳細: web の承認 #7 / `afx ctl approval 7`"}
     assert "RATIONALE_CANARY" not in content
 
@@ -297,7 +303,7 @@ def test_ac30_a_terminal_post_keeps_the_summary_and_shows_status_and_time(status
     content = render_terminal(_record(state="done"), _terminal(
         status, decided_by="api:ops-bot", reason="REJECT_REASON"))
     sections = _sections(content)
-    assert sections[0] == "承認 #7 / 戦略 sma\\_cross (更新)"
+    assert sections[0] == f"[承認]\n#7 戦略 sma\\_cross - {label} (更新)"
     assert f"状態: {label} (2026-10-19 14:16 +00:00)" in sections
     assert "変更:\nparams.period: 14 → 10" in sections
     assert any(s.startswith("成績 (in-sample):") for s in sections)
@@ -319,7 +325,7 @@ def test_ac30_a_terminal_post_omits_an_unreadable_time_and_handles_a_legacy_payl
     assert "状態: 承認済み\n\n" in content and "(" not in content.split("状態: 承認済み")[1][:3]
     legacy = render_terminal(_record(state="done"), {"status": "rejected", "change": None,
                                                      "decided_at": "2026-10-19T14:16:00+00:00"})
-    assert legacy == "承認 #7\n\n状態: 却下 (2026-10-19 14:16 +00:00)\n\n旧形式のため要約なし"
+    assert legacy == "[承認]\n#7 - 却下\n\n状態: 却下 (2026-10-19 14:16 +00:00)\n\n旧形式のため要約なし"
 
 
 def test_ac30_the_terminal_post_applies_the_same_escape_and_limit():
@@ -366,7 +372,7 @@ def test_the_value_cleaning_applies_to_every_text_entry_point():
                                          (7, "(名前不明)"), ("ab\n", "(名前不明)")])
 def test_ac7_the_plugin_name_is_shown_only_when_it_is_a_lowercase_identifier(name, shown):
     content = render_approval(_record(), _detail(_change(name=name)))
-    assert content.startswith(f"承認 #7 / 戦略 {shown} (更新)\n\n")
+    assert content.startswith(f"[承認]\n#7 戦略 {shown} - 承認待ち (更新)\n\n")
 
 
 @pytest.mark.parametrize("kind,shown", [("strategy", "戦略"), ("indicator", "指標"),
@@ -374,7 +380,7 @@ def test_ac7_the_plugin_name_is_shown_only_when_it_is_a_lowercase_identifier(nam
                                          (None, "plugin"), ("Strategy", "plugin")])
 def test_ac7_an_unknown_kind_is_shown_as_plugin_never_as_its_raw_value(kind, shown):
     content = render_approval(_record(), _detail(_change(kind=kind)))
-    assert content.startswith(f"承認 #7 / {shown} sma")
+    assert content.startswith(f"[承認]\n#7 {shown} sma")
     assert "<@1>" not in content
 
 
@@ -500,7 +506,7 @@ def test_render_terminal_with_a_non_str_decided_at_omits_the_time(bad):
 def test_render_approval_with_a_non_str_reason_kind_or_classification_gives_the_two_line_fallback(
         field, bad):
     content = render_approval(_record(), _detail(_change(**{field: bad})))
-    assert content == "承認 #7\n" + REASON_TEXT["legacy_payload"]
+    assert content == "[承認]\n#7 - 承認待ち\n" + REASON_TEXT["legacy_payload"]
 
 
 @pytest.mark.parametrize("value", ["0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"])

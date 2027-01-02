@@ -17,7 +17,7 @@ FLOOR = {"code": "floor_failed", "text": "警告: 収益性の床を満たして
 
 def test_the_warning_is_right_after_the_heading():
     sections = _plain(render_approval(RECORD, _detail(warnings=[FLOOR]))).split("\n\n")
-    assert sections[0].startswith("承認 #7") and sections[1] == FLOOR["text"]
+    assert sections[0].startswith("[承認]\n#7 ") and sections[1] == FLOOR["text"]
 
 
 def test_an_empty_or_absent_list_changes_nothing():
@@ -57,7 +57,7 @@ def test_every_warning_survives_the_largest_card():
                      candidate_origin="reevaluation", reevaluation={"name": "a" * 64, "rows": []})
     content = render_approval(RECORD, detail)
     assert len(content) <= BODY_CHARS
-    assert content.startswith("承認 #7")
+    assert content.startswith("[承認]\n#7 ")
     for i in range(3):
         assert f"W{i}" in content
     assert "ほかに 6 件" in content and "詳細: web の承認 #7" in content

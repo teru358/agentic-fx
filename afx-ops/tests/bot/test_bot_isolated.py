@@ -50,7 +50,7 @@ pytestmark = [needs_x86_64, needs_landlock, needs_openssl]
 
 EPERM, EACCES = errno.EPERM, errno.EACCES
 DEFER_LIMIT = 3.0
-NO_LONGER_ACTIVE = "Approval is no longer active."
+NO_LONGER_ACTIVE = re.compile(r"\[承認\]\n#\d+ - この投稿は操作できません\nApproval is no longer active\.")
 
 
 @pytest.fixture(scope="module")
@@ -257,13 +257,13 @@ def _assert_quick_defer(fake, interaction_id, limit=DEFER_LIMIT) -> float:
     return delay
 
 
-_RETIRED_SUMMARY = re.compile(r"承認 #\d+\n\n状態: (承認済み|却下|失効)\n\n旧形式のため要約なし")
+_RETIRED_SUMMARY = re.compile(r"\[承認\]\n#\d+ - (承認済み|却下|失効)\n\n状態: \1\n\n旧形式のため要約なし")
 
 
 def _retired(fake, message) -> bool:
     """View が外れ、本文が終端の表示 (決定結果が取れれば状態、取れなければ固定の代替文)。"""
     return message.components == [] and (
-        message.content == NO_LONGER_ACTIVE or _RETIRED_SUMMARY.fullmatch(message.content) is not None)
+        NO_LONGER_ACTIVE.fullmatch(message.content) is not None or _RETIRED_SUMMARY.fullmatch(message.content) is not None)
 
 
 def _primary_edits(fake, message, since=0):
@@ -490,7 +490,7 @@ def test_events_are_posted_with_configured_mentions_at_least_once_across_a_crash
     posts = [c for c in fake.channel_posts(CHANNEL) if not c.body.get("embeds")]
     assert len(posts) == 2
     for post in posts:
-        assert post.body["content"] == f"<@&{ROLE}> <@{USER_A}> api の健全性が ok になりました。"
+        assert post.body["content"] == f"<@&{ROLE}> <@{USER_A}> [回復]\napi - 健全性が ok になりました"
         assert post.body["allowed_mentions"] == {"parse": [], "roles": [ROLE],
                                                  "users": [USER_A]}
     # 承認の決着 event: 正本を読み直し、pending でなければ record を終端にして View を外す
@@ -566,7 +566,7 @@ def test_ac24_trade_settings_read_before_isolation_apply_in_the_isolated_bot(
     for post in posts[:2]:
         assert post.body["allowed_mentions"] == {"parse": []}
         assert "<@" not in post.body["content"]
-    assert posts[2].body["content"] == f"<@&{ROLE}> <@{USER_A}> api の健全性が ok になりました。"
+    assert posts[2].body["content"] == f"<@&{ROLE}> <@{USER_A}> [回復]\napi - 健全性が ok になりました"
     assert posts[2].body["allowed_mentions"] == {"parse": [], "roles": [ROLE], "users": [USER_A]}
     bot.stop()
 
@@ -583,8 +583,8 @@ def test_ops_notices_all_read_before_isolation_posts_the_events_the_default_hide
                        bot_config={"ops_notices": "all"})
     wait_for(lambda: _snapshot(root)["cursor"] == 2)
     contents = [c.body["content"] for c in fake.channel_posts(CHANNEL) if not c.body.get("embeds")]
-    assert contents == [f"<@&{ROLE}> <@{USER_A}> ジョブ ask が完了しました。",
-                        f"<@&{ROLE}> <@{USER_A}> api の健全性が ok になりました。"]
+    assert contents == [f"<@&{ROLE}> <@{USER_A}> [運用]\nジョブ ask - 完了しました",
+                        f"<@&{ROLE}> <@{USER_A}> [回復]\napi - 健全性が ok になりました"]
     bot.stop()
 
 
@@ -686,7 +686,7 @@ def test_a_request_card_is_posted_and_decided_through_discord(
     wait_for(lambda: _snapshot(root)["event_cursor_initialized"])
     daemon.set(events=[_request_waiting()])
     message = wait_for(lambda: _request_card(fake))
-    assert sorted(_ids(message)) == labels and "依頼 r7" in message.content
+    assert sorted(_ids(message)) == labels and message.content.startswith("[依頼]\n#r7 ")
     if labels:
         claim = _click(fake, message, "Approve", USER_A)
         _click(fake, _confirm_message(fake, claim), "Confirm", USER_A)

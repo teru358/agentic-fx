@@ -99,7 +99,7 @@ def test_the_decided_time_of_a_terminal_post_is_converted(status, label):
 def test_a_terminal_post_of_a_legacy_payload_converts_the_time_too():
     content = render_terminal(RECORD, {"status": "rejected", "display_timezone": "Asia/Tokyo",
                                        "decided_at": "2026-10-19T14:16:00+00:00"})
-    assert content == "承認 #7\n\n状態: 却下 (2026-10-19 23:16 +09:00)\n\n旧形式のため要約なし"
+    assert content == "[承認]\n#7 - 却下\n\n状態: 却下 (2026-10-19 23:16 +09:00)\n\n旧形式のため要約なし"
 
 
 @pytest.mark.parametrize("bad", ["Not/AZone", "A" * 300, None, 5, {"x": 1}])
@@ -121,4 +121,4 @@ def test_posting_does_not_fail_when_the_environment_cannot_read_any_zone(monkeyp
 
 
 def test_a_post_without_a_detail_shows_no_time():
-    assert _post_effect(RECORD, None).content == "承認 #7\n詳細を取得できません"
+    assert _post_effect(RECORD, None).content == "[承認]\n#7 - 状態を確認できません\n詳細を取得できません"

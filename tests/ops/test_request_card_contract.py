@@ -90,7 +90,7 @@ def test_the_real_materials_of_every_kind_render_without_unreadable_lines(env, k
     text = render_card(record, data)
     assert blocks(-request_id, data) == (False, False), text
     assert "読めない" not in text and "【書いた文】" in text
-    assert text.startswith(f"依頼 r{request_id} ")
+    assert text.startswith(f"[依頼]\n#r{request_id} ")
 
 
 @pytest.mark.parametrize("decision,state", [("approve", "done"), ("reject", "rejected")])

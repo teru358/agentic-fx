@@ -19,6 +19,7 @@ from afx_ops.gate.state import ApprovalRecord, BotState
 from afx_ops.gate.types import DecisionPlan, GateResult, encode_custom_id
 from _readable import READABLE
 
+GONE = "[承認]\n#7 - この投稿は操作できません\nApproval is no longer active."
 GUILD = 12345678901234567
 CHANNEL = 12345678901234568
 SETTINGS = BotSettings(guild_id=GUILD, channel_id=CHANNEL, mention_role_id=None,
@@ -236,7 +237,7 @@ def test_a_post_that_became_terminal_while_the_repost_was_sending_is_shown_as_te
         await adapter._update_display(adapter.gate.state.record(7))
 
     asyncio.run(go())
-    shown = {"content": "Approval is no longer active.", "view": None,
+    shown = {"content": GONE, "view": None,
              "allowed_mentions": _NO_MENTIONS}
     assert [edit for edit in channel.edits if edit[0] == 901] == [(901, shown), (901, shown)]
     assert adapter.gate.state.record(7) is None
@@ -288,7 +289,7 @@ def test_a_repost_whose_intent_changed_while_sending_is_not_committed_and_its_po
     record = adapter.gate.state.record(7)
     assert (record.message_id, record.display_generation) == (101, 1)
     assert 901 not in adapter._routes
-    assert channel.edits == [(901, {"content": "Approval is no longer active.", "view": None,
+    assert channel.edits == [(901, {"content": GONE, "view": None,
              "allowed_mentions": _NO_MENTIONS})]
 
 
@@ -523,7 +524,7 @@ def test_ac30_the_terminal_edit_keeps_the_summary_adds_the_state_and_removes_the
     assert message_id == 101 and kwargs["view"] is None
     content = kwargs["content"]
     assert f"状態: {label} (2026-10-19 14:16 +00:00)" in content
-    assert "承認 #7 / 戦略 sma\\_cross (更新)" in content and "params.period: 14 → 10" in content
+    assert content.startswith(f"[承認]\n#7 戦略 sma\\_cross - {label} (更新)\n") and "params.period: 14 → 10" in content
     assert "USDJPY" in content and "短い申告です" in content
     assert "ops-bot" not in content and "api:" not in content
     assert adapter.gate.state.record(7) is None
@@ -540,7 +541,7 @@ def test_ac30_without_a_readable_result_the_view_is_still_removed_with_the_fixed
     adapter, channel, _ = harness(_record(state="done", edit_pending=True))
     adapter.client = client
     asyncio.run(adapter._update_display(adapter.gate.state.record(7)))
-    assert channel.edits == [(101, {"content": "Approval is no longer active.", "view": None,
+    assert channel.edits == [(101, {"content": GONE, "view": None,
              "allowed_mentions": _NO_MENTIONS})]
     assert adapter.gate.state.record(7) is None
 
@@ -554,7 +555,7 @@ def test_an_invalidated_request_gets_a_terminal_card_and_only_base_changed_adds_
     message_id, kwargs = channel.edits[0]
     assert message_id == 101 and kwargs["view"] is None
     content = kwargs["content"]
-    assert content != "Approval is no longer active."
+    assert content != GONE
     assert "状態: 無効 (2026-10-19 14:16 +00:00)" in content
     assert ("土台の版が配備中の版と違うため配備しませんでした" in content) is fixed
     assert adapter.gate.state.record(7) is None
@@ -651,11 +652,11 @@ def test_every_post_and_edit_route_sends_no_mentions_and_no_unlisted_values(harn
 def test_a_non_200_reply_never_contributes_its_data_to_a_post_or_a_terminal_edit(harness):
     adapter_post = adapter_module._post_effect(
         _record(), Reply(503, _decided("pending"), "unavailable"))
-    assert adapter_post.content == "承認 #7\n詳細を取得できません"
+    assert adapter_post.content == "[承認]\n#7 - 状態を確認できません\n詳細を取得できません"
     adapter, channel, _ = harness(_record(state="done", edit_pending=True))
     adapter.client = _DecidedClient(Reply(404, _decided("approved"), "not_found"))
     asyncio.run(adapter._update_display(adapter.gate.state.record(7)))
-    assert channel.edits == [(101, {"content": "Approval is no longer active.", "view": None,
+    assert channel.edits == [(101, {"content": GONE, "view": None,
              "allowed_mentions": _NO_MENTIONS})]
     adapter, channel, _ = harness(_record(state="done", edit_pending=True))
     adapter.client = _DecidedClient(Reply(503, _decided("approved"), "unavailable"))
@@ -713,7 +714,7 @@ def test_ac30_a_persistent_503_still_removes_the_view_with_the_fixed_sentence_af
 
     asyncio.run(go())
     assert len(channel.edits) == 1
-    assert channel.edits[0][1]["content"] == "Approval is no longer active."
+    assert channel.edits[0][1]["content"] == GONE
     assert channel.edits[0][1]["view"] is None
     assert adapter.gate.state.record(7) is None
     assert adapter._edit_retry == {}
@@ -752,7 +753,7 @@ def test_the_fixed_sentence_edit_is_retried_until_it_succeeds_and_only_then_the_
 
     asyncio.run(go())
     assert len(channel.edits) == 3
-    assert {kw["content"] for _, kw in channel.edits} == {"Approval is no longer active."}
+    assert {kw["content"] for _, kw in channel.edits} == {GONE}
     assert all(kw["view"] is None for _, kw in channel.edits)
     assert adapter.gate.state.record(7) is None
 
@@ -780,7 +781,7 @@ def test_a_non_str_state_in_the_result_still_removes_the_view_with_the_fixed_sen
     adapter, channel, _ = harness(_record(state="done", edit_pending=True))
     adapter.client = _DecidedClient(Reply(200, _decided(["x"]), None))
     asyncio.run(adapter._update_display(adapter.gate.state.record(7)))
-    assert channel.edits == [(101, {"content": "Approval is no longer active.", "view": None,
+    assert channel.edits == [(101, {"content": GONE, "view": None,
              "allowed_mentions": _NO_MENTIONS})]
 
 
@@ -793,7 +794,7 @@ def test_a_renderer_failure_does_not_stop_the_view_from_being_removed(harness, m
     monkeypatch.setattr(adapter_module, "render_terminal", boom)
     asyncio.run(adapter._update_display(adapter.gate.state.record(7)))
     assert channel.edits[0][1]["view"] is None
-    assert channel.edits[0][1]["content"] == "Approval is no longer active."
+    assert channel.edits[0][1]["content"] == GONE
 
 
 def test_failing_terminal_edits_reuse_the_text_read_once(harness):

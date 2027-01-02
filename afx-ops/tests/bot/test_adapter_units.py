@@ -18,6 +18,7 @@ from afx_ops.gate.types import GateResult
 from afx_ops.gate.types import EventPlan
 from _readable import READABLE
 
+GONE = "[承認]\n#7 - この投稿は操作できません\nApproval is no longer active."
 SETTINGS = BotSettings(guild_id=12345678901234567, channel_id=12345678901234568,
                        mention_role_id=None, mention_user_ids=())
 
@@ -152,7 +153,7 @@ def test_event_name_timeout_posts_without_a_name_and_uses_the_short_deadline(tmp
     try:
         asyncio.run(adapter.deliver_events())
         assert client.timeouts == [3.0]
-        assert sent == ["承認 #7 が承認・配備されました。 (経路: 不明)"]
+        assert sent == ["[承認]\n#7 - 承認・配備しました (経路: 不明)"]
     finally:
         adapter.close()
         os.close(fd)
@@ -401,8 +402,8 @@ def test_the_posted_approval_shows_the_change_summary_the_adapter_fetched():
                                    "performance": {"in_sample": [], "holdout": []},
                                    "summary": "申告"}}, None)
     content = _post_effect(_record(), reply).content
-    assert "承認 #7 / 戦略 sma\\_cross (新規)" in content and "変更: 前版なし" in content
-    assert _post_effect(_record(), None).content == "承認 #7\n詳細を取得できません"
+    assert "[承認]\n#7 戦略 sma\\_cross - 承認待ち (新規)" in content and "変更: 前版なし" in content
+    assert _post_effect(_record(), None).content == "[承認]\n#7 - 状態を確認できません\n詳細を取得できません"
 
 
 def test_an_approval_ref_with_non_ascii_digits_is_not_an_approval_id():
@@ -691,7 +692,7 @@ def test_a_failed_view_removal_is_kept_and_retried_after_the_backoff(tmp_path):
 
     try:
         asyncio.run(scenario())
-        assert channel.edits == [(101, {"content": "Approval is no longer active.", "view": None,
+        assert channel.edits == [(101, {"content": GONE, "view": None,
              "allowed_mentions": _NO_MENTIONS})]
         assert 101 not in adapter._routes
     finally:
@@ -724,7 +725,7 @@ def test_a_refresh_edit_that_gave_up_does_not_block_the_later_terminal_edit(tmp_
 
     try:
         asyncio.run(scenario())
-        assert channel.edits == [(101, {"content": "Approval is no longer active.", "view": None,
+        assert channel.edits == [(101, {"content": GONE, "view": None,
              "allowed_mentions": _NO_MENTIONS})]
         assert load(fd).approvals == ()
     finally:

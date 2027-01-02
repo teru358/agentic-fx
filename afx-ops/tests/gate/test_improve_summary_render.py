@@ -135,70 +135,70 @@ FAMILY = r"族 strategy\:未配備指標@ 1h@ USDJPY"
 
 EXPECTED = {
     "observation": (
-        "[改善] 提出なし (agent の申告) #{id}\n"
+        "[改善]\n#{id} - 提出なし (agent の申告)\n"
         "agent の申告: session\\_ranges で \\*ロンドン\\* 開始足の逆行を検証した。"
         "\\[確認\\]\\(\\<url\\>\\) @ everyone \\<@ 123456\\> \\`code\\` を含む申告。"
         "次回は別の仮説を優先する。\n" + TAIL),
     "not_submitted": (
-        "[改善] 提出なし #{id}\n"
+        "[改善]\n#{id} - 提出なし\n"
         "agent の申告なし (重複または系統の見送り)\n" + TAIL),
     "quality_demotion": (
-        "[改善] 見送り (既存候補と同じロジック) #{id}\n"
+        "[改善]\n#{id} cand - 見送り (既存候補と同じロジック)\n"
         "試したもの: strategy cand (新設)\n" + TAIL),
     "submitted": (
-        "[改善] 候補を提出 #{id}\n"
+        "[改善]\n#{id} cand - 候補を提出しました\n"
         "plugin cand (plugin) / 承認 #1\n"
         "試したもの: 新設\n"
         f"申し送り (終端時点): {FAMILY} — 試行 1 (pending 1)\n" + TAIL),
     "submitted_improved": (
-        "[改善] 候補を提出 #{id}\n"
+        "[改善]\n#{id} cand - 候補を提出しました\n"
         "plugin cand (plugin) / 承認 #1\n"
         "試したもの: 新設\n"
         "配備中の版を上回りました\n"
         "USDJPY 候補: pf 1.40 avg_r +0.15 取引 40 評価可能 はい\n"
         "USDJPY 配備中の版: pf 1.10 avg_r +0.05 取引 40 評価可能 はい\n" + TAIL),
     "not_improved": (
-        "[改善] 配備中の版を上回らず見送り #{id}\n"
+        "[改善]\n#{id} cand - 配備中の版を上回らず見送り\n"
         "配備中の版を上回らなかったため見送ります\n"
         "試したもの: strategy cand (新設)\n"
         "比較結果: holdout で上回らなかった\n" + TAIL),
     "unprofitable_in_sample": (
-        "[改善] 床未達で見送り #{id} (unprofitable)\n"
+        "[改善]\n#{id} cand - 床未達で見送り (unprofitable)\n"
         "試したもの: strategy cand (新設)\n"
         "落ちた段: in-sample\n"
         "in-sample: USDJPY pf 0.30 avg_r -0.10 取引 60\n"
         "holdout: 未実施\n"
         f"申し送り (終端時点): {FAMILY} — 試行 1 (not\\_submitted 1)\n" + TAIL),
     "unprofitable_drawdown": (
-        "[改善] 床未達で見送り #{id} (unprofitable)\n"
+        "[改善]\n#{id} cand - 床未達で見送り (unprofitable)\n"
         "試したもの: strategy cand (新設)\n"
         "落ちた段: in-sample\n"
         "in-sample: USDJPY pf 1.50 avg_r +0.19 取引 194 (DD が深すぎる)\n"
         "holdout: 未実施\n"
         f"申し送り (終端時点): {FAMILY} — 試行 1 (not\\_submitted 1)\n" + TAIL),
     "unprofitable_holdout": (
-        "[改善] 床未達で見送り #{id} (unprofitable)\n"
+        "[改善]\n#{id} cand - 床未達で見送り (unprofitable)\n"
         "試したもの: strategy cand (新設)\n"
         "落ちた段: holdout\n"
         "holdout: USDJPY pf 0.62 avg_r -0.04 取引 53\n"
         f"申し送り (終端時点): {FAMILY} — 試行 1 (not\\_submitted 1)\n" + TAIL),
     "unprofitable_holdout_report_failed": (
-        "[改善] 床未達で見送り #{id} (unprofitable)\n"
+        "[改善]\n#{id} cand - 床未達で見送り (unprofitable)\n"
         "試したもの: strategy cand (新設)\n"
         f"申し送り (終端時点): {FAMILY} — 試行 1 (not\\_submitted 1)\n" + TAIL),
     "long_family_submitted": (
-        "[改善] 候補を提出 #{id}\n"
+        "[改善]\n#{id} cand - 候補を提出しました\n"
         "plugin cand (plugin) / 承認 #1\n"
         "試したもの: 新設\n"
         f"申し送り (終端時点): 族 strategy\\:{'x' * 60}@ 1h@ USDJPY — 試行 1 (pending 1)\n" + TAIL),
     "unprofitable_holdout_thin": (
-        "[改善] 床未達で見送り #{id} (unprofitable)\n"
+        "[改善]\n#{id} cand - 床未達で見送り (unprofitable)\n"
         "試したもの: strategy cand (新設)\n"
         "落ちた段: holdout\n"
         "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)\n"
         f"申し送り (終端時点): {FAMILY} — 試行 1 (not\\_submitted 1)\n" + TAIL),
     "insufficient_trades": (
-        "[改善] 見送り #{id} (insufficient\\_trades)\n"
+        "[改善]\n#{id} cand - 見送り (insufficient\\_trades)\n"
         "試したもの: strategy cand (新設)\n"
         "in-sample 参考値: USDJPY pf 1.50 avg_r +0.19 取引 16 (評価不能)\n"
         "holdout: 未実施\n"
@@ -313,6 +313,9 @@ OLD_CONTENT_ENDINGS = ["unprofitable_in_sample", "unprofitable_holdout",
 def test_every_content_line_of_the_old_body_is_still_present(name):
     old_lines = render(without_summary(dto_of(name))).splitlines()
     new_lines = render_name(name).splitlines()
+    # 要約に試した plugin があるときは、見出しの 2 行目に名前が付く
+    if any(line.startswith("試したもの") for line in new_lines) and " cand - " not in old_lines[1]:
+        old_lines[1] = old_lines[1].replace(" - ", " cand - ", 1)
     for line in old_lines:
         if "評価可能" in line:
             # 比較値の行は、評価可否の欄だけを要約が持たない (下の test)。
@@ -377,7 +380,9 @@ def test_nothing_is_printed_twice():
         lines = render_name(name).splitlines()
         assert len(lines) == len(set(lines)), (name, lines)
     submitted = render_name("submitted")
-    assert submitted.count("cand") == 1
+    # 見出しの対象に 1 回、本文に 1 回
+    assert submitted.split("\n")[1] == "#1 cand - 候補を提出しました"
+    assert submitted.split("\n", 2)[2].count("cand") == 1
     observation = render_name("observation")
     assert observation.count("session") == 1
     # 見出しが言っている固定語を、親の判定の行でもう一度言わない。
@@ -541,7 +546,7 @@ def test_a_null_summary_is_the_current_notice():
 
 def test_the_current_notice_for_an_unprofitable_ending_is_kept_byte_for_byte():
     text = render(without_summary(dto_of("unprofitable_holdout_thin")))
-    assert text == ("[改善] 床未達で見送り #{id} (unprofitable)\n"
+    assert text == ("[改善]\n#{id} - 床未達で見送り (unprofitable)\n"
                     "落ちた段: holdout\n"
                     "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)\n"
                     "所要 0分00秒 / tool -").format(id=DTOS["unprofitable_holdout_thin"]["id"])
@@ -718,7 +723,7 @@ def test_a_body_that_still_does_not_fit_falls_back_to_the_heading_and_the_omissi
     monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", 10)
     data = dto_of("unprofitable_in_sample", _fat)
     text = render(data)
-    assert text == f"[改善] 床未達で見送り #{data['id']} (unprofitable)\n(本文を省略)"
+    assert text == f"[改善]\n#{data['id']} cand - 床未達で見送り (unprofitable)\n(本文を省略)"
 
 
 def test_the_default_limit_is_two_thousand_and_every_rendering_respects_it():

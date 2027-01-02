@@ -92,7 +92,7 @@ def test_ac17_bad_or_legacy_name_detail_posts_without_a_name(tmp_path, detail):
     adapter, channel, fd = _adapter(tmp_path, client)
     try:
         asyncio.run(_deliver(adapter))
-        assert channel.sent == ["承認 #8 が承認・配備されました。 (経路: Discord)"]
+        assert channel.sent == ["[承認]\n#8 - 承認・配備しました (経路: Discord)"]
     finally:
         adapter.close(); os.close(fd)
 
@@ -140,7 +140,7 @@ def test_the_posted_approval_sentence_carries_the_escaped_strategy_name(tmp_path
     adapter, channel, fd = _adapter(tmp_path, client)
     try:
         asyncio.run(_deliver(adapter))
-        assert channel.sent == [r"承認 #8 (戦略 sma\_cross) が承認・配備されました。 (経路: Discord)"]
+        assert channel.sent == ["[承認]\n#8 戦略 sma\\_cross - 承認・配備しました (経路: Discord)"]
         assert client.approval_calls == 1
         assert client.approval_timeouts == [3.0]
     finally:
@@ -158,7 +158,7 @@ def test_a_failing_name_lookup_still_posts_the_sentence_without_a_name(tmp_path,
     adapter, channel, fd = _adapter(tmp_path, client)
     try:
         asyncio.run(_deliver(adapter))
-        assert channel.sent == ["承認 #8 が承認・配備されました。 (経路: Discord)"]
+        assert channel.sent == ["[承認]\n#8 - 承認・配備しました (経路: Discord)"]
         assert (load(fd).cursor, load(fd).high_watermark) == (1, 1)
     finally:
         adapter.close(); os.close(fd)
@@ -179,7 +179,7 @@ def test_a_failed_post_leaves_the_cursor_and_the_next_round_resends(tmp_path):
         assert (load(fd).cursor, load(fd).high_watermark) == (0, 0)
         channel.send = good
         asyncio.run(_deliver(adapter))
-        assert channel.sent == ["api の健全性が ok になりました。"]
+        assert channel.sent == ["[回復]\napi - 健全性が ok になりました"]
         assert (load(fd).cursor, load(fd).high_watermark) == (1, 1)
     finally:
         adapter.close(); os.close(fd)
@@ -198,7 +198,7 @@ def test_an_approval_event_is_settled_after_its_post_without_an_unknown_detail(t
     try:
         asyncio.run(_deliver(adapter))
         assert [(approval_id, sent) for approval_id, sent, _ in settled] == [
-            (8, ["承認 #8 (戦略 sma\\_cross) が承認・配備されました。 (経路: Discord)"])]
+            (8, ["[承認]\n#8 戦略 sma\\_cross - 承認・配備しました (経路: Discord)"])]
         assert settled[0][2] is None
         assert client.approval_calls == 1
     finally:
@@ -252,12 +252,12 @@ def _gate_with(record) -> GateService:
 
 
 @pytest.mark.parametrize(("record", "fields", "expected"), [
-    (_in_flight(_JOB), _FAILED, "承認 #7 の配備ジョブが失敗しました (理由 code: unavailable)。"),
-    (_in_flight(_OTHER_JOB), _FAILED, "ジョブ approve が失敗しました (理由 code: unavailable)。"),
-    (_in_flight(_JOB, "fresh"), _FAILED, "ジョブ approve が失敗しました (理由 code: unavailable)。"),
-    (_in_flight(_JOB, "done"), _FAILED, "ジョブ approve が失敗しました (理由 code: unavailable)。"),
+    (_in_flight(_JOB), _FAILED, "[運用]\n#7 承認の配備ジョブ - 失敗しました (理由 code: unavailable)"),
+    (_in_flight(_OTHER_JOB), _FAILED, "[運用]\nジョブ approve - 失敗しました (理由 code: unavailable)"),
+    (_in_flight(_JOB, "fresh"), _FAILED, "[運用]\nジョブ approve - 失敗しました (理由 code: unavailable)"),
+    (_in_flight(_JOB, "done"), _FAILED, "[運用]\nジョブ approve - 失敗しました (理由 code: unavailable)"),
     (_in_flight(_JOB), {**_FAILED, "state": "cancelled"},
-     "ジョブ approve が取り消されました (理由 code: unavailable)。"),
+     "[運用]\nジョブ approve - 取り消されました (理由 code: unavailable)"),
 ])
 def test_only_the_failure_of_an_in_flight_approvals_own_job_names_the_approval(
         record, fields, expected):
@@ -268,7 +268,7 @@ def test_only_the_failure_of_an_in_flight_approvals_own_job_names_the_approval(
 def test_plan_event_hands_the_strategy_name_to_the_sentence():
     gate = GateService(initialize_event_cursor(BotState.empty(), 0), guild_id=1, channel_id=2)
     plan = gate.plan_event(_approved(), plugin_name="sma_cross")
-    assert plan.content == r"承認 #8 (戦略 sma\_cross) が承認・配備されました。 (経路: Discord)"
+    assert plan.content == "[承認]\n#8 戦略 sma\\_cross - 承認・配備しました (経路: Discord)"
 
 
 @pytest.mark.parametrize("state", ["failed", "cancelled", "shutdown"])
@@ -311,11 +311,12 @@ def test_data_feed_guard_events_are_posted_with_fixed_sentences_beside_kill_swit
     try:
         asyncio.run(_deliver(adapter))
         assert len(channel.sent) == 5
-        assert channel.sent[0].startswith("データの取得が止まり、新しい取引を止めています。")
-        assert channel.sent[1] == "kill switch が作動しました (世代 3)。"
-        assert channel.sent[2] == "データ取得の再開を要求しました。"
-        assert channel.sent[3] == "再開要求を記録しました。次の開場中の判定で結果を通知します。"
-        assert channel.sent[4].startswith("再開要求は受理されませんでした。")
+        assert channel.sent[0].startswith("[警告]\nデータの取得 - 停止しました\nデータの取得が止まり、新しい取引を止めています。")
+        assert channel.sent[1] == "[警告]\nkill switch - 作動しました (世代 3)"
+        assert channel.sent[2] == "[運用]\nデータの取得 - 再開を要求しました\nデータ取得の再開を要求しました。"
+        assert channel.sent[3] == ("[運用]\nデータの取得 - 再開の要求を記録しました\n"
+                                   "再開要求を記録しました。次の開場中の判定で結果を通知します。")
+        assert channel.sent[4].startswith("[警告]\nデータの取得 - 再開の要求は受理されませんでした\n再開要求は受理されませんでした。")
         assert (load(fd).cursor, load(fd).high_watermark) == (5, 5)
     finally:
         adapter.close(); os.close(fd)
@@ -333,6 +334,6 @@ def test_an_improve_job_that_stopped_for_idle_runs_is_announced(tmp_path, fields
     try:
         asyncio.run(_deliver(adapter))
         assert channel.sent == (
-            ["改善を止めました: backtest も提出も無い回が決めた回数続きました。"] if posted else [])
+            ["[運用]\n改善 - 止めました\nbacktest も提出も無い回が決めた回数続きました。"] if posted else [])
     finally:
         adapter.close(); os.close(fd)

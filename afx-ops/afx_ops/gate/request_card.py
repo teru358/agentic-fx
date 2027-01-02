@@ -93,6 +93,37 @@ def heading(key: int, data: object) -> str:
     return f"依頼 r{-key}" + (f" {word}" if word else "")
 
 
+# 実行済みでも、反映や後始末が残る結果の語
+_PARTIAL_WORDS = {FILE_PENDING: "変更済み・file への反映待ち",
+                  "applied_unverified": "反映済み・保護は未確認",
+                  "needs_retry": "停止済み・後始末が未完"}
+
+
+def _post_state(data: dict) -> str:
+    """終わった依頼の見出しに出す語。一部だけ済んだ結果は、そう書く。"""
+    if data.get("state") != "done":
+        return state_word(data.get("state"))
+    outcome = data.get("outcome")
+    partial = _PARTIAL_WORDS.get(outcome) if type(outcome) is str else None
+    return partial or "実行しました"
+
+
+def _post_heading(key: int, what: str, target: str = "") -> str:
+    return render.notice_heading("依頼", what, number=f"#r{-key}", target=target)
+
+
+def _card_headings(key: int, data: dict) -> list[str]:
+    """待ちのカードの見出し。長い形から順。後ろほど、本文と重なる語を省く。"""
+    kind, origin = data.get("kind"), data.get("origin")
+    word = render.REQUEST_KIND_WORDS.get(kind, "") if type(kind) is str else ""
+    by = _ORIGINS.get(origin) if type(origin) is str else None
+    state = state_word(data.get("state"))
+    mark = f"({by})" if by else ""
+    return [_post_heading(key, state + (f" (作成: {by})" if by else ""), word),
+            _post_heading(key, "", " ".join(part for part in (word, mark) if part)),
+            _post_heading(key, "", mark)]
+
+
 def state_word(state: object) -> str:
     return STATE_WORDS.get(state, "状態不明") if type(state) is str else "状態不明"
 
@@ -261,12 +292,12 @@ class RequestCard:
 def request_card(key: int, data: object) -> RequestCard:
     """本文と、出してよい答え。答えは daemon の `choices` を超えない。"""
     if type(data) is not dict or data.get("id") != -key:
-        return RequestCard(f"{heading(key, None)}\n詳細を取得できません", False, False)
+        return RequestCard(f"{_post_heading(key, '状態を確認できません')}\n詳細を取得できません",
+                           False, False)
     choices = data.get("choices")
     choices = choices if type(choices) is list else []
-    origin = data.get("origin")
-    head = [heading(key, data)
-            + (f" (作成: {_ORIGINS[origin]})" if type(origin) is str and origin in _ORIGINS else "")]
+    headings = _card_headings(key, data)
+    head = [headings[0]]
     if data.get("state") != "waiting":
         head.append(f"状態: {state_word(data.get('state'))}")
     if data.get("kind") == "settings_apply":
@@ -295,6 +326,13 @@ def request_card(key: int, data: object) -> RequestCard:
         top.append(UNREADABLE_NOTE)
     approve = "approve" in choices and complete and data.get("kind") != "news_source_add"
     body = "\n".join([*top, *written.lines, *tail])
+    # 見出しが長い分で全文が入らないときは、短い見出しにする
+    for shorter in headings[1:]:
+        if len(body) <= render.BODY_CHARS:
+            break
+        candidate = "\n".join([shorter, *top[1:], *written.lines, *tail])
+        if len(candidate) <= render.BODY_CHARS:
+            body = candidate
     if len(body) > render.BODY_CHARS:
         approve = False
         fixed = [*top, LONG_NOTE, *tail, _CONTINUED]
@@ -327,7 +365,9 @@ def request_terminal(key: int, data: object) -> str | None:
         return None
     decided = render._moment(data.get("decided_at"), zone_of(data))
     status = f"状態: {state_word(data['state'])}" + (f" ({decided})" if decided else "")
-    lines = [heading(key, data), status]
+    kind = data.get("kind")
+    word = render.REQUEST_KIND_WORDS.get(kind, "") if type(kind) is str else ""
+    lines = [_post_heading(key, _post_state(data), word), status]
     outcome = data.get("outcome")
     if type(outcome) is str and outcome in _OUTCOMES:
         lines.append("結果: " + _OUTCOMES[outcome])

@@ -351,8 +351,8 @@ def test_a_waiting_event_posts_one_card_and_a_notice(bot):
     _posted(bot)
     bot.poll(later=60)
     assert len(bot.cards()) == 1 and bot.labels() == ["Approve", "Reject"]
-    assert "依頼 r7 (取引方針の追加) が承認待ちです。" in [m["content"] for m in bot.channel.sent]
-    assert bot.card_text().startswith("依頼 r7 取引方針の追加")
+    assert "[依頼]\n#r7 取引方針の追加 - 承認待ちです" in [m["content"] for m in bot.channel.sent]
+    assert bot.card_text().startswith("[依頼]\n#r7 取引方針の追加 - 承認待ち")
     assert bot.adapter.gate.state.requests_owed == ()
 
 
@@ -548,14 +548,15 @@ def test_a_failed_decision_job_is_not_called_a_deploy_of_an_approval():
              "ref": f"job:{job}", "fields": {"job_kind": "request_decide", "state": "failed",
                                              "result_code": "outcome_unknown"}}
     for records, number in (((_record(state="in_flight", job_id=job, actor=f"discord:{USER}",
-                                     action="approve", nonce="n", expiry=9, nonce_used=True),), " r7"), ((), "")):
+                                     action="approve", nonce="n", expiry=9, nonce_used=True),), "#r7 "), ((), "")):
         state = BotState.empty()
         for record in records:
             state = state.with_record(record)
         gate = GateService(replace(state, event_cursor_initialized=True), guild_id=GUILD,
                            channel_id=CHANNEL, allowlist_user_ids=(USER,), client=None)
         text = gate.plan_event(event).content
-        assert f"依頼{number} の決定の処理が、完了以外で" in text
+        assert text == (f"[運用]\n{number}依頼の決定の処理 - 完了以外で終わりました (理由 code: outcome\\_unknown)\n"
+                        "今の状態は依頼のカードか確認画面で確かめてください。")
         assert "承認 #" not in text and "失敗" not in text
 
 
@@ -644,7 +645,12 @@ def test_an_approval_that_does_not_fit_in_one_post_cannot_be_approved():
     assert cards.blocks(7, data) == (True, False)
 
 
-@pytest.mark.parametrize("over,blocked", [(0, False), (1, True), (8, True)])
+# 状態の語を省いた短い見出しで縮む字数。そこまでは段落を落とさずに済む
+_SHORTER = len(" - 承認待ち")
+
+
+@pytest.mark.parametrize("over,blocked", [(0, False), (1, False), (_SHORTER, False),
+                                          (_SHORTER + 1, True), (_SHORTER + 8, True)])
 def test_a_paragraph_dropped_to_make_room_for_the_omission_mark_counts(monkeypatch, over,
                                                                        blocked):
     data = _with_change(summary=None)
@@ -773,8 +779,9 @@ def test_news_add_card_hides_approval_and_private_written_material():
     assert "secret-path" not in card.text and "secret-headline" not in card.text
     assert "<@123>" not in card.text and "@everyone" not in card.text
     assert not card.approve and card.reject and len(card.text) <= 2000
-    assert "ニュース源の追加" in render._request_event_text(
-        {"state": "waiting", "kind": "news_source_add", "ref": "request:7"})
+    assert render._request_event(
+        {"state": "waiting", "kind": "news_source_add", "ref": "request:7"}).text() == (
+        "[依頼]\n#r7 ニュース源の追加 - 承認待ちです")
 
 
 def test_news_add_name_and_reason_are_inert_and_fit():
@@ -890,5 +897,5 @@ def test_all_request_kind_names_and_replace_notification():
         "policy_remove": "取引方針の削除", "policy_replace": "取引方針の書き換え",
         "news_source_set": "ニュース源の切替", "news_source_add": "ニュース源の追加",
         "settings_apply": "設定の反映"}
-    assert render._request_event_text({"state": "waiting", "kind": "policy_replace",
-                                       "ref": "request:7"}) == "依頼 r7 (取引方針の書き換え) が承認待ちです。"
+    assert render._request_event({"state": "waiting", "kind": "policy_replace",
+                                  "ref": "request:7"}).text() == "[依頼]\n#r7 取引方針の書き換え - 承認待ちです"

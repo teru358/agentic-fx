@@ -199,20 +199,20 @@ def test_the_posted_bodies_of_the_real_missions_match_the_documented_text(make_b
     bot.poll()
 
     assert bot.texts == [
-        "[改善] 提出なし (agent の申告) #2040\n"
+        "[改善]\n#2040 - 提出なし (agent の申告)\n"
         f"agent の申告: {NOTE_ESCAPED}\n"
         "所要 4分49秒 / tool 11 回",
-        "[改善] 床未達で見送り #2043 (unprofitable)\n"
+        "[改善]\n#2043 - 床未達で見送り (unprofitable)\n"
         "落ちた段: holdout\n"
         "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)\n"
         "所要 4分21秒 / tool 10 回",
-        "[改善] 見送り #2044 (insufficient\\_trades)\n"
+        "[改善]\n#2044 - 見送り (insufficient\\_trades)\n"
         "所要 6分40秒 / tool 13 回",
-        "[改善] 床未達で見送り #2045 (unprofitable)\n"
+        "[改善]\n#2045 - 床未達で見送り (unprofitable)\n"
         "落ちた段: holdout\n"
         "holdout: USDJPY pf 0.51 avg_r -0.28 取引 24 (評価不能)\n"
         "所要 7分27秒 / tool 14 回",
-        "[改善] 失敗 #2046 (commit\\_crashed)\n"
+        "[改善]\n#2046 - 失敗 (commit\\_crashed)\n"
         "所要 6分45秒 / tool -",
     ]
     assert bot.state().cursor == 5
@@ -226,8 +226,8 @@ def test_start_notices_show_the_trigger_and_the_backend_line(make_bot):
 
     bot.poll()
 
-    assert bot.texts == ["[改善] 開始 #2043 (手動)\nbackend codex / gpt-5.6-luna",
-                         "[改善] 開始 #2044 (週次)\nbackend local / qwen3.6-35b"]
+    assert bot.texts == ["[改善]\n#2043 - 開始しました (手動)\nbackend codex / gpt-5.6-luna",
+                         "[改善]\n#2044 - 開始しました (週次)\nbackend local / qwen3.6-35b"]
 
 
 def test_repeat_notices_add_the_fixed_progress_line(make_bot):
@@ -239,7 +239,7 @@ def test_repeat_notices_add_the_fixed_progress_line(make_bot):
 
     bot.poll()
 
-    assert bot.texts == ["[改善] 開始 #2043 (手動)\nbackend codex / gpt-5.6-luna\n"
+    assert bot.texts == ["[改善]\n#2043 - 開始しました (手動)\nbackend codex / gpt-5.6-luna\n"
                          "繰り返し 2/10 回 · 5m/30m"]
 
 
@@ -249,7 +249,7 @@ def test_a_start_notice_for_a_mission_that_already_finished_still_shows_the_back
 
     bot.poll()
 
-    assert bot.texts == ["[改善] 開始 #2043 (手動)\nbackend codex / gpt-5.6-luna"]
+    assert bot.texts == ["[改善]\n#2043 - 開始しました (手動)\nbackend codex / gpt-5.6-luna"]
 
 
 # ------------------------------------------------------------ 取得失敗の全文
@@ -271,18 +271,18 @@ FAILURES = {
 }
 
 FULL_TEXTS = {
-    "started": ("[改善] 開始 #2040 (手動)", _started(1, 2040)),
-    "submitted": ("[改善] 候補を提出 #2040\ntool 14 回\n(詳細を取得できませんでした)",
+    "started": ("[改善]\n#2040 - 開始しました (手動)", _started(1, 2040)),
+    "submitted": ("[改善]\n#2040 - 候補を提出しました\ntool 14 回\n(詳細を取得できませんでした)",
                   _improve(1, 2040, result="submitted", tool=14)),
-    "observation": ("[改善] 提出なし (agent の申告) #2040\ntool 11 回\n"
+    "observation": ("[改善]\n#2040 - 提出なし (agent の申告)\ntool 11 回\n"
                     "(詳細を取得できませんでした)",
                     _improve(1, 2040, result="observation", tool=11)),
-    "gate_failed": ("[改善] 床未達で見送り #2040 (unprofitable)\ntool 10 回\n"
+    "gate_failed": ("[改善]\n#2040 - 床未達で見送り (unprofitable)\ntool 10 回\n"
                     "(詳細を取得できませんでした)",
                     _improve(1, 2040, result="gate_failed", reason="unprofitable", tool=10)),
-    "failed": ("[改善] 失敗 #2040 (commit\\_crashed)\n(詳細を取得できませんでした)",
+    "failed": ("[改善]\n#2040 - 失敗 (commit\\_crashed)\n(詳細を取得できませんでした)",
                _improve(1, 2040, result="failed", reason="commit_crashed", tool=None)),
-    "report": ("[改善] レポートを公開 #2040\ntool 2 回\n(詳細を取得できませんでした)",
+    "report": ("[改善]\n#2040 - レポートを公開\ntool 2 回\n(詳細を取得できませんでした)",
                _improve(1, 2040, result="report", tool=2)),
 }
 
@@ -318,8 +318,8 @@ def test_a_failed_fetch_does_not_stop_the_events_after_it(make_bot):
 
     bot.poll()
 
-    assert [t.splitlines()[0] for t in bot.texts] == [
-        "[改善] 提出なし (agent の申告) #2040", "[改善] 失敗 #2041 (interrupted)"]
+    assert ["\n".join(t.splitlines()[:2]) for t in bot.texts] == [
+        "[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - 失敗 (interrupted)"]
     assert bot.texts[1].splitlines()[-1] == "所要 -"
 
 
@@ -330,7 +330,7 @@ def test_an_unknown_reason_word_is_rendered_in_parentheses_and_the_cursor_advanc
 
     bot.poll()
 
-    assert bot.texts == ["[改善] 失敗 #2040 (zzz\\_new\\_word)\n所要 0分05秒 / tool 2 回"]
+    assert bot.texts == ["[改善]\n#2040 - 失敗 (zzz\\_new\\_word)\n所要 0分05秒 / tool 2 回"]
     assert bot.state().cursor == 1
 
 
@@ -353,8 +353,8 @@ def test_an_improve_event_outside_the_grammar_is_skipped_and_the_events_after_it
 
     bot.poll()
 
-    assert [t.splitlines()[0] for t in bot.texts] == ["[改善] 失敗 #2039 (x)",
-                                                      "[改善] 失敗 #2041 (interrupted)"]
+    assert ["\n".join(t.splitlines()[:2]) for t in bot.texts] == ["[改善]\n#2039 - 失敗 (x)",
+                                                      "[改善]\n#2041 - 失敗 (interrupted)"]
     assert bot.state().cursor == 3
     assert "improve_event_invalid event=2" in capsys.readouterr().err
     assert [call[0] for call in bot.client.run_calls] == [2039, 2041]
@@ -366,7 +366,7 @@ def test_an_invalid_improve_event_does_not_hold_back_an_approval_event_after_it(
 
     bot.poll()
 
-    assert bot.texts == ["承認 #7 が承認・配備されました。 (経路: 不明)"]
+    assert bot.texts == ["[承認]\n#7 - 承認・配備しました (経路: 不明)"]
     assert bot.state().cursor == 3
 
 
@@ -492,9 +492,9 @@ def _mixed_runs() -> dict:
 
 
 @pytest.mark.parametrize("setting,expected", [
-    (None, ["開始 #2040 (手動)", "提出なし (agent の申告) #2040", "開始 #2041 (週次)", "レポートを公開 #2041"]),
-    ("all", ["開始 #2040 (手動)", "提出なし (agent の申告) #2040", "開始 #2041 (週次)", "レポートを公開 #2041"]),
-    ("results", ["提出なし (agent の申告) #2040", "レポートを公開 #2041"]),
+    (None, ["[改善]\n#2040 - 開始しました (手動)", "[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - 開始しました (週次)", "[改善]\n#2041 - レポートを公開"]),
+    ("all", ["[改善]\n#2040 - 開始しました (手動)", "[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - 開始しました (週次)", "[改善]\n#2041 - レポートを公開"]),
+    ("results", ["[改善]\n#2040 - 提出なし (agent の申告)", "[改善]\n#2041 - レポートを公開"]),
     ("off", []),
 ])
 def test_improve_notices_selects_started_and_finished_posts(make_bot, setting, expected):
@@ -503,7 +503,7 @@ def test_improve_notices_selects_started_and_finished_posts(make_bot, setting, e
 
     bot.poll()
 
-    assert [t.splitlines()[0].removeprefix("[改善] ") for t in bot.texts] == expected
+    assert ["\n".join(t.splitlines()[:2]) for t in bot.texts] == expected
     # 出さない event も cursor は末尾まで進む
     assert (bot.state().cursor, bot.state().high_watermark) == (4, 4)
 
@@ -633,8 +633,8 @@ def test_started_and_finished_of_the_same_mission_are_both_posted(make_bot):
 
     bot.poll()
 
-    assert [t.splitlines()[0] for t in bot.texts] == [
-        "[改善] 開始 #2040 (手動)", "[改善] 提出なし (agent の申告) #2040"]
+    assert ["\n".join(t.splitlines()[:2]) for t in bot.texts] == [
+        "[改善]\n#2040 - 開始しました (手動)", "[改善]\n#2040 - 提出なし (agent の申告)"]
     assert bot.state().cursor == 4
 
 
@@ -820,11 +820,12 @@ def test_a_daemon_that_does_not_know_the_summary_gets_the_unchanged_notice_throu
     bot.poll()
 
     old_text, new_text = bot.texts
-    assert old_text == ("[改善] 床未達で見送り #1 (unprofitable)\n"
+    assert old_text == ("[改善]\n#1 - 床未達で見送り (unprofitable)\n"
                         "落ちた段: holdout\n"
                         "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)\n"
                         "所要 0分00秒 / tool -")
-    assert new_text.splitlines()[:4] == old_text.replace("#1", "#2").splitlines()[:1] + [
+    assert new_text.splitlines()[:5] == [
+        "[改善]", "#2 cand - 床未達で見送り (unprofitable)",
         "試したもの: strategy cand (新設)", "落ちた段: holdout",
         "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)"]
 
@@ -837,7 +838,7 @@ def test_a_summary_that_is_not_ok_leaves_the_bot_posting_the_current_notice(make
 
     bot.poll()
 
-    assert bot.texts == ["[改善] 床未達で見送り #1 (unprofitable)\n"
+    assert bot.texts == ["[改善]\n#1 - 床未達で見送り (unprofitable)\n"
                          "落ちた段: holdout\n"
                          "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)\n"
                          "所要 0分00秒 / tool -"]

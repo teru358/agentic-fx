@@ -251,7 +251,7 @@ def test_an_event_send_transient_failure_retries_from_the_same_event(rig, failur
     assert load(built.fd).cursor == 2 and len(built.channel.sent) == 2
 
 
-SUBSTITUTE = "この通知は表示できませんでした (event 1)"
+SUBSTITUTE = "[運用]\nこの通知 - 表示できませんでした (event 1)"
 
 
 def test_a_message_local_400_sends_a_fixed_substitute_once_and_moves_on(rig):

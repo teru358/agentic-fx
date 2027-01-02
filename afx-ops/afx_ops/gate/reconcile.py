@@ -3,12 +3,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from .render import footer, footer_identity, footer_number, primary_view
+from .render import footer, footer_identity, footer_number, notice_heading, primary_view
 from .request_card import render_card
 from .state import ApprovalRecord, BotState
-from .types import SideEffect
+from .types import SideEffect, is_request
 
 NO_LONGER_ACTIVE = "Approval is no longer active."
+
+
+def no_longer_active(key: int) -> str:
+    """操作できなくした投稿の本文。決定の結果は分からないので書かない。"""
+    category, number = ("依頼", f"#r{-key}") if is_request(key) else ("承認", f"#{key}")
+    return f"{notice_heading(category, 'この投稿は操作できません', number=number)}\n{NO_LONGER_ACTIVE}"
 
 @dataclass(frozen=True, slots=True)
 class MessageMetadata:
@@ -97,7 +103,7 @@ def plan_reconcile(state: BotState, messages: tuple[MessageMetadata, ...]) -> Re
                 continue
             effects.append(SideEffect("edit", approval_id=record.approval_id,
                                       message_id=record.message_id,
-                                      content=NO_LONGER_ACTIVE))
+                                      content=no_longer_active(record.approval_id)))
             continue
         message = next((item for item in messages if _matches(record, item)), None)
         if message is None:

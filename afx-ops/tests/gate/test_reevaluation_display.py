@@ -6,7 +6,7 @@ import pytest
 from afx_ops import display_time, display_zone, reevaluation_text
 from afx_ops.api_client import Reply
 from afx_ops.bot.adapter import BotAdapter
-from afx_ops.gate.render import _event_text_for_code, render_approval, render_terminal
+from afx_ops.gate.render import _event_notice, render_approval, render_terminal
 from afx_ops.gate.state import ApprovalRecord
 from afx_ops.gate.types import GateResult, Interaction, ViewModel, encode_custom_id
 
@@ -59,8 +59,7 @@ def _detail(**fields):
 
 def test_the_card_heading_says_reevaluation_and_the_code_is_unchanged():
     content = _plain(render_approval(RECORD, _detail()))
-    heading = content.split("\n")[0]
-    assert "再評価" in heading and "sma_cross" in heading and "同一版" in heading
+    assert content.split("\n")[:2] == ["[承認]", "#7 戦略 sma_cross - 承認待ち (再評価・同一版)"]
     assert "コード変更なし" in content
 
 
@@ -101,7 +100,7 @@ def test_a_response_from_an_old_daemon_without_the_fields_renders_as_before():
                                  {"name": 5, "rows": [{"pair": 1, "scope": "holdout"}]}])
 def test_a_malformed_view_does_not_break_the_card(bad):
     content = render_approval(RECORD, _detail(reevaluation=bad))
-    assert content.startswith("承認 #7 再評価")
+    assert content.startswith("[承認]\n#7 戦略 sma\\_cross - 承認待ち (再評価・同一版)\n")
 
 
 @pytest.mark.parametrize("phase,expected", [
@@ -126,12 +125,13 @@ def _event(state, **fields):
 
 
 def _text(payload):
-    return _event_text_for_code(payload, "sma_cross", None)
+    return _event_notice(payload, "sma_cross", None).text()
 
 
 @pytest.mark.parametrize("state,fields,expected", [
     ("approved", {"candidate_origin": "reevaluation"},
-     "承認 #7 (plugin sma_cross): 再評価の結果で承認の根拠を差し替えました (配備は変わりません)。"),
+     "#7 plugin sma_cross - 再評価の根拠を差し替えました\n"
+     "再評価の結果で承認の根拠を差し替えました (配備は変わりません)。"),
     ("rejected", {"candidate_origin": "reevaluation", "deploy_phase": "done"},
      "却下し、配備を停止しました。"),
     ("rejected", {"candidate_origin": "reevaluation", "deploy_phase": "needs_retry"},
@@ -144,7 +144,7 @@ def _text(payload):
 def test_the_event_text_follows_the_origin_and_the_deploy_phase(state, fields, expected):
     text = _plain(_text(_event(state, **fields)))
     assert expected in text
-    assert "承認・配備されました" not in text and "が却下されました" not in text
+    assert not text.split("\n")[1].endswith((" - 承認・配備しました", " - 却下しました"))
 
 
 def test_a_stale_rejection_names_the_command_that_stops_the_deployment():
@@ -155,9 +155,10 @@ def test_a_stale_rejection_names_the_command_that_stops_the_deployment():
 
 
 def test_ordinary_events_keep_their_wording():
-    assert "が却下されました" in _text(_event("rejected"))
-    assert "が承認・配備されました" in _text(_event("approved"))
-    assert "が却下されました" in _text(_event("rejected", candidate_origin="other"))
+    rejected = "[承認]\n#7 plugin sma\\_cross - 却下しました"
+    assert _text(_event("rejected")) == rejected
+    assert _text(_event("approved")) == "[承認]\n#7 plugin sma\\_cross - 承認・配備しました"
+    assert _text(_event("rejected", candidate_origin="other")) == rejected
 
 
 class _Client:

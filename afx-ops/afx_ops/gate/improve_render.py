@@ -1,6 +1,6 @@
 """改善 mission の開始・終了通知の文面と、詳細 (GET の応答) の検査。
 
-見出しは `render.IMPROVE_HEADINGS` を `(result_code, reason_code)` と `report_state` だけで引く。
+見出しの実施内容は `render.IMPROVE_HEADINGS` を `(result_code, reason_code)` と `report_state` だけで引く。
 変数部分 (観察文・reason・pair・backend / model・plugin 名・kind) は全て escape し、固定語と
 数字は escape しない。詳細が無い (取得できなかった・検査に反した) ときは event の固定 field
 だけから作る。設定済みの mention は付けない (呼び側は allowed_mentions を none にする)。
@@ -16,7 +16,8 @@ from afx_ops import improve_events
 
 from .render import (IMPROVE_BASE_WORDS, IMPROVE_HEADINGS, IMPROVE_OBSERVATION_CHARS,
                      IMPROVE_REPORT_FAILED_HEADING, IMPROVE_START_HEADING,
-                     IMPROVE_UNKNOWN_HEADING, cut_escaped, escape_discord, plugin_name_or_none)
+                     IMPROVE_UNKNOWN_HEADING, cut_escaped, escape_discord, notice_heading,
+                     plugin_name_or_none)
 
 _DTO_KEYS = frozenset({"id", "backend", "model", "elapsed_sec", "snapshot", "report_state",
                       "approval", "floor"})
@@ -333,19 +334,33 @@ def validate_improve_run(data: object, mission_id: int) -> dict | None:
 
 # ------------------------------------------------------------ 文面
 
-def _heading(mission_id: int, result_code: object, reason_code: object,
-             report_state: object = "none") -> str:
+def _phrase(result_code: object, reason_code: object, report_state: object) -> str:
     if type(result_code) is not str or result_code not in IMPROVE_BASE_WORDS:
-        return IMPROVE_UNKNOWN_HEADING.format(id=mission_id)
+        return IMPROVE_UNKNOWN_HEADING
     if result_code == "report" and report_state == "failed":
-        return IMPROVE_REPORT_FAILED_HEADING.format(id=mission_id)
+        return IMPROVE_REPORT_FAILED_HEADING
     known = IMPROVE_HEADINGS.get((result_code, reason_code))
     if known is not None:
-        return known.format(id=mission_id)
-    text = f"[改善] {IMPROVE_BASE_WORDS[result_code]} #{mission_id}"
+        return known
+    text = IMPROVE_BASE_WORDS[result_code]
     if reason_code is not None:
         text += f" ({escape_discord(reason_code)})"
     return text
+
+
+def _heading(mission_id: int, what: str, name: str | None = None) -> str:
+    return notice_heading("改善", what, number=f"#{mission_id}",
+                          target="" if name is None else cut_escaped(name, FIELD_CHARS))
+
+
+def _plugin_of(detail: dict) -> str | None:
+    """見出しの対象にする plugin 名。承認の行を先に、無ければ要約の試したもの。"""
+    approval = detail["approval"]
+    if approval is not None and approval["plugin"] is not None:
+        return approval["plugin"]
+    summary = detail.get("summary")
+    tried = None if summary is None else summary["items"].get("tried")
+    return None if tried is None else tried["plugin"]
 
 
 def format_elapsed(seconds: int) -> str:
@@ -695,7 +710,7 @@ def _body_lines(snapshot: dict, detail: dict) -> list[str]:
 
 
 def _fit(lines: list[str]) -> str:
-    """Discord の本文上限に収める。超えるときは見出し (1 行目) と固定の省略行だけにする。"""
+    """Discord の本文上限に収める。超えるときは見出し (先頭の要素) と固定の省略行だけにする。"""
     text = "\n".join(lines)
     if len(text) <= IMPROVE_BODY_LIMIT:
         return text
@@ -704,8 +719,8 @@ def _fit(lines: list[str]) -> str:
 
 def render_improve_start(payload: Mapping[str, object], detail: dict | None) -> str:
     """開始通知。detail (検査済みの応答) があれば backend / model の行を添える。"""
-    head = IMPROVE_START_HEADING.format(id=mission_id_of(payload),
-                                        trigger=TRIGGER_LABELS[payload["trigger"]])
+    head = _heading(mission_id_of(payload),
+                    IMPROVE_START_HEADING.format(trigger=TRIGGER_LABELS[payload["trigger"]]))
     directive = _directive_line(payload)
     if detail is None:
         return head if directive is None else f"{head}\n{directive}"
@@ -726,7 +741,8 @@ def render_improve_finish(payload: Mapping[str, object], detail: dict | None) ->
     mission_id = mission_id_of(payload)
     snapshot = None if detail is None else detail["snapshot"]
     if snapshot is None:
-        lines = [_heading(mission_id, payload["result_code"], payload["reason_code"])]
+        lines = [_heading(mission_id,
+                          _phrase(payload["result_code"], payload["reason_code"], "none"))]
         if payload["tool_calls"] is not None:
             lines.append(f"tool {payload['tool_calls']} 回")
         directive = _directive_line(payload)
@@ -734,8 +750,8 @@ def render_improve_finish(payload: Mapping[str, object], detail: dict | None) ->
             lines.append(directive)
         lines.append(UNAVAILABLE_LINE)
         return "\n".join(lines)
-    heading = _heading(mission_id, snapshot["result_code"], snapshot["reason_code"],
-                       detail["report_state"])
+    heading = _heading(mission_id, _phrase(snapshot["result_code"], snapshot["reason_code"],
+                                           detail["report_state"]), _plugin_of(detail))
     repeat = _repeat_line(_event_repeat(payload))
     directive = _directive_line(payload)
     tail = [line for line in (repeat, directive) if line is not None] + [

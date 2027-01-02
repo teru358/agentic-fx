@@ -69,7 +69,8 @@ PAIRS_WITH_HEADING = {
 
 def test_the_heading_table_has_exactly_the_dedicated_pairs():
     assert set(render.IMPROVE_HEADINGS) == PAIRS_WITH_HEADING
-    assert all("{id}" in text for text in render.IMPROVE_HEADINGS.values())
+    assert all(text and "#" not in text and "[" not in text
+               for text in render.IMPROVE_HEADINGS.values())
 
 
 def test_the_heading_table_is_a_plain_dict_literal_the_daemon_side_can_read_by_ast():
@@ -82,42 +83,42 @@ def test_the_heading_table_is_a_plain_dict_literal_the_daemon_side_can_read_by_a
 
 
 @pytest.mark.parametrize("result,reason,heading", [
-    ("submitted", None, "[改善] 候補を提出 #9"),
-    ("observation", None, "[改善] 提出なし (agent の申告) #9"),
-    ("observation", "not_submitted", "[改善] 提出なし #9"),
-    ("observation", "demoted_recovered", "[改善] 提出なし (降格) #9"),
-    ("observation", "risk_gate_unsupported", "[改善] 提出なし (risk_gate は未対応) #9"),
-    ("observation", "duplicate_logic", "[改善] 見送り (既存候補と同じロジック) #9"),
-    ("observation", "duplicate_metrics", "[改善] 見送り (既存候補と同じ成績) #9"),
-    ("observation", "family_redirect", "[改善] 見送り (既存系統への誘導) #9"),
-    ("gate_failed", "unprofitable", "[改善] 床未達で見送り #9 (unprofitable)"),
-    ("gate_failed", "not_improved", "[改善] 配備中の版を上回らず見送り #9"),
-    ("gate_failed", "same_name_contract_changed", "[改善] 見送り #9 (同名更新の条件変更)"),
-    ("gate_failed", "history_not_ready", "[改善] 履歴条件のため提出を保留 #9"),
-    ("report", None, "[改善] レポートを公開 #9"),
-    ("report", "duplicate_skipped", "[改善] レポートを公開 #9 (duplicate_skipped)"),
+    ("submitted", None, "[改善]\n#9 - 候補を提出しました"),
+    ("observation", None, "[改善]\n#9 - 提出なし (agent の申告)"),
+    ("observation", "not_submitted", "[改善]\n#9 - 提出なし"),
+    ("observation", "demoted_recovered", "[改善]\n#9 - 提出なし (降格)"),
+    ("observation", "risk_gate_unsupported", "[改善]\n#9 - 提出なし (risk_gate は未対応)"),
+    ("observation", "duplicate_logic", "[改善]\n#9 - 見送り (既存候補と同じロジック)"),
+    ("observation", "duplicate_metrics", "[改善]\n#9 - 見送り (既存候補と同じ成績)"),
+    ("observation", "family_redirect", "[改善]\n#9 - 見送り (既存系統への誘導)"),
+    ("gate_failed", "unprofitable", "[改善]\n#9 - 床未達で見送り (unprofitable)"),
+    ("gate_failed", "not_improved", "[改善]\n#9 - 配備中の版を上回らず見送り"),
+    ("gate_failed", "same_name_contract_changed", "[改善]\n#9 - 見送り (同名更新の条件変更)"),
+    ("gate_failed", "history_not_ready", "[改善]\n#9 - 履歴条件のため提出を保留"),
+    ("report", None, "[改善]\n#9 - レポートを公開"),
+    ("report", "duplicate_skipped", "[改善]\n#9 - レポートを公開 (duplicate_skipped)"),
 ])
 def test_every_dedicated_heading_is_the_first_line(result, reason, heading):
-    assert finish(result, reason, mission_id=9).splitlines()[0] == heading
+    assert finish(result, reason, mission_id=9).splitlines()[:2] == heading.split("\n")
 
 
 @pytest.mark.parametrize("result,reason,heading", [
-    ("submitted", "x_y", r"[改善] 候補を提出 #9 (x\_y)"),
-    ("observation", "other_word", r"[改善] 提出なし #9 (other\_word)"),
-    ("gate_failed", "insufficient_trades", r"[改善] 見送り #9 (insufficient\_trades)"),
-    ("gate_failed", None, "[改善] 見送り #9"),
-    ("failed", "commit_crashed", r"[改善] 失敗 #9 (commit\_crashed)"),
-    ("failed", None, "[改善] 失敗 #9"),
-    ("report", "new_word", r"[改善] レポートを公開 #9 (new\_word)"),
+    ("submitted", "x_y", "[改善]\n#9 - 候補を提出しました (x\\_y)"),
+    ("observation", "other_word", "[改善]\n#9 - 提出なし (other\\_word)"),
+    ("gate_failed", "insufficient_trades", "[改善]\n#9 - 見送り (insufficient\\_trades)"),
+    ("gate_failed", None, "[改善]\n#9 - 見送り"),
+    ("failed", "commit_crashed", "[改善]\n#9 - 失敗 (commit\\_crashed)"),
+    ("failed", None, "[改善]\n#9 - 失敗"),
+    ("report", "new_word", "[改善]\n#9 - レポートを公開 (new\\_word)"),
 ])
 def test_a_known_result_without_a_dedicated_row_uses_the_base_word_and_a_parenthesised_reason(
         result, reason, heading):
-    assert finish(result, reason, mission_id=9).splitlines()[0] == heading
+    assert finish(result, reason, mission_id=9).splitlines()[:2] == heading.split("\n")
 
 
 def test_an_unknown_reason_is_escaped_inside_the_parentheses():
-    assert finish("failed", "zzz_new_word", mission_id=9).splitlines()[0] == \
-        r"[改善] 失敗 #9 (zzz\_new\_word)"
+    assert finish("failed", "zzz_new_word", mission_id=9).splitlines()[:2] == \
+        "[改善]\n#9 - 失敗 (zzz\\_new\\_word)".split("\n")
 
 
 def test_an_unknown_result_code_is_a_plain_finished_heading_without_a_body():
@@ -129,17 +130,17 @@ def test_an_unknown_result_code_is_a_plain_finished_heading_without_a_body():
                "snapshot": {**validate_improve_run(dto(9), 9)["snapshot"],
                             "result_code": "brand_new", "reason_code": "x"}}
     assert render_improve_finish(payload, checked).splitlines() == \
-        ["[改善] 終了 #9", "所要 4分49秒 / tool 11 回"]
+        ["[改善]", "#9 - 終了", "所要 4分49秒 / tool 11 回"]
 
 
 def test_a_failed_report_publication_has_its_own_heading_for_result_report_only():
     text = finish("report", None, mission_id=9, report_state="failed")
-    assert text.splitlines()[0] == "[改善] レポートの公開に失敗 #9"
+    assert text.splitlines()[:2] == "[改善]\n#9 - レポートの公開に失敗".split("\n")
     text = finish("report", "duplicate_skipped", mission_id=9, report_state="failed")
-    assert text.splitlines()[0] == "[改善] レポートの公開に失敗 #9"
+    assert text.splitlines()[:2] == "[改善]\n#9 - レポートの公開に失敗".split("\n")
     # 他の結果は report_state=failed でも見出しを変えない
-    assert finish("failed", "x", mission_id=9, report_state="failed").splitlines()[0] == \
-        "[改善] 失敗 #9 (x)"
+    assert finish("failed", "x", mission_id=9, report_state="failed").splitlines()[:2] == \
+        "[改善]\n#9 - 失敗 (x)".split("\n")
 
 
 # ------------------------------------------------------------ 開始
@@ -147,13 +148,13 @@ def test_a_failed_report_publication_has_its_own_heading_for_result_report_only(
 def test_start_shows_the_trigger_and_the_escaped_backend_line():
     detail = validate_improve_run(dto(2043), 2043)
     assert render_improve_start(started(2043, "manual"), detail) == \
-        "[改善] 開始 #2043 (手動)\nbackend codex / gpt-5.6-luna"
-    assert render_improve_start(started(2043, "scheduled"), detail).splitlines()[0] == \
-        "[改善] 開始 #2043 (週次)"
+        "[改善]\n#2043 - 開始しました (手動)\nbackend codex / gpt-5.6-luna"
+    assert render_improve_start(started(2043, "scheduled"), detail).splitlines()[:2] == \
+        "[改善]\n#2043 - 開始しました (週次)".split("\n")
 
 
 def test_start_without_detail_is_the_first_line_only():
-    assert render_improve_start(started(2043, "scheduled"), None) == "[改善] 開始 #2043 (週次)"
+    assert render_improve_start(started(2043, "scheduled"), None) == "[改善]\n#2043 - 開始しました (週次)"
 
 
 def test_detail_repeat_is_ignored_and_an_unknown_shape_does_not_hide_the_backend():
@@ -166,7 +167,7 @@ def test_detail_repeat_is_ignored_and_an_unknown_shape_does_not_hide_the_backend
 
     assert detail is not None
     assert render_improve_start(payload, detail).splitlines() == [
-        "[改善] 開始 #2043 (手動)", "backend codex / gpt-5.6-luna",
+        "[改善]", "#2043 - 開始しました (手動)", "backend codex / gpt-5.6-luna",
         "繰り返し 2/10 回 · 5m/30m"]
     data["repeat"] = {"different": "future_daemon_shape"}
     assert validate_improve_run(data, 2043) is not None
@@ -175,9 +176,9 @@ def test_detail_repeat_is_ignored_and_an_unknown_shape_does_not_hide_the_backend
 def test_start_escapes_backend_and_model():
     detail = validate_improve_run(dto(2043, backend="@everyone", model="<@&1>_x*"), 2043)
     lines = render_improve_start(started(2043), detail).splitlines()
-    assert lines[1] == (f"backend {escape_discord('@everyone')} / "
+    assert lines[2] == (f"backend {escape_discord('@everyone')} / "
                         f"{escape_discord('<@&1>_x*')}")
-    assert not _mentions(lines[1])
+    assert not _mentions(lines[2])
 
 
 # ------------------------------------------------------------ 所要
@@ -213,25 +214,25 @@ def test_tool_count_comes_from_the_snapshot_not_the_event():
 def test_submitted_shows_the_plugin_kind_and_approval():
     text = finish("submitted", None, mission_id=2050, elapsed=330, tool=14,
                   approval={"id": 26, "plugin": "sma_cross", "kind": "strategy"})
-    assert text == ("[改善] 候補を提出 #2050\nplugin sma\\_cross (strategy) / 承認 #26\n"
+    assert text == ("[改善]\n#2050 sma\\_cross - 候補を提出しました\nplugin sma\\_cross (strategy) / 承認 #26\n"
                     "所要 5分30秒 / tool 14 回")
 
 
 def test_submitted_without_approval_info_omits_the_line():
     assert finish("submitted", None, mission_id=2050, approval=None).splitlines() == \
-        ["[改善] 候補を提出 #2050", "所要 4分49秒 / tool 11 回"]
+        ["[改善]", "#2050 - 候補を提出しました", "所要 4分49秒 / tool 11 回"]
 
 
 def test_submitted_with_an_unsafe_plugin_name_shows_only_the_approval():
     text = finish("submitted", None, mission_id=2050,
                   approval={"id": 26, "plugin": "@everyone", "kind": "strategy"})
-    assert text.splitlines()[1] == "承認 #26"
+    assert text.splitlines()[2] == "承認 #26"
 
 
 def test_submitted_escapes_a_hostile_kind():
     text = finish("submitted", None, mission_id=2050,
                   approval={"id": 26, "plugin": "p", "kind": "@everyone <@&1>"})
-    line = text.splitlines()[1]
+    line = text.splitlines()[2]
     assert line == f"plugin p ({escape_discord('@everyone <@&1>')}) / 承認 #26"
     assert not _mentions(line)
 
@@ -240,48 +241,48 @@ def test_submitted_escapes_a_hostile_kind():
 
 def test_observation_note_is_the_escaped_one_line_text():
     text = finish("observation", None, text="a **b** @everyone <@123>\nline2 ```x``` https://e.co/x")
-    note = text.splitlines()[1]
+    note = text.splitlines()[2]
     assert note.startswith("agent の申告: ")
     for banned in ("@everyone", "<@123>", "```", "https://", "**b**"):
         assert banned not in note
-    assert len(text.splitlines()) == 3
+    assert len(text.splitlines()) == 4
 
 
 @pytest.mark.parametrize("value", [None, "", "   ", "\n\t \r\n", "​\x00"])
 def test_a_missing_or_blank_note_is_marked_as_not_written(value):
-    assert finish("observation", None, text=value).splitlines()[1] == "agent の申告: (記載なし)"
+    assert finish("observation", None, text=value).splitlines()[2] == "agent の申告: (記載なし)"
 
 
 def test_a_note_of_exactly_three_hundred_characters_is_not_cut():
-    note = finish("observation", None, text="あ" * 300).splitlines()[1]
+    note = finish("observation", None, text="あ" * 300).splitlines()[2]
     assert note == "agent の申告: " + "あ" * 300
 
 
 def test_a_longer_note_is_cut_to_three_hundred_escaped_characters_with_a_mark():
-    body = finish("observation", None, text="あ" * 301).splitlines()[1][len("agent の申告: "):]
+    body = finish("observation", None, text="あ" * 301).splitlines()[2][len("agent の申告: "):]
     assert len(body) == 300 and body.endswith("…") and set(body[:-1]) == {"あ"}
 
 
 def test_the_cut_never_splits_an_escape_unit_and_counts_escaped_length():
-    body = finish("observation", None, text="*" * 400).splitlines()[1][len("agent の申告: "):]
+    body = finish("observation", None, text="*" * 400).splitlines()[2][len("agent の申告: "):]
     assert len(body) <= 300 and body.endswith("…")
     assert body[:-1] == "\\*" * ((len(body) - 1) // 2)
 
 
 def test_a_long_underscore_run_stays_within_the_limit():
-    body = finish("observation", None, text="_" * 1000).splitlines()[1][len("agent の申告: "):]
+    body = finish("observation", None, text="_" * 1000).splitlines()[2][len("agent の申告: "):]
     assert len(body) <= 300 and body.endswith("…")
 
 
 def test_not_submitted_never_shows_the_agents_note():
     text = finish("observation", "not_submitted", text="SECRET NOTE")
-    assert text.splitlines() == ["[改善] 提出なし #2040",
+    assert text.splitlines() == ["[改善]", "#2040 - 提出なし",
                                  "agent の申告なし (重複または系統の見送り)",
                                  "所要 4分49秒 / tool 11 回"]
 
 
 def test_demoted_recovered_has_its_fixed_body():
-    assert finish("observation", "demoted_recovered", text="SECRET").splitlines()[1] == \
+    assert finish("observation", "demoted_recovered", text="SECRET").splitlines()[2] == \
         "resume 回収経由のため report は公開せず降格しました"
 
 
@@ -289,7 +290,7 @@ def test_demoted_recovered_has_its_fixed_body():
                                     "duplicate_metrics", "family_redirect"])
 def test_observation_rows_without_a_body_show_no_note(reason):
     lines = finish("observation", reason, text="SECRET").splitlines()
-    assert len(lines) == 2 and "SECRET" not in "\n".join(lines)
+    assert len(lines) == 3 and "SECRET" not in "\n".join(lines)
 
 
 def test_the_whole_text_fits_the_discord_limit_even_for_the_longest_inputs():
@@ -310,7 +311,7 @@ def _floor(*stages):
 def test_a_holdout_floor_failure_shows_the_stage_and_the_unevaluable_pair():
     text = finish("gate_failed", "unprofitable", mission_id=2043, elapsed=261, tool=10,
                   report_state="published", floor=_floor(("holdout", [pair()])))
-    assert text == ("[改善] 床未達で見送り #2043 (unprofitable)\n落ちた段: holdout\n"
+    assert text == ("[改善]\n#2043 - 床未達で見送り (unprofitable)\n落ちた段: holdout\n"
                     "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)\n"
                     "所要 4分21秒 / tool 10 回")
 
@@ -319,7 +320,7 @@ def test_an_in_sample_failure_is_labelled_in_sample_and_an_evaluable_pair_has_no
     row = pair(trades=40, pf=0.80, avg_r=-0.10, evaluable=True)
     text = finish("gate_failed", "unprofitable", mission_id=2051, elapsed=185, tool=12,
                   report_state="published", floor=_floor(("in_sample", [row])))
-    assert text == ("[改善] 床未達で見送り #2051 (unprofitable)\n落ちた段: in-sample\n"
+    assert text == ("[改善]\n#2051 - 床未達で見送り (unprofitable)\n落ちた段: in-sample\n"
                     "in-sample: USDJPY pf 0.80 avg_r -0.10 取引 40\n所要 3分05秒 / tool 12 回")
 
 
@@ -327,7 +328,7 @@ def test_two_failed_stages_are_listed_in_order_with_their_own_rows():
     text = finish("gate_failed", "unprofitable", report_state="published",
                   floor=_floor(("in_sample", [pair("EURUSD", evaluable=True)]),
                                ("holdout", [pair("USDJPY")])))
-    assert text.splitlines()[1:4] == [
+    assert text.splitlines()[2:5] == [
         "落ちた段: in-sample, holdout",
         "in-sample: EURUSD pf 1.85 avg_r +0.30 取引 13",
         "holdout: USDJPY pf 1.85 avg_r +0.30 取引 13 (評価不能)"]
@@ -338,7 +339,7 @@ def test_more_than_three_pairs_in_a_stage_are_cut_with_a_remainder_line():
     lines = finish("gate_failed", "unprofitable", report_state="published",
                    floor=_floor(("holdout", rows))).splitlines()
     assert [line for line in lines if line.startswith("holdout: ")].__len__() == 3
-    assert lines[5] == "ほか 1 本"
+    assert lines[6] == "ほか 1 本"
 
 
 def test_each_stage_is_cut_separately():
@@ -351,7 +352,7 @@ def test_each_stage_is_cut_separately():
 
 def test_a_null_floor_shows_neither_the_stage_nor_numbers():
     lines = finish("gate_failed", "unprofitable", floor=None).splitlines()
-    assert lines == ["[改善] 床未達で見送り #2040 (unprofitable)", "所要 4分49秒 / tool 11 回"]
+    assert lines == ["[改善]", "#2040 - 床未達で見送り (unprofitable)", "所要 4分49秒 / tool 11 回"]
 
 
 @pytest.mark.parametrize("pf,avg_r,expected", [
@@ -410,7 +411,7 @@ def test_a_pair_name_outside_the_grammar_drops_only_the_floor():
                                        floor=_floor(("holdout", [pair("@everyone<@&1>")]))), 2040)
     assert checked is not None and checked["floor"] is None
     text = render_improve_finish(finished(2040, "gate_failed", "unprofitable"), checked)
-    assert text.splitlines() == ["[改善] 床未達で見送り #2040 (unprofitable)",
+    assert text.splitlines() == ["[改善]", "#2040 - 床未達で見送り (unprofitable)",
                                  "所要 4分49秒 / tool 11 回"]
 
 
@@ -431,11 +432,11 @@ LONG = "ab_*" * 100
 def test_long_backend_model_kind_and_plugin_are_cut_to_sixty_four_characters():
     start = validate_improve_run(dto(2043, backend=LONG, model=LONG), 2043)
     text = render_improve_start(started(2043), start)
-    backend_line = text.splitlines()[1]
+    backend_line = text.splitlines()[2]
     assert len(backend_line) <= len("backend  / ") + 2 * 64 and backend_line.count("…") == 2
     approval = {"id": 3, "plugin": "p" * 40, "kind": LONG}
     done = validate_improve_run(dto(2040, result="submitted", approval=approval), 2040)
-    line = render_improve_finish(finished(2040, "submitted", None), done).splitlines()[1]
+    line = render_improve_finish(finished(2040, "submitted", None), done).splitlines()[2]
     assert len(line) <= len("plugin  () / 承認 #3") + 64 + 64 and "…" in line
 
 
@@ -459,9 +460,9 @@ def test_a_body_over_the_discord_limit_falls_back_to_the_heading_and_a_fixed_lin
     from afx_ops.gate import improve_render
     monkeypatch.setattr(improve_render, "IMPROVE_BODY_LIMIT", 30)
     text = finish("observation", None, text="あ" * 200)
-    assert text == "[改善] 提出なし (agent の申告) #2040\n(本文を省略)"
+    assert text == "[改善]\n#2040 - 提出なし (agent の申告)\n(本文を省略)"
     start = render_improve_start(started(2043), validate_improve_run(dto(2043), 2043))
-    assert start == "[改善] 開始 #2043 (手動)\n(本文を省略)"
+    assert start == "[改善]\n#2043 - 開始しました (手動)\n(本文を省略)"
 
 
 def test_the_fit_helper_keeps_a_short_text_and_cuts_a_long_one_to_the_first_line():
@@ -511,7 +512,7 @@ def test_empty_stages_mean_no_numbers_and_the_rest_of_the_detail_is_kept():
                          floor={"stages": []})
     assert detail["floor"] is None and detail["elapsed_sec"] == 289
     text = render_improve_finish(finished(2040, "gate_failed", "unprofitable"), detail)
-    assert text == "[改善] 床未達で見送り #2040 (unprofitable)\n所要 4分49秒 / tool 11 回"
+    assert text == "[改善]\n#2040 - 床未達で見送り (unprofitable)\n所要 4分49秒 / tool 11 回"
 
 
 @pytest.mark.parametrize("name,floor", [
@@ -536,14 +537,14 @@ def test_a_floor_that_breaks_the_stage_contract_is_dropped_but_the_detail_is_kep
 # ------------------------------------------------------------ 取得失敗の全文
 
 @pytest.mark.parametrize("result,reason,tool,expected", [
-    ("observation", None, 11, "[改善] 提出なし (agent の申告) #2040\ntool 11 回\n"
+    ("observation", None, 11, "[改善]\n#2040 - 提出なし (agent の申告)\ntool 11 回\n"
                               "(詳細を取得できませんでした)"),
     ("gate_failed", "unprofitable", 10,
-     "[改善] 床未達で見送り #2040 (unprofitable)\ntool 10 回\n(詳細を取得できませんでした)"),
+     "[改善]\n#2040 - 床未達で見送り (unprofitable)\ntool 10 回\n(詳細を取得できませんでした)"),
     ("failed", "commit_crashed", None,
-     "[改善] 失敗 #2040 (commit\\_crashed)\n(詳細を取得できませんでした)"),
-    ("submitted", None, 14, "[改善] 候補を提出 #2040\ntool 14 回\n(詳細を取得できませんでした)"),
-    ("report", None, 0, "[改善] レポートを公開 #2040\ntool 0 回\n(詳細を取得できませんでした)"),
+     "[改善]\n#2040 - 失敗 (commit\\_crashed)\n(詳細を取得できませんでした)"),
+    ("submitted", None, 14, "[改善]\n#2040 - 候補を提出しました\ntool 14 回\n(詳細を取得できませんでした)"),
+    ("report", None, 0, "[改善]\n#2040 - レポートを公開\ntool 0 回\n(詳細を取得できませんでした)"),
 ])
 def test_finish_without_detail_is_built_from_the_event_only(result, reason, tool, expected):
     assert render_improve_finish(finished(2040, result, reason, tool), None) == expected
@@ -552,13 +553,13 @@ def test_finish_without_detail_is_built_from_the_event_only(result, reason, tool
 def test_finish_without_detail_for_an_unknown_result_is_the_plain_heading():
     payload = finished(2040, "failed", None, None)
     payload["result_code"] = "brand_new"
-    assert render_improve_finish(payload, None) == "[改善] 終了 #2040\n(詳細を取得できませんでした)"
+    assert render_improve_finish(payload, None) == "[改善]\n#2040 - 終了\n(詳細を取得できませんでした)"
 
 
 def test_a_finished_detail_without_a_snapshot_falls_back_to_the_event_only_text():
     detail = validate_improve_run({**dto(2040), "snapshot": None}, 2040)
     assert render_improve_finish(finished(2040), detail) == \
-        "[改善] 提出なし (agent の申告) #2040\ntool 11 回\n(詳細を取得できませんでした)"
+        "[改善]\n#2040 - 提出なし (agent の申告)\ntool 11 回\n(詳細を取得できませんでした)"
 
 
 # ------------------------------------------------------------ DTO の検査
@@ -733,20 +734,20 @@ def test_the_comparison_rejections_have_one_fixed_body_line_without_numbers(reas
         "candidate": {"pf": 9.9, "avg_r": 9.9, "trades": 999, "evaluable": True},
         "deployed": {"pf": 1.0, "avg_r": 0.0, "trades": 1, "evaluable": True}}}}
     text = finish("gate_failed", reason, comparison=comparison)
-    assert text.split("\n")[1].strip() == line
+    assert text.split("\n")[2].strip() == line
     assert "9.9" not in text and "999" not in text
 
 
 def test_the_not_improved_notice_is_exactly_heading_fixed_line_and_footer():
     text = finish("gate_failed", "not_improved", mission_id=9)
     lines = text.split("\n")
-    assert lines[0] == "[改善] 配備中の版を上回らず見送り #9"
-    assert lines[1] == "配備中の版を上回らなかったため見送ります"
-    assert len(lines) == 3
+    assert lines[:2] == ["[改善]", "#9 - 配備中の版を上回らず見送り"]
+    assert lines[2] == "配備中の版を上回らなかったため見送ります"
+    assert len(lines) == 4
 
 
 def test_the_same_name_notice_is_exactly_heading_fixed_line_and_footer():
     lines = finish("gate_failed", "same_name_contract_changed", mission_id=9).split("\n")
-    assert lines[0] == "[改善] 見送り #9 (同名更新の条件変更)"
-    assert lines[1] == "意味が変わる変更は新しい名前で提出する"
-    assert len(lines) == 3
+    assert lines[:2] == ["[改善]", "#9 - 見送り (同名更新の条件変更)"]
+    assert lines[2] == "意味が変わる変更は新しい名前で提出する"
+    assert len(lines) == 4
