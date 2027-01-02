@@ -1,11 +1,11 @@
 # チケット一覧
 
 自動生成: `ticket.py index` (tickets skill)。手で編集しない。
-未完了: 16 件。完了分は closed/。凍結: 44 件 (末尾)。
+未完了: 17 件。完了分は closed/。凍結: 44 件 (末尾)。
 
-## 実装中 (5)
+## 実装中 (6)
 
-### 機能 (4)
+### 機能 (5)
 
 | id | 優先 | 起票 | 概要 |
 |---|---|---|---|
@@ -13,6 +13,7 @@
 | [market-map](open/market-map.md) | 中 | 2026-12-31 | 通貨の強弱と銘柄ごとの流れを 1 枚で見る |
 | [world-view-judgment](open/world-view-judgment.md) | 中 | 2027-01-01 | 定期の取引判断に、世界のお金の流れとニュースの影響を渡す |
 | [backtest-trade-frequency](open/backtest-trade-frequency.md) | 中 | 2027-01-02 | 成績に検証の時間足・取引の頻度・月ごとの偏りを出す |
+| [discord-notice-heading](open/discord-notice-heading.md) | 中 | 2027-01-02 | Discord の知らせの見出しを取引の知らせと同じ 2 段にそろえる |
 
 ### 保守 (1)
 
