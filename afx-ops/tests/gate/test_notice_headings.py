@@ -444,22 +444,26 @@ def test_finished_request_posts(state, outcome, word):
 
 
 @pytest.mark.parametrize("origin", ["supervisor", "weekly", None])
-def test_a_long_request_card_keeps_the_room_for_the_approve_button(origin):
+def test_a_long_request_card_keeps_the_room_for_the_approve_button(monkeypatch, origin):
+    from afx_ops.gate import render
+
     def card(length):
         return request_card.request_card(-18, _request(origin=origin, written=[
             {"label": "reason", "text": "r"}, {"label": "policy_text", "text": "a" * length}]))
     old = "依頼 r18 取引方針の追加" + {"supervisor": " (作成: 監理)", "weekly": " (作成: 週次の評価)",
                                    None: ""}[origin]
-    fitted = 0
+    fitted = []
     for length in range(1600, 2000):
-        text = card(length).text
+        with monkeypatch.context() as patch:
+            patch.setattr(render, "BODY_CHARS", 10 ** 6)
+            rest = card(length).text.split("\n", 2)[2]
         # 1 行の見出しで全部入る長さは、入り続ける
-        rest = text.split("\n", 2)[2]
-        if len(old) + 1 + len(rest) <= BODY_CHARS and "続きがあります" not in rest:
-            assert card(length).approve and len(text) <= BODY_CHARS, length
-            assert text.startswith("[依頼]\n#r18")
-            fitted = length
-    assert fitted and not card(fitted + 60).approve
+        if len(old) + 1 + len(rest) <= BODY_CHARS:
+            shown = card(length)
+            assert shown.approve and len(shown.text) <= BODY_CHARS, length
+            assert shown.text.startswith("[依頼]\n#r18") and shown.text.endswith(rest)
+            fitted.append(length)
+    assert fitted and not card(fitted[-1] + 60).approve
 
 
 def test_the_retired_post_does_not_claim_a_result():
