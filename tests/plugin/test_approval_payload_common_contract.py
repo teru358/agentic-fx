@@ -24,6 +24,7 @@ from agentic_fx.config import load_settings
 from agentic_fx.core.contracts import FixedClock
 from agentic_fx.loops import approval_facts
 from agentic_fx.loops.improve_rpc_ledger import ImproveRpcLedger
+from agentic_fx.ops import change as change_module
 from agentic_fx.ops import service as service_module
 from agentic_fx.loops.improve_loop import ImproveLoop
 from agentic_fx.ops import approval_warnings
@@ -440,6 +441,8 @@ def test_every_route_shows_its_in_sample_result_in_the_detail(tmp_path, monkeypa
         assert shown is not None
         assert shown == (payload["in_sample"] if "in_sample" in payload
                          else payload["metrics"])
+        # 変更内容の要約も同じ読み方をする (直接申請の成績が空にならない)
+        assert change_module._performance(shown)
     # 改善の経路は欄を必ず持つので、その値がそのまま出る
     improved = {**_payload_from_improve_loop(tmp_path, "strategy")}
     assert "in_sample" in improved

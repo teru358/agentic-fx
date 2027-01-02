@@ -17,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+from agentic_fx.loops.approval_facts import in_sample_of
 from agentic_fx.backtest.metrics import (FREQUENCY_DISPLAY_KEYS, SPREAD_METRIC_KEYS,
                                           SPREAD_TIME_KEYS)
 
@@ -484,7 +485,7 @@ def compute_change(*, status: str, payload: dict, journal_rows: list[dict],
         "baseline_hash": None, "computed_at": now, "reason": None,
         "params": {"items": [], "omitted": 0, "invalid_keys": 0, "flatten_omitted": 0,
                    "reason": None},
-        "performance": {"in_sample": _performance(payload.get("in_sample")),
+        "performance": {"in_sample": _performance(in_sample_of(payload)),
                         "holdout": _performance(payload.get("holdout"))},
         "summary": claims["summary"],
     }

@@ -619,3 +619,10 @@ def gate_lines(source: Any) -> list[str]:
     if bad_matches:
         lines.append(GATE_UNREADABLE_MATCHES_TEXT.format(count=bad_matches))
     return lines
+
+
+def in_sample_of(payload: dict) -> object:
+    """人が直接申請した strategy は in-sample の成績を `metrics` に持つ。"""
+    if "in_sample" not in payload and payload.get("kind") == "strategy":
+        return payload.get("metrics")
+    return payload.get("in_sample")

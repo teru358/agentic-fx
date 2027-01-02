@@ -40,6 +40,7 @@ from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core import improve_choice
 from agentic_fx.core import market_hours
 from agentic_fx.backtest.timeframes import TF_MINUTES
+from agentic_fx.loops.approval_facts import in_sample_of as _in_sample_of
 from agentic_fx.core.display_time import resolve_zone
 from agentic_fx.core.market_map_fetch import eligible as market_map_eligible
 from agentic_fx.core.improve_gate import DirectiveGate
@@ -774,13 +775,6 @@ def _json_or_none(text: str) -> object:
         return json.loads(text)
     except (TypeError, ValueError, RecursionError):
         return None
-
-
-def _in_sample_of(payload: dict) -> object:
-    """人が直接申請した strategy は in-sample の成績を `metrics` に持つ。"""
-    if "in_sample" not in payload and payload.get("kind") == "strategy":
-        return payload.get("metrics")
-    return payload.get("in_sample")
 
 
 _NOTE_SEPARATOR = " / 今回の補足: "

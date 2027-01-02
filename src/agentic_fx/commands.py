@@ -722,9 +722,9 @@ class Commands:
             self.conn, payload, self.plugins_root,
             self.clock.now() if self.clock is not None else datetime.now(timezone.utc))
         lines += self._timeframe_lines(payload)
-        for scope in ("in_sample", "holdout"):
-            lines += self._metrics_lines(scope, payload.get(scope),
-                                         payload.get("eval_timeframe"))
+        for scope, value in (("in_sample", approval_facts.in_sample_of(payload)),
+                             ("holdout", payload.get("holdout"))):
+            lines += self._metrics_lines(scope, value, payload.get("eval_timeframe"))
         warning = None
         baseline = payload.get("baseline")
         if (row["status"] == "pending" and isinstance(baseline, dict)
