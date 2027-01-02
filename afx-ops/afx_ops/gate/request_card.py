@@ -93,6 +93,8 @@ def heading(key: int, data: object) -> str:
     return f"依頼 r{-key}" + (f" {word}" if word else "")
 
 
+# 済んだと言い切れる結果
+_COMPLETE_OUTCOMES = frozenset({"applied", "disabled", "applied_protected"})
 # 実行済みでも、反映や後始末が残る結果の語
 _PARTIAL_WORDS = {FILE_PENDING: "変更済み・file への反映待ち",
                   "applied_unverified": "反映済み・保護は未確認",
@@ -104,8 +106,10 @@ def _post_state(data: dict) -> str:
     if data.get("state") != "done":
         return state_word(data.get("state"))
     outcome = data.get("outcome")
+    if outcome is None or (type(outcome) is str and outcome in _COMPLETE_OUTCOMES):
+        return "実行しました"
     partial = _PARTIAL_WORDS.get(outcome) if type(outcome) is str else None
-    return partial or "実行しました"
+    return partial or "実行済み・結果は要確認"
 
 
 def _post_heading(key: int, what: str, target: str = "") -> str:

@@ -327,7 +327,7 @@ def test_late_bar_notice_describes_the_unchanged_result_without_requesting_actio
     assert rendered.content == (
         f"[警告]\n{label.removeprefix('注文 ') + ' ' if '#' in label else ''}注文 - "
         "後から届いた足が記録と合わないか、照合できません\n"
-        "後から届いた足が注文の記録と食い違うか、照合できませんでした。"
+        f"{label}: 後から届いた足が注文の記録と食い違うか、照合できませんでした。"
         "注文の記録は変えていません。この通知への操作は不要です。")
 
 

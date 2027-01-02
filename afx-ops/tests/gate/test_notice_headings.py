@@ -160,11 +160,11 @@ EVENTS = {
                  "操作は不要です。live なら新規の約定を止めていた地点で、HWM を付け直しました。"),
     "後着足": (guard("late_bar", "uncertain", 17), {},
             "[警告]\n#17 注文 - 後から届いた足が記録と合わないか、照合できません\n"
-            "後から届いた足が注文の記録と食い違うか、照合できませんでした。"
+            "注文 #17: 後から届いた足が注文の記録と食い違うか、照合できませんでした。"
             "注文の記録は変えていません。この通知への操作は不要です。"),
     "後着足_番号なし": (guard("late_bar", "uncertain"), {},
                  "[警告]\n注文 - 後から届いた足が記録と合わないか、照合できません\n"
-                 "後から届いた足が注文の記録と食い違うか、照合できませんでした。"
+                 "注文: 後から届いた足が注文の記録と食い違うか、照合できませんでした。"
                  "注文の記録は変えていません。この通知への操作は不要です。"),
     "データ_停止": (guard("data_feed", "stopped", 6), {},
                "[警告]\nデータの取得 - 停止しました\n"
@@ -434,6 +434,9 @@ def test_request_cards():
     ("done", "applied_file_pending", "変更済み・file への反映待ち"),
     ("done", "applied_unverified", "反映済み・保護は未確認"),
     ("done", "needs_retry", "停止済み・後始末が未完"),
+    ("done", "disabled", "実行しました"), ("done", "applied_protected", "実行しました"),
+    ("done", "outcome_unknown", "実行済み・結果は要確認"),
+    ("done", "incomplete", "実行済み・結果は要確認"), ("done", "new_word", "実行済み・結果は要確認"),
     ("failed", "error", "失敗"), ("rejected", None, "却下"), ("withdrawn", None, "取下げ"),
     ("expired", None, "期限切れ"), ("invalidated", None, "無効 (対象が変わった)"),
     ("unknown", None, "結果不明")])

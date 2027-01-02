@@ -1043,8 +1043,9 @@ def _event_notice(payload: dict[str, object], plugin_name: str | None,
             number = f"#{generation}" if type(generation) is int and generation > 0 else ""
             return _Notice("警告", "後から届いた足が記録と合わないか、照合できません",
                            number=number, target="注文",
-                           detail="後から届いた足が注文の記録と食い違うか、照合できませんでした。"
-                                  "注文の記録は変えていません。この通知への操作は不要です。")
+                           detail=(f"{f'注文 {number}' if number else '注文'}: "
+                                   "後から届いた足が注文の記録と食い違うか、照合できませんでした。"
+                                   "注文の記録は変えていません。この通知への操作は不要です。"))
         if guard == "data_feed":
             notice = _data_feed_event(state, payload.get("generation"))
             if notice is not None:
