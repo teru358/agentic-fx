@@ -72,3 +72,17 @@ def test_additions_never_drop_another_section_of_the_page(monkeypatch, warning):
         assert body.count(marker) >= base.count(marker), marker
     assert body.count(render.EXTRA_OMITTED_SECTION) <= base.count(render.EXTRA_OMITTED_SECTION)
     assert ("Output clipped" in body) == ("Output clipped" in base)
+
+
+def _stub(**changes):
+    values = {"shrunk": (0,), "omitted_tabs": frozenset(), "extras": [("overview", "節")],
+              "clipped": False, **changes}
+    return type("Page", (), values)()
+
+
+@pytest.mark.parametrize("worse", [
+    {"shrunk": (1,)}, {"omitted_tabs": frozenset({"overview"})}, {"extras": []},
+    {"clipped": True}])
+def test_the_page_rejects_a_form_that_loses_something(worse):
+    assert render._keeps_page(_stub(), _stub())
+    assert not render._keeps_page(_stub(**worse), _stub())
