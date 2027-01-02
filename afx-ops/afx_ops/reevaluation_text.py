@@ -11,6 +11,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from afx_ops.metric_words import frequency_items
+
 ORIGIN = "reevaluation"
 SCOPES = ("in_sample", "holdout")
 METRIC_KEYS = ("pf", "trades", "avg_r", "max_drawdown")
@@ -78,17 +80,18 @@ def _spread_short(metrics: dict) -> str | None:
     return f"spread代用{fallback}本" if type(fallback) is int else None
 
 
-def _cells(metrics: object) -> str:
+def _cells(metrics: object, eval_timeframe: object = None) -> str:
     if type(metrics) is not dict:
         return "不明"
     cells = [f"{key}={_shown(metrics.get(key))}" for key in METRIC_KEYS]
     coverage = _spread_short(metrics)
     if coverage is not None:
         cells.append(coverage)
+    cells += frequency_items(metrics, eval_timeframe)
     return " ".join(cells)
 
 
-def _row_text(row: dict) -> str:
+def _row_text(row: dict, eval_timeframe: object = None) -> str:
     before = row.get("previous") if type(row.get("previous")) is dict else {}
     metrics = before.get("metrics")
     if type(metrics) is not dict:
@@ -98,9 +101,10 @@ def _row_text(row: dict) -> str:
         run_id = before.get("run_id")
         origin = (f"run #{run_id}" if source == "run" and type(run_id) is int
                   else _SOURCE_TEXT.get(source, "不明"))
-        before_text = f"{_cells(metrics)} ({origin})"
+        before_text = f"{_cells(metrics, eval_timeframe)} ({origin})"
     current = row.get("current")
-    return f"前回 {before_text} → 今回 {_cells(current) if type(current) is dict else '-'}"
+    now = _cells(current, eval_timeframe) if type(current) is dict else "-"
+    return f"前回 {before_text} → 今回 {now}"
 
 
 @dataclass(frozen=True)
@@ -133,5 +137,5 @@ def describe(detail: object, when: Callable[[str], str]) -> Description | None:
     rows = []
     for row in (view.get("rows") if type(view.get("rows")) is list else [])[:16]:
         if type(row) is dict and type(row.get("pair")) is str and row.get("scope") in SCOPES:
-            rows.append((f"{row['pair']} {row['scope']}", _row_text(row)))
+            rows.append((f"{row['pair']} {row['scope']}", _row_text(row, view.get("eval_timeframe"))))
     return Description(heading, tuple(notes), tuple(rows))

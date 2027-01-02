@@ -385,12 +385,20 @@ def test_the_ctl_approve_of_a_stale_reevaluation_says_it_was_invalidated(tmp_pat
 
 # ---------------------------------------------------------------- afx-ops との文言一致
 
-def test_the_wording_in_afx_ops_matches_the_daemon_side():
+def test_the_wording_in_afx_ops_matches_the_daemon_side(monkeypatch):
     import importlib.util
+    import types
     from pathlib import Path
-    path = Path(__file__).resolve().parents[2] / "afx-ops" / "afx_ops" / "reevaluation_text.py"
-    spec = importlib.util.spec_from_file_location("afx_ops_reevaluation_text", path)
     import sys
+    path = Path(__file__).resolve().parents[2] / "afx-ops" / "afx_ops" / "reevaluation_text.py"
+    # daemon の環境に afx_ops は無いので、読み込む module が使う分だけを一時的に差し込む
+    words_spec = importlib.util.spec_from_file_location(
+        "afx_ops.metric_words", path.with_name("metric_words.py"))
+    words = importlib.util.module_from_spec(words_spec)
+    words_spec.loader.exec_module(words)
+    monkeypatch.setitem(sys.modules, "afx_ops", types.ModuleType("afx_ops"))
+    monkeypatch.setitem(sys.modules, "afx_ops.metric_words", words)
+    spec = importlib.util.spec_from_file_location("afx_ops_reevaluation_text", path)
     other = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = other
     try:
@@ -421,6 +429,13 @@ def test_the_wording_in_afx_ops_matches_the_daemon_side():
                      "spread_observed_bars": 4, "spread_fallback_runs": 1,
                      "spread_configured_pips": 1.0}):
         assert other._cells(metrics) == reevaluation_view._cells(metrics)
+    for metrics, timeframe in (
+            ({"trades": 36, "eval_days": 365, "month_blocks": 12,
+              "month_blocks_active": 9, "month_blocks_peak": 11}, None),
+            ({"trades": 5, "eval_days": 20}, "1h"),
+            ({"trades": 36, "eval_bars": 6257}, "1h")):
+        assert other._cells(metrics, timeframe) == reevaluation_view._cells(metrics, timeframe)
+        assert "回" in other._cells(metrics, timeframe)
     from agentic_fx.loops import approval_facts
     assert other._CELL_LIMIT == approval_facts.FIELD_DISPLAY_LIMIT
     assert other._CUT == approval_facts.TRUNCATION_SUFFIX

@@ -1185,8 +1185,9 @@ def format_approval_detail(data: dict) -> str:
     if not (isinstance(shown, list) and all(isinstance(line, str) for line in shown)):
         shown = [overlap_view.UNREADABLE_LINE]
     lines += [_safe_text(line, approval_facts.CLAIM_DISPLAY_LIMIT) for line in shown]
-    lines += Commands._metrics_lines("in_sample", data.get("in_sample"))
-    lines += Commands._metrics_lines("holdout", data.get("holdout"))
+    lines += Commands._timeframe_lines(data)
+    for scope in ("in_sample", "holdout"):
+        lines += Commands._metrics_lines(scope, data.get(scope), data.get("eval_timeframe"))
     lines += Commands._baseline_comparison_lines(data.get("baseline"),
                                                  data.get("baseline_hash_warning"))
     lines += base_view.lines(data.get("base_check"))

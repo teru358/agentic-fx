@@ -13,6 +13,10 @@ KILL_SWITCH_UNIT = "回"
 DD_TRIPS_LABEL = "DD 作動"
 DD_TRIPS_UNIT = "回 (記録のみ)"
 PERCENT_FORMAT = "{:.1f}%"
+MONTH_DAYS = 30.44
+ESTIMATE_MIN_DAYS = 60
+ESTIMATE_NOTE = "(足の数から概算)"
+TIMEFRAME_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
 
 
 def _is_finite_number(value: object) -> bool:
@@ -70,4 +74,53 @@ def metric_items(metrics: object) -> list[str]:
     coverage = spread_item(metrics)
     if coverage is not None:
         items.append(coverage)
+    return items
+
+
+def _count(value: object, least: int = 0) -> bool:
+    # 桁が多すぎる値は表示も割り算もできないので読めない扱い
+    return type(value) is int and least <= value < 10 ** 9
+
+
+def _timeframe(value: object) -> str | None:
+    return value if type(value) is str and value in TIMEFRAME_MINUTES else None
+
+
+def timeframe_text(eval_timeframe: object, base_interval: object) -> str | None:
+    """検証の時間足。決まった足の名前だけを出す。"""
+    judged, replayed = _timeframe(eval_timeframe), _timeframe(base_interval)
+    if judged and replayed:
+        return f"{judged} 足で判断 (再生は {replayed} 足)"
+    if judged:
+        return f"{judged} 足で判断"
+    return f"再生は {replayed} 足" if replayed else None
+
+
+def frequency_items(metrics: object, eval_timeframe: object = None) -> list[str]:
+    """取引の頻度と期間、月ごとの偏り。読めない項目は省く。
+    日数の記録が無い古い成績は、足の数と足の長さから概算する。"""
+    if not isinstance(metrics, dict) or not _count(metrics.get("trades")):
+        return []
+    trades, days, note = metrics["trades"], metrics.get("eval_days"), ""
+    if days is None:
+        bars, judged = metrics.get("eval_bars"), _timeframe(eval_timeframe)
+        if not _count(bars) or judged is None:
+            return []
+        # 市場は週に約 120 時間開く。短い期間の概算は誤差が大きいので出さない
+        estimated = bars * TIMEFRAME_MINUTES[judged] / 60 / 120 * 7
+        if estimated < ESTIMATE_MIN_DAYS:
+            return []
+        days, note = int(estimated + 0.5), f" {ESTIMATE_NOTE}"
+    if not _count(days, 1):
+        return []
+    months = days / MONTH_DAYS
+    if months < 1:
+        return [f"約 {days} 日で {trades} 回{note}"]
+    rate = f"月に約 {trades / months:.1f} 回" if trades else "月に 0 回"
+    items = [f"{rate} (約 {months:.1f} か月で {trades} 回){note}"]
+    blocks, active, peak = (metrics.get(key) for key in
+                            ("month_blocks", "month_blocks_active", "month_blocks_peak"))
+    if (not note and _count(blocks, 1) and _count(active) and active <= blocks
+            and _count(peak) and peak <= trades):
+        items.append(f"取引のあった月 {active}/{blocks}・最多の月 {peak} 回")
     return items

@@ -19,7 +19,7 @@ from agentic_fx.loops import approval_facts
 from agentic_fx.loops.approval_facts import display_text
 from agentic_fx.plugin import base_identity, history_reasons, loader
 
-from agentic_fx import overlap_view
+from agentic_fx import metric_words, overlap_view
 from . import (approval_warnings, base_view, change_limits, client, excess_view, past_verdict_view,
                redactor, reevaluation_view)
 
@@ -364,8 +364,13 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
     if not _metrics_readable(value):
         material.block(BAD_METRICS)
     # 再評価は比較の行に spread の代用の本数が出るので、ここでは繰り返さない
+    timeframe = metric_words.timeframe_text(detail.get("eval_timeframe"),
+                                            detail.get("base_interval"))
+    if timeframe is not None:
+        material.add("成績 " + timeframe)
     for line in Commands._metrics_lines(
-            "in_sample", _without_spread(value) if reevaluation else value):
+            "in_sample", _without_spread(value) if reevaluation else value,
+            detail.get("eval_timeframe")):
         material.add("成績 " + line)
     _excess(material, detail)
     _past_verdict(material, detail)
@@ -381,7 +386,9 @@ def _results(material: _Material, detail: dict, kind: object, tz: str) -> None:
                 and _covers_every_row(rows, (value, holdout))):
             material.block(BAD_REEVALUATION)
         warned = {text.removeprefix(_REEVALUATION_HEAD) for text, _ in material.items}
-        for line in reevaluation_view.lines(view, lambda v: client._when(v, tz)):
+        # 比較の行に頻度を足すと画面の数の上限を超える。今回の頻度は上の成績の行で出す
+        for line in reevaluation_view.lines(view, lambda v: client._when(v, tz),
+                                            frequency=False):
             # 警告と冒頭で出した文は繰り返さない (画面が増えるほど選ぶ回数が増える)
             if warned.isdisjoint((_safe(line, redactor.redact_identifier),
                                   _safe("警告: " + line, redactor.redact_identifier))):

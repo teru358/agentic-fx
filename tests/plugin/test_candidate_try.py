@@ -94,6 +94,8 @@ def test_cli_try_runs_a_real_worker_and_records_one_row_per_pair(
     assert set(result["pairs"]) == {"USDJPY", "EURUSD"}
     usd = result["pairs"]["USDJPY"]
     assert usd["trades"] >= 30
+    # 評価した期間の長さが分かる値は、候補を試す側に返さない
+    assert not [key for key in ("eval_days", "eval_bars", "month_blocks") if key in out]
     assert result["pairs"]["EURUSD"]["trades"] >= 30
     assert usd["floor"] in ("met", "not_met")
     assert set(usd["by_direction"]) == {"long", "short"}
@@ -112,6 +114,7 @@ def test_cli_try_runs_a_real_worker_and_records_one_row_per_pair(
         assert json.loads(row["params_json"])["try"] == 1
         assert row["snapshot_id"] is not None and row["inputs_json"]
         assert row["mission_id"] is None
+        assert json.loads(row["metrics_json"])["eval_days"] > 0
         assert row["period_start"] == result["period"][row["pair"]]["start"]
         assert row["period_end"] == result["period"][row["pair"]]["end"]
     assert world.leftover_inputs() == []

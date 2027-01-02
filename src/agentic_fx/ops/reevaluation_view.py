@@ -11,9 +11,11 @@ import math
 import sqlite3
 from collections.abc import Callable
 
+from agentic_fx.backtest.timeframes import TF_MINUTES
 from agentic_fx.loops import approval_facts
 from agentic_fx import metric_words
-from agentic_fx.backtest.metrics import SPREAD_METRIC_KEYS, SPREAD_TIME_KEYS
+from agentic_fx.backtest.metrics import (FREQUENCY_DISPLAY_KEYS, SPREAD_METRIC_KEYS,
+                                          SPREAD_TIME_KEYS)
 
 ORIGIN = "reevaluation"
 SOURCES = ("payload", "run", "unknown")
@@ -77,6 +79,8 @@ def _pick(metrics: object) -> dict | None:
     picked.update({key: metrics[key] for key in SPREAD_METRIC_KEYS
                    if _number(metrics.get(key))
                    or (key in SPREAD_TIME_KEYS and isinstance(metrics.get(key), str))})
+    picked.update({key: metrics[key] for key in FREQUENCY_DISPLAY_KEYS
+                   if type(metrics.get(key)) is int and metrics[key] >= 0})
     return picked
 
 
@@ -179,6 +183,7 @@ def build_view(conn: sqlite3.Connection, payload: dict) -> dict | None:
                 "current": _pick(_pair_metrics(payload.get(scope), pair, len(pairs)))})
     name = payload.get("name")
     eval_now = payload.get("eval_now")
+    timeframe = payload.get("eval_timeframe")
     return {
         "name": name if isinstance(name, str) else None,
         "reevaluates_approval_id": previous_id,
@@ -187,6 +192,9 @@ def build_view(conn: sqlite3.Connection, payload: dict) -> dict | None:
         # 前回の指標の再生の規則 (印なしは旧規則) が今回と違うか
         "rules_differ": bool(previous_rules - {payload.get("replay_rules")}),
         "period": _compare_periods(conn, payload, row, pairs),
+        # 古い成績の期間を足の数から概算するために使う
+        **({"eval_timeframe": timeframe}
+           if type(timeframe) is str and timeframe in TF_MINUTES else {}),
         "rows": rows}
 
 
@@ -199,7 +207,8 @@ def _rounded(value: object) -> str | None:
     return None
 
 
-def _cells(metrics: dict | None) -> str:
+def _cells(metrics: dict | None, eval_timeframe: object = None, *,
+           frequency: bool = True) -> str:
     if metrics is None:
         return "不明"
     cells = [f"{key}={approval_facts.num_text(_rounded(metrics.get(key)))}"
@@ -207,10 +216,12 @@ def _cells(metrics: dict | None) -> str:
     coverage = metric_words.spread_short(metrics)
     if coverage is not None:
         cells.append(coverage)
+    if frequency:
+        cells += metric_words.frequency_items(metrics, eval_timeframe)
     return " ".join(cells)
 
 
-def row_text(row: dict) -> str:
+def row_text(row: dict, eval_timeframe: object = None, *, frequency: bool = True) -> str:
     before = row.get("previous") if isinstance(row.get("previous"), dict) else {}
     metrics = before.get("metrics") if isinstance(before.get("metrics"), dict) else None
     if metrics is None:
@@ -219,16 +230,18 @@ def row_text(row: dict) -> str:
         origin = (f"run #{before['run_id']}"
                   if before.get("source") == "run" and type(before.get("run_id")) is int
                   else _SOURCE_TEXT.get(before.get("source"), "不明"))
-        before_text = f"{_cells(metrics)} ({origin})"
+        before_text = f"{_cells(metrics, eval_timeframe, frequency=frequency)} ({origin})"
     current = row.get("current")
-    now = _cells(current) if isinstance(current, dict) else "-"
+    now = (_cells(current, eval_timeframe, frequency=frequency)
+           if isinstance(current, dict) else "-")
     return (f"{approval_facts.display_text(row.get('pair'))} "
             f"{approval_facts.display_text(row.get('scope'))}: "
             f"前回 {before_text} → 今回 {now}")
 
 
-def lines(view: object, when: Callable[[str], str]) -> list[str]:
-    """承認の詳細に足す行。`when` は ISO の時刻を利用者 tz の表記にする。"""
+def lines(view: object, when: Callable[[str], str], *, frequency: bool = True) -> list[str]:
+    """承認の詳細に足す行。`when` は ISO の時刻を利用者 tz の表記にする。
+    `frequency` を偽にすると、比較の行から取引の頻度と偏りを外す (画面の数に上限がある面)。"""
     if not isinstance(view, dict):
         return []
     previous_id = view.get("reevaluates_approval_id")
@@ -246,5 +259,5 @@ def lines(view: object, when: Callable[[str], str]) -> list[str]:
         out.append(RULES_NOTE)
     for row in view.get("rows") or []:
         if isinstance(row, dict):
-            out.append(row_text(row))
+            out.append(row_text(row, view.get("eval_timeframe"), frequency=frequency))
     return out

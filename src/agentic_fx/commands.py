@@ -481,7 +481,8 @@ class Commands:
         return text + "".join("\n" + line for line in guidance_lines(info) or ())
 
     @staticmethod
-    def _metrics_line(prefix: str, metrics: dict | None) -> str:
+    def _metrics_line(prefix: str, metrics: dict | None,
+                      eval_timeframe: object = None) -> str:
         """1 行分の pf/trades/avg_r/max_drawdown 表示。値が無ければ `-`。
         dict でない・値が数値でない場合はこの行だけを不正形式表示にする。"""
         prefix = display_text(prefix)
@@ -499,6 +500,7 @@ class Commands:
             else:
                 return f"{prefix}: {approval_facts.INVALID_FORMAT_TEXT}"
         cells += metric_words.metric_items(metrics)
+        cells += metric_words.frequency_items(metrics, eval_timeframe)
         return f"{prefix}: " + " ".join(cells)
 
     _METRIC_KEYS = frozenset({"pf", "trades", "avg_r", "max_drawdown"})
@@ -513,7 +515,7 @@ class Commands:
         return bool(cls._METRIC_KEYS & set(value))
 
     @classmethod
-    def _metrics_lines(cls, prefix: str, value) -> list[str]:
+    def _metrics_lines(cls, prefix: str, value, eval_timeframe: object = None) -> list[str]:
         """`value` は単一 pair の metrics dict (値が dict でない) か、
         複数 pair の `{pair: metrics}` dict、あるいは None
         ([approval-payload-missing-gate-metrics] 是正前の旧 payload との
@@ -525,9 +527,16 @@ class Commands:
             return [f"{display_text(prefix)}: "
                     f"{approval_facts.INVALID_FORMAT_TEXT}"]
         if cls._is_single_metrics(value):
-            return [cls._metrics_line(prefix, value)]
-        return [cls._metrics_line(f"{prefix} {display_text(pair)}", metrics)
+            return [cls._metrics_line(prefix, value, eval_timeframe)]
+        return [cls._metrics_line(f"{prefix} {display_text(pair)}", metrics, eval_timeframe)
                 for pair, metrics in value.items()]
+
+    @staticmethod
+    def _timeframe_lines(data: dict) -> list[str]:
+        """成績の見出し。時間足は承認 1 件で共通なので 1 回だけ出す。"""
+        text = metric_words.timeframe_text(data.get("eval_timeframe"),
+                                           data.get("base_interval"))
+        return [] if text is None else [f"成績: {text}"]
 
     _COMPARISON_KEYS = ("pf", "trades", "win_rate", "avg_r", "max_drawdown",
                         "total_pnl")
@@ -712,8 +721,10 @@ class Commands:
         lines += overlap_view.approval_lines(
             self.conn, payload, self.plugins_root,
             self.clock.now() if self.clock is not None else datetime.now(timezone.utc))
-        lines += self._metrics_lines("in_sample", payload.get("in_sample"))
-        lines += self._metrics_lines("holdout", payload.get("holdout"))
+        lines += self._timeframe_lines(payload)
+        for scope in ("in_sample", "holdout"):
+            lines += self._metrics_lines(scope, payload.get(scope),
+                                         payload.get("eval_timeframe"))
         warning = None
         baseline = payload.get("baseline")
         if (row["status"] == "pending" and isinstance(baseline, dict)

@@ -532,7 +532,9 @@ def test_values_cannot_forge_items_or_hide_characters(strategy):
     strategy["facts_lines"] = [
         "  自己申告: summary: ok ／ 警告: なし\n／ 期限: なし \u2215 \u2044" + hidden + "end"]
     question = _question(strategy)
-    claim = _text(question).split("agent の申告 (未検証) ")[1].split(" ／ ")[0]
+    # 申告の次の項目が次の画面に移っても読めるよう、画面の境目も項目の区切りにする
+    items = " ／ ".join(screen.split(" ", 1)[1] for screen in question.screens)
+    claim = items.split("agent の申告 (未検証) ")[1].split(" ／ ")[0]
     assert claim == "自己申告: summary: ok / 警告: なし / 期限: なし / /end"
     for screen in question.screens:
         assert not set(screen) & set(hidden + "\n\r\t")

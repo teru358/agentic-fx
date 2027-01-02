@@ -13,7 +13,7 @@ from afx_ops.notify.payload import encode_event
 from afx_ops import warning_text as warnings_text
 from afx_ops.warning_text import WARNINGS_UNREADABLE
 
-from afx_ops.metric_words import metric_items
+from afx_ops.metric_words import frequency_items, metric_items, timeframe_text
 
 from .state import ApprovalRecord
 from .types import ViewComponent, ViewModel, encode_custom_id, is_request
@@ -197,7 +197,7 @@ def _params_paragraph(change: dict) -> str | None:
     return "変更:\n" + "\n".join(lines) if lines else None
 
 
-def _performance_paragraph(change: dict) -> str:
+def _performance_paragraph(change: dict, data: dict) -> str:
     performance = change.get("performance")
     rows = performance.get("in_sample") if type(performance) is dict else None
     rows = rows if type(rows) is list else []
@@ -210,10 +210,15 @@ def _performance_paragraph(change: dict) -> str:
             shown = _number(row.get(key))
             parts.append(f"{label} {shown if shown is not None else '-'}")
         parts += metric_items(row)
+        parts += frequency_items(row, data.get("eval_timeframe"))
         lines.append(" / ".join(parts))
     if len(rows) > PERFORMANCE_ROWS:
         lines.append(f"ほか {len(rows) - PERFORMANCE_ROWS} 件")
-    return "成績 (in-sample):\n" + "\n".join(lines) if lines else "成績 (in-sample): なし"
+    if not lines:
+        return "成績 (in-sample): なし"
+    timeframe = timeframe_text(data.get("eval_timeframe"), data.get("base_interval"))
+    head = "成績 (in-sample)" + (f" {timeframe}" if timeframe else "")
+    return head + ":\n" + "\n".join(lines)
 
 
 def _claim_paragraph(change: dict) -> str | None:
@@ -236,7 +241,9 @@ def _reevaluation_parts(data: dict, tz: str) -> list[tuple[str, int]]:
     parts = [("\n".join([escape_discord(described.heading)]
                         + [cut_escaped(note, 200) for note in described.notes]), 0)]
     if described.rows:
-        parts.append(("前回 → 今回:\n" + "\n".join(
+        timeframe = timeframe_text(data.get("eval_timeframe"), data.get("base_interval"))
+        head = "前回 → 今回" + (f" ({timeframe})" if timeframe else "")
+        parts.append((head + ":\n" + "\n".join(
             cut_escaped(f"{label}: {text}", _REEVALUATION_ROW_CHARS)
             for label, text in described.rows[:12]), 3))
     return parts
@@ -526,7 +533,7 @@ def _approval_card(approval_id: int, detail: object | None) -> tuple[str, bool]:
     if held is not None:
         parts.append((escape_discord(held), 1))
     parts += _reevaluation_parts(data, zone_of(data))
-    parts += _summary_parts(change, performance=not reeval)
+    parts += _summary_parts(change, data, performance=not reeval)
     parts.append((f"期限: {expires}" if expires is not None else "期限: なし", 1))
     parts.append((_guide(approval_id), 0))
     # rank 4 は agent の申告。申告だけが落ちるのは省いた項目に数えない。ほかの段落は、組み上げた
@@ -576,12 +583,13 @@ def _with_overlap(parts: list[tuple[str, int]], at: int, data: dict) -> str:
     return body
 
 
-def _summary_parts(change: dict, *, performance: bool = True) -> list[tuple[str, int]]:
+def _summary_parts(change: dict, data: dict, *,
+                   performance: bool = True) -> list[tuple[str, int]]:
     """変更・成績・申告の段落 (残す優先度は 変更 > 成績 > 申告)。`performance` を偽にすると
     成績の段落を出さない (再評価は前回 → 今回の比較が成績を兼ねる)。"""
     parts: list[tuple[str, int]] = []
     for paragraph, rank in ((_params_paragraph(change), 2),
-                            (_performance_paragraph(change) if performance else None, 3),
+                            (_performance_paragraph(change, data) if performance else None, 3),
                             (_claim_paragraph(change), 4)):
         if paragraph is not None:
             parts.append((paragraph, rank))
@@ -630,7 +638,7 @@ def render_terminal(record: ApprovalRecord, detail: object | None) -> str | None
     if state == "invalidated" and held is not None:
         parts.append((escape_discord(held), 0))
     parts += _reevaluation_parts(data, zone_of(data))
-    parts += _summary_parts(change, performance=not reeval)
+    parts += _summary_parts(change, data, performance=not reeval)
     parts.append((_guide(record.approval_id), 0))
     return _assemble(parts)
 

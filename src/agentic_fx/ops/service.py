@@ -39,6 +39,7 @@ from agentic_fx.core.app_state_health import (
 from agentic_fx.core import improve_repeat as ir
 from agentic_fx.core import improve_choice
 from agentic_fx.core import market_hours
+from agentic_fx.backtest.timeframes import TF_MINUTES
 from agentic_fx.core.display_time import resolve_zone
 from agentic_fx.core.market_map_fetch import eligible as market_map_eligible
 from agentic_fx.core.improve_gate import DirectiveGate
@@ -1610,7 +1611,9 @@ class OpsService:
         if gate:
             gate["gate_lines"] = approval_facts.gate_lines(payload)
         reevaluation = self._reevaluation_detail(payload, row["status"], row["decided_at"])
-        return {**gate, **reevaluation,
+        timeframes = {key: payload[key] for key in ("eval_timeframe", "base_interval")
+                      if type(payload.get(key)) is str and payload[key] in TF_MINUTES}
+        return {**gate, **reevaluation, **timeframes,
                 "warnings": approval_warnings.build(payload, reevaluation),
                 "evaluated_until": evaluated_until_view.build(payload),
                 # 古い依頼も欄は出し、文は「未計測」になる

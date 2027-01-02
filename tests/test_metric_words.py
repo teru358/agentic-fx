@@ -9,7 +9,8 @@ from agentic_fx.commands import Commands
 
 AFX_OPS = Path(__file__).resolve().parents[1] / "afx-ops" / "afx_ops" / "metric_words.py"
 _NAMES = ("WIN_RATE_LABEL", "MAX_DD_LABEL", "KILL_SWITCH_LABEL", "KILL_SWITCH_UNIT",
-          "PERCENT_FORMAT")
+          "PERCENT_FORMAT", "MONTH_DAYS", "ESTIMATE_MIN_DAYS", "ESTIMATE_NOTE",
+          "TIMEFRAME_MINUTES")
 
 FULL = {"pf": 1.002, "trades": 864, "avg_r": 0.004158, "max_drawdown": 0.263,
         "win_rate": 0.429, "kill_switch_latches": 55}

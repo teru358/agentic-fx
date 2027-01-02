@@ -11,7 +11,7 @@ from afx_ops import (base_text, display_time, evaluated_until_text, guidance_tex
 from afx_ops.display_zone import zone_of
 from afx_ops import warning_text as warnings_text
 from afx_ops.warning_text import WARNINGS_UNREADABLE
-from afx_ops.metric_words import metric_items
+from afx_ops.metric_words import frequency_items, metric_items, timeframe_text
 from afx_ops.web import marks
 from afx_ops.web import tabs as tab_table
 from afx_ops.web.routes import ROUTE_TABLE, resolve_route
@@ -1115,7 +1115,9 @@ def _params_section(change: Mapping[str, object], shown: int | None = None) -> s
             + cut + notes + "</section>"), len(rows)
 
 
-def _performance_section(change: Mapping[str, object]) -> str:
+def _performance_section(change: Mapping[str, object],
+                         data: Mapping[str, object] | None = None) -> str:
+    data = data or {}
     perf = change.get("performance") if type(change.get("performance")) is dict else {}
     pairs = []
     for scope in ("in_sample", "holdout"):
@@ -1129,8 +1131,12 @@ def _performance_section(change: Mapping[str, object]) -> str:
             tag = f"{scope} {_cut(pair, 16)}" if pair else scope
             pairs.append((tag, f"trades={_num(row.get('trades'))} PF={_num(row.get('pf'))} "
                                f"avg_r={_num(row.get('avg_r'))}"
-                               + "".join(" " + _text(item) for item in metric_items(row))))
-    return "<section><h2>成績</h2>" + _rows(pairs) + "</section>"
+                               + "".join(" " + _text(item) for item in (
+                                   metric_items(row)
+                                   + frequency_items(row, data.get("eval_timeframe"))))))
+    timeframe = timeframe_text(data.get("eval_timeframe"), data.get("base_interval"))
+    head = f"<p>{_text(timeframe)}</p>" if timeframe else ""
+    return "<section><h2>成績</h2>" + head + _rows(pairs) + "</section>"
 
 
 def _claims_section(summary: object, rationale: object, limit: int) -> str:
@@ -1386,7 +1392,7 @@ def compose_approval_page(data: Mapping[str, object], change: Mapping[str, objec
     def build(show_params: int | None, claim_limit: int, parent: bool) -> dict[str, str]:
         params_html, _ = _params_section(change, show_params)
         return {"overview": _overview_section(data, change, parent, tz),
-                "result": _performance_section(change),
+                "result": _performance_section(change, data),
                 "change": params_html,
                 "claims": _claims_section(summary, rationale, claim_limit)}
 
